@@ -853,6 +853,39 @@ e820_normalize_selftest:
     jne .fail
     cmp word [active_map_count], 1
     jne .fail
+    mov si, [active_map_ptr]
+    cmp dword [si + 0], 0
+    jne .fail
+    cmp dword [si + 4], 1
+    jne .fail
+    cmp dword [si + 8], 0x1000
+    jne .fail
+    cmp dword [si + 12], 0
+    jne .fail
+    cmp dword [si + 16], 2
+    jne .fail
+    mov si, [active_map_ptr]
+    cmp dword [si + 0], 0
+    jne .fail
+    cmp dword [si + 4], 1
+    jne .fail
+    cmp dword [si + 8], 0x1000
+    jne .fail
+    cmp dword [si + 12], 0
+    jne .fail
+    cmp dword [si + 16], 2
+    jne .fail
+    mov si, [active_map_ptr]
+    cmp dword [si + 0], 0
+    jne .fail
+    cmp dword [si + 4], 1
+    jne .fail
+    cmp dword [si + 8], 0x1000
+    jne .fail
+    cmp dword [si + 12], 0
+    jne .fail
+    cmp dword [si + 16], 2
+    jne .fail
 
     ; Reject a 64-bit exclusive-end wrap without publishing staged output.
     mov dword [di + 0], 0xFFFFFFFF
