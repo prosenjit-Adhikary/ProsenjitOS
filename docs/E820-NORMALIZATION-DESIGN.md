@@ -111,6 +111,17 @@ The temporary startup handoff-publication self-test was removed before this test
 
 This document-only checkpoint was refreshed in commit `c681c96f6b719f93fd6f9c4ec0f2c1a7019eae99`; its exact-head CI must still be checked. PR #653 remains draft and unmerged. Canonical sorted/disjoint reserved-wins normalization and the 65-entry producer expansion are not implemented. The existing loader still rejects unsorted/overlapping source maps and still requires one usable descriptor to cover each complete low-memory load range. The next implementation must preserve the reserved-overlap guard and must not raise the producer capacity independently of the normalizer, checked handoff sizing, and 65/66-entry/no-partial-publication tests.
 
+## Latest exact-head verification (2026-11-28)
+
+The current PR #653 implementation head is `b7842d51ef0088ad95ca5ec17c49ee19246c84e2`.
+
+Exact-head GitHub Actions evidence:
+- Build/Boot workflow run [46172393925](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46172393925): **PASS**. The selected build job completed the kernel/boot-artifact build and both ISO/native BIOS QEMU boot-test steps successfully.
+- Security Architecture workflow run [46172393835](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46172393835): **PASS**.
+- Path-excluded conditional checks were skipped; they are not represented as passing.
+
+This verification does not change the integration boundary below: native BIOS stage-2 still uses its assembly source-map preflight and has not yet been connected to the C reference normalizer. Firmware input must still be sorted and non-overlapping. The 65-entry canonical BIOS producer and its runtime regression matrix remain pending. PR #653 remains open, Draft, and unmerged.
+
 ## C reference normalizer checkpoint
 
 A bounded C reference implementation now exists in `boot/e820_normalize.c`, with its interface in `include/boot/e820_normalize.h`. The main build script compiles and runs `tests/e820_normalize_test.c`.
