@@ -372,6 +372,39 @@ e820_response_selftest:
 ; Both the low-memory BIOS staging buffer and the 1 MiB destination must be
 ; covered by an enabled E820 type-1 range before any disk read is attempted.
 validate_load_ranges:
+    ; Validate the complete source map before any BIOS disk read or protected-
+    ; mode copy. The producer still requires sorted, disjoint firmware records;
+    ; canonical overlap normalization is a separate pending implementation.
+    mov cx, [E820_BUFFER]
+    mov si, E820_BUFFER + 4
+    mov dword [previous_end_low], 0
+    mov dword [previous_end_high], 0
+.validate_source:
+    test cx, cx
+    jz .source_valid
+    mov eax, [si + 8]
+    or eax, [si + 12]
+    jz .fail
+    mov eax, [si]
+    mov edx, [si + 4]
+    add eax, [si + 8]
+    adc edx, [si + 12]
+    jc .fail
+    ; Require monotonically ordered, non-overlapping source descriptors.
+    mov ebx, [si + 4]
+    cmp ebx, [previous_end_high]
+    jb .fail
+    ja .source_ordered
+    mov ebx, [si]
+    cmp ebx, [previous_end_low]
+    jb .fail
+.source_ordered:
+    mov [previous_end_low], eax
+    mov [previous_end_high], edx
+    add si, 24
+    dec cx
+    jmp .validate_source
+.source_valid:
     mov eax, LOAD_BUFFER
     mov edx, LOAD_LIMIT
     call validate_usable_range
@@ -409,51 +442,67 @@ e820_record_overlaps_low_range:
     ret
 
 ; Input: EAX=start, EDX=end (exclusive), both below 4 GiB.
-; Success only when one usable entry covers the full range and no reserved
-; descriptor overlaps any part of it. This is a fail-closed overlap guard;
-; full arbitrary-map normalization remains a separate producer requirement.
+; Success requires complete continuous usable coverage, potentially across
+; adjacent usable descriptors, and rejects every reserved overlap. Source
+; descriptors have already passed the sorted/disjoint preflight above.
 validate_usable_range:
     mov [range_start], eax
     mov [range_end], edx
-    mov byte [range_covered], 0
+    mov eax, [range_start]
+    mov [range_cursor], eax
     mov cx, [E820_BUFFER]
     mov si, E820_BUFFER + 4
-.next:
+.check_reserved:
     test cx, cx
-    jz .finished
+    jz .check_coverage
     call e820_record_usable
-    jnc .usable
-    ; Do not return early after finding a covering usable record: every
-    ; non-usable descriptor must be checked for a conflicting overlap.
+    jnc .reserved_advance
+    ; Scan every non-usable descriptor before accepting any usable coverage.
     call e820_record_overlaps_low_range
     jc .fail
-    jmp .advance
-.usable:
-    ; This boot path uses 32-bit physical addresses; a nonzero base high
-    ; dword cannot cover the requested low-memory range.
-    cmp dword [si + 4], 0
-    jne .advance
-    mov eax, [si]
-    cmp eax, [range_start]
-    ja .advance
-    ; A nonzero length high dword necessarily extends beyond our <4 GiB end.
-    mov edx, [si + 12]
-    test edx, edx
-    jnz .covered
-    mov edx, [si + 8]
-    add edx, [si]
-    jc .covered
-    cmp edx, [range_end]
-    jb .advance
-.covered:
-    mov byte [range_covered], 1
-.advance:
+.reserved_advance:
     add si, 24
     dec cx
-    jmp .next
-.finished:
-    cmp byte [range_covered], 1
-    jne .fail
+    jmp .check_reserved
+
+.check_coverage:
+    mov cx, [E820_BUFFER]
+    mov si, E820_BUFFER + 4
+.coverage_next:
+    test cx, cx
+    jz .coverage_done
+    call e820_record_usable
+    jc .coverage_advance
+    ; A descriptor can extend the current coverage frontier only if it begins
+    ; at or before that frontier. A gap therefore remains an immediate failure.
+    cmp dword [si + 4], 0
+    jne .coverage_advance
+    mov eax, [si]
+    cmp eax, [range_cursor]
+    ja .coverage_advance
+    mov edx, [si + 12]
+    test edx, edx
+    jnz .coverage_complete
+    mov edx, [si + 8]
+    add edx, [si]
+    jc .coverage_complete
+    cmp edx, [range_cursor]
+    jbe .coverage_advance
+    cmp edx, [range_end]
+    jae .coverage_complete
+    mov [range_cursor], edx
+    jmp .coverage_advance
+.coverage_complete:
+    mov eax, [range_end]
+    mov [range_cursor], eax
+.coverage_advance:
+    add si, 24
+    dec cx
+    jmp .coverage_next
+.coverage_done:
+    mov eax, [range_cursor]
+    cmp eax, [range_end]
+    jb .fail
     clc
     ret
 .fail:
@@ -880,6 +929,7 @@ current_lba_low dd 0
 current_lba_high dd 0
 range_start dd 0
 range_end dd 0
+range_cursor dd 0
 range_covered db 0
 e820_input_token dd 0
 e820_returned_size dd 0
