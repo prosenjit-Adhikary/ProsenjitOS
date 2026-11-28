@@ -33,6 +33,12 @@ int main(void)
     const struct e820_normalize_input usable_overlap[] = {
         {0x1000, 0x2000, 1, 1}, {0x2000, 0x2000, 1, 1}
     };
+    const struct e820_normalize_input usable_adjacent[] = {
+        {0x1000, 0x1000, 1, 1}, {0x2000, 0x1000, 1, 1}
+    };
+    const struct e820_normalize_input different_adjacent[] = {
+        {0x1000, 0x1000, 1, 1}, {0x2000, 0x1000, 2, 1}
+    };
     const struct e820_normalize_input reserved_overlap[] = {
         {0x1000, 0x3000, 1, 1}, {0x2000, 0x1000, 2, 1}
     };
@@ -76,6 +82,15 @@ int main(void)
     run(usable_overlap, 2, NULL, 0);
     assert(count == 1);
     expect(0, 0x1000, 0x3000, 1);
+
+    run(usable_adjacent, 2, NULL, 0);
+    assert(count == 1);
+    expect(0, 0x1000, 0x2000, 1);
+
+    run(different_adjacent, 2, NULL, 0);
+    assert(count == 2);
+    expect(0, 0x1000, 0x1000, 1);
+    expect(1, 0x2000, 0x1000, 2);
 
     run(reserved_overlap, 2, NULL, 0);
     assert(count == 3);
