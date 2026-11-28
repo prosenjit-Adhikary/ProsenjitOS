@@ -19,10 +19,44 @@ ORG 0x8000
 %endif
 
 %define E820_BUFFER 0x5000
+%define E820_MAX_ENTRIES 32
+%define E820_ENTRY_SIZE 24
+%define E820_BUFFER_END (E820_BUFFER + 4 + E820_MAX_ENTRIES * E820_ENTRY_SIZE)
+%define E820_PROBE_BUFFER 0x5400
+%define E820_PROBE_END (E820_PROBE_BUFFER + E820_ENTRY_SIZE)
+
+; Future canonical-normalizer workspace is deliberately staged inside the
+; not-yet-published handoff allocation. It is not live in the current producer.
+; Keep it off the real-mode stack and below the stage-2 load address.
+%define E820_BOUNDARY_BUFFER 0x6000
+%define E820_BOUNDARY_CAPACITY 66
+%define E820_BOUNDARY_BYTES (E820_BOUNDARY_CAPACITY * 8)
+%define E820_NORMALIZED_BUFFER (E820_BOUNDARY_BUFFER + E820_BOUNDARY_BYTES)
+%define E820_NORMALIZED_CAPACITY 65
+%define E820_NORMALIZED_ENTRY_SIZE 24
+%define E820_NORMALIZED_BYTES (E820_NORMALIZED_CAPACITY * E820_NORMALIZED_ENTRY_SIZE)
+%define E820_NORMALIZER_SCRATCH_END (E820_NORMALIZED_BUFFER + E820_NORMALIZED_BYTES)
+
 %define BOOT_V1_BUFFER 0x6000
 %define BOOT_V1_SIZE   944
 %define BOOT_V1_END    (BOOT_V1_BUFFER + BOOT_V1_SIZE)
 %define BOOT_V1_MAGIC  0x31534F50
+
+; Assembly-time proof of the currently used collector and proposed scratch
+; extents. The scratch area intentionally aliases the future handoff allocation
+; and must only be used after collect_e820 has returned and before publication.
+%if E820_BUFFER_END > E820_PROBE_BUFFER
+    %error "E820 source buffer overlaps the terminal overflow probe"
+%endif
+%if E820_PROBE_END > E820_BOUNDARY_BUFFER
+    %error "E820 terminal probe overlaps normalizer scratch"
+%endif
+%if E820_NORMALIZER_SCRATCH_END > 0x8000
+    %error "E820 normalizer scratch overlaps stage-2 code/load region"
+%endif
+%if E820_NORMALIZED_BUFFER != (E820_BOUNDARY_BUFFER + E820_BOUNDARY_BYTES)
+    %error "E820 normalizer boundary/output staging layout is inconsistent"
+%endif
 ; BIOS reads use a bounded 32 KiB bounce buffer. Each chunk is copied to
 ; the 1 MiB kernel destination in protected mode before the next BIOS read.
 ; E820 validation covers the entire bounce buffer and the complete destination.
@@ -117,7 +151,7 @@ collect_e820:
     jae .probe_terminal
     jmp .next
 .probe_terminal:
-    mov di, 0x5400
+    mov di, E820_PROBE_BUFFER
     jmp .next
 .carry:
     call e820_terminal_carry_check
@@ -196,7 +230,7 @@ e820_response_selftest:
     push cx
     push di
     push si
-    mov di, 0x5400
+    mov di, E820_PROBE_BUFFER
 
     ; The mandatory 20-byte prefix is the minimum accepted size.
     xor ecx, ecx
