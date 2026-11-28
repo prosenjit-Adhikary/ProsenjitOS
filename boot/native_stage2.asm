@@ -25,9 +25,9 @@ ORG 0x8000
 %define E820_PROBE_BUFFER 0x5400
 %define E820_PROBE_END (E820_PROBE_BUFFER + E820_ENTRY_SIZE)
 
-; Future canonical-normalizer workspace is deliberately staged inside the
-; not-yet-published handoff allocation. It is not live in the current producer.
-; Keep it off the real-mode stack and below the stage-2 load address.
+; Canonical-normalizer workspace is staged inside the handoff allocation
+; before publication. It is used only when no BIOS E820 call is active and
+; remains off the real-mode stack and below the stage-2 load address.
 %define E820_BOUNDARY_BUFFER 0x6000
 %define E820_BOUNDARY_CAPACITY 66
 %define E820_BOUNDARY_BYTES (E820_BOUNDARY_CAPACITY * 8)
@@ -42,9 +42,9 @@ ORG 0x8000
 %define BOOT_V1_END    (BOOT_V1_BUFFER + BOOT_V1_SIZE)
 %define BOOT_V1_MAGIC  0x31534F50
 
-; Assembly-time proof of the currently used collector and proposed scratch
-; extents. The scratch area intentionally aliases the future handoff allocation
-; and must only be used after collect_e820 has returned and before publication.
+; Assembly-time proof of the collector and canonicalizer scratch extents.
+; Scratch intentionally aliases the final handoff allocation and is used only
+; while stage-2 owns that memory, before the final handoff is published.
 %if E820_BUFFER_END > E820_PROBE_BUFFER
     %error "E820 source buffer overlaps the terminal overflow probe"
 %endif
