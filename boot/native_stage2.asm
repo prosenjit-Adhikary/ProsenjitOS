@@ -1114,13 +1114,14 @@ build_boot_v1_info:
     jz .handoff_checked
     cmp dword [si + 16], 2
     jne .next
+    ; The handoff lives below 4 GiB. A descriptor whose base is above
+    ; 4 GiB cannot cover it, regardless of that descriptor's end address.
     mov eax, [si + 4]
     test eax, eax
-    jnz .handoff_candidate
+    jnz .next
     mov eax, [si]
     cmp eax, BOOT_V1_BUFFER
     ja .next
-.handoff_candidate:
     mov eax, [si]
     mov edx, [si + 4]
     add eax, [si + 8]
