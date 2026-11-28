@@ -36,6 +36,12 @@ int main(void)
     const struct e820_normalize_input reserved_overlap[] = {
         {0x1000, 0x3000, 1, 1}, {0x2000, 0x1000, 2, 1}
     };
+    const struct e820_normalize_input reserved_reserved[] = {
+        {0x1000, 0x2000, 2, 1}, {0x1800, 0x2000, 3, 1}
+    };
+    const struct e820_normalize_input duplicate[] = {
+        {0x4000, 0x1000, 1, 1}, {0x4000, 0x1000, 1, 1}
+    };
     const struct e820_normalize_input unknown[] = {
         {0x1000, 0x1000, 99, 1}, {0x3000, 0x1000, 1, 1}
     };
@@ -76,6 +82,14 @@ int main(void)
     expect(0, 0x1000, 0x1000, 1);
     expect(1, 0x2000, 0x1000, 2);
     expect(2, 0x3000, 0x1000, 1);
+
+    run(reserved_reserved, 2, NULL, 0);
+    assert(count == 1);
+    expect(0, 0x1000, 0x3000, 2);
+
+    run(duplicate, 2, NULL, 0);
+    assert(count == 1);
+    expect(0, 0x4000, 0x1000, 1);
 
     run(unknown, 2, NULL, 0);
     assert(count == 2);
