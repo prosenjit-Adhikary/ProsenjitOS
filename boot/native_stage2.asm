@@ -310,8 +310,8 @@ e820_response_selftest:
     mov dword [di + 4], 0
     mov dword [di + 8], 0x100
     mov dword [di + 12], 0
-    mov dword [di + 16], 2
-    mov dword [di + 20], 1
+    mov dword [di + 16], 1
+    mov dword [di + 20], 9
     mov eax, 0x700
     mov edx, 0xA00
     call validate_usable_range
