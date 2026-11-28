@@ -47,6 +47,13 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" \
     -o "$BUILD/boot_protocol_test"
 "$BUILD/boot_protocol_test"
 
+# Exercise the bounded reserved-wins E820 reference normalizer used by C-based
+# boot producers; this does not yet replace the native BIOS assembly producer.
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" \
+    "$ROOT/boot/e820_normalize.c" "$ROOT/tests/e820_normalize_test.c" \
+    -o "$BUILD/e820_normalize_test"
+"$BUILD/e820_normalize_test"
+
 # Exercise the real PMM initializer against a parsed v1 handoff. The host
 # fixture verifies that only usable pages are exposed and all firmware-owned
 # ranges stay unavailable; unused kernel code is discarded at link time.
