@@ -2671,3 +2671,14 @@ and capacity before partition access. This preserves the ATA object's address
 for callbacks for the kernel lifetime; it does not yet enable crash-record
 persistence. See
 `docs/CRASH-RECORD-PERSISTENCE-INTEGRATION-AUDIT.md` for remaining gates.
+
+
+### 2026-11-29 — PR #642 exact-head verification and Phase 1 gate refresh
+
+- Current PR head: `ea1eddc3eeef428985ca3ad4273492490177ac7a`.
+- Exact-head Build/Boot run `46129397871`: PASS. Build, ISO QEMU, native BIOS QEMU, production fatal vector-6 raw ATA write+flush, and second-QEMU-process crash-record recovery all completed successfully.
+- Exact-head Security Architecture run `46129397868`: PASS.
+- Re-read the current thread/process lifecycle source: bounded thread registry validation authenticates registry nodes against the trusted slot table before dereference, rejects cycles/duplicate nodes and duplicate stack physical pages, and is consumed by the aggregate process-reap and spawn-rollback preflights. The wait/reap path performs handle-table, address-space, cross-subsystem stack ownership, and thread-stack preflight before destructive release.
+- No new confirmed safe-to-separate defect was established in this audit slice; no speculative source patch was made.
+- The Phase 1 native process-execution exit gate in `docs/COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md` is evidenced as met on PR #642's branch. PR remains Draft/Open/Unmerged; Phase 2 remains blocked pending explicit owner authorization to integrate.
+- Scope limitations remain single-CPU only; SMP, public application-launcher syscall ABI, dynamic ELF, full userspace microkernel service separation, Windows/Linux compatibility, and physical power-loss durability are not claimed complete.
