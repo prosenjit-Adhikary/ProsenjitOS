@@ -25,6 +25,79 @@ static void expect(size_t i, uint64_t base, uint64_t length, uint32_t type)
     assert(out[i].type == type);
 }
 
+
+static uint32_t random_state = 0x6D2B79F5u;
+
+static uint32_t next_random(void)
+{
+    random_state = random_state * 1664525u + 1013904223u;
+    return random_state;
+}
+
+/* Deterministic adversarial overlap fuzzing against a byte-granularity oracle.
+ * Small integer ranges make every endpoint and overlap directly checkable. */
+static void run_randomized_oracle_tests(void)
+{
+    struct e820_normalize_input input[E820_NORMALIZE_MAX_INPUT];
+    struct e820_normalize_output actual[E820_NORMALIZE_MAX_OUTPUT];
+    size_t iteration;
+
+    for (iteration = 0; iteration < 3000; ++iteration) {
+        const size_t n = 1u + (next_random() % E820_NORMALIZE_MAX_INPUT);
+        size_t i, j, produced = 0;
+        uint64_t previous_end = 0;
+
+        for (i = 0; i < n; ++i) {
+            const uint32_t kind = next_random() % 5u;
+            input[i].base = next_random() % 64u;
+            input[i].length = 1u + (next_random() % 16u);
+            input[i].type = kind == 0u ? 1u :
+                            kind == 1u ? 2u :
+                            kind == 2u ? 3u :
+                            kind == 3u ? 99u : 1u;
+            input[i].attributes = (next_random() & 1u) ? 1u : 9u;
+        }
+
+        assert(e820_normalize_map(input, n, NULL, 0, actual,
+                                  E820_NORMALIZE_MAX_OUTPUT, &produced) == 0);
+        assert(produced <= E820_NORMALIZE_MAX_OUTPUT);
+        for (i = 0; i < produced; ++i) {
+            assert(actual[i].length != 0u);
+            assert(actual[i].type == E820_NORMALIZE_USABLE ||
+                   actual[i].type == E820_NORMALIZE_RESERVED);
+            assert(actual[i].base >= previous_end);
+            if (i != 0u) {
+                assert(actual[i].base != previous_end ||
+                       actual[i].type != actual[i - 1u].type);
+            }
+            previous_end = actual[i].base + actual[i].length;
+            assert(previous_end <= 128u);
+        }
+
+        for (uint64_t address = 0; address < 128u; ++address) {
+            int covered = 0, expected_type = E820_NORMALIZE_USABLE;
+            int actual_type = 0;
+            for (j = 0; j < n; ++j) {
+                if (input[j].base <= address &&
+                    address < input[j].base + input[j].length) {
+                    covered = 1;
+                    if (input[j].type != 1u ||
+                        (input[j].attributes & 8u) != 0u)
+                        expected_type = E820_NORMALIZE_RESERVED;
+                }
+            }
+            for (i = 0; i < produced; ++i) {
+                if (actual[i].base <= address &&
+                    address < actual[i].base + actual[i].length) {
+                    assert(actual_type == 0);
+                    actual_type = (int)actual[i].type;
+                }
+            }
+            assert(actual_type == (covered ? expected_type : 0));
+        }
+    }
+}
+
 int main(void)
 {
     const struct e820_normalize_input unsorted[] = {
@@ -184,6 +257,8 @@ int main(void)
                               NULL, 0, out, E820_NORMALIZE_MAX_OUTPUT,
                               &count) == -1);
     assert(count == 0);
+
+    run_randomized_oracle_tests();
 
     puts("E820 reserved-wins normalization tests passed");
     return 0;
