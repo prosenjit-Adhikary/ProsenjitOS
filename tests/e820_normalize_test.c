@@ -139,6 +139,19 @@ int main(void)
     const struct e820_normalize_input bad_attributes[] = {
         {0x1000, 0x1000, 2, 0}
     };
+    const struct e820_normalize_input top_of_address_space[] = {
+        {UINT64_MAX - 1u, 1u, 1u, 1u}
+    };
+    const struct e820_normalize_input reserved_only[] = {
+        {0x1000, 0x2000, 2, 1}
+    };
+    const struct e820_normalize_range zero_forced[] = {{0x1800, 0}};
+    const struct e820_normalize_range overflow_forced[] = {
+        {UINT64_MAX - 3u, 4u}
+    };
+    const struct e820_normalize_range forced_inside_reserved[] = {
+        {0x1800, 0x800}
+    };
     const struct e820_normalize_range crosses_gap[] = {{0x1800, 0x1800}};
     struct e820_normalize_input max_input[E820_NORMALIZE_MAX_INPUT];
     struct e820_normalize_input fragmented[E820_NORMALIZE_MAX_INPUT];
@@ -209,6 +222,18 @@ int main(void)
     assert(e820_normalize_map(bad_attributes, 1, NULL, 0, out,
                              E820_NORMALIZE_MAX_OUTPUT, &count) == -1);
     assert(count == 0);
+    run(top_of_address_space, 1, NULL, 0);
+    assert(count == 1);
+    expect(0, UINT64_MAX - 1u, 1u, E820_NORMALIZE_USABLE);
+    assert(e820_normalize_map(full, 1, zero_forced, 1, out,
+                             E820_NORMALIZE_MAX_OUTPUT, &count) == -1);
+    assert(count == 0);
+    assert(e820_normalize_map(top_of_address_space, 1, overflow_forced, 1, out,
+                             E820_NORMALIZE_MAX_OUTPUT, &count) == -1);
+    assert(count == 0);
+    run(reserved_only, 1, forced_inside_reserved, 1);
+    assert(count == 1);
+    expect(0, 0x1000, 0x2000, E820_NORMALIZE_RESERVED);
     assert(e820_normalize_map(gap, 2, crosses_gap, 1, out,
                              E820_NORMALIZE_MAX_OUTPUT, &count) == -1);
     assert(count == 0);
