@@ -59,6 +59,7 @@ int main(void)
     struct e820_normalize_input fragmented[E820_NORMALIZE_MAX_INPUT];
     struct e820_normalize_range many_forced[2];
     struct e820_normalize_output tiny[E820_NORMALIZE_MAX_OUTPUT - 1];
+    unsigned char tiny_before[sizeof(tiny)];
     size_t i;
 
     run(unsorted, 2, NULL, 0);
@@ -109,8 +110,11 @@ int main(void)
     assert(e820_normalize_map(gap, 2, crosses_gap, 1, out,
                              E820_NORMALIZE_MAX_OUTPUT, &count) == -1);
     assert(count == 0);
+    memset(tiny, 0x5A, sizeof(tiny));
+    memcpy(tiny_before, tiny, sizeof(tiny));
     assert(e820_normalize_map(full, 1, handoff, 1, tiny, 1, &count) == -2);
     assert(count == 0);
+    assert(memcmp(tiny, tiny_before, sizeof(tiny)) == 0);
 
     /* 31 disjoint reserved firmware ranges plus one forced handoff split
      * produce the exact 65-entry upper bound: 32 reserved + 33 usable. */
@@ -127,10 +131,13 @@ int main(void)
     expect(2, 3, 2, 1);
     expect(63, 95, 1, 2);
     expect(64, 96, 4, 1);
+    memset(tiny, 0xA6, sizeof(tiny));
+    memcpy(tiny_before, tiny, sizeof(tiny));
     assert(e820_normalize_map(fragmented, E820_NORMALIZE_MAX_INPUT,
                               many_forced, 1, tiny,
                               E820_NORMALIZE_MAX_OUTPUT - 1, &count) == -2);
     assert(count == 0);
+    assert(memcmp(tiny, tiny_before, sizeof(tiny)) == 0);
     many_forced[1] = (struct e820_normalize_range){98, 1};
     assert(e820_normalize_map(fragmented, E820_NORMALIZE_MAX_INPUT,
                               many_forced, 2, out,
