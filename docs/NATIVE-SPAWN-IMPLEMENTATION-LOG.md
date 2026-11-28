@@ -802,3 +802,18 @@ Exact-head CI:
 This closes the specific unregistered-spawn rollback **handle-table and address-space preflight rejection/retry coverage gap**. It does not inject arbitrary failures inside destructive commit operations, establish SMP safety, or prove physical power-loss/torn-sector durability. The destructive operations remain designed to be non-failing after their complete read-only preflight under the current single-CPU model.
 
 PR #642 remains OPEN/UNMERGED. Phase 1 integration/closure remains pending; Phase 2 has not started. No merge is authorized without explicit user approval.
+
+
+## 2026-11-29 — authoritative exact-head Phase 1 status refresh
+
+Current PR #642 head after synchronizing the canonical audit and debug log: `aa9bd38135338ff876a765fb54e0bbbdc5ca3400`.
+
+- Build/Boot run [46178931125](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46178931125): **PASS** on this exact head.
+- Security Architecture run [46178931132](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46178931132): **PASS** on this exact head.
+- The Build job completed the warnings-as-errors kernel/artifact build, ISO QEMU, native BIOS QEMU, and production crash-record fatal vector-6 write+flush followed by recovery in a second QEMU process.
+- Its log includes the scheduler-created CPL3 launch, exact argv/envp contents, process wait/reap full-preflight retry regression, CPL3 user-mode/IPC syscall test, and terminal crash-record recovery PASS marker.
+- Re-audited the bounded thread registry, cross-thread stack-page uniqueness, aggregate process rollback preflight, and wait/reap preflight/commit ordering. No new confirmed defect was established in this source slice.
+
+The Phase 1 exit gate defined in `docs/COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md` is evidenced as met on this branch. This is not a claim that the PR is merged or that broader product limitations are complete. The implementation remains single-CPU; SMP, public general-purpose spawn/wait/exit ABI, dynamic ELF, full user-space microkernel service separation, Linux/Windows compatibility, and physical ATA power-loss durability are not claimed.
+
+PR #642 remains Draft/Open/Unmerged. Phase 2 remains blocked until explicit owner authorization to integrate this dependent PR.
