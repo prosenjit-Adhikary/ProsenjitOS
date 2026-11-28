@@ -381,13 +381,16 @@ e820_record_overlaps_low_range:
 validate_usable_range:
     mov [range_start], eax
     mov [range_end], edx
+    mov byte [range_covered], 0
     mov cx, [E820_BUFFER]
     mov si, E820_BUFFER + 4
 .next:
     test cx, cx
-    jz .fail
+    jz .finished
     call e820_record_usable
     jnc .usable
+    ; Do not return early after finding a covering usable record: every
+    ; non-usable descriptor must be checked for a conflicting overlap.
     call e820_record_overlaps_low_range
     jc .fail
     jmp .advance
@@ -402,21 +405,25 @@ validate_usable_range:
     ; A nonzero length high dword necessarily extends beyond our <4 GiB end.
     mov edx, [si + 12]
     test edx, edx
-    jnz .ok
+    jnz .covered
     mov edx, [si + 8]
     add edx, [si]
-    jc .ok
+    jc .covered
     cmp edx, [range_end]
-    jae .ok
+    jb .advance
+.covered:
+    mov byte [range_covered], 1
 .advance:
     add si, 24
     dec cx
     jmp .next
+.finished:
+    cmp byte [range_covered], 1
+    jne .fail
+    clc
+    ret
 .fail:
     stc
-    ret
-.ok:
-    clc
     ret
 
 ; Build a native ProsenjitOS Boot Protocol v1 block at 0x6000.
@@ -833,6 +840,7 @@ current_lba_low dd 0
 current_lba_high dd 0
 range_start dd 0
 range_end dd 0
+range_covered db 0
 e820_input_token dd 0
 e820_returned_size dd 0
 handoff_covered db 0
