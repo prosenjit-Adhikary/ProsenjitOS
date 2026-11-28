@@ -97,3 +97,19 @@ At that exact implementation checkpoint:
 The temporary startup handoff-publication self-test was removed before this tested head; it must not be described as part of the current implementation. The current regression coverage remains the response/attribute checks, reserved-overlap validation path, and the host-side 4096-entry PMM test.
 
 This document-only checkpoint was refreshed in commit `c681c96f6b719f93fd6f9c4ec0f2c1a7019eae99`; its exact-head CI must still be checked. PR #653 remains draft and unmerged. Canonical sorted/disjoint reserved-wins normalization and the 65-entry producer expansion are not implemented. The existing loader still rejects unsorted/overlapping source maps and still requires one usable descriptor to cover each complete low-memory load range. The next implementation must preserve the reserved-overlap guard and must not raise the producer capacity independently of the normalizer, checked handoff sizing, and 65/66-entry/no-partial-publication tests.
+
+## C reference normalizer checkpoint
+
+A bounded C reference implementation now exists in `boot/e820_normalize.c`, with its interface in `include/boot/e820_normalize.h`. The main build script compiles and runs `tests/e820_normalize_test.c`.
+
+Implemented behavior:
+- Accepts at most 32 source records and one forced-reserved interval (the loader-owned handoff).
+- Validates nonzero lengths, checked 64-bit exclusive ends, and E820 extended-attribute bits.
+- Sorts a fixed 66-boundary array and classifies each elementary interval.
+- Emits only covered intervals; gaps remain absent.
+- Uses reserved-wins classification for overlaps and forced reservations.
+- Coalesces adjacent intervals of the same type.
+- Caps output at 65 records; on error the reported output count remains zero.
+- Regression cases cover unsorted input, adjacent usable coalescing, usable/reserved overlap, unknown types, AddressRangeErrorLog, gaps, handoff splitting, zero length, 64-bit overflow, 32-entry input, exact 65-entry output, insufficient output capacity, and excess forced-reservation input.
+
+**Important integration boundary:** this is currently a host-tested C reference for C-based boot producers and future Multiboot2/UEFI adapters. The native BIOS stage-2 producer is still assembly and still requires sorted, non-overlapping firmware records; it does not yet call this C normalizer. Therefore native BIOS canonical normalization and its boot-time integration remain incomplete. The reference test must pass in exact-head Build/Boot CI before this checkpoint is considered validated.
