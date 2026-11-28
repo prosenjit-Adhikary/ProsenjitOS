@@ -40,7 +40,7 @@ int e820_normalize_map(const struct e820_normalize_input *input,
 {
     uint64_t boundaries[E820_BOUNDARY_CAPACITY];
     uint64_t ends[E820_NORMALIZE_MAX_INPUT];
-    uint64_t forced_ends[E820_NORMALIZE_MAX_OUTPUT];
+    uint64_t forced_ends[E820_NORMALIZE_MAX_FORCED_RESERVED];
     size_t boundary_count = 0, i, j, produced = 0;
     uint64_t cursor, next;
 
