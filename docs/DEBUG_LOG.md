@@ -2,6 +2,7 @@
 
 - Revalidated current `main` at `495291ecf1f2eda34d507e1c8ed09af641e9bb86` and re-fetched the native object, process, IPC, VFS, thread, and compatibility architecture sources.
 - Confirmed that mainline native object references are ordinary non-atomic counters with no type-specific finalizer; handle lookup validates table state but does not return a pinned stable object reference for the full operation lifetime.
+- Compared the unmerged #642 and #651 object implementations: #642 adds mapped supervisor-writable pointer validation and close-all preflight, and wraps public operations in local interrupt exclusion; its own comment explicitly says this is not an SMP lock. #651 adds a handle-table self-test/preflight path but does not provide the same complete mapped-pointer validation path. Neither branch adds a stable lookup-acquire API or a type-specific finalizer.
 - Confirmed that the VFS file operation gate serializes operations on a live object but is explicitly not a storage-lifetime reference count. Existing mount/vnode lifetime controls must remain intact.
 - Confirmed the compatibility master guide requires separate per-process Windows HANDLE and Linux FD tables over a shared native object lifecycle; do not alias guest numeric values to native handles or pointers.
 - Phase 1 gate remains blocked: PR #642 is open/Draft and unmerged; its exact-head Build/boot-test and Security architecture runs passed, but independent review is pending. PR #651 overlaps native object files and requires reconciliation.
