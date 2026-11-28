@@ -1,7 +1,7 @@
 # Native BIOS E820 normalization design
 
 Date: 2026-11-28  
-Status: design checkpoint; implementation not yet started.
+Status: design checkpoint; E820 response hardening is implemented, but canonical normalization is not yet implemented.
 
 ## Scope
 
@@ -51,19 +51,23 @@ Normalization cannot be deferred until after the kernel has already been read in
 6. Build the v1 handoff from the same canonical map, subtracting/reserving the handoff block and all live loader-owned objects.
 7. Publish the handoff only after all capacity, arithmetic, coverage, and ownership checks pass.
 
-The current validate_usable_range checks whether one type-1 record covers the requested range. It must be replaced or made to consume the canonical reserved-wins view; merely adding a second overlap scan after a successful single-record match is insufficient unless all arithmetic and full-coverage conditions are proven.
+The current hardened validate_usable_range scans every descriptor and rejects any non-usable overlap before returning success, but it still requires one type-1 record to cover the complete requested range. It therefore closes the reserved-overlap early-return defect but does not yet accept complete coverage formed by multiple adjacent usable records. The normalizer must provide a canonical reserved-wins view for both load-range validation and handoff production.
 
 ## ABI and memory-capacity audit required before implementation
 
-The current stage-2 output allocation reserves room for 34 map records (32 source records plus a two-record handoff split). The kernel v1 parser and PMM adapter also enforce bounded counts and allocation sizes. Before raising the output limit, audit and update together:
+The first source-level ABI capacity audit found that the kernel consumer already has substantially more headroom than the current BIOS producer:
 
-- BOOT_V1_SIZE, header total-size fields, map count and map byte-length calculations.
-- The kernel v1 parser's maximum record count, offset/length overflow checks, and fixed allocation-size assumptions.
-- PMM candidate-map/temporary-storage bounds and any BSS or stack budget.
-- Tests and fixtures that assume 34 records or 16-MiB maximum handoff size.
-- Every producer/consumer of the v1 ABI, including the future GRUB Multiboot2 adapter and UEFI producer contract.
+- `include/abi/boot.h` defines `PROSENJIT_BOOT_V1_MAX_SIZE` as 16 MiB and `PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES` as 4096.
+- `kernel/boot_protocol.c` validates the mmap count before walking it, calculates `count * entry_size` in 64 bits, checks the result against `UINT32_MAX`, and validates the region against `total_size`. The overall block is bounded by the 16-MiB limit.
+- `kernel/memory.c::physical_memory_init_from_boot_v1` independently enforces the 4096-entry cap and validates the complete borrowed map before mutating allocator state. It iterates the caller-owned map directly; this path does not allocate a second map-sized temporary array or a count-sized stack object. PMM currently manages only its existing 1-GiB bootstrap window.
+- `tests/boot_protocol_test.c` allocates and accepts exactly 4096 mmap entries and rejects 4097. `tests/boot_v1_pmm_test.c` exercises PMM with a seven-entry map; it does not currently stress the 4096-entry PMM loop.
+- The BIOS producer is the narrow bound: `BOOT_V1_SIZE=944` is exactly 128 bytes plus 34 24-byte entries, and `.emit_map_entry` caps output at 34. The source collector is capped at 32 records. A 65-entry canonical output requires 1688 bytes (128 + 65*24), well below the parser's 16-MiB maximum and 4096-entry cap.
 
-Do not increase the producer capacity in isolation. Prefer a shared documented ABI maximum and checked calculations at both producer and consumer boundaries.
+Preliminary low-memory placement arithmetic also leaves room for that 65-entry block: `BOOT_V1_BUFFER=0x6000`, so a 1688-byte allocation ends at `0x6698`; the E820 collector/scratch area is based at `0x5000`, and stage-2 code is based at `0x8000`. This arithmetic is not a substitute for explicit producer bounds and runtime regression tests.
+
+Before raising the producer limit, implement the size/count as named constants, derive the allocation size with checked arithmetic, and add tests for exactly 65 output records, capacity exhaustion at 66, and no partial handoff publication. Extend the PMM test to cover a large sorted map (including its maximum accepted count) without changing the existing 1-GiB management policy. Audit the future GRUB Multiboot2 adapter and UEFI producer against the same documented ABI limits.
+
+Do not increase the producer capacity in isolation. Keep one shared documented ABI maximum and checked calculations at both producer and consumer boundaries.
 
 ## Required regression matrix
 
@@ -83,6 +87,8 @@ Do not increase the producer capacity in isolation. Prefer a shared documented A
 
 ## Current verified state
 
-PR #653 exact head 06f025940327e85df008721514cbe7a7f3e322b0 passed the selected Build/Boot workflow, including kernel/required boot-artifact build and native BIOS QEMU boot test, and passed Security Architecture. The QEMU native BIOS step and overall Build/Boot run both concluded success. This validates the current E820 response/attribute hardening; it does not implement or validate the normalization design above.
+PR #653 head `86818884bc1926902555b9742ed9073cf0d8a997` exposed a regression in the new reserved-overlap self-test: `validate_usable_range` returned immediately on the first covering usable record and did not inspect later descriptors. The native BIOS trace stopped at `123A`, before the stage-2 `B` marker. The fix now scans the complete E820 descriptor list, records whether a usable descriptor fully covers the requested range, and only succeeds after all non-usable descriptors have been checked for overlap.
 
-PR #653 remains draft and unmerged. The normalization algorithm, expanded ABI capacity audit, and its regression matrix are future work and must be implemented as a separate reviewed checkpoint.
+Exact fixed head: `3888c3499a698483b5ac5b531692cf192698439c`. Build/Boot run [46158174691](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46158174691) passed the kernel/required boot-artifact build and native BIOS QEMU boot step. Security Architecture run [46158174713](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46158174713) passed. Conditional ISO, desktop, and other path-excluded checks were skipped, not passed.
+
+PR #653 remains draft and unmerged. Canonical normalization and the 65-entry producer expansion are not implemented; this document records the capacity audit and next regression requirements only.
