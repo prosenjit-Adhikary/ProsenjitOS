@@ -71,12 +71,13 @@ The current assembly constants and collector establish these exact extents:
 
 - E820 count plus 32 complete 24-byte records: `0x5000..0x5304` (exclusive end).
 - The existing terminal 33rd-record probe uses `DI=0x5400` and may write one 24-byte slot, `0x5400..0x5418`; this must remain isolated from any normalizer workspace.
-- A 66-element array of 64-bit boundaries occupies 528 bytes. The terminal-probe slot at `0x5400..0x5418` is live only during collection; it must not be used until `collect_e820` has returned.
-- A safer candidate is to stage all normalizer data inside the future handoff allocation, before its final contents are published. Reserve `0x6000..0x6210` (528 bytes) for boundaries and `0x6210..0x6828` (1560 bytes) for up to 65 canonical 24-byte records. The combined temporary extent is 2088 bytes.
-- After successful normalization, compact the staged records from `0x6210` down to the final mmap location `0x6080`. Because destination is lower than source, copy records in ascending order. Only after compaction and all handoff checks should the final header and magic be written. On any failure, magic remains unpublished.
-- The final 65-entry handoff extent is `0x6000..0x6698`; the temporary staging extent ends at `0x6828), still below stage-2 code at `0x8000). This avoids allocating the 528-byte array on the real-mode stack and avoids colliding with the collector's 33rd-record probe.
+- A 66-element array of 64-bit boundaries occupies 528 bytes at `0x6000..0x6210`.
+- The terminal-probe slot at `0x5400..0x5418` is live only during collection. The alternate 65-record output bank is placed at `0x5420..0x5A38` (1560 bytes), after the probe and before the boundary array.
+- The primary 65-record output bank is staged at `0x6210..0x6828`, inside the future handoff allocation. The two output banks allow the normalizer to write only to the inactive bank. On success, the active pointer switches to that bank; on failure, the previously active pointer, count, and records remain unchanged.
+- After successful normalization, `build_boot_v1_info` compacts whichever bank is active into the final mmap location `0x6080`. The primary bank overlaps the destination, but destination is lower than source, so ascending copy is safe; the alternate bank is entirely outside the handoff allocation.
+- The final 65-entry handoff extent is `0x6000..0x6698`. Both output banks, the boundary array, and the terminal probe remain below stage-2 code at `0x8000`. This avoids allocating the 528-byte boundary array on the real-mode stack.
 
-This is now the implemented placement. Assembly-time assertions cover the calculated endpoints and ensure the workspace remains below stage-2 code. The normalized records are copied forward from the higher staging address to the lower final handoff address, so overlap is safe. The real-mode stack starts at `SS:SP=0000:7C00`; keep normalizer scratch off-stack because BIOS/interrupt stack depth is not a reliable fixed bound.
+This is now the implemented placement. Assembly-time assertions cover both output-bank endpoints, the probe separation, the boundary workspace, and the stage-2 load boundary. The real-mode stack starts at `SS:SP=0000:7C00`; keep normalizer scratch off-stack because BIOS/interrupt stack depth is not a reliable fixed bound.
 
 The producer limit is now 65 records. The native assembly startup fixture constructs 32 input records plus the two forced handoff endpoints (66 unique boundaries), verifies all 65 normalized outputs including the final record, and checks the complete 65-entry handoff compaction. The negative high-address handoff test verifies that failed coverage leaves the handoff magic unpublished. Extend the PMM test to cover a large sorted map (including its maximum accepted count) without changing the existing 1-GiB management policy. Audit the future GRUB Multiboot2 adapter and UEFI producer against the same documented ABI limits.
 
@@ -156,3 +157,15 @@ Exact-head GitHub Actions evidence:
 - Security Architecture workflow run [46177029037](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46177029037): **PASS**.
 
 The PR remains open, Draft, and unmerged. The C normalizer remains a separate reference implementation for C-based producers; native BIOS normalization is performed by the bounded real-mode assembly implementation.
+
+
+## Active-map failure atomicity follow-up (2026-11-29)
+
+A source audit found that retaining `active_map_ptr` and `active_map_count` was not sufficient to preserve the active map: a subsequent normalization attempt could overwrite the same output storage before failing. The BIOS assembly normalizer now alternates between two bounded 65-entry output banks:
+
+- Alternate bank: `0x5420..0x5A38`, after the terminal overflow-probe slot and before the boundary array.
+- Primary bank: `0x6210..0x6828`, inside the future handoff allocation.
+- The normalizer selects the bank that is not currently active and publishes its pointer/count only after the complete sweep succeeds.
+- Startup regression now checks the active record contents (not only pointer/count) after zero-length, 64-bit overflow, and late forced-handoff-gap failures.
+
+Both bank ranges are covered by assembly-time non-overlap assertions. Exact-head Build/Boot and Security Architecture checks are required for this follow-up before it is considered validated.
