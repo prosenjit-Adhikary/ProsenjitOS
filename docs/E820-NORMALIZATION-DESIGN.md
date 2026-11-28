@@ -113,12 +113,13 @@ This document-only checkpoint was refreshed in commit `c681c96f6b719f93fd6f9c4ec
 
 ## Latest exact-head verification (2026-11-28)
 
-The current PR #653 implementation head is `b7842d51ef0088ad95ca5ec17c49ee19246c84e2`.
+The current PR #653 test head is `e583031da73b66be5b8eb57ff0d7146c9119e632`.
 
 Exact-head GitHub Actions evidence:
-- Build/Boot workflow run [46172393925](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46172393925): **PASS**. The selected build job completed the kernel/boot-artifact build and both ISO/native BIOS QEMU boot-test steps successfully.
-- Security Architecture workflow run [46172393835](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46172393835): **PASS**.
-- Path-excluded conditional checks were skipped; they are not represented as passing.
+- Build/Boot workflow run [46172831830](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46172831830): **PASS**, including kernel/boot-artifact build, ISO QEMU boot, and native BIOS QEMU boot.
+- Security Architecture workflow run [46172831807](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46172831807): **PASS**.
+
+The test follow-up adds a late-failure regression: when a forced reservation crosses an uncovered firmware-map gap after earlier intervals have been staged, the function must return failure with `output_count=0` and leave the caller's output buffer byte-for-byte unchanged.
 
 This verification does not change the integration boundary below: native BIOS stage-2 still uses its assembly source-map preflight and has not yet been connected to the C reference normalizer. Firmware input must still be sorted and non-overlapping. The 65-entry canonical BIOS producer and its runtime regression matrix remain pending. PR #653 remains open, Draft, and unmerged.
 
