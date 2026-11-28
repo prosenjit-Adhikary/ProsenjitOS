@@ -234,9 +234,18 @@ int main(void)
     run(reserved_only, 1, forced_inside_reserved, 1);
     assert(count == 1);
     expect(0, 0x1000, 0x2000, E820_NORMALIZE_RESERVED);
-    assert(e820_normalize_map(gap, 2, crosses_gap, 1, out,
-                             E820_NORMALIZE_MAX_OUTPUT, &count) == -1);
-    assert(count == 0);
+    /* A forced reservation crossing an uncovered gap fails after the
+     * sweep has already staged earlier intervals. The caller's output must
+     * remain byte-for-byte unchanged on this late failure as well. */
+    memset(out, 0x3C, sizeof(out));
+    {
+        unsigned char out_before[sizeof(out)];
+        memcpy(out_before, out, sizeof(out));
+        assert(e820_normalize_map(gap, 2, crosses_gap, 1, out,
+                                  E820_NORMALIZE_MAX_OUTPUT, &count) == -1);
+        assert(count == 0);
+        assert(memcmp(out, out_before, sizeof(out)) == 0);
+    }
     memset(tiny, 0x5A, sizeof(tiny));
     memcpy(tiny_before, tiny, sizeof(tiny));
     assert(e820_normalize_map(full, 1, handoff, 1, tiny, 1, &count) == -2);
