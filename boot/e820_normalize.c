@@ -2,7 +2,7 @@
 
 #include <limits.h>
 
-#define E820_BOUNDARY_CAPACITY (2u * E820_NORMALIZE_MAX_INPUT + 2u * E820_NORMALIZE_MAX_OUTPUT)
+#define E820_BOUNDARY_CAPACITY (2u * E820_NORMALIZE_MAX_INPUT + 2u * E820_NORMALIZE_MAX_FORCED_RESERVED)
 
 static int add_boundary(uint64_t *boundaries, size_t *count, size_t capacity,
                         uint64_t value)
@@ -50,7 +50,7 @@ int e820_normalize_map(const struct e820_normalize_input *input,
     if (input == NULL || output == NULL || input_count == 0 ||
         input_count > E820_NORMALIZE_MAX_INPUT ||
         (forced_reserved_count != 0 && forced_reserved == NULL) ||
-        forced_reserved_count > E820_NORMALIZE_MAX_OUTPUT)
+        forced_reserved_count > E820_NORMALIZE_MAX_FORCED_RESERVED)
         return -1;
 
     for (i = 0; i < input_count; ++i) {
