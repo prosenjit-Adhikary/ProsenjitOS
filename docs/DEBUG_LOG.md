@@ -1,3 +1,13 @@
+## 2026-11-28 — Phase 2 native object-lifecycle audit checkpoint
+
+- Revalidated current `main` at `495291ecf1f2eda34d507e1c8ed09af641e9bb86` and re-fetched the native object, process, IPC, VFS, thread, and compatibility architecture sources.
+- Confirmed that mainline native object references are ordinary non-atomic counters with no type-specific finalizer; handle lookup validates table state but does not return a pinned stable object reference for the full operation lifetime.
+- Confirmed that the VFS file operation gate serializes operations on a live object but is explicitly not a storage-lifetime reference count. Existing mount/vnode lifetime controls must remain intact.
+- Confirmed the compatibility master guide requires separate per-process Windows HANDLE and Linux FD tables over a shared native object lifecycle; do not alias guest numeric values to native handles or pointers.
+- Phase 1 gate remains blocked: PR #642 is open/Draft and unmerged; its exact-head Build/boot-test and Security architecture runs passed, but independent review is pending. PR #651 overlaps native object files and requires reconciliation.
+- Documentation-only audit checkpoint. No kernel source, public API, ABI, or tests changed. No local build, QEMU, host, race, or hardware test was run.
+- Next: finish Phase 1 PR review/reconciliation, then implement stable native object reference acquisition and atomic handle lookup/acquire as the first Phase 2 code batch.
+
 ## 2026-11-14 — Unified OS architecture guide added to documentation handoff
 
 - Added `docs/UNIFIED-OS-ARCHITECTURE.md` as a visual guide to the approved target architecture, with a Mermaid diagram and separate Native, Linux/POSIX, Windows, native-service, microkernel, driver/device, platform, and hardware layers.
