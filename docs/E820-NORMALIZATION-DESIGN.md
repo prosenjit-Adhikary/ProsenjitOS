@@ -78,7 +78,7 @@ The current assembly constants and collector establish these exact extents:
 
 This is now the implemented placement. Assembly-time assertions cover the calculated endpoints and ensure the workspace remains below stage-2 code. The normalized records are copied forward from the higher staging address to the lower final handoff address, so overlap is safe. The real-mode stack starts at `SS:SP=0000:7C00`; keep normalizer scratch off-stack because BIOS/interrupt stack depth is not a reliable fixed bound.
 
-The producer limit is now 65 records. Remaining regression work includes exact 65-record and 66-boundary/capacity edge fixtures in the native assembly path, plus complete no-partial-publication checks. Extend the PMM test to cover a large sorted map (including its maximum accepted count) without changing the existing 1-GiB management policy. Audit the future GRUB Multiboot2 adapter and UEFI producer against the same documented ABI limits.
+The producer limit is now 65 records. The native assembly startup fixture constructs 32 input records plus the two forced handoff endpoints (66 unique boundaries), verifies all 65 normalized outputs including the final record, and checks the complete 65-entry handoff compaction. The negative high-address handoff test verifies that failed coverage leaves the handoff magic unpublished. Extend the PMM test to cover a large sorted map (including its maximum accepted count) without changing the existing 1-GiB management policy. Audit the future GRUB Multiboot2 adapter and UEFI producer against the same documented ABI limits.
 
 Do not increase the producer capacity in isolation. Keep one shared documented ABI maximum and checked calculations at both producer and consumer boundaries.
 
@@ -145,3 +145,14 @@ Implemented behavior:
 Commit `2beb569baec8116cb56e5a289dbf77cb2ba9ffa5` introduced the first native BIOS assembly canonicalizer. Commit `62736dbd90a4fc65b38d924ca302f6e2af9121ed` fixed the startup self-test's active source-map count selection. Commit `56239d33839ee57349bdae4b548b801ffa20d43c` added an assembly fixture covering unsorted descriptors, usable/reserved overlap, coalescing, gaps, unknown types, AddressRangeErrorLog, and forced handoff splitting. Commits `7dda908842c6e4137161cda1f9cb2b72b41405dd` and `ebcc93207506ce5dc4648eb3b7ff5386a3f5bbae` hardened handoff coverage so a descriptor based above 4 GiB cannot be mistaken for coverage of the low-memory handoff block, and added a negative no-magic-publication regression.
 
 The current exact-head CI is being run against `ebcc93207506ce5dc4648eb3b7ff5386a3f5bbae`. Do not mark this checkpoint complete until Build/Boot and Security Architecture finish successfully on that exact head. The preceding commit `62736dbd90a4fc65b38d924ca302f6e2af9121ed` passed assembly/build, ISO QEMU, and native BIOS QEMU; the subsequent commits add assembly normalization fixtures and handoff coverage hardening and therefore require their own exact-head evidence.
+
+
+## Latest exact-head verification (2026-11-29)
+
+Implementation/test head `0f46b44edc160313e762a0fd277d3268abc68478` adds the maximum-size native assembly fixture: 32 source descriptors produce exactly 66 unique endpoints and 65 normalized records; the test checks the first and last records, publishes the full 1688-byte handoff, and verifies the final record after overlapping compaction. The same startup self-test also checks that a descriptor based above 4 GiB cannot falsely satisfy low-memory handoff coverage and that failure leaves the handoff magic zero.
+
+Exact-head GitHub Actions evidence:
+- Build/Boot workflow run [46177029026](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46177029026): **PASS**, including kernel/boot-artifact build, ISO QEMU boot, and native BIOS QEMU boot.
+- Security Architecture workflow run [46177029037](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46177029037): **PASS**.
+
+The PR remains open, Draft, and unmerged. The C normalizer remains a separate reference implementation for C-based producers; native BIOS normalization is performed by the bounded real-mode assembly implementation.
