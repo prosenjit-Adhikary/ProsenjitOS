@@ -46,6 +46,10 @@ start:
     ; before trusting firmware-provided E820 records.
     call e820_response_selftest
     jc fatal
+    ; A deliberately malformed source map must fail without publishing
+    ; a Boot Protocol v1 magic value. The real firmware map is collected next.
+    call e820_handoff_publish_selftest
+    jc fatal
 
     ; Gather the firmware E820 memory map before entering protected mode.
     call collect_e820
@@ -331,6 +335,41 @@ e820_response_selftest:
     pop di
     pop cx
     pop bp
+    pop ax
+    ret
+
+; Regression: malformed/out-of-order E820 input must not publish a
+; consumable Boot Protocol v1 block. This runs before the real map is collected.
+e820_handoff_publish_selftest:
+    push ax
+    push di
+    mov word [E820_BUFFER], 2
+    mov di, E820_BUFFER + 4
+    ; First descriptor is a valid reserved range at 2 MiB.
+    mov dword [di + 0], 0x00200000
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0x1000
+    mov dword [di + 12], 0
+    mov dword [di + 16], 2
+    mov dword [di + 20], 1
+    add di, 24
+    ; Second descriptor is valid but out of order, forcing producer failure.
+    mov dword [di + 0], 0x00100000
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0x1000
+    mov dword [di + 12], 0
+    mov dword [di + 16], 1
+    mov dword [di + 20], 1
+    call build_boot_v1_info
+    jnc .fail
+    cmp dword [BOOT_V1_BUFFER], 0
+    jne .fail
+    clc
+    jmp .return
+.fail:
+    stc
+.return:
+    pop di
     pop ax
     ret
 
