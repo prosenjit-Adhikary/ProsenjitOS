@@ -81,6 +81,9 @@ start:
     call e820_response_selftest
     jc fatal
     DEBUG_CHAR 'S'
+    call e820_normalize_selftest
+    jc fatal
+    DEBUG_CHAR 'T'
 
     ; Gather the firmware E820 memory map before entering protected mode.
     call collect_e820
@@ -616,6 +619,153 @@ validate_usable_range:
 ; Input: E820_BUFFER source records (max 32). Output is staged at
 ; E820_NORMALIZED_BUFFER and becomes active only after complete success.
 ; 66 64-bit boundaries cover 64 source endpoints plus handoff endpoints.
+
+; Exercise the real assembly canonicalizer with an unsorted overlapping map.
+; The fixture covers reserved-wins, gaps, unknown types, AddressRangeErrorLog,
+; handoff splitting, and adjacent-output coalescing. collect_e820 overwrites
+; this synthetic source map before the real firmware map is normalized.
+e820_normalize_selftest:
+    push ax
+    push bx
+    push cx
+    push dx
+    push di
+    push si
+    mov word [E820_BUFFER], 6
+    mov di, E820_BUFFER + 4
+
+    ; Unsorted usable range: [0x3000,0x5000).
+    mov dword [di + 0], 0x3000
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0x2000
+    mov dword [di + 12], 0
+    mov dword [di + 16], 1
+    mov dword [di + 20], 1
+    add di, E820_ENTRY_SIZE
+
+    ; Usable range [0x1000,0x4000), overlapping the reserved record below.
+    mov dword [di + 0], 0x1000
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0x3000
+    mov dword [di + 12], 0
+    mov dword [di + 16], 1
+    mov dword [di + 20], 1
+    add di, E820_ENTRY_SIZE
+
+    ; Reserved overlap [0x2000,0x3000) wins over usable memory.
+    mov dword [di + 0], 0x2000
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0x1000
+    mov dword [di + 12], 0
+    mov dword [di + 16], 2
+    mov dword [di + 20], 1
+    add di, E820_ENTRY_SIZE
+
+    ; Firmware says usable across the handoff. Normalizer must split it and
+    ; mark [BOOT_V1_BUFFER, BOOT_V1_END) reserved.
+    mov dword [di + 0], 0x6000
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0x1000
+    mov dword [di + 12], 0
+    mov dword [di + 16], 1
+    mov dword [di + 20], 1
+    add di, E820_ENTRY_SIZE
+
+    ; Unknown type is reserved.
+    mov dword [di + 0], 0x8000
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0x1000
+    mov dword [di + 12], 0
+    mov dword [di + 16], 99
+    mov dword [di + 20], 1
+    add di, E820_ENTRY_SIZE
+
+    ; AddressRangeErrorLog makes this type-1 range reserved; it must coalesce
+    ; with the adjacent unknown-type reserved interval above.
+    mov dword [di + 0], 0x9000
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0x1000
+    mov dword [di + 12], 0
+    mov dword [di + 16], 1
+    mov dword [di + 20], 9
+
+    call normalize_e820_map
+    jc .fail
+    cmp word [active_map_count], 6
+    jne .fail
+    mov si, E820_NORMALIZED_BUFFER
+
+    ; [0x1000,0x2000) usable.
+    cmp dword [si + 0], 0x1000
+    jne .fail
+    cmp dword [si + 8], 0x1000
+    jne .fail
+    cmp dword [si + 16], 1
+    jne .fail
+    add si, E820_NORMALIZED_ENTRY_SIZE
+
+    ; [0x2000,0x3000) reserved-wins.
+    cmp dword [si + 0], 0x2000
+    jne .fail
+    cmp dword [si + 8], 0x1000
+    jne .fail
+    cmp dword [si + 16], 2
+    jne .fail
+    add si, E820_NORMALIZED_ENTRY_SIZE
+
+    ; Adjacent usable source descriptors coalesce into [0x3000,0x5000).
+    cmp dword [si + 0], 0x3000
+    jne .fail
+    cmp dword [si + 8], 0x2000
+    jne .fail
+    cmp dword [si + 16], 1
+    jne .fail
+    add si, E820_NORMALIZED_ENTRY_SIZE
+
+    ; Handoff reservation is exact and split from the usable source range.
+    cmp dword [si + 0], BOOT_V1_BUFFER
+    jne .fail
+    cmp dword [si + 8], BOOT_V1_SIZE
+    jne .fail
+    cmp dword [si + 16], 2
+    jne .fail
+    add si, E820_NORMALIZED_ENTRY_SIZE
+
+    cmp dword [si + 0], BOOT_V1_END
+    jne .fail
+    cmp dword [si + 8], 0x968
+    jne .fail
+    cmp dword [si + 16], 1
+    jne .fail
+    add si, E820_NORMALIZED_ENTRY_SIZE
+
+    ; The 0x5000..0x6000 gap is absent; adjacent reserved classifications
+    ; at 0x8000 and 0x9000 are coalesced into one interval.
+    cmp dword [si + 0], 0x8000
+    jne .fail
+    cmp dword [si + 8], 0x2000
+    jne .fail
+    cmp dword [si + 16], 2
+    jne .fail
+
+    pop si
+    pop di
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    clc
+    ret
+.fail:
+    pop si
+    pop di
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    stc
+    ret
+
 normalize_e820_map:
     pushad
     mov word [norm_boundary_count], 0
