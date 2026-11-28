@@ -824,6 +824,57 @@ e820_normalize_selftest:
     cmp dword [BOOT_V1_BUFFER], 0
     jne .fail
 
+    ; The canonicalizer itself must reject malformed source descriptors and
+    ; a firmware map that does not cover the forced handoff reservation. A
+    ; failed normalization must not replace the previously active map.
+    mov word [E820_BUFFER], 1
+    mov di, E820_BUFFER + 4
+    mov dword [di + 0], 0x1000
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0
+    mov dword [di + 12], 0
+    mov dword [di + 16], 1
+    mov dword [di + 20], 1
+    call normalize_e820_map
+    jnc .fail
+    cmp word [norm_output_count], 0
+    jne .fail
+    cmp word [active_map_ptr], E820_NORMALIZED_BUFFER
+    jne .fail
+    cmp word [active_map_count], 1
+    jne .fail
+
+    ; Reject a 64-bit exclusive-end wrap without publishing staged output.
+    mov dword [di + 0], 0xFFFFFFFF
+    mov dword [di + 4], 0xFFFFFFFF
+    mov dword [di + 8], 1
+    mov dword [di + 12], 0
+    call normalize_e820_map
+    jnc .fail
+    cmp word [norm_output_count], 0
+    jne .fail
+    cmp word [active_map_ptr], E820_NORMALIZED_BUFFER
+    jne .fail
+    cmp word [active_map_count], 1
+    jne .fail
+
+    ; A valid descriptor elsewhere cannot conceal a gap in the mandatory
+    ; low-memory handoff allocation.
+    mov dword [di + 0], 0x7000
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0x1000
+    mov dword [di + 12], 0
+    mov dword [di + 16], 1
+    mov dword [di + 20], 1
+    call normalize_e820_map
+    jnc .fail
+    cmp word [norm_output_count], 0
+    jne .fail
+    cmp word [active_map_ptr], E820_NORMALIZED_BUFFER
+    jne .fail
+    cmp word [active_map_count], 1
+    jne .fail
+
     pop si
     pop di
     pop dx
