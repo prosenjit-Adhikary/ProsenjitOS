@@ -18,13 +18,16 @@ static int add_boundary(uint64_t *boundaries, size_t *count, size_t capacity,
     return 0;
 }
 
+static int valid_attributes(uint32_t attributes)
+{
+    return (attributes & 1u) != 0u &&
+           (attributes & 6u) == 0u &&
+           (attributes & 0xfffffff0u) == 0u;
+}
+
 static uint32_t classify_input(const struct e820_normalize_input *entry)
 {
-    if (entry->type != E820_NORMALIZE_USABLE)
-        return E820_NORMALIZE_RESERVED;
-    if ((entry->attributes & 1u) == 0u ||
-        (entry->attributes & 6u) != 0u ||
-        (entry->attributes & 0xfffffff0u) != 0u ||
+    if (entry->type != E820_NORMALIZE_USABLE ||
         (entry->attributes & 8u) != 0u)
         return E820_NORMALIZE_RESERVED;
     return E820_NORMALIZE_USABLE;
@@ -55,7 +58,8 @@ int e820_normalize_map(const struct e820_normalize_input *input,
 
     for (i = 0; i < input_count; ++i) {
         if (input[i].length == 0 ||
-            UINT64_MAX - input[i].base < input[i].length)
+            UINT64_MAX - input[i].base < input[i].length ||
+            !valid_attributes(input[i].attributes))
             return -1;
         ends[i] = input[i].base + input[i].length;
         if (add_boundary(boundaries, &boundary_count, E820_BOUNDARY_CAPACITY,
@@ -104,15 +108,19 @@ int e820_normalize_map(const struct e820_normalize_input *input,
                     all_usable = 0;
             }
         }
-        if (!covered) {
-            cursor = next;
-            continue;
-        }
         for (j = 0; j < forced_reserved_count; ++j) {
             if (forced_reserved[j].base < next && forced_ends[j] > cursor) {
                 forced = 1;
                 break;
             }
+        }
+        /* A forced reservation must itself be covered by firmware memory
+         * descriptors; silently omitting a handoff gap would publish a lie. */
+        if (forced && !covered)
+            return -1;
+        if (!covered) {
+            cursor = next;
+            continue;
         }
         type = (!forced && all_usable) ? E820_NORMALIZE_USABLE
                                        : E820_NORMALIZE_RESERVED;
