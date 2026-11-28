@@ -135,3 +135,15 @@ Chronological entries. No CI/CL is run by this agent under the current directive
 - **Finding:** no additional production defect confirmed from these hunks. Crash persistence still requires independent current-head runtime/reboot evidence; filesystem corruption/torn-write matrix and all-file semantic review remain incomplete.
 - **Tests:** none executed; no workflow triggered. Runtime verification remains **PENDING**.
 - **Next:** continue semantic review of the remaining changed hunks and tests, then close exact lifecycle state-snapshot and ProsenjitFS recovery gaps only when source evidence establishes a concrete omission.
+
+
+## 2026-11-29 — P1-LIFECYCLE-ROLLBACK-REVIEW-015
+
+- **Live refs verified:** official main `495291ecf1f2eda34d507e1c8ed09af641e9bb86`; PR #642 `c9e0635b9b64bc7cf4761b3674c056b9f6a1d769` (64 files, open/draft/unmerged); PR #648 `971e3ddbabffe335272814954c7871eefbbf3f1b` (open/draft/unmerged).
+- **Source reviewed:** PR #642 `kernel/process.c` spawn rollback helpers and `process_spawn_rollback_selftest()`; `kernel/thread.c` process-wide rollback preflight, per-thread rollback preflight, unpublished abort and bounded registry validation; `kernel/kernel.c` scheduler-created CPL3 launch/exit regression markers; native spawn contract.
+- **Verified rollback coverage:** preflight composes process registry/identity and children, self-handle reference count, handle-table close-all, address-space destroy, address-space/stack disjointness, thread registry and run-queue integrity before destructive rollback. Tests include stages 1–5, PMM free pages, stack-slot/quarantine bitmaps, runnable/process-registry counts, wait-channel rejection/retry, peer-thread rejection/retry, handle metadata rejection/retry, address-space ownership rejection/retry, registered rollback, and descendant-child rejection/retry.
+- **Remaining gap:** rejection fixtures still do not capture exact full snapshots for every page-table entry, owned-page node/link, process-registry identity slot, thread-registry identity slot, and run-queue neighbor link. The scalar/bitmap/counter checks are useful but are not a complete graph-level zero-mutation proof. No new production bug was confirmed in this source slice.
+- **ProsenjitFS cross-check:** official-main `docs/FILESYSTEM.md` records five-barrier plus pre-persist/accepted-then-EIO recovery coverage across create/mkdir, append, truncate, rename/rmdir, preallocation, multi-block writes, journal replay and unmount. This pass did not execute tests or complete the full source-vs-contract matrix; physical power-loss durability remains outside simulated tests.
+- **Files changed:** tracking documentation only (`PHASE1_PROGRESS.md`, `PHASE1_HANDOVER.md`, `PHASE1_WORKLOG.md`).
+- **Tests/workflows:** none run, per current project checkpoint. Runtime verification remains **PENDING**.
+- **Next:** continue remaining 64-file semantic hunk review; design exact lifecycle graph snapshots at the real preflight boundaries; continue ProsenjitFS replay/torn-write/remount audit. No PR merge or history rewrite.
