@@ -13,6 +13,7 @@
 - Mainline `handle_check()`, duplicate, transfer, allocation, and close inspect or modify table entries without a table lock or a stable lookup reference spanning the caller's subsequent operation. The 16-bit generation prevents ordinary stale-slot reuse until slot retirement, but does not itself pin object storage.
 - The native handle table is the existing capability foundation. Phase 2 must extend it rather than create a parallel native object manager.
 - PR #642 contains unmerged Phase 1 hardening. Its changes must be reviewed and integrated before Phase 2 code is based on those APIs. PR #651 changes overlapping object files and must be reconciled rather than merged as a second implementation.
+- The current PR #642 object wrapper saves/restores interrupt flags and disables local interrupts around each public object/handle operation. Its source explicitly says this is **not an SMP lock** and requires a real per-table/object lock before multiple CPUs are enabled. It adds supervisor-writable mapped-pointer validation and a handle-table close-all preflight, but does not add a stable lookup-acquire API or object-specific finalizer. Its ordinary refcount is therefore serialized only under the documented single-CPU assumption, not proven SMP-safe.
 
 ### VFS and IPC lifetime findings
 
