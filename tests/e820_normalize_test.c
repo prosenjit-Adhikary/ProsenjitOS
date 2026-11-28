@@ -52,7 +52,9 @@ int main(void)
         {UINT64_MAX - 7, 8, 1, 1}
     };
     struct e820_normalize_input max_input[E820_NORMALIZE_MAX_INPUT];
-    struct e820_normalize_output tiny[1];
+    struct e820_normalize_input fragmented[E820_NORMALIZE_MAX_INPUT];
+    struct e820_normalize_range many_forced[2];
+    struct e820_normalize_output tiny[E820_NORMALIZE_MAX_OUTPUT - 1];
     size_t i;
 
     run(unsorted, 2, NULL, 0);
@@ -98,6 +100,31 @@ int main(void)
                              E820_NORMALIZE_MAX_OUTPUT, &count) == -1);
     assert(count == 0);
     assert(e820_normalize_map(full, 1, handoff, 1, tiny, 1, &count) == -2);
+    assert(count == 0);
+
+    /* 31 disjoint reserved firmware ranges plus one forced handoff split
+     * produce the exact 65-entry upper bound: 32 reserved + 33 usable. */
+    fragmented[0] = (struct e820_normalize_input){0, 100, 1, 1};
+    for (i = 1; i < E820_NORMALIZE_MAX_INPUT; ++i)
+        fragmented[i] = (struct e820_normalize_input){
+            (uint64_t)(2 + (i - 1) * 3), 1, 2, 1
+        };
+    many_forced[0] = (struct e820_normalize_range){95, 1};
+    run(fragmented, E820_NORMALIZE_MAX_INPUT, many_forced, 1);
+    assert(count == E820_NORMALIZE_MAX_OUTPUT);
+    expect(0, 0, 2, 1);
+    expect(1, 2, 1, 2);
+    expect(2, 3, 2, 1);
+    expect(63, 95, 1, 2);
+    expect(64, 96, 4, 1);
+    assert(e820_normalize_map(fragmented, E820_NORMALIZE_MAX_INPUT,
+                              many_forced, 1, tiny,
+                              E820_NORMALIZE_MAX_OUTPUT - 1, &count) == -2);
+    assert(count == 0);
+    many_forced[1] = (struct e820_normalize_range){98, 1};
+    assert(e820_normalize_map(fragmented, E820_NORMALIZE_MAX_INPUT,
+                              many_forced, 2, out,
+                              E820_NORMALIZE_MAX_OUTPUT, &count) == -1);
     assert(count == 0);
 
     for (i = 0; i < E820_NORMALIZE_MAX_INPUT; ++i)
