@@ -87,10 +87,13 @@ Do not increase the producer capacity in isolation. Keep one shared documented A
 
 ## Current verified state
 
-PR #653 head `86818884bc1926902555b9742ed9073cf0d8a997` exposed a regression in the new reserved-overlap self-test: `validate_usable_range` returned immediately on the first covering usable record and did not inspect later descriptors. The native BIOS trace stopped at `123A`, before the stage-2 `B` marker. The fix now scans the complete E820 descriptor list, records whether a usable descriptor fully covers the requested range, and only succeeds after all non-usable descriptors have been checked for overlap.
+PR #653 head `fd95b464629d6b962d3a62cd77b3eae580989b42` contains the current E820 response validation, reserved-overlap guard, 4096-entry PMM regression, handoff-magic-last publication, and carry propagation from all four map-emission call sites.
 
-The 4096-entry PMM regression was added in commit `572deeddc148108b0caa23b5ab29c122790df82d`. It builds a maximum-size sorted map with 25 consecutive reserved entries covering the handoff, runs the real parser and PMM adapter, exhausts all managed pages, and verifies that only usable pages are returned.
+At this exact head:
+- Build/Boot workflow run [46164016731](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46164016731): **PASS**. The required kernel/boot-artifact build and native BIOS QEMU boot-test passed.
+- Security Architecture workflow run [46164016661](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46164016661): **PASS**.
+- Conditional ISO, desktop, and other path-excluded checks were skipped, not passed.
 
-Exact tested head: `572deeddc148108b0caa23b5ab29c122790df82d`. Build/Boot run [46158585871](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46158585871) passed the kernel/required boot-artifact build and native BIOS QEMU boot step. Security Architecture run [46158585792](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46158585792) passed. Conditional ISO, desktop, and other path-excluded checks were skipped, not passed.
+The temporary startup handoff-publication self-test was removed before this tested head; it must not be described as part of the current implementation. The current regression coverage remains the response/attribute checks, reserved-overlap validation path, and the host-side 4096-entry PMM test.
 
-PR #653 remains draft and unmerged. Canonical normalization and the 65-entry producer expansion are not implemented; this document records the capacity audit and next regression requirements only.
+PR #653 remains draft and unmerged. Canonical sorted/disjoint reserved-wins normalization and the 65-entry producer expansion are not implemented. The existing loader still rejects unsorted/overlapping source maps and still requires one usable descriptor to cover each complete low-memory load range. The next implementation must preserve the reserved-overlap guard and must not raise the producer capacity independently of the normalizer, checked handoff sizing, and 65/66-entry/no-partial-publication tests.
