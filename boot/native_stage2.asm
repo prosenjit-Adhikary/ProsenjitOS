@@ -356,6 +356,43 @@ e820_response_selftest:
     call validate_usable_range
     jc .fail
 
+    ; Adjacent usable records must jointly cover a requested range.
+    mov word [E820_BUFFER], 2
+    mov di, E820_BUFFER + 4
+    mov dword [di + 0], 0x700
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0x100
+    mov dword [di + 12], 0
+    mov dword [di + 16], 1
+    mov dword [di + 20], 1
+    add di, 24
+    mov dword [di + 0], 0x800
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0x200
+    mov dword [di + 12], 0
+    mov dword [di + 16], 1
+    mov dword [di + 20], 1
+    mov eax, 0x700
+    mov edx, 0xA00
+    call validate_usable_range
+    jc .fail
+
+    ; A one-byte hole must not be bridged by the coverage walk.
+    mov dword [di + 0], 0x801
+    mov dword [di + 8], 0x1FF
+    mov eax, 0x700
+    mov edx, 0xA00
+    call validate_usable_range
+    jnc .fail
+
+    ; Nor may an adjacent reserved record complete usable coverage.
+    mov dword [di + 0], 0x800
+    mov dword [di + 16], 2
+    mov eax, 0x700
+    mov edx, 0xA00
+    call validate_usable_range
+    jnc .fail
+
     clc
     jmp .return
 .fail:
