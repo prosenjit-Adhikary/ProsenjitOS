@@ -387,3 +387,16 @@ The PR Build/Boot job completed the warnings-as-errors build, Phase 1 diagnostic
 This confirms the scoped Phase 1 native process-execution exit gate on the current PR branch. It does not establish physical ATA hardware behavior or actual power-loss durability, and it does not complete SMP, general application-launcher ABI, dynamic ELF, the full user-space microkernel boundary, or Linux/Windows compatibility.
 
 **Disposition:** PR #642 remains OPEN/UNMERGED. No approving review submission or inline review thread is currently recorded. Phase 2 remains blocked pending integration of this dependent PR; no merge is performed or implied. Explicit user approval is required before merge.
+
+
+## 2026-11-29 — authoritative PR #642 exact-head refresh
+
+**Current PR head:** `ea1eddc3eeef428985ca3ad4273492490177ac7a`.
+
+- Build/Boot run [46129397871](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46129397871): **PASS** on this exact SHA. Warnings-as-errors build, architecture/documentation checks, ISO QEMU, native BIOS QEMU, and the isolated production fatal vector-6 crash-record write+flush followed by second-QEMU-process recovery all passed.
+- Security Architecture run [46129397868](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46129397868): **PASS** on the same exact SHA.
+- The latest source audit rechecked `kernel/thread.c` and `kernel/process.c`: bounded registry identity/cycle validation, global kernel-stack physical-page uniqueness, process-wide spawn rollback preflight, aggregate wait/reap preflight, and interrupt-excluded commit ordering are present.
+- Phase 1's specified native process-execution exit gate (Section 4, Phase 1 above) is evidenced as met on this PR branch. This does not mean the branch is merged or that the entire ProsenjitOS microkernel is complete.
+- Explicit limitations remain: single-CPU/interrupt-exclusion model only; no SMP/TLB shootdown/shared-page reference counting; no general public spawn/wait/exit application-launcher ABI; dynamic ELF features remain unsupported; no full userspace service/driver boundary; Linux/Windows compatibility remains later work; physical ATA power-loss durability remains NOT TESTED.
+
+**Disposition:** PR #642 remains Draft/Open/Unmerged. No merge or Phase 2 implementation is authorized until the owner explicitly approves integration. Independent review is not a mandatory project gate; source cross-check, regression coverage and exact-head required CI are mandatory.
