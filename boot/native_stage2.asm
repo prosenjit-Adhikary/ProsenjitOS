@@ -748,6 +748,22 @@ e820_normalize_selftest:
     cmp dword [si + 16], 2
     jne .fail
 
+    ; A reserved descriptor above 4 GiB must not be mistaken for coverage of
+    ; the low-memory handoff block. The producer must fail without publishing
+    ; the Boot Protocol magic when no low-memory reservation exists.
+    mov word [active_map_count], 1
+    mov di, E820_NORMALIZED_BUFFER
+    mov dword [di + 0], 0
+    mov dword [di + 4], 1
+    mov dword [di + 8], 0x1000
+    mov dword [di + 12], 0
+    mov dword [di + 16], 2
+    mov dword [di + 20], 0
+    call build_boot_v1_info
+    jnc .fail
+    cmp dword [BOOT_V1_BUFFER], 0
+    jne .fail
+
     pop si
     pop di
     pop dx
