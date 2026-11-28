@@ -87,13 +87,13 @@ Do not increase the producer capacity in isolation. Keep one shared documented A
 
 ## Current verified state
 
-PR #653 head `fd95b464629d6b962d3a62cd77b3eae580989b42` contains the current E820 response validation, reserved-overlap guard, 4096-entry PMM regression, handoff-magic-last publication, and carry propagation from all four map-emission call sites.
+The implementation source checkpoint `fd95b464629d6b962d3a62cd77b3eae580989b42` contains the current E820 response validation, reserved-overlap guard, 4096-entry PMM regression, handoff-magic-last publication, and carry propagation from all four map-emission call sites.
 
-At this exact head:
+At that exact implementation checkpoint:
 - Build/Boot workflow run [46164016731](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46164016731): **PASS**. The required kernel/boot-artifact build and native BIOS QEMU boot-test passed.
 - Security Architecture workflow run [46164016661](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46164016661): **PASS**.
 - Conditional ISO, desktop, and other path-excluded checks were skipped, not passed.
 
 The temporary startup handoff-publication self-test was removed before this tested head; it must not be described as part of the current implementation. The current regression coverage remains the response/attribute checks, reserved-overlap validation path, and the host-side 4096-entry PMM test.
 
-PR #653 remains draft and unmerged. Canonical sorted/disjoint reserved-wins normalization and the 65-entry producer expansion are not implemented. The existing loader still rejects unsorted/overlapping source maps and still requires one usable descriptor to cover each complete low-memory load range. The next implementation must preserve the reserved-overlap guard and must not raise the producer capacity independently of the normalizer, checked handoff sizing, and 65/66-entry/no-partial-publication tests.
+This document-only checkpoint was refreshed in commit `c681c96f6b719f93fd6f9c4ec0f2c1a7019eae99`; its exact-head CI must still be checked. PR #653 remains draft and unmerged. Canonical sorted/disjoint reserved-wins normalization and the 65-entry producer expansion are not implemented. The existing loader still rejects unsorted/overlapping source maps and still requires one usable descriptor to cover each complete low-memory load range. The next implementation must preserve the reserved-overlap guard and must not raise the producer capacity independently of the normalizer, checked handoff sizing, and 65/66-entry/no-partial-publication tests.
