@@ -293,6 +293,35 @@ e820_response_selftest:
     call e820_terminal_carry_check
     jnc .fail
 
+    ; A reserved descriptor overlapping a requested low-memory range must
+    ; veto an otherwise covering usable descriptor before any disk I/O.
+    mov dword [range_start], 0x700
+    mov dword [range_end], 0xA00
+    mov word [E820_BUFFER], 2
+    mov di, E820_BUFFER + 4
+    mov dword [di + 0], 0
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0x1000
+    mov dword [di + 12], 0
+    mov dword [di + 16], 1
+    mov dword [di + 20], 1
+    add di, 24
+    mov dword [di + 0], 0x800
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0x100
+    mov dword [di + 12], 0
+    mov dword [di + 16], 2
+    mov dword [di + 20], 1
+    mov eax, 0x700
+    mov edx, 0xA00
+    call validate_usable_range
+    jnc .fail
+    mov word [E820_BUFFER], 1
+    mov eax, 0x700
+    mov edx, 0xA00
+    call validate_usable_range
+    jc .fail
+
     clc
     jmp .return
 .fail:
@@ -321,8 +350,34 @@ validate_load_ranges:
     stc
     ret
 
+; Input: SI points to an E820 record; range_start/range_end are low
+; 32-bit exclusive bounds. CF=1 when this record intersects that range.
+; Descriptors starting above 4 GiB cannot intersect this BIOS load window.
+e820_record_overlaps_low_range:
+    cmp dword [si + 4], 0
+    jne .no
+    mov eax, [si]
+    cmp eax, [range_end]
+    jae .no
+    mov edx, [si + 12]
+    test edx, edx
+    jnz .yes
+    mov edx, [si + 8]
+    add edx, [si]
+    jc .yes
+    cmp edx, [range_start]
+    jbe .no
+.yes:
+    stc
+    ret
+.no:
+    clc
+    ret
+
 ; Input: EAX=start, EDX=end (exclusive), both below 4 GiB.
-; Success only when one E820 type-1 entry covers the full range.
+; Success only when one usable entry covers the full range and no reserved
+; descriptor overlaps any part of it. This is a fail-closed overlap guard;
+; full arbitrary-map normalization remains a separate producer requirement.
 validate_usable_range:
     mov [range_start], eax
     mov [range_end], edx
@@ -332,7 +387,11 @@ validate_usable_range:
     test cx, cx
     jz .fail
     call e820_record_usable
-    jc .advance
+    jnc .usable
+    call e820_record_overlaps_low_range
+    jc .fail
+    jmp .advance
+.usable:
     ; This boot path uses 32-bit physical addresses; a nonzero base high
     ; dword cannot cover the requested low-memory range.
     cmp dword [si + 4], 0
