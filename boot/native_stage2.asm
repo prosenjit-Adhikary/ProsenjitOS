@@ -748,6 +748,66 @@ e820_normalize_selftest:
     cmp dword [si + 16], 2
     jne .fail
 
+    ; Maximum-size fixture: 32 source records create 66 unique endpoints
+    ; (including the two forced handoff endpoints) and exactly 65 output
+    ; intervals. This also exercises the full handoff compaction/copy path.
+    mov word [E820_BUFFER], E820_MAX_ENTRIES
+    mov di, E820_BUFFER + 4
+    mov dword [di + 0], 0x1000
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0x1FF000
+    mov dword [di + 12], 0
+    mov dword [di + 16], 1
+    mov dword [di + 20], 1
+    add di, E820_ENTRY_SIZE
+    mov ebx, 0x10000
+    mov cx, E820_MAX_ENTRIES - 1
+.max_fragment:
+    mov dword [di + 0], ebx
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0x1000
+    mov dword [di + 12], 0
+    mov dword [di + 16], 2
+    mov dword [di + 20], 1
+    add ebx, 0x2000
+    add di, E820_ENTRY_SIZE
+    loop .max_fragment
+
+    call normalize_e820_map
+    jc .fail
+    cmp word [active_map_count], E820_NORMALIZED_CAPACITY
+    jne .fail
+    mov si, E820_NORMALIZED_BUFFER
+    cmp dword [si + 0], 0x1000
+    jne .fail
+    cmp dword [si + 8], 0x5000
+    jne .fail
+    add si, (E820_NORMALIZED_CAPACITY - 1) * E820_NORMALIZED_ENTRY_SIZE
+    cmp dword [si + 0], 0x4D000
+    jne .fail
+    cmp dword [si + 8], 0x1B3000
+    jne .fail
+    cmp dword [si + 16], 1
+    jne .fail
+
+    ; The 65-entry map must fit and be copied into the final handoff exactly.
+    call build_boot_v1_info
+    jc .fail
+    cmp dword [BOOT_V1_BUFFER], BOOT_V1_MAGIC
+    jne .fail
+    cmp dword [BOOT_V1_BUFFER + 8], BOOT_V1_SIZE
+    jne .fail
+    cmp word [BOOT_V1_BUFFER + 28], E820_NORMALIZED_CAPACITY
+    jne .fail
+    mov si, BOOT_V1_BUFFER + 128
+    add si, (E820_NORMALIZED_CAPACITY - 1) * E820_NORMALIZED_ENTRY_SIZE
+    cmp dword [si + 0], 0x4D000
+    jne .fail
+    cmp dword [si + 8], 0x1B3000
+    jne .fail
+    cmp dword [si + 16], 1
+    jne .fail
+
     ; A reserved descriptor above 4 GiB must not be mistaken for coverage of
     ; the low-memory handoff block. The producer must fail without publishing
     ; the Boot Protocol magic when no low-memory reservation exists.
