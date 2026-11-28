@@ -1,11 +1,11 @@
 # Native BIOS E820 normalization design
 
 Date: 2026-11-28  
-Status: design checkpoint; E820 response hardening is implemented, but canonical normalization is not yet implemented.
+Status: native BIOS assembly normalizer integrated in PR #653; exact-head regression and QEMU verification are in progress.
 
 ## Scope
 
-The current native BIOS stage-2 collector accepts at most 32 E820 records. The current producer requires firmware records to arrive sorted and non-overlapping, then emits them in source order. That is fail-closed for malformed ordering, but it is not a canonicalization algorithm and does not support firmware maps containing legitimate overlaps or out-of-order descriptors.
+The native BIOS stage-2 collector accepts at most 32 E820 records. After collection and before load-range validation or disk I/O, the assembly producer now builds a bounded canonical map from unsorted and overlapping firmware records. It uses reserved-wins classification, omits gaps, coalesces adjacent equal-type intervals, and stages up to 65 output records before publishing the handoff.
 
 The next implementation must produce a canonical, sorted, disjoint Boot Protocol v1 memory map with reserved-wins semantics. The same ownership result must protect the BIOS bounce buffer and kernel load destination before any disk read/copy can touch them.
 
@@ -32,7 +32,7 @@ The next implementation must produce a canonical, sorted, disjoint Boot Protocol
 Input is capped at 32 records, so there are at most 64 distinct interval boundaries (each record contributes base and exclusive end). The normalizer can avoid unbounded allocation and avoid trusting firmware order:
 
 - Validate and retain the bounded 32-record source array.
-- Repeatedly select the smallest boundary greater than the previous boundary by scanning all 64 candidate endpoints. This is a bounded O(N²) sweep and requires only a small set of 64-bit working registers/temporaries; no firmware-sized stack allocation is permitted.
+- Collect at most 66 unique 64-bit endpoints (64 from the 32 source records plus two handoff endpoints), then perform a bounded in-place selection sort. Sweep each adjacent endpoint pair and scan all 32 descriptors. This is bounded O(N²) work and requires no firmware-sized stack allocation.
 - For each adjacent boundary pair, scan all 32 descriptors to determine whether the entire elementary interval is covered and whether every covering descriptor is usable. Skip uncovered gaps; classify any interval with at least one non-usable covering descriptor as reserved.
 - Coalesce with the preceding output interval when contiguous and the final type matches.
 - Check output capacity before every append. With 32 input records, there can be at most 63 elementary covered intervals before coalescing. Splitting one interval around the reserved Boot Protocol v1 handoff can add at most two records, so capacity planning must cover at least 65 records, subject to a checked ABI allocation-size calculation.
@@ -51,7 +51,7 @@ Normalization cannot be deferred until after the kernel has already been read in
 6. Build the v1 handoff from the same canonical map, subtracting/reserving the handoff block and all live loader-owned objects.
 7. Publish the handoff only after all capacity, arithmetic, coverage, and ownership checks pass.
 
-The current hardened `validate_usable_range` first scans every descriptor and rejects any non-usable overlap, then advances a coverage frontier across adjacent type-1 records. It accepts complete coverage formed by multiple adjacent usable records and rejects gaps. This closes the reserved-overlap early-return defect for the current sorted/disjoint source-map contract. It does not yet accept unsorted or overlapping source records; canonical normalization must replace that source-map preflight and provide the same reserved-wins view to both load-range validation and handoff production.
+`validate_load_ranges` now validates the staged canonical map and `validate_usable_range` consumes that same map for both load destinations. It first rejects any reserved overlap, then advances a coverage frontier across adjacent usable intervals; gaps remain fatal. The normalizer is called after `collect_e820` and before either disk reads or protected-mode copies.
 
 ## ABI and memory-capacity audit required before implementation
 
@@ -61,9 +61,9 @@ The first source-level ABI capacity audit found that the kernel consumer already
 - `kernel/boot_protocol.c` validates the mmap count before walking it, calculates `count * entry_size` in 64 bits, checks the result against `UINT32_MAX`, and validates the region against `total_size`. The overall block is bounded by the 16-MiB limit.
 - `kernel/memory.c::physical_memory_init_from_boot_v1` independently enforces the 4096-entry cap and validates the complete borrowed map before mutating allocator state. It iterates the caller-owned map directly; this path does not allocate a second map-sized temporary array or a count-sized stack object. PMM currently manages only its existing 1-GiB bootstrap window.
 - `tests/boot_protocol_test.c` allocates and accepts exactly 4096 mmap entries and rejects 4097. The PMM test now also constructs a sorted 4096-entry map, verifies the complete multi-entry reserved handoff coverage, initializes the real PMM adapter, exhausts allocations, and asserts that no reserved page is returned.
-- The BIOS producer is the narrow bound: `BOOT_V1_SIZE=944` is exactly 128 bytes plus 34 24-byte entries, and `.emit_map_entry` caps output at 34. The source collector is capped at 32 records. A 65-entry canonical output requires 1688 bytes (128 + 65*24), well below the parser's 16-MiB maximum and 4096-entry cap.
+- The BIOS producer now uses `BOOT_V1_SIZE=1688`, exactly 128 bytes plus 65 24-byte entries. The source collector remains capped at 32 records. The normalized map is staged at `0x6210..0x6828` and compacted to the final mmap area only after validation.
 
-Preliminary low-memory placement arithmetic also leaves room for that 65-entry block: `BOOT_V1_BUFFER=0x6000`, so a 1688-byte allocation ends at `0x6698`; the E820 collector/scratch area is based at `0x5000`, and stage-2 code is based at `0x8000`. This arithmetic is not a substitute for explicit producer bounds and runtime regression tests.
+Preliminary low-memory placement arithmetic also leaves room for that 65-entry block: `BOOT_V1_BUFFER=0x6000`, so a 1688-byte allocation ends at `0x6698`; the E820 collector/scratch area is based at `0x5000`, and stage-2 code is based at `0x8000`. The assembly now declares the workspace and asserts that the source, probe, boundary array, normalized staging area, and stage-2 load region do not overlap. A startup assembly regression fixture exercises unsorted inputs, usable/reserved overlap, gap omission, handoff splitting, unknown types, AddressRangeErrorLog, and coalescing. A separate negative assertion verifies that a reserved descriptor above 4 GiB cannot falsely satisfy low-memory handoff coverage.
 
 ### Concrete stage-2 scratch placement audit
 
@@ -76,9 +76,9 @@ The current assembly constants and collector establish these exact extents:
 - After successful normalization, compact the staged records from `0x6210` down to the final mmap location `0x6080`. Because destination is lower than source, copy records in ascending order. Only after compaction and all handoff checks should the final header and magic be written. On any failure, magic remains unpublished.
 - The final 65-entry handoff extent is `0x6000..0x6698`; the temporary staging extent ends at `0x6828), still below stage-2 code at `0x8000). This avoids allocating the 528-byte array on the real-mode stack and avoids colliding with the collector's 33rd-record probe.
 
-This remains a placement proposal, not permission to change the assembly yet. Before use, add assembly-time assertions for all calculated endpoints and prove no other loader object aliases `0x6000..0x6828) during normalization. Also prove the compaction direction and exact byte count with a 65-record regression. The real-mode stack starts at `SS:SP=0000:7C00`; keep normalizer scratch off-stack because BIOS/interrupt stack depth is not a reliable fixed bound.
+This is now the implemented placement. Assembly-time assertions cover the calculated endpoints and ensure the workspace remains below stage-2 code. The normalized records are copied forward from the higher staging address to the lower final handoff address, so overlap is safe. The real-mode stack starts at `SS:SP=0000:7C00`; keep normalizer scratch off-stack because BIOS/interrupt stack depth is not a reliable fixed bound.
 
-Before raising the producer limit, implement the size/count as named constants, derive the allocation size with checked arithmetic, and add tests for exactly 65 output records, capacity exhaustion at 66, and no partial handoff publication. Extend the PMM test to cover a large sorted map (including its maximum accepted count) without changing the existing 1-GiB management policy. Audit the future GRUB Multiboot2 adapter and UEFI producer against the same documented ABI limits.
+The producer limit is now 65 records. Remaining regression work includes exact 65-record and 66-boundary/capacity edge fixtures in the native assembly path, plus complete no-partial-publication checks. Extend the PMM test to cover a large sorted map (including its maximum accepted count) without changing the existing 1-GiB management policy. Audit the future GRUB Multiboot2 adapter and UEFI producer against the same documented ABI limits.
 
 Do not increase the producer capacity in isolation. Keep one shared documented ABI maximum and checked calculations at both producer and consumer boundaries.
 
@@ -109,7 +109,7 @@ At that exact implementation checkpoint:
 
 The temporary startup handoff-publication self-test was removed before this tested head; it must not be described as part of the current implementation. The current regression coverage remains the response/attribute checks, reserved-overlap validation path, and the host-side 4096-entry PMM test.
 
-This historical document-only checkpoint was refreshed in commit `c681c96f6b719f93fd6f9c4ec0f2c1a7019eae99`; later PR #653 commits supersede that checkpoint. PR #653 remains draft and unmerged. Canonical sorted/disjoint reserved-wins normalization and the 65-entry producer expansion are not implemented. The existing loader still rejects unsorted/overlapping source maps. Its low-memory range validator can combine adjacent usable descriptors, but it rejects any reserved overlap or uncovered gap. The next implementation must preserve the reserved-overlap guard and must not raise the producer capacity independently of the normalizer, checked handoff sizing, and 65/66-entry/no-partial-publication tests.
+This historical document-only checkpoint was refreshed in commit `c681c96f6b719f93fd6f9c4ec0f2c1a7019eae99`; later PR #653 commits supersede that checkpoint. PR #653 remains draft and unmerged. That historical checkpoint predates the native assembly normalizer. Current PR #653 changes supersede it: BIOS stage-2 now canonicalizes unsorted/overlapping records before load-range validation, expands the handoff to 65 entries, and publishes the magic only after map and handoff coverage checks. Exact-head Build/Boot evidence for the latest commit is tracked below.
 
 ## Latest exact-head verification (2026-11-28)
 
@@ -121,7 +121,7 @@ Exact-head GitHub Actions evidence:
 
 The test follow-up adds a late-failure regression: when a forced reservation crosses an uncovered firmware-map gap after earlier intervals have been staged, the function must return failure with `output_count=0` and leave the caller's output buffer byte-for-byte unchanged.
 
-This verification does not change the integration boundary below: native BIOS stage-2 still uses its assembly source-map preflight and has not yet been connected to the C reference normalizer. Firmware input must still be sorted and non-overlapping. The 65-entry canonical BIOS producer and its runtime regression matrix remain pending. PR #653 remains open, Draft, and unmerged.
+This historical verification predates the assembly integration below. The BIOS producer uses its own real-mode assembly canonicalizer; the C normalizer remains a separately tested reference implementation. PR #653 remains open, Draft, and unmerged.
 
 ## C reference normalizer checkpoint
 
@@ -137,4 +137,11 @@ Implemented behavior:
 - Caps output at 65 records; on error the reported output count remains zero.
 - Regression cases cover unsorted input, adjacent usable coalescing, usable/reserved overlap, unknown types, AddressRangeErrorLog, gaps, handoff splitting, zero length, 64-bit overflow, 32-entry input, exact 65-entry output, insufficient output capacity, and excess forced-reservation input.
 
-**Important integration boundary:** this is currently a host-tested C reference for C-based boot producers and future Multiboot2/UEFI adapters. The native BIOS stage-2 producer is still assembly and still requires sorted, non-overlapping firmware records; it does not yet call this C normalizer. Therefore native BIOS canonical normalization and its boot-time integration remain incomplete. The reference test must pass in exact-head Build/Boot CI before this checkpoint is considered validated.
+**Integration boundary:** the C normalizer remains a host-tested reference for C-based boot producers and future Multiboot2/UEFI adapters. Native BIOS stage-2 now has a separate assembly implementation of the same bounded reserved-wins algorithm; it does not call the C function. The native assembly path is exercised by startup regression fixtures and the native BIOS QEMU workflow.
+
+
+## Native BIOS assembly integration (2026-11-29)
+
+Commit `2beb569baec8116cb56e5a289dbf77cb2ba9ffa5` introduced the first native BIOS assembly canonicalizer. Commit `62736dbd90a4fc65b38d924ca302f6e2af9121ed` fixed the startup self-test's active source-map count selection. Commit `56239d33839ee57349bdae4b548b801ffa20d43c` added an assembly fixture covering unsorted descriptors, usable/reserved overlap, coalescing, gaps, unknown types, AddressRangeErrorLog, and forced handoff splitting. Commits `7dda908842c6e4137161cda1f9cb2b72b41405dd` and `ebcc93207506ce5dc4648eb3b7ff5386a3f5bbae` hardened handoff coverage so a descriptor based above 4 GiB cannot be mistaken for coverage of the low-memory handoff block, and added a negative no-magic-publication regression.
+
+The current exact-head CI is being run against `ebcc93207506ce5dc4648eb3b7ff5386a3f5bbae`. Do not mark this checkpoint complete until Build/Boot and Security Architecture finish successfully on that exact head. The preceding commit `62736dbd90a4fc65b38d924ca302f6e2af9121ed` passed assembly/build, ISO QEMU, and native BIOS QEMU; the subsequent commits add assembly normalization fixtures and handoff coverage hardening and therefore require their own exact-head evidence.
