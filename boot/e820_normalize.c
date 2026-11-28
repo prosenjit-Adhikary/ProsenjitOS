@@ -1,6 +1,6 @@
 #include "boot/e820_normalize.h"
 
-#include <limits.h>
+#include <string.h>
 
 #define E820_BOUNDARY_CAPACITY (2u * E820_NORMALIZE_MAX_INPUT + 2u * E820_NORMALIZE_MAX_FORCED_RESERVED)
 
@@ -44,6 +44,7 @@ int e820_normalize_map(const struct e820_normalize_input *input,
     uint64_t boundaries[E820_BOUNDARY_CAPACITY];
     uint64_t ends[E820_NORMALIZE_MAX_INPUT];
     uint64_t forced_ends[E820_NORMALIZE_MAX_FORCED_RESERVED];
+    struct e820_normalize_output staged[E820_NORMALIZE_MAX_OUTPUT];
     size_t boundary_count = 0, i, j, produced = 0;
     uint64_t cursor, next;
 
@@ -126,22 +127,24 @@ int e820_normalize_map(const struct e820_normalize_input *input,
                                        : E820_NORMALIZE_RESERVED;
 
         if (produced != 0 &&
-            output[produced - 1].type == type &&
-            output[produced - 1].base + output[produced - 1].length == cursor) {
-            output[produced - 1].length += next - cursor;
+            staged[produced - 1].type == type &&
+            staged[produced - 1].base + staged[produced - 1].length == cursor) {
+            staged[produced - 1].length += next - cursor;
         } else {
             if (produced >= output_capacity ||
                 produced >= E820_NORMALIZE_MAX_OUTPUT)
                 return -2;
-            output[produced].base = cursor;
-            output[produced].length = next - cursor;
-            output[produced].type = type;
-            output[produced].reserved = 0;
+            staged[produced].base = cursor;
+            staged[produced].length = next - cursor;
+            staged[produced].type = type;
+            staged[produced].reserved = 0;
             ++produced;
         }
         cursor = next;
     }
 
+    if (produced != 0)
+        memcpy(output, staged, produced * sizeof(staged[0]));
     *output_count = produced;
     return 0;
 }
