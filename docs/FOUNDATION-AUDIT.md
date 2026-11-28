@@ -1,5 +1,33 @@
 # Foundation Audit & Application Runtime Architecture
 
+## 2026-11-28 — Phase 2 native object-lifecycle and guest-handle audit
+
+**Audited main commit:** `495291ecf1f2eda34d507e1c8ed09af641e9bb86`  
+**Phase 1 dependency:** PR [#642](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/642) remains open and Draft at `ea1eddc3eeef428985ca3ad4273492490177ac7a`; it is not merged. Its exact-head Build/boot-test and Security architecture workflows passed, but independent review and merge remain outstanding. PR [#651](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/651) remains open and overlaps the same native object implementation. Neither PR is treated as integrated into main.
+
+**Source evidence re-fetched from main:** `kernel/object.c`, `kernel/include/object.h`, `kernel/include/process.h`, `kernel/ipc.c`, `kernel/include/ipc.h`, `kernel/vfs.c`, `kernel/include/vfs.h`, `kernel/thread.c`, `docs/COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md`, and `AGENTS.md`.
+
+### Object and handle findings
+
+- Mainline `struct pros_object` currently contains a type, reserved field, and ordinary 32-bit reference count. `object_retain()` and `object_release()` check zero/overflow conditions but use non-atomic increments/decrements and have no object-type finalizer callback.
+- Mainline `handle_check()`, duplicate, transfer, allocation, and close inspect or modify table entries without a table lock or a stable lookup reference spanning the caller's subsequent operation. The 16-bit generation prevents ordinary stale-slot reuse until slot retirement, but does not itself pin object storage.
+- The native handle table is the existing capability foundation. Phase 2 must extend it rather than create a parallel native object manager.
+- PR #642 contains unmerged Phase 1 hardening. Its changes must be reviewed and integrated before Phase 2 code is based on those APIs. PR #651 changes overlapping object files and must be reconciled rather than merged as a second implementation.
+
+### VFS and IPC lifetime findings
+
+- `pros_vfs_file.operation_busy` serializes operations on a live file-handle object; the public VFS header explicitly states it is not a reference count for that object's storage and does not promise arbitrary SMP-safe close-versus-free behavior.
+- VFS mount lifecycle pins and vnode reference counts already exist. These must be preserved; a future native file-object wrapper should own the VFS open-file storage and invoke its close path exactly once after the last stable reference is released.
+- IPC channels already have bounded queues, waiter lists, wakeup and cancellation paths. A common waitable-object contract must define waiter references, cancellation, wakeup ordering and destruction without duplicating the IPC subsystem.
+- Thread source still documents single-CPU allocator assumptions; this audit does not claim SMP-safe object, scheduler, or process lifetime behavior.
+
+### Phase 2 dependency decision
+
+The next implementation unit is **native object lifetime and atomic handle lookup/acquire**, but it is gated on PR #642 review/merge and reconciliation of PR #651. Only after that gate should the work proceed to a VFS-backed shared file object, then separate Windows HANDLE and Linux FD adapters, then process-exit/inheritance integration. Guest HANDLE and FD namespaces must remain distinct from native capability handles.
+
+**Verification boundary:** this was a GitHub source/documentation audit only. No local checkout, build, QEMU run, host test, race test, or hardware test was performed in this session. No Phase 2 implementation is claimed.
+
+
 Audit date: 2026-10-29  
 Audited ref: `main`  
 Starting commit: `fc8604aca130561182e0e1b50077654569ba5e80`  
