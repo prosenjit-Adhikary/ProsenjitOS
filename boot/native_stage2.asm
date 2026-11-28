@@ -393,6 +393,61 @@ e820_response_selftest:
     call validate_usable_range
     jnc .fail
 
+    ; Exercise the full pre-disk-I/O map preflight with a valid broad usable
+    ; descriptor, then reject unsorted, overlapping, zero-length and wrapping
+    ; 64-bit source ranges before either load-range check can run.
+    mov word [E820_BUFFER], 1
+    mov di, E820_BUFFER + 4
+    mov dword [di + 0], 0
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0x200000
+    mov dword [di + 12], 0
+    mov dword [di + 16], 1
+    mov dword [di + 20], 1
+    call validate_load_ranges
+    jc .fail
+
+    mov word [E820_BUFFER], 2
+    mov di, E820_BUFFER + 4
+    mov dword [di + 0], 0x2000
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0x1000
+    mov dword [di + 12], 0
+    mov dword [di + 16], 1
+    mov dword [di + 20], 1
+    add di, 24
+    mov dword [di + 0], 0x1000
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0x1000
+    mov dword [di + 12], 0
+    mov dword [di + 16], 1
+    mov dword [di + 20], 1
+    call validate_load_ranges
+    jnc .fail
+
+    ; Overlap is also rejected by the current fail-closed source-map gate.
+    mov dword [di - 24 + 0], 0x1000
+    mov dword [di - 24 + 8], 0x2000
+    mov dword [di + 0], 0x2000
+    mov dword [di + 8], 0x1000
+    call validate_load_ranges
+    jnc .fail
+
+    ; A zero-length descriptor cannot participate in the canonical map.
+    mov word [E820_BUFFER], 1
+    mov dword [di - 24 + 0], 0
+    mov dword [di - 24 + 8], 0
+    call validate_load_ranges
+    jnc .fail
+
+    ; Checked exclusive-end arithmetic must reject UINT64_MAX + 1.
+    mov dword [di - 24 + 0], 0xFFFFFFFF
+    mov dword [di - 24 + 4], 0xFFFFFFFF
+    mov dword [di - 24 + 8], 1
+    mov dword [di - 24 + 12], 0
+    call validate_load_ranges
+    jnc .fail
+
     clc
     jmp .return
 .fail:
