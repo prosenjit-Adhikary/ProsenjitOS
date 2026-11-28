@@ -80,12 +80,15 @@ start:
     ; before trusting firmware-provided E820 records.
     call e820_response_selftest
     jc fatal
+    DEBUG_CHAR 'S'
 
     ; Gather the firmware E820 memory map before entering protected mode.
     call collect_e820
     jc fatal
+    DEBUG_CHAR 'E'
     call normalize_e820_map
     jc fatal
+    DEBUG_CHAR 'N'
     DEBUG_CHAR 'B'
     call validate_load_ranges
     jc fatal
@@ -227,8 +230,6 @@ e820_terminal_carry_check:
 ; Boot-time regression assertions exercise the same validator and carry gate
 ; used by collect_e820. Scratch at 0x5400 lies outside the 32-entry map buffer.
 e820_response_selftest:
-    mov word [active_map_ptr], E820_BUFFER + 4
-    mov word [active_map_count], E820_BUFFER
     push ax
     push bp
     push cx
@@ -471,6 +472,10 @@ validate_load_ranges:
     ; The active map is canonical, sorted, disjoint, and reserved-wins.
     ; Validate its bounded shape before authorizing either BIOS load range.
     mov cx, [active_map_count]
+    cmp word [active_map_ptr], E820_BUFFER + 4
+    jne .count_ready
+    mov cx, [E820_BUFFER]
+.count_ready:
     test cx, cx
     jz .fail
     mov si, [active_map_ptr]
@@ -545,6 +550,10 @@ validate_usable_range:
     mov eax, [range_start]
     mov [range_cursor], eax
     mov cx, [active_map_count]
+    cmp word [active_map_ptr], E820_BUFFER + 4
+    jne .reserved_count_ready
+    mov cx, [E820_BUFFER]
+.reserved_count_ready:
     mov si, [active_map_ptr]
 .check_reserved:
     test cx, cx
@@ -559,6 +568,10 @@ validate_usable_range:
     jmp .check_reserved
 .check_coverage:
     mov cx, [active_map_count]
+    cmp word [active_map_ptr], E820_BUFFER + 4
+    jne .coverage_count_ready
+    mov cx, [E820_BUFFER]
+.coverage_count_ready:
     mov si, [active_map_ptr]
 .coverage_next:
     test cx, cx
