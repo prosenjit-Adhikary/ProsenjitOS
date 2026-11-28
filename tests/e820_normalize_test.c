@@ -51,6 +51,10 @@ int main(void)
     const struct e820_normalize_input overflow[] = {
         {UINT64_MAX - 7, 8, 1, 1}
     };
+    const struct e820_normalize_input bad_attributes[] = {
+        {0x1000, 0x1000, 2, 0}
+    };
+    const struct e820_normalize_range crosses_gap[] = {{0x1800, 0x1800}};
     struct e820_normalize_input max_input[E820_NORMALIZE_MAX_INPUT];
     struct e820_normalize_input fragmented[E820_NORMALIZE_MAX_INPUT];
     struct e820_normalize_range many_forced[2];
@@ -97,6 +101,12 @@ int main(void)
                              E820_NORMALIZE_MAX_OUTPUT, &count) == -1);
     assert(count == 0);
     assert(e820_normalize_map(overflow, 1, NULL, 0, out,
+                             E820_NORMALIZE_MAX_OUTPUT, &count) == -1);
+    assert(count == 0);
+    assert(e820_normalize_map(bad_attributes, 1, NULL, 0, out,
+                             E820_NORMALIZE_MAX_OUTPUT, &count) == -1);
+    assert(count == 0);
+    assert(e820_normalize_map(gap, 2, crosses_gap, 1, out,
                              E820_NORMALIZE_MAX_OUTPUT, &count) == -1);
     assert(count == 0);
     assert(e820_normalize_map(full, 1, handoff, 1, tiny, 1, &count) == -2);
