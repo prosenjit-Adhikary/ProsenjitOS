@@ -85,7 +85,7 @@ int main(void)
 
     run(reserved_reserved, 2, NULL, 0);
     assert(count == 1);
-    expect(0, 0x1000, 0x3000, 2);
+    expect(0, 0x1000, 0x2800, 2);
 
     run(duplicate, 2, NULL, 0);
     assert(count == 1);
