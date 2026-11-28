@@ -440,7 +440,6 @@ build_boot_v1_info:
     mov cx, BOOT_V1_SIZE / 4
     rep stosd
 
-    mov dword [BOOT_V1_BUFFER + 0], BOOT_V1_MAGIC
     mov word  [BOOT_V1_BUFFER + 4], 1
     mov word  [BOOT_V1_BUFFER + 6], 128
     mov dword [BOOT_V1_BUFFER + 8], BOOT_V1_SIZE
@@ -609,6 +608,9 @@ build_boot_v1_info:
     jz .fail
     movzx eax, bp
     mov [BOOT_V1_BUFFER + 28], eax
+    ; Publish the ABI magic last. Until every source record, split, capacity
+    ; check, and handoff-coverage check succeeds, the block is not consumable.
+    mov dword [BOOT_V1_BUFFER + 0], BOOT_V1_MAGIC
     clc
     ret
 .fail:
