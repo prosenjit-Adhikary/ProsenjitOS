@@ -65,6 +65,17 @@ The first source-level ABI capacity audit found that the kernel consumer already
 
 Preliminary low-memory placement arithmetic also leaves room for that 65-entry block: `BOOT_V1_BUFFER=0x6000`, so a 1688-byte allocation ends at `0x6698`; the E820 collector/scratch area is based at `0x5000`, and stage-2 code is based at `0x8000`. This arithmetic is not a substitute for explicit producer bounds and runtime regression tests.
 
+### Concrete stage-2 scratch placement audit
+
+The current assembly constants and collector establish these exact extents:
+
+- E820 count plus 32 complete 24-byte records: `0x5000..0x5304` (exclusive end).
+- The existing terminal 33rd-record probe uses `DI=0x5400` and may write one 24-byte slot, `0x5400..0x5418`; this must remain isolated from any normalizer workspace.
+- A 66-element array of 64-bit boundaries occupies 528 bytes. A candidate workspace at `0x5600..0x5810` is disjoint from both the retained E820 source map and the terminal-probe slot.
+- The future 65-entry handoff occupies `0x6000..0x6698`; it does not overlap that candidate workspace. Stage-2 code is assembled at `ORG 0x8000`.
+
+This is only a placement calculation, not yet an approved allocation: before using `0x5600`, the implementation must prove the real-mode stack's maximum downward extent from `SS:SP=0000:7C00`, include all nested calls and interrupts that remain enabled, and assert the workspace does not intersect any other firmware/loader-owned object. The normalizer must not use `0x5400`, because the collector deliberately writes its overflow-probe record there. Keep the 528-byte boundary array fixed and bounded; do not allocate it on the real-mode stack.
+
 Before raising the producer limit, implement the size/count as named constants, derive the allocation size with checked arithmetic, and add tests for exactly 65 output records, capacity exhaustion at 66, and no partial handoff publication. Extend the PMM test to cover a large sorted map (including its maximum accepted count) without changing the existing 1-GiB management policy. Audit the future GRUB Multiboot2 adapter and UEFI producer against the same documented ABI limits.
 
 Do not increase the producer capacity in isolation. Keep one shared documented ABI maximum and checked calculations at both producer and consumer boundaries.
