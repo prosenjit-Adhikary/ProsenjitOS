@@ -32,9 +32,13 @@ ORG 0x8000
 %define E820_BOUNDARY_CAPACITY 66
 %define E820_BOUNDARY_BYTES (E820_BOUNDARY_CAPACITY * 8)
 %define E820_NORMALIZED_BUFFER (E820_BOUNDARY_BUFFER + E820_BOUNDARY_BYTES)
+; A second output bank lets a failed normalization leave the active map intact.
+; It fits between the overflow probe and the boundary array.
+%define E820_NORMALIZED_ALT_BUFFER 0x5420
 %define E820_NORMALIZED_CAPACITY 65
 %define E820_NORMALIZED_ENTRY_SIZE 24
 %define E820_NORMALIZED_BYTES (E820_NORMALIZED_CAPACITY * E820_NORMALIZED_ENTRY_SIZE)
+%define E820_NORMALIZED_ALT_END (E820_NORMALIZED_ALT_BUFFER + E820_NORMALIZED_BYTES)
 %define E820_NORMALIZER_SCRATCH_END (E820_NORMALIZED_BUFFER + E820_NORMALIZED_BYTES)
 
 %define BOOT_V1_BUFFER 0x6000
@@ -47,6 +51,12 @@ ORG 0x8000
 ; while stage-2 owns that memory, before the final handoff is published.
 %if E820_BUFFER_END > E820_PROBE_BUFFER
     %error "E820 source buffer overlaps the terminal overflow probe"
+%endif
+%if E820_PROBE_END > E820_NORMALIZED_ALT_BUFFER
+    %error "E820 terminal probe overlaps alternate normalized output"
+%endif
+%if E820_NORMALIZED_ALT_END > E820_BOUNDARY_BUFFER
+    %error "E820 alternate normalized output overlaps boundary scratch"
 %endif
 %if E820_PROBE_END > E820_BOUNDARY_BUFFER
     %error "E820 terminal probe overlaps normalizer scratch"
@@ -616,8 +626,8 @@ validate_usable_range:
     ret
 
 ; Bounded native BIOS E820 canonicalizer.
-; Input: E820_BUFFER source records (max 32). Output is staged at
-; E820_NORMALIZED_BUFFER and becomes active only after complete success.
+; Input: E820_BUFFER source records (max 32). Output is staged in the
+; inactive normalized bank and becomes active only after complete success.
 ; 66 64-bit boundaries cover 64 source endpoints plus handoff endpoints.
 
 ; Exercise the real assembly canonicalizer with an unsorted overlapping map.
@@ -693,7 +703,7 @@ e820_normalize_selftest:
     jc .fail
     cmp word [active_map_count], 6
     jne .fail
-    mov si, E820_NORMALIZED_BUFFER
+    mov si, [active_map_ptr]
 
     ; [0x1000,0x2000) usable.
     cmp dword [si + 0], 0x1000
@@ -777,7 +787,7 @@ e820_normalize_selftest:
     jc .fail
     cmp word [active_map_count], E820_NORMALIZED_CAPACITY
     jne .fail
-    mov si, E820_NORMALIZED_BUFFER
+    mov si, [active_map_ptr]
     cmp dword [si + 0], 0x1000
     jne .fail
     cmp dword [si + 8], 0x5000
@@ -812,7 +822,7 @@ e820_normalize_selftest:
     ; the low-memory handoff block. The producer must fail without publishing
     ; the Boot Protocol magic when no low-memory reservation exists.
     mov word [active_map_count], 1
-    mov di, E820_NORMALIZED_BUFFER
+    mov di, [active_map_ptr]
     mov dword [di + 0], 0
     mov dword [di + 4], 1
     mov dword [di + 8], 0x1000
@@ -839,7 +849,7 @@ e820_normalize_selftest:
     jnc .fail
     cmp word [norm_output_count], 0
     jne .fail
-    cmp word [active_map_ptr], E820_NORMALIZED_BUFFER
+    cmp word [active_map_ptr], E820_NORMALIZED_ALT_BUFFER
     jne .fail
     cmp word [active_map_count], 1
     jne .fail
@@ -853,7 +863,7 @@ e820_normalize_selftest:
     jnc .fail
     cmp word [norm_output_count], 0
     jne .fail
-    cmp word [active_map_ptr], E820_NORMALIZED_BUFFER
+    cmp word [active_map_ptr], E820_NORMALIZED_ALT_BUFFER
     jne .fail
     cmp word [active_map_count], 1
     jne .fail
@@ -870,7 +880,7 @@ e820_normalize_selftest:
     jnc .fail
     cmp word [norm_output_count], 0
     jne .fail
-    cmp word [active_map_ptr], E820_NORMALIZED_BUFFER
+    cmp word [active_map_ptr], E820_NORMALIZED_ALT_BUFFER
     jne .fail
     cmp word [active_map_count], 1
     jne .fail
@@ -895,6 +905,21 @@ e820_normalize_selftest:
 
 normalize_e820_map:
     pushad
+    ; Never write into the currently published map. Choose the other bank;
+    ; on failure, the old pointer, count, and records remain valid.
+    mov ax, [active_map_ptr]
+    cmp ax, E820_NORMALIZED_BUFFER
+    je .select_alt_output
+    cmp ax, E820_NORMALIZED_ALT_BUFFER
+    je .select_primary_output
+    mov word [norm_output_ptr], E820_NORMALIZED_BUFFER
+    jmp .output_selected
+.select_alt_output:
+    mov word [norm_output_ptr], E820_NORMALIZED_ALT_BUFFER
+    jmp .output_selected
+.select_primary_output:
+    mov word [norm_output_ptr], E820_NORMALIZED_BUFFER
+.output_selected:
     mov word [norm_boundary_count], 0
     mov word [norm_output_count], 0
     mov cx, [E820_BUFFER]
@@ -1110,7 +1135,7 @@ normalize_e820_map:
     dec ax
     mov bx, ax
     imul bx, E820_NORMALIZED_ENTRY_SIZE
-    mov di, E820_NORMALIZED_BUFFER
+    mov di, [norm_output_ptr]
     add di, bx
     mov eax, [di + 16]
     cmp eax, [norm_type]
@@ -1137,7 +1162,7 @@ normalize_e820_map:
     mov ax, [norm_output_count]
     mov bx, ax
     imul bx, E820_NORMALIZED_ENTRY_SIZE
-    mov di, E820_NORMALIZED_BUFFER
+    mov di, [norm_output_ptr]
     add di, bx
     mov eax, [norm_cursor_low]
     mov [di], eax
@@ -1161,7 +1186,8 @@ normalize_e820_map:
     je .fail
     mov ax, [norm_output_count]
     mov [active_map_count], ax
-    mov word [active_map_ptr], E820_NORMALIZED_BUFFER
+    mov ax, [norm_output_ptr]
+    mov [active_map_ptr], ax
     popad
     clc
     ret
@@ -1497,6 +1523,7 @@ active_map_ptr dw E820_BUFFER + 4
 active_map_count dw E820_BUFFER
 norm_boundary_count dw 0
 norm_output_count dw 0
+norm_output_ptr dw E820_NORMALIZED_BUFFER
 norm_i dw 0
 norm_j dw 0
 norm_min dw 0
