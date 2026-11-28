@@ -858,11 +858,11 @@ e820_normalize_selftest:
     cmp word [active_map_count], 1
     jne .fail
 
-    ; A valid descriptor elsewhere cannot conceal a gap in the mandatory
-    ; low-memory handoff allocation.
-    mov dword [di + 0], 0x7000
+    ; A descriptor that covers only the first part of the handoff cannot
+    ; conceal a later gap. This fails after earlier intervals were staged.
+    mov dword [di + 0], 0x1000
     mov dword [di + 4], 0
-    mov dword [di + 8], 0x1000
+    mov dword [di + 8], 0x5100
     mov dword [di + 12], 0
     mov dword [di + 16], 1
     mov dword [di + 20], 1
