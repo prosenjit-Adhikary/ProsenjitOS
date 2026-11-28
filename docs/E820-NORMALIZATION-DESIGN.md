@@ -51,7 +51,7 @@ Normalization cannot be deferred until after the kernel has already been read in
 6. Build the v1 handoff from the same canonical map, subtracting/reserving the handoff block and all live loader-owned objects.
 7. Publish the handoff only after all capacity, arithmetic, coverage, and ownership checks pass.
 
-The current hardened validate_usable_range scans every descriptor and rejects any non-usable overlap before returning success, but it still requires one type-1 record to cover the complete requested range. It therefore closes the reserved-overlap early-return defect but does not yet accept complete coverage formed by multiple adjacent usable records. The normalizer must provide a canonical reserved-wins view for both load-range validation and handoff production.
+The current hardened `validate_usable_range` first scans every descriptor and rejects any non-usable overlap, then advances a coverage frontier across adjacent type-1 records. It accepts complete coverage formed by multiple adjacent usable records and rejects gaps. This closes the reserved-overlap early-return defect for the current sorted/disjoint source-map contract. It does not yet accept unsorted or overlapping source records; canonical normalization must replace that source-map preflight and provide the same reserved-wins view to both load-range validation and handoff production.
 
 ## ABI and memory-capacity audit required before implementation
 
@@ -109,7 +109,7 @@ At that exact implementation checkpoint:
 
 The temporary startup handoff-publication self-test was removed before this tested head; it must not be described as part of the current implementation. The current regression coverage remains the response/attribute checks, reserved-overlap validation path, and the host-side 4096-entry PMM test.
 
-This document-only checkpoint was refreshed in commit `c681c96f6b719f93fd6f9c4ec0f2c1a7019eae99`; its exact-head CI must still be checked. PR #653 remains draft and unmerged. Canonical sorted/disjoint reserved-wins normalization and the 65-entry producer expansion are not implemented. The existing loader still rejects unsorted/overlapping source maps and still requires one usable descriptor to cover each complete low-memory load range. The next implementation must preserve the reserved-overlap guard and must not raise the producer capacity independently of the normalizer, checked handoff sizing, and 65/66-entry/no-partial-publication tests.
+This historical document-only checkpoint was refreshed in commit `c681c96f6b719f93fd6f9c4ec0f2c1a7019eae99`; later PR #653 commits supersede that checkpoint. PR #653 remains draft and unmerged. Canonical sorted/disjoint reserved-wins normalization and the 65-entry producer expansion are not implemented. The existing loader still rejects unsorted/overlapping source maps. Its low-memory range validator can combine adjacent usable descriptors, but it rejects any reserved overlap or uncovered gap. The next implementation must preserve the reserved-overlap guard and must not raise the producer capacity independently of the normalizer, checked handoff sizing, and 65/66-entry/no-partial-publication tests.
 
 ## Latest exact-head verification (2026-11-28)
 
