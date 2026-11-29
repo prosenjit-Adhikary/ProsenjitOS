@@ -1045,6 +1045,32 @@ static int process_spawn_graph_matches(
     return 1;
 }
 
+/*
+ * Reuse the exact process/thread graph recorder for wait/reap rejection tests.
+ * Capture the healthy zombie before injecting corruption; after restoring the
+ * injected field, compare the complete graph to prove rejection was
+ * non-destructive rather than relying only on selected scalar counters.
+ */
+static int process_lifecycle_graph_snapshot_begin(
+    struct pros_process *target) {
+    uint64_t irq_flags = process_irq_save();
+    int rc = process_spawn_graph_capture(&process_spawn_graph_before, target);
+    if (rc == 0)
+        rc = thread_spawn_rollback_snapshot_begin();
+    process_irq_restore(irq_flags);
+    return rc;
+}
+
+static int process_lifecycle_graph_snapshot_matches(
+    struct pros_process *target) {
+    uint64_t irq_flags = process_irq_save();
+    int matches = process_spawn_graph_matches(
+        &process_spawn_graph_before, target) &&
+        thread_spawn_rollback_snapshot_matches();
+    process_irq_restore(irq_flags);
+    return matches;
+}
+
 static int process_spawn_internal(struct pros_process *parent,
                                   struct pros_process *child,
                                   struct pros_thread *thread,
