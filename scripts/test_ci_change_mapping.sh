@@ -39,7 +39,7 @@ run_case kernel-runtime kernel/heap.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
 
 run_case process-execution kernel/process.c \
-  kernel_build true iso_build true iso_boot true native_build true native_boot true
+  timer_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true
 
 run_case shared-syscall-abi include/abi/syscall.h \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
@@ -90,6 +90,9 @@ run_case scheduler-process-header kernel/include/process.h \
   timer_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true
 
 run_case scheduler-address-space kernel/address_space.c \
+  timer_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case scheduler-address-space-header kernel/include/address_space.h \
   timer_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true
 
 run_case usercopy-frame-test scripts/test_usercopy_fault_recovery.sh \
