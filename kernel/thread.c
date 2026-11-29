@@ -193,6 +193,12 @@ static int thread_kernel_stack_valid(const struct pros_thread *thread) {
  * kernel stack; NONE must have no pointer. IST frames are normalized before
  * they are stored and are never a valid persistent frame kind.
  */
+static int thread_entry_is_user_address(uint64_t entry)
+{
+    return entry >= PROSENJIT_USER_CODE_VA &&
+           entry < 0x0000800000000000ULL;
+}
+
 static int thread_interrupt_frame_storage_valid(
     const struct pros_thread *thread) {
     if (!thread)
@@ -200,11 +206,16 @@ static int thread_interrupt_frame_storage_valid(
 
     uintptr_t frame = (uintptr_t)thread->interrupt_frame;
     if (thread->interrupt_frame_kind == PROS_INTERRUPT_FRAME_NONE)
-        return frame == 0u;
+        return frame == 0u &&
+               (!thread_entry_is_user_address(thread->entry) ||
+                thread->state == PROS_THREAD_BLOCKED ||
+                thread->state == PROS_THREAD_DEAD);
     if (thread->interrupt_frame_kind == PROS_INTERRUPT_FRAME_USER)
-        return frame == (uintptr_t)&thread->user_interrupt_frame_storage;
+        return frame == (uintptr_t)&thread->user_interrupt_frame_storage &&
+               thread->owner_kind == PROS_THREAD_OWNER_PROCESS &&
+               thread_entry_is_user_address(thread->entry);
     if (thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
-        frame == 0u)
+        frame == 0u || thread_entry_is_user_address(thread->entry))
         return 0;
 
     uintptr_t base = (uintptr_t)thread->kernel_stack_base;
@@ -1010,7 +1021,8 @@ static int thread_initialize(struct pros_thread *thread,
         (owner_kind != PROS_THREAD_OWNER_PROCESS &&
          owner_kind != PROS_THREAD_OWNER_KERNEL) ||
         (owner_kind == PROS_THREAD_OWNER_PROCESS && !process) ||
-        (owner_kind == PROS_THREAD_OWNER_KERNEL && process))
+        (owner_kind == PROS_THREAD_OWNER_KERNEL && process) ||
+        (thread_entry_is_user_address(entry) != (user_frame != 0)))
         return -1;
     /*
      * Spawn constructs a thread while its owning process is still NEW and
@@ -2311,6 +2323,19 @@ static int thread_schedule_impl(void) {
              next->state == PROS_THREAD_BLOCKED);
 
     /*
+     * The cooperative context switch restores only the kernel bootstrap stack;
+     * it cannot consume an IRET frame. Leave every interrupt-frame or
+     * user-entry candidate queued for thread_schedule_interrupt() instead.
+     */
+    if (next->interrupt_frame ||
+        next->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE ||
+        thread_entry_is_user_address(next->entry)) {
+        if (thread_enqueue(next) != 0)
+            return -1;
+        return -1;
+    }
+
+    /*
      * Queue the previous runnable thread before changing address spaces.
      * This keeps the old current thread/address space authoritative if either
      * queueing or the subsequent CR3 switch fails.
@@ -3121,6 +3146,57 @@ int thread_kernel_selftest(void) {
                                          PROSENJIT_PAGE_NX);
     thread_irq_restore(permission_irq);
     if (!thread_kernel_stack_valid(&probe)) return -29;
+
+    /* Generic kernel-thread construction must never accept a CPL3 entry. */
+    struct pros_thread invalid_user_entry_probe = {0};
+    struct pros_process *entry_owner = process_lookup(1u);
+    if (!entry_owner ||
+        thread_init(&invalid_user_entry_probe, entry_owner,
+                    UINT64_MAX - 34u, PROSENJIT_USER_CODE_VA) == 0 ||
+        invalid_user_entry_probe.kernel_stack_base ||
+        invalid_user_entry_probe.registry_next ||
+        thread_registry_validate() != 0)
+        return -34;
+
+    /*
+     * The cooperative scheduler must refuse an interrupt frame and leave it
+     * queued for the IRET-frame scheduler; it must not enter the thread's
+     * bootstrap C trampoline.
+     */
+    uint64_t scheduler_irq = thread_irq_save();
+    struct pros_thread *saved_current = current_thread;
+    uint64_t saved_rsp0 = cpu_get_kernel_stack();
+    uintptr_t probe_stack_top =
+        (uintptr_t)probe.kernel_stack_base + probe.kernel_stack_size;
+    struct pros_interrupt_frame *cooperative_frame =
+        (struct pros_interrupt_frame *)(probe_stack_top -
+            __builtin_offsetof(struct pros_interrupt_frame, user_rsp));
+    uint64_t *cooperative_words = (uint64_t *)cooperative_frame;
+    for (uint32_t i = 0u; i < 18u; ++i)
+        cooperative_words[i] = 0u;
+    cooperative_frame->cs = 0x08u;
+    cooperative_frame->rflags = 0x202u;
+    probe.interrupt_frame = cooperative_frame;
+    probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
+    probe.state = PROS_THREAD_READY;
+    int cooperative_enqueue_rc = thread_enqueue(&probe);
+    int cooperative_schedule_rc = cooperative_enqueue_rc == 0
+        ? thread_schedule() : 0;
+    int cooperative_rejected =
+        cooperative_enqueue_rc == 0 && cooperative_schedule_rc != 0 &&
+        current_thread == saved_current &&
+        cpu_get_kernel_stack() == saved_rsp0 &&
+        probe.state == PROS_THREAD_READY &&
+        probe.interrupt_frame == cooperative_frame &&
+        probe.interrupt_frame_kind == PROS_INTERRUPT_FRAME_KERNEL &&
+        thread_runq_validate() == 0;
+    int cooperative_remove_rc = thread_remove_queued(&probe);
+    probe.state = PROS_THREAD_NEW;
+    probe.interrupt_frame = 0;
+    probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    thread_irq_restore(scheduler_irq);
+    if (!cooperative_rejected || cooperative_remove_rc != 0)
+        return -34;
 
     /*
      * Invalid-frame cleanup must retain IPC ownership when the waiter array
