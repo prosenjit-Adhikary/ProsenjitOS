@@ -363,3 +363,19 @@ The stale comment in `kernel/paging.c` claiming that no exception path consumes 
 - `peek`, `consume`, and `flush_pending` now run the complete record validity check (magic, version, size, committed marker and CRC32C) before exposing, consuming or persisting the RAM copy. Corrupt pending data returns `PROS_CRASH_RECORD_ECORRUPT` and is retained for explicit recovery/clear rather than silently consumed or written.
 - Extended `pros_crash_record_selftest()` with in-memory checksum corruption checks across peek/flush/consume and a simulated nested-capture owner test. Existing disk-slot corruption fallback and write/flush retry cases remain.
 - Source changes committed; no compiler, boot self-test, QEMU, hardware or CI result is claimed. The runtime self-test is wired into kernel startup, so exact-head Build/QEMU must execute it before this gate can be marked verified.
+
+
+## 2026-11-29 — production panic-stack persistence ordering
+
+The production panic path now uses the reserved panic stack for the bounded crash-record persistence continuation:
+
+1. The fatal dispatcher captures the RAM record and normalizes the exception frame; it performs no storage I/O on the interrupted exception stack.
+2. The assembly handoff validates/claims ownership, copies the normalized frame into static storage, and switches RSP to the dedicated 16 KiB panic stack.
+3. On that stack, the assembly continuation checks the saved vector. NMI (2), double fault (8), and machine check (18) skip persistence and enter the terminal halt path.
+4. Other eligible fatal vectors invoke `pros_crash_record_panic_flush_pending()` from the dedicated panic stack, then enter the non-returning terminal halt path.
+
+This supersedes the older statement above that the production continuation performs no C call after the stack switch: the current bounded persistence continuation does call the crash-record flush routine on the panic stack. The continuation remains non-returning as a whole, and no filesystem, VFS, general block-health, serial logging, or normal scheduler path is used. The stack is still not guard-page protected; no stack-overflow protection is claimed.
+
+Exact PR #642 head `c4529dcfb74527650df3b9a51db24914197cbe4b`: Build/Boot run [46225338279](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46225338279) **SUCCESS**; Security Architecture run [46225338313](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46225338313) **SUCCESS**. The Build/Boot run completed ISO and native BIOS QEMU plus production crash-record write/flush and second-process recovery.
+
+NMI/DF/MC persistence skip is a deliberate fail-safe boundary. Physical ATA and power-loss durability remain untested. PR #642 remains Draft/Open/Unmerged pending explicit owner authorization.
