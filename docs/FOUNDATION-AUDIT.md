@@ -414,3 +414,17 @@ This confirms the scoped Phase 1 native process-execution exit gate on the curre
 - The destructive lifecycle remains a single-CPU, interrupt-excluded preflight/commit transaction. No SMP or TLB-shootdown guarantee is claimed. Dynamic ELF, general public spawn/wait/exit launcher ABI, full user-space microkernel boundary, Linux/Windows compatibility and physical ATA power-loss durability remain outside this Phase 1 gate.
 
 **Disposition:** The master-spec Phase 1 native process-execution exit gate is evidenced as met on this exact PR branch head. PR #642 remains Draft/Open/Unmerged; no merge or Phase 2 work is authorized without explicit owner approval.
+
+
+## 2026-11-29 — panic-stack persistence ordering exact-head refresh
+
+**Validated PR #642 head:** `c4529dcfb74527650df3b9a51db24914197cbe4b`.
+
+- Fatal exception handling no longer initiates crash-record storage I/O on the interrupted exception stack.
+- The production assembly handoff switches to the linker-reserved panic stack before calling the bounded crash-record flush continuation.
+- NMI, double fault and machine check skip persistence and halt through the terminal path.
+- Early-boot Boot-2 validation accepts timestamp=0 while retaining the controlled vector-6, error-code, RIP and CR2 checks.
+- Build/Boot run [46225338279](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46225338279): **SUCCESS**. ISO QEMU, native BIOS QEMU, warnings-as-errors build and production crash-record two-boot recovery all completed.
+- Security Architecture run [46225338313](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46225338313): **SUCCESS**.
+
+This verifies the scoped panic-stack ordering and QEMU persistence path, not physical ATA power-loss durability. The Phase 1 native process-execution gate remains evidenced as met on the branch; PR #642 remains Draft/Open/Unmerged. No merge or Phase 2 start is implied or authorized by this documentation update.
