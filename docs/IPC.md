@@ -66,12 +66,23 @@ a concurrent unmap or page fault after validation still requires a page-fault fi
 
 ## Fault-recoverable user copy
 
-The shared user-copy layer now uses a small assembly backend with a page-fault fixup
-address. While a copy is active, a kernel page fault redirects the saved RIP to the
-copy's recovery path, which returns an error instead of halting the kernel. A regression
-probe exercises an intentionally unmapped kernel-mode source address. The design is
-currently single-copy-at-a-time and should be extended with per-CPU fault state before
-SMP support.
+The shared user-copy layer uses a byte-copy assembly backend with a page-fault
+fixup address. Recovery is accepted only when both the saved RIP and CR2 match the
+currently armed user-memory access instruction and expected user address; unrelated
+kernel faults continue through the fatal exception path. The exception handler clears
+all published recovery state before redirecting the saved RIP to the copy's error path.
+
+Boot-time regression coverage exercises an unmapped source for `copy_from_user`, an
+unmapped destination for `copy_to_user`, preservation of the original IST3 exception
+frame except for its RIP fixup, and complete state cleanup after fault and successful
+copy-out. Copies are bytewise and are **not atomic**: if a later byte faults, an earlier
+prefix may already have been transferred. Callers that need transactional semantics
+must stage or reserve their higher-level operation and commit only after all copyouts
+succeed (as the IPC receive reservation path does).
+
+The fault-state record is global in the current single-CPU implementation. It is not
+per-CPU despite the initialization function's historical name; it must become genuinely
+per-CPU and switch with execution context before SMP support.
 
 
 CI verification target: build workflow must execute both ISO and native BIOS QEMU boot tests for this milestone.
