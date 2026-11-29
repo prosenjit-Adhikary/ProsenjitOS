@@ -4,7 +4,7 @@ Updated: 2026-11-29 (latest source-audit checkpoint)
 
 ## Verified GitHub state
 - Repository: `prosenjit-Adhikary/ProsenjitOS`; official `main`: `495291ecf1f2eda34d507e1c8ed09af641e9bb86`.
-- PR #642: `phase1/transactional-wait-reap-20261114`, latest source commit `de8a665e168a821ff5addcc7e79f89253a4f5230`, open/draft/unmerged, 67 files.
+- PR #642: `phase1/transactional-wait-reap-20261114`, latest source commit `de8a665e168a821ff5addcc7e79f89253a4f5230`, open/draft/unmerged, 67 files. Current PR patch still modifies `.github/workflows/build.yml` (GDB installation/check plus crash-record two-boot test steps); prior worklog text claiming both workflow files were restored byte-for-byte is stale for this current head. This workflow scope is separately reviewed and no workflow was run.
 - PR #648: `phase1/boot-protocol-parser-tests-20261117`, head `477fda0648de2ac1eb4df3546435e672aae84d4b`, open/draft/unmerged, 14 changed files.
 - PR #652 tracking branch: `phase1/tracking-audit-20261128`; this checkpoint is being added to that branch.
 - No tests/workflows executed in this continuation. Runtime verification for the new PMM fix: **PENDING**.
@@ -20,6 +20,7 @@ Updated: 2026-11-29 (latest source-audit checkpoint)
 - **Confirmed PMM type-integrity defect fixed in PR #642:** page-table allocator metadata could overlap the user-mappable bitmap; the public type query and direct/mixed table-free preflights did not consistently reject the conflict. `kernel/memory.c` now makes the classifications mutually exclusive and rejects conflicting table pages in direct free, array mixed-free and bitmap mixed-free paths. A self-test injects the conflicting bit and checks all release APIs reject without changing allocation/free-count state, then restores the fixture and frees the page. Source-reviewed; not executed.
 - Additional source audit of PMM mixed release, address-space teardown preflight, heap-chain validation and transactional heap growth found the expected all-or-nothing preflight/rollback structure; no second confirmed defect in those reviewed paths.
 - Latest continuation re-read `kernel/thread.c` registry validation, run-queue validation, process-wide and per-thread spawn rollback preflights, unpublished-thread abort, aggregate process-thread reapability and batch stack teardown. The 64-slot bound, pointer identity, queue endpoint/link checks, per-stack mappings, global physical stack-page uniqueness, and preflight-before-release ordering are present in source. No new confirmed defect was established in this slice; this is source review only.
+- Rechecked `kernel/address_space.c` and `kernel/paging.c` self-tests: they already contain targeted no-mutation probes for invalid/cyclic/mismatched/duplicate owned-page metadata, shared page-table subtree aliases, invalid intermediate page-table ownership, active-CR3 rejection, effective permission aggregation, and wrong-expected-PA batch unmap. These are useful subsystem-specific checks, but they do not replace the still-missing single aggregate lifecycle snapshot across process/thread registries, run-queue links, address-space PTE graph, and owned-page records during each process rollback rejection.
 
 ## Requirement status
 | Area | Source status | Regression status | Runtime |
