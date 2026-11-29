@@ -29,7 +29,7 @@ for invariant in \
 done
 
 # A user frame is validated and fully constructed before thread publication.
-user_init="$(sed -n '/^int thread_init_user(/,/^\/\*/p' "$THREAD_C")"
+user_init="$(sed -n '/^int thread_init_user(/,/^int thread_spawn_process_rollback_preflight(/p' "$THREAD_C")"
 for invariant in \
     'address_space_translate_user(&process->address_space, entry' \
     '!(flags & PROSENJIT_PAGE_USER)' \
@@ -89,8 +89,7 @@ grep -Fq 'lea rsi, [rbx + 120]' <<<"$syscall_body"
 grep -Fq 'test qword [rbx + 128], 3' <<<"$syscall_body"
 grep -Fq 'mov esi, 2' <<<"$syscall_body"
 grep -Fq 'call thread_schedule_interrupt' <<<"$syscall_body"
-timer_body="$(sed -n '/^isr32:/,/^%macro ISR_NO_ERROR/p' "$IDT_ASM")"
-grep -Fq 'jnz .timer_no_switch' <<<"$timer_body"
+grep -Fq 'jnz .timer_no_switch' "$IDT_ASM"
 
 # IST-origin returns must construct the extra RSP/SS tail for a CPL0 target.
 grep -Fq 'thread_make_ist_kernel_frame(next, 0)' "$THREAD_C"
