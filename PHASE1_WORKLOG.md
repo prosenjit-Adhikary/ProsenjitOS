@@ -169,3 +169,12 @@ The injected page-type-conflict self-test now restores the corrupted bitmap and 
 ### Changed-file inventory reconciliation — 2026-11-29
 
 A fresh GitHub paginated PR file listing reports **67 changed paths** for PR #642, not 64 as stated in earlier checkpoint summaries. Treat 67 as the current authoritative inventory count; prior “64-file” references are historical/stale and are superseded. The latest PMM implementation commit on the PR branch is `de8a665e168a821ff5addcc7e79f89253a4f5230`. The new PMM change modifies the existing `kernel/memory.c` path; it does not add a new path. Continue the semantic audit against the full 67-path inventory.
+
+
+### 2026-11-29 — thread lifecycle / run-queue semantic audit continuation
+
+- Verified live PR #642 head `de8a665e168a821ff5addcc7e79f89253a4f5230`; PR is open/draft/unmerged with 67 changed paths. PR #648 and PR #652 also remain open/draft/unmerged.
+- Re-read `kernel/thread.c`: `thread_registry_validate()` bounds the registry to 64 stack slots, authenticates each node against the slot identity table, rejects repeated/cyclic nodes, duplicate slots, duplicate physical stack pages, and bitmap/registry disagreement. `thread_runq_validate()` checks head/tail consistency, registered membership, bidirectional predecessor links, READY state, and bounded traversal.
+- Re-read process-wide/per-thread spawn rollback preflight and `thread_abort_unpublished()`: stack/PTE/PMM release preflight and queue membership are checked before registry unlink/release. Re-read aggregate process-thread reapability and `thread_reap_process()`: target stacks are collected and released in one paging/PMM batch before registry metadata is cleared.
+- No additional confirmed defect was established in this inspected slice. Full graph-level zero-mutation snapshots across every lifecycle rejection remain incomplete; source review is not runtime proof.
+- No tests, CI/CL, Build/QEMU, or Security workflows were run. PRs remain unmerged; no merge authorization is implied.
