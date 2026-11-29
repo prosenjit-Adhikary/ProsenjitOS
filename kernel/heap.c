@@ -450,6 +450,16 @@ static void kfree_locked(void *address) {
     }
 
     /*
+     * The committed heap frontier is page-aligned. If the final block is
+     * free, its trailing page slack is also reusable heap space; absorb it
+     * rather than permanently stranding the tail of every growth epoch.
+     */
+    if (!block->next && block->state == BLOCK_FREE) {
+        uint64_t block_start = (uint64_t)(uintptr_t)block;
+        block->size = heap_end - block_start - sizeof(*block);
+    }
+
+    /*
      * Keep the virtual heap frontier monotonic. Mapped pages are retained
      * for reuse; lowering heap_end here would cause the next allocation to
      * remap already-mapped virtual pages.
