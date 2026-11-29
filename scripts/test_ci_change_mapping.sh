@@ -83,6 +83,18 @@ run_case usercopy-assembly kernel/usercopy.asm \
 run_case usercopy-header kernel/include/usercopy.h \
   timer_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true
 
+run_case scheduler-process kernel/process.c \
+  timer_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case scheduler-process-header kernel/include/process.h \
+  timer_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case scheduler-address-space kernel/address_space.c \
+  timer_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case scheduler-frame-test scripts/test_scheduler_frame_lifecycle.sh \
+  timer_tests true kernel_build false iso_build false iso_boot false native_build false native_boot false
+
 run_case qemu-timeout-policy scripts/test_qemu_boot_timeout.sh \
   qemu_policy_tests true kernel_build false iso_boot false
 
