@@ -22,7 +22,7 @@ The selector is dependency-aware rather than a list of only the most visible sou
 | Build orchestration only (`scripts/build.sh` or `Makefile`) | Kernel compile/link and both boot artifact builders; no QEMU boot unless boot/runtime code also changed. |
 | Desktop manager/userspace DML code or its host test | Desktop manager host unit test and shell syntax checks. |
 | Security Control Center userspace service/protocol or its host test | Security service host test and shell syntax check. |
-| Timer/interrupt, interrupt-frame scheduler, IPC wakeup, syscall-frame, or guarded-thread-stack source contracts | Timer/IRQ + scheduler/IPC + stack-guard source-invariant scripts; kernel changes also select ISO QEMU through the general kernel rule. |
+| Timer/interrupt, interrupt-frame scheduler, IPC wakeup, syscall-frame, guarded-thread-stack, or user-copy fault-recovery source contracts | Timer/IRQ + scheduler/IPC + stack-guard + user-copy fault-recovery source-invariant scripts; kernel changes also select ISO and native BIOS QEMU through the general kernel rule. |
 | QEMU boot-timeout policy script | QEMU timeout policy test. |
 | CI workflow or changed-path selector | Conservative full implemented validation matrix plus CI path-mapping and QEMU timeout-policy regression tests. |
 | Unknown/missing base revision | Conservative full implemented validation matrix. |
@@ -55,6 +55,7 @@ These are the host-side checks that currently exist and are selected by the clas
 | `scripts/test_desktop_manager.sh` | `user/desktop/desktop_manager.c` and `tests/desktop_manager_test.c` |
 | `scripts/test_security_control_center_service.sh` | Security Control Center userspace service/protocol and its test fixture |
 | `scripts/test_timer_irq_assembly.sh` | IDT/timer ISR call alignment, EOI ordering, interrupt-frame ABI, scheduler handoff, syscall frame and IPC wakeup source invariants |
+| `scripts/test_usercopy_fault_recovery.sh` | User-copy fault provenance, copy-to-user/copy-from-user assembly fixup and recovery-state cleanup source invariants |
 | `scripts/test_kernel_stack_guard.sh` | Thread stack arena/guard mapping, paging integration and boot self-test marker |
 | `scripts/test_qemu_boot_timeout.sh` | Both ISO and native BIOS QEMU timeout minimums |
 | `scripts/test_ci_change_mapping.sh` | Regression cases for documentation-only, kernel, shared-storage, FatFs, USB fixture, build-script, shared-entry, native-loader, desktop, scheduler/IPC, timeout-policy and workflow changes |
