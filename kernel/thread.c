@@ -2419,8 +2419,6 @@ quarantine:
     return 1;
 }
 
-static int thread_registry_contains(const struct pros_thread *candidate);
-
 struct pros_interrupt_frame *thread_schedule_interrupt(
     struct pros_interrupt_frame *current_frame,
     enum pros_interrupt_frame_kind frame_kind) {
