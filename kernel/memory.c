@@ -402,7 +402,9 @@ static int physical_page_is_page_table_unlocked(uint64_t physical_address) {
     uint64_t page = physical_address / PROSENJIT_PAGE_SIZE;
     if (page >= MAX_PAGES || !managed_test(page) || bitmap_test(page))
         return 0;
-    return page_table_test(page);
+    /* A page-table page must never also be classified as user-mappable. */
+    return page_table_test(page) &&
+           !(user_bitmap[page >> 6] & (1ULL << (page & 63ULL)));
 }
 
 uint64_t physical_page_alloc_table(void) {
@@ -417,7 +419,8 @@ static int physical_page_free_table_unlocked(uint64_t physical_address) {
         return -1;
     uint64_t page = physical_address / PROSENJIT_PAGE_SIZE;
     if (page >= MAX_PAGES || !managed_test(page) || bitmap_test(page) ||
-        !page_table_test(page))
+        !page_table_test(page) ||
+        (user_bitmap[page >> 6] & (1ULL << (page & 63ULL))))
         return -1;
     page_table_clear(page);
     user_bitmap[page >> 6] &= ~(1ULL << (page & 63ULL));
@@ -634,7 +637,8 @@ static int physical_page_free_mixed_preflight_unlocked(
         if (*word & mask)
             return -1;
         if (!managed_test(page) || bitmap_test(page) ||
-            !page_table_test(page))
+            !page_table_test(page) ||
+            (user_bitmap[page >> 6] & mask))
             return -1;
         *word |= mask;
     }
@@ -709,7 +713,8 @@ static int physical_page_free_mixed_bitmaps_preflight_unlocked(
             uint64_t page = (word << 6) + bit;
             if (page >= MAX_PAGES || ++table_count > MAX_PAGES ||
                 !managed_test(page) || bitmap_test(page) ||
-                !page_table_test(page))
+                !page_table_test(page) ||
+                (user_bitmap[page >> 6] & mask))
                 return -1;
             table_bits &= table_bits - 1ULL;
         }
@@ -986,6 +991,50 @@ int physical_memory_selftest(void) {
      * Mixed user/table release validates both allocator types and the
      * cross-array uniqueness contract before changing any allocator bit.
      */
+    /*
+     * A corrupted page-type registry must fail closed: page-table ownership
+     * and user-mappable classification are mutually exclusive. Exercise the
+     * direct table-free, array mixed-free and bitmap mixed-free entry points.
+     */
+    {
+        static uint64_t conflict_user_bits[BITMAP_WORDS];
+        static uint64_t conflict_table_bits[BITMAP_WORDS];
+        uint64_t conflict_before = free_pages;
+        uint64_t conflict_table = physical_page_alloc_table();
+        if (!conflict_table)
+            return -38;
+        for (uint64_t i = 0u; i < BITMAP_WORDS; ++i) {
+            conflict_user_bits[i] = 0u;
+            conflict_table_bits[i] = 0u;
+        }
+        uint64_t page = conflict_table / PROSENJIT_PAGE_SIZE;
+        uint64_t mask = 1ULL << (page & 63u);
+        user_bitmap[page >> 6] |= mask; /* Deliberate allocator metadata corruption. */
+        conflict_table_bits[page >> 6] |= mask;
+
+        int rejected = !physical_page_is_page_table(conflict_table) &&
+            physical_page_free_table(conflict_table) != 0 &&
+            physical_page_free_mixed_preflight(0, 0u,
+                                               &conflict_table, 1u) != 0 &&
+            physical_page_free_mixed(0, 0u,
+                                     &conflict_table, 1u) != 0 &&
+            physical_page_free_mixed_bitmaps_preflight(
+                conflict_user_bits, conflict_table_bits) != 0 &&
+            physical_page_free_mixed_bitmaps(
+                conflict_user_bits, conflict_table_bits) != 0 &&
+            free_pages == conflict_before - 1u &&
+            physical_page_is_allocated(conflict_table) &&
+            page_table_test(page) &&
+            (user_bitmap[page >> 6] & mask) != 0u;
+
+        user_bitmap[page >> 6] &= ~mask; /* Restore the injected corruption. */
+        if (!rejected || !physical_page_is_page_table(conflict_table) ||
+            physical_page_free_table(conflict_table) != 0 ||
+            free_pages != conflict_before)
+            return -39;
+    }
+
+
     {
         uint64_t mixed_before = free_pages;
         uint64_t mixed_user[2] = {
