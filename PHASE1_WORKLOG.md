@@ -204,3 +204,11 @@ A fresh GitHub paginated PR file listing reports **67 changed paths** for PR #64
 - Fixed by declaring `uint64_t mask = 1ULL << bit;` immediately after extracting the table bitmap bit. Commit: `bf57efde37dcbd665da3404e12e89677e4462acf`.
 - Previous exact-head Security architecture check `46217033212` completed successfully on `de8a665e...`; it does not validate the newer commit. No new workflow run/check was visible for `bf57efde...` at checkpoint time. Do not claim the fix builds until a new exact-head result is available.
 - PR #642 remains open/draft/unmerged. No manual rerun was requested or triggered. Runtime/build gate remains PENDING.
+
+
+## 2026-11-29 — P1-PMM-BUILD-019: Exact-head workflow follow-up
+
+- Current PR #642 source head: `bf57efde37dcbd665da3404e12e89677e4462acf`.
+- Exact-head Security architecture run `46218684874`: **SUCCESS**.
+- Exact-head Build/boot run `46218684838`: **IN PROGRESS** at last poll. Completed successfully: merge-checkout/head identity, docs/architecture, CI mapping, desktop/security-service, timer/IRQ and stack-guard checks, warnings-as-errors kernel/build artifacts, ProsenjitFS block-init diagnostic, exFAT formatter verification, ISO QEMU boot. Native BIOS QEMU was still in progress; isolated crash-record image and two-boot recovery steps had not started.
+- No manual rerun was triggered. Exact-head Build/QEMU is not PASS until all remaining steps complete. Phase 1 still has the aggregate lifecycle snapshot gap; do not mark complete yet.
