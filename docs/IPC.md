@@ -208,7 +208,11 @@ completed syscall result and retry RIP, and the waiter markers remain linked
 until receive retry completes. The regression verifies that neither reserve,
 unquarantine, nor wake consumes a message; the count remains two.
 
-The test is executed by the kernel quarantine self-test during boot and is
-selected by the timer/IPC source-invariant test when kernel/intent.c changes.
-All locking claims remain limited to the current single-CPU,
+Before the successful restore, the same regression corrupts the channel ring
+geometry and verifies that unquarantine rejects without changing the process's
+quarantine flag/saved state, either waiter, the saved CPL3 frame, reservation
+token, waiter order, or queued-message count. It then restores the ring metadata
+and repeats the valid transaction. The test is executed by the kernel quarantine
+self-test during boot and is selected by the timer/IPC source-invariant test
+when kernel/intent.c changes. All locking claims remain limited to the current single-CPU,
 interrupt-excluded implementation; this is not an SMP guarantee.

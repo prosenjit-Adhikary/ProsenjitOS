@@ -268,6 +268,7 @@ int security_quarantine_selftest(void) {
     uint8_t reserved_payload[PROSENJIT_IPC_MESSAGE_MAX] = {0};
     uint32_t reserved_length = 0u;
     uint64_t reservation_token = 0u;
+    uint32_t saved_ipc_tail = 0u;
     struct pros_process *parent = process_lookup(1u);
     int rc = 0;
     int32_t exit_code = 0;
@@ -444,6 +445,24 @@ int security_quarantine_selftest(void) {
         reserved_payload[4] != 't' ||
         !ipc_channel.receive_reserved ||
         ipc_channel.count != 2u ||
+        /* A malformed ring must reject unquarantine before process or waiter
+         * state changes; the live reservation and queued messages stay intact. */
+        (saved_ipc_tail = ipc_channel.tail,
+         ipc_channel.tail = (saved_ipc_tail + 1u) % PROSENJIT_IPC_CAPACITY,
+         security_clear_quarantine(&process) == 0 ||
+         !process.quarantined ||
+         process.state != PROS_PROCESS_BLOCKED ||
+         process.quarantine_previous_state != (PROS_PROCESS_READY + 1u) ||
+         ipc_waiter.state != PROS_THREAD_BLOCKED ||
+         ipc_waiter.interrupt_frame->rax != 0u ||
+         ipc_waiter.interrupt_frame->rip != 0x400002u ||
+         !ipc_channel.receive_reserved ||
+         ipc_channel.receive_reservation_token != reservation_token ||
+         ipc_channel.count != 2u ||
+         ipc_channel.waiter_count != 2u ||
+         ipc_channel.waiters[0] != &other_ipc_waiter ||
+         ipc_channel.waiters[1] != &ipc_waiter) ||
+        (ipc_channel.tail = saved_ipc_tail, 0) ||
         security_clear_quarantine(&process) != 0 ||
         process.quarantined ||
         ipc_waiter.state != PROS_THREAD_BLOCKED ||

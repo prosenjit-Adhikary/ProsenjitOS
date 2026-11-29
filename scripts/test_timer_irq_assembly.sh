@@ -271,6 +271,14 @@ grep -Fq 'ipc_waiter.interrupt_frame->rip != 0x400000u' "$INTENT_C" || {
     echo "quarantine IPC regression does not verify restored CPL3 syscall RIP" >&2
     exit 1
 }
+grep -Fq 'saved_ipc_tail = ipc_channel.tail' "$INTENT_C" || {
+    echo "quarantine IPC regression does not inject a malformed-channel preflight failure" >&2
+    exit 1
+}
+grep -Fq 'process.quarantine_previous_state != (PROS_PROCESS_READY + 1u)' "$INTENT_C" || {
+    echo "quarantine IPC regression does not verify transactional state preservation" >&2
+    exit 1
+}
 grep -Fq 'IPC early-wakeup stale-frame retry regression passed' "$KERNEL_C" || {
     echo "runtime IPC early-wakeup regression is missing" >&2
     exit 1
