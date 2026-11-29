@@ -176,3 +176,28 @@ The IPC integrity self-test covers reservation visibility, duplicate reservation
 rejection, cancellation preserving the queued message, stale commit rejection,
 and successful commit. This remains within the existing single-CPU synchronization
 scope and does not provide dynamic channel lifetime management or SMP safety.
+
+
+## Quarantine-aware waiter wakeup
+
+A queued message must not be stranded because the first waiter belongs to a
+quarantined process. The sender and explicit wake-one path scan the bounded
+waiter array and remove only the first waiter whose thread wake succeeds;
+ineligible waiters remain linked, and later eligible waiters can still run.
+
+When a process is restored from a security quarantine, the unquarantine
+transaction validates its blocked IPC waiter links and saved user frames.
+For each channel it limits targeted wakeups to the number of currently queued,
+unreserved messages, so one message does not spuriously wake multiple
+receivers. The targeted wake removes only that receiver's waiter entry. It
+does not consume or reserve the message: the normal receive/reservation path
+still owns message consumption and copy-out commit.
+
+The quarantine regression uses two processes waiting on one channel. It
+restores the later waiter while the head waiter remains quarantined, verifies
+a new send wakes the eligible waiter behind the head, then verifies a message
+queued for the still-quarantined head is delivered as a wake when that process
+is restored. Message count remains unchanged by wakeup. This behavior is
+covered by the kernel quarantine self-test and the timer/IPC source-invariant
+script. All locking claims remain limited to the current single-CPU,
+interrupt-excluded implementation; this is not an SMP guarantee.
