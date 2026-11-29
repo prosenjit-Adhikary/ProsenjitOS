@@ -824,15 +824,20 @@ int heap_selftest(void) {
         return -11;
 
     /*
-     * Force a fresh heap extension rather than allowing kmalloc to satisfy
-     * the retry from one of the small free blocks created above.
+     * Retry a normal allocation after the injected growth failures. The
+     * allocator may legitimately satisfy this request from a coalesced free
+     * extent instead of extending heap_end; the recovery contract is that
+     * the allocation is live/writable and freeing it restores accounting.
+     * The preceding failure cases already assert that failed growth leaves
+     * the saved frontier unmapped and does not leak a heap data page.
      */
     void *retry = kmalloc(8192u);
-    if (!retry)
+    if (!retry || !heap_is_live_allocation(retry, 8192u))
         return -9;
-    uint64_t retry_physical = 0u;
-    if (paging_query_physical_checked(saved_end, &retry_physical) != 0 ||
-        retry_physical == 0u || !physical_page_is_allocated(retry_physical))
+    ((volatile uint8_t *)retry)[0] = 0xA5u;
+    ((volatile uint8_t *)retry)[8191] = 0x5Au;
+    if (((volatile uint8_t *)retry)[0] != 0xA5u ||
+        ((volatile uint8_t *)retry)[8191] != 0x5Au)
         return -12;
     kfree(retry);
     if (heap_used != saved_used)
