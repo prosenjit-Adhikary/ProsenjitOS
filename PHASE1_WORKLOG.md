@@ -147,3 +147,15 @@ Chronological entries. No CI/CL is run by this agent under the current directive
 - **Files changed:** tracking documentation only (`PHASE1_PROGRESS.md`, `PHASE1_HANDOVER.md`, `PHASE1_WORKLOG.md`).
 - **Tests/workflows:** none run, per current project checkpoint. Runtime verification remains **PENDING**.
 - **Next:** continue remaining 64-file semantic hunk review; design exact lifecycle graph snapshots at the real preflight boundaries; continue ProsenjitFS replay/torn-write/remount audit. No PR merge or history rewrite.
+
+
+## 2026-11-29 — P1-PMM-PAGE-TYPE-INTEGRITY-016
+
+- **Live refs:** official main remains `495291ecf1f2eda34d507e1c8ed09af641e9bb86`; PR #642 source branch `phase1/transactional-wait-reap-20261114`; source fix commit `f9d878a480d4c2160711c4396520eb77f57a9403`. PR #642 remains open/draft/unmerged with 64 changed files.
+- **Confirmed defect:** PMM page-table ownership and user-mappable classification were not enforced as mutually exclusive at all API boundaries. A corrupted overlap bit could make a page-table page appear user-mappable; direct table free and both mixed-free preflight forms did not consistently reject the overlap, potentially normalizing corrupted allocator metadata during release.
+- **Fix in `kernel/memory.c`:** `physical_page_is_page_table_unlocked()` and `physical_page_is_user_mappable_unlocked()` now both reject overlapping type bits; `physical_page_free_table_unlocked()`, array mixed-free preflight and bitmap mixed-free preflight reject a table page with a user bit set.
+- **Regression source:** PMM self-test allocates a table page, deliberately sets its user bitmap bit, and requires the type queries, direct table free, array mixed-free preflight/free, and bitmap mixed-free preflight/free all to reject. It checks unchanged free-page count, allocated state and page-table bit, restores the corruption, and then requires normal table release.
+- **Additional audit:** reviewed address-space destruction preflight (page-table tree bounds/type/alias validation, owned-page mapping correspondence, stack disjointness and PMM batch preflight), PMM mixed release atomicity, heap allocator chain reachability and heap-growth rollback/poison behavior. No second confirmed defect was established in these reviewed slices.
+- **Files changed in PR #642:** `kernel/memory.c` only for this implementation checkpoint. PR #652 tracking docs are updated separately.
+- **Tests/workflows:** none executed or triggered under the current project instruction. Regression is source-added but **NOT RUN**; exact-head Build/QEMU and Security remain PENDING for this source head.
+- **Next:** continue the remaining PR #642 semantic review, then close lifecycle graph-level snapshots and the ProsenjitFS replay/torn-write/remount cross-check. No merge or workflow execution.
