@@ -3174,6 +3174,8 @@ int thread_kernel_selftest(void) {
     uint64_t *cooperative_words = (uint64_t *)cooperative_frame;
     for (uint32_t i = 0u; i < 18u; ++i)
         cooperative_words[i] = 0u;
+    cooperative_frame->rip =
+        (uint64_t)(uintptr_t)thread_kernel_selftest_entry;
     cooperative_frame->cs = 0x08u;
     cooperative_frame->rflags = 0x202u;
     probe.interrupt_frame = cooperative_frame;
@@ -3203,8 +3205,13 @@ int thread_kernel_selftest(void) {
      * cannot prove exact membership, then detach cleanly after repair.
      */
     struct pros_ipc_channel invalid_frame_channel;
-    if (ipc_channel_init(&invalid_frame_channel) != PROSENJIT_IPC_OK)
+    if (ipc_channel_init(&invalid_frame_channel) != PROSENJIT_IPC_OK ||
+        !entry_owner)
         return -32;
+    /* These fixtures model a real process-owned CPL3 receiver, not a kernel thread. */
+    probe.owner_kind = PROS_THREAD_OWNER_PROCESS;
+    probe.process = entry_owner;
+    probe.entry = PROSENJIT_USER_CODE_VA;
     probe.state = PROS_THREAD_BLOCKED;
     probe.wait_channel = &invalid_frame_channel;
     probe.blocked_syscall = 0x55u;
@@ -3273,6 +3280,9 @@ int thread_kernel_selftest(void) {
         invalid_frame_channel.waiters[0] != 0)
         return -32;
     probe.state = PROS_THREAD_NEW;
+    probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
+    probe.process = 0;
+    probe.entry = (uint64_t)(uintptr_t)thread_kernel_selftest_entry;
 
     /*
      * Inject failure at each of the four physical-page allocations and each
