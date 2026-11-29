@@ -36,6 +36,59 @@ ORG 0x8000
 %define KERNEL_LOAD 0x100000
 %define STAGE2_MAX_SECTORS 24
 
+start:
+    DEBUG_CHAR 'A'
+    cli
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    mov sp, 0x7C00
+    mov [boot_drive], dl
+
+    ; Validate the ACPI 6.6 E820 extended-attribute policy before querying
+    ; firmware: malformed reserved bits fail closed, and error-log memory
+    ; must never be classified as allocator-usable RAM.
+    call e820_attribute_selftest
+    jc fatal
+
+    ; Gather the firmware E820 memory map before entering protected mode.
+    call collect_e820
+    jc fatal
+    DEBUG_CHAR 'B'
+    call validate_load_ranges
+    jc fatal
+
+    ; Ask EDD 3.0 for a verifiable ISA/ATA or PCI/ATA device path. Failure
+    ; is non-fatal for boot; the kernel will refuse direct ATA storage access.
+    call collect_edd_ata_path
+
+    ; Build a bounded v1 handoff and retain the validated EDD/ATA path.
+    call build_boot_v1_info
+    jc fatal
+
+    ; Enable A20 before protected-mode copies write above the 1 MiB boundary.
+    ; Fast A20 (port 0x92) is supported by the QEMU/PC BIOS targets used here.
+    in al, 0x92
+    or al, 0x02
+    and al, 0xFE
+    out 0x92, al
+
+    ; Load the flat kernel image from the native disk layout.
+    DEBUG_CHAR 'C'
+    call load_kernel
+    jc fatal
+    DEBUG_CHAR 'F'
+
+    ; Enter 32-bit protected mode. The kernel's own entry point will then
+    ; build its final x86-64 page tables and enter long mode.
+    cli
+    lgdt [gdt32.pointer]
+    mov eax, cr0
+    or eax, 1
+    mov cr0, eax
+    jmp gdt32.code:protected_entry
+
 ; Input: EAX=E820 type, EDX=24-byte extended attributes (or 1 for a
 ; legacy 20-byte response). Output: EAX=1 usable, EAX=2 reserved.
 ; Carry reports malformed attributes. ACPI 6.6 Table 15.5 requires bit 0
@@ -108,67 +161,14 @@ e820_attribute_selftest:
     stc
     ret
 
-start:
-    DEBUG_CHAR 'A'
-    cli
-    xor ax, ax
-    mov ds, ax
-    mov es, ax
-    mov ss, ax
-    mov sp, 0x7C00
-    mov [boot_drive], dl
-
-    ; Validate the ACPI 6.6 E820 extended-attribute policy before querying
-    ; firmware: malformed reserved bits fail closed, and error-log memory
-    ; must never be classified as allocator-usable RAM.
-    call e820_attribute_selftest
-    jc fatal
-
-    ; Gather the firmware E820 memory map before entering protected mode.
-    call collect_e820
-    jc fatal
-    DEBUG_CHAR 'B'
-    call validate_load_ranges
-    jc fatal
-
-    ; Ask EDD 3.0 for a verifiable ISA/ATA or PCI/ATA device path. Failure
-    ; is non-fatal for boot; the kernel will refuse direct ATA storage access.
-    call collect_edd_ata_path
-
-    ; Build a bounded v1 handoff and retain the validated EDD/ATA path.
-    call build_boot_v1_info
-    jc fatal
-
-    ; Enable A20 before protected-mode copies write above the 1 MiB boundary.
-    ; Fast A20 (port 0x92) is supported by the QEMU/PC BIOS targets used here.
-    in al, 0x92
-    or al, 0x02
-    and al, 0xFE
-    out 0x92, al
-
-    ; Load the flat kernel image from the native disk layout.
-    DEBUG_CHAR 'C'
-    call load_kernel
-    jc fatal
-    DEBUG_CHAR 'F'
-
-    ; Enter 32-bit protected mode. The kernel's own entry point will then
-    ; build its final x86-64 page tables and enter long mode.
-    cli
-    lgdt [gdt32.pointer]
-    mov eax, cr0
-    or eax, 1
-    mov cr0, eax
-    jmp gdt32.code:protected_entry
-
 collect_e820:
     xor ebx, ebx
     mov di, E820_BUFFER + 4
     xor bp, bp
 .next:
     ; E820 BIOSes may return either the legacy 20-byte record or the
-    ; extended 24-byte record. Default the extension to enabled so a
-    ; 20-byte response remains usable; a 24-byte response may override it.
+    ; extended 24-byte record. Default the absent extension to ACPI 6.6's
+    ; valid legacy value (bit 0 set, all other reserved bits clear).
     mov dword [di + 20], 1
     mov eax, 0xE820
     mov edx, 0x534D4150
