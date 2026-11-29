@@ -1,5 +1,17 @@
 # Foundation Audit & Application Runtime Architecture
 
+## 2026-11-29 — Existing scheduler/security blockers relevant to Phase 1
+
+The Phase 1 launch path depends on scheduler and security lifecycle guarantees that are already tracked in the repository. These are not new findings or reasons to create duplicate work items:
+
+- [Issue #135 — Scheduler/security: stable syscall frames and quarantine-safe handoff](https://github.com/prosenjit-Adhikary/ProsenjitOS/issues/135) records unresolved context-frame publication, blocked/quarantined scheduling, no-successor behavior, IPC wake-before-block ordering and scheduler handoff requirements. Its follow-up describes partial frame-storage mitigations but does not mark the issue closed.
+- [Issue #127 — Security enforcement: quarantine must stop scheduling; BLOCK must fail closed](https://github.com/prosenjit-Adhikary/ProsenjitOS/issues/127) records unresolved quarantine scheduling and fail-closed BLOCK behavior when process exit is refused.
+
+These issues are broader scheduler/security correctness gates, not a substitute for the missing spawn transaction. A native spawn implementation must not assume that merely having a 20-qword frame struct makes context handoff race-safe. Keep Phase 1 implementation scoped to a verified scheduler contract and coordinate with the existing issue/PR owners rather than creating a parallel scheduler design.
+
+---
+
+
 ## 2026-11-29 — Phase 1 native launch path: source-level confirmation
 
 **Audited main ref:** `495291ecf1f2eda34d507e1c8ed09af641e9bb86` (main remains the branch base for this audit branch).
