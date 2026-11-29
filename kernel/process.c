@@ -2302,6 +2302,8 @@ static int process_exit_ipc_preflight_selftest(struct pros_process *parent) {
         thread.state == PROS_THREAD_BLOCKED &&
         thread.wait_channel == &channel &&
         channel.waiter_count == 0u && cr3_after == cr3_before;
+    int process_thread_graph_unchanged =
+        process_lifecycle_graph_snapshot_matches(&child);
     current_process = saved_current;
     int channel_unchanged = 1;
     const uint8_t *channel_after = (const uint8_t *)&channel;
@@ -2309,7 +2311,7 @@ static int process_exit_ipc_preflight_selftest(struct pros_process *parent) {
         if (channel_before[byte] != channel_after[byte])
             channel_unchanged = 0;
     if (!rejected_without_mutation || !channel_unchanged ||
-        !process_lifecycle_graph_snapshot_matches(&child))
+        !process_thread_graph_unchanged)
         return -5;
 
     thread.wait_channel = 0;
