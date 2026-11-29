@@ -732,6 +732,7 @@ static volatile uint8_t exception_dispatch_active;
 static volatile uint8_t usercopy_fault_frame_test_active;
 static volatile uint64_t usercopy_fault_frame_test_address;
 static volatile uint64_t usercopy_fault_frame_test_fixup_rip;
+static volatile uint64_t usercopy_fault_frame_test_cr2;
 static volatile uint64_t usercopy_fault_frame_test_snapshot[7];
 static volatile uint8_t exception_frame_probe_active;
 static volatile uint64_t exception_frame_probe_expected_vector;
@@ -1153,6 +1154,7 @@ struct exception_dispatch_return exception_dispatch(uint64_t *frame) {
         if (usercopy_fault_frame_test_active) {
             usercopy_fault_frame_test_address = (uint64_t)(uintptr_t)frame;
             usercopy_fault_frame_test_fixup_rip = fixup_rip;
+            usercopy_fault_frame_test_cr2 = cr2;
             for (uint32_t i = 0u; i < 7u; ++i)
                 usercopy_fault_frame_test_snapshot[i] = frame[i];
         }
@@ -1514,12 +1516,14 @@ static int usercopy_fault_frame_selftest(void)
     recovered_before = health_recovered_page_fault_count;
     usercopy_fault_frame_test_address = 0u;
     usercopy_fault_frame_test_fixup_rip = 0u;
+    usercopy_fault_frame_test_cr2 = 0u;
     usercopy_fault_frame_test_active = 1u;
     rc = copy_to_user_asm((void *)(uintptr_t)invalid_user_address, &source, 1u);
     usercopy_fault_frame_test_active = 0u;
     raw = (uint64_t *)(uintptr_t)usercopy_fault_frame_test_address;
     if (rc != -1 || usercopy_fault_frame_test_address == 0u ||
         usercopy_fault_frame_test_fixup_rip == 0u ||
+        usercopy_fault_frame_test_cr2 != invalid_user_address ||
         health_page_fault_count != page_faults_before + 1u ||
         health_recovered_page_fault_count != recovered_before + 1u ||
         usercopy_fault_active() != 0u || usercopy_fault_rip() != 0u ||
@@ -1533,6 +1537,61 @@ static int usercopy_fault_frame_selftest(void)
         if (i != 2u && raw[i] != usercopy_fault_frame_test_snapshot[i])
             return -6;
     }
+
+    /*
+     * Copy-out is bytewise, not atomic. Map one writable page and copy across
+     * its final two bytes: those bytes must be committed before the next-page
+     * fault is fixed up, and the fault address must be the first absent byte.
+     */
+    const uint64_t partial_va = PROSENJIT_KERNEL_TEST_VA;
+    uint64_t partial_pa = physical_page_alloc();
+    if (!partial_pa)
+        return -8;
+    if (paging_map_page(partial_va, partial_pa,
+                        PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
+        physical_page_free(partial_pa);
+        return -9;
+    }
+    volatile uint8_t *partial_page = (volatile uint8_t *)(uintptr_t)partial_pa;
+    partial_page[PROSENJIT_PAGE_SIZE - 2u] = 0u;
+    partial_page[PROSENJIT_PAGE_SIZE - 1u] = 0u;
+    const uint8_t partial_source[4] = {0x11u, 0x22u, 0x33u, 0x44u};
+    if (paging_translate(partial_va + PROSENJIT_PAGE_SIZE) != 0u)
+        return -10;
+
+    page_faults_before = health_page_fault_count;
+    recovered_before = health_recovered_page_fault_count;
+    usercopy_fault_frame_test_address = 0u;
+    usercopy_fault_frame_test_fixup_rip = 0u;
+    usercopy_fault_frame_test_cr2 = 0u;
+    usercopy_fault_frame_test_active = 1u;
+    rc = copy_to_user_asm(
+        (void *)(uintptr_t)(partial_va + PROSENJIT_PAGE_SIZE - 2u),
+        partial_source, sizeof(partial_source));
+    usercopy_fault_frame_test_active = 0u;
+    raw = (uint64_t *)(uintptr_t)usercopy_fault_frame_test_address;
+    if (rc != -1 || usercopy_fault_frame_test_address == 0u ||
+        usercopy_fault_frame_test_fixup_rip == 0u ||
+        usercopy_fault_frame_test_cr2 != partial_va + PROSENJIT_PAGE_SIZE ||
+        partial_page[PROSENJIT_PAGE_SIZE - 2u] != partial_source[0] ||
+        partial_page[PROSENJIT_PAGE_SIZE - 1u] != partial_source[1] ||
+        health_page_fault_count != page_faults_before + 1u ||
+        health_recovered_page_fault_count != recovered_before + 1u ||
+        usercopy_fault_active() != 0u || usercopy_fault_rip() != 0u ||
+        usercopy_fault_user_rip_state != 0u ||
+        usercopy_fault_user_address_state != 0u ||
+        raw[0] != 14u || raw[3] != 0x08u ||
+        raw[5] == 0u || raw[6] != 0x10u ||
+        raw[2] != usercopy_fault_frame_test_fixup_rip)
+        return -11;
+    for (uint32_t i = 0u; i < 7u; ++i) {
+        if (i != 2u && raw[i] != usercopy_fault_frame_test_snapshot[i])
+            return -12;
+    }
+    const uint64_t partial_pages[1] = {partial_pa};
+    if (paging_unmap_pages_expected_and_free(
+            &partial_va, partial_pages, 1u, partial_pages, 1u) != 0)
+        return -13;
 
     /* Successful copy-out must also clear every published recovery field. */
     destination = 0u;
