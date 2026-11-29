@@ -74,6 +74,9 @@ run_case desktop-unit user/desktop/desktop_manager.c \
 run_case scheduler-abi kernel/include/ipc.h \
   timer_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true
 
+run_case quarantine-ipc-runtime kernel/intent.c \
+  timer_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true
+
 run_case usercopy-c-kernel kernel/usercopy.c \
   timer_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true
 

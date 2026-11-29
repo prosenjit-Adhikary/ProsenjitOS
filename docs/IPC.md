@@ -196,11 +196,19 @@ assigning the same queued message to another receiver. The receive path clears
 the marker when the retry completes; it does not consume or reserve the
 message merely by waking the thread.
 
-The quarantine regression uses two processes waiting on one channel. It
-restores the later waiter while the head waiter remains quarantined, verifies
-a new send wakes the eligible waiter behind the head, then verifies a message
-queued for the still-quarantined head is delivered as a wake when that process
-is restored. Message count remains unchanged by wakeup. This behavior is
-covered by the kernel quarantine self-test and the timer/IPC source-invariant
-script. All locking claims remain limited to the current single-CPU,
+The quarantine regression uses two processes waiting on one channel, with the
+other process's waiter at the head. It queues two messages while both waiters
+are quarantined, reserves the head message, and restores the later waiter's
+process. The waiter must remain BLOCKED while the receive reservation is held.
+Cancelling that reservation leaves both messages queued and retries wake-one:
+the quarantined head is skipped and the now-eligible later waiter is woken.
+Restoring the head waiter's process then wakes that waiter for the second
+available message. Both CPL3 interrupt frames must contain the expected
+completed syscall result and retry RIP, and the waiter markers remain linked
+until receive retry completes. The regression verifies that neither reserve,
+unquarantine, nor wake consumes a message; the count remains two.
+
+The test is executed by the kernel quarantine self-test during boot and is
+selected by the timer/IPC source-invariant test when kernel/intent.c changes.
+All locking claims remain limited to the current single-CPU,
 interrupt-excluded implementation; this is not an SMP guarantee.

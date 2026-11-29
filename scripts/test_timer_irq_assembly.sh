@@ -253,7 +253,24 @@ awk '
 ' <<<"$ipc_wait_block" || exit 1
 
 IPC_C="$ROOT/kernel/ipc.c"
+INTENT_C="$ROOT/kernel/intent.c"
 KERNEL_C="$ROOT/kernel/kernel.c"
+grep -Fq 'ipc_channel_receive_reserve(' "$INTENT_C" || {
+    echo "quarantine IPC regression does not reserve a queued message" >&2
+    exit 1
+}
+grep -Fq 'ipc_channel_receive_cancel(' "$INTENT_C" || {
+    echo "quarantine IPC regression does not verify wakeup after reservation cancellation" >&2
+    exit 1
+}
+grep -Fq 'ipc_waiter.interrupt_frame->rax != 0x5158u' "$INTENT_C" || {
+    echo "quarantine IPC regression does not verify restored CPL3 syscall result" >&2
+    exit 1
+}
+grep -Fq 'ipc_waiter.interrupt_frame->rip != 0x400000u' "$INTENT_C" || {
+    echo "quarantine IPC regression does not verify restored CPL3 syscall RIP" >&2
+    exit 1
+}
 grep -Fq 'IPC early-wakeup stale-frame retry regression passed' "$KERNEL_C" || {
     echo "runtime IPC early-wakeup regression is missing" >&2
     exit 1

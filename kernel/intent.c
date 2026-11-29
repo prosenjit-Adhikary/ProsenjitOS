@@ -265,6 +265,9 @@ int security_quarantine_selftest(void) {
     struct pros_thread ipc_waiter = {0};
     struct pros_thread other_ipc_waiter = {0};
     struct pros_ipc_channel ipc_channel = {0};
+    uint8_t reserved_payload[PROSENJIT_IPC_MESSAGE_MAX] = {0};
+    uint32_t reserved_length = 0u;
+    uint64_t reservation_token = 0u;
     struct pros_process *parent = process_lookup(1u);
     int rc = 0;
     int32_t exit_code = 0;
@@ -429,23 +432,47 @@ int security_quarantine_selftest(void) {
             &ipc_waiter, &ipc_channel) != 0 ||
         security_quarantine(&process) != 0 ||
         security_quarantine(&other_process) != 0 ||
+        ipc_channel_send(&ipc_channel, "first", 5u) != PROSENJIT_IPC_OK ||
+        ipc_channel_send(&ipc_channel, "second", 6u) != PROSENJIT_IPC_OK ||
+        ipc_channel.count != 2u ||
+        ipc_channel_receive_reserve(
+            &ipc_channel, reserved_payload, sizeof(reserved_payload),
+            &reserved_length, &reservation_token) != PROSENJIT_IPC_OK ||
+        reserved_length != 5u || reservation_token == 0u ||
+        reserved_payload[0] != 'f' || reserved_payload[1] != 'i' ||
+        reserved_payload[2] != 'r' || reserved_payload[3] != 's' ||
+        reserved_payload[4] != 't' ||
+        !ipc_channel.receive_reserved ||
+        ipc_channel.count != 2u ||
         security_clear_quarantine(&process) != 0 ||
         process.quarantined ||
-        ipc_channel_send(&ipc_channel, "first", 5u) != PROSENJIT_IPC_OK ||
-        ipc_waiter.state != PROS_THREAD_READY ||
+        ipc_waiter.state != PROS_THREAD_BLOCKED ||
         ipc_waiter.wait_channel != &ipc_channel ||
         other_ipc_waiter.state != PROS_THREAD_BLOCKED ||
         other_ipc_waiter.wait_channel != &ipc_channel ||
         ipc_channel.waiter_count != 2u ||
         ipc_channel.waiters[0] != &other_ipc_waiter ||
         ipc_channel.waiters[1] != &ipc_waiter ||
-        ipc_channel_send(&ipc_channel, "second", 6u) != PROSENJIT_IPC_OK ||
-        other_ipc_waiter.state != PROS_THREAD_BLOCKED ||
+        !ipc_channel.receive_reserved ||
+        ipc_channel_receive_cancel(
+            &ipc_channel, reservation_token) != PROSENJIT_IPC_OK ||
+        ipc_channel.receive_reserved ||
+        ipc_channel.receive_reservation_token != 0u ||
         ipc_channel.count != 2u ||
+        ipc_waiter.state != PROS_THREAD_READY ||
+        ipc_waiter.wait_channel != &ipc_channel ||
+        ipc_waiter.blocked_syscall != 0u ||
+        ipc_waiter.interrupt_frame->rax != 0x5158u ||
+        ipc_waiter.interrupt_frame->rip != 0x400000u ||
+        other_ipc_waiter.state != PROS_THREAD_BLOCKED ||
+        ipc_channel.waiter_count != 2u ||
         security_clear_quarantine(&other_process) != 0 ||
         other_process.quarantined ||
         other_ipc_waiter.state != PROS_THREAD_READY ||
         other_ipc_waiter.wait_channel != &ipc_channel ||
+        other_ipc_waiter.blocked_syscall != 0u ||
+        other_ipc_waiter.interrupt_frame->rax != 0x5158u ||
+        other_ipc_waiter.interrupt_frame->rip != 0x400000u ||
         ipc_waiter.state != PROS_THREAD_READY ||
         ipc_channel.waiter_count != 2u ||
         ipc_channel.count != 2u) {

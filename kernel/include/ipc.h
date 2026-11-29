@@ -51,6 +51,11 @@ uint32_t ipc_channel_wake_capacity(struct pros_ipc_channel *channel);
 uint32_t ipc_channel_capacity(const struct pros_ipc_channel *channel);
 int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *thread);
 int ipc_channel_wake_one(struct pros_ipc_channel *channel);
+/*
+ * Targeted quarantine recovery may wake only a registered BLOCKED waiter
+ * when an unreserved queued message is not already assigned to a READY/RUNNING
+ * waiter. A successful wake retains wait_channel until receive retry completes.
+ */
 int ipc_channel_wake_thread_preflight(struct pros_ipc_channel *channel,
                                       struct pros_thread *thread);
 int ipc_channel_wake_thread(struct pros_ipc_channel *channel,
