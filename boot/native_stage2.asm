@@ -36,6 +36,78 @@ ORG 0x8000
 %define KERNEL_LOAD 0x100000
 %define STAGE2_MAX_SECTORS 24
 
+; Input: EAX=E820 type, EDX=24-byte extended attributes (or 1 for a
+; legacy 20-byte response). Output: EAX=1 usable, EAX=2 reserved.
+; Carry reports malformed attributes. ACPI 6.6 Table 15.5 requires bit 0
+; set, bits 2:1 and 31:4 clear; bit 3 marks an error-log range (reserved).
+e820_classify_record:
+    test edx, 1
+    jz .invalid
+    test edx, 0xFFFFFFF6
+    jnz .invalid
+    cmp eax, 1
+    jne .reserved
+    test edx, 8
+    jnz .reserved
+    mov eax, 1
+    clc
+    ret
+.reserved:
+    mov eax, 2
+    clc
+    ret
+.invalid:
+    stc
+    ret
+
+; Exercise usable, reserved, error-log, and malformed attribute combinations.
+e820_attribute_selftest:
+    mov eax, 1
+    mov edx, 1
+    call e820_classify_record
+    jc .fail
+    cmp eax, 1
+    jne .fail
+
+    mov eax, 1
+    mov edx, 9
+    call e820_classify_record
+    jc .fail
+    cmp eax, 2
+    jne .fail
+
+    mov eax, 6
+    mov edx, 1
+    call e820_classify_record
+    jc .fail
+    cmp eax, 2
+    jne .fail
+
+    mov eax, 1
+    xor edx, edx
+    call e820_classify_record
+    jnc .fail
+
+    mov eax, 1
+    mov edx, 3
+    call e820_classify_record
+    jnc .fail
+
+    mov eax, 1
+    mov edx, 5
+    call e820_classify_record
+    jnc .fail
+
+    mov eax, 1
+    mov edx, 0x80000001
+    call e820_classify_record
+    jnc .fail
+    clc
+    ret
+.fail:
+    stc
+    ret
+
 start:
     DEBUG_CHAR 'A'
     cli
@@ -45,6 +117,12 @@ start:
     mov ss, ax
     mov sp, 0x7C00
     mov [boot_drive], dl
+
+    ; Validate the ACPI 6.6 E820 extended-attribute policy before querying
+    ; firmware: malformed reserved bits fail closed, and error-log memory
+    ; must never be classified as allocator-usable RAM.
+    call e820_attribute_selftest
+    jc fatal
 
     ; Gather the firmware E820 memory map before entering protected mode.
     call collect_e820
@@ -109,6 +187,12 @@ collect_e820:
     cmp ecx, 24
     jne .fail
 .record_size_valid:
+    ; For a 20-byte legacy response the extension remains the safe default 1.
+    ; For a 24-byte response, validate the complete ACPI 6.6 attribute word.
+    mov eax, [di + 16]
+    mov edx, [di + 20]
+    call e820_classify_record
+    jc .fail
     inc bp
     add di, 24
     ; The fixed E820 buffer holds at most 32 records. Never silently
@@ -165,11 +249,12 @@ validate_usable_range:
 .cover_next:
     test cx, cx
     jz .coverage_done
-    cmp dword [si + 16], 1
+    mov eax, [si + 16]
+    mov edx, [si + 20]
+    call e820_classify_record
+    jc .fail
+    cmp eax, 1
     jne .cover_advance
-    ; E820 extended attribute bit 0 marks an entry as enabled.
-    test dword [si + 20], 1
-    jz .cover_advance
     ; This boot path uses 32-bit physical addresses; a nonzero base high
     ; dword cannot cover the requested low-memory range.
     cmp dword [si + 4], 0
@@ -206,11 +291,12 @@ validate_usable_range:
 .reserved_next:
     test cx, cx
     jz .ok
-    cmp dword [si + 16], 1
-    jne .check_reserved_overlap
-    test dword [si + 20], 1
-    jnz .reserved_advance
-.check_reserved_overlap:
+    mov eax, [si + 16]
+    mov edx, [si + 20]
+    call e820_classify_record
+    jc .fail
+    cmp eax, 1
+    je .reserved_advance
     ; Entries starting at/above 4 GiB cannot overlap this low-memory range.
     cmp dword [si + 4], 0
     jne .reserved_advance
@@ -526,13 +612,12 @@ build_boot_v1_info:
     mov [previous_end_low], eax
     mov [previous_end_high], edx
 
-    ; Treat every non-type-1 or disabled E820 entry as reserved.
-    mov dword [map_type], 2
-    cmp dword [si + 16], 1
-    jne .class_ready
-    test dword [si + 20], 1
-    jz .class_ready
-    mov dword [map_type], 1
+    ; Error-log memory and every non-type-1 record remain reserved.
+    mov eax, [si + 16]
+    mov edx, [si + 20]
+    call e820_classify_record
+    jc .fail
+    mov [map_type], eax
 .class_ready:
 
     ; Determine whether this record intersects the handoff allocation.
