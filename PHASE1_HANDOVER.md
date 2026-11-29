@@ -59,3 +59,12 @@ Continue PR #642 semantic hunk review and lifecycle snapshot design, then comple
 - Process and thread snapshots are paired around unregistered rollback rejection failpoints 6/8/9 and registered rollback rejection failpoints 7/10/11. Existing selftests restore the injected field and retry cleanup.
 - Exact-head Security architecture run 46219979278: SUCCESS. Exact-head Build/boot run 46219979277: IN PROGRESS at this checkpoint; do not claim the new integrated snapshot passed runtime until that exact-head workflow completes.
 - PR #642 remains Draft/Open/Unmerged. Phase 1 is not complete; other lifecycle/reap gates and full review remain open.
+
+
+## 2026-11-29 — exact-head integrated process/thread snapshot verification PASS
+
+- Exact PR #642 source head: 43bdfbd97493ade633227d13b1f2ff5deebb3165.
+- Build and boot-test run 46219979277: **SUCCESS** on this exact head. Warnings-as-errors kernel build, ProsenjitFS block-init diagnostic, exFAT formatter, ISO QEMU, Native BIOS QEMU, isolated production crash-record test image, production crash-record write/flush and two-boot recovery, and post-checkout all completed successfully.
+- Security architecture run 46219979278: **SUCCESS** on this exact head.
+- This verifies the integrated process/thread rollback graph snapshot code in the exact-head Build/QEMU workflow, including the boot-time process-spawn rollback regression paths exercised by the workflow. It does not establish SMP safety or close all Phase 1 requirements.
+- Remaining: full PR #642 semantic hunk review; verify any remaining rollback/retry cases not exercised by the current failpoint matrix; finish the ProsenjitFS recovery-matrix source/test cross-check and PR #648 integration review; preserve all merge gates. PRs #642/#648/#652 remain open and unmerged.
