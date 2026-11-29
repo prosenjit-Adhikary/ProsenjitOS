@@ -221,3 +221,12 @@ A fresh GitHub paginated PR file listing reports **67 changed paths** for PR #64
 - The snapshot is captured after controlled rollback-preflight corruption and compared after rejection for unregistered failpoints 6/8/9 and registered failpoints 7/10/11. This is a source/test implementation change; it is not yet runtime-verified.
 - Exact-head Security run 46219244556 for a86956127f9fc22ae7fcf59a96373ec9b7c41147: SUCCESS. Exact-head Build/boot run 46219244503: IN PROGRESS at this checkpoint; do not claim the new snapshot tests passed until the full Build/QEMU workflow completes.
 - Remaining: verify the new graph snapshot in QEMU, finish the aggregate cross-structure zero-mutation coverage review (including thread identity/queue state in the same rollback acceptance matrix), and continue remaining Phase 1 gates. PR #642/#648/#652 remain open and unmerged; no merge is authorized.
+
+
+## 2026-11-29 — exact-head verification PASS for lifecycle graph snapshot
+
+- Current PR #642 source head a86956127f9fc22ae7fcf59a96373ec9b7c41147.
+- Build and boot-test workflow run 46219244503: SUCCESS on this exact head. Warnings-as-errors kernel build, ProsenjitFS block-init diagnostic, exFAT formatter, ISO QEMU, native BIOS QEMU, isolated crash-record test-image build, production crash-record write/flush, two-boot recovery, and post-checkout all completed successfully.
+- Security architecture workflow run 46219244556: SUCCESS on this exact head.
+- Therefore the new process registry / identity-sidecar / owned-page / user-page-table graph snapshot code compiled and passed the exact-head Build/QEMU workflow. This verifies the workflow's exercised regression path; it does not close all Phase 1 gates or prove SMP safety.
+- Remaining lifecycle gap: integrate/extend exact thread registry identity-slot and run-queue neighbor-link snapshots with the process/address-space graph rejection/retry matrix, and finish semantic review of the full PR #642 diff. PR #642 remains draft/open/unmerged. PR #648 integration remains separate and pending. Do not merge or start Phase 2.
