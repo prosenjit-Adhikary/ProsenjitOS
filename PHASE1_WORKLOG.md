@@ -195,3 +195,12 @@ A fresh GitHub paginated PR file listing reports **67 changed paths** for PR #64
 - Re-read `kernel/address_space.c` self-tests and confirmed targeted corruption/no-mutation cases for invalid ownership-list head, cyclic list, mismatched VA-to-PA ownership, duplicate ownership records, shared page-table subtree, intermediate entry pointing at a non-table page, and active-CR3 destroy rejection. Re-read `kernel/paging.c` tests for hierarchy permission aggregation and wrong-expected-PA batch-unmap rejection.
 - These tests improve component-level coverage but do not close the aggregate process rollback snapshot gap across the process identity list, thread identity slots, run-queue neighbor links, full page-table entry graph and owned-page list nodes for every rejection/retry path.
 - No source change, test execution, CI/CL, Build/QEMU, or Security workflow was performed in this checkpoint. Runtime remains PENDING. PRs #642/#648/#652 remain open, draft and unmerged.
+
+
+## 2026-11-29 — P1-PMM-BUILD-018: Fix exact-head compile failure
+
+- Inspected exact-head Build run `46217033252` for PR #642 commit `de8a665e168a821ff5addcc7e79f89253a4f5230`. All preceding CI mapping, docs, desktop, security-service, timer/IRQ, stack-guard and assembly-source checks passed; the build stopped in the PMM host fixture compile.
+- Compiler diagnostic: `kernel/memory.c:717:43: error: 'mask' undeclared` in `physical_page_free_mixed_bitmaps_preflight_unlocked()` table-bitmap loop. The user-bitmap loop declared its bit mask; the corresponding table-bitmap loop did not.
+- Fixed by declaring `uint64_t mask = 1ULL << bit;` immediately after extracting the table bitmap bit. Commit: `bf57efde37dcbd665da3404e12e89677e4462acf`.
+- Previous exact-head Security architecture check `46217033212` completed successfully on `de8a665e...`; it does not validate the newer commit. No new workflow run/check was visible for `bf57efde...` at checkpoint time. Do not claim the fix builds until a new exact-head result is available.
+- PR #642 remains open/draft/unmerged. No manual rerun was requested or triggered. Runtime/build gate remains PENDING.
