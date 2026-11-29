@@ -438,3 +438,30 @@ This verifies the scoped panic-stack ordering and QEMU persistence path, not phy
 - Exact-head Build/boot run [46236784389](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46236784389): **SUCCESS**. Exact-head Security Architecture run [46236784397](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46236784397): **SUCCESS**. The Build log contains partition discovery self-test PASS in both ISO and native BIOS QEMU, plus production crash-record write/flush and independent two-boot recovery PASS.
 - QEMU tests do not establish physical ATA power-loss/torn-sector durability or SMP safety. The scoped native process-execution gate remains evidenced as met on the branch; the PR is still unmerged and broader OS/microkernel limitations remain as documented.
 
+
+
+## 2026-11-29 — IPC quarantine waiter liveness correction
+
+A source audit confirmed two related IPC liveness failures. First, send/wake-one
+attempted only the head waiter; a quarantined head therefore prevented a later
+eligible receiver from being woken. Second, clearing quarantine restored only
+scheduler-parked threads and never retried an IPC waiter whose channel already
+contained a message.
+
+The current branch correction:
+- scans the bounded waiter list and removes only a waiter whose thread wake
+  succeeds; ineligible waiters remain linked;
+- adds read-only targeted-wake preflight and exact waiter wake/removal APIs;
+- extends process unquarantine to collect real IPC waiters, validate their
+  saved user frames and channel links, and wake only as many waiters per
+  channel as there are queued, unreserved messages;
+- leaves message consumption to the normal receive/reservation commit path;
+- adds a two-process kernel regression for a quarantined head waiter, a later
+  eligible waiter, and a queued message recovered when the head process is
+  unquarantined;
+- updates the timer/IPC source-invariant test and IPC/regression documentation.
+
+The implementation remains scoped to the documented single-CPU,
+IRQ-excluded model. Exact-head compilation, ISO/native QEMU runtime results,
+and Security workflow results are pending for this patch series; no PASS is
+claimed here.
