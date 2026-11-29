@@ -3162,21 +3162,22 @@ int process_selftest(void)
         (uint64_t)(uintptr_t)nested_child.address_space.root;
     uint32_t nested_refs = nested_child.object.refcount;
     int32_t nested_exit = 0x71717171;
+    if (process_lifecycle_graph_snapshot_begin(&nested_child) != 0)
+        return -620;
     nested_child.state = PROS_PROCESS_ZOMBIE;
     int nested_wait_rc =
         process_wait(&parent, nested_child.pid, &nested_exit);
+    nested_child.state = PROS_PROCESS_READY;
     if (nested_wait_rc != -3 || nested_exit != 0x71717171 ||
-        nested_child.state != PROS_PROCESS_ZOMBIE ||
+        nested_child.state != PROS_PROCESS_READY ||
         (uint64_t)(uintptr_t)nested_child.address_space.root != nested_root ||
         nested_child.object.refcount != nested_refs ||
         process_lookup(nested_child.pid) != &nested_child ||
-        process_lookup(nested_grandchild.pid) != &nested_grandchild) {
-        nested_child.state = PROS_PROCESS_READY;
+        process_lookup(nested_grandchild.pid) != &nested_grandchild ||
+        !process_lifecycle_graph_snapshot_matches(&nested_child))
         return -62;
-    }
 
     /* Restore a valid lifecycle and remove the fixture grandchild cleanly. */
-    nested_child.state = PROS_PROCESS_READY;
     nested_grandchild.state = PROS_PROCESS_DEAD;
     if (address_space_destroy(&nested_grandchild.address_space) != 0 ||
         process_unregister(&nested_grandchild) != 0 ||
@@ -3209,28 +3210,32 @@ int process_selftest(void)
 
     struct pros_object *saved_reserved_handle =
         matrix_child.handles.entries[0].object;
+    if (process_lifecycle_graph_snapshot_begin(&matrix_child) != 0)
+        return -330;
     matrix_child.handles.entries[0].object = &matrix_child.object;
-    if (process_wait(&parent, matrix_child.pid, &matrix_exit) != -3 ||
-        matrix_exit != 0x5A5A5A5A ||
+    int reserved_slot_wait_rc =
+        process_wait(&parent, matrix_child.pid, &matrix_exit);
+    matrix_child.handles.entries[0].object = saved_reserved_handle;
+    if (reserved_slot_wait_rc != -3 || matrix_exit != 0x5A5A5A5A ||
         matrix_child.state != PROS_PROCESS_ZOMBIE ||
         (uint64_t)(uintptr_t)matrix_child.address_space.root != matrix_root ||
         matrix_child.object.refcount != matrix_refs ||
-        process_lookup(matrix_child.pid) != &matrix_child) {
-        matrix_child.handles.entries[0].object = saved_reserved_handle;
+        process_lookup(matrix_child.pid) != &matrix_child ||
+        !process_lifecycle_graph_snapshot_matches(&matrix_child))
         return -33;
-    }
-    matrix_child.handles.entries[0].object = saved_reserved_handle;
 
+    if (process_lifecycle_graph_snapshot_begin(&matrix_child) != 0)
+        return -340;
     matrix_child.address_space.root = 0;
-    if (process_wait(&parent, matrix_child.pid, &matrix_exit) != -3 ||
-        matrix_exit != 0x5A5A5A5A ||
+    int missing_root_wait_rc =
+        process_wait(&parent, matrix_child.pid, &matrix_exit);
+    matrix_child.address_space.root = (uint64_t *)(uintptr_t)matrix_root;
+    if (missing_root_wait_rc != -3 || matrix_exit != 0x5A5A5A5A ||
         matrix_child.state != PROS_PROCESS_ZOMBIE ||
         matrix_child.object.refcount != matrix_refs ||
-        process_lookup(matrix_child.pid) != &matrix_child) {
-        matrix_child.address_space.root = (uint64_t *)(uintptr_t)matrix_root;
+        process_lookup(matrix_child.pid) != &matrix_child ||
+        !process_lifecycle_graph_snapshot_matches(&matrix_child))
         return -34;
-    }
-    matrix_child.address_space.root = (uint64_t *)(uintptr_t)matrix_root;
 
     if (process_wait(&parent, matrix_child.pid, &matrix_exit) != 0 ||
         matrix_exit != 23 || process_lookup(matrix_child.pid) != 0 ||
@@ -3255,29 +3260,33 @@ int process_selftest(void)
      * mapping preflight before cycle detection dereferences it. The same
      * zombie must remain intact and be reapable after restoring the link.
      */
+    if (process_lifecycle_graph_snapshot_begin(&cycle_child) != 0)
+        return -640;
     parent.next = (struct pros_process *)(uintptr_t)0x0000800000000000ULL;
+    int invalid_link_wait_rc = process_wait(&parent, cycle_child.pid, &exit_code);
+    parent.next = saved_parent_next;
     if (process_registry_validate(&cycle_child, 1) == 0 ||
-        process_lookup(cycle_child.pid) != 0 ||
-        process_wait(&parent, cycle_child.pid, &exit_code) == 0 ||
+        process_lookup(cycle_child.pid) != &cycle_child ||
+        invalid_link_wait_rc == 0 ||
         cycle_child.state != PROS_PROCESS_ZOMBIE ||
         cycle_child.address_space.root == 0 ||
-        cycle_child.object.refcount != 1u) {
-        parent.next = saved_parent_next;
+        cycle_child.object.refcount != 1u ||
+        !process_lifecycle_graph_snapshot_matches(&cycle_child))
         return -64;
-    }
-    parent.next = saved_parent_next;
 
+    if (process_lifecycle_graph_snapshot_begin(&cycle_child) != 0)
+        return -160;
     parent.next = &parent;
+    int cyclic_link_wait_rc = process_wait(&parent, cycle_child.pid, &exit_code);
+    parent.next = saved_parent_next;
     if (process_registry_validate(&cycle_child, 1) == 0 ||
-        process_lookup(cycle_child.pid) != 0 ||
-        process_wait(&parent, cycle_child.pid, &exit_code) == 0 ||
+        process_lookup(cycle_child.pid) != &cycle_child ||
+        cyclic_link_wait_rc == 0 ||
         cycle_child.state != PROS_PROCESS_ZOMBIE ||
         cycle_child.address_space.root == 0 ||
-        cycle_child.object.refcount != 1u) {
-        parent.next = saved_parent_next;
+        cycle_child.object.refcount != 1u ||
+        !process_lifecycle_graph_snapshot_matches(&cycle_child))
         return -16;
-    }
-    parent.next = saved_parent_next;
     if (process_wait(&parent, cycle_child.pid, &exit_code) != 0 ||
         exit_code != 17 || process_lookup(cycle_child.pid) != 0)
         return -17;
@@ -3336,20 +3345,21 @@ int process_selftest(void)
      * before handles, address-space mappings, thread stacks, or exit status
      * are changed. Restore the byte and prove the ordinary retry still works.
      */
+    if (process_lifecycle_graph_snapshot_begin(&stack_child) != 0)
+        return -360;
     stack_child.object.reserved = 1u;
     int corrupt_header_wait_rc =
         process_wait(&parent, stack_child.pid, &stack_exit);
+    stack_child.object.reserved = 0u;
     if (corrupt_header_wait_rc == 0 ||
         stack_exit != 0x4B4B4B4B ||
         stack_child.state != PROS_PROCESS_ZOMBIE ||
         (uint64_t)(uintptr_t)stack_child.address_space.root != stack_child_root ||
         stack_child.object.refcount != stack_child_refs ||
         !stack_thread.kernel_stack_base ||
-        process_lookup(stack_child.pid) != 0) {
-        stack_child.object.reserved = 0u;
+        process_lookup(stack_child.pid) != &stack_child ||
+        !process_lifecycle_graph_snapshot_matches(&stack_child))
         return -361;
-    }
-    stack_child.object.reserved = 0u;
     if (process_registry_validate(&stack_child, 1) != 0 ||
         process_lookup(stack_child.pid) != &stack_child)
         return -362;
