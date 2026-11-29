@@ -208,3 +208,11 @@ Continue PR #642 semantic hunk review and lifecycle snapshot design, then comple
 - Reconciled the ProsenjitFS namespace crash-matrix documentation: FS-51 unlink, FS-52 rename, FS-57 truncate, and FS-58 rmdir each document all five transaction flush boundaries, pre-persist and persist-then-EIO modes, remount/integrity checks, and a successful control. The earlier preliminary suspicion of missing operation-level flush matrices was incorrect; no new filesystem defect or missing matrix is claimed from that pass.
 - Exact PR #642 source head remains `3b9cccdd0d6b9e8d0d5bf6b330a81a13df400aee`, with Build/Boot run [46239994242](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46239994242) and Security Architecture run [46239994301](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46239994301) both **SUCCESS** on that exact SHA. This source review does not add new runtime evidence.
 - No source change was made because this pass found no confirmed safe-to-separate defect. PR #642 remains Open/Draft/Unmerged; PR #648 remains blocked pending explicit PR #642 integration approval. No merge is authorized.
+
+
+## 2026-11-29 — PR #648 dependent parser contract revalidation
+
+- Re-read the exact PR #648 head `477fda0648de2ac1eb4df3546435e672aae84d4b` across canonical `include/abi/boot.h`, parser implementation/header, parser tests, and CI path classifier.
+- Confirmed parser admission still lacks pre-traversal enforcement of the ABI-declared mmap maximum (4096) and module maximum (256); module overlap validation is pairwise, making early count admission important. Boundary tests for MAX and MAX+1 and zeroed failure output are still required.
+- Confirmed `include/abi/boot.h` is not currently in the dedicated `boot_protocol_tests` selector; add it with an isolated-path mapping regression when the dependent implementation is unblocked.
+- PR #648 description now records these revalidated findings. Implementation remains blocked until PR #642 integration receives explicit owner approval. No PR was merged and no source code was changed.
