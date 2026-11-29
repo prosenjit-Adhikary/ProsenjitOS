@@ -2249,9 +2249,23 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
 
     struct pros_thread init_thread;
     struct pros_thread worker_thread;
-    if (thread_manager_init() != 0 ||
-        thread_kernel_selftest() != 0 ||
-        thread_init(&init_thread, &init_process, 1,
+    if (thread_manager_init() != 0) {
+        serial_write("ProsenjitOS: ERROR thread manager initialization failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    int thread_selftest_rc = thread_kernel_selftest();
+    if (thread_selftest_rc != 0) {
+        if (thread_selftest_rc == -32)
+            serial_write("ProsenjitOS: ERROR thread kernel self-test IPC cleanup failed\n");
+        else if (thread_selftest_rc == -34)
+            serial_write("ProsenjitOS: ERROR cooperative interrupt-frame rejection self-test failed\n");
+        else if (thread_selftest_rc == -35)
+            serial_write("ProsenjitOS: ERROR generic user-entry rejection self-test failed\n");
+        else
+            serial_write("ProsenjitOS: ERROR thread kernel self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_init(&init_thread, &init_process, 1,
                     (uint64_t)(uintptr_t)scheduler_test_init_entry) != 0 ||
         thread_init(&worker_thread, &init_process, 2,
                     (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
@@ -2281,7 +2295,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         cpu_get_kernel_stack() !=
             (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
             init_thread.kernel_stack_size) {
-        serial_write("ProsenjitOS: ERROR thread scheduler foundation test failed\n");
+        serial_write("ProsenjitOS: ERROR thread scheduler cooperative switch test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: kernel-owned thread ownership/queue/CR3 self-test passed\n");

@@ -3156,7 +3156,7 @@ int thread_kernel_selftest(void) {
         invalid_user_entry_probe.kernel_stack_base ||
         invalid_user_entry_probe.registry_next ||
         thread_registry_validate() != 0)
-        return -34;
+        return -35;
 
     /*
      * The cooperative scheduler must refuse an interrupt frame and leave it
