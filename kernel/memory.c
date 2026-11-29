@@ -1030,9 +1030,10 @@ int physical_memory_selftest(void) {
             (user_bitmap[page >> 6] & mask) != 0u;
 
         user_bitmap[page >> 6] &= ~mask; /* Restore the injected corruption. */
-        if (!rejected || !physical_page_is_page_table(conflict_table) ||
-            physical_page_free_table(conflict_table) != 0 ||
-            free_pages != conflict_before)
+        int restored = physical_page_is_page_table(conflict_table) &&
+            physical_page_free_table(conflict_table) == 0 &&
+            free_pages == conflict_before;
+        if (!rejected || !restored)
             return -39;
     }
 
