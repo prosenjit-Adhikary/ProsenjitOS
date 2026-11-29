@@ -89,7 +89,7 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
 - [x] Virtual memory and paging (4-level mappings, canonical/physical bounds, W^X/NX checks, duplicate-map protection, translation/query invariants and deep self-test)
 - [x] Kernel heap (bounded growth, overflow-safe allocation, ownership-checked free, coalescing and deep self-test)
 - [x] User/kernel address-space separation foundation (isolated user mappings, ownership tracking, alias protection, range validation, teardown and deep self-test)
-- [~] Process/thread/syscall runtime verification (process lifecycle/reap, address-space switching, scheduler/run-queue, process-thread teardown, IPC block/wake, synthetic interrupt-frame save/restore, syscall ABI/allowlist/unknown-call checks; real CPL3 context-frame lifetime and full privilege-return switching remain unverified)
+- [x] Process/thread/syscall runtime verification (process lifecycle/reap, address-space switching, scheduler/run-queue, process-thread teardown, IPC block/wake, per-thread CPL3 frame lifetime, syscall/exception entry-return, scheduler-created static-ELF CPL3 launch, user-fault isolation and parent wait/reap; CPL3 timer preemption and SMP remain outside this verified scope)
 - [x] NX/W^X memory policy where supported
 
 ## Phase 3 — Kernel architecture
@@ -109,12 +109,12 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
   - [x] FIFO run queue and scheduler selection
   - [~] Timer-driven preemption (kernel IRQ0 path exists; user-mode IF is deliberately cleared, so CPL3 timer preemption is not enabled)
 - [x] Context switching foundation (kernel-stack switch + callee-saved state)
-- [~] Preemptive interrupt-frame context switching (kernel-thread/QEMU foundation exists; complete CPL3 frame lifetime and privilege-return handoff are not yet verified)
-  - [~] Interrupt-frame ABI and scheduler hand-off foundation (synthetic-frame tests exist; stable per-thread CPL3 entry-frame ABI remains pending)
+- [~] Preemptive interrupt-frame context switching (kernel IRQ0 preemption plus CPL3 syscall/exception frame save/restore and IRET handoff are QEMU-tested; CPL3 timer preemption remains disabled and SMP scheduling is not implemented)
+  - [x] Interrupt-frame ABI and scheduler hand-off foundation (typed kernel/user/IST frames, per-thread CPL3 frame storage, and assembly-entry/return paths are exercised by QEMU regressions)
   - [x] Kernel-thread timer preemption validated under QEMU
-  - [ ] Stable per-thread syscall/interrupt frame storage and complete CPL3 IRET frame (RSP/SS) preservation
-  - [~] TSS RSP0/IST policy: per-thread RSP0 plus dedicated IST1 NMI, IST2 double-fault, and IST3 page-fault stacks; per-CPU TSS/IST ownership and stack-guard validation remain pending
-  - [ ] Real assembly-entry/return regression tests for CPL0 and CPL3
+  - [x] Stable per-thread syscall/interrupt frame storage and complete CPL3 IRET frame (RSP/SS) preservation for the supported single-CPU launch/syscall/exception paths
+  - [~] TSS RSP0/IST policy: per-thread RSP0 plus dedicated IST1 NMI, IST2 double-fault, IST3 page-fault, and IST4 emergency exception stacks; stack guards and QEMU handoff/rollback tests exist; per-CPU TSS/IST ownership remains pending for SMP
+  - [x] Real assembly-entry/return regression tests for CPL0 and CPL3 in the supported syscall, page-fault, and scheduler-created launch paths
 - [x] System-call boundary
 - [x] IPC
   - [x] Kernel message/channel objects
