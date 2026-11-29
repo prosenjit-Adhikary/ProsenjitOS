@@ -3,7 +3,7 @@
 ## Current verified refs
 - Official repository: `prosenjit-Adhikary/ProsenjitOS`
 - `main`: `495291ecf1f2eda34d507e1c8ed09af641e9bb86`
-- PR #642: `phase1/transactional-wait-reap-20261114` at `de8a665e168a821ff5addcc7e79f89253a4f5230`, 64 files, open/draft/unmerged.
+- PR #642: `phase1/transactional-wait-reap-20261114` at `de8a665e168a821ff5addcc7e79f89253a4f5230`, 67 files, open/draft/unmerged.
 - PR #648: `phase1/boot-protocol-parser-tests-20261117` at `971e3ddbabffe335272814954c7871eefbbf3f1b`, open/draft/unmerged.
 - PR #652: `phase1/tracking-audit-20261128`; this handover is being refreshed on that branch.
 - Runtime verification is **PENDING**. No workflow/test was run in this continuation.
@@ -16,6 +16,7 @@
 - Official-main `docs/FILESYSTEM.md` describes transaction flush-barrier and accepted-then-EIO/remount matrices across core ProsenjitFS operations. This is documentation/source evidence only; no test execution or physical power-loss proof is established.
 - **Confirmed and fixed:** PMM page-table ownership metadata could overlap the user-mappable bitmap. `kernel/memory.c` now rejects the overlap in page-table type queries, direct table free, array mixed-free and bitmap mixed-free preflights. A deterministic self-test injects the conflict, asserts every relevant release path rejects without changing free-page/allocation state, restores the bit and verifies normal table release. This is source-only until exact-head tests run.
 - Further source audit of PMM mixed release, address-space destroy preflight, heap chain validation and transactional heap growth found no second confirmed defect in the reviewed paths.
+- Latest continuation re-read `kernel/thread.c` run-queue validation, process-wide/per-thread spawn rollback preflights, unpublished abort, aggregate process-thread reapability and batched stack teardown. Source contains bounded registry/queue scans, trusted slot identity, stack-page uniqueness, and preflight before the batch release. No new confirmed defect was found in this slice; no runtime test was run.
 
 ## Outstanding gates
 1. Semantic hunk review of all 67 PR #642 files and their direct consumers.
