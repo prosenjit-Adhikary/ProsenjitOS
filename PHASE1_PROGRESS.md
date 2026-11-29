@@ -135,3 +135,12 @@ Updated: 2026-11-29 (authoritative checkpoint)
 - Integrated baseline-before-corruption / restore / exact-graph-compare assertions into process_wait rejection paths for zombie-with-descendant, runqueue endpoint corruption, reserved handle slot, missing address-space root, invalid and cyclic process-list links, process object header, handle generation/reserved/rights corruption, external-object refcount underflow, invalid stack slot/page ownership, duplicate stack-page ownership, invalid stack size and TSS.RSP0 alias. The duplicate external object is also byte-compared explicitly.
 - Exact-head Security run 46222472047: SUCCESS. Exact-head Build/boot run 46222472016: IN PROGRESS. Current-head runtime verification is pending until the complete Build/QEMU workflow finishes.
 - PR #642 remains draft/open/unmerged; Phase 1 exit gates remain open.
+
+
+## 2026-11-29 — exact-head wait/reap graph verification PASS
+
+- Latest PR #642 source head cc3e7414b37f804b7ca11d494e022e097d8a1bc6.
+- Exact-head Build/boot workflow run 46222472016: SUCCESS. Warnings-as-errors kernel build, ProsenjitFS block-init diagnostic, exFAT formatter, ISO QEMU, Native BIOS QEMU, isolated crash-record image, production crash-record write/flush and two-boot recovery, and post-checkout all passed.
+- Exact-head Security architecture run 46222472047: SUCCESS.
+- Therefore the wait/reap graph-snapshot rejection tests (zombie-with-descendant, queue endpoints, reserved handle, missing root, process-list pointer/cycle, process header, handle generation/reserved/rights, external object refcount, stack slot/page/duplicate-page/size, and TSS.RSP0 alias) compiled and passed the exact-head Build/QEMU workflow. This verifies the workflow's exercised self-tests; it is not an SMP-safety claim.
+- Remaining Phase 1 work: audit the other lifecycle rollback/retry paths and compare them to the acceptance contract; final exit-gate review. PR #642 stays draft/open/unmerged.
