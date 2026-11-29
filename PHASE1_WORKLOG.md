@@ -397,3 +397,13 @@ A fresh GitHub paginated PR file listing reports **67 changed paths** for PR #64
 - Confirmed parser admission still lacks pre-traversal enforcement of the ABI-declared mmap maximum (4096) and module maximum (256); module overlap validation is pairwise, making early count admission important. Boundary tests for MAX and MAX+1 and zeroed failure output are still required.
 - Confirmed `include/abi/boot.h` is not currently in the dedicated `boot_protocol_tests` selector; add it with an isolated-path mapping regression when the dependent implementation is unblocked.
 - PR #648 description now records these revalidated findings. Implementation remains blocked until PR #642 integration receives explicit owner approval. No PR was merged and no source code was changed.
+
+
+## 2026-11-29 — process wait/reap, object handles, and IPC termination cross-check
+
+- Re-read PR #642 exact source head `3b9cccdd0d6b9e8d0d5bf6b330a81a13df400aee` across `kernel/process.c`, `kernel/thread.c`, `kernel/object.c`, `kernel/ipc.c`, their public headers, and `docs/PROCESS-LIFECYCLE.md` / `docs/IPC.md`.
+- Confirmed `process_wait()` completes the process-registry/parent/child checks, handle-table close preflight, address-space destruction preflight, cross-subsystem stack-alias preflight, and aggregate thread-reapability check before the first destructive resource release. The caller's exit-code output is published only after successful unregister.
+- Confirmed `process_unregister()` requires a DEAD process with no address-space root, exactly the owner object reference, no children, and a reapable thread set; thread stack mappings are then released as one expected-VA/PA batch before registry unlink. Object release validates the live supervisor-writable header before decrementing the already-prechecked owner reference. Handle close-all validates the complete table before closing entries.
+- Confirmed process termination preflights registered thread and IPC waiter ownership before changing CR3/current-process state; waiter cancellation and queue mutation remain explicitly scoped to the single-CPU interrupt-exclusion model. IPC docs correctly retain the limitations around dynamic channel lifetime and SMP safety.
+- No new confirmed defect or safe-to-separate source patch was found in this cross-file slice. This is a source-level consistency review, not new runtime evidence and not proof of SMP safety, physical power-loss durability, or complete Phase 1.
+- PR #642 remains Open/Draft/Unmerged. PR #648 remains blocked pending explicit approval to integrate PR #642. No PR was merged.
