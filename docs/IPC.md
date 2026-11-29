@@ -187,11 +187,14 @@ ineligible waiters remain linked, and later eligible waiters can still run.
 
 When a process is restored from a security quarantine, the unquarantine
 transaction validates its blocked IPC waiter links and saved user frames.
-For each channel it limits targeted wakeups to the number of currently queued,
-unreserved messages, so one message does not spuriously wake multiple
-receivers. The targeted wake removes only that receiver's waiter entry. It
-does not consume or reserve the message: the normal receive/reservation path
-still owns message consumption and copy-out commit.
+For each channel it limits targeted wakeups to the number of queued,
+unreserved messages that do not already have a READY/RUNNING waiter awaiting
+its receive retry. A successful wake retains that thread's channel marker in
+the bounded waiter array until the resumed receive attempt consumes, reserves,
+or declines the message. This marker prevents a second unquarantine from
+assigning the same queued message to another receiver. The receive path clears
+the marker when the retry completes; it does not consume or reserve the
+message merely by waking the thread.
 
 The quarantine regression uses two processes waiting on one channel. It
 restores the later waiter while the head waiter remains quarantined, verifies
