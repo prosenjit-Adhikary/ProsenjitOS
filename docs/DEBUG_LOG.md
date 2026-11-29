@@ -1,3 +1,10 @@
+## 2026-11-29 — Existing scheduler/security blockers linked
+
+- Reviewed existing repository issues #135 (stable syscall frames and quarantine-safe scheduler handoff) and #127 (quarantine must stop scheduling; BLOCK must fail closed).
+- Both issues contain unresolved scheduler/security lifecycle constraints relevant to Phase 1. They are existing work items, so this audit links them rather than creating duplicate issues or parallel scheduler designs.
+- Updated `docs/FOUNDATION-AUDIT.md` with the dependency references and clarified that a 20-qword frame type alone does not prove safe scheduler handoff.
+- No source code or tests changed.
+
 ## 2026-11-29 — Phase 1 native launch source confirmation
 
 - Inspected current-main `kernel/process.c`, `kernel/thread.c`, `kernel/include/thread.h`, `kernel/kernel.c`, `boot/entry.asm`, and `include/abi/syscall.h`.
