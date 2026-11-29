@@ -3127,13 +3127,13 @@ int thread_kernel_selftest(void) {
      * cannot prove exact membership, then detach cleanly after repair.
      */
     struct pros_ipc_channel invalid_frame_channel;
-    static struct pros_interrupt_frame invalid_frame_storage;
     if (ipc_channel_init(&invalid_frame_channel) != PROSENJIT_IPC_OK)
         return -32;
     probe.state = PROS_THREAD_BLOCKED;
     probe.wait_channel = &invalid_frame_channel;
     probe.blocked_syscall = 0x55u;
-    probe.interrupt_frame = &invalid_frame_storage;
+    probe.interrupt_frame = &probe.user_interrupt_frame_storage;
+    probe.user_interrupt_frame_storage.cs = 0u; /* valid provenance, invalid USER frame */
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
     invalid_frame_channel.waiters[0] = &probe;
     invalid_frame_channel.waiter_count = 2u; /* malformed NULL active slot */
@@ -3164,7 +3164,8 @@ int thread_kernel_selftest(void) {
     probe.state = PROS_THREAD_READY;
     probe.wait_channel = &invalid_frame_channel;
     probe.blocked_syscall = 0x57u;
-    probe.interrupt_frame = &invalid_frame_storage;
+    probe.interrupt_frame = &probe.user_interrupt_frame_storage;
+    probe.user_interrupt_frame_storage.cs = 0u; /* valid provenance, invalid USER frame */
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
     invalid_frame_channel.waiters[0] = &probe;
     invalid_frame_channel.waiter_count = 1u;
@@ -3185,7 +3186,8 @@ int thread_kernel_selftest(void) {
     probe.state = PROS_THREAD_BLOCKED;
     probe.wait_channel = &invalid_frame_channel;
     probe.blocked_syscall = 0x56u;
-    probe.interrupt_frame = &invalid_frame_storage;
+    probe.interrupt_frame = &probe.user_interrupt_frame_storage;
+    probe.user_interrupt_frame_storage.cs = 0u; /* valid provenance, invalid USER frame */
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
     if (thread_invalid_frame_cleanup(&probe) != 0 ||
         probe.state != PROS_THREAD_DEAD ||
