@@ -271,7 +271,7 @@ int partition_read_gpt(struct pros_block_device *device,
         last_usable_lba >= backup_lba ||
         entry_count == 0u || entry_size < 128u ||
         entry_size > device->sector_size || entry_size > 1024u ||
-        (entry_size & 7u) != 0u || entries_lba < 2u ||
+        (entry_size & 127u) != 0u || entries_lba < 2u ||
         entries_lba >= device->sector_count)
         return PROS_PARTITION_EINVAL;
 
@@ -880,6 +880,22 @@ int partition_selftest(void)
     put_le32(partition_test_media + 512u + 16u, 0u);
     put_le32(partition_test_media + 512u + 16u,
              partition_crc32(partition_test_media + 512u, 92u));
+
+    /*
+     * A 1000-byte GPT entry size is 8-byte aligned but violates the GPT
+     * 128-byte granularity. With two entries, the second begins at offset
+     * 488; accepting it would make the 1024-byte scratch read insufficient
+     * for the complete entry and permit an out-of-bounds access.
+     */
+    put_le32(partition_test_media + 512u + 40u, 6u);
+    put_le32(partition_test_media + 512u + 84u, 1000u);
+    partition_test_gpt_update_crcs(partition_test_media, 2u, 1000u);
+    if (partition_read_gpt(&gpt_parent, partitions, 4u, &count) !=
+            PROS_PARTITION_EINVAL || count != 0u)
+        return -50;
+    put_le32(partition_test_media + 512u + 40u, 4u);
+    put_le32(partition_test_media + 512u + 84u, 304u);
+    partition_test_gpt_update_crcs(partition_test_media, 2u, 304u);
 
     /*
      * Two checksum-valid, individually in-range entries that overlap must be
