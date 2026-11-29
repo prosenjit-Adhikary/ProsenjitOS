@@ -263,3 +263,10 @@ A fresh GitHub paginated PR file listing reports **67 changed paths** for PR #64
 
 - PR #642 source head `fd451edd08060bbf492c21328201a150e3387001` refines the heap regression: it consumes the initial free extent, creates two actual separate growth-epoch blocks plus a later live guard, frees the first two, and verifies 512-byte reuse does not grow the heap. A second assertion requests the entire committed free-tail extent to validate trailing slack reuse.
 - Exact-head Build/boot run `46220710516` is pending; Security architecture run `46220710532` is in progress. The refined heap regression is not runtime-verified until exact-head Build/QEMU completes.
+
+
+## 2026-11-29 — graph snapshot and exact-head verification update
+
+- PR #642 source head `99f0834be38ceced8cbf0c9947da4db404820c89`: Build/Boot run `46221213682` **SUCCESS**; Security run `46221213646` **SUCCESS**. This verifies the process graph snapshot plus thread registry identity-slot, run-queue, full descriptor and stack-arena snapshots on the exact head. The heap retry regression was corrected: retry may reuse a coalesced free extent, so the test now verifies live allocation, writable boundary bytes, and restored heap accounting; failed-growth rollback checks independently verify the saved frontier remains unmapped.
+- Follow-up head `26e633b77dc7be97aba0642b538a8c905bdadef5` adds PMM allocation/page-table classification state for each owned-page record and heap-used accounting to the graph snapshot. Security run `46221455180` **SUCCESS**. Exact-head Build/Boot run `46221455169` is **IN PROGRESS** at this checkpoint; do not claim the new PMM/heap snapshot fields runtime-verified until completion.
+- PR #642 remains Draft/Open/Unmerged. Phase 1 remains IN PROGRESS; no merge or Phase 2 start is authorized.
