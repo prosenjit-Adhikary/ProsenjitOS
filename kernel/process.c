@@ -3263,10 +3263,13 @@ int process_selftest(void)
     if (process_lifecycle_graph_snapshot_begin(&cycle_child) != 0)
         return -640;
     parent.next = (struct pros_process *)(uintptr_t)0x0000800000000000ULL;
+    int invalid_link_rejected =
+        process_registry_validate(&cycle_child, 1) != 0;
+    struct pros_process *invalid_link_lookup =
+        process_lookup(cycle_child.pid);
     int invalid_link_wait_rc = process_wait(&parent, cycle_child.pid, &exit_code);
     parent.next = saved_parent_next;
-    if (process_registry_validate(&cycle_child, 1) == 0 ||
-        process_lookup(cycle_child.pid) != &cycle_child ||
+    if (!invalid_link_rejected || invalid_link_lookup != 0 ||
         invalid_link_wait_rc == 0 ||
         cycle_child.state != PROS_PROCESS_ZOMBIE ||
         cycle_child.address_space.root == 0 ||
@@ -3277,10 +3280,13 @@ int process_selftest(void)
     if (process_lifecycle_graph_snapshot_begin(&cycle_child) != 0)
         return -160;
     parent.next = &parent;
+    int cyclic_link_rejected =
+        process_registry_validate(&cycle_child, 1) != 0;
+    struct pros_process *cyclic_link_lookup =
+        process_lookup(cycle_child.pid);
     int cyclic_link_wait_rc = process_wait(&parent, cycle_child.pid, &exit_code);
     parent.next = saved_parent_next;
-    if (process_registry_validate(&cycle_child, 1) == 0 ||
-        process_lookup(cycle_child.pid) != &cycle_child ||
+    if (!cyclic_link_rejected || cyclic_link_lookup != 0 ||
         cyclic_link_wait_rc == 0 ||
         cycle_child.state != PROS_PROCESS_ZOMBIE ||
         cycle_child.address_space.root == 0 ||
