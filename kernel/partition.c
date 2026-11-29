@@ -717,7 +717,7 @@ int partition_selftest(void)
 
     /*
      * GPT regression: exercise an entry that crosses a sector boundary.
-     * A 304-byte entry starts at offset 304, so its tail is in the next
+     * A 384-byte entry starts at offset 384, so its tail is in the next
      * sector and must be read as a two-sector span.
      */
     static uint8_t gpt_media[8u * 512u];
@@ -745,12 +745,12 @@ int partition_selftest(void)
     gpt_media[512u + 56u] = 0xA5u;
     gpt_media[512u + 72u] = 2u;
     gpt_media[512u + 80u] = 2u;
-    put_le32(gpt_media + 512u + 84u, 304u);
-    gpt_media[2u * 512u + 304u] = 0x11u;
+    put_le32(gpt_media + 512u + 84u, 384u);
+    gpt_media[2u * 512u + 384u] = 0x11u;
     /* Device has 8 sectors: usable LBAs 4..6, partition spans 4..5. */
-    gpt_media[2u * 512u + 336u] = 4u;
-    gpt_media[2u * 512u + 344u] = 5u;
-    partition_test_gpt_update_crcs(gpt_media, 2u, 304u);
+    gpt_media[2u * 512u + 416u] = 4u;
+    gpt_media[2u * 512u + 424u] = 5u;
+    partition_test_gpt_update_crcs(gpt_media, 2u, 384u);
 
     struct pros_block_device gpt_parent;
     if (block_device_init(&gpt_parent, 512u, 8u, partition_test_read, 0, 0) !=
@@ -876,7 +876,7 @@ int partition_selftest(void)
     if (partition_read_gpt(&gpt_parent, partitions, 4u, &count) !=
             PROS_PARTITION_EINVAL || count != 0u)
         return -24;
-    put_le32(partition_test_media + 512u + 84u, 304u);
+    put_le32(partition_test_media + 512u + 84u, 384u);
     put_le32(partition_test_media + 512u + 16u, 0u);
     put_le32(partition_test_media + 512u + 16u,
              partition_crc32(partition_test_media + 512u, 92u));
@@ -894,8 +894,8 @@ int partition_selftest(void)
             PROS_PARTITION_EINVAL || count != 0u)
         return -50;
     put_le32(partition_test_media + 512u + 40u, 4u);
-    put_le32(partition_test_media + 512u + 84u, 304u);
-    partition_test_gpt_update_crcs(partition_test_media, 2u, 304u);
+    put_le32(partition_test_media + 512u + 84u, 384u);
+    partition_test_gpt_update_crcs(partition_test_media, 2u, 384u);
 
     /*
      * Two checksum-valid, individually in-range entries that overlap must be
@@ -904,7 +904,7 @@ int partition_selftest(void)
     partition_test_media[2u * 512u] = 0x22u;
     partition_test_media[2u * 512u + 32u] = 4u;
     partition_test_media[2u * 512u + 40u] = 5u;
-    partition_test_gpt_update_crcs(partition_test_media, 2u, 304u);
+    partition_test_gpt_update_crcs(partition_test_media, 2u, 384u);
     if (partition_read_gpt(&gpt_parent, partitions, 4u, &count) !=
             PROS_PARTITION_EINVAL || count != 0u ||
         partitions[0].table_type != PROS_PARTITION_NONE)
@@ -912,7 +912,7 @@ int partition_selftest(void)
     partition_test_media[2u * 512u] = 0u;
     partition_test_media[2u * 512u + 32u] = 0u;
     partition_test_media[2u * 512u + 40u] = 0u;
-    partition_test_gpt_update_crcs(partition_test_media, 2u, 304u);
+    partition_test_gpt_update_crcs(partition_test_media, 2u, 384u);
 
     /* Header and entry-array checksums are independently enforced. */
     partition_test_media[512u + 20u] ^= 0x01u;
@@ -920,11 +920,11 @@ int partition_selftest(void)
             PROS_PARTITION_EINVAL || count != 0u)
         return -20;
     partition_test_media[512u + 20u] ^= 0x01u;
-    partition_test_media[2u * 512u + 304u + 16u] ^= 0x01u;
+    partition_test_media[2u * 512u + 384u + 16u] ^= 0x01u;
     if (partition_read_gpt(&gpt_parent, partitions, 4u, &count) !=
             PROS_PARTITION_EINVAL || count != 0u)
         return -21;
-    partition_test_media[2u * 512u + 304u + 16u] ^= 0x01u;
+    partition_test_media[2u * 512u + 384u + 16u] ^= 0x01u;
 
     /* Failure while reading a later GPT entry clears earlier output slots. */
     partition_test_fail_lba = 3u;
@@ -946,14 +946,14 @@ int partition_selftest(void)
     partition_test_fail_lba = UINT64_MAX;
 
     /* Reject a partition extent outside the GPT usable-LBA range. */
-    partition_test_media[2u * 512u + 336u] = 1u;
-    partition_test_gpt_update_crcs(partition_test_media, 2u, 304u);
+    partition_test_media[2u * 512u + 416u] = 1u;
+    partition_test_gpt_update_crcs(partition_test_media, 2u, 384u);
     count = 0xA5A5A5A5u;
     if (partition_read_gpt(&gpt_parent, partitions, 4u, &count) !=
             PROS_PARTITION_EINVAL || count != 0u)
         return -5;
-    partition_test_media[2u * 512u + 336u] = 2u;
-    partition_test_gpt_update_crcs(partition_test_media, 2u, 304u);
+    partition_test_media[2u * 512u + 416u] = 2u;
+    partition_test_gpt_update_crcs(partition_test_media, 2u, 384u);
 
     /* Reject an entry array extending beyond the device with a valid header CRC. */
     put_le32(partition_test_media + 512u + 80u, 0xFFu);
