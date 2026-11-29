@@ -2672,7 +2672,7 @@ int thread_block(void *wait_channel) {
     return 0;
 }
 
-static int thread_wake_impl(struct pros_thread *thread) {
+static int thread_wake_preflight_impl(struct pros_thread *thread) {
     /*
      * The wake target can originate from an IPC waiter link. Authenticate
      * registry membership and queue integrity before reading or changing it.
@@ -2688,6 +2688,12 @@ static int thread_wake_impl(struct pros_thread *thread) {
          !thread_interrupt_frame_valid(
              thread->interrupt_frame, PROS_INTERRUPT_FRAME_USER) ||
          thread->interrupt_frame->rip < 2u))
+        return -1;
+    return 0;
+}
+
+static int thread_wake_impl(struct pros_thread *thread) {
+    if (thread_wake_preflight_impl(thread) != 0)
         return -1;
 
     /*
@@ -2748,7 +2754,13 @@ int thread_wake(struct pros_thread *thread) {
  */
 int thread_process_unquarantine(struct pros_process *process) {
     struct pros_thread *parked[PROS_THREAD_STACK_SLOT_COUNT];
+    struct pros_thread *ipc_waiters[PROS_THREAD_STACK_SLOT_COUNT];
+    struct pros_ipc_channel *ipc_channels[PROS_THREAD_STACK_SLOT_COUNT];
+    struct pros_ipc_channel *budget_channels[PROS_THREAD_STACK_SLOT_COUNT];
+    uint32_t budget_remaining[PROS_THREAD_STACK_SLOT_COUNT];
     uint32_t parked_count = 0u;
+    uint32_t ipc_waiter_count = 0u;
+    uint32_t budget_count = 0u;
     uint32_t restored_count = 0u;
     uint64_t irq_flags = thread_irq_save();
     int result = -1;
@@ -2764,30 +2776,109 @@ int thread_process_unquarantine(struct pros_process *process) {
         thread_runq_validate() != 0)
         goto out;
 
-    /* Read-only preflight: identify every thread that quarantine parked. */
+    /*
+     * Read-only preflight: collect scheduler-parked threads and genuine IPC
+     * waiters. An IPC waiter is eligible only if its channel already has an
+     * unreserved message. Per-channel budgets prevent waking more receivers
+     * than there are queued messages before any receiver consumes one.
+     */
     for (struct pros_thread *it = thread_registry; it;
          it = it->registry_next) {
-        if (!it->quarantine_parked || it->process != process)
+        if (it->process != process)
+            continue;
+        if (it->quarantine_parked) {
+            if (it->owner_kind != PROS_THREAD_OWNER_PROCESS ||
+                it->state != PROS_THREAD_BLOCKED ||
+                it->wait_channel != 0 ||
+                it->blocked_syscall != 0 ||
+                parked_count >= PROS_THREAD_STACK_SLOT_COUNT ||
+                current_thread == it || it->next || it->prev ||
+                thread_is_queued(it))
+                goto out;
+            parked[parked_count++] = it;
+            continue;
+        }
+        if (!it->wait_channel)
             continue;
         if (it->owner_kind != PROS_THREAD_OWNER_PROCESS ||
             it->state != PROS_THREAD_BLOCKED ||
-            it->wait_channel != 0 ||
-            it->blocked_syscall != 0)
-            goto out;
-        if (parked_count >= PROS_THREAD_STACK_SLOT_COUNT ||
+            it->blocked_syscall == 0u ||
+            it->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
+            !thread_interrupt_frame_valid(
+                it->interrupt_frame, PROS_INTERRUPT_FRAME_USER) ||
+            it->interrupt_frame->rip < 2u ||
             current_thread == it || it->next || it->prev ||
             thread_is_queued(it))
             goto out;
-        parked[parked_count++] = it;
+
+        struct pros_ipc_channel *channel =
+            (struct pros_ipc_channel *)it->wait_channel;
+        int wake_preflight =
+            ipc_channel_wake_thread_preflight(channel, it);
+        if (wake_preflight == PROSENJIT_IPC_EINVAL)
+            goto out;
+        if (wake_preflight == PROSENJIT_IPC_EEMPTY)
+            continue;
+
+        uint32_t budget_index = budget_count;
+        for (uint32_t i = 0u; i < budget_count; ++i) {
+            if (budget_channels[i] == channel) {
+                budget_index = i;
+                break;
+            }
+        }
+        if (budget_index == budget_count) {
+            if (budget_count >= PROS_THREAD_STACK_SLOT_COUNT)
+                goto out;
+            budget_channels[budget_count] = channel;
+            budget_remaining[budget_count] = ipc_channel_count(channel);
+            ++budget_count;
+        }
+        if (budget_remaining[budget_index] == 0u)
+            continue;
+        --budget_remaining[budget_index];
+        if (ipc_waiter_count >= PROS_THREAD_STACK_SLOT_COUNT)
+            goto out;
+        ipc_waiters[ipc_waiter_count] = it;
+        ipc_channels[ipc_waiter_count] = channel;
+        ++ipc_waiter_count;
     }
 
+    /*
+     * Publish the process state only after all channel/ownership checks pass.
+     * With local interrupts excluded, the second wake preflight makes the
+     * following queue publications deterministic on the supported
+     * single-CPU model.
+     */
     process->quarantined = 0u;
     process->state =
         (uint32_t)process->quarantine_previous_state - 1u;
+    for (uint32_t i = 0u; i < parked_count; ++i)
+        if (thread_wake_preflight_impl(parked[i]) != 0)
+            goto rollback;
+    for (uint32_t i = 0u; i < ipc_waiter_count; ++i)
+        if (thread_wake_preflight_impl(ipc_waiters[i]) != 0 ||
+            ipc_channel_wake_thread_preflight(
+                ipc_channels[i], ipc_waiters[i]) != PROSENJIT_IPC_OK)
+            goto rollback;
 
     for (; restored_count < parked_count; ++restored_count) {
         if (thread_wake(parked[restored_count]) != 0)
             goto rollback;
+    }
+    for (uint32_t i = 0u; i < ipc_waiter_count; ++i) {
+        /*
+         * This is an IRQ-excluded commit after both the thread and channel
+         * preflights. A failure here is an internal invariant violation:
+         * keep the process restored rather than re-quarantining it with
+         * already-published IPC receivers.
+         */
+        if (ipc_channel_wake_thread(ipc_channels[i], ipc_waiters[i]) !=
+            PROSENJIT_IPC_OK) {
+            process->quarantine_previous_state = 0u;
+            result = -1;
+            goto out;
+        }
     }
 
     process->quarantine_previous_state = 0u;
