@@ -178,3 +178,14 @@ Continue PR #642 semantic hunk review and lifecycle snapshot design, then comple
 - Crash-record recovery is QEMU evidence only. Physical ATA hardware, power-cut behavior, torn-sector durability, and SMP safety are not established.
 - PR #642 remains unmerged; no Phase 2 or dependent PR implementation is authorized until explicit owner integration approval. PR #648 remains a separate, unvalidated boot-protocol parser workstream.
 - This checkpoint does not mark the whole OS, microkernel, or all Phase 1 requirements complete. Continue the remaining semantic/release-gate audit without weakening any acceptance criteria.
+
+
+## 2026-11-29 — GPT parser conformance and capacity-overflow fixes verified
+
+- PR #642 current exact source head: `c1bf782657fc90c66d2c683ccc59c33f54d56c82`; PR remains Open/Draft/Unmerged and mergeable.
+- UEFI GPT source cross-check: `SizeOfPartitionEntry` must be `128 × 2^n` (current UEFI specification; see [UEFI 2.10, GPT Disk Layout](https://uefi.org/specs/UEFI/2.10/05_GUID_Partition_Table_Format.html)). The earlier 384-byte fixture was invalid. The parser now accepts valid extended sizes without an arbitrary 1024-byte cap, reads the fixed 56-byte standard field prefix from the containing 512-byte sector, and CRC-checks the complete entry array before publishing results.
+- Regression coverage accepts 1024-byte and 2048-byte entries and rejects 129-, 384-, and 1000-byte sizes. The 2048-byte test confirms a valid entry larger than the former buffer cap.
+- A separate capacity bug was fixed: the GPT loop previously stopped when the output capacity was reached, so its explicit overflow rejection was unreachable and a truncated partition list could be returned as success. The loop now scans until it finds an additional used entry, rejects with EINVAL, and clears the already-populated output. A two-valid-nonoverlapping-entry / capacity-one regression verifies count zero and cleared output.
+- Exact-head Build/boot run [46236784389](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46236784389): **SUCCESS** on the exact PR #642 SHA. Exact-head Security Architecture run [46236784397](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46236784397): **SUCCESS**. Build logs include partition discovery self-test PASS in ISO and native BIOS QEMU, plus production crash-record write/flush and independent two-boot recovery PASS.
+- QEMU evidence does not establish physical ATA power-loss/torn-sector durability or SMP safety. The whole OS/microkernel and remaining Master Phase 1 requirements are not declared complete.
+- PR #642 remains Draft/Open/Unmerged; no merge or dependent PR start is authorized. PR #648 remains a separate boot-protocol workstream with its own host-test/integration gate.
