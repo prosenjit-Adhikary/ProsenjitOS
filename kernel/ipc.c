@@ -76,8 +76,10 @@ static int ipc_channel_valid(const struct pros_ipc_channel *channel) {
 
 /*
  * Validate the complete waiter ownership set while the channel lock is held.
- * Active entries must be registered BLOCKED threads pointing back to this
- * channel; duplicates and non-NULL unused slots are corruption.
+ * Active entries must be registered BLOCKED waiters or READY/RUNNING
+ * receivers whose wake is pending until their receive retry; every entry
+ * points back to this channel. Duplicates and non-NULL unused slots are
+ * corruption.
  */
 static int ipc_channel_waiters_valid_locked(
     const struct pros_ipc_channel *channel) {
@@ -505,7 +507,7 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
 static int ipc_channel_detach_current_waiter_locked(
     struct pros_ipc_channel *channel) {
     struct pros_thread *current = thread_current();
-    if (!current || current->wait_channel != channel)
+    if (!current || thread_ipc_waiter_validate(current, channel) != 0)
         return 0;
     for (uint32_t i = 0u; i < channel->waiter_count; ++i) {
         if (channel->waiters[i] != current)
