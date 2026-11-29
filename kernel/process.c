@@ -1114,7 +1114,8 @@ static int process_spawn_internal(struct pros_process *parent,
     if (fail_stage == 6u) {
         thread->wait_channel = (void *)(uintptr_t)1u;
         if (process_spawn_graph_capture(&process_spawn_graph_before,
-                                        child) != 0) {
+                                        child) != 0 ||
+            thread_spawn_rollback_snapshot_begin() != 0) {
             thread->wait_channel = 0;
             failure_code = -6606;
             goto rollback_unregistered;
@@ -1125,7 +1126,8 @@ static int process_spawn_internal(struct pros_process *parent,
         /* An empty slot with reserved metadata must reject close-all preflight. */
         child->handles.entries[1].reserved = 1u;
         if (process_spawn_graph_capture(&process_spawn_graph_before,
-                                        child) != 0) {
+                                        child) != 0 ||
+            thread_spawn_rollback_snapshot_begin() != 0) {
             child->handles.entries[1].reserved = 0u;
             failure_code = -6608;
             goto rollback_unregistered;
@@ -1141,7 +1143,8 @@ static int process_spawn_internal(struct pros_process *parent,
         }
         owned->physical_address ^= PROSENJIT_PAGE_SIZE;
         if (process_spawn_graph_capture(&process_spawn_graph_before,
-                                        child) != 0) {
+                                        child) != 0 ||
+            thread_spawn_rollback_snapshot_begin() != 0) {
             owned->physical_address ^= PROSENJIT_PAGE_SIZE;
             failure_code = -6609;
             goto rollback_unregistered;
@@ -1174,7 +1177,8 @@ static int process_spawn_internal(struct pros_process *parent,
     if (fail_stage == 7u) {
         thread->wait_channel = (void *)(uintptr_t)1u;
         if (process_spawn_graph_capture(&process_spawn_graph_before,
-                                        child) != 0) {
+                                        child) != 0 ||
+            thread_spawn_rollback_snapshot_begin() != 0) {
             thread->wait_channel = 0;
             failure_code = -6707;
             goto rollback_registered;
@@ -1185,7 +1189,8 @@ static int process_spawn_internal(struct pros_process *parent,
         /* An empty slot with reserved metadata must reject close-all preflight. */
         child->handles.entries[1].reserved = 1u;
         if (process_spawn_graph_capture(&process_spawn_graph_before,
-                                        child) != 0) {
+                                        child) != 0 ||
+            thread_spawn_rollback_snapshot_begin() != 0) {
             child->handles.entries[1].reserved = 0u;
             failure_code = -6710;
             goto rollback_registered;
@@ -1201,7 +1206,8 @@ static int process_spawn_internal(struct pros_process *parent,
         }
         owned->physical_address ^= PROSENJIT_PAGE_SIZE;
         if (process_spawn_graph_capture(&process_spawn_graph_before,
-                                        child) != 0) {
+                                        child) != 0 ||
+            thread_spawn_rollback_snapshot_begin() != 0) {
             owned->physical_address ^= PROSENJIT_PAGE_SIZE;
             failure_code = -6711;
             goto rollback_registered;
@@ -1219,7 +1225,8 @@ rollback_registered:
         if (fail_stage >= 7u && fail_stage <= 11u &&
             failure_code != -6707 && failure_code != -6710 &&
             failure_code != -6711 &&
-            !process_spawn_graph_matches(&process_spawn_graph_before, child)) {
+            (!process_spawn_graph_matches(&process_spawn_graph_before, child) ||
+             !thread_spawn_rollback_snapshot_matches())) {
             process_irq_restore(irq_flags);
             return -6712;
         }
@@ -1241,7 +1248,8 @@ rollback_unregistered:
                                   rollback_discard_rc, pid);
     if (rollback_discard_rc != 0 &&
         (fail_stage == 6u || fail_stage == 8u || fail_stage == 9u) &&
-        !process_spawn_graph_matches(&process_spawn_graph_before, child)) {
+        (!process_spawn_graph_matches(&process_spawn_graph_before, child) ||
+         !thread_spawn_rollback_snapshot_matches())) {
         process_irq_restore(irq_flags);
         return -6612;
     }
