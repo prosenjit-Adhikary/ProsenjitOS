@@ -428,3 +428,13 @@ This confirms the scoped Phase 1 native process-execution exit gate on the curre
 - Security Architecture run [46225338313](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46225338313): **SUCCESS**.
 
 This verifies the scoped panic-stack ordering and QEMU persistence path, not physical ATA power-loss durability. The Phase 1 native process-execution gate remains evidenced as met on the branch; PR #642 remains Draft/Open/Unmerged. No merge or Phase 2 start is implied or authorized by this documentation update.
+
+
+## 2026-11-29 — GPT parser conformance and capacity-overflow regressions
+
+- Current source checkpoint before this documentation-only refresh: `c1bf782657fc90c66d2c683ccc59c33f54d56c82`.
+- Cross-check against the current UEFI GPT specification confirmed `SizeOfPartitionEntry` must be `128 × 2^n`; a multiple of 128 alone is insufficient. The parser now enforces the power-of-two encoding, supports valid entry sizes above 1024 bytes by reading the fixed 56-byte field prefix from the containing 512-byte sector, and validates the complete entry array CRC before publishing any partition. Regression coverage accepts 1024- and 2048-byte entries and rejects 129-, 384-, and 1000-byte sizes.
+- A separate capacity truncation defect was fixed: the GPT loop previously stopped as soon as the output array became full, bypassing its explicit overflow rejection and returning a partial list as success. It now scans until another used entry is found, rejects with EINVAL, and clears prior output. Regression uses two valid non-overlapping entries with output capacity one and checks count/output remain empty on rejection.
+- Exact-head Build/boot run [46236784389](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46236784389): **SUCCESS**. Exact-head Security Architecture run [46236784397](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46236784397): **SUCCESS**. The Build log contains partition discovery self-test PASS in both ISO and native BIOS QEMU, plus production crash-record write/flush and independent two-boot recovery PASS.
+- QEMU tests do not establish physical ATA power-loss/torn-sector durability or SMP safety. The scoped native process-execution gate remains evidenced as met on the branch; the PR is still unmerged and broader OS/microkernel limitations remain as documented.
+
