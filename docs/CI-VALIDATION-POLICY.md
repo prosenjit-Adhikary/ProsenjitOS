@@ -56,7 +56,7 @@ These are the host-side checks that currently exist and are selected by the clas
 | `scripts/test_security_control_center_service.sh` | Security Control Center userspace service/protocol and its test fixture |
 | `scripts/test_timer_irq_assembly.sh` | IDT/timer ISR call alignment, EOI ordering, interrupt-frame ABI, scheduler handoff, syscall frame and IPC wakeup source invariants |
 | `scripts/test_usercopy_fault_recovery.sh` | User-copy fault provenance, copy-to-user/copy-from-user assembly fixup and recovery-state cleanup source invariants |
-| `scripts/test_scheduler_frame_lifecycle.sh` | Cross-file C/assembly checks for initial CPL3 frame construction, spawn publication order, TSS RSP0, IDT IST routing and runtime regression markers |
+| `scripts/test_scheduler_frame_lifecycle.sh` | Cross-file C/assembly checks for saved-frame pointer provenance, initial CPL3 frame construction, spawn publication order, TSS RSP0, IDT IST routing and runtime regression markers |
 | `scripts/test_kernel_stack_guard.sh` | Thread stack arena/guard mapping, paging integration and boot self-test marker |
 | `scripts/test_qemu_boot_timeout.sh` | Both ISO and native BIOS QEMU timeout minimums |
 | `scripts/test_ci_change_mapping.sh` | Regression cases for documentation-only, kernel, shared-storage, FatFs, USB fixture, build-script, shared-entry, native-loader, desktop, scheduler/IPC, timeout-policy and workflow changes |
