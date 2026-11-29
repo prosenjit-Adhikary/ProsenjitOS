@@ -1535,6 +1535,8 @@ int process_spawn_rollback_selftest(struct pros_process *parent,
     if (thread_init(&rollback_peer_thread, &child, 0xC1061u,
                     (uint64_t)(uintptr_t)process_spawn_rollback_selftest) != 0)
         return -41;
+    if (process_lifecycle_graph_snapshot_begin(&child) != 0)
+        return -420;
     void *unregistered_root_before_peer = child.address_space.root;
     void *unregistered_stack_before_peer = thread.kernel_stack_base;
     uint32_t unregistered_refs_before_peer = child.object.refcount;
@@ -1569,6 +1571,8 @@ int process_spawn_rollback_selftest(struct pros_process *parent,
             before->reserved != after->reserved)
             unregistered_handles_unchanged = 0;
     }
+    int unregistered_graph_unchanged =
+        process_lifecycle_graph_snapshot_matches(&child);
     if (unregistered_rollback_rc == 0 ||
         child.address_space.root != unregistered_root_before_peer ||
         child.object.refcount != unregistered_refs_before_peer ||
@@ -1581,6 +1585,7 @@ int process_spawn_rollback_selftest(struct pros_process *parent,
         process_registry_count != unregistered_registry_before_peer ||
         !unregistered_stack_snapshot_ok ||
         !unregistered_handles_unchanged ||
+        !unregistered_graph_unchanged ||
         thread_abort_unpublished(&rollback_peer_thread) != 0 ||
         thread_spawn_process_rollback_preflight(&child, &thread, 0) != 0)
         return -42;
@@ -1680,6 +1685,8 @@ int process_spawn_rollback_selftest(struct pros_process *parent,
     if (thread_init(&rollback_peer_thread, &child, 0xC1071u,
                     (uint64_t)(uintptr_t)process_spawn_rollback_selftest) != 0)
         return -43;
+    if (process_lifecycle_graph_snapshot_begin(&child) != 0)
+        return -430;
     void *registered_root_before_peer = child.address_space.root;
     void *registered_stack_before_peer = thread.kernel_stack_base;
     uint32_t registered_refs_before_peer = child.object.refcount;
@@ -1714,6 +1721,8 @@ int process_spawn_rollback_selftest(struct pros_process *parent,
             before->reserved != after->reserved)
             registered_handles_unchanged = 0;
     }
+    int registered_graph_unchanged =
+        process_lifecycle_graph_snapshot_matches(&child);
     if (registered_rollback_rc == 0 ||
         child.address_space.root != registered_root_before_peer ||
         child.object.refcount != registered_refs_before_peer ||
@@ -1726,6 +1735,7 @@ int process_spawn_rollback_selftest(struct pros_process *parent,
         process_registry_count != registered_registry_before_peer ||
         !registered_stack_snapshot_ok ||
         !registered_handles_unchanged ||
+        !registered_graph_unchanged ||
         thread_abort_unpublished(&rollback_peer_thread) != 0 ||
         thread_spawn_process_rollback_preflight(&child, &thread, 1) != 0)
         return -44;
@@ -1742,10 +1752,14 @@ int process_spawn_rollback_selftest(struct pros_process *parent,
                        PROS_SECURITY_LIMITED) != 0)
         return -6108;
 
+    if (process_lifecycle_graph_snapshot_begin(&child) != 0)
+        return -61080;
     void *saved_child_root = child.address_space.root;
     uint32_t saved_child_refs = child.object.refcount;
     void *saved_thread_stack = thread.kernel_stack_base;
-    if (process_spawn_discard_registered(&child, &thread, 1) == 0 ||
+    int descendant_reap_rejected =
+        process_spawn_discard_registered(&child, &thread, 1);
+    if (descendant_reap_rejected == 0 ||
         process_lookup(registered_pid) != &child ||
         process_lookup(rollback_descendant_pid) != &rollback_descendant ||
         rollback_descendant.parent != &child ||
@@ -1754,6 +1768,7 @@ int process_spawn_rollback_selftest(struct pros_process *parent,
         child.object.refcount != saved_child_refs ||
         thread.state != PROS_THREAD_READY ||
         thread.kernel_stack_base != saved_thread_stack ||
+        !process_lifecycle_graph_snapshot_matches(&child) ||
         thread_spawn_rollback_preflight(&thread, 1) != 0) {
         process_spawn_diag_record(PROS_PROCESS_DIAG_SELFTEST_RETURN, 32u,
                                   -6108, registered_pid);
