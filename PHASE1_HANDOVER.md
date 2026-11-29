@@ -18,6 +18,8 @@
 - Further source audit of PMM mixed release, address-space destroy preflight, heap chain validation and transactional heap growth found no second confirmed defect in the reviewed paths.
 - PR #648 source-level integration fix: added the exact canonical `include/abi/boot.h` from main (byte-for-byte verified) and renamed the standalone parser's result view to `pros_boot_v1_validation_view` in the parser header, implementation and test, avoiding collision with the canonical ABI view type. No tests/build/workflows were run.
 - Latest continuation re-read `kernel/thread.c` run-queue validation, process-wide/per-thread spawn rollback preflights, unpublished abort, aggregate process-thread reapability and batched stack teardown. Source contains bounded registry/queue scans, trusted slot identity, stack-page uniqueness, and preflight before the batch release. No new confirmed defect was found in this slice; no runtime test was run.
+- Rechecked address-space/paging self-tests: invalid/cyclic/mismatched/duplicate owned-page records, page-table subtree aliases, wrong page-table-page ownership, active-CR3 teardown, permission hierarchy and expected-PA batch-unmap rejection have targeted corruption tests. Aggregate lifecycle snapshots across all these graphs are still outstanding.
+- Current PR #642 still modifies `.github/workflows/build.yml` to install/check GDB and run the crash-record two-boot test. A prior worklog statement that workflow files were byte-for-byte restored is stale for this head; treat the workflow patch as a separate scope/review item.
 
 ## Outstanding gates
 1. Semantic hunk review of all 67 PR #642 files and their direct consumers.
