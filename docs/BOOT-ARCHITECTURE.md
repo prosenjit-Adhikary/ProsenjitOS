@@ -1558,3 +1558,16 @@ The native boot path arms the crash-record panic callback only after the BIOS ED
 On a validated fatal exception, the dispatcher first captures the minimal record in RAM and normalizes the exception frame. With maskable interrupts disabled, it then attempts pros_crash_record_panic_flush_pending() before entering the non-returning assembly panic handoff. The panic writer is attempted only after successful capture; NMI, double fault, and machine check skip storage I/O. The callback writes one 512-byte sector and flushes ATA cache using bounded polling, bypassing block/health wrappers. Active block I/O or a held ATA task-file lock causes a fail-fast refusal.
 
 This write happens on the current exception/IST context before the dedicated panic-stack terminal handoff. The assembly terminal handoff remains no-C/no-device-I/O. Boot self-tests and fake ATA tests validate the callback and raw writer, and native BIOS QEMU confirms callback attachment. They do not prove that a production fatal exception wrote a real record: no forced-fatal QEMU reboot/readback or physical power-loss test has been run.
+
+
+### Native BIOS memory-boundary and E820 implementation update — 2026-11-29
+
+The current native BIOS producer/entry path now has the following source-level guarantees, verified on PR #642 head `733f1cc4bca8586ac97033198fb11db758ac9417`:
+
+- The build resolves all four linker boundaries from one ELF and checks `__kernel_start <= __kernel_bss_start <= __kernel_bss_end <= __kernel_end`, file-end/BSS-start ordering, sector-rounded transfer containment, and the complete kernel-memory interval.
+- Both the linker and native build reject a kernel/BSS end above 1 GiB, matching the bootstrap identity-map and current PMM limit.
+- Stage-2 validates the complete `[__kernel_start, __kernel_end)` range before loading; the common entry clears the full BSS before using BSS-backed stack/global state.
+- E820 accepts returned lengths 20 through 24. Partial extension bytes for 20–23-byte responses are ignored; complete 24-byte attributes are validated according to ACPI 6.6. Error-log ranges are reserved, and malformed reserved bits fail closed.
+- A carry-set follow-up E820 call is accepted only as terminal completion after at least one valid descriptor; first-call CF remains an error.
+
+The load-range policy remains conservative rather than fully normalized: one usable type-1 record must cover each requested interval, any reserved/error-log overlap rejects the interval, and unsorted/overlapping source maps are rejected. Adjacent usable descriptors are not merged. General reserved-wins normalization across arbitrary firmware maps remains future work. Exact-head Build/Boot and Security Architecture workflows passed, including ISO/native BIOS QEMU and the production crash-record two-boot test. Physical firmware and media validation remain outstanding.

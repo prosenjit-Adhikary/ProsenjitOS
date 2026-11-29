@@ -93,8 +93,8 @@ start:
     mov cr0, eax
     jmp gdt32.code:protected_entry
 
-; Input: EAX=E820 type, EDX=24-byte extended attributes (or 1 for a
-; legacy 20-byte response). Output: EAX=1 usable, EAX=2 reserved.
+; Input: EAX=E820 type, EDX=complete 24-byte attributes or normalized 1
+; for a 20..23-byte response. Output: EAX=1 usable, EAX=2 reserved.
 ; Carry reports malformed attributes. ACPI 6.6 Table 15.5 requires bit 0
 ; set, bits 2:1 and 31:4 clear; bit 3 marks an error-log range (reserved).
 e820_classify_record:
@@ -221,6 +221,15 @@ e820_record_validation_selftest:
     jne .fail
 
     mov dword [di + 20], 0xFFFFFFF6
+    mov ecx, 22
+    call e820_validate_record
+    jc .fail
+    cmp eax, 1
+    jne .fail
+    cmp dword [di + 20], 1
+    jne .fail
+
+    mov dword [di + 20], 0xFFFFFFF6
     mov ecx, 23
     call e820_validate_record
     jc .fail
@@ -283,9 +292,9 @@ collect_e820:
     mov di, E820_BUFFER + 4
     xor bp, bp
 .next:
-    ; E820 BIOSes may return either the legacy 20-byte record or the
-    ; extended 24-byte record. Default the absent extension to ACPI 6.6's
-    ; valid legacy value (bit 0 set, all other reserved bits clear).
+    ; E820 BIOSes may return 20..24 bytes. Only a complete 24-byte response
+    ; carries extended attributes; partial extension bytes are reset to the
+    ; ACPI 6.6 legacy value (bit 0 set, all other reserved bits clear).
     mov dword [di + 20], 1
     mov eax, 0xE820
     mov edx, 0x534D4150
