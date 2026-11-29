@@ -1892,7 +1892,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR per-CPU usercopy fault state initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: per-CPU usercopy fault state online\n");
+    serial_write("ProsenjitOS: single-CPU usercopy fault state online\n");
 
     if (usercopy_fault_frame_selftest() != 0) {
         serial_write("ProsenjitOS: ERROR recoverable usercopy #PF frame-preservation test failed\n");
