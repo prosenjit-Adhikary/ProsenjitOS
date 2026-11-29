@@ -2692,3 +2692,15 @@ persistence. See
 - QEMU logs confirm process lifecycle self-test, scheduler-created CPL3 native process launch, native SYS_EXIT, spawn exit/wait/reap, CPL3 fault isolation and wait/reap, and production crash-record write/flush + two-boot recovery PASS.
 - Re-audited teardown order: process wait performs complete read-only process/handle/address-space/thread preflight; handle close is preflighted and object release is a plain checked refcount decrement; address-space destruction repeats preflight before its batch commit; thread reap validates all stack mappings/PMM ownership before one batch unmap/free and performs only bounded metadata unlink after commit. No fallible callback occurs between those gates under the single-CPU interrupt-excluded contract.
 - Phase 1 native process-execution exit gate is evidenced as met on PR #642's branch. PR #642 remains Draft/Open/Unmerged. SMP, public general-purpose launch ABI, dynamic ELF, full user-space microkernel service separation and compatibility runtimes are not claimed complete.
+
+
+### 2026-11-29 — panic-stack persistence ordering correction
+
+- PR #642 exact head: `c4529dcfb74527650df3b9a51db24914197cbe4b`.
+- Removed the crash-record flush call from the fatal exception dispatcher so storage I/O does not run on the interrupted exception stack.
+- Moved the bounded flush invocation to the assembly continuation after switching to the dedicated panic stack. NMI (2), double fault (8) and machine check (18) skip persistence and halt.
+- Corrected the early-boot timestamp assertion: zero is valid while timer IRQ delivery has not occurred; the controlled UD2 path still requires CR2=0.
+- Corrected NASM BSS alignment to `alignb`.
+- Build/Boot run [46225338279](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46225338279): **SUCCESS**; Security Architecture run [46225338313](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46225338313): **SUCCESS**.
+- Build/Boot completed kernel build, ProsenjitFS block-init diagnostic, ISO QEMU, native BIOS QEMU and production crash-record write/flush + second-process recovery.
+- Physical ATA hardware and actual power-loss durability remain untested. PR #642 remains Draft/Open/Unmerged; merge still requires explicit owner authorization.
