@@ -67,6 +67,8 @@ copy_to_user_asm:
     jnz .to_loop
     mov qword [rel usercopy_fault_active_state], 0
     mov qword [rel usercopy_fault_rip_state], 0
+    mov qword [rel usercopy_fault_user_rip_state], 0
+    mov qword [rel usercopy_fault_user_address_state], 0
     popfq
     xor eax, eax
     ret
