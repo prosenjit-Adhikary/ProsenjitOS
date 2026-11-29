@@ -4,7 +4,7 @@ Updated: 2026-11-29
 
 ## Verified GitHub state
 - Repository: `prosenjit-Adhikary/ProsenjitOS`; official `main`: `495291ecf1f2eda34d507e1c8ed09af641e9bb86`.
-- PR #642: `phase1/transactional-wait-reap-20261114`, latest source commit `f9d878a480d4c2160711c4396520eb77f57a9403`, open/draft/unmerged, 64 files.
+- PR #642: `phase1/transactional-wait-reap-20261114`, latest source commit `de8a665e168a821ff5addcc7e79f89253a4f5230`, open/draft/unmerged, 64 files.
 - PR #648: `phase1/boot-protocol-parser-tests-20261117`, head `971e3ddbabffe335272814954c7871eefbbf3f1b`, open/draft/unmerged.
 - PR #652 tracking branch: `phase1/tracking-audit-20261128`; this checkpoint is being added to that branch.
 - No tests/workflows executed in this continuation. Runtime verification for the new PMM fix: **PENDING**.
