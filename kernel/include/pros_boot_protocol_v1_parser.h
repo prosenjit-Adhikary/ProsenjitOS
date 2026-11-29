@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include "pros_boot_protocol_v1.h"
 
-struct pros_boot_v1_view {
+struct pros_boot_v1_validation_view {
     const struct pros_boot_v1_header *header;
     const struct pros_boot_v1_mmap_entry *memory_map;
     const struct pros_boot_v1_module_entry *modules;
@@ -20,6 +20,6 @@ int pros_boot_v1_validate(const void *allocation,
                           uint64_t kernel_end,
                           const void *acpi_rsdp_mapping,
                           size_t acpi_rsdp_accessible_size,
-                          struct pros_boot_v1_view *view);
+                          struct pros_boot_v1_validation_view *view);
 
 #endif
