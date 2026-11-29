@@ -1091,3 +1091,18 @@ under actual power interruption. Those remain separate verification limits.
 PR #642 remains OPEN/UNMERGED. Phase 1 remains IN PROGRESS; do not start
 Phase 2 until the remaining Phase 1 gates are audited and satisfied. Merge
 requires explicit user approval.
+
+
+## 2026-11-29 — panic-stack persistence ordering and exact-head verification
+
+**Validated PR #642 head:** `c4529dcfb74527650df3b9a51db24914197cbe4b`.
+
+- Corrected the fatal exception ordering: `kernel/kernel.c` now enters the production assembly handoff without issuing storage I/O on the interrupted exception stack.
+- `kernel/panic_handoff.asm` copies the normalized frame to static storage, claims the production owner, switches RSP to the dedicated panic stack, and only then invokes the bounded crash-record flush continuation.
+- The continuation explicitly skips storage I/O for NMI (vector 2), double fault (vector 8), and machine check (vector 18). Those vectors proceed directly to the non-returning terminal halt path.
+- The Boot-2 early-boot timestamp condition accepts zero; the controlled UD2 record still requires vector 6, error_code=0, nonzero RIP and CR2=0.
+- NASM BSS state uses `alignb` so alignment does not emit initialized padding into the BSS section.
+- Exact-head Build/Boot run [46225338279](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46225338279): **SUCCESS**. The run completed warnings-as-errors build, ISO QEMU, native BIOS QEMU, production crash-test image construction, and the production fatal-path write+flush followed by second-process recovery.
+- Exact-head Security Architecture run [46225338313](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46225338313): **SUCCESS**.
+
+**Boundary:** QEMU production panic write/flush and second-process recovery are verified. Physical ATA hardware, actual power-loss durability, and hardware fault-injection remain NOT TESTED. PR #642 remains Draft/Open/Unmerged; integration still requires explicit owner authorization.
