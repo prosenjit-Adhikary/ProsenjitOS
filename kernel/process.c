@@ -781,6 +781,7 @@ struct process_spawn_graph_snapshot {
         PROCESS_SPAWN_GRAPH_MAX_PROCESSES];
     struct process_spawn_graph_identity identities[
         PROCESS_SPAWN_GRAPH_MAX_PROCESSES];
+    struct pros_handle_entry target_handles[PROSENJIT_HANDLE_MAX];
     struct process_spawn_graph_owned owned[
         PROCESS_SPAWN_GRAPH_MAX_OWNED_PAGES];
     struct process_spawn_graph_table tables[
@@ -859,6 +860,9 @@ static int process_spawn_graph_capture(
     snapshot->current = current_process;
     snapshot->space = &target->address_space;
     snapshot->root = target->address_space.root;
+    for (uint32_t handle = 0u; handle < PROSENJIT_HANDLE_MAX; ++handle) {
+        snapshot->target_handles[handle] = target->handles.entries[handle];
+    }
     snapshot->process_count = 0u;
     snapshot->identity_count = 0u;
     snapshot->owned_count = 0u;
@@ -964,6 +968,13 @@ static int process_spawn_graph_matches(
         before->entry_count != after->entry_count)
         return 0;
 
+    for (uint32_t handle = 0u; handle < PROSENJIT_HANDLE_MAX; ++handle) {
+        const struct pros_handle_entry *a = &before->target_handles[handle];
+        const struct pros_handle_entry *b = &after->target_handles[handle];
+        if (a->object != b->object || a->generation != b->generation ||
+            a->rights != b->rights || a->reserved != b->reserved)
+            return 0;
+    }
     for (uint32_t i = 0u; i < before->process_count; ++i) {
         const struct process_spawn_graph_process *a = &before->processes[i];
         const struct process_spawn_graph_process *b = &after->processes[i];
