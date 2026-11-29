@@ -1356,6 +1356,7 @@ struct thread_spawn_rollback_snapshot {
     uint8_t descriptors[PROS_THREAD_STACK_SLOT_COUNT][sizeof(struct pros_thread)];
     uint8_t page_allocated[PROS_THREAD_STACK_SLOT_COUNT]
                           [PROS_THREAD_STACK_PAGE_COUNT];
+    uint64_t arena_table_path[4];
     uint64_t arena_physical[PROS_THREAD_STACK_SLOT_COUNT][6];
     uint64_t arena_flags[PROS_THREAD_STACK_SLOT_COUNT][6];
     uint8_t arena_allocated[PROS_THREAD_STACK_SLOT_COUNT][6];
@@ -1444,6 +1445,38 @@ static int thread_spawn_rollback_snapshot_capture(
      */
     if (snapshot->count == 0u)
         return -1;
+
+    /*
+     * Record the exact shared kernel page-table path backing this entire
+     * arena. Equal leaf translations alone would not detect replacing a
+     * parent table with a structurally identical table.
+     */
+    const uint64_t arena_base = PROS_THREAD_STACK_ARENA_BASE;
+    uint64_t *root = paging_kernel_root();
+    if (!root || !physical_page_is_page_table((uint64_t)(uintptr_t)root))
+        return -1;
+    uint64_t root_entry = root[(arena_base >> 39) & 0x1FFu];
+    uint64_t root_child = root_entry & 0x000FFFFFFFFFF000ULL;
+    if (!(root_entry & PROSENJIT_PAGE_PRESENT) ||
+        !physical_page_is_page_table(root_child))
+        return -1;
+    uint64_t *pdpt = (uint64_t *)(uintptr_t)root_child;
+    uint64_t pdpt_entry = pdpt[(arena_base >> 30) & 0x1FFu];
+    uint64_t pdpt_child = pdpt_entry & 0x000FFFFFFFFFF000ULL;
+    if (!(pdpt_entry & PROSENJIT_PAGE_PRESENT) ||
+        !physical_page_is_page_table(pdpt_child))
+        return -1;
+    uint64_t *pd = (uint64_t *)(uintptr_t)pdpt_child;
+    uint64_t pd_entry = pd[(arena_base >> 21) & 0x1FFu];
+    uint64_t pd_child = pd_entry & 0x000FFFFFFFFFF000ULL;
+    if (!(pd_entry & PROSENJIT_PAGE_PRESENT) ||
+        !physical_page_is_page_table(pd_child))
+        return -1;
+    snapshot->arena_table_path[0] = (uint64_t)(uintptr_t)root;
+    snapshot->arena_table_path[1] = root_entry;
+    snapshot->arena_table_path[2] = pdpt_entry;
+    snapshot->arena_table_path[3] = pd_entry;
+
     for (uint32_t slot = 0u; slot < PROS_THREAD_STACK_SLOT_COUNT; ++slot) {
         uint64_t slot_base = PROS_THREAD_STACK_ARENA_BASE +
             (uint64_t)slot * PROS_THREAD_STACK_SLOT_PAGES *
@@ -1494,6 +1527,9 @@ int thread_spawn_rollback_snapshot_matches(void) {
          a->quarantined_slots != b->quarantined_slots ||
          a->count != b->count))
         matches = 0;
+    for (uint32_t level = 0u; matches && level < 4u; ++level)
+        if (a->arena_table_path[level] != b->arena_table_path[level])
+            matches = 0;
     for (uint32_t slot = 0u;
          matches && slot < PROS_THREAD_STACK_SLOT_COUNT; ++slot) {
         if (a->identity_slots[slot] != b->identity_slots[slot]) {
