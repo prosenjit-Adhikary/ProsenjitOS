@@ -3488,7 +3488,11 @@ int process_selftest(void)
         duplicate_handle_a == duplicate_handle_b ||
         duplicate_handle_refs != 3u)
         return -367;
-    struct pros_object duplicate_object_before = duplicate_handle_object;
+    uint8_t duplicate_object_before[sizeof(struct pros_object)];
+    const uint8_t *duplicate_object_source =
+        (const uint8_t *)&duplicate_handle_object;
+    for (uint32_t byte = 0u; byte < sizeof(duplicate_handle_object); ++byte)
+        duplicate_object_before[byte] = duplicate_object_source[byte];
     if (process_lifecycle_graph_snapshot_begin(&stack_child) != 0)
         return -3680;
     duplicate_handle_object.refcount = 1u;
@@ -3496,12 +3500,10 @@ int process_selftest(void)
         process_wait(&parent, stack_child.pid, &stack_exit);
     duplicate_handle_object.refcount = duplicate_handle_refs;
     int duplicate_object_unchanged = 1;
-    const uint8_t *duplicate_before_bytes =
-        (const uint8_t *)&duplicate_object_before;
     const uint8_t *duplicate_after_bytes =
         (const uint8_t *)&duplicate_handle_object;
     for (uint32_t byte = 0u; byte < sizeof(duplicate_handle_object); ++byte)
-        if (duplicate_before_bytes[byte] != duplicate_after_bytes[byte])
+        if (duplicate_object_before[byte] != duplicate_after_bytes[byte])
             duplicate_object_unchanged = 0;
     if (duplicate_underflow_wait_rc != -3 ||
         stack_exit != 0x4B4B4B4B ||
