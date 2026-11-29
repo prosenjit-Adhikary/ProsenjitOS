@@ -58,6 +58,17 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # Native process execution is an integration contract, not merely a compile
+  # contract. Any kernel/private-header/shared-ABI change can affect ELF load,
+  # address spaces, syscall entry, thread lifecycle, or CPL3 return. Always run
+  # the native BIOS CPL3 and crash-recovery gates for kernel/ABI changes.
+  case "$path" in
+    kernel/*|kernel/include/*|include/*)
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
   # GRUB configuration is an ISO boot contract; common entry/header code is
   # shared by GRUB and native BIOS and must be tested through both paths.
   case "$path" in
