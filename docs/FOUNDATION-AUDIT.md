@@ -469,3 +469,14 @@ The implementation remains scoped to the documented single-CPU,
 IRQ-excluded model. Exact-head compilation, ISO/native QEMU runtime results,
 and Security workflow results are pending for this patch series; no PASS is
 claimed here.
+
+
+## 2026-11-29 — scheduler/IPC/quarantine exact-head verification
+
+Source head `b16cb7a1917e48f5df20527f8c4379463d21caa8` passed Build/Boot run [46280563600](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46280563600) and Security Architecture run [46280563596](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46280563596).
+
+The source audit found that the IPC scheduler regression used a CPL3 interrupt frame while its synthetic process thread still had a kernel entry. The test now uses a valid user entry and interrupt-frame handoffs, and clears synthetic frames before later security self-tests. The security quarantine IPC waiter fixture likewise uses a valid user entry. This corrects test-fixture provenance; it does not duplicate or change the already-present IPC quarantine implementation.
+
+Both ISO and native BIOS QEMU passed. The same Build run also passed the production panic write/flush and independent two-boot crash-record recovery test: Boot 2 recovered sequence 1/vector 6, and the reserved record sectors remained byte-identical. Security Architecture passed on the same exact source head.
+
+PR #642 remains Draft/Open/Unmerged. The scoped Phase 1 native process-execution gate is evidenced on this branch, but broader Phase 1 integration/closure is not declared complete. SMP and physical ATA power-loss durability are not claimed.

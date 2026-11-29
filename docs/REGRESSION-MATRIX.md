@@ -104,3 +104,8 @@ trigger targeted wake on unquarantine, wake-pending waiter markers prevent
 duplicate wake assignment across separate unquarantine operations, and wakeup
 does not consume messages. The receiver marker is cleared by its receive retry
 or by normal waiter cancellation during thread teardown.
+
+
+### Exact-head runtime verification — 2026-11-29
+
+The IPC quarantine/wakeup regression is verified on source head `b16cb7a1917e48f5df20527f8c4379463d21caa8` by Build/Boot run [46280563600](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46280563600) and Security Architecture run [46280563596](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46280563596), both **PASS**. ISO and native BIOS QEMU passed, including the quarantine head-skip, unquarantine targeted-wake, reservation/cancellation, and waiter-marker assertions. The fixture now supplies valid user-entry addresses for USER interrupt frames. Single-CPU/IRQ-excluded scope only; no SMP claim.

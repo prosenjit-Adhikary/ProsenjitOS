@@ -2704,3 +2704,12 @@ persistence. See
 - Build/Boot run [46225338279](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46225338279): **SUCCESS**; Security Architecture run [46225338313](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46225338313): **SUCCESS**.
 - Build/Boot completed kernel build, ProsenjitFS block-init diagnostic, ISO QEMU, native BIOS QEMU and production crash-record write/flush + second-process recovery.
 - Physical ATA hardware and actual power-loss durability remain untested. PR #642 remains Draft/Open/Unmerged; merge still requires explicit owner authorization.
+
+
+### 2026-11-29 — scheduler/IPC/quarantine exact-head verification
+
+Source head `b16cb7a1917e48f5df20527f8c4379463d21caa8` passed Build/Boot run [46280563600](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46280563600) and Security Architecture run [46280563596](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46280563596).
+
+The scheduler regression now models CPL3 USER frames with a user-entry thread and uses interrupt-frame handoffs for synthetic scheduler transitions. Synthetic frames are cleared before the later security/quarantine self-tests. The quarantine IPC test fixture also sets a valid user entry for its USER frame waiters. This was test-fixture hardening; the quarantine-aware IPC implementation was already present.
+
+The exact-head Build passed warnings-as-errors compilation, ISO QEMU, native BIOS QEMU, and the production crash-record write/flush plus two-boot recovery test. Boot 2 recovered sequence 1/vector 6 and preserved the reserved record sectors byte-for-byte. Security Architecture passed on the same source head. PR #642 remains Draft/Open/Unmerged; broader Phase 1 closure is not claimed.

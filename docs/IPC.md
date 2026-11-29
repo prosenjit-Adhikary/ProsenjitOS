@@ -217,3 +217,15 @@ and repeats the valid transaction. The test is executed by the kernel quarantine
 self-test during boot and is selected by the timer/IPC source-invariant test
 when kernel/intent.c changes. All locking claims remain limited to the current single-CPU,
 interrupt-excluded implementation; this is not an SMP guarantee.
+ 
+
+### Exact-head runtime verification — 2026-11-29
+
+The quarantine-aware waiter regression and its USER-frame fixtures are runtime-verified on source head `b16cb7a1917e48f5df20527f8c4379463d21caa8`.
+
+- Build/Boot run [46280563600](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46280563600): **PASS**.
+- Security Architecture run [46280563596](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46280563596): **PASS**.
+- ISO QEMU and native BIOS QEMU both passed. The boot-time IPC tests verified quarantined-head skipping, queued-message recovery after unquarantine, reservation/cancellation ordering, waiter-marker lifetime, and no message consumption on wake.
+- The security quarantine IPC fixture now gives each USER-frame waiter a user-space entry address, satisfying the same registry/frame provenance contract enforced by the runtime.
+
+This remains a single-CPU, interrupt-excluded implementation; it does not claim SMP safety.
