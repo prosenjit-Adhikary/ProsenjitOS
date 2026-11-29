@@ -24,6 +24,8 @@ static void ipc_unlock(struct pros_ipc_channel *channel, uint64_t irq_flags) {
 }
 
 static int ipc_channel_wake_one_locked(struct pros_ipc_channel *channel);
+static int ipc_channel_detach_current_waiter_locked(
+    struct pros_ipc_channel *channel);
 
 /*
  * wait_channel is a kernel pointer stored in a thread descriptor. A corrupted
@@ -211,6 +213,10 @@ int ipc_channel_receive(struct pros_ipc_channel *channel,
         return PROSENJIT_IPC_EBUSY;
     }
     if (channel->count == 0) {
+        if (ipc_channel_detach_current_waiter_locked(channel) != 0) {
+            ipc_unlock(channel, irq_flags);
+            return PROSENJIT_IPC_EINVAL;
+        }
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EEMPTY;
     }
@@ -232,11 +238,16 @@ int ipc_channel_receive(struct pros_ipc_channel *channel,
     for (uint32_t i = 0; i < message->length; ++i)
         ((uint8_t *)data)[i] = message->data[i];
 
+    if (ipc_channel_detach_current_waiter_locked(channel) != 0) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
     *length_out = message->length;
     message->length = 0;
     channel->head = (channel->head + 1u) % PROSENJIT_IPC_CAPACITY;
     --channel->count;
     ipc_unlock(channel, irq_flags);
+    (void)ipc_channel_wake_one(channel);
     return PROSENJIT_IPC_OK;
 }
 
@@ -451,6 +462,24 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
     return PROSENJIT_IPC_EEMPTY;
 }
 
+static int ipc_channel_detach_current_waiter_locked(
+    struct pros_ipc_channel *channel) {
+    struct pros_thread *current = thread_current();
+    if (!current || current->wait_channel != channel)
+        return 0;
+    for (uint32_t i = 0u; i < channel->waiter_count; ++i) {
+        if (channel->waiters[i] != current)
+            continue;
+        for (uint32_t j = i + 1u; j < channel->waiter_count; ++j)
+            channel->waiters[j - 1u] = channel->waiters[j];
+        --channel->waiter_count;
+        channel->waiters[channel->waiter_count] = 0;
+        current->wait_channel = 0;
+        return 0;
+    }
+    return -1;
+}
+
 static void ipc_channel_remove_waiter_locked(
     struct pros_ipc_channel *channel, uint32_t index) {
     for (uint32_t i = index + 1u; i < channel->waiter_count; ++i)
@@ -465,15 +494,30 @@ static void ipc_channel_remove_waiter_locked(
  * message. Failed candidates remain linked; only a successful wake removes
  * its exact waiter entry.
  */
+static uint32_t ipc_channel_wake_pending_locked(
+    const struct pros_ipc_channel *channel) {
+    uint32_t pending = 0u;
+    for (uint32_t i = 0u; i < channel->waiter_count; ++i)
+        if (channel->waiters[i]->state != PROS_THREAD_BLOCKED)
+            ++pending;
+    return pending;
+}
+
 static int ipc_channel_wake_one_locked(struct pros_ipc_channel *channel) {
     if (channel->waiter_count == 0u || channel->count == 0u ||
-        channel->receive_reserved)
+        channel->receive_reserved ||
+        channel->count <= ipc_channel_wake_pending_locked(channel))
         return PROSENJIT_IPC_EEMPTY;
 
     for (uint32_t i = 0u; i < channel->waiter_count; ++i) {
-        if (thread_wake(channel->waiters[i]) != 0)
+        struct pros_thread *thread = channel->waiters[i];
+        if (thread->state != PROS_THREAD_BLOCKED)
             continue;
-        ipc_channel_remove_waiter_locked(channel, i);
+        if (thread_wake(thread) != 0)
+            continue;
+        /* Keep the waiter link until its receive retry consumes or declines
+         * the message. This records an outstanding wake without consuming it. */
+        thread->wait_channel = channel;
         return PROSENJIT_IPC_OK;
     }
     return PROSENJIT_IPC_EBUSY;
@@ -494,11 +538,29 @@ int ipc_channel_wake_thread_preflight(struct pros_ipc_channel *channel,
             ++matches;
     if (matches != 1u)
         goto out;
-    result = (channel->count != 0u && !channel->receive_reserved)
+    result = (channel->count >
+              ipc_channel_wake_pending_locked(channel) &&
+              !channel->receive_reserved)
         ? PROSENJIT_IPC_OK : PROSENJIT_IPC_EEMPTY;
 out:
     ipc_unlock(channel, irq_flags);
     return result;
+}
+
+uint32_t ipc_channel_wake_capacity(struct pros_ipc_channel *channel) {
+    if (!ipc_channel_pointer_writable(channel))
+        return 0u;
+    uint64_t irq_flags = ipc_lock(channel);
+    uint32_t available = 0u;
+    if (ipc_channel_valid(channel) &&
+        ipc_channel_state_valid_locked(channel) == 0 &&
+        !channel->receive_reserved) {
+        uint32_t pending = ipc_channel_wake_pending_locked(channel);
+        if (channel->count > pending)
+            available = channel->count - pending;
+    }
+    ipc_unlock(channel, irq_flags);
+    return available;
 }
 
 int ipc_channel_wake_thread(struct pros_ipc_channel *channel,
@@ -511,18 +573,21 @@ int ipc_channel_wake_thread(struct pros_ipc_channel *channel,
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
-    if (channel->count == 0u || channel->receive_reserved) {
+    if (channel->count <= ipc_channel_wake_pending_locked(channel) ||
+        channel->receive_reserved) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EEMPTY;
     }
     for (uint32_t i = 0u; i < channel->waiter_count; ++i) {
         if (channel->waiters[i] != thread)
             continue;
-        if (thread_wake(thread) != 0) {
+        if (thread->state != PROS_THREAD_BLOCKED ||
+            thread_wake(thread) != 0) {
             ipc_unlock(channel, irq_flags);
             return PROSENJIT_IPC_EBUSY;
         }
-        ipc_channel_remove_waiter_locked(channel, i);
+        /* Retain the waiter marker until the resumed receiver retries. */
+        thread->wait_channel = channel;
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_OK;
     }
