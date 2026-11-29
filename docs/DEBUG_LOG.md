@@ -1,3 +1,10 @@
+## 2026-11-29 — Authoritative Phase 1/2 sequencing clarification
+
+- Rechecked the phase definitions in the master compatibility specification. Phase 1 is the native spawn/process-execution transaction and its CPL3 launch, rollback, wait/reap and exact-head verification exit gate; Phase 2 is typed native object lifetime plus distinct Windows HANDLE and Linux FD adapters.
+- The existing foundation audit still records no complete general spawn/exec transaction on the audited baseline. Therefore Phase 1 completion is not established. PR #642 is a partial prerequisite/hardening proposal, not proof that the whole Phase 1 exit gate has passed.
+- Updated `docs/FOUNDATION-AUDIT.md` to make this dependency distinction explicit and avoid treating a successful PR workflow or partial prerequisite as phase completion.
+- No source code or tests changed; no local build, QEMU, or runtime test was run.
+
 ## 2026-11-29 — Phase 2 dependency and exact-head CI refresh
 
 - Re-read the authoritative compatibility phase sequence and confirmed Phase 2 is specifically native object lifecycle plus separate per-process Windows HANDLE and Linux FD adapters. The exit gate includes stale/type-confusion/rights/cross-process/exhaustion/double-close/teardown tests and prohibits exposing native pointers or capabilities.
