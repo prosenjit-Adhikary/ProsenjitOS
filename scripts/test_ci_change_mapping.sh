@@ -74,6 +74,15 @@ run_case desktop-unit user/desktop/desktop_manager.c \
 run_case scheduler-abi kernel/include/ipc.h \
   timer_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true
 
+run_case usercopy-c-kernel kernel/usercopy.c \
+  timer_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case usercopy-assembly kernel/usercopy.asm \
+  timer_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case usercopy-header kernel/include/usercopy.h \
+  timer_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true
+
 run_case qemu-timeout-policy scripts/test_qemu_boot_timeout.sh \
   qemu_policy_tests true kernel_build false iso_boot false
 
