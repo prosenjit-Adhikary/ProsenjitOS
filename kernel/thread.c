@@ -1358,6 +1358,7 @@ struct thread_spawn_rollback_snapshot {
                           [PROS_THREAD_STACK_PAGE_COUNT];
     uint64_t arena_physical[PROS_THREAD_STACK_SLOT_COUNT][6];
     uint64_t arena_flags[PROS_THREAD_STACK_SLOT_COUNT][6];
+    uint8_t arena_allocated[PROS_THREAD_STACK_SLOT_COUNT][6];
 };
 
 static struct thread_spawn_rollback_snapshot thread_spawn_snapshot_before;
@@ -1388,6 +1389,7 @@ static int thread_spawn_rollback_snapshot_capture(
         for (uint32_t page = 0u; page < 6u; ++page) {
             snapshot->arena_physical[slot][page] = 0u;
             snapshot->arena_flags[slot][page] = 0u;
+            snapshot->arena_allocated[slot][page] = 0u;
         }
     }
 
@@ -1434,15 +1436,15 @@ static int thread_spawn_rollback_snapshot_capture(
     }
 
     /*
-     * Capture every page in every reserved stack slot (live or quarantined).
-     * Unreserved slots are represented by the allocator bitmap and are not
-     * walked: their page-table branches may legitimately not exist yet.
+     * The complete 64-slot arena is 1.5 MiB, aligned within one 2 MiB
+     * page-table region. A registered thread guarantees that this PT exists
+     * before the snapshot starts. Scan every slot, including currently-free
+     * slots, so an unexpected PTE inserted outside the reserved bitmap is
+     * visible to the zero-mutation comparison.
      */
-    uint64_t reserved_slots = snapshot->stack_slots |
-                              snapshot->quarantined_slots;
+    if (snapshot->count == 0u)
+        return -1;
     for (uint32_t slot = 0u; slot < PROS_THREAD_STACK_SLOT_COUNT; ++slot) {
-        if (!(reserved_slots & (1ULL << slot)))
-            continue;
         uint64_t slot_base = PROS_THREAD_STACK_ARENA_BASE +
             (uint64_t)slot * PROS_THREAD_STACK_SLOT_PAGES *
             PROSENJIT_PAGE_SIZE;
@@ -1462,6 +1464,8 @@ static int thread_spawn_rollback_snapshot_capture(
             }
             snapshot->arena_physical[slot][page] = physical;
             snapshot->arena_flags[slot][page] = flags;
+            snapshot->arena_allocated[slot][page] =
+                physical_page_is_allocated(physical) ? 1u : 0u;
         }
     }
     return 0;
@@ -1499,7 +1503,9 @@ int thread_spawn_rollback_snapshot_matches(void) {
         for (uint32_t page = 0u; page < 6u; ++page) {
             if (a->arena_physical[slot][page] !=
                     b->arena_physical[slot][page] ||
-                a->arena_flags[slot][page] != b->arena_flags[slot][page]) {
+                a->arena_flags[slot][page] != b->arena_flags[slot][page] ||
+                a->arena_allocated[slot][page] !=
+                    b->arena_allocated[slot][page]) {
                 matches = 0;
                 break;
             }
