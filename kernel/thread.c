@@ -187,6 +187,38 @@ static int thread_kernel_stack_valid(const struct pros_thread *thread) {
  * hard upper bound; repeated nodes/cycles, duplicate slots, cross-thread
  * physical-page aliases, and allocator/registry bitmap disagreement reject.
  */
+/*
+ * Authenticate a saved IRET frame's storage before any caller dereferences it.
+ * CPL3 frames live in the thread descriptor; CPL0 frames live on the owned
+ * kernel stack; NONE must have no pointer. IST frames are normalized before
+ * they are stored and are never a valid persistent frame kind.
+ */
+static int thread_interrupt_frame_storage_valid(
+    const struct pros_thread *thread) {
+    if (!thread)
+        return 0;
+
+    uintptr_t frame = (uintptr_t)thread->interrupt_frame;
+    if (thread->interrupt_frame_kind == PROS_INTERRUPT_FRAME_NONE)
+        return frame == 0u;
+    if (thread->interrupt_frame_kind == PROS_INTERRUPT_FRAME_USER)
+        return frame == (uintptr_t)&thread->user_interrupt_frame_storage;
+    if (thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
+        frame == 0u)
+        return 0;
+
+    uintptr_t base = (uintptr_t)thread->kernel_stack_base;
+    if (!base || thread->kernel_stack_size <
+            __builtin_offsetof(struct pros_interrupt_frame, user_rsp) ||
+        base > UINTPTR_MAX - (uintptr_t)thread->kernel_stack_size)
+        return 0;
+    uintptr_t top = base + (uintptr_t)thread->kernel_stack_size;
+    uintptr_t frame_size =
+        __builtin_offsetof(struct pros_interrupt_frame, user_rsp);
+    return frame >= base && frame <= top - frame_size &&
+           (frame & (sizeof(uint64_t) - 1u)) == 0u;
+}
+
 static int thread_registry_validate(void) {
     struct pros_thread *nodes[PROS_THREAD_STACK_SLOT_COUNT];
     uint64_t physical_pages[PROS_THREAD_STACK_SLOT_COUNT *
@@ -243,6 +275,8 @@ static int thread_registry_validate(void) {
         int quarantined =
             (thread_stack_quarantined_slots[0] & slot_mask) != 0u;
         if (!quarantined && !thread_kernel_stack_valid(it))
+            return -1;
+        if (!thread_interrupt_frame_storage_valid(it))
             return -1;
 
         for (uint32_t p = 0u; p < PROS_THREAD_STACK_PAGE_COUNT; ++p) {
@@ -399,6 +433,26 @@ int thread_registry_integrity_selftest(void) {
     if (thread_set_state(invalid_node, PROS_THREAD_READY) == 0 ||
         thread_reap_kernel(invalid_node) == 0 ||
         thread_abort_unpublished(invalid_node) == 0)
+        goto out;
+
+    /*
+     * Saved interrupt-frame pointers are trusted only when their kind selects
+     * the correct backing storage. A wild pointer or an unrecognized frame
+     * kind must be rejected without dereferencing the pointer.
+     */
+    struct pros_interrupt_frame *saved_interrupt_frame =
+        nodes[0]->interrupt_frame;
+    uint32_t saved_interrupt_frame_kind = nodes[0]->interrupt_frame_kind;
+    nodes[0]->interrupt_frame =
+        (struct pros_interrupt_frame *)(uintptr_t)1u;
+    int rejected_frame_pointer = thread_registry_validate() != 0;
+    nodes[0]->interrupt_frame = saved_interrupt_frame;
+    if (!rejected_frame_pointer || thread_registry_validate() != 0)
+        goto out;
+    nodes[0]->interrupt_frame_kind = UINT32_MAX;
+    int rejected_frame_kind = thread_registry_validate() != 0;
+    nodes[0]->interrupt_frame_kind = saved_interrupt_frame_kind;
+    if (!rejected_frame_kind || thread_registry_validate() != 0)
         goto out;
 
     /* Owner kind and process-pointer nullability are registry invariants. */
@@ -664,10 +718,12 @@ static int thread_is_queued(const struct pros_thread *thread) {
 static int thread_registry_contains(const struct pros_thread *candidate) {
     if (!candidate) return 0;
     uint32_t count = 0u;
-    for (struct pros_thread *node = thread_registry; node;
-         node = node->registry_next) {
-        if (count++ >= PROS_THREAD_STACK_SLOT_COUNT) return 0;
+    for (struct pros_thread *node = thread_registry; node;) {
+        if (count++ >= PROS_THREAD_STACK_SLOT_COUNT ||
+            !thread_registry_node_readable(node))
+            return 0;
         if (node == candidate) return 1;
+        node = node->registry_next;
     }
     return 0;
 }
@@ -2363,16 +2419,27 @@ quarantine:
     return 1;
 }
 
+static int thread_registry_contains(const struct pros_thread *candidate);
+
 struct pros_interrupt_frame *thread_schedule_interrupt(
     struct pros_interrupt_frame *current_frame,
     enum pros_interrupt_frame_kind frame_kind) {
+    if (!current_frame) return current_frame;
     struct pros_thread *prev = current_thread;
+    /*
+     * current_thread is a global identity, not permission to dereference it.
+     * Authenticate it against readable bounded registry nodes first.
+     */
+    if (prev && !thread_registry_contains(prev)) {
+        current_thread = 0;
+        (void)thread_activate_bootstrap_stack();
+        for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
+    }
     int ist_entry = frame_kind == PROS_INTERRUPT_FRAME_USER_IST;
     enum pros_interrupt_frame_kind effective_frame_kind =
         ist_entry ? PROS_INTERRUPT_FRAME_USER : frame_kind;
     int discarded_user_frame =
         !prev && effective_frame_kind == PROS_INTERRUPT_FRAME_USER;
-    if (!current_frame) return current_frame;
     /* A successfully exited user process has no predecessor to resume. */
     if (!discarded_user_frame &&
         !thread_interrupt_frame_valid(current_frame, effective_frame_kind)) {
