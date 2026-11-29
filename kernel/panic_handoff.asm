@@ -274,7 +274,19 @@ pros_panic_handoff_prepare_and_switch:
 ; Nested faults encounter the already-claimed owner and fail-stop.
 pros_panic_handoff_production_persist:
     cld
+    ; The normalized frame is already copied and RSP is on the dedicated
+    ; panic stack. Never initiate storage I/O for NMI, double fault, or
+    ; machine check, even though all three use this terminal handoff.
+    mov rax, [rel __panic_frame_storage + 8]
+    cmp rax, 2
+    je .production_skip_crash_persist
+    cmp rax, 8
+    je .production_skip_crash_persist
+    cmp rax, 18
+    je .production_skip_crash_persist
     call pros_crash_record_panic_flush_pending
+    jmp pros_panic_handoff_production_terminal
+.production_skip_crash_persist:
     jmp pros_panic_handoff_production_terminal
 
 pros_panic_handoff_production_terminal:
