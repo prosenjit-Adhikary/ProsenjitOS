@@ -9,9 +9,19 @@ int pros_security_exec_admit(
     const struct pros_file_admission_record *record,
     uint64_t timestamp,
     uint64_t *quarantine_id) {
-    if (!process || !record || process_state(process) == PROS_PROCESS_DEAD ||
-        process_state(process) == PROS_PROCESS_ZOMBIE)
+    if (quarantine_id)
+        *quarantine_id = 0u;
+    if (!process || !record)
         return -1;
+
+    uint32_t state = process_state(process);
+    if (state == PROS_PROCESS_DEAD || state == PROS_PROCESS_ZOMBIE)
+        return -1;
+
+    /* A prior quarantine is an enforcement state, not a file decision that
+     * a later ALLOW record may override. Do not create another quarantine ID. */
+    if (security_is_quarantined(process))
+        return PROS_SECURITY_EXEC_QUARANTINE;
 
     if (record->security.action == PROS_FILE_ALLOW)
         return PROS_SECURITY_EXEC_ALLOW;
@@ -44,9 +54,10 @@ static int security_exec_selftest_process_release(struct pros_process *process)
 
 int pros_security_exec_selftest(void) {
     struct pros_process process = {0};
-    struct pros_file_admission_record record;
+    struct pros_file_admission_record record = {0};
     struct pros_quarantine_entry entry;
     uint64_t quarantine_id = 0;
+    uint64_t original_quarantine_id = 0;
 
     /*
      * Keep this test local to the execution-security boundary. It proves
@@ -70,14 +81,17 @@ int pros_security_exec_selftest(void) {
     for (uint32_t i = 0u; i < PROS_FILE_SHA256_BYTES; ++i)
         record.sha256[i] = (uint8_t)i;
 
-    if (pros_security_exec_admit(&process, &record, 1u, 0) !=
+    quarantine_id = UINT64_C(0xA55AA55AA55AA55A);
+    if (pros_security_exec_admit(&process, &record, 1u, &quarantine_id) !=
             PROS_SECURITY_EXEC_ALLOW ||
+        quarantine_id != 0u ||
         security_is_quarantined(&process))
         goto fail;
 
     record.security.state = PROS_FILE_MALICIOUS;
     record.security.action = PROS_FILE_BLOCK;
     record.security.evidence = PROS_FILE_EVIDENCE_REPUTATION_MALICIOUS;
+    quarantine_id = UINT64_C(0x5AA55AA55AA55AA5);
     if (pros_security_exec_admit(&process, &record, 2u, &quarantine_id) !=
             PROS_SECURITY_EXEC_BLOCK ||
         quarantine_id != 0u ||
@@ -93,8 +107,9 @@ int pros_security_exec_selftest(void) {
         !security_is_quarantined(&process) ||
         process_state(&process) != PROS_PROCESS_BLOCKED)
         goto fail;
+    original_quarantine_id = quarantine_id;
 
-    if (pros_security_quarantine_get(quarantine_id, &entry) != 0 ||
+    if (pros_security_quarantine_get(original_quarantine_id, &entry) != 0 ||
         entry.owner_pid != process.pid ||
         entry.timestamp != 3u ||
         entry.state != PROS_FILE_SUSPICIOUS ||
@@ -102,8 +117,21 @@ int pros_security_exec_selftest(void) {
         entry.evidence != PROS_FILE_EVIDENCE_REPUTATION_SUSPICIOUS)
         goto fail;
 
-    if (pros_security_quarantine_release(quarantine_id) != 0 ||
-        pros_security_quarantine_get(quarantine_id, &entry) == 0 ||
+    /* A later trusted-file ALLOW must not bypass an existing quarantine. */
+    record.security.state = PROS_FILE_TRUSTED;
+    record.security.action = PROS_FILE_ALLOW;
+    record.security.evidence = PROS_FILE_EVIDENCE_FORMAT_VALID |
+                               PROS_FILE_EVIDENCE_LOCAL_TRUST;
+    quarantine_id = UINT64_C(0x1122334455667788);
+    if (pros_security_exec_admit(&process, &record, 4u, &quarantine_id) !=
+            PROS_SECURITY_EXEC_QUARANTINE ||
+        quarantine_id != 0u ||
+        !security_is_quarantined(&process) ||
+        process_state(&process) != PROS_PROCESS_BLOCKED)
+        goto fail;
+
+    if (pros_security_quarantine_release(original_quarantine_id) != 0 ||
+        pros_security_quarantine_get(original_quarantine_id, &entry) == 0 ||
         security_clear_quarantine(&process) != 0 ||
         security_is_quarantined(&process) ||
         process_state(&process) != PROS_PROCESS_READY)
