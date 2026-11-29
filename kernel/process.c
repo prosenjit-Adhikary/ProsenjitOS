@@ -713,6 +713,300 @@ static int process_spawn_discard_registered(struct pros_process *child,
     return 0;
 }
 
+
+/*
+ * Exact, bounded graph snapshot for transactional spawn rollback rejection.
+ * Non-zero entries are stored sparsely: a zero->non-zero or non-zero->zero
+ * mutation changes the entry count, while every retained index/value pair is
+ * compared. The fixed capacities are test bounds, not runtime process limits;
+ * overflow fails the regression closed rather than truncating its snapshot.
+ */
+#define PROCESS_SPAWN_GRAPH_MAX_PROCESSES 256u
+#define PROCESS_SPAWN_GRAPH_MAX_OWNED_PAGES 256u
+#define PROCESS_SPAWN_GRAPH_MAX_TABLES 769u
+#define PROCESS_SPAWN_GRAPH_MAX_ENTRIES 4096u
+#define PROCESS_SPAWN_GRAPH_PAGE_MASK 0x000FFFFFFFFFF000ULL
+#define PROCESS_SPAWN_GRAPH_LARGE_PAGE (1ULL << 7)
+
+struct process_spawn_graph_process {
+    struct pros_process *process;
+    struct pros_process *next;
+    struct pros_process *parent;
+    uint64_t pid;
+    uint64_t parent_pid;
+    uint32_t state;
+    uint32_t refs;
+    uint64_t root;
+    struct pros_owned_page *owned_pages;
+};
+
+struct process_spawn_graph_identity {
+    struct process_identity_record *record;
+    struct pros_process *owner;
+    struct process_identity_record *next;
+};
+
+struct process_spawn_graph_owned {
+    struct pros_owned_page *node;
+    uint64_t virtual_address;
+    uint64_t physical_address;
+    struct pros_owned_page *next;
+};
+
+struct process_spawn_graph_table {
+    uint64_t *table;
+    uint32_t first_entry;
+    uint32_t entry_count;
+};
+
+struct process_spawn_graph_entry {
+    uint16_t index;
+    uint16_t reserved;
+    uint32_t reserved2;
+    uint64_t value;
+};
+
+struct process_spawn_graph_snapshot {
+    uint64_t registry_count;
+    uint64_t next_pid_value;
+    struct pros_process *current;
+    struct pros_address_space *space;
+    uint64_t *root;
+    uint32_t process_count;
+    uint32_t identity_count;
+    uint32_t owned_count;
+    uint32_t table_count;
+    uint32_t entry_count;
+    struct process_spawn_graph_process processes[
+        PROCESS_SPAWN_GRAPH_MAX_PROCESSES];
+    struct process_spawn_graph_identity identities[
+        PROCESS_SPAWN_GRAPH_MAX_PROCESSES];
+    struct process_spawn_graph_owned owned[
+        PROCESS_SPAWN_GRAPH_MAX_OWNED_PAGES];
+    struct process_spawn_graph_table tables[
+        PROCESS_SPAWN_GRAPH_MAX_TABLES];
+    struct process_spawn_graph_entry entries[
+        PROCESS_SPAWN_GRAPH_MAX_ENTRIES];
+};
+
+static struct process_spawn_graph_snapshot process_spawn_graph_before;
+static struct process_spawn_graph_snapshot process_spawn_graph_after;
+
+static int process_spawn_graph_add_table(
+    struct process_spawn_graph_snapshot *snapshot, uint64_t *table,
+    uint32_t level) {
+    if (!snapshot || !table || level == 0u ||
+        snapshot->table_count >= PROCESS_SPAWN_GRAPH_MAX_TABLES ||
+        !physical_page_is_page_table((uint64_t)(uintptr_t)table))
+        return -1;
+
+    for (uint32_t i = 0u; i < snapshot->table_count; ++i)
+        if (snapshot->tables[i].table == table)
+            return -1;
+
+    uint32_t table_index = snapshot->table_count++;
+    struct process_spawn_graph_table *record =
+        &snapshot->tables[table_index];
+    record->table = table;
+    record->first_entry = snapshot->entry_count;
+    record->entry_count = 0u;
+
+    for (uint32_t index = 0u; index < 512u; ++index) {
+        uint64_t value = table[index];
+        if (value == 0u)
+            continue;
+        if (snapshot->entry_count >= PROCESS_SPAWN_GRAPH_MAX_ENTRIES)
+            return -1;
+        struct process_spawn_graph_entry *entry =
+            &snapshot->entries[snapshot->entry_count++];
+        entry->index = (uint16_t)index;
+        entry->reserved = 0u;
+        entry->reserved2 = 0u;
+        entry->value = value;
+        ++record->entry_count;
+    }
+
+    if (level == 1u)
+        return 0;
+
+    for (uint32_t index = 0u; index < 512u; ++index) {
+        uint64_t value = table[index];
+        if (!(value & PROSENJIT_PAGE_PRESENT))
+            continue;
+        if (value & PROCESS_SPAWN_GRAPH_LARGE_PAGE)
+            return -1;
+        uint64_t child_physical =
+            value & PROCESS_SPAWN_GRAPH_PAGE_MASK;
+        if (!physical_page_is_page_table(child_physical) ||
+            process_spawn_graph_add_table(
+                snapshot, (uint64_t *)(uintptr_t)child_physical,
+                level - 1u) != 0)
+            return -1;
+    }
+    return 0;
+}
+
+static int process_spawn_graph_capture(
+    struct process_spawn_graph_snapshot *snapshot,
+    struct pros_process *target) {
+    if (!snapshot || !target ||
+        process_registry_count > PROCESS_SPAWN_GRAPH_MAX_PROCESSES ||
+        process_registry_validate(0, 0) != 0)
+        return -1;
+
+    snapshot->registry_count = process_registry_count;
+    snapshot->next_pid_value = next_pid;
+    snapshot->current = current_process;
+    snapshot->space = &target->address_space;
+    snapshot->root = target->address_space.root;
+    snapshot->process_count = 0u;
+    snapshot->identity_count = 0u;
+    snapshot->owned_count = 0u;
+    snapshot->table_count = 0u;
+    snapshot->entry_count = 0u;
+
+    struct pros_process *process = process_list;
+    struct process_identity_record *identity = process_identity_list;
+    for (uint64_t i = 0u; i < process_registry_count; ++i) {
+        if (!process || !identity ||
+            !process_registry_node_supervisor_writable(process) ||
+            !process_identity_record_readable(identity) ||
+            identity->owner != process)
+            return -1;
+
+        struct process_spawn_graph_process *p =
+            &snapshot->processes[snapshot->process_count++];
+        p->process = process;
+        p->next = process->next;
+        p->parent = process->parent;
+        p->pid = process->pid;
+        p->parent_pid = process->parent_pid;
+        p->state = process->state;
+        p->refs = process->object.refcount;
+        p->root = (uint64_t)(uintptr_t)process->address_space.root;
+        p->owned_pages = process->address_space.owned_pages;
+
+        struct process_spawn_graph_identity *id =
+            &snapshot->identities[snapshot->identity_count++];
+        id->record = identity;
+        id->owner = identity->owner;
+        id->next = identity->next;
+
+        process = process->next;
+        identity = identity->next;
+    }
+    if (process || identity ||
+        snapshot->process_count != process_registry_count ||
+        snapshot->identity_count != process_registry_count)
+        return -1;
+
+    struct pros_owned_page *owned = target->address_space.owned_pages;
+    while (owned) {
+        if (snapshot->owned_count >= PROCESS_SPAWN_GRAPH_MAX_OWNED_PAGES ||
+            !heap_is_live_allocation(owned, sizeof(*owned)))
+            return -1;
+        for (uint32_t i = 0u; i < snapshot->owned_count; ++i)
+            if (snapshot->owned[i].node == owned)
+                return -1;
+        struct process_spawn_graph_owned *record =
+            &snapshot->owned[snapshot->owned_count++];
+        record->node = owned;
+        record->virtual_address = owned->virtual_address;
+        record->physical_address = owned->physical_address;
+        record->next = owned->next;
+        owned = owned->next;
+    }
+
+    if (!target->address_space.root ||
+        !physical_page_is_page_table(
+            (uint64_t)(uintptr_t)target->address_space.root))
+        return -1;
+
+    /* Preserve every root slot, including shared kernel mappings. */
+    if (process_spawn_graph_add_table(
+            snapshot, target->address_space.root, 1u) != 0)
+        return -1;
+
+    /* User mappings begin at PML4[1]; kernel-shared branches are not walked. */
+    for (uint32_t index = 1u; index < 256u; ++index) {
+        uint64_t value = target->address_space.root[index];
+        if (!(value & PROSENJIT_PAGE_PRESENT))
+            continue;
+        if ((value & PROCESS_SPAWN_GRAPH_LARGE_PAGE) ||
+            !physical_page_is_page_table(
+                value & PROCESS_SPAWN_GRAPH_PAGE_MASK) ||
+            process_spawn_graph_add_table(
+                snapshot,
+                (uint64_t *)(uintptr_t)(
+                    value & PROCESS_SPAWN_GRAPH_PAGE_MASK),
+                3u) != 0)
+            return -1;
+    }
+    return 0;
+}
+
+static int process_spawn_graph_matches(
+    const struct process_spawn_graph_snapshot *before,
+    struct pros_process *target) {
+    if (!before ||
+        process_spawn_graph_capture(&process_spawn_graph_after, target) != 0)
+        return 0;
+    const struct process_spawn_graph_snapshot *after =
+        &process_spawn_graph_after;
+    if (before->registry_count != after->registry_count ||
+        before->next_pid_value != after->next_pid_value ||
+        before->current != after->current ||
+        before->space != after->space || before->root != after->root ||
+        before->process_count != after->process_count ||
+        before->identity_count != after->identity_count ||
+        before->owned_count != after->owned_count ||
+        before->table_count != after->table_count ||
+        before->entry_count != after->entry_count)
+        return 0;
+
+    for (uint32_t i = 0u; i < before->process_count; ++i) {
+        const struct process_spawn_graph_process *a = &before->processes[i];
+        const struct process_spawn_graph_process *b = &after->processes[i];
+        if (a->process != b->process || a->next != b->next ||
+            a->parent != b->parent || a->pid != b->pid ||
+            a->parent_pid != b->parent_pid || a->state != b->state ||
+            a->refs != b->refs || a->root != b->root ||
+            a->owned_pages != b->owned_pages)
+            return 0;
+    }
+    for (uint32_t i = 0u; i < before->identity_count; ++i) {
+        const struct process_spawn_graph_identity *a = &before->identities[i];
+        const struct process_spawn_graph_identity *b = &after->identities[i];
+        if (a->record != b->record || a->owner != b->owner ||
+            a->next != b->next)
+            return 0;
+    }
+    for (uint32_t i = 0u; i < before->owned_count; ++i) {
+        const struct process_spawn_graph_owned *a = &before->owned[i];
+        const struct process_spawn_graph_owned *b = &after->owned[i];
+        if (a->node != b->node ||
+            a->virtual_address != b->virtual_address ||
+            a->physical_address != b->physical_address ||
+            a->next != b->next)
+            return 0;
+    }
+    for (uint32_t i = 0u; i < before->table_count; ++i) {
+        const struct process_spawn_graph_table *a = &before->tables[i];
+        const struct process_spawn_graph_table *b = &after->tables[i];
+        if (a->table != b->table ||
+            a->first_entry != b->first_entry ||
+            a->entry_count != b->entry_count)
+            return 0;
+    }
+    for (uint32_t i = 0u; i < before->entry_count; ++i) {
+        const struct process_spawn_graph_entry *a = &before->entries[i];
+        const struct process_spawn_graph_entry *b = &after->entries[i];
+        if (a->index != b->index || a->value != b->value)
+            return 0;
+    }
+    return 1;
+}
+
 static int process_spawn_internal(struct pros_process *parent,
                                   struct pros_process *child,
                                   struct pros_thread *thread,
@@ -819,11 +1113,23 @@ static int process_spawn_internal(struct pros_process *parent,
      */
     if (fail_stage == 6u) {
         thread->wait_channel = (void *)(uintptr_t)1u;
+        if (process_spawn_graph_capture(&process_spawn_graph_before,
+                                        child) != 0) {
+            thread->wait_channel = 0;
+            failure_code = -6606;
+            goto rollback_unregistered;
+        }
         goto rollback_unregistered;
     }
     if (fail_stage == 8u) {
         /* An empty slot with reserved metadata must reject close-all preflight. */
         child->handles.entries[1].reserved = 1u;
+        if (process_spawn_graph_capture(&process_spawn_graph_before,
+                                        child) != 0) {
+            child->handles.entries[1].reserved = 0u;
+            failure_code = -6608;
+            goto rollback_unregistered;
+        }
         goto rollback_unregistered;
     }
     if (fail_stage == 9u) {
@@ -834,6 +1140,12 @@ static int process_spawn_internal(struct pros_process *parent,
             goto rollback_unregistered;
         }
         owned->physical_address ^= PROSENJIT_PAGE_SIZE;
+        if (process_spawn_graph_capture(&process_spawn_graph_before,
+                                        child) != 0) {
+            owned->physical_address ^= PROSENJIT_PAGE_SIZE;
+            failure_code = -6609;
+            goto rollback_unregistered;
+        }
         goto rollback_unregistered;
     }
     if (fail_stage == 3u)
@@ -861,11 +1173,23 @@ static int process_spawn_internal(struct pros_process *parent,
      */
     if (fail_stage == 7u) {
         thread->wait_channel = (void *)(uintptr_t)1u;
+        if (process_spawn_graph_capture(&process_spawn_graph_before,
+                                        child) != 0) {
+            thread->wait_channel = 0;
+            failure_code = -6707;
+            goto rollback_registered;
+        }
         goto rollback_registered;
     }
     if (fail_stage == 10u) {
         /* An empty slot with reserved metadata must reject close-all preflight. */
         child->handles.entries[1].reserved = 1u;
+        if (process_spawn_graph_capture(&process_spawn_graph_before,
+                                        child) != 0) {
+            child->handles.entries[1].reserved = 0u;
+            failure_code = -6710;
+            goto rollback_registered;
+        }
         goto rollback_registered;
     }
     if (fail_stage == 11u) {
@@ -876,6 +1200,12 @@ static int process_spawn_internal(struct pros_process *parent,
             goto rollback_registered;
         }
         owned->physical_address ^= PROSENJIT_PAGE_SIZE;
+        if (process_spawn_graph_capture(&process_spawn_graph_before,
+                                        child) != 0) {
+            owned->physical_address ^= PROSENJIT_PAGE_SIZE;
+            failure_code = -6711;
+            goto rollback_registered;
+        }
         goto rollback_registered;
     }
     if (fail_stage == 5u)
@@ -886,6 +1216,13 @@ static int process_spawn_internal(struct pros_process *parent,
 
 rollback_registered:
     if (process_spawn_discard_registered(child, thread, queued) != 0) {
+        if (fail_stage >= 7u && fail_stage <= 11u &&
+            failure_code != -6707 && failure_code != -6710 &&
+            failure_code != -6711 &&
+            !process_spawn_graph_matches(&process_spawn_graph_before, child)) {
+            process_irq_restore(irq_flags);
+            return -6712;
+        }
         process_irq_restore(irq_flags);
         return fail_stage == 6u ? -6300 : -5;
     }
@@ -902,6 +1239,12 @@ rollback_unregistered:
     if (fail_stage == 6u)
         process_spawn_diag_record(PROS_PROCESS_DIAG_PREFLIGHT_RESULT, 1u,
                                   rollback_discard_rc, pid);
+    if (rollback_discard_rc != 0 &&
+        (fail_stage == 6u || fail_stage == 8u || fail_stage == 9u) &&
+        !process_spawn_graph_matches(&process_spawn_graph_before, child)) {
+        process_irq_restore(irq_flags);
+        return -6612;
+    }
     if (rollback_discard_rc != 0) {
         process_irq_restore(irq_flags);
         /*
