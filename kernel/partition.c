@@ -717,10 +717,9 @@ int partition_selftest(void)
         return -40;
 
     /*
-     * GPT regression: exercise a specification-valid 1024-byte entry on a
-     * 512-byte logical-sector device. Each entry spans two sectors; the
-     * parser must read the complete entry without imposing sector-size as
-     * an entry-size ceiling.
+     * GPT regression: exercise specification-valid 1024-byte entries on a
+     * 512-byte logical-sector device. The complete multi-sector array is
+     * covered by CRC, while the parser reads each entry's fixed field prefix.
      */
     static uint8_t gpt_media[8u * 512u];
     for (uint32_t i = 0u; i < sizeof(gpt_media); ++i)
