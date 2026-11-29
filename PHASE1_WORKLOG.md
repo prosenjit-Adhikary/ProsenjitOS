@@ -178,3 +178,12 @@ A fresh GitHub paginated PR file listing reports **67 changed paths** for PR #64
 - Re-read process-wide/per-thread spawn rollback preflight and `thread_abort_unpublished()`: stack/PTE/PMM release preflight and queue membership are checked before registry unlink/release. Re-read aggregate process-thread reapability and `thread_reap_process()`: target stacks are collected and released in one paging/PMM batch before registry metadata is cleared.
 - No additional confirmed defect was established in this inspected slice. Full graph-level zero-mutation snapshots across every lifecycle rejection remain incomplete; source review is not runtime proof.
 - No tests, CI/CL, Build/QEMU, or Security workflows were run. PRs remain unmerged; no merge authorization is implied.
+
+
+### 2026-11-29 — PR #648 missing ABI header and type collision fix
+
+- Confirmed PR #648's parser header included `../../include/abi/boot.h`, but the path did not exist in the branch. The canonical header was added from main's `495291ecf1f2eda34d507e1c8ed09af641e9bb86`; fetched branch content was byte-for-byte identical to main.
+- The newly added canonical header defines `struct pros_boot_v1_view`, which collided with the standalone parser header's separate definition of the same tag. Renamed the standalone parser result type to `struct pros_boot_v1_validation_view` in `kernel/include/pros_boot_protocol_v1_parser.h`, `kernel/boot_protocol_v1.c`, and `tests/boot_protocol_v1_parser_test.c`.
+- Source commits: `ef64a5cb22d4e8f5b5538083fa0a47ab23afcfad` (canonical header), `85bfcc1cebac385cbbd0a0ccb9b49b940348b5fe`, `e1e7abee11ee1a5c0dbb85b1a813a26c70198836`, `477fda0648de2ac1eb4df3546435e672aae84d4b` (parser type rename).
+- Current PR #648 head `477fda0648de2ac1eb4df3546435e672aae84d4b`, 14 changed files, open/draft/unmerged. The branch remains one main-only commit behind the shared base; integration/reconciliation is still outstanding.
+- No tests, build, CI/CL, QEMU or Security workflows were run. The change is source-only and not build-verified.
