@@ -1,6 +1,6 @@
 # Phase 1 Progress
 
-Updated: 2026-11-29
+Updated: 2026-11-29 (latest source-audit checkpoint)
 
 ## Verified GitHub state
 - Repository: `prosenjit-Adhikary/ProsenjitOS`; official `main`: `495291ecf1f2eda34d507e1c8ed09af641e9bb86`.
@@ -18,6 +18,7 @@ Updated: 2026-11-29
 - PR #648 canonical Boot Protocol ABI reuse and parser consumer/include paths were previously source-reviewed; host tests remain unexecuted.
 - **Confirmed PMM type-integrity defect fixed in PR #642:** page-table allocator metadata could overlap the user-mappable bitmap; the public type query and direct/mixed table-free preflights did not consistently reject the conflict. `kernel/memory.c` now makes the classifications mutually exclusive and rejects conflicting table pages in direct free, array mixed-free and bitmap mixed-free paths. A self-test injects the conflicting bit and checks all release APIs reject without changing allocation/free-count state, then restores the fixture and frees the page. Source-reviewed; not executed.
 - Additional source audit of PMM mixed release, address-space teardown preflight, heap-chain validation and transactional heap growth found the expected all-or-nothing preflight/rollback structure; no second confirmed defect in those reviewed paths.
+- Latest continuation re-read `kernel/thread.c` registry validation, run-queue validation, process-wide and per-thread spawn rollback preflights, unpublished-thread abort, aggregate process-thread reapability and batch stack teardown. The 64-slot bound, pointer identity, queue endpoint/link checks, per-stack mappings, global physical stack-page uniqueness, and preflight-before-release ordering are present in source. No new confirmed defect was established in this slice; this is source review only.
 
 ## Requirement status
 | Area | Source status | Regression status | Runtime |
