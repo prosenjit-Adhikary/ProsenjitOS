@@ -2547,10 +2547,13 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
              (!next->interrupt_frame &&
               next->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE))) {
             /* Never restore a stale/mistagged frame belonging to another ABI. */
-            next->interrupt_frame = 0;
-            next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
-            next->blocked_syscall = 0;
-            next->state = PROS_THREAD_DEAD;
+            /*
+             * A READY IPC receiver retains wait_channel until its receive
+             * retry completes. Invalidating its frame must also detach that
+             * exact waiter, or preserve it as BLOCKED if channel integrity
+             * cannot prove safe cancellation.
+             */
+            (void)thread_invalid_frame_cleanup(next);
         }
     } while (next->state == PROS_THREAD_DEAD ||
              next->state == PROS_THREAD_BLOCKED);
@@ -3150,6 +3153,31 @@ int thread_kernel_selftest(void) {
         probe.blocked_syscall != 0 ||
         invalid_frame_channel.waiter_count != 0u ||
         invalid_frame_channel.waiters[0] != 0)
+        return -32;
+    probe.state = PROS_THREAD_NEW;
+
+    /*
+     * The scheduler dequeues a READY candidate before validating its saved
+     * frame. A malformed USER frame must therefore cancel its still-linked
+     * IPC waiter before the thread becomes DEAD.
+     */
+    probe.state = PROS_THREAD_READY;
+    probe.wait_channel = &invalid_frame_channel;
+    probe.blocked_syscall = 0x57u;
+    probe.interrupt_frame = &invalid_frame_storage;
+    probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    invalid_frame_channel.waiters[0] = &probe;
+    invalid_frame_channel.waiter_count = 1u;
+    if (thread_invalid_frame_cleanup(&probe) != 0 ||
+        probe.state != PROS_THREAD_DEAD ||
+        probe.wait_channel != 0 ||
+        probe.blocked_syscall != 0 ||
+        probe.interrupt_frame != 0 ||
+        probe.interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE ||
+        invalid_frame_channel.waiter_count != 0u ||
+        invalid_frame_channel.waiters[0] != 0 ||
+        thread_registry_validate() != 0 ||
+        thread_runq_validate() != 0)
         return -32;
     probe.state = PROS_THREAD_NEW;
 

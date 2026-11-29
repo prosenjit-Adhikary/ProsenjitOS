@@ -42,6 +42,16 @@ The serialization uses local interrupt exclusion under the current single-CPU mo
 
 This keeps exit status observable while preventing the PID registry from exposing a partially reaped process.
 
+## Saved interrupt-frame and IPC waiter lifecycle
+
+A scheduler candidate is removed from the run queue before its saved interrupt
+frame is validated. If a READY IPC receiver has an invalid frame, the scheduler
+must use the common invalid-frame cleanup path: cancel the exact channel waiter
+before marking the thread DEAD. If channel integrity cannot prove safe
+cancellation, retain the waiter ownership link and park the thread BLOCKED
+without a resumable frame. A DEAD thread must never remain linked in a channel's
+waiter array, because later channel operations authenticate every linked waiter.
+
 ## Process-object storage and registry identity
 
 Process storage for `struct pros_process` remains caller-owned; it may be static or stack-backed, but its address and complete contents must remain mapped and stable until successful `process_unregister()`. `process_init()` requires a nonzero kernel-assigned PID, initializes an object but does not publish it or grant it registry identity.
