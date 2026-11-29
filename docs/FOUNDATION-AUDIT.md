@@ -451,10 +451,14 @@ contained a message.
 The current branch correction:
 - scans the bounded waiter list and removes only a waiter whose thread wake
   succeeds; ineligible waiters remain linked;
-- adds read-only targeted-wake preflight and exact waiter wake/removal APIs;
+- adds read-only targeted-wake preflight and exact waiter wake APIs;
+- retains a READY/RUNNING receiver's channel marker until its receive retry
+  completes, so later unquarantine operations cannot assign the same message
+  to a second waiter;
 - extends process unquarantine to collect real IPC waiters, validate their
   saved user frames and channel links, and wake only as many waiters per
-  channel as there are queued, unreserved messages;
+  channel as there are queued, unreserved messages not already represented by
+  wake-pending waiter markers;
 - leaves message consumption to the normal receive/reservation commit path;
 - adds a two-process kernel regression for a quarantined head waiter, a later
   eligible waiter, and a queued message recovered when the head process is
