@@ -1986,7 +1986,9 @@ static int thread_terminate_process_preflight_locked(
             return -1;
         if (thread->state == PROS_THREAD_DEAD || !thread->wait_channel)
             continue;
-        if (thread->state != PROS_THREAD_BLOCKED ||
+        if ((thread->state != PROS_THREAD_BLOCKED &&
+             thread->state != PROS_THREAD_READY &&
+             thread->state != PROS_THREAD_RUNNING) ||
             ipc_channel_cancel_waiter_preflight(
                 (struct pros_ipc_channel *)thread->wait_channel, thread) !=
                 PROSENJIT_IPC_OK)
