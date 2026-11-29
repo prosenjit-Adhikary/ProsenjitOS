@@ -3209,6 +3209,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: interrupt-frame scheduler save/restore test passed\n");
     serial_write("ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed\n");
 
+    /* The frame above is synthetic test data, not a resumable worker context.
+     * Clear it so the following cooperative scheduler rollback test can select
+     * the worker as a first-run kernel thread. */
+    worker_thread.interrupt_frame = 0;
+    worker_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+
     /* A failed CR3/address-space switch must not leave the still-executing
      * thread marked READY and linked in the run queue. Keep each call
      * separately bracketed so a boot hang identifies the exact operation. */
