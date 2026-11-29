@@ -109,3 +109,12 @@ Updated: 2026-11-29 (authoritative checkpoint)
 - This closes a blind spot where an unexpected PTE in a slot whose allocation bit remained clear could otherwise evade the thread arena snapshot. The process-side graph snapshot separately records the child address-space root/user page-table graph, process/identity registries, owned-page chain and process descriptor state.
 - Exact-head Build/boot run 46221920093 and Security architecture run 46221920086 are currently IN PROGRESS. The prior head 26e633b77dc7be97aba0642b538a8c905bdadef5 passed Build/boot run 46221455169 and Security run 46221455180. Do not claim the all-slot enhancement passed until both current-head workflows complete.
 - PR #642 remains Draft/Open/Unmerged. Remaining Phase 1 work includes current-head verification, reviewing remaining lifecycle rollback/retry paths beyond injected spawn failpoints, and final exit-gate audit. No merge or Phase 2 work is authorized.
+
+
+## 2026-11-29 — process descriptor and shared arena table-path snapshot extension
+
+- Latest PR #642 source head: 07665d0d8309185d9990e0184a3ee95629a4d608.
+- Process graph snapshot now records and compares every byte of every registered process descriptor, not only selected list/identity/refcount/address-space fields. It continues to record every process identity-record byte, child owned-page node/VA/PA/next and allocation/type state, and the full child user page-table graph (all non-zero entries with table identities).
+- Thread graph snapshot scans all 384 leaves across the 64-slot/1.5 MiB stack arena, records each PA/effective permission/PMM allocation bit, and records the exact shared kernel page-table path (kernel root pointer, PML4 entry, PDPT entry and PD entry) backing that arena. It also compares all registered thread descriptor bytes, identity slots, runqueue links/endpoints, TSS RSP0, and stack allocator/quarantine state.
+- Exact-head Security run 46222062162: SUCCESS. Exact-head Build/boot run 46222062142: IN PROGRESS at this checkpoint. Earlier Build run 46221920093 was cancelled when newer commits superseded it; it is not a failure result and does not verify the final head.
+- Current-head Build/QEMU remains required before treating these snapshot enhancements as runtime-verified. PR #642 stays draft/open/unmerged; Phase 1 exit gates remain open.
