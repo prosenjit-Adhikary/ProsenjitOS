@@ -212,3 +212,12 @@ A fresh GitHub paginated PR file listing reports **67 changed paths** for PR #64
 - Exact-head Security architecture run `46218684874`: **SUCCESS**.
 - Exact-head Build/boot run `46218684838`: **IN PROGRESS** at last poll. Completed successfully: merge-checkout/head identity, docs/architecture, CI mapping, desktop/security-service, timer/IRQ and stack-guard checks, warnings-as-errors kernel/build artifacts, ProsenjitFS block-init diagnostic, exFAT formatter verification, ISO QEMU boot. Native BIOS QEMU was still in progress; isolated crash-record image and two-boot recovery steps had not started.
 - No manual rerun was triggered. Exact-head Build/QEMU is not PASS until all remaining steps complete. Phase 1 still has the aggregate lifecycle snapshot gap; do not mark complete yet.
+
+
+## 2026-11-29 — exact-head Build PASS and lifecycle graph snapshot implementation
+
+- Commit bf57efde37dcbd665da3404e12e89677e4462acf: exact-head Build/boot run 46218684838 SUCCESS and Security architecture run 46218684874 SUCCESS. The Build job completed warnings-as-errors build, ProsenjitFS block-init diagnostic, exFAT formatter, ISO QEMU, native BIOS QEMU, isolated production crash-record image, and production crash-record write/flush plus two-boot recovery.
+- Commit a86956127f9fc22ae7fcf59a96373ec9b7c41147 adds a bounded exact graph snapshot in kernel/process.c: process registry nodes and private identity sidecar links, child owned-page node addresses/VA/PA/next fields, the complete PML4 root entry set, and every non-zero entry in recursively walked user page-table branches. The sparse snapshot rejects capacity overflow, duplicate/cyclic table references, invalid table-page ownership, and malformed owned-page chains rather than truncating.
+- The snapshot is captured after controlled rollback-preflight corruption and compared after rejection for unregistered failpoints 6/8/9 and registered failpoints 7/10/11. This is a source/test implementation change; it is not yet runtime-verified.
+- Exact-head Security run 46219244556 for a86956127f9fc22ae7fcf59a96373ec9b7c41147: SUCCESS. Exact-head Build/boot run 46219244503: IN PROGRESS at this checkpoint; do not claim the new snapshot tests passed until the full Build/QEMU workflow completes.
+- Remaining: verify the new graph snapshot in QEMU, finish the aggregate cross-structure zero-mutation coverage review (including thread identity/queue state in the same rollback acceptance matrix), and continue remaining Phase 1 gates. PR #642/#648/#652 remain open and unmerged; no merge is authorized.
