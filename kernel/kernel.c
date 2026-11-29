@@ -740,6 +740,8 @@ static volatile uint64_t exception_frame_probe_handler_rsp;
 
 extern int copy_from_user_asm(void *destination, const void *source,
                               uint64_t size);
+extern int copy_to_user_asm(void *destination, const void *source,
+                            uint64_t size);
 
 /* PCI bus_data pointers retained by the driver model must outlive this scope. */
 static struct pros_pci_device pci_inventory[PROS_PCI_MAX_DEVICES];
@@ -1461,6 +1463,7 @@ static int usercopy_fault_frame_selftest(void)
     extern volatile uint64_t usercopy_fault_user_rip_state;
     extern volatile uint64_t usercopy_fault_user_address_state;
     uint8_t destination = 0u;
+    uint8_t source = 0xA5u;
 
     /* Recovery must match both the exact user-access instruction and CR2. */
     usercopy_fault_active_state = 1u;
@@ -1473,15 +1476,17 @@ static int usercopy_fault_frame_selftest(void)
     usercopy_fault_clear();
     if (!provenance_ok)
         return -4;
-    const uint64_t invalid_user_source = 0x00007FFFFFFFF000ULL;
+
+    const uint64_t invalid_user_address = 0x00007FFFFFFFF000ULL;
     uint64_t page_faults_before = health_page_fault_count;
     uint64_t recovered_before = health_recovered_page_fault_count;
 
+    /* copy_from_user: an unmapped user source must recover through IST3. */
     usercopy_fault_frame_test_address = 0u;
     usercopy_fault_frame_test_fixup_rip = 0u;
     usercopy_fault_frame_test_active = 1u;
     int rc = copy_from_user_asm(&destination,
-        (const void *)(uintptr_t)invalid_user_source, 1u);
+        (const void *)(uintptr_t)invalid_user_address, 1u);
     usercopy_fault_frame_test_active = 0u;
 
     uint64_t *raw = (uint64_t *)(uintptr_t)usercopy_fault_frame_test_address;
@@ -1490,21 +1495,53 @@ static int usercopy_fault_frame_selftest(void)
         health_page_fault_count != page_faults_before + 1u ||
         health_recovered_page_fault_count != recovered_before + 1u ||
         usercopy_fault_active() != 0u || usercopy_fault_rip() != 0u ||
+        usercopy_fault_user_rip_state != 0u ||
+        usercopy_fault_user_address_state != 0u ||
         raw[0] != 14u || raw[3] != 0x08u || raw[4] !=
             usercopy_fault_frame_test_snapshot[4] ||
         raw[5] == 0u || raw[6] != 0x10u ||
         raw[2] != usercopy_fault_frame_test_fixup_rip)
         return -1;
-
-    /* The legacy IST3 frame is intact except for its documented RIP fixup. */
     for (uint32_t i = 0u; i < 7u; ++i) {
-        if (i == 2u)
-            continue;
-        if (raw[i] != usercopy_fault_frame_test_snapshot[i])
+        if (i != 2u && raw[i] != usercopy_fault_frame_test_snapshot[i])
             return -2;
     }
     if (raw[2] == usercopy_fault_frame_test_snapshot[2])
         return -3;
+
+    /* copy_to_user: an unmapped destination must take the same safe fixup. */
+    page_faults_before = health_page_fault_count;
+    recovered_before = health_recovered_page_fault_count;
+    usercopy_fault_frame_test_address = 0u;
+    usercopy_fault_frame_test_fixup_rip = 0u;
+    usercopy_fault_frame_test_active = 1u;
+    rc = copy_to_user_asm((void *)(uintptr_t)invalid_user_address, &source, 1u);
+    usercopy_fault_frame_test_active = 0u;
+    raw = (uint64_t *)(uintptr_t)usercopy_fault_frame_test_address;
+    if (rc != -1 || usercopy_fault_frame_test_address == 0u ||
+        usercopy_fault_frame_test_fixup_rip == 0u ||
+        health_page_fault_count != page_faults_before + 1u ||
+        health_recovered_page_fault_count != recovered_before + 1u ||
+        usercopy_fault_active() != 0u || usercopy_fault_rip() != 0u ||
+        usercopy_fault_user_rip_state != 0u ||
+        usercopy_fault_user_address_state != 0u ||
+        raw[0] != 14u || raw[3] != 0x08u ||
+        raw[5] == 0u || raw[6] != 0x10u ||
+        raw[2] != usercopy_fault_frame_test_fixup_rip)
+        return -5;
+    for (uint32_t i = 0u; i < 7u; ++i) {
+        if (i != 2u && raw[i] != usercopy_fault_frame_test_snapshot[i])
+            return -6;
+    }
+
+    /* Successful copy-out must also clear every published recovery field. */
+    destination = 0u;
+    if (copy_to_user_asm(&destination, &source, 1u) != 0 ||
+        destination != source || usercopy_fault_active() != 0u ||
+        usercopy_fault_rip() != 0u ||
+        usercopy_fault_user_rip_state != 0u ||
+        usercopy_fault_user_address_state != 0u)
+        return -7;
     return 0;
 }
 
@@ -1802,7 +1839,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR recoverable usercopy #PF frame-preservation test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: recoverable usercopy #PF preserved original IST3 frame except RIP fixup\n");
+    serial_write("ProsenjitOS: copy_from_user and copy_to_user fault-recovery regressions passed\n");
 
     /*
      * paging_init() uses PROSENJIT_KERNEL_TEST_VA as an internal smoke-test
