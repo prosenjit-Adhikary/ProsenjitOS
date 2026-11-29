@@ -738,6 +738,7 @@ struct process_spawn_graph_process {
     uint32_t refs;
     uint64_t root;
     struct pros_owned_page *owned_pages;
+    uint8_t bytes[sizeof(struct pros_process)];
 };
 
 struct process_spawn_graph_identity {
@@ -896,6 +897,9 @@ static int process_spawn_graph_capture(
         p->refs = process->object.refcount;
         p->root = (uint64_t)(uintptr_t)process->address_space.root;
         p->owned_pages = process->address_space.owned_pages;
+        const uint8_t *process_bytes = (const uint8_t *)process;
+        for (uint32_t byte = 0u; byte < sizeof(*process); ++byte)
+            p->bytes[byte] = process_bytes[byte];
 
         struct process_spawn_graph_identity *id =
             &snapshot->identities[snapshot->identity_count++];
@@ -997,6 +1001,10 @@ static int process_spawn_graph_matches(
             a->refs != b->refs || a->root != b->root ||
             a->owned_pages != b->owned_pages)
             return 0;
+        for (uint32_t byte = 0u;
+             byte < sizeof(struct pros_process); ++byte)
+            if (a->bytes[byte] != b->bytes[byte])
+                return 0;
     }
     for (uint32_t i = 0u; i < before->identity_count; ++i) {
         const struct process_spawn_graph_identity *a = &before->identities[i];
