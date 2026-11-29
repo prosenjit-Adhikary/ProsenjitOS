@@ -3015,10 +3015,30 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         init_thread.interrupt_frame->user_ss != 0x23 ||
         ipc_wait_test.waiter_count != 1 ||
         ipc_wait_test.waiters[0] != &init_thread ||
-        ipc_channel_count(&ipc_wait_test) != 1 ||
-        thread_schedule() != 0 ||
+        ipc_channel_count(&ipc_wait_test) != 1) {
+        serial_write("ProsenjitOS: ERROR IPC early-wakeup scheduler retry regression failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    /*
+     * Complete the return handoff through a second synthetic interrupt frame.
+     * Calling the cooperative scheduler here would actually switch the CPU
+     * onto scheduler_test_worker_entry(), an intentionally non-returning worker,
+     * while kernel_main is still executing on the bootstrap stack. Keep this
+     * regression at the interrupt-frame selection boundary instead.
+     */
+    scheduler_worker_frame->rip =
+        (uint64_t)(uintptr_t)scheduler_test_worker_entry;
+    scheduler_worker_frame->cs = 0x08;
+    scheduler_worker_frame->rflags = 0x202;
+    struct pros_interrupt_frame *retry_return_frame =
+        thread_schedule_interrupt(scheduler_worker_frame,
+                                  PROS_INTERRUPT_FRAME_KERNEL);
+    if (!retry_return_frame ||
+        retry_return_frame != &init_thread.user_interrupt_frame_storage ||
         thread_current() != &init_thread ||
-        thread_state(&init_thread) != PROS_THREAD_RUNNING) {
+        thread_state(&init_thread) != PROS_THREAD_RUNNING ||
+        thread_state(&worker_thread) != PROS_THREAD_READY) {
         serial_write("ProsenjitOS: ERROR IPC early-wakeup scheduler retry regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
