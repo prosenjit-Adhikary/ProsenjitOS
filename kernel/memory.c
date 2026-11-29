@@ -711,6 +711,7 @@ static int physical_page_free_mixed_bitmaps_preflight_unlocked(
         while (table_bits) {
             uint64_t bit = bitmap_ctz64(table_bits);
             uint64_t page = (word << 6) + bit;
+            uint64_t mask = 1ULL << bit;
             if (page >= MAX_PAGES || ++table_count > MAX_PAGES ||
                 !managed_test(page) || bitmap_test(page) ||
                 !page_table_test(page) ||
