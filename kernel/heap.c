@@ -659,18 +659,44 @@ int heap_selftest(void) {
         return -4;
 
     /*
-     * The blocks above were allocated in separate page-growth epochs. Once
-     * all are free, coalescing must absorb the page-alignment gaps so a request
-     * larger than the old header+payload-only sum can reuse the merged span
-     * without advancing the heap frontier or mapping another page.
+     * Consume the initial free extent, then allocate two small blocks in
+     * separate growth epochs and a later live guard block. Freeing the first
+     * two leaves a non-tail free run separated by page-alignment slack; a
+     * 512-byte request must reuse the full merged span without growing.
      */
+    uint64_t anchor_size =
+        heap_end - PROSENJIT_HEAP_BASE - sizeof(struct heap_block);
+    void *coalesce_anchor = kmalloc(anchor_size);
+    void *gap_a = kmalloc(17u);
+    void *gap_b = kmalloc(64u);
+    void *coalesce_guard = kmalloc(8192u);
+    if (!coalesce_anchor || !gap_a || !gap_b || !coalesce_guard)
+        return -30;
+    kfree(gap_a);
+    kfree(gap_b);
     uint64_t coalesced_heap_end = heap_end;
     void *coalesced_reuse = kmalloc(512u);
     if (!coalesced_reuse || heap_end != coalesced_heap_end)
-        return -30;
-    kfree(coalesced_reuse);
-    if (heap_used != before)
         return -31;
+    kfree(coalesced_reuse);
+    kfree(coalesce_guard);
+    kfree(coalesce_anchor);
+    if (heap_used != before)
+        return -32;
+
+    /*
+     * The final free block must absorb the page-aligned tail slack as well.
+     * Request the entire committed extent and prove no new page is mapped.
+     */
+    uint64_t tail_heap_end = heap_end;
+    uint64_t tail_reuse_size =
+        heap_end - PROSENJIT_HEAP_BASE - sizeof(struct heap_block);
+    void *tail_reuse = kmalloc(tail_reuse_size);
+    if (!tail_reuse || heap_end != tail_heap_end)
+        return -33;
+    kfree(tail_reuse);
+    if (heap_used != before)
+        return -34;
 
     void *c = kmalloc(80);
     if (!c || heap_used == before)
