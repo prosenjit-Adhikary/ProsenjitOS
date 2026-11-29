@@ -4,10 +4,10 @@ Updated: 2026-11-29 (latest source-audit checkpoint)
 
 ## Verified GitHub state
 - Repository: `prosenjit-Adhikary/ProsenjitOS`; official `main`: `495291ecf1f2eda34d507e1c8ed09af641e9bb86`.
-- PR #642: `phase1/transactional-wait-reap-20261114`, latest source commit `de8a665e168a821ff5addcc7e79f89253a4f5230`, open/draft/unmerged, 67 files. Current PR patch still modifies `.github/workflows/build.yml` (GDB installation/check plus crash-record two-boot test steps); prior worklog text claiming both workflow files were restored byte-for-byte is stale for this current head. This workflow scope is separately reviewed and no workflow was run.
+- PR #642: `phase1/transactional-wait-reap-20261114`, latest source commit `bf57efde37dcbd665da3404e12e89677e4462acf`, open/draft/unmerged, 67 files. Current PR patch still modifies `.github/workflows/build.yml` (GDB installation/check plus crash-record two-boot test steps); prior worklog text claiming both workflow files were restored byte-for-byte is stale for this current head. This workflow scope is separately reviewed and no workflow was run.
 - PR #648: `phase1/boot-protocol-parser-tests-20261117`, head `477fda0648de2ac1eb4df3546435e672aae84d4b`, open/draft/unmerged, 14 changed files.
 - PR #652 tracking branch: `phase1/tracking-audit-20261128`; this checkpoint is being added to that branch.
-- No tests/workflows executed in this continuation. Runtime verification for the new PMM fix: **PENDING**.
+- Exact-head Build run `46217033252` on prior PR #642 head `de8a665e...` failed during the PMM host compile because the new table-bit validation used an undeclared `mask`; the exact Security run `46217033212` passed. Fixed the compile error in `bf57efde37dcbd665da3404e12e89677e4462acf`. No new check run has appeared for this fix yet; verification remains **PENDING**.
 
 ## Evidence and findings
 - PR #642 process source contains aggregate preflight for both unpublished and registered spawn rollback: process registry/identity, self-reference count, handle table, address-space teardown, cross-subsystem stack/address-space disjointness, thread registry and run-queue membership are checked before destructive cleanup.
@@ -26,7 +26,7 @@ Updated: 2026-11-29 (latest source-audit checkpoint)
 | Area | Source status | Regression status | Runtime |
 |---|---|---|---|
 | Native spawn / wait-reap lifecycle | Aggregate preflight and rollback paths source-reviewed in slices | Broad rejection/retry coverage exists; complete graph snapshots remain open | PENDING |
-| PMM/VMM/heap | PMM page-type conflict fixed in PR #642; address-space and heap rollback source-reviewed in slices | New corruption regression added; not executed; other acceptance gaps remain | PENDING |
+| PMM/VMM/heap | PMM page-type conflict fixed in PR #642; address-space and heap rollback source-reviewed in slices | New corruption regression added; prior exact-head build exposed a compile error, now fixed at `bf57efde...`; rerun pending | PENDING |
 | ProsenjitFS recovery | Canonical contract and documented operation matrices reviewed | Exact duplicate-target journal zero-mutation fixture exists; full source/matrix cross-check remains open | PENDING |
 | Boot Protocol PR #648 | Canonical ABI reuse and direct consumers source-reviewed | Host tests not executed | PENDING |
 | PR #642 67-file semantic review | Partial only; selected hunk paths recorded in worklog | Incomplete | PENDING |
