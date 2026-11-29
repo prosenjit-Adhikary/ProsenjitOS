@@ -2434,6 +2434,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
+    serial_write("ProsenjitOS: thread registry and saved-frame provenance self-test passed\\n");
+
     /* Corrupt queue endpoints must reject the real wait path before teardown. */
     waited_exit = 0x61616161;
     if (thread_runq_corruption_wait_selftest(&init_process,
