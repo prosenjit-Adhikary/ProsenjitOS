@@ -789,7 +789,8 @@ static int physical_page_is_user_mappable_unlocked(uint64_t physical_address) {
     if ((physical_address & (PROSENJIT_PAGE_SIZE - 1ULL)) != 0)
         return 0;
     uint64_t page = physical_address / PROSENJIT_PAGE_SIZE;
-    if (page >= MAX_PAGES || !managed_test(page) || bitmap_test(page))
+    if (page >= MAX_PAGES || !managed_test(page) || bitmap_test(page) ||
+        page_table_test(page))
         return 0;
     return (user_bitmap[page >> 6] & (1ULL << (page & 63ULL))) != 0;
 }
@@ -1013,6 +1014,7 @@ int physical_memory_selftest(void) {
         conflict_table_bits[page >> 6] |= mask;
 
         int rejected = !physical_page_is_page_table(conflict_table) &&
+            !physical_page_is_user_mappable(conflict_table) &&
             physical_page_free_table(conflict_table) != 0 &&
             physical_page_free_mixed_preflight(0, 0u,
                                                &conflict_table, 1u) != 0 &&
