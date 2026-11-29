@@ -1383,8 +1383,13 @@ static int thread_spawn_rollback_snapshot_capture(
     snapshot->quarantined_slots = thread_stack_quarantined_slots[0];
     snapshot->count = 0u;
 
-    for (uint32_t slot = 0u; slot < PROS_THREAD_STACK_SLOT_COUNT; ++slot)
+    for (uint32_t slot = 0u; slot < PROS_THREAD_STACK_SLOT_COUNT; ++slot) {
         snapshot->identity_slots[slot] = thread_registry_slots[slot];
+        for (uint32_t page = 0u; page < 6u; ++page) {
+            snapshot->arena_physical[slot][page] = 0u;
+            snapshot->arena_flags[slot][page] = 0u;
+        }
+    }
 
     uint64_t seen_slots = 0u;
     for (struct pros_thread *thread = thread_registry; thread;
