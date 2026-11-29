@@ -839,8 +839,13 @@ static uint32_t thread_ineligible_state(struct pros_thread *thread) {
         return PROS_THREAD_DEAD;
     uint32_t state = process_state(process);
     if (process->quarantined) {
-        /* The scheduler is parking a runnable thread, not an application wait. */
-        thread->quarantine_parked = 1u;
+        /*
+         * A thread retaining wait_channel is an IPC receiver whose syscall
+         * continuation is already published or still blocked. Preserve that
+         * channel ownership marker; only ordinary runnable threads use the
+         * quarantine_parked restoration marker.
+         */
+        thread->quarantine_parked = thread->wait_channel ? 0u : 1u;
         return PROS_THREAD_BLOCKED;
     }
     return state == PROS_PROCESS_BLOCKED
@@ -2804,7 +2809,6 @@ int thread_process_unquarantine(struct pros_process *process) {
             continue;
         if (it->owner_kind != PROS_THREAD_OWNER_PROCESS ||
             it->state != PROS_THREAD_BLOCKED ||
-            it->blocked_syscall == 0u ||
             it->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
             !thread_interrupt_frame_valid(
                 it->interrupt_frame, PROS_INTERRUPT_FRAME_USER) ||
