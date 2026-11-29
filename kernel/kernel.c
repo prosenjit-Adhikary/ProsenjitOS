@@ -1437,11 +1437,15 @@ void user_mode_test_complete(void) {
     fault_ph->filesz = sizeof(fault_code);
     fault_ph->memsz = PROSENJIT_PAGE_SIZE;
 
-    if (process_spawn(&init_process, &boot_fault_child, &boot_fault_thread,
+    int fault_spawn_rc =
+        process_spawn(&init_process, &boot_fault_child, &boot_fault_thread,
                       0xB004u, 0xB004u, PROS_SECURITY_LIMITED,
                       boot_user_elf, boot_elf_image_size,
-                      boot_elf_argv, 2u, boot_elf_envp, 1u) != 0) {
-        serial_write("ProsenjitOS: ERROR spawning deliberate CPL3 fault process failed\n");
+                      boot_elf_argv, 2u, boot_elf_envp, 1u);
+    if (fault_spawn_rc != 0) {
+        serial_write("ProsenjitOS: ERROR spawning deliberate CPL3 fault process rc=");
+        serial_hex64((uint64_t)(int64_t)fault_spawn_rc);
+        serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (thread_init_kernel(&boot_fault_observer_thread, 0xB005u,
