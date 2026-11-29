@@ -433,19 +433,21 @@ int security_quarantine_selftest(void) {
         process.quarantined ||
         ipc_channel_send(&ipc_channel, "first", 5u) != PROSENJIT_IPC_OK ||
         ipc_waiter.state != PROS_THREAD_READY ||
-        ipc_waiter.wait_channel != 0 ||
+        ipc_waiter.wait_channel != &ipc_channel ||
         other_ipc_waiter.state != PROS_THREAD_BLOCKED ||
         other_ipc_waiter.wait_channel != &ipc_channel ||
-        ipc_channel.waiter_count != 1u ||
+        ipc_channel.waiter_count != 2u ||
         ipc_channel.waiters[0] != &other_ipc_waiter ||
+        ipc_channel.waiters[1] != &ipc_waiter ||
         ipc_channel_send(&ipc_channel, "second", 6u) != PROSENJIT_IPC_OK ||
         other_ipc_waiter.state != PROS_THREAD_BLOCKED ||
         ipc_channel.count != 2u ||
         security_clear_quarantine(&other_process) != 0 ||
         other_process.quarantined ||
         other_ipc_waiter.state != PROS_THREAD_READY ||
-        other_ipc_waiter.wait_channel != 0 ||
-        ipc_channel.waiter_count != 0u ||
+        other_ipc_waiter.wait_channel != &ipc_channel ||
+        ipc_waiter.state != PROS_THREAD_READY ||
+        ipc_channel.waiter_count != 2u ||
         ipc_channel.count != 2u) {
         rc = -23;
         goto out;
