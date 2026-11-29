@@ -1454,13 +1454,29 @@ void user_mode_test_complete(void) {
         serial_write("ProsenjitOS: ERROR creating CPL3 fault observer thread failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    if (thread_schedule() != 0 || thread_current() != &boot_fault_thread ||
-        process_current() != &boot_fault_child) {
+    /*
+     * The exiting user process leaves no current thread. Select the next
+     * process through the interrupt-frame scheduler, not the cooperative
+     * kernel-stack scheduler (which deliberately refuses CPL3 continuations).
+     * With no predecessor, this synthetic CPL0 frame is only an idle-origin
+     * token; it is never saved or resumed.
+     */
+    static struct pros_interrupt_frame fault_scheduler_idle_frame;
+    fault_scheduler_idle_frame.cs = 0x08u;
+    fault_scheduler_idle_frame.rflags = 0x202u;
+    struct pros_interrupt_frame *fault_first_frame =
+        thread_schedule_interrupt(&fault_scheduler_idle_frame,
+                                  PROS_INTERRUPT_FRAME_KERNEL);
+    if (!fault_first_frame ||
+        fault_first_frame != &boot_fault_thread.user_interrupt_frame_storage ||
+        thread_current() != &boot_fault_thread ||
+        process_current() != &boot_fault_child ||
+        thread_state(&boot_fault_thread) != PROS_THREAD_RUNNING) {
         serial_write("ProsenjitOS: ERROR scheduling deliberate CPL3 fault process failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: entering deliberate CPL3 page-fault process\n");
-    thread_enter_interrupt_frame(boot_fault_thread.interrupt_frame);
+    thread_enter_interrupt_frame(fault_first_frame);
     serial_write("ProsenjitOS: ERROR faulting CPL3 process unexpectedly returned\n");
     for (;;) __asm__ volatile ("cli; hlt");
 }
