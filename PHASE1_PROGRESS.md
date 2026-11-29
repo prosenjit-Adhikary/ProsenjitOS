@@ -4,10 +4,10 @@ Updated: 2026-11-29
 
 ## Verified GitHub state
 - Repository: `prosenjit-Adhikary/ProsenjitOS`; official `main`: `495291ecf1f2eda34d507e1c8ed09af641e9bb86`.
-- PR #642: `phase1/transactional-wait-reap-20261114`, head `c9e0635b9b64bc7cf4761b3674c056b9f6a1d769`, open/draft/unmerged, 64 files.
+- PR #642: `phase1/transactional-wait-reap-20261114`, latest source commit `f9d878a480d4c2160711c4396520eb77f57a9403`, open/draft/unmerged, 64 files.
 - PR #648: `phase1/boot-protocol-parser-tests-20261117`, head `971e3ddbabffe335272814954c7871eefbbf3f1b`, open/draft/unmerged.
 - PR #652 tracking branch: `phase1/tracking-audit-20261128`; this checkpoint is being added to that branch.
-- No tests/workflows executed in this continuation. Runtime verification: **PENDING**.
+- No tests/workflows executed in this continuation. Runtime verification for the new PMM fix: **PENDING**.
 
 ## Evidence and findings
 - PR #642 process source contains aggregate preflight for both unpublished and registered spawn rollback: process registry/identity, self-reference count, handle table, address-space teardown, cross-subsystem stack/address-space disjointness, thread registry and run-queue membership are checked before destructive cleanup.
@@ -16,13 +16,14 @@ Updated: 2026-11-29
 - PR #642 source includes bounded thread-registry validation (64-slot bound), duplicate/cycle rejection, stack-slot identity checks, and cross-thread physical stack-page alias rejection. Source presence is not execution evidence.
 - Canonical `docs/FILESYSTEM.md` on main documents operation-specific transaction flush-barrier and accepted-then-EIO recovery matrices for metadata, create/mkdir, unlink, append, truncate, rename/rmdir, preallocation, multi-block writes, journal replay and unmount. These are documented source/test contracts; this continuation did not execute them or prove physical-media durability.
 - PR #648 canonical Boot Protocol ABI reuse and parser consumer/include paths were previously source-reviewed; host tests remain unexecuted.
-- No new production defect was confirmed in the lifecycle rollback source slice reviewed during this continuation.
+- **Confirmed PMM type-integrity defect fixed in PR #642:** page-table allocator metadata could overlap the user-mappable bitmap; the public type query and direct/mixed table-free preflights did not consistently reject the conflict. `kernel/memory.c` now makes the classifications mutually exclusive and rejects conflicting table pages in direct free, array mixed-free and bitmap mixed-free paths. A self-test injects the conflicting bit and checks all release APIs reject without changing allocation/free-count state, then restores the fixture and frees the page. Source-reviewed; not executed.
+- Additional source audit of PMM mixed release, address-space teardown preflight, heap-chain validation and transactional heap growth found the expected all-or-nothing preflight/rollback structure; no second confirmed defect in those reviewed paths.
 
 ## Requirement status
 | Area | Source status | Regression status | Runtime |
 |---|---|---|---|
 | Native spawn / wait-reap lifecycle | Aggregate preflight and rollback paths source-reviewed in slices | Broad rejection/retry coverage exists; complete graph snapshots remain open | PENDING |
-| PMM/VMM/heap | Source review exists; acceptance matrix not fully closed | Remaining gaps require source cross-check | PENDING |
+| PMM/VMM/heap | PMM page-type conflict fixed in PR #642; address-space and heap rollback source-reviewed in slices | New corruption regression added; not executed; other acceptance gaps remain | PENDING |
 | ProsenjitFS recovery | Canonical contract and documented operation matrices reviewed | Exact duplicate-target journal zero-mutation fixture exists; full source/matrix cross-check remains open | PENDING |
 | Boot Protocol PR #648 | Canonical ABI reuse and direct consumers source-reviewed | Host tests not executed | PENDING |
 | PR #642 64-file semantic review | Partial only; selected hunk paths recorded in worklog | Incomplete | PENDING |
