@@ -319,7 +319,7 @@ int partition_read_gpt(struct pros_block_device *device,
     }
     if ((crc_state ^ 0xFFFFFFFFu) != expected_entries_crc)
         return PROS_PARTITION_EINVAL;
-    for (uint32_t i = 0; i < entry_count && found < capacity; ++i) {
+    for (uint32_t i = 0; i < entry_count; ++i) {
         uint64_t byte_offset = (uint64_t)i * entry_size;
         uint64_t lba;
         uint32_t offset = (uint32_t)(byte_offset % device->sector_size);
@@ -867,6 +867,43 @@ int partition_selftest(void)
         partitions[0].sector_count != 1u ||
         partitions[0].type_guid[0] != 0x11u)
         return -41;
+
+    /*
+     * A valid GPT with more used entries than caller capacity must fail
+     * closed rather than silently returning a truncated partition list.
+     */
+    {
+        uint8_t saved_array_sector[512];
+        for (uint32_t i = 0u; i < sizeof(saved_array_sector); ++i) {
+            saved_array_sector[i] = partition_test_media[2u * 512u + i];
+            partition_test_media[2u * 512u + i] = 0u;
+        }
+        partition_test_media[2u * 512u] = 0x22u;
+        partition_test_media[2u * 512u + 32u] = 4u;
+        partition_test_media[2u * 512u + 40u] = 4u;
+        partition_test_media[2u * 512u + 256u] = 0x33u;
+        partition_test_media[2u * 512u + 288u] = 6u;
+        partition_test_media[2u * 512u + 296u] = 6u;
+        put_le32(partition_test_media + 512u + 40u, 3u);
+        put_le32(partition_test_media + 512u + 48u, 6u);
+        put_le32(partition_test_media + 512u + 80u, 2u);
+        put_le32(partition_test_media + 512u + 84u, 256u);
+        partition_test_gpt_update_crcs(partition_test_media, 2u, 256u);
+        count = 0xA5A5A5A5u;
+        if (partition_read_gpt(&gpt_parent, partitions, 1u, &count) !=
+                PROS_PARTITION_EINVAL || count != 0u ||
+            partitions[0].table_type != PROS_PARTITION_NONE ||
+            partitions[0].first_lba != 0u ||
+            partitions[0].sector_count != 0u)
+            return -53;
+        for (uint32_t i = 0u; i < sizeof(saved_array_sector); ++i)
+            partition_test_media[2u * 512u + i] = saved_array_sector[i];
+        put_le32(partition_test_media + 512u + 40u, 6u);
+        put_le32(partition_test_media + 512u + 48u, 6u);
+        put_le32(partition_test_media + 512u + 80u, 2u);
+        put_le32(partition_test_media + 512u + 84u, 1024u);
+        partition_test_gpt_update_crcs(partition_test_media, 2u, 1024u);
+    }
 
     /* A checksum-valid GPT header with a nil disk GUID is invalid. */
     partition_test_media[512u + 56u] = 0u;
