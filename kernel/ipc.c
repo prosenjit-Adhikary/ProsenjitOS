@@ -209,6 +209,10 @@ int ipc_channel_receive(struct pros_ipc_channel *channel,
         return PROSENJIT_IPC_EINVAL;
     }
     if (channel->receive_reserved) {
+        if (ipc_channel_detach_current_waiter_locked(channel) != 0) {
+            ipc_unlock(channel, irq_flags);
+            return PROSENJIT_IPC_EINVAL;
+        }
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EBUSY;
     }
