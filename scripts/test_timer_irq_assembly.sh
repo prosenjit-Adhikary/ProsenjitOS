@@ -263,6 +263,14 @@ grep -Fq 'ipc_channel_receive_cancel(' "$INTENT_C" || {
     echo "quarantine IPC regression does not verify wakeup after reservation cancellation" >&2
     exit 1
 }
+reserve_line="$(grep -nF 'ipc_channel_receive_reserve(' "$INTENT_C" | head -n1 | cut -d: -f1)"
+second_send_line="$(grep -nF 'ipc_channel_send(&ipc_channel, "second"' "$INTENT_C" | head -n1 | cut -d: -f1)"
+cancel_line="$(grep -nF 'ipc_channel_receive_cancel(' "$INTENT_C" | head -n1 | cut -d: -f1)"
+[[ -n "$reserve_line" && -n "$second_send_line" && -n "$cancel_line" ]] &&
+    (( reserve_line < second_send_line && second_send_line < cancel_line )) || {
+    echo "quarantine IPC regression does not send behind an outstanding receive reservation" >&2
+    exit 1
+}
 grep -Fq 'ipc_waiter.interrupt_frame->rax != 0x5158u' "$INTENT_C" || {
     echo "quarantine IPC regression does not verify restored CPL3 syscall result" >&2
     exit 1

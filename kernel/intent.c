@@ -434,8 +434,7 @@ int security_quarantine_selftest(void) {
         security_quarantine(&process) != 0 ||
         security_quarantine(&other_process) != 0 ||
         ipc_channel_send(&ipc_channel, "first", 5u) != PROSENJIT_IPC_OK ||
-        ipc_channel_send(&ipc_channel, "second", 6u) != PROSENJIT_IPC_OK ||
-        ipc_channel.count != 2u ||
+        ipc_channel.count != 1u ||
         ipc_channel_receive_reserve(
             &ipc_channel, reserved_payload, sizeof(reserved_payload),
             &reserved_length, &reservation_token) != PROSENJIT_IPC_OK ||
@@ -443,7 +442,12 @@ int security_quarantine_selftest(void) {
         reserved_payload[0] != 'f' || reserved_payload[1] != 'i' ||
         reserved_payload[2] != 'r' || reserved_payload[3] != 's' ||
         reserved_payload[4] != 't' ||
-        !ipc_channel.receive_reserved || ipc_channel.count != 2u) {
+        !ipc_channel.receive_reserved || ipc_channel.count != 1u ||
+        /* A second send during the reservation must queue but not wake. */
+        ipc_channel_send(&ipc_channel, "second", 6u) != PROSENJIT_IPC_OK ||
+        ipc_channel.count != 2u ||
+        ipc_waiter.state != PROS_THREAD_BLOCKED ||
+        other_ipc_waiter.state != PROS_THREAD_BLOCKED) {
         rc = -23;
         goto out;
     }

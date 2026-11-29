@@ -197,9 +197,9 @@ the marker when the retry completes; it does not consume or reserve the
 message merely by waking the thread.
 
 The quarantine regression uses two processes waiting on one channel, with the
-other process's waiter at the head. It queues two messages while both waiters
-are quarantined, reserves the head message, and restores the later waiter's
-process. The waiter must remain BLOCKED while the receive reservation is held.
+other process's waiter at the head. It queues the first message while both waiters are quarantined, reserves the
+head message, then queues a second message while that reservation is outstanding
+before restoring the later waiter's process. The waiter must remain BLOCKED while the receive reservation is held.
 Cancelling that reservation leaves both messages queued and retries wake-one:
 the quarantined head is skipped and the now-eligible later waiter is woken.
 Restoring the head waiter's process then wakes that waiter for the second
