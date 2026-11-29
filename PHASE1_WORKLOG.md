@@ -164,3 +164,8 @@ Chronological entries. No CI/CL is run by this agent under the current directive
 ### PMM fixture cleanup follow-up — 2026-11-29
 
 The injected page-type-conflict self-test now restores the corrupted bitmap and attempts to release the allocated test page before evaluating the overall fixture result, so even an expected-test failure does not intentionally leak the fixture allocation. Follow-up source commit: `de8a665e168a821ff5addcc7e79f89253a4f5230`. Still source-only; no test or workflow was run.
+
+
+### Changed-file inventory reconciliation — 2026-11-29
+
+A fresh GitHub paginated PR file listing reports **67 changed paths** for PR #642, not 64 as stated in earlier checkpoint summaries. Treat 67 as the current authoritative inventory count; prior “64-file” references are historical/stale and are superseded. The latest PMM implementation commit on the PR branch is `de8a665e168a821ff5addcc7e79f89253a4f5230`. The new PMM change modifies the existing `kernel/memory.c` path; it does not add a new path. Continue the semantic audit against the full 67-path inventory.
