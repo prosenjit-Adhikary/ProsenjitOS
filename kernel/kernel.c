@@ -3316,12 +3316,15 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
 
-        serial_write("ProsenjitOS: scheduler rollback diag 9 final thread_schedule begin\n");
-        stage_rc = thread_schedule();
-        serial_write("ProsenjitOS: scheduler rollback diag 9 final thread_schedule rc=");
-        serial_hex64((uint64_t)(int64_t)stage_rc);
+        serial_write("ProsenjitOS: scheduler rollback diag 9 final interrupt handoff begin\n");
+        struct pros_interrupt_frame *final_switch =
+            thread_schedule_interrupt(scheduler_worker_frame,
+                                      PROS_INTERRUPT_FRAME_KERNEL);
+        serial_write("ProsenjitOS: scheduler rollback diag 9 final interrupt handoff frame=");
+        serial_hex64((uint64_t)(uintptr_t)final_switch);
         serial_write("\n");
-        if (stage_rc != 0 || thread_current() != &init_thread ||
+        if (final_switch != scheduler_init_frame ||
+            thread_current() != &init_thread ||
             thread_state(&init_thread) != PROS_THREAD_RUNNING ||
             cpu_get_kernel_stack() !=
                 (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
