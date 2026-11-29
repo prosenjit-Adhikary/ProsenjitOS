@@ -125,4 +125,7 @@ for marker in \
     }
 done
 
+grep -Fq '((uintptr_t)init_thread.kernel_stack_base + 256u)' "$KERNEL_C"
+grep -Fq '((uintptr_t)worker_thread.kernel_stack_base + 512u)' "$KERNEL_C"
+
 echo "ProsenjitOS: scheduler and interrupt-frame cross-file lifecycle invariants passed"
