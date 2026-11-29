@@ -44,7 +44,7 @@ static void make_valid(void)
 
 int main(void)
 {
-    struct pros_boot_v1_view view;
+    struct pros_boot_v1_validation_view view;
     memset(&view, 0xA5, sizeof(view));
     if (pros_boot_v1_validate(NULL, 0u, UINT64_C(0x200000),
             UINT64_C(0x100000), UINT64_C(0x110000),
