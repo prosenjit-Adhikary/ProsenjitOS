@@ -25,6 +25,8 @@ int pros_security_quarantine_add(
     const struct pros_file_admission_record *record,
     uint64_t timestamp,
     uint64_t *entry_id) {
+    if (entry_id)
+        *entry_id = 0u;
     if (!record || record->security.action != PROS_FILE_QUARANTINE ||
         owner_pid == 0)
         return -1;
@@ -120,9 +122,12 @@ int pros_security_quarantine_selftest(void) {
         }
     };
     struct pros_quarantine_entry copy;
-    uint64_t id = 0;
+    uint64_t id = UINT64_C(0xA55AA55AA55AA55A);
 
     (void)digest;
+    if (pros_security_quarantine_add(0u, &record, 1u, &id) != -1 ||
+        id != 0u)
+        return -13;
     if (pros_security_quarantine_add(1, &record, 1, &id) != 0 || id == 0)
         return -1;
     if (pros_security_quarantine_get(id, &copy) != 0 ||
@@ -148,7 +153,9 @@ int pros_security_quarantine_selftest(void) {
     if (pros_security_quarantine_count() !=
         PROS_SECURITY_QUARANTINE_MAX)
         return -3;
-    if (pros_security_quarantine_add(0x2000u, &record, 99u, &id) != -2)
+    id = UINT64_C(0x1122334455667788);
+    if (pros_security_quarantine_add(0x2000u, &record, 99u, &id) != -2 ||
+        id != 0u)
         return -4;
     if (pros_security_quarantine_release(ids[0]) != 0)
         return -5;
