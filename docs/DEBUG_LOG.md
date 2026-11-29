@@ -1,3 +1,14 @@
+## 2026-11-29 — Phase 1 native launch source confirmation
+
+- Inspected current-main `kernel/process.c`, `kernel/thread.c`, `kernel/include/thread.h`, `kernel/kernel.c`, `boot/entry.asm`, and `include/abi/syscall.h`.
+- Confirmed `process_create()` publishes a READY process and registers it, but does not construct a thread or load an executable.
+- Confirmed the current CPL3 test is a boot handoff: `kernel/kernel.c` synthesizes an ELF image from kernel `.user_text`, loads it into the existing `init_process`, validates mappings/stack, switches the address space, and directly calls `enter_user_mode()`. It does not launch a newly constructed process through the scheduler.
+- Confirmed the scheduler has a 20-qword CPL3 interrupt-frame ABI and per-thread frame storage, but the source does not join those primitives into a complete ELF -> process/thread -> initial CPL3 frame -> final publish/enqueue spawn transaction.
+- Confirmed the public syscall ABI remains IDs 1–7 and has no spawn/exec operation.
+- Rechecked wait/reap: `process_wait()` invokes `thread_process_reapable()` before resource destruction, while `thread_reap_process()` later adds stack/TSS/current-RSP checks. This remains a source-level ordering hazard; no runtime failure was reproduced.
+- Updated `docs/FOUNDATION-AUDIT.md` with exact source locations and the Phase 1 exit-gate conclusion.
+- No kernel code or tests changed. No build, host test, QEMU, fault-injection or hardware test was run.
+
 ## 2026-11-29 — Authoritative Phase 1/2 sequencing clarification
 
 - Rechecked the phase definitions in the master compatibility specification. Phase 1 is the native spawn/process-execution transaction and its CPL3 launch, rollback, wait/reap and exact-head verification exit gate; Phase 2 is typed native object lifetime plus distinct Windows HANDLE and Linux FD adapters.
