@@ -82,6 +82,8 @@ SECTIONS
            "panic frame storage must remain inside kernel BSS")
     ASSERT((__kernel_bss_end & 3) == 0,
            "kernel BSS extent must be dword-aligned for native startup clear")
+    ASSERT(__kernel_end <= 0x40000000,
+           "kernel image and BSS must fit the 1-GiB bootstrap identity map")
 
     /DISCARD/ :
     {

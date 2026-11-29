@@ -267,8 +267,8 @@ if (( NATIVE_KERNEL_START != 0x100000 ||
       NATIVE_KERNEL_BSS_START < NATIVE_KERNEL_START ||
       NATIVE_KERNEL_BSS_END < NATIVE_KERNEL_BSS_START ||
       NATIVE_KERNEL_MEMORY_END < NATIVE_KERNEL_BSS_END ||
-      NATIVE_KERNEL_MEMORY_END > 0xFFFFFFFF )); then
-    echo "Native kernel linker memory extent is invalid or outside the 32-bit loader window" >&2
+      NATIVE_KERNEL_MEMORY_END > 0x40000000 )); then
+    echo "Native kernel linker memory extent is invalid or outside the 1-GiB bootstrap identity map" >&2
     exit 1
 fi
 NATIVE_KERNEL_ENTRY_OFFSET=$((16#$KERNEL_ENTRY_HEX - 0x100000))
