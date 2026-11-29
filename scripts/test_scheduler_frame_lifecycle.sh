@@ -57,6 +57,8 @@ awk '
 
 # Spawn publication must follow ELF admission and complete thread/frame setup.
 spawn_body="$(sed -n '/^static int process_spawn_internal(/,/^int process_spawn(/p' "$PROCESS_C")"
+grep -Fq 'uint64_t irq_flags = process_irq_save();' <<<"$spawn_body"
+grep -Fq 'process_irq_restore(irq_flags);' <<<"$spawn_body"
 awk '
     /pros_elf_load_with_args\(/ { elf = NR }
     /thread_init_user\(/ { user_thread = NR }
@@ -96,6 +98,10 @@ grep -Fq 'thread_make_ist_kernel_frame(next, 0)' "$THREAD_C"
 grep -Fq 'frame->user_rsp = resume_rsp;' "$THREAD_C"
 grep -Fq 'frame->user_ss = resume_ss;' "$THREAD_C"
 grep -Fq 'thread_capture_interrupt_frame(' "$THREAD_C"
+grep -Fq 'thread_interrupt_frame_valid(current_frame, effective_frame_kind)' "$THREAD_C"
+grep -Fq 'thread_interrupt_frame_valid(next->interrupt_frame, next->interrupt_frame_kind)' "$THREAD_C"
+grep -Fq 'thread_activate_kernel_stack(next)' "$THREAD_C"
+grep -Fq 'thread_restore_kernel_stack(prev)' "$THREAD_C"
 
 # These runtime markers are emitted only after the corresponding QEMU tests pass.
 for marker in \
