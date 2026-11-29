@@ -118,3 +118,11 @@ Updated: 2026-11-29 (authoritative checkpoint)
 - Thread graph snapshot scans all 384 leaves across the 64-slot/1.5 MiB stack arena, records each PA/effective permission/PMM allocation bit, and records the exact shared kernel page-table path (kernel root pointer, PML4 entry, PDPT entry and PD entry) backing that arena. It also compares all registered thread descriptor bytes, identity slots, runqueue links/endpoints, TSS RSP0, and stack allocator/quarantine state.
 - Exact-head Security run 46222062162: SUCCESS. Exact-head Build/boot run 46222062142: IN PROGRESS at this checkpoint. Earlier Build run 46221920093 was cancelled when newer commits superseded it; it is not a failure result and does not verify the final head.
 - Current-head Build/QEMU remains required before treating these snapshot enhancements as runtime-verified. PR #642 stays draft/open/unmerged; Phase 1 exit gates remain open.
+
+
+## 2026-11-29 — exact-head Build/QEMU and Security PASS
+
+- Latest PR #642 head 07665d0d8309185d9990e0184a3ee95629a4d608 passed Build/boot run 46222062142 and Security architecture run 46222062162.
+- Build workflow completed warnings-as-errors kernel build, ProsenjitFS block-init diagnostics, exFAT formatter, ISO QEMU, Native BIOS QEMU, isolated production crash-record image, production crash-record write/flush and two-boot recovery, plus post-checkout.
+- This verifies the current process-descriptor and thread-arena snapshot implementation at the exact tested head. It does not by itself close Phase 1: wait/reap rejection tests still need the same aggregate graph snapshot assertions; full final exit-gate audit remains open.
+- PR #642 remains draft/open/unmerged. No Phase 2 start or merge.
