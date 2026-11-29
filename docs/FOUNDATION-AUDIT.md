@@ -1,5 +1,26 @@
 # Foundation Audit & Application Runtime Architecture
 
+## 2026-11-29 — Phase 1 native launch path: source-level confirmation
+
+**Audited main ref:** `495291ecf1f2eda34d507e1c8ed09af641e9bb86` (main remains the branch base for this audit branch).
+
+The source confirms that the current CPL3 proof is a boot-time test handoff, not a scheduler-created process launch:
+
+- `kernel/process.c:147-171`: `process_create()` calls `process_init()`, sets the child to READY, and registers it immediately. It does not create a thread, load an ELF image, construct a first-user interrupt frame, or defer visibility until a final launch commit.
+- `kernel/kernel.c:2128-2257`: the boot test synthesizes an ELF image from the kernel's `.user_text`, loads it into the already-created `init_process` address space with `pros_elf_load_with_args()`, validates the entry/stack mappings, switches to that process address space, then calls `enter_user_mode()` directly.
+- `boot/entry.asm:128-147`: `enter_user_mode` builds the privilege-return state and executes `iretq`; it is a direct boot handoff, not a scheduler-created thread's saved initial frame.
+- `kernel/thread.c:578+` and `kernel/include/thread.h:33-50, 58-63`: scheduler interrupt handling can preserve a CPL3 frame in per-thread storage, and the 20-qword frame ABI is statically asserted. This is useful infrastructure, but the audited code does not connect ELF load + new process/thread construction + initial CPL3 frame + final publication/enqueue into one spawn transaction.
+- `include/abi/syscall.h:14-22`: the public syscall set remains IDs 1–7 (version, test completion, handle close/duplicate, IPC send/receive and handle transfer); there is no spawn/exec syscall.
+
+**Phase 1 conclusion:** the kernel has a working boot-time CPL3/ELF test path and useful scheduler-frame primitives, but the master Phase 1 exit gate (scheduler-created user process enters CPL3, receives its defined initial stack/arguments, executes/exits, with rollback and wait/reap invariants) is not met by this source baseline. Do not start Phase 2 guest HANDLE/FD adapters on the assumption that Phase 1 is complete.
+
+**Wait/reap ordering recheck:** `kernel/process.c:203-218` checks `thread_process_reapable()`, then closes handles and destroys the address space, then marks DEAD and calls `process_unregister()`. The latter calls `thread_reap_process()` (`process.c:45-54`), whose additional read-only stack/TSS/current-RSP preflight is at `thread.c:402-425`. The earlier `thread_process_reapable()` check at `thread.c:341-351` checks dead state, wait-channel and queue membership, but not those stack/TSS/current-RSP constraints. This confirms the ordering gap documented in `docs/NATIVE-SPAWN-CONTRACT.md`; it is a source-level hazard, not a reproduced runtime failure.
+
+**No runtime claim:** this was a GitHub source audit only. No compiler, host test, QEMU launch, fault injection or hardware test was run.
+
+---
+
+
 ## 2026-11-29 — Phase 2 gate and exact-head evidence refresh
 
 **Authoritative phase:** `docs/COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md`, Phase 2 — Native object lifecycle and guest HANDLE/FD adapters. Its exit gate requires distinct Windows HANDLE and Linux FD namespaces, no native pointer/capability exposure, and passing type-confusion, stale-value, rights-escalation, cross-process, exhaustion, double-close and teardown tests.
