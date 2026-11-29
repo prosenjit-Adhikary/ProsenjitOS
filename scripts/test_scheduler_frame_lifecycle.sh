@@ -109,7 +109,7 @@ grep -Fq 'thread_restore_kernel_stack(prev)' "$THREAD_C"
 
 # These runtime markers are emitted only after the corresponding QEMU tests pass.
 for marker in \
-    'thread registry and saved-frame provenance self-test passed' \\
+    'thread registry and saved-frame provenance self-test passed' \
     'interrupt-frame scheduler save/restore test passed' \
     'TSS RSP0 follows interrupt-frame scheduler switches passed' \
     'TSS RSP0 rollback after failed CR3 switch passed' \
