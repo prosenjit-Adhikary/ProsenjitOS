@@ -26,21 +26,21 @@ Updated: 2026-11-29 (authoritative checkpoint)
 - Latest continuation re-read `kernel/thread.c` registry validation, run-queue validation, process-wide and per-thread spawn rollback preflights, unpublished-thread abort, aggregate process-thread reapability and batch stack teardown. The 64-slot bound, pointer identity, queue endpoint/link checks, per-stack mappings, global physical stack-page uniqueness, and preflight-before-release ordering are present in source. No new confirmed defect was established in this slice; this is source review only.
 - Rechecked `kernel/address_space.c` and `kernel/paging.c` self-tests: they already contain targeted no-mutation probes for invalid/cyclic/mismatched/duplicate owned-page metadata, shared page-table subtree aliases, invalid intermediate page-table ownership, active-CR3 rejection, effective permission aggregation, and wrong-expected-PA batch unmap. These are useful subsystem-specific checks, but they do not replace the still-missing single aggregate lifecycle snapshot across process/thread registries, run-queue links, address-space PTE graph, and owned-page records during each process rollback rejection.
 
-## Requirement status
-| Area | Source status | Regression status | Runtime |
+## Requirement status — authoritative current view
+| Area | Source status | Regression status | Runtime / gate |
 |---|---|---|---|
-| Native spawn / wait-reap lifecycle | Aggregate preflight and rollback paths source-reviewed in slices | Broad rejection/retry coverage exists; complete graph snapshots remain open | PENDING |
-| PMM/VMM/heap | PMM page-type conflict fixed in PR #642; address-space and heap rollback source-reviewed in slices | New corruption regression added; prior exact-head build exposed a compile error, now fixed at `bf57efde...`; rerun pending | PENDING |
-| ProsenjitFS recovery | Canonical contract and documented operation matrices reviewed | Exact duplicate-target journal zero-mutation fixture exists; full source/matrix cross-check remains open | PENDING |
-| Boot Protocol PR #648 | Canonical ABI reuse and direct consumers source-reviewed | Host tests not executed | PENDING |
-| PR #642 67-file semantic review | Partial only; selected hunk paths recorded in worklog | Incomplete | PENDING |
+| Native spawn / wait-reap lifecycle | Aggregate rollback and process wait/reap paths reviewed in source slices | Process + thread graph snapshots integrated for failpoints 6/8/9/7/10/11; existing retry tests retained | Exact-head Build/QEMU PASS; overall Phase 1 lifecycle gate PARTIAL |
+| PMM/VMM/heap | PMM mixed-bitmap type-conflict fix and transactional address-space/heap paths source-reviewed | PMM conflict selftest and lifecycle graph regression included | Exact-head warnings-as-errors Build PASS; remaining full matrix review pending |
+| ProsenjitFS recovery | Canonical `docs/FILESYSTEM.md` transaction/recovery contracts reviewed | Duplicate-target journal zero-mutation fixture exists; complete journal/torn-write/retry/remount matrix cross-check open | NOT VERIFIED as a complete recovery matrix |
+| Boot Protocol PR #648 | Canonical ABI reuse and parser consumer/include fixes source-reviewed | Host tests/build not executed on PR #648 head | PENDING |
+| PR #642 67-file semantic review | Selected source areas reviewed; full hunk-by-hunk audit incomplete | Current exact-head boot workflow passed; additional targeted coverage may remain | PENDING |
 
 ## Exact next actions
-1. Continue the remaining PR #642 semantic hunk review against official main, subsystem contracts and all direct consumers; record each path as reviewed or outstanding.
-2. Close lifecycle zero-mutation acceptance only after exact snapshots cover process/thread registry identities and links, queue topology, page-table entries, owned-page records, PMM ownership, handles/object refs, and retry after restored corruption.
-3. Continue the ProsenjitFS journal replay, torn-write, retry and remount source/test matrix; add tests only for source-confirmed omissions.
-4. Finish PR #648 integration/dependency review.
-5. Keep PRs #642/#648/#652 open and unmerged. Do not run CI/CL, Build/QEMU or Security workflows under the current project checkpoint. Runtime remains PENDING.
+1. Continue PR #642 semantic hunk review against official main, subsystem contracts and direct consumers; record reviewed/outstanding paths without assuming the passing boot workflow covers every changed hunk.
+2. Review process wait/reap and thread termination retry edges, including IPC waiter interactions, object-reference release and PMM ownership; add tests only for source-confirmed gaps.
+3. Continue ProsenjitFS journal replay, torn-write, retry and remount source/test matrix cross-check; keep filesystem recovery separate from crash-record recovery.
+4. Finish PR #648 integration/dependency review and arrange exact-head host/build validation before treating it as complete.
+5. Keep PRs #642/#648/#652 open and unmerged. Do not manually rerun workflows while the local runner policy says to avoid manual CI; inspect automatic exact-head checks when source commits trigger them.
 
 
 ## 2026-11-29 — exact-head Build PASS and lifecycle graph snapshot implementation
