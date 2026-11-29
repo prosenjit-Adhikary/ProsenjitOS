@@ -92,6 +92,9 @@ run_case scheduler-process-header kernel/include/process.h \
 run_case scheduler-address-space kernel/address_space.c \
   timer_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true
 
+run_case usercopy-frame-test scripts/test_usercopy_fault_recovery.sh \
+  timer_tests true kernel_build false iso_build false iso_boot false native_build false native_boot false
+
 run_case scheduler-frame-test scripts/test_scheduler_frame_lifecycle.sh \
   timer_tests true kernel_build false iso_build false iso_boot false native_build false native_boot false
 
