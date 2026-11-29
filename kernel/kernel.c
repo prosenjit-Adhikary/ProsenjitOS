@@ -2951,7 +2951,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     if (!early_wake_switch ||
         thread_current() != &worker_thread ||
         thread_state(&init_thread) != PROS_THREAD_READY ||
-        init_thread.wait_channel != 0 ||
+        init_thread.wait_channel != &ipc_wait_test ||
         init_thread.blocked_syscall != 0 ||
         init_thread.interrupt_frame != &init_thread.user_interrupt_frame_storage ||
         init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
@@ -2962,16 +2962,39 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         init_thread.interrupt_frame->rip != 0x1000 ||
         init_thread.interrupt_frame->user_rsp != PROSENJIT_USER_STACK_TOP ||
         init_thread.interrupt_frame->user_ss != 0x23 ||
-        ipc_wait_test.waiter_count != 0 ||
+        ipc_wait_test.waiter_count != 1 ||
+        ipc_wait_test.waiters[0] != &init_thread ||
         ipc_channel_count(&ipc_wait_test) != 1 ||
         thread_schedule() != 0 ||
         thread_current() != &init_thread ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING) {
-        serial_write("ProsenjitOS: ERROR IPC early-wakeup scheduler retry regression failed\n");
+        serial_write("ProsenjitOS: ERROR IPC early-wakeup scheduler retry regression failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: IPC wait-queue block/wakeup test passed\n");
-    serial_write("ProsenjitOS: IPC early-wakeup stale-frame retry regression passed\n");
+    serial_write("ProsenjitOS: IPC wait-queue block/wakeup test passed\\n");
+
+    /*
+     * The wake marker intentionally remains linked until the resumed receiver
+     * retries receive. Consuming the message must detach that marker exactly
+     * once; this prevents another wake from assigning the same message twice.
+     */
+    uint8_t resumed_message[sizeof(wait_message)];
+    uint32_t resumed_length = 0u;
+    if (ipc_channel_receive(&ipc_wait_test, resumed_message,
+                            sizeof(resumed_message), &resumed_length) !=
+            PROSENJIT_IPC_OK ||
+        resumed_length != sizeof(wait_message) ||
+        resumed_message[0] != wait_message[0] ||
+        resumed_message[1] != wait_message[1] ||
+        resumed_message[2] != wait_message[2] ||
+        resumed_message[3] != wait_message[3] ||
+        init_thread.wait_channel != 0 ||
+        ipc_wait_test.waiter_count != 0 ||
+        ipc_channel_count(&ipc_wait_test) != 0u) {
+        serial_write("ProsenjitOS: ERROR IPC resumed receive marker cleanup failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: IPC early-wakeup stale-frame retry regression passed\\n");
 
     /*
      * Regression: if a message is already queued when a receiver tries to
@@ -2979,14 +3002,16 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * blocking the thread or adding a stale waiter. syscall_dispatch() must
      * retry receive for this result rather than return a spurious error.
      */
-    if (thread_current() != &init_thread ||
+    if (ipc_channel_send(&ipc_wait_test, wait_message, sizeof(wait_message)) !=
+            PROSENJIT_IPC_OK ||
+        thread_current() != &init_thread ||
         ipc_channel_wait(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EALREADY ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING ||
         init_thread.wait_channel != 0 ||
         init_thread.blocked_syscall != 0 ||
         ipc_wait_test.waiter_count != 0 ||
         ipc_channel_count(&ipc_wait_test) != 1) {
-        serial_write("ProsenjitOS: ERROR IPC queued-message waiter race regression failed\n");
+        serial_write("ProsenjitOS: ERROR IPC queued-message waiter race regression failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: IPC queued-message waiter race regression passed\n");
