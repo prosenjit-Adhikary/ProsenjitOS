@@ -148,3 +148,13 @@ At PR #642 source head `ad8b468f031fde475103b63c8e8f3f4ee8137578`, the determini
 - SMP remains unsupported. These tests prove the documented single-CPU path and covered injected rejection cases; they do not claim arbitrary memory-corruption immunity or concurrent lifecycle safety.
 
 The Phase 1 native process-execution exit gate in `docs/COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md` is now evidenced as met on PR #642's branch. PR #642 remains Draft/Open/Unmerged; no merge is authorized.
+
+
+## 2026-11-29 — exact-head verification refresh
+
+The process-execution source checkpoint remains `c4529dcfb74527650df3b9a51db24914197cbe4b`; following commits in this documentation sequence do not alter the tested source.
+
+- Build/Boot run [46225338279](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46225338279): **SUCCESS**.
+- Security Architecture run [46225338313](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46225338313): **SUCCESS**.
+- The Build/Boot workflow completed the warnings-as-errors build, ProsenjitFS block-init diagnosis, ISO QEMU, native BIOS QEMU and production crash-record write/flush with second-process recovery.
+- PR #642 remains Draft/Open/Unmerged. The scoped Phase 1 native process-execution exit gate is evidenced as met on the branch; broader OS/microkernel work remains separate. No merge is performed or implied.
