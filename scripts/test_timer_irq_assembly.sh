@@ -262,8 +262,20 @@ grep -Fq 'thread_schedule_interrupt(scheduler_init_frame, PROS_INTERRUPT_FRAME_U
     echo "runtime IPC regression does not exercise the interrupt scheduler handoff" >&2
     exit 1
 }
-grep -Fq 'channel->waiter_count == 0 || channel->count == 0' "$IPC_C" || {
+grep -Fq 'channel->waiter_count == 0u || channel->count == 0u' "$IPC_C" || {
     echo "IPC wakeup can resume a receiver without a queued message" >&2
+    exit 1
+}
+grep -Fq 'ipc_channel_wake_thread_preflight(' "$IPC_C" || {
+    echo "IPC quarantine recovery lacks a read-only targeted-wake preflight" >&2
+    exit 1
+}
+grep -Fq 'ipc_channel_wake_thread(' "$THREAD_C" || {
+    echo "process unquarantine does not retry queued IPC waiters" >&2
+    exit 1
+}
+grep -Fq 'for (uint32_t i = 0u; i < channel->waiter_count; ++i)' "$IPC_C" || {
+    echo "IPC wakeup does not scan past ineligible waiters" >&2
     exit 1
 }
 grep -Fq 'ipc_channel_wake_one(' "$THREAD_C" || {
