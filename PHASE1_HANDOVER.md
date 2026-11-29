@@ -167,3 +167,14 @@ Continue PR #642 semantic hunk review and lifecycle snapshot design, then comple
 - Build log confirms Boot 1 performed the production ATA sector write + flush; Boot 2 ran in a new QEMU process against the retained raw image; the production reader recovered sequence=1, vector=6; reserved crash-record sectors remained byte-identical; explicit result: `REAL PANIC WRITE+FLUSH AND TWO-BOOT RECOVERY PASS`.
 - This proves the tested QEMU path only. Physical ATA hardware, actual power-loss behavior and torn-sector durability remain unqualified.
 - The scoped Master Phase 1 native process-execution exit gate is already evidenced as met on this branch; integration is still pending. Do not merge PR #642 or start Phase 2 without explicit owner authorization. PR #648 remains a separate boot-protocol parser workstream and is not integrated.
+
+
+## 2026-11-29 — latest PR #642 exact-head GPT fixture correction and verification
+
+- PR #642 current head: `5bcfb56584fbd252dffb90567ff67fe45534d8cb`; state verified **Open/Draft/Unmerged**, mergeable. No merge was performed.
+- Compared with the preceding documented exact-head checkpoint `45d0d2cc24b291ab9ce73b5583e10e7a7458da53`, the current incremental diff is confined to `kernel/partition.c`. The GPT boundary fixture now uses a 384-byte entry stride (a multiple of the GPT-required 128-byte granularity) and keeps its cross-sector read case. The 1000-byte, 8-byte-aligned but nonconforming entry-size case remains a negative regression. This is a GPT entry-array conformance fix; no out-of-bounds defect is claimed.
+- Exact-head Build/Boot run [46235160330](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46235160330): **SUCCESS** on `5bcfb56584fbd252dffb90567ff67fe45534d8cb`. The full workflow completed warnings-as-errors build, ProsenjitFS block-init diagnostic, exFAT formatter, ISO QEMU, native BIOS QEMU, isolated production crash-record image, production ATA write+flush and independent second-QEMU-boot recovery, plus post-checkout.
+- Exact-head Security Architecture run [46235160335](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46235160335): **SUCCESS** on the same SHA.
+- Crash-record recovery is QEMU evidence only. Physical ATA hardware, power-cut behavior, torn-sector durability, and SMP safety are not established.
+- PR #642 remains unmerged; no Phase 2 or dependent PR implementation is authorized until explicit owner integration approval. PR #648 remains a separate, unvalidated boot-protocol parser workstream.
+- This checkpoint does not mark the whole OS, microkernel, or all Phase 1 requirements complete. Continue the remaining semantic/release-gate audit without weakening any acceptance criteria.
