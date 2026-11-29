@@ -1,5 +1,22 @@
 # Foundation Audit & Application Runtime Architecture
 
+## 2026-11-29 — Phase 2 gate and exact-head evidence refresh
+
+**Authoritative phase:** `docs/COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md`, Phase 2 — Native object lifecycle and guest HANDLE/FD adapters. Its exit gate requires distinct Windows HANDLE and Linux FD namespaces, no native pointer/capability exposure, and passing type-confusion, stale-value, rights-escalation, cross-process, exhaustion, double-close and teardown tests.
+
+**Dependency status:** the native object/handle prerequisite represented by PR #642 remains open, Draft and unmerged at the last review query. The review API returned no submitted reviews. Its exact recorded head `ea1eddc3eeef428985ca3ad4273492490177ac7a` has successful Build/boot-test run [46129397871](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46129397871) and Security architecture run [46129397868](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46129397868). Passing CI does not substitute for review or merge.
+
+**Overlapping work:** PR #651 remains an overlapping object implementation that must be reconciled with #642 before either is treated as the accepted base. Do not merge or cherry-pick either branch blindly.
+
+**Audit checkpoint PR:** PR #654 head `730d2c1561d7c9c2d43e643a05728493c3bc1265` has successful exact-head Build/boot-test run [46171007199](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46171007199) and Security architecture run [46171007246](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46171007246). This PR changes documentation only; those workflows do not verify object-lifecycle implementation. No review was returned for #654 in the review query.
+
+**Phase 2 implementation decision:** do not start guest HANDLE/FD adapters or claim SMP-safe object lifetime while the native prerequisite is unreviewed and overlapping implementations remain unresolved. Once the dependency is accepted, the first code batch should establish a documented native reference acquisition/release/finalizer contract and a stable handle lookup-acquire operation, with concurrency semantics matching the kernel's actual scheduler/locking model. Then wrap the existing VFS file object without replacing VFS ownership, before adding the separate guest tables.
+
+**Evidence boundary:** GitHub source and Actions APIs only. No local checkout, compiler, host test, QEMU, race test or hardware test was run in this checkpoint. Exact-head CI above applies only to the documentation audit PR and the earlier prerequisite PR, not to Phase 2 code.
+
+---
+
+
 ## 2026-11-28 — Phase 2 native object-lifecycle and guest-handle audit
 
 **Audited main commit:** `495291ecf1f2eda34d507e1c8ed09af641e9bb86`  
