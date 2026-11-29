@@ -60,8 +60,9 @@ payload and output-length copyouts succeed.
 IPC syscall payloads now pass through shared `copy_from_user` and `copy_to_user`
 helpers. Each helper validates the complete user range and required permissions before
 performing the copy, and IPC queue locks are not held during user-memory access.
-This reduces duplicated raw user-pointer dereferences. It is not yet fault-recoverable:
-a concurrent unmap or page fault after validation still requires a page-fault fixup path.
+This reduces duplicated raw user-pointer dereferences. Range validation is not a
+substitute for fault recovery: a concurrent unmap or page fault after validation is
+handled by the exact RIP/CR2 fixup contract described in the following section.
 
 
 ## Fault-recoverable user copy
