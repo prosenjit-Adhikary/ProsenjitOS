@@ -1,6 +1,6 @@
 # Crash-record QEMU two-boot persistence test plan
 
-Status: **DESIGN SPECIFICATION — NOT IMPLEMENTED / NOT PASSING**
+Status: **IMPLEMENTED — exact-head QEMU production write/flush and second-process recovery PASS; extended failure matrix and physical-media durability remain OPEN**
 
 Related work: PR #642, `kernel/crash_record.c`, native BIOS ATA panic writer,
 `docs/CRASH-RECORD-PERSISTENCE-INTEGRATION-AUDIT.md`.
@@ -13,9 +13,7 @@ ATA write/flush callback, and leaves a valid committed record on the disk image.
 A second, independent QEMU process must boot the same retained image and recover
 that record through the ordinary crash-record attach/reader path.
 
-The current ISO/native-BIOS QEMU boot tests and fake-I/O self-tests do not prove
-this. A normal native boot currently logs
-`crash record panic writer attached (no record written)`.
+The dedicated isolated crash-test image and two-boot controller now prove the controlled QEMU success path described here. Ordinary ISO/native-BIOS boots remain non-triggering and may log `crash record panic writer attached (no record written)`; that normal-boot marker is not the dedicated persistence-test result.
 
 ## Test isolation
 
@@ -111,19 +109,14 @@ production ATA command path. Never inject corruption into a physical device.
 
 ## Current completion state
 
-- Production panic dispatcher and ATA write+flush callback exist in source.
-- Fake-I/O tests cover callback write/flush failures, torn newest slot, older
-  valid fallback, and both-invalid fail-closed behavior.
-- ISO and native BIOS boot/self-test CI passed on PR head
-  `5c941535a1847c0ac825e730eff4dd6b2bf1581f`.
-- The successful native BIOS log explicitly says
-  `crash record panic writer attached (no record written)`.
-- No controlled real CPU exception, production ATA record write, second-process
-  same-image readback, or real-media failure matrix has yet been demonstrated.
+- The dedicated test-only native BIOS image, GDB-released vector-6 trigger, production panic-stack continuation, raw ATA sector write+flush callback, and second-process Boot-2 reader are implemented.
+- The Build/Boot workflow runs the isolated test image against a disposable raw disk image and reopens that exact image in a new QEMU process.
+- Exact current PR head `a806520d7d5b55835a7f18c5b400816932557a67` passed Build/Boot run [46287367428](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46287367428) and Security Architecture run [46287367418](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46287367418).
+- The Build/Boot job completed warnings-as-errors build, ISO QEMU, native BIOS QEMU, isolated crash-test image construction, and production crash-record write/flush plus two-boot recovery.
+- The log reports `REAL PANIC WRITE+FLUSH AND TWO-BOOT RECOVERY PASS`; Boot 2 recovered sequence 1 / vector 6 through the production reader, and the reserved crash-record sectors remained unchanged across Boot 2.
+- Fake-I/O tests cover callback write/flush failures, torn newest-slot fallback, and both-invalid fail-closed behavior.
 
-Therefore this specification does **not** change the acceptance status:
-production crash persistence remains **NOT TESTED**, PR #642 remains
-OPEN/UNMERGED, and Phase 1 remains IN PROGRESS.
+The controlled QEMU success path is **VERIFIED**. Physical ATA hardware behavior, actual power-loss durability, and torn-sector recovery under real power interruption remain **NOT TESTED**. The broader Phase 1 roadmap remains IN PROGRESS; PR #642 remains OPEN/UNMERGED.
 
 
 ## 2026-11-27 — exact-head CI verification of the test-plan specification
@@ -226,3 +219,16 @@ The diagnostic commit's Build/Boot run `45995889015` failed before executing the
 - Boot 2 reached the recovery marker, but the harness rejected the run because the *whole disk image* hash changed. The native OS can legitimately update filesystem metadata during a normal second boot; whole-image immutability is therefore an invalid assertion for this test.
 - Controller commit `68cbc9718188726ffc58a4a8b82a1c155b283bac` now snapshots exactly the two reserved crash-record sectors (LBA 2046–2047) after Boot 1 and compares those bytes after Boot 2. Whole-image hash remains diagnostic only; any change outside the reserved crash-record sectors is allowed, while mutation of the record reservation still fails.
 - This is a test-oracle correction. It does not yet establish a PASS; exact-head CI must confirm Boot 2 recovery and unchanged reserved sectors.
+
+
+## 2026-11-29 — latest exact-head status refresh
+
+**Validated PR head:** `a806520d7d5b55835a7f18c5b400816932557a67`.
+
+- Build/Boot PR run [46287367428](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46287367428): **SUCCESS**.
+- Security Architecture PR run [46287367418](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46287367418): **SUCCESS**.
+- The Build job's ISO QEMU and native BIOS QEMU stages completed, as did the isolated production crash-record write/flush and two-boot recovery stage.
+- The Build log contains the process lifecycle, IPC waiter cancellation/wake recovery, heap deep-invariant, PMM deep-invariant, address-space deep-isolation, and paging deep-invariant PASS markers.
+- The dedicated crash test reports `REAL PANIC WRITE+FLUSH AND TWO-BOOT RECOVERY PASS`; Boot 2 used a new QEMU process and the same retained raw image.
+
+This verifies the controlled QEMU success path at the current PR head. It does not prove physical ATA hardware behavior, actual power-loss durability, or the full injected write/flush/torn/both-invalid matrix through the production hardware path. PR #642 remains Draft/Open/Unmerged; no merge is authorized.
