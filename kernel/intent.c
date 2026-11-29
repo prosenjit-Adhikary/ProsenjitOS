@@ -443,27 +443,37 @@ int security_quarantine_selftest(void) {
         reserved_payload[0] != 'f' || reserved_payload[1] != 'i' ||
         reserved_payload[2] != 'r' || reserved_payload[3] != 's' ||
         reserved_payload[4] != 't' ||
+        !ipc_channel.receive_reserved || ipc_channel.count != 2u) {
+        rc = -23;
+        goto out;
+    }
+
+    /*
+     * Corrupt only the ring geometry. The failed unquarantine must leave the
+     * process, waiter frame, waiter order, reservation and queued messages
+     * untouched. Restore the ring before checking or entering cleanup.
+     */
+    saved_ipc_tail = ipc_channel.tail;
+    ipc_channel.tail =
+        (saved_ipc_tail + 1u) % PROSENJIT_IPC_CAPACITY;
+    int malformed_clear_rc = security_clear_quarantine(&process);
+    ipc_channel.tail = saved_ipc_tail;
+    if (malformed_clear_rc == 0 || !process.quarantined ||
+        process.state != PROS_PROCESS_BLOCKED ||
+        process.quarantine_previous_state != (PROS_PROCESS_READY + 1u) ||
+        ipc_waiter.state != PROS_THREAD_BLOCKED ||
+        ipc_waiter.interrupt_frame->rax != 0u ||
+        ipc_waiter.interrupt_frame->rip != 0x400002u ||
         !ipc_channel.receive_reserved ||
-        ipc_channel.count != 2u ||
-        /* A malformed ring must reject unquarantine before process or waiter
-         * state changes; the live reservation and queued messages stay intact. */
-        (saved_ipc_tail = ipc_channel.tail,
-         ipc_channel.tail = (saved_ipc_tail + 1u) % PROSENJIT_IPC_CAPACITY,
-         security_clear_quarantine(&process) == 0 ||
-         !process.quarantined ||
-         process.state != PROS_PROCESS_BLOCKED ||
-         process.quarantine_previous_state != (PROS_PROCESS_READY + 1u) ||
-         ipc_waiter.state != PROS_THREAD_BLOCKED ||
-         ipc_waiter.interrupt_frame->rax != 0u ||
-         ipc_waiter.interrupt_frame->rip != 0x400002u ||
-         !ipc_channel.receive_reserved ||
-         ipc_channel.receive_reservation_token != reservation_token ||
-         ipc_channel.count != 2u ||
-         ipc_channel.waiter_count != 2u ||
-         ipc_channel.waiters[0] != &other_ipc_waiter ||
-         ipc_channel.waiters[1] != &ipc_waiter) ||
-        (ipc_channel.tail = saved_ipc_tail, 0) ||
-        security_clear_quarantine(&process) != 0 ||
+        ipc_channel.receive_reservation_token != reservation_token ||
+        ipc_channel.count != 2u || ipc_channel.waiter_count != 2u ||
+        ipc_channel.waiters[0] != &other_ipc_waiter ||
+        ipc_channel.waiters[1] != &ipc_waiter) {
+        rc = -24;
+        goto out;
+    }
+
+    if (security_clear_quarantine(&process) != 0 ||
         process.quarantined ||
         ipc_waiter.state != PROS_THREAD_BLOCKED ||
         ipc_waiter.wait_channel != &ipc_channel ||
@@ -472,8 +482,12 @@ int security_quarantine_selftest(void) {
         ipc_channel.waiter_count != 2u ||
         ipc_channel.waiters[0] != &other_ipc_waiter ||
         ipc_channel.waiters[1] != &ipc_waiter ||
-        !ipc_channel.receive_reserved ||
-        ipc_channel_receive_cancel(
+        !ipc_channel.receive_reserved) {
+        rc = -25;
+        goto out;
+    }
+
+    if (ipc_channel_receive_cancel(
             &ipc_channel, reservation_token) != PROSENJIT_IPC_OK ||
         ipc_channel.receive_reserved ||
         ipc_channel.receive_reservation_token != 0u ||
@@ -484,8 +498,12 @@ int security_quarantine_selftest(void) {
         ipc_waiter.interrupt_frame->rax != 0x5158u ||
         ipc_waiter.interrupt_frame->rip != 0x400000u ||
         other_ipc_waiter.state != PROS_THREAD_BLOCKED ||
-        ipc_channel.waiter_count != 2u ||
-        security_clear_quarantine(&other_process) != 0 ||
+        ipc_channel.waiter_count != 2u) {
+        rc = -26;
+        goto out;
+    }
+
+    if (security_clear_quarantine(&other_process) != 0 ||
         other_process.quarantined ||
         other_ipc_waiter.state != PROS_THREAD_READY ||
         other_ipc_waiter.wait_channel != &ipc_channel ||
@@ -495,7 +513,7 @@ int security_quarantine_selftest(void) {
         ipc_waiter.state != PROS_THREAD_READY ||
         ipc_channel.waiter_count != 2u ||
         ipc_channel.count != 2u) {
-        rc = -23;
+        rc = -27;
         goto out;
     }
 
