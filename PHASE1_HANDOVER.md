@@ -3,7 +3,7 @@
 ## Current verified refs
 - Official repository: `prosenjit-Adhikary/ProsenjitOS`
 - `main`: `495291ecf1f2eda34d507e1c8ed09af641e9bb86`
-- PR #642: `phase1/transactional-wait-reap-20261114` at `c9e0635b9b64bc7cf4761b3674c056b9f6a1d769`, 64 files, open/draft/unmerged.
+- PR #642: `phase1/transactional-wait-reap-20261114` at `f9d878a480d4c2160711c4396520eb77f57a9403`, 64 files, open/draft/unmerged.
 - PR #648: `phase1/boot-protocol-parser-tests-20261117` at `971e3ddbabffe335272814954c7871eefbbf3f1b`, open/draft/unmerged.
 - PR #652: `phase1/tracking-audit-20261128`; this handover is being refreshed on that branch.
 - Runtime verification is **PENDING**. No workflow/test was run in this continuation.
@@ -14,7 +14,8 @@
 - Thread-registry source validates a bounded 64-slot identity set, rejects repeated/cyclic nodes and duplicate physical stack pages, and cross-checks registry/allocator slot ownership.
 - Lifecycle snapshot coverage is still incomplete: current fixtures do not establish exact before/after equality for every page-table entry, owned-page metadata node/link, process/thread registry identity slot, and run-queue neighbor link across every rejection path. Do not claim full zero-mutation proof yet.
 - Official-main `docs/FILESYSTEM.md` describes transaction flush-barrier and accepted-then-EIO/remount matrices across core ProsenjitFS operations. This is documentation/source evidence only; no test execution or physical power-loss proof is established.
-- No new production defect was confirmed in the lifecycle rollback source slice reviewed during this continuation.
+- **Confirmed and fixed:** PMM page-table ownership metadata could overlap the user-mappable bitmap. `kernel/memory.c` now rejects the overlap in page-table type queries, direct table free, array mixed-free and bitmap mixed-free preflights. A deterministic self-test injects the conflict, asserts every relevant release path rejects without changing free-page/allocation state, restores the bit and verifies normal table release. This is source-only until exact-head tests run.
+- Further source audit of PMM mixed release, address-space destroy preflight, heap chain validation and transactional heap growth found no second confirmed defect in the reviewed paths.
 
 ## Outstanding gates
 1. Semantic hunk review of all 64 PR #642 files and their direct consumers.
@@ -22,7 +23,7 @@
 3. Full ProsenjitFS corruption/replay/torn-write/retry/remount source matrix cross-check; only confirmed omissions should produce new tests.
 4. Remaining PR #648 integration and dependency review.
 5. PMM/VMM/heap acceptance criteria not already closed by source evidence.
-6. Independent exact-head Build/QEMU and Security verification remains a required later gate; none is claimed here.
+6. Exact-head Build/QEMU and Security verification remains a required later gate; none is claimed here.
 
 ## Immediate next action
 Continue PR #642 semantic hunk review and lifecycle snapshot design, then complete the ProsenjitFS recovery matrix review. Keep all three PRs open and unmerged; do not run workflows or claim runtime success.
