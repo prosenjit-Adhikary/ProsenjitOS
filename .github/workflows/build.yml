@@ -258,6 +258,8 @@ jobs:
           bash scripts/test_kernel_stack_guard.sh
           bash -n scripts/test_usercopy_fault_recovery.sh
           bash scripts/test_usercopy_fault_recovery.sh
+          bash -n scripts/test_scheduler_frame_lifecycle.sh
+          bash scripts/test_scheduler_frame_lifecycle.sh
 
       - name: Build kernel and only the required boot artifacts
         if: steps.changes.outputs.kernel_build == 'true'
