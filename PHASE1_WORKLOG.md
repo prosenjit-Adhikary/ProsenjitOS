@@ -249,3 +249,11 @@ A fresh GitHub paginated PR file listing reports **67 changed paths** for PR #64
 - Security architecture run 46219979278: **SUCCESS** on this exact head.
 - This verifies the integrated process/thread rollback graph snapshot code in the exact-head Build/QEMU workflow, including the boot-time process-spawn rollback regression paths exercised by the workflow. It does not establish SMP safety or close all Phase 1 requirements.
 - Remaining: full PR #642 semantic hunk review; verify any remaining rollback/retry cases not exercised by the current failpoint matrix; finish the ProsenjitFS recovery-matrix source/test cross-check and PR #648 integration review; preserve all merge gates. PRs #642/#648/#652 remain open and unmerged.
+
+
+## 2026-11-29 — heap coalescing gap defect found and fixed at source
+
+- PR #642 source commit `2f065f87e6fff596e50c2a491975ca37ab96dcb7` corrected `kfree()` coalescing so a free block absorbs the full gap between page-growth epochs, not only the next block header/payload. Commit `927543e1cfac56dc8975fa582974e5e1e9c0c09b` additionally makes a free tail block absorb trailing mapped page slack up to the committed `heap_end`.
+- Regression added to `heap_selftest()`: allocate blocks in separate page-growth epochs, free/coalesce them, then request a 512-byte allocation and assert `heap_end` does not advance. This detects the old behavior, where the gap-free coalesced size was too small and a new heap page was required.
+- Exact-head Build/boot run `46220501158` and Security run `46220501153` are automatically queued/pending for source head `927543e1cfac56dc8975fa582974e5e1e9c0c09b`; the heap fix is not runtime-verified until those exact-head checks finish.
+- Phase 1 remains open; no PR merge is authorized.
