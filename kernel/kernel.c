@@ -3135,8 +3135,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR IPC waiter cancellation wake metadata failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    *scheduler_init_frame = init_thread.user_interrupt_frame_storage;
     struct pros_interrupt_frame *cancel_worker_frame =
-        thread_schedule_interrupt(&init_thread.user_interrupt_frame_storage,
+        thread_schedule_interrupt(scheduler_init_frame,
                                   PROS_INTERRUPT_FRAME_USER);
     if (!cancel_worker_frame || thread_current() != &worker_thread ||
         thread_state(&init_thread) != PROS_THREAD_READY) {
