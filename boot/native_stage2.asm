@@ -17,6 +17,9 @@ ORG 0x8000
 %ifndef KERNEL_SECTORS
 %define KERNEL_SECTORS 1
 %endif
+%ifndef KERNEL_MEMORY_END
+%error "KERNEL_MEMORY_END must be supplied from the linked ELF __kernel_end symbol"
+%endif
 
 %define E820_BUFFER 0x5000
 %define EDD_BUFFER  0x5400
@@ -134,8 +137,15 @@ validate_load_ranges:
     mov edx, LOAD_LIMIT
     call validate_usable_range
     jc .fail
+    ; Check the sector-rounded disk transfer before the complete linked
+    ; memory extent. The latter includes the NOBITS BSS tail cleared by
+    ; entry.asm before any BSS-backed stack or global is used.
     mov eax, KERNEL_LOAD
     mov edx, KERNEL_LOAD + KERNEL_SECTORS * 512
+    call validate_usable_range
+    jc .fail
+    mov eax, KERNEL_LOAD
+    mov edx, KERNEL_MEMORY_END
     call validate_usable_range
     ret
 .fail:

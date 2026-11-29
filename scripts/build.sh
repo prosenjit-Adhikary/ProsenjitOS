@@ -249,8 +249,26 @@ KERNEL_BYTES="$(stat -c%s "$BUILD/prosenjit.bin")"
 # _start: the linker must honor the input .text alignment. Resolve the
 # actual linked entry symbol instead of assuming a fixed 24-byte offset.
 KERNEL_ENTRY_HEX="$(nm -n "$BUILD/prosenjit.elf" | awk '$3 == "_start" { print $1; exit }')"
-if [[ ! "$KERNEL_ENTRY_HEX" =~ ^[0-9A-Fa-f]+$ ]]; then
-    echo "Unable to resolve the linked native kernel entry symbol (_start)" >&2
+KERNEL_START_HEX="$(nm -n "$BUILD/prosenjit.elf" | awk '$3 == "__kernel_start" { print $1; exit }')"
+KERNEL_BSS_START_HEX="$(nm -n "$BUILD/prosenjit.elf" | awk '$3 == "__kernel_bss_start" { print $1; exit }')"
+KERNEL_BSS_END_HEX="$(nm -n "$BUILD/prosenjit.elf" | awk '$3 == "__kernel_bss_end" { print $1; exit }')"
+KERNEL_END_HEX="$(nm -n "$BUILD/prosenjit.elf" | awk '$3 == "__kernel_end" { print $1; exit }')"
+for symbol in "$KERNEL_ENTRY_HEX" "$KERNEL_START_HEX" "$KERNEL_BSS_START_HEX" "$KERNEL_BSS_END_HEX" "$KERNEL_END_HEX"; do
+    if [[ ! "$symbol" =~ ^[0-9A-Fa-f]+$ ]]; then
+        echo "Unable to resolve a required native kernel linker symbol" >&2
+        exit 1
+    fi
+done
+NATIVE_KERNEL_START=$((16#$KERNEL_START_HEX))
+NATIVE_KERNEL_BSS_START=$((16#$KERNEL_BSS_START_HEX))
+NATIVE_KERNEL_BSS_END=$((16#$KERNEL_BSS_END_HEX))
+NATIVE_KERNEL_MEMORY_END=$((16#$KERNEL_END_HEX))
+if (( NATIVE_KERNEL_START != 0x100000 ||
+      NATIVE_KERNEL_BSS_START < NATIVE_KERNEL_START ||
+      NATIVE_KERNEL_BSS_END < NATIVE_KERNEL_BSS_START ||
+      NATIVE_KERNEL_MEMORY_END < NATIVE_KERNEL_BSS_END ||
+      NATIVE_KERNEL_MEMORY_END > 0xFFFFFFFF )); then
+    echo "Native kernel linker memory extent is invalid or outside the 32-bit loader window" >&2
     exit 1
 fi
 NATIVE_KERNEL_ENTRY_OFFSET=$((16#$KERNEL_ENTRY_HEX - 0x100000))
@@ -267,6 +285,17 @@ fi
 NATIVE_KERNEL_SECTORS=$(( (KERNEL_BYTES + 511) / 512 ))
 if (( NATIVE_KERNEL_SECTORS == 0 )); then
     echo "Native bootloader kernel sector count is invalid" >&2
+    exit 1
+fi
+NATIVE_KERNEL_FILE_END=$((0x100000 + KERNEL_BYTES))
+NATIVE_KERNEL_TRANSFER_END=$((0x100000 + NATIVE_KERNEL_SECTORS * 512))
+if (( NATIVE_KERNEL_FILE_END > NATIVE_KERNEL_BSS_START ||
+      NATIVE_KERNEL_TRANSFER_END > NATIVE_KERNEL_MEMORY_END )); then
+    echo "Native flat-file/sector transfer overlaps or exceeds the linked BSS/kernel memory extent" >&2
+    exit 1
+fi
+if (( NATIVE_KERNEL_MEMORY_END <= 0x100000 )); then
+    echo "Native kernel memory extent is empty" >&2
     exit 1
 fi
 if (( NATIVE_KERNEL_LBA < 1 + NATIVE_STAGE2_SECTORS )); then
@@ -288,6 +317,7 @@ nasm -f bin -dSTAGE2_SECTORS="$NATIVE_STAGE2_SECTORS" \
 nasm -f bin -l "$BUILD/native_stage2.lst" \
     -dKERNEL_LBA="$NATIVE_KERNEL_LBA" -dKERNEL_SECTORS="$NATIVE_KERNEL_SECTORS" \
     -dKERNEL_ENTRY_OFFSET="$NATIVE_KERNEL_ENTRY_OFFSET" \
+    -dKERNEL_MEMORY_END="$NATIVE_KERNEL_MEMORY_END" \
     "$ROOT/boot/native_stage2.asm" -o "$BUILD/native_stage2.bin"
 
 echo "===== Native stage-2 assembled far-return listing ====="
