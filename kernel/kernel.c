@@ -2261,8 +2261,18 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("ProsenjitOS: ERROR cooperative interrupt-frame rejection self-test failed\n");
         else if (thread_selftest_rc == -35)
             serial_write("ProsenjitOS: ERROR generic user-entry rejection self-test failed\n");
-        else
-            serial_write("ProsenjitOS: ERROR thread kernel self-test failed\n");
+        else {
+            char diagnostic[] =
+                "ProsenjitOS: ERROR thread kernel self-test rc=-00\n";
+            uint32_t error_code = thread_selftest_rc < 0
+                ? (uint32_t)(-thread_selftest_rc)
+                : (uint32_t)thread_selftest_rc;
+            diagnostic[sizeof(diagnostic) - 4u] =
+                (char)('0' + ((error_code / 10u) % 10u));
+            diagnostic[sizeof(diagnostic) - 3u] =
+                (char)('0' + (error_code % 10u));
+            serial_write(diagnostic);
+        }
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (thread_init(&init_thread, &init_process, 1,
