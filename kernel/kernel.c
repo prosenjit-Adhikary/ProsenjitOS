@@ -2935,7 +2935,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: scheduler test frames use owning kernel stacks\n");
 
     struct pros_ipc_channel ipc_wait_test;
-    serial_write("ProsenjitOS: IPC scheduler fixture stage 0\n");
+    /* This fixture models a process-owned CPL3 continuation, not a kernel entry. */
+    init_thread.entry = PROSENJIT_USER_CODE_VA;
     scheduler_init_frame->rax = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
     scheduler_init_frame->rip = 0x1002;
     scheduler_init_frame->cs = 0x1B;
@@ -2949,7 +2950,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR IPC wait test channel init failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: IPC scheduler fixture stage 1\n");
     if (thread_current() != &init_thread ||
         ipc_channel_wait(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_OK ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
@@ -2957,8 +2957,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR IPC wait-block regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-
-    serial_write("ProsenjitOS: IPC scheduler fixture stage 2\n");
 
     /* Neither a KERNEL tag nor a malformed USER tail may resume IPC. */
     init_thread.interrupt_frame = scheduler_init_frame;
@@ -2968,7 +2966,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR kernel-frame IPC wakeup was accepted\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: IPC scheduler fixture stage 3\n");
     init_thread.user_interrupt_frame_storage = *scheduler_init_frame;
     init_thread.interrupt_frame = &init_thread.user_interrupt_frame_storage;
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
@@ -2978,7 +2975,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR malformed user-frame wakeup was accepted\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: IPC scheduler fixture stage 4\n");
     scheduler_init_frame->user_ss = 0x23;
     init_thread.user_interrupt_frame_storage.rflags = 0x3202;
     if (thread_wake(&init_thread) == 0 ||
@@ -2986,7 +2982,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR privileged user RFLAGS wakeup was accepted\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: IPC scheduler fixture stage 5\n");
     scheduler_init_frame->rflags = 0x202;
 
     /*
@@ -2997,7 +2992,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     init_thread.interrupt_frame = 0;
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     const uint8_t wait_message[] = { 'W', 'A', 'K', 'E' };
-    serial_write("ProsenjitOS: IPC scheduler fixture stage 6 before early send\n");
     if (ipc_channel_send(&ipc_wait_test, wait_message, sizeof(wait_message)) != PROSENJIT_IPC_OK ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
         init_thread.wait_channel != &ipc_wait_test ||
@@ -3008,10 +3002,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
-    serial_write("ProsenjitOS: IPC scheduler fixture stage 7 before interrupt handoff\n");
     struct pros_interrupt_frame *early_wake_switch =
         thread_schedule_interrupt(scheduler_init_frame, PROS_INTERRUPT_FRAME_USER);
-    serial_write("ProsenjitOS: IPC scheduler fixture stage 8 after interrupt handoff\n");
     if (!early_wake_switch ||
         thread_current() != &worker_thread ||
         thread_state(&init_thread) != PROS_THREAD_READY ||
@@ -3139,16 +3131,35 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         init_thread.wait_channel != 0 ||
         init_thread.blocked_syscall != 0 ||
         init_thread.user_interrupt_frame_storage.rax != PROSENJIT_SYS_IPC_RECEIVE ||
-        init_thread.user_interrupt_frame_storage.rip != 0x2000 ||
-        thread_schedule() != 0 ||
-        thread_current() != &worker_thread ||
-        thread_schedule() != 0 ||
+        init_thread.user_interrupt_frame_storage.rip != 0x2000) {
+        serial_write("ProsenjitOS: ERROR IPC waiter cancellation wake metadata failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    struct pros_interrupt_frame *cancel_worker_frame =
+        thread_schedule_interrupt(&init_thread.user_interrupt_frame_storage,
+                                  PROS_INTERRUPT_FRAME_USER);
+    if (!cancel_worker_frame || thread_current() != &worker_thread ||
+        thread_state(&init_thread) != PROS_THREAD_READY) {
+        serial_write("ProsenjitOS: ERROR IPC waiter cancellation interrupt handoff failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    struct pros_interrupt_frame *cancel_init_frame =
+        thread_schedule_interrupt(scheduler_worker_frame,
+                                  PROS_INTERRUPT_FRAME_KERNEL);
+    if (!cancel_init_frame ||
+        cancel_init_frame != &init_thread.user_interrupt_frame_storage ||
         thread_current() != &init_thread ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING) {
         serial_write("ProsenjitOS: ERROR IPC waiter cancellation wake recovery regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: IPC waiter cancellation and wake recovery regression passed\n");
+
+    /* The user continuation is fully consumed by the cancellation regression.
+     * Restore the kernel test entry before the CPL0-only save/restore test. */
+    init_thread.interrupt_frame = 0;
+    init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    init_thread.entry = (uint64_t)(uintptr_t)scheduler_test_init_entry;
 
     /* Regression guard for interrupt-driven scheduler frame save/restore. */
     scheduler_init_frame->rax = 0x1111111111111111ULL;
