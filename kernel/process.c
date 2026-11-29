@@ -2287,6 +2287,12 @@ static int process_exit_ipc_preflight_selftest(struct pros_process *parent) {
     uint64_t cr3_before = 0u;
     uint64_t cr3_after = 0u;
     __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3_before));
+    uint8_t channel_before[sizeof(channel)];
+    const uint8_t *channel_source = (const uint8_t *)&channel;
+    for (uint32_t byte = 0u; byte < sizeof(channel); ++byte)
+        channel_before[byte] = channel_source[byte];
+    if (process_lifecycle_graph_snapshot_begin(&child) != 0)
+        return -50;
     int exit_rc = process_exit(&child, 0x51);
     __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3_after));
 
@@ -2297,7 +2303,13 @@ static int process_exit_ipc_preflight_selftest(struct pros_process *parent) {
         thread.wait_channel == &channel &&
         channel.waiter_count == 0u && cr3_after == cr3_before;
     current_process = saved_current;
-    if (!rejected_without_mutation)
+    int channel_unchanged = 1;
+    const uint8_t *channel_after = (const uint8_t *)&channel;
+    for (uint32_t byte = 0u; byte < sizeof(channel); ++byte)
+        if (channel_before[byte] != channel_after[byte])
+            channel_unchanged = 0;
+    if (!rejected_without_mutation || !channel_unchanged ||
+        !process_lifecycle_graph_snapshot_matches(&child))
         return -5;
 
     thread.wait_channel = 0;
@@ -3551,7 +3563,11 @@ int process_selftest(void)
     }
 
     /* Inject both live-RSP and TSS.RSP0 aliases into the read-only reap gate. */
-    if (thread_process_reap_context_selftest(&stack_child) != 0)
+    if (process_lifecycle_graph_snapshot_begin(&stack_child) != 0)
+        return -440;
+    int reap_context_rc = thread_process_reap_context_selftest(&stack_child);
+    if (reap_context_rc != 0 ||
+        !process_lifecycle_graph_snapshot_matches(&stack_child))
         return -44;
 
     if (process_lifecycle_graph_snapshot_begin(&stack_child) != 0)
