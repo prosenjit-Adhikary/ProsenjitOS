@@ -3333,6 +3333,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
+    /* All frames in this scheduler regression were synthetic. Restore both
+     * kernel test threads to their normal no-saved-frame state before the
+     * security manager's registry/quarantine self-tests inspect them. */
+    init_thread.interrupt_frame = 0;
+    init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    worker_thread.interrupt_frame = 0;
+    worker_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+
     serial_write("ProsenjitOS: scheduler address-space failure rollback test passed\n");
     serial_write("ProsenjitOS: TSS RSP0 rollback after failed CR3 switch passed\n");
     serial_write("ProsenjitOS: initial limited process and capability context online\n");
