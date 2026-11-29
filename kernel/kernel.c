@@ -734,6 +734,7 @@ static volatile uint64_t usercopy_fault_frame_test_address;
 static volatile uint64_t usercopy_fault_frame_test_fixup_rip;
 static volatile uint64_t usercopy_fault_frame_test_cr2;
 static volatile uint64_t usercopy_fault_frame_test_snapshot[7];
+static volatile uint64_t usercopy_fault_frame_test_gpr_snapshot[15];
 static volatile uint8_t exception_frame_probe_active;
 static volatile uint64_t exception_frame_probe_expected_vector;
 static volatile uint64_t exception_frame_probe_snapshot[9];
@@ -1155,6 +1156,9 @@ struct exception_dispatch_return exception_dispatch(uint64_t *frame) {
             usercopy_fault_frame_test_address = (uint64_t)(uintptr_t)frame;
             usercopy_fault_frame_test_fixup_rip = fixup_rip;
             usercopy_fault_frame_test_cr2 = cr2;
+            const uint64_t *saved_gprs = frame - 15;
+            for (uint32_t i = 0u; i < 15u; ++i)
+                usercopy_fault_frame_test_gpr_snapshot[i] = saved_gprs[i];
             for (uint32_t i = 0u; i < 7u; ++i)
                 usercopy_fault_frame_test_snapshot[i] = frame[i];
         }
@@ -1459,6 +1463,17 @@ void user_mode_test_complete(void) {
 
 
 
+static int usercopy_fault_saved_gprs_preserved(const uint64_t *frame)
+{
+    if (!frame)
+        return 0;
+    const uint64_t *saved_gprs = frame - 15;
+    for (uint32_t i = 0u; i < 15u; ++i)
+        if (saved_gprs[i] != usercopy_fault_frame_test_gpr_snapshot[i])
+            return 0;
+    return 1;
+}
+
 static int usercopy_fault_frame_selftest(void)
 {
     extern volatile uint64_t usercopy_fault_active_state;
@@ -1511,7 +1526,8 @@ static int usercopy_fault_frame_selftest(void)
         raw[0] != 14u || raw[3] != 0x08u || raw[4] !=
             usercopy_fault_frame_test_snapshot[4] ||
         raw[5] == 0u || raw[6] != 0x10u ||
-        raw[2] != usercopy_fault_frame_test_fixup_rip)
+        raw[2] != usercopy_fault_frame_test_fixup_rip ||
+        !usercopy_fault_saved_gprs_preserved(raw))
         return -1;
     for (uint32_t i = 0u; i < 7u; ++i) {
         if (i != 2u && raw[i] != usercopy_fault_frame_test_snapshot[i])
@@ -1540,7 +1556,8 @@ static int usercopy_fault_frame_selftest(void)
         usercopy_fault_user_address_state != 0u ||
         raw[0] != 14u || raw[3] != 0x08u ||
         raw[5] == 0u || raw[6] != 0x10u ||
-        raw[2] != usercopy_fault_frame_test_fixup_rip)
+        raw[2] != usercopy_fault_frame_test_fixup_rip ||
+        !usercopy_fault_saved_gprs_preserved(raw))
         return -5;
     for (uint32_t i = 0u; i < 7u; ++i) {
         if (i != 2u && raw[i] != usercopy_fault_frame_test_snapshot[i])
@@ -1591,7 +1608,8 @@ static int usercopy_fault_frame_selftest(void)
         usercopy_fault_user_address_state != 0u ||
         raw[0] != 14u || raw[3] != 0x08u ||
         raw[5] == 0u || raw[6] != 0x10u ||
-        raw[2] != usercopy_fault_frame_test_fixup_rip)
+        raw[2] != usercopy_fault_frame_test_fixup_rip ||
+        !usercopy_fault_saved_gprs_preserved(raw))
         return -11;
     for (uint32_t i = 0u; i < 7u; ++i) {
         if (i != 2u && raw[i] != usercopy_fault_frame_test_snapshot[i])
