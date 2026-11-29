@@ -744,6 +744,7 @@ struct process_spawn_graph_identity {
     struct process_identity_record *record;
     struct pros_process *owner;
     struct process_identity_record *next;
+    uint8_t bytes[sizeof(struct process_identity_record)];
 };
 
 struct process_spawn_graph_owned {
@@ -770,6 +771,8 @@ struct process_spawn_graph_snapshot {
     uint64_t registry_count;
     uint64_t next_pid_value;
     struct pros_process *current;
+    struct pros_process *target;
+    uint8_t target_bytes[sizeof(struct pros_process)];
     struct pros_address_space *space;
     uint64_t *root;
     uint32_t process_count;
@@ -781,7 +784,6 @@ struct process_spawn_graph_snapshot {
         PROCESS_SPAWN_GRAPH_MAX_PROCESSES];
     struct process_spawn_graph_identity identities[
         PROCESS_SPAWN_GRAPH_MAX_PROCESSES];
-    struct pros_handle_entry target_handles[PROSENJIT_HANDLE_MAX];
     struct process_spawn_graph_owned owned[
         PROCESS_SPAWN_GRAPH_MAX_OWNED_PAGES];
     struct process_spawn_graph_table tables[
@@ -858,11 +860,12 @@ static int process_spawn_graph_capture(
     snapshot->registry_count = process_registry_count;
     snapshot->next_pid_value = next_pid;
     snapshot->current = current_process;
+    snapshot->target = target;
+    const uint8_t *target_bytes = (const uint8_t *)target;
+    for (uint32_t byte = 0u; byte < sizeof(*target); ++byte)
+        snapshot->target_bytes[byte] = target_bytes[byte];
     snapshot->space = &target->address_space;
     snapshot->root = target->address_space.root;
-    for (uint32_t handle = 0u; handle < PROSENJIT_HANDLE_MAX; ++handle) {
-        snapshot->target_handles[handle] = target->handles.entries[handle];
-    }
     snapshot->process_count = 0u;
     snapshot->identity_count = 0u;
     snapshot->owned_count = 0u;
@@ -895,6 +898,9 @@ static int process_spawn_graph_capture(
         id->record = identity;
         id->owner = identity->owner;
         id->next = identity->next;
+        const uint8_t *identity_bytes = (const uint8_t *)identity;
+        for (uint32_t byte = 0u; byte < sizeof(*identity); ++byte)
+            id->bytes[byte] = identity_bytes[byte];
 
         process = process->next;
         identity = identity->next;
@@ -960,6 +966,7 @@ static int process_spawn_graph_matches(
     if (before->registry_count != after->registry_count ||
         before->next_pid_value != after->next_pid_value ||
         before->current != after->current ||
+        before->target != after->target ||
         before->space != after->space || before->root != after->root ||
         before->process_count != after->process_count ||
         before->identity_count != after->identity_count ||
@@ -968,13 +975,10 @@ static int process_spawn_graph_matches(
         before->entry_count != after->entry_count)
         return 0;
 
-    for (uint32_t handle = 0u; handle < PROSENJIT_HANDLE_MAX; ++handle) {
-        const struct pros_handle_entry *a = &before->target_handles[handle];
-        const struct pros_handle_entry *b = &after->target_handles[handle];
-        if (a->object != b->object || a->generation != b->generation ||
-            a->rights != b->rights || a->reserved != b->reserved)
+    for (uint32_t byte = 0u;
+         byte < sizeof(struct pros_process); ++byte)
+        if (before->target_bytes[byte] != after->target_bytes[byte])
             return 0;
-    }
     for (uint32_t i = 0u; i < before->process_count; ++i) {
         const struct process_spawn_graph_process *a = &before->processes[i];
         const struct process_spawn_graph_process *b = &after->processes[i];
@@ -991,6 +995,10 @@ static int process_spawn_graph_matches(
         if (a->record != b->record || a->owner != b->owner ||
             a->next != b->next)
             return 0;
+        for (uint32_t byte = 0u;
+             byte < sizeof(struct process_identity_record); ++byte)
+            if (a->bytes[byte] != b->bytes[byte])
+                return 0;
     }
     for (uint32_t i = 0u; i < before->owned_count; ++i) {
         const struct process_spawn_graph_owned *a = &before->owned[i];
