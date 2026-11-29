@@ -225,9 +225,14 @@ int pros_file_admit(const struct pros_file_security_metadata *metadata,
         return 0;
     }
 
+    /*
+     * A valid signature proves possession of the corresponding private key,
+     * not that the key is trusted by local policy. Preserve VERIFIED evidence
+     * but quarantine until an explicit local-trust decision authorizes it.
+     */
     if (metadata->signature_valid && metadata->format_valid) {
         result->state = PROS_FILE_VERIFIED;
-        result->action = PROS_FILE_ALLOW;
+        result->action = PROS_FILE_QUARANTINE;
         return 0;
     }
 
@@ -266,6 +271,12 @@ int pros_file_security_selftest(void) {
     };
     if (pros_file_admit(&m, &r) != 0 ||
         r.state != PROS_FILE_TRUSTED || r.action != PROS_FILE_ALLOW)
+        return -1;
+
+    m.local_trusted = 0;
+    if (pros_file_admit(&m, &r) != 0 ||
+        r.state != PROS_FILE_VERIFIED ||
+        r.action != PROS_FILE_QUARANTINE)
         return -1;
 
     m = (struct pros_file_security_metadata){
