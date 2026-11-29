@@ -752,6 +752,8 @@ struct process_spawn_graph_owned {
     uint64_t virtual_address;
     uint64_t physical_address;
     struct pros_owned_page *next;
+    uint8_t physical_allocated;
+    uint8_t physical_is_page_table;
 };
 
 struct process_spawn_graph_table {
@@ -770,6 +772,7 @@ struct process_spawn_graph_entry {
 struct process_spawn_graph_snapshot {
     uint64_t registry_count;
     uint64_t next_pid_value;
+    uint64_t heap_used_value;
     struct pros_process *current;
     struct pros_process *target;
     uint8_t target_bytes[sizeof(struct pros_process)];
@@ -859,6 +862,7 @@ static int process_spawn_graph_capture(
 
     snapshot->registry_count = process_registry_count;
     snapshot->next_pid_value = next_pid;
+    snapshot->heap_used_value = heap_used_bytes();
     snapshot->current = current_process;
     snapshot->target = target;
     const uint8_t *target_bytes = (const uint8_t *)target;
@@ -924,6 +928,10 @@ static int process_spawn_graph_capture(
         record->virtual_address = owned->virtual_address;
         record->physical_address = owned->physical_address;
         record->next = owned->next;
+        record->physical_allocated =
+            physical_page_is_allocated(owned->physical_address) ? 1u : 0u;
+        record->physical_is_page_table =
+            physical_page_is_page_table(owned->physical_address) ? 1u : 0u;
         owned = owned->next;
     }
 
@@ -965,6 +973,7 @@ static int process_spawn_graph_matches(
         &process_spawn_graph_after;
     if (before->registry_count != after->registry_count ||
         before->next_pid_value != after->next_pid_value ||
+        before->heap_used_value != after->heap_used_value ||
         before->current != after->current ||
         before->target != after->target ||
         before->space != after->space || before->root != after->root ||
@@ -1006,7 +1015,9 @@ static int process_spawn_graph_matches(
         if (a->node != b->node ||
             a->virtual_address != b->virtual_address ||
             a->physical_address != b->physical_address ||
-            a->next != b->next)
+            a->next != b->next ||
+            a->physical_allocated != b->physical_allocated ||
+            a->physical_is_page_table != b->physical_is_page_table)
             return 0;
     }
     for (uint32_t i = 0u; i < before->table_count; ++i) {
