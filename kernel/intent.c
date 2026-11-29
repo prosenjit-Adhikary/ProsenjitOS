@@ -1,6 +1,7 @@
 #include "intent.h"
 #include "process.h"
 #include "thread.h"
+#include "ipc.h"
 #include "health.h"
 #include "timer.h"
 #include "security_file.h"
@@ -233,12 +234,37 @@ int security_is_quarantined(const struct pros_process *process) {
 
 static void security_quarantine_test_entry(void) { }
 
+static int security_quarantine_prepare_ipc_waiter(
+    struct pros_thread *thread, struct pros_ipc_channel *channel) {
+    if (!thread || !channel || channel->waiter_count >= PROSENJIT_IPC_CAPACITY)
+        return -1;
+    thread->state = PROS_THREAD_BLOCKED;
+    thread->wait_channel = channel;
+    thread->blocked_syscall = 0x5158u;
+    thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    thread->interrupt_frame = &thread->user_interrupt_frame_storage;
+    for (uint32_t i = 0u;
+         i < sizeof(thread->user_interrupt_frame_storage) / sizeof(uint64_t);
+         ++i)
+        ((uint64_t *)&thread->user_interrupt_frame_storage)[i] = 0u;
+    thread->interrupt_frame->rip = 0x400002u;
+    thread->interrupt_frame->cs = 0x1Bu;
+    thread->interrupt_frame->rflags = 0x202u;
+    thread->interrupt_frame->user_rsp = 0x700000u;
+    thread->interrupt_frame->user_ss = 0x23u;
+    channel->waiters[channel->waiter_count++] = thread;
+    return 0;
+}
+
 int security_quarantine_selftest(void) {
     struct pros_process process = {0};
     struct pros_thread parked_thread = {0};
     struct pros_thread independently_blocked_thread = {0};
     struct pros_process other_process = {0};
     struct pros_thread other_parked_thread = {0};
+    struct pros_thread ipc_waiter = {0};
+    struct pros_thread other_ipc_waiter = {0};
+    struct pros_ipc_channel ipc_channel = {0};
     struct pros_process *parent = process_lookup(1u);
     int rc = 0;
     int32_t exit_code = 0;
@@ -381,6 +407,47 @@ int security_quarantine_selftest(void) {
         parked_thread.state != PROS_THREAD_BLOCKED ||
         parked_thread.next || parked_thread.prev) {
         rc = -7;
+        goto out;
+    }
+
+    /*
+     * IPC quarantine regression: keep another process's waiter at the
+     * channel head, restore this process first, and then publish a message.
+     * The sender must skip the quarantined head and wake the eligible waiter
+     * behind it. A second queued message must be delivered to the head waiter
+     * when that process is subsequently unquarantined.
+     */
+    if (process_set_state(&process, PROS_PROCESS_READY) != 0 ||
+        ipc_channel_init(&ipc_channel) != PROSENJIT_IPC_OK ||
+        thread_init(&other_ipc_waiter, &other_process, 0x5156u,
+                    (uint64_t)(uintptr_t)security_quarantine_test_entry) != 0 ||
+        thread_init(&ipc_waiter, &process, 0x5157u,
+                    (uint64_t)(uintptr_t)security_quarantine_test_entry) != 0 ||
+        security_quarantine_prepare_ipc_waiter(
+            &other_ipc_waiter, &ipc_channel) != 0 ||
+        security_quarantine_prepare_ipc_waiter(
+            &ipc_waiter, &ipc_channel) != 0 ||
+        security_quarantine(&process) != 0 ||
+        security_quarantine(&other_process) != 0 ||
+        security_clear_quarantine(&process) != 0 ||
+        process.quarantined ||
+        ipc_channel_send(&ipc_channel, "first", 5u) != PROSENJIT_IPC_OK ||
+        ipc_waiter.state != PROS_THREAD_READY ||
+        ipc_waiter.wait_channel != 0 ||
+        other_ipc_waiter.state != PROS_THREAD_BLOCKED ||
+        other_ipc_waiter.wait_channel != &ipc_channel ||
+        ipc_channel.waiter_count != 1u ||
+        ipc_channel.waiters[0] != &other_ipc_waiter ||
+        ipc_channel_send(&ipc_channel, "second", 6u) != PROSENJIT_IPC_OK ||
+        other_ipc_waiter.state != PROS_THREAD_BLOCKED ||
+        ipc_channel.count != 2u ||
+        security_clear_quarantine(&other_process) != 0 ||
+        other_process.quarantined ||
+        other_ipc_waiter.state != PROS_THREAD_READY ||
+        other_ipc_waiter.wait_channel != 0 ||
+        ipc_channel.waiter_count != 0u ||
+        ipc_channel.count != 2u) {
+        rc = -23;
         goto out;
     }
 
