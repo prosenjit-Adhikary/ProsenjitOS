@@ -187,3 +187,11 @@ A fresh GitHub paginated PR file listing reports **67 changed paths** for PR #64
 - Source commits: `ef64a5cb22d4e8f5b5538083fa0a47ab23afcfad` (canonical header), `85bfcc1cebac385cbbd0a0ccb9b49b940348b5fe`, `e1e7abee11ee1a5c0dbb85b1a813a26c70198836`, `477fda0648de2ac1eb4df3546435e672aae84d4b` (parser type rename).
 - Current PR #648 head `477fda0648de2ac1eb4df3546435e672aae84d4b`, 14 changed files, open/draft/unmerged. The branch remains one main-only commit behind the shared base; integration/reconciliation is still outstanding.
 - No tests, build, CI/CL, QEMU or Security workflows were run. The change is source-only and not build-verified.
+
+
+## 2026-11-29 — P1-AUDIT-017: Reconcile current workflow diff and subsystem corruption evidence
+
+- Re-fetched the live PR #642 changed-file inventory and exact patches at head `de8a665e168a821ff5addcc7e79f89253a4f5230`. The inventory is 67 paths and includes `.github/workflows/build.yml`. Its current patch adds GDB installation/verification and invokes the crash-record two-boot test image/harness on native-boot changes. Therefore earlier worklog wording saying the workflow was restored byte-for-byte is stale for the current PR head. The current change is documented as a separate workflow-scope review item; no workflow was run.
+- Re-read `kernel/address_space.c` self-tests and confirmed targeted corruption/no-mutation cases for invalid ownership-list head, cyclic list, mismatched VA-to-PA ownership, duplicate ownership records, shared page-table subtree, intermediate entry pointing at a non-table page, and active-CR3 destroy rejection. Re-read `kernel/paging.c` tests for hierarchy permission aggregation and wrong-expected-PA batch-unmap rejection.
+- These tests improve component-level coverage but do not close the aggregate process rollback snapshot gap across the process identity list, thread identity slots, run-queue neighbor links, full page-table entry graph and owned-page list nodes for every rejection/retry path.
+- No source change, test execution, CI/CL, Build/QEMU, or Security workflow was performed in this checkpoint. Runtime remains PENDING. PRs #642/#648/#652 remain open, draft and unmerged.
