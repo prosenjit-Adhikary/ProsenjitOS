@@ -3399,27 +3399,28 @@ int thread_kernel_selftest(void) {
      * A blocked user syscall must be repaired before queue publication, and
      * an enqueue rejection must restore the original continuation exactly.
      */
-    static struct pros_interrupt_frame wake_frame;
+    struct pros_interrupt_frame *wake_frame =
+        &probe.user_interrupt_frame_storage;
     probe.owner_kind = PROS_THREAD_OWNER_PROCESS;
     probe.process = saved_process;
     probe.state = PROS_THREAD_BLOCKED;
-    probe.interrupt_frame = &wake_frame;
+    probe.interrupt_frame = wake_frame;
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
     probe.wait_channel = &probe;
     probe.blocked_syscall = 0x55u;
-    wake_frame = (struct pros_interrupt_frame){0};
-    wake_frame.rip = 0x1002u;
-    wake_frame.cs = 0x1Bu;
-    wake_frame.rflags = 0x202u;
-    wake_frame.user_rsp = 0x70000000u;
-    wake_frame.user_ss = 0x23u;
-    wake_frame.rax = 0xDEADBEEFu;
+    *wake_frame = (struct pros_interrupt_frame){0};
+    wake_frame->rip = 0x1002u;
+    wake_frame->cs = 0x1Bu;
+    wake_frame->rflags = 0x202u;
+    wake_frame->user_rsp = 0x70000000u;
+    wake_frame->user_ss = 0x23u;
+    wake_frame->rax = 0xDEADBEEFu;
     probe.next = &probe; /* Force thread_enqueue() to reject this attempt. */
     if (thread_wake(&probe) == 0 ||
         probe.state != PROS_THREAD_BLOCKED ||
         probe.blocked_syscall != 0x55u ||
-        wake_frame.rax != 0xDEADBEEFu ||
-        wake_frame.rip != 0x1002u ||
+        wake_frame->rax != 0xDEADBEEFu ||
+        wake_frame->rip != 0x1002u ||
         probe.wait_channel != &probe)
         return -6;
     probe.next = 0;
