@@ -10,7 +10,7 @@ global pros_panic_handoff_test_crash_flush_result
 pros_panic_handoff_owner_state: resd 1
 pros_panic_handoff_test_marker: resd 1
 pros_panic_handoff_test_crash_flush_result: resd 1
-align 8
+alignb 8
 pros_panic_handoff_test_stack_seen: resq 1
 pros_panic_handoff_test_production_return_rsp: resq 1
 pros_panic_handoff_test_stack_marker: resd 1
