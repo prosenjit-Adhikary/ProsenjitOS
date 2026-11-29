@@ -830,3 +830,16 @@ Added exact snapshot assertions for unregistered/registered peer-thread spawn ro
 Exact-head Build/boot run `46223016123`: **SUCCESS**. Exact-head Security architecture run `46223016152`: **SUCCESS**. QEMU logs confirm the process lifecycle self-test, scheduler-created CPL3 process launch, native SYS_EXIT and exit/wait/reap transaction, CPL3 user-fault termination and parent continuation, and production crash-record two-boot recovery all passed.
 
 This closes the previously tracked aggregate graph-snapshot coverage gap for the deterministic spawn rollback and wait/reap rejection fixtures. It does not claim arbitrary corruption immunity or SMP safety. Destructive teardown remains preflight-first and non-failing after commit begins under the current single-CPU interrupt-excluded contract. PR #642 remains open/unmerged.
+
+
+## 2026-11-29 — exact-head lifecycle and panic persistence refresh
+
+PR #642 source checkpoint remains `c4529dcfb74527650df3b9a51db24914197cbe4b`; the subsequent commits in this documentation sequence only synchronize audit records.
+
+- Exact-head Build/Boot run [46225338279](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46225338279): **SUCCESS**.
+- Exact-head Security Architecture run [46225338313](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46225338313): **SUCCESS**.
+- Build/Boot completed warnings-as-errors build, lifecycle/architecture checks, ProsenjitFS block-init diagnosis, ISO QEMU, native BIOS QEMU, production crash-record image build, and fatal vector-6 write+flush followed by second-process recovery.
+- Panic persistence ordering was corrected so storage I/O starts only after the assembly handoff has switched to the dedicated panic stack. NMI/DF/MC skip persistence and halt.
+- Phase 1 native process-execution gate remains evidenced as met on the branch. This is not whole-OS completion and does not claim SMP, dynamic ELF, public general-purpose launch ABI, full user-space microkernel separation, Linux/Windows compatibility, or physical ATA power-loss durability.
+
+Project gate clarification: independent review is not a mandatory requirement for this project. Source cross-check, regression coverage, and exact-head required CI are the validation requirements. PR #642 remains Draft/Open/Unmerged; explicit owner approval is still required before merge.
