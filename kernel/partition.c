@@ -224,7 +224,7 @@ int partition_read_gpt(struct pros_block_device *device,
                        uint32_t capacity, uint32_t *count)
 {
     uint8_t header[512];
-    uint8_t entry[1024];
+    uint8_t entry[512];
     uint64_t entries_lba;
     uint32_t revision;
     uint32_t header_size;
@@ -270,7 +270,6 @@ int partition_read_gpt(struct pros_block_device *device,
         first_usable_lba < 2u || first_usable_lba > last_usable_lba ||
         last_usable_lba >= backup_lba ||
         entry_count == 0u || entry_size < 128u ||
-        entry_size > 1024u ||
         (entry_size & (entry_size - 1u)) != 0u || entries_lba < 2u ||
         entries_lba >= device->sector_count)
         return PROS_PARTITION_EINVAL;
@@ -330,13 +329,15 @@ int partition_read_gpt(struct pros_block_device *device,
             partition_clear_results(partitions, found);
             return PROS_PARTITION_EINVAL;
         }
-        uint32_t sectors_to_read =
-            (offset + entry_size > device->sector_size) ? 2u : 1u;
-        if (!block_device_lba_range_valid(device, lba, sectors_to_read)) {
+        /* A valid 128 x 2^n entry starts on a 128-byte boundary. Its
+         * fixed 56-byte fields therefore fit in this one logical sector;
+         * the full array was already covered by the CRC scan above. */
+        if (offset > device->sector_size - 56u ||
+            !block_device_lba_range_valid(device, lba, 1u)) {
             partition_clear_results(partitions, found);
             return PROS_PARTITION_EINVAL;
         }
-        if (block_device_read(device, lba, sectors_to_read, entry) != PROS_BLOCK_OK) {
+        if (block_device_read(device, lba, 1u, entry) != PROS_BLOCK_OK) {
             partition_clear_results(partitions, found);
             return PROS_PARTITION_EIO;
         }
@@ -769,6 +770,34 @@ int partition_selftest(void)
     if (partition_probe(&gpt_parent, &gpt_type) != PROS_PARTITION_OK ||
         gpt_type != PROS_PARTITION_GPT)
         return -3;
+
+    /*
+     * The UEFI encoding permits entry sizes above 1024 as long as they are
+     * 128 x 2^n. The parser only needs the fixed 56-byte prefix from each
+     * entry; the complete array remains protected by the CRC scan.
+     */
+    {
+        uint8_t saved_entry0[56];
+        for (uint32_t i = 0u; i < 56u; ++i) {
+            saved_entry0[i] = partition_test_media[2u * 512u + i];
+            partition_test_media[2u * 512u + i] =
+                partition_test_media[2u * 512u + 1024u + i];
+        }
+        put_le32(partition_test_media + 512u + 80u, 1u);
+        put_le32(partition_test_media + 512u + 84u, 2048u);
+        partition_test_gpt_update_crcs(partition_test_media, 1u, 2048u);
+        if (partition_read_gpt(&gpt_parent, partitions, 4u, &count) !=
+                PROS_PARTITION_OK || count != 1u ||
+            partitions[0].first_lba != 6u ||
+            partitions[0].sector_count != 1u ||
+            partitions[0].type_guid[0] != 0x11u)
+            return -52;
+        for (uint32_t i = 0u; i < 56u; ++i)
+            partition_test_media[2u * 512u + i] = saved_entry0[i];
+        put_le32(partition_test_media + 512u + 80u, 2u);
+        put_le32(partition_test_media + 512u + 84u, 1024u);
+        partition_test_gpt_update_crcs(partition_test_media, 2u, 1024u);
+    }
 
     /*
      * GPT detection must not depend on a protective MBR being present.
