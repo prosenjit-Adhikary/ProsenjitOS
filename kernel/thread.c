@@ -1365,10 +1365,15 @@ static struct thread_spawn_rollback_snapshot thread_spawn_snapshot_after;
 
 static int thread_spawn_rollback_snapshot_capture(
     struct thread_spawn_rollback_snapshot *snapshot) {
-    if (!snapshot || thread_registry_validate() != 0 ||
-        thread_runq_validate() != 0)
+    if (!snapshot)
         return -1;
 
+    /*
+     * Do not call the full lifecycle validators here: failpoints 6/7
+     * deliberately corrupt wait_channel before asking rollback preflight to
+     * reject. This recorder must preserve that intentionally-invalid scalar
+     * while still authenticating every descriptor mapping before dereference.
+     */
     snapshot->registry = thread_registry;
     snapshot->runq_head = runq_head;
     snapshot->runq_tail = runq_tail;
@@ -1381,10 +1386,30 @@ static int thread_spawn_rollback_snapshot_capture(
     for (uint32_t slot = 0u; slot < PROS_THREAD_STACK_SLOT_COUNT; ++slot)
         snapshot->identity_slots[slot] = thread_registry_slots[slot];
 
+    uint64_t seen_slots = 0u;
     for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next) {
-        if (snapshot->count >= PROS_THREAD_STACK_SLOT_COUNT)
+        uint32_t trusted_slot = PROS_THREAD_STACK_SLOT_COUNT;
+        for (uint32_t slot = 0u; slot < PROS_THREAD_STACK_SLOT_COUNT; ++slot) {
+            if (thread_registry_slots[slot] == thread) {
+                if (trusted_slot != PROS_THREAD_STACK_SLOT_COUNT)
+                    return -1;
+                trusted_slot = slot;
+            }
+        }
+        if (trusted_slot == PROS_THREAD_STACK_SLOT_COUNT ||
+            snapshot->count >= PROS_THREAD_STACK_SLOT_COUNT ||
+            !thread_registry_node_readable(thread))
             return -1;
+        uint64_t bit = 1ULL << trusted_slot;
+        if (seen_slots & bit)
+            return -1;
+        seen_slots |= bit;
+
+        for (uint32_t i = 0u; i < snapshot->count; ++i)
+            if (snapshot->nodes[i] == thread)
+                return -1;
+
         uint32_t index = snapshot->count++;
         snapshot->nodes[index] = thread;
         const uint8_t *source = (const uint8_t *)thread;
@@ -1396,11 +1421,23 @@ static int thread_spawn_rollback_snapshot_capture(
                     ? 1u : 0u;
     }
 
-    /*
-     * Snapshot all 64 six-page slots, not just slots currently in the thread
-     * registry. This includes quarantined reservations and both guard pages.
-     */
+    /* Every live descriptor slot must occur once in the bounded list. */
     for (uint32_t slot = 0u; slot < PROS_THREAD_STACK_SLOT_COUNT; ++slot) {
+        if (snapshot->identity_slots[slot] &&
+            !(seen_slots & (1ULL << slot)))
+            return -1;
+    }
+
+    /*
+     * Capture every page in every reserved stack slot (live or quarantined).
+     * Unreserved slots are represented by the allocator bitmap and are not
+     * walked: their page-table branches may legitimately not exist yet.
+     */
+    uint64_t reserved_slots = snapshot->stack_slots |
+                              snapshot->quarantined_slots;
+    for (uint32_t slot = 0u; slot < PROS_THREAD_STACK_SLOT_COUNT; ++slot) {
+        if (!(reserved_slots & (1ULL << slot)))
+            continue;
         uint64_t slot_base = PROS_THREAD_STACK_ARENA_BASE +
             (uint64_t)slot * PROS_THREAD_STACK_SLOT_PAGES *
             PROSENJIT_PAGE_SIZE;
