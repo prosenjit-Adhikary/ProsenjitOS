@@ -223,14 +223,26 @@ int ipc_channel_receive(struct pros_ipc_channel *channel,
 
     struct pros_ipc_message *message = &channel->messages[channel->head];
     if (message->length > PROSENJIT_IPC_MESSAGE_MAX) {
+        if (ipc_channel_detach_current_waiter_locked(channel) != 0) {
+            ipc_unlock(channel, irq_flags);
+            return PROSENJIT_IPC_EINVAL;
+        }
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
     if (message->length > capacity) {
+        if (ipc_channel_detach_current_waiter_locked(channel) != 0) {
+            ipc_unlock(channel, irq_flags);
+            return PROSENJIT_IPC_EINVAL;
+        }
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EMSGSIZE;
     }
     if (message->length != 0 && !data) {
+        if (ipc_channel_detach_current_waiter_locked(channel) != 0) {
+            ipc_unlock(channel, irq_flags);
+            return PROSENJIT_IPC_EINVAL;
+        }
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
@@ -274,28 +286,52 @@ int ipc_channel_receive_reserve(struct pros_ipc_channel *channel, void *data,
         return PROSENJIT_IPC_EBUSY;
     }
     if (channel->count == 0u) {
+        if (ipc_channel_detach_current_waiter_locked(channel) != 0) {
+            ipc_unlock(channel, irq_flags);
+            return PROSENJIT_IPC_EINVAL;
+        }
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EEMPTY;
     }
 
     struct pros_ipc_message *message = &channel->messages[channel->head];
     if (message->length > PROSENJIT_IPC_MESSAGE_MAX) {
+        if (ipc_channel_detach_current_waiter_locked(channel) != 0) {
+            ipc_unlock(channel, irq_flags);
+            return PROSENJIT_IPC_EINVAL;
+        }
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
     if (message->length > capacity) {
+        if (ipc_channel_detach_current_waiter_locked(channel) != 0) {
+            ipc_unlock(channel, irq_flags);
+            return PROSENJIT_IPC_EINVAL;
+        }
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EMSGSIZE;
     }
     if (message->length != 0u && !data) {
+        if (ipc_channel_detach_current_waiter_locked(channel) != 0) {
+            ipc_unlock(channel, irq_flags);
+            return PROSENJIT_IPC_EINVAL;
+        }
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
     if (channel->receive_reservation_sequence == UINT64_MAX) {
+        if (ipc_channel_detach_current_waiter_locked(channel) != 0) {
+            ipc_unlock(channel, irq_flags);
+            return PROSENJIT_IPC_EINVAL;
+        }
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
 
+    if (ipc_channel_detach_current_waiter_locked(channel) != 0) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
     uint64_t token = channel->receive_reservation_sequence + 1u;
     for (uint32_t i = 0u; i < message->length; ++i)
         ((uint8_t *)data)[i] = message->data[i];
@@ -480,19 +516,12 @@ static int ipc_channel_detach_current_waiter_locked(
     return -1;
 }
 
-static void ipc_channel_remove_waiter_locked(
-    struct pros_ipc_channel *channel, uint32_t index) {
-    for (uint32_t i = index + 1u; i < channel->waiter_count; ++i)
-        channel->waiters[i - 1u] = channel->waiters[i];
-    --channel->waiter_count;
-    channel->waiters[channel->waiter_count] = 0;
-}
-
 /*
  * The channel lock is held. A quarantined or otherwise ineligible waiter
- * must not prevent a later eligible receiver from consuming an available
- * message. Failed candidates remain linked; only a successful wake removes
- * its exact waiter entry.
+ * must not prevent a later eligible receiver from being woken. Failed
+ * candidates remain linked. A successful wake also remains linked as a
+ * READY/RUNNING receiver until its receive retry completes, recording one
+ * outstanding wake against one queued message.
  */
 static uint32_t ipc_channel_wake_pending_locked(
     const struct pros_ipc_channel *channel) {
@@ -536,7 +565,7 @@ int ipc_channel_wake_thread_preflight(struct pros_ipc_channel *channel,
     for (uint32_t i = 0u; i < channel->waiter_count; ++i)
         if (channel->waiters[i] == thread)
             ++matches;
-    if (matches != 1u)
+    if (matches != 1u || thread->state != PROS_THREAD_BLOCKED)
         goto out;
     result = (channel->count >
               ipc_channel_wake_pending_locked(channel) &&
