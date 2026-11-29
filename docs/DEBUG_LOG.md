@@ -1,3 +1,13 @@
+## 2026-11-29 — Phase 2 dependency and exact-head CI refresh
+
+- Re-read the authoritative compatibility phase sequence and confirmed Phase 2 is specifically native object lifecycle plus separate per-process Windows HANDLE and Linux FD adapters. The exit gate includes stale/type-confusion/rights/cross-process/exhaustion/double-close/teardown tests and prohibits exposing native pointers or capabilities.
+- Rechecked PR #642 review submissions: none were returned. PR #642 remains the unmerged prerequisite; its exact recorded head `ea1eddc3eeef428985ca3ad4273492490177ac7a` has successful Build/boot-test run `46129397871` and Security architecture run `46129397868`. CI success is not a substitute for review and merge.
+- Rechecked the docs-only audit PR #654 exact head `730d2c1561d7c9c2d43e643a05728493c3bc1265`: Build/boot-test run `46171007199` and Security architecture run `46171007246` both completed successfully. These runs validate the docs-only PR workflow, not Phase 2 kernel behavior.
+- Reaffirmed that PR #651 overlaps object implementation and must be reconciled with #642; no blind merge/cherry-pick is safe.
+- Updated `docs/FOUNDATION-AUDIT.md` with the Phase 2 exit gate, dependency/review status, exact workflow evidence and implementation sequencing.
+- No kernel source, ABI, public header, build rule or test changed. No local build, compiler, QEMU, host, race or hardware test was run.
+- Next gate: obtain review/merge resolution for the native prerequisite and reconcile #651; then implement native reference acquire/release/finalizer and stable handle lookup-acquire as a focused, tested batch before guest HANDLE/FD adapters.
+
 ## 2026-11-28 — Phase 2 native object-lifecycle audit checkpoint
 
 - Revalidated current `main` at `495291ecf1f2eda34d507e1c8ed09af641e9bb86` and re-fetched the native object, process, IPC, VFS, thread, and compatibility architecture sources.
