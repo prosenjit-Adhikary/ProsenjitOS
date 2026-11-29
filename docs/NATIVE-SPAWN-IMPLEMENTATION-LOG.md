@@ -817,3 +817,16 @@ Current PR #642 head after synchronizing the canonical audit and debug log: `aa9
 The Phase 1 exit gate defined in `docs/COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md` is evidenced as met on this branch. This is not a claim that the PR is merged or that broader product limitations are complete. The implementation remains single-CPU; SMP, public general-purpose spawn/wait/exit ABI, dynamic ELF, full user-space microkernel service separation, Linux/Windows compatibility, and physical ATA power-loss durability are not claimed.
 
 PR #642 remains Draft/Open/Unmerged. Phase 2 remains blocked until explicit owner authorization to integrate this dependent PR.
+
+
+## 2026-11-29 — aggregate lifecycle graph snapshot completion checkpoint
+
+Source head: `ad8b468f031fde475103b63c8e8f3f4ee8137578`.
+
+Extended the exact graph-level zero-mutation recorder beyond spawn rollback failpoints to all covered wait/reap and process-exit rejection fixtures. The process-side recorder compares all registered process descriptor bytes, process identity records/links, target child owned-page nodes and allocator ownership, and the full target user page-table graph. The thread-side recorder compares all thread descriptor bytes, trusted identity slots, run-queue topology, current thread/TSS RSP0, stack reservation/quarantine state, and every stack-arena leaf's PA/effective flags/PMM allocation plus its page-table parent path.
+
+Added exact snapshot assertions for unregistered/registered peer-thread spawn rollback rejection, descendant rejection, IPC waiter mismatch on process exit, reap-context RSP/RSP0 aliases, and the wait/reap rejection matrix (descendant, queue, process list, handles/object refcounts, root, stack metadata/ownership, duplicate stack page and TSS alias). External IPC channel and duplicate-object bytes are explicitly compared where they are not part of the process/thread descriptor graph.
+
+Exact-head Build/boot run `46223016123`: **SUCCESS**. Exact-head Security architecture run `46223016152`: **SUCCESS**. QEMU logs confirm the process lifecycle self-test, scheduler-created CPL3 process launch, native SYS_EXIT and exit/wait/reap transaction, CPL3 user-fault termination and parent continuation, and production crash-record two-boot recovery all passed.
+
+This closes the previously tracked aggregate graph-snapshot coverage gap for the deterministic spawn rollback and wait/reap rejection fixtures. It does not claim arbitrary corruption immunity or SMP safety. Destructive teardown remains preflight-first and non-failing after commit begins under the current single-CPU interrupt-excluded contract. PR #642 remains open/unmerged.

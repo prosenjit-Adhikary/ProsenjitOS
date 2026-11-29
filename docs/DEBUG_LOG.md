@@ -2682,3 +2682,13 @@ persistence. See
 - No new confirmed safe-to-separate defect was established in this audit slice; no speculative source patch was made.
 - The Phase 1 native process-execution exit gate in `docs/COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md` is evidenced as met on PR #642's branch. PR remains Draft/Open/Unmerged; Phase 2 remains blocked pending explicit owner authorization to integrate.
 - Scope limitations remain single-CPU only; SMP, public application-launcher syscall ABI, dynamic ELF, full userspace microkernel service separation, Windows/Linux compatibility, and physical power-loss durability are not claimed complete.
+
+
+## 2026-11-29 — Phase 1 lifecycle graph snapshots and exact-head verification
+
+- PR #642 source head: `ad8b468f031fde475103b63c8e8f3f4ee8137578`.
+- Added full process/thread graph comparisons around deterministic spawn rollback peer/descendant rejection and wait/reap/process-exit rejection fixtures. Compared process descriptor bytes/identity records, child owned-page chain and complete user page-table graph, thread descriptor bytes/identity slots/run-queue topology/TSS RSP0, all stack-arena leaf mappings and PMM allocation state, plus external IPC channel/object bytes.
+- Exact-head Build/boot run [46223016123](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46223016123): **SUCCESS**. Security architecture run [46223016152](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46223016152): **SUCCESS**.
+- QEMU logs confirm process lifecycle self-test, scheduler-created CPL3 native process launch, native SYS_EXIT, spawn exit/wait/reap, CPL3 fault isolation and wait/reap, and production crash-record write/flush + two-boot recovery PASS.
+- Re-audited teardown order: process wait performs complete read-only process/handle/address-space/thread preflight; handle close is preflighted and object release is a plain checked refcount decrement; address-space destruction repeats preflight before its batch commit; thread reap validates all stack mappings/PMM ownership before one batch unmap/free and performs only bounded metadata unlink after commit. No fallible callback occurs between those gates under the single-CPU interrupt-excluded contract.
+- Phase 1 native process-execution exit gate is evidenced as met on PR #642's branch. PR #642 remains Draft/Open/Unmerged. SMP, public general-purpose launch ABI, dynamic ELF, full user-space microkernel service separation and compatibility runtimes are not claimed complete.
