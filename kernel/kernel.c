@@ -1835,8 +1835,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     kfree(heap_test);
     serial_write("ProsenjitOS: kernel heap allocation/free test passed\n");
-    if (heap_selftest() != 0) {
-        serial_write("ProsenjitOS: ERROR kernel heap deep self-test failed\n");
+    int heap_selftest_rc = heap_selftest();
+    if (heap_selftest_rc != 0) {
+        serial_write("ProsenjitOS: ERROR kernel heap deep self-test rc = ");
+        serial_hex64((uint64_t)(int64_t)heap_selftest_rc);
+        serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: kernel heap deep invariant self-test passed\n");
