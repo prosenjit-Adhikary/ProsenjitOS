@@ -2434,7 +2434,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
-    serial_write("ProsenjitOS: thread registry and saved-frame provenance self-test passed\\n");
+    serial_write("ProsenjitOS: thread registry and saved-frame provenance self-test passed\n");
 
     /* Corrupt queue endpoints must reject the real wait path before teardown. */
     waited_exit = 0x61616161;
@@ -2878,10 +2878,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     if (!scheduler_init_frame || !scheduler_worker_frame ||
         init_thread.kernel_stack_size < 256u + sizeof(*scheduler_init_frame) ||
         worker_thread.kernel_stack_size < 512u + sizeof(*scheduler_worker_frame)) {
-        serial_write("ProsenjitOS: ERROR scheduler test frame stack backing invalid\\n");
+        serial_write("ProsenjitOS: ERROR scheduler test frame stack backing invalid\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: scheduler test frames use owning kernel stacks\\n");
+    serial_write("ProsenjitOS: scheduler test frames use owning kernel stacks\n");
 
     struct pros_ipc_channel ipc_wait_test;
     scheduler_init_frame->rax = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
