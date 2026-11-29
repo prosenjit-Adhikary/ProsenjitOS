@@ -134,3 +134,11 @@ Continue PR #642 semantic hunk review and lifecycle snapshot design, then comple
 - Exact-head Security architecture run 46222472047: SUCCESS.
 - Therefore the wait/reap graph-snapshot rejection tests (zombie-with-descendant, queue endpoints, reserved handle, missing root, process-list pointer/cycle, process header, handle generation/reserved/rights, external object refcount, stack slot/page/duplicate-page/size, and TSS.RSP0 alias) compiled and passed the exact-head Build/QEMU workflow. This verifies the workflow's exercised self-tests; it is not an SMP-safety claim.
 - Remaining Phase 1 work: audit the other lifecycle rollback/retry paths and compare them to the acceptance contract; final exit-gate review. PR #642 stays draft/open/unmerged.
+
+
+## 2026-11-29 — current lifecycle gate status after canonical documentation update
+
+- Source/test checkpoint `ad8b468f031fde475103b63c8e8f3f4ee8137578` passed exact-head Build/boot run `46223016123` and Security run `46223016152`. QEMU logs confirm process lifecycle self-test, scheduler-created CPL3 native process launch, native SYS_EXIT, spawn exit/wait/reap, CPL3 fault isolation/exit/wait/reap, and crash-record two-boot recovery PASS.
+- The same verified source checkpoint adds aggregate exact graph snapshots for process/thread registries, all process/thread descriptor bytes, process identity records, child owned-page/PTE graph, all stack arena leaves and page-table path, wait/reap rejection matrix, peer/descendant spawn rollback rejection, and IPC waiter rejection/channel byte preservation.
+- Canonical docs (`PROCESS-LIFECYCLE.md`, `NATIVE-SPAWN-CONTRACT.md`, `NATIVE-SPAWN-IMPLEMENTATION-LOG.md`, `DEBUG_LOG.md`) were synchronized in docs-only commit `d9124ec0457f2c6812049982d2888050a6590606`. Exact-head Build run `46223434773` and Security run `46223434766` are IN PROGRESS on that docs-only head; wait for both before claiming the final PR head is green.
+- Phase 1 native process-execution exit gate is evidenced as met on the tested source checkpoint; integration remains open because PR #642 is still Draft/Open/Unmerged. No merge, Phase 2 or SMP claim.
