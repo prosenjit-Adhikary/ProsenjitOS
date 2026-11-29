@@ -49,3 +49,13 @@ Continue PR #642 semantic hunk review and lifecycle snapshot design, then comple
 - Security architecture workflow run 46219244556: SUCCESS on this exact head.
 - Therefore the new process registry / identity-sidecar / owned-page / user-page-table graph snapshot code compiled and passed the exact-head Build/QEMU workflow. This verifies the workflow's exercised regression path; it does not close all Phase 1 gates or prove SMP safety.
 - Remaining lifecycle gap: integrate/extend exact thread registry identity-slot and run-queue neighbor-link snapshots with the process/address-space graph rejection/retry matrix, and finish semantic review of the full PR #642 diff. PR #642 remains draft/open/unmerged. PR #648 integration remains separate and pending. Do not merge or start Phase 2.
+
+
+## 2026-11-29 — integrated process + thread rollback graph snapshot
+
+- Current PR #642 source head: 43bdfbd97493ade633227d13b1f2ff5deebb3165.
+- The rollback snapshot now captures the complete unpublished target process object byte-for-byte (including handle table and address-space ownership roots), every registered process's identity-relevant registry fields, and every identity-sidecar record byte-for-byte. It also captures owned-page node address/VA/PA/next state and every non-zero entry in the child's user page-table graph plus all PML4 root entries.
+- Thread-side snapshot now captures every registered thread descriptor byte-for-byte (including registry and runqueue neighbor links), all trusted identity-slot pointers, runqueue head/tail, current thread, TSS RSP0, allocator/quarantine bitmaps, per-thread stack-page allocation state, and physical/effective mapping state for all reserved stack slots. The recorder deliberately does not call lifecycle validators because failpoints 6/7 intentionally inject a nonzero wait-channel field; it authenticates descriptor mappings and bounds/cycle-checks the registry walk while preserving the injected state.
+- Process and thread snapshots are paired around unregistered rollback rejection failpoints 6/8/9 and registered rollback rejection failpoints 7/10/11. Existing selftests restore the injected field and retry cleanup.
+- Exact-head Security architecture run 46219979278: SUCCESS. Exact-head Build/boot run 46219979277: IN PROGRESS at this checkpoint; do not claim the new integrated snapshot passed runtime until that exact-head workflow completes.
+- PR #642 remains Draft/Open/Unmerged. Phase 1 is not complete; other lifecycle/reap gates and full review remain open.
