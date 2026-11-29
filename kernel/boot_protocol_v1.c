@@ -61,7 +61,7 @@ int pros_boot_v1_validate(const void *allocation,
                           uint64_t kernel_end,
                           const void *acpi_rsdp_mapping,
                           size_t acpi_rsdp_accessible_size,
-                          struct pros_boot_v1_view *view)
+                          struct pros_boot_v1_validation_view *view)
 {
     if (view == NULL)
         return -1;
