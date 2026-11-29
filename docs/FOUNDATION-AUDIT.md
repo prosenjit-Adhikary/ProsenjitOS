@@ -400,3 +400,17 @@ This confirms the scoped Phase 1 native process-execution exit gate on the curre
 - Explicit limitations remain: single-CPU/interrupt-exclusion model only; no SMP/TLB shootdown/shared-page reference counting; no general public spawn/wait/exit application-launcher ABI; dynamic ELF features remain unsupported; no full userspace service/driver boundary; Linux/Windows compatibility remains later work; physical ATA power-loss durability remains NOT TESTED.
 
 **Disposition:** PR #642 remains Draft/Open/Unmerged. No merge or Phase 2 implementation is authorized until the owner explicitly approves integration. Independent review is not a mandatory project gate; source cross-check, regression coverage and exact-head required CI are mandatory.
+
+
+## 2026-11-29 — current PR #642 Phase 1 gate verification refresh
+
+**Validated PR head:** `d9124ec0457f2c6812049982d2888050a6590606`.
+
+- Build/Boot run [46223434773](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46223434773): **SUCCESS** on this exact SHA.
+- Security Architecture run [46223434766](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46223434766): **SUCCESS** on this exact SHA.
+- The Build workflow completed warnings-as-errors compilation, ProsenjitFS block-init diagnostic, exFAT formatter, ISO QEMU, native BIOS QEMU, isolated crash-record test-image build, production crash-record write/flush and two-boot recovery.
+- QEMU logs include process lifecycle self-test PASS, scheduler-created CPL3 native process launch PASS, native SYS_EXIT and spawn exit/wait/reap PASS, CPL3 fault isolation with parent continuation and user-fault exit/wait/reap PASS. The crash persistence test recovered sequence=1/vector=6 on Boot 2 and verified the reserved crash-record sectors were byte-identical.
+- Exact process/thread graph snapshots now cover all registered process/thread descriptor bytes and identity registries, child owned-page/PTE graph, all 384 stack-arena leaves and page-table parent path, unregistered/registered peer-thread and descendant rollback rejection, wait/reap rejection matrix, reap-context RSP/RSP0 aliases, and IPC waiter mismatch/channel bytes. The exact-head self-tests passed.
+- The destructive lifecycle remains a single-CPU, interrupt-excluded preflight/commit transaction. No SMP or TLB-shootdown guarantee is claimed. Dynamic ELF, general public spawn/wait/exit launcher ABI, full user-space microkernel boundary, Linux/Windows compatibility and physical ATA power-loss durability remain outside this Phase 1 gate.
+
+**Disposition:** The master-spec Phase 1 native process-execution exit gate is evidenced as met on this exact PR branch head. PR #642 remains Draft/Open/Unmerged; no merge or Phase 2 work is authorized without explicit owner approval.
