@@ -51,6 +51,10 @@ start:
     ; must never be classified as allocator-usable RAM.
     call e820_attribute_selftest
     jc fatal
+    call e820_record_validation_selftest
+    jc fatal
+    call e820_terminal_carry_selftest
+    jc fatal
 
     ; Gather the firmware E820 memory map before entering protected mode.
     call collect_e820
@@ -113,6 +117,38 @@ e820_classify_record:
     stc
     ret
 
+; Input: ECX=BIOS-returned descriptor length, DI=descriptor buffer.
+; Accept the required 20-byte prefix through the supplied 24-byte maximum.
+; Partial extension bytes (20..23) are ignored and reset to the legacy value.
+; Carry reports a malformed size or invalid complete 24-byte attributes.
+e820_validate_record:
+    cmp ecx, 20
+    jb .invalid
+    cmp ecx, 24
+    ja .invalid
+    cmp ecx, 24
+    je .attributes
+    mov dword [di + 20], 1
+.attributes:
+    mov eax, [di + 16]
+    mov edx, [di + 20]
+    call e820_classify_record
+    ret
+.invalid:
+    stc
+    ret
+
+; A carry-set follow-up call is a valid terminal indication only after
+; at least one complete descriptor has already been accepted in this pass.
+e820_carry_is_terminal:
+    test bp, bp
+    jz .invalid
+    clc
+    ret
+.invalid:
+    stc
+    ret
+
 ; Exercise usable, reserved, error-log, and malformed attribute combinations.
 e820_attribute_selftest:
     mov eax, 1
@@ -161,6 +197,87 @@ e820_attribute_selftest:
     stc
     ret
 
+; Exercise ECX boundaries and ensure partial extension bytes never leak into
+; the ACPI attribute classifier.
+e820_record_validation_selftest:
+    mov di, E820_BUFFER + 4
+    mov dword [di + 16], 1
+    mov dword [di + 20], 0xFFFFFFF6
+    mov ecx, 20
+    call e820_validate_record
+    jc .fail
+    cmp eax, 1
+    jne .fail
+    cmp dword [di + 20], 1
+    jne .fail
+
+    mov dword [di + 20], 0xFFFFFFF6
+    mov ecx, 21
+    call e820_validate_record
+    jc .fail
+    cmp eax, 1
+    jne .fail
+    cmp dword [di + 20], 1
+    jne .fail
+
+    mov dword [di + 20], 0xFFFFFFF6
+    mov ecx, 23
+    call e820_validate_record
+    jc .fail
+    cmp eax, 1
+    jne .fail
+    cmp dword [di + 20], 1
+    jne .fail
+
+    mov dword [di + 20], 1
+    mov ecx, 24
+    call e820_validate_record
+    jc .fail
+    cmp eax, 1
+    jne .fail
+
+    mov ecx, 19
+    call e820_validate_record
+    jnc .fail
+    mov ecx, 25
+    call e820_validate_record
+    jnc .fail
+
+    mov dword [di + 20], 9
+    mov ecx, 24
+    call e820_validate_record
+    jc .fail
+    cmp eax, 2
+    jne .fail
+
+    mov dword [di + 20], 3
+    mov ecx, 24
+    call e820_validate_record
+    jnc .fail
+    clc
+    ret
+.fail:
+    stc
+    ret
+
+; Verify that first-call CF is an error and later CF after a valid record is
+; accepted as the ACPI-documented terminal-call completion form.
+e820_terminal_carry_selftest:
+    push bp
+    xor bp, bp
+    call e820_carry_is_terminal
+    jnc .fail
+    mov bp, 1
+    call e820_carry_is_terminal
+    jc .fail
+    pop bp
+    clc
+    ret
+.fail:
+    pop bp
+    stc
+    ret
+
 collect_e820:
     xor ebx, ebx
     mov di, E820_BUFFER + 4
@@ -173,25 +290,15 @@ collect_e820:
     mov eax, 0xE820
     mov edx, 0x534D4150
     mov ecx, 24
+    push bp
     int 0x15
-    ; Carry means the firmware failed this E820 request. If this happens
-    ; after earlier records, the map is incomplete; never accept it as final.
-    jc .fail
+    pop bp
+    ; ACPI permits CF on a follow-up call to indicate that the last descriptor
+    ; was already returned. Ignore every output register/buffer byte on CF.
+    jc .carry_done
     cmp eax, 0x534D4150
     jne .fail
-    ; Accept only the defined legacy (20-byte) or extended (24-byte)
-    ; record sizes. A short/partial extension must never be parsed as a
-    ; complete E820 record or silently inherit a fabricated attribute.
-    cmp ecx, 20
-    je .record_size_valid
-    cmp ecx, 24
-    jne .fail
-.record_size_valid:
-    ; For a 20-byte legacy response the extension remains the safe default 1.
-    ; For a 24-byte response, validate the complete ACPI 6.6 attribute word.
-    mov eax, [di + 16]
-    mov edx, [di + 20]
-    call e820_classify_record
+    call e820_validate_record
     jc .fail
     inc bp
     add di, 24
@@ -209,13 +316,19 @@ collect_e820:
     je .fail
     clc
     ret
+.carry_done:
+    ; A CF-set first request is an error; only a prior valid map permits
+    ; the documented terminal-call completion form.
+    call e820_carry_is_terminal
+    jc .fail
+    jmp .done
 .fail:
     stc
     ret
 
 ; Refuse to read or copy kernel bytes outside firmware-reported usable RAM.
 ; Both the low-memory BIOS staging buffer and the 1 MiB destination must be
-; covered by an enabled E820 type-1 range before any disk read is attempted.
+; covered by an ACPI-valid usable E820 type-1 range before any disk read is attempted.
 validate_load_ranges:
     mov eax, LOAD_BUFFER
     mov edx, LOAD_LIMIT
@@ -237,13 +350,13 @@ validate_load_ranges:
     ret
 
 ; Input: EAX=start, EDX=end (exclusive), both below 4 GiB.
-; Success only when one enabled E820 type-1 entry covers the full range.
+; Success only when one ACPI-valid usable E820 type-1 entry covers the full range.
 validate_usable_range:
     mov [range_start], eax
     mov [range_end], edx
     mov byte [range_covered], 0
 
-    ; First require one enabled type-1 entry to cover the complete range.
+    ; First require one ACPI-valid usable type-1 entry to cover the complete range.
     mov cx, [E820_BUFFER]
     mov si, E820_BUFFER + 4
 .cover_next:
@@ -285,7 +398,7 @@ validate_usable_range:
 
     ; E820 maps can contain overlapping entries. A broad usable entry must
     ; not authorize bytes that another entry explicitly marks reserved or
-    ; disabled. Treat disabled entries as reserved, matching the handoff map.
+    ; disabled. Treat non-usable, disabled, and error-log entries as reserved, matching the handoff map.
     mov cx, [E820_BUFFER]
     mov si, E820_BUFFER + 4
 .reserved_next:
