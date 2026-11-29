@@ -1,13 +1,17 @@
 # Phase 1 Progress
 
-Updated: 2026-11-29 (latest source-audit checkpoint)
+Updated: 2026-11-29 (authoritative checkpoint)
 
-## Verified GitHub state
+## Current verified GitHub state
 - Repository: `prosenjit-Adhikary/ProsenjitOS`; official `main`: `495291ecf1f2eda34d507e1c8ed09af641e9bb86`.
-- PR #642: `phase1/transactional-wait-reap-20261114`, latest source commit `bf57efde37dcbd665da3404e12e89677e4462acf`, open/draft/unmerged, 67 files. Current PR patch still modifies `.github/workflows/build.yml` (GDB installation/check plus crash-record two-boot test steps); prior worklog text claiming both workflow files were restored byte-for-byte is stale for this current head. This workflow scope is separately reviewed and no workflow was run.
-- PR #648: `phase1/boot-protocol-parser-tests-20261117`, head `477fda0648de2ac1eb4df3546435e672aae84d4b`, open/draft/unmerged, 14 changed files.
-- PR #652 tracking branch: `phase1/tracking-audit-20261128`; this checkpoint is being added to that branch.
-- Exact-head Build run `46217033252` on prior PR #642 head `de8a665e...` failed during the PMM host compile because the new table-bit validation used an undeclared `mask`; the exact Security run `46217033212` passed. Fixed the compile error in `bf57efde37dcbd665da3404e12e89677e4462acf`. Current exact-head checks for `bf57efde...`: Security architecture run `46218684874` **SUCCESS**; Build/boot run `46218684838` **IN PROGRESS**. Kernel warnings-as-errors build, ProsenjitFS block-init diagnostic, exFAT formatter check, and ISO QEMU boot have passed; Native BIOS QEMU is in progress, with crash-record two-boot steps still pending.
+- PR #642: `phase1/transactional-wait-reap-20261114`; current source head `43bdfbd97493ade633227d13b1f2ff5deebb3165`; 67 changed files; **Open/Draft/Unmerged**.
+- Exact-head Build/boot run `46219979277`: **SUCCESS**. Warnings-as-errors kernel build, ProsenjitFS block-init diagnostic, exFAT formatter, ISO QEMU, Native BIOS QEMU, isolated production crash-record image, production crash-record write/flush, two-boot recovery, and post-checkout all passed.
+- Exact-head Security architecture run `46219979278`: **SUCCESS**.
+- PR #642 now contains the integrated process/thread rollback graph snapshot regression. The boot workflow passed on the exact head; Phase 1 is nevertheless **not complete** because the remaining semantic/integration gates are open.
+- PR #642 still changes `.github/workflows/build.yml` (GDB install/check and crash-record two-boot steps). This is a known workflow-scope review item, not a claim that workflow files were restored.
+- PR #648: `phase1/boot-protocol-parser-tests-20261117`; head `477fda0648de2ac1eb4df3546435e672aae84d4b`; 14 changed files; **Open/Draft/Unmerged**. Canonical ABI/header and parser view-name source fixes are present, but integration validation remains pending.
+- PR #652 tracking branch: `phase1/tracking-audit-20261128`. All PRs remain unmerged; no merge is authorized.
+- Workflows observed here were automatically triggered by source commits and inspected; no manual rerun was requested.
 
 ## Evidence and findings
 - PR #642 process source contains aggregate preflight for both unpublished and registered spawn rollback: process registry/identity, self-reference count, handle table, address-space teardown, cross-subsystem stack/address-space disjointness, thread registry and run-queue membership are checked before destructive cleanup.
