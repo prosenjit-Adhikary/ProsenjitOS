@@ -370,3 +370,13 @@ A fresh GitHub paginated PR file listing reports **67 changed paths** for PR #64
 - Exact-head Build/boot run [46236784389](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46236784389): **SUCCESS** on the exact PR #642 SHA. Exact-head Security Architecture run [46236784397](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46236784397): **SUCCESS**. Build logs include partition discovery self-test PASS in ISO and native BIOS QEMU, plus production crash-record write/flush and independent two-boot recovery PASS.
 - QEMU evidence does not establish physical ATA power-loss/torn-sector durability or SMP safety. The whole OS/microkernel and remaining Master Phase 1 requirements are not declared complete.
 - PR #642 remains Draft/Open/Unmerged; no merge or dependent PR start is authorized. PR #648 remains a separate boot-protocol workstream with its own host-test/integration gate.
+
+
+## 2026-11-29 — PR #642 cross-file CI mapping exact-head checkpoint
+
+- PR #642 exact source head: `3b9cccdd0d6b9e8d0d5bf6b330a81a13df400aee` (67 changed files; Open/Draft/Unmerged).
+- Updated `scripts/classify_ci_changes.sh` so kernel implementation, kernel-private headers and shared include/ABI changes also select the native integration build and boot tests. This protects the ELF userspace load, address-space, syscall-entry and CPL3 execution contract from being missed by narrow path selection.
+- Updated `scripts/test_ci_change_mapping.sh` with process-execution and shared-syscall-ABI cases; refreshed the kernel-runtime and scheduler-ABI expectations to match the broader integration selection.
+- First exact-head CI attempt exposed one stale scheduler-ABI test expectation; corrected that fixture and reran both required workflows on the resulting exact head.
+- Build and boot-test run [46239994242](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46239994242): **SUCCESS** on the exact SHA. Security Architecture run [46239994301](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46239994301): **SUCCESS** on the same SHA.
+- PR #642 remains Open/Draft/Unmerged. No merge was performed or authorized. PR #648's dependent parser implementation remains blocked pending PR #642 integration approval. This checkpoint does not declare the whole Phase 1 or OS/microkernel complete.
