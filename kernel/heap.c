@@ -423,14 +423,27 @@ static void kfree_locked(void *address) {
 
     if (block->next && block->next->state == BLOCK_FREE) {
         struct heap_block *next = block->next;
-        block->size += sizeof(struct heap_block) + next->size;
+        uint64_t block_start = (uint64_t)(uintptr_t)block;
+        uint64_t next_start = (uint64_t)(uintptr_t)next;
+        uint64_t next_end = next_start + sizeof(*next) + next->size;
+        /*
+         * Blocks may be separated by page-alignment slack left by earlier
+         * growth epochs. Coalescing must absorb that mapped gap as well as
+         * the next header/payload, otherwise the next block's storage becomes
+         * unreachable from the free list.
+         */
+        block->size = next_end - block_start - sizeof(*block);
         block->next = next->next;
         if (block->next) block->next->prev = block;
     }
 
     if (block->prev && block->prev->state == BLOCK_FREE) {
         struct heap_block *prev = block->prev;
-        prev->size += sizeof(struct heap_block) + block->size;
+        uint64_t previous_start = (uint64_t)(uintptr_t)prev;
+        uint64_t block_start = (uint64_t)(uintptr_t)block;
+        uint64_t block_end = block_start + sizeof(*block) + block->size;
+        /* Include any alignment gap between the previous and current blocks. */
+        prev->size = block_end - previous_start - sizeof(*prev);
         prev->next = block->next;
         if (prev->next) prev->next->prev = prev;
         block = prev;
@@ -634,6 +647,20 @@ int heap_selftest(void) {
     kfree(b);
     if (heap_used != before)
         return -4;
+
+    /*
+     * The blocks above were allocated in separate page-growth epochs. Once
+     * all are free, coalescing must absorb the page-alignment gaps so a request
+     * larger than the old header+payload-only sum can reuse the merged span
+     * without advancing the heap frontier or mapping another page.
+     */
+    uint64_t coalesced_heap_end = heap_end;
+    void *coalesced_reuse = kmalloc(512u);
+    if (!coalesced_reuse || heap_end != coalesced_heap_end)
+        return -30;
+    kfree(coalesced_reuse);
+    if (heap_used != before)
+        return -31;
 
     void *c = kmalloc(80);
     if (!c || heap_used == before)
