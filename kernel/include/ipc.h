@@ -47,6 +47,7 @@ int ipc_channel_receive_commit(struct pros_ipc_channel *channel,
 int ipc_channel_receive_cancel(struct pros_ipc_channel *channel,
                                uint64_t token);
 uint32_t ipc_channel_count(struct pros_ipc_channel *channel);
+uint32_t ipc_channel_wake_capacity(struct pros_ipc_channel *channel);
 uint32_t ipc_channel_capacity(const struct pros_ipc_channel *channel);
 int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *thread);
 int ipc_channel_wake_one(struct pros_ipc_channel *channel);
