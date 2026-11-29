@@ -3634,6 +3634,7 @@ int thread_kernel_selftest(void) {
         &probe.user_interrupt_frame_storage;
     probe.owner_kind = PROS_THREAD_OWNER_PROCESS;
     probe.process = saved_process;
+    probe.entry = PROSENJIT_USER_CODE_VA;
     probe.state = PROS_THREAD_BLOCKED;
     probe.interrupt_frame = wake_frame;
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
@@ -3666,6 +3667,7 @@ int thread_kernel_selftest(void) {
         return -6;
     probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
     probe.process = 0;
+    probe.entry = (uint64_t)(uintptr_t)thread_kernel_selftest_entry;
     probe.state = PROS_THREAD_BLOCKED;
     probe.interrupt_frame = 0;
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
