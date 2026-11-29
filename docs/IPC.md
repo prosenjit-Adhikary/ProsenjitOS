@@ -74,10 +74,11 @@ kernel faults continue through the fatal exception path. The exception handler c
 all published recovery state before redirecting the saved RIP to the copy's error path.
 
 Boot-time regression coverage exercises an unmapped source for `copy_from_user`, an
-unmapped destination for `copy_to_user`, preservation of the original IST3 exception
-frame except for its RIP fixup, and complete state cleanup after fault and successful
-copy-out. Copies are bytewise and are **not atomic**: if a later byte faults, an earlier
-prefix may already have been transferred. Callers that need transactional semantics
+unmapped destination for `copy_to_user`, and a cross-page copy-out where the first two
+bytes are verified as transferred before the next-page fault. It also verifies the exact
+CR2, preservation of the original IST3 exception frame except for its RIP fixup, and
+complete state cleanup after fault and successful copy-out. Copies are bytewise and are
+**not atomic**: if a later byte faults, an earlier prefix may already have been transferred. Callers that need transactional semantics
 must stage or reserve their higher-level operation and commit only after all copyouts
 succeed (as the IPC receive reservation path does).
 
