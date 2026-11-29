@@ -3156,6 +3156,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     serial_write("ProsenjitOS: IPC waiter cancellation and wake recovery regression passed\n");
 
+    /* The synthetic worker frame has served both IPC handoff checks. Drop it
+     * before the independent first-run kernel-frame regression below. */
+    worker_thread.interrupt_frame = 0;
+    worker_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+
     /* The user continuation is fully consumed by the cancellation regression.
      * Restore the kernel test entry before the CPL0-only save/restore test. */
     init_thread.interrupt_frame = 0;
