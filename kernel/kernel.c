@@ -1889,7 +1889,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (percpu_init() != 0) {
-        serial_write("ProsenjitOS: ERROR per-CPU usercopy fault state initialization failed\n");
+        serial_write("ProsenjitOS: ERROR single-CPU usercopy fault state initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: single-CPU usercopy fault state online\n");
