@@ -739,7 +739,9 @@ int thread_ipc_waiter_validate(const struct pros_thread *candidate,
     int result = -1;
     if (candidate && channel && thread_registry_validate() == 0 &&
         thread_registry_contains(candidate) &&
-        candidate->state == PROS_THREAD_BLOCKED &&
+        (candidate->state == PROS_THREAD_BLOCKED ||
+         candidate->state == PROS_THREAD_READY ||
+         candidate->state == PROS_THREAD_RUNNING) &&
         candidate->wait_channel == channel)
         result = 0;
     thread_irq_restore(irq_flags);
@@ -2831,7 +2833,7 @@ int thread_process_unquarantine(struct pros_process *process) {
             if (budget_count >= PROS_THREAD_STACK_SLOT_COUNT)
                 goto out;
             budget_channels[budget_count] = channel;
-            budget_remaining[budget_count] = ipc_channel_count(channel);
+            budget_remaining[budget_count] = ipc_channel_wake_capacity(channel);
             ++budget_count;
         }
         if (budget_remaining[budget_index] == 0u)
