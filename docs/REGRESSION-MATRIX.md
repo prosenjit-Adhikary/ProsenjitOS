@@ -96,4 +96,11 @@ A change that affects one subsystem should preserve all unrelated regression mar
 A milestone is complete only when its implementation, regression coverage, CI gate, and documentation agree. Deterministic tests must not be described as physical hardware durability validation.
 
 
-| IPC quarantine/wakeup | Kernel quarantine self-test plus scripts/test_timer_irq_assembly.sh | Verifies eligible waiters behind quarantined head entries can wake, queued messages trigger targeted wake on unquarantine, and wakeup does not consume messages |
+## IPC quarantine/wakeup regression
+
+The kernel quarantine self-test and scripts/test_timer_irq_assembly.sh verify
+that eligible waiters behind quarantined head entries can wake, queued messages
+trigger targeted wake on unquarantine, wake-pending waiter markers prevent
+duplicate wake assignment across separate unquarantine operations, and wakeup
+does not consume messages. The receiver marker is cleared by its receive retry
+or by normal waiter cancellation during thread teardown.
