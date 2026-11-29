@@ -33,7 +33,7 @@ See [CI Validation Policy](CI-VALIDATION-POLICY.md) for the test inventory, depe
 | Desktop manager | `scripts/test_desktop_manager.sh` | Host unit test for desktop manager |
 | Security Control Center | `scripts/test_security_control_center_service.sh` | Host test for isolated userspace service |
 | Timer/interrupt/scheduler/IPC | `scripts/test_timer_irq_assembly.sh` | Assembly/source invariants for interrupt frame, EOI, scheduler handoff and IPC wakeup |
-| User-copy fault recovery | `scripts/test_usercopy_fault_recovery.sh` | Source invariants for exact RIP/CR2 fault provenance, both copy directions and recovery-state cleanup; QEMU boot self-test exercises both fault fixups |
+| User-copy fault recovery | `scripts/test_usercopy_fault_recovery.sh` | Source invariants for exact RIP/CR2 fault provenance, both copy directions and recovery-state cleanup; QEMU boot self-test exercises unmapped copy-in/copy-out faults and partial copy-out across a page boundary |
 | Scheduler/interrupt-frame lifecycle | `scripts/test_scheduler_frame_lifecycle.sh` | Cross-file frame ABI, CPL3 initial-frame publication order, process spawn ordering, TSS RSP0, IDT IST routing and QEMU runtime-marker contracts |
 | Thread stack guard | `scripts/test_kernel_stack_guard.sh` | Source invariants for guarded kernel-thread stacks |
 | QEMU timeout policy | `scripts/test_qemu_boot_timeout.sh` | Ensures both QEMU boot commands have the required timeout |
