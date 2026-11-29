@@ -884,8 +884,8 @@ int partition_selftest(void)
     /*
      * A 1000-byte GPT entry size is 8-byte aligned but violates the GPT
      * 128-byte granularity. With two entries, the second begins at offset
-     * 488; accepting it would make the 1024-byte scratch read insufficient
-     * for the complete entry and permit an out-of-bounds access.
+     * 488; reject this nonconforming entry stride instead of accepting a
+     * layout that is not valid under the GPT entry-array ABI.
      */
     put_le32(partition_test_media + 512u + 40u, 6u);
     put_le32(partition_test_media + 512u + 84u, 1000u);
