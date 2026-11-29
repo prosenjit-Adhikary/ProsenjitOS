@@ -3427,8 +3427,8 @@ int thread_kernel_selftest(void) {
     if (thread_wake(&probe) != 0 ||
         probe.state != PROS_THREAD_READY ||
         probe.blocked_syscall != 0 ||
-        wake_frame.rax != 0x55u ||
-        wake_frame.rip != 0x1000u ||
+        wake_frame->rax != 0x55u ||
+        wake_frame->rip != 0x1000u ||
         probe.wait_channel != 0 ||
         !thread_is_queued(&probe) ||
         thread_remove_queued(&probe) != 0)
