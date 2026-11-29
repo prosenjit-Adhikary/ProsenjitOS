@@ -36,7 +36,13 @@ run_case docs-only docs/UNIFIED-OS-ARCHITECTURE.md \
   doc_check true kernel_build false iso_build false iso_boot false native_build false native_boot false
 
 run_case kernel-runtime kernel/heap.c \
-  kernel_build true iso_build true iso_boot true native_build false native_boot false
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case process-execution kernel/process.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case shared-syscall-abi include/abi/syscall.h \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
 
 run_case linker-layout kernel/linker.ld \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
