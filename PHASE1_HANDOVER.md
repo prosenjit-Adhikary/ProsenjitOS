@@ -116,3 +116,12 @@ Continue PR #642 semantic hunk review and lifecycle snapshot design, then comple
 - Build workflow completed warnings-as-errors kernel build, ProsenjitFS block-init diagnostics, exFAT formatter, ISO QEMU, Native BIOS QEMU, isolated production crash-record image, production crash-record write/flush and two-boot recovery, plus post-checkout.
 - This verifies the current process-descriptor and thread-arena snapshot implementation at the exact tested head. It does not by itself close Phase 1: wait/reap rejection tests still need the same aggregate graph snapshot assertions; full final exit-gate audit remains open.
 - PR #642 remains draft/open/unmerged. No Phase 2 start or merge.
+
+
+## 2026-11-29 — wait/reap rejection graph snapshot coverage
+
+- Latest PR #642 source head: cc3e7414b37f804b7ca11d494e022e097d8a1bc6.
+- Added shared wait/reap snapshot helpers that capture the complete process registry and all process descriptor bytes, process identity records, child owned-page records and user page-table graph, together with all thread descriptors/identity slots/runqueue links/TSS RSP0 and the complete 64-slot stack-arena mapping graph.
+- Integrated baseline-before-corruption / restore / exact-graph-compare assertions into process_wait rejection paths for zombie-with-descendant, runqueue endpoint corruption, reserved handle slot, missing address-space root, invalid and cyclic process-list links, process object header, handle generation/reserved/rights corruption, external-object refcount underflow, invalid stack slot/page ownership, duplicate stack-page ownership, invalid stack size and TSS.RSP0 alias. The duplicate external object is also byte-compared explicitly.
+- Exact-head Security run 46222472047: SUCCESS. Exact-head Build/boot run 46222472016: IN PROGRESS. Current-head runtime verification is pending until the complete Build/QEMU workflow finishes.
+- PR #642 remains draft/open/unmerged; Phase 1 exit gates remain open.
