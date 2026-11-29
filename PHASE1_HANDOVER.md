@@ -18,7 +18,7 @@
 - Further source audit of PMM mixed release, address-space destroy preflight, heap chain validation and transactional heap growth found no second confirmed defect in the reviewed paths.
 
 ## Outstanding gates
-1. Semantic hunk review of all 64 PR #642 files and their direct consumers.
+1. Semantic hunk review of all 67 PR #642 files and their direct consumers.
 2. Exact lifecycle zero-mutation snapshots for process/thread registries, run queue, page tables, owned-page metadata, PMM ownership, handles/object references, and retry.
 3. Full ProsenjitFS corruption/replay/torn-write/retry/remount source matrix cross-check; only confirmed omissions should produce new tests.
 4. Remaining PR #648 integration and dependency review.
