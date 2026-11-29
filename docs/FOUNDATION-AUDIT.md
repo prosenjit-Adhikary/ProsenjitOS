@@ -4,6 +4,8 @@
 
 **Authoritative phase:** `docs/COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md`, Phase 2 — Native object lifecycle and guest HANDLE/FD adapters. Its exit gate requires distinct Windows HANDLE and Linux FD namespaces, no native pointer/capability exposure, and passing type-confusion, stale-value, rights-escalation, cross-process, exhaustion, double-close and teardown tests.
 
+**Phase-order clarification:** the master specification's Phase 1 exit gate is the complete native spawn/process-execution transaction: a scheduler-created user process must enter CPL3 with its initial stack/arguments, execute and exit; rollback must be leak-free; wait/reap must be retry-safe; exact-head build, focused tests, QEMU launch and security workflows must pass. The source audit still records no general native spawn/exec transaction, so Phase 1 is not proven complete on the audited baseline. PR #642 is a partial prerequisite/hardening proposal in this area, not proof that the entire Phase 1 exit gate is satisfied.
+
 **Dependency status:** the native object/handle prerequisite represented by PR #642 remains open, Draft and unmerged at the last review query. The review API returned no submitted reviews. Its exact recorded head `ea1eddc3eeef428985ca3ad4273492490177ac7a` has successful Build/boot-test run [46129397871](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46129397871) and Security architecture run [46129397868](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46129397868). Passing CI does not substitute for review or merge.
 
 **Overlapping work:** PR #651 remains an overlapping object implementation that must be reconciled with #642 before either is treated as the accepted base. Do not merge or cherry-pick either branch blindly.
