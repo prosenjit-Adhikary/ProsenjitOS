@@ -159,3 +159,8 @@ Chronological entries. No CI/CL is run by this agent under the current directive
 - **Files changed in PR #642:** `kernel/memory.c` only for this implementation checkpoint. PR #652 tracking docs are updated separately.
 - **Tests/workflows:** none executed or triggered under the current project instruction. Regression is source-added but **NOT RUN**; exact-head Build/QEMU and Security remain PENDING for this source head.
 - **Next:** continue the remaining PR #642 semantic review, then close lifecycle graph-level snapshots and the ProsenjitFS replay/torn-write/remount cross-check. No merge or workflow execution.
+
+
+### PMM fixture cleanup follow-up — 2026-11-29
+
+The injected page-type-conflict self-test now restores the corrupted bitmap and attempts to release the allocated test page before evaluating the overall fixture result, so even an expected-test failure does not intentionally leak the fixture allocation. Follow-up source commit: `de8a665e168a821ff5addcc7e79f89253a4f5230`. Still source-only; no test or workflow was run.
