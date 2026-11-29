@@ -98,6 +98,9 @@ int thread_spawn_rollback_preflight(struct pros_thread *thread, int queued);
 int thread_spawn_process_rollback_preflight(
     const struct pros_process *process, struct pros_thread *expected_thread,
     int queued);
+/* Exact test snapshot for thread identity slots, run queue and stack mappings. */
+int thread_spawn_rollback_snapshot_begin(void);
+int thread_spawn_rollback_snapshot_matches(void);
 /* Reject address-space owned pages that alias any registered kernel stack. */
 int thread_address_space_disjoint_preflight(
     const struct pros_address_space *space);
