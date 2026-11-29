@@ -2808,11 +2808,27 @@ int thread_process_unquarantine(struct pros_process *process) {
         if (!it->wait_channel)
             continue;
         if (it->owner_kind != PROS_THREAD_OWNER_PROCESS ||
-            it->state != PROS_THREAD_BLOCKED ||
             it->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
             !thread_interrupt_frame_valid(
                 it->interrupt_frame, PROS_INTERRUPT_FRAME_USER) ||
-            it->interrupt_frame->rip < 2u ||
+            it->interrupt_frame->rip < 2u)
+            goto out;
+        /*
+         * A receiver may already have been published to the run queue (or
+         * still be the current thread) when quarantine is cleared. Its
+         * retained waiter marker already accounts for the pending wake.
+         */
+        if (it->state == PROS_THREAD_READY) {
+            if (!thread_is_queued(it) || current_thread == it)
+                goto out;
+            continue;
+        }
+        if (it->state == PROS_THREAD_RUNNING) {
+            if (current_thread != it || it->next || it->prev)
+                goto out;
+            continue;
+        }
+        if (it->state != PROS_THREAD_BLOCKED ||
             current_thread == it || it->next || it->prev ||
             thread_is_queued(it))
             goto out;
