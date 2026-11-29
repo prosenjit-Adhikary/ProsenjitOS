@@ -152,3 +152,10 @@ Updated: 2026-11-29 (authoritative checkpoint)
 - The same verified source checkpoint adds aggregate exact graph snapshots for process/thread registries, all process/thread descriptor bytes, process identity records, child owned-page/PTE graph, all stack arena leaves and page-table path, wait/reap rejection matrix, peer/descendant spawn rollback rejection, and IPC waiter rejection/channel byte preservation.
 - Canonical docs (`PROCESS-LIFECYCLE.md`, `NATIVE-SPAWN-CONTRACT.md`, `NATIVE-SPAWN-IMPLEMENTATION-LOG.md`, `DEBUG_LOG.md`) were synchronized in docs-only commit `d9124ec0457f2c6812049982d2888050a6590606`. Exact-head Build run `46223434773` and Security run `46223434766` are IN PROGRESS on that docs-only head; wait for both before claiming the final PR head is green.
 - Phase 1 native process-execution exit gate is evidenced as met on the tested source checkpoint; integration remains open because PR #642 is still Draft/Open/Unmerged. No merge, Phase 2 or SMP claim.
+
+
+## 2026-11-29 — latest canonical foundation-audit sync
+
+- PR #642 source/test head `ad8b468f031fde475103b63c8e8f3f4ee8137578` passed Build/boot `46223016123` and Security `46223016152`; canonical lifecycle/spawn/debug docs were synced in `d9124ec0457f2c6812049982d2888050a6590606`, which also passed Build/boot `46223434773` and Security `46223434766`.
+- `docs/FOUNDATION-AUDIT.md` was refreshed in docs-only commit `bafb38f67a8ffdb351b71f008bdaf3b4414a9d1c` to point at the latest exact-head evidence and limitations. Its exact-head Build run `46223725200` and Security run `46223725182` are IN PROGRESS; wait for both before final current-head status.
+- PR #642 remains Draft/Open/Unmerged. The Phase 1 native process-execution exit gate is evidenced as met on the previously tested source head; latest docs-only head verification is pending. No merge or Phase 2 authorization.
