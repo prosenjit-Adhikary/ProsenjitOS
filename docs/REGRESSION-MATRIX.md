@@ -94,3 +94,6 @@ A change that affects one subsystem should preserve all unrelated regression mar
 ## Completion principle
 
 A milestone is complete only when its implementation, regression coverage, CI gate, and documentation agree. Deterministic tests must not be described as physical hardware durability validation.
+
+
+| IPC quarantine/wakeup | Kernel quarantine self-test plus scripts/test_timer_irq_assembly.sh | Verifies eligible waiters behind quarantined head entries can wake, queued messages trigger targeted wake on unquarantine, and wakeup does not consume messages |
