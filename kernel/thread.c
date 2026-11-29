@@ -1335,6 +1335,156 @@ int thread_process_unregister_registry_cycle_selftest(
  * invalid run-queue endpoints. The queue is restored before IRQs are
  * re-enabled; process_wait must reject in its read-only preflight.
  */
+
+/*
+ * Exact thread-side graph snapshot paired with process_spawn_graph_snapshot.
+ * It records every registered descriptor byte, trusted identity-slot pointer,
+ * allocator/quarantine bitmap, run-queue endpoint/current/registry roots, all
+ * stack-arena translations/permissions, and stack-page allocation ownership.
+ */
+struct thread_spawn_rollback_snapshot {
+    struct pros_thread *registry;
+    struct pros_thread *runq_head;
+    struct pros_thread *runq_tail;
+    struct pros_thread *current;
+    uint64_t rsp0;
+    uint64_t stack_slots;
+    uint64_t quarantined_slots;
+    uint32_t count;
+    struct pros_thread *identity_slots[PROS_THREAD_STACK_SLOT_COUNT];
+    struct pros_thread *nodes[PROS_THREAD_STACK_SLOT_COUNT];
+    uint8_t descriptors[PROS_THREAD_STACK_SLOT_COUNT][sizeof(struct pros_thread)];
+    uint8_t page_allocated[PROS_THREAD_STACK_SLOT_COUNT]
+                          [PROS_THREAD_STACK_PAGE_COUNT];
+    uint64_t arena_physical[PROS_THREAD_STACK_SLOT_COUNT][6];
+    uint64_t arena_flags[PROS_THREAD_STACK_SLOT_COUNT][6];
+};
+
+static struct thread_spawn_rollback_snapshot thread_spawn_snapshot_before;
+static struct thread_spawn_rollback_snapshot thread_spawn_snapshot_after;
+
+static int thread_spawn_rollback_snapshot_capture(
+    struct thread_spawn_rollback_snapshot *snapshot) {
+    if (!snapshot || thread_registry_validate() != 0 ||
+        thread_runq_validate() != 0)
+        return -1;
+
+    snapshot->registry = thread_registry;
+    snapshot->runq_head = runq_head;
+    snapshot->runq_tail = runq_tail;
+    snapshot->current = current_thread;
+    snapshot->rsp0 = cpu_get_kernel_stack();
+    snapshot->stack_slots = thread_stack_slots[0];
+    snapshot->quarantined_slots = thread_stack_quarantined_slots[0];
+    snapshot->count = 0u;
+
+    for (uint32_t slot = 0u; slot < PROS_THREAD_STACK_SLOT_COUNT; ++slot)
+        snapshot->identity_slots[slot] = thread_registry_slots[slot];
+
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next) {
+        if (snapshot->count >= PROS_THREAD_STACK_SLOT_COUNT)
+            return -1;
+        uint32_t index = snapshot->count++;
+        snapshot->nodes[index] = thread;
+        const uint8_t *source = (const uint8_t *)thread;
+        for (uint32_t byte = 0u; byte < sizeof(*thread); ++byte)
+            snapshot->descriptors[index][byte] = source[byte];
+        for (uint32_t page = 0u; page < PROS_THREAD_STACK_PAGE_COUNT; ++page)
+            snapshot->page_allocated[index][page] =
+                physical_page_is_allocated(thread->kernel_stack_pages[page])
+                    ? 1u : 0u;
+    }
+
+    /*
+     * Snapshot all 64 six-page slots, not just slots currently in the thread
+     * registry. This includes quarantined reservations and both guard pages.
+     */
+    for (uint32_t slot = 0u; slot < PROS_THREAD_STACK_SLOT_COUNT; ++slot) {
+        uint64_t slot_base = PROS_THREAD_STACK_ARENA_BASE +
+            (uint64_t)slot * PROS_THREAD_STACK_SLOT_PAGES *
+            PROSENJIT_PAGE_SIZE;
+        for (uint32_t page = 0u; page < 6u; ++page) {
+            uint64_t va = slot_base + (uint64_t)page * PROSENJIT_PAGE_SIZE;
+            uint64_t physical = 0u;
+            uint64_t flags = 0u;
+            if (paging_query_physical_checked(va, &physical) != 0)
+                return -1;
+            int flags_rc = paging_query_effective_page(va, &flags);
+            if (physical == 0u) {
+                if (flags_rc == 0)
+                    return -1;
+                flags = 0u;
+            } else if (flags_rc != 0) {
+                return -1;
+            }
+            snapshot->arena_physical[slot][page] = physical;
+            snapshot->arena_flags[slot][page] = flags;
+        }
+    }
+    return 0;
+}
+
+int thread_spawn_rollback_snapshot_begin(void) {
+    uint64_t irq_flags = thread_irq_save();
+    int rc = thread_spawn_rollback_snapshot_capture(
+        &thread_spawn_snapshot_before);
+    thread_irq_restore(irq_flags);
+    return rc;
+}
+
+int thread_spawn_rollback_snapshot_matches(void) {
+    uint64_t irq_flags = thread_irq_save();
+    int matches = thread_spawn_rollback_snapshot_capture(
+        &thread_spawn_snapshot_after) == 0;
+    const struct thread_spawn_rollback_snapshot *a =
+        &thread_spawn_snapshot_before;
+    const struct thread_spawn_rollback_snapshot *b =
+        &thread_spawn_snapshot_after;
+    if (matches &&
+        (a->registry != b->registry || a->runq_head != b->runq_head ||
+         a->runq_tail != b->runq_tail || a->current != b->current ||
+         a->rsp0 != b->rsp0 || a->stack_slots != b->stack_slots ||
+         a->quarantined_slots != b->quarantined_slots ||
+         a->count != b->count))
+        matches = 0;
+    for (uint32_t slot = 0u;
+         matches && slot < PROS_THREAD_STACK_SLOT_COUNT; ++slot) {
+        if (a->identity_slots[slot] != b->identity_slots[slot]) {
+            matches = 0;
+            break;
+        }
+        for (uint32_t page = 0u; page < 6u; ++page) {
+            if (a->arena_physical[slot][page] !=
+                    b->arena_physical[slot][page] ||
+                a->arena_flags[slot][page] != b->arena_flags[slot][page]) {
+                matches = 0;
+                break;
+            }
+        }
+    }
+    for (uint32_t i = 0u; matches && i < a->count; ++i) {
+        if (a->nodes[i] != b->nodes[i]) {
+            matches = 0;
+            break;
+        }
+        for (uint32_t byte = 0u; byte < sizeof(struct pros_thread); ++byte) {
+            if (a->descriptors[i][byte] != b->descriptors[i][byte]) {
+                matches = 0;
+                break;
+            }
+        }
+        for (uint32_t page = 0u;
+             matches && page < PROS_THREAD_STACK_PAGE_COUNT; ++page) {
+            if (a->page_allocated[i][page] !=
+                b->page_allocated[i][page])
+                matches = 0;
+        }
+    }
+    thread_irq_restore(irq_flags);
+    return matches;
+}
+
 int thread_runq_corruption_wait_selftest(struct pros_process *parent,
                                          struct pros_process *child) {
     /*
