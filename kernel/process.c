@@ -3202,7 +3202,12 @@ int process_selftest(void)
      * wait/reap path, including a complete resource/registry zero-mutation
      * snapshot. Keep the same zombie for the remaining retry matrix.
      */
-    if (thread_runq_corruption_wait_selftest(&parent, &matrix_child) != 0)
+    if (process_lifecycle_graph_snapshot_begin(&matrix_child) != 0)
+        return -450;
+    int runq_corruption_rc =
+        thread_runq_corruption_wait_selftest(&parent, &matrix_child);
+    if (runq_corruption_rc != 0 ||
+        !process_lifecycle_graph_snapshot_matches(&matrix_child))
         return -45;
     const uint64_t matrix_root = (uint64_t)(uintptr_t)matrix_child.address_space.root;
     const uint32_t matrix_refs = matrix_child.object.refcount;
@@ -3389,6 +3394,8 @@ int process_selftest(void)
     /* Include the legitimate self-handle in later unchanged-state snapshots. */
     stack_child_refs = reap_handle_refs;
 
+    if (process_lifecycle_graph_snapshot_begin(&stack_child) != 0)
+        return -3640;
     reap_handle_entry->generation = 0u;
     int bad_generation_wait_rc =
         process_wait(&parent, stack_child.pid, &stack_exit);
@@ -3399,9 +3406,12 @@ int process_selftest(void)
         stack_child.object.refcount != reap_handle_refs ||
         stack_child.address_space.root != (void *)(uintptr_t)stack_child_root ||
         !stack_thread.kernel_stack_base ||
-        process_lookup(stack_child.pid) != &stack_child)
+        process_lookup(stack_child.pid) != &stack_child ||
+        !process_lifecycle_graph_snapshot_matches(&stack_child))
         return -364;
 
+    if (process_lifecycle_graph_snapshot_begin(&stack_child) != 0)
+        return -3650;
     reap_handle_entry->reserved = 1u;
     int bad_reserved_wait_rc =
         process_wait(&parent, stack_child.pid, &stack_exit);
@@ -3412,9 +3422,12 @@ int process_selftest(void)
         stack_child.object.refcount != reap_handle_refs ||
         stack_child.address_space.root != (void *)(uintptr_t)stack_child_root ||
         !stack_thread.kernel_stack_base ||
-        process_lookup(stack_child.pid) != &stack_child)
+        process_lookup(stack_child.pid) != &stack_child ||
+        !process_lifecycle_graph_snapshot_matches(&stack_child))
         return -365;
 
+    if (process_lifecycle_graph_snapshot_begin(&stack_child) != 0)
+        return -3660;
     reap_handle_entry->rights = UINT64_MAX;
     int bad_rights_wait_rc =
         process_wait(&parent, stack_child.pid, &stack_exit);
@@ -3425,7 +3438,8 @@ int process_selftest(void)
         stack_child.object.refcount != reap_handle_refs ||
         stack_child.address_space.root != (void *)(uintptr_t)stack_child_root ||
         !stack_thread.kernel_stack_base ||
-        process_lookup(stack_child.pid) != &stack_child)
+        process_lookup(stack_child.pid) != &stack_child ||
+        !process_lifecycle_graph_snapshot_matches(&stack_child))
         return -366;
 
     /*
@@ -3447,10 +3461,21 @@ int process_selftest(void)
         duplicate_handle_a == duplicate_handle_b ||
         duplicate_handle_refs != 3u)
         return -367;
+    struct pros_object duplicate_object_before = duplicate_handle_object;
+    if (process_lifecycle_graph_snapshot_begin(&stack_child) != 0)
+        return -3680;
     duplicate_handle_object.refcount = 1u;
     int duplicate_underflow_wait_rc =
         process_wait(&parent, stack_child.pid, &stack_exit);
     duplicate_handle_object.refcount = duplicate_handle_refs;
+    int duplicate_object_unchanged = 1;
+    const uint8_t *duplicate_before_bytes =
+        (const uint8_t *)&duplicate_object_before;
+    const uint8_t *duplicate_after_bytes =
+        (const uint8_t *)&duplicate_handle_object;
+    for (uint32_t byte = 0u; byte < sizeof(duplicate_handle_object); ++byte)
+        if (duplicate_before_bytes[byte] != duplicate_after_bytes[byte])
+            duplicate_object_unchanged = 0;
     if (duplicate_underflow_wait_rc != -3 ||
         stack_exit != 0x4B4B4B4B ||
         stack_child.state != PROS_PROCESS_ZOMBIE ||
@@ -3458,7 +3483,9 @@ int process_selftest(void)
         stack_child.address_space.root != (void *)(uintptr_t)stack_child_root ||
         !stack_thread.kernel_stack_base ||
         duplicate_handle_object.refcount != duplicate_handle_refs ||
-        process_lookup(stack_child.pid) != &stack_child)
+        !duplicate_object_unchanged ||
+        process_lookup(stack_child.pid) != &stack_child ||
+        !process_lifecycle_graph_snapshot_matches(&stack_child))
         return -368;
 
     const uint64_t stack_size = stack_thread.kernel_stack_size;
@@ -3512,29 +3539,33 @@ int process_selftest(void)
     if (thread_process_reap_context_selftest(&stack_child) != 0)
         return -44;
 
+    if (process_lifecycle_graph_snapshot_begin(&stack_child) != 0)
+        return -370;
     stack_thread.kernel_stack_slot = 64u;
-    if (process_wait(&parent, stack_child.pid, &stack_exit) != -3 ||
-        stack_exit != 0x4B4B4B4B ||
-        stack_child.state != PROS_PROCESS_ZOMBIE ||
-        (uint64_t)(uintptr_t)stack_child.address_space.root != stack_child_root ||
-        stack_child.object.refcount != stack_child_refs ||
-        process_lookup(stack_child.pid) != &stack_child) {
-        stack_thread.kernel_stack_slot = stack_slot;
-        return -37;
-    }
+    int bad_slot_wait_rc =
+        process_wait(&parent, stack_child.pid, &stack_exit);
     stack_thread.kernel_stack_slot = stack_slot;
-
-    stack_thread.kernel_stack_pages[0] = 0u;
-    if (process_wait(&parent, stack_child.pid, &stack_exit) != -3 ||
-        stack_exit != 0x4B4B4B4B ||
+    if (bad_slot_wait_rc != -3 || stack_exit != 0x4B4B4B4B ||
         stack_child.state != PROS_PROCESS_ZOMBIE ||
         (uint64_t)(uintptr_t)stack_child.address_space.root != stack_child_root ||
         stack_child.object.refcount != stack_child_refs ||
-        process_lookup(stack_child.pid) != &stack_child) {
-        stack_thread.kernel_stack_pages[0] = stack_page0;
-        return -38;
-    }
+        process_lookup(stack_child.pid) != &stack_child ||
+        !process_lifecycle_graph_snapshot_matches(&stack_child))
+        return -37;
+
+    if (process_lifecycle_graph_snapshot_begin(&stack_child) != 0)
+        return -380;
+    stack_thread.kernel_stack_pages[0] = 0u;
+    int bad_stack_page_wait_rc =
+        process_wait(&parent, stack_child.pid, &stack_exit);
     stack_thread.kernel_stack_pages[0] = stack_page0;
+    if (bad_stack_page_wait_rc != -3 || stack_exit != 0x4B4B4B4B ||
+        stack_child.state != PROS_PROCESS_ZOMBIE ||
+        (uint64_t)(uintptr_t)stack_child.address_space.root != stack_child_root ||
+        stack_child.object.refcount != stack_child_refs ||
+        process_lookup(stack_child.pid) != &stack_child ||
+        !process_lifecycle_graph_snapshot_matches(&stack_child))
+        return -38;
 
     /*
      * Two distinct thread records must never claim the same physical stack
@@ -3542,33 +3573,38 @@ int process_selftest(void)
      * before either stack can be released.
      */
     const uint64_t peer_page0 = stack_peer_thread.kernel_stack_pages[0];
+    if (process_lifecycle_graph_snapshot_begin(&stack_child) != 0)
+        return -430;
     stack_peer_thread.kernel_stack_pages[0] = stack_page0;
-    if (process_wait(&parent, stack_child.pid, &stack_exit) != -3 ||
-        stack_exit != 0x4B4B4B4B ||
-        stack_child.state != PROS_PROCESS_ZOMBIE ||
-        (uint64_t)(uintptr_t)stack_child.address_space.root != stack_child_root ||
-        stack_child.object.refcount != stack_child_refs ||
-        process_lookup(stack_child.pid) != &stack_child) {
-        stack_peer_thread.kernel_stack_pages[0] = peer_page0;
-        return -43;
-    }
+    int duplicate_stack_page_wait_rc =
+        process_wait(&parent, stack_child.pid, &stack_exit);
     stack_peer_thread.kernel_stack_pages[0] = peer_page0;
-
-    stack_thread.kernel_stack_size = UINT64_MAX;
-    if (process_wait(&parent, stack_child.pid, &stack_exit) != -3 ||
-        stack_exit != 0x4B4B4B4B ||
+    if (duplicate_stack_page_wait_rc != -3 || stack_exit != 0x4B4B4B4B ||
         stack_child.state != PROS_PROCESS_ZOMBIE ||
         (uint64_t)(uintptr_t)stack_child.address_space.root != stack_child_root ||
         stack_child.object.refcount != stack_child_refs ||
-        process_lookup(stack_child.pid) != &stack_child) {
-        stack_thread.kernel_stack_size = stack_size;
-        return -39;
-    }
+        process_lookup(stack_child.pid) != &stack_child ||
+        !process_lifecycle_graph_snapshot_matches(&stack_child))
+        return -43;
+
+    if (process_lifecycle_graph_snapshot_begin(&stack_child) != 0)
+        return -390;
+    stack_thread.kernel_stack_size = UINT64_MAX;
+    int bad_stack_size_wait_rc =
+        process_wait(&parent, stack_child.pid, &stack_exit);
     stack_thread.kernel_stack_size = stack_size;
+    if (bad_stack_size_wait_rc != -3 || stack_exit != 0x4B4B4B4B ||
+        stack_child.state != PROS_PROCESS_ZOMBIE ||
+        (uint64_t)(uintptr_t)stack_child.address_space.root != stack_child_root ||
+        stack_child.object.refcount != stack_child_refs ||
+        process_lookup(stack_child.pid) != &stack_child ||
+        !process_lifecycle_graph_snapshot_matches(&stack_child))
+        return -39;
 
     uint64_t saved_rsp0 = cpu_get_kernel_stack();
     uint64_t child_stack_top = stack_base + stack_size;
-    if (!saved_rsp0 || cpu_set_kernel_stack(child_stack_top) != 0)
+    if (!saved_rsp0 || process_lifecycle_graph_snapshot_begin(&stack_child) != 0 ||
+        cpu_set_kernel_stack(child_stack_top) != 0)
         return -40;
     int32_t tss_wait_rc = process_wait(&parent, stack_child.pid, &stack_exit);
     int tss_restore_rc = cpu_set_kernel_stack(saved_rsp0);
@@ -3577,7 +3613,8 @@ int process_selftest(void)
         stack_child.state != PROS_PROCESS_ZOMBIE ||
         (uint64_t)(uintptr_t)stack_child.address_space.root != stack_child_root ||
         stack_child.object.refcount != stack_child_refs ||
-        process_lookup(stack_child.pid) != &stack_child)
+        process_lookup(stack_child.pid) != &stack_child ||
+        !process_lifecycle_graph_snapshot_matches(&stack_child))
         return -41;
 
     if (process_wait(&parent, stack_child.pid, &stack_exit) != 0 ||
