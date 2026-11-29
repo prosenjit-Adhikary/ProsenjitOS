@@ -86,3 +86,9 @@ Updated: 2026-11-29 (authoritative checkpoint)
 - Regression added to `heap_selftest()`: allocate blocks in separate page-growth epochs, free/coalesce them, then request a 512-byte allocation and assert `heap_end` does not advance. This detects the old behavior, where the gap-free coalesced size was too small and a new heap page was required.
 - Exact-head Build/boot run `46220501158` and Security run `46220501153` are automatically queued/pending for source head `927543e1cfac56dc8975fa582974e5e1e9c0c09b`; the heap fix is not runtime-verified until those exact-head checks finish.
 - Phase 1 remains open; no PR merge is authorized.
+
+
+## 2026-11-29 — heap regression fixture refined for isolated gap coverage
+
+- PR #642 source head `fd451edd08060bbf492c21328201a150e3387001` refines the heap regression: it consumes the initial free extent, creates two actual separate growth-epoch blocks plus a later live guard, frees the first two, and verifies 512-byte reuse does not grow the heap. A second assertion requests the entire committed free-tail extent to validate trailing slack reuse.
+- Exact-head Build/boot run `46220710516` is pending; Security architecture run `46220710532` is in progress. The refined heap regression is not runtime-verified until exact-head Build/QEMU completes.
