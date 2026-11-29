@@ -60,6 +60,11 @@ struct pros_thread {
     uint32_t priority;
     uint64_t entry;
     struct pros_cpu_context context;
+    /*
+     * NONE => NULL; USER => user_interrupt_frame_storage; KERNEL => a complete
+     * CPL0 frame inside the owned kernel stack. Registry validation checks
+     * pointer provenance before any saved frame is dereferenced.
+     */
     struct pros_interrupt_frame *interrupt_frame;
     /* Stable per-thread backing for a saved CPL3 IRET frame. */
     struct pros_interrupt_frame user_interrupt_frame_storage;
