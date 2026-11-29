@@ -9,7 +9,10 @@ for file in "$ASM" "$USERCOPY_C" "$ROOT/kernel/include/usercopy.h" "$KERNEL_C"; 
 done
 grep -Fq 'rip == usercopy_fault_user_rip_state' "$USERCOPY_C"
 grep -Fq 'cr2 == usercopy_fault_user_address_state' "$USERCOPY_C"
-grep -Fq 'usercopy_fault_active_state != 0u' "$USERCOPY_C"
+grep -Fq 'usercopy_fault_active_state == 1u' "$USERCOPY_C"
+grep -Fq 'usercopy_fault_rip_state != 0u' "$USERCOPY_C"
+grep -Fq 'usercopy_fault_rip_state = 0u' "$KERNEL_C"
+grep -Fq 'usercopy_fault_active_state = 2u' "$KERNEL_C"
 grep -Fq 'failure does not roll back bytes already moved' "$ROOT/kernel/include/usercopy.h"
 grep -Fq 'address_space_validate_user_range(space, user_destination, size, 1)' "$USERCOPY_C"
 grep -Fq 'copy_to_user_asm((void *)(uintptr_t)user_destination' "$USERCOPY_C"

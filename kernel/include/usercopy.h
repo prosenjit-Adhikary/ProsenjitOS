@@ -10,6 +10,9 @@ struct pros_address_space;
  * These helpers validate the complete range before copying and never hold
  * kernel locks while touching user memory. A later fault may leave a copied
  * prefix in the destination; failure does not roll back bytes already moved.
+ * Exception recovery is fail-closed: active state must equal one, the fixup
+ * RIP must be nonzero, and both the faulting instruction RIP and CR2 must
+ * match the armed user-memory access.
  */
 int copy_from_user(const struct pros_address_space *space,
                    void *kernel_destination,

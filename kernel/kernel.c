@@ -1462,6 +1462,7 @@ void user_mode_test_complete(void) {
 static int usercopy_fault_frame_selftest(void)
 {
     extern volatile uint64_t usercopy_fault_active_state;
+    extern volatile uint64_t usercopy_fault_rip_state;
     extern volatile uint64_t usercopy_fault_user_rip_state;
     extern volatile uint64_t usercopy_fault_user_address_state;
     uint8_t destination = 0u;
@@ -1469,12 +1470,20 @@ static int usercopy_fault_frame_selftest(void)
 
     /* Recovery must match both the exact user-access instruction and CR2. */
     usercopy_fault_active_state = 1u;
+    usercopy_fault_rip_state = 0u;
     usercopy_fault_user_rip_state = 0x12345000u;
     usercopy_fault_user_address_state = 0x56789000u;
     int provenance_ok =
+        !usercopy_fault_matches(0x12345000u, 0x56789000u);
+    usercopy_fault_rip_state = 0xFFFF800000001234ULL;
+    provenance_ok = provenance_ok &&
         usercopy_fault_matches(0x12345000u, 0x56789000u) &&
         !usercopy_fault_matches(0x12345001u, 0x56789000u) &&
         !usercopy_fault_matches(0x12345000u, 0x56789001u);
+    usercopy_fault_active_state = 2u;
+    provenance_ok = provenance_ok &&
+        !usercopy_fault_matches(0x12345000u, 0x56789000u);
+    usercopy_fault_active_state = 1u;
     usercopy_fault_clear();
     if (!provenance_ok)
         return -4;

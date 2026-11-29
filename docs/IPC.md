@@ -68,9 +68,10 @@ handled by the exact RIP/CR2 fixup contract described in the following section.
 ## Fault-recoverable user copy
 
 The shared user-copy layer uses a byte-copy assembly backend with a page-fault
-fixup address. Recovery is accepted only when both the saved RIP and CR2 match the
-currently armed user-memory access instruction and expected user address; unrelated
-kernel faults continue through the fatal exception path. The exception handler clears
+fixup address. Recovery is accepted only when the active flag is exactly one, the
+fixup RIP is nonzero, and both the saved RIP and CR2 match the currently armed
+user-memory access instruction and expected user address; unrelated kernel faults
+continue through the fatal exception path. The exception handler clears
 all published recovery state before redirecting the saved RIP to the copy's error path.
 
 Boot-time regression coverage exercises an unmapped source for `copy_from_user`, an

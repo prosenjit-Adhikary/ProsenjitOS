@@ -35,7 +35,8 @@ uint64_t usercopy_fault_rip(void) {
 }
 
 int usercopy_fault_matches(uint64_t rip, uint64_t cr2) {
-    return usercopy_fault_active_state != 0u &&
+    return usercopy_fault_active_state == 1u &&
+           usercopy_fault_rip_state != 0u &&
            usercopy_fault_user_rip_state != 0u &&
            usercopy_fault_user_address_state != 0u &&
            rip == usercopy_fault_user_rip_state &&
