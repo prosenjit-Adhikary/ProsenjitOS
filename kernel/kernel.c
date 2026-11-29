@@ -1392,10 +1392,10 @@ void user_mode_test_complete(void) {
     if (thread_process_reap_context_selftest(&boot_spawn_child) != 0 ||
         physical_memory_free_pages() != reap_preflight_free_pages ||
         !thread_process_reapable(&boot_spawn_child)) {
-        serial_write("ProsenjitOS: ERROR process reap RSP/RSP0 and mapping preflight selftest failed\\n");
+        serial_write("ProsenjitOS: ERROR process reap RSP/RSP0 and mapping preflight selftest failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: process reap RSP/RSP0 and mapping preflight selftest passed\\n");
+    serial_write("ProsenjitOS: process reap RSP/RSP0 and mapping preflight selftest passed\n");
 
     if (process_wait(&init_process, boot_spawn_child.pid, &child_exit) != 0 ||
         child_exit != 42 || process_lookup(boot_spawn_child.pid) != 0 ||
@@ -2968,10 +2968,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         thread_schedule() != 0 ||
         thread_current() != &init_thread ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING) {
-        serial_write("ProsenjitOS: ERROR IPC early-wakeup scheduler retry regression failed\\n");
+        serial_write("ProsenjitOS: ERROR IPC early-wakeup scheduler retry regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: IPC wait-queue block/wakeup test passed\\n");
+    serial_write("ProsenjitOS: IPC wait-queue block/wakeup test passed\n");
 
     /*
      * The wake marker intentionally remains linked until the resumed receiver
@@ -2991,10 +2991,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         init_thread.wait_channel != 0 ||
         ipc_wait_test.waiter_count != 0 ||
         ipc_channel_count(&ipc_wait_test) != 0u) {
-        serial_write("ProsenjitOS: ERROR IPC resumed receive marker cleanup failed\\n");
+        serial_write("ProsenjitOS: ERROR IPC resumed receive marker cleanup failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: IPC early-wakeup stale-frame retry regression passed\\n");
+    serial_write("ProsenjitOS: IPC early-wakeup stale-frame retry regression passed\n");
 
     /*
      * Regression: if a message is already queued when a receiver tries to
@@ -3011,7 +3011,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         init_thread.blocked_syscall != 0 ||
         ipc_wait_test.waiter_count != 0 ||
         ipc_channel_count(&ipc_wait_test) != 1) {
-        serial_write("ProsenjitOS: ERROR IPC queued-message waiter race regression failed\\n");
+        serial_write("ProsenjitOS: ERROR IPC queued-message waiter race regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: IPC queued-message waiter race regression passed\n");
@@ -4350,7 +4350,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
 
         if (!strings_valid) {
-            serial_write("ProsenjitOS: ERROR native spawn argv/envp contents or terminators invalid\\n");
+            serial_write("ProsenjitOS: ERROR native spawn argv/envp contents or terminators invalid\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
