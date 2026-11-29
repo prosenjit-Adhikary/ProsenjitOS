@@ -1255,10 +1255,12 @@ struct exception_dispatch_return exception_dispatch(uint64_t *frame) {
         struct pros_panic_frame fatal_frame;
         if (pros_panic_frame_normalize(frame, cr2, &fatal_frame) == 0) {
             __asm__ volatile ("cli" ::: "memory");
-            if (crash_rc == PROS_CRASH_RECORD_OK &&
-                vector != 2u && vector != 8u && vector != 18u) {
-                (void)pros_crash_record_panic_flush_pending();
-            }
+            /*
+             * The assembly handoff copies the normalized frame and switches
+             * to the dedicated panic stack before invoking the raw writer.
+             * Keep all storage I/O out of this potentially damaged exception
+             * stack. The panic-stack continuation skips NMI/DF/MC by vector.
+             */
             pros_panic_handoff_enter_production(&fatal_frame);
         }
         /* Invalid raw frame metadata is itself fatal; never resume C logging. */
