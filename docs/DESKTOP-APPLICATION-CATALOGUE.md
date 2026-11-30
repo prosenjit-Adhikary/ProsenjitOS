@@ -113,9 +113,9 @@ The Craft projects are actively developing and some are alpha / in-development s
 | B | Geany | Lightweight editor / IDE | [Geany](https://github.com/geany/geany) |
 | B | Git | Distributed version control | [Git](https://github.com/git/git) |
 | B | Meld | Visual file and directory comparison | [GNOME Meld](https://gitlab.gnome.org/GNOME/meld) |
-| C | Qt Creator | C++ and Qt IDE | [Qt Creator](https://github.com/qt-creator/qt-creator) |
+| C | Qt Creator | C++ and Qt IDE | [Qt Creator](https://github.com/qt-creator/qt-creator) | Upstream declares GPL-3.0 with the Qt Company GPL Exception 1.0 (or commercial licensing); standalone Linux binaries list minimum glibc baselines, while source builds depend on the selected Qt version. Audit bundled third-party acknowledgements and the exact exception before redistribution |
 | C | DBeaver Community | Database client and administration | [DBeaver](https://github.com/dbeaver/dbeaver) |
-| C | VirtualBox | Desktop virtualization | [VirtualBox](https://github.com/VirtualBox/virtualbox) |
+| C | VirtualBox | Desktop virtualization | [VirtualBox source](https://github.com/VirtualBox/virtualbox) | Upstream source repository is active; base platform is GPL-3.0 with additional separately licensed components. Host-specific drivers/modules and platform integration make this a high-cost port; audit COPYING files and third-party notices per component |
 
 ## 8. ProsenjitOS-native desktop applications to implement
 
@@ -245,13 +245,13 @@ The catalogue structure was cross-checked against the application classification
 
 ### 13.2 Additional application candidates identified from category-gap review
 
-The following projects expand areas that were thin or missing in earlier catalogue sections. Their GitHub repositories were checked for existence; this is not a license, security or ProsenjitOS compatibility approval.
+The following projects expand areas that were thin or missing in earlier catalogue sections. A subset of their GitHub repository targets was checked for existence; this is not a complete link audit, licence, security or ProsenjitOS compatibility approval.
 
 | Priority | Application | Category / purpose | Upstream source | ProsenjitOS evaluation note |
 |---|---|---|---|---|
 | B | QGIS | GIS mapping and geospatial analysis | [QGIS](https://github.com/qgis/QGIS) | Large Qt/GIS dependency stack; specialist desktop |
 | B | FreeCAD | Parametric 3D CAD | [FreeCAD](https://github.com/FreeCAD/FreeCAD) | Complex native graphics and geometry dependencies |
-| B | KiCad | Electronic schematic and PCB design | [KiCad source mirror](https://github.com/KiCad/kicad-source-mirror) | Hardware design suite; verify canonical upstream and submodule provenance |
+| B | KiCad | Electronic schematic and PCB design | [KiCad official source](https://gitlab.com/kicad/code/kicad) | Official development repository is on GitLab; the GitHub repository is a read-only mirror and does not accept project pull requests. Check submodules, bundled third-party sources and library/artwork licences separately |
 | B | Xournal++ | Handwritten notes and PDF annotation | [Xournal++](https://github.com/xournalpp/xournalpp) | Useful tablet/stylus and document workflow |
 | B | Tesseract OCR | OCR engine and command-line recognition | [Tesseract](https://github.com/tesseract-ocr/tesseract) | Engine/library candidate; pair with a separate GUI if required |
 | B | OCRmyPDF | Add searchable OCR text layers to scanned PDFs | [OCRmyPDF](https://github.com/ocrmypdf/OCRmyPDF) | Python and external PDF/OCR toolchain required |
