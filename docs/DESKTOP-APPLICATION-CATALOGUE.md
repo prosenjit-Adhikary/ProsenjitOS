@@ -289,7 +289,7 @@ This matrix measures whether the current catalogue contains at least one relevan
 | Virtualization and compatibility | Partial | QEMU, VirtualBox, virt-manager | ProsenjitOS-native virtualization service and app-compatibility tools |
 | Games and game utilities | Gap | No game launcher, library or controller utility listed | Decide whether gaming is in initial desktop scope |
 
-**Coverage count:** 9 Covered, 7 Partial, 3 Gap (19 categories total). This is a catalogue classification only; it is not a completion score for ProsenjitOS.
+**Coverage count:** 8 Covered, 8 Partial, 3 Gap (19 categories total). This is a catalogue classification only; it is not a completion score for ProsenjitOS.
 
 ### 13.5 Recommended next catalogue priorities
 
