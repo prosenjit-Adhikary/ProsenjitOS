@@ -2222,3 +2222,15 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Updated ARCHITECTURE.md with independent product identity and the practical four-layer hardware-coverage model.
 - Documentation-only. No kernel, filesystem, driver, boot, runtime or application source was changed. No build, QEMU, physical hardware, fuzz or runtime test was executed in this consolidation follow-up. Markdown structure/local-link validation and exact-head Security workflow are still pending.
 - Branch: docs/three-core-documents-20261130. Core docs remain target specifications; current source and exact-head tests determine implementation status. No merge is performed by this log entry.
+
+
+## 2026-12-01 — README and final architecture gap reconciliation
+
+- Reviewed the former 566-line README rather than treating it as disposable. Its durable vision/security/AI/Office/OneDrive/release-hardening requirements were mapped into the core documents; the README is now an entry point only and retains the MIT license declaration.
+- Preserved the kernel-security principle that release security must not depend on source secrecy: source reviewability, debug-symbol separation, minimal exported surface, compiler/linker hardening, no embedded secrets, signed updates, verified/measured boot, anti-rollback and reproducible artifacts are now in TECHNICAL-SPECIFICATION.md.
+- Preserved Limited User/Super User policy roles as human-facing roles only; actual authority remains capability-based, explicit, scoped and kernel-enforced.
+- Added optional external reputation-provider privacy boundaries (hash-only queries preferred; sample upload requires explicit authorization; offline operation remains safe), and public vendor security research references without copying proprietary implementations.
+- Expanded the Office target to include Outlook-specific MAPI/COM, account/profile, mail, calendar/contact, attachment, offline cache and update compatibility gates. OneDrive remains a separate user-space sync provider with token protection, selective/resumable sync, offline queueing, conflict resolution and data-loss prevention.
+- Added APFS/Btrfs only as possible future filesystem-provider candidates, not current commitments; retained fail-closed VFS/provider boundaries.
+- Reviewed and corrected technical specification hierarchy (removed a duplicate USB heading and renamed the earlier “Final technical rule” heading so later normative sections remain clearly within the document).
+- README and core-doc local links, code fences and docs inventory are included in the final validation pass below. No kernel/runtime tests were run by this documentation task.
