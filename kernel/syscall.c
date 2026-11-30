@@ -478,7 +478,8 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
     syscall_dispatch_inner(registers, cpu_frame);
 
     struct pros_thread *current = thread_current();
-    if ((cpu_frame[1] & 3ULL) == 3ULL &&
+    if (syscall_validate_entry_stack(cpu_frame) == 0 &&
+        (cpu_frame[1] & 3ULL) == 3ULL &&
         syscall_quarantine_requires_schedule(current))
         registers[0] = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
 }
