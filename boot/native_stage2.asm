@@ -91,6 +91,8 @@ start:
     jc fatal
     call e820_terminal_carry_selftest
     jc fatal
+    call e820_probe_policy_selftest
+    jc fatal
 
     ; Exercise the bounded reserved-wins canonicalizer before firmware input.
     ; collect_e820 overwrites the synthetic fixture before the real boot map.
@@ -337,6 +339,49 @@ e820_terminal_carry_selftest:
     ret
 .fail:
     mov dword [e820_input_token], 0
+    pop bp
+    stc
+    ret
+
+; CF=1 only when the source map is full and firmware supplied a
+; nonzero continuation token. The collector uses this to choose the separate
+; terminal probe instead of writing a possible 33rd entry into E820_BUFFER.
+e820_should_probe_terminal:
+    cmp bp, E820_MAX_ENTRIES
+    jne .no_probe
+    test ebx, ebx
+    jz .no_probe
+    stc
+    ret
+.no_probe:
+    clc
+    ret
+
+; Exercise the full-map probe decision without depending on BIOS firmware.
+e820_probe_policy_selftest:
+    push bp
+    push ebx
+    xor bp, bp
+    xor ebx, ebx
+    call e820_should_probe_terminal
+    jc .fail
+    mov bp, E820_MAX_ENTRIES - 1
+    mov ebx, 1
+    call e820_should_probe_terminal
+    jc .fail
+    mov bp, E820_MAX_ENTRIES
+    xor ebx, ebx
+    call e820_should_probe_terminal
+    jc .fail
+    mov ebx, 1
+    call e820_should_probe_terminal
+    jnc .fail
+    pop ebx
+    pop bp
+    clc
+    ret
+.fail:
+    pop ebx
     pop bp
     stc
     ret
@@ -671,10 +716,10 @@ collect_e820:
     jae .fail
     inc bp
     add di, E820_ENTRY_SIZE
+    call e820_should_probe_terminal
+    jc .probe_terminal
     test ebx, ebx
     jz .done
-    cmp bp, E820_MAX_ENTRIES
-    jae .probe_terminal
     jmp .next
 .probe_terminal:
     mov di, E820_PROBE_BUFFER
