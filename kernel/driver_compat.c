@@ -113,6 +113,18 @@ static int ci_match4(const char *p, const char *tag)
     return 1;
 }
 
+static int ci_match6(const char *p, const char *tag)
+{
+    uint32_t i;
+    for (i = 0; i < 6; ++i) {
+        char a = p[i], b = tag[i];
+        if (a >= 'a' && a <= 'z') a = (char)(a - 'a' + 'A');
+        if (b >= 'a' && b <= 'z') b = (char)(b - 'a' + 'A');
+        if (a != b) return 0;
+    }
+    return 1;
+}
+
 static int ci_contains(const char *text, uint32_t len, const char *needle)
 {
     uint32_t i, j, n = 0;
@@ -592,10 +604,10 @@ int pros_driver_compat_inspect_inf(const char *name, const char *text,
                                  pkg->provider, sizeof(pkg->provider));
         uint32_t vn = line_value(text, text_len, "DriverVer",
                                  pkg->driver_ver, sizeof(pkg->driver_ver));
-        for (i = 0; i <= text_len && text_len - i >= 16u; ++i) {
-            if (ci_match4(&text[i], "SUBS") && text[i + 4u] == '_') {
+        for (i = 0; i <= text_len && text_len - i >= 15u; ++i) {
+            if (ci_match6(&text[i], "SUBSYS") && text[i + 6u] == '_') {
                 uint32_t v;
-                if (parse_hex8(&text[i + 5u], &v)) {
+                if (parse_hex8(&text[i + 7u], &v)) {
                     pkg->subsys_id = v;
                     pkg->subsys_valid = 1u;
                     break;
