@@ -1571,3 +1571,12 @@ The current native BIOS producer/entry path now has the following source-level g
 - A carry-set follow-up E820 call is accepted only as terminal completion after at least one valid descriptor; first-call CF remains an error.
 
 The load-range policy remains conservative rather than fully normalized: one usable type-1 record must cover each requested interval, any reserved/error-log overlap rejects the interval, and unsorted/overlapping source maps are rejected. Adjacent usable descriptors are not merged. General reserved-wins normalization across arbitrary firmware maps remains future work. Exact-current-head Build/Boot run [46295974003](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46295974003) and Security Architecture run [46295974011](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46295974011) passed, including ISO/native BIOS QEMU and the production crash-record two-boot test. Physical firmware and media validation remain outstanding.
+
+
+### E820 normalization integration checkpoint — 2026-11-30
+
+The C reference normalizer and bounded host regression suite are staged in Draft PR #664 on top of the transactional wait/reap branch. The PMM regression suite also includes the 4096-entry maximum-map stress case. The build script runs the E820 normalizer host test before producing boot artifacts.
+
+On exact candidate head `71b492d07b604e2709565f9afb68ebba6f0d33be`, Build and boot-test run #12392 completed successfully: kernel/boot artifact build, E820 host regression, exFAT formatter, ISO QEMU, native BIOS QEMU, and production crash-record write plus two-boot recovery all passed. Security Architecture run #11881 also completed successfully. These results validate the candidate's current native BIOS path, which still rejects arbitrary unsorted/overlapping source E820 maps rather than applying the C reference normalizer to the firmware producer.
+
+The C reference normalizer is not yet wired into `boot/native_stage2.asm`. Native BIOS assembly reconciliation remains pending; do not interpret the host reference test as proof that firmware E820 maps are normalized at runtime.
