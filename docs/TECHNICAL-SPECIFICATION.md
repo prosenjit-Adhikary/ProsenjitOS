@@ -41,6 +41,20 @@ Implemented means source exists. Tested names exact tests. Verified requires exa
 - Current native BIOS fixed-LBA prototype is an early boot path, not final disk installation format. Preserve it during migration.
 - UEFI is a future producer: UEFI application, firmware boot services before ExitBootServices, final memory-map key handling and no boot-services calls after successful exit.
 
+#### 2.1.1 Current native BIOS prototype boundary
+
+The native BIOS bootstrap remains a deliberately fixed-layout loader prototype, not the final installer/storage layout:
+- Stage 1 is exactly one 512-byte BIOS boot sector.
+- Stage 1 loads a fixed 24-sector stage-2 area; the build derives kernel sector count and rejects overlap with reserved image regions and the ProsenjitFS test partition.
+- Stage 2 collects BIOS E820 memory information and loads the flat kernel from the fixed bootstrap LBA layout. BIOS reads are bounded (at most 64 sectors / 32 KiB per request) through an E820-validated low-memory bounce buffer; protected-mode copies target the current validated kernel load range.
+- The native BIOS path now emits Boot Protocol v1 from E820 input at physical 0x6000 and enters the kernel with the v1 magic/base contract below. It does not parse MBR/GPT or mount a filesystem; partition/filesystem discovery stays in the kernel storage stack.
+- The native BIOS v1 producer currently requires a sorted, non-overlapping bounded E820 input and fails closed on ambiguous/unsupported layouts. The normative producer contract is reserved-wins normalization of unsorted/overlapping firmware descriptors. Do not claim arbitrary E820 normalization until the producer implements and tests that complete algorithm.
+- Current PMM allocation/identity mapping is bounded to the established 1-GiB window. Higher RAM may be described by the handoff but is not thereby allocatable or mapped.
+- GRUB/Multiboot2 remains a compatibility/development path. The full Multiboot2-to-v1 adapter is not established by the native BIOS v1 producer; keep legacy parsing as a distinct adapter and do not mix its magic/layout with v1.
+- UEFI is a future producer with separate descriptor normalization and ExitBootServices/map-key acceptance tests.
+
+The fixed-LBA bootstrap must remain independent of MBR/GPT, VFS, filesystem formats and storage drivers. MBR/GPT belongs to the storage layer; UEFI ESP/GPT installation logic belongs to UEFI tooling.
+
 ### 2.2 Boot Protocol v1 wire contract
 
 The design baseline is a fixed-width little-endian x86-64 handoff. Entry: EAX = 0x31534F50, EBX = 32-bit physical base. The kernel preserves these before changing modes. The allocation base is repeated in self_phys and must equal EBX. Legacy GRUB Multiboot2 magic and current BIOS legacy native magic select separate adapter paths; neither may be misinterpreted as v1.
