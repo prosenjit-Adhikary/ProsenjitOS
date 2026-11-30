@@ -336,6 +336,7 @@ int security_quarantine_selftest(void) {
         struct pros_thread ready_thread = {0};
         struct pros_thread running_thread = {0};
         struct pros_thread ipc_thread = {0};
+        struct pros_thread ipc_thread2 = {0};
         struct pros_thread ordinary_blocked_thread = {0};
         struct pros_ipc_channel channel;
         uint64_t runnable_before = thread_runnable_count();
@@ -355,6 +356,8 @@ int security_quarantine_selftest(void) {
                         (uint64_t)(uintptr_t)security_quarantine_selftest) != 0 ||
             thread_init(&ipc_thread, &threaded_process, 0x51520003u,
                         (uint64_t)(uintptr_t)security_quarantine_selftest) != 0 ||
+            thread_init(&ipc_thread2, &threaded_process, 0x51520005u,
+                        (uint64_t)(uintptr_t)security_quarantine_selftest) != 0 ||
             thread_init(&ordinary_blocked_thread, &threaded_process,
                         0x51520004u,
                         (uint64_t)(uintptr_t)security_quarantine_selftest) != 0 ||
@@ -362,6 +365,7 @@ int security_quarantine_selftest(void) {
             thread_enqueue(&ready_thread) != 0 ||
             thread_set_state(&running_thread, PROS_THREAD_RUNNING) != 0 ||
             thread_set_state(&ipc_thread, PROS_THREAD_BLOCKED) != 0 ||
+            thread_set_state(&ipc_thread2, PROS_THREAD_BLOCKED) != 0 ||
             thread_set_state(&ordinary_blocked_thread,
                              PROS_THREAD_BLOCKED) != 0) {
             threaded_result = -15;
@@ -370,7 +374,8 @@ int security_quarantine_selftest(void) {
 
         ipc_thread.wait_channel = &channel;
         channel.waiters[0] = &ipc_thread;
-        channel.waiter_count = 1u;
+        channel.waiters[1] = &ipc_thread2;
+        channel.waiter_count = 2u;
 
         if (thread_runnable_count() != runnable_before + 2u ||
             security_quarantine(&threaded_process) != 0 ||
@@ -386,9 +391,11 @@ int security_quarantine_selftest(void) {
             const uint8_t message = 0x5Au;
             if (ipc_channel_send(&channel, &message, sizeof(message)) !=
                     PROSENJIT_IPC_OK ||
-                channel.count != 1u || channel.waiter_count != 1u ||
+                channel.count != 1u || channel.waiter_count != 2u ||
                 ipc_thread.state != PROS_THREAD_BLOCKED ||
-                ipc_thread.wait_channel != &channel) {
+                ipc_thread2.state != PROS_THREAD_BLOCKED ||
+                ipc_thread.wait_channel != &channel ||
+                ipc_thread2.wait_channel != &channel) {
                 threaded_result = -17;
                 goto threaded_cleanup;
             }
@@ -400,9 +407,12 @@ int security_quarantine_selftest(void) {
             ready_thread.state != PROS_THREAD_READY ||
             running_thread.state != PROS_THREAD_READY ||
             ipc_thread.state != PROS_THREAD_READY ||
+            ipc_thread2.state != PROS_THREAD_BLOCKED ||
             ordinary_blocked_thread.state != PROS_THREAD_BLOCKED ||
             ipc_thread.wait_channel != 0 ||
-            channel.waiter_count != 0u || channel.count != 1u ||
+            ipc_thread2.wait_channel != &channel ||
+            channel.waiter_count != 1u ||
+            channel.waiters[0] != &ipc_thread2 || channel.count != 1u ||
             thread_runnable_count() != runnable_before + 3u) {
             threaded_result = -18;
             goto threaded_cleanup;
