@@ -1381,7 +1381,19 @@ int pros_driver_compat_selftest(void)
         }
         if (pros_driver_compat_dependency_check(dep_a) != PROS_DRIVER_OK)
             return PROS_DRIVER_EIO;
-        if (pros_driver_compat_begin(dep_a) != PROS_DRIVER_OK ||
+
+        /*
+         * Verify the shared dependency graph bottom-up.  verify() enforces
+         * trust on every dependency, so each child must be VERIFIED before
+         * its parents can be verified.
+         */
+        if (pros_driver_compat_begin(dep_d) != PROS_DRIVER_OK ||
+            pros_driver_compat_verify(dep_d) != PROS_DRIVER_OK ||
+            pros_driver_compat_begin(dep_b) != PROS_DRIVER_OK ||
+            pros_driver_compat_verify(dep_b) != PROS_DRIVER_OK ||
+            pros_driver_compat_begin(dep_c) != PROS_DRIVER_OK ||
+            pros_driver_compat_verify(dep_c) != PROS_DRIVER_OK ||
+            pros_driver_compat_begin(dep_a) != PROS_DRIVER_OK ||
             pros_driver_compat_verify(dep_a) != PROS_DRIVER_OK ||
             pros_driver_compat_match(dep_a, &dep_id, &dep_score)
                 != PROS_DRIVER_OK || dep_score < 100)
