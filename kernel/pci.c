@@ -38,7 +38,7 @@ static volatile uint8_t pci_config_lock_state;
 static uint64_t pci_config_lock(void)
 {
     uint64_t flags;
-    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) :: "memory", "cc");
     while (__atomic_test_and_set(&pci_config_lock_state, __ATOMIC_ACQUIRE))
         __asm__ volatile ("pause");
     return flags;
@@ -106,6 +106,12 @@ static int pci_read16(uint8_t bus, uint8_t slot, uint8_t function,
 }
 
 static int pci_validate_device(const struct pros_pci_device *device);
+
+/* Header type is a per-function PCI configuration field, not a slot field. */
+static uint8_t pci_decode_header_type(uint32_t header_word)
+{
+    return (uint8_t)((header_word >> 16) & 0xFFu);
+}
 
 /*
  * Conventional capabilities occupy aligned offsets 0x40..0xFC. Keep a
@@ -662,6 +668,15 @@ int pci_scan(struct pros_pci_device *devices, uint32_t capacity,
                 if ((uint16_t)(id & 0xFFFFu) == 0xFFFFu)
                     continue;
 
+                uint32_t function_header_word = header_word;
+                if (function != 0u &&
+                    pci_config_read32((uint8_t)bus, (uint8_t)slot,
+                                      (uint8_t)function, 0x0Cu,
+                                      &function_header_word) != PROS_PCI_OK)
+                    return PROS_PCI_EINVAL;
+                uint8_t function_header_type =
+                    pci_decode_header_type(function_header_word);
+
                 uint32_t class_word;
                 if (pci_config_read32((uint8_t)bus, (uint8_t)slot,
                                       (uint8_t)function, 0x08u, &class_word) !=
@@ -679,7 +694,7 @@ int pci_scan(struct pros_pci_device *devices, uint32_t capacity,
                 devices[found].class_code = (uint8_t)(class_word >> 24);
                 devices[found].subclass = (uint8_t)(class_word >> 16);
                 devices[found].prog_if = (uint8_t)(class_word >> 8);
-                devices[found].header_type = header_type;
+                devices[found].header_type = function_header_type;
                 ++found;
             }
         }
@@ -807,6 +822,9 @@ int pci_selftest(void)
                 PROS_PCI_EIO)
             return -21;
     }
+    if (pci_decode_header_type(0x00800000u) != 0x80u ||
+        pci_decode_header_type(0x00020000u) != 0x02u)
+        return -22;
     if (pci_config_address(2u, 3u, 1u, 0x14u) != 0x80021914u)
         return -1;
     if (pci_config_address(255u, 31u, 7u, 0xFCu) != 0x80FFFFFCu)

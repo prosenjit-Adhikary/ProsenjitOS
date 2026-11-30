@@ -58,6 +58,17 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # Native process execution is an integration contract, not merely a compile
+  # contract. Any kernel/private-header/shared-ABI change can affect ELF load,
+  # address spaces, syscall entry, thread lifecycle, or CPL3 return. Always run
+  # the native BIOS CPL3 and crash-recovery gates for kernel/ABI changes.
+  case "$path" in
+    kernel/*|kernel/include/*|include/*)
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
   # GRUB configuration is an ISO boot contract; common entry/header code is
   # shared by GRUB and native BIOS and must be tested through both paths.
   case "$path" in
@@ -106,6 +117,11 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       native_build=true
       native_boot=true
       ;;
+    kernel/kernel.c|kernel/crash_record.c|kernel/ata_pio.c|kernel/include/crash_record.h|kernel/include/ata_pio.h|scripts/test_crash_record_two_boot.sh)
+      kernel_build=true
+      native_build=true
+      native_boot=true
+      ;;
     kernel/ata_pio.c|kernel/block.c|kernel/storage.c|kernel/partition.c|kernel/prosenjitfs.c|kernel/fatfs_*.c|kernel/vfs*.c|kernel/include/ata_pio.h|kernel/include/block.h|kernel/include/partition.h|kernel/include/prosenjitfs.h|kernel/include/storage.h|kernel/include/fatfs_*.h|kernel/include/vfs.h|include/prosenjitfs*.h|include/prosenjitfs_format.h|include/vfs_provider.h|third_party/fatfs/*)
       kernel_build=true
       iso_build=true
@@ -143,7 +159,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
     user/security/*|tests/security_control_center_service_test.c|scripts/test_security_control_center_service.sh)
       security_service_tests=true
       ;;
-    kernel/idt.asm|kernel/context_switch.asm|kernel/syscall.c|kernel/thread.c|kernel/ipc.c|kernel/kernel.c|kernel/paging.c|kernel/timer.c|kernel/include/thread.h|kernel/include/ipc.h|kernel/include/timer.h|boot/entry.asm|scripts/test_timer_irq_assembly.sh|scripts/test_kernel_stack_guard.sh)
+    kernel/idt.asm|kernel/context_switch.asm|kernel/syscall.c|kernel/thread.c|kernel/process.c|kernel/address_space.c|kernel/ipc.c|kernel/intent.c|kernel/kernel.c|kernel/paging.c|kernel/timer.c|kernel/usercopy.c|kernel/usercopy.asm|kernel/include/thread.h|kernel/include/process.h|kernel/include/address_space.h|kernel/include/ipc.h|kernel/include/timer.h|kernel/include/usercopy.h|boot/entry.asm|scripts/test_timer_irq_assembly.sh|scripts/test_kernel_stack_guard.sh|scripts/test_usercopy_fault_recovery.sh|scripts/test_scheduler_frame_lifecycle.sh)
       timer_tests=true
       ;;
     scripts/test_qemu_boot_timeout.sh)

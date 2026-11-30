@@ -29,7 +29,8 @@ int pros_file_admission_evaluate(
 
 /*
  * Signed admission is the only API that may establish cryptographic
- * signature evidence. The generic metadata API remains fail-closed.
+ * signature evidence. A valid signature alone does not authorize execution;
+ * explicit local trust policy is required to return ALLOW.
  */
 int pros_file_admission_evaluate_signed(
     const uint8_t *data, uint64_t length,

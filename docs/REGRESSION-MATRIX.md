@@ -33,6 +33,8 @@ See [CI Validation Policy](CI-VALIDATION-POLICY.md) for the test inventory, depe
 | Desktop manager | `scripts/test_desktop_manager.sh` | Host unit test for desktop manager |
 | Security Control Center | `scripts/test_security_control_center_service.sh` | Host test for isolated userspace service |
 | Timer/interrupt/scheduler/IPC | `scripts/test_timer_irq_assembly.sh` | Assembly/source invariants for interrupt frame, EOI, scheduler handoff and IPC wakeup |
+| User-copy fault recovery | `scripts/test_usercopy_fault_recovery.sh` | Source invariants for exact RIP/CR2 fault provenance, both copy directions and recovery-state cleanup; QEMU boot self-test exercises unmapped copy-in/copy-out faults and partial copy-out across a page boundary |
+| Scheduler/interrupt-frame lifecycle | `scripts/test_scheduler_frame_lifecycle.sh` | Cross-file frame ABI, saved-frame pointer provenance/corruption rejection, CPL3 initial-frame publication order, process spawn ordering, TSS RSP0, IDT IST routing and QEMU runtime-marker contracts |
 | Thread stack guard | `scripts/test_kernel_stack_guard.sh` | Source invariants for guarded kernel-thread stacks |
 | QEMU timeout policy | `scripts/test_qemu_boot_timeout.sh` | Ensures both QEMU boot commands have the required timeout |
 | CI selector | `scripts/test_ci_change_mapping.sh` | Regression tests for representative changed-path dependency classes |
@@ -92,3 +94,18 @@ A change that affects one subsystem should preserve all unrelated regression mar
 ## Completion principle
 
 A milestone is complete only when its implementation, regression coverage, CI gate, and documentation agree. Deterministic tests must not be described as physical hardware durability validation.
+
+
+## IPC quarantine/wakeup regression
+
+The kernel quarantine self-test and scripts/test_timer_irq_assembly.sh verify
+that eligible waiters behind quarantined head entries can wake, queued messages
+trigger targeted wake on unquarantine, wake-pending waiter markers prevent
+duplicate wake assignment across separate unquarantine operations, and wakeup
+does not consume messages. The receiver marker is cleared by its receive retry
+or by normal waiter cancellation during thread teardown.
+
+
+### Exact-head runtime verification — 2026-11-29
+
+The IPC quarantine/wakeup regression is verified on source head `b16cb7a1917e48f5df20527f8c4379463d21caa8` by Build/Boot run [46280563600](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46280563600) and Security Architecture run [46280563596](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46280563596), both **PASS**. ISO and native BIOS QEMU passed, including the quarantine head-skip, unquarantine targeted-wake, reservation/cancellation, and waiter-marker assertions. The fixture now supplies valid user-entry addresses for USER interrupt frames. Single-CPU/IRQ-excluded scope only; no SMP claim.

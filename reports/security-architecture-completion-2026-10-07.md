@@ -112,3 +112,25 @@ Security chain:
 Process Identity → Capability/Handle → Syscall Policy → Intent → Authorization → Reason Ledger → File Admission → Cryptographic Trust → Quarantine/Execution Admission → Behavior Monitor → Kernel Hardening
 
 The remaining gate is runtime proof, not another architectural redesign. No 100% runtime-security claim is made until Debian/QEMU execution and regression tests are actually run.
+
+## 2026-11-29 verification and trust-policy update (supersedes the earlier pending-CI snapshot)
+
+### Execution quarantine invariants
+- A process already in quarantine cannot be returned as ALLOW by a later file-admission record. `pros_security_exec_admit()` returns the existing quarantine decision and clears its output quarantine ID on every call.
+- Quarantine insertion clears the output ID on failure, including invalid-owner and full-table cases.
+- Startup self-tests cover both invariants.
+
+### Cryptographic validity versus signer trust
+- Ed25519 verification proves that a signature matches the supplied public key; it does not prove that the key owner is trusted.
+- This repository currently has no trusted-key registry or key provisioning/revocation lifecycle. Therefore a valid signature from an untrusted key is recorded as VERIFIED but remains QUARANTINED. It cannot produce ALLOW by itself.
+- An explicit local-trust policy input may authorize a verified file. Explicit local deny and malicious reputation take precedence and cannot be overridden by a valid or invalid signature.
+- The generic admission metadata API strips caller-supplied signature-valid claims. The signed admission path establishes cryptographic evidence itself and passes it to the common policy engine without converting it into local trust.
+
+### Exact-head CI verification
+Current PR #642 head: `6dd9263636d91aeb9baa03338afbe69a8a388d14`.
+
+- Build/Boot: [46297127898](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46297127898) — SUCCESS.
+- Security Architecture: [46297127909](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46297127909) — SUCCESS.
+- The Build/Boot run includes DML tests, Security Control Center validation, kernel build, ISO QEMU, native BIOS QEMU, and the production crash-record write/flush/two-boot recovery test.
+
+The earlier report sections describing CI as pending refer to the historical 2026-10 snapshot and are superseded by this exact-head verification. A trusted signer registry, persistent filesystem-backed quarantine, physical hardware validation, and broad fuzzing remain outstanding.

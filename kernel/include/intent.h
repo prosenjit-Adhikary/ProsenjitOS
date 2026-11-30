@@ -72,6 +72,11 @@ enum pros_security_decision security_authorize(
     uint64_t tid,
     uint64_t *reason_out);
 int security_quarantine(struct pros_process *process);
+/*
+ * Clear quarantine as a scheduler transaction. A read-only IPC/channel
+ * preflight failure preserves the quarantined process and its waiter frames;
+ * queued IPC receivers are woken only when an unreserved message is available.
+ */
 int security_clear_quarantine(struct pros_process *process);
 int security_is_quarantined(const struct pros_process *process);
 int security_quarantine_selftest(void);
