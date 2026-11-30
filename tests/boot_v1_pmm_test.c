@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
+#include <stdlib.h>
 
 #define HANDOFF_PHYS 0x200000ULL
 #define MODULE_PHYS  0x300000ULL
@@ -74,6 +75,89 @@ static int is_usable_page(uint64_t p)
     fprintf(stderr, "FAIL %s:%d: %s\\n", __FILE__, __LINE__, #x); return 1; \
 } } while (0)
 
+static int run_maximum_mmap_pmm_test(void)
+{
+    const uint32_t count = PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES;
+    const size_t total_size = PROSENJIT_BOOT_V1_HEADER_SIZE +
+        (size_t)count * sizeof(struct pros_boot_v1_mmap_entry);
+    const uint32_t handoff_first = 256u;
+    const uint32_t handoff_last = 281u; /* exclusive; 25 pages cover the block */
+    uint8_t *large = (uint8_t *)calloc(1u, total_size);
+    struct pros_boot_v1_header *h;
+    struct pros_boot_v1_mmap_entry *m;
+    struct pros_boot_v1_view large_view;
+    uint64_t allocated = 0u;
+
+    if (!large) return 1;
+    h = (struct pros_boot_v1_header *)large;
+    m = (struct pros_boot_v1_mmap_entry *)(large +
+        PROSENJIT_BOOT_V1_HEADER_SIZE);
+    h->magic = PROSENJIT_BOOT_V1_MAGIC;
+    h->version = PROSENJIT_BOOT_V1_VERSION;
+    h->header_size = PROSENJIT_BOOT_V1_HEADER_SIZE;
+    h->total_size = (uint32_t)total_size;
+    h->self_phys = HANDOFF_PHYS;
+    h->mmap_offset = PROSENJIT_BOOT_V1_HEADER_SIZE;
+    h->mmap_count = count;
+    h->mmap_entry_size = sizeof(*m);
+
+    /* A sorted 4096-entry map with alternating usable/reserved pages.
+     * The complete handoff allocation is covered by 25 consecutive reserved
+     * entries so the parser can validate ownership before PMM initialization. */
+    for (uint32_t i = 0u; i < count; ++i) {
+        const uint64_t base = 0x100000u + (uint64_t)i * PAGE;
+        const uint32_t type = (i >= handoff_first && i < handoff_last)
+            ? 2u : ((i & 1u) ? PROSENJIT_BOOT_MEMORY_USABLE : 2u);
+        put_map(m, i, base, PAGE, type);
+    }
+
+    if (pros_boot_v1_parse_with_limit(large, total_size, HANDOFF_PHYS,
+                                      1ULL << 36, &large_view) != 0) {
+        fprintf(stderr, "FAIL maximum mmap parser acceptance\\n");
+        free(large);
+        return 1;
+    }
+    if (physical_memory_init_from_boot_v1(&large_view, HANDOFF_PHYS) != 0) {
+        fprintf(stderr, "FAIL maximum mmap PMM initialization\\n");
+        free(large);
+        return 1;
+    }
+
+    const uint64_t expected_pages = physical_memory_total_pages();
+    if (expected_pages == 0u) {
+        fprintf(stderr, "FAIL maximum mmap PMM has no managed pages\\n");
+        free(large);
+        return 1;
+    }
+    for (;;) {
+        const uint64_t p = physical_page_alloc();
+        uint64_t index;
+        if (p == 0u) break;
+        if ((p & (PAGE - 1u)) != 0u || p < 0x100000u) {
+            fprintf(stderr, "FAIL maximum mmap returned invalid page\\n");
+            free(large);
+            return 1;
+        }
+        index = (p - 0x100000u) / PAGE;
+        if (index >= count || (index & 1u) == 0u ||
+            (index >= handoff_first && index < handoff_last)) {
+            fprintf(stderr, "FAIL maximum mmap allocated a reserved page\\n");
+            free(large);
+            return 1;
+        }
+        ++allocated;
+    }
+    if (allocated != expected_pages || physical_memory_free_pages() != 0u) {
+        fprintf(stderr, "FAIL maximum mmap PMM allocation accounting\\n");
+        free(large);
+        return 1;
+    }
+
+    free(large);
+    puts("Boot Protocol v1 maximum mmap PMM test passed.");
+    return 0;
+}
+
 int main(void)
 {
     struct pros_boot_v1_view view;
@@ -106,6 +190,8 @@ int main(void)
     }
     CHECK(allocated == physical_memory_total_pages());
     CHECK(physical_memory_free_pages() == 0u);
+
+    CHECK(run_maximum_mmap_pmm_test() == 0);
 
     puts("Boot Protocol v1 PMM reservation tests passed.");
     return 0;
