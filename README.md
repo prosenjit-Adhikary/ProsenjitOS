@@ -322,7 +322,7 @@ The current native implementation already contains substantial core filesystem i
 - deterministic filesystem self-test and crash-injection infrastructure
 - persistence and LBA diagnostics
 
-**Current v1 status (2026-11-14):** all currently defined ProsenjitFS non-physical completion gates are accepted. Exact-main Build/boot-test and Security architecture checks passed on `19a86627a57b75b15f1611650e6da897132b6e42`; the QEMU/software logs include ProsenjitFS format/mount/journal/recovery, ATA persistent mount, and FatFs FAT32/exFAT provider regression markers. This is not physical certification. FS-14 real-drive power-cut durability and the physical ATA/xHCI/USB validation campaign remain intentionally pending. Filesystem requirements and release gates are consolidated in [docs/TECHNICAL-SPECIFICATION.md](docs/TECHNICAL-SPECIFICATION.md); historical implementation evidence remains in [docs/DEBUG_LOG.md](docs/DEBUG_LOG.md).
+**Historical verification snapshot (2026-11-14; not current status):** the repository log recorded passing non-physical ProsenjitFS gates and Build/boot plus Security checks on the SHA shown in that historical record. This does not establish current-main status, physical durability, or current USB/hardware support. Revalidate current source and exact-head workflows before relying on any status. Current requirements and release gates are in [docs/TECHNICAL-SPECIFICATION.md](docs/TECHNICAL-SPECIFICATION.md); dated implementation evidence is in [docs/DEBUG_LOG.md](docs/DEBUG_LOG.md).
 
 ### Filesystem architecture boundary
 
