@@ -300,6 +300,7 @@ int pros_security_monitor_selftest(void) {
         struct pros_security_monitor_state enforced_state;
         int child_created = 0;
         int parent_initialized = 0;
+        int parent_registered = 0;
         int test_result = 0;
         int32_t child_exit = 0;
 
@@ -311,6 +312,11 @@ int pros_security_monitor_selftest(void) {
         }
         parent_initialized = 1;
         parent.state = PROS_PROCESS_READY;
+        if (process_register(&parent) != 0) {
+            test_result = -14;
+            goto enforcement_cleanup;
+        }
+        parent_registered = 1;
         if (process_create(&parent, &child, 0xC002u,
                            PROS_SECURITY_LIMITED) != 0) {
             test_result = -14;
@@ -343,10 +349,16 @@ enforcement_cleanup:
         if (parent_initialized && parent.quarantined &&
             security_clear_quarantine(&parent) != 0 && test_result == 0)
             test_result = -18;
-        if (parent_initialized) {
-            if (address_space_destroy(&parent.address_space) != 0 &&
-                test_result == 0)
-                test_result = -20;
+        if (parent_initialized &&
+            parent.address_space.root != 0 &&
+            address_space_destroy(&parent.address_space) != 0 &&
+            test_result == 0)
+            test_result = -20;
+        if (parent_registered) {
+            parent.state = PROS_PROCESS_DEAD;
+            if (process_unregister(&parent) != 0 && test_result == 0)
+                test_result = -21;
+        } else if (parent_initialized) {
             if (object_release(&parent.object) != 0 && test_result == 0)
                 test_result = -21;
         }
