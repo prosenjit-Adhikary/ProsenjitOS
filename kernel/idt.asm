@@ -213,6 +213,14 @@ isr32:
     iretq
 
 .timer_restore_switched:
+    ; The blocked receiver is resumed by the timer scheduler path, not by the
+    ; syscall-entry restore path. Inspect the exact CPL3 frame before IRETQ.
+    mov r12, rax
+    mov rdi, rax
+    mov rsp, rbx
+    and rsp, -16
+    call syscall_debug_iret_frame
+    mov rsp, r12
     pop rax
     pop rbx
     pop rcx
