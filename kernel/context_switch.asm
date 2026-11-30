@@ -20,10 +20,11 @@ thread_context_switch:
     push r13
     push r14
     push r15
-    mov [rdi + 80], rsp
+    ; struct pros_thread.context.rsp is byte offset 88 (compile-time asserted).
+    mov [rdi + 88], rsp
 
 .load_next:
-    mov rsp, [rsi + 80]
+    mov rsp, [rsi + 88]
     pop r15
     pop r14
     pop r13
@@ -36,7 +37,13 @@ thread_context_switch:
 extern thread_bootstrap
 thread_start_trampoline:
     ; r12 is intentionally reserved as the bootstrap thread pointer.
+    ; A first-run IRET frame is a control-transfer frame, not the thread's
+    ; long-lived C stack. Rebase RSP from the owning thread's allocated stack
+    ; so bootstrap never depends on the post-IRET stack cursor.
     mov rdi, r12
+    mov rsp, [r12 + 336]       ; pros_thread.kernel_stack_base
+    add rsp, [r12 + 344]      ; pros_thread.kernel_stack_size
+    and rsp, -16
     call thread_bootstrap
     ud2
 

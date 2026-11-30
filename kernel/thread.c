@@ -157,7 +157,7 @@ static int thread_is_queued(const struct pros_thread *thread) {
 }
 
 /* Unlink a specific queued thread without disturbing other runnable entries. */
-static int thread_remove_queued(struct pros_thread *thread) {
+int thread_remove_queued(struct pros_thread *thread) {
     if (!thread) return -1;
     struct pros_thread *it = runq_head;
     while (it && it != thread) it = it->next;
@@ -814,7 +814,11 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     frame->r13 = frame->r14 = frame->r15 = 0;
     frame->rip = (uint64_t)(uintptr_t)thread_start_trampoline;
     frame->cs = 0x08;
-    frame->rflags = 0x202;
+    /* Keep IRQs masked until the first-run trampoline has installed the
+     * owning thread's real kernel stack and entered its C bootstrap. Enabling
+     * IF in this synthetic frame permits a timer IRQ in the tiny interval
+     * between IRETQ and the trampoline's first stack-rebase instruction. */
+    frame->rflags = 0x002;
     next->interrupt_frame = frame;
     next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
     return frame;

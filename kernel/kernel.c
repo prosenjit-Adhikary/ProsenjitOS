@@ -53,6 +53,11 @@ static volatile uint16_t *const VGA = (uint16_t *)VGA_ADDRESS;
 static struct pros_interrupt_frame scheduler_init_frame;
 static struct pros_interrupt_frame scheduler_worker_frame;
 
+/* QEMU end-to-end CPL3 IPC blocking test: the queued sender wakes this receiver. */
+static struct pros_ipc_channel *cpl3_ipc_test_channel;
+static struct pros_thread *cpl3_ipc_test_receiver;
+static struct pros_thread cpl3_ipc_sender_thread;
+
 static volatile uint64_t scheduler_test_init_progress;
 static volatile uint64_t scheduler_test_worker_progress;
 static volatile uint64_t health_exception_count;
@@ -148,6 +153,41 @@ static void serial_write(const char *text) {
         serial_putc(text[i]);
     }
 }
+static void cpl3_ipc_sender_thread_entry(void) {
+    static const uint8_t payload[] = { 'W', 'A', 'K', 'E' };
+    struct pros_thread *receiver = cpl3_ipc_test_receiver;
+    /* Do not preempt between publishing the message and checking the wake. */
+    __asm__ volatile ("cli" ::: "memory");
+
+    if (!cpl3_ipc_test_channel || !receiver ||
+        ipc_channel_send(cpl3_ipc_test_channel, payload, sizeof(payload)) !=
+            PROSENJIT_IPC_OK) {
+        serial_write("ProsenjitOS: ERROR CPL3 blocked IPC sender could not publish payload\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    /*
+     * The sender is scheduled only after the CPL3 receiver blocks in INT 0x80.
+     * Confirm that the real wake path consumed the waiter and repaired the
+     * stable per-thread five-word IRET frame before yielding to the receiver.
+     */
+    if (thread_state(receiver) != PROS_THREAD_READY ||
+        receiver->wait_channel != 0 || receiver->blocked_syscall != 0 ||
+        receiver->interrupt_frame != &receiver->user_interrupt_frame_storage ||
+        receiver->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
+        receiver->interrupt_frame->rax != PROSENJIT_SYS_IPC_RECEIVE ||
+        receiver->interrupt_frame->cs != 0x1Bu ||
+        receiver->interrupt_frame->user_ss != 0x23u ||
+        receiver->interrupt_frame->user_rsp == 0u) {
+        serial_write("ProsenjitOS: ERROR CPL3 blocked IPC receiver frame was not safely woken\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    serial_write("ProsenjitOS: CPL3 blocked IPC sender wake/frame verification passed\n");
+    /* Keep a runnable kernel context until the timer IRQ hands off to the receiver. */
+    for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
+}
+
 static void serial_hex64(uint64_t value) {
     static const char hex[] = "0123456789ABCDEF";
     serial_write("0x");
@@ -346,6 +386,7 @@ void exception_dispatch(uint64_t *frame) {
 }
 
 void user_mode_test_complete(void) {
+    serial_write("ProsenjitOS: CPL3 blocked IPC receive/wake/IRETQ runtime test passed\n");
     serial_write("ProsenjitOS: CPL3 user-mode and IPC syscall test passed\n");
     vga_write("ProsenjitOS: CPL3 user mode online", 0x0F);
     for (;;) __asm__ volatile ("cli; hlt");
@@ -2260,6 +2301,76 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR final user process/address-space switch failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    /*
+     * Allocate the sender stack while the kernel page tables are active.
+     * Kernel-owned stacks must be mapped in the kernel address space, not
+     * created only in the init process address space.
+     */
+    __asm__ volatile ("cli" ::: "memory");
+    /*
+     * The interrupt-frame scheduler self-test deliberately leaves the
+     * process-owned worker READY with a synthetic 0xBBBB... frame. Remove
+     * that exact test context before entering real CPL3 execution; otherwise
+     * it can be selected ahead of the runtime sender and IRET to test data.
+     */
+    if (thread_current() != &init_thread ||
+        thread_state(&worker_thread) != PROS_THREAD_READY ||
+        worker_thread.interrupt_frame != &scheduler_worker_frame ||
+        worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
+        worker_thread.interrupt_frame->rip != 0xBBBBBBBBBBBBBBBBULL ||
+        thread_remove_queued(&worker_thread) != 0) {
+        serial_write("ProsenjitOS: ERROR stale scheduler-test worker cleanup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    worker_thread.interrupt_frame = 0;
+    worker_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    if (thread_set_state(&worker_thread, PROS_THREAD_BLOCKED) != 0 ||
+        thread_has_runnable() ||
+        ipc_channel_count(&user_test_channel) != 0u ||
+        thread_init_kernel(&cpl3_ipc_sender_thread, 3u,
+            (uint64_t)(uintptr_t)cpl3_ipc_sender_thread_entry) != 0) {
+        serial_write("ProsenjitOS: ERROR CPL3 blocked IPC sender setup state invalid\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    uint64_t sender_stack_base =
+        (uint64_t)(uintptr_t)cpl3_ipc_sender_thread.kernel_stack_base;
+    uint64_t sender_stack_top =
+        sender_stack_base + cpl3_ipc_sender_thread.kernel_stack_size;
+    if (!sender_stack_base || sender_stack_top <= sender_stack_base ||
+        cpl3_ipc_sender_thread.context.rsp < sender_stack_base ||
+        cpl3_ipc_sender_thread.context.rsp >= sender_stack_top) {
+        serial_write("ProsenjitOS: ERROR CPL3 blocked IPC sender kernel stack invalid\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    serial_write("ProsenjitOS: switching to CPL3 user address space\n");
+    /*
+     * Keep the process-context identity synchronized with CR3. The syscall
+     * dispatcher resolves capabilities through process_current(); switching
+     * only the page tables here can leave a valid user address space paired
+     * with a NULL process context after earlier lifecycle self-tests.
+     */
+    process_set_current(&init_process);
+    if (process_current() != &init_process ||
+        address_space_switch(&init_process.address_space) != 0) {
+        serial_write("ProsenjitOS: ERROR final user process/address-space switch failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    /*
+     * Publish the kernel sender only after all channel and receiver references
+     * are ready. It will switch back to the kernel page tables before running.
+     */
+    cpl3_ipc_test_channel = &user_test_channel;
+    cpl3_ipc_test_receiver = &init_thread;
+    if (thread_set_state(&cpl3_ipc_sender_thread, PROS_THREAD_READY) != 0 ||
+        thread_enqueue(&cpl3_ipc_sender_thread) != 0 ||
+        !thread_has_runnable()) {
+        serial_write("ProsenjitOS: ERROR CPL3 blocked IPC sender queue publication failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: CPL3 blocked IPC runtime sender armed\n");
+
     serial_write("ProsenjitOS: entering CPL3 user-mode syscall test\n");
     enter_user_mode(elf_result.entry, elf_result.stack_top, user_test_handle);
 }
