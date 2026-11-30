@@ -74,7 +74,7 @@ void syscall_debug_iret_frame(const struct pros_interrupt_frame *frame) {
     syscall_serial_hex64(selected ? (uint64_t)(uintptr_t)selected->interrupt_frame : 0u);
     syscall_serial_write(" KIND=");
     syscall_serial_hex64(selected ? selected->interrupt_frame_kind : 0u);
-    syscall_serial_write("\\n");
+    syscall_serial_write("\n");
     syscall_serial_write("ProsenjitOS: switched IRET frame: RIP=");
     syscall_serial_hex64(frame->rip);
     syscall_serial_write(" CS=");
