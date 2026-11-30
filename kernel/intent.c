@@ -373,6 +373,7 @@ int security_quarantine_selftest(void) {
         }
 
         ipc_thread.wait_channel = &channel;
+        ipc_thread2.wait_channel = &channel;
         channel.waiters[0] = &ipc_thread;
         channel.waiters[1] = &ipc_thread2;
         channel.waiter_count = 2u;
