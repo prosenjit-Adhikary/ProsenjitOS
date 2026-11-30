@@ -974,7 +974,7 @@ int vfs_file_64bit_selftest(void)
     static const struct pros_vfs_vnode_ops vnode_ops = {0};
     struct pros_vfs_mount mount = {0};
     struct pros_vfs_vnode vnode;
-    struct pros_vfs_file file;
+    struct pros_vfs_file file = {0};
     uint8_t byte = 0u;
     uint32_t count = 0u;
     const uint64_t offset = 0x100000123ULL;
