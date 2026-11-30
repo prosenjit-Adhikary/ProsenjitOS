@@ -17,7 +17,7 @@ ProsenjitOS is one native operating system, one kernel authority, one security m
 
 The paths remain semantically separate until they call ProsenjitOS-owned services and kernel primitives. There is no Windows/Linux kernel, no mandatory second OS installation, no full VM as the normal application path, and no Wine runtime dependency. Wine, ReactOS, DXVK, vkd3d-proton and other open projects may be studied as references only; reuse requires separate license, provenance, security and maintenance review.
 
-The design is microkernel-oriented and incremental. The current kernel must not be described as a completed microkernel merely because the target diagram uses that name. Kernel-resident functionality moves to isolated user-space services only after its ABI, ownership, capability boundary, process lifecycle, failure recovery and tests are proven.
+The design is microkernel-oriented and incremental. The current kernel must not be described as a completed microkernel merely because the target diagram uses that name. Kernel-resident functionality moves to isolated user-space services only after its ABI, ownership, capability boundary, process lifecycle, failure recovery and tests are proven. ProsenjitOS maintains its own product identity: original name, logos, icons, artwork, sounds, themes and package branding; familiar usability patterns do not authorize copying another vendor's protected visual identity.
 
 ## 2. Whole-system topology
 
@@ -123,6 +123,8 @@ Driver path priority:
 3. Restricted framework-specific Windows/Linux driver compatibility research only after all prerequisites.
 
 Foreign .sys and .ko binaries are never ordinary native kernel modules. No driver host receives unrestricted physical memory, raw kernel pointers, arbitrary MMIO/port access or unmediated DMA. Device broker owns identity, resource grants, IOMMU/bounce buffers, IRQ, reset, cancellation and quiescence. If safe teardown cannot be proven, quarantine the device and retain DMA-visible allocations.
+
+Hardware coverage uses four layers: (1) native ProsenjitOS drivers; (2) standard protocol/class drivers such as USB HID/MSC, AHCI, NVMe and standard network/display paths; (3) narrowly scoped, isolated compatibility adapters; and (4) safe generic fallback or an explicitly unbound device. Selection prefers exact native match, native class match, exact admitted compatibility package, compatibility class adapter, safe fallback, then unbound diagnostic. Installer/bootstrap media must work offline and must never execute vendor installers just to obtain drivers. The goal is broad practical coverage and installation continuity, not a false promise of universal hardware support. Package inspection and hardware-ID matching are not driver execution or trust approval.
 
 ## 4. Native platform and filesystem architecture
 
@@ -249,7 +251,7 @@ Health state is UNKNOWN, HEALTHY, DEGRADED, CRITICAL or FAILED; missing telemetr
 This architecture does not authorize work by itself. The phase order and stop/go gates are exclusively in [MASTER-PLAN.md](MASTER-PLAN.md). Exact ABI, on-disk, lifecycle, error and test contracts are in [TECHNICAL-SPECIFICATION.md](TECHNICAL-SPECIFICATION.md). Current implementation status is always determined from current source, open PRs and exact-head workflows—not from this target diagram or an old status paragraph.
 
 
-### 8.1 General AI service and natural-language administration
+## 12. General AI service and natural-language administration
 
 The OS AI API is a user-space service boundary, not a kernel subsystem. Applications and system tools call a policy-controlled API that may route to a local model, a user-managed LAN service or a remote provider. Provider choice, network access, credentials, quotas, data minimization and retention are controlled by OS policy. Applications never receive unrestricted provider credentials.
 
