@@ -139,8 +139,9 @@ struct pros_vfs_vnode {
 
 /*
  * The operation_busy gate serializes calls made through a live handle object;
- * it is not a reference count for the handle object's storage. The owner must
- * keep this structure allocated and stable until every concurrent API call
+ * it is not a reference count for the handle object's storage. Zero-initialize
+ * this structure before its first open, and reuse it only after close succeeds.
+ * The owner must keep it allocated and stable until every concurrent API call
  * using it has returned, including callers rejected with EBUSY. The same
  * external object-lifetime rule applies to pros_vfs_dir below. These gates do
  * not promise arbitrary SMP-safe close-vs-free or teardown semantics.
