@@ -484,3 +484,45 @@ Tests include interrupted transfers, token expiry/revocation, duplicate events, 
 Long-term boot trust includes signed boot components, kernel and module integrity, Secure Boot integration where supported, measured boot where a trustworthy measurement root exists, anti-rollback policy and a recovery boot path. These are staged features, not claims of current support.
 
 A system update transaction declares package identity/version, signature/hash, dependency graph, target slot/state, preconditions, commit point, rollback point and recovery action. Never overwrite the only known-good boot/recovery image before the candidate is validated. Anti-rollback must distinguish security downgrade prevention from legitimate recovery to a known-good signed version. Recovery media and update metadata are untrusted inputs and are parsed with the same bounds, signature and fail-closed rules.
+
+
+## 26. Scheduler-aware synchronization and VFS/provider lifetime
+
+A sleeping mutex is not a spinlock with thread_block/thread_wake added around it. The check-owner, waiter-registration, BLOCKED transition and scheduler handoff must be atomic with respect to unlock/wakeup. A naive implementation can lose wakeups or grant ownership to multiple waiters.
+
+Before a scheduler-aware mutex exists, preserve the current documented fail-fast behavior where applicable: bounded atomic gate, contention returns a defined error (for example EBUSY), no indefinite spin while provider callbacks or storage I/O execute. Do not claim general concurrent filesystem teardown or SMP safety from atomic gates alone.
+
+A future sleeping mutex defines:
+- owner thread identity and FIFO or otherwise deterministic waiter queue;
+- non-recursive acquisition policy (or explicit recursive semantics);
+- one IRQ-safe scheduler/wait-queue guard covering ownership check, waiter registration, BLOCKED publication and scheduling handoff;
+- unlock ownership transfer/reservation to one selected waiter while holding the same guard;
+- stale/spurious wake rejection and ownership revalidation after wake;
+- interrupt-context prohibition, prior interrupt-state preservation and no sleeping while holding scheduler guard;
+- cancellation/removal of a terminating waiter before its metadata/stack is reclaimed;
+- destruction only when unowned and waiter-free;
+- lock hierarchy across VFS handles, filesystem metadata, scheduler guard, block device and allocator;
+- no spinlock held across context switch, slow I/O or potentially blocking allocation.
+
+IPC-specific current source behavior has historically used local interrupt disabling to protect waiter publication on the single-CPU path. This is not a universal wait-queue protocol and is not SMP proof. Re-audit current source before relying on any historical interleaving description.
+
+### VFS/provider lifetime
+
+Mount lifecycle distinguishes ACTIVE, DRAINING and inactive states and tracks active operations. New operations are rejected after DRAINING begins. Deactivation must not drop the mount-owned root reference until active operations are zero and the root has no external references. File/directory handle operations need bounded per-handle admission gates; re-entry/contention returns a defined error rather than spinning through provider callbacks.
+
+Provider registry lifetime uses active-mount pins; unregister is rejected while a mount pin exists. Safe teardown order is provider sync → VFS deactivation/root teardown → provider unmount → provider pin release. If sync fails, mount remains active. If provider unmount fails after VFS teardown, retain association/pin and permit cleanup retry. FatFs disk binding tracks in-flight I/O and rejects unbind while operations remain; provider unmount rejects open files and syncs live file handles before device CTRL_SYNC.
+
+These are the required lifecycle semantics, not a claim of general SMP-safe blocking teardown. Tests cover re-entry, mount teardown during lookup, stale handles, provider unregister while mounted, sync/unmount failures and retry, in-flight I/O/unbind, open-file sync/unmount and balanced pin release.
+
+## 27. CI selection and verification policy
+
+CI change selection is an optimization, never a relaxation of correctness:
+- kernel source/shared ABI changes must compile and run the common ISO integration path;
+- boot protocol/loader changes run both affected boot paths;
+- storage/VFS/filesystem changes retain ISO and native BIOS persistent-disk coverage;
+- CI selector/workflow changes run path-mapping and QEMU-timeout-policy tests and fail safe to the full implemented matrix when the base revision is unknown;
+- security architecture checks validate the three core documents, but are not a source-code security analyzer;
+- desktop/security host tests run when their source/build paths change;
+- release validation runs the full supported build/boot/media matrix, including UEFI only when a UEFI loader exists.
+
+A green architecture-marker check does not prove runtime security. A QEMU image test does not prove physical hardware. A workflow with no executed steps, skipped jobs, queued/cancelled-before-start runs or unavailable runner is NOT RUN, not PASS. Always record the exact commit and inspect job logs.
