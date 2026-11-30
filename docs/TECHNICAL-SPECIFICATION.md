@@ -184,16 +184,74 @@ ProsenjitFS is the only native kernel-core filesystem. VFS provides common opera
 - Mandatory enforced permissions: persistent UID/GID/mode or documented equivalent plus trusted VFS/kernel authorization on every relevant operation; owner/group/other read/write/execute, directory traversal/list/create/delete/rename and authorized chmod/chown. Unknown identity/auth state defaults deny. Denied operations must not mutate media.
 - Document max file/directory size, extents, link semantics, timestamp precision, concurrency and durability limits. Do not promise POSIX completeness, hard links, ACLs, quotas, snapshots, compression or concurrent safety without tests.
 
+#### 5.2.1 ProsenjitFS v1 on-disk layout and format invariants
+
+All filesystem blocks equal the underlying block-device sector size: powers of two from 512 through 4096 bytes. The v1 volume layout is:
+1. Block 0: primary superblock.
+2. Block 1: redundant superblock.
+3. Redo journal.
+4. Persistent block-allocation bitmap.
+5. Persistent inode-allocation bitmap.
+6. Inode table.
+7. Remaining file, directory-index and extent data area.
+
+The formatter records every metadata region in the superblock. Mount must not infer fixed metadata offsets beyond the two defined superblock locations. The superblock contains magic, format version, feature flags, UUID, block size, total block count, journal/bitmap/inode-table regions, root inode, transaction sequence, maximum inode/file limits and CRC32C.
+
+Validate the two superblocks independently:
+- If both are valid and byte-identical, use the volume normally.
+- If exactly one is valid, expose only a degraded read-only mount; do not silently rewrite the other copy.
+- If both are invalid, reject the volume.
+- If both are individually valid but disagree, reject the volume. Never guess which layout is authoritative.
+
+V1 inodes use persistent 64-bit identifiers and include type, mode, UID/GID, link count, generation, size, allocated bytes, timestamps, parent inode, extent-list head, directory-index root, feature flags and CRC32C. Vnode handles retain the inode generation; stale generation/type mismatches fail with a stale-handle error. Deletion and reuse advance generation so old handles cannot alias new objects.
+
+File data uses a persistent linked extent list. Directory indexes use deterministic hash buckets and linked directory-entry blocks. V1 names are exact UTF-8 byte sequences: case-sensitive, no Unicode normalization; reject invalid UTF-8, NUL and path separators. Directory entries must refer to allocated inodes, match the inode type, and name the containing directory as parent; reject direct self-links. Directory-index owner inode, checksum, format version, generation and bucket heads are validated.
+
+Strict v1 record semantics:
+- Superblock fixed header is 132 bytes; remaining block padding is zero.
+- Extent record is 44 bytes; remaining block padding is zero.
+- Directory-entry record is 288 bytes; remaining block padding is zero.
+- Directory-index fixed structure is 284 bytes; remaining block padding is zero.
+- Journal headers require unused target slots and trailing bytes to be zero; commit records require zero padding after the fixed structure.
+- Directory-entry reserved flags and all reserved inode fields must be zero.
+- Inode semantic validation rejects unknown type/flag values, zero generation, out-of-range parent, invalid link count, unsupported mode bits outside 0777, directory file-data fields, non-file sparse flags, and non-directory directory-index pointers before public writes reach I/O.
+
+#### 5.2.2 ProsenjitFS transaction, integrity and allocation contracts
+
+V1 uses a redo journal containing complete replacement images plus a CRC-protected commit record. The commit sequence is:
+1. Construct all metadata images in bounded staging memory.
+2. Invalidate the reused commit slot and flush.
+3. Write journal header and images; flush.
+4. Write the commit record; flush. This is the transaction commit point.
+5. Write home blocks; flush.
+6. Retire the journal header.
+
+Recovery replays only a valid committed transaction. Replacement-image replay is idempotent. A missing commit marker or stale transaction ID is an uncommitted/torn transaction; a matching transaction ID with a contradictory record count is corruption. If a transaction fails after commit-record write is attempted, mark the current mount read-only until remount/recovery resolves ambiguity. Devices without a real flush callback return an explicit unsupported error; they cannot claim power-loss durability. File data is written and flushed before metadata publishes newly allocated blocks.
+
+The read-only integrity scan checks inode records/bitmap, directory ownership and parent reachability, extent ownership, duplicate physical blocks, block bitmap agreement, reserved/tail bits and checked references. A diagnostic report may enumerate orphan inode/block candidates, but this is evidence only: the scan never reclaims, repairs or mutates the volume. Callers serialize scans against mutations. Full-volume mutation preflight remains required because a local per-inode check cannot detect unrelated orphan/alias corruption. A future targeted scan/cache is forbidden until an authoritative ownership index has mount validation, invalidation/generation, crash-recovery and corruption tests.
+
+Raw block/inode reservation registries are mount-scoped volatile proof, never persistent ownership. They are cleared on remount/crash; an allocated-but-unpublished reservation then becomes an orphan requiring explicit recovery. Ambiguous persist-then-I/O-error results remain indeterminate and force read-only operation until recovery. Public metadata-only inode writes cannot publish extent/directory ownership; ownership-changing operations must atomically transact bitmap, extent/directory and inode metadata. Keep-size preallocation currently has a bounded eight-block request and atomically publishes bitmap, zeroed data, extent and inode metadata.
+
+Append is serialized across EOF selection, allocation, data write and journal commit. Truncate-shrink is bounded by the journal transaction limit and must preflight the complete operation before home-block mutation. If the transaction cannot fit, return a deterministic overflow error without partial shrink. Stale handles, append races, partial-block tail isolation, allocator-output initialization, ambiguous commit recovery and every flush barrier require regression coverage.
+
+#### 5.2.3 Native filesystem permission boundary and explicit v1 limits
+
+V1 persistent UID/GID/mode fields are descriptive metadata; trusted kernel/VFS identity and capability policy remain authoritative. The implementation obtains identity from kernel-owned process state, never from caller-supplied UID/GID. Missing, invalid, quarantined or unsupported credentials fail closed. Owner/group/other read/write/execute checks apply to path traversal, open and later I/O, directory search versus enumeration, create/mkdir/unlink/rmdir/rename, both rename parents, truncate and read-only mount enforcement. Authorized chmod is owner-or-privileged; chown is privileged-administrator only. Denied operations must leave durable, volatile and dirty media unchanged.
+
+Explicit v1 limits: only basic mode bits 0000–0777; no supplementary-group database, login system, umask, sticky/setuid/setgid semantics, ACLs, hard links, symlink creation/following, quotas, snapshots, compression or full POSIX identity semantics unless separately implemented and tested. A reserved symlink inode type is rejected at vnode materialization; never silently treat it as a regular file. Checksums detect accidental corruption, not malicious tampering/authenticity.
+
 ### 5.3 ProsenjitFS 1.1 encryption
 
 Encryption is mandatory for the planned 1.1 release, but no implementation begins before threat model and on-disk format review. Use maintained vetted authenticated encryption; no custom crypto. Define entropy, key provisioning/unlock/rotation/zeroization, nonce uniqueness across overwrite/crash/replay, authenticated metadata/data, journal/recovery integration, wrong-key/tamper/partial-write behavior and fail-closed handling. Known-answer, fuzz, malformed-image, tamper, wrong-key, crash/recovery and key-handling failure tests precede kernel integration.
 
 ### 5.4 External providers and removable media
 
-- FAT32 and exFAT are planned 1.0 compatibility providers; physical USB end-to-end path includes controller/device discovery, MSC transport (BOT/SCSI subset), block-device registration, partition discovery, provider mount, VFS I/O, flush/write semantics, safe unmount and removal/reinsert tests.
-- Synthetic fixture/QEMU provider tests are not physical USB certification.
-- EXT/EXT4 and NTFS are later targets; do not claim support without implementation and exact tests. NTFS read-only must be separately gated from writes.
-- Unsupported or malformed filesystems fail closed; never auto-mount guessed format.
+- **FAT32/exFAT provider:** implemented through the pinned, patched ChaN FatFs R0.16 core, a bounded partition-local block adapter and the VFS provider. Provider tests and configured QEMU/CI mount, file/directory I/O, write/truncate, sync/flush, remount and persisted-readback paths were verified on the exact merged revisions recorded in the historical filesystem source (PR #443 merge 4bb8f1904ea30095d667b2743733d431854b29ab; PR #457 merge 9da428d3b1135483e88c74d1cb0c30e421333e3a). This does not prove physical USB support, all malformed-volume cases, or physical durability. Formatting remains disabled. Keep FatFs version/patch provenance and licensing pinned and reviewed.
+- **USB MSC bootstrap:** xHCI No-op/port reset/slot/address/descriptor setup and BOT/SCSI INQUIRY/READ CAPACITY can publish an MSC block device in the tested QEMU path. Physical USB media operation, runtime disconnect/reconnect, surprise-removal handling and controller/DMA quiescence remain separate incomplete gates.
+- **USB hotplug:** a bounded port-event polling primitive exists, but a long-lived interrupt-driven event worker, platform APIC/MSI/MSI-X delivery, safe disconnect-to-detach path, in-flight I/O drain, DMA/TD quiescence and generation-safe reconnect are not implied by that primitive.
+- **EXT/EXT4:** future provider target; do not claim support without implementation and exact tests.
+- **NTFS:** Unsupported on the current source/build baseline. Historical appendix text describing NTFS write functionality is superseded; no NTFS implementation source/build target is present in the reconciled filesystem source audit. Do not advertise NTFS read or write support.
+- Unsupported or malformed filesystems fail closed; never auto-mount guessed format. Synthetic fixture/QEMU provider tests are not physical-device certification.
 
 ### 5.5 Filesystem transaction and recovery rules
 
@@ -202,6 +260,27 @@ Journal operations define commit point, flush barriers, replay idempotence, corr
 ## 6. Drivers, device broker and USB
 
 Native driver registry, hardware-ID matching, lifecycle and device permission broker are native foundations; do not duplicate them. Foreign drivers remain separate compatibility paths.
+
+### 6.1 Practical four-layer hardware coverage model
+
+1. **Native drivers:** audited ProsenjitOS drivers for high-value hardware families (storage controllers, USB host controllers/HID, display/framebuffer and common NICs).
+2. **Protocol/class drivers:** maximize coverage by implementing standard protocols once (USB HID, USB Mass Storage, AHCI, NVMe, standard framebuffer/display and standard network infrastructure) rather than writing a separate driver for every vendor.
+3. **Compatibility adapters:** inspect Windows driver packages and metadata, then use only an explicitly supported isolated adapter/runtime. A package or hardware-ID match never authorizes execution.
+4. **Safe generic fallback:** use a validated class/fallback driver or leave the device unbound with a clear diagnostic. Classify devices as boot-critical, important or optional; failure of optional hardware must not hang boot or installation.
+
+Deterministic selection order: exact native hardware match → native class/protocol match → exact admitted compatibility-package match → compatibility class adapter → safe generic fallback → unbound with diagnostic. Specificity precedes origin preference so a generic driver cannot steal a more exact match. Device inventory reports bus/location, hardware IDs, selected driver/origin/version, trust, capabilities, missing capabilities and selection/fallback reason.
+
+The installer/bootstrap environment must work offline and must not depend on the final desktop stack. Local media should contain the required native bootstrap drivers, generic class drivers, hardware-ID database, signed package metadata, compatibility adapter components and a bundle index. A vendor installer is never executed merely to obtain a driver.
+
+### 6.2 Offline driver-package inspection and trust boundary
+
+Accept local .exe, .zip, .cab and .inf as untrusted package containers for bounded inspection/extraction only. Determine actual format from content, not filename extension. Parse bounded INF manufacturer/model sections and hardware IDs without executing directives. Record package source, semantic version, SHA-256 identity, dependencies and signature/provenance evidence. SHA-256 is content identity, not publisher authenticity. Offline bundle entries are locators, not trust authorities; selection requires matching content identity and an admission-backed, verified active transaction with dependency trust. Deterministic candidate tie-breaks may use hardware-match score, semantic version, source precedence and package ID only after all trust gates pass.
+
+Transactional package lifecycle is inspect → verify/admit → stage → bind through the approved adapter → health-check → commit. Failure means unbind/quarantine/rollback and restore the previous known-good driver; package retirement is separate and must respect active references/dependencies. Unsupported WDM/foreign driver models are rejected. The current registry/INF/NT metadata foundation is not an executable Windows driver runtime, and a .sys is never loaded into the native driver registry.
+
+A four-layer strategy aims for maximum practical coverage and installation continuity, not literal 100% hardware compatibility. ReactOS may be studied as a public architectural reference; it is GPL-licensed and is not a runtime dependency or source-reuse permission. Direct code reuse requires explicit license approval.
+
+### 6.3 USB/xHCI runtime gates
 
 Every device resource has owner, type, range, grant/revoke and lifetime. DMA requires pinned pages, direction, device-specific map/unmap and IOMMU; without safe IOMMU use reviewed bounce buffers or deny. IRQ lifecycle includes register, mask, ack/EOI, deferred work, unregister and quiescence. MMIO/port I/O is brokered. Pending requests must cancel/drain before reset/unload. Driver crash requires capability revoke, outstanding I/O cleanup, DMA/IRQ quiescence, bounded restart and crash-loop quarantine.
 
@@ -214,6 +293,10 @@ Every device resource has owner, type, range, grant/revoke and lifetime. DMA req
 - Disconnect: stop new MSC I/O, drain references/requests, stop endpoint/slot via bounded commands, prove controller no longer owns TD/DMA before freeing rings/buffers/context; if uncertain, poison and retain DMA memory.
 - Unregister block device and unmount only after VFS/storage users are quiescent. Reconnect uses fresh generation; stale completions rejected.
 - QEMU/mock tests do not replace physical controller hotplug/DMA stress.
+
+### 6.4 Current device/USB verification boundary
+
+The existence of a native registry, hardware-ID matching, PCI enumeration, a device-grant table, xHCI bootstrap or USB MSC registration does not mean all device classes or foreign drivers are supported. QEMU/host self-tests are not physical hardware evidence. Do not claim runtime hotplug, surprise-removal safety, arbitrary DMA isolation, physical USB compatibility or SMP-safe device lifecycle until the relevant gates pass.
 
 ## 7. Linux/POSIX compatibility contracts
 
@@ -247,6 +330,16 @@ Kernel captures sanitized fault event. Linux signals and Windows SEH are separat
 ### 8.4 DLL resolver
 
 Deterministic per-process search order, sandboxed app-private paths, architecture/version/provenance checks, API-set and forwarded export rules, delay-load behavior, refcount/unload lifetime, no path traversal or global DLL replacement. Only implemented exports resolve as supported; unsupported APIs return documented errors.
+
+### 8.5 Windows application installation and Microsoft 365 target
+
+The installer frontend is a native user-space application manager; it does not execute Windows installers outside the Windows runtime. Determine actual file format from bounded content inspection, not filename extension. Stage input in quota-limited storage; validate PE/MSI/archive structure; compute content identity; verify publisher/signature when supported; show publisher, permissions, dependencies, architecture, compatibility tier, disk/network needs and unsupported capabilities before execution.
+
+Create a separate least-privilege application profile/prefix with explicit filesystem, registry/configuration, IPC, device and network permissions. Resolve dependencies only from trusted, versioned sources; never download arbitrary DLLs or silently substitute host libraries. Execute only after the PE architecture, loader features, API surface and dependencies pass preflight. Record files, registry-like state, services, shortcuts, file associations and install actions in a transaction manifest. Run post-install smoke tests; commit only after health checks; otherwise rollback what is safely reversible and report exactly what could not be restored. Uninstall preserves user data by default and respects running processes, open handles and shared dependencies.
+
+An .exe may be a console program, GUI app, self-extractor, updater, driver installer or malicious payload; extension alone is not evidence of installer type. MSI database parsing is separate from executing custom actions. MSI custom actions are untrusted arbitrary code; general MSI support requires explicit transaction, rollback, upgrade, repair, custom-action and uninstall tests. No implicit elevation, no Wine or VM fallback, and no Windows kernel-driver installation through the application path.
+
+Microsoft 365 Apps / Office is an explicit long-term compatibility target, not a current support claim. The target is the latest Microsoft-supported package the user is eligible to install, with supported update-channel selection. Office perpetual editions and Microsoft 365 subscription deployments are distinct. The Office Deployment Tool is a Windows deployment executable, not a cross-platform runtime; no proprietary Microsoft components may be copied or redistributed without rights. Before attempting install, preflight the exact Office build's PE/Win32/COM/Click-to-Run/licensing/activation, update service, fonts, printing, dialogs, WebView/browser and graphics dependencies. If any mandatory dependency is unsupported, stop before install and list the blockers. A compatibility claim requires tested Word/Excel/PowerPoint launch, sign-in/activation, open/save, fonts, printing/export, update and restart behavior for the exact Office build/channel/architecture and ProsenjitOS/WinBridge revision. Browser-based Microsoft 365 is a separate web-app option, not desktop Office. OneDrive sync is a separate service/API compatibility target.
 
 ## 9. CPU DBT/JIT cross-ISA contract
 
@@ -301,7 +394,13 @@ Incident record: timestamp, process/parent identity, executable provenance, trig
 
 ## 13. Health monitoring and crash diagnostics
 
-Health states: UNKNOWN, HEALTHY, DEGRADED, CRITICAL, FAILED. Domains: CPU, memory, storage, filesystem, kernel, thermal/power, devices and network. Missing sensor/counter is unavailable, not healthy. Hybrid counters/snapshots/events; bounded queues and rate limits. No dynamic allocation or VFS/block I/O in panic/IRQ context; reserved emergency in-memory crash capture; persistent flush only in safe context. Dropped telemetry increments loss counter. Privacy-safe logs exclude credentials, tokens, private buffers and raw kernel pointers.
+Health states: UNKNOWN, HEALTHY, DEGRADED, CRITICAL, FAILED. Domains: CPU/scheduler, memory/heap, storage/block device, filesystem/VFS, kernel faults, drivers/devices, thermal/power where sensors exist, and network only where real link/packet counters exist. Missing sensor/counter is unavailable/UNKNOWN, never HEALTHY. Use cumulative counters, bounded snapshots, event-driven fault notifications and on-demand diagnostics; proposed periodic sampling intervals are not implemented unless a scheduler is explicitly added.
+
+Target pipeline: kernel typed counters/snapshots → bounded event ring → user-space health collector → structured local event/log backend → bounded persistent history → CLI/GUI/API consumers. Events include sequence, monotonic timestamp, severity, category, source, code and bounded values. Track event drops/loss explicitly. Never infer packet/link/throughput health from PCI discovery alone.
+
+The existing foundation includes a bounded structured health-event ring, heap/event/drop snapshots, boot-time self-test, deterministic bounded diagnostic export, central kernel log facade and bounded VFS-backed rotation/retention when a writable mount exists. VFS mutation/directory counters and selected security/driver lifecycle events are instrumented. This does not prove a complete user-space service manager/collector, full network-stack telemetry, thermal sensors, general process/service health, or production panic-path disk persistence. Fatal exception capture must not perform VFS/block/ATA I/O; safe-context deferred persistence and raw crash-record infrastructure are separate from proof of reboot-surviving fatal-path persistence.
+
+Monitoring is non-authoritative for boot/storage correctness and must never become a boot dependency. No dynamic allocation in panic/IRQ telemetry, no blocking filesystem I/O in interrupt/fatal context, no recursive logging, no unbounded queues, no secrets/private buffers/raw kernel pointers. Queue overflow increments a loss counter; persistent-sink failure must not break the in-memory event path. Recovery must be independently verified and never triggered destructively solely by a monitoring signal.
 
 ## 14. Directory and subsystem ownership
 
