@@ -61,7 +61,9 @@ jobs:
         run: |
           set -euo pipefail
 
-          test -s docs/SECURITY-MALWARE.md
+          test -s docs/TECHNICAL-SPECIFICATION.md
+          test -s docs/ARCHITECTURE.md
+          test -s docs/MASTER-PLAN.md
 
           required=(
             "TRUSTED"
@@ -76,16 +78,17 @@ jobs:
             "Reason Ledger"
             "offline"
             "provider adapters"
+            "File admission/security broker"
+            "Malware containment tests"
           )
 
           for marker in "${required[@]}"; do
-            if ! grep -Fqi -- "$marker" docs/SECURITY-MALWARE.md; then
-              echo "::error::Security architecture marker missing: $marker"
+            if ! grep -Fq -- "$marker" docs/TECHNICAL-SPECIFICATION.md; then
+              echo "::error::Security architecture marker missing from core technical specification: $marker"
               exit 1
             fi
           done
 
-          grep -Fqi -- "File admission/security broker" docs/ROADMAP.md
-          grep -Fqi -- "Malware containment tests" docs/ROADMAP.md
+          echo "Three core documents and security architecture contract validated."
 
           echo "Security architecture contract validated."
