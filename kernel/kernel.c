@@ -2301,15 +2301,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR final user process/address-space switch failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    /* Keep the queued worker from being timer-selected before its test entry
-     * and channel/receiver references are fully published. enter_user_mode()
-     * preserves the deliberate IF=0 user-mode preemption gate. */
-    __asm__ volatile ("cli" ::: "memory");
     /*
-     * Use a dedicated kernel-owned sender with a fresh supervisor stack.
-     * Reusing a process-owned scheduler-test worker would execute the kernel
-     * sender under the user process CR3 and reuse synthetic scheduler state.
+     * Allocate the sender stack while the kernel page tables are active.
+     * Kernel-owned stacks must be mapped in the kernel address space, not
+     * created only in the init process address space.
      */
+    __asm__ volatile ("cli" ::: "memory");
     if (thread_current() != &init_thread ||
         ipc_channel_count(&user_test_channel) != 0u ||
         thread_init_kernel(&cpl3_ipc_sender_thread, 3u,
@@ -2327,6 +2324,25 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR CPL3 blocked IPC sender kernel stack invalid\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+
+    serial_write("ProsenjitOS: switching to CPL3 user address space\n");
+    /*
+     * Keep the process-context identity synchronized with CR3. The syscall
+     * dispatcher resolves capabilities through process_current(); switching
+     * only the page tables here can leave a valid user address space paired
+     * with a NULL process context after earlier lifecycle self-tests.
+     */
+    process_set_current(&init_process);
+    if (process_current() != &init_process ||
+        address_space_switch(&init_process.address_space) != 0) {
+        serial_write("ProsenjitOS: ERROR final user process/address-space switch failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    /*
+     * Publish the kernel sender only after all channel and receiver references
+     * are ready. It will switch back to the kernel page tables before running.
+     */
     cpl3_ipc_test_channel = &user_test_channel;
     cpl3_ipc_test_receiver = &init_thread;
     if (thread_set_state(&cpl3_ipc_sender_thread, PROS_THREAD_READY) != 0 ||
