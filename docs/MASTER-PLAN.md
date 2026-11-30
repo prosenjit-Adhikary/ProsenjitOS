@@ -250,6 +250,7 @@ Every implementation PR must:
 - Add success, malformed, boundary, permission-denial, resource-exhaustion, timeout/cancel, rollback and teardown tests as applicable.
 - Build on exact candidate SHA and run relevant exact-head workflows.
 - Inspect workflow job logs; skipped, queued, cancelled-before-steps or offline-runner results are not passes.
+- Project Build/Boot and Security checks run on the configured self-hosted Linux x64 runner only. If it is offline, leave checks queued/not run and report that limitation; do not silently fall back to GitHub-hosted runners.
 - Record QEMU evidence where applicable and physical hardware evidence separately.
 - Update the three core documents only for durable design changes; update dated logs for implementation evidence.
 - Do not merge until review, branch protection and required exact-head checks are satisfied.
