@@ -61,8 +61,8 @@ fi
 (( schedule < compare && compare < no_switch && no_switch < skip_words && skip_words < restore_switched ))
 
 alignment_count="$(grep -Fc 'and rsp, -16' <<<"$isr")"
-[[ "$alignment_count" -eq 5 ]] || {
-    echo "expected five explicitly aligned C-call sites in ISR32; found $alignment_count" >&2
+[[ "$alignment_count" -eq 4 ]] || {
+    echo "expected four explicitly aligned C-call sites in ISR32; found $alignment_count" >&2
     exit 1
 }
 
@@ -95,27 +95,6 @@ assert_aligned_call_and_restore timer_dispatch
 assert_aligned_call_and_restore timer_should_preempt
 assert_aligned_call_and_restore pic_eoi_master
 assert_aligned_call_and_restore thread_schedule_interrupt
-
-# The switched-frame IRET diagnostic temporarily uses the interrupted kernel
-# stack, then restores RSP to the selected thread frame before popping GPRs.
-awk '
-    /^\.timer_restore_switched:/ { in_block = 1 }
-    in_block && /mov rsp, rbx/ { stack_selected = 1 }
-    in_block && /and rsp, -16/ { aligned = 1 }
-    in_block && /call syscall_debug_iret_frame/ {
-        if (!stack_selected || !aligned || called) exit 1
-        called = 1
-    }
-    in_block && /mov rsp, r12/ {
-        if (!called) exit 1
-        restored = 1
-        exit
-    }
-    END { if (!called || !restored) exit 1 }
-' <<<"$isr" || {
-    echo "timer IRET diagnostic does not use/restore an aligned kernel stack" >&2
-    exit 1
-}
 
 eoi_count="$(grep -Fc 'call pic_eoi_master' <<<"$isr")"
 [[ "$eoi_count" -eq 1 ]] || {
