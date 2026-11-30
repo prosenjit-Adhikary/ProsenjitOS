@@ -234,13 +234,22 @@ int security_quarantine(struct pros_process *process) {
 }
 
 int security_clear_quarantine(struct pros_process *process) {
-    if (!process ||
-        (process_state(process) != PROS_PROCESS_READY &&
-         process_state(process) != PROS_PROCESS_RUNNING &&
-         process_state(process) != PROS_PROCESS_BLOCKED))
+    if (!process)
         return -1;
 
     uint64_t irq_flags = security_irq_save();
+    /*
+     * As with quarantine entry, validate lifecycle state inside the
+     * interrupt-disabled section. A preemption between an unlocked check and
+     * the transition could otherwise clear quarantine on a ZOMBIE process.
+     */
+    uint32_t current_state = process_state(process);
+    if (current_state != PROS_PROCESS_READY &&
+        current_state != PROS_PROCESS_RUNNING &&
+        current_state != PROS_PROCESS_BLOCKED) {
+        security_irq_restore(irq_flags);
+        return -1;
+    }
     if (!process->quarantined) {
         security_irq_restore(irq_flags);
         return -1;
