@@ -324,3 +324,23 @@ trampoline_call="$(grep -nF 'call thread_bootstrap' <<<"$trampoline" | head -n1 
     exit 1
 }
 echo "ProsenjitOS: first-run thread bootstrap call alignment passed"
+
+# The cooperative context switch saves/restores struct pros_thread.context.rsp.
+# Keep the hard-coded NASM displacement synchronized with the C layout.
+grep -Fq 'offsetof(struct pros_thread, context.rsp) == 88' "$HEADER" || {
+    echo "C thread context RSP offset is not 88" >&2
+    exit 1
+}
+grep -Fq 'mov [rdi + 88], rsp' "$CONTEXT_ASM" || {
+    echo "context switch does not save RSP at the C ABI offset 88" >&2
+    exit 1
+}
+grep -Fq 'mov rsp, [rsi + 88]' "$CONTEXT_ASM" || {
+    echo "context switch does not restore RSP at the C ABI offset 88" >&2
+    exit 1
+}
+if grep -Eq 'mov \\[rdi \\+ 80\\], rsp|mov rsp, \\[rsi \\+ 80\\]' "$CONTEXT_ASM"; then
+    echo "context switch still uses the incorrect offset 80 (context.rbp)" >&2
+    exit 1
+fi
+echo "ProsenjitOS: cooperative context-switch RSP ABI offset passed"
