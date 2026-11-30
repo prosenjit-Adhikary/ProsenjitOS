@@ -256,3 +256,23 @@ The canonical implementation order remains Phase 0–10 in `COMPATIBILITY-FIRST-
 Before implementation, contributors must inspect the current source and tests, identify the earliest unmet dependency gate, and write the relevant Detailed Implementation Specification. A subsystem is complete only when its documented success, malformed-input, permission-denial, resource-exhaustion, rollback, teardown, integration, and security tests pass on the exact candidate commit.
 
 **Remember:** the diagram explains where components belong. The master specification decides when they may be implemented. The subsystem specification decides their exact contracts. Source and test evidence decide whether they are complete.
+
+
+## 8. CPU architecture and media/graphics compatibility boundaries
+
+The executable loader, guest OS ABI and CPU instruction set are independent compatibility dimensions.
+
+- Same-ISA native/Linux/Windows binaries use their normal loader and ABI runtime path. The same-ISA path does not require CPU emulation or dynamic binary translation.
+- Cross-ISA binaries require an explicitly declared, isolated CPU execution backend with guest CPU-state, flags, SIMD, atomic/memory-ordering, exception, code-cache invalidation, W^X and CPU-feature contracts. This is a future optional extension, not an implied capability of the current ELF/PE loaders.
+- The graphics service remains native authority. Linux/Windows graphics APIs are guest frontends to native graphics backends; they never receive direct unrestricted GPU or DMA authority.
+- Vulkan, OpenGL and Direct3D are separate API contracts. A Direct3D-to-Vulkan translation backend is optional and must report exact API/features, GPU/driver, shader, synchronization and device-loss support. Reference projects are not automatic runtime dependencies.
+- Audio, input/HID, multimedia codecs and hardware acceleration are separate adapters with explicit format, lifecycle, permission, licensing and fallback behavior.
+- A software renderer, alternate audio backend or CPU translator is a declared backend choice, not a silent equivalence claim.
+
+The detailed CPU translation, graphics/audio/media, support-tier and regression requirements are owned by Sections 6 and 13 of [COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md](COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md). This overview does not create a new implementation phase or assert that these components exist today.
+
+## 9. Architecture review invariants
+
+For every cross-boundary request, reviewers must be able to answer: which ABI owns the request; which versioned contract is used; which service or broker performs it; what capability authorizes it; who owns buffers and resources; how timeout/cancellation/death is handled; what deterministic error is returned; whether fallback occurred; and which test proves the behavior.
+
+If any answer is unspecified, the interface is not ready for implementation. If any answer is untested, the feature must not be reported as verified.
