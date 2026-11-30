@@ -280,3 +280,23 @@ done
 
 echo "ProsenjitOS: typed CPL0/CPL3 frame ABI and IPC wakeup source invariants passed"
 echo "ProsenjitOS: NMI/double-fault/page-fault IST assignments passed"
+
+# Keep the cooperative context-switch assembly offsets synchronized with C.
+CONTEXT_ASM="$ROOT/kernel/context_switch.asm"
+grep -Fq 'mov [rdi + 88], rsp' "$CONTEXT_ASM" || {
+    echo "context switch does not save RSP at pros_thread.context.rsp offset 88" >&2
+    exit 1
+}
+grep -Fq 'mov rsp, [rsi + 88]' "$CONTEXT_ASM" || {
+    echo "context switch does not restore RSP from pros_thread.context.rsp offset 88" >&2
+    exit 1
+}
+if grep -Eq 'mov \[rdi \+ 80\], rsp|mov rsp, \[rsi \+ 80\]' "$CONTEXT_ASM"; then
+    echo "context switch still uses the context.rbp offset for RSP" >&2
+    exit 1
+fi
+grep -Fq 'offsetof(struct pros_thread, context.rsp) == 88' "$HEADER" || {
+    echo "missing compile-time cooperative context RSP ABI guard" >&2
+    exit 1
+}
+echo "ProsenjitOS: cooperative context-switch RSP ABI invariants passed"
