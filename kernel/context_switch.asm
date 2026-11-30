@@ -37,6 +37,10 @@ extern thread_bootstrap
 thread_start_trampoline:
     ; r12 is intentionally reserved as the bootstrap thread pointer.
     mov rdi, r12
+    ; First-run IRET and cooperative RET entries have different incoming
+    ; alignment. Align the outgoing CALL so thread_bootstrap sees SysV ABI
+    ; entry alignment (RSP % 16 == 8) on either path.
+    and rsp, -16
     call thread_bootstrap
     ud2
 
