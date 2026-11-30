@@ -435,3 +435,8 @@ A fresh GitHub paginated PR file listing reports **67 changed paths** for PR #64
 - Verified #642's offset-88 context-switch ABI correction and compile-time guard. The older #658/#659 branch source still uses offset 80 in `kernel/context_switch.asm`; their old exact-head CI cannot prove compatibility with #642. Preserve #642's offset 88 during future integration.
 - No dependent PR merged or cherry-picked. #642 remains pending the protected-main approval; #653 and the dependent chain remain gated behind it. Phase 1 remains incomplete.
 
+## 2026-11-30 — Boot Protocol v1 parser count limits
+
+- Canonical `include/abi/boot.h` already declares maximums of 4096 memory-map entries and 256 modules. The kernel parser did not enforce them. Added aliases in `kernel/include/pros_boot_protocol_v1.h`, early admission checks in `kernel/boot_protocol_v1.c`, and over-limit regression fixtures in `tests/boot_protocol_v1_parser_test.c`.
+- PR #648 head after these changes: `374cfcd5c03546e51b04b24ea8f7ade5ded70c32`. No exact-head workflow run was present when checked; do not mark this verified until Build/Boot and Security complete on this SHA.
+
