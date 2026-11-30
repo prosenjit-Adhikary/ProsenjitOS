@@ -92,3 +92,44 @@ A change that affects one subsystem should preserve all unrelated regression mar
 ## Completion principle
 
 A milestone is complete only when its implementation, regression coverage, CI gate, and documentation agree. Deterministic tests must not be described as physical hardware durability validation.
+
+
+## Compatibility engineering regression gates
+
+These are required future test groups. Their presence in this matrix is a specification, not a claim that the suites already exist. Add each suite with its owning subsystem implementation; do not mark it passed until it executes on the exact candidate commit.
+
+| Contract area | Positive coverage | Negative/boundary/failure coverage | Required evidence |
+|---|---|---|---|
+| ABI/version negotiation | Supported client/service version pairs and additive extensions | Unknown major version, undersized/oversized structures, invalid reserved fields, old/new client mismatch | ABI version, test IDs, exact commit and deterministic error |
+| Native/Linux/Windows semantic adapters | Guest-visible syscall/API results and correct native-service mapping | Invalid pointers, width/sign conversion, unsupported call, errno/NTSTATUS/LastError mismatch | Per-ABI conformance matrix; never compare guest IDs directly to native IDs |
+| IPC and shared memory | Sender identity, capability transfer, copy baseline, authorized shared mappings | Oversized messages, stale endpoint, rights escalation, timeout/cancel, peer death, revocation and queue exhaustion | Race/fault-injection results, leak counters and teardown trace |
+| Filesystem namespaces | Linux and Windows namespace resolution and permitted operations | Traversal, symlink/reparse escape, case/Unicode collision, mount boundary, denied access, interrupted mutation | Per-namespace expected path/result and unchanged storage on denial |
+| Service supervisor | Startup/readiness, health transition and bounded recovery | Crash during request, timeout, crash loop, stale mappings/handles, failed revocation | Supervisor trace, retry/quarantine result and caller completion state |
+| Driver/device broker | Authorized bind, resource grant, I/O and clean unload | DMA without IOMMU/bounce safety, IRQ leak, MMIO denial, pending I/O cancellation, reset failure, unsafe quiescence | Device identity, broker grants/revocations, DMA/IRQ cleanup evidence |
+| CPU DBT/JIT (only if introduced) | Declared ISA instruction subset, state transitions, atomics and guest ABI calls | Undefined/privileged instruction, invalid code page, self-modifying code, cache invalidation race, feature mismatch, W^X violation | Differential tests, fuzz corpus, exact source/host ISA and performance baseline |
+| Graphics translation | Declared API/version/features on named GPU/backend; shader and presentation tests | Unsupported feature, invalid resource, device loss/reset, stale fence, cross-process resource access, backend fallback | API tier, GPU/driver/backend identity, frame/resource diagnostics |
+| Audio/input/media | Format negotiation, playback/capture, input focus/hotplug and declared codecs | Invalid format, device removal, callback race, permission denial, unsupported codec/profile, unsafe parser input | API/codec tier, device identity, licensing/provenance record and failure trace |
+| Package/dependency/rollback | Trusted install, dependency resolution, launch/update/uninstall | Bad signature/hash, version/architecture mismatch, path hijack, interrupted transaction, rollback failure | Package identity, manifest, transaction journal and final filesystem state |
+| Diagnostics/reproducibility | Stable test IDs, bounded structured event and useful trace | Secret leakage, unbounded event growth, missing commit identity, nondeterministic expected result | Redacted trace, test fixture, expected/actual result and exact commit |
+
+### Compatibility tier evidence
+
+Every compatibility matrix row must use one of Supported, Partial, Experimental or Unsupported and link to its test evidence:
+- Supported requires positive, negative, boundary, permission, lifecycle and regression coverage for the exact declared row.
+- Partial requires a useful bounded subset, with missing behavior and deterministic failures listed.
+- Experimental means incomplete, unstable or development-only; it is not production support.
+- Unsupported means deterministic denial/failure, not a success stub or silent fallback.
+
+Do not infer CPU architecture support from PE/ELF parsing, Direct3D support from window creation, hardware acceleration from successful rendering, or service reliability from a single successful restart.
+
+### Fallback and degraded-mode tests
+
+For every optional backend or fallback, test and report:
+1. why the preferred backend was unavailable;
+2. the exact selected fallback and its declared feature set;
+3. whether the caller was informed of degraded behavior;
+4. whether permissions/security remained unchanged;
+5. whether resources from the failed backend were fully revoked;
+6. whether the compatibility tier was reduced when behavior/performance differs.
+
+Silent fallback is a regression failure.
