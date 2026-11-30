@@ -2745,3 +2745,13 @@ The exact-head Build passed warnings-as-errors compilation, ISO QEMU, native BIO
 - Build and boot-test run #12392 completed **success**: kernel/boot artifact build, E820 host regression, exFAT formatter, ISO QEMU, native BIOS QEMU, and production crash-record write plus two-boot recovery completed successfully.
 - Security Architecture run #11881 completed **success**.
 - This validates the candidate's current BIOS loader, not runtime normalization of arbitrary firmware E820 layouts. The native BIOS assembly still rejects unsorted/overlapping source maps; porting the normalizer into `boot/native_stage2.asm` remains open. PR #664 remains Draft/Open/Unmerged.
+
+
+## 2026-11-30 — Native BIOS E820 canonicalizer integrated and validated
+
+- Ported the bounded reserved-wins E820 canonicalizer and its boot-time synthetic self-test into the #642 EDD-aware native stage-2. The existing pre-load range validator and EDD/ATA path remain in place.
+- The firmware collector saves the input continuation token. At 32 accepted records with a nonzero continuation it probes into separate 0x5400 scratch; terminal CF is accepted only with a previous record and nonzero token, while a successful 33rd record fails closed.
+- Boot Protocol v1 maximum mmap layout: map offset 128, 65 × 24-byte records through offset 1688; the 56-byte EDD descriptor begins at offset 1688; total allocation size is 1744 bytes. EDD scratch moved to 0x5A40, disjoint from the alternate normalized bank ending at 0x5A38.
+- Exact head `f75580d21d9e2662664b2cc509e78a2f8cad25f9`: Build/Boot run #12395 **success**; Security Architecture run #11884 **success**.
+- Verified workflow results: E820 reserved-wins host tests and maximum mmap PMM test passed; kernel and native boot artifacts built; ISO QEMU and native BIOS QEMU passed; kernel logged Boot Protocol v1 validation, EDD BIOS-to-ATA path resolution, EDD geometry match, and ATA PIO → MBR → ProsenjitFS persistent mount success. Production crash-record write/flush and two-boot recovery passed.
+- Desktop/service/IRQ/CI-mapping checks skipped by changed-path policy are not claimed as passed. PR #664 remains Draft/Open/Unmerged, stacked on PR #642's exact base; main has not been changed.
