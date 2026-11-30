@@ -73,6 +73,10 @@ struct pros_thread {
     uint32_t kernel_stack_slot;
 };
 
+/* kernel/context_switch.asm saves and restores this exact field. */
+_Static_assert(__builtin_offsetof(struct pros_thread, context.rsp) == 88,
+               "cooperative context RSP assembly ABI changed");
+
 #define PROS_THREAD_KERNEL_STACK_SIZE 16384u
 
 int thread_manager_init(void);
