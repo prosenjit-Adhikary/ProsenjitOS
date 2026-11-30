@@ -66,6 +66,12 @@ int main(void)
 {
     struct pros_boot_v1_view view;
     struct pros_boot_v1_mmap_entry *m;
+
+    /* Even early failures clear every borrowed pointer in a reused view. */
+    memset(&view, 0xA5, sizeof(view));
+    CHECK(pros_boot_v1_parse(NULL, sizeof(block), 0x200000u, &view) != 0);
+    CHECK(view.header == 0 && view.mmap == 0 &&
+          view.modules == 0 && view.boot_device == 0);
     /* CPU-derived MAXPHYADDR decoding: extended leaf, PAE fallback,
      * invalid widths, and output preservation on failure. */
     {
@@ -124,8 +130,13 @@ int main(void)
                                             1ULL << 36, &view) != 0);
     }
 
+    /* A failure after success must revoke all previously published views. */
+    make_valid();
+    CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) == 0);
     ((struct pros_boot_v1_header *)block)->magic = 0u;
     CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) != 0);
+    CHECK(view.header == 0 && view.mmap == 0 &&
+          view.modules == 0 && view.boot_device == 0);
     make_valid();
     ((struct pros_boot_v1_header *)block)->total_size = 127u;
     CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) != 0);
