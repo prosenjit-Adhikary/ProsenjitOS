@@ -206,3 +206,66 @@ These projects add capabilities often needed by administrators, developers, tech
 
 **Power-user selection guidance:** prioritize CopyQ, KDE Connect, Double Commander, btop, fastfetch, fzf and ripgrep for the first advanced-desktop evaluation. Treat RustDesk, OpenRGB, rclone, restic, BorgBackup, smartmontools and TestDisk as security- or hardware-sensitive projects requiring dedicated threat, permissions and recovery reviews. PowerToys, ShareX and AutoHotkey are valuable feature references but are not assumed to build or run natively on ProsenjitOS.
 
+
+
+## 13. Cross-platform application-category coverage
+
+The catalogue structure was cross-checked against the application classifications used by the Microsoft Store, Ubuntu App Center / Ubuntu application guides, and Debian package sections. These stores do not use identical taxonomies: Microsoft Store categories are customer-facing, Ubuntu App Center categories are GUI-oriented, and Debian sections also include libraries, runtimes, server packages and development components. Therefore, this section uses a normalized ProsenjitOS desktop taxonomy rather than copying any one store's categories verbatim.
+
+**Reference classifications:**
+- [Microsoft Store app categories and subcategories](https://learn.microsoft.com/en-us/windows/apps/publish/publish-your-app/msi/categories-and-subcategories)
+- [Ubuntu App Center / installing applications](https://help.ubuntu.com/stable/ubuntu-help/addremove-install.html)
+- [Ubuntu application guides](https://help.ubuntu.com/community/Applications)
+- [Debian Policy: archive sections](https://www.debian.org/doc/debian-policy/policy#s-subsections)
+- [Debian package section directory](https://packages.debian.org/stable/)
+
+### 13.1 Normalized application categories
+
+| ProsenjitOS category | Examples of app types to catalogue |
+|---|---|
+| Internet and communication | Web browsers, email, calendar, chat, video meetings, RSS, download managers |
+| Office and productivity | Word processing, spreadsheets, presentations, PDF, notes, tasks, time tracking |
+| File and storage management | File managers, search, sync, cloud storage, archive tools, duplicate finder |
+| System administration | Task/process manager, system monitor, services, logs, startup manager, user/account tools |
+| Hardware and diagnostics | CPU/RAM/device information, SMART/NVMe, sensors, battery, firmware and peripheral utilities |
+| Networking and remote access | SSH, RDP/VNC, remote support, packet analysis, DNS tools, bandwidth monitor, VPN clients |
+| Security and privacy | Password managers, encryption, firewall, malware scanning, authenticator, secure deletion |
+| Backup and recovery | Versioned backup, imaging, restore, partition recovery, file recovery |
+| Developer tools | IDEs, editors, compilers, debuggers, Git clients, API clients, database clients, diff/merge |
+| Terminal and automation | Terminal emulators, shells, command-line utilities, scripting, hotkeys, workflow automation |
+| Graphics and publishing | Raster/vector editors, drawing, photo management, layout, fonts, 3D and CAD |
+| Audio and video | Players, codecs, audio editors, DAWs, video editors, capture, streaming, transcoding |
+| Science and engineering | GIS, electronics/PCB, simulation, mathematics, statistics, research and lab tools |
+| Education and reference | E-books, dictionaries, language learning, typing tutors, study and reference apps |
+| Accessibility and input | Screen readers, magnifiers, speech input, on-screen keyboard, input methods |
+| Personalization | Themes, wallpapers, icon/font management, window tiling and desktop extensions |
+| Printing and scanning | Printer management, scanner UI, OCR, document capture and PDF workflows |
+| Virtualization and compatibility | Virtual machines, emulators, container tools and application compatibility tooling |
+| Games and game utilities | Game launchers, libraries, controller configuration, streaming and performance overlays |
+
+### 13.2 Additional application candidates identified from category-gap review
+
+The following projects expand areas that were thin or missing in earlier catalogue sections. Their GitHub repositories were checked for existence; this is not a license, security or ProsenjitOS compatibility approval.
+
+| Priority | Application | Category / purpose | Upstream source | ProsenjitOS evaluation note |
+|---|---|---|---|---|
+| B | QGIS | GIS mapping and geospatial analysis | [QGIS](https://github.com/qgis/QGIS) | Large Qt/GIS dependency stack; specialist desktop |
+| B | FreeCAD | Parametric 3D CAD | [FreeCAD](https://github.com/FreeCAD/FreeCAD) | Complex native graphics and geometry dependencies |
+| B | KiCad | Electronic schematic and PCB design | [KiCad source mirror](https://github.com/KiCad/kicad-source-mirror) | Hardware design suite; verify canonical upstream and submodule provenance |
+| B | Xournal++ | Handwritten notes and PDF annotation | [Xournal++](https://github.com/xournalpp/xournalpp) | Useful tablet/stylus and document workflow |
+| B | Tesseract OCR | OCR engine and command-line recognition | [Tesseract](https://github.com/tesseract-ocr/tesseract) | Engine/library candidate; pair with a separate GUI if required |
+| B | OCRmyPDF | Add searchable OCR text layers to scanned PDFs | [OCRmyPDF](https://github.com/ocrmypdf/OCRmyPDF) | Python and external PDF/OCR toolchain required |
+| B | Nextcloud Desktop | Desktop cloud-file synchronization | [Nextcloud Desktop](https://github.com/nextcloud/desktop) | Network, sync-conflict and credential-storage review required |
+| B | virt-manager | Virtual machine management GUI | [virt-manager](https://github.com/virt-manager/virt-manager) | Designed around libvirt; use as a feature reference unless ProsenjitOS has compatible virtualization services |
+| C | QEMU | Machine and device emulation / virtualization | [QEMU](https://github.com/qemu/qemu) | Major low-level project; assess host CPU virtualization and device model requirements |
+| B | GNOME Disks | Disk and storage device management | [GNOME Disks](https://github.com/GNOME/gnome-disk-utility) | Use as UX reference; privileged storage operations need confirmation and safeguards |
+| B | Rescuezilla | Disk imaging, backup and restore UI | [Rescuezilla](https://github.com/rescuezilla/rescuezilla) | Recovery environment and low-level block-device assumptions need review |
+
+### 13.3 Category coverage policy
+
+- Maintain a category index even when no application has yet been selected for a category.
+- Mark each category as **Covered**, **Partial**, or **Gap** only after checking the actual catalogue entries.
+- Do not add several applications that perform the same job unless there is a clear reason (different workflow, licence, format support or platform reach).
+- Keep GUI applications, command-line tools, background services, libraries and developer dependencies distinguishable; a Debian package section may contain all of these.
+- Do not equate an app-store listing or package availability with permission to redistribute, or with ProsenjitOS compatibility.
+- For Windows-only applications, record whether the item is a Windows compatibility target, a feature reference, or a candidate for a native reimplementation. Do not assume Wine or a Windows kernel dependency.
