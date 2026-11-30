@@ -30,7 +30,7 @@
 | B | Chromium | Open-source browser engine/browser | [Chromium source](https://chromium.googlesource.com/chromium/src) |
 | B | mpv | Lightweight media player | [mpv](https://github.com/mpv-player/mpv) |
 
-**Download-manager decision:** MDM is the selected unified download/torrent candidate. Do **not** add qBittorrent as a separate default application in this catalogue. MDM upstream describes HTTP(S), FTP(S), torrent/magnet, browser-extension and video-page download support. Its current upstream licence is GPL-3.0-or-later; verify the exact checked-out revision and bundled dependency notices before packaging.
+**Download-manager decision:** MDM is the selected unified download/torrent candidate. Do **not** add qBittorrent as a separate default application in this catalogue. The upstream v0.5.2 release (9 Nov 2026) documents HTTP(S)/FTP(S), segmented/resumable downloads, browser integration, torrents/magnet links, video and gallery downloads. Its release notes state that Linux support is no longer experimental and was checked on Ubuntu, Debian and Fedora, with AppImage and .deb assets. The upstream licence is GPL-3.0-or-later; verify the exact source commit, bundled dependency notices, external helper tools and artwork licences before packaging. This release evidence does not establish ProsenjitOS compatibility.
 
 ## 2. Office, PDF and document applications
 
@@ -260,8 +260,24 @@ The following projects expand areas that were thin or missing in earlier catalog
 | C | QEMU | Machine and device emulation / virtualization | [QEMU](https://github.com/qemu/qemu) | Major low-level project; assess host CPU virtualization and device model requirements |
 | B | GNOME Disks | Disk and storage device management | [GNOME Disks](https://github.com/GNOME/gnome-disk-utility) | Use as UX reference; privileged storage operations need confirmation and safeguards |
 | B | Rescuezilla | Disk imaging, backup and restore UI | [Rescuezilla](https://github.com/rescuezilla/rescuezilla) | Recovery environment and low-level block-device assumptions need review |
+| B | Orca | Screen reader with speech and refreshable Braille output | [GNOME Orca mirror](https://github.com/GNOME/orca) | Read-only GitHub mirror; depends on AT-SPI, GTK/Python and speech/Braille services. ProsenjitOS needs an accessibility API before this can work |
+| B | KMag | Screen magnifier | [KDE KMag](https://github.com/KDE/kmag) | KDE/Qt desktop integration required; useful as a feature reference |
+| B | IBus | Input-method framework for multilingual text entry | [IBus](https://github.com/ibus/ibus) | Linux/Unix framework; requires native input-method service and text-input protocol |
+| B | Fcitx 5 | Cross-platform input-method framework | [Fcitx 5](https://github.com/fcitx/fcitx5) | Supports Linux/BSD X11/Wayland; requires a compatible compositor/text-input integration |
+| B | Variety | Wallpaper downloader and manager | [Variety](https://github.com/varietywalls/variety) | Linux desktop-environment specific; use as a feature reference until native wallpaper APIs exist |
+| C | Heroic Games Launcher | GOG, Amazon and Epic Games library/launcher | [Heroic Games Launcher](https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher) | GPL-3.0; many Windows games rely on Wine/Proton. Feature reference only; do not make Wine/Proton a ProsenjitOS runtime dependency |
 
 
+
+
+### 13.3 Category coverage policy
+
+- Maintain a category index even when no application has yet been selected for a category.
+- Mark each category as **Covered**, **Partial**, or **Gap** only after checking the actual catalogue entries.
+- Do not add several applications that perform the same job unless there is a clear reason (different workflow, licence, format support or platform reach).
+- Keep GUI applications, command-line tools, background services, libraries and developer dependencies distinguishable; a Debian package section may contain all of these.
+- Do not equate an app-store listing or package availability with permission to redistribute, or with ProsenjitOS compatibility.
+- For Windows-only applications, record whether the item is a Windows compatibility target, a feature reference, or a candidate for a native reimplementation. Do not assume Wine or a Windows kernel dependency.
 
 ### 13.4 Current category coverage matrix (catalogue-only assessment)
 
@@ -283,13 +299,13 @@ This matrix measures whether the current catalogue contains at least one relevan
 | Audio and video | Covered | VLC, mpv, Audacity, OBS Studio, Kdenlive, Shotcut, HandBrake | Audio/video device-control and codec integration |
 | Science and engineering | Partial | QGIS, FreeCAD, KiCad | Scientific calculator/CAS, statistics and simulation tools |
 | Education and reference | Partial | Calibre and Xournal++ | Dictionary, language-learning, typing-tutor and study apps |
-| Accessibility and input | Gap | No dedicated application candidate yet | Screen reader, magnifier, speech input and input-method support |
-| Personalization | Gap | No dedicated application candidate yet | Theme, wallpaper, icon/font and window-layout tools |
+| Accessibility and input | Partial | Orca, KMag, IBus, Fcitx 5 | ProsenjitOS-native accessibility API, speech/Braille services and input-method protocol are not yet established |
+| Personalization | Partial | Variety (Linux feature reference) | Native theme, wallpaper, icon/font and window-layout controls |
 | Printing and scanning | Partial | Tesseract OCR, OCRmyPDF, Xournal++ | Printer queue/configuration and scanner application |
 | Virtualization and compatibility | Partial | QEMU, VirtualBox, virt-manager | ProsenjitOS-native virtualization service and app-compatibility tools |
-| Games and game utilities | Gap | No game launcher, library or controller utility listed | Decide whether gaming is in initial desktop scope |
+| Games and game utilities | Partial | Heroic Games Launcher (feature reference) | Decide whether gaming is in initial desktop scope; native game/runtime and anti-cheat support remain unproven |
 
-**Coverage count:** 8 Covered, 8 Partial, 3 Gap (19 categories total). This is a catalogue classification only; it is not a completion score for ProsenjitOS.
+**Coverage count:** 8 Covered, 11 Partial, 0 Gap (19 categories total). This is a catalogue classification only; it is not a completion score for ProsenjitOS.
 
 ### 13.5 Recommended next catalogue priorities
 
@@ -300,12 +316,4 @@ This matrix measures whether the current catalogue contains at least one relevan
 5. **Personalization:** decide which theme, wallpaper, icon, font and window-layout controls belong in ProsenjitOS Settings versus separate applications.
 6. **Games and virtualization:** keep these as later scope decisions; do not add launchers or virtualization front ends until the underlying platform services and security model are defined.
 
-No new third-party application has been added in this matrix update. The next app additions should be limited to verified representatives for the three Gap categories and the highest-impact Partial categories, after checking canonical repositories, licence, maintenance and dependency footprint.
-### 13.3 Category coverage policy
-
-- Maintain a category index even when no application has yet been selected for a category.
-- Mark each category as **Covered**, **Partial**, or **Gap** only after checking the actual catalogue entries.
-- Do not add several applications that perform the same job unless there is a clear reason (different workflow, licence, format support or platform reach).
-- Keep GUI applications, command-line tools, background services, libraries and developer dependencies distinguishable; a Debian package section may contain all of these.
-- Do not equate an app-store listing or package availability with permission to redistribute, or with ProsenjitOS compatibility.
-- For Windows-only applications, record whether the item is a Windows compatibility target, a feature reference, or a candidate for a native reimplementation. Do not assume Wine or a Windows kernel dependency.
+The new candidates above reduce the catalogue-only Gap count, but they do not close any ProsenjitOS platform capability. Further additions should focus on the highest-impact Partial categories only after checking canonical repositories, licence, maintenance and dependency footprint.
