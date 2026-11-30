@@ -9,6 +9,8 @@
  */
 typedef int (*ipc_wake_callback)(struct pros_thread *thread);
 
+static int ipc_channel_valid(const struct pros_ipc_channel *channel);
+
 static int ipc_wake_one_locked(struct pros_ipc_channel *channel,
                                ipc_wake_callback wake) {
     if (!channel || !wake) return PROSENJIT_IPC_EINVAL;
