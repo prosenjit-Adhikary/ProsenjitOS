@@ -1060,7 +1060,7 @@ int pros_driver_compat_selftest(void)
     uint32_t package_id = 0;
 
     if (pros_driver_compat_init() != PROS_DRIVER_OK)
-        return PROS_DRIVER_EIO;
+        return -(int)__LINE__;
     /*
      * Signature metadata must remain fail-closed until a real verifier
      * establishes cryptographic evidence.
@@ -1075,14 +1075,14 @@ int pros_driver_compat_selftest(void)
                 sig_data, sizeof(sig_data),
                 sig, sizeof(sig), key, sizeof(key), &sig_result) != 0 ||
             sig_result != PROS_SIGNATURE_RESULT_INVALID)
-            return PROS_DRIVER_EIO;
+            return -(int)__LINE__;
     }
     if (pros_driver_compat_inspect_inf(
             "compat-selftest.inf", inf, (uint32_t)(sizeof(inf) - 1u),
             &package_id) != PROS_DRIVER_OK)
-        return PROS_DRIVER_EIO;
+        return -(int)__LINE__;
     if (pros_driver_compat_get_package(package_id, &pkg) != PROS_DRIVER_OK)
-        return PROS_DRIVER_EIO;
+        return -(int)__LINE__;
     if (pkg.status != PROS_COMPAT_STATUS_INSPECTED ||
         pkg.id_count != 3u ||
         pkg.vendor_id != 0x1234 || pkg.device_id != 0x5678 ||
@@ -1093,7 +1093,7 @@ int pros_driver_compat_selftest(void)
         pkg.model_id_counts[0] != 3u || pkg.model_id_counts[1] != 0u || pkg.model_id_counts[2] != 1u ||
         !pkg.subsys_valid || pkg.subsys_id != 0x11223344u ||
         !pkg.revision_valid || pkg.revision != 0x02u)
-        return PROS_DRIVER_EIO;
+        return -(int)__LINE__;
 
     /*
      * Package digest is identity/integrity metadata.  Compute it from the
@@ -1108,15 +1108,15 @@ int pros_driver_compat_selftest(void)
         if (pros_driver_compat_hash_content(
                 package_id, (const uint8_t *)inf,
                 (uint64_t)(sizeof(inf) - 1u)) != PROS_DRIVER_OK)
-            return PROS_DRIVER_EIO;
+            return -(int)__LINE__;
         if (pros_driver_compat_get_package(package_id, &hashed_pkg)
             != PROS_DRIVER_OK || !hashed_pkg.content_sha256_valid)
-            return PROS_DRIVER_EIO;
+            return -(int)__LINE__;
         {
             uint32_t di;
             for (di = 0; di < PROS_FILE_SHA256_BYTES; ++di)
                 if (hashed_pkg.content_sha256[di] != digest[di])
-                    return PROS_DRIVER_EIO;
+                    return -(int)__LINE__;
         }
         {
             static const uint8_t altered[] = { 'x' };
@@ -1134,15 +1134,15 @@ int pros_driver_compat_selftest(void)
             if (pros_file_admission_evaluate(&bad_input, &bad_record) != 0 ||
                 pros_driver_compat_bind_admission(package_id, &bad_record)
                     != PROS_DRIVER_EPERM)
-                return PROS_DRIVER_EIO;
+                return -(int)__LINE__;
         }
     }
     if (pros_driver_compat_get_id(package_id, 1u, &id) != PROS_DRIVER_OK ||
         id.vendor_id != 0xabce || id.device_id != 0x0002)
-        return PROS_DRIVER_EIO;
+        return -(int)__LINE__;
     if (pros_driver_compat_supports_model(PROS_COMPAT_MODEL_WDM)
         != PROS_DRIVER_ENOTSUP)
-        return PROS_DRIVER_EIO;
+        return -(int)__LINE__;
 
     {
         struct pros_file_admission_input admission_input;
@@ -1159,12 +1159,12 @@ int pros_driver_compat_selftest(void)
         if (pros_file_admission_evaluate(&admission_input, &admission_record) != 0 ||
             pros_driver_compat_bind_admission(package_id, &admission_record)
                 != PROS_DRIVER_OK)
-            return PROS_DRIVER_EIO;
+            return -(int)__LINE__;
     }
     if (pros_driver_compat_begin(package_id) != PROS_DRIVER_OK)
-        return PROS_DRIVER_EIO;
+        return -(int)__LINE__;
     if (pros_driver_compat_verify(package_id) != PROS_DRIVER_OK)
-        return PROS_DRIVER_EIO;
+        return -(int)__LINE__;
 
     /* A content change must revoke the previous admission/trust decision. */
     {
@@ -1178,9 +1178,9 @@ int pros_driver_compat_selftest(void)
             changed_pkg.trust != PROS_COMPAT_TRUST_UNKNOWN ||
             changed_pkg.trust_evidence != PROS_COMPAT_EVIDENCE_NONE ||
             changed_pkg.tx_state != PROS_COMPAT_TX_IDLE)
-            return PROS_DRIVER_EIO;
+            return -(int)__LINE__;
         if (pros_driver_compat_verify(package_id) != PROS_DRIVER_EPERM)
-            return PROS_DRIVER_EIO;
+            return -(int)__LINE__;
     }
 
     /*
@@ -1208,14 +1208,14 @@ int pros_driver_compat_selftest(void)
                 package_id, &refreshed_record) != PROS_DRIVER_OK ||
             pros_driver_compat_begin(package_id) != PROS_DRIVER_OK ||
             pros_driver_compat_verify(package_id) != PROS_DRIVER_OK)
-            return PROS_DRIVER_EIO;
+            return -(int)__LINE__;
     }
     if (pros_driver_compat_stage(package_id) != PROS_DRIVER_OK)
-        return PROS_DRIVER_EIO;
+        return -(int)__LINE__;
     if (pros_driver_compat_health_check(package_id) != PROS_DRIVER_ENOTSUP)
-        return PROS_DRIVER_EIO;
+        return -(int)__LINE__;
     if (pros_driver_compat_rollback(package_id) != PROS_DRIVER_OK)
-        return PROS_DRIVER_EIO;
+        return -(int)__LINE__;
 
     /*
      * Trust cannot be promoted without evidence, and changing evidence
@@ -1223,49 +1223,49 @@ int pros_driver_compat_selftest(void)
      */
     if (pros_driver_compat_set_trust(
             package_id, PROS_COMPAT_TRUST_VERIFIED) != PROS_DRIVER_EPERM)
-        return PROS_DRIVER_EIO;
+        return -(int)__LINE__;
     if (pros_driver_compat_set_trust_evidence(
             package_id, PROS_COMPAT_EVIDENCE_ADMISSION_POLICY) !=
         PROS_DRIVER_EPERM)
-        return PROS_DRIVER_EIO;
+        return -(int)__LINE__;
     if (pros_driver_compat_set_trust_evidence(
             package_id, PROS_COMPAT_EVIDENCE_LOCAL_POLICY) != PROS_DRIVER_OK ||
         pros_driver_compat_set_trust(
             package_id, PROS_COMPAT_TRUST_VERIFIED) != PROS_DRIVER_EPERM)
-        return PROS_DRIVER_EIO;
+        return -(int)__LINE__;
     if (pros_driver_compat_set_trust_evidence(
             package_id, PROS_COMPAT_EVIDENCE_TEST_ONLY) != PROS_DRIVER_OK)
-        return PROS_DRIVER_EIO;
+        return -(int)__LINE__;
     {
         struct pros_compat_package evidence_changed_pkg;
         if (pros_driver_compat_get_package(
                 package_id, &evidence_changed_pkg) != PROS_DRIVER_OK ||
             evidence_changed_pkg.trust != PROS_COMPAT_TRUST_UNKNOWN ||
             evidence_changed_pkg.tx_state != PROS_COMPAT_TX_IDLE)
-            return PROS_DRIVER_EIO;
+            return -(int)__LINE__;
     }
 
     if (pros_driver_compat_match(package_id, &id, &(int){0})
         != PROS_DRIVER_ENODEV)
-        return PROS_DRIVER_EIO;
+        return -(int)__LINE__;
 
     /*
      * Rollback must revoke driver-selection eligibility as well as the
      * transaction state.
      */
     if (pros_driver_compat_begin(package_id) != PROS_DRIVER_OK)
-        return PROS_DRIVER_EIO;
+        return -(int)__LINE__;
     if (pros_driver_compat_rollback(package_id) != PROS_DRIVER_OK)
-        return PROS_DRIVER_EIO;
+        return -(int)__LINE__;
     /*
      * Rollback revokes trust/evidence, so begin() alone must not resurrect
      * the old admission-backed verification state.
      */
     if (pros_driver_compat_begin(package_id) != PROS_DRIVER_OK ||
         pros_driver_compat_verify(package_id) != PROS_DRIVER_EPERM)
-        return PROS_DRIVER_EIO;
+        return -(int)__LINE__;
     if (pros_driver_compat_rollback(package_id) != PROS_DRIVER_OK)
-        return PROS_DRIVER_EIO;
+        return -(int)__LINE__;
     /*
      * Re-establish a real admission-backed transaction for the positive
      * selection test.  The earlier TEST_ONLY evidence intentionally revoked
@@ -1278,25 +1278,25 @@ int pros_driver_compat_selftest(void)
                 sizeof(selectable_bytes) - 1u) != PROS_DRIVER_OK ||
             pros_driver_compat_begin(package_id) != PROS_DRIVER_OK ||
             pros_driver_compat_verify(package_id) != PROS_DRIVER_OK)
-            return PROS_DRIVER_EIO;
+            return -(int)__LINE__;
     }
     if (pros_driver_compat_get_id(package_id, 0u, &id)
         != PROS_DRIVER_OK)
-        return PROS_DRIVER_EIO;
+        return -(int)__LINE__;
     if (pros_driver_compat_dependency_check(package_id)
         != PROS_DRIVER_OK)
-        return PROS_DRIVER_EIO;
+        return -(int)__LINE__;
     {
         int score = 0;
         if (pros_driver_compat_match(package_id, &id, &score)
             != PROS_DRIVER_OK || score < 100)
-            return PROS_DRIVER_EIO;
+            return -(int)__LINE__;
     }
     if (pros_driver_compat_rollback(package_id) != PROS_DRIVER_OK)
-        return PROS_DRIVER_EIO;
+        return -(int)__LINE__;
     if (pros_driver_compat_match(package_id, &id, &(int){0})
         != PROS_DRIVER_ENODEV)
-        return PROS_DRIVER_EIO;
+        return -(int)__LINE__;
 
     {
         static const struct pros_driver_id dep_id = {
@@ -1308,28 +1308,28 @@ int pros_driver_compat_selftest(void)
         if (pros_driver_compat_register_package(
                 PROS_COMPAT_PACKAGE_INF, PROS_COMPAT_MODEL_WDM,
                 "dep-a.inf", &dep_id, 1u, 0, &dep_a) != PROS_DRIVER_OK)
-            return PROS_DRIVER_EIO;
+            return -(int)__LINE__;
         if (pros_driver_compat_register_package(
                 PROS_COMPAT_PACKAGE_INF, PROS_COMPAT_MODEL_WDM,
                 "dep-b.inf", &dep_id, 1u, 0, &dep_b) != PROS_DRIVER_OK)
-            return PROS_DRIVER_EIO;
+            return -(int)__LINE__;
         if (pros_driver_compat_add_dependency(dep_a, dep_b)
             != PROS_DRIVER_OK)
-            return PROS_DRIVER_EIO;
+            return -(int)__LINE__;
         if (pros_driver_compat_dependency_check(dep_a)
             != PROS_DRIVER_OK)
-            return PROS_DRIVER_EIO;
+            return -(int)__LINE__;
         if (pros_driver_compat_add_dependency(dep_b, dep_a)
             != PROS_DRIVER_OK)
-            return PROS_DRIVER_EIO;
+            return -(int)__LINE__;
         if (pros_driver_compat_dependency_check(dep_a)
             != PROS_DRIVER_EIO)
-            return PROS_DRIVER_EIO;
+            return -(int)__LINE__;
         if (pros_driver_compat_set_trust(dep_b, PROS_COMPAT_TRUST_REJECTED)
             != PROS_DRIVER_OK)
-            return PROS_DRIVER_EIO;
+            return -(int)__LINE__;
         if (pros_driver_compat_begin(dep_b) != PROS_DRIVER_EPERM)
-            return PROS_DRIVER_EIO;
+            return -(int)__LINE__;
 
         /*
          * Reinitialize after the deliberate cycle/rejection test.  The next
@@ -1337,7 +1337,7 @@ int pros_driver_compat_selftest(void)
          * topology A -> B,C and B,C -> D.
          */
         if (pros_driver_compat_init() != PROS_DRIVER_OK)
-            return PROS_DRIVER_EIO;
+            return -(int)__LINE__;
         if (pros_driver_compat_register_package(
                 PROS_COMPAT_PACKAGE_INF, PROS_COMPAT_MODEL_WDM,
                 "dep-a.inf", &dep_id, 1u, 0, &dep_a) != PROS_DRIVER_OK ||
@@ -1350,7 +1350,7 @@ int pros_driver_compat_selftest(void)
             pros_driver_compat_register_package(
                 PROS_COMPAT_PACKAGE_INF, PROS_COMPAT_MODEL_WDM,
                 "dep-d.inf", &dep_id, 1u, 0, &dep_d) != PROS_DRIVER_OK)
-            return PROS_DRIVER_EIO;
+            return -(int)__LINE__;
         if (pros_driver_compat_add_dependency(dep_a, dep_b)
                 != PROS_DRIVER_OK ||
             pros_driver_compat_add_dependency(dep_a, dep_c)
@@ -1359,7 +1359,7 @@ int pros_driver_compat_selftest(void)
                 != PROS_DRIVER_OK ||
             pros_driver_compat_add_dependency(dep_c, dep_d)
                 != PROS_DRIVER_OK)
-            return PROS_DRIVER_EIO;
+            return -(int)__LINE__;
         {
             static const uint8_t dep_a_bytes[] = "dep-a";
             static const uint8_t dep_b_bytes[] = "dep-b";
@@ -1377,10 +1377,10 @@ int pros_driver_compat_selftest(void)
                 compat_selftest_admit(
                     dep_d, dep_d_bytes, sizeof(dep_d_bytes) - 1u) !=
                     PROS_DRIVER_OK)
-                return PROS_DRIVER_EIO;
+                return -(int)__LINE__;
         }
         if (pros_driver_compat_dependency_check(dep_a) != PROS_DRIVER_OK)
-            return PROS_DRIVER_EIO;
+            return -(int)__LINE__;
 
         /*
          * Verify the shared dependency graph bottom-up.  verify() enforces
@@ -1397,7 +1397,7 @@ int pros_driver_compat_selftest(void)
             pros_driver_compat_verify(dep_a) != PROS_DRIVER_OK ||
             pros_driver_compat_match(dep_a, &dep_id, &dep_score)
                 != PROS_DRIVER_OK || dep_score < 100)
-            return PROS_DRIVER_EIO;
+            return -(int)__LINE__;
 
         /*
          * A transitive dependency downgrade must immediately revoke root
@@ -1416,11 +1416,11 @@ int pros_driver_compat_selftest(void)
             pros_driver_compat_verify(dep_d) != PROS_DRIVER_OK ||
             pros_driver_compat_match(dep_a, &dep_id, &dep_score)
                 != PROS_DRIVER_OK || dep_score < 100)
-            return PROS_DRIVER_EIO;
+            return -(int)__LINE__;
 
         if (pros_driver_compat_match(dep_d, &dep_id, &dep_score)
             != PROS_DRIVER_OK || dep_score < 100)
-            return PROS_DRIVER_EIO;
+            return -(int)__LINE__;
     }
 
     /*
@@ -1443,7 +1443,7 @@ int pros_driver_compat_selftest(void)
             pros_driver_compat_get_package(
                 reclaimed_package, &reclaimed_package_data) !=
                 PROS_DRIVER_ENODEV)
-            return PROS_DRIVER_EIO;
+            return -(int)__LINE__;
 
         /*
          * Reusing a reclaimed slot must not inherit stale package metadata.
@@ -1458,7 +1458,7 @@ int pros_driver_compat_selftest(void)
             reclaimed_package_data.driver_ver[0] != 0u ||
             reclaimed_package_data.class_name[0] != 0u ||
             reclaimed_package_data.content_sha256_valid != 0u)
-            return PROS_DRIVER_EIO;
+            return -(int)__LINE__;
     }
     return PROS_DRIVER_OK;
 }
