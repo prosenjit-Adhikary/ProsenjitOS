@@ -166,6 +166,7 @@ if [[ "$full_matrix" == true ]]; then
   iso_boot=true
   native_build=true
   native_boot=true
+  boot_protocol_tests=true
 fi
 
 {
@@ -184,4 +185,4 @@ fi
   echo "boot_protocol_tests=$boot_protocol_tests"
 } >> "$output_file"
 
-echo "Selected checks: docs=$doc_check; kernel build=$kernel_build; desktop=$desktop_tests; security-service=$security_service_tests; timer/IRQ=$timer_tests; filesystem diagnostics=$fs_diag; ISO build/boot=$iso_build/$iso_boot; native BIOS build/boot=$native_build/$native_boot; CI mapping=$ci_mapping_tests; QEMU timeout policy=$qemu_policy_tests"
+echo "Selected checks: docs=$doc_check; kernel build=$kernel_build; desktop=$desktop_tests; security-service=$security_service_tests; timer/IRQ=$timer_tests; filesystem diagnostics=$fs_diag; ISO build/boot=$iso_build/$iso_boot; native BIOS build/boot=$native_build/$native_boot; CI mapping=$ci_mapping_tests; QEMU timeout policy=$qemu_policy_tests; boot protocol=$boot_protocol_tests"
