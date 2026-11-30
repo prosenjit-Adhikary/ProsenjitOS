@@ -7,6 +7,34 @@
 static struct pros_security_monitor_state states[
     PROS_SECURITY_MONITOR_MAX_PROCESSES];
 
+/* Distinguish the policy decision event from the action actually enforced. */
+#define PROS_SECURITY_MONITOR_ENFORCEMENT_SOURCE 0x53444D45u
+
+static void record_enforcement_result(
+    uint64_t pid, enum pros_security_monitor_action action) {
+    (void)pros_health_record_security(
+        PROS_SECURITY_MONITOR_ENFORCEMENT_SOURCE,
+        (uint32_t)action, pid);
+}
+
+static int enforcement_result_recorded(
+    uint64_t pid, enum pros_security_monitor_action action) {
+    struct pros_health_snapshot snapshot;
+    struct pros_health_event event;
+
+    if (pros_health_snapshot(&snapshot) != PROS_HEALTH_OK)
+        return 0;
+    for (uint32_t i = 0u; i < snapshot.event_count; ++i) {
+        if (pros_health_get_event(i, &event) != PROS_HEALTH_OK)
+            return 0;
+        if (event.category == PROS_HEALTH_SECURITY &&
+            event.source == PROS_SECURITY_MONITOR_ENFORCEMENT_SOURCE &&
+            event.code == (uint32_t)action && event.value == pid)
+            return 1;
+    }
+    return 0;
+}
+
 static uint32_t event_weight(enum pros_security_event_type type) {
     switch (type) {
     case PROS_SECURITY_EVENT_MASS_FILE_MODIFY: return 40u;
@@ -130,12 +158,38 @@ int pros_security_monitor_enforce(
     if (action < 0)
         return action;
 
-    if (action == PROS_SECURITY_MONITOR_QUARANTINE)
-        return security_quarantine(process) == 0 ? action : -2;
+    if (action == PROS_SECURITY_MONITOR_QUARANTINE) {
+        if (security_quarantine(process) != 0)
+            return -2;
+        record_enforcement_result(process->pid,
+                                  PROS_SECURITY_MONITOR_QUARANTINE);
+        return action;
+    }
 
     if (action == PROS_SECURITY_MONITOR_BLOCK) {
-        if (process_exit(process, -0x5344) != 0)
-            return -3;
+        if (process_exit(process, -0x5344) != 0) {
+            /*
+             * Termination can be refused without making the target safe to
+             * continue (for example, a parent with a live child). Preserve
+             * the child and parent/child wait semantics, but fail closed for
+             * the target by applying the scheduler-enforced quarantine.
+             */
+            if (security_quarantine(process) != 0)
+                return -3;
+
+            struct pros_security_monitor_state *current =
+                find_state(process->pid);
+            if (!current)
+                return -4;
+            current->action = PROS_SECURITY_MONITOR_QUARANTINE;
+            if (state)
+                *state = *current;
+            record_enforcement_result(
+                process->pid, PROS_SECURITY_MONITOR_QUARANTINE);
+            return PROS_SECURITY_MONITOR_QUARANTINE;
+        }
+        record_enforcement_result(process->pid,
+                                  PROS_SECURITY_MONITOR_BLOCK);
         return action;
     }
 
@@ -265,6 +319,158 @@ int pros_security_monitor_selftest(void) {
     for (uint32_t i = 0u; i < PROS_SECURITY_MONITOR_MAX_PROCESSES; ++i)
         (void)pros_security_monitor_clear(0xA000u + i);
     (void)pros_security_monitor_clear(0xB000u);
+
+    /*
+     * A BLOCK decision must not silently fail open when process_exit refuses
+     * to terminate a parent that still owns a live child. The child remains
+     * intact/reapable while the parent is scheduler-quarantined.
+     */
+    {
+        struct pros_process parent = {0};
+        struct pros_process child = {0};
+        struct pros_security_event block_event = {
+            .pid = 0xC001u,
+            .timestamp = 1u,
+            .type = PROS_SECURITY_EVENT_SECURITY_TAMPER,
+            .severity = 1u
+        };
+        struct pros_security_monitor_state enforced_state;
+        int child_created = 0;
+        int parent_initialized = 0;
+        int parent_registered = 0;
+        int test_result = 0;
+        int32_t child_exit = 0;
+
+        (void)pros_security_monitor_clear(block_event.pid);
+        if (process_init(&parent, block_event.pid,
+                         PROS_SECURITY_LIMITED) != 0) {
+            test_result = -13;
+            goto enforcement_cleanup;
+        }
+        parent_initialized = 1;
+        parent.state = PROS_PROCESS_READY;
+        if (process_register(&parent) != 0) {
+            test_result = -14;
+            goto enforcement_cleanup;
+        }
+        parent_registered = 1;
+        if (process_create(&parent, &child, 0xC002u,
+                           PROS_SECURITY_LIMITED) != 0) {
+            test_result = -14;
+            goto enforcement_cleanup;
+        }
+        child_created = 1;
+
+        if (pros_security_monitor_enforce(&parent, &block_event,
+                                          &enforced_state) !=
+                PROS_SECURITY_MONITOR_QUARANTINE ||
+            !parent.quarantined ||
+            process_state(&parent) != PROS_PROCESS_BLOCKED ||
+            enforced_state.action != PROS_SECURITY_MONITOR_QUARANTINE ||
+            process_state(&child) != PROS_PROCESS_READY ||
+            !enforcement_result_recorded(
+                parent.pid, PROS_SECURITY_MONITOR_QUARANTINE)) {
+            test_result = -15;
+            goto enforcement_cleanup;
+        }
+
+enforcement_cleanup:
+        if (child_created) {
+            if (process_exit(&child, -0xC002) != 0) {
+                if (test_result == 0)
+                    test_result = -16;
+            } else if (process_wait(&parent, child.pid, &child_exit) != 0 ||
+                       child_exit != -0xC002) {
+                if (test_result == 0)
+                    test_result = -17;
+            }
+        }
+        if (parent_initialized && parent.quarantined &&
+            security_clear_quarantine(&parent) != 0 && test_result == 0)
+            test_result = -18;
+        if (parent_initialized &&
+            parent.address_space.root != 0 &&
+            address_space_destroy(&parent.address_space) != 0 &&
+            test_result == 0)
+            test_result = -20;
+        if (parent_registered) {
+            parent.state = PROS_PROCESS_DEAD;
+            if (process_unregister(&parent) != 0 && test_result == 0)
+                test_result = -21;
+        } else if (parent_initialized) {
+            if (object_release(&parent.object) != 0 && test_result == 0)
+                test_result = -21;
+        }
+        (void)pros_security_monitor_clear(block_event.pid);
+        if (test_result != 0)
+            return test_result;
+    }
+
+    /*
+     * Also cover the ordinary BLOCK path: a process without live children
+     * must be terminated, not quarantined, and the monitor must retain the
+     * BLOCK action that was actually enforced.
+     */
+    {
+        struct pros_process target = {0};
+        struct pros_security_event block_event = {
+            .pid = 0xC003u,
+            .timestamp = 1u,
+            .type = PROS_SECURITY_EVENT_PROCESS_INJECTION,
+            .severity = 1u
+        };
+        struct pros_security_monitor_state enforced_state;
+        int initialized = 0;
+        int registered = 0;
+        int block_result = 0;
+
+        (void)pros_security_monitor_clear(block_event.pid);
+        if (process_init(&target, block_event.pid,
+                         PROS_SECURITY_LIMITED) != 0) {
+            block_result = -22;
+            goto normal_block_cleanup;
+        }
+        initialized = 1;
+        target.state = PROS_PROCESS_READY;
+        if (process_register(&target) != 0) {
+            block_result = -23;
+            goto normal_block_cleanup;
+        }
+        registered = 1;
+
+        if (pros_security_monitor_enforce(&target, &block_event,
+                                          &enforced_state) !=
+                PROS_SECURITY_MONITOR_BLOCK ||
+            process_state(&target) != PROS_PROCESS_ZOMBIE ||
+            target.quarantined ||
+            enforced_state.action != PROS_SECURITY_MONITOR_BLOCK ||
+            !enforcement_result_recorded(
+                target.pid, PROS_SECURITY_MONITOR_BLOCK)) {
+            block_result = -24;
+            goto normal_block_cleanup;
+        }
+
+normal_block_cleanup:
+        if (initialized && target.state != PROS_PROCESS_ZOMBIE &&
+            target.state != PROS_PROCESS_DEAD &&
+            process_exit(&target, -0xC003) != 0 && block_result == 0)
+            block_result = -25;
+        if (initialized && target.address_space.root != 0 &&
+            address_space_destroy(&target.address_space) != 0 &&
+            block_result == 0)
+            block_result = -26;
+        if (registered) {
+            target.state = PROS_PROCESS_DEAD;
+            if (process_unregister(&target) != 0 && block_result == 0)
+                block_result = -27;
+        } else if (initialized) {
+            if (object_release(&target.object) != 0 && block_result == 0)
+                block_result = -28;
+        }
+        (void)pros_security_monitor_clear(block_event.pid);
+        if (block_result != 0)
+            return block_result;
+    }
 
     return 0;
 }
