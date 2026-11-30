@@ -36,6 +36,10 @@ static int vfs_selftest_file_probe_seek_result;
 static int vfs_selftest_file_probe_write_result;
 static int vfs_selftest_file_probe_truncate_result;
 static int vfs_selftest_file_probe_close_result;
+static struct pros_vfs_file *vfs_selftest_open_probe;
+static uint8_t vfs_selftest_open_probe_enabled;
+static int vfs_selftest_open_probe_read_result;
+static int vfs_selftest_open_probe_close_result;
 static struct pros_vfs_dir *vfs_selftest_dir_probe;
 static uint8_t vfs_selftest_dir_probe_enabled;
 static int vfs_selftest_dir_probe_close_result;
@@ -592,6 +596,20 @@ int vfs_mount_is_read_only(const struct pros_vfs_mount *mount)
     return mount->read_only ? 1 : 0;
 }
 
+/*
+ * A file handle is caller-owned storage. It must be zero-initialized before
+ * first use and must not be reinitialized while open or while an operation
+ * owns its gate. A closed handle is reusable because close clears all
+ * ownership pointers before releasing the gate.
+ */
+static int vfs_file_storage_idle(const struct pros_vfs_file *file)
+{
+    return file && file->open == 0u &&
+           __atomic_load_n(&file->operation_busy, __ATOMIC_ACQUIRE) == 0u &&
+           file->mount == 0 && file->vnode == 0 && file->ops == 0 &&
+           file->private_data == 0;
+}
+
 int vfs_file_init(struct pros_vfs_file *file,
                   struct pros_vfs_mount *mount,
                   const struct pros_vfs_file_ops *ops,
@@ -600,6 +618,8 @@ int vfs_file_init(struct pros_vfs_file *file,
     if (!file || !mount || !mount->active || !ops ||
         (!ops->read && !ops->read64) || !ops->close)
         return PROS_VFS_EINVAL;
+    if (!vfs_file_storage_idle(file))
+        return PROS_VFS_EBUSY;
     file->mount = mount;
     file->vnode = 0;
     file->ops = ops;
@@ -1952,9 +1972,17 @@ static int vfs_file_open_ctx(struct pros_vfs_mount *mount, const char *path,
 {
     struct pros_vfs_vnode *vnode = 0;
     int rc;
-    if (!file || (flags & ~(PROS_VFS_O_READ | PROS_VFS_O_WRITE |
-                            PROS_VFS_O_DIRECTORY | PROS_VFS_O_CREATE |
-                            PROS_VFS_O_APPEND)) != 0u ||
+    if (!file)
+        return PROS_VFS_EINVAL;
+    /*
+     * Reject a live/busy handle before path lookup or O_CREATE mutation.
+     * vfs_file_init() repeats this check immediately before initialization.
+     */
+    if (!vfs_file_storage_idle(file))
+        return PROS_VFS_EBUSY;
+    if ((flags & ~(PROS_VFS_O_READ | PROS_VFS_O_WRITE |
+                   PROS_VFS_O_DIRECTORY | PROS_VFS_O_CREATE |
+                   PROS_VFS_O_APPEND)) != 0u ||
         (flags & (PROS_VFS_O_READ | PROS_VFS_O_WRITE)) == 0u ||
         (flags & PROS_VFS_O_DIRECTORY) != 0u)
         return PROS_VFS_EINVAL;
@@ -2041,13 +2069,21 @@ static int vfs_file_open_ctx(struct pros_vfs_mount *mount, const char *path,
             return rc;
         }
     }
-    if (vfs_file_init(file, mount, vnode->file_ops, vnode->private_data,
-                      flags) != PROS_VFS_OK) {
-        vfs_vnode_put(vnode); return PROS_VFS_EINVAL;
+    rc = vfs_file_init(file, mount, vnode->file_ops, vnode->private_data,
+                       flags);
+    if (rc != PROS_VFS_OK) {
+        vfs_vnode_put(vnode);
+        return rc;
     }
     file->vnode = vnode;
     file->auth = *auth;
     if (file->ops->open) {
+        /*
+         * The handle is not published to the caller until this callback
+         * returns. Hold the same fail-fast gate during provider setup so a
+         * callback that re-enters read/seek/write/truncate/close sees EBUSY.
+         */
+        __atomic_store_n(&file->operation_busy, 1u, __ATOMIC_RELEASE);
         rc = file->ops->open(file);
         if (rc != PROS_VFS_OK) {
             /* The provider open callback must roll back its partial state. */
@@ -2057,8 +2093,10 @@ static int vfs_file_open_ctx(struct pros_vfs_mount *mount, const char *path,
             file->ops = 0;
             file->private_data = 0;
             (void)vfs_vnode_put(vnode);
+            __atomic_store_n(&file->operation_busy, 0u, __ATOMIC_RELEASE);
             return rc < 0 ? rc : PROS_VFS_EIO;
         }
+        __atomic_store_n(&file->operation_busy, 0u, __ATOMIC_RELEASE);
     }
     return PROS_VFS_OK;
 }
@@ -2323,6 +2361,20 @@ static int vfs_selftest_close_file(struct pros_vfs_file *file)
     return PROS_VFS_OK;
 }
 
+static int vfs_selftest_open_file(struct pros_vfs_file *file)
+{
+    if (vfs_selftest_open_probe_enabled &&
+        file == vfs_selftest_open_probe) {
+        uint8_t byte = 0u;
+        uint32_t count = 0u;
+        vfs_selftest_open_probe_enabled = 0u;
+        vfs_selftest_open_probe_read_result =
+            vfs_file_read(file, &byte, 0u, &count);
+        vfs_selftest_open_probe_close_result = vfs_file_close(file);
+    }
+    return PROS_VFS_OK;
+}
+
 static int vfs_selftest_read_file(struct pros_vfs_file *file, uint32_t offset,
                                   uint32_t length, void *buffer)
 {
@@ -2460,7 +2512,8 @@ static const struct pros_vfs_file_ops vfs_selftest_file_ops = {
     .read = vfs_selftest_read_file,
     .write = vfs_selftest_write_file,
     .truncate = vfs_selftest_truncate_file,
-    .close = vfs_selftest_close_file
+    .close = vfs_selftest_close_file,
+    .open = vfs_selftest_open_file
 };
 
 static const struct pros_vfs_file_ops vfs_selftest_read_error_ops = {
@@ -2768,9 +2821,37 @@ static int vfs_vnode_api_selftest(void)
     if (vfs_file_close(&file) != PROS_VFS_OK)
         return -1067;
 
+    /*
+     * Provider open callbacks also run under the per-handle gate. Re-entry
+     * must fail fast, and opening again into an already-live handle must not
+     * overwrite its vnode/provider ownership.
+     */
+    vfs_selftest_open_probe = &file;
+    vfs_selftest_open_probe_read_result = PROS_VFS_EINVAL;
+    vfs_selftest_open_probe_close_result = PROS_VFS_EINVAL;
+    vfs_selftest_open_probe_enabled = 1u;
     if (vfs_kernel_file_open(&mount, "/hello.txt", PROS_VFS_O_READ, &file) !=
-            PROS_VFS_OK)
-        return -106;
+            PROS_VFS_OK ||
+        vfs_selftest_open_probe_read_result != PROS_VFS_EBUSY ||
+        vfs_selftest_open_probe_close_result != PROS_VFS_EBUSY) {
+        vfs_selftest_open_probe_enabled = 0u;
+        vfs_selftest_open_probe = 0;
+        (void)vfs_file_close(&file);
+        return -1068;
+    }
+    vfs_selftest_open_probe_enabled = 0u;
+    vfs_selftest_open_probe = 0;
+    {
+        struct pros_vfs_vnode *saved_vnode = file.vnode;
+        uint64_t saved_position = file.position;
+        if (vfs_kernel_file_open(&mount, "/etc/config",
+                                 PROS_VFS_O_READ, &file) != PROS_VFS_EBUSY ||
+            !file.open || file.vnode != saved_vnode ||
+            file.position != saved_position) {
+            (void)vfs_file_close(&file);
+            return -1069;
+        }
+    }
     /*
      * The provider callback runs while the handle gate is held. Attempts to
      * read, seek, write, truncate, or close the same handle must fail with
