@@ -74,7 +74,7 @@ void syscall_debug_iret_frame(const struct pros_interrupt_frame *frame) {
     syscall_serial_hex64(frame->user_ss);
     syscall_serial_write(" RAX=");
     syscall_serial_hex64(frame->rax);
-    syscall_serial_write("\\n");
+    syscall_serial_write("\n");
 }
 
 static int syscall_entry_stack_verified;
