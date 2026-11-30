@@ -1,12 +1,12 @@
 # ProsenjitOS — Agent and Implementation Guidelines
 
-These rules apply to every human contributor, coding agent, automated workflow, and implementation branch in this repository. They supplement (and do not replace) the subsystem specifications.
+These rules apply to every human contributor, coding agent, automated workflow, and implementation branch in this repository. They enforce and supplement the three authoritative core documents.
 
 ## 1. Read before changing code
 
 Before starting a task:
 
-1. Read this file and the relevant subsystem specification.
+1. Read this file and all three core documents.
 2. Read `README.md`, `docs/MASTER-PLAN.md`, `docs/ARCHITECTURE.md`, and `docs/TECHNICAL-SPECIFICATION.md`.
 3. Inspect the current implementation, public headers, callers, tests, build rules, and recent history around the affected code.
 4. Search for existing implementations and in-progress PRs/issues before creating duplicate work.
