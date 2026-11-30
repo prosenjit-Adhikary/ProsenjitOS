@@ -717,7 +717,7 @@ e820_bios_call:
     mov eax, 0x534D4150
     mov ecx, 24
     mov ebx, 1
-    cmp word [e820_test_calls], [e820_test_records]
+    cmp ax, [e820_test_records]
     jne .success
     cmp byte [e820_test_terminal_mode], 0
     jne .success
