@@ -643,7 +643,7 @@ grep -Fq 'mov rsp, [rsi + 88]' "$CONTEXT_ASM" || {
     echo "context switch does not restore RSP from pros_thread.context.rsp offset 88" >&2
     exit 1
 }
-if grep -Eq 'mov \\[rdi \\+ 80\\], rsp|mov rsp, \\[rsi \\+ 80\\]' "$CONTEXT_ASM"; then
+if grep -Eq 'mov \[rdi \+ 80\], rsp|mov rsp, \[rsi \+ 80\]' "$CONTEXT_ASM"; then
     echo "context switch still uses the context.rbp offset for RSP" >&2
     exit 1
 fi
