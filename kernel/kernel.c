@@ -2312,7 +2312,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      */
     if (thread_current() != &init_thread ||
         thread_state(&worker_thread) != PROS_THREAD_READY ||
-        worker_thread.process != &init_process) {
+        worker_thread.process != &init_process ||
+        !thread_has_runnable() ||
+        ipc_channel_count(&user_test_channel) != 0u) {
         serial_write("ProsenjitOS: ERROR CPL3 blocked IPC sender setup state invalid\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
