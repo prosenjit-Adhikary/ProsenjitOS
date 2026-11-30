@@ -131,6 +131,16 @@ Failure before publication leaves no visible or runnable child. Roll back revers
 
 Wait/reap preflight includes stack slot/mapping/physical ownership, checked ranges, guard pages, TSS RSP0, current RSP exclusion, active CR3, handle entries/object refs and thread queue state. A rejected preflight leaves a retryable ZOMBIE with all resources and exit status intact. User copy-out failure must not silently reap.
 
+Aggregate teardown/rollback preflight is one read-only transaction boundary and must complete before the first destructive mutation:
+- Validate process-list and thread-registry chains as bounded, acyclic, unique lists; reject repeated nodes/cycles rather than looping or truncating.
+- Validate the run queue and exact membership: a target thread is present exactly once when registered and absent when unpublished; head/tail and predecessor/successor links are consistent.
+- Compare stack ownership against the entire thread registry, not only the target process. No two thread records may claim the same stack slot/base or any of the same physical stack pages, including aliases with another process or kernel thread. The current 64-slot stack arena provides a natural upper bound only after reconciling all registered thread types.
+- Validate process-list membership exactly once, parent/child links, thread owner identity and final object-reference accounting (including the child's own self-handles and no unexpected external references).
+- Run complete thread-stack, handle-table and address-space destruction preflights, including active CR3 and current RSP/TSS RSP0 exclusion, before closing handles or freeing pages.
+- After aggregate preflight succeeds, perform the deterministic teardown sequence under the current single-CPU interrupt-exclusion model. If a lower-level release can still fail after preflight, introduce explicit retryable progress state; never leave a partially destroyed ZOMBIE or DEAD object visible.
+
+Corruption-injection tests must violate each preflight invariant independently and snapshot/compare process/thread state, registry/run-queue links, object references, handles, page tables, PTEs, stack-slot bitmap and physical allocation state. Rejection must leave every snapshot unchanged; after restoring the fixture, retry must complete exactly once. This does not imply SMP safety.
+
 **Historical source-audit warning:** existing process_create() was documented not to load ELF/create a runnable thread; init ELF loading was a special boot path, not general spawn. Existing scheduler frame/TSS and wait/reap ordering constraints must be revalidated against current source before implementation. Do not assume this audit is current status.
 
 ### 3.3 Interrupt and scheduler
