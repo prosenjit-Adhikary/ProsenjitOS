@@ -298,3 +298,20 @@ done
 
 echo "ProsenjitOS: typed CPL0/CPL3 frame ABI and IPC wakeup source invariants passed"
 echo "ProsenjitOS: NMI/double-fault/page-fault IST assignments passed"
+
+# First-run kernel threads enter the same bootstrap trampoline from either an
+# interrupt IRET frame or a cooperative RET frame. Normalize RSP before CALL.
+CONTEXT_ASM="$ROOT/kernel/context_switch.asm"
+trampoline="$(sed -n '/^thread_start_trampoline:/,/^section .note.GNU-stack/p' "$CONTEXT_ASM")"
+[[ -n "$trampoline" ]] || {
+    echo "thread start trampoline not found" >&2
+    exit 1
+}
+trampoline_align="$(grep -nF 'and rsp, -16' <<<"$trampoline" | head -n1 | cut -d: -f1)"
+trampoline_call="$(grep -nF 'call thread_bootstrap' <<<"$trampoline" | head -n1 | cut -d: -f1)"
+[[ -n "$trampoline_align" && -n "$trampoline_call" ]] &&
+    (( trampoline_align < trampoline_call )) || {
+    echo "thread bootstrap call does not align the first-run kernel stack" >&2
+    exit 1
+}
+echo "ProsenjitOS: first-run thread bootstrap call alignment passed"
