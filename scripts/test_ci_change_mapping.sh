@@ -19,7 +19,7 @@ run_case() {
   shift 2
   local paths="$TMP/$name.paths" output="$TMP/$name.output"
   local -A expected=()
-  local -a keys=(doc_check kernel_build desktop_tests security_service_tests timer_tests fs_diag iso_build iso_boot native_build native_boot ci_mapping_tests qemu_policy_tests)
+  local -a keys=(doc_check kernel_build desktop_tests security_service_tests timer_tests fs_diag iso_build iso_boot native_build native_boot ci_mapping_tests qemu_policy_tests boot_protocol_tests)
   : > "$output"
   printf '%s\n' "$path" > "$paths"
   bash "$CLASSIFIER" "$paths" "$output"
@@ -113,7 +113,22 @@ run_case crash-record-runtime kernel/crash_record.c \
 run_case crash-record-test-harness scripts/test_crash_record_two_boot.sh \
   kernel_build true iso_build false iso_boot false native_build true native_boot true
 
+run_case boot-protocol-kernel kernel/boot_protocol.c \
+  boot_protocol_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case boot-protocol-abi include/abi/boot.h \
+  boot_protocol_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case boot-protocol-test tests/boot_protocol_test.c \
+  boot_protocol_tests true kernel_build false iso_build false iso_boot false native_build false native_boot false
+
+run_case boot-protocol-test-script scripts/test_boot_protocol.sh \
+  boot_protocol_tests true kernel_build false iso_build false iso_boot false native_build false native_boot false
+
+run_case makefile-test-target Makefile \
+  boot_protocol_tests true kernel_build true iso_build true native_build true iso_boot false native_boot false
+
 run_case workflow-change .github/workflows/build.yml \
-  ci_mapping_tests true qemu_policy_tests true kernel_build true desktop_tests true security_service_tests true timer_tests true fs_diag true iso_build true iso_boot true native_build true native_boot true
+  ci_mapping_tests true qemu_policy_tests true boot_protocol_tests true kernel_build true desktop_tests true security_service_tests true timer_tests true fs_diag true iso_build true iso_boot true native_build true native_boot true
 
 echo "ProsenjitOS CI changed-path dependency mapping tests passed."
