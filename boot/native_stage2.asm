@@ -188,6 +188,10 @@ e820_validate_record:
 e820_carry_is_terminal:
     test bp, bp
     jz .invalid
+    ; The carry-set request must have been issued with a nonzero saved
+    ; continuation token; never accept a first-call carry or BIOS garbage.
+    cmp dword [e820_input_token], 0
+    je .invalid
     clc
     ret
 .invalid:
@@ -319,15 +323,20 @@ e820_record_validation_selftest:
 e820_terminal_carry_selftest:
     push bp
     xor bp, bp
+    mov dword [e820_input_token], 0
     call e820_carry_is_terminal
     jnc .fail
     mov bp, 1
+    ; A valid previous continuation token is required for terminal CF.
+    mov dword [e820_input_token], 1
     call e820_carry_is_terminal
     jc .fail
+    mov dword [e820_input_token], 0
     pop bp
     clc
     ret
 .fail:
+    mov dword [e820_input_token], 0
     pop bp
     stc
     ret
@@ -640,9 +649,9 @@ collect_e820:
     mov di, E820_BUFFER + 4
     xor bp, bp
 .next:
-    ; E820 BIOSes may return 20..24 bytes. Only a complete 24-byte response
-    ; carries extended attributes; partial extension bytes are reset to the
-    ; ACPI 6.6 legacy value (bit 0 set, all other reserved bits clear).
+    ; Preserve the input token before BIOS; it may clobber EBX even on CF.
+    mov [e820_input_token], ebx
+    ; Partial 20..23-byte responses must not inherit stale extension bytes.
     mov dword [di + 20], 1
     mov eax, 0xE820
     mov edx, 0x534D4150
@@ -650,35 +659,37 @@ collect_e820:
     push bp
     int 0x15
     pop bp
-    ; ACPI permits CF on a follow-up call to indicate that the last descriptor
-    ; was already returned. Ignore every output register/buffer byte on CF.
+    ; On carry, ignore every output register and buffer byte from this call.
     jc .carry_done
     cmp eax, 0x534D4150
     jne .fail
     call e820_validate_record
     jc .fail
+    ; A successful response after 32 accepted records is a real 33rd entry.
+    ; The terminal probe uses separate scratch and can never overrun E820_BUFFER.
+    cmp bp, E820_MAX_ENTRIES
+    jae .fail
     inc bp
-    add di, 24
-    ; The fixed E820 buffer holds at most 32 records. Never silently
-    ; truncate a longer firmware map: doing so could omit reserved ranges
-    ; and make the kernel treat incomplete memory information as complete.
+    add di, E820_ENTRY_SIZE
     test ebx, ebx
     jz .done
-    cmp bp, 32
-    jae .fail
+    cmp bp, E820_MAX_ENTRIES
+    jae .probe_terminal
     jmp .next
+.probe_terminal:
+    mov di, E820_PROBE_BUFFER
+    jmp .next
+.carry_done:
+    ; CF is terminal only after at least one accepted record and a nonzero
+    ; input continuation token. A first-call carry remains fatal.
+    call e820_carry_is_terminal
+    jc .fail
 .done:
     mov [E820_BUFFER], bp
     cmp bp, 0
     je .fail
     clc
     ret
-.carry_done:
-    ; A CF-set first request is an error; only a prior valid map permits
-    ; the documented terminal-call completion form.
-    call e820_carry_is_terminal
-    jc .fail
-    jmp .done
 .fail:
     stc
     ret
@@ -1759,6 +1770,7 @@ norm_type dd 0
 norm_covered db 0
 norm_all_usable db 0
 norm_forced db 0
+e820_input_token dd 0
 
 align 4
 dap:
