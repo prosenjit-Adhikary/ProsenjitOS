@@ -785,7 +785,14 @@ e820_collector_selftest:
     mov byte [e820_test_terminal_mode], 1
     mov word [e820_test_calls], 0
     mov dword [E820_BUFFER_END], 0xA55A3CC3
-    mov dword [E820_PROBE_BUFFER], 0x5AA5C33C
+    ; The collector seeds the extended-attribute dword before BIOS entry.
+    ; Preserve canaries across the other 20 output bytes on terminal carry.
+    mov dword [E820_PROBE_BUFFER + 0], 0x5AA5C33C
+    mov dword [E820_PROBE_BUFFER + 4], 0x13579BDF
+    mov dword [E820_PROBE_BUFFER + 8], 0x2468ACE0
+    mov dword [E820_PROBE_BUFFER + 12], 0x0F1E2D3C
+    mov dword [E820_PROBE_BUFFER + 16], 0x4B5A6978
+    mov dword [E820_PROBE_BUFFER + 20], 0x88776655
     call collect_e820
     jc .fail
     cmp word [E820_BUFFER], E820_MAX_ENTRIES
@@ -794,7 +801,17 @@ e820_collector_selftest:
     jne .fail
     cmp dword [E820_BUFFER_END], 0xA55A3CC3
     jne .fail
-    cmp dword [E820_PROBE_BUFFER], 0x5AA5C33C
+    cmp dword [E820_PROBE_BUFFER + 0], 0x5AA5C33C
+    jne .fail
+    cmp dword [E820_PROBE_BUFFER + 4], 0x13579BDF
+    jne .fail
+    cmp dword [E820_PROBE_BUFFER + 8], 0x2468ACE0
+    jne .fail
+    cmp dword [E820_PROBE_BUFFER + 12], 0x0F1E2D3C
+    jne .fail
+    cmp dword [E820_PROBE_BUFFER + 16], 0x4B5A6978
+    jne .fail
+    cmp dword [E820_PROBE_BUFFER + 20], 1
     jne .fail
 
     ; A successful 33rd record must fail closed. It is written only to the
@@ -807,6 +824,12 @@ e820_collector_selftest:
     cmp word [e820_test_calls], E820_MAX_ENTRIES + 1
     jne .fail
     cmp dword [E820_BUFFER_END], 0xA55A3CC3
+    jne .fail
+    cmp dword [E820_PROBE_BUFFER + 0], 0x21000
+    jne .fail
+    cmp dword [E820_PROBE_BUFFER + 8], 0x1000
+    jne .fail
+    cmp dword [E820_PROBE_BUFFER + 16], 1
     jne .fail
 
     mov byte [e820_test_mode], 0
