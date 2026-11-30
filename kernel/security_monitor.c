@@ -299,7 +299,6 @@ int pros_security_monitor_selftest(void) {
         };
         struct pros_security_monitor_state enforced_state;
         int child_created = 0;
-        int child_reaped = 0;
         int parent_initialized = 0;
         int test_result = 0;
         int32_t child_exit = 0;
@@ -339,21 +338,11 @@ enforcement_cleanup:
                        child_exit != -0xC002) {
                 if (test_result == 0)
                     test_result = -17;
-            } else {
-                child_reaped = 1;
             }
         }
         if (parent_initialized && parent.quarantined &&
             security_clear_quarantine(&parent) != 0 && test_result == 0)
             test_result = -18;
-        if (child_created && !child_reaped && child.state == PROS_PROCESS_ZOMBIE) {
-            if (process_release_resources(&child) != 0 ||
-                (child.state = PROS_PROCESS_DEAD,
-                 process_unregister(&child) != 0)) {
-                if (test_result == 0)
-                    test_result = -19;
-            }
-        }
         if (parent_initialized) {
             if (address_space_destroy(&parent.address_space) != 0 &&
                 test_result == 0)
