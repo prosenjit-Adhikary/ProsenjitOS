@@ -1,0 +1,172 @@
+# ProsenjitOS Desktop Application Master Catalogue
+
+**Catalogue date:** 2026-11-30  
+**Purpose:** Track useful free/open-source desktop applications and their upstream source repositories for future ProsenjitOS evaluation and integration.
+
+> This is an upstream-source discovery and evaluation catalogue, not a statement that these applications already run on ProsenjitOS. Every entry must pass a separate license/provenance, dependency, security, build, ABI, GUI, filesystem, and runtime compatibility review before adoption. Source links point to upstream projects where known; verify the repository's current license and release notes at the time of integration.
+
+## Status vocabulary
+
+- **Candidate:** useful application identified; not yet audited for ProsenjitOS.
+- **Compatibility:** all entries are **Not tested on ProsenjitOS** unless a future test record says otherwise.
+- **Maturity:** upstream release status can change; consult the linked project and its Releases page before selecting a version.
+- **Priority A:** expected in a practical first desktop experience.
+- **Priority B:** common extended desktop use.
+- **Priority C:** specialist / professional use.
+
+## 1. Essential desktop applications
+
+| Priority | Application | Purpose | Upstream source |
+|---|---|---|---|
+| A | Firefox | Web browser | [Mozilla Central](https://hg.mozilla.org/mozilla-central/) |
+| A | Thunderbird | Email and calendar | [Thunderbird source](https://hg.mozilla.org/comm-central/) |
+| A | VLC | General audio/video playback | [VideoLAN VLC](https://code.videolan.org/videolan/vlc) |
+| A | Pinta | Simple image editing and drawing | [Pinta](https://github.com/PintaProject/Pinta) |
+| A | Super Productivity | Tasks, projects, time tracking and planning | [Super Productivity](https://github.com/johannesjo/super-productivity) |
+| A | Mister Download Manager (MDM) | IDM-style segmented downloads, browser hand-off, torrents and magnet links | [MDM upstream](https://github.com/anefzaoui/misterdownloadmanager) |
+| A | KeePassXC | Local password manager | [KeePassXC](https://github.com/keepassxreboot/keepassxc) |
+| A | Flameshot | Screenshot capture and annotation | [Flameshot](https://github.com/flameshot-org/flameshot) |
+| A | 7-Zip | Archive creation and extraction | [Official source/download page](https://www.7-zip.org/download.html) |
+| B | Chromium | Open-source browser engine/browser | [Chromium source](https://chromium.googlesource.com/chromium/src) |
+| B | mpv | Lightweight media player | [mpv](https://github.com/mpv-player/mpv) |
+
+**Download-manager decision:** MDM is the selected unified download/torrent candidate. Do **not** add qBittorrent as a separate default application in this catalogue. MDM upstream describes HTTP(S), FTP(S), torrent/magnet, browser-extension and video-page download support. Its current upstream licence is GPL-3.0-or-later; verify the exact checked-out revision and bundled dependency notices before packaging.
+
+## 2. Office, PDF and document applications
+
+The Crafting Apps are a distinct upstream family from the ArtCraft team. Use their canonical upstream names and repositories (for example, **WordCraft**, not “CraftWord”).
+
+| Priority | Application | Desktop role | Upstream source |
+|---|---|---|---|
+| A | WordCraft | Word-processing / DOCX alternative | [storytold/wordcraft](https://github.com/storytold/wordcraft) |
+| A | GridCraft | Spreadsheet / XLSX alternative | [storytold/gridcraft](https://github.com/storytold/gridcraft) |
+| A | DeckCraft | Presentation / PPTX alternative | [storytold/deckcraft](https://github.com/storytold/deckcraft) |
+| A | PdfCraft | PDF reading, organization and protection | [storytold/pdfcraft](https://github.com/storytold/pdfcraft) |
+| B | PDF Arranger | Merge, split, rotate and reorder PDF pages | [PDF Arranger](https://github.com/pdfarranger/pdfarranger) |
+| B | Okular | PDF and multi-format document viewer | [KDE Okular](https://invent.kde.org/graphics/okular) |
+| B | Joplin | Notes and notebooks | [Joplin](https://github.com/laurent22/joplin) |
+| B | Calibre | e-book library and conversion management | [Calibre](https://github.com/kovidgoyal/calibre) |
+
+**Crafting Apps index:** [Official ArtCraft application catalogue](https://craft-table.github.io/getartcraft-website/apps.html).  
+The Craft projects are actively developing and some are alpha / in-development software. Check each repository's README, roadmap, releases, licence and format-fidelity notes before treating it as a production Office replacement. Upstream Craft projects declare permissive MIT and/or Apache-2.0 licensing, but each repository and all bundled assets/dependencies must be checked independently.
+
+## 3. Graphics, drawing, photography and publishing
+
+| Priority | Application | Purpose | Upstream source |
+|---|---|---|---|
+| B | PhotoCraft | Layer-based image editing | [storytold/photocraft](https://github.com/storytold/photocraft) |
+| B | GIMP | Advanced raster/photo editing | [GNOME GIMP](https://gitlab.gnome.org/GNOME/gimp) |
+| B | Krita | Digital painting and illustration | [KDE Krita](https://invent.kde.org/graphics/krita) |
+| B | Inkscape | Vector illustration and SVG | [Inkscape](https://gitlab.com/inkscape/inkscape) |
+| B | VectorCraft | Vector illustration | [storytold/vectorcraft](https://github.com/storytold/vectorcraft) |
+| C | Blender | 3D modelling, animation and rendering | [Blender](https://projects.blender.org/blender/blender) |
+| C | Scribus | Desktop publishing and page layout | [Scribus](https://github.com/scribusproject/scribus) |
+| C | darktable | RAW photography workflow | [darktable](https://github.com/darktable-org/darktable) |
+| C | digiKam | Photo library and asset management | [KDE digiKam](https://invent.kde.org/graphics/digikam) |
+| C | DesignCraft | Page layout and publishing | [storytold/designcraft](https://github.com/storytold/designcraft) |
+| C | LightCraft | Photo library and RAW development | [storytold/lightcraft](https://github.com/storytold/lightcraft) |
+| C | CADCraft | Computer-aided design and drafting | [storytold/cadcraft](https://github.com/storytold/cadcraft) |
+
+## 4. Audio, video and screen recording
+
+| Priority | Application | Purpose | Upstream source |
+|---|---|---|---|
+| B | Audacity | Audio recording and editing | [Audacity](https://github.com/audacity/audacity) |
+| B | OBS Studio | Screen recording and live streaming | [OBS Studio](https://github.com/obsproject/obs-studio) |
+| B | Kdenlive | Non-linear video editing | [KDE Kdenlive](https://invent.kde.org/multimedia/kdenlive) |
+| B | Shotcut | Video editing | [Shotcut](https://github.com/mltframework/shotcut) |
+| B | HandBrake | Video transcoding | [HandBrake](https://github.com/HandBrake/HandBrake) |
+| C | FilmCraft | Video editing | [storytold/filmcraft](https://github.com/storytold/filmcraft) |
+| C | SoundCraft | Digital audio workstation | [storytold/soundcraft](https://github.com/storytold/soundcraft) |
+| C | EffectCraft | Motion graphics and visual effects | [storytold/effectcraft](https://github.com/storytold/effectcraft) |
+
+## 5. System utilities, backup and file management
+
+| Priority | Application | Purpose | Upstream source |
+|---|---|---|---|
+| A | LocalSend | Local-network file sharing | [LocalSend](https://github.com/localsend/localsend) |
+| B | Syncthing | Peer-to-peer file synchronization | [Syncthing](https://github.com/syncthing/syncthing) |
+| B | BleachBit | Cache and temporary-file cleanup | [BleachBit](https://github.com/bleachbit/bleachbit) |
+| B | Timeshift | System snapshots and rollback | [Timeshift](https://github.com/linuxmint/timeshift) |
+| B | Ventoy | Bootable USB media creation | [Ventoy](https://github.com/ventoy/Ventoy) |
+| B | GParted | Disk partition management | [GParted](https://gitlab.com/gparted/gparted) |
+| B | Filelight | Disk-usage visualization | [KDE Filelight](https://invent.kde.org/utilities/filelight) |
+| C | KDiskMark | Disk benchmarking | [KDiskMark](https://github.com/JonMagon/KDiskMark) |
+
+## 6. Internet communication, networking and security
+
+| Priority | Application | Purpose | Upstream source |
+|---|---|---|---|
+| B | Element Desktop | Matrix messaging client | [Element Desktop](https://github.com/element-hq/element-desktop) |
+| B | Signal Desktop | Secure messaging client | [Signal Desktop](https://github.com/signalapp/Signal-Desktop) |
+| C | Wireshark | Packet capture and protocol analysis | [Wireshark](https://gitlab.com/wireshark/wireshark) |
+| C | Nmap | Network discovery and security auditing | [Nmap](https://github.com/nmap/nmap) |
+| C | OpenSSH | SSH client and server tools | [OpenSSH portable](https://github.com/openssh/openssh-portable) |
+| C | VeraCrypt | Encrypted volumes and containers | [VeraCrypt](https://github.com/veracrypt/VeraCrypt) |
+| C | Remmina | Remote desktop client | [Remmina](https://gitlab.com/Remmina/Remmina) |
+
+## 7. Developer and technical applications
+
+| Priority | Application | Purpose | Upstream source |
+|---|---|---|---|
+| B | VSCodium | VS Code-based code editor distribution | [VSCodium](https://github.com/VSCodium/vscodium) |
+| B | Geany | Lightweight editor / IDE | [Geany](https://github.com/geany/geany) |
+| B | Git | Distributed version control | [Git](https://github.com/git/git) |
+| B | Meld | Visual file and directory comparison | [GNOME Meld](https://gitlab.gnome.org/GNOME/meld) |
+| C | Qt Creator | C++ and Qt IDE | [Qt Creator](https://github.com/qt-creator/qt-creator) |
+| C | DBeaver Community | Database client and administration | [DBeaver](https://github.com/dbeaver/dbeaver) |
+| C | VirtualBox | Desktop virtualization | [VirtualBox](https://github.com/VirtualBox/virtualbox) |
+
+## 8. ProsenjitOS-native desktop applications to implement
+
+These are ProsenjitOS project components, not third-party source links. Reuse existing kernel, VFS, ProsenjitFS, driver and user-space work; do not duplicate existing implementations.
+
+| Priority | Native application/service | Required desktop function |
+|---|---|---|
+| A | Prosenjit File Manager | Files, folders, removable media and storage locations |
+| A | Prosenjit Settings | Display, sound, network, input and device settings |
+| A | Prosenjit Terminal | Command-line interface |
+| A | Prosenjit Task Manager | Process list, CPU/RAM use and process control |
+| A | Prosenjit Software Center | Package discovery, install, update and uninstall |
+| A | Prosenjit Text Editor | Plain text and configuration editing |
+| A | Prosenjit Calculator | Basic and scientific calculations |
+| A | Prosenjit Image Viewer | Image viewing |
+| A | Prosenjit Screenshot | Screen capture |
+| A | Prosenjit Archive Manager | Archive browsing and extraction |
+| B | Prosenjit System Monitor | System resource and service monitoring |
+| B | Prosenjit Backup | User data backup and restore |
+
+## 9. Adoption and compatibility checklist
+
+Before adding any upstream application to a ProsenjitOS package or release:
+
+1. Confirm the canonical upstream repository and maintainer identity; avoid unofficial mirrors and repackaged source.
+2. Record the exact release tag or commit SHA used for evaluation.
+3. Read the root licence, bundled asset licences, dependency licences, notices and trademark restrictions. Do not infer a whole-project licence from one dependency or a catalogue page.
+4. Inventory build tools, libraries, language runtimes, GUI toolkit, graphics APIs, audio/video stack and external helper programs.
+5. Identify Linux/POSIX, Windows, browser, systemd, D-Bus, portal, filesystem and kernel assumptions.
+6. Map required functionality to ProsenjitOS-native APIs or a deliberately scoped compatibility layer; do not introduce a Linux-kernel dependency into the native OS.
+7. Review permissions, network access, update mechanism, sandboxing, secrets handling and security advisories.
+8. Build from pinned source in a reproducible/controlled environment and record checksums and provenance.
+9. Test install, launch, normal workflows, file-format interoperability, save/reopen, crash handling, uninstall and update/rollback.
+10. Mark the application **Compatible** only after reproducible tests on the exact ProsenjitOS build. Until then keep it **Candidate / Not tested**.
+
+## 10. Explicit exclusions and decisions
+
+- **qBittorrent:** not selected as a separate application. Mister Download Manager is the chosen unified download/torrent candidate.
+- **LibreOffice:** not selected as the preferred Office suite for this catalogue; track WordCraft, GridCraft and DeckCraft as the requested Craft alternatives. Keep compatibility with common DOCX/XLSX/PPTX files as a mandatory evaluation area.
+- **No automatic bundling:** listing an application does not authorize copying, vendoring, redistributing or installing it.
+- **No compatibility claims:** upstream Linux/Windows support does not imply ProsenjitOS support.
+
+## 11. Catalogue maintenance record
+
+Update this document whenever an application is added, removed, replaced or re-evaluated. For each change, record:
+
+- date and reason for the change
+- canonical upstream URL and exact source revision checked
+- licence and dependency-notice review result
+- current upstream maturity / maintenance status
+- ProsenjitOS build and runtime test evidence, or explicit reason it remains untested
+- reviewer and related issue / pull request
+
+**Current catalogue state (2026-11-30):** initial source-link collection. No third-party application in this document is claimed to be integrated, built, or runtime-tested on ProsenjitOS.
