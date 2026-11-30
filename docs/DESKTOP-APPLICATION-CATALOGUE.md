@@ -22,7 +22,7 @@
 | A | Thunderbird | Email and calendar | [Thunderbird source](https://hg.mozilla.org/comm-central/) |
 | A | VLC | General audio/video playback | [VideoLAN VLC](https://code.videolan.org/videolan/vlc) |
 | A | Pinta | Simple image editing and drawing | [Pinta](https://github.com/PintaProject/Pinta) |
-| A | Super Productivity | Tasks, projects, time tracking and planning | [Super Productivity](https://github.com/johannesjo/super-productivity) |
+| A | Super Productivity | Tasks, projects, time tracking and planning | [Super Productivity](https://github.com/super-productivity/super-productivity) |
 | A | Mister Download Manager (MDM) | IDM-style segmented downloads, browser hand-off, torrents and magnet links | [MDM upstream](https://github.com/anefzaoui/misterdownloadmanager) |
 | A | KeePassXC | Local password manager | [KeePassXC](https://github.com/keepassxreboot/keepassxc) |
 | A | Flameshot | Screenshot capture and annotation | [Flameshot](https://github.com/flameshot-org/flameshot) |
