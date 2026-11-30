@@ -613,16 +613,18 @@ int pros_driver_bundle_selftest(void) {
             if (pros_driver_compat_register_package(
                     PROS_COMPAT_PACKAGE_INF, PROS_COMPAT_MODEL_WDM,
                     "verify-cleanup.inf", &import_id, 1u, 0u,
-                    &cleanup_id) != PROS_DRIVER_OK ||
-                pros_driver_compat_begin(cleanup_id) != PROS_DRIVER_OK ||
-                pros_driver_compat_set_trust(
-                    cleanup_id, PROS_COMPAT_TRUST_UNKNOWN) !=
-                    PROS_DRIVER_OK ||
-                rollback_and_unregister_package(cleanup_id) !=
-                    PROS_DRIVER_OK ||
-                pros_driver_compat_get_package(cleanup_id, &cleanup_package) !=
+                    &cleanup_id) != PROS_DRIVER_OK)
+                return -261;
+            if (pros_driver_compat_begin(cleanup_id) != PROS_DRIVER_OK)
+                return -262;
+            if (pros_driver_compat_set_trust(
+                    cleanup_id, PROS_COMPAT_TRUST_UNKNOWN) != PROS_DRIVER_OK)
+                return -263;
+            if (rollback_and_unregister_package(cleanup_id) != PROS_DRIVER_OK)
+                return -264;
+            if (pros_driver_compat_get_package(cleanup_id, &cleanup_package) !=
                     PROS_DRIVER_ENODEV)
-                return -26;
+                return -265;
         }
 
         /*
