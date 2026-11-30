@@ -90,5 +90,3 @@ jobs:
           done
 
           echo "Three core documents and security architecture contract validated."
-
-          echo "Security architecture contract validated."
