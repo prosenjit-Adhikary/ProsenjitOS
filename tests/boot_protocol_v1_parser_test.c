@@ -40,6 +40,8 @@ static void make_valid(void)
     if (pros_boot_v1_validate(fixture.bytes, sizeof(fixture.bytes), \
             UINT64_C(0x200000), UINT64_C(0x100000), \
             UINT64_C(0x110000), NULL, 0u, &view) == 0) return __LINE__; \
+    if (view.header != NULL || view.memory_map != NULL || \
+        view.modules != NULL || view.boot_device != NULL) return __LINE__; \
 } while (0)
 
 int main(void)
