@@ -258,6 +258,20 @@ Raw block/inode reservation registries are mount-scoped volatile proof, never pe
 
 Append is serialized across EOF selection, allocation, data write and journal commit. Truncate-shrink is bounded by the journal transaction limit and must preflight the complete operation before home-block mutation. If the transaction cannot fit, return a deterministic overflow error without partial shrink. Stale handles, append races, partial-block tail isolation, allocator-output initialization, ambiguous commit recovery and every flush barrier require regression coverage.
 
+#### Historical ProsenjitFS v1 gate snapshot (2026-11-14; not current-head CI)
+
+The former filesystem audit recorded the following non-physical acceptance boundary on main commit 19a86627a57b75b15f1611650e6da897132b6e42, with Build/boot-test run 43616515858 and Security run 43616515843. These are historical exact-commit results only and must not be represented as checks for a later commit:
+
+| Gate | Recorded result | Boundary |
+|---|---|---|
+| FS-01–FS-10 | Implemented / deterministic regression coverage | ProsenjitFS v1 format, mount, metadata, allocation, directories, file I/O, mutations, journal and recovery in the enumerated suite |
+| FS-11 | Software-only PASS for enumerated paths | Does not prove physical ATA/xHCI behavior, physical flush durability, real DMA quiescence or hotplug |
+| FS-12 | PASS for the v1 adversarial read-only integrity-scanner matrix | Report-only; no automatic repair or reclamation |
+| FS-13 | PASS only within the documented single-CPU fail-fast VFS/provider lifetime contract | No arbitrary concurrent close/free, scheduler-aware blocking lock or SMP guarantee |
+| FS-14 | NOT TESTED | Real physical-drive power-cut/recovery campaign only |
+
+Re-run current exact-head checks before relying on this snapshot. A software-only PASS does not make the physical/hardware campaign complete.
+
 #### 5.2.3 Native filesystem permission boundary and explicit v1 limits
 
 V1 persistent UID/GID/mode fields are descriptive metadata; trusted kernel/VFS identity and capability policy remain authoritative. The implementation obtains identity from kernel-owned process state, never from caller-supplied UID/GID. Missing, invalid, quarantined or unsupported credentials fail closed. Owner/group/other read/write/execute checks apply to path traversal, open and later I/O, directory search versus enumeration, create/mkdir/unlink/rmdir/rename, both rename parents, truncate and read-only mount enforcement. Authorized chmod is owner-or-privileged; chown is privileged-administrator only. Denied operations must leave durable, volatile and dirty media unchanged.
