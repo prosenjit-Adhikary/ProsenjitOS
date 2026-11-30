@@ -93,6 +93,8 @@ start:
     jc fatal
     call e820_probe_policy_selftest
     jc fatal
+    call e820_collector_selftest
+    jc fatal
 
     ; Exercise the bounded reserved-wins canonicalizer before firmware input.
     ; collect_e820 overwrites the synthetic fixture before the real boot map.
@@ -689,6 +691,132 @@ e820_normalize_selftest:
     ret
 
 
+; Route the collector through a tiny BIOS-call seam. Normal boots execute
+; the real INT 15h path; the boot-time selftest supplies deterministic firmware
+; responses to exercise the collector's actual 32-entry/terminal-probe control flow.
+e820_bios_call:
+    cmp byte [e820_test_mode], 0
+    jne .synthetic
+    int 0x15
+    ret
+.synthetic:
+    inc word [e820_test_calls]
+    mov ax, [e820_test_calls]
+    cmp ax, [e820_test_records]
+    ja .extra_response
+
+    ; Return one valid, non-overlapping usable descriptor per call.
+    movzx eax, word [e820_test_calls]
+    shl eax, 12
+    mov [di + 0], eax
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0x1000
+    mov dword [di + 12], 0
+    mov dword [di + 16], 1
+    mov dword [di + 20], 1
+    mov eax, 0x534D4150
+    mov ecx, 24
+    mov ebx, 1
+    cmp word [e820_test_calls], [e820_test_records]
+    jne .success
+    cmp byte [e820_test_terminal_mode], 0
+    jne .success
+    xor ebx, ebx
+.success:
+    clc
+    ret
+
+.extra_response:
+    ; Mode 1 models a terminal carry with a nonzero input token. It must not
+    ; alter the probe buffer; the collector must retain exactly 32 entries.
+    cmp byte [e820_test_terminal_mode], 1
+    je .terminal_carry
+    ; Mode 2 models firmware returning a successful 33rd descriptor. The
+    ; collector must reject it while keeping it out of the 32-entry source map.
+    cmp byte [e820_test_terminal_mode], 2
+    jne .terminal_carry
+    mov dword [di + 0], 0x21000
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0x1000
+    mov dword [di + 12], 0
+    mov dword [di + 16], 1
+    mov dword [di + 20], 1
+    mov eax, 0x534D4150
+    mov ecx, 24
+    xor ebx, ebx
+    clc
+    ret
+.terminal_carry:
+    stc
+    ret
+
+; Exercise collect_e820 itself, not just its decision helper: short maps,
+; exactly-full maps, terminal carry, and a successful 33rd response.
+e820_collector_selftest:
+    pushad
+    mov byte [e820_test_mode], 1
+
+    ; A short map terminates on EBX=0 without issuing a probe.
+    mov word [e820_test_records], 3
+    mov byte [e820_test_terminal_mode], 0
+    mov word [e820_test_calls], 0
+    call collect_e820
+    jc .fail
+    cmp word [E820_BUFFER], 3
+    jne .fail
+    cmp word [e820_test_calls], 3
+    jne .fail
+
+    ; Exactly 32 records with EBX=0 also terminate without a probe.
+    mov word [e820_test_records], E820_MAX_ENTRIES
+    mov byte [e820_test_terminal_mode], 0
+    mov word [e820_test_calls], 0
+    call collect_e820
+    jc .fail
+    cmp word [E820_BUFFER], E820_MAX_ENTRIES
+    jne .fail
+    cmp word [e820_test_calls], E820_MAX_ENTRIES
+    jne .fail
+
+    ; With a nonzero continuation token, a carry on the separate probe is a
+    ; valid terminal form. Neither the source-map canary nor probe byte changes.
+    mov byte [e820_test_terminal_mode], 1
+    mov word [e820_test_calls], 0
+    mov dword [E820_BUFFER_END], 0xA55A3CC3
+    mov dword [E820_PROBE_BUFFER], 0x5AA5C33C
+    call collect_e820
+    jc .fail
+    cmp word [E820_BUFFER], E820_MAX_ENTRIES
+    jne .fail
+    cmp word [e820_test_calls], E820_MAX_ENTRIES + 1
+    jne .fail
+    cmp dword [E820_BUFFER_END], 0xA55A3CC3
+    jne .fail
+    cmp dword [E820_PROBE_BUFFER], 0x5AA5C33C
+    jne .fail
+
+    ; A successful 33rd record must fail closed. It is written only to the
+    ; probe scratch; no 33rd descriptor may overwrite the source-map canary.
+    mov byte [e820_test_terminal_mode], 2
+    mov word [e820_test_calls], 0
+    mov dword [E820_BUFFER_END], 0xA55A3CC3
+    call collect_e820
+    jnc .fail
+    cmp word [e820_test_calls], E820_MAX_ENTRIES + 1
+    jne .fail
+    cmp dword [E820_BUFFER_END], 0xA55A3CC3
+    jne .fail
+
+    mov byte [e820_test_mode], 0
+    popad
+    clc
+    ret
+.fail:
+    mov byte [e820_test_mode], 0
+    popad
+    stc
+    ret
+
 collect_e820:
     xor ebx, ebx
     mov di, E820_BUFFER + 4
@@ -702,7 +830,7 @@ collect_e820:
     mov edx, 0x534D4150
     mov ecx, 24
     push bp
-    int 0x15
+    call e820_bios_call
     pop bp
     ; On carry, ignore every output register and buffer byte from this call.
     jc .carry_done
@@ -1816,6 +1944,10 @@ norm_covered db 0
 norm_all_usable db 0
 norm_forced db 0
 e820_input_token dd 0
+e820_test_mode db 0
+e820_test_terminal_mode db 0
+e820_test_records dw 0
+e820_test_calls dw 0
 
 align 4
 dap:
