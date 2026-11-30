@@ -59,6 +59,7 @@ The three authoritative design/planning documents are `docs/MASTER-PLAN.md` (onl
 - Include malformed-input, boundary, overflow, permission-denied, resource-exhaustion, and teardown tests where applicable.
 - Run the narrowest relevant tests first, then the required regression/build/boot suite.
 - Verify on the exact commit/PR head being reviewed. A successful run on an older commit is historical evidence only.
+- Project Build/Boot and Security checks use the configured self-hosted Linux x64 runner only. If it is offline, leave checks queued/not run; never switch to a GitHub-hosted fallback.
 - Inspect workflow logs and test output; distinguish source failures, infrastructure failures, cancellations, skipped jobs, and unavailable runners.
 - Never report a test as passed if it did not execute. Never report a build, boot, hardware, or end-to-end test based only on static inspection.
 - Record the exact commit SHA, commands/workflow run IDs, outcomes, and unverified limitations.
