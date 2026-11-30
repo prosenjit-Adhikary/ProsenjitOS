@@ -60,6 +60,15 @@ int ipc_waiter_selection_selftest(void) {
         channel.waiters[0] != &quarantined ||
         channel.waiters[1] != &later)
         return -2;
+
+    /* Corrupt waiter counts must be rejected before any waiter-array access. */
+    struct pros_ipc_channel malformed = {0};
+    if (ipc_channel_init(&malformed) != PROSENJIT_IPC_OK)
+        return -3;
+    malformed.waiter_count = PROSENJIT_IPC_CAPACITY + 1u;
+    if (ipc_channel_valid(&malformed) ||
+        ipc_channel_wake_one(&malformed) != PROSENJIT_IPC_EINVAL)
+        return -4;
     return PROSENJIT_IPC_OK;
 }
 
@@ -90,7 +99,8 @@ static int ipc_channel_valid(const struct pros_ipc_channel *channel) {
            channel->object.refcount != 0 &&
            channel->head < PROSENJIT_IPC_CAPACITY &&
            channel->tail < PROSENJIT_IPC_CAPACITY &&
-           channel->count <= PROSENJIT_IPC_CAPACITY;
+           channel->count <= PROSENJIT_IPC_CAPACITY &&
+           channel->waiter_count <= PROSENJIT_IPC_CAPACITY;
 }
 
 int ipc_channel_init(struct pros_ipc_channel *channel) {
