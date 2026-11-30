@@ -22,11 +22,47 @@ ORG 0x8000
 %endif
 
 %define E820_BUFFER 0x5000
-%define EDD_BUFFER  0x5400
+%define E820_MAX_ENTRIES 32
+%define E820_ENTRY_SIZE 24
+%define E820_BUFFER_END (E820_BUFFER + 4 + E820_MAX_ENTRIES * E820_ENTRY_SIZE)
+%define E820_PROBE_BUFFER 0x5400
+%define E820_PROBE_END (E820_PROBE_BUFFER + E820_ENTRY_SIZE)
+%define E820_NORMALIZED_ALT_BUFFER 0x5420
+%define E820_NORMALIZED_CAPACITY 65
+%define E820_NORMALIZED_ENTRY_SIZE 24
+%define E820_NORMALIZED_BYTES (E820_NORMALIZED_CAPACITY * E820_NORMALIZED_ENTRY_SIZE)
+%define E820_NORMALIZED_ALT_END (E820_NORMALIZED_ALT_BUFFER + E820_NORMALIZED_BYTES)
+%define E820_BOUNDARY_BUFFER 0x6000
+%define E820_BOUNDARY_CAPACITY 66
+%define E820_BOUNDARY_BYTES (E820_BOUNDARY_CAPACITY * 8)
+%define E820_NORMALIZED_BUFFER (E820_BOUNDARY_BUFFER + E820_BOUNDARY_BYTES)
+%define E820_NORMALIZER_SCRATCH_END (E820_NORMALIZED_BUFFER + E820_NORMALIZED_BYTES)
+%define EDD_BUFFER  0x5A40
+%define EDD_BUFFER_END (EDD_BUFFER + 74)
 %define BOOT_V1_BUFFER 0x6000
-%define BOOT_V1_SIZE   1000
+%define BOOT_V1_DEVICE_OFFSET (128 + E820_NORMALIZED_CAPACITY * E820_NORMALIZED_ENTRY_SIZE)
+%define BOOT_V1_SIZE   (BOOT_V1_DEVICE_OFFSET + 56)
 %define BOOT_V1_END    (BOOT_V1_BUFFER + BOOT_V1_SIZE)
 %define BOOT_V1_MAGIC  0x31534F50
+
+%if E820_BUFFER_END > E820_PROBE_BUFFER
+    %error "E820 source buffer overlaps terminal overflow probe"
+%endif
+%if E820_PROBE_END > E820_NORMALIZED_ALT_BUFFER
+    %error "E820 terminal probe overlaps alternate normalized bank"
+%endif
+%if E820_NORMALIZED_ALT_END > EDD_BUFFER
+    %error "Alternate normalized bank overlaps retained EDD descriptor"
+%endif
+%if EDD_BUFFER_END > E820_BOUNDARY_BUFFER
+    %error "EDD descriptor overlaps normalizer boundary scratch"
+%endif
+%if E820_NORMALIZER_SCRATCH_END > 0x8000
+    %error "E820 normalizer scratch overlaps stage-2 load region"
+%endif
+%if BOOT_V1_END > E820_NORMALIZER_SCRATCH_END
+    %error "Boot v1 allocation exceeds normalizer scratch extent"
+%endif
 ; BIOS reads use a bounded 32 KiB bounce buffer. Each chunk is copied to
 ; the 1 MiB kernel destination in protected mode before the next BIOS read.
 ; E820 validation covers the entire bounce buffer and the complete destination.
@@ -55,6 +91,15 @@ start:
     jc fatal
     call e820_terminal_carry_selftest
     jc fatal
+    call e820_probe_policy_selftest
+    jc fatal
+    call e820_collector_selftest
+    jc fatal
+
+    ; Exercise the bounded reserved-wins canonicalizer before firmware input.
+    ; collect_e820 overwrites the synthetic fixture before the real boot map.
+    call e820_normalize_selftest
+    jc fatal
 
     ; Gather the firmware E820 memory map before entering protected mode.
     call collect_e820
@@ -66,6 +111,10 @@ start:
     ; Ask EDD 3.0 for a verifiable ISA/ATA or PCI/ATA device path. Failure
     ; is non-fatal for boot; the kernel will refuse direct ATA storage access.
     call collect_edd_ata_path
+
+    ; Canonicalize arbitrary firmware order/overlaps with reserved-wins rules.
+    call normalize_e820_map
+    jc fatal
 
     ; Build a bounded v1 handoff and retain the validated EDD/ATA path.
     call build_boot_v1_info
@@ -143,6 +192,10 @@ e820_validate_record:
 e820_carry_is_terminal:
     test bp, bp
     jz .invalid
+    ; The carry-set request must have been issued with a nonzero saved
+    ; continuation token; never accept a first-call carry or BIOS garbage.
+    cmp dword [e820_input_token], 0
+    je .invalid
     clc
     ret
 .invalid:
@@ -274,16 +327,518 @@ e820_record_validation_selftest:
 e820_terminal_carry_selftest:
     push bp
     xor bp, bp
+    mov dword [e820_input_token], 0
     call e820_carry_is_terminal
     jnc .fail
     mov bp, 1
+    ; A valid previous continuation token is required for terminal CF.
+    mov dword [e820_input_token], 1
     call e820_carry_is_terminal
     jc .fail
+    mov dword [e820_input_token], 0
     pop bp
     clc
     ret
 .fail:
+    mov dword [e820_input_token], 0
     pop bp
+    stc
+    ret
+
+; CF=1 only when the source map is full and firmware supplied a
+; nonzero continuation token. The collector uses this to choose the separate
+; terminal probe instead of writing a possible 33rd entry into E820_BUFFER.
+e820_should_probe_terminal:
+    cmp bp, E820_MAX_ENTRIES
+    jne .no_probe
+    test ebx, ebx
+    jz .no_probe
+    stc
+    ret
+.no_probe:
+    clc
+    ret
+
+; Exercise the full-map probe decision without depending on BIOS firmware.
+e820_probe_policy_selftest:
+    push bp
+    push ebx
+    xor bp, bp
+    xor ebx, ebx
+    call e820_should_probe_terminal
+    jc .fail
+    mov bp, E820_MAX_ENTRIES - 1
+    mov ebx, 1
+    call e820_should_probe_terminal
+    jc .fail
+    mov bp, E820_MAX_ENTRIES
+    xor ebx, ebx
+    call e820_should_probe_terminal
+    jc .fail
+    mov ebx, 1
+    call e820_should_probe_terminal
+    jnc .fail
+    pop ebx
+    pop bp
+    clc
+    ret
+.fail:
+    pop ebx
+    pop bp
+    stc
+    ret
+
+e820_normalize_selftest:
+    push ax
+    push bx
+    push cx
+    push dx
+    push di
+    push si
+    mov word [E820_BUFFER], 6
+    mov di, E820_BUFFER + 4
+
+    ; Unsorted usable range: [0x3000,0x5000).
+    mov dword [di + 0], 0x3000
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0x2000
+    mov dword [di + 12], 0
+    mov dword [di + 16], 1
+    mov dword [di + 20], 1
+    add di, E820_ENTRY_SIZE
+
+    ; Usable range [0x1000,0x4000), overlapping the reserved record below.
+    mov dword [di + 0], 0x1000
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0x3000
+    mov dword [di + 12], 0
+    mov dword [di + 16], 1
+    mov dword [di + 20], 1
+    add di, E820_ENTRY_SIZE
+
+    ; Reserved overlap [0x2000,0x3000) wins over usable memory.
+    mov dword [di + 0], 0x2000
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0x1000
+    mov dword [di + 12], 0
+    mov dword [di + 16], 2
+    mov dword [di + 20], 1
+    add di, E820_ENTRY_SIZE
+
+    ; Firmware says usable across the handoff. Normalizer must split it and
+    ; mark [BOOT_V1_BUFFER, BOOT_V1_END) reserved.
+    mov dword [di + 0], 0x6000
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0x1000
+    mov dword [di + 12], 0
+    mov dword [di + 16], 1
+    mov dword [di + 20], 1
+    add di, E820_ENTRY_SIZE
+
+    ; Unknown type is reserved.
+    mov dword [di + 0], 0x8000
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0x1000
+    mov dword [di + 12], 0
+    mov dword [di + 16], 99
+    mov dword [di + 20], 1
+    add di, E820_ENTRY_SIZE
+
+    ; AddressRangeErrorLog makes this type-1 range reserved; it must coalesce
+    ; with the adjacent unknown-type reserved interval above.
+    mov dword [di + 0], 0x9000
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0x1000
+    mov dword [di + 12], 0
+    mov dword [di + 16], 1
+    mov dword [di + 20], 9
+
+    call normalize_e820_map
+    jc .fail
+    cmp word [active_map_count], 6
+    jne .fail
+    mov si, [active_map_ptr]
+
+    ; [0x1000,0x2000) usable.
+    cmp dword [si + 0], 0x1000
+    jne .fail
+    cmp dword [si + 8], 0x1000
+    jne .fail
+    cmp dword [si + 16], 1
+    jne .fail
+    add si, E820_NORMALIZED_ENTRY_SIZE
+
+    ; [0x2000,0x3000) reserved-wins.
+    cmp dword [si + 0], 0x2000
+    jne .fail
+    cmp dword [si + 8], 0x1000
+    jne .fail
+    cmp dword [si + 16], 2
+    jne .fail
+    add si, E820_NORMALIZED_ENTRY_SIZE
+
+    ; Adjacent usable source descriptors coalesce into [0x3000,0x5000).
+    cmp dword [si + 0], 0x3000
+    jne .fail
+    cmp dword [si + 8], 0x2000
+    jne .fail
+    cmp dword [si + 16], 1
+    jne .fail
+    add si, E820_NORMALIZED_ENTRY_SIZE
+
+    ; Handoff reservation is exact and split from the usable source range.
+    cmp dword [si + 0], BOOT_V1_BUFFER
+    jne .fail
+    cmp dword [si + 8], BOOT_V1_SIZE
+    jne .fail
+    cmp dword [si + 16], 2
+    jne .fail
+    add si, E820_NORMALIZED_ENTRY_SIZE
+
+    cmp dword [si + 0], BOOT_V1_END
+    jne .fail
+    cmp dword [si + 8], 0x930
+    jne .fail
+    cmp dword [si + 16], 1
+    jne .fail
+    add si, E820_NORMALIZED_ENTRY_SIZE
+
+    ; The 0x5000..0x6000 gap is absent; adjacent reserved classifications
+    ; at 0x8000 and 0x9000 are coalesced into one interval.
+    cmp dword [si + 0], 0x8000
+    jne .fail
+    cmp dword [si + 8], 0x2000
+    jne .fail
+    cmp dword [si + 16], 2
+    jne .fail
+
+    ; Maximum-size fixture: 32 source records create 66 unique endpoints
+    ; (including the two forced handoff endpoints) and exactly 65 output
+    ; intervals. This also exercises the full handoff compaction/copy path.
+    mov word [E820_BUFFER], E820_MAX_ENTRIES
+    mov di, E820_BUFFER + 4
+    mov dword [di + 0], 0x1000
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0x1FF000
+    mov dword [di + 12], 0
+    mov dword [di + 16], 1
+    mov dword [di + 20], 1
+    add di, E820_ENTRY_SIZE
+    mov ebx, 0x10000
+    mov cx, E820_MAX_ENTRIES - 1
+.max_fragment:
+    mov dword [di + 0], ebx
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0x1000
+    mov dword [di + 12], 0
+    mov dword [di + 16], 2
+    mov dword [di + 20], 1
+    add ebx, 0x2000
+    add di, E820_ENTRY_SIZE
+    loop .max_fragment
+
+    call normalize_e820_map
+    jc .fail
+    cmp word [active_map_count], E820_NORMALIZED_CAPACITY
+    jne .fail
+    mov si, [active_map_ptr]
+    cmp dword [si + 0], 0x1000
+    jne .fail
+    cmp dword [si + 8], 0x5000
+    jne .fail
+    add si, (E820_NORMALIZED_CAPACITY - 1) * E820_NORMALIZED_ENTRY_SIZE
+    cmp dword [si + 0], 0x4D000
+    jne .fail
+    cmp dword [si + 8], 0x1B3000
+    jne .fail
+    cmp dword [si + 16], 1
+    jne .fail
+
+    ; The 65-entry map must fit and be copied into the final handoff exactly.
+    call build_boot_v1_info
+    jc .fail
+    cmp dword [BOOT_V1_BUFFER], BOOT_V1_MAGIC
+    jne .fail
+    cmp dword [BOOT_V1_BUFFER + 8], BOOT_V1_SIZE
+    jne .fail
+    cmp word [BOOT_V1_BUFFER + 28], E820_NORMALIZED_CAPACITY
+    jne .fail
+    mov si, BOOT_V1_BUFFER + 128
+    add si, (E820_NORMALIZED_CAPACITY - 1) * E820_NORMALIZED_ENTRY_SIZE
+    cmp dword [si + 0], 0x4D000
+    jne .fail
+    cmp dword [si + 8], 0x1B3000
+    jne .fail
+    cmp dword [si + 16], 1
+    jne .fail
+
+    ; A reserved descriptor above 4 GiB must not be mistaken for coverage of
+    ; the low-memory handoff block. The producer must fail without publishing
+    ; the Boot Protocol magic when no low-memory reservation exists.
+    mov word [active_map_count], 1
+    mov di, [active_map_ptr]
+    mov dword [di + 0], 0
+    mov dword [di + 4], 1
+    mov dword [di + 8], 0x1000
+    mov dword [di + 12], 0
+    mov dword [di + 16], 2
+    mov dword [di + 20], 0
+    call build_boot_v1_info
+    jnc .fail
+    cmp dword [BOOT_V1_BUFFER], 0
+    jne .fail
+
+    ; The canonicalizer itself must reject malformed source descriptors and
+    ; a firmware map that does not cover the forced handoff reservation. A
+    ; failed normalization must not replace the previously active map.
+    mov word [E820_BUFFER], 1
+    mov di, E820_BUFFER + 4
+    mov dword [di + 0], 0x1000
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0
+    mov dword [di + 12], 0
+    mov dword [di + 16], 1
+    mov dword [di + 20], 1
+    call normalize_e820_map
+    jnc .fail
+    cmp word [norm_output_count], 0
+    jne .fail
+    cmp word [active_map_ptr], E820_NORMALIZED_ALT_BUFFER
+    jne .fail
+    cmp word [active_map_count], 1
+    jne .fail
+    mov si, [active_map_ptr]
+    cmp dword [si + 0], 0
+    jne .fail
+    cmp dword [si + 4], 1
+    jne .fail
+    cmp dword [si + 8], 0x1000
+    jne .fail
+    cmp dword [si + 12], 0
+    jne .fail
+    cmp dword [si + 16], 2
+    jne .fail
+
+    ; Reject a 64-bit exclusive-end wrap without publishing staged output.
+    mov dword [di + 0], 0xFFFFFFFF
+    mov dword [di + 4], 0xFFFFFFFF
+    mov dword [di + 8], 1
+    mov dword [di + 12], 0
+    call normalize_e820_map
+    jnc .fail
+    cmp word [norm_output_count], 0
+    jne .fail
+    cmp word [active_map_ptr], E820_NORMALIZED_ALT_BUFFER
+    jne .fail
+    cmp word [active_map_count], 1
+    jne .fail
+    mov si, [active_map_ptr]
+    cmp dword [si + 0], 0
+    jne .fail
+    cmp dword [si + 4], 1
+    jne .fail
+    cmp dword [si + 8], 0x1000
+    jne .fail
+    cmp dword [si + 12], 0
+    jne .fail
+    cmp dword [si + 16], 2
+    jne .fail
+
+    ; A descriptor that covers only the first part of the handoff cannot
+    ; conceal a later gap. This fails after earlier intervals were staged.
+    mov dword [di + 0], 0x1000
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0x5100
+    mov dword [di + 12], 0
+    mov dword [di + 16], 1
+    mov dword [di + 20], 1
+    call normalize_e820_map
+    jnc .fail
+    cmp word [norm_output_count], 0
+    jne .fail
+    cmp word [active_map_ptr], E820_NORMALIZED_ALT_BUFFER
+    jne .fail
+    cmp word [active_map_count], 1
+    jne .fail
+    mov si, [active_map_ptr]
+    cmp dword [si + 0], 0
+    jne .fail
+    cmp dword [si + 4], 1
+    jne .fail
+    cmp dword [si + 8], 0x1000
+    jne .fail
+    cmp dword [si + 12], 0
+    jne .fail
+    cmp dword [si + 16], 2
+    jne .fail
+
+    pop si
+    pop di
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    clc
+    ret
+.fail:
+    pop si
+    pop di
+    pop dx
+    pop cx
+    pop bx
+    pop ax
+    stc
+    ret
+
+
+; Route the collector through a tiny BIOS-call seam. Normal boots execute
+; the real INT 15h path; the boot-time selftest supplies deterministic firmware
+; responses to exercise the collector's actual 32-entry/terminal-probe control flow.
+e820_bios_call:
+    cmp byte [e820_test_mode], 0
+    jne .synthetic
+    int 0x15
+    ret
+.synthetic:
+    inc word [e820_test_calls]
+    mov ax, [e820_test_calls]
+    cmp ax, [e820_test_records]
+    ja .extra_response
+
+    ; Choose the continuation token before using EAX to synthesize the
+    ; descriptor base; the record counter must not be compared after shifting.
+    mov ebx, 1
+    cmp ax, [e820_test_records]
+    jne .token_selected
+    cmp byte [e820_test_terminal_mode], 0
+    jne .token_selected
+    xor ebx, ebx
+.token_selected:
+    ; Return one valid, non-overlapping usable descriptor per call.
+    movzx eax, word [e820_test_calls]
+    shl eax, 12
+    mov [di + 0], eax
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0x1000
+    mov dword [di + 12], 0
+    mov dword [di + 16], 1
+    mov dword [di + 20], 1
+    mov eax, 0x534D4150
+    mov ecx, 24
+    clc
+    ret
+
+.extra_response:
+    ; Mode 1 models a terminal carry with a nonzero input token. It must not
+    ; alter the probe buffer; the collector must retain exactly 32 entries.
+    cmp byte [e820_test_terminal_mode], 1
+    je .terminal_carry
+    ; Mode 2 models firmware returning a successful 33rd descriptor. The
+    ; collector must reject it while keeping it out of the 32-entry source map.
+    cmp byte [e820_test_terminal_mode], 2
+    jne .terminal_carry
+    mov dword [di + 0], 0x21000
+    mov dword [di + 4], 0
+    mov dword [di + 8], 0x1000
+    mov dword [di + 12], 0
+    mov dword [di + 16], 1
+    mov dword [di + 20], 1
+    mov eax, 0x534D4150
+    mov ecx, 24
+    xor ebx, ebx
+    clc
+    ret
+.terminal_carry:
+    stc
+    ret
+
+; Exercise collect_e820 itself, not just its decision helper: short maps,
+; exactly-full maps, terminal carry, and a successful 33rd response.
+e820_collector_selftest:
+    pushad
+    mov byte [e820_test_mode], 1
+
+    ; A short map terminates on EBX=0 without issuing a probe.
+    mov word [e820_test_records], 3
+    mov byte [e820_test_terminal_mode], 0
+    mov word [e820_test_calls], 0
+    call collect_e820
+    jc .fail
+    cmp word [E820_BUFFER], 3
+    jne .fail
+    cmp word [e820_test_calls], 3
+    jne .fail
+
+    ; Exactly 32 records with EBX=0 also terminate without a probe.
+    mov word [e820_test_records], E820_MAX_ENTRIES
+    mov byte [e820_test_terminal_mode], 0
+    mov word [e820_test_calls], 0
+    call collect_e820
+    jc .fail
+    cmp word [E820_BUFFER], E820_MAX_ENTRIES
+    jne .fail
+    cmp word [e820_test_calls], E820_MAX_ENTRIES
+    jne .fail
+
+    ; With a nonzero continuation token, a carry on the separate probe is a
+    ; valid terminal form. Neither the source-map canary nor probe byte changes.
+    mov byte [e820_test_terminal_mode], 1
+    mov word [e820_test_calls], 0
+    mov dword [E820_BUFFER_END], 0xA55A3CC3
+    ; The collector seeds the extended-attribute dword before BIOS entry.
+    ; Preserve canaries across the other 20 output bytes on terminal carry.
+    mov dword [E820_PROBE_BUFFER + 0], 0x5AA5C33C
+    mov dword [E820_PROBE_BUFFER + 4], 0x13579BDF
+    mov dword [E820_PROBE_BUFFER + 8], 0x2468ACE0
+    mov dword [E820_PROBE_BUFFER + 12], 0x0F1E2D3C
+    mov dword [E820_PROBE_BUFFER + 16], 0x4B5A6978
+    mov dword [E820_PROBE_BUFFER + 20], 0x88776655
+    call collect_e820
+    jc .fail
+    cmp word [E820_BUFFER], E820_MAX_ENTRIES
+    jne .fail
+    cmp word [e820_test_calls], E820_MAX_ENTRIES + 1
+    jne .fail
+    cmp dword [E820_BUFFER_END], 0xA55A3CC3
+    jne .fail
+    cmp dword [E820_PROBE_BUFFER + 0], 0x5AA5C33C
+    jne .fail
+    cmp dword [E820_PROBE_BUFFER + 4], 0x13579BDF
+    jne .fail
+    cmp dword [E820_PROBE_BUFFER + 8], 0x2468ACE0
+    jne .fail
+    cmp dword [E820_PROBE_BUFFER + 12], 0x0F1E2D3C
+    jne .fail
+    cmp dword [E820_PROBE_BUFFER + 16], 0x4B5A6978
+    jne .fail
+    cmp dword [E820_PROBE_BUFFER + 20], 1
+    jne .fail
+
+    ; A successful 33rd record must fail closed. It is written only to the
+    ; probe scratch; no 33rd descriptor may overwrite the source-map canary.
+    mov byte [e820_test_terminal_mode], 2
+    mov word [e820_test_calls], 0
+    mov dword [E820_BUFFER_END], 0xA55A3CC3
+    call collect_e820
+    jnc .fail
+    cmp word [e820_test_calls], E820_MAX_ENTRIES + 1
+    jne .fail
+    cmp dword [E820_BUFFER_END], 0xA55A3CC3
+    jne .fail
+    cmp dword [E820_PROBE_BUFFER + 0], 0x21000
+    jne .fail
+    cmp dword [E820_PROBE_BUFFER + 8], 0x1000
+    jne .fail
+    cmp dword [E820_PROBE_BUFFER + 16], 1
+    jne .fail
+
+    mov byte [e820_test_mode], 0
+    popad
+    clc
+    ret
+.fail:
+    mov byte [e820_test_mode], 0
+    popad
     stc
     ret
 
@@ -292,45 +847,47 @@ collect_e820:
     mov di, E820_BUFFER + 4
     xor bp, bp
 .next:
-    ; E820 BIOSes may return 20..24 bytes. Only a complete 24-byte response
-    ; carries extended attributes; partial extension bytes are reset to the
-    ; ACPI 6.6 legacy value (bit 0 set, all other reserved bits clear).
+    ; Preserve the input token before BIOS; it may clobber EBX even on CF.
+    mov [e820_input_token], ebx
+    ; Partial 20..23-byte responses must not inherit stale extension bytes.
     mov dword [di + 20], 1
     mov eax, 0xE820
     mov edx, 0x534D4150
     mov ecx, 24
     push bp
-    int 0x15
+    call e820_bios_call
     pop bp
-    ; ACPI permits CF on a follow-up call to indicate that the last descriptor
-    ; was already returned. Ignore every output register/buffer byte on CF.
+    ; On carry, ignore every output register and buffer byte from this call.
     jc .carry_done
     cmp eax, 0x534D4150
     jne .fail
     call e820_validate_record
     jc .fail
+    ; A successful response after 32 accepted records is a real 33rd entry.
+    ; The terminal probe uses separate scratch and can never overrun E820_BUFFER.
+    cmp bp, E820_MAX_ENTRIES
+    jae .fail
     inc bp
-    add di, 24
-    ; The fixed E820 buffer holds at most 32 records. Never silently
-    ; truncate a longer firmware map: doing so could omit reserved ranges
-    ; and make the kernel treat incomplete memory information as complete.
+    add di, E820_ENTRY_SIZE
+    call e820_should_probe_terminal
+    jc .probe_terminal
     test ebx, ebx
     jz .done
-    cmp bp, 32
-    jae .fail
     jmp .next
+.probe_terminal:
+    mov di, E820_PROBE_BUFFER
+    jmp .next
+.carry_done:
+    ; CF is terminal only after at least one accepted record and a nonzero
+    ; input continuation token. A first-call carry remains fatal.
+    call e820_carry_is_terminal
+    jc .fail
 .done:
     mov [E820_BUFFER], bp
     cmp bp, 0
     je .fail
     clc
     ret
-.carry_done:
-    ; A CF-set first request is an error; only a prior valid map permits
-    ; the documented terminal-call completion form.
-    call e820_carry_is_terminal
-    jc .fail
-    jmp .done
 .fail:
     stc
     ret
@@ -446,6 +1003,362 @@ validate_usable_range:
 .ok:
     clc
     ret
+
+e820_record_usable:
+    cmp dword [si + 16], 1
+    jne .not_usable
+    test dword [si + 20], 8
+    jnz .not_usable
+    clc
+    ret
+.not_usable:
+    stc
+    ret
+
+; A carry is a valid terminal response only when at least one earlier record
+; was accepted and this call was issued with a nonzero continuation token.
+
+normalize_e820_map:
+    pushad
+    ; Never write into the currently published map. Choose the other bank;
+    ; on failure, the old pointer, count, and records remain valid.
+    mov ax, [active_map_ptr]
+    cmp ax, E820_NORMALIZED_BUFFER
+    je .select_alt_output
+    cmp ax, E820_NORMALIZED_ALT_BUFFER
+    je .select_primary_output
+    mov word [norm_output_ptr], E820_NORMALIZED_BUFFER
+    jmp .output_selected
+.select_alt_output:
+    mov word [norm_output_ptr], E820_NORMALIZED_ALT_BUFFER
+    jmp .output_selected
+.select_primary_output:
+    mov word [norm_output_ptr], E820_NORMALIZED_BUFFER
+.output_selected:
+    mov word [norm_boundary_count], 0
+    mov word [norm_output_count], 0
+    mov cx, [E820_BUFFER]
+    test cx, cx
+    jz .fail
+    cmp cx, E820_MAX_ENTRIES
+    ja .fail
+    mov si, E820_BUFFER + 4
+.input_loop:
+    test cx, cx
+    jz .forced_bounds
+    mov eax, [si + 8]
+    or eax, [si + 12]
+    jz .fail
+    mov eax, [si]
+    mov edx, [si + 4]
+    add eax, [si + 8]
+    adc edx, [si + 12]
+    jc .fail
+    mov [norm_add_low], eax
+    mov [norm_add_high], edx
+    call norm_add_boundary
+    jc .fail
+    mov eax, [si]
+    mov [norm_add_low], eax
+    mov eax, [si + 4]
+    mov [norm_add_high], eax
+    call norm_add_boundary
+    jc .fail
+    add si, E820_ENTRY_SIZE
+    dec cx
+    jmp .input_loop
+
+.forced_bounds:
+    ; Reserve the complete final handoff allocation. Its coverage is checked
+    ; during the sweep, so firmware gaps cannot be hidden by this overlay.
+    mov dword [norm_add_low], BOOT_V1_BUFFER
+    mov dword [norm_add_high], 0
+    call norm_add_boundary
+    jc .fail
+    mov dword [norm_add_low], BOOT_V1_END
+    call norm_add_boundary
+    jc .fail
+
+    ; Bounded selection sort of the unique 64-bit endpoints.
+    mov word [norm_i], 0
+.sort_outer:
+    mov ax, [norm_i]
+    cmp ax, [norm_boundary_count]
+    jae .sweep_start
+    mov [norm_min], ax
+    inc ax
+    mov [norm_j], ax
+.sort_inner:
+    mov ax, [norm_j]
+    cmp ax, [norm_boundary_count]
+    jae .sort_swap
+    mov bx, [norm_min]
+    shl bx, 3
+    mov di, E820_BOUNDARY_BUFFER
+    add di, bx
+    mov eax, [di]
+    mov edx, [di + 4]
+    mov bx, [norm_j]
+    shl bx, 3
+    mov di, E820_BOUNDARY_BUFFER
+    add di, bx
+    cmp dword [di + 4], edx
+    jb .new_min
+    ja .sort_next
+    cmp dword [di], eax
+    jae .sort_next
+.new_min:
+    mov ax, [norm_j]
+    mov [norm_min], ax
+.sort_next:
+    inc word [norm_j]
+    jmp .sort_inner
+.sort_swap:
+    mov ax, [norm_min]
+    cmp ax, [norm_i]
+    je .sort_advance
+    mov bx, [norm_i]
+    shl bx, 3
+    mov di, E820_BOUNDARY_BUFFER
+    add di, bx
+    mov eax, [di]
+    mov edx, [di + 4]
+    mov bx, [norm_min]
+    shl bx, 3
+    mov di, E820_BOUNDARY_BUFFER
+    add di, bx
+    mov ebx, [di]
+    mov ecx, [di + 4]
+    mov [di], eax
+    mov [di + 4], edx
+    mov ax, [norm_i]
+    shl ax, 3
+    mov di, E820_BOUNDARY_BUFFER
+    add di, ax
+    mov [di], ebx
+    mov [di + 4], ecx
+.sort_advance:
+    inc word [norm_i]
+    jmp .sort_outer
+
+.sweep_start:
+    mov word [norm_i], 0
+.sweep:
+    mov ax, [norm_i]
+    inc ax
+    cmp ax, [norm_boundary_count]
+    jae .success
+    mov bx, [norm_i]
+    shl bx, 3
+    mov di, E820_BOUNDARY_BUFFER
+    add di, bx
+    mov eax, [di]
+    mov edx, [di + 4]
+    mov [norm_cursor_low], eax
+    mov [norm_cursor_high], edx
+    add di, 8
+    mov eax, [di]
+    mov edx, [di + 4]
+    mov [norm_next_low], eax
+    mov [norm_next_high], edx
+    mov byte [norm_covered], 0
+    mov byte [norm_all_usable], 1
+    mov byte [norm_forced], 0
+
+    ; Is this elementary interval inside the forced handoff reservation?
+    cmp dword [norm_cursor_high], 0
+    jne .scan_sources
+    mov eax, [norm_cursor_low]
+    cmp eax, BOOT_V1_END
+    jae .scan_sources
+    cmp dword [norm_next_high], 0
+    jne .forced_yes
+    cmp dword [norm_next_low], BOOT_V1_BUFFER
+    jbe .scan_sources
+.forced_yes:
+    mov byte [norm_forced], 1
+
+.scan_sources:
+    mov word [norm_j], 0
+.source_scan:
+    mov ax, [norm_j]
+    cmp ax, [E820_BUFFER]
+    jae .classify_interval
+    mov bx, ax
+    imul bx, E820_ENTRY_SIZE
+    mov si, E820_BUFFER + 4
+    add si, bx
+
+    ; Descriptor base must be strictly below interval end.
+    mov eax, [si + 4]
+    cmp eax, [norm_next_high]
+    jb .base_before_end
+    ja .source_next
+    mov eax, [si]
+    cmp eax, [norm_next_low]
+    jae .source_next
+.base_before_end:
+    ; Descriptor exclusive end must be strictly above interval start.
+    mov eax, [si]
+    mov edx, [si + 4]
+    add eax, [si + 8]
+    adc edx, [si + 12]
+    jc .fail
+    cmp edx, [norm_cursor_high]
+    ja .overlaps
+    jb .source_next
+    cmp eax, [norm_cursor_low]
+    jbe .source_next
+.overlaps:
+    mov byte [norm_covered], 1
+    call e820_record_usable
+    jnc .source_next
+    mov byte [norm_all_usable], 0
+.source_next:
+    inc word [norm_j]
+    jmp .source_scan
+
+.classify_interval:
+    cmp byte [norm_forced], 0
+    je .not_forced
+    cmp byte [norm_covered], 0
+    je .fail
+.not_forced:
+    cmp byte [norm_covered], 0
+    je .sweep_next
+    mov dword [norm_type], 1
+    cmp byte [norm_forced], 0
+    jne .make_reserved
+    cmp byte [norm_all_usable], 1
+    je .emit_interval
+.make_reserved:
+    mov dword [norm_type], 2
+
+.emit_interval:
+    ; Compute interval length = next - cursor (64-bit).
+    mov eax, [norm_next_low]
+    mov edx, [norm_next_high]
+    sub eax, [norm_cursor_low]
+    sbb edx, [norm_cursor_high]
+    mov [norm_length_low], eax
+    mov [norm_length_high], edx
+
+    ; Coalesce with the previous output when type and endpoint match.
+    mov ax, [norm_output_count]
+    test ax, ax
+    jz .append_interval
+    dec ax
+    mov bx, ax
+    imul bx, E820_NORMALIZED_ENTRY_SIZE
+    mov di, [norm_output_ptr]
+    add di, bx
+    mov eax, [di + 16]
+    cmp eax, [norm_type]
+    jne .append_interval
+    mov eax, [di]
+    mov edx, [di + 4]
+    add eax, [di + 8]
+    adc edx, [di + 12]
+    cmp edx, [norm_cursor_high]
+    jne .append_interval
+    cmp eax, [norm_cursor_low]
+    jne .append_interval
+    mov eax, [di + 8]
+    mov edx, [di + 12]
+    add eax, [norm_length_low]
+    adc edx, [norm_length_high]
+    mov [di + 8], eax
+    mov [di + 12], edx
+    jmp .sweep_next
+
+.append_interval:
+    cmp word [norm_output_count], E820_NORMALIZED_CAPACITY
+    jae .fail
+    mov ax, [norm_output_count]
+    mov bx, ax
+    imul bx, E820_NORMALIZED_ENTRY_SIZE
+    mov di, [norm_output_ptr]
+    add di, bx
+    mov eax, [norm_cursor_low]
+    mov [di], eax
+    mov eax, [norm_cursor_high]
+    mov [di + 4], eax
+    mov eax, [norm_length_low]
+    mov [di + 8], eax
+    mov eax, [norm_length_high]
+    mov [di + 12], eax
+    mov eax, [norm_type]
+    mov [di + 16], eax
+    mov dword [di + 20], 0
+    inc word [norm_output_count]
+
+.sweep_next:
+    inc word [norm_i]
+    jmp .sweep
+
+.success:
+    cmp word [norm_output_count], 0
+    je .fail
+    mov ax, [norm_output_count]
+    mov [active_map_count], ax
+    mov ax, [norm_output_ptr]
+    mov [active_map_ptr], ax
+    popad
+    clc
+    ret
+.fail:
+    mov word [norm_output_count], 0
+    popad
+    stc
+    ret
+
+; Add a unique endpoint from norm_add_high:norm_add_low.
+; The 66-entry array is fixed-size and every scan is bounded.
+
+norm_add_boundary:
+    push eax
+    push edx
+    push bx
+    push cx
+    push di
+    mov eax, [norm_add_low]
+    mov edx, [norm_add_high]
+    mov cx, [norm_boundary_count]
+    mov di, E820_BOUNDARY_BUFFER
+.scan:
+    test cx, cx
+    jz .append
+    cmp [di + 4], edx
+    jne .next
+    cmp [di], eax
+    je .done
+.next:
+    add di, 8
+    dec cx
+    jmp .scan
+.append:
+    cmp word [norm_boundary_count], E820_BOUNDARY_CAPACITY
+    jae .fail
+    mov [di], eax
+    mov [di + 4], edx
+    inc word [norm_boundary_count]
+.done:
+    pop di
+    pop cx
+    pop bx
+    pop edx
+    pop eax
+    clc
+    ret
+.fail:
+    pop di
+    pop cx
+    pop bx
+    pop edx
+    pop eax
+    stc
+    ret
+
 
 collect_edd_ata_path:
     cld
@@ -669,194 +1582,97 @@ collect_edd_ata_path:
     ret
 
 build_boot_v1_info:
-    ; Clear the complete fixed-size allocation (128-byte header + room for
-    ; 34 map records). The actual map count may be smaller.
+    ; The 65-entry mmap occupies [128, 1688). Keep the 56-byte EDD
+    ; descriptor at the fixed non-overlapping tail [1688, 1744).
+    ; The normalized staging bank may overlap the handoff allocation, so
+    ; clear only the header before copying and clear the unused gap afterwards.
     mov di, BOOT_V1_BUFFER
     xor eax, eax
-    mov cx, BOOT_V1_SIZE / 4
+    mov cx, 128 / 4
     rep stosd
 
-    mov dword [BOOT_V1_BUFFER + 0], BOOT_V1_MAGIC
     mov word  [BOOT_V1_BUFFER + 4], 1
     mov word  [BOOT_V1_BUFFER + 6], 128
     mov dword [BOOT_V1_BUFFER + 8], BOOT_V1_SIZE
-    mov dword [BOOT_V1_BUFFER + 12], 0
     mov dword [BOOT_V1_BUFFER + 16], BOOT_V1_BUFFER
     mov dword [BOOT_V1_BUFFER + 20], 0
     mov dword [BOOT_V1_BUFFER + 24], 128
     mov dword [BOOT_V1_BUFFER + 32], 24
-    ; Opaque v1 boot-device descriptor preserves the validated EDD/ATA path.
-    mov dword [BOOT_V1_BUFFER + 92], 944
+    mov dword [BOOT_V1_BUFFER + 92], BOOT_V1_DEVICE_OFFSET
     mov dword [BOOT_V1_BUFFER + 96], 56
     mov dword [BOOT_V1_BUFFER + 100], 1
 
-    mov si, E820_BUFFER + 4
-    mov cx, [E820_BUFFER]
-    mov di, BOOT_V1_BUFFER + 128
-    xor bp, bp
-    mov dword [previous_end_low], 0
-    mov dword [previous_end_high], 0
-    mov byte [handoff_covered], 0
-
-.next_record:
-    test cx, cx
-    jz .finished
-
-    ; Cache the current 64-bit base, length, and exclusive end.
-    mov eax, [si + 0]
-    mov [map_base_low], eax
-    mov eax, [si + 4]
-    mov [map_base_high], eax
-    mov eax, [si + 8]
-    mov [map_length_low], eax
-    mov eax, [si + 12]
-    mov [map_length_high], eax
-    mov eax, [map_length_low]
-    or eax, [map_length_high]
-    jz .fail
-
-    ; Require monotonically ordered, non-overlapping E820 ranges.
-    mov eax, [map_base_high]
-    cmp eax, [previous_end_high]
-    jb .fail
-    ja .ordered
-    mov eax, [map_base_low]
-    cmp eax, [previous_end_low]
-    jb .fail
-.ordered:
-    mov eax, [map_base_low]
-    mov edx, [map_base_high]
-    add eax, [map_length_low]
-    adc edx, [map_length_high]
-    jc .fail
-    mov [map_end_low], eax
-    mov [map_end_high], edx
-    mov [previous_end_low], eax
-    mov [previous_end_high], edx
-
-    ; Error-log memory and every non-type-1 record remain reserved.
-    mov eax, [si + 16]
-    mov edx, [si + 20]
-    call e820_classify_record
-    jc .fail
-    mov [map_type], eax
-.class_ready:
-
-    ; Determine whether this record intersects the handoff allocation.
-    ; A partial intersection is malformed and is rejected rather than
-    ; accidentally advertising only part of the block as reserved.
-    mov eax, [map_base_high]
-    test eax, eax
-    jnz .emit_whole
-    mov eax, [map_base_low]
-    cmp eax, BOOT_V1_END
-    jae .emit_whole
-    mov eax, [map_end_high]
-    test eax, eax
-    jnz .overlap
-    mov eax, [map_end_low]
-    cmp eax, BOOT_V1_BUFFER
-    jbe .emit_whole
-.overlap:
-    ; This record intersects [BOOT_V1_BUFFER, BOOT_V1_END). It must contain
-    ; the complete allocation, and exactly one record may do so.
-    mov eax, [map_base_high]
-    test eax, eax
-    jnz .fail
-    mov eax, [map_base_low]
-    cmp eax, BOOT_V1_BUFFER
-    ja .fail
-    mov eax, [map_end_high]
-    test eax, eax
-    jnz .contains
-    mov eax, [map_end_low]
-    cmp eax, BOOT_V1_END
-    jb .fail
-.contains:
-    cmp byte [handoff_covered], 0
+    mov ax, [active_map_ptr]
+    cmp ax, E820_NORMALIZED_BUFFER
+    je .map_pointer_valid
+    cmp ax, E820_NORMALIZED_ALT_BUFFER
     jne .fail
-    mov byte [handoff_covered], 1
+.map_pointer_valid:
+    mov ax, [active_map_count]
+    test ax, ax
+    jz .fail
+    cmp ax, E820_NORMALIZED_CAPACITY
+    ja .fail
 
-    ; Reserved source records can be copied as-is. A usable source record is
-    ; split so the complete handoff bytes become an explicit reserved range.
-    cmp dword [map_type], 1
-    jne .emit_whole
-
-    ; Optional usable prefix: [record.base, BOOT_V1_BUFFER).
-    mov eax, [map_base_low]
-    cmp eax, BOOT_V1_BUFFER
-    jae .emit_handoff
-    mov [emit_base_low], eax
-    mov eax, [map_base_high]
-    mov [emit_base_high], eax
-    mov eax, BOOT_V1_BUFFER
-    sub eax, [map_base_low]
-    mov [emit_length_low], eax
-    mov dword [emit_length_high], 0
-    mov dword [emit_type], 1
-    call .emit_map_entry
-    jc .fail
-
-.emit_handoff:
-    mov dword [emit_base_low], BOOT_V1_BUFFER
-    mov dword [emit_base_high], 0
-    mov dword [emit_length_low], BOOT_V1_SIZE
-    mov dword [emit_length_high], 0
-    mov dword [emit_type], 2
-    call .emit_map_entry
-    jc .fail
-
-    ; Optional usable suffix: [BOOT_V1_END, record.end).
-    mov eax, [map_end_high]
+    ; The forced-reserved overlay must cover the complete allocation.
+    mov byte [handoff_covered], 0
+    mov cx, [active_map_count]
+    mov si, [active_map_ptr]
+.scan_handoff:
+    test cx, cx
+    jz .handoff_checked
+    cmp dword [si + 16], 2
+    jne .next
+    mov eax, [si + 4]
     test eax, eax
-    jnz .suffix_present
-    mov eax, [map_end_low]
+    jnz .next
+    mov eax, [si]
+    cmp eax, BOOT_V1_BUFFER
+    ja .next
+    mov eax, [si]
+    mov edx, [si + 4]
+    add eax, [si + 8]
+    adc edx, [si + 12]
+    jc .fail
+    test edx, edx
+    jnz .covered
     cmp eax, BOOT_V1_END
-    jbe .record_done
-.suffix_present:
-    mov dword [emit_base_low], BOOT_V1_END
-    mov dword [emit_base_high], 0
-    mov eax, [map_end_low]
-    sub eax, BOOT_V1_END
-    mov [emit_length_low], eax
-    mov eax, [map_end_high]
-    sbb eax, 0
-    mov [emit_length_high], eax
-    mov dword [emit_type], 1
-    call .emit_map_entry
-    jc .fail
-    jmp .record_done
-
-.emit_whole:
-    mov eax, [map_base_low]
-    mov [emit_base_low], eax
-    mov eax, [map_base_high]
-    mov [emit_base_high], eax
-    mov eax, [map_length_low]
-    mov [emit_length_low], eax
-    mov eax, [map_length_high]
-    mov [emit_length_high], eax
-    mov eax, [map_type]
-    mov [emit_type], eax
-    call .emit_map_entry
-    jc .fail
-
-.record_done:
-    add si, 24
+    jb .next
+.covered:
+    mov byte [handoff_covered], 1
+.next:
+    add si, E820_NORMALIZED_ENTRY_SIZE
     dec cx
-    jmp .next_record
-
-.finished:
+    jmp .scan_handoff
+.handoff_checked:
     cmp byte [handoff_covered], 1
     jne .fail
-    test bp, bp
-    jz .fail
-    movzx eax, bp
-    mov [BOOT_V1_BUFFER + 28], eax
 
-    ; Serialize the native BIOS/EDD device descriptor as an opaque v1 blob.
-    ; Its exact 56-byte v4 layout is validated by the kernel before ATA access.
-    mov di, BOOT_V1_BUFFER + 944
+    ; Copy the normalized records down. Forward copying is safe when the
+    ; source is the higher primary bank and the destination is lower.
+    movzx eax, word [active_map_count]
+    mov [BOOT_V1_BUFFER + 28], eax
+    mov cx, [active_map_count]
+    mov si, [active_map_ptr]
+    mov di, BOOT_V1_BUFFER + 128
+    movzx ecx, cx
+    imul ecx, 6
+    cld
+    rep movsd
+
+    ; Zero the unused mmap-to-device gap after the source map has been copied.
+    mov ax, [active_map_count]
+    imul ax, E820_NORMALIZED_ENTRY_SIZE
+    add ax, 128
+    mov di, BOOT_V1_BUFFER
+    add di, ax
+    mov cx, BOOT_V1_DEVICE_OFFSET
+    sub cx, ax
+    xor eax, eax
+    rep stosb
+
+    ; Serialize the validated BIOS EDD/ATA path as the opaque v1 v4 record.
+    mov di, BOOT_V1_BUFFER + BOOT_V1_DEVICE_OFFSET
     mov eax, 4
     stosd
     mov eax, 56
@@ -885,7 +1701,6 @@ build_boot_v1_info:
     stosd
     mov eax, [ata_pci_path]
     stosd
-    ; Version 4 adds the EDD AH=48 geometry for IDENTIFY cross-check.
     mov eax, [edd_sector_count_low]
     stosd
     mov eax, [edd_sector_count_high]
@@ -894,36 +1709,13 @@ build_boot_v1_info:
     stosd
     xor eax, eax
     stosd
+
+    mov dword [BOOT_V1_BUFFER + 0], BOOT_V1_MAGIC
     clc
     ret
 .fail:
     stc
     ret
-
-; Append one 24-byte wire memory-map record at ES:DI. BP is the bounded
-; output count; the maximum is the 32 firmware records plus two split pieces.
-.emit_map_entry:
-    cmp bp, 34
-    jae .emit_fail
-    mov eax, [emit_base_low]
-    stosd
-    mov eax, [emit_base_high]
-    stosd
-    mov eax, [emit_length_low]
-    stosd
-    mov eax, [emit_length_high]
-    stosd
-    mov eax, [emit_type]
-    stosd
-    xor eax, eax
-    stosd
-    inc bp
-    clc
-    ret
-.emit_fail:
-    stc
-    ret
-
 
 load_kernel:
     mov eax, KERNEL_SECTORS
@@ -1154,6 +1946,33 @@ emit_base_high dd 0
 emit_length_low dd 0
 emit_length_high dd 0
 emit_type dd 0
+
+; Bounded E820 canonicalizer state.
+active_map_ptr dw E820_BUFFER + 4
+active_map_count dw E820_BUFFER
+norm_boundary_count dw 0
+norm_output_count dw 0
+norm_output_ptr dw E820_NORMALIZED_BUFFER
+norm_i dw 0
+norm_j dw 0
+norm_min dw 0
+norm_add_low dd 0
+norm_add_high dd 0
+norm_cursor_low dd 0
+norm_cursor_high dd 0
+norm_next_low dd 0
+norm_next_high dd 0
+norm_length_low dd 0
+norm_length_high dd 0
+norm_type dd 0
+norm_covered db 0
+norm_all_usable db 0
+norm_forced db 0
+e820_input_token dd 0
+e820_test_mode db 0
+e820_test_terminal_mode db 0
+e820_test_records dw 0
+e820_test_calls dw 0
 
 align 4
 dap:

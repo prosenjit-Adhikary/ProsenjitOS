@@ -1571,3 +1571,28 @@ The current native BIOS producer/entry path now has the following source-level g
 - A carry-set follow-up E820 call is accepted only as terminal completion after at least one valid descriptor; first-call CF remains an error.
 
 The load-range policy remains conservative rather than fully normalized: one usable type-1 record must cover each requested interval, any reserved/error-log overlap rejects the interval, and unsorted/overlapping source maps are rejected. Adjacent usable descriptors are not merged. General reserved-wins normalization across arbitrary firmware maps remains future work. Exact-current-head Build/Boot run [46295974003](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46295974003) and Security Architecture run [46295974011](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46295974011) passed, including ISO/native BIOS QEMU and the production crash-record two-boot test. Physical firmware and media validation remain outstanding.
+
+
+### E820 normalization integration checkpoint — 2026-11-30
+
+The C reference normalizer and bounded host regression suite are staged in Draft PR #664 on top of the transactional wait/reap branch. The PMM regression suite also includes the 4096-entry maximum-map stress case. The build script runs the E820 normalizer host test before producing boot artifacts.
+
+On exact candidate head `71b492d07b604e2709565f9afb68ebba6f0d33be`, Build and boot-test run #12392 completed successfully: kernel/boot artifact build, E820 host regression, exFAT formatter, ISO QEMU, native BIOS QEMU, and production crash-record write plus two-boot recovery all passed. Security Architecture run #11881 also completed successfully. These results validate the candidate's current native BIOS path, which still rejects arbitrary unsorted/overlapping source E820 maps rather than applying the C reference normalizer to the firmware producer.
+
+The C reference normalizer is not yet wired into `boot/native_stage2.asm`. Native BIOS assembly reconciliation remains pending; do not interpret the host reference test as proof that firmware E820 maps are normalized at runtime.
+
+
+### Native BIOS reserved-wins E820 canonicalizer — validated 2026-11-30
+
+The native BIOS stage-2 now canonicalizes the bounded firmware E820 map before publishing Boot Protocol v1. It sorts unique 64-bit descriptor endpoints, emits sorted disjoint intervals, treats any overlapping non-usable/unknown/disabled/error-log descriptor as reserved, omits firmware gaps, coalesces adjacent equal types, and overlays the complete handoff allocation as reserved. The embedded `e820_normalize_selftest` runs before firmware collection; the real BIOS map is collected and normalized after the pre-load safety checks.
+
+The E820 collector preserves the input continuation token and, when 32 records have been accepted with a nonzero token, probes once into the separate 0x5400 slot. Terminal CF is accepted only after a prior record and a nonzero saved token; a successful extra response is rejected as a 33rd record without writing past the 32-entry source buffer.
+
+The maximum 65-entry mmap occupies handoff offsets [128,1688). The 56-byte v1 EDD/ATA descriptor is fixed at offset 1688, and total handoff size is 1744 bytes. The kernel parser's region validation permits this non-overlapping layout. EDD scratch is at 0x5A40; the alternate normalized bank ends at 0x5A38; the terminal probe is at 0x5400; boundary and primary-output scratch remain below the stage-2 load address 0x8000.
+
+Exact candidate head `f75580d21d9e2662664b2cc509e78a2f8cad25f9` passed Build and boot-test run #12395 and Security Architecture run #11884. The workflow passed E820 reserved-wins host regression, maximum mmap PMM regression, kernel/native boot artifact build, ISO QEMU, native BIOS QEMU, Boot Protocol v1 validation, EDD BIOS-to-ATA path and geometry cross-check, ATA PIO → MBR → ProsenjitFS persistent mount, and production crash-record write plus two-boot recovery. Conditional checks excluded by the changed-path policy remain skipped, not passed. This validation supersedes the earlier checkpoint above that described assembly integration as pending.
+
+
+### E820 terminal-probe decision self-test — 2026-11-30 follow-up
+
+Added `e820_probe_policy_selftest` to exercise the collector's full-map branch without depending on host BIOS behavior: fewer than 32 records never select the probe; 32 records with a zero continuation token finish normally; 32 records with a nonzero continuation token select the separate 0x5400 probe. The real collector calls the same `e820_should_probe_terminal` helper. Exact head `c095560ebd0f7b6816beae573084651f483138fe` passed Build/Boot #12398 and Security Architecture #11887, including ISO/native BIOS QEMU and crash-record two-boot recovery. This tests the probe decision policy; the current default QEMU firmware still does not supply an actual 32-entry map or a real 33rd response.
