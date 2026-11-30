@@ -58,7 +58,7 @@ static int syscall_iret_debug_emitted;
  * CPL3 IPC wake test. This verifies the exact frame consumed by IRETQ, not
  * merely the frame observed by the sender before the scheduler handoff. */
 void syscall_debug_iret_frame(const struct pros_interrupt_frame *frame) {
-    if (!frame || syscall_iret_debug_emitted)
+    if (!frame || frame->cs != 0x1Bu || syscall_iret_debug_emitted)
         return;
     syscall_iret_debug_emitted = 1;
     struct pros_thread *selected = thread_current();
@@ -75,7 +75,7 @@ void syscall_debug_iret_frame(const struct pros_interrupt_frame *frame) {
     syscall_serial_write(" KIND=");
     syscall_serial_hex64(selected ? selected->interrupt_frame_kind : 0u);
     syscall_serial_write("\n");
-    syscall_serial_write("ProsenjitOS: switched IRET frame: RIP=");
+    syscall_serial_write("ProsenjitOS: CPL3 receiver IRET frame: RIP=");
     syscall_serial_hex64(frame->rip);
     syscall_serial_write(" CS=");
     syscall_serial_hex64(frame->cs);
