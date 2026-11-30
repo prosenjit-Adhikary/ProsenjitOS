@@ -475,7 +475,7 @@ The Desktop Management Layer (DML) is a replaceable userspace coordinator. It ow
 - service readiness, startup/shutdown, logout and bounded restart;
 - diagnostics and recovery state.
 
-It does not own privileged display registers, raw input hardware, unrestricted package writes or kernel policy. Display/input services and device brokers retain narrow mechanism ownership. Prefer compatible mature Xorg/X11 or Wayland components and an initial XFCE integration over creating a new windowing system. Additional desktop environments are added only after a real boot-to-session path is verified.
+It does not own privileged display registers, raw input hardware, unrestricted package writes or kernel policy. Display/input services and device brokers retain narrow mechanism ownership. Prefer compatible mature Xorg/X11 or Wayland components and an initial XFCE integration over creating a new windowing system. Additional desktop environments are added only after a real boot-to-session path is verified. XFCE is the initial desktop integration candidate; KDE Plasma, GNOME and other environments remain later candidates, not current support claims.
 
 A desktop manifest declares package identity/version, entry point, required/optional services, dependency constraints, supported ABI/features, session environment, capability requests, resource expectations, health-check and shutdown hooks. Parsing is bounded and schema-strict. Dependency resolution rejects cycles, conflicts, missing capabilities and incompatible versions before changing the active session.
 
