@@ -2196,3 +2196,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Updated AGENTS.md and README.md to direct contributors to only the three core documents. Updated the Security architecture workflow to validate the consolidated Technical Specification rather than the superseded SECURITY-MALWARE.md and ROADMAP.md paths.
 - No kernel/runtime/driver/filesystem implementation was changed. No build, QEMU, hardware, parser fuzzing or runtime test was run for this documentation consolidation. Exact-head CI and local-link validation remain pending.
 - This branch is documentation/governance work only: docs/three-core-documents-20261130. Review and verify the full diff before merge. The three core documents define design and order; source/tests/current PRs remain the only implementation-status authority.
+
+
+### 2026-11-30 consolidation cleanup follow-up
+
+- Removed superseded standalone roadmap, architecture, subsystem specification, status and regression-matrix documents after their durable requirements were incorporated into the three core documents.
+- The docs directory now contains exactly three authoritative design documents plus the four existing dated implementation/debug logs: DEBUG_LOG, DESKTOP-IMPLEMENTATION-LOG, FOUNDATION-AUDIT-LOG and NATIVE-SPAWN-IMPLEMENTATION-LOG.
+- Reduced README.md to a short project entry point and updated AGENTS.md to enforce the three-document rule.
+- Updated the Security architecture workflow to validate the consolidated Technical Specification; its required security vocabulary and policy markers were checked against the branch content.
+- Historical log contents were retained. Old document paths mentioned inside historical logs are historical references only and must not be treated as current instructions or status.
