@@ -526,3 +526,20 @@ CI change selection is an optimization, never a relaxation of correctness:
 - release validation runs the full supported build/boot/media matrix, including UEFI only when a UEFI loader exists.
 
 A green architecture-marker check does not prove runtime security. A QEMU image test does not prove physical hardware. A workflow with no executed steps, skipped jobs, queued/cancelled-before-start runs or unavailable runner is NOT RUN, not PASS. Always record the exact commit and inspect job logs.
+
+
+## 28. General AI API, provider and administrative-action contract
+
+The ProsenjitOS AI API is an optional user-space service. It may use a local model, a user-managed LAN endpoint or a remote provider. The OS mediates provider authentication, network permissions, quotas, rate limits, privacy policy, data minimization, retention and audit. Applications do not receive provider API keys or long-lived credentials.
+
+Each provider adapter declares protocol/API version, authentication method, data fields sent, model/provider identity, timeout, maximum request/response size, token/resource budget, retry policy and failure behavior. Provider responses are untrusted input: validate schema, size, encoding and references before use. Provider unavailability must not block boot, core OS security, local administration or recovery.
+
+Natural-language system administration produces a structured plan, never direct shell execution. The plan identifies each operation, target resource, required capability, expected side effect, reversibility, data/network access and privilege level. Before execution:
+1. Identify the requesting user and session.
+2. Validate each action against deterministic OS policy and current capabilities.
+3. Show a preview/dry-run for sensitive or destructive operations.
+4. Obtain explicit authorization/elevation for each protected action; an AI cannot grant privilege or silently convert a Limited User into an administrator.
+5. Execute through existing package, VFS, process, device or network APIs—never through arbitrary generated kernel commands.
+6. Record bounded, privacy-safe audit events and verify the resulting state.
+
+AI-generated output is a proposal, not authority. Destructive filesystem recovery, security-policy changes, credential access and driver/device administration require dedicated narrow APIs and policy checks. AI must not access arbitrary kernel memory, modify kernel code, disable security, alter audit history or bypass capability checks. Deterministic security policy continues when AI is absent or returns malformed/conflicting output.
