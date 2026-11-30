@@ -55,6 +55,7 @@ The former standalone documents were reviewed as source material. Their durable 
 | CI-VALIDATION-POLICY.md; REGRESSION-MATRIX.md | MASTER-PLAN.md §7; TECHNICAL-SPECIFICATION.md §§15, 22, 27 |
 | PROJECT-STRUCTURE.md | TECHNICAL-SPECIFICATION.md §14; verify the live repository tree before edits |
 | ORIGINALITY.md; DESIGN_NOTES.md | ARCHITECTURE.md §1; TECHNICAL-SPECIFICATION.md §16; repository-wide rules in AGENTS.md |
+| Former README.md vision/security/AI/Office/OneDrive/release-hardening content | ARCHITECTURE.md §§1, 8, 12; TECHNICAL-SPECIFICATION.md §§8, 12, 16, 19, 23–25, 28; current README.md is entry-point only |
 | DEBUG_LOG.md; FOUNDATION-AUDIT-LOG.md; NATIVE-SPAWN-IMPLEMENTATION-LOG.md; DESKTOP-IMPLEMENTATION-LOG.md | Retained as chronological evidence/logs; not competing specifications |
 
 The consolidation is complete only if each durable requirement has exactly one normative owner among the three core documents. Other core documents link to that owner instead of duplicating a competing version.
