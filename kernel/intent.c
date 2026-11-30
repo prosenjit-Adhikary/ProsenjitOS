@@ -1,5 +1,6 @@
 #include "intent.h"
 #include "process.h"
+#include "thread.h"
 #include "health.h"
 #include "timer.h"
 #include "security_file.h"
@@ -171,31 +172,54 @@ int security_make_intent(struct pros_intent *intent,
     return 0;
 }
 
+static uint64_t security_irq_save(void) {
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+    return flags;
+}
+
+static void security_irq_restore(uint64_t flags) {
+    if (flags & (1ull << 9))
+        __asm__ volatile ("sti" ::: "memory");
+}
+
 int security_quarantine(struct pros_process *process) {
     if (!process ||
         (process_state(process) != PROS_PROCESS_READY &&
          process_state(process) != PROS_PROCESS_RUNNING &&
          process_state(process) != PROS_PROCESS_BLOCKED))
         return -1;
-    /* Repeated quarantine must be idempotent and preserve the original
-     * pre-quarantine state metadata. */
-    if (process->quarantined)
+
+    uint64_t irq_flags = security_irq_save();
+    /* Repeated quarantine is idempotent and preserves the original snapshot. */
+    if (process->quarantined) {
+        security_irq_restore(irq_flags);
         return 0;
+    }
+
+    uint32_t previous_state = process_state(process);
     /*
-     * Preserve the pre-quarantine schedulable state. A process that was
-     * already BLOCKED for an unrelated reason must remain BLOCKED when its
-     * security quarantine is cleared.
+     * Snapshot/unlink every process-owned runnable thread before publishing
+     * the process quarantine flag. Interrupts remain disabled across both
+     * transitions so the local scheduler cannot requeue a thread in between.
      */
-    if (process_state(process) == PROS_PROCESS_RUNNING ||
-        process_state(process) == PROS_PROCESS_READY)
-        process->quarantine_previous_state = (uint8_t)process_state(process) + 1u;
+    if (thread_quarantine_process(process) != 0) {
+        security_irq_restore(irq_flags);
+        return -2;
+    }
+
+    if (previous_state == PROS_PROCESS_RUNNING ||
+        previous_state == PROS_PROCESS_READY)
+        process->quarantine_previous_state = (uint8_t)previous_state + 1u;
     else
         process->quarantine_previous_state = 0u;
 
-    process->quarantined = 1;
-    if (process_state(process) == PROS_PROCESS_RUNNING ||
-        process_state(process) == PROS_PROCESS_READY)
+    process->quarantined = 1u;
+    if (previous_state == PROS_PROCESS_RUNNING ||
+        previous_state == PROS_PROCESS_READY)
         process->state = PROS_PROCESS_BLOCKED;
+
+    security_irq_restore(irq_flags);
     return 0;
 }
 
@@ -205,18 +229,32 @@ int security_clear_quarantine(struct pros_process *process) {
          process_state(process) != PROS_PROCESS_RUNNING &&
          process_state(process) != PROS_PROCESS_BLOCKED))
         return -1;
-    if (!process->quarantined)
-        return -1;
 
-    process->quarantined = 0;
-    if (process_state(process) == PROS_PROCESS_BLOCKED) {
-        uint8_t previous_state = process->quarantine_previous_state;
-        process->quarantine_previous_state = 0u;
-        if (previous_state != 0u)
-            process->state = (uint32_t)previous_state - 1u;
-    } else {
-        process->quarantine_previous_state = 0u;
+    uint64_t irq_flags = security_irq_save();
+    if (!process->quarantined) {
+        security_irq_restore(irq_flags);
+        return -1;
     }
+
+    uint8_t previous_state = process->quarantine_previous_state;
+    process->quarantined = 0u;
+    if (previous_state != 0u)
+        process->state = (uint32_t)previous_state - 1u;
+
+    /*
+     * Restore the process state first so thread_enqueue()/thread_wake() see
+     * the process as eligible. The helper preflights queue ownership and
+     * rolls back its own publications if any enqueue fails.
+     */
+    if (thread_unquarantine_process(process) != 0) {
+        process->quarantined = 1u;
+        process->state = PROS_PROCESS_BLOCKED;
+        security_irq_restore(irq_flags);
+        return -2;
+    }
+
+    process->quarantine_previous_state = 0u;
+    security_irq_restore(irq_flags);
     return 0;
 }
 
