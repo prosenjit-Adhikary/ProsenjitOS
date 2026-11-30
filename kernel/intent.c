@@ -185,20 +185,29 @@ static void security_irq_restore(uint64_t flags) {
 }
 
 int security_quarantine(struct pros_process *process) {
-    if (!process ||
-        (process_state(process) != PROS_PROCESS_READY &&
-         process_state(process) != PROS_PROCESS_RUNNING &&
-         process_state(process) != PROS_PROCESS_BLOCKED))
+    if (!process)
         return -1;
 
     uint64_t irq_flags = security_irq_save();
+    /*
+     * Revalidate only after disabling local interrupts. Otherwise a timer
+     * preemption could let process_exit() publish ZOMBIE between the first
+     * state check and this transition, after which quarantine could mark an
+     * already-exited process as quarantined.
+     */
+    uint32_t previous_state = process_state(process);
+    if (previous_state != PROS_PROCESS_READY &&
+        previous_state != PROS_PROCESS_RUNNING &&
+        previous_state != PROS_PROCESS_BLOCKED) {
+        security_irq_restore(irq_flags);
+        return -1;
+    }
+
     /* Repeated quarantine is idempotent and preserves the original snapshot. */
     if (process->quarantined) {
         security_irq_restore(irq_flags);
         return 0;
     }
-
-    uint32_t previous_state = process_state(process);
     /*
      * Snapshot/unlink every process-owned runnable thread before publishing
      * the process quarantine flag. Interrupts remain disabled across both
