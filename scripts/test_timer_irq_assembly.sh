@@ -631,3 +631,24 @@ grep -Fq 'pros_panic_handoff_production_probe(&frame)' "$ROOT/kernel/panic_hando
     exit 1
 }
 echo "ProsenjitOS: production panic-stack handoff and assembly nested-owner invariants passed"
+
+
+# Keep the cooperative context-switch assembly ABI synchronized with C.
+CONTEXT_ASM="$ROOT/kernel/context_switch.asm"
+grep -Fq 'mov [rdi + 88], rsp' "$CONTEXT_ASM" || {
+    echo "context switch does not save RSP at pros_thread.context.rsp offset 88" >&2
+    exit 1
+}
+grep -Fq 'mov rsp, [rsi + 88]' "$CONTEXT_ASM" || {
+    echo "context switch does not restore RSP from pros_thread.context.rsp offset 88" >&2
+    exit 1
+}
+if grep -Eq 'mov \\[rdi \\+ 80\\], rsp|mov rsp, \\[rsi \\+ 80\\]' "$CONTEXT_ASM"; then
+    echo "context switch still uses the context.rbp offset for RSP" >&2
+    exit 1
+fi
+grep -Fq 'offsetof(struct pros_thread, context.rsp) == 88' "$HEADER" || {
+    echo "missing compile-time cooperative context RSP ABI guard" >&2
+    exit 1
+}
+echo "ProsenjitOS: cooperative context-switch RSP ABI invariants passed"
