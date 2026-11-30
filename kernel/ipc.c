@@ -2,6 +2,68 @@
 #include "thread.h"
 
 /*
+ * Try waiters in registration order, but do not let one currently ineligible
+ * waiter (for example, a quarantined process or a not-yet-published syscall
+ * frame) prevent a later eligible receiver from consuming an available
+ * message. Failed waiters stay registered for a future wake attempt.
+ */
+typedef int (*ipc_wake_callback)(struct pros_thread *thread);
+
+static int ipc_wake_one_locked(struct pros_ipc_channel *channel,
+                               ipc_wake_callback wake) {
+    if (!channel || !wake) return PROSENJIT_IPC_EINVAL;
+    for (uint32_t i = 0; i < channel->waiter_count; ++i) {
+        struct pros_thread *thread = channel->waiters[i];
+        if (!thread || wake(thread) != 0)
+            continue;
+
+        for (uint32_t j = i + 1u; j < channel->waiter_count; ++j)
+            channel->waiters[j - 1u] = channel->waiters[j];
+        --channel->waiter_count;
+        channel->waiters[channel->waiter_count] = 0;
+        return PROSENJIT_IPC_OK;
+    }
+    return PROSENJIT_IPC_EINVAL;
+}
+
+/* Deterministic selection test: waiter 1 is ineligible; waiter 2 can wake. */
+static int ipc_selftest_wake(struct pros_thread *thread) {
+    return thread && thread->tid == 2u ? 0 : -1;
+}
+
+int ipc_waiter_selection_selftest(void) {
+    struct pros_ipc_channel channel = {0};
+    struct pros_thread quarantined = {0};
+    struct pros_thread eligible = {0};
+    struct pros_thread later = {0};
+    quarantined.tid = 1u;
+    eligible.tid = 2u;
+    later.tid = 3u;
+    channel.waiters[0] = &quarantined;
+    channel.waiters[1] = &eligible;
+    channel.waiters[2] = &later;
+    channel.waiter_count = 3u;
+
+    if (ipc_wake_one_locked(&channel, ipc_selftest_wake) != PROSENJIT_IPC_OK ||
+        channel.waiter_count != 2u ||
+        channel.waiters[0] != &quarantined ||
+        channel.waiters[1] != &later ||
+        channel.waiters[2] != 0)
+        return -1;
+
+    /* If no waiter is eligible, retain the complete ordered waiter list. */
+    channel.waiter_count = 2u;
+    channel.waiters[0] = &quarantined;
+    channel.waiters[1] = &later;
+    if (ipc_wake_one_locked(&channel, ipc_selftest_wake) != PROSENJIT_IPC_EINVAL ||
+        channel.waiter_count != 2u ||
+        channel.waiters[0] != &quarantined ||
+        channel.waiters[1] != &later)
+        return -2;
+    return PROSENJIT_IPC_OK;
+}
+
+/*
  * Prevent the local timer interrupt from scheduling another thread while
  * this CPU owns the channel lock.  The atomic flag still serializes access
  * between CPUs; restoring only IF preserves callers that entered with IRQs
@@ -71,15 +133,8 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
      * removing a receiver waiter are one atomic state transition.  The
      * wake path does not touch IPC state, so it is safe to run here.
      */
-    if (channel->waiter_count != 0) {
-        struct pros_thread *thread = channel->waiters[0];
-        if (thread_wake(thread) == 0) {
-            for (uint32_t i = 1; i < channel->waiter_count; ++i)
-                channel->waiters[i - 1] = channel->waiters[i];
-            --channel->waiter_count;
-            channel->waiters[channel->waiter_count] = 0;
-        }
-    }
+    if (channel->waiter_count != 0)
+        (void)ipc_wake_one_locked(channel, thread_wake);
     ipc_unlock(channel, irq_flags);
     return PROSENJIT_IPC_OK;
 }
@@ -185,14 +240,7 @@ int ipc_channel_wake_one(struct pros_ipc_channel *channel) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EEMPTY;
     }
-    struct pros_thread *thread = channel->waiters[0];
-    int rc = thread_wake(thread);
-    if (rc == 0) {
-        for (uint32_t i = 1; i < channel->waiter_count; ++i)
-            channel->waiters[i - 1] = channel->waiters[i];
-        --channel->waiter_count;
-        channel->waiters[channel->waiter_count] = 0;
-    }
+    int rc = ipc_wake_one_locked(channel, thread_wake);
     ipc_unlock(channel, irq_flags);
-    return rc == 0 ? PROSENJIT_IPC_OK : PROSENJIT_IPC_EINVAL;
+    return rc;
 }
