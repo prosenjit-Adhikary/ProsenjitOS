@@ -1649,6 +1649,19 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     serial_write("ProsenjitOS: driver bundle admission/cleanup self-test passed\n");
 
+    /*
+     * Both self-tests deliberately populate the compatibility and bundle
+     * registries with synthetic packages. Reinitialize the production
+     * registries after successful tests so no fixture can participate in
+     * real driver selection during the remainder of boot.
+     */
+    if (pros_driver_compat_init() != PROS_DRIVER_OK ||
+        pros_driver_bundle_init() != PROS_DRIVER_OK) {
+        serial_write("ProsenjitOS: ERROR driver registry reset after self-tests failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: driver compatibility/bundle registries reset after self-tests\n");
+
     /* Driver-model foundation: discovery, matching, controlled binding and
      * lifecycle are verified independently before real bus drivers consume it. */
     if (pros_driver_manager_init() != PROS_DRIVER_OK) {
