@@ -1,0 +1,256 @@
+# ProsenjitOS — Master Plan
+
+**Authority:** The only implementation roadmap for ProsenjitOS.  
+**Companions:** [ARCHITECTURE.md](ARCHITECTURE.md) defines topology and ownership; [TECHNICAL-SPECIFICATION.md](TECHNICAL-SPECIFICATION.md) defines normative contracts and tests.  
+**Status:** Target plan. Every implementation claim requires current source and exact-commit evidence.  
+**Conflict rule:** If a PR, issue, README checkbox, old roadmap or historical log conflicts with these three documents, stop and reconcile it here before implementation. Do not create another roadmap.
+
+## 1. Mission and completion definition
+
+ProsenjitOS is one independent native operating system with one kernel authority and one native hardware/security foundation. The target is to run:
+1. Native ProsenjitOS applications through the native ABI.
+2. A declared, tested subset of Linux ELF applications through a Linux/POSIX compatibility runtime.
+3. A declared, tested subset of Windows PE32/PE32+ applications through a ProsenjitOS-owned Windows user-mode runtime.
+
+All paths use the same OS installation, desktop/session, native services and hardware authority. No Windows/Linux kernel, second OS installation, full VM as the normal application path, or Wine runtime dependency is part of the target.
+
+Completion does not mean every checkbox is ticked. It means every release-critical subsystem has stable contracts, implementation, security boundary, failure/recovery behavior, integration tests, reproducible build and release evidence; unsupported features are explicitly classified. Universal application or hardware compatibility is not a realistic completion criterion.
+
+### Product invariants
+
+- One ProsenjitOS OS/kernel authority; no second guest OS kernel.
+- Native applications never pass through guest compatibility shims.
+- Linux and Windows ABIs remain separate from each other and from the native ABI.
+- Native ProsenjitFS is the native kernel-core filesystem; other formats are providers behind VFS.
+- Native drivers are preferred. Foreign drivers are isolated and brokered; never load arbitrary .sys/.ko as native kernel modules.
+- Kernel authority, capabilities, memory protection, device access and security policy cannot be bypassed by compatibility runtimes or AI.
+- Complex services move to user space incrementally, only after ABI, lifecycle, isolation and recovery gates pass.
+- No silent success stubs, silent backend fallback, guessed filesystem mounts or unverified claims.
+
+## 2. Three-document rule
+
+| File | Owns | Does not own |
+|---|---|---|
+| docs/MASTER-PLAN.md | Phase order, dependencies, priorities, milestones, gates, release strategy and handoff | Low-level field layouts or historical event logs |
+| docs/ARCHITECTURE.md | Whole-OS topology, component ownership, trust boundaries and data/control flows | Competing phase sequence or volatile implementation status |
+| docs/TECHNICAL-SPECIFICATION.md | ABI/API contracts, data formats, lifecycle, errors, security invariants and tests | Independent project roadmap or unsupported completion claims |
+
+AGENTS.md remains repository operating instructions. README.md is the entry point. docs/DEBUG_LOG.md and existing dated implementation/audit logs remain historical evidence, not planning authorities. Do not create additional subsystem plan/status documents. Add durable requirements to one of the three core documents; add dated evidence to logs.
+
+## 3. How to select the next task
+
+At every work session:
+1. Read AGENTS.md and all three core documents.
+2. Read the latest relevant log entry; inspect current default-branch source, headers, callers, tests, build rules and workflows.
+3. Inspect open PRs/issues and recent commits for overlap, dependencies and stale branches.
+4. Identify the earliest unmet dependency gate—not the easiest task or newest feature.
+5. Produce a source-backed gap table: source/symbol, current behavior, missing behavior, security/lifetime risk, tests, exact commit and workflow evidence.
+6. Work on one coherent dependent milestone/PR. Independent research/specification may proceed in parallel only if it does not assume an unfinished interface.
+7. Run relevant exact-head checks and inspect logs. Update core documents only for durable design changes and append factual evidence to DEBUG_LOG.md.
+8. Never claim completion because a design exists, a parser accepts one sample, a PR is open/approved, or an older commit had green CI.
+
+**Dependency rule:** A later phase cannot begin implementation until prerequisite exit gates pass. A failed gate stops dependent work. Fix it first; do not work around it with stubs, duplicate subsystems or security bypasses.
+
+## 4. Canonical implementation sequence — Phase 0 to Phase 10
+
+This is the authoritative sequence. It supersedes older broad roadmap numbering and desktop/compatibility sub-roadmaps. Work may be split into smaller PRs, but dependency order cannot change without reviewed owner approval.
+
+### Phase 0 — Specification, source baseline and engineering contracts
+
+**Goal:** establish the real baseline and freeze interfaces before dependent implementation.
+
+- Audit source, tests, build, workflows, open PRs and existing implementations.
+- Reconcile boot, memory, process/thread, scheduler, object/capability, syscall/usercopy, IPC, VFS/ProsenjitFS, device broker, security and desktop boundaries.
+- Define versioning, ownership, permissions, errors, resource limits, timeout/cancel, teardown, rollback and test identifiers.
+- Classify items as Implemented, Implemented-not-fully-verified, Partial, Planned, Deferred or Unsupported with source/test evidence.
+- Maintain one compatibility matrix using Supported, Partial, Experimental and Unsupported tiers.
+
+**Exit gate:** approved three-document architecture/specification; source-backed gap inventory; no conflicting implementation order; critical interfaces have owners and measurable tests. Documentation approval is not code completion.
+
+### Phase 1 — Native microkernel core, process execution and security foundation
+
+**Goal:** make the native OS foundation trustworthy enough to host isolated services and later compatibility runtimes.
+
+Order:
+1. Re-audit boot protocol and native BIOS/GRUB paths; preserve working boot paths. Complete normalized handoff and producer validation. UEFI is a separate future producer.
+2. Stabilize PMM/VMM/address-space invariants, user/kernel boundaries, W^X/NX, ownership, mapping rollback, TLB invalidation and resource limits.
+3. Stabilize interrupt/exception entry, context-frame ABI, TSS RSP0/IST ownership and scheduler handoff.
+4. Complete transactional native process launch: non-runnable construction, executable admission, ELF load, user stack, initial CPL3 frame, initial thread, capabilities/policy, final publication and reverse-order rollback.
+5. Complete process/thread exit, wait/reap preflight, exactly-once cleanup, references, stack ownership and retryable teardown.
+6. Verify capability/object enforcement, usercopy fault recovery, syscall ABI and deterministic errors.
+7. Resolve the driver/device trust boundary required by the kernel foundation. No dependent user-mode service migration until device authority and cleanup are safe.
+8. Keep single-CPU status explicit until scheduler, run queue, locks, usercopy fault state, TLB and object lifetimes are proven SMP-safe.
+
+**Exit gate:** real scheduler-created CPL3 process launch and return; malformed ELF/admission/argument rejection; failure injection at allocation/mapping/publication boundaries; no partial process publication or leaks; wait/reap failures leave resources retryable; capability-denial and cross-process isolation tests; ISO and native BIOS QEMU regression; required exact-head Build/boot and Security workflows pass.
+
+### Phase 2 — Native object lifecycle and guest HANDLE/FD foundations
+
+**Goal:** stable typed objects before guest runtimes depend on them.
+
+- Typed native object references with generation/stale-reference protection, reference-counted lifetime and access checks.
+- Separate per-process Windows HANDLE table and Linux FD/file-description table; never alias guest values to native pointers or each other.
+- Define duplicate/close/inherit/close-on-exec/wait/cancel, object-type checks, access masks, exhaustion and process teardown.
+- Define synchronization objects and wait semantics only for named runtime targets.
+
+**Exit gate:** lifecycle, stale ID, type confusion, rights escalation, cross-process, exhaustion, duplicate-close and teardown tests; native process regression remains green.
+
+### Phase 3 — Native VFS namespaces, IPC and shared-memory adapters
+
+**Goal:** safe common resource services while preserving guest namespace semantics.
+
+- Native VFS authorization and mount lifecycle remain authoritative.
+- Separate Linux POSIX path/mount namespace and Windows UTF-16 drive/device/path namespace, case rules, sharing, reparse/link behavior and error adapters.
+- Versioned IPC contracts, endpoint identity, capability transfer/attenuation, bounded copy transport and deterministic timeout/cancel/death cleanup.
+- Shared-memory/page mapping only after ownership, permissions, synchronization, revocation and teardown are complete; copy IPC is baseline.
+- Explicitly decide provider isolation model; a provider registry does not imply user-space isolation.
+
+**Exit gate:** path traversal and namespace isolation; cross-process capability/IPC; oversized/malformed messages; peer death, timeout, cancellation, revocation and queue exhaustion; mount/provider lifecycle and stale-handle tests.
+
+### Phase 4 — Linux/POSIX application compatibility
+
+**Goal:** run a small named Linux application subset on the native kernel.
+
+- Separate Linux ELF startup from native ELF startup.
+- Define guest register/stack/TLS/auxv and architecture contract.
+- Implement versioned Linux syscall translation and FD semantics; never dispatch guest syscall numbers directly to native syscall IDs.
+- Add required libc-facing behavior incrementally: errno, signals, threads, futex/synchronization, clone/process, poll/epoll, mmap, pipes/sockets and filesystem behavior.
+- Preserve Linux memory ordering, atomic, signal-frame, process and error semantics.
+- CPU architecture support is independent from ELF/API support. Same-ISA first; cross-ISA DBT is optional and separately gated.
+
+**Exit gate:** named real Linux binaries/versions pass positive, negative, boundary, permission, lifecycle and regression tests; unsupported calls fail deterministically; no POSIX-subset-to-full-Linux claim.
+
+### Phase 5 — Windows PE loader and DLL/API-set resolver
+
+**Goal:** safely load declared Windows executable formats before broad API work.
+
+- User-space PE32/PE32+ parser/loader with machine/bitness/feature validation, DOS/PE headers, sections, relocations, imports, exports, TLS, exception/unwind metadata and strict bounds.
+- Deterministic sandboxed DLL search; API-set contracts; forwarded/delay imports; app-private dependencies; module reference lifetime.
+- Windows startup state and process-image rollback.
+- Do not confuse kernel-side PE inspection or NT driver metadata with a runnable user-space PE loader.
+
+**Exit gate:** fuzzed malformed-image parser; valid image mapping and permission tests; relocations/import resolution; DLL lifetime; rollback; minimal controlled Windows console image. Parser-only success is not execution compatibility.
+
+### Phase 6 — Windows Win32/NT user runtime and system semantics
+
+**Goal:** support a declared Windows user-mode API subset.
+
+- Separate Win32 and NT status/error semantics, HANDLE object model, UTF-16 path and namespace, Registry Engine, process/thread/synchronization, TLS, PEB/TEB, async I/O and cancellation.
+- Implement SEH/exception records/context and x64 unwind behavior only for tested subsets.
+- Classify API behavior as equivalent native operation, native service, composite implementation or unsupported.
+- Keep Windows app compatibility in user space; kernel changes only for verified missing primitives.
+- Registry is a distinct virtual hive/key/value service, not a folder alias.
+
+**Exit gate:** named API/application conformance, malformed structures, access denial, handle lifetime, async cancellation, process/thread cleanup, SEH/unwind failures and deterministic unsupported errors.
+
+### Phase 7 — Graphics, audio, networking, input and desktop integration
+
+**Goal:** supported guest applications appear as normal applications on the one ProsenjitOS desktop.
+
+- Keep native display/window service authoritative; use supported display stack rather than inventing a second desktop.
+- Define native graphics backend and guest API frontends; Vulkan, OpenGL and Direct3D are separate contracts.
+- Optional Direct3D-to-Vulkan translation (DXVK/vkd3d-style) requires license/provenance/security/portability review; references are not automatic runtime dependencies.
+- Define GPU resource ownership, command validation, fences/synchronization, shader cache, presentation, device loss/reset, memory budgets and software fallback.
+- Audio adapters define endpoints, formats, buffering, latency, clocks, callbacks/events, hotplug and permissions.
+- Input/HID/controller, keyboard layout, pointer, focus, clipboard and window-message translation.
+- Multimedia codecs/container support require format/profile, sandbox, licensing/provenance and hardware-acceleration evidence.
+- Networking uses native services with guest-specific socket semantics and application policy.
+
+**Exit gate:** named application rendering/audio/input/network tests; resource isolation, permissions, device loss/reset, process crash and fallback behavior; one desktop/session; exact GPU/backend/API support tiers. Window creation alone is not graphics compatibility.
+
+### Phase 8 — Package, dependency, installer and application management
+
+**Goal:** safe transactional application lifecycle.
+
+- Native and guest package manifests, identity, provenance, signature/hash, architecture, version and dependency metadata.
+- Per-app profile, private libraries, controlled search paths, Registry/config/data view and capabilities.
+- Transactional install/update/uninstall, journal/recovery/rollback and interrupted-operation handling.
+- EXE/MSI detection/parsing does not authorize arbitrary installer code. Custom actions remain untrusted and sandboxed; elevation is explicit.
+- Application manager/launcher integrates with the same desktop.
+
+**Exit gate:** trusted/rejected package paths, dependency resolution, interrupted transaction recovery, rollback, launch, update, uninstall, privilege and per-app isolation tests.
+
+### Phase 9 — Isolated user-mode driver/device framework
+
+**Goal:** extend device support without expanding kernel trust unnecessarily.
+
+- Native drivers remain preferred; restricted user-mode driver hosts have private address spaces and capability-scoped device access.
+- Device broker owns device identity, resource grants, DMA/IOMMU or safe bounce-buffer policy, IRQ/MMIO/port-I/O, watchdog, reset and quiescence.
+- Define request lifecycle, cancellation, timeout, outstanding I/O cleanup, bounded restart and crash-loop quarantine.
+- Start with suitable classes and exact declared framework subsets; no generic foreign-driver claim.
+
+**Exit gate:** driver crash/hang/malformed request, capability revocation, DMA cleanup, IRQ unregister, in-flight I/O cancellation, reset and device-quiescence tests. Physical claims require physical hardware evidence.
+
+### Phase 10 — Restricted WDM/KMDF and other foreign kernel-driver research
+
+**Goal:** optional, narrowly scoped research after native and user-mode driver stacks are stable.
+
+- Select one exact framework/version and device class.
+- Specify exact binary ABI, structures, calling convention, IRP/IO_STACK_LOCATION, pending/completion/cancel, MDLs, IRQL, PnP/power, DMA, interrupts, trust and rollback.
+- Keep compatibility host isolated and brokered. Never load arbitrary .sys/.ko into native kernel.
+
+**Exit gate:** framework-specific conformance, threat-model, privilege, device and recovery tests. This phase is not required for broad application compatibility; unsupported drivers remain Unsupported.
+
+## 5. Cross-cutting requirements
+
+### Seven mandatory contracts
+
+1. ABI/syscall: versioned Native/Linux/Windows contracts; validate numbers, widths, pointers, lengths, structure sizes, strings, errors and calling conventions.
+2. IPC/shared services: endpoint identity, capabilities, bounds, ownership, synchronization, timeout/cancel, backpressure, peer death, restart and cleanup.
+3. Filesystem/namespaces: separate guest namespace semantics; mount/path traversal/reparse/symlink/case/Unicode/permission policy.
+4. Driver isolation: IOMMU or safe bounce buffers, DMA lifetime, IRQ/MMIO ownership, watchdog, reset, cancellation, quiescence and teardown.
+5. Compatibility matrix: Supported / Partial / Experimental / Unsupported per exact binary/API/architecture/backend/version.
+6. Package/dependency/rollback: provenance, signatures/hashes, dependency graph, transaction, recovery and rollback.
+7. Determinism/telemetry: stable test IDs, exact commit/environment, bounded privacy-safe diagnostics and reproducible failure traces.
+
+### Five non-negotiable rules
+
+- Version stable ABIs and test backward-compatible client/service pairs.
+- Fail closed on malformed, unsupported, unauthenticated, ambiguous or over-budget requests.
+- No silent fallback; expose selected backend and degraded behavior.
+- Restart services only after authority/resources are revoked and safely quiesced; bound retries and quarantine crash loops.
+- Every regression records fixture, expected/actual result, test ID, exact commit, environment and failure trace.
+
+## 6. Compatibility support tiers
+
+- **Supported:** exact declared row passes positive, negative, boundary, permission, lifecycle, security and regression tests on recorded environment.
+- **Partial:** useful bounded subset works; missing behavior and deterministic failure modes are listed.
+- **Experimental:** incomplete, unstable, opt-in or development-only; not production-ready.
+- **Unsupported:** not implemented or intentionally denied; deterministic error, no success stub.
+
+A tier never propagates automatically to another app version, CPU architecture, GPU, driver, API level or codec.
+
+## 7. Global engineering gates
+
+Every implementation PR must:
+- State earliest unmet phase and exact acceptance criterion.
+- Show source-backed current behavior and gap.
+- Reuse existing implementation; do not duplicate kernel, FS, USB, scheduler or broker subsystems.
+- Add success, malformed, boundary, permission-denial, resource-exhaustion, timeout/cancel, rollback and teardown tests as applicable.
+- Build on exact candidate SHA and run relevant exact-head workflows.
+- Inspect workflow job logs; skipped, queued, cancelled-before-steps or offline-runner results are not passes.
+- Record QEMU evidence where applicable and physical hardware evidence separately.
+- Update the three core documents only for durable design changes; update dated logs for implementation evidence.
+- Do not merge until review, branch protection and required exact-head checks are satisfied.
+
+## 8. Current checkpoint and handoff — 2026-11-30
+
+This is a handoff snapshot, not a live GitHub status query. Revalidate every PR, commit and workflow before acting.
+
+Known integration checkpoint:
+- PR #642: approval pending; protected-main review requirement must not be bypassed.
+- PR #648: source fix committed; CI pending.
+- PR #651: open and overlaps #642; reconcile before parallel merge.
+- PR #653: conflict/non-mergeable; do not force merge.
+- PRs #658–#662: open dependency chain; preserve ordering.
+- PR #652: documentation update reported CI passed; re-check exact current head if relied upon.
+- Driver compatibility trust self-test previously failed with rc = 0xFFFFFFFFFFFFFBAC. The reported discrepancy was a comment claiming registry dependency trust enforcement while pros_driver_compat_match() did not actually enforce it. Reinspect current main/PR source before changing anything.
+- ProsenjitFS format/mount/allocation/journal/recovery self-test was previously reported passed. Do not reimplement or duplicate completed filesystem work; verify current exact source and gates.
+
+**Immediate policy:** Phase 1 foundation and driver-trust blocker take precedence. Do not begin application-runtime work while prerequisite trust/lifecycle failure remains unresolved. Refresh main, PR diffs and exact-head workflows, then work the earliest unmet gate only.
+
+## 9. Completion and maintenance
+
+When release-critical gates are met, freeze the tested support matrix and release artifacts, publish unsupported cases, verify recovery/update paths and retain reproducible build/test evidence. Architecture perfection is not a static promise: every new feature must pass the same review, security, compatibility and regression discipline.
+
+**Session handoff prompt:**  
+Continue ProsenjitOS strictly from the current default branch. Read AGENTS.md and the three core documents. Revalidate open PRs, source and exact-head workflows. Identify the earliest unmet phase/gate. Do not duplicate completed work, skip dependencies, bypass branch protection, or implement later phases over an unstable foundation. Make one coherent change, test it on the exact commit, update only the core documents and dated logs, and report exact evidence and remaining blockers.
