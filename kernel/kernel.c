@@ -2298,6 +2298,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR final user process/address-space switch failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    /* Keep the queued worker from being timer-selected before its test entry
+     * and channel/receiver references are fully published. enter_user_mode()
+     * preserves the deliberate IF=0 user-mode preemption gate. */
+    __asm__ volatile ("cli" ::: "memory");
     /*
      * Reuse the existing scheduler worker only after all synthetic scheduler
      * regressions have completed. It is READY and queued behind init_thread;
