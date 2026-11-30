@@ -36,10 +36,12 @@ thread_context_switch:
 extern thread_bootstrap
 thread_start_trampoline:
     ; r12 is intentionally reserved as the bootstrap thread pointer.
+    ; A first-run IRET frame is a control-transfer frame, not the thread's
+    ; long-lived C stack. Rebase RSP from the owning thread's allocated stack
+    ; so bootstrap never depends on the post-IRET stack cursor.
     mov rdi, r12
-    ; First-run IRET and cooperative RET entries have different incoming
-    ; alignment. Align the outgoing CALL so thread_bootstrap sees SysV ABI
-    ; entry alignment (RSP % 16 == 8) on either path.
+    mov rsp, [r12 + 336]       ; pros_thread.kernel_stack_base
+    add rsp, [r12 + 344]      ; pros_thread.kernel_stack_size
     and rsp, -16
     call thread_bootstrap
     ud2
