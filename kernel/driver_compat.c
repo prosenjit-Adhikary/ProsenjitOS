@@ -1112,7 +1112,7 @@ int pros_driver_compat_selftest(void)
         return -(int)__LINE__;
     if (pkg.model_sections[0][0] == 0 || pkg.model_sections[1][0] == 0)
         return -(int)__LINE__;
-    if (pkg.model_id_counts[0] != 3u || pkg.model_id_counts[1] != 0u ||
+    if (pkg.model_id_counts[0] != 4u || pkg.model_id_counts[1] != 0u ||
         pkg.model_id_counts[2] != 1u)
         return -(int)__LINE__;
     if (!pkg.subsys_valid || pkg.subsys_id != 0x11223344u)
