@@ -214,20 +214,20 @@ int pros_driver_bundle_admit_package(
 
     rc = pros_driver_compat_hash_content(package_id, content, content_length);
     if (rc != PROS_DRIVER_OK) {
-        (void)pros_driver_compat_unregister_package(package_id);
-        return rc;
+        int cleanup_rc = rollback_and_unregister_package(package_id);
+        return cleanup_rc != PROS_DRIVER_OK ? cleanup_rc : rc;
     }
 
     rc = pros_driver_compat_bind_admission(package_id, admission);
     if (rc != PROS_DRIVER_OK) {
-        (void)pros_driver_compat_unregister_package(package_id);
-        return rc;
+        int cleanup_rc = rollback_and_unregister_package(package_id);
+        return cleanup_rc != PROS_DRIVER_OK ? cleanup_rc : rc;
     }
 
     rc = pros_driver_compat_begin(package_id);
     if (rc != PROS_DRIVER_OK) {
-        (void)pros_driver_compat_unregister_package(package_id);
-        return rc;
+        int cleanup_rc = rollback_and_unregister_package(package_id);
+        return cleanup_rc != PROS_DRIVER_OK ? cleanup_rc : rc;
     }
 
     rc = pros_driver_compat_verify(package_id);
@@ -240,19 +240,18 @@ int pros_driver_bundle_admit_package(
 
     {
         struct pros_compat_package package;
-        if (pros_driver_compat_get_package(package_id, &package) != PROS_DRIVER_OK ||
-            !package.content_sha256_valid) {
-            (void)pros_driver_compat_rollback(package_id);
-            (void)pros_driver_compat_unregister_package(package_id);
-            return PROS_DRIVER_EIO;
+        rc = pros_driver_compat_get_package(package_id, &package);
+        if (rc != PROS_DRIVER_OK || !package.content_sha256_valid) {
+            int failure_rc = rc != PROS_DRIVER_OK ? rc : PROS_DRIVER_EIO;
+            int cleanup_rc = rollback_and_unregister_package(package_id);
+            return cleanup_rc != PROS_DRIVER_OK ? cleanup_rc : failure_rc;
         }
         rc = pros_driver_bundle_add(
             package_id, source, major, minor, patch, package.content_sha256);
     }
     if (rc != PROS_DRIVER_OK) {
-        (void)pros_driver_compat_rollback(package_id);
-        (void)pros_driver_compat_unregister_package(package_id);
-        return rc;
+        int cleanup_rc = rollback_and_unregister_package(package_id);
+        return cleanup_rc != PROS_DRIVER_OK ? cleanup_rc : rc;
     }
 
     *package_id_out = package_id;
