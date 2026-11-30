@@ -43,7 +43,7 @@ make security-service-test
 make clean
 ```
 
-The build/boot and Security architecture workflows are separate checks. A host unit test is not a boot test; a QEMU result is not physical-hardware certification. See the Master Plan and Technical Specification for exact verification rules.
+The build/boot and Security architecture workflows are separate checks. A host unit test is not a boot test; a QEMU result is not physical-hardware certification. See the Master Plan and Technical Specification for exact verification rules. Build/Boot and Security workflows run only on the configured self-hosted Linux x64 runner. If it is offline, checks remain queued/not run; there is no GitHub-hosted fallback.
 
 ## Repository boundaries
 
@@ -55,3 +55,7 @@ The build/boot and Security architecture workflows are separate checks. A host u
 - `docs/` — exactly three authoritative design documents plus dated logs.
 
 See [AGENTS.md](AGENTS.md) for repository contribution and implementation discipline.
+
+## License
+
+MIT
