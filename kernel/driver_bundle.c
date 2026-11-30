@@ -404,6 +404,7 @@ int pros_driver_bundle_selftest(void) {
         struct pros_compat_package package;
         struct pros_driver_bundle_entry imported;
         uint32_t imported_id = 0;
+        uint32_t expected_reclaimed_id = 0u;
 
         input.data = import_bytes;
         input.length = sizeof(import_bytes) - 1u;
@@ -594,6 +595,7 @@ int pros_driver_bundle_selftest(void) {
                         selected_v4 != package_v3_id ||
                         score_v4 < 100)
                         return -16;
+                    expected_reclaimed_id = package_v4_id + 1u;
                 }
             }
         }
@@ -643,7 +645,7 @@ int pros_driver_bundle_selftest(void) {
                     PROS_COMPAT_PACKAGE_INF, PROS_COMPAT_MODEL_WDM,
                     "offline-reclaim.inf", &import_id, 1u, 0u,
                     &reclaimed_id) != PROS_DRIVER_OK ||
-                reclaimed_id != imported_id ||
+                reclaimed_id != expected_reclaimed_id ||
                 pros_driver_compat_unregister_package(reclaimed_id) !=
                     PROS_DRIVER_OK)
                 return -13;
