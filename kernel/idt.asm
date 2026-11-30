@@ -193,8 +193,9 @@ isr32:
 
 .timer_no_switch:
     ; The current IRQ frame still contains vector/error below RAX..R15.
-    ; Restore the GPRs first, then skip those two words before IRET.
-    add rsp, 24
+    ; Only the synthetic vector and error-code words precede saved RAX.
+    ; Skip exactly 16 bytes; 24 would also discard RAX and corrupt IRET.
+    add rsp, 16
     pop rax
     pop rbx
     pop rcx
