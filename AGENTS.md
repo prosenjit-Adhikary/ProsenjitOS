@@ -7,14 +7,12 @@ These rules apply to every human contributor, coding agent, automated workflow, 
 Before starting a task:
 
 1. Read this file and the relevant subsystem specification.
-2. Read `README.md`, `docs/ARCHITECTURE.md`, and the relevant sections of `docs/ROADMAP.md`.
+2. Read `README.md`, `docs/MASTER-PLAN.md`, `docs/ARCHITECTURE.md`, and `docs/TECHNICAL-SPECIFICATION.md`.
 3. Inspect the current implementation, public headers, callers, tests, build rules, and recent history around the affected code.
 4. Search for existing implementations and in-progress PRs/issues before creating duplicate work.
 5. Identify dependencies, invariants, security boundaries, and the exact acceptance criteria.
 
-For Linux/POSIX, Windows application, shared compatibility-service, or foreign-driver work, read `docs/COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md` first, then the linked canonical subsystem documents it identifies. It is the master compatibility execution plan and coding-agent handoff contract.
-
-For filesystem work, `docs/FILESYSTEM.md` is the single source of truth for design, status, gates, and evidence. Do not create a competing filesystem plan/status document. For other subsystems, update their existing canonical specification rather than creating duplicate status files.
+The three authoritative design/planning documents are `docs/MASTER-PLAN.md` (only roadmap and dependency order), `docs/ARCHITECTURE.md` (whole-OS topology and ownership), and `docs/TECHNICAL-SPECIFICATION.md` (normative subsystem contracts and acceptance tests). Read all three before any implementation. Do not create new subsystem plan/status/specification files or maintain competing roadmaps. Put durable requirements in the relevant one of these three files; put dated implementation evidence in `docs/DEBUG_LOG.md` and existing historical logs.
 
 ## 2. Architecture and scope
 
@@ -105,7 +103,7 @@ Before declaring a task complete, confirm:
 - [ ] Implementation, callers, build integration, and tests are consistent.
 - [ ] Relevant tests ran successfully on the exact candidate head.
 - [ ] Diff and workflow logs were reviewed.
-- [ ] Canonical subsystem documentation and `docs/DEBUG_LOG.md` are updated.
+- [ ] One of the three core documents is updated only if a durable requirement/architecture/plan changed; `docs/DEBUG_LOG.md` records dated implementation evidence.
 - [ ] Remaining limitations and separate release gates are clearly stated.
 - [ ] PR is merged only after all required gates pass; otherwise it remains open.
 
