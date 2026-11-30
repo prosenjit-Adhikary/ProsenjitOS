@@ -447,3 +447,14 @@ Every failure domain declares:
 - what is quarantined if safe cleanup cannot be proven.
 
 No successful service restart or recovery request implies that the interrupted operation completed.
+
+
+## 23. Security trust-state vocabulary and file-admission boundary
+
+The security model distinguishes these trust states and never treats them as interchangeable: TRUSTED, VERIFIED, UNKNOWN, SUSPICIOUS and MALICIOUS. SHA-256 content identity and Digital signatures are separate evidence types; a digest proves content identity, not publisher authenticity. A local trust decision is not cryptographic signature proof. Offline provider adapters may supply reputation evidence but cannot grant authority or bypass local policy.
+
+The File admission/security broker is the pre-execution and file-access policy boundary. It combines identity, provenance, digest/signature evidence, requested operation, process context, capabilities, policy and protected-target sensitivity. Behavior monitoring continues after launch; a previously TRUSTED process is not permanently trusted. Unknown is not automatically safe or malicious.
+
+The Reason Ledger is bounded diagnostic/security provenance, not an authority source. Quarantine attenuates or contains a process; it does not elevate privileges. Security actions remain kernel-enforced and must be idempotent, auditable and safe on repeated requests.
+
+**Malware containment tests** must include known/unknown/changed identity, benign and suspicious process trees, unauthorized privilege changes, cross-process access/injection, ordinary bulk file operations versus ransomware-like sequences, persistence, network correlation, monitor tampering, telemetry spoof/flood, AI unavailable/timeout/malformed/conflicting response, queue exhaustion, capability revocation, quarantine, and interrupted/failed recovery.
