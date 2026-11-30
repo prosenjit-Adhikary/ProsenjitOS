@@ -52,6 +52,31 @@ static int syscall_rights_valid(uint64_t rights) {
 extern void user_mode_exit_trampoline(void);
 extern uint64_t cpu_get_kernel_stack(void);
 
+static int syscall_iret_debug_emitted;
+
+/* One-shot diagnostics at the final assembly-to-IRET boundary for the real
+ * CPL3 IPC wake test. This verifies the exact frame consumed by IRETQ, not
+ * merely the frame observed by the sender before the scheduler handoff. */
+void syscall_debug_iret_frame(const struct pros_interrupt_frame *frame) {
+    if (!frame || syscall_iret_debug_emitted || frame->cs != 0x1Bu ||
+        frame->rax != PROSENJIT_SYS_IPC_RECEIVE)
+        return;
+    syscall_iret_debug_emitted = 1;
+    syscall_serial_write("ProsenjitOS: CPL3 IPC final IRET frame: RIP=");
+    syscall_serial_hex64(frame->rip);
+    syscall_serial_write(" CS=");
+    syscall_serial_hex64(frame->cs);
+    syscall_serial_write(" RFLAGS=");
+    syscall_serial_hex64(frame->rflags);
+    syscall_serial_write(" RSP=");
+    syscall_serial_hex64(frame->user_rsp);
+    syscall_serial_write(" SS=");
+    syscall_serial_hex64(frame->user_ss);
+    syscall_serial_write(" RAX=");
+    syscall_serial_hex64(frame->rax);
+    syscall_serial_write("\\n");
+}
+
 static int syscall_entry_stack_verified;
 
 static int syscall_validate_entry_stack(const volatile uint64_t *cpu_frame) {
