@@ -415,21 +415,27 @@ int pros_driver_bundle_selftest(void) {
         input.metadata.reputation = PROS_FILE_REPUTATION_CLEAN;
         input.metadata.provenance_known = 1u;
 
-        if (pros_file_admission_evaluate(&input, &record) != 0 ||
-            pros_driver_bundle_admit_package(
+        if (pros_file_admission_evaluate(&input, &record) != 0)
+            return -91;
+        if (pros_driver_bundle_admit_package(
                 PROS_COMPAT_PACKAGE_INF, PROS_COMPAT_MODEL_WDM,
                 "offline-import.inf", &import_id, 1u, 0u,
                 PROS_DRIVER_BUNDLE_REMOVABLE, 2u, 1u, 0u,
                 import_bytes, sizeof(import_bytes) - 1u, &record,
-                &imported_id) != PROS_DRIVER_OK ||
-            pros_driver_compat_get_package(imported_id, &package) !=
-                PROS_DRIVER_OK ||
-            package.tx_state != PROS_COMPAT_TX_VERIFIED ||
-            package.trust != PROS_COMPAT_TRUST_VERIFIED ||
-            pros_driver_bundle_find(imported_id, &imported) !=
-                PROS_DRIVER_OK ||
-            !imported.content_sha256_valid)
-            return -9;
+                &imported_id) != PROS_DRIVER_OK)
+            return -92;
+        if (pros_driver_compat_get_package(imported_id, &package) !=
+                PROS_DRIVER_OK)
+            return -93;
+        if (package.tx_state != PROS_COMPAT_TX_VERIFIED)
+            return -94;
+        if (package.trust != PROS_COMPAT_TRUST_VERIFIED)
+            return -95;
+        if (pros_driver_bundle_find(imported_id, &imported) !=
+                PROS_DRIVER_OK)
+            return -96;
+        if (!imported.content_sha256_valid)
+            return -97;
 
         for (uint32_t i = 0u; i < PROS_FILE_SHA256_BYTES; ++i)
             if (imported.content_sha256[i] != package.content_sha256[i])
@@ -772,12 +778,14 @@ int pros_driver_bundle_selftest(void) {
         {
             struct pros_compat_package package;
             if (pros_driver_compat_get_package(package_id, &package)
-                    != PROS_DRIVER_OK ||
-                !package.content_sha256_valid ||
-                pros_driver_bundle_add(
+                    != PROS_DRIVER_OK)
+                return -98;
+            if (!package.content_sha256_valid)
+                return -99;
+            if (pros_driver_bundle_add(
                     package_id, PROS_DRIVER_BUNDLE_LOCAL, 1u, 0u, 0u,
                     package.content_sha256) != PROS_DRIVER_OK)
-                return -9;
+                return -100;
         }
 
         if (pros_driver_compat_hash_content(
