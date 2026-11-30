@@ -1580,3 +1580,14 @@ The C reference normalizer and bounded host regression suite are staged in Draft
 On exact candidate head `71b492d07b604e2709565f9afb68ebba6f0d33be`, Build and boot-test run #12392 completed successfully: kernel/boot artifact build, E820 host regression, exFAT formatter, ISO QEMU, native BIOS QEMU, and production crash-record write plus two-boot recovery all passed. Security Architecture run #11881 also completed successfully. These results validate the candidate's current native BIOS path, which still rejects arbitrary unsorted/overlapping source E820 maps rather than applying the C reference normalizer to the firmware producer.
 
 The C reference normalizer is not yet wired into `boot/native_stage2.asm`. Native BIOS assembly reconciliation remains pending; do not interpret the host reference test as proof that firmware E820 maps are normalized at runtime.
+
+
+### Native BIOS reserved-wins E820 canonicalizer — validated 2026-11-30
+
+The native BIOS stage-2 now canonicalizes the bounded firmware E820 map before publishing Boot Protocol v1. It sorts unique 64-bit descriptor endpoints, emits sorted disjoint intervals, treats any overlapping non-usable/unknown/disabled/error-log descriptor as reserved, omits firmware gaps, coalesces adjacent equal types, and overlays the complete handoff allocation as reserved. The embedded `e820_normalize_selftest` runs before firmware collection; the real BIOS map is collected and normalized after the pre-load safety checks.
+
+The E820 collector preserves the input continuation token and, when 32 records have been accepted with a nonzero token, probes once into the separate 0x5400 slot. Terminal CF is accepted only after a prior record and a nonzero saved token; a successful extra response is rejected as a 33rd record without writing past the 32-entry source buffer.
+
+The maximum 65-entry mmap occupies handoff offsets [128,1688). The 56-byte v1 EDD/ATA descriptor is fixed at offset 1688, and total handoff size is 1744 bytes. The kernel parser's region validation permits this non-overlapping layout. EDD scratch is at 0x5A40; the alternate normalized bank ends at 0x5A38; the terminal probe is at 0x5400; boundary and primary-output scratch remain below the stage-2 load address 0x8000.
+
+Exact candidate head `f75580d21d9e2662664b2cc509e78a2f8cad25f9` passed Build and boot-test run #12395 and Security Architecture run #11884. The workflow passed E820 reserved-wins host regression, maximum mmap PMM regression, kernel/native boot artifact build, ISO QEMU, native BIOS QEMU, Boot Protocol v1 validation, EDD BIOS-to-ATA path and geometry cross-check, ATA PIO → MBR → ProsenjitFS persistent mount, and production crash-record write plus two-boot recovery. Conditional checks excluded by the changed-path policy remain skipped, not passed. This validation supersedes the earlier checkpoint above that described assembly integration as pending.
