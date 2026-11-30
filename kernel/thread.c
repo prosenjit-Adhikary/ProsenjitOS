@@ -286,6 +286,10 @@ static int thread_initialize(struct pros_thread *thread,
         ((uint64_t *)&thread->user_interrupt_frame_storage)[i] = 0;
     thread->wait_channel = 0;
     thread->blocked_syscall = 0;
+    thread->quarantine_saved_state = 0;
+    thread->quarantine_active = 0;
+    thread->quarantine_retry_done = 0;
+    thread->quarantine_reserved = 0;
     thread->context.r15 = 0;
     thread->context.r14 = 0;
     thread->context.r13 = 0;
@@ -382,6 +386,9 @@ int thread_terminate_process(struct pros_process *process) {
             thread->wait_channel = 0;
         }
         thread->blocked_syscall = 0;
+        thread->quarantine_saved_state = 0;
+        thread->quarantine_active = 0;
+        thread->quarantine_retry_done = 0;
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
         thread->next = 0;
@@ -441,6 +448,9 @@ int thread_reap_process(struct pros_process *process) {
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
         thread->wait_channel = 0;
         thread->blocked_syscall = 0;
+        thread->quarantine_saved_state = 0;
+        thread->quarantine_active = 0;
+        thread->quarantine_retry_done = 0;
     }
     return 0;
 }
@@ -471,6 +481,9 @@ int thread_reap_kernel(struct pros_thread *thread) {
     thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     thread->wait_channel = 0;
     thread->blocked_syscall = 0;
+    thread->quarantine_saved_state = 0;
+    thread->quarantine_active = 0;
+    thread->quarantine_retry_done = 0;
     return 0;
 }
 
@@ -855,6 +868,164 @@ int thread_wake(struct pros_thread *thread) {
     if (blocked_syscall != 0)
         thread->blocked_syscall = 0;
     thread->wait_channel = 0;
+    return 0;
+}
+
+/*
+ * These transitions are called with local interrupts disabled by the security
+ * manager. The current scheduler/run queue is single-CPU; this is not an SMP
+ * lock or a cross-CPU exclusion protocol.
+ */
+int thread_quarantine_process(struct pros_process *process) {
+    if (!process) return -1;
+
+    /* Validate the whole process set before unlinking any runnable thread. */
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next) {
+        if (thread->process != process || thread->state == PROS_THREAD_DEAD)
+            continue;
+        if (thread->quarantine_active ||
+            thread->state > PROS_THREAD_BLOCKED)
+            return -1;
+        if (thread_is_queued(thread) && thread->state != PROS_THREAD_READY)
+            return -1;
+    }
+
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next) {
+        if (thread->process != process || thread->state == PROS_THREAD_DEAD)
+            continue;
+
+        uint32_t previous = thread->state;
+        if (previous == PROS_THREAD_READY && thread_is_queued(thread) &&
+            thread_remove_queued(thread) != 0) {
+            /* Roll back every earlier thread; process state is not yet changed. */
+            for (struct pros_thread *undo = thread_registry; undo;
+                 undo = undo->registry_next) {
+                if (undo->process != process || !undo->quarantine_active)
+                    continue;
+                uint32_t saved = undo->quarantine_saved_state;
+                undo->quarantine_active = 0;
+                undo->quarantine_saved_state = 0;
+                undo->state = saved;
+                if (saved == PROS_THREAD_READY)
+                    (void)thread_enqueue(undo);
+            }
+            return -1;
+        }
+
+        thread->quarantine_saved_state = (uint8_t)previous;
+        thread->quarantine_active = 1;
+        if (previous == PROS_THREAD_READY ||
+            previous == PROS_THREAD_RUNNING)
+            thread->state = PROS_THREAD_BLOCKED;
+    }
+    return 0;
+}
+
+int thread_unquarantine_process(struct pros_process *process) {
+    if (!process || process->quarantined)
+        return -1;
+
+    uint32_t process_state_value = process_state(process);
+    int process_runnable =
+        process_state_value == PROS_PROCESS_READY ||
+        process_state_value == PROS_PROCESS_RUNNING;
+
+    /* Preflight every restoration so queue publication can be transactional. */
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next) {
+        if (thread->process != process || !thread->quarantine_active)
+            continue;
+        if (thread->state == PROS_THREAD_DEAD)
+            continue;
+        if (thread->state != PROS_THREAD_BLOCKED ||
+            thread->quarantine_saved_state > PROS_THREAD_BLOCKED)
+            return -1;
+        if (process_runnable &&
+            (thread->quarantine_saved_state == PROS_THREAD_READY ||
+             thread->quarantine_saved_state == PROS_THREAD_RUNNING) &&
+            thread != current_thread &&
+            (thread_is_queued(thread) || thread->next || thread->prev))
+            return -1;
+    }
+
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next) {
+        if (thread->process != process || !thread->quarantine_active)
+            continue;
+        if (thread->state == PROS_THREAD_DEAD) {
+            thread->quarantine_active = 0;
+            thread->quarantine_saved_state = 0;
+            continue;
+        }
+
+        uint32_t saved = thread->quarantine_saved_state;
+        if (saved == PROS_THREAD_READY || saved == PROS_THREAD_RUNNING) {
+            if (!process_runnable) {
+                thread->state = PROS_THREAD_BLOCKED;
+            } else if (thread == current_thread &&
+                       saved == PROS_THREAD_RUNNING) {
+                thread->state = PROS_THREAD_RUNNING;
+            } else {
+                thread->state = PROS_THREAD_READY;
+                if (thread_enqueue(thread) != 0) {
+                    /* Undo any queue publications from this transaction. */
+                    for (struct pros_thread *undo = thread_registry; undo;
+                         undo = undo->registry_next) {
+                        if (undo->process != process ||
+                            !undo->quarantine_active)
+                            continue;
+                        if (thread_is_queued(undo))
+                            (void)thread_remove_queued(undo);
+                        if (undo->state != PROS_THREAD_DEAD)
+                            undo->state = PROS_THREAD_BLOCKED;
+                    }
+                    return -1;
+                }
+            }
+        } else {
+            /* Preserve ordinary BLOCKED/IPC-BLOCKED and NEW thread semantics. */
+            thread->state = saved;
+        }
+    }
+
+    /* Clear snapshots only after all runnable threads have been restored. */
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next) {
+        if (thread->process != process || !thread->quarantine_active)
+            continue;
+        thread->quarantine_active = 0;
+        thread->quarantine_saved_state = 0;
+    }
+
+    if (process_runnable) {
+        /*
+         * Retry each distinct IPC channel once. Mark all registered waiters on
+         * that channel before waking because successful wake clears wait_channel.
+         */
+        for (struct pros_thread *thread = thread_registry; thread;
+             thread = thread->registry_next) {
+            if (thread->process != process ||
+                thread->state != PROS_THREAD_BLOCKED ||
+                !thread->wait_channel || thread->quarantine_retry_done)
+                continue;
+
+            void *channel = thread->wait_channel;
+            for (struct pros_thread *mark = thread_registry; mark;
+                 mark = mark->registry_next) {
+                if (mark->wait_channel == channel)
+                    mark->quarantine_retry_done = 1;
+            }
+            (void)ipc_channel_wake_pending(
+                (struct pros_ipc_channel *)channel);
+        }
+    }
+
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next)
+        thread->quarantine_retry_done = 0;
+
     return 0;
 }
 
