@@ -264,3 +264,9 @@ Updated: 2026-11-29 (authoritative checkpoint)
 - Decision: do not merge, cherry-pick, or wholesale rebase #658–#662 now. After #642 receives its required independent approval and is integrated, compare each dependent PR against the integrated implementation and retain only genuinely missing behavior/tests. Re-run exact-head Build/Boot and Security on every resulting combined head.
 - This is source-level audit evidence only. No claim of CI success for #648's new commit, no merge, and no Phase 1 completion.
 
+## 2026-11-30 — Boot Protocol v1 parser count-budget hardening
+
+- Source audit of PR #648 found the canonical ABI already defines `PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES=4096` and `PROSENJIT_BOOT_V1_MAX_MODULES=256`, but the kernel-side parser did not enforce either limit before validating/traversing the tables.
+- Added parser aliases to those canonical ABI limits, rejected oversized mmap/module counts before entry traversal, and added regression fixtures for both over-limit cases. PR #648 current head: `374cfcd5c03546e51b04b24ea8f7ade5ded70c32`.
+- No exact-head Actions run was available at the time of verification. The parser change is committed but **not CI-verified**. PR #648 remains Draft/Open/non-mergeable and based on older main; integration remains gated behind #642 and conflict reconciliation.
+
