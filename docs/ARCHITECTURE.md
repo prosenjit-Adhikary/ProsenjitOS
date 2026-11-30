@@ -247,3 +247,12 @@ Health state is UNKNOWN, HEALTHY, DEGRADED, CRITICAL or FAILED; missing telemetr
 ## 11. Relationship to the implementation plan
 
 This architecture does not authorize work by itself. The phase order and stop/go gates are exclusively in [MASTER-PLAN.md](MASTER-PLAN.md). Exact ABI, on-disk, lifecycle, error and test contracts are in [TECHNICAL-SPECIFICATION.md](TECHNICAL-SPECIFICATION.md). Current implementation status is always determined from current source, open PRs and exact-head workflows—not from this target diagram or an old status paragraph.
+
+
+### 8.1 General AI service and natural-language administration
+
+The OS AI API is a user-space service boundary, not a kernel subsystem. Applications and system tools call a policy-controlled API that may route to a local model, a user-managed LAN service or a remote provider. Provider choice, network access, credentials, quotas, data minimization and retention are controlled by OS policy. Applications never receive unrestricted provider credentials.
+
+Natural-language administration is converted into a structured, inspectable action plan. AI-generated text or commands are data, not authority. Before execution, the OS identifies the user/session, classifies each action, checks capabilities and policy, and obtains explicit authorization for protected operations. A dry-run/preview is available for sensitive changes. Limited users cannot be silently elevated to administrative authority by an AI model.
+
+AI availability is optional. Deterministic security, boot, permissions and recovery controls continue without AI. The AI service cannot execute arbitrary kernel code, alter kernel memory, grant capabilities, disable mandatory security, or directly mutate filesystem recovery state. The policy engine and kernel remain the enforcement authority.
