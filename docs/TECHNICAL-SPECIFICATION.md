@@ -416,7 +416,7 @@ Manifest fields include package/app identity, publisher/provenance, digest/signa
 
 ### 12.1 Identity and policy
 
-Identity includes process/app/package/user IDs, trust state, capability set, sandbox profile, resource limits and audit context. Kernel enforcement is final authority. Unknown identity, malformed policy or unavailable mandatory check fails closed.
+Identity includes process/app/package/user IDs, trust state, capability set, sandbox profile, resource limits and audit context. Human-facing account roles include at least Limited User and Super User, but role labels are not authority: actual access is derived from kernel-enforced capabilities and scoped policy. Elevation is explicit, narrow, attributable and revocable. Kernel enforcement is final authority. Unknown identity, malformed policy or unavailable mandatory check fails closed.
 
 ### 12.2 Threat classification
 
@@ -592,7 +592,7 @@ The security model distinguishes these trust states and never treats them as int
 
 The File admission/security broker is the pre-execution and file-access policy boundary. It combines identity, provenance, digest/signature evidence, requested operation, process context, capabilities, policy and protected-target sensitivity. Behavior monitoring continues after launch; a previously TRUSTED process is not permanently trusted. Unknown is not automatically safe or malicious.
 
-The Reason Ledger is bounded diagnostic/security provenance, not an authority source. Quarantine attenuates or contains a process; it does not elevate privileges. Security actions remain kernel-enforced and must be idempotent, auditable and safe on repeated requests.
+The Reason Ledger is bounded diagnostic/security provenance, not an authority source. Quarantine attenuates or contains a process; it does not elevate privileges. Security actions remain kernel-enforced and must be idempotent, auditable and safe on repeated requests. External reputation services (for example, VirusTotal- or Hybrid Analysis-style providers) are optional evidence adapters, never the sole trust authority or a kernel dependency. Prefer hash-only reputation queries; uploading file contents requires explicit user/OS policy authorization and data-disclosure handling. Offline operation must remain safe and deterministic.
 
 **Malware containment tests** must include known/unknown/changed identity, benign and suspicious process trees, unauthorized privilege changes, cross-process access/injection, ordinary bulk file operations versus ransomware-like sequences, persistence, network correlation, monitor tampering, telemetry spoof/flood, AI unavailable/timeout/malformed/conflicting response, queue exhaustion, capability revocation, quarantine, and interrupted/failed recovery.
 
@@ -619,6 +619,8 @@ Tests include interrupted transfers, token expiry/revocation, duplicate events, 
 ## 25. Verified boot, updates and recovery chain
 
 Long-term boot trust includes signed boot components, kernel and module integrity, Secure Boot integration where supported, measured boot where a trustworthy measurement root exists, anti-rollback policy and a recovery boot path. These are staged features, not claims of current support.
+
+Production release hardening follows source review/tests → reproducible hardened build → artifact integrity/signing → verified boot/update → runtime policy. Keep security-critical source reviewable; do not rely on source secrecy or obfuscation as the root of trust. Separate debug symbols and diagnostic metadata from production artifacts where appropriate, minimize unnecessary exported symbols/interfaces, use architecture/toolchain-supported compiler/linker and memory protections, and avoid leaking secrets or sensitive internals through errors/logs. Never embed private signing keys, provider credentials, encryption master keys or long-lived secrets in the kernel, bootloader, repository or release image. Code secrecy is secondary to authentication, isolation, least privilege, memory protection, integrity verification and recovery. Reproducible artifacts should be independently verifiable where practical.
 
 A system update transaction declares package identity/version, signature/hash, dependency graph, target slot/state, preconditions, commit point, rollback point and recovery action. Never overwrite the only known-good boot/recovery image before the candidate is validated. Anti-rollback must distinguish security downgrade prevention from legitimate recovery to a known-good signed version. Recovery media and update metadata are untrusted inputs and are parsed with the same bounds, signature and fail-closed rules.
 
