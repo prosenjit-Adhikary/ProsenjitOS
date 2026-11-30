@@ -6,6 +6,14 @@ static int valid_source(enum pros_driver_bundle_source s)
 {
     return s >= PROS_DRIVER_BUNDLE_ISO && s <= PROS_DRIVER_BUNDLE_LOCAL;
 }
+
+static int rollback_and_unregister_package(uint32_t package_id)
+{
+    int rc = pros_driver_compat_rollback(package_id);
+    if (rc != PROS_DRIVER_OK)
+        return rc;
+    return pros_driver_compat_unregister_package(package_id);
+}
 static struct pros_driver_bundle_entry *find(uint32_t id) {
     for (uint32_t i=0;i<PROS_DRIVER_BUNDLE_MAX_ENTRIES;++i) if(entries[i].package_id==id) return &entries[i];
     return 0;
@@ -224,10 +232,7 @@ int pros_driver_bundle_admit_package(
 
     rc = pros_driver_compat_verify(package_id);
     if (rc != PROS_DRIVER_OK) {
-        int cleanup_rc = pros_driver_compat_rollback(package_id);
-        if (cleanup_rc != PROS_DRIVER_OK)
-            return cleanup_rc;
-        cleanup_rc = pros_driver_compat_unregister_package(package_id);
+        int cleanup_rc = rollback_and_unregister_package(package_id);
         if (cleanup_rc != PROS_DRIVER_OK)
             return cleanup_rc;
         return rc;
@@ -597,6 +602,28 @@ int pros_driver_bundle_selftest(void) {
                     import_bytes, sizeof(import_bytes) - 1u, &bad,
                     &imported_id) == PROS_DRIVER_OK)
                 return -12;
+
+        /*
+         * Exercise the same rollback/unregister helper used by verification
+         * failure.  A downgraded in-flight package must be fully reclaimed.
+         */
+        {
+            uint32_t cleanup_id = 0u;
+            struct pros_compat_package cleanup_package;
+            if (pros_driver_compat_register_package(
+                    PROS_COMPAT_PACKAGE_INF, PROS_COMPAT_MODEL_WDM,
+                    "verify-cleanup.inf", &import_id, 1u, 0u,
+                    &cleanup_id) != PROS_DRIVER_OK ||
+                pros_driver_compat_begin(cleanup_id) != PROS_DRIVER_OK ||
+                pros_driver_compat_set_trust(
+                    cleanup_id, PROS_COMPAT_TRUST_UNKNOWN) !=
+                    PROS_DRIVER_OK ||
+                rollback_and_unregister_package(cleanup_id) !=
+                    PROS_DRIVER_OK ||
+                pros_driver_compat_get_package(cleanup_id, &cleanup_package) !=
+                    PROS_DRIVER_ENODEV)
+                return -26;
+        }
 
         /*
          * A failed tail import must reclaim its registry slot so a later
