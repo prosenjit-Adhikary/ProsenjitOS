@@ -882,7 +882,9 @@ int thread_quarantine_process(struct pros_process *process) {
     /* Validate the whole process set before unlinking any runnable thread. */
     for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next) {
-        if (thread->process != process || thread->state == PROS_THREAD_DEAD)
+        if (thread->process != process ||
+            thread->state == PROS_THREAD_DEAD ||
+            thread->state == PROS_THREAD_NEW)
             continue;
         if (thread->quarantine_active ||
             thread->state > PROS_THREAD_BLOCKED)
@@ -893,7 +895,9 @@ int thread_quarantine_process(struct pros_process *process) {
 
     for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next) {
-        if (thread->process != process || thread->state == PROS_THREAD_DEAD)
+        if (thread->process != process ||
+            thread->state == PROS_THREAD_DEAD ||
+            thread->state == PROS_THREAD_NEW)
             continue;
 
         uint32_t previous = thread->state;
