@@ -2319,7 +2319,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
         worker_thread.interrupt_frame->rip != 0xBBBBBBBBBBBBBBBBULL ||
         thread_remove_queued(&worker_thread) != 0) {
-        serial_write("ProsenjitOS: ERROR stale scheduler-test worker cleanup failed\\n");
+        serial_write("ProsenjitOS: ERROR stale scheduler-test worker cleanup failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     worker_thread.interrupt_frame = 0;
