@@ -744,9 +744,22 @@ int pros_driver_bundle_selftest(void) {
                 PROS_DRIVER_OK)
             return -24;
 
-        (void)pros_driver_bundle_remove(parent_package);
-        (void)pros_driver_compat_unregister_package(child_package);
-        (void)pros_driver_compat_unregister_package(parent_package);
+        /*
+         * Both test locators must be removed before their package IDs can be
+         * reclaimed and reused by later self-tests.  In particular, leaving
+         * the child's locator behind aliases the next package allocated in
+         * the reclaimed tail slot.
+         */
+        if (pros_driver_bundle_remove(child_package) != PROS_DRIVER_OK)
+            return -281;
+        if (pros_driver_bundle_remove(parent_package) != PROS_DRIVER_OK)
+            return -282;
+        if (pros_driver_compat_unregister_package(child_package) !=
+                PROS_DRIVER_OK)
+            return -283;
+        if (pros_driver_compat_unregister_package(parent_package) !=
+                PROS_DRIVER_OK)
+            return -284;
     }
 
     /*
@@ -802,6 +815,16 @@ int pros_driver_bundle_selftest(void) {
             pros_driver_bundle_select_best(
                 &id, &selected, &score) != PROS_DRIVER_ENODEV)
             return -22;
+
+        /*
+         * Rollback does not own the bundle index.  Remove its locator
+         * explicitly before reclaiming the compatibility package ID.
+         */
+        if (pros_driver_bundle_remove(package_id) != PROS_DRIVER_OK)
+            return -221;
+        if (pros_driver_compat_unregister_package(package_id) !=
+                PROS_DRIVER_OK)
+            return -222;
     }
 
     /*
