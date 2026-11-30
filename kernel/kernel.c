@@ -356,7 +356,7 @@ static int xhci_usb_fatfs_persistence_test(struct pros_usb_msc *msc)
 {
     static const char payload[] = "ProsenjitOS USB FAT32/exFAT persistence test";
     static const char path[] = "/xhci-storage-test.txt";
-    struct pros_vfs_file file;
+    struct pros_vfs_file file = {0};
     uint32_t count = 0u, tested = 0u;
     uint8_t readback[sizeof(payload)];
     int rc;
@@ -1513,7 +1513,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         struct pros_partition partitions[4];
         struct pros_partition_device native_partition_view;
         struct pros_prosenjitfs native_fs;
-        struct pros_vfs_file native_file;
+        struct pros_vfs_file native_file = {0};
         const struct pros_partition *native_partition = 0;
         uint32_t partition_count = 0u;
         uint32_t done = 0u;
