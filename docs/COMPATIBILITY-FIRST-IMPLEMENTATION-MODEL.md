@@ -107,6 +107,10 @@ If a prerequisite is missing or unstable, work on that prerequisite or document 
 - Windows programs use PE32/PE32+ and a Windows user-mode compatibility environment.
 - Installer/package formats are separate from executable formats. An MSI parser or installer frontend does not imply that arbitrary MSI custom actions can run.
 - Architecture, ABI, calling convention, executable permissions, relocation model, TLS, stack setup, and process startup must be explicit.
+- **Same-ISA first:** binaries matching the host CPU ISA and declared ABI execute through their normal native loader/runtime path. Do not insert CPU emulation or DBT into the normal same-ISA path.
+- **Cross-ISA is optional:** a foreign-ISA binary requires an explicit CPU execution backend and declared source ISA, target ISA, execution mode and support tier. It is not implied by ELF/PE parsing or syscall/API translation.
+- A CPU translation backend must remain a sandboxed user-space component where practical. It cannot acquire kernel, device, DMA or host-process authority merely because it translates instructions.
+- Architecture support is reported independently from executable-format and OS/API compatibility. A valid PE/ELF image may still be unsupported because its machine architecture or required CPU features are unavailable.
 
 ### Layer B — Compatibility runtimes
 
@@ -273,8 +277,10 @@ This is the first implementation milestone after Phase 0 documentation consolida
 2. Define a supported Linux process-entry contract, register/stack/TLS/auxv requirements and a versioned syscall/API matrix.
 3. Implement only the Linux libc-facing behavior needed by named target binaries; add errno, signals, threads, synchronization, files, pipes, sockets and process behavior incrementally.
 4. Never dispatch guest syscall numbers directly into native syscall IDs.
+5. Establish the same-ISA Linux execution path first. Cross-ISA Linux binaries remain unsupported unless a separately reviewed CPU backend passes the CPU translation gates in Section 13.
+6. Preserve architecture-specific atomic, memory-ordering, TLS, signal-frame and syscall-entry semantics. Translated instructions must not bypass the Linux syscall/ABI adapter or native security boundary.
 
-**Exit gate:** named real Linux binaries, architecture, libc/runtime versions, supported calls, exact results and limitations are recorded. Unsupported calls fail deterministically. POSIX subset support is not described as a complete Linux kernel ABI.
+**Exit gate:** named real Linux binaries, architecture, libc/runtime versions, supported calls, exact results and limitations are recorded. Unsupported calls fail deterministically. POSIX subset support is not described as a complete Linux kernel ABI. CPU-architecture support is recorded separately from Linux syscall/API support.
 
 ### Phase 5 — Windows PE loader and DLL resolver
 
@@ -298,10 +304,16 @@ This is the first implementation milestone after Phase 0 documentation consolida
 ### Phase 7 — Graphics, audio, networking and desktop integration
 
 1. Integrate only the GUI/window/message/drawing subset required by named applications with the existing ProsenjitOS desktop and native graphics services.
-2. Route audio and networking through native services and their existing permission/security policies.
-3. Test window lifecycle, input, focus, clipboard, rendering, audio/network access, multi-application behavior and crash cleanup.
+2. Define a native graphics contract and backend boundary before guest API translation. The native renderer/display service remains authoritative; Vulkan may be a primary explicit backend when the native stack supports it, while OpenGL and Direct3D are separate compatibility frontends.
+3. Treat Direct3D translation as a staged project. DXVK and vkd3d-proton may be studied as behavioral/architectural references; they are not automatic runtime dependencies or approved vendored code. Reuse requires license, provenance, security, portability and maintenance review.
+4. Specify GPU discovery/capabilities, shader compilation/cache invalidation, resource lifetime, command submission, synchronization/fences, presentation, resize, device loss/reset, GPU memory ownership and software-rendering fallback. Fallback must be explicit and must not silently claim equivalent performance or feature support.
+5. Route audio through a native audio service with separate guest adapters. Windows WASAPI/DirectSound and selected Linux audio interfaces (for example ALSA/PulseAudio/PipeWire-facing behavior) require explicit endpoint, format, buffer, clock, latency, callback/event, device-change and error semantics.
+6. Route networking through native services and existing permission/security policies. Guest socket behavior remains governed by its Linux or Windows ABI adapter.
+7. Define input/HID/game-controller, keyboard layout, pointer, focus, clipboard and window-message translation as versioned service contracts.
+8. Treat codecs, containers, streaming frameworks and hardware decode/encode as separately licensed and security-sensitive components. Record format/profile support, hardware acceleration, protected-content restrictions and sandboxing. Availability upstream does not imply redistribution rights.
+9. Test window lifecycle, input, focus, clipboard, rendering, shader/cache behavior, synchronization, device loss/reset, audio/network access, multi-application behavior, permissions and crash cleanup.
 
-**Exit gate:** supported applications use the same ProsenjitOS desktop/session and native service authority; unsupported graphics/API requirements are reported, not hidden behind stubs.
+**Exit gate:** supported applications use the same ProsenjitOS desktop/session and native service authority. Each graphics/audio/input/media API and backend has an explicit support tier and test evidence. Unsupported requirements are reported, not hidden behind stubs. Software fallback is separately labelled and tested; it is never presented as hardware acceleration.
 
 ### Phase 8 — Installer, package and application management
 
@@ -346,6 +358,11 @@ Every milestone must provide:
 - process/thread/IPC cleanup and resource-leak checks;
 - capability, permission-denial and cross-process isolation tests;
 - fuzzing or property-based tests for complex parsers where practical;
+- ABI version/backward-compatibility tests, including unknown versions, malformed structure sizes and supported old/new client-service pairs;
+- fail-closed tests for malformed, unsupported, ambiguous, unauthenticated and over-budget requests;
+- service crash, timeout, restart, crash-loop quarantine, capability revocation and stale-resource cleanup tests;
+- no-silent-fallback tests that assert the selected backend, degraded mode and caller-visible diagnostic;
+- deterministic regression evidence: test ID, fixture/input, expected/actual result, exact commit, environment and failure trace;
 - a clear list of tests not run and why;
 - exact commit SHA, workflow run IDs and log references;
 - documented supported/unsupported API and application cases.
@@ -356,10 +373,18 @@ A compile, parser success, stub export, synthetic-only test, open PR, skipped jo
 
 Maintain a version-controlled matrix with at least these columns:
 
-| Target | Binary/version/architecture | Required APIs/ABIs | Implemented behavior | Test method | Exact result/commit | Limitations |
+| Target | Binary/version/architecture | Required APIs/ABIs | Implemented behavior | Support tier | Test method | Exact result/commit | Limitations |
 |---|---|---|---|---|---|---|
 
 Track Linux and Windows independently. Record application build, runtime/library version, ProsenjitOS commit, test environment and outcome. Never use a single successful app to imply broad compatibility.
+
+Use exactly these compatibility tiers:
+- **Supported:** the declared version/architecture/API subset passes positive, negative, boundary, security, lifecycle and regression tests on the recorded environment. The tier applies only to that tested row, not an entire platform.
+- **Partial:** a useful, explicitly bounded subset works, but one or more required behaviors or conformance cases are missing. Missing cases and deterministic failure behavior are listed.
+- **Experimental:** implementation or validation is incomplete, unstable, opt-in or development-only. It must not be advertised as production-ready.
+- **Unsupported:** the target is not implemented or is intentionally denied. The runtime returns a deterministic documented failure and must not silently emulate success.
+
+Every row identifies the tested application/API/runtime version, binary architecture, required CPU features, backend/driver where relevant, exact ProsenjitOS commit, test environment, test IDs/results, limitations and last verification date. Parser-only, stub-only, compile-only or single happy-path evidence cannot receive Supported. A tier does not automatically propagate to adjacent API versions, CPU architectures, GPUs, drivers or applications.
 
 ## 7. Coding-agent handoff protocol
 
@@ -504,11 +529,105 @@ Recovery policy must distinguish resumable, deliver-to-guest-handler, terminate-
 
 Acceptance requires fault-injection tests for invalid memory access, execute-protection faults, illegal instruction, arithmetic fault, stack exhaustion, nested faults, corrupted unwind metadata, signal-mask edge cases, handler return validation and process cleanup. A normalized internal event is not by itself proof of SEH or Linux signal compatibility.
 
-## 13. Active project checkpoint and handoff
 
-**Checkpoint recorded: 2026-11-14.** Phase 0 documentation consolidation is being completed in PR #641. After the documentation PR has been reviewed and its exact-head required checks pass, the next dependent implementation milestone is **Phase 1 — Native microkernel and process-execution foundation**, beginning with a fresh source audit of `process.c`, `thread.c`, `elf_loader.c`, address-space teardown, interrupt-frame construction and TSS RSP0 ownership.
+## 13. Cross-cutting compatibility engineering contracts
 
-The source-backed current status and known wait/reap hazards are recorded in [FOUNDATION-AUDIT.md](FOUNDATION-AUDIT.md). The required native spawn behavior and rollback contract are recorded in [NATIVE-SPAWN-CONTRACT.md](NATIVE-SPAWN-CONTRACT.md). These documents are evidence/contracts, not proof that the missing implementation is complete.
+This section makes cross-cutting requirements testable. It supplements the phase-specific contracts above; it creates no new phase and does not authorize implementation before dependencies are ready.
+
+### 13.1 Versioned ABI and service contracts
+
+Every externally consumed syscall, IPC message, shared-memory structure, loader/runtime interface, device-broker request and user-space service protocol defines:
+- owner, namespace, stable identifier, version and compatibility policy;
+- fixed-width field types, alignment, endianness, structure size and reserved-field rules;
+- caller identity and capability requirements;
+- input/output ownership, lifetime, mutability and direction;
+- bounds, overflow, pointer validation, string encoding and maximum message/resource sizes;
+- blocking, timeout, cancellation, ordering, concurrency and teardown behavior;
+- deterministic error namespace and conversion rules at each guest ABI boundary;
+- version negotiation, minimum/maximum supported versions, additive extension rules and deprecation/removal policy.
+
+Never reinterpret an unknown version or structure layout optimistically. Reject unsupported major versions and malformed sizes deterministically. Unknown optional fields may be ignored only when explicitly reserved for forward-compatible extension. ABI changes require old/new client-service compatibility tests; a source-level header match alone is insufficient.
+
+### 13.2 Seven engineering contracts as implementation gates
+
+1. **ABI/syscall:** keep Native, Linux and Windows namespaces and semantic adapters separate. Validate syscall number, argument width, pointer/length pairs, structure version, calling convention, UTF-8/UTF-16 conversion and deterministic error mapping. Linux errno/signals/futex/clone/epoll/mmap and Windows NTSTATUS/LastError/HANDLE/PEB/TEB/TLS/SEH are guest-visible semantics, not aliases for native kernel values.
+2. **IPC/shared services:** define endpoint identity, capability transfer/attenuation, message bounds, shared-memory permissions, ownership, synchronization, timeout/cancel, back-pressure, service death, restart and cleanup. Copy IPC remains the correctness baseline until measured shared-page transport passes security and lifecycle gates.
+3. **Filesystem/path namespaces:** keep Native, Linux and Windows namespace policies separate. Test drive/device paths, case and Unicode behavior, symlink/reparse semantics, mount boundaries, traversal, ACL/permission mapping and no unauthorized namespace escape.
+4. **Driver isolation/resource broker:** device ownership, IOMMU or safe bounce buffers, DMA pin/map/unmap, IRQ lifecycle, MMIO/port access, watchdog, reset, pending-I/O cancellation, quiescence and teardown are broker-controlled. Fail closed when safe isolation cannot be established.
+5. **Compatibility matrix:** every API, ABI, binary architecture, runtime and device/backend row uses the four support tiers in Section 6, with exact evidence and explicit unsupported behavior.
+6. **Package/dependency/rollback:** package provenance, signatures/hashes, dependency graph, architecture/version, app-private libraries, Registry/configuration and transactional install/update/uninstall have recovery, rollback and trust tests. Installer scripts/custom actions are untrusted code and never inherit elevation implicitly.
+7. **Determinism/telemetry/regression:** record bounded structured diagnostics for panic/triple fault, unhandled guest exception, service/driver fault, timeout, denied capability, backend loss and recovery. Diagnostics must be privacy-safe, non-secret, attributable to a test/build identity and reproducible without unbounded allocation or logging.
+
+### 13.3 Five mandatory safety and reliability rules
+
+- **ABI versioning/backward compatibility:** version every stable boundary and test supported old/new client-service combinations. Do not silently change field meaning or reuse identifiers.
+- **Fail closed:** malformed, unauthenticated, overprivileged, unsupported or ambiguous requests are denied before state mutation. No unrestricted DMA; use IOMMU isolation, reviewed bounce buffers or deny.
+- **No silent fallback:** fallback/degraded mode must be explicitly selected, logged, observable to the caller and represented in the support matrix. It may not claim feature/performance equivalence without evidence.
+- **Service recovery isolation:** restart only after capabilities, shared mappings, outstanding requests, DMA, IRQs and device ownership have been safely revoked/quiesced. Bound retries and quarantine crash loops.
+- **Reproducible regression:** every regression has a stable test ID, fixture/input, expected outcome, actual outcome, exact source commit, environment and useful failure trace. A green summary without exact-head evidence is insufficient.
+
+### 13.4 CPU architecture and Dynamic Binary Translation (DBT)
+
+CPU compatibility is independent of executable-format and OS-API compatibility.
+
+**Execution policy**
+1. Same-ISA, supported CPU-feature binaries use the normal native execution path and corresponding Linux or Windows semantic runtime.
+2. Cross-ISA execution is a future optional feature, not a prerequisite for same-ISA Linux/Windows compatibility and not implied by an ELF/PE loader.
+3. A cross-ISA target declares source ISA, target ISA, bitness, endianness, ABI, required extensions and supported execution mode. Unsupported combinations fail deterministically.
+4. Do not claim x86-64-to-x86-64 Windows/Linux execution requires DBT. Do not add DBT to the same-ISA hot path.
+
+**DBT/JIT design requirements**
+- Model guest architectural state explicitly: general/vector registers, flags, control flow, floating-point/SIMD state, atomics and memory ordering.
+- Preserve guest exceptions, alignment behavior, self-modifying-code rules, page faults, signal/SEH delivery and thread synchronization.
+- Translate guest syscalls into the correct Linux/Windows ABI adapters; never map guest syscall numbers directly to native syscall IDs.
+- Define code-cache ownership, invalidation on writes/unmap/protection changes, cross-thread synchronization, instruction-cache maintenance and safe reclamation.
+- Enforce W^X for generated code, bounded code-cache memory, executable-page admission, JIT policy, process isolation and capability restrictions. No writable-executable mapping by default.
+- Gate CPU features using verified host capabilities; emulate or reject unsupported instructions explicitly. Never silently change floating-point, atomic or memory-ordering semantics.
+- Provide deterministic interpreter/reference mode for differential testing where practical, plus instruction-level and application-level regression fixtures.
+- Treat guest code, translated blocks and metadata as untrusted. Fuzz decoder/translator boundaries and test malformed, privileged, undefined and boundary instructions.
+- Measure translation overhead and cache behavior against declared workloads. Performance is not a compatibility claim.
+
+**Exit gate:** only the declared ISA/ABI subset receives a support tier after instruction, exception, memory, threading, syscall, security, cache-invalidation and application tests pass on the exact commit. Until then, cross-ISA execution remains Experimental or Unsupported.
+
+### 13.5 Graphics, audio, input and media translation contracts
+
+- Keep the native graphics API and native display/window service authoritative. Guest APIs are frontends; they do not own GPU hardware or bypass the device broker.
+- Record each supported Direct3D/OpenGL/Vulkan API version and feature subset, shader language/profile, format, synchronization primitive, presentation mode and GPU/backend combination.
+- A Direct3D-to-Vulkan path (including DXVK/vkd3d-style approaches) is an optional compatibility backend, not a blanket promise. OpenGL translation and software rendering are separate paths with separately reported limitations.
+- Define GPU resource ownership, command-buffer validation, fences/semaphores, memory budgets, shader cache invalidation, device loss/reset, process teardown and protection against cross-process GPU resource access.
+- Audio adapters define endpoint enumeration, format negotiation, shared/exclusive mode where applicable, clock/timestamp behavior, buffering, latency, callback/event lifetime, device hotplug and permission denial.
+- Input adapters define keyboard layout, scan/key state, pointer capture, focus, clipboard, HID/game-controller identity and hotplug behavior.
+- Media/container/codec support lists exact formats, profiles, bit depths, licensing/provenance, sandboxing, hardware acceleration and protected-content limitations. Codec support is not inferred from file extension.
+- No fallback silently downgrades hardware acceleration, color/HDR, synchronization, security or quality behavior. Report the selected backend and degraded capabilities.
+
+**Exit gate:** real applications and conformance fixtures pass API-specific rendering/audio/input/media tests; resource isolation, device loss, process crash, permissions and fallback behavior are verified. A graphics API stub or successful window creation is not rendering compatibility.
+
+### 13.6 Service reliability, observability and deterministic failure
+
+Every user-space service defines a versioned protocol, startup readiness, health state, request deadline, resource budget, shutdown sequence and failure policy. A supervisor may restart a service only after revoking its capabilities and cleaning endpoints, mappings, outstanding requests and dependent resources. Retry count and backoff are bounded; crash loops enter quarantine and expose a deterministic unavailable state.
+
+Structured diagnostics identify service/component, version, request/test ID, failure class, sanitized guest context, recovery decision and exact build/commit identity. Never log passwords, tokens, private user buffers or raw kernel pointers. Telemetry is bounded and must not become a denial-of-service path. A service restart is not proof that an in-flight operation completed; callers receive explicit completion, cancellation or indeterminate-outcome status.
+
+### 13.7 Architecture change control and evidence
+
+A proposal that changes kernel authority, ABI semantics, phase order, service ownership, driver trust or persistent data formats requires:
+1. a source-backed reason and alternatives considered;
+2. threat model and failure-state analysis;
+3. dependency and migration plan;
+4. ABI/version and rollback policy;
+5. focused positive, negative, boundary, concurrency and teardown tests;
+6. cross-document consistency review;
+7. explicit owner review before merge.
+
+Do not call the architecture perfect or production-complete. The measurable target is internally consistent, security-reviewed, implementable, testable and evidence-backed. Unknowns and unsupported combinations remain explicit rather than hidden by optimistic wording.
+
+## 14. Active project checkpoint and handoff
+
+**Architecture audit checkpoint: 2026-11-30.** This document remains the approved target architecture and dependency model; it is not a live implementation-status report. Do not infer that Phase 0 or Phase 1 is complete from this document, a roadmap label, an open PR or a previous workflow run. Determine the earliest unmet Phase 0–10 gate from current default-branch source, canonical foundation audit, open PRs and exact-head workflow evidence.
+
+For Phase 1, begin with a fresh source audit of process/thread execution, address-space setup and teardown, interrupt-frame construction, user-mode transition, scheduler handoff, syscall/usercopy, capability/object enforcement and the current driver/device trust boundary. Preserve existing implementation and fix the earliest failing prerequisite; do not duplicate already implemented filesystem, USB, boot or driver functionality.
+
+The source-backed current status and known wait/reap hazards are recorded in [FOUNDATION-AUDIT.md](FOUNDATION-AUDIT.md). The required native spawn behavior and rollback contract are recorded in [NATIVE-SPAWN-CONTRACT.md](NATIVE-SPAWN-CONTRACT.md). These documents are evidence/contracts, not proof that missing implementation is complete.
 
 **Handoff rule for every future human or AI session:**
 1. Start from the current default-branch commit, not this chat or a remembered commit.
