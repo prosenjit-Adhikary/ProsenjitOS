@@ -170,3 +170,39 @@ Update this document whenever an application is added, removed, replaced or re-e
 - reviewer and related issue / pull request
 
 **Current catalogue state (2026-11-30):** initial source-link collection. No third-party application in this document is claimed to be integrated, built, or runtime-tested on ProsenjitOS.
+
+
+## 12. Power-user desktop and advanced utilities
+
+These projects add capabilities often needed by administrators, developers, technicians and advanced desktop users. They remain upstream candidates, not ProsenjitOS-compatible software. Entries marked **Adaptation reference** are especially useful as feature/UX references; their original platform-specific implementation should not be assumed portable.
+
+### 12.1 Desktop workflow and control
+
+| Priority | Application | Power-user function | Upstream source | ProsenjitOS evaluation note |
+|---|---|---|---|---|
+| A | CopyQ | Advanced clipboard history, search, scripting and multi-format clipboard management | [CopyQ](https://github.com/hluk/CopyQ) | Strong cross-platform candidate; inspect Qt and clipboard/desktop integration requirements |
+| A | KDE Connect | Phone/desktop integration: shared clipboard, notifications, file transfer, remote input and command triggers | [KDE Connect](https://github.com/KDE/kdeconnect-kde) | Useful Android companion; requires secure device pairing, network discovery and permission design |
+| A | Double Commander | Dual-pane file management, batch operations and power-user file workflows | [Double Commander](https://github.com/doublecmd/doublecmd) | Cross-platform candidate; evaluate filesystem/VFS and plugin dependencies |
+| B | RustDesk | Remote desktop access and remote support | [RustDesk](https://github.com/rustdesk/rustdesk) | High-value admin tool; review capture/input APIs, relay/server model, crypto and unattended-access security |
+| B | ShareX | Advanced screenshots, screen recording, OCR, annotations and automated workflows | [ShareX](https://github.com/ShareX/ShareX) | Windows/.NET-oriented; use as a feature reference or investigate porting, not a direct native assumption |
+| B | Microsoft PowerToys | Launcher, window zones, keyboard remapping, bulk rename, file utilities and desktop enhancements | [PowerToys](https://github.com/microsoft/PowerToys) | Windows-specific suite; evaluate individual features for native ProsenjitOS equivalents rather than importing the whole suite |
+| B | AutoHotkey | Hotkeys, macros and script-based desktop automation | [AutoHotkey](https://github.com/AutoHotkey/AutoHotkey) | Windows-oriented automation ecosystem; assess a native automation API/script engine separately |
+| B | OpenRGB | Unified RGB device control, profiles, SDK and CLI | [OpenRGB](https://github.com/CalcProgrammer1/OpenRGB) | Hardware-specific privileged USB/SMBus access; strict device allow-list and safety review required |
+| B | PeaZip | Advanced archive manager supporting many archive formats | [PeaZip](https://github.com/peazip/PeaZip) | Cross-platform; inspect bundled backend tools and each component's licence |
+
+### 12.2 Developer and command-line power tools
+
+| Priority | Tool | Power-user function | Upstream source | ProsenjitOS evaluation note |
+|---|---|---|---|---|
+| A | btop | Interactive CPU, memory, process, disk and network resource monitor | [btop](https://github.com/aristocratos/btop) | Terminal UI; requires native process and system metrics interfaces |
+| A | fastfetch | Fast system/hardware/OS information summary | [fastfetch](https://github.com/fastfetch-cli/fastfetch) | Useful diagnostic CLI; implement ProsenjitOS data providers instead of Linux-specific probes |
+| A | fzf | Fuzzy finder for files, command history and arbitrary command output | [fzf](https://github.com/junegunn/fzf) | Useful shell productivity tool; needs terminal, process and filesystem support |
+| A | ripgrep | Fast recursive text search with ignore rules | [ripgrep](https://github.com/BurntSushi/ripgrep) | Strong developer/admin utility; verify filesystem traversal and Unicode behavior |
+| B | rclone | Sync/copy/mount data across local storage and many cloud/object-storage providers | [rclone](https://github.com/rclone/rclone) | Broad backend and credential surface; audit providers, secrets storage and network stack |
+| B | restic | Encrypted, deduplicated, versioned backups to local and remote repositories | [restic](https://github.com/restic/restic) | Important backup candidate; test restore integrity, key handling and interrupted operations |
+| B | BorgBackup | Deduplicated, compressed and authenticated backups | [BorgBackup](https://github.com/borgbackup/borg) | Python/C and platform assumptions need review; compare with restic before selecting a default |
+| B | smartmontools | SMART/NVMe health monitoring and disk diagnostics | [smartmontools](https://github.com/smartmontools/smartmontools) | Requires storage-device pass-through and carefully scoped privileged access |
+| C | TestDisk / PhotoRec | Partition recovery and file carving after data loss | [TestDisk / PhotoRec](https://github.com/cgsecurity/testdisk) | Specialist recovery utility; read-only-first workflow and explicit destructive-operation safeguards required |
+
+**Power-user selection guidance:** prioritize CopyQ, KDE Connect, Double Commander, btop, fastfetch, fzf and ripgrep for the first advanced-desktop evaluation. Treat RustDesk, OpenRGB, rclone, restic, BorgBackup, smartmontools and TestDisk as security- or hardware-sensitive projects requiring dedicated threat, permissions and recovery reviews. PowerToys, ShareX and AutoHotkey are valuable feature references but are not assumed to build or run natively on ProsenjitOS.
+
