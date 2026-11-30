@@ -111,7 +111,7 @@ run_case boot-protocol-parser kernel/boot_protocol_v1.c \
   boot_protocol_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true
 
 run_case boot-protocol-canonical-abi include/abi/boot.h \
-  boot_protocol_tests true kernel_build true iso_build true iso_boot true
+  boot_protocol_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true
 
 run_case crash-record-runtime kernel/crash_record.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
