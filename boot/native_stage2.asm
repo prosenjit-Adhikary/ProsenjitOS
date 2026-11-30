@@ -705,6 +705,15 @@ e820_bios_call:
     cmp ax, [e820_test_records]
     ja .extra_response
 
+    ; Choose the continuation token before using EAX to synthesize the
+    ; descriptor base; the record counter must not be compared after shifting.
+    mov ebx, 1
+    cmp ax, [e820_test_records]
+    jne .token_selected
+    cmp byte [e820_test_terminal_mode], 0
+    jne .token_selected
+    xor ebx, ebx
+.token_selected:
     ; Return one valid, non-overlapping usable descriptor per call.
     movzx eax, word [e820_test_calls]
     shl eax, 12
@@ -714,13 +723,6 @@ e820_bios_call:
     mov dword [di + 12], 0
     mov dword [di + 16], 1
     mov dword [di + 20], 1
-    mov ebx, 1
-    cmp ax, [e820_test_records]
-    jne .success
-    cmp byte [e820_test_terminal_mode], 0
-    jne .success
-    xor ebx, ebx
-.success:
     mov eax, 0x534D4150
     mov ecx, 24
     clc
