@@ -962,6 +962,18 @@ int pros_driver_compat_match(uint32_t package_id,
         packages[package_id - 1u].tx_state != PROS_COMPAT_TX_HEALTHY &&
         packages[package_id - 1u].tx_state != PROS_COMPAT_TX_COMMITTED)
         return PROS_DRIVER_ENODEV;
+
+    /*
+     * Dependencies can lose trust after the root package was verified
+     * (for example, after a content change or policy downgrade).  Recheck
+     * the complete dependency graph at selection time, not only at verify.
+     */
+    {
+        int dependency_rc = compat_dependency_trust_check(package_id);
+        if (dependency_rc != PROS_DRIVER_OK)
+            return dependency_rc;
+    }
+
     {
         int best_score = -1;
         for (i = 0; i < packages[package_id - 1u].id_count; ++i) {
@@ -1368,6 +1380,30 @@ int pros_driver_compat_selftest(void)
         }
         if (pros_driver_compat_dependency_check(dep_a) != PROS_DRIVER_OK)
             return PROS_DRIVER_EIO;
+        if (pros_driver_compat_begin(dep_a) != PROS_DRIVER_OK ||
+            pros_driver_compat_verify(dep_a) != PROS_DRIVER_OK ||
+            pros_driver_compat_match(dep_a, &dep_id, &dep_score)
+                != PROS_DRIVER_OK || dep_score < 100)
+            return PROS_DRIVER_EIO;
+
+        /*
+         * A transitive dependency downgrade must immediately revoke root
+         * package selection, even though the root transaction remains
+         * VERIFIED.  Fresh admission and verification restore eligibility.
+         */
+        if (pros_driver_compat_set_trust(
+                dep_d, PROS_COMPAT_TRUST_UNKNOWN) != PROS_DRIVER_OK ||
+            pros_driver_compat_match(dep_a, &dep_id, &dep_score)
+                == PROS_DRIVER_OK ||
+            compat_selftest_admit(
+                dep_d, dep_d_bytes, sizeof(dep_d_bytes) - 1u)
+                != PROS_DRIVER_OK ||
+            pros_driver_compat_begin(dep_d) != PROS_DRIVER_OK ||
+            pros_driver_compat_verify(dep_d) != PROS_DRIVER_OK ||
+            pros_driver_compat_match(dep_a, &dep_id, &dep_score)
+                != PROS_DRIVER_OK || dep_score < 100)
+            return PROS_DRIVER_EIO;
+
         if (pros_driver_compat_match(dep_d, &dep_id, &dep_score)
             != PROS_DRIVER_OK || dep_score < 100)
             return PROS_DRIVER_EIO;
