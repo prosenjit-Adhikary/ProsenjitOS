@@ -77,6 +77,18 @@ int main(void)
     ((struct pros_boot_v1_header *)fixture.bytes)->mmap_offset = 129;
     EXPECT_FAIL();
 
+    /* ABI work-budget limits reject hostile entry counts before traversal. */
+    make_valid();
+    ((struct pros_boot_v1_header *)fixture.bytes)->mmap_count =
+        PROS_BOOT_V1_MAX_MMAP_ENTRIES + 1u;
+    EXPECT_FAIL();
+
+    make_valid();
+    struct pros_boot_v1_header *limit_header =
+        (struct pros_boot_v1_header *)fixture.bytes;
+    limit_header->modules_count = PROS_BOOT_V1_MAX_MODULES + 1u;
+    EXPECT_FAIL();
+
     make_valid();
     ((struct pros_boot_v1_header *)fixture.bytes)->reserved[0] = 1;
     EXPECT_FAIL();
