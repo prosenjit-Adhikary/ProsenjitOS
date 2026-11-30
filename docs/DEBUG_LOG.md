@@ -2234,3 +2234,13 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Added APFS/Btrfs only as possible future filesystem-provider candidates, not current commitments; retained fail-closed VFS/provider boundaries.
 - Reviewed and corrected technical specification hierarchy (removed a duplicate USB heading and renamed the earlier “Final technical rule” heading so later normative sections remain clearly within the document).
 - README and core-doc local links, code fences and docs inventory are included in the final validation pass below. No kernel/runtime tests were run by this documentation task.
+
+
+## 2026-12-01 — final consolidation validation and PR handoff
+
+- Final docs-tree inventory on branch docs/three-core-documents-20261130 contains exactly seven Markdown files: MASTER-PLAN.md, ARCHITECTURE.md, TECHNICAL-SPECIFICATION.md and the four retained chronological logs.
+- Rechecked README.md, AGENTS.md and the three core documents: all Markdown code fences are balanced; all local links resolve; the three core documents have no duplicate headings. Required security/compatibility markers and Phase 0–10 count are present.
+- Rechecked Build/Boot and Security workflow definitions: both now run directly on [self-hosted, linux, x64]; no ubuntu-latest or GitHub-hosted fallback remains in either project test workflow.
+- Confirmed the branch is not behind main. Final consolidation PR is #669, current head f51a72e82542411d0227a1a8c47c79da0a4ad8cc, open and Draft.
+- Exact-head Build/Boot run 46488824010 and Security run 46488823839 are QUEUED; jobs 142095536779 and 142095538904 have not started. No PASS is claimed for this head. Earlier passing workflow runs recorded in the PR body belong to the prior head and prior runner policy only.
+- No source implementation, build, QEMU, fuzz or physical hardware test was performed in this documentation consolidation. Keep PR #669 Draft/open until both exact-head self-hosted workflows actually execute and the full diff receives review. Do not merge or bypass branch protection.
