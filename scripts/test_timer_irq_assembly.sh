@@ -44,8 +44,17 @@ grep -Fq 'call thread_schedule_interrupt' <<<"$syscall_isr" || {
     exit 1
 }
 no_switch="$(line_of '.timer_no_switch:')"
-skip_words="$(line_of 'add rsp, 24')"
+skip_words="$(line_of 'add rsp, 16')"
 restore_switched="$(line_of '.timer_restore_switched:')"
+no_switch_block="$(sed -n '/^\.timer_no_switch:/,/^\.timer_restore_switched:/p' <<<"$isr")"
+grep -Fq 'add rsp, 16' <<<"$no_switch_block" || {
+    echo "timer no-switch restore must skip exactly vector+error (16 bytes)" >&2
+    exit 1
+}
+if grep -Fq 'add rsp, 24' <<<"$no_switch_block"; then
+    echo "timer no-switch restore must not discard saved RAX with vector/error" >&2
+    exit 1
+fi
 
 (( saved_stack < frame_arg && frame_arg < dispatch && dispatch < preempt ))
 (( preempt < save_decision && save_decision < eoi && eoi < schedule ))
@@ -298,3 +307,20 @@ done
 
 echo "ProsenjitOS: typed CPL0/CPL3 frame ABI and IPC wakeup source invariants passed"
 echo "ProsenjitOS: NMI/double-fault/page-fault IST assignments passed"
+
+# First-run kernel threads enter the same bootstrap trampoline from either an
+# interrupt IRET frame or a cooperative RET frame. Normalize RSP before CALL.
+CONTEXT_ASM="$ROOT/kernel/context_switch.asm"
+trampoline="$(sed -n '/^thread_start_trampoline:/,/^section .note.GNU-stack/p' "$CONTEXT_ASM")"
+[[ -n "$trampoline" ]] || {
+    echo "thread start trampoline not found" >&2
+    exit 1
+}
+trampoline_align="$(grep -nF 'and rsp, -16' <<<"$trampoline" | head -n1 | cut -d: -f1)"
+trampoline_call="$(grep -nF 'call thread_bootstrap' <<<"$trampoline" | head -n1 | cut -d: -f1)"
+[[ -n "$trampoline_align" && -n "$trampoline_call" ]] &&
+    (( trampoline_align < trampoline_call )) || {
+    echo "thread bootstrap call does not align the first-run kernel stack" >&2
+    exit 1
+}
+echo "ProsenjitOS: first-run thread bootstrap call alignment passed"
