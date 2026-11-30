@@ -2446,7 +2446,7 @@ static int fatfs_exfat_mount_selftest(struct pros_vfs_provider *provider)
     struct pros_partition partition;
     struct pros_partition_device view;
     struct pros_vfs_mount mount = {0};
-    struct pros_vfs_file file;
+    struct pros_vfs_file file = {0};
     struct pros_vfs_dir dir;
     struct pros_vfs_dirent entry;
     static const char unicode_dir[] = "/資料";
@@ -3610,7 +3610,7 @@ static int fatfs_mount_test_expect_fat32_bad_chain(
     };
     struct fatfs_volume *volume = 0;
     struct fatfs_mount_test_sector *root_sector = 0;
-    struct pros_vfs_file file;
+    struct pros_vfs_file file = {0};
     uint8_t readback[32];
     uint8_t saved_cluster[4];
     uint32_t entry_offset = 0u, transferred = 0u;
@@ -3739,7 +3739,7 @@ static int fatfs_mount_test_expect_fat32_bad_link(
     struct fatfs_volume *volume = 0;
     struct fatfs_mount_test_sector *root_sector = 0;
     struct fatfs_mount_test_sector *fat_sector = 0;
-    struct pros_vfs_file file;
+    struct pros_vfs_file file = {0};
     static uint8_t readback[1024];
     uint8_t saved_fat[4];
     uint32_t entry_offset = 0u, start_cluster, fat_offset;
@@ -4115,7 +4115,7 @@ static int fatfs_mount_selftest(struct pros_vfs_provider *provider)
     struct pros_vfs_mount mount = {0};
     struct pros_vfs_provider *detected = 0;
     struct fatfs_volume *test_volume = 0;
-    struct pros_vfs_file file;
+    struct pros_vfs_file file = {0};
     struct pros_vfs_dir dir;
     struct pros_vfs_dirent entry;
     uint8_t readback[sizeof(payload)];
@@ -4951,7 +4951,7 @@ static int fatfs_corrupt_chain_selftest(struct pros_vfs_provider *provider)
     struct pros_partition partition;
     struct pros_partition_device view;
     struct pros_vfs_mount mount = {0};
-    struct pros_vfs_file file;
+    struct pros_vfs_file file = {0};
     uint32_t transferred = 0u;
     uint8_t mounted = 0u;
     uint8_t file_open = 0u;
@@ -5074,7 +5074,7 @@ static int fatfs_corrupt_directory_entry_selftest(
     struct pros_partition partition;
     struct pros_partition_device view;
     struct pros_vfs_mount mount = {0};
-    struct pros_vfs_file file;
+    struct pros_vfs_file file = {0};
     struct fatfs_mount_test_sector *root_sector = 0;
     struct fatfs_volume *volume = 0;
     static const uint8_t short_name[11] = {
