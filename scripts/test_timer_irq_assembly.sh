@@ -339,7 +339,8 @@ grep -Fq 'mov rsp, [rsi + 88]' "$CONTEXT_ASM" || {
     echo "context switch does not restore RSP at the C ABI offset 88" >&2
     exit 1
 }
-if grep -Eq 'mov \\[rdi \\+ 80\\], rsp|mov rsp, \\[rsi \\+ 80\\]' "$CONTEXT_ASM"; then
+if grep -Fq 'mov [rdi + 80], rsp' "$CONTEXT_ASM" ||
+   grep -Fq 'mov rsp, [rsi + 80]' "$CONTEXT_ASM"; then
     echo "context switch still uses the incorrect offset 80 (context.rbp)" >&2
     exit 1
 fi
