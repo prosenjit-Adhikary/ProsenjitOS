@@ -714,8 +714,6 @@ e820_bios_call:
     mov dword [di + 12], 0
     mov dword [di + 16], 1
     mov dword [di + 20], 1
-    mov eax, 0x534D4150
-    mov ecx, 24
     mov ebx, 1
     cmp ax, [e820_test_records]
     jne .success
@@ -723,6 +721,8 @@ e820_bios_call:
     jne .success
     xor ebx, ebx
 .success:
+    mov eax, 0x534D4150
+    mov ecx, 24
     clc
     ret
 
