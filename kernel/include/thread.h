@@ -80,6 +80,12 @@ struct pros_thread {
 
 #define PROS_THREAD_KERNEL_STACK_SIZE 16384u
 
+_Static_assert(__builtin_offsetof(struct pros_thread, kernel_stack_base) == 336,
+               "thread bootstrap kernel-stack base offset changed");
+_Static_assert(__builtin_offsetof(struct pros_thread, kernel_stack_size) == 344,
+               "thread bootstrap kernel-stack size offset changed");
+
+
 int thread_manager_init(void);
 int thread_init(struct pros_thread *thread, struct pros_process *process,
                 uint64_t tid, uint64_t entry);
