@@ -6,7 +6,7 @@ The project is being designed from first principles. It may study ideas used by 
 
 ## Engineering structure
 
-The repository subsystem inventory and directory-ownership map are maintained in [docs/PROJECT-STRUCTURE.md](docs/PROJECT-STRUCTURE.md). For a visual explanation of the native, Linux/POSIX, Windows, service, microkernel, driver, platform, and hardware layers, start with [docs/UNIFIED-OS-ARCHITECTURE.md](docs/UNIFIED-OS-ARCHITECTURE.md). The authoritative cross-platform architecture, dependency sequence, and milestone acceptance gates are maintained in [docs/COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md](docs/COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md); subsystem documents add detail without defining a competing implementation order. The project follows a structure-first workflow: establish interfaces and deterministic regression hooks, then run the full verification baseline and fix errors before starting dependent features. Repository-wide contributor and coding-agent rules are in [AGENTS.md](AGENTS.md).
+All project planning and engineering design is consolidated into exactly three authoritative documents: [Master Plan](docs/MASTER-PLAN.md) (the only implementation order and dependency roadmap), [Unified Architecture](docs/ARCHITECTURE.md) (whole-OS architecture and component ownership), and [Technical Specification](docs/TECHNICAL-SPECIFICATION.md) (subsystem contracts, security invariants and acceptance tests). Do not create competing subsystem roadmaps/specifications. Dated implementation evidence remains in [DEBUG_LOG.md](docs/DEBUG_LOG.md) and existing historical logs. Repository-wide contributor rules are in [AGENTS.md](AGENTS.md).
 
 ## Vision
 
@@ -26,7 +26,7 @@ ProsenjitOS aims to become a practical general-purpose OS with:
 
 Compatibility is a **user-space feature**, not a promise that arbitrary Windows or Linux kernel drivers will run unchanged. Kernel drivers will use the ProsenjitOS driver model.
 
-The cross-platform compatibility architecture, dependency order, implementation gates, and instructions for future human/AI contributors are maintained in [docs/COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md](docs/COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md).
+The complete dependency order and work handoff are in [docs/MASTER-PLAN.md](docs/MASTER-PLAN.md); the target topology is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); exact ABI, subsystem and test requirements are in [docs/TECHNICAL-SPECIFICATION.md](docs/TECHNICAL-SPECIFICATION.md).
 
 ## Security principles
 
@@ -82,7 +82,7 @@ Important security rules:
 - Security decisions and containment actions will be recorded in the security event/Reason Ledger.
 - The system should continue to provide a safe offline path when cloud reputation services are unavailable.
 
-See [docs/SECURITY-MALWARE.md](docs/SECURITY-MALWARE.md) for the detailed design and staged implementation plan.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the security architecture and [docs/TECHNICAL-SPECIFICATION.md](docs/TECHNICAL-SPECIFICATION.md) for autonomous-defense policy, threat telemetry, containment and recovery contracts.
 
 No operating system can honestly promise perfect protection against every future attack. The engineering goal is to make compromise harder, limit blast radius, detect abuse, and provide reliable recovery.
 
@@ -248,7 +248,7 @@ The boot path will be implemented incrementally: protocol definition and validat
 
 **Important:** the native bootloader is an engineering target; it is not being claimed as fully implemented merely because the architecture is documented.
 
-See [docs/BOOT-ARCHITECTURE.md](docs/BOOT-ARCHITECTURE.md) for the complete boot architecture, security requirements and implementation order.
+See [docs/TECHNICAL-SPECIFICATION.md](docs/TECHNICAL-SPECIFICATION.md) for the normalized boot protocol, firmware adapter, memory ownership and validation contracts.
 
 ## Native boot implementation status
 
@@ -258,7 +258,7 @@ The native BIOS boot path is now implemented and CI-verified in QEMU. The curren
 
 The existing GRUB/Multiboot2 path remains available as a compatibility/development path. MBR/GPT and filesystem discovery remain storage-layer responsibilities rather than prerequisites for the kernel boot contract.
 
-See [docs/BOOT.md](docs/BOOT.md) for the current native loader layout, handoff boundary, limitations, and future storage/UEFI integration direction.
+The boot strategy and current implementation limits are governed by the three core documents and exact source/test evidence; the fixed-LBA BIOS prototype is not the final installation format.
 
 ## Storage and filesystem strategy
 
@@ -322,7 +322,7 @@ The current native implementation already contains substantial core filesystem i
 - deterministic filesystem self-test and crash-injection infrastructure
 - persistence and LBA diagnostics
 
-**Current v1 status (2026-11-14):** all currently defined ProsenjitFS non-physical completion gates are accepted. Exact-main Build/boot-test and Security architecture checks passed on `19a86627a57b75b15f1611650e6da897132b6e42`; the QEMU/software logs include ProsenjitFS format/mount/journal/recovery, ATA persistent mount, and FatFs FAT32/exFAT provider regression markers. This is not physical certification. FS-14 real-drive power-cut durability and the physical ATA/xHCI/USB validation campaign remain intentionally pending. See [docs/FILESYSTEM.md](docs/FILESYSTEM.md) for the authoritative gate matrix and evidence.
+**Current v1 status (2026-11-14):** all currently defined ProsenjitFS non-physical completion gates are accepted. Exact-main Build/boot-test and Security architecture checks passed on `19a86627a57b75b15f1611650e6da897132b6e42`; the QEMU/software logs include ProsenjitFS format/mount/journal/recovery, ATA persistent mount, and FatFs FAT32/exFAT provider regression markers. This is not physical certification. FS-14 real-drive power-cut durability and the physical ATA/xHCI/USB validation campaign remain intentionally pending. Filesystem requirements and release gates are consolidated in [docs/TECHNICAL-SPECIFICATION.md](docs/TECHNICAL-SPECIFICATION.md); historical implementation evidence remains in [docs/DEBUG_LOG.md](docs/DEBUG_LOG.md).
 
 ### Filesystem architecture boundary
 
@@ -338,7 +338,7 @@ NTFS and other compatibility filesystems remain future provider work. They must 
 
 ## Compatibility strategy
 
-The authoritative architecture and Phase 0–10 dependency sequence are maintained in [docs/COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md](docs/COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md). That document owns the implementation order and exit gates; this README summarizes project intent only.
+The authoritative Phase 0–10 dependency sequence is [docs/MASTER-PLAN.md](docs/MASTER-PLAN.md). [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) owns the target topology and [docs/TECHNICAL-SPECIFICATION.md](docs/TECHNICAL-SPECIFICATION.md) owns detailed contracts and acceptance tests. This README summarizes project intent only.
 
 ProsenjitOS will have three application paths:
 
