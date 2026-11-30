@@ -36,6 +36,28 @@ Completion does not mean every checkbox is ticked. It means every release-critic
 | docs/TECHNICAL-SPECIFICATION.md | ABI/API contracts, data formats, lifecycle, errors, security invariants and tests | Independent project roadmap or unsupported completion claims |
 
 AGENTS.md remains repository operating instructions. README.md is the entry point. docs/DEBUG_LOG.md and existing dated implementation/audit logs remain historical evidence, not planning authorities. Do not create additional subsystem plan/status documents. Add durable requirements to one of the three core documents; add dated evidence to logs.
+### Consolidation coverage map
+
+The former standalone documents were reviewed as source material. Their durable requirements now belong in these core locations; historical event-by-event implementation evidence remains in the retained logs.
+
+| Former source document(s) | Consolidated destination |
+|---|---|
+| ROADMAP.md; COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md | MASTER-PLAN.md §§3–8; ARCHITECTURE.md §§1–5; TECHNICAL-SPECIFICATION.md §§1, 7–10, 15 |
+| UNIFIED-OS-ARCHITECTURE.md; V2-UNIFIED-APPLICATION-RUNTIME.md; ARCHITECTURE.md | ARCHITECTURE.md §§1–12; TECHNICAL-SPECIFICATION.md §§3–4, 7–10 |
+| BOOT.md; BOOT-ARCHITECTURE.md | TECHNICAL-SPECIFICATION.md §2 (Boot Protocol v1, BIOS/E820, GRUB/Multiboot2, UEFI, memory ownership and acceptance tests) |
+| FOUNDATION-AUDIT.md; NATIVE-SPAWN-CONTRACT.md; PROCESS-LIFECYCLE.md; IPC.md; FS13-LIFETIME-CONTRACT-AUDIT.md; SCHEDULER-AWARE-MUTEX-PREREQUISITES.md | TECHNICAL-SPECIFICATION.md §§3–4 and 26; source-backed findings remain in FOUNDATION-AUDIT-LOG.md and NATIVE-SPAWN-IMPLEMENTATION-LOG.md |
+| FILESYSTEM.md; FILESYSTEM-INTEGRATION.md; NTFS-WRITE-STATUS.md; PROSENJITFS-ENCRYPTION-DESIGN.md; PROSENJITFS-PERMISSIONS-AND-ENCRYPTION.md | TECHNICAL-SPECIFICATION.md §5 (ProsenjitFS v1 layout, journal, permission boundary, release gates, provider and removable-media status) |
+| DRIVER-MODEL.md; UNIVERSAL-DRIVER-COVERAGE.md; USB-HOTPLUG-RUNTIME-GATES.md | ARCHITECTURE.md §3.4; TECHNICAL-SPECIFICATION.md §6; phase order in MASTER-PLAN.md §§4.9–4.10 |
+| WINDOWS-APP-INSTALLATION.md | MASTER-PLAN.md §§4.5, 4.6, 4.8; ARCHITECTURE.md §§5, 7; TECHNICAL-SPECIFICATION.md §§8, 11 |
+| DESKTOP-IMPLEMENTATION-PLAN.md | MASTER-PLAN.md §§4.7–4.8; ARCHITECTURE.md §6; TECHNICAL-SPECIFICATION.md §18 |
+| AI-AUTONOMOUS-SECURITY.md; SECURITY-MALWARE.md; SECURITY_MODEL.md | ARCHITECTURE.md §§8, 12; TECHNICAL-SPECIFICATION.md §§12, 19, 23, 28 |
+| SYSTEM-HEALTH-MONITORING.md | ARCHITECTURE.md §9; TECHNICAL-SPECIFICATION.md §§13, 20, 22, 25, 27 |
+| CI-VALIDATION-POLICY.md; REGRESSION-MATRIX.md | MASTER-PLAN.md §7; TECHNICAL-SPECIFICATION.md §§15, 22, 27 |
+| PROJECT-STRUCTURE.md | TECHNICAL-SPECIFICATION.md §14; verify the live repository tree before edits |
+| ORIGINALITY.md; DESIGN_NOTES.md | ARCHITECTURE.md §1; TECHNICAL-SPECIFICATION.md §16; repository-wide rules in AGENTS.md |
+| DEBUG_LOG.md; FOUNDATION-AUDIT-LOG.md; NATIVE-SPAWN-IMPLEMENTATION-LOG.md; DESKTOP-IMPLEMENTATION-LOG.md | Retained as chronological evidence/logs; not competing specifications |
+
+The consolidation is complete only if each durable requirement has exactly one normative owner among the three core documents. Other core documents link to that owner instead of duplicating a competing version.
 
 ## 3. How to select the next task
 
