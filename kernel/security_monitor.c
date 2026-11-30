@@ -283,5 +283,88 @@ int pros_security_monitor_selftest(void) {
         (void)pros_security_monitor_clear(0xA000u + i);
     (void)pros_security_monitor_clear(0xB000u);
 
+    /*
+     * A BLOCK decision must not silently fail open when process_exit refuses
+     * to terminate a parent that still owns a live child. The child remains
+     * intact/reapable while the parent is scheduler-quarantined.
+     */
+    {
+        struct pros_process parent = {0};
+        struct pros_process child = {0};
+        struct pros_security_event block_event = {
+            .pid = 0xC001u,
+            .timestamp = 1u,
+            .type = PROS_SECURITY_EVENT_SECURITY_TAMPER,
+            .severity = 1u
+        };
+        struct pros_security_monitor_state enforced_state;
+        int child_created = 0;
+        int child_reaped = 0;
+        int parent_initialized = 0;
+        int test_result = 0;
+        int32_t child_exit = 0;
+
+        (void)pros_security_monitor_clear(block_event.pid);
+        if (process_init(&parent, block_event.pid,
+                         PROS_SECURITY_LIMITED) != 0) {
+            test_result = -13;
+            goto enforcement_cleanup;
+        }
+        parent_initialized = 1;
+        parent.state = PROS_PROCESS_READY;
+        if (process_create(&parent, &child, 0xC002u,
+                           PROS_SECURITY_LIMITED) != 0) {
+            test_result = -14;
+            goto enforcement_cleanup;
+        }
+        child_created = 1;
+
+        if (pros_security_monitor_enforce(&parent, &block_event,
+                                          &enforced_state) !=
+                PROS_SECURITY_MONITOR_QUARANTINE ||
+            !parent.quarantined ||
+            process_state(&parent) != PROS_PROCESS_BLOCKED ||
+            enforced_state.action != PROS_SECURITY_MONITOR_QUARANTINE ||
+            process_state(&child) != PROS_PROCESS_READY) {
+            test_result = -15;
+            goto enforcement_cleanup;
+        }
+
+enforcement_cleanup:
+        if (child_created) {
+            if (process_exit(&child, -0xC002) != 0) {
+                if (test_result == 0)
+                    test_result = -16;
+            } else if (process_wait(&parent, child.pid, &child_exit) != 0 ||
+                       child_exit != -0xC002) {
+                if (test_result == 0)
+                    test_result = -17;
+            } else {
+                child_reaped = 1;
+            }
+        }
+        if (parent_initialized && parent.quarantined &&
+            security_clear_quarantine(&parent) != 0 && test_result == 0)
+            test_result = -18;
+        if (child_created && !child_reaped && child.state == PROS_PROCESS_ZOMBIE) {
+            if (process_release_resources(&child) != 0 ||
+                (child.state = PROS_PROCESS_DEAD,
+                 process_unregister(&child) != 0)) {
+                if (test_result == 0)
+                    test_result = -19;
+            }
+        }
+        if (parent_initialized) {
+            if (address_space_destroy(&parent.address_space) != 0 &&
+                test_result == 0)
+                test_result = -20;
+            if (object_release(&parent.object) != 0 && test_result == 0)
+                test_result = -21;
+        }
+        (void)pros_security_monitor_clear(block_event.pid);
+        if (test_result != 0)
+            return test_result;
+    }
+
     return 0;
 }
