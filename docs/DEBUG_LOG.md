@@ -2184,3 +2184,15 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - QEMU was terminated by the workflow's configured timeout after the expected kernel regression markers had completed; the native BIOS boot-test step and overall workflow job concluded **success**. This is a bounded boot/regression test, not a claim that the OS ran indefinitely.
 - Conditional tests excluded by the changed-path policy remain skipped, not passed. The passing native BIOS test specifically covers the v1 handoff and persistent ProsenjitFS mount path described above.
 - This supersedes earlier entries that said no native BIOS v1 producer or v1 QEMU handoff test existed. Those entries describe earlier branch states only.
+
+
+## 2026-11-30 — Compatibility architecture contracts and cross-document audit
+
+- Audited AGENTS.md, the authoritative COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md, UNIFIED-OS-ARCHITECTURE.md, REGRESSION-MATRIX.md, CI-VALIDATION-POLICY.md, ROADMAP.md, ARCHITECTURE.md and the Windows runtime specification on the default branch before editing.
+- Confirmed that the master specification already defines the Phase 0–10 dependency order, incremental microkernel-oriented boundary, PMM/VMM and IPC invariants, separate Linux/Windows semantic adapters, driver isolation and exception normalization. Those contracts were retained; no parallel roadmap or replacement microkernel plan was created.
+- Added explicit same-ISA-first and optional cross-ISA DBT/JIT architecture requirements, including guest CPU state, atomics/memory ordering, exceptions, syscall routing, W^X, code-cache invalidation, feature gating, sandboxing and evidence gates.
+- Expanded Phase 7 target contracts for graphics API frontends/backends, Direct3D translation references, GPU resource/synchronization/device-loss handling, audio adapters, input/HID and licensed multimedia/codec boundaries. These are target requirements, not implementation claims.
+- Added four compatibility tiers (Supported, Partial, Experimental, Unsupported) and required exact-row evidence. Extended milestone gates for ABI versioning, fail-closed behavior, no silent fallback, service recovery isolation and reproducible regression.
+- Added compatibility regression groups and cross-referenced the visual architecture guide to the master specification. Existing Phase 0–10 order was not changed.
+- This was a documentation-only change. No source code, runtime, driver, CPU translator, graphics backend, codec or test suite was implemented or executed in this checkpoint. Markdown/link validation and exact-head CI are NOT YET RUN at the time of this entry.
+- Branch: docs/compatibility-engineering-contracts-20261130. Changes are proposed for review only; they are not merged and do not alter the implementation status of Phase 1 or any compatibility subsystem.
