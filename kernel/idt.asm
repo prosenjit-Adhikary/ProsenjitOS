@@ -7,7 +7,6 @@ global isr128
 global isr32
 extern exception_dispatch
 extern syscall_dispatch
-extern syscall_debug_iret_frame
 extern timer_dispatch
 extern timer_should_preempt
 extern thread_schedule_interrupt
@@ -79,14 +78,6 @@ isr128:
     jmp .syscall_check_exit
 
 .syscall_restore_switched:
-    ; Inspect the exact user frame that IRETQ will consume, using the original
-    ; syscall-entry kernel stack for the diagnostic C call.
-    mov r12, rax
-    mov rdi, rax
-    mov rsp, rbx
-    and rsp, -16
-    call syscall_debug_iret_frame
-    mov rsp, r12
     pop rax
     pop rbx
     pop rcx
@@ -214,14 +205,6 @@ isr32:
     iretq
 
 .timer_restore_switched:
-    ; The blocked receiver is resumed by the timer scheduler path, not by the
-    ; syscall-entry restore path. Inspect the exact CPL3 frame before IRETQ.
-    mov r12, rax
-    mov rdi, rax
-    mov rsp, rbx
-    and rsp, -16
-    call syscall_debug_iret_frame
-    mov rsp, r12
     pop rax
     pop rbx
     pop rcx
