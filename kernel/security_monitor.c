@@ -7,6 +7,34 @@
 static struct pros_security_monitor_state states[
     PROS_SECURITY_MONITOR_MAX_PROCESSES];
 
+/* Distinguish the policy decision event from the action actually enforced. */
+#define PROS_SECURITY_MONITOR_ENFORCEMENT_SOURCE 0x53444D45u
+
+static void record_enforcement_result(
+    uint64_t pid, enum pros_security_monitor_action action) {
+    (void)pros_health_record_security(
+        PROS_SECURITY_MONITOR_ENFORCEMENT_SOURCE,
+        (uint32_t)action, pid);
+}
+
+static int enforcement_result_recorded(
+    uint64_t pid, enum pros_security_monitor_action action) {
+    struct pros_health_snapshot snapshot;
+    struct pros_health_event event;
+
+    if (pros_health_snapshot(&snapshot) != PROS_HEALTH_OK)
+        return 0;
+    for (uint32_t i = 0u; i < snapshot.event_count; ++i) {
+        if (pros_health_get_event(i, &event) != PROS_HEALTH_OK)
+            return 0;
+        if (event.category == PROS_HEALTH_SECURITY &&
+            event.source == PROS_SECURITY_MONITOR_ENFORCEMENT_SOURCE &&
+            event.code == (uint32_t)action && event.value == pid)
+            return 1;
+    }
+    return 0;
+}
+
 static uint32_t event_weight(enum pros_security_event_type type) {
     switch (type) {
     case PROS_SECURITY_EVENT_MASS_FILE_MODIFY: return 40u;
@@ -130,8 +158,13 @@ int pros_security_monitor_enforce(
     if (action < 0)
         return action;
 
-    if (action == PROS_SECURITY_MONITOR_QUARANTINE)
-        return security_quarantine(process) == 0 ? action : -2;
+    if (action == PROS_SECURITY_MONITOR_QUARANTINE) {
+        if (security_quarantine(process) != 0)
+            return -2;
+        record_enforcement_result(process->pid,
+                                  PROS_SECURITY_MONITOR_QUARANTINE);
+        return action;
+    }
 
     if (action == PROS_SECURITY_MONITOR_BLOCK) {
         if (process_exit(process, -0x5344) != 0) {
@@ -151,8 +184,12 @@ int pros_security_monitor_enforce(
             current->action = PROS_SECURITY_MONITOR_QUARANTINE;
             if (state)
                 *state = *current;
+            record_enforcement_result(
+                process->pid, PROS_SECURITY_MONITOR_QUARANTINE);
             return PROS_SECURITY_MONITOR_QUARANTINE;
         }
+        record_enforcement_result(process->pid,
+                                  PROS_SECURITY_MONITOR_BLOCK);
         return action;
     }
 
@@ -330,7 +367,9 @@ int pros_security_monitor_selftest(void) {
             !parent.quarantined ||
             process_state(&parent) != PROS_PROCESS_BLOCKED ||
             enforced_state.action != PROS_SECURITY_MONITOR_QUARANTINE ||
-            process_state(&child) != PROS_PROCESS_READY) {
+            process_state(&child) != PROS_PROCESS_READY ||
+            !enforcement_result_recorded(
+                parent.pid, PROS_SECURITY_MONITOR_QUARANTINE)) {
             test_result = -15;
             goto enforcement_cleanup;
         }
@@ -404,7 +443,9 @@ enforcement_cleanup:
                 PROS_SECURITY_MONITOR_BLOCK ||
             process_state(&target) != PROS_PROCESS_ZOMBIE ||
             target.quarantined ||
-            enforced_state.action != PROS_SECURITY_MONITOR_BLOCK) {
+            enforced_state.action != PROS_SECURITY_MONITOR_BLOCK ||
+            !enforcement_result_recorded(
+                target.pid, PROS_SECURITY_MONITOR_BLOCK)) {
             block_result = -24;
             goto normal_block_cleanup;
         }
