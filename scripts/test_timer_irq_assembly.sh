@@ -191,33 +191,51 @@ syscall_schedule="$(grep -nF 'call thread_schedule_interrupt' <<<"$syscall_isr" 
 }
 
 # IPC receiver resume metadata must be published before waiter registration.
+# The dispatcher now calls a shared helper so its EALREADY retry behavior can
+# be exercised deterministically by syscall_selftest().
 SYSCALL_C="$ROOT/kernel/syscall.c"
-ipc_wait_block="$(sed -n '/ipc_receive_retry:/,/if (rc != PROSENJIT_IPC_OK)/p' "$SYSCALL_C")"
+ipc_wait_block="$(sed -n '/^static int syscall_ipc_receive_retry(/,/^struct syscall_ipc_retry_test_context/p' "$SYSCALL_C")"
 [[ -n "$ipc_wait_block" ]] || {
-    echo "IPC receive retry/block section not found" >&2
+    echo "shared IPC receive retry helper not found" >&2
     exit 1
 }
-# Compare all publication/rollback positions inside one AWK process.
-# Avoid splitting captured line numbers through shell command substitution/read.
+grep -Fq 'syscall_ipc_receive_retry(' "$SYSCALL_C" || {
+    echo "SYS_IPC_RECEIVE does not use the tested receive retry helper" >&2
+    exit 1
+}
+grep -Fq 'syscall_ipc_retry_test_wait' "$SYSCALL_C" || {
+    echo "syscall receive retry self-test callback is missing" >&2
+    exit 1
+}
+grep -Fq 'syscall_ipc_receive_retry_selftest() != 0' "$SYSCALL_C" || {
+    echo "syscall_selftest does not execute the receive retry regression" >&2
+    exit 1
+}
 awk '
-    /current->interrupt_frame = 0;/ { frame_invalidate = NR }
-    /current->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;/ { frame_kind_clear = NR }
-    /current->blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;/ { resume_publish = NR }
-    /ipc_channel_wait\(/ { wait_register = NR }
-    /current->blocked_syscall = 0;/ {
+    /thread->interrupt_frame = 0;/ { frame_invalidate = NR }
+    /thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;/ { frame_kind_clear = NR }
+    /thread->blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;/ { resume_publish = NR }
+    /int wait_rc = wait\(context, thread\);/ { wait_register = NR }
+    /if \(wait_rc == PROSENJIT_IPC_EALREADY\)/ { already_branch = NR }
+    /thread->blocked_syscall = 0;/ {
         clear_count++
         if (clear_count == 1) already_clear = NR
         if (clear_count == 2) error_clear = NR
     }
+    /continue;/ { retry_continue = NR }
     END {
         if (clear_count != 2 ||
-            !frame_invalidate || !frame_kind_clear || !resume_publish || !wait_register ||
+            !frame_invalidate || !frame_kind_clear || !resume_publish ||
+            !wait_register || !already_branch || !already_clear ||
+            !retry_continue || !error_clear ||
             !(frame_invalidate < frame_kind_clear &&
               frame_kind_clear < resume_publish &&
               resume_publish < wait_register &&
-              wait_register < already_clear &&
-              already_clear < error_clear)) {
-            print "IPC wait must invalidate stale frame before publication and clear resume state on retry/error" > "/dev/stderr"
+              wait_register < already_branch &&
+              already_branch < already_clear &&
+              already_clear < retry_continue &&
+              retry_continue < error_clear)) {
+            print "IPC retry helper must invalidate stale frame, publish continuation before wait, and retry/clear EALREADY safely" > "/dev/stderr"
             exit 1
         }
     }

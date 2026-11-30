@@ -84,6 +84,137 @@ static int syscall_validate_entry_stack(const volatile uint64_t *cpu_frame) {
     return 0;
 }
 
+
+typedef int (*syscall_ipc_receive_fn)(void *context, void *data,
+                                      uint32_t capacity, uint32_t *length_out);
+typedef int (*syscall_ipc_wait_fn)(void *context, struct pros_thread *thread);
+
+static int syscall_ipc_receive_from_channel(void *context, void *data,
+                                            uint32_t capacity,
+                                            uint32_t *length_out) {
+    return ipc_channel_receive((struct pros_ipc_channel *)context, data,
+                               capacity, length_out);
+}
+
+static int syscall_ipc_wait_on_channel(void *context, struct pros_thread *thread) {
+    return ipc_channel_wait((struct pros_ipc_channel *)context, thread);
+}
+
+/*
+ * Shared by SYS_IPC_RECEIVE and its deterministic dispatcher-path regression.
+ * The blocked syscall identity and stale-frame invalidation must be published
+ * before waiter registration. EALREADY means a sender won the empty->wait gap:
+ * clear the provisional identity and retry receive without returning to user.
+ *
+ * Return the IPC receive/wait status. blocked=1 means the syscall must return
+ * INTERNAL_BLOCK; wait_failed distinguishes a failed waiter registration from
+ * an empty channel with no runnable successor.
+ */
+static int syscall_ipc_receive_retry(void *context,
+                                     syscall_ipc_receive_fn receive,
+                                     syscall_ipc_wait_fn wait,
+                                     struct pros_thread *thread,
+                                     int may_block,
+                                     void *message,
+                                     uint32_t capacity,
+                                     uint32_t *received,
+                                     int *blocked,
+                                     int *wait_failed) {
+    if (!receive || !wait || !message || !received || !blocked || !wait_failed)
+        return PROSENJIT_IPC_EINVAL;
+
+    *blocked = 0;
+    *wait_failed = 0;
+    for (;;) {
+        int rc = receive(context, message, capacity, received);
+        if (rc != PROSENJIT_IPC_EEMPTY)
+            return rc;
+        if (!thread || !may_block)
+            return PROSENJIT_IPC_EEMPTY;
+
+        thread->interrupt_frame = 0;
+        thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+        thread->blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
+
+        int wait_rc = wait(context, thread);
+        if (wait_rc == PROSENJIT_IPC_EALREADY) {
+            thread->blocked_syscall = 0;
+            continue;
+        }
+        if (wait_rc != PROSENJIT_IPC_OK) {
+            thread->blocked_syscall = 0;
+            *wait_failed = 1;
+            return wait_rc;
+        }
+
+        *blocked = 1;
+        return PROSENJIT_IPC_OK;
+    }
+}
+
+struct syscall_ipc_retry_test_context {
+    uint32_t receive_calls;
+    uint32_t wait_calls;
+    uint8_t payload[4];
+};
+
+static int syscall_ipc_retry_test_receive(void *opaque, void *data,
+                                          uint32_t capacity,
+                                          uint32_t *length_out) {
+    struct syscall_ipc_retry_test_context *test = opaque;
+    if (!test || !data || !length_out || capacity < sizeof(test->payload))
+        return PROSENJIT_IPC_EINVAL;
+    ++test->receive_calls;
+    if (test->receive_calls == 1u)
+        return PROSENJIT_IPC_EEMPTY;
+    for (uint32_t i = 0; i < sizeof(test->payload); ++i)
+        ((uint8_t *)data)[i] = test->payload[i];
+    *length_out = sizeof(test->payload);
+    return PROSENJIT_IPC_OK;
+}
+
+static int syscall_ipc_retry_test_wait(void *opaque, struct pros_thread *thread) {
+    struct syscall_ipc_retry_test_context *test = opaque;
+    if (!test || !thread || test->wait_calls != 0u ||
+        thread->blocked_syscall != PROSENJIT_SYS_IPC_RECEIVE ||
+        thread->interrupt_frame != 0 ||
+        thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE)
+        return PROSENJIT_IPC_EINVAL;
+    ++test->wait_calls;
+    return PROSENJIT_IPC_EALREADY;
+}
+
+static int syscall_ipc_receive_retry_selftest(void) {
+    struct syscall_ipc_retry_test_context test = {
+        .receive_calls = 0u,
+        .wait_calls = 0u,
+        .payload = { 'R', 'E', 'T', 'Y' },
+    };
+    struct pros_thread thread = {0};
+    struct pros_interrupt_frame stale_frame = {0};
+    uint8_t message[sizeof(test.payload)] = {0};
+    uint32_t received = 0u;
+    int blocked = 0;
+    int wait_failed = 0;
+
+    thread.interrupt_frame = &stale_frame;
+    thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    int rc = syscall_ipc_receive_retry(
+        &test, syscall_ipc_retry_test_receive, syscall_ipc_retry_test_wait,
+        &thread, 1, message, sizeof(message), &received, &blocked, &wait_failed);
+
+    if (rc != PROSENJIT_IPC_OK || blocked || wait_failed ||
+        test.receive_calls != 2u || test.wait_calls != 1u ||
+        thread.blocked_syscall != 0u || thread.interrupt_frame != 0 ||
+        thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE ||
+        received != sizeof(test.payload))
+        return -1;
+    for (uint32_t i = 0; i < sizeof(test.payload); ++i)
+        if (message[i] != test.payload[i])
+            return -2;
+    return 0;
+}
+
 static void syscall_dispatch_inner(volatile uint64_t *registers, volatile uint64_t *cpu_frame) {
     if (!registers || !cpu_frame) return;
 
@@ -354,53 +485,19 @@ static void syscall_dispatch_inner(volatile uint64_t *registers, volatile uint64
 
             uint8_t message[PROSENJIT_IPC_MESSAGE_MAX];
             uint32_t received = 0;
-ipc_receive_retry: ;
-            int rc = ipc_channel_receive((struct pros_ipc_channel *)entry->object,
-                                          message, (uint32_t)capacity, &received);
-            if (rc == PROSENJIT_IPC_EEMPTY) {
-                /*
-                 * Do not block if there is no runnable successor. Until the
-                 * kernel has a dedicated idle thread, returning an error is
-                 * safer than suspending the only runnable execution context.
-                 */
-                if (!current || !thread_has_runnable()) {
-                    registers[0] = PROSENJIT_SYSCALL_EPERM;
-                    return;
-                }
-                /*
-                 * Publish the resume identity before registering the waiter.
-                 * ipc_channel_wait() releases the channel lock before it
-                 * returns; a sender on another CPU may wake us immediately.
-                 * The wake path must therefore never observe a blocked
-                 * receiver with blocked_syscall still unset.
-                 */
-                /*
-                 * A thread may retain the frame from an earlier interrupt.
-                 * Invalidate it before publishing this wait so an early sender
-                 * cannot rewind RIP in a stale frame. The scheduler publishes
-                 * the fresh syscall frame before retrying any pending wakeup.
-                 */
-                current->interrupt_frame = 0;
-                current->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
-                current->blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
-                int wait_rc = ipc_channel_wait((struct pros_ipc_channel *)entry->object,
-                                               current);
-                if (wait_rc == PROSENJIT_IPC_EALREADY) {
-                    current->blocked_syscall = 0;
-                    /*
-                     * A sender published a message after the empty receive
-                     * but before waiter registration. Retry receive instead
-                     * of returning an error and leaving the queued message
-                     * stranded for this syscall.
-                     */
-                    goto ipc_receive_retry;
-                }
-                if (wait_rc != PROSENJIT_IPC_OK) {
-                    current->blocked_syscall = 0;
-                    registers[0] = PROSENJIT_SYSCALL_EPERM;
-                    return;
-                }
+            int blocked = 0;
+            int wait_failed = 0;
+            int rc = syscall_ipc_receive_retry(
+                entry->object, syscall_ipc_receive_from_channel,
+                syscall_ipc_wait_on_channel, current,
+                current && thread_has_runnable(), message,
+                (uint32_t)capacity, &received, &blocked, &wait_failed);
+            if (blocked) {
                 registers[0] = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
+                return;
+            }
+            if (wait_failed || rc == PROSENJIT_IPC_EEMPTY) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
                 return;
             }
             if (rc != PROSENJIT_IPC_OK) {
@@ -486,6 +583,9 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
 
 
 int syscall_selftest(struct pros_process *process) {
+    if (syscall_ipc_receive_retry_selftest() != 0)
+        return -8;
+
     volatile uint64_t regs[6] = { 0, 0, 0, 0, 0, 0 };
     volatile uint64_t frame[7] = { 0, 0, 0, 0, 0, 0, 0 };
     uint64_t saved_policy = process ? process->syscall_policy : 0;
