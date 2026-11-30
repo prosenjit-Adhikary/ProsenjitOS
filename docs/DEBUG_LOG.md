@@ -2736,3 +2736,12 @@ The exact-head Build passed warnings-as-errors compilation, ISO QEMU, native BIO
 - Signed-admission regressions cover unknown signer, explicit local trust, explicit local deny, invalid signature, and invalid signature with local deny.
 - Exact-head Build/Boot run [46297127898](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46297127898) and Security Architecture run [46297127909](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46297127909) both SUCCESS. Build includes DML tests, Security Control Center validation, kernel build, ISO QEMU, native BIOS QEMU, and production crash-record two-boot recovery.
 - A trusted signer registry and key provisioning/revocation lifecycle remain unimplemented. Until that exists, signature-only automatic authorization stays disabled. Physical hardware and broad fuzzing remain separate acceptance gates.
+
+
+## 2026-11-30 — E820 normalizer staged integration checkpoint
+
+- Draft PR #664 stages the C reserved-wins E820 reference normalizer, bounded host tests, and PMM maximum 4096-entry mmap stress coverage on top of PR #642's exact head.
+- The build script runs the E820 host regression. Candidate head: `71b492d07b604e2709565f9afb68ebba6f0d33be`.
+- Build and boot-test run #12392 completed **success**: kernel/boot artifact build, E820 host regression, exFAT formatter, ISO QEMU, native BIOS QEMU, and production crash-record write plus two-boot recovery completed successfully.
+- Security Architecture run #11881 completed **success**.
+- This validates the candidate's current BIOS loader, not runtime normalization of arbitrary firmware E820 layouts. The native BIOS assembly still rejects unsorted/overlapping source maps; porting the normalizer into `boot/native_stage2.asm` remains open. PR #664 remains Draft/Open/Unmerged.
