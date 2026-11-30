@@ -254,21 +254,22 @@ Every implementation PR must:
 - Update the three core documents only for durable design changes; update dated logs for implementation evidence.
 - Do not merge until review, branch protection and required exact-head checks are satisfied.
 
-## 8. Current checkpoint and handoff — 2026-11-30
+## 8. Current checkpoint and handoff — 2026-12-01
 
-This is a handoff snapshot, not a live GitHub status query. Revalidate every PR, commit and workflow before acting.
+This is a handoff snapshot based on a live GitHub PR metadata recheck on 2026-12-01. Mergeability is GitHub's conflict estimate only; it does not prove required checks, approval, or readiness.
 
-Known integration checkpoint:
-- PR #642: approval pending; protected-main review requirement must not be bypassed.
-- PR #648: source fix committed; CI pending.
-- PR #651: open and overlaps #642; reconcile before parallel merge.
-- PR #653: conflict/non-mergeable; do not force merge.
-- PRs #658–#662: open dependency chain; preserve ordering.
-- PR #652: documentation update reported CI passed; re-check exact current head if relied upon.
-- Driver compatibility trust self-test previously failed with rc = 0xFFFFFFFFFFFFFBAC. The reported discrepancy was a comment claiming registry dependency trust enforcement while pros_driver_compat_match() did not actually enforce it. Reinspect current main/PR source before changing anything.
-- ProsenjitFS format/mount/allocation/journal/recovery self-test was previously reported passed. Do not reimplement or duplicate completed filesystem work; verify current exact source and gates.
+- **PR #642** (transactional process wait/reap): Open, non-draft, reported mergeable. Latest PR comment (2026-11-30) says no approving review is recorded; protected-main requires an independent approval. Draft PR #665 is a separate one-commit BLOCK-enforcement fallback stacked on its head; its reported Build/Boot and Security runs passed, but it remains Draft/unmerged and does not approve or complete #642.
+- **PR #648**: Open, Draft, currently reported non-mergeable. Do not treat its source fix as integrated; inspect conflict and exact-head checks.
+- **PR #651**: Open, non-draft, reported mergeable; overlaps #642. Reconcile source changes and dependency order before merge.
+- **PR #652**: Open, Draft, reported mergeable. Historical CI-pass claims require exact-head revalidation.
+- **PR #653**: Open, Draft, reported non-mergeable. Resolve conflicts without force merge.
+- **PRs #658, #659, #660, #661**: Open, non-draft, reported mergeable. They form/affect the Phase 1 dependency chain; do not merge independently of their intended base/dependencies.
+- **PR #662**: Open, Draft, reported mergeable. Keep its dependency position explicit.
+- **PR #665**: Open, Draft, reported mergeable; one-commit BLOCK-enforcement fallback reported rebased onto #642 with Build/Boot and Security success on its exact head. Recheck its latest head and workflow logs before integration.
+- **Driver trust:** an earlier self-test failure was reported as rc = 0xFFFFFFFFFFFFFBAC, with a suspected mismatch between a bundle-selection comment and the actual dependency-trust enforcement path. This audit did not re-run that self-test or prove the suspected defect remains. Locate the exact current source/test/PR and resolve it before dependent driver/runtime work; do not incorrectly attribute this issue to PR #642 without source evidence.
+- **Filesystem:** retain existing ProsenjitFS, FAT32/exFAT and USB foundations. Do not recreate them. Physical USB hotplug/quiescence, physical-media validation and physical power-loss durability remain separate from QEMU/provider verification.
 
-**Immediate policy:** Phase 1 foundation and driver-trust blocker take precedence. Do not begin application-runtime work while prerequisite trust/lifecycle failure remains unresolved. Refresh main, PR diffs and exact-head workflows, then work the earliest unmet gate only.
+**Immediate policy:** Phase 1 remains the active priority. Refresh PR diffs, source, reviewers and exact-head workflow job logs before acting. Do not begin Linux/Windows application-runtime implementation or broader service migration until Phase 1 and device-trust prerequisites pass. Do not bypass branch protection or use old-head workflow results as current evidence.
 
 ## 9. Completion and maintenance
 
