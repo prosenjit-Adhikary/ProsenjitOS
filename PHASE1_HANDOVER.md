@@ -258,3 +258,7 @@ All merges remain subject to GitHub branch protection and explicit owner authori
 - Critical ABI dependency: #642 changes `kernel/context_switch.asm` save/restore operands from offset 80 to offset 88 and adds the matching C `offsetof` assertion. The #658/#659 branch source still contains offset 80 because it is based on older main. Do not let any dependent branch overwrite or regress the offset-88 fix.
 - Keep #642 pending for its required write-access reviewer approval. After integration, audit #658–#662 individually against the resulting code; retain only missing behavior, add tests for it, and rerun exact-head Build/Boot + Security. Do not merge or mechanically rebase the entire chain.
 
+### Boot parser count-budget finding (2026-11-30)
+
+PR #648 now rejects mmap counts above the canonical 4096-entry budget and module counts above the canonical 256-entry budget before table traversal; tests cover both boundaries. Head `374cfcd5c03546e51b04b24ea8f7ade5ded70c32`. No exact-head Actions run exists yet, so this is not CI-verified. #648 remains Draft/Open/non-mergeable on its older base and must be reconciled after #642.
+
