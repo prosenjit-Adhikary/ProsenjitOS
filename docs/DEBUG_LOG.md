@@ -2755,3 +2755,11 @@ The exact-head Build passed warnings-as-errors compilation, ISO QEMU, native BIO
 - Exact head `f75580d21d9e2662664b2cc509e78a2f8cad25f9`: Build/Boot run #12395 **success**; Security Architecture run #11884 **success**.
 - Verified workflow results: E820 reserved-wins host tests and maximum mmap PMM test passed; kernel and native boot artifacts built; ISO QEMU and native BIOS QEMU passed; kernel logged Boot Protocol v1 validation, EDD BIOS-to-ATA path resolution, EDD geometry match, and ATA PIO → MBR → ProsenjitFS persistent mount success. Production crash-record write/flush and two-boot recovery passed.
 - Desktop/service/IRQ/CI-mapping checks skipped by changed-path policy are not claimed as passed. PR #664 remains Draft/Open/Unmerged, stacked on PR #642's exact base; main has not been changed.
+
+
+## 2026-11-30 — E820 full-map probe decision regression
+
+- Factored the full-map probe decision into `e820_should_probe_terminal`, shared by the native BIOS collector and `e820_probe_policy_selftest`.
+- Boot-time assertions cover: map count below 32, exactly 32 with no continuation token, and exactly 32 with a nonzero continuation token. Only the final case selects the separate terminal probe.
+- Exact head `c095560ebd0f7b6816beae573084651f483138fe` passed Build/Boot #12398 and Security Architecture #11887. Logs confirmed E820 reserved-wins host tests, maximum mmap PMM test, ISO QEMU, native BIOS QEMU, Boot Protocol v1/EDD path and geometry validation, persistent ProsenjitFS mount, and crash-record two-boot recovery.
+- The default QEMU firmware does not exercise an actual 32-entry E820 continuation or 33rd response; only the branch decision is directly self-tested.
