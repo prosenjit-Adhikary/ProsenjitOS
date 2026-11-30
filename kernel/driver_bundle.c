@@ -820,9 +820,11 @@ int pros_driver_bundle_selftest(void) {
                 "registry-only-retire.inf", &registry_only_hwid, 1u, 0u,
                 &registry_only_id) != PROS_DRIVER_OK)
             return -271;
-        if (pros_driver_bundle_retire(registry_only_id) !=
-                PROS_DRIVER_ENODEV)
-            return -272;
+        {
+            int retire_rc = pros_driver_bundle_retire(registry_only_id);
+            if (retire_rc != PROS_DRIVER_ENODEV)
+                return -300 + retire_rc;
+        }
         if (pros_driver_compat_get_package(
                 registry_only_id, &registry_only_pkg) != PROS_DRIVER_OK)
             return -273;
