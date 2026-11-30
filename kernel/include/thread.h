@@ -63,6 +63,11 @@ struct pros_thread {
     uint32_t interrupt_frame_kind;
     void *wait_channel;
     uint64_t blocked_syscall;
+    /* Per-thread scheduler state preserved across security quarantine. */
+    uint8_t quarantine_saved_state;
+    uint8_t quarantine_active;
+    uint8_t quarantine_retry_done;
+    uint8_t quarantine_reserved;
     struct pros_thread *next;
     struct pros_thread *prev;
     struct pros_thread *registry_next;
@@ -97,6 +102,9 @@ int thread_schedule(void);
 int thread_schedule_preempt(void);
 int thread_block(void *wait_channel);
 int thread_wake(struct pros_thread *thread);
+/* Caller disables local interrupts across process-state and queue transition. */
+int thread_quarantine_process(struct pros_process *process);
+int thread_unquarantine_process(struct pros_process *process);
 int thread_has_runnable(void);
 
 /* Read-only scheduler population counters for observability. */

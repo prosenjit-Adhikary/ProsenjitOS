@@ -63,7 +63,7 @@ int ipc_waiter_selection_selftest(void) {
         channel.waiters[1] != &later)
         return -2;
 
-    /* Corrupt waiter counts must be rejected before any waiter-array access. */
+    /* Reject corrupt waiter counts before any waiter-array traversal. */
     struct pros_ipc_channel malformed = {0};
     if (ipc_channel_init(&malformed) != PROSENJIT_IPC_OK)
         return -3;
@@ -101,7 +101,7 @@ static int ipc_channel_valid(const struct pros_ipc_channel *channel) {
            channel->object.refcount != 0 &&
            channel->head < PROSENJIT_IPC_CAPACITY &&
            channel->tail < PROSENJIT_IPC_CAPACITY &&
-           channel->count <= PROSENJIT_IPC_CAPACITY &&
+           channel->count <= PROSENJIT_IPC_CAPACITY;
            channel->waiter_count <= PROSENJIT_IPC_CAPACITY;
 }
 
@@ -238,6 +238,26 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
     }
     ipc_unlock(channel, irq_flags);
     return PROSENJIT_IPC_EEMPTY;
+}
+
+int ipc_channel_wake_pending(struct pros_ipc_channel *channel) {
+    if (!ipc_channel_valid(channel)) return PROSENJIT_IPC_EINVAL;
+    uint64_t irq_flags = ipc_lock(channel);
+    /*
+     * Messages may have accumulated while every registered waiter was
+     * quarantined. Retry no more than the number of queued messages so one
+     * message does not fan out to every blocked receiver.
+     */
+    uint32_t wake_budget = channel->count;
+    int woken = 0;
+    while (wake_budget != 0u && channel->waiter_count != 0u) {
+        if (ipc_wake_one_locked(channel, thread_wake) != PROSENJIT_IPC_OK)
+            break;
+        --wake_budget;
+        ++woken;
+    }
+    ipc_unlock(channel, irq_flags);
+    return woken;
 }
 
 int ipc_channel_wake_one(struct pros_ipc_channel *channel) {
