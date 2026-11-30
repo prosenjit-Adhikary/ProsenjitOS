@@ -1304,6 +1304,7 @@ int pros_driver_compat_selftest(void)
         };
         uint32_t dep_a = 0, dep_b = 0, dep_c = 0, dep_d = 0;
         int dep_score = 0;
+        static const uint8_t dep_d_reverify_bytes[] = "dep-d";
         if (pros_driver_compat_register_package(
                 PROS_COMPAT_PACKAGE_INF, PROS_COMPAT_MODEL_WDM,
                 "dep-a.inf", &dep_id, 1u, 0, &dep_a) != PROS_DRIVER_OK)
@@ -1396,7 +1397,8 @@ int pros_driver_compat_selftest(void)
             pros_driver_compat_match(dep_a, &dep_id, &dep_score)
                 == PROS_DRIVER_OK ||
             compat_selftest_admit(
-                dep_d, dep_d_bytes, sizeof(dep_d_bytes) - 1u)
+                dep_d, dep_d_reverify_bytes,
+                sizeof(dep_d_reverify_bytes) - 1u)
                 != PROS_DRIVER_OK ||
             pros_driver_compat_begin(dep_d) != PROS_DRIVER_OK ||
             pros_driver_compat_verify(dep_d) != PROS_DRIVER_OK ||
