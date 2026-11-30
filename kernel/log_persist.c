@@ -116,7 +116,7 @@ static int persist_path_with_suffix(const char *base, uint32_t suffix,
 }
 
 static int persist_path_exists(struct pros_vfs_mount *mount, const char *path) {
-    struct pros_vfs_file file;
+    struct pros_vfs_file file = {0};
     int rc;
     if (!mount || !path) return PROS_LOG_PERSIST_EINVAL;
     rc = vfs_kernel_file_open(mount, path, PROS_VFS_O_READ, &file);
