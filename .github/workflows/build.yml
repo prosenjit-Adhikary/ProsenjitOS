@@ -46,9 +46,9 @@ jobs:
             echo 'mode=local' >> "$GITHUB_OUTPUT"
             echo "Online local Linux x64 runner found; build will run locally."
           else
-            echo 'labels=["ubuntu-latest"]' >> "$GITHUB_OUTPUT"
-            echo 'mode=github-hosted' >> "$GITHUB_OUTPUT"
-            echo "No confirmed online local Linux x64 runner; selecting GitHub-hosted fallback."
+            echo 'labels=["self-hosted","linux","x64"]' >> "$GITHUB_OUTPUT"
+            echo 'mode=local' >> "$GITHUB_OUTPUT"
+            echo "::warning::No confirmed online local Linux x64 runner; keep the job on the self-hosted queue. GitHub-hosted fallback is disabled by project policy."
           fi
 
   build:
