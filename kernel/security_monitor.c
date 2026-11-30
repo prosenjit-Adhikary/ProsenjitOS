@@ -355,5 +355,69 @@ enforcement_cleanup:
             return test_result;
     }
 
+    /*
+     * Also cover the ordinary BLOCK path: a process without live children
+     * must be terminated, not quarantined, and the monitor must retain the
+     * BLOCK action that was actually enforced.
+     */
+    {
+        struct pros_process target = {0};
+        struct pros_security_event block_event = {
+            .pid = 0xC003u,
+            .timestamp = 1u,
+            .type = PROS_SECURITY_EVENT_PROCESS_INJECTION,
+            .severity = 1u
+        };
+        struct pros_security_monitor_state enforced_state;
+        int initialized = 0;
+        int registered = 0;
+        int block_result = 0;
+
+        (void)pros_security_monitor_clear(block_event.pid);
+        if (process_init(&target, block_event.pid,
+                         PROS_SECURITY_LIMITED) != 0) {
+            block_result = -22;
+            goto normal_block_cleanup;
+        }
+        initialized = 1;
+        target.state = PROS_PROCESS_READY;
+        if (process_register(&target) != 0) {
+            block_result = -23;
+            goto normal_block_cleanup;
+        }
+        registered = 1;
+
+        if (pros_security_monitor_enforce(&target, &block_event,
+                                          &enforced_state) !=
+                PROS_SECURITY_MONITOR_BLOCK ||
+            process_state(&target) != PROS_PROCESS_ZOMBIE ||
+            target.quarantined ||
+            enforced_state.action != PROS_SECURITY_MONITOR_BLOCK) {
+            block_result = -24;
+            goto normal_block_cleanup;
+        }
+
+normal_block_cleanup:
+        if (initialized && target.state != PROS_PROCESS_ZOMBIE &&
+            target.state != PROS_PROCESS_DEAD &&
+            process_exit(&target, -0xC003) != 0 && block_result == 0)
+            block_result = -25;
+        if (initialized && target.address_space.root != 0 &&
+            address_space_destroy(&target.address_space) != 0 &&
+            block_result == 0)
+            block_result = -26;
+        if (registered) {
+            target.state = PROS_PROCESS_DEAD;
+            if (process_unregister(&target) != 0 && block_result == 0)
+                block_result = -27;
+        } else if (initialized) {
+            if (object_release(&target.object) != 0 && block_result == 0)
+                block_result = -28;
+        }
+        (void)pros_security_monitor_clear(block_event.pid);
+        if (block_result != 0)
+            return block_result;
+    }
+
     return 0;
 }
