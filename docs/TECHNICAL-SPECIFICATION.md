@@ -338,3 +338,112 @@ Use upstream projects as research inputs only after identifying license, exact v
 ## 17. Final technical rule
 
 Architecture is not “perfect” because the document is long. It is acceptable when every interface has a single owner, every request has an authority path, every resource has a lifetime, every failure has a deterministic outcome, every security boundary is enforced, every fallback is visible, and every claim is backed by exact source and tests. Unknown behavior remains explicit and unsupported until proven.
+
+
+## 18. Desktop Management Layer and user-session services
+
+Desktop/session orchestration is user space. Kernel core must not contain a desktop environment, compositor, window manager, Xorg/X11 server, Wayland compositor, desktop shell or desktop applications.
+
+The Desktop Management Layer (DML) is a replaceable userspace coordinator. It owns:
+- installed desktop/session registry and validated manifests;
+- dependency and ABI compatibility checks;
+- default-session selection and session launch;
+- user/session identity, environment and explicitly inherited capabilities;
+- service readiness, startup/shutdown, logout and bounded restart;
+- diagnostics and recovery state.
+
+It does not own privileged display registers, raw input hardware, unrestricted package writes or kernel policy. Display/input services and device brokers retain narrow mechanism ownership. Prefer compatible mature Xorg/X11 or Wayland components and an initial XFCE integration over creating a new windowing system. Additional desktop environments are added only after a real boot-to-session path is verified.
+
+A desktop manifest declares package identity/version, entry point, required/optional services, dependency constraints, supported ABI/features, session environment, capability requests, resource expectations, health-check and shutdown hooks. Parsing is bounded and schema-strict. Dependency resolution rejects cycles, conflicts, missing capabilities and incompatible versions before changing the active session.
+
+One authoritative owner exists for each display device, input device, seat/session, audio device, package database and desktop-session state. Use explicit leases/handles and deterministic handoff. Separate per-user/session state from system-wide state. A crashed/wedged optional service cannot panic the kernel; deadlines, cancellation, queue limits, restart budgets and crash-loop quarantine are mandatory.
+
+Desktop acceptance includes ABI compatibility, service dependency/cycle/readiness, clean shutdown, crash/hang/restart, cross-user isolation, package signature/hash/path traversal, rollback, malformed manifest, boot-to-login, rendering/presentation, keyboard/pointer/focus, terminal/app launch, logout/session switch and performance baselines. A host-side DML registry test is not a running desktop.
+
+## 19. Detailed autonomous security policy and threat telemetry
+
+### 19.1 Detection layers
+
+Keep detection layers independent:
+1. Identity/provenance: executable/object identity, digest, signer/provenance where available, parent, loader/source, user principal, capabilities and launch context. Identity is evidence, not permanent trust.
+2. Pre-execution admission: policy, object identity/reputation, source, requested privileges, target context and protected-resource requirements. Admission never replaces runtime monitoring.
+3. Runtime behavior: process create/exit, ancestry, image change, privilege/capability change, cross-process access, memory-sensitive operation, file create/write/rename/unlink, permission/persistence change, network connection and security tampering.
+4. Sequence/causality: bounded event history to correlate process ancestry and ordered behavior rather than scoring unrelated events independently.
+5. Resource sensitivity: ordinary cache, user document, boot/security policy, security monitor and filesystem journal/metadata have distinct impact classes.
+
+Risk, confidence and impact remain separate concepts. A conceptual likelihood × confidence × impact score may be evaluated, but no unvalidated formula or vendor score is hard-coded as a universal truth. One weak indicator normally does not trigger irreversible containment. Confidence rises with independent corroborating signals, coherent process chains, protected targets and known attack patterns; it falls for expected trusted workflows and authorized administration.
+
+### 19.2 Severity, actions and containment
+
+Stable semantic severity classes: INFO, LOW, MEDIUM, HIGH, CRITICAL. Constrained actions: ALLOW, MONITOR, RESTRICT, QUARANTINE, BLOCK, ISOLATE_NETWORK, REVOKE_CAPABILITY, PROTECT_RESOURCE, REQUEST_RECOVERY. Actions are authenticated, authorized, target-validated, auditable and idempotent where possible.
+
+For reversible cases, prefer observe → restrict → preserve evidence → isolate → quarantine → terminate. Critical active attacks may be blocked immediately when delay causes unacceptable harm. Network isolation is scoped narrowly (process, connection, endpoint, interface, system) and whole-system isolation is not the default. Preserve explicitly permitted telemetry/recovery connectivity only where policy allows.
+
+Ransomware/mass-modification detection correlates write/rename/delete rate, distinct files, directory breadth, type/extension changes, content/entropy signals where feasible, process ancestry, user/session context, protected-resource sensitivity, time-window acceleration and journal/recovery state. Include benign backups, compilers, archive extraction, indexing and filesystem maintenance in false-positive tests. A single write event is not ransomware.
+
+Injection/cross-process abuse correlates source and target identity, privilege relationship, memory access, executable-memory transitions, thread/process manipulation, ancestry mismatch and protected-target status. Persistence events record actor, mechanism, target, previous/new state, privilege, protection and authorization result.
+
+### 19.3 AI decision API and authority
+
+AI receives structured, minimized telemetry—not arbitrary kernel memory. Output is a typed request containing decision, confidence, reason code, evidence references, requested action and optional expiry. The security policy layer validates every field and target state. Deterministic policy wins if AI is unavailable, times out, returns malformed data or conflicts with mandatory policy.
+
+AI must never write kernel memory, execute kernel code, disable mandatory security, remove audit evidence, grant itself capabilities, alter immutable security state, bypass authorization or directly manipulate filesystem recovery. AI can only request explicitly supported actions; kernel remains enforcement authority.
+
+### 19.4 Telemetry, evidence and false positives
+
+Bound maximum queue depth, event size, per-process/global rates, duplicate suppression, aggregation windows and priority classes. Critical security events outrank routine telemetry. Queue overflow increments explicit loss counters; the system must not claim complete telemetry after loss. Incident records include stable ID/sequence, monotonic timestamp, process/parent/object identity, principal, severity/confidence/impact, event/source/target, causal links, policy decision, requested/enforced action and recovery result. No credentials, tokens, private buffers or raw kernel pointers.
+
+Measure benign workload interruption, false quarantine/block rates, detection/containment latency, recovery success, telemetry loss and CPU/memory overhead. Test administrative operations, development builds, backups, indexing, package management and normal bulk file work.
+
+### 19.5 Recovery integration
+
+Security submits a recovery request identifying affected resources; the filesystem/recovery subsystem independently validates journal/COW/snapshot state, ownership and consistency before restoration. Then restore, remount/reopen if required, verify metadata/data/journal and record the outcome. A successful request is not a successful recovery. Recovery failure cannot be hidden by the security layer.
+
+## 20. Network, time, power and platform services
+
+Network services own link, packet, socket and protocol state. Applications receive per-identity network capabilities/policies. A network device discovery event is not proof of link, packet or throughput telemetry. Unsupported network hardware leaves the OS locally usable where possible and reports network unavailable. Guest Linux/Windows socket behavior remains in the guest ABI adapters.
+
+Time contracts distinguish monotonic time (timeouts, ordering, health) from wall-clock time (user display, certificates and audit correlation). Wall-clock corrections must not move monotonic deadlines backward. Time source absence or low confidence is explicit.
+
+Power/platform services are userspace policy over kernel/HAL mechanisms. ACPI table parsing validates each table's signature, length, physical range, mapping and checksum; FACS has its own rules. Never dereference ACPI pointers before mapping and bounds validation. Suspend/resume requires quiescing DMA, devices, filesystems and services, saving state, restoring interrupt/timer/device ownership and validating every resumed service. A partial resume must enter a safe degraded/recovery path. Thermal/power telemetry is UNKNOWN when sensors are absent; never fabricate healthy values.
+
+## 21. ProsenjitFS post-1.0 feature dependency policy
+
+The following are candidates, not commitments or current implementation claims. Do not begin a feature until its predecessor and format migration gates pass.
+
+| Planned release slot | Feature | Required predecessor/gates |
+|---|---|---|
+| 1.1 | Authenticated filesystem encryption | Reviewed threat model/format, vetted AEAD, entropy/key provisioning, nonce uniqueness, authenticated journal/recovery |
+| 1.2 | Extended attributes | Stable metadata format, bounded update and corruption tests |
+| 1.3 | ACLs | Trusted identity and 1.0 default-deny authorization; cache invalidation |
+| 1.4 | Advanced extent allocation | On-disk format/index, recovery and fragmentation baseline |
+| 1.5 | CoW/reference-count foundation | Format migration, reference integrity, journal ordering, bounded reclamation |
+| 1.6 | Snapshots | CoW/refcount lifecycle, crash recovery, isolation |
+| 1.7 | Reflinks | Shared extent lifetime and write/truncate isolation |
+| 1.8 | Sparse files | Hole read/allocation/truncate/seek/accounting semantics |
+| 1.9 | Large-file optimization | Extent lookup and checked 64-bit offsets |
+| 1.10 | Compression | Vetted codec, bounded decompression and worst-case resource tests |
+| 1.11 | Quotas | Transactional user/group/project accounting |
+| 2.0 | Parallel I/O | Lock hierarchy, lifetime, cancellation, backpressure and journal ordering |
+| 2.1 | TRIM/discard | Device limits and post-commit free-range ordering; not secure erase |
+| 2.2 | Online resize | Transactional grow; shrink only with proven tail relocation/absence |
+| 2.3 | Storage pooling | Explicit concatenated/striped/mirrored layout and failure domains |
+| 2.4 | Online scrub/verified repair | Repair only from independently verified redundant copies |
+
+A release number is not evidence of approval or implementation. Defer if format, performance, hardware or test gates are not ready. Keep one principal filesystem capability per release. Storage pooling alone is not redundancy. Checksums detect but do not reconstruct corrupted data.
+
+## 22. Security, performance and failure-domain acceptance
+
+Security acceptance includes identity, process ancestry, privilege transition, injection, file/persistence/network correlation, tamper, queue flood, malformed AI output, AI timeout/unavailability, capability revocation, quarantine, recovery interruption and benign false-positive scenarios.
+
+Performance is measured against a recorded build/machine/VM baseline, not invented universal thresholds. Track boot/session startup, idle CPU/RSS, input-to-visible latency, frame pacing, IPC latency/throughput, storage latency, queue depth, lock contention, package install/update and crash recovery. Bound every queue, buffer, manifest, parser work budget, dependency traversal, retry count and recovery batch. Optimize measured bottlenecks only.
+
+Every failure domain declares:
+- resources it owns and may revoke;
+- what happens on timeout, cancellation, crash, reset and restart;
+- whether operation completion is known, cancelled or indeterminate;
+- what state survives restart;
+- how dependent services are notified;
+- what is quarantined if safe cleanup cannot be proven.
+
+No successful service restart or recovery request implies that the interrupted operation completed.
