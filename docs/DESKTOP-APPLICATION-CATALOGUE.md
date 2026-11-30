@@ -261,6 +261,46 @@ The following projects expand areas that were thin or missing in earlier catalog
 | B | GNOME Disks | Disk and storage device management | [GNOME Disks](https://github.com/GNOME/gnome-disk-utility) | Use as UX reference; privileged storage operations need confirmation and safeguards |
 | B | Rescuezilla | Disk imaging, backup and restore UI | [Rescuezilla](https://github.com/rescuezilla/rescuezilla) | Recovery environment and low-level block-device assumptions need review |
 
+
+
+### 13.4 Current category coverage matrix (catalogue-only assessment)
+
+This matrix measures whether the current catalogue contains at least one relevant application or planned native component for the category. **Covered** means representative entries exist, not that the category is complete or any application runs on ProsenjitOS. **Partial** means some important subtypes or workflows are still absent. **Gap** means no meaningful representative is currently listed.
+
+| Category | Status | Existing catalogue evidence | Main remaining gap |
+|---|---|---|---|
+| Internet and communication | Covered | Firefox, Thunderbird, Element, Signal, MDM | Video-meeting client, RSS reader |
+| Office and productivity | Covered | WordCraft, GridCraft, DeckCraft, PdfCraft, Joplin, Calibre, Super Productivity | Validate document-format fidelity and calendar workflow |
+| File and storage management | Covered | Double Commander, PeaZip, 7-Zip, Syncthing, Nextcloud Desktop, LocalSend, Filelight | Dedicated file search and duplicate-file finder |
+| System administration | Partial | btop, fastfetch, Timeshift, BleachBit; native Task Manager, Settings and System Monitor planned | Service/log viewer, startup manager, user/account administration |
+| Hardware and diagnostics | Partial | smartmontools, OpenRGB, KDiskMark, fastfetch | Sensors, battery health, firmware and peripheral diagnostics |
+| Networking and remote access | Covered | RustDesk, Remmina, OpenSSH, Wireshark, Nmap, KDE Connect | Dedicated DNS, bandwidth and VPN-client UX |
+| Security and privacy | Partial | KeePassXC, VeraCrypt, Signal, OpenSSH | Firewall UI, malware scanning, authenticator and secure-delete utility |
+| Backup and recovery | Covered | restic, BorgBackup, Timeshift, Rescuezilla, TestDisk/PhotoRec; native Backup planned | Select one default backup workflow and prove restore reliability |
+| Developer tools | Covered | VSCodium, Geany, Git, Qt Creator, DBeaver, Meld | Debugger/profiler and API-client choices |
+| Terminal and automation | Partial | fzf, ripgrep, btop, fastfetch; native Terminal planned; AutoHotkey as reference | Native shell/terminal emulator and supported automation engine |
+| Graphics and publishing | Covered | GIMP, Krita, Inkscape, Blender, Scribus, darktable, digiKam, PhotoCraft, VectorCraft, QGIS, FreeCAD, KiCad | Font management and colour-management workflow |
+| Audio and video | Covered | VLC, mpv, Audacity, OBS Studio, Kdenlive, Shotcut, HandBrake | Audio/video device-control and codec integration |
+| Science and engineering | Partial | QGIS, FreeCAD, KiCad | Scientific calculator/CAS, statistics and simulation tools |
+| Education and reference | Partial | Calibre and Xournal++ | Dictionary, language-learning, typing-tutor and study apps |
+| Accessibility and input | Gap | No dedicated application candidate yet | Screen reader, magnifier, speech input and input-method support |
+| Personalization | Gap | No dedicated application candidate yet | Theme, wallpaper, icon/font and window-layout tools |
+| Printing and scanning | Partial | Tesseract OCR, OCRmyPDF, Xournal++ | Printer queue/configuration and scanner application |
+| Virtualization and compatibility | Partial | QEMU, VirtualBox, virt-manager | ProsenjitOS-native virtualization service and app-compatibility tools |
+| Games and game utilities | Gap | No game launcher, library or controller utility listed | Decide whether gaming is in initial desktop scope |
+
+**Coverage count:** 9 Covered, 7 Partial, 3 Gap (19 categories total). This is a catalogue classification only; it is not a completion score for ProsenjitOS.
+
+### 13.5 Recommended next catalogue priorities
+
+1. **Accessibility and input:** define accessibility requirements before selecting individual apps; screen-reader and magnifier support must be designed into the desktop and toolkit, not bolted on as standalone utilities.
+2. **System administration + hardware diagnostics:** identify native service/log, startup, sensor and battery interfaces first; third-party monitors cannot be reliable until those OS APIs exist.
+3. **Printing and scanning:** evaluate a printer queue/configuration UI and scanner workflow, while treating OCR as a separate document-processing capability.
+4. **Education and reference:** shortlist dictionary, language-learning and typing-tutor projects only after checking maintenance, offline support and language coverage.
+5. **Personalization:** decide which theme, wallpaper, icon, font and window-layout controls belong in ProsenjitOS Settings versus separate applications.
+6. **Games and virtualization:** keep these as later scope decisions; do not add launchers or virtualization front ends until the underlying platform services and security model are defined.
+
+No new third-party application has been added in this matrix update. The next app additions should be limited to verified representatives for the three Gap categories and the highest-impact Partial categories, after checking canonical repositories, licence, maintenance and dependency footprint.
 ### 13.3 Category coverage policy
 
 - Maintain a category index even when no application has yet been selected for a category.
