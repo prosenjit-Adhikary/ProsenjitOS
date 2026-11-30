@@ -84,7 +84,7 @@ static int syscall_validate_entry_stack(const volatile uint64_t *cpu_frame) {
     return 0;
 }
 
-void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame) {
+static void syscall_dispatch_inner(volatile uint64_t *registers, volatile uint64_t *cpu_frame) {
     if (!registers || !cpu_frame) return;
 
     if (syscall_validate_entry_stack(cpu_frame) != 0) {
@@ -460,6 +460,30 @@ ipc_receive_retry: ;
 }
 
 
+/*
+ * A security quarantine blocks the current thread inside the syscall
+ * authorization path. Force the assembly return path through the scheduler
+ * before IRET can return that still-interrupted CPL3 context to user mode.
+ */
+static int syscall_quarantine_requires_schedule(
+    const struct pros_thread *thread) {
+    return thread && thread->process && thread->process->quarantined &&
+           thread->state == PROS_THREAD_BLOCKED;
+}
+
+void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame) {
+    if (!registers || !cpu_frame)
+        return;
+
+    syscall_dispatch_inner(registers, cpu_frame);
+
+    struct pros_thread *current = thread_current();
+    if ((cpu_frame[1] & 3ULL) == 3ULL &&
+        syscall_quarantine_requires_schedule(current))
+        registers[0] = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
+}
+
+
 int syscall_selftest(struct pros_process *process) {
     volatile uint64_t regs[6] = { 0, 0, 0, 0, 0, 0 };
     volatile uint64_t frame[7] = { 0, 0, 0, 0, 0, 0, 0 };
@@ -492,5 +516,23 @@ int syscall_selftest(struct pros_process *process) {
 
     syscall_dispatch(0, frame);
     syscall_dispatch(regs, 0);
+
+    /* The quarantine return contract must force a scheduler handoff. */
+    {
+        struct pros_process quarantined_process = {0};
+        struct pros_thread quarantined_thread = {0};
+        quarantined_process.quarantined = 1u;
+        quarantined_thread.process = &quarantined_process;
+        quarantined_thread.state = PROS_THREAD_BLOCKED;
+        if (!syscall_quarantine_requires_schedule(&quarantined_thread))
+            return -5;
+        quarantined_process.quarantined = 0u;
+        if (syscall_quarantine_requires_schedule(&quarantined_thread))
+            return -6;
+        quarantined_process.quarantined = 1u;
+        quarantined_thread.state = PROS_THREAD_RUNNING;
+        if (syscall_quarantine_requires_schedule(&quarantined_thread))
+            return -7;
+    }
     return 0;
 }
