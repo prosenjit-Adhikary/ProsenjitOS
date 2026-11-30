@@ -52,44 +52,6 @@ static int syscall_rights_valid(uint64_t rights) {
 extern void user_mode_exit_trampoline(void);
 extern uint64_t cpu_get_kernel_stack(void);
 
-static int syscall_iret_debug_emitted;
-
-/* One-shot diagnostics at the final assembly-to-IRET boundary for the real
- * CPL3 IPC wake test. This verifies the exact frame consumed by IRETQ, not
- * merely the frame observed by the sender before the scheduler handoff. */
-void syscall_debug_iret_frame(const struct pros_interrupt_frame *frame) {
-    if (!frame || frame->cs != 0x1Bu || syscall_iret_debug_emitted)
-        return;
-    syscall_iret_debug_emitted = 1;
-    struct pros_thread *selected = thread_current();
-    syscall_serial_write("ProsenjitOS: selected IRET thread: ptr=");
-    syscall_serial_hex64((uint64_t)(uintptr_t)selected);
-    syscall_serial_write(" TID=");
-    syscall_serial_hex64(selected ? selected->tid : 0u);
-    syscall_serial_write(" STATE=");
-    syscall_serial_hex64(selected ? selected->state : 0u);
-    syscall_serial_write(" ENTRY=");
-    syscall_serial_hex64(selected ? selected->entry : 0u);
-    syscall_serial_write(" FRAME=");
-    syscall_serial_hex64(selected ? (uint64_t)(uintptr_t)selected->interrupt_frame : 0u);
-    syscall_serial_write(" KIND=");
-    syscall_serial_hex64(selected ? selected->interrupt_frame_kind : 0u);
-    syscall_serial_write("\n");
-    syscall_serial_write("ProsenjitOS: CPL3 receiver IRET frame: RIP=");
-    syscall_serial_hex64(frame->rip);
-    syscall_serial_write(" CS=");
-    syscall_serial_hex64(frame->cs);
-    syscall_serial_write(" RFLAGS=");
-    syscall_serial_hex64(frame->rflags);
-    syscall_serial_write(" RSP=");
-    syscall_serial_hex64(frame->user_rsp);
-    syscall_serial_write(" SS=");
-    syscall_serial_hex64(frame->user_ss);
-    syscall_serial_write(" RAX=");
-    syscall_serial_hex64(frame->rax);
-    syscall_serial_write("\n");
-}
-
 static int syscall_entry_stack_verified;
 
 static int syscall_validate_entry_stack(const volatile uint64_t *cpu_frame) {
