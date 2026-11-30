@@ -1,6 +1,7 @@
 #include "intent.h"
 #include "process.h"
 #include "thread.h"
+#include "ipc.h"
 #include "health.h"
 #include "timer.h"
 #include "security_file.h"
@@ -324,6 +325,110 @@ int security_quarantine_selftest(void) {
     if (address_space_destroy(&process.address_space) != 0 ||
         object_release(&process.object) != 0)
         return -13;
+
+    /*
+     * Exercise the live scheduler/IPC integration: READY and RUNNING threads
+     * must be parked then restored; ordinary BLOCKED stays blocked; an IPC
+     * waiter with a message queued during quarantine is retried after clear.
+     */
+    {
+        struct pros_process threaded_process = {0};
+        struct pros_thread ready_thread = {0};
+        struct pros_thread running_thread = {0};
+        struct pros_thread ipc_thread = {0};
+        struct pros_thread ordinary_blocked_thread = {0};
+        struct pros_ipc_channel channel;
+        uint64_t runnable_before = thread_runnable_count();
+        int threaded_result = 0;
+        int process_initialized = 0;
+
+        if (process_init(&threaded_process, 0x5152u,
+                         PROS_SECURITY_LIMITED) != 0)
+            return -14;
+        process_initialized = 1;
+        threaded_process.state = PROS_PROCESS_READY;
+
+        if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK ||
+            thread_init(&ready_thread, &threaded_process, 0x51520001u,
+                        (uint64_t)(uintptr_t)security_quarantine_selftest) != 0 ||
+            thread_init(&running_thread, &threaded_process, 0x51520002u,
+                        (uint64_t)(uintptr_t)security_quarantine_selftest) != 0 ||
+            thread_init(&ipc_thread, &threaded_process, 0x51520003u,
+                        (uint64_t)(uintptr_t)security_quarantine_selftest) != 0 ||
+            thread_init(&ordinary_blocked_thread, &threaded_process,
+                        0x51520004u,
+                        (uint64_t)(uintptr_t)security_quarantine_selftest) != 0 ||
+            thread_set_state(&ready_thread, PROS_THREAD_READY) != 0 ||
+            thread_enqueue(&ready_thread) != 0 ||
+            thread_set_state(&running_thread, PROS_THREAD_RUNNING) != 0 ||
+            thread_set_state(&ipc_thread, PROS_THREAD_BLOCKED) != 0 ||
+            thread_set_state(&ordinary_blocked_thread,
+                             PROS_THREAD_BLOCKED) != 0) {
+            threaded_result = -15;
+            goto threaded_cleanup;
+        }
+
+        ipc_thread.wait_channel = &channel;
+        channel.waiters[0] = &ipc_thread;
+        channel.waiter_count = 1u;
+
+        if (thread_runnable_count() != runnable_before + 2u ||
+            security_quarantine(&threaded_process) != 0 ||
+            threaded_process.state != PROS_PROCESS_BLOCKED ||
+            ready_thread.state != PROS_THREAD_BLOCKED ||
+            running_thread.state != PROS_THREAD_BLOCKED ||
+            thread_runnable_count() != runnable_before) {
+            threaded_result = -16;
+            goto threaded_cleanup;
+        }
+
+        {
+            const uint8_t message = 0x5Au;
+            if (ipc_channel_send(&channel, &message, sizeof(message)) !=
+                    PROSENJIT_IPC_OK ||
+                channel.count != 1u || channel.waiter_count != 1u ||
+                ipc_thread.state != PROS_THREAD_BLOCKED ||
+                ipc_thread.wait_channel != &channel) {
+                threaded_result = -17;
+                goto threaded_cleanup;
+            }
+        }
+
+        if (security_clear_quarantine(&threaded_process) != 0 ||
+            threaded_process.quarantined ||
+            threaded_process.state != PROS_PROCESS_READY ||
+            ready_thread.state != PROS_THREAD_READY ||
+            running_thread.state != PROS_THREAD_READY ||
+            ipc_thread.state != PROS_THREAD_READY ||
+            ordinary_blocked_thread.state != PROS_THREAD_BLOCKED ||
+            ipc_thread.wait_channel != 0 ||
+            channel.waiter_count != 0u || channel.count != 1u ||
+            thread_runnable_count() != runnable_before + 3u) {
+            threaded_result = -18;
+            goto threaded_cleanup;
+        }
+
+threaded_cleanup:
+        if (process_initialized) {
+            if (thread_terminate_process(&threaded_process) != 0 &&
+                threaded_result == 0)
+                threaded_result = -19;
+            if (thread_reap_process(&threaded_process) != 0 &&
+                threaded_result == 0)
+                threaded_result = -20;
+            if (address_space_destroy(&threaded_process.address_space) != 0 &&
+                threaded_result == 0)
+                threaded_result = -21;
+            if (object_release(&threaded_process.object) != 0 &&
+                threaded_result == 0)
+                threaded_result = -22;
+        }
+        if (thread_runnable_count() != runnable_before &&
+            threaded_result == 0)
+            threaded_result = -23;
+        if (threaded_result != 0)
+            return threaded_result;
+    }
     return 0;
 }
 
