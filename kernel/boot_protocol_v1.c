@@ -101,11 +101,16 @@ int pros_boot_v1_validate(const void *allocation,
                   kernel_start, kernel_end - kernel_start)))
         return -3;
 
+    /* Enforce the ABI work budgets before any attacker-sized traversal. */
     if (h->mmap_count == 0u ||
+        h->mmap_count > PROS_BOOT_V1_MAX_MMAP_ENTRIES ||
         h->mmap_entry_size != PROS_BOOT_V1_MMAP_ENTRY_SIZE ||
         !range_inside(h->mmap_offset, h->mmap_count,
                       h->mmap_entry_size, h->total_size, 8u))
         return -4;
+
+    if (h->modules_count > PROS_BOOT_V1_MAX_MODULES)
+        return -5;
 
     if (h->modules_count == 0u) {
         if (h->modules_offset != 0u || h->module_entry_size != 0u)
