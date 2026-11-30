@@ -68,7 +68,7 @@ The three authoritative design/planning documents are `docs/MASTER-PLAN.md` (onl
 
 For each meaningful checkpoint:
 
-- Update the subsystem's canonical document with scope, design decisions, implementation status, acceptance criteria, and remaining gates.
+- Update the relevant section in exactly one of the three core documents with durable scope, design decisions, implementation status, acceptance criteria, and remaining gates. Do not recreate a standalone subsystem document.
 - Append a dated entry to `docs/DEBUG_LOG.md` describing files changed, rationale, tests actually run, exact-head evidence, failures, and next action.
 - Clearly label work as **planned**, **implemented**, **built**, **tested**, **verified**, or **not tested**. These states are not interchangeable.
 - Record upstream dependencies and license decisions when third-party code is introduced.
