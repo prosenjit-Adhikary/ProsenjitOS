@@ -7,7 +7,7 @@ int pros_init_load(struct pros_vfs_mount *mount,
                    const struct pros_file_security_metadata *metadata,
                    struct pros_elf_load_result *result)
 {
-    struct pros_vfs_file file;
+    struct pros_vfs_file file = {0};
     struct pros_file_admission_record admission;
     uint8_t *image = 0;
     uint64_t length;
