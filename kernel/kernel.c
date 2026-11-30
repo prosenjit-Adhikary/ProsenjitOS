@@ -153,10 +153,10 @@ static void serial_write(const char *text) {
     }
 }
 static void cpl3_ipc_sender_thread_entry(void) {
-    /* Do not preempt between publishing the message and checking the wake. */
-    __asm__ volatile ("cli" ::: "memory");
     static const uint8_t payload[] = { 'W', 'A', 'K', 'E' };
     struct pros_thread *receiver = cpl3_ipc_test_receiver;
+    /* Do not preempt between publishing the message and checking the wake. */
+    __asm__ volatile ("cli" ::: "memory");
 
     if (!cpl3_ipc_test_channel || !receiver ||
         ipc_channel_send(cpl3_ipc_test_channel, payload, sizeof(payload)) !=
