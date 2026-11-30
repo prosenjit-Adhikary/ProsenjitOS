@@ -224,7 +224,12 @@ int pros_driver_bundle_admit_package(
 
     rc = pros_driver_compat_verify(package_id);
     if (rc != PROS_DRIVER_OK) {
-        (void)pros_driver_compat_rollback(package_id);
+        int cleanup_rc = pros_driver_compat_rollback(package_id);
+        if (cleanup_rc != PROS_DRIVER_OK)
+            return cleanup_rc;
+        cleanup_rc = pros_driver_compat_unregister_package(package_id);
+        if (cleanup_rc != PROS_DRIVER_OK)
+            return cleanup_rc;
         return rc;
     }
 
