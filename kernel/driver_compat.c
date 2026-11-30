@@ -86,7 +86,7 @@ static int pci_hwid_at(const char *text, uint32_t len, uint32_t pos)
         !ci_match3(&text[pos + 4u], "VEN") || text[pos + 7u] != '_')
         return 0;
     if (!parse_hex4(&text[pos + 8u], &vendor) ||
-        text[pos + 12u] != '&' || !ci_match4(&text[pos + 13u], "DEV") ||
+        text[pos + 12u] != '&' || !ci_match3(&text[pos + 13u], "DEV") ||
         text[pos + 16u] != '_')
         return 0;
     if (!parse_hex4(&text[pos + 17u], &device)) return 0;
