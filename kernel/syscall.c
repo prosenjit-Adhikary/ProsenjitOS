@@ -61,6 +61,20 @@ void syscall_debug_iret_frame(const struct pros_interrupt_frame *frame) {
     if (!frame || syscall_iret_debug_emitted)
         return;
     syscall_iret_debug_emitted = 1;
+    struct pros_thread *selected = thread_current();
+    syscall_serial_write("ProsenjitOS: selected IRET thread: ptr=");
+    syscall_serial_hex64((uint64_t)(uintptr_t)selected);
+    syscall_serial_write(" TID=");
+    syscall_serial_hex64(selected ? selected->tid : 0u);
+    syscall_serial_write(" STATE=");
+    syscall_serial_hex64(selected ? selected->state : 0u);
+    syscall_serial_write(" ENTRY=");
+    syscall_serial_hex64(selected ? selected->entry : 0u);
+    syscall_serial_write(" FRAME=");
+    syscall_serial_hex64(selected ? (uint64_t)(uintptr_t)selected->interrupt_frame : 0u);
+    syscall_serial_write(" KIND=");
+    syscall_serial_hex64(selected ? selected->interrupt_frame_kind : 0u);
+    syscall_serial_write("\\n");
     syscall_serial_write("ProsenjitOS: switched IRET frame: RIP=");
     syscall_serial_hex64(frame->rip);
     syscall_serial_write(" CS=");
