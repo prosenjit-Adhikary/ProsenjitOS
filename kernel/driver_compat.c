@@ -1100,7 +1100,7 @@ int pros_driver_compat_selftest(void)
      */
     if (pkg.status != PROS_COMPAT_STATUS_INSPECTED)
         return -(int)__LINE__;
-    if (pkg.id_count != 3u)
+    if (pkg.id_count != 4u)
         return -(int)__LINE__;
     if (pkg.vendor_id != 0x1234 || pkg.device_id != 0x5678)
         return -(int)__LINE__;
