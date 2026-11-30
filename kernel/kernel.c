@@ -25,6 +25,8 @@
 #include "usb_xhci_ring.h"
 #include "usb_desc.h"
 #include "driver.h"
+#include "driver_compat.h"
+#include "driver_bundle.h"
 #include "network.h"
 #include "device_broker.h"
 #include "display.h"
@@ -3742,6 +3744,45 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
         serial_write("ProsenjitOS: ATA PIO -> MBR -> ProsenjitFS persistent mount test passed\n");
     }
+
+    /*
+     * Driver package trust and bundle lifecycle regressions must execute in
+     * the boot self-test, not merely compile as unreferenced test functions.
+     * Security manager initialization above provides the admission policy.
+     */
+    {
+        int compat_test_rc = pros_driver_compat_selftest();
+        if (compat_test_rc != PROS_DRIVER_OK) {
+            serial_write("ProsenjitOS: ERROR driver compatibility trust self-test failed; rc = ");
+            serial_hex64((uint64_t)(int64_t)compat_test_rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: driver compatibility trust self-test passed\n");
+    {
+        int bundle_test_rc = pros_driver_bundle_selftest();
+        if (bundle_test_rc != PROS_DRIVER_OK) {
+            serial_write("ProsenjitOS: ERROR driver bundle admission/cleanup self-test failed; rc = ");
+            serial_hex64((uint64_t)(int64_t)bundle_test_rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: driver bundle admission/cleanup self-test passed\n");
+
+    /*
+     * Both self-tests deliberately populate the compatibility and bundle
+     * registries with synthetic packages. Reinitialize the production
+     * registries after successful tests so no fixture can participate in
+     * real driver selection during the remainder of boot.
+     */
+    if (pros_driver_compat_init() != PROS_DRIVER_OK ||
+        pros_driver_bundle_init() != PROS_DRIVER_OK) {
+        serial_write("ProsenjitOS: ERROR driver registry reset after self-tests failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: driver compatibility/bundle registries reset after self-tests\n");
 
     /* Driver-model foundation: discovery, matching, controlled binding and
      * lifecycle are verified independently before real bus drivers consume it. */
