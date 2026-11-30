@@ -1,0 +1,340 @@
+# ProsenjitOS — Technical Specification
+
+**Normative companion to:** [ARCHITECTURE.md](ARCHITECTURE.md) and [MASTER-PLAN.md](MASTER-PLAN.md).  
+**Scope:** cross-subsystem contracts, technical invariants and acceptance tests.  
+**Status:** requirements and design contracts; not a claim that every implementation or test exists.  
+**Change control:** changes to ABI, wire/on-disk format, security authority, ownership, phase dependencies or rollback semantics require reviewed migration and regression plans.
+
+---
+
+## 1. Global contract rules
+
+Every stable boundary defines:
+- owner and authority; version, namespace and stable identifiers;
+- fixed-width field types, alignment, endianness, structure size and reserved-field rules;
+- caller identity, capability and access mask;
+- pointer/buffer/string validation, bounds and resource budgets;
+- ownership, lifetime, mutability, reference semantics and cleanup;
+- concurrency, ordering, timeout, cancellation, backpressure and retry;
+- deterministic errors and guest/native error translation;
+- compatibility negotiation, deprecation and rollback policy;
+- positive, negative, boundary, fault-injection and teardown tests.
+
+Never optimistically reinterpret unknown ABI versions or structure layouts. Reject unsupported major versions, malformed sizes and unauthorized requests before state mutation. Unknown optional fields may be ignored only when explicitly reserved for forward-compatible extension. Never use a raw kernel pointer or physical address as a user-visible handle/pointer.
+
+### Status vocabulary
+
+Implementation status and compatibility tier are different:
+- Implementation: Planned, In progress, Implemented, Tested, Verified, Deferred.
+- Compatibility: Supported, Partial, Experimental, Unsupported.
+
+Implemented means source exists. Tested names exact tests. Verified requires exact candidate commit and required gates. Parser/stub/compile-only/happy-path testing is not end-to-end support.
+
+## 2. Boot, firmware and normalized handoff
+
+### 2.1 Boot strategy
+
+- Preferred long-term path: ProsenjitOS native BIOS/UEFI loaders producing one normalized ProsenjitOS Boot Protocol.
+- Existing GRUB/Multiboot2 path remains optional compatibility/development adapter.
+- Kernel does not depend on GRUB, MBR/GPT or a particular filesystem.
+- MBR/GPT are partition/storage formats; partition discovery belongs below the bootloader/boot protocol boundary.
+- Current native BIOS fixed-LBA prototype is an early boot path, not final disk installation format. Preserve it during migration.
+- UEFI is a future producer: UEFI application, firmware boot services before ExitBootServices, final memory-map key handling and no boot-services calls after successful exit.
+
+### 2.2 Boot Protocol v1 wire contract
+
+The design baseline is a fixed-width little-endian x86-64 handoff. Entry: EAX = 0x31534F50, EBX = 32-bit physical base. The kernel preserves these before changing modes. The allocation base is repeated in self_phys and must equal EBX. Legacy GRUB Multiboot2 magic and current BIOS legacy native magic select separate adapter paths; neither may be misinterpreted as v1.
+
+Header: exactly 128 bytes; header_size=128; total_size is the complete contiguous allocation, 128 bytes through 16 MiB; flags=0; self_phys is 8-byte aligned. All offsets are byte offsets from allocation base, not pointers.
+
+| Offset | Field | Type | v1 rule |
+|---:|---|---|---|
+| 0 | magic | u32 | 0x31534F50 |
+| 4 | version | u16 | 1 |
+| 6 | header_size | u16 | 128 |
+| 8 | total_size | u32 | 128..16 MiB |
+| 12 | flags | u32 | zero |
+| 16 | self_phys | u64 | equals EBX, 8-byte aligned |
+| 24 | mmap_offset | u32 | nonzero, 8-byte aligned |
+| 28 | mmap_count | u32 | nonzero |
+| 32 | mmap_entry_size | u32 | exactly 24 |
+| 36 | modules_offset | u32 | zero iff modules_count zero; otherwise 8-byte aligned |
+| 40 | modules_count | u32 | bounded count |
+| 44 | module_entry_size | u32 | zero iff no modules; otherwise exactly 24 |
+| 48 | framebuffer_phys | u64 | zero only if absent |
+| 56 | framebuffer_size | u64 | zero only if absent |
+| 64 | framebuffer_width | u32 | pixels |
+| 68 | framebuffer_height | u32 | pixels |
+| 72 | framebuffer_pitch | u32 | bytes per scanline |
+| 76 | framebuffer_format | u32 | 0 absent; 1 RGBX8888; 2 BGRX8888 |
+| 80 | acpi_rsdp_phys | u64 | zero only if absent |
+| 88 | acpi_rsdp_size | u32 | exact copied RSDP length |
+| 92 | boot_device_offset | u32 | zero iff absent |
+| 96 | boot_device_size | u32 | zero iff absent |
+| 100 | boot_device_kind | u32 | 0 absent; 1 opaque ProsenjitOS device identity v1 |
+| 104 | reserved | 24 bytes | all zero |
+
+Memory-map record: 24 bytes, base:u64, length:u64, type:u32, attributes:u32. Type 1 is usable RAM; all other/unknown types are reserved; v1 attributes must be zero. Every range is nonempty and non-wrapping; normalized map is sorted and non-overlapping. Firmware inputs may overlap or be unsorted and must be normalized before v1 publication, with reserved/disabled/unknown winning. Gaps are unavailable. At least one usable record and one complete allocatable page below the current 1 GiB PMM limit must remain after reservations.
+
+Module record: 24 bytes, start:u64, length:u64, type:u32, flags:u32. Type 1 initramfs, type 2 driver bundle. Flag bit 0 means optional; all other bits zero. Unknown mandatory type rejects; unknown optional type may be skipped only after full range validation.
+
+Absence sentinels are exact:
+- Framebuffer absent: all six framebuffer fields zero. Present records require nonzero base/size/width/height, supported format, pitch >= width*4, size >= pitch*height, checked arithmetic and physical-width validation.
+- ACPI absent: address and size both zero. Present RSDP is an exact copied object, at least 20 bytes; revision 0 uses 20; revision 2+ uses declared length (at least 36), exact equality and both checksums. Revision 1 is unsupported.
+- Modules absent: count/offset/entry size all zero. Present arrays use exact v1 record size.
+- Boot device absent: offset/size/kind all zero. Present kind 1 has nonempty opaque payload; never expose BIOS drive number or firmware handle as identity.
+
+All present in-allocation regions (header, mmap, modules, boot-device payload) must be wholly within total_size, non-overlapping, with checked multiply/add and alignment. The complete handoff allocation and all live RAM objects (kernel image, modules, RSDP copy, retained loader allocations) must be fully covered by reserved/non-usable map entries; adjacent reserved entries may cover one object, gaps or usable overlap reject. Cross-object aliases reject. Framebuffer MMIO is not required to be RAM-map-covered but must be within physical address width and disjoint from RAM objects.
+
+Physical address width derives from CPU, not the handoff. Prefer CPUID.80000008H:EAX[7:0]; otherwise require PAE and use 36-bit fallback; reject width outside 32..52. Validate all half-open intervals with checked 64-bit addition: base below limit and exclusive end no greater than limit. Current early identity map/PMM is limited to 1 GiB: validate full memory map but admit only usable intersection below 1 GiB. Handoff and objects the early parser dereferences must fit below 1 GiB. Framebuffer pixels are not dereferenced by parser; map later before use.
+
+### 2.3 Producer/adapter rules
+
+- **E820:** validate returned ECX length before extension reads; 20-byte base is valid; 21–23 treated as base only; 24-byte extension validates ACPI 6.6 reserved bits; type 6 is disabled. Bounded 32-record collector must fail if continuation indicates more entries; never truncate.
+- **Normalization:** split conflicting descriptors at boundaries and apply reserved-wins precedence; unknown types unavailable; no gap becomes usable.
+- **GRUB/Multiboot2:** 8-byte aligned info base, 16 bytes..16 MiB, checked tag framing/alignment, exact final terminator; skip unknown tags only after generic validation. Mmap stride >=24 and multiple of 8; version 0; payload exact multiple. Validate modules and bounded UTF-8/NUL strings. Framebuffer duplicates reject; only exact 32-bpp RGBX/BGRX layouts map to v1; well-formed unsupported formats become absent. ACPI type 15 preferred, type 14 fallback; malformed preferred record rejects rather than downgrade; copy RSDP to reserved memory.
+- **UEFI:** descriptor version/stride/array exactness; checked page arithmetic; runtime, ACPI reclaim/NVS, MMIO, persistent/unaccepted and unknown types remain reserved in v1; boot-services memory becomes usable only after successful ExitBootServices and all live objects carved out. Allocate required buffers before final GetMemoryMap; retry stale map key with bounded fresh-map sequence; no unrelated boot-service/protocol calls after first ExitBootServices attempt; none after success.
+
+**Boot acceptance:** valid and malformed v1 handoffs; offset/count/size overflow; map normalization; every reserved object; aliases; framebuffer geometry; RSDP checksum/length; E820 short/extended records; Multiboot2 malformed tags/strides; UEFI descriptor/map-key/retry/post-exit rules; legacy BIOS and GRUB QEMU boots; fail before PMM on malformed mandatory data. Physical hardware and UEFI tests reported separately.
+
+## 3. CPU, memory, scheduler and privilege contracts
+
+### 3.1 PMM/VMM and address spaces
+
+- PMM owns physical-page allocation, reservations, references and reclamation.
+- VMM owns virtual mappings, permissions, address-space isolation, replacement and teardown.
+- Kernel/user mappings remain distinct; canonical addresses, alignment, physical bounds, overflow and ownership are validated.
+- W^X/NX enforced where supported; writable-executable mappings denied unless reviewed exception.
+- Unmap invalidates stale translations; do not free pages referenced by another mapping or DMA pin.
+- Shared pages are explicit, capability-controlled, permission-limited and revocable.
+- Failed load/exit/partial map rolls back every acquired page and mapping.
+- Per-process/service budgets prevent global exhaustion.
+- SMP requires explicit TLB shootdown, per-CPU fault state, lock hierarchy and run-queue synchronization; single-CPU tests do not prove SMP.
+
+### 3.2 Process and thread lifecycle
+
+Process states: NEW → READY → ZOMBIE → DEAD. A DEAD process never transitions back. Parent-child identity and direct-child wait are explicit. Exit retains status as ZOMBIE; wait/reap releases resources exactly once and unregisters only after references, address space and live/current/queued threads are gone.
+
+Native spawn contract:
+1. Validate version/flags, caller, argument/environment count and aggregate bytes, authorization and user buffers.
+2. Resolve executable via VFS; retain stable file reference; require regular file.
+3. Run executable admission/security policy before load.
+4. Validate ELF class/machine/segments/alignment/entry/permissions; reject unsupported dynamic linking/relocations/TLS unless implemented.
+5. Construct child as non-runnable.
+6. Map validated segments and user stack; enforce user/kernel boundary and W^X.
+7. Build initial ABI stack and first CPL3 interrupt frame. Never call user ELF entry as kernel C function.
+8. Allocate owned kernel stack; scheduler/TSS RSP0 ownership validated.
+9. Apply least-privilege capability/syscall policy and explicit handle inheritance.
+10. Publish PID/process and enqueue thread only as final commit.
+
+Failure before publication leaves no visible or runnable child. Roll back reverse dependency order: queue state, thread records/stacks, image pages/page tables, handles/references, VFS file reference/temp buffers, registry/parent linkage/process object. Any teardown that may fail requires complete read-only preflight before irreversible release or explicit retryable progress.
+
+Wait/reap preflight includes stack slot/mapping/physical ownership, checked ranges, guard pages, TSS RSP0, current RSP exclusion, active CR3, handle entries/object refs and thread queue state. A rejected preflight leaves a retryable ZOMBIE with all resources and exit status intact. User copy-out failure must not silently reap.
+
+**Historical source-audit warning:** existing process_create() was documented not to load ELF/create a runnable thread; init ELF loading was a special boot path, not general spawn. Existing scheduler frame/TSS and wait/reap ordering constraints must be revalidated against current source before implementation. Do not assume this audit is current status.
+
+### 3.3 Interrupt and scheduler
+
+- Define exact saved-frame ABI for CPL0/CPL3, including user RSP/SS tail and selector/RFLAGS validation.
+- Per-thread owned kernel stack; TSS RSP0 points to selected thread stack; IST stacks have explicit per-CPU ownership and guards.
+- Failed address-space switch restores prior stack/TSS state.
+- Do not enable CPL3 timer preemption before complete frame lifetime and scheduler return path is verified.
+- Idle-thread/no-successor behavior must be explicit; no unsafe reuse of blocked thread frames.
+- Lock ordering and interrupt disabling rules are documented; single-CPU foundation is not SMP-safe by implication.
+
+## 4. Syscall, usercopy, objects and IPC
+
+### 4.1 Syscall ABI
+
+Each ABI has its own syscall namespace and register/argument convention. Native ABI version is explicit. Validate syscall number, widths, pointers, lengths, structures, reserved bits and caller capabilities. Unknown calls return deterministic unsupported errors. Do not reuse syscall numbers or map Linux/Windows syscall IDs directly to native IDs.
+
+### 4.2 User memory access
+
+Validate full ranges and permissions before access; checked arithmetic; no user pointers retained after syscall without pin/reference contract. Fault-recoverable copy must have per-CPU fault state before SMP. IPC queue locks must not be held while copying user memory. Concurrent unmap and page-fault behavior must be explicit.
+
+### 4.3 Typed objects and guest adapters
+
+Native objects have typed identity, generation, references and access policy. Windows HANDLE table and Linux FD/file-description table are distinct per-process adapters:
+- Windows: opaque values, object type, granted access, inheritability, duplicate/close/wait and invalid-handle semantics.
+- Linux: integer descriptors, descriptor flags, close-on-exec, dup family and file-description sharing.
+- Both map to validated native references; no guessed numeric equality; every operation rechecks access.
+
+### 4.4 IPC and shared memory
+
+Copy IPC is correctness baseline. Protocol includes endpoint owner/identity, capability transfer/attenuation, fixed message bounds, ordering, queue limits, fairness, blocking/wakeup, timeout, cancel, backpressure, sender/receiver death, close and revocation. Shared memory defines mapping rights/direction, ownership, lifetime, synchronization, page alignment, alias/overflow checks, revoke and process death. DMA memory is a separate device API, not ordinary shared memory.
+
+Acceptance: oversized/malformed, unauthorized transfer, stale endpoint, timeout/cancel, queue full, peer death, close races, shared mapping rights, revocation, aliasing and leak tests. Measure zero-copy before performance claims.
+
+## 5. Filesystem, VFS and storage
+
+### 5.1 Architecture
+
+ProsenjitFS is the only native kernel-core filesystem. VFS provides common operations and authorization. FAT32/exFAT/NTFS/EXT4 are separate providers; provider implementation/execution model must be explicit. A kernel-compiled registry is not user-space isolation. Providers cannot bypass VFS permissions, file admission/quarantine or device broker.
+
+### 5.2 ProsenjitFS 1.0 release contract
+
+- Validated format/mount and on-disk version/feature checks.
+- Bounded inode/block allocation/release; detect invalid, duplicate, out-of-range references.
+- Create/lookup/enumerate/rename/remove files and directories with correct parent/namespace behavior.
+- Open/read/write/seek/truncate and supported metadata; deterministic unsupported errors.
+- Space accounting and allocation consistency.
+- Journaled transactional metadata; interruption/replay and malformed-journal tests.
+- Strict reserved/padding bytes in v1 structures: journal unused target slots/trailing bytes, commit padding, extent records, directory entries/indexes and superblock padding; inode writer rejects mode bits outside 0777 and nonzero reserved bytes before I/O.
+- Checksums/corruption detection where defined; never claim physical power-loss durability without physical flush testing.
+- Mandatory enforced permissions: persistent UID/GID/mode or documented equivalent plus trusted VFS/kernel authorization on every relevant operation; owner/group/other read/write/execute, directory traversal/list/create/delete/rename and authorized chmod/chown. Unknown identity/auth state defaults deny. Denied operations must not mutate media.
+- Document max file/directory size, extents, link semantics, timestamp precision, concurrency and durability limits. Do not promise POSIX completeness, hard links, ACLs, quotas, snapshots, compression or concurrent safety without tests.
+
+### 5.3 ProsenjitFS 1.1 encryption
+
+Encryption is mandatory for the planned 1.1 release, but no implementation begins before threat model and on-disk format review. Use maintained vetted authenticated encryption; no custom crypto. Define entropy, key provisioning/unlock/rotation/zeroization, nonce uniqueness across overwrite/crash/replay, authenticated metadata/data, journal/recovery integration, wrong-key/tamper/partial-write behavior and fail-closed handling. Known-answer, fuzz, malformed-image, tamper, wrong-key, crash/recovery and key-handling failure tests precede kernel integration.
+
+### 5.4 External providers and removable media
+
+- FAT32 and exFAT are planned 1.0 compatibility providers; physical USB end-to-end path includes controller/device discovery, MSC transport (BOT/SCSI subset), block-device registration, partition discovery, provider mount, VFS I/O, flush/write semantics, safe unmount and removal/reinsert tests.
+- Synthetic fixture/QEMU provider tests are not physical USB certification.
+- EXT/EXT4 and NTFS are later targets; do not claim support without implementation and exact tests. NTFS read-only must be separately gated from writes.
+- Unsupported or malformed filesystems fail closed; never auto-mount guessed format.
+
+### 5.5 Filesystem transaction and recovery rules
+
+Journal operations define commit point, flush barriers, replay idempotence, corruption policy, ambiguous flush behavior, rollback and dirty/read-only state. I/O error must not be conflated with corruption. Denied/failed operations preserve durable/volatile/dirty media state as required. Self-healing only repairs from independently verified redundancy; checksum alone cannot reconstruct. Scrub/repair is bounded, resumable, cancellable and lower priority than foreground I/O.
+
+## 6. Drivers, device broker and USB
+
+Native driver registry, hardware-ID matching, lifecycle and device permission broker are native foundations; do not duplicate them. Foreign drivers remain separate compatibility paths.
+
+Every device resource has owner, type, range, grant/revoke and lifetime. DMA requires pinned pages, direction, device-specific map/unmap and IOMMU; without safe IOMMU use reviewed bounce buffers or deny. IRQ lifecycle includes register, mask, ack/EOI, deferred work, unregister and quiescence. MMIO/port I/O is brokered. Pending requests must cancel/drain before reset/unload. Driver crash requires capability revoke, outstanding I/O cleanup, DMA/IRQ quiescence, bounded restart and crash-loop quarantine.
+
+### USB/xHCI runtime gates
+
+- Platform interrupt-controller foundation (APIC/vector/EOI/mask/routing), PCI MSI/MSI-X parsing and rollback before xHCI interrupts are enabled.
+- IRQ handler only records bounded notification and acknowledges; no enumeration, block I/O or teardown in IRQ context.
+- Worker wait/wakeup must prove no lost wakeup and avoid busy-loop/timer polling.
+- Single event-ring consumer must preserve command/transfer completion TRBs; coalesced port events must not lose concurrent updates.
+- Disconnect: stop new MSC I/O, drain references/requests, stop endpoint/slot via bounded commands, prove controller no longer owns TD/DMA before freeing rings/buffers/context; if uncertain, poison and retain DMA memory.
+- Unregister block device and unmount only after VFS/storage users are quiescent. Reconnect uses fresh generation; stale completions rejected.
+- QEMU/mock tests do not replace physical controller hotplug/DMA stress.
+
+## 7. Linux/POSIX compatibility contracts
+
+Separate Linux loader/startup, syscall namespace, FD table, errno and signal model from native ABI.
+
+For each declared target define:
+- x86-64 syscall number and calling convention; argument widths and return/error semantics.
+- ELF startup registers, stack, auxv, TLS, interpreter/dynamic-loader policy.
+- Linux FD/file-description, close-on-exec, dup, pipes, sockets, polling/epoll, mmap flags and file offsets.
+- errno translation, signal dispositions/masks/pending delivery, signal frame and restart semantics.
+- clone/fork/thread/process lifecycle, futex and atomic/memory ordering.
+- VFS mount namespace, path/link/permission behavior.
+- deterministic Linux-visible error for unsupported syscall/API.
+
+No syscall-number passthrough. No Linux-compatible label from a static ELF parser or one simple binary.
+
+## 8. Windows PE/Win32/NT application contracts
+
+### 8.1 PE loader
+
+User-space PE32/PE32+ loader validates DOS/PE headers, machine/optional-header sizes, section bounds/alignment, image size, entry RVA, relocation blocks, imports/exports, forwarded/delay imports, API sets, TLS, exception directory/unwind metadata, load config and image protections. Checked arithmetic on every range. Reject unsupported architecture/features explicitly. W^X and per-section protection. Fuzz parser and loader. Kernel PE metadata inspection is not the user-space loader.
+
+### 8.2 Windows process/runtime
+
+Define Windows process entry, PEB/TEB, TLS, loader state, DLL lifetime, thread creation, synchronization, waits, async I/O/cancellation, file sharing/locking, UTF-16 path and error/status semantics. Preserve HANDLE type/access mask/inheritability/duplication/close semantics. NTSTATUS and Win32 LastError are separate. Registry is a virtual service with hive/key/value types, per-user/app views, supported WOW64 views, ACL/access, enumeration, transaction/flush/recovery and handle lifetime.
+
+### 8.3 SEH and exception mapping
+
+Kernel captures sanitized fault event. Linux signals and Windows SEH are separate adapters. Windows x64 SEH requires exception record/context, dispatcher, language-specific handler metadata and correct unwind info; page-fault detection alone is not SEH. Corrupt metadata, nested faults and handler failure fail closed. User handlers cannot resume invalid/privileged context.
+
+### 8.4 DLL resolver
+
+Deterministic per-process search order, sandboxed app-private paths, architecture/version/provenance checks, API-set and forwarded export rules, delay-load behavior, refcount/unload lifetime, no path traversal or global DLL replacement. Only implemented exports resolve as supported; unsupported APIs return documented errors.
+
+## 9. CPU DBT/JIT cross-ISA contract
+
+Same-ISA supported code executes normally; DBT is optional cross-ISA work. A cross-ISA target declares source/host ISA, bitness, endianness, ABI, CPU features and execution mode. Requirements:
+- guest register/vector/flags/floating-point state;
+- instruction semantics, atomics, memory ordering, exceptions and alignment;
+- guest syscall routing through Linux/Windows adapters;
+- code-cache ownership, invalidation on write/unmap/protection changes, cross-thread synchronization and instruction-cache maintenance;
+- W^X-safe JIT, bounded cache, sandboxed generated code and no added kernel/device authority;
+- CPU feature detection; emulate or reject unsupported instruction deterministically;
+- differential interpreter/reference tests, decoder fuzzing and malformed/privileged/undefined instruction tests;
+- workload performance baseline; performance is not a compatibility claim.
+
+## 10. Graphics, audio, input and media API contracts
+
+**Graphics**
+- Native display/window and GPU broker are authoritative.
+- Exact API version/feature tier per Direct3D/OpenGL/Vulkan frontend, GPU, driver and backend.
+- Validated command/resource handles, GPU memory budget, cross-process isolation, fences/semaphores, shader compiler/cache invalidation, presentation, resize, device loss/reset and teardown.
+- Software renderer fallback is explicit and cannot claim hardware acceleration or equivalent feature/performance.
+
+**Audio**
+- Endpoint enumeration, format negotiation, clock/timestamps, buffer size/latency, callback/event lifetime, shared/exclusive policy where applicable, hotplug, cancellation and permission errors.
+
+**Input**
+- Keyboard layout/scan codes, pointer capture, focus, clipboard, HID/controller identity, hotplug and guest event semantics.
+
+**Media**
+- Exact container/codec/profile/bit-depth support; parser sandboxing; licensing/provenance; hardware decode/encode capability and protected-content limitations. Filename extension alone never proves codec support.
+
+## 11. Packages, application manager and installation
+
+Manifest fields include package/app identity, publisher/provenance, digest/signature, architecture, version, dependencies, file list, capabilities, resource budgets, entrypoint and update channel. Verify trust and dependency graph before staging. Install transaction: inspect → verify → stage → health-check → commit; failure rolls back to known state. Update stages new content side-by-side, validates it, switches only at commit, then retires old version when references are gone. Uninstall accounts for running processes, open handles, shared dependencies and user data. Installer custom actions are untrusted and sandboxed; no implicit elevation. Recovery journal records transaction identity and exact progress.
+
+## 12. Security and autonomous threat response
+
+### 12.1 Identity and policy
+
+Identity includes process/app/package/user IDs, trust state, capability set, sandbox profile, resource limits and audit context. Kernel enforcement is final authority. Unknown identity, malformed policy or unavailable mandatory check fails closed.
+
+### 12.2 Threat classification
+
+Unknown does not mean safe or malicious. Combine provenance, hash/signature, process ancestry, capability changes, filesystem/persistence/network behavior, event sequence/time, resource sensitivity and security-tamper signals. Previously trusted processes remain monitored. Correlate process causality, not a single indicator only. Bound and rate-limit telemetry.
+
+### 12.3 Autonomous containment
+
+Allowed actions are narrow: allow, monitor, restrict, quarantine, block/terminate, isolate network, revoke selected capabilities, protect resource, request safe recovery. AI may recommend/request actions through policy API but has no arbitrary kernel code, memory write, self-granted capability or monitor-disable authority. Kernel validates caller, target and permitted action. Deterministic controls continue when AI is unavailable. High-confidence critical behavior may be contained without human approval; low-confidence unknowns are monitored/restricted to reduce false positives.
+
+### 12.4 Evidence and recovery
+
+Incident record: timestamp, process/parent identity, executable provenance, triggering events, correlated sequence, risk/confidence, deterministic policy result, AI assessment if used, action, resources and recovery result. No secrets/private buffers. Recovery: Detect → Verify → Repair → Verify → Rollback. Destructive repair disabled by default; repair requires verified good redundant copy.
+
+## 13. Health monitoring and crash diagnostics
+
+Health states: UNKNOWN, HEALTHY, DEGRADED, CRITICAL, FAILED. Domains: CPU, memory, storage, filesystem, kernel, thermal/power, devices and network. Missing sensor/counter is unavailable, not healthy. Hybrid counters/snapshots/events; bounded queues and rate limits. No dynamic allocation or VFS/block I/O in panic/IRQ context; reserved emergency in-memory crash capture; persistent flush only in safe context. Dropped telemetry increments loss counter. Privacy-safe logs exclude credentials, tokens, private buffers and raw kernel pointers.
+
+## 14. Directory and subsystem ownership
+
+The repository code layout is authoritative for exact ownership; inspect the live tree before edits. Broad ownership:
+- boot/: firmware entry, BIOS stages, boot protocol producers/adapters.
+- kernel/: privileged primitives, scheduler, memory, process/thread, syscall, object/capability, IPC, native VFS/ProsenjitFS, HAL/device authority and current kernel-resident foundations.
+- include/ and kernel/include/: shared ABI and kernel interfaces; version and ownership explicit.
+- user/: user-space services, runtimes, desktop and compatibility frontends.
+- tests/: host unit, parser, fuzz, fault-injection and regression fixtures.
+- scripts/, Makefile, .github/workflows/: reproducible build/test integration.
+- docs/: three core design documents and dated logs/audit history.
+Do not infer directory role without checking current sources and build rules.
+
+## 15. Required test taxonomy
+
+For every subsystem, tests cover:
+1. Valid/minimal supported path.
+2. Malformed/truncated/unknown-version/overflow input.
+3. Boundary sizes, alignments, maximum/minimum values.
+4. Permission/capability denial and cross-process isolation.
+5. Resource exhaustion and queue saturation.
+6. Timeout, cancellation, peer/device/service death.
+7. Partial construction, rollback, retry and exactly-once teardown.
+8. Concurrency/race tests where concurrency is enabled.
+9. Integration and end-to-end application/device tests.
+10. Exact commit, environment, test ID, expected/actual and failure trace.
+
+A test not run is NOT RUN with reason. Queued, skipped, cancelled-before-steps, runner unavailable or old-head green is not PASS.
+
+## 16. External code, licenses and provenance
+
+Use upstream projects as research inputs only after identifying license, exact version/commit, transitive dependencies, cryptographic provenance, security history, architecture fit, maintenance status and test strategy. No proprietary OS source/binaries or protected implementation. Any code import requires license compatibility, attribution, security review, isolation review and approved maintenance owner. Reference-only does not authorize vendoring or runtime dependency.
+
+## 17. Final technical rule
+
+Architecture is not “perfect” because the document is long. It is acceptable when every interface has a single owner, every request has an authority path, every resource has a lifetime, every failure has a deterministic outcome, every security boundary is enforced, every fallback is visible, and every claim is backed by exact source and tests. Unknown behavior remains explicit and unsupported until proven.
