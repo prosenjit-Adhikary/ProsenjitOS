@@ -818,14 +818,17 @@ int pros_driver_bundle_selftest(void) {
         if (pros_driver_compat_register_package(
                 PROS_COMPAT_PACKAGE_INF, PROS_COMPAT_MODEL_WDM,
                 "registry-only-retire.inf", &registry_only_hwid, 1u, 0u,
-                &registry_only_id) != PROS_DRIVER_OK ||
-            pros_driver_bundle_retire(registry_only_id) !=
-                PROS_DRIVER_ENODEV ||
-            pros_driver_compat_get_package(
-                registry_only_id, &registry_only_pkg) != PROS_DRIVER_OK ||
-            pros_driver_compat_unregister_package(registry_only_id) !=
+                &registry_only_id) != PROS_DRIVER_OK)
+            return -271;
+        if (pros_driver_bundle_retire(registry_only_id) !=
+                PROS_DRIVER_ENODEV)
+            return -272;
+        if (pros_driver_compat_get_package(
+                registry_only_id, &registry_only_pkg) != PROS_DRIVER_OK)
+            return -273;
+        if (pros_driver_compat_unregister_package(registry_only_id) !=
                 PROS_DRIVER_OK)
-            return -26;
+            return -274;
     }
 
     return 0;
