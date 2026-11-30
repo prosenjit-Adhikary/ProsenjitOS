@@ -1,5 +1,7 @@
 #include "intent.h"
 #include "process.h"
+#include "thread.h"
+#include "ipc.h"
 #include "health.h"
 #include "timer.h"
 #include "security_file.h"
@@ -171,52 +173,107 @@ int security_make_intent(struct pros_intent *intent,
     return 0;
 }
 
+static uint64_t security_irq_save(void) {
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+    return flags;
+}
+
+static void security_irq_restore(uint64_t flags) {
+    if (flags & (1ull << 9))
+        __asm__ volatile ("sti" ::: "memory");
+}
+
 int security_quarantine(struct pros_process *process) {
-    if (!process ||
-        (process_state(process) != PROS_PROCESS_READY &&
-         process_state(process) != PROS_PROCESS_RUNNING &&
-         process_state(process) != PROS_PROCESS_BLOCKED))
+    if (!process)
         return -1;
-    /* Repeated quarantine must be idempotent and preserve the original
-     * pre-quarantine state metadata. */
-    if (process->quarantined)
-        return 0;
+
+    uint64_t irq_flags = security_irq_save();
     /*
-     * Preserve the pre-quarantine schedulable state. A process that was
-     * already BLOCKED for an unrelated reason must remain BLOCKED when its
-     * security quarantine is cleared.
+     * Revalidate only after disabling local interrupts. Otherwise a timer
+     * preemption could let process_exit() publish ZOMBIE between the first
+     * state check and this transition, after which quarantine could mark an
+     * already-exited process as quarantined.
      */
-    if (process_state(process) == PROS_PROCESS_RUNNING ||
-        process_state(process) == PROS_PROCESS_READY)
-        process->quarantine_previous_state = (uint8_t)process_state(process) + 1u;
+    uint32_t previous_state = process_state(process);
+    if (previous_state != PROS_PROCESS_READY &&
+        previous_state != PROS_PROCESS_RUNNING &&
+        previous_state != PROS_PROCESS_BLOCKED) {
+        security_irq_restore(irq_flags);
+        return -1;
+    }
+
+    /* Repeated quarantine is idempotent and preserves the original snapshot. */
+    if (process->quarantined) {
+        security_irq_restore(irq_flags);
+        return 0;
+    }
+    /*
+     * Snapshot/unlink every process-owned runnable thread before publishing
+     * the process quarantine flag. Interrupts remain disabled across both
+     * transitions so the local scheduler cannot requeue a thread in between.
+     */
+    if (thread_quarantine_process(process) != 0) {
+        security_irq_restore(irq_flags);
+        return -2;
+    }
+
+    if (previous_state == PROS_PROCESS_RUNNING ||
+        previous_state == PROS_PROCESS_READY)
+        process->quarantine_previous_state = (uint8_t)previous_state + 1u;
     else
         process->quarantine_previous_state = 0u;
 
-    process->quarantined = 1;
-    if (process_state(process) == PROS_PROCESS_RUNNING ||
-        process_state(process) == PROS_PROCESS_READY)
+    process->quarantined = 1u;
+    if (previous_state == PROS_PROCESS_RUNNING ||
+        previous_state == PROS_PROCESS_READY)
         process->state = PROS_PROCESS_BLOCKED;
+
+    security_irq_restore(irq_flags);
     return 0;
 }
 
 int security_clear_quarantine(struct pros_process *process) {
-    if (!process ||
-        (process_state(process) != PROS_PROCESS_READY &&
-         process_state(process) != PROS_PROCESS_RUNNING &&
-         process_state(process) != PROS_PROCESS_BLOCKED))
-        return -1;
-    if (!process->quarantined)
+    if (!process)
         return -1;
 
-    process->quarantined = 0;
-    if (process_state(process) == PROS_PROCESS_BLOCKED) {
-        uint8_t previous_state = process->quarantine_previous_state;
-        process->quarantine_previous_state = 0u;
-        if (previous_state != 0u)
-            process->state = (uint32_t)previous_state - 1u;
-    } else {
-        process->quarantine_previous_state = 0u;
+    uint64_t irq_flags = security_irq_save();
+    /*
+     * As with quarantine entry, validate lifecycle state inside the
+     * interrupt-disabled section. A preemption between an unlocked check and
+     * the transition could otherwise clear quarantine on a ZOMBIE process.
+     */
+    uint32_t current_state = process_state(process);
+    if (current_state != PROS_PROCESS_READY &&
+        current_state != PROS_PROCESS_RUNNING &&
+        current_state != PROS_PROCESS_BLOCKED) {
+        security_irq_restore(irq_flags);
+        return -1;
     }
+    if (!process->quarantined) {
+        security_irq_restore(irq_flags);
+        return -1;
+    }
+
+    uint8_t previous_state = process->quarantine_previous_state;
+    process->quarantined = 0u;
+    if (previous_state != 0u)
+        process->state = (uint32_t)previous_state - 1u;
+
+    /*
+     * Restore the process state first so thread_enqueue()/thread_wake() see
+     * the process as eligible. The helper preflights queue ownership and
+     * rolls back its own publications if any enqueue fails.
+     */
+    if (thread_unquarantine_process(process) != 0) {
+        process->quarantined = 1u;
+        process->state = PROS_PROCESS_BLOCKED;
+        security_irq_restore(irq_flags);
+        return -2;
+    }
+
+    process->quarantine_previous_state = 0u;
+    security_irq_restore(irq_flags);
     return 0;
 }
 
@@ -286,6 +343,121 @@ int security_quarantine_selftest(void) {
     if (address_space_destroy(&process.address_space) != 0 ||
         object_release(&process.object) != 0)
         return -13;
+
+    /*
+     * Exercise the live scheduler/IPC integration: READY and RUNNING threads
+     * must be parked then restored; ordinary BLOCKED stays blocked; an IPC
+     * waiter with a message queued during quarantine is retried after clear.
+     */
+    {
+        struct pros_process threaded_process = {0};
+        struct pros_thread ready_thread = {0};
+        struct pros_thread running_thread = {0};
+        struct pros_thread ipc_thread = {0};
+        struct pros_thread ipc_thread2 = {0};
+        struct pros_thread ordinary_blocked_thread = {0};
+        struct pros_ipc_channel channel;
+        uint64_t runnable_before = thread_runnable_count();
+        int threaded_result = 0;
+        int process_initialized = 0;
+
+        if (process_init(&threaded_process, 0x5152u,
+                         PROS_SECURITY_LIMITED) != 0)
+            return -14;
+        process_initialized = 1;
+        threaded_process.state = PROS_PROCESS_READY;
+
+        if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK ||
+            thread_init(&ready_thread, &threaded_process, 0x51520001u,
+                        (uint64_t)(uintptr_t)security_quarantine_selftest) != 0 ||
+            thread_init(&running_thread, &threaded_process, 0x51520002u,
+                        (uint64_t)(uintptr_t)security_quarantine_selftest) != 0 ||
+            thread_init(&ipc_thread, &threaded_process, 0x51520003u,
+                        (uint64_t)(uintptr_t)security_quarantine_selftest) != 0 ||
+            thread_init(&ipc_thread2, &threaded_process, 0x51520005u,
+                        (uint64_t)(uintptr_t)security_quarantine_selftest) != 0 ||
+            thread_init(&ordinary_blocked_thread, &threaded_process,
+                        0x51520004u,
+                        (uint64_t)(uintptr_t)security_quarantine_selftest) != 0 ||
+            thread_set_state(&ready_thread, PROS_THREAD_READY) != 0 ||
+            thread_enqueue(&ready_thread) != 0 ||
+            thread_set_state(&running_thread, PROS_THREAD_RUNNING) != 0 ||
+            thread_set_state(&ipc_thread, PROS_THREAD_BLOCKED) != 0 ||
+            thread_set_state(&ipc_thread2, PROS_THREAD_BLOCKED) != 0 ||
+            thread_set_state(&ordinary_blocked_thread,
+                             PROS_THREAD_BLOCKED) != 0) {
+            threaded_result = -15;
+            goto threaded_cleanup;
+        }
+
+        ipc_thread.wait_channel = &channel;
+        ipc_thread2.wait_channel = &channel;
+        channel.waiters[0] = &ipc_thread;
+        channel.waiters[1] = &ipc_thread2;
+        channel.waiter_count = 2u;
+
+        if (thread_runnable_count() != runnable_before + 2u ||
+            security_quarantine(&threaded_process) != 0 ||
+            threaded_process.state != PROS_PROCESS_BLOCKED ||
+            ready_thread.state != PROS_THREAD_BLOCKED ||
+            running_thread.state != PROS_THREAD_BLOCKED ||
+            thread_runnable_count() != runnable_before) {
+            threaded_result = -16;
+            goto threaded_cleanup;
+        }
+
+        {
+            const uint8_t message = 0x5Au;
+            if (ipc_channel_send(&channel, &message, sizeof(message)) !=
+                    PROSENJIT_IPC_OK ||
+                channel.count != 1u || channel.waiter_count != 2u ||
+                ipc_thread.state != PROS_THREAD_BLOCKED ||
+                ipc_thread2.state != PROS_THREAD_BLOCKED ||
+                ipc_thread.wait_channel != &channel ||
+                ipc_thread2.wait_channel != &channel) {
+                threaded_result = -17;
+                goto threaded_cleanup;
+            }
+        }
+
+        if (security_clear_quarantine(&threaded_process) != 0 ||
+            threaded_process.quarantined ||
+            threaded_process.state != PROS_PROCESS_READY ||
+            ready_thread.state != PROS_THREAD_READY ||
+            running_thread.state != PROS_THREAD_READY ||
+            ipc_thread.state != PROS_THREAD_READY ||
+            ipc_thread2.state != PROS_THREAD_BLOCKED ||
+            ordinary_blocked_thread.state != PROS_THREAD_BLOCKED ||
+            ipc_thread.wait_channel != 0 ||
+            ipc_thread2.wait_channel != &channel ||
+            channel.waiter_count != 1u ||
+            channel.waiters[0] != &ipc_thread2 || channel.count != 1u ||
+            thread_runnable_count() != runnable_before + 3u) {
+            threaded_result = -18;
+            goto threaded_cleanup;
+        }
+
+threaded_cleanup:
+        if (process_initialized) {
+            if (thread_terminate_process(&threaded_process) != 0 &&
+                threaded_result == 0)
+                threaded_result = -19;
+            if (thread_reap_process(&threaded_process) != 0 &&
+                threaded_result == 0)
+                threaded_result = -20;
+            if (address_space_destroy(&threaded_process.address_space) != 0 &&
+                threaded_result == 0)
+                threaded_result = -21;
+            if (object_release(&threaded_process.object) != 0 &&
+                threaded_result == 0)
+                threaded_result = -22;
+        }
+        if (thread_runnable_count() != runnable_before &&
+            threaded_result == 0)
+            threaded_result = -23;
+        if (threaded_result != 0)
+            return threaded_result;
+    }
     return 0;
 }
 

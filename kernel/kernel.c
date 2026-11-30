@@ -1391,6 +1391,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
+        serial_write("ProsenjitOS: security quarantine thread/IPC recovery self-test passed\n");
 
         /*
          * Runtime security verification: the manager self-tests above validate
