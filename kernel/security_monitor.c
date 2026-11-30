@@ -134,8 +134,25 @@ int pros_security_monitor_enforce(
         return security_quarantine(process) == 0 ? action : -2;
 
     if (action == PROS_SECURITY_MONITOR_BLOCK) {
-        if (process_exit(process, -0x5344) != 0)
-            return -3;
+        if (process_exit(process, -0x5344) != 0) {
+            /*
+             * Termination can be refused without making the target safe to
+             * continue (for example, a parent with a live child). Preserve
+             * the child and parent/child wait semantics, but fail closed for
+             * the target by applying the scheduler-enforced quarantine.
+             */
+            if (security_quarantine(process) != 0)
+                return -3;
+
+            struct pros_security_monitor_state *current =
+                find_state(process->pid);
+            if (!current)
+                return -4;
+            current->action = PROS_SECURITY_MONITOR_QUARANTINE;
+            if (state)
+                *state = *current;
+            return PROS_SECURITY_MONITOR_QUARANTINE;
+        }
         return action;
     }
 
