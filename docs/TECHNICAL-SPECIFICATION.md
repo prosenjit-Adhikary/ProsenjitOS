@@ -322,7 +322,7 @@ A four-layer strategy aims for maximum practical coverage and installation conti
 
 Every device resource has owner, type, range, grant/revoke and lifetime. DMA requires pinned pages, direction, device-specific map/unmap and IOMMU; without safe IOMMU use reviewed bounce buffers or deny. IRQ lifecycle includes register, mask, ack/EOI, deferred work, unregister and quiescence. MMIO/port I/O is brokered. Pending requests must cancel/drain before reset/unload. Driver crash requires capability revoke, outstanding I/O cleanup, DMA/IRQ quiescence, bounded restart and crash-loop quarantine.
 
-### USB/xHCI runtime gates
+#### Runtime acceptance gates
 
 - Platform interrupt-controller foundation (APIC/vector/EOI/mask/routing), PCI MSI/MSI-X parsing and rollback before xHCI interrupts are enabled.
 - IRQ handler only records bounded notification and acknowledges; no enumeration, block I/O or teardown in IRQ context.
@@ -472,7 +472,7 @@ A test not run is NOT RUN with reason. Queued, skipped, cancelled-before-steps, 
 
 Use upstream projects as research inputs only after identifying license, exact version/commit, transitive dependencies, cryptographic provenance, security history, architecture fit, maintenance status and test strategy. No proprietary OS source/binaries or protected implementation. Any code import requires license compatibility, attribution, security review, isolation review and approved maintenance owner. Reference-only does not authorize vendoring or runtime dependency.
 
-## 17. Final technical rule
+## 17. Cross-cutting implementation rule
 
 Architecture is not “perfect” because the document is long. It is acceptable when every interface has a single owner, every request has an authority path, every resource has a lifetime, every failure has a deterministic outcome, every security boundary is enforced, every fallback is visible, and every claim is backed by exact source and tests. Unknown behavior remains explicit and unsupported until proven.
 
