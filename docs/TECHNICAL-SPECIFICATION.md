@@ -458,3 +458,29 @@ The File admission/security broker is the pre-execution and file-access policy b
 The Reason Ledger is bounded diagnostic/security provenance, not an authority source. Quarantine attenuates or contains a process; it does not elevate privileges. Security actions remain kernel-enforced and must be idempotent, auditable and safe on repeated requests.
 
 **Malware containment tests** must include known/unknown/changed identity, benign and suspicious process trees, unauthorized privilege changes, cross-process access/injection, ordinary bulk file operations versus ransomware-like sequences, persistence, network correlation, monitor tampering, telemetry spoof/flood, AI unavailable/timeout/malformed/conflicting response, queue exhaustion, capability revocation, quarantine, and interrupted/failed recovery.
+
+
+## 24. Cloud synchronization and external service adapters
+
+OneDrive-style synchronization is an application/user-space service target, not a kernel filesystem or kernel networking feature. A sync provider uses authorized VFS/file handles, native network services, user identity and a provider-specific API adapter. It must not bypass file permissions or store provider credentials in application manifests, command-line arguments, public logs or unprotected files.
+
+Required contracts before advertising a provider:
+- user-consented authentication and revocable token storage in a protected credential service;
+- provider identity, API version, account/tenant context and explicit data-transfer policy;
+- selective sync roots, include/exclude rules, quota and bandwidth/resource budgets;
+- upload/download state, resumable chunking, integrity verification and bounded retry/backoff;
+- conflict detection/resolution, rename/move/delete propagation and version history policy;
+- offline queueing, crash-safe journal, restart recovery and idempotent replay;
+- safe handling of symlinks/reparse points, case/Unicode differences, long paths and filename collisions;
+- placeholder/on-demand files only when VFS semantics can report hydration, offline and availability state correctly;
+- explicit handling of sharing links, ACL/permissions, timestamps and unsupported metadata;
+- data-loss protection: no remote deletion or overwrite based only on stale local metadata; preserve recoverable versions where provider semantics permit;
+- privacy: remote AI/reputation/sync providers receive only data permitted by user and OS policy.
+
+Tests include interrupted transfers, token expiry/revocation, duplicate events, clock skew, conflicting edits, partial writes, network loss, disk full, permission changes, provider outage, account switch and crash/restart. Microsoft 365 Office installation and OneDrive sync are separate compatibility targets; success of one does not imply the other.
+
+## 25. Verified boot, updates and recovery chain
+
+Long-term boot trust includes signed boot components, kernel and module integrity, Secure Boot integration where supported, measured boot where a trustworthy measurement root exists, anti-rollback policy and a recovery boot path. These are staged features, not claims of current support.
+
+A system update transaction declares package identity/version, signature/hash, dependency graph, target slot/state, preconditions, commit point, rollback point and recovery action. Never overwrite the only known-good boot/recovery image before the candidate is validated. Anti-rollback must distinguish security downgrade prevention from legitimate recovery to a known-good signed version. Recovery media and update metadata are untrusted inputs and are parsed with the same bounds, signature and fail-closed rules.
