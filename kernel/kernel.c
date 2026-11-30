@@ -2307,7 +2307,25 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * created only in the init process address space.
      */
     __asm__ volatile ("cli" ::: "memory");
+    /*
+     * The interrupt-frame scheduler self-test deliberately leaves the
+     * process-owned worker READY with a synthetic 0xBBBB... frame. Remove
+     * that exact test context before entering real CPL3 execution; otherwise
+     * it can be selected ahead of the runtime sender and IRET to test data.
+     */
     if (thread_current() != &init_thread ||
+        thread_state(&worker_thread) != PROS_THREAD_READY ||
+        worker_thread.interrupt_frame != &scheduler_worker_frame ||
+        worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
+        worker_thread.interrupt_frame->rip != 0xBBBBBBBBBBBBBBBBULL ||
+        thread_remove_queued(&worker_thread) != 0) {
+        serial_write("ProsenjitOS: ERROR stale scheduler-test worker cleanup failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    worker_thread.interrupt_frame = 0;
+    worker_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    if (thread_set_state(&worker_thread, PROS_THREAD_BLOCKED) != 0 ||
+        thread_has_runnable() ||
         ipc_channel_count(&user_test_channel) != 0u ||
         thread_init_kernel(&cpl3_ipc_sender_thread, 3u,
             (uint64_t)(uintptr_t)cpl3_ipc_sender_thread_entry) != 0) {
