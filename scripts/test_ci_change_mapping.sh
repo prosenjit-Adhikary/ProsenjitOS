@@ -108,7 +108,7 @@ run_case qemu-timeout-policy scripts/test_qemu_boot_timeout.sh \
   qemu_policy_tests true kernel_build false iso_boot false
 
 run_case boot-protocol-parser kernel/boot_protocol_v1.c \
-  boot_protocol_tests true kernel_build true iso_build true iso_boot true
+  boot_protocol_tests true kernel_build true iso_build true iso_boot true native_build true native_boot true
 
 run_case boot-protocol-canonical-abi include/abi/boot.h \
   boot_protocol_tests true kernel_build true iso_build true iso_boot true
