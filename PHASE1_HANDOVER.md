@@ -250,3 +250,11 @@ Continue PR #642 semantic hunk review and lifecycle snapshot design, then comple
 5. Refresh #652 progress/handover/worklog after every integration and record exact SHA + run IDs; never treat a draft description as implementation proof.
 
 All merges remain subject to GitHub branch protection and explicit owner authorization. Phase 1 is not complete until every agreed gate is integrated and revalidated; no SMP or physical power-cut durability claim is made.
+
+## 2026-11-30 — follow-up source-audit checkpoint
+
+- PR #648 CI selector fix is at `ee6d3bd723037b3da7a196a5838f79b752a3ab20`: full-matrix selection includes `boot_protocol_tests`; mapping tests cover a parser-source change and workflow-change full matrix. Exact-head Actions run/status is currently absent, so this is **not CI-verified**. #648 remains Draft/Open/non-mergeable on an older main base; do not integrate it before #642.
+- New #658/#659 audit: #642 already provides a stronger overlapping IPC/quarantine design: receive reservation/commit/cancel; channel integrity and waiter preflight; targeted wake validation; retained waiter identity through receive retry; scheduler-owned `quarantine_parked` restoration; and related runtime/source regressions. #658's basic skip-ineligible helper and #659's separate `thread_unquarantine_process()` plus `ipc_channel_wake_pending()` are overlapping alternatives, not safe additive patches.
+- Critical ABI dependency: #642 changes `kernel/context_switch.asm` save/restore operands from offset 80 to offset 88 and adds the matching C `offsetof` assertion. The #658/#659 branch source still contains offset 80 because it is based on older main. Do not let any dependent branch overwrite or regress the offset-88 fix.
+- Keep #642 pending for its required write-access reviewer approval. After integration, audit #658–#662 individually against the resulting code; retain only missing behavior, add tests for it, and rerun exact-head Build/Boot + Security. Do not merge or mechanically rebase the entire chain.
+
