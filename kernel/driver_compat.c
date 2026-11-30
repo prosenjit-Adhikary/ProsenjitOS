@@ -65,13 +65,25 @@ static int line_is_comment_at(const char *text, uint32_t pos)
     return start < pos && text[start] == ';';
 }
 
+static int ci_match3(const char *p, const char *tag)
+{
+    uint32_t i;
+    for (i = 0; i < 3u; ++i) {
+        char a = p[i], b = tag[i];
+        if (a >= 'a' && a <= 'z') a = (char)(a - 'a' + 'A');
+        if (b >= 'a' && b <= 'z') b = (char)(b - 'a' + 'A');
+        if (a != b) return 0;
+    }
+    return 1;
+}
+
 static int pci_hwid_at(const char *text, uint32_t len, uint32_t pos)
 {
     uint16_t vendor, device;
     uint32_t end;
     if (!text || pos > len || len - pos < 21u) return 0;
-    if (!ci_match4(&text[pos], "PCI") || text[pos + 3u] != '\\' ||
-        !ci_match4(&text[pos + 4u], "VEN") || text[pos + 7u] != '_')
+    if (!ci_match3(&text[pos], "PCI") || text[pos + 3u] != '\\' ||
+        !ci_match3(&text[pos + 4u], "VEN") || text[pos + 7u] != '_')
         return 0;
     if (!parse_hex4(&text[pos + 8u], &vendor) ||
         text[pos + 12u] != '&' || !ci_match4(&text[pos + 13u], "DEV") ||
