@@ -1,8 +1,6 @@
 # USB Hotplug Runtime — Implementation Gates
 
-Status: **not implemented**. This document records a source audit of `main` at
-`97b52742fa8647bca3d359515ac89cca2715322f` (2026-11-13). It is a design
-and verification boundary, not a completion claim.
+Status: **not implemented**. Source audit updated 2026-12-01 against the ACPI MADT integration candidate (PR #687 head bdde55a38ca2483d2f9d6fd7487410ac8b29fe1c) and its dependency foundation (PR #684). These PRs remain Draft/Open/unmerged; this audit does not describe main as containing their changes. It is a design and verification boundary, not a completion claim.
 
 ## Verified current state
 
@@ -15,10 +13,9 @@ and verification boundary, not a completion claim.
 - `pros_xhci_program_interrupter_disabled()` deliberately leaves
   `IMAN.IE` clear. The No-op command bootstrap explicitly uses polling mode
   and leaves `USBCMD.INTE` clear.
-- The kernel PIC setup unmasks only IRQ0. The IDT currently installs the PIT
-  timer gate at vector 32 and the syscall gate at vector 128; there is no
-  xHCI MSI/MSI-X, IOAPIC, or local-APIC interrupt delivery implementation in
-  the current source tree.
+- The existing timer path is PIC/PIT based: pic_init_for_timer() unmasks IRQ0 only, isr32 dispatches the timer and acknowledges the master PIC with pic_eoi_master(), and IDT vector 32 is the PIT gate. The syscall gate remains vector 128.
+- The PCI layer already implements bounded conventional capability-chain traversal and read-only MSI/MSI-X capability discovery through pci_find_capability() and pci_get_interrupt_capabilities(). This only reports capability metadata; it does not program MSI message address/data, MSI-X table entries, masks, or enable device interrupts. Do not reimplement capability discovery.
+- ACPI MADT parsing now exists in PR #684, and PR #687 wires the existing parser into the boot path to retain validated CPU, IOAPIC, and interrupt-source-override topology. These stacked PRs remain unmerged. No local-APIC enablement, IOAPIC register access/routing, APIC vector allocation, or APIC EOI path is implemented.
 - The boot-time xHCI path enumerates a connected device and publishes a
   persistent MSC owner. It does not start a long-lived event worker or call
   the port-event polling primitive after boot enumeration.
@@ -31,8 +28,7 @@ and verification boundary, not a completion claim.
 1. **Interrupt delivery foundation**
    - Establish and validate the platform interrupt-controller model (APIC
      discovery/enablement, vector allocation, EOI, masking, and routing).
-   - Add PCI MSI/MSI-X capability parsing and safe device interrupt
-     configuration, including rollback and readback.
+   - Reuse the existing read-only MSI/MSI-X capability parser. Implement safe device interrupt configuration only after APIC/vector/EOI infrastructure exists, including BAR bounds, table mapping, mask sequencing, rollback, and readback.
    - Add a dedicated xHCI interrupt entry path that only records bounded
      notification state and acknowledges the interrupt correctly. It must
      not perform enumeration, block-device operations, or teardown in IRQ
@@ -83,7 +79,6 @@ DMA-quiescence, physical-device hotplug, or SMP-safety completion is claimed.
 
 ## Next safe engineering milestone
 
-Implement and test the platform interrupt-controller and PCI MSI/MSI-X
-foundation independently before enabling xHCI interrupts. Do not set
+Implement and test local-APIC/IOAPIC initialization, vector ownership, EOI, masking, and GSI routing; reuse the existing PCI capability-discovery code and add only the missing safe MSI/MSI-X programming path. Do not set
 `USBCMD.INTE` or `IMAN.IE` until the complete vector, handler, EOI, and
 worker-notification path is live and verified.
