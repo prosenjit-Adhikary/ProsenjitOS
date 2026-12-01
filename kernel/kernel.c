@@ -738,11 +738,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     serial_write("ProsenjitOS: paging deep invariant self-test passed\n");
     {
-        uint64_t rsdp_physical = 0u;
-        size_t rsdp_length = 0u;
+        uint64_t rsdp_physical = UINT64_MAX;
+        size_t rsdp_length = (size_t)-1;
         int rsdp_rc = pros_acpi_get_boot_rsdp(&rsdp_physical, &rsdp_length);
         if (rsdp_rc == PROS_ACPI_BOOT_OK) {
-            if (rsdp_physical == 0u || rsdp_length < 20u ||
+            if (rsdp_physical == 0u || (rsdp_physical & 0xFFFu) != 0u ||
+                rsdp_physical != paging_translate((uint64_t)(uintptr_t)boot_acpi_rsdp) ||
+                rsdp_length < 20u ||
                 rsdp_length > PROS_ACPI_MB2_MAX_RSDP_SIZE) {
                 serial_write("ProsenjitOS: ERROR kernel-owned ACPI RSDP accessor contract failed\n");
                 for (;;) __asm__ volatile ("cli; hlt");
@@ -750,7 +752,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("ProsenjitOS: kernel-owned ACPI RSDP physical accessor passed; bytes=");
             serial_hex64(rsdp_length);
             serial_write("\n");
-        } else if (rsdp_rc != PROS_ACPI_BOOT_ENOTFOUND) {
+        } else if (rsdp_rc == PROS_ACPI_BOOT_ENOTFOUND) {
+            if (rsdp_physical != 0u || rsdp_length != 0u) {
+                serial_write("ProsenjitOS: ERROR absent ACPI RSDP accessor did not clear outputs\\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+        } else {
             serial_write("ProsenjitOS: ERROR kernel-owned ACPI RSDP accessor failed rc=");
             serial_hex64((uint64_t)(int64_t)rsdp_rc);
             serial_write("\n");
