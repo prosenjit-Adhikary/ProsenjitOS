@@ -5,7 +5,7 @@
 
 #define CHECK(expr) do { \
     if (!(expr)) { \
-        fprintf(stderr, "cpu_features_test:%d: %s\\n", __LINE__, #expr); \
+        fprintf(stderr, "cpu_features_test:%d: %s\n", __LINE__, #expr); \
         return 1; \
     } \
 } while (0)
