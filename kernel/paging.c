@@ -611,7 +611,7 @@ int paging_selftest(void) {
 
     /* ACPI/firmware RAM above 1 GiB is cacheable, read-only and NX. */
     uint64_t firmware_va = 0u;
-    if (paging_map_firmware_ram_region(0x100000080ULL, 0x800u,
+    if (paging_map_firmware_ram_region(0x100000080ULL, 0x1800u,
                                        &firmware_va) != 0)
         return -16;
     if ((firmware_va & 0xFFFu) != 0x80u ||
@@ -621,7 +621,7 @@ int paging_selftest(void) {
         (flags & (PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_USER |
                   PROSENJIT_PAGE_WRITE_THROUGH |
                   PROSENJIT_PAGE_CACHE_DISABLE))) {
-        paging_unmap_firmware_ram_region(firmware_va, 0x800u);
+        paging_unmap_firmware_ram_region(firmware_va, 0x1800u);
         return -17;
     }
     paging_unmap_firmware_ram_region(firmware_va, 0x800u);
@@ -634,6 +634,12 @@ int paging_selftest(void) {
                                        &firmware_va) == 0 ||
         firmware_va != 0x12345000u ||
         paging_map_firmware_ram_region(0x100000000ULL, 0u,
+                                       &firmware_va) == 0 ||
+        paging_map_firmware_ram_region(paging_physical_limit - 1u, 2u,
+                                       &firmware_va) == 0 ||
+        paging_map_firmware_ram_region(PAGE_MASK + PROSENJIT_PAGE_SIZE, 1u,
+                                       &firmware_va) == 0 ||
+        paging_map_firmware_ram_region(UINT64_MAX - 1u, 4u,
                                        &firmware_va) == 0)
         return -19;
 
