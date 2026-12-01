@@ -209,13 +209,11 @@ int ipc_channel_receive(struct pros_ipc_channel *channel,
     if (!ipc_channel_valid(channel) ||
         ipc_channel_state_valid_locked(channel) != 0) {
         ipc_unlock(channel, irq_flags);
-        if (detached_waiter > 0)
-            (void)object_release(&channel->object);
         return PROSENJIT_IPC_EINVAL;
     }
     if (channel->receive_reserved) {
         detached_waiter = ipc_channel_detach_current_waiter_locked(channel);
-        if (detached_waiter < 0) {
+    if (detached_waiter < 0) {
             ipc_unlock(channel, irq_flags);
             return PROSENJIT_IPC_EINVAL;
         }
