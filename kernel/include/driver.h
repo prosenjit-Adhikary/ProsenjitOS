@@ -78,11 +78,14 @@ struct pros_driver_id {
 struct pros_driver;
 
 /*
- * Registration currently borrows the caller's device descriptor. The
- * descriptor object and its name storage must remain valid and immutable
- * from successful pros_device_register() until successful unregister.
- * bus_data is bus-owned; driver_data is owned by the currently bound driver.
- * Neither opaque pointer is freed by the registry.
+ * Registration copies the device descriptor and its optional name into
+ * registry-owned storage. The caller's descriptor is used only as input;
+ * after success, only the assigned id is written back. Registry lookups and
+ * driver callbacks receive the registry-owned descriptor.
+ *
+ * bus_data remains bus-owned and must outlive registration and all callbacks.
+ * driver_data is owned by the currently bound driver. Neither opaque pointer
+ * is copied or freed by the registry.
  */
 struct pros_driver_device {
     uint32_t id;
