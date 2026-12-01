@@ -528,7 +528,8 @@ int pros_driver_compat_unregister_package(uint32_t package_id)
     struct pros_compat_package *pkg;
     uint32_t i, d;
 
-    if (package_id == 0u || package_id > package_count)
+    if (package_count > PROS_DRIVER_COMPAT_MAX_PACKAGES ||
+        package_id == 0u || package_id > package_count)
         return PROS_DRIVER_EINVAL;
 
     pkg = &packages[package_id - 1u];
@@ -540,6 +541,8 @@ int pros_driver_compat_unregister_package(uint32_t package_id)
         return PROS_DRIVER_EBUSY;
 
     for (i = 0u; i < package_count; ++i) {
+        if (packages[i].dependency_count > PROS_DRIVER_COMPAT_MAX_DEPS)
+            return PROS_DRIVER_EINVAL;
         if (i + 1u == package_id)
             continue;
         for (d = 0u; d < packages[i].dependency_count; ++d)
@@ -1482,6 +1485,8 @@ int pros_driver_compat_selftest(void)
                     PROS_DRIVER_EINVAL ||
                 pros_driver_compat_match(dep_a, &dep_id, &saved_score) !=
                     PROS_DRIVER_EINVAL ||
+                pros_driver_compat_unregister_package(dep_d) !=
+                    PROS_DRIVER_EINVAL ||
                 saved_score != 0x13579) {
                 packages[dep_a - 1u].dependency_count = saved_count;
                 return -(int)__LINE__;
@@ -1501,6 +1506,8 @@ int pros_driver_compat_selftest(void)
             package_count = PROS_DRIVER_COMPAT_MAX_PACKAGES + 1u;
             if (compat_dependency_trust_check(dep_a) != PROS_DRIVER_EINVAL ||
                 pros_driver_compat_dependency_check(dep_a) !=
+                    PROS_DRIVER_EINVAL ||
+                pros_driver_compat_unregister_package(dep_d) !=
                     PROS_DRIVER_EINVAL) {
                 package_count = saved_count;
                 return -(int)__LINE__;
