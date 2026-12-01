@@ -53,6 +53,7 @@ int pros_acpi_rsdp_from_multiboot2(const void *info, size_t available_bytes,
             if (size != MB2_TAG_HEADER_SIZE ||
                 offset + size != total_size)
                 return PROS_ACPI_MB2_EFORMAT;
+            offset += size;
             break;
         }
 
