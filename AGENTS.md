@@ -59,7 +59,7 @@ The three authoritative design/planning documents are `docs/MASTER-PLAN.md` (onl
 - Include malformed-input, boundary, overflow, permission-denied, resource-exhaustion, and teardown tests where applicable.
 - Run the narrowest relevant tests first, then the required regression/build/boot suite.
 - Verify on the exact commit/PR head being reviewed. A successful run on an older commit is historical evidence only.
-- Project Build/Boot and Security checks use the configured self-hosted Linux x64 runner only. If it is offline, leave checks queued/not run; never switch to a GitHub-hosted fallback.
+- Follow the runner-selection policy defined by the workflows: prefer the configured self-hosted Linux x64 runner when confirmed online, otherwise use the configured GitHub-hosted fallback. Record which runner actually executed; queued, skipped, cancelled-before-steps or unavailable-runner checks are not passes.
 - Inspect workflow logs and test output; distinguish source failures, infrastructure failures, cancellations, skipped jobs, and unavailable runners.
 - Never report a test as passed if it did not execute. Never report a build, boot, hardware, or end-to-end test based only on static inspection.
 - Record the exact commit SHA, commands/workflow run IDs, outcomes, and unverified limitations.
@@ -84,6 +84,21 @@ For each meaningful checkpoint:
 - Merge only when the required checks have actually passed and the change is compatible with the target branch. If checks are blocked by infrastructure, leave the PR open and report the limitation.
 - After merging, verify the merge commit and confirm the intended changes are present on the target branch. Then update the log.
 - Do not force-push, bypass required checks, or close another PR as a substitute for resolving its work without an explicit reason.
+
+### Mandatory per-PR progress record
+
+Every PR must maintain an evidence-backed progress record at each meaningful checkpoint and before a handoff, regardless of whether it is draft, open, blocked, ready, or merged. Keep the record in the PR description/comments and the relevant dated debug log; update exactly one core document only when a durable plan, architecture or technical contract changes. Do not create a competing subsystem status document.
+
+Each checkpoint records:
+1. PR number/title, branch, exact head SHA, base branch, scope and acceptance criteria.
+2. Changed files and commits; distinguish source changes from documentation-only changes.
+3. Work completed versus inspected/planned but not implemented.
+4. Tests actually executed, exact-head workflow/run IDs, job outcomes and evidence; explicitly label queued, skipped, cancelled, infrastructure-blocked and not-run checks.
+5. Open findings, review threads, dependencies, overlaps, conflicts and residual risks.
+6. Remaining implementation, regression, build, boot/runtime, hardware, documentation and merge gates with the next action.
+7. A completion assessment based on a defined checklist, not an invented percentage.
+
+After merge, record the merge commit and post-merge verification. A PR is not complete merely because code, tests or documentation were written.
 
 ## 9. Status reporting
 
