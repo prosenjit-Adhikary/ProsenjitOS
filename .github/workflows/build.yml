@@ -352,6 +352,8 @@ jobs:
             fi
           }
 
+          require_log "ProsenjitOS: Multiboot2 ACPI RSDP copied and validated"
+          require_log "ProsenjitOS: ACPI MADT discovered; physical address="
           require_log "ProsenjitOS: x86-64 long mode active"
           require_log "ProsenjitOS: TSS RSP0 setter validation passed"
           require_log "ProsenjitOS: TSS RSP0 follows cooperative scheduler switches passed"
@@ -471,6 +473,8 @@ jobs:
           }
 
           require_native_log "ProsenjitOS: ProsenjitOS Boot Protocol v1 validated"
+          require_native_log "ProsenjitOS: native Boot Protocol ACPI RSDP copied and validated"
+          require_native_log "ProsenjitOS: ACPI MADT discovered; physical address="
           require_native_log "ProsenjitOS: ATA PIO real-disk block path self-test passed"
           require_native_log "ProsenjitOS: native filesystem LBA boundary diagnostic passed"
           require_native_log "ProsenjitOS: ATA PIO -> MBR -> ProsenjitFS persistent mount test passed"
