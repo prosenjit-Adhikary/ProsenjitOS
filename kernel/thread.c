@@ -3070,6 +3070,75 @@ int thread_kernel_selftest(void) {
         return -3;
 
     /*
+     * Exercise receive-reservation ownership with a registered thread as the
+     * current owner. The reservation must pin the channel across user-copy
+     * time and must be released by commit, explicit cancel, or thread teardown.
+     */
+    {
+        struct pros_ipc_channel channel = {0};
+        const uint8_t payload = 0x6Du;
+        uint8_t staged = 0u;
+        uint32_t staged_length = 0u;
+        uint64_t token = 0u;
+        struct pros_thread *saved_current = current_thread;
+        uint32_t saved_state = probe.state;
+        uint64_t irq_flags = thread_irq_save();
+        int reservation_test_rc = -40;
+
+        current_thread = &probe;
+        probe.state = PROS_THREAD_RUNNING;
+        if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK ||
+            ipc_channel_send(&channel, &payload, 1u) != PROSENJIT_IPC_OK ||
+            ipc_channel_receive_reserve(&channel, &staged, 1u,
+                                        &staged_length, &token) !=
+                PROSENJIT_IPC_OK ||
+            channel.receive_reservation_owner != &probe ||
+            probe.wait_channel != &channel ||
+            channel.object.refcount != 2u ||
+            staged != payload || staged_length != 1u)
+            goto reservation_test_out;
+
+        if (ipc_channel_cancel_waiter_preflight(&channel, &probe) !=
+                PROSENJIT_IPC_OK ||
+            ipc_channel_cancel_waiter(&channel, &probe) != PROSENJIT_IPC_OK ||
+            channel.receive_reserved || channel.receive_reservation_owner ||
+            probe.wait_channel || channel.object.refcount != 1u)
+            goto reservation_test_out;
+
+        if (ipc_channel_send(&channel, &payload, 1u) != PROSENJIT_IPC_OK ||
+            ipc_channel_receive_reserve(&channel, &staged, 1u,
+                                        &staged_length, &token) !=
+                PROSENJIT_IPC_OK ||
+            ipc_channel_receive_commit(&channel, token) != PROSENJIT_IPC_OK ||
+            channel.receive_reserved || channel.receive_reservation_owner ||
+            probe.wait_channel || channel.object.refcount != 1u ||
+            channel.count != 0u)
+            goto reservation_test_out;
+
+        if (ipc_channel_send(&channel, &payload, 1u) != PROSENJIT_IPC_OK ||
+            ipc_channel_receive_reserve(&channel, &staged, 1u,
+                                        &staged_length, &token) !=
+                PROSENJIT_IPC_OK ||
+            ipc_channel_receive_cancel(&channel, token) != PROSENJIT_IPC_OK ||
+            channel.receive_reserved || channel.receive_reservation_owner ||
+            probe.wait_channel || channel.object.refcount != 1u ||
+            channel.count != 1u)
+            goto reservation_test_out;
+
+        reservation_test_rc = 0;
+reservation_test_out:
+        if (channel.receive_reserved &&
+            channel.receive_reservation_owner == &probe)
+            (void)ipc_channel_cancel_waiter(&channel, &probe);
+        probe.wait_channel = 0;
+        probe.state = saved_state;
+        current_thread = saved_current;
+        thread_irq_restore(irq_flags);
+        if (reservation_test_rc != 0)
+            return reservation_test_rc;
+    }
+
+    /*
      * A kernel-thread reap must validate the complete run queue, not merely
      * the target's next/prev links. A damaged endpoint can hide an otherwise
      * unlinked target from thread_is_queued(); reject before releasing its
