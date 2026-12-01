@@ -19,6 +19,8 @@ static struct driver_slot drivers[PROS_DRIVER_MAX];
 static struct device_slot devices[PROS_DEVICE_MAX];
 static uint32_t next_device_id;
 static uint8_t manager_ready;
+/* Single-CPU callback nesting guard; callbacks may re-enter public APIs. */
+static uint32_t driver_callback_depth;
 static struct pros_driver_device pci_bridge_devices[PROS_DEVICE_MAX];
 
 static const struct pros_driver *driver_find_name(const char *name);
@@ -120,6 +122,8 @@ static int device_id_used(uint32_t id)
 
 int pros_driver_manager_init(void)
 {
+    if (driver_callback_depth != 0u)
+        return PROS_DRIVER_EBUSY;
     for (uint32_t i = 0u; i < PROS_DRIVER_MAX; ++i) {
         drivers[i].driver = 0;
         drivers[i].used = 0u;
@@ -200,7 +204,9 @@ int pros_driver_unregister(const struct pros_driver *driver)
         if (!drivers[i].used || drivers[i].driver != driver)
             continue;
         for (uint32_t j = 0u; j < PROS_DEVICE_MAX; ++j)
-            if (devices[j].used && devices[j].device->driver == driver)
+            if (devices[j].used &&
+                (devices[j].device->driver == driver ||
+                 devices[j].device->state == PROS_DEVICE_BINDING))
                 return PROS_DRIVER_EBUSY;
         drivers[i].driver = 0;
         drivers[i].used = 0u;
@@ -341,7 +347,8 @@ int pros_device_unregister(uint32_t id)
     for (uint32_t i = 0u; i < PROS_DEVICE_MAX; ++i) {
         if (!devices[i].used || devices[i].device->id != id)
             continue;
-        if (devices[i].device->driver)
+        if (devices[i].device->driver ||
+            devices[i].device->state == PROS_DEVICE_BINDING)
             return PROS_DRIVER_EBUSY;
         pros_device_broker_drop_device(id);
         if (devices[i].device->class_id == PROS_DEVICE_CLASS_NETWORK)
@@ -444,8 +451,12 @@ int pros_driver_bind(uint32_t device_id)
     }
     if (!device)
         return PROS_DRIVER_ENODEV;
-    if (device->driver)
+    if (device->driver || device->state == PROS_DEVICE_BINDING ||
+        device->state == PROS_DEVICE_BOUND)
         return PROS_DRIVER_EBUSY;
+    if (device->state != PROS_DEVICE_DISCOVERED &&
+        device->state != PROS_DEVICE_FAILED)
+        return PROS_DRIVER_EINVAL;
 
     driver = pros_driver_find(&device->hwid, device->class_id);
     if (!driver)
@@ -460,7 +471,14 @@ int pros_driver_bind(uint32_t device_id)
     }
 
     device->state = PROS_DEVICE_BINDING;
-    if (driver->ops->probe(device) != PROS_DRIVER_OK) {
+    if (driver_callback_depth == UINT32_MAX) {
+        device->state = PROS_DEVICE_FAILED;
+        return PROS_DRIVER_EBUSY;
+    }
+    ++driver_callback_depth;
+    int probe_rc = driver->ops->probe(device);
+    --driver_callback_depth;
+    if (probe_rc != PROS_DRIVER_OK) {
         device->state = PROS_DEVICE_FAILED;
         device->driver = 0;
         device->driver_data = 0;
@@ -582,10 +600,23 @@ static __attribute__((unused)) int driver_test_remove(struct pros_driver_device 
     return PROS_DRIVER_OK;
 }
 
+static const struct pros_driver *driver_selftest_probe_owner;
+static uint32_t driver_selftest_probe_guard_mask;
+
 static int driver_selftest_probe(struct pros_driver_device *device)
 {
     if (!device)
         return PROS_DRIVER_EINVAL;
+    if (driver_selftest_probe_owner) {
+        if (pros_device_unregister(device->id) == PROS_DRIVER_EBUSY)
+            driver_selftest_probe_guard_mask |= 1u;
+        if (pros_driver_unregister(driver_selftest_probe_owner) == PROS_DRIVER_EBUSY)
+            driver_selftest_probe_guard_mask |= 2u;
+        if (pros_driver_bind(device->id) == PROS_DRIVER_EBUSY)
+            driver_selftest_probe_guard_mask |= 4u;
+        if (pros_driver_manager_init() == PROS_DRIVER_EBUSY)
+            driver_selftest_probe_guard_mask |= 8u;
+    }
     device->driver_data = device->bus_data;
     return PROS_DRIVER_OK;
 }
@@ -642,7 +673,12 @@ int pros_driver_selftest(void)
         return -5;
     if (pros_driver_find(&device.hwid, device.class_id) != &driver)
         return -6;
-    if (pros_driver_bind(device.id) != PROS_DRIVER_OK ||
+    driver_selftest_probe_owner = &driver;
+    driver_selftest_probe_guard_mask = 0u;
+    int initial_bind_rc = pros_driver_bind(device.id);
+    driver_selftest_probe_owner = 0;
+    if (initial_bind_rc != PROS_DRIVER_OK ||
+        driver_selftest_probe_guard_mask != 0x0Fu ||
         device.state != PROS_DEVICE_BOUND ||
         device.driver != &driver ||
         device.driver_data != device.bus_data)
