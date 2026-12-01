@@ -39,6 +39,7 @@
 #include "security_hardening.h"
 #include "acpi_boot.h"
 #include "acpi_root.h"
+#include "acpi_madt.h"
 #include "../include/abi/syscall.h"
 #include "../include/abi/boot.h"
 
@@ -84,6 +85,7 @@ static uint8_t boot_acpi_rsdp[PROS_ACPI_MB2_MAX_RSDP_SIZE]
     __attribute__((aligned(16)));
 static size_t boot_acpi_rsdp_size;
 static struct pros_acpi_root_result boot_acpi_topology;
+static struct pros_acpi_madt_info boot_acpi_madt;
 
 
 
@@ -248,6 +250,35 @@ static void acpi_discover_boot_topology(void)
     serial_write("; root=");
     serial_write(boot_acpi_topology.used_xsdt ? "XSDT" : "RSDT");
     serial_write("\n");
+
+    /*
+     * Root-table discovery only identifies a physical MADT. Decode it through
+     * the same bounded early identity reader before any APIC/MMIO operation.
+     * This deliberately does not enable LAPIC/IOAPIC or unmask interrupts.
+     */
+    {
+        const uint8_t *madt_bytes = 0;
+        rc = acpi_identity_reader(0, boot_acpi_topology.madt_phys,
+                                 boot_acpi_topology.madt_length,
+                                 &madt_bytes);
+        if (rc == 0)
+            rc = pros_acpi_madt_parse(madt_bytes,
+                                      boot_acpi_topology.madt_length,
+                                      &boot_acpi_madt);
+        if (rc != PROS_ACPI_MADT_OK) {
+            serial_write("ProsenjitOS: ACPI MADT parse failed rc=");
+            serial_hex64((uint64_t)(int64_t)rc);
+            serial_write("\\n");
+            return;
+        }
+    }
+    serial_write("ProsenjitOS: ACPI MADT parsed; CPUs=");
+    serial_hex64(boot_acpi_madt.cpu_count);
+    serial_write("; IOAPICs=");
+    serial_hex64(boot_acpi_madt.ioapic_count);
+    serial_write("; interrupt overrides=");
+    serial_hex64(boot_acpi_madt.iso_count);
+    serial_write("\\n");
 }
 
 static void native_storage_fail(const char *stage, int rc)
