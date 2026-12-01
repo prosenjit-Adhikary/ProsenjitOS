@@ -205,59 +205,80 @@ int ipc_channel_receive(struct pros_ipc_channel *channel,
         return PROSENJIT_IPC_EINVAL;
 
     uint64_t irq_flags = ipc_lock(channel);
+    int detached_waiter = 0;
     if (!ipc_channel_valid(channel) ||
         ipc_channel_state_valid_locked(channel) != 0) {
         ipc_unlock(channel, irq_flags);
+        if (detached_waiter > 0)
+            (void)object_release(&channel->object);
         return PROSENJIT_IPC_EINVAL;
     }
     if (channel->receive_reserved) {
-        if (ipc_channel_detach_current_waiter_locked(channel) != 0) {
+        detached_waiter = ipc_channel_detach_current_waiter_locked(channel);
+        if (detached_waiter < 0) {
             ipc_unlock(channel, irq_flags);
             return PROSENJIT_IPC_EINVAL;
         }
         ipc_unlock(channel, irq_flags);
+        if (detached_waiter > 0)
+            (void)object_release(&channel->object);
         return PROSENJIT_IPC_EBUSY;
     }
     if (channel->count == 0) {
-        if (ipc_channel_detach_current_waiter_locked(channel) != 0) {
+        detached_waiter = ipc_channel_detach_current_waiter_locked(channel);
+        if (detached_waiter < 0) {
             ipc_unlock(channel, irq_flags);
             return PROSENJIT_IPC_EINVAL;
         }
         ipc_unlock(channel, irq_flags);
+        if (detached_waiter > 0)
+            (void)object_release(&channel->object);
         return PROSENJIT_IPC_EEMPTY;
     }
 
     struct pros_ipc_message *message = &channel->messages[channel->head];
     if (message->length > PROSENJIT_IPC_MESSAGE_MAX) {
-        if (ipc_channel_detach_current_waiter_locked(channel) != 0) {
+        detached_waiter = ipc_channel_detach_current_waiter_locked(channel);
+        if (detached_waiter < 0) {
             ipc_unlock(channel, irq_flags);
             return PROSENJIT_IPC_EINVAL;
         }
         ipc_unlock(channel, irq_flags);
+        if (detached_waiter > 0)
+            (void)object_release(&channel->object);
         return PROSENJIT_IPC_EINVAL;
     }
     if (message->length > capacity) {
-        if (ipc_channel_detach_current_waiter_locked(channel) != 0) {
+        detached_waiter = ipc_channel_detach_current_waiter_locked(channel);
+        if (detached_waiter < 0) {
             ipc_unlock(channel, irq_flags);
             return PROSENJIT_IPC_EINVAL;
         }
         ipc_unlock(channel, irq_flags);
+        if (detached_waiter > 0)
+            (void)object_release(&channel->object);
         return PROSENJIT_IPC_EMSGSIZE;
     }
     if (message->length != 0 && !data) {
-        if (ipc_channel_detach_current_waiter_locked(channel) != 0) {
+        detached_waiter = ipc_channel_detach_current_waiter_locked(channel);
+        if (detached_waiter < 0) {
             ipc_unlock(channel, irq_flags);
             return PROSENJIT_IPC_EINVAL;
         }
         ipc_unlock(channel, irq_flags);
+        if (detached_waiter > 0)
+            (void)object_release(&channel->object);
         return PROSENJIT_IPC_EINVAL;
     }
 
     for (uint32_t i = 0; i < message->length; ++i)
         ((uint8_t *)data)[i] = message->data[i];
 
-    if (ipc_channel_detach_current_waiter_locked(channel) != 0) {
+    detached_waiter = ipc_channel_detach_current_waiter_locked(channel);
+        if (detached_waiter < 0) {
         ipc_unlock(channel, irq_flags);
+        if (detached_waiter > 0)
+            (void)object_release(&channel->object);
         return PROSENJIT_IPC_EINVAL;
     }
     *length_out = message->length;
@@ -266,6 +287,8 @@ int ipc_channel_receive(struct pros_ipc_channel *channel,
     --channel->count;
     ipc_unlock(channel, irq_flags);
     (void)ipc_channel_wake_one(channel);
+    if (detached_waiter > 0)
+        (void)object_release(&channel->object);
     return PROSENJIT_IPC_OK;
 }
 
@@ -282,9 +305,12 @@ int ipc_channel_receive_reserve(struct pros_ipc_channel *channel, void *data,
         return PROSENJIT_IPC_EINVAL;
 
     uint64_t irq_flags = ipc_lock(channel);
+    int detached_waiter = 0;
     if (!ipc_channel_valid(channel) ||
         ipc_channel_state_valid_locked(channel) != 0) {
         ipc_unlock(channel, irq_flags);
+        if (detached_waiter > 0)
+            (void)object_release(&channel->object);
         return PROSENJIT_IPC_EINVAL;
     }
     if (channel->receive_reserved) {
@@ -292,50 +318,68 @@ int ipc_channel_receive_reserve(struct pros_ipc_channel *channel, void *data,
         return PROSENJIT_IPC_EBUSY;
     }
     if (channel->count == 0u) {
-        if (ipc_channel_detach_current_waiter_locked(channel) != 0) {
+        detached_waiter = ipc_channel_detach_current_waiter_locked(channel);
+        if (detached_waiter < 0) {
             ipc_unlock(channel, irq_flags);
             return PROSENJIT_IPC_EINVAL;
         }
         ipc_unlock(channel, irq_flags);
+        if (detached_waiter > 0)
+            (void)object_release(&channel->object);
         return PROSENJIT_IPC_EEMPTY;
     }
 
     struct pros_ipc_message *message = &channel->messages[channel->head];
     if (message->length > PROSENJIT_IPC_MESSAGE_MAX) {
-        if (ipc_channel_detach_current_waiter_locked(channel) != 0) {
+        detached_waiter = ipc_channel_detach_current_waiter_locked(channel);
+        if (detached_waiter < 0) {
             ipc_unlock(channel, irq_flags);
             return PROSENJIT_IPC_EINVAL;
         }
         ipc_unlock(channel, irq_flags);
+        if (detached_waiter > 0)
+            (void)object_release(&channel->object);
         return PROSENJIT_IPC_EINVAL;
     }
     if (message->length > capacity) {
-        if (ipc_channel_detach_current_waiter_locked(channel) != 0) {
+        detached_waiter = ipc_channel_detach_current_waiter_locked(channel);
+        if (detached_waiter < 0) {
             ipc_unlock(channel, irq_flags);
             return PROSENJIT_IPC_EINVAL;
         }
         ipc_unlock(channel, irq_flags);
+        if (detached_waiter > 0)
+            (void)object_release(&channel->object);
         return PROSENJIT_IPC_EMSGSIZE;
     }
     if (message->length != 0u && !data) {
-        if (ipc_channel_detach_current_waiter_locked(channel) != 0) {
+        detached_waiter = ipc_channel_detach_current_waiter_locked(channel);
+        if (detached_waiter < 0) {
             ipc_unlock(channel, irq_flags);
             return PROSENJIT_IPC_EINVAL;
         }
         ipc_unlock(channel, irq_flags);
+        if (detached_waiter > 0)
+            (void)object_release(&channel->object);
         return PROSENJIT_IPC_EINVAL;
     }
     if (channel->receive_reservation_sequence == UINT64_MAX) {
-        if (ipc_channel_detach_current_waiter_locked(channel) != 0) {
+        detached_waiter = ipc_channel_detach_current_waiter_locked(channel);
+        if (detached_waiter < 0) {
             ipc_unlock(channel, irq_flags);
             return PROSENJIT_IPC_EINVAL;
         }
         ipc_unlock(channel, irq_flags);
+        if (detached_waiter > 0)
+            (void)object_release(&channel->object);
         return PROSENJIT_IPC_EINVAL;
     }
 
-    if (ipc_channel_detach_current_waiter_locked(channel) != 0) {
+    detached_waiter = ipc_channel_detach_current_waiter_locked(channel);
+        if (detached_waiter < 0) {
         ipc_unlock(channel, irq_flags);
+        if (detached_waiter > 0)
+            (void)object_release(&channel->object);
         return PROSENJIT_IPC_EINVAL;
     }
     uint64_t token = channel->receive_reservation_sequence + 1u;
@@ -348,6 +392,8 @@ int ipc_channel_receive_reserve(struct pros_ipc_channel *channel, void *data,
     *length_out = message->length;
     *token_out = token;
     ipc_unlock(channel, irq_flags);
+    if (detached_waiter > 0)
+        (void)object_release(&channel->object);
     return PROSENJIT_IPC_OK;
 }
 
@@ -446,8 +492,18 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
             return PROSENJIT_IPC_EINVAL;
         }
     }
+    /*
+     * Every linked waiter owns one channel reference. This keeps the channel
+     * header alive if all user handles and the creator's owner reference are
+     * released while this thread is asleep.
+     */
+    if (object_retain(&channel->object) != 0) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
     if (thread_block(channel) != 0) {
         ipc_unlock(channel, irq_flags);
+        (void)object_release(&channel->object);
         return PROSENJIT_IPC_EINVAL;
     }
     channel->waiters[channel->waiter_count++] = thread;
@@ -498,17 +554,28 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
         --channel->waiter_count;
         channel->waiters[channel->waiter_count] = 0;
         ipc_unlock(channel, irq_flags);
+        /* Drop the reference acquired when this waiter was linked. */
+        (void)object_release(&channel->object);
         return PROSENJIT_IPC_OK;
     }
     ipc_unlock(channel, irq_flags);
     return PROSENJIT_IPC_EEMPTY;
 }
 
+/*
+ * Detach a resumed receiver under the channel lock. Return 1 when a waiter
+ * reference was detached, 0 when the current thread was not linked, and -1
+ * when the thread/channel back-pointer contract is inconsistent. The caller
+ * must drop the detached reference only after unlocking and after its final
+ * access to the channel.
+ */
 static int ipc_channel_detach_current_waiter_locked(
     struct pros_ipc_channel *channel) {
     struct pros_thread *current = thread_current();
-    if (!current || thread_ipc_waiter_validate(current, channel) != 0)
+    if (!current || current->wait_channel != channel)
         return 0;
+    if (thread_ipc_waiter_validate(current, channel) != 0)
+        return -1;
     for (uint32_t i = 0u; i < channel->waiter_count; ++i) {
         if (channel->waiters[i] != current)
             continue;
@@ -517,7 +584,7 @@ static int ipc_channel_detach_current_waiter_locked(
         --channel->waiter_count;
         channel->waiters[channel->waiter_count] = 0;
         current->wait_channel = 0;
-        return 0;
+        return 1;
     }
     return -1;
 }
