@@ -77,6 +77,13 @@ struct pros_driver_id {
 
 struct pros_driver;
 
+/*
+ * Registration currently borrows the caller's device descriptor. The
+ * descriptor object and its name storage must remain valid and immutable
+ * from successful pros_device_register() until successful unregister.
+ * bus_data is bus-owned; driver_data is owned by the currently bound driver.
+ * Neither opaque pointer is freed by the registry.
+ */
 struct pros_driver_device {
     uint32_t id;
     enum pros_driver_bus bus;
@@ -106,6 +113,13 @@ struct pros_driver_ops {
     int (*resume)(struct pros_driver_device *);
 };
 
+/*
+ * Registration currently borrows this descriptor and its nested metadata:
+ * name/version, ids[], ops, and dependency strings. They must remain valid
+ * and immutable until successful pros_driver_unregister(). Function pointers
+ * and callback code must remain resident for the same interval and while any
+ * device is bound to this driver. The registry does not own/free these objects.
+ */
 struct pros_driver {
     const char *name;
     const char *version;
