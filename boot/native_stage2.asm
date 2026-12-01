@@ -217,7 +217,8 @@ acpi_rsdp_scan:
     mov ax, 0xE000
     mov es, ax
     xor di, di
-    mov bp, 512
+    ; 0xE0000..0xFFFFF is 128 KiB: 8192 aligned 16-byte candidates.
+    mov bp, 8192
 .bios_next:
     call acpi_rsdp_validate
     jc .bios_advance
