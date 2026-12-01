@@ -589,6 +589,7 @@ int pros_driver_bind_all(void)
 int pros_driver_unbind(uint32_t device_id)
 {
     struct pros_driver_device *device = 0;
+    struct device_slot *slot = 0;
     const struct pros_driver *driver;
 
     if (!manager_ready || device_id == 0u)
@@ -596,16 +597,20 @@ int pros_driver_unbind(uint32_t device_id)
 
     for (uint32_t i = 0u; i < PROS_DEVICE_MAX; ++i) {
         if (devices[i].used && devices[i].device->id == device_id) {
+            slot = &devices[i];
             device = devices[i].device;
             break;
         }
     }
-    if (!device)
+    if (!device || !slot)
         return PROS_DRIVER_ENODEV;
     driver = device->driver;
     if (!driver)
         return PROS_DRIVER_ENODEV;
     if (device->state != PROS_DEVICE_BOUND)
+        return PROS_DRIVER_EBUSY;
+    /* A pinned reader may be using driver_data or the driver's callback code. */
+    if (slot->references != 0u)
         return PROS_DRIVER_EBUSY;
     device->state = PROS_DEVICE_UNBINDING;
     if (driver->ops->remove) {
@@ -808,6 +813,13 @@ int pros_driver_selftest(void)
         return -7;
     if (pros_driver_bind(device.id) != PROS_DRIVER_EBUSY)
         return -8;
+    {
+        const struct pros_driver_device *pinned = pros_device_get_ref(device.id);
+        if (pinned != &device ||
+            pros_driver_unbind(device.id) != PROS_DRIVER_EBUSY ||
+            pros_device_put(device.id, pinned) != PROS_DRIVER_OK)
+            return -21;
+    }
     driver_selftest_remove_owner = &driver;
     driver_selftest_remove_guard_mask = 0u;
     int unbind_rc = pros_driver_unbind(device.id);
