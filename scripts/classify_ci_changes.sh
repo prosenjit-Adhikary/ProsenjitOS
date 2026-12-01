@@ -47,6 +47,18 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # ACPI firmware table admission is shared by Multiboot2 and native Boot Protocol v1.
+  # Any change to the common ACPI reader/boot-map contract must exercise both boot paths.
+  case "$path" in
+    kernel/kernel.c|kernel/boot_protocol.c|kernel/acpi_boot.c|kernel/acpi_root.c|kernel/include/acpi_boot.h|kernel/include/acpi_root.h|include/abi/boot.h)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
   # Changing the selector or any workflow can invalidate the test-selection
   # policy itself. Fail safe: run every implemented gate and test the selector.
   case "$path" in
