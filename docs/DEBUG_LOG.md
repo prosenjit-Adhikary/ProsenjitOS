@@ -2213,3 +2213,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Added the OSL readiness audit and corrected integration documentation to distinguish existing table discovery from ACPICA runtime support.
 - ACPICA is still source-only: no ACPICA source compilation, OSL, namespace initialization, AML execution, SCI, APIC/IOAPIC, or power-management support is claimed.
 - Exact-head Build/Boot and Security Architecture CI are required for the resulting source head before any integration milestone is considered validated.
+
+
+### 2026-12-01 — kernel-owned ACPI RSDP physical accessor
+
+- Exposed the validated kernel-owned RSDP copy as a bounded physical address for a future ACPICA `AcpiOsGetRootPointer()` adapter; output values are cleared on error and the copy is re-checksummed before publication.
+- Aligned the 4096-byte RSDP buffer to one page so the maximum accepted RSDP fits within one contiguous physical page; the accessor translates it only after paging initialization and rejects unmapped, unaligned, or out-of-window results.
+- Added a boot-time contract check and exact required CI log markers for both Multiboot2/ISO and native BIOS QEMU.
+- This is only the root-pointer handoff contract; ACPICA remains uncompiled and no OSL, AML, SCI, APIC, or power-management behavior is claimed.
