@@ -16,6 +16,9 @@ struct region {
 struct memory {
     struct region regions[3];
     size_t count;
+    size_t map_count;
+    size_t unmap_count;
+    size_t active;
 };
 
 static void put32(uint8_t *p, uint32_t v)
@@ -38,19 +41,40 @@ static void checksum(uint8_t *p, size_t n, size_t offset)
     p[offset] = (uint8_t)(0u - sum);
 }
 
-static int read_phys(void *context, uint64_t physical, size_t length,
-                     const uint8_t **mapped)
+static int map_phys(void *context, uint64_t physical, size_t length,
+                     struct pros_acpi_phys_mapping *mapping)
 {
     struct memory *memory = (struct memory *)context;
+    if (!mapping) return -1;
+    mapping->bytes = 0;
+    mapping->token = 0u;
     for (size_t i = 0u; i < memory->count; ++i) {
         struct region *r = &memory->regions[i];
         if (physical >= r->base && physical - r->base <= r->size &&
             length <= r->size - (size_t)(physical - r->base)) {
-            *mapped = r->bytes + (size_t)(physical - r->base);
+            mapping->bytes = r->bytes + (size_t)(physical - r->base);
+            mapping->token = i + 1u;
+            ++memory->map_count;
+            ++memory->active;
             return 0;
         }
     }
     return -1;
+}
+
+static void unmap_phys(void *context,
+                       struct pros_acpi_phys_mapping *mapping,
+                       size_t length)
+{
+    struct memory *memory = (struct memory *)context;
+    (void)length;
+    if (!mapping) return;
+    if (mapping->token != 0u) {
+        if (memory->active != 0u) --memory->active;
+        ++memory->unmap_count;
+    }
+    mapping->bytes = 0;
+    mapping->token = 0u;
 }
 
 static void init_sdt(uint8_t *p, const char *signature, uint32_t length)
@@ -95,7 +119,7 @@ int main(void)
     init_rsdp2(rsdp, 0x1000u);
 
     memset(&result, 0xA5, sizeof(result));
-    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), map_phys, unmap_phys,
                               &memory, &result) == PROS_ACPI_ROOT_OK);
     CHECK(result.root_table_phys == 0x1000u);
     CHECK(result.madt_phys == 0x2000u);
@@ -103,22 +127,31 @@ int main(void)
     CHECK(result.used_xsdt == 1u);
 
     sentinel = result;
+
+    /* Non-MADT candidates are unmapped before the scan continues. */
+    init_sdt(memory.regions[1].bytes, "FACP", 44u);
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), map_phys, unmap_phys,
+                              &memory, &result) == PROS_ACPI_ROOT_ENOTFOUND);
+    CHECK(memory.active == 0u &&
+          memory.map_count == memory.unmap_count);
+    init_sdt(memory.regions[1].bytes, "APIC", 44u);
+
     rsdp[8] ^= 1u;
-    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), map_phys, unmap_phys,
                               &memory, &result) == PROS_ACPI_ROOT_EFORMAT);
     CHECK(memcmp(&result, &sentinel, sizeof(result)) == 0);
     init_rsdp2(rsdp, 0x1000u);
 
     /* A corrupt root checksum is rejected before its entries are consumed. */
     memory.regions[0].bytes[10] ^= 1u;
-    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), map_phys, unmap_phys,
                               &memory, &result) == PROS_ACPI_ROOT_ECHECKSUM);
     memory.regions[0].bytes[10] ^= 1u;
 
     /* Root entry pointers outside the platform mapper's approved ranges fail. */
     put64(memory.regions[0].bytes + 36u, 0x9000u);
     checksum(memory.regions[0].bytes, 44u, 9u);
-    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), map_phys, unmap_phys,
                               &memory, &result) == PROS_ACPI_ROOT_ERANGE);
     put64(memory.regions[0].bytes + 36u, 0x2000u);
     checksum(memory.regions[0].bytes, 44u, 9u);
@@ -133,7 +166,7 @@ int main(void)
     memcpy(rsdp1 + 9u, "PROSEN", 6u);
     put32(rsdp1 + 16u, 0x1000u);
     checksum(rsdp1, sizeof(rsdp1), 8u);
-    CHECK(pros_acpi_find_madt(rsdp1, sizeof(rsdp1), read_phys,
+    CHECK(pros_acpi_find_madt(rsdp1, sizeof(rsdp1), map_phys, unmap_phys,
                               &memory, &result) == PROS_ACPI_ROOT_OK);
     CHECK(result.used_xsdt == 0u && result.madt_phys == 0x2000u);
 
@@ -152,17 +185,20 @@ int main(void)
         put32(rsdp_unaligned + 16u, 0x1001u);
         checksum(rsdp_unaligned, sizeof(rsdp_unaligned), 8u);
         CHECK(pros_acpi_find_madt(rsdp_unaligned, sizeof(rsdp_unaligned),
-                                  read_phys, &memory, &result) ==
+                                  map_phys, unmap_phys, &memory, &result) ==
               PROS_ACPI_ROOT_OK);
         CHECK(result.root_table_phys == 0x1001u);
         CHECK(result.madt_phys == 0x2003u);
     }
 
     /* The callback is the only route to physical memory; null arguments fail. */
-    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), 0,
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), 0, unmap_phys,
                               &memory, &result) == PROS_ACPI_ROOT_EINVAL);
-    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), map_phys, unmap_phys,
                               &memory, 0) == PROS_ACPI_ROOT_EINVAL);
+
+    CHECK(memory.active == 0u);
+    CHECK(memory.map_count == memory.unmap_count);
 
     puts("ProsenjitOS: ACPI root-table discovery tests passed");
     return 0;

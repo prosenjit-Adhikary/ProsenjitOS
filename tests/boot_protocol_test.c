@@ -452,6 +452,38 @@ int main(void)
     CHECK(!pros_boot_v1_mmap_range_reserved(view.mmap, view.header->mmap_count, 0x200000u, 0u));
     CHECK(!pros_boot_v1_mmap_range_reserved(0, 2u, 0x200000u, 0x1000u));
 
+    /* ACPI tables may live in explicit reclaimable/NVS RAM, while high-memory
+     * mapping must exclude generic reserved ranges that can include MMIO. */
+    make_valid();
+    {
+        struct pros_boot_v1_header *h = (struct pros_boot_v1_header *)block;
+        h->mmap_count = 3u;
+        h->total_size = 200u;
+        h->acpi_rsdp_phys = 0x201000u;
+        h->acpi_rsdp_size = 36u;
+        m = (struct pros_boot_v1_mmap_entry *)(block + 128u);
+        m[2].base = 0x201000u;
+        m[2].length = 0x1000u;
+        m[2].type = PROSENJIT_BOOT_MEMORY_ACPI_RECLAIMABLE;
+        CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) == 0);
+        CHECK(pros_boot_v1_mmap_range_acpi(view.mmap, 3u,
+                                            0x201000u, 0x1000u));
+        CHECK(pros_boot_v1_mmap_range_acpi_ram(view.mmap, 3u,
+                                                0x201000u, 0x1000u));
+        CHECK(!pros_boot_v1_mmap_range_reserved(view.mmap, 3u,
+                                                 0x201000u, 0x1000u));
+
+        m[2].type = PROSENJIT_BOOT_MEMORY_ACPI_NVS;
+        CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) == 0);
+        CHECK(pros_boot_v1_mmap_range_acpi_ram(view.mmap, 3u,
+                                                0x201000u, 0x1000u));
+
+        m[2].type = PROSENJIT_BOOT_MEMORY_BAD;
+        CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) != 0);
+        m[2].type = PROSENJIT_BOOT_MEMORY_UNAVAILABLE;
+        CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) != 0);
+    }
+
     /* Only explicitly reserved type-2 ranges may back ACPI tables or
      * loader-owned objects. Bad, unavailable and unknown types are not RAM. */
     make_valid();

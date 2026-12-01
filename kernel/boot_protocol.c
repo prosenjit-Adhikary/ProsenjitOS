@@ -40,9 +40,9 @@ static int regions_overlap(struct boot_region a, struct boot_region b)
     return (uint64_t)a.offset < b_end && (uint64_t)b.offset < a_end;
 }
 
-int pros_boot_v1_mmap_range_reserved(
-    const struct pros_boot_v1_mmap_entry *entries, uint32_t count,
-    uint64_t base, uint64_t length)
+static int mmap_range_covered(const struct pros_boot_v1_mmap_entry *entries,
+                              uint32_t count, uint64_t base, uint64_t length,
+                              uint32_t allowed_types)
 {
     uint64_t end, cursor;
     if (!entries || !count || !length || !add_u64(base, length, &end))
@@ -50,15 +50,43 @@ int pros_boot_v1_mmap_range_reserved(
     cursor = base;
     for (uint32_t i = 0; i < count && cursor < end; ++i) {
         uint64_t entry_end;
+        uint32_t type = entries[i].type;
         if (!add_u64(entries[i].base, entries[i].length, &entry_end))
             return 0;
         if (entry_end <= cursor) continue;
-        if (entries[i].base > cursor ||
-            entries[i].type != PROSENJIT_BOOT_MEMORY_RESERVED)
+        if (entries[i].base > cursor || type >= 32u ||
+            (allowed_types & (1u << type)) == 0u)
             return 0;
         cursor = entry_end < end ? entry_end : end;
     }
     return cursor == end;
+}
+
+int pros_boot_v1_mmap_range_reserved(
+    const struct pros_boot_v1_mmap_entry *entries, uint32_t count,
+    uint64_t base, uint64_t length)
+{
+    return mmap_range_covered(entries, count, base, length,
+                              1u << PROSENJIT_BOOT_MEMORY_RESERVED);
+}
+
+int pros_boot_v1_mmap_range_acpi(
+    const struct pros_boot_v1_mmap_entry *entries, uint32_t count,
+    uint64_t base, uint64_t length)
+{
+    return mmap_range_covered(entries, count, base, length,
+                              (1u << PROSENJIT_BOOT_MEMORY_RESERVED) |
+                              (1u << PROSENJIT_BOOT_MEMORY_ACPI_RECLAIMABLE) |
+                              (1u << PROSENJIT_BOOT_MEMORY_ACPI_NVS));
+}
+
+int pros_boot_v1_mmap_range_acpi_ram(
+    const struct pros_boot_v1_mmap_entry *entries, uint32_t count,
+    uint64_t base, uint64_t length)
+{
+    return mmap_range_covered(entries, count, base, length,
+                              (1u << PROSENJIT_BOOT_MEMORY_ACPI_RECLAIMABLE) |
+                              (1u << PROSENJIT_BOOT_MEMORY_ACPI_NVS));
 }
 
 static int all_zero(const uint8_t *p, uint32_t n)
@@ -270,7 +298,7 @@ int pros_boot_v1_parse_with_limit(const void *allocation, size_t available_bytes
                                    expected_phys, h->total_size))
             return -25;
         if (h->acpi_rsdp_size &&
-            !pros_boot_v1_mmap_range_reserved(entries, h->mmap_count,
+            !pros_boot_v1_mmap_range_acpi(entries, h->mmap_count,
                                    h->acpi_rsdp_phys, h->acpi_rsdp_size))
             return -26;
         if (h->modules_count) {

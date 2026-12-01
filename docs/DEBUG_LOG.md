@@ -2275,3 +2275,21 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - ISO QEMU and Native BIOS QEMU both completed **success**. Native BIOS serial logs showed the Boot Protocol v1 handoff, native RSDP copy/validation, MADT discovery, and kernel-owned RSDP accessor success.
 - Native stage-2 now distinguishes E820 type 5 bad RAM and disabled/unknown records from readable reserved/ACPI memory. Only explicitly reserved type-2 v1 ranges satisfy handoff/module/RSDP/ACPI ownership checks; only type 1 enters the PMM.
 - PR #696 remains Draft/Open and unmerged, stacked on PR #695. High-memory mapping and ACPICA OSL/runtime remain future work.
+
+
+### 2026-12-01 — Bounded high-memory ACPI firmware-RAM mapper (PR #697)
+
+- Added a dedicated high-half firmware-RAM mapping window separate from the uncached MMIO window. Mappings are read-only, NX, default write-back cache type, and constrained by both CPUID-derived MAXPHYADDR and the x86-64 PTE address field.
+- Added multi-page/unaligned mapping, explicit unmap, rollback on partial failure, and self-tests for PTE permissions/cache attributes, translation, unmap, zero-length, arithmetic overflow, CPU-limit crossing, and PTE-width rejection.
+- Preserved Boot Protocol v1 E820-derived ACPI memory classes (types 5=ACPI reclaimable, 6=ACPI NVS) and added Multiboot2 ACPI-RAM-only range checks. High-memory mapping rejects generic reserved type 2 because it can include MMIO; only ACPI reclaimable/NVS ranges are accepted above 1 GiB.
+- Reworked the ACPI root-table reader to use explicit map/unmap callbacks, keeping root mappings alive while inspecting entries and releasing temporary headers/root/candidate mappings on all exits. Kernel callbacks validate the complete page-rounded span before mapping.
+- Added tests for ACPI mapping lifetime balance and v1/Multiboot2 low-vs-high memory-type admission. Exact-head Build/Boot, Security Architecture and both QEMU boot paths are pending; no runtime success is claimed yet.
+
+
+### 2026-12-01 — High-memory ACPI mapper exact-head verification
+
+- Verified exact code/test head `9ff05dcb6ae2adda1e624c7ac1545ac9b39d61be` on PR #697. Build and Boot run `46704883026` completed **success**; Security Architecture run `46704883032` completed **success**.
+- Warnings-as-errors build passed, including Boot Protocol v1 and Multiboot2 ACPI memory-type tests, ACPI root-table map/unmap lifetime tests, and the paging deep-invariant self-test covering the new read-only/NX/WB firmware-RAM mapper, multi-page translation and unmap.
+- ISO QEMU and native BIOS QEMU both completed **success**. Both paths reached ACPI MADT discovery and the kernel-owned RSDP physical accessor; native BIOS also logged successful Boot Protocol v1 RSDP copy/validation.
+- The high mapper validates the full page-rounded span as ACPI reclaimable/NVS before making a WB alias, excluding generic reserved/MMIO type 2. The ACPI parser releases root, candidate-header and candidate-table mappings on all exit paths.
+- PR #697 remains Draft/Open, stacked on PR #696; no merge performed. ACPICA itself is still source-only: OSL services, namespace/AML execution, SCI, APIC/IOAPIC, MSI/MSI-X and power management are not implemented.

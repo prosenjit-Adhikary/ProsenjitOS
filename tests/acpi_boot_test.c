@@ -130,6 +130,16 @@ int main(void)
                                                0x110000u, 0x20000u));
     CHECK(!pros_acpi_multiboot2_range_reserved(info, 104u,
                                                 0x100000u, 0x1000u));
+
+    /* High-memory ACPI mappings exclude generic reserved/MMIO type 2. */
+    put32(info + 64u, 3u);
+    put32(info + 88u, 4u);
+    CHECK(pros_acpi_multiboot2_range_acpi_ram(info, 104u,
+                                               0x110000u, 0x20000u));
+    put32(info + 64u, 2u);
+    CHECK(!pros_acpi_multiboot2_range_acpi_ram(info, 104u,
+                                                0x110000u, 0x20000u));
+    make_mmap_info(info);
     CHECK(!pros_acpi_multiboot2_range_reserved(info, 104u,
                                                 0x10FFF0u, 0x20u));
     CHECK(!pros_acpi_multiboot2_range_reserved(info, 104u,

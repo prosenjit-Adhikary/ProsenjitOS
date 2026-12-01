@@ -174,36 +174,95 @@ static void serial_hex64(uint64_t value) {
     for (int shift = 60; shift >= 0; shift -= 4) serial_putc(hex[(value >> shift) & 0xFu]);
 }
 
-static int acpi_identity_reader(void *context, uint64_t physical,
-                                size_t length, const uint8_t **mapped)
+static int acpi_map_phys(void *context, uint64_t physical,
+                          size_t length,
+                          struct pros_acpi_phys_mapping *mapping)
 {
     const struct acpi_boot_memory_context *boot =
         (const struct acpi_boot_memory_context *)context;
-    if (!boot || !mapped || length == 0u ||
-        physical >= BOOT_ACPI_EARLY_PHYS_LIMIT ||
-        length > BOOT_ACPI_EARLY_PHYS_LIMIT - physical)
+    uint64_t end, page_start, page_end, rounded_length;
+    uint64_t virtual_address = 0u;
+
+    if (!boot || !mapping || length == 0u ||
+        (uint64_t)length > UINT64_MAX - physical)
+        return -1;
+    mapping->bytes = 0;
+    mapping->token = 0u;
+    end = physical + (uint64_t)length;
+
+    /* Existing identity mapping is safe for exact low-memory intervals. */
+    if (end <= BOOT_ACPI_EARLY_PHYS_LIMIT) {
+        if (boot->kind == ACPI_BOOT_MAP_MULTIBOOT2) {
+            uint32_t info = boot->multiboot2_info;
+            if (!info || info >= BOOT_ACPI_EARLY_PHYS_LIMIT ||
+                !pros_acpi_multiboot2_range_reserved(
+                    (const void *)(uintptr_t)info,
+                    (size_t)(BOOT_ACPI_EARLY_PHYS_LIMIT - (uint64_t)info),
+                    physical, length))
+                return -1;
+        } else if (boot->kind == ACPI_BOOT_MAP_V1) {
+            const struct pros_boot_v1_view *view = &boot->v1;
+            if (!view->header || !view->mmap ||
+                !pros_boot_v1_mmap_range_acpi(
+                    view->mmap, view->header->mmap_count, physical, length))
+                return -1;
+        } else {
+            return -1;
+        }
+        mapping->bytes = (const uint8_t *)(uintptr_t)physical;
+        return 0;
+    }
+
+    /* The VMM maps whole 4-KiB pages. Validate the page-rounded physical
+     * interval, not merely the requested bytes, before creating that alias. */
+    page_start = physical & ~0xFFFULL;
+    if (end > UINT64_MAX - 0xFFFu)
+        return -1;
+    page_end = (end + 0xFFFu) & ~0xFFFULL;
+    rounded_length = page_end - page_start;
+    if (rounded_length > SIZE_MAX)
         return -1;
 
+    /* The mapper creates a WB alias for every page in the rounded span.
+     * Therefore every page, including any low-edge page, must be ACPI RAM;
+     * generic reserved type 2 can include MMIO and is never aliased as WB. */
     if (boot->kind == ACPI_BOOT_MAP_MULTIBOOT2) {
         uint32_t info = boot->multiboot2_info;
         if (!info || info >= BOOT_ACPI_EARLY_PHYS_LIMIT ||
-            !pros_acpi_multiboot2_range_reserved(
+            !pros_acpi_multiboot2_range_acpi_ram(
                 (const void *)(uintptr_t)info,
                 (size_t)(BOOT_ACPI_EARLY_PHYS_LIMIT - (uint64_t)info),
-                physical, length))
+                page_start, (size_t)rounded_length))
             return -1;
     } else if (boot->kind == ACPI_BOOT_MAP_V1) {
         const struct pros_boot_v1_view *view = &boot->v1;
         if (!view->header || !view->mmap ||
-            !pros_boot_v1_mmap_range_reserved(
-                view->mmap, view->header->mmap_count, physical, length))
+            !pros_boot_v1_mmap_range_acpi_ram(
+                view->mmap, view->header->mmap_count,
+                page_start, rounded_length))
             return -1;
     } else {
         return -1;
     }
 
-    *mapped = (const uint8_t *)(uintptr_t)physical;
+    if (paging_map_firmware_ram_region(physical, length,
+                                       &virtual_address) != 0)
+        return -1;
+    mapping->bytes = (const uint8_t *)(uintptr_t)virtual_address;
+    mapping->token = virtual_address;
     return 0;
+}
+
+static void acpi_unmap_phys(void *context,
+                            struct pros_acpi_phys_mapping *mapping,
+                            size_t length)
+{
+    (void)context;
+    if (!mapping) return;
+    if (mapping->token != 0u)
+        paging_unmap_firmware_ram_region(mapping->token, length);
+    mapping->bytes = 0;
+    mapping->token = 0u;
 }
 
 static void acpi_capture_boot_rsdp(uint32_t boot_magic, uint32_t boot_info,
@@ -315,8 +374,8 @@ static void acpi_discover_boot_topology(void)
     serial_hex64(boot_acpi_rsdp[15]);
     serial_write("\n");
     rc = pros_acpi_find_madt(boot_acpi_rsdp, boot_acpi_rsdp_size,
-                             acpi_identity_reader, &boot_acpi_memory,
-                             &boot_acpi_topology);
+                             acpi_map_phys, acpi_unmap_phys,
+                             &boot_acpi_memory, &boot_acpi_topology);
     if (rc != PROS_ACPI_ROOT_OK) {
         serial_write("ProsenjitOS: ACPI RSDT/XSDT MADT discovery failed rc=");
         serial_hex64((uint64_t)(int64_t)rc);

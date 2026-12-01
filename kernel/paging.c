@@ -23,8 +23,11 @@ extern char ist2_stack_top[];
 #define LARGE_PAGE_FLAG (1ULL << 7)
 #define MMIO_VIRTUAL_BASE  0xFFFFC00000000000ULL
 #define MMIO_VIRTUAL_LIMIT 0xFFFFD00000000000ULL
+#define FIRMWARE_RAM_VIRTUAL_BASE  0xFFFFD00000000000ULL
+#define FIRMWARE_RAM_VIRTUAL_LIMIT 0xFFFFE00000000000ULL
 
 static uint64_t mmio_next_virtual;
+static uint64_t firmware_ram_next_virtual;
 /* Zero until the boot CPU's CPUID-derived physical limit is installed. */
 static uint64_t paging_physical_limit;
 
@@ -82,21 +85,31 @@ static uint64_t *ensure_table(uint64_t *parent, uint32_t index, uint64_t flags) 
     return table;
 }
 
+#define PAGING_MAP_NORMAL 0
+#define PAGING_MAP_MMIO 1
+#define PAGING_MAP_FIRMWARE_RAM 2
+
 static int paging_map_page_internal(uint64_t virtual_address,
-                                      uint64_t physical_address,
-                                      uint64_t flags, int allow_mmio) {
+                                    uint64_t physical_address,
+                                    uint64_t flags, int mode) {
     uint64_t allowed = PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_USER |
                        PROSENJIT_PAGE_NX;
-    if (allow_mmio)
+    if (mode == PAGING_MAP_MMIO)
         allowed |= PROSENJIT_PAGE_WRITE_THROUGH |
                    PROSENJIT_PAGE_CACHE_DISABLE;
+    else if (mode == PAGING_MAP_FIRMWARE_RAM)
+        allowed = PROSENJIT_PAGE_NX;
     if (!kernel_pml4 ||
         (virtual_address & 0xFFFULL) != 0 ||
         (physical_address & 0xFFFULL) != 0)
         return -1;
     if (!canonical_address(virtual_address) ||
-        (allow_mmio ? (physical_address & ~PAGE_MASK) != 0 :
-                      physical_address >= PROSENJIT_PHYS_LIMIT) ||
+        (mode == PAGING_MAP_NORMAL &&
+         physical_address >= PROSENJIT_PHYS_LIMIT) ||
+        (mode != PAGING_MAP_NORMAL &&
+         (paging_physical_limit == 0u ||
+          physical_address >= paging_physical_limit ||
+          physical_address >= PAGE_MASK + PROSENJIT_PAGE_SIZE)) ||
         (flags & ~allowed) != 0)
         return -1;
 
@@ -166,7 +179,8 @@ static int paging_map_page_internal(uint64_t virtual_address,
 
 int paging_map_page(uint64_t virtual_address, uint64_t physical_address,
                     uint64_t flags) {
-    return paging_map_page_internal(virtual_address, physical_address, flags, 0);
+    return paging_map_page_internal(virtual_address, physical_address, flags,
+                                     PAGING_MAP_NORMAL);
 }
 
 int paging_map_mmio_region(uint64_t physical_address, uint64_t length,
@@ -208,7 +222,7 @@ int paging_map_mmio_region(uint64_t physical_address, uint64_t length,
             PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX |
                 PROSENJIT_PAGE_WRITE_THROUGH |
                 PROSENJIT_PAGE_CACHE_DISABLE,
-            1);
+            PAGING_MAP_MMIO);
         if (rc != 0) {
             while (mapped != 0u) {
                 --mapped;
@@ -223,6 +237,88 @@ int paging_map_mmio_region(uint64_t physical_address, uint64_t length,
     mmio_next_virtual = virtual_base + rounded_span;
     *virtual_address = virtual_base + offset;
     return 0;
+}
+
+
+int paging_map_firmware_ram_region(uint64_t physical_address, uint64_t length,
+                                   uint64_t *virtual_address) {
+    uint64_t offset, aligned_physical, span, rounded_span;
+    uint64_t virtual_base, pages, mapped = 0u;
+    const uint64_t pte_physical_limit = PAGE_MASK + PROSENJIT_PAGE_SIZE;
+
+    if (!kernel_pml4 || !virtual_address || length == 0u ||
+        paging_physical_limit == 0u ||
+        physical_address >= paging_physical_limit ||
+        length - 1u > (paging_physical_limit - 1u) - physical_address ||
+        physical_address >= pte_physical_limit ||
+        length - 1u > (pte_physical_limit - 1u) - physical_address)
+        return -1;
+
+    offset = physical_address & 0xFFFu;
+    aligned_physical = physical_address & ~0xFFFULL;
+    if (length > UINT64_MAX - offset)
+        return -1;
+    span = offset + length;
+    if (span > UINT64_MAX - 0xFFFu)
+        return -1;
+    rounded_span = (span + 0xFFFu) & ~0xFFFULL;
+    pages = rounded_span / PROSENJIT_PAGE_SIZE;
+
+    if (firmware_ram_next_virtual == 0u)
+        firmware_ram_next_virtual = FIRMWARE_RAM_VIRTUAL_BASE;
+    if (firmware_ram_next_virtual > UINT64_MAX - 0xFFFu)
+        return -1;
+    virtual_base = (firmware_ram_next_virtual + 0xFFFu) & ~0xFFFULL;
+    if (virtual_base < FIRMWARE_RAM_VIRTUAL_BASE ||
+        virtual_base >= FIRMWARE_RAM_VIRTUAL_LIMIT ||
+        rounded_span > FIRMWARE_RAM_VIRTUAL_LIMIT - virtual_base ||
+        !canonical_address(virtual_base) ||
+        !canonical_address(virtual_base + rounded_span - 1u))
+        return -1;
+
+    /* Firmware RAM is read-only, NX, and cacheable with the architectural
+     * default WB type (PWT=0, PCD=0, PAT=0). It is not device MMIO. */
+    while (mapped < pages) {
+        int rc = paging_map_page_internal(
+            virtual_base + mapped * PROSENJIT_PAGE_SIZE,
+            aligned_physical + mapped * PROSENJIT_PAGE_SIZE,
+            PROSENJIT_PAGE_NX, PAGING_MAP_FIRMWARE_RAM);
+        if (rc != 0) {
+            while (mapped != 0u) {
+                --mapped;
+                paging_unmap_page(virtual_base +
+                                  mapped * PROSENJIT_PAGE_SIZE);
+            }
+            return rc;
+        }
+        ++mapped;
+    }
+
+    firmware_ram_next_virtual = virtual_base + rounded_span;
+    *virtual_address = virtual_base + offset;
+    return 0;
+}
+
+void paging_unmap_firmware_ram_region(uint64_t virtual_address,
+                                      uint64_t length) {
+    uint64_t offset, span, rounded_span, virtual_base;
+    if (length == 0u || virtual_address < FIRMWARE_RAM_VIRTUAL_BASE ||
+        virtual_address >= FIRMWARE_RAM_VIRTUAL_LIMIT)
+        return;
+    offset = virtual_address & 0xFFFu;
+    virtual_base = virtual_address & ~0xFFFULL;
+    if (length > UINT64_MAX - offset)
+        return;
+    span = offset + length;
+    if (span > UINT64_MAX - 0xFFFu)
+        return;
+    rounded_span = (span + 0xFFFu) & ~0xFFFULL;
+    if (rounded_span > FIRMWARE_RAM_VIRTUAL_LIMIT - virtual_base)
+        return;
+    for (uint64_t offset_pages = 0u;
+         offset_pages < rounded_span;
+         offset_pages += PROSENJIT_PAGE_SIZE)
+        paging_unmap_page(virtual_base + offset_pages);
 }
 
 void paging_unmap_mmio_region(uint64_t virtual_address, uint64_t length) {
@@ -512,6 +608,45 @@ int paging_selftest(void) {
         return -10;
     }
     physical_page_free(mmio_page);
+
+    /* ACPI/firmware RAM above 1 GiB is cacheable, read-only and NX. */
+    uint64_t firmware_va = 0u;
+    if (paging_map_firmware_ram_region(0x100000080ULL, 0x1800u,
+                                       &firmware_va) != 0)
+        return -16;
+    if ((firmware_va & 0xFFFu) != 0x80u ||
+        paging_translate(firmware_va) != 0x100000080ULL ||
+        paging_query_page(firmware_va, &flags) != 0 ||
+        !(flags & PROSENJIT_PAGE_NX) ||
+        (flags & (PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_USER |
+                  PROSENJIT_PAGE_WRITE_THROUGH |
+                  PROSENJIT_PAGE_CACHE_DISABLE))) {
+        paging_unmap_firmware_ram_region(firmware_va, 0x1800u);
+        return -17;
+    }
+    if (paging_translate(firmware_va + 0x1000u) != 0x100001080ULL) {
+        paging_unmap_firmware_ram_region(firmware_va, 0x1800u);
+        return -17;
+    }
+    paging_unmap_firmware_ram_region(firmware_va, 0x1800u);
+    if (paging_translate(firmware_va) != 0u ||
+        paging_translate(firmware_va + 0x1000u) != 0u)
+        return -18;
+
+    /* Invalid high-RAM intervals must not modify the caller's output. */
+    firmware_va = 0x12345000u;
+    if (paging_map_firmware_ram_region(paging_physical_limit, 1u,
+                                       &firmware_va) == 0 ||
+        firmware_va != 0x12345000u ||
+        paging_map_firmware_ram_region(0x100000000ULL, 0u,
+                                       &firmware_va) == 0 ||
+        paging_map_firmware_ram_region(paging_physical_limit - 1u, 2u,
+                                       &firmware_va) == 0 ||
+        paging_map_firmware_ram_region(PAGE_MASK + PROSENJIT_PAGE_SIZE, 1u,
+                                       &firmware_va) == 0 ||
+        paging_map_firmware_ram_region(UINT64_MAX - 1u, 4u,
+                                       &firmware_va) == 0)
+        return -19;
 
     /* PCI MMIO BARs commonly live above the allocator's 1-GiB RAM window. */
     if (paging_map_mmio_region(0x100000080ULL, 0x800u, &mmio_va) != 0)

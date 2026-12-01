@@ -447,10 +447,9 @@ acpi_rsdp_range_reserved:
 
 ; Build a native ProsenjitOS Boot Protocol v1 block at 0x6000.
 ; E820 records must be sorted and non-overlapping. The output map preserves
-; each record while classifying enabled type 1 as usable, enabled types 2-4 as
-; reserved, type 5 as bad RAM, and disabled/unknown records as unavailable.
-; A usable record containing the handoff is split into usable/reserved/usable
-; pieces so the parser can prove the handoff allocation is explicitly reserved.
+; each record: type 1 usable, type 2 reserved, type 3 bad RAM, type 4 unavailable,
+; type 5 ACPI reclaimable, type 6 ACPI NVS. Disabled/unknown records are type 4.
+; A usable record containing the handoff is split into usable/reserved/usable.
 build_boot_v1_info:
     ; The BIOS may have changed ES; the handoff allocation is at physical
     ; 0x6000 and must be written through the zero-based real-mode segment.
@@ -524,8 +523,8 @@ build_boot_v1_info:
     mov [previous_end_low], eax
     mov [previous_end_high], edx
 
-    ; Normalize E820 ownership without turning unsafe ranges into readable
-    ; reserved RAM: 1=usable, 2=reserved, 3=bad RAM, 4=disabled/unknown.
+    ; Preserve E820's ACPI memory types for the later cacheable RAM mapper.
+    ; Disabled/unknown entries are unavailable; type 5 remains bad RAM.
     mov dword [map_type], 4
     cmp dword [si + 16], 5
     je .class_bad
@@ -534,16 +533,26 @@ build_boot_v1_info:
     cmp dword [si + 16], 1
     je .class_usable
     cmp dword [si + 16], 2
-    jb .class_ready
+    je .class_reserved
+    cmp dword [si + 16], 3
+    je .class_acpi_reclaim
     cmp dword [si + 16], 4
-    ja .class_ready
-    mov dword [map_type], 2
+    je .class_acpi_nvs
     jmp .class_ready
 .class_bad:
     mov dword [map_type], 3
     jmp .class_ready
 .class_usable:
     mov dword [map_type], 1
+    jmp .class_ready
+.class_reserved:
+    mov dword [map_type], 2
+    jmp .class_ready
+.class_acpi_reclaim:
+    mov dword [map_type], 5
+    jmp .class_ready
+.class_acpi_nvs:
+    mov dword [map_type], 6
 .class_ready:
 
     ; Determine whether this record intersects the handoff allocation.
