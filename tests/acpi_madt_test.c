@@ -7,7 +7,7 @@
     fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); return 1; \
 } } while (0)
 
-static uint8_t table[256];
+static uint8_t table[9000];
 
 static void put16(uint8_t *p, uint16_t v)
 {
@@ -150,6 +150,23 @@ int main(void)
 
     CHECK(pros_acpi_madt_parse(0, 72u, &info) == PROS_ACPI_MADT_EINVAL);
     CHECK(pros_acpi_madt_parse(table, 72u, 0) == PROS_ACPI_MADT_EINVAL);
+
+    /* Unknown entries are forward-compatible, but parsing work is capped. */
+    memset(table, 0, sizeof(table));
+    memcpy(table, "APIC", 4u);
+    put32(table + 36u, 0xFEE00000u);
+    table[44] = 0u; table[45] = 8u; table[46] = 0u; table[47] = 1u;
+    put32(table + 48u, PROS_ACPI_MADT_CPU_ENABLED);
+    table[52] = 1u; table[53] = 12u; table[54] = 0u;
+    put32(table + 56u, 0xFEC00000u);
+    for (uint32_t i = 0u; i < PROS_ACPI_MADT_MAX_ENTRIES + 1u; ++i) {
+        table[64u + i * 2u] = 0x7Fu;
+        table[65u + i * 2u] = 2u;
+    }
+    size_t large_length = 64u + (PROS_ACPI_MADT_MAX_ENTRIES + 1u) * 2u;
+    finish_table(large_length);
+    CHECK(pros_acpi_madt_parse(table, large_length, &info) == PROS_ACPI_MADT_ENOSPC);
+
     puts("ProsenjitOS: ACPI MADT bounded parser tests passed");
     return 0;
 }
