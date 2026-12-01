@@ -69,6 +69,17 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # Paging changes affect both GRUB and native BIOS address-space behavior.
+  case "$path" in
+    kernel/paging.c|kernel/include/paging.h)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
   # Every kernel translation unit, kernel-private header, shared ABI header,
   # and vendored FatFs source/header is compiled into or consumed by the kernel.
   # The ISO QEMU integration boot exercises the broad kernel self-test suite.
