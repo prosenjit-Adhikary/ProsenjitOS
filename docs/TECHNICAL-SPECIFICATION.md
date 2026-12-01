@@ -157,6 +157,93 @@ Corruption-injection tests must violate each preflight invariant independently a
 
 **Historical source-audit warning:** existing process_create() was documented not to load ELF/create a runnable thread; init ELF loading was a special boot path, not general spawn. Existing scheduler frame/TSS and wait/reap ordering constraints must be revalidated against current source before implementation. Do not assume this audit is current status.
 
+
+#### 3.2.1 Process identity, atomic publication and rollback invariants
+
+The following are normative design contracts. They describe required behavior; they do not assert that the current source implements or passes these rules.
+
+**INV-PROC-ATOMIC-CREATE — transactional process publication**
+
+- Process creation is one transaction spanning the process object/PCB, authoritative identity reservation, address-space root and page tables, kernel and user stacks, initial thread/context, capability table, IPC endpoint, executable mappings, runtime initialization and all registry/parent/run-queue links.
+- The process remains unpublished and non-runnable while resources are allocated and initialized. Registry entries may be staged internally, but no external lookup, IPC admission, parent-visible handle or scheduler path may treat the process as committed.
+- The commit point is one authoritative kernel publication operation. Process lookup, capability lookup, IPC admission and scheduler eligibility must agree on the same committed identity/generation and memory-ordering boundary. READY means committed and eligible to run; RUNNING means actually selected by the scheduler.
+- Reserve PID plus its next generation and a unique process-instance identity before construction. Do not expose the reservation as a live process.
+- Any pre-commit failure enters rollback. A partially initialized process must never become runnable or externally visible. Publication interrupted before its commit point is failure, not partial success.
+- Kernel stacks belong to the trusted kernel address space; user stacks belong to the process address space. Their mappings, references and teardown paths must not be conflated.
+
+**INV-PROC-ROLLBACK-COMPLETE — dependency-safe, idempotent rollback**
+
+- Rollback first closes new admission and publication, then removes staged registry visibility, revokes partial capabilities, closes/unregisters IPC endpoints, stops the initial thread, releases ordinary mappings/references in dependency-safe order, and destroys identity/process metadata last.
+- Reverse initialization order is a useful default, but references, CPU/TLB use, service leases and device DMA may outlive the allocation step. Physical release must follow lifetime evidence, not merely reverse allocation order.
+- Rollback is idempotent. Repeated rollback cannot double-revoke, double-free, double-decrement accounting, or release a resource still referenced by a CPU, service or device.
+- Explicit outcomes: ROLLED_BACK (all resources safely released); ROLLED_BACK_WITH_QUARANTINE (logical rollback complete but one or more physical resources retained safely); ROLLBACK_PENDING (retryable cleanup remains); ROLLBACK_INCONSISTENT (ownership/accounting mismatch requiring critical diagnostics).
+- A failure after partial cleanup must retain enough progress/ownership metadata for safe retry. Never mark the process DEAD or free its identity metadata while cleanup still needs that metadata.
+
+**INV-CAP-UNFORGEABLE — kernel-authoritative capability**
+
+- A user-visible handle, integer, slot number, pointer or bit pattern is only an opaque lookup reference; it is never authority by itself. Every operation resolves through the authoritative kernel capability/object table.
+- The authoritative record binds holder process identity and generation, capability slot and generation, target object identity and generation, granted rights, revocation state, lineage/policy and in-flight reference/lease accounting.
+- Authorization requires requested rights to be a subset of granted rights. A request containing any ungranted right is rejected; silently intersecting or dropping excess rights is not an authorization success.
+- Cross-process transfer is explicit: GRANT creates recipient authority while the sender retains its authority; MOVE transfers authority and revokes the sender's authority at the atomic commit; DERIVE creates a child capability with a strict subset of parent rights.
+- Transfer validates source authority, recipient identity and policy, target object generation, requested rights and capacity before commit. Pre-commit failure leaves the sender unchanged and removes any staged recipient slot. A committed MOVE has exactly one active owner; an uncommitted MOVE leaves the sender as owner.
+
+**INV-CAP-GEN-STALE — generation-bound references**
+
+- Every capability operation validates all applicable authoritative generations: boot epoch, process instance/generation, capability slot generation, object generation, and service/device generation when the object is service- or device-owned.
+- Reuse of a PID, slot, object ID or endpoint ID must not make an old reference valid for a new object. Generation mismatch returns a deterministic stale/invalid result.
+- Generation counters are monotonic within their defined scope. They must never silently wrap or reset to zero. Before exhaustion, retire the affected identity/slot and do not reuse it unless a new, independently validated identity domain makes old references impossible to accept.
+- A boot-scoped identity must include the boot epoch; a per-PID generation alone is not a complete cross-boot identity.
+
+**INV-CAP-REVOCATION — explicit lineage and revocation barrier**
+
+- Capability derivation records parent/child lineage. Revocation policy is explicit:
+  - CASCADE: revoking a parent revokes all descendants.
+  - INDEPENDENT: a child survives parent revocation only where policy explicitly authorized independent authority at derivation time.
+  - SCOPE_BOUND: all capabilities bound to the selected service, device, session or other authority scope are revoked together.
+- Default DERIVE policy is CASCADE. Independent authority is opt-in and must not arise accidentally from copying a handle.
+- Revocation states are ACTIVE → REVOKING → REVOKED → RECLAIMABLE. At REVOKING, new operation admission closes. Already-admitted operations retain explicit in-flight references and must complete, safely abort, or report an uncertain outcome according to their operation contract. REVOKED does not mean the underlying object or physical resource has been freed.
+- Service restart uses a generation barrier. For example, Service Generation 12 is closed to new admissions before Generation 13 is published. Old generation capabilities/endpoints remain invalid; in-flight work is drained or settled before old state is reclaimed. Never redirect an old request silently to the new generation.
+- Concurrent lookup and revoke have one defined linearization point. A lookup either obtains a valid pinned reference before the barrier or is rejected after it; it must never observe freed storage.
+
+**INV-PROC-EXIT-REVOKE — process-wide EXITING barrier**
+
+- EXITING is the process-wide linearization point that closes admission of new syscalls requiring process authority, IPC sends/receives, capability grants/transfers, endpoint publication and new service/device leases. All threads must observe the same process generation/state transition.
+- Existing operations are inventoried and drained, cancelled or settled under their contracts. Services must reject new work from the exiting process generation. An operation whose commit status cannot be proven returns OUTCOME_UNKNOWN rather than fabricated success or failure.
+- Transfer semantics are commit-sensitive: a MOVE committed before EXITING remains owned by its recipient according to recipient policy; a MOVE not committed before EXITING is aborted and sender authority is revoked as part of process teardown. A GRANT or DERIVE already committed is handled by its recorded lineage/policy; staged, uncommitted recipient authority is removed.
+- Process exit/crash revokes the process's capabilities, endpoints, registrations and leases. It does not automatically free physical memory still pinned by a service, CPU mapping or device.
+- Guest-specific errors such as Linux EBADF/ESTALE/EPIPE or Windows invalid-handle/NTSTATUS values are produced only by their respective ABI adapters. Shared native services use native status values.
+
+**INV-PROC-GENERATION — PID reuse and boot-scoped identity**
+
+The authoritative process identity is the tuple (Boot Epoch, PID, Process Generation, Process Instance ID). PID is a reusable namespace value, not a globally unique process identity.
+
+- Process Instance ID is monotonically allocated and unique within one boot epoch. Process Generation is maintained per PID and advances before that PID is reused. All registries, capabilities, IPC endpoints, wait/parent references and service leases bind to the complete applicable identity, not PID alone.
+- Boot Epoch must not silently return to an earlier value after reboot. Use a persistent monotonic epoch with crash-safe update/validation (for example, redundant versioned records with integrity checks and an atomic commit marker). If persistent epoch integrity cannot be established, do not accept prior-boot identities as current; enter a fail-closed identity-recovery path rather than resetting the epoch to a reusable value.
+- A PID may be reused after the previous instance has reached DEAD or a fully rolled-back logical state, all old identity/authority lookups have been invalidated, and the per-PID generation has advanced. Physical pages retained in DEFERRED or QUARANTINED state do not by themselves prevent PID reuse, provided no old process identity or authority can resolve to the new instance.
+- Neither Process Generation nor Process Instance ID may silently wrap or reset to zero. Retire a PID slot/identity domain before exhaustion. A new boot epoch separates boot domains but does not excuse accepting stale references.
+- Old process references must fail even if the PID is reused immediately after identity invalidation.
+
+**INV-PROC-DEFERRED-FREE — logical exit is distinct from physical reclamation**
+
+Process exit ends logical ownership and authority, but physical resource reclamation waits until every relevant CPU, mapping, service and device reference is safely gone.
+
+- Resource lifecycle: OWNED → RELEASE_REQUESTED → DEFERRED → QUIESCING → REVOKING_DMA (DMA-backed resources only) → VERIFYING → SAFE_TO_UNPIN → FREED. A resource that cannot be proven safe transitions to QUARANTINED; it cannot return to the allocator by timeout or optimistic assumption.
+- SAFE_TO_UNPIN requires all applicable conditions: no live owner or new lease admission; all CPU/service references drained; mappings revoked; required TLB shootdowns acknowledged by every affected CPU; asynchronous operations settled; and, for DMA-backed memory, device DMA quiescence established, interrupt/completion activity synchronized, IOMMU mappings and IOTLB state revoked/verified, and device/resource generation invalidated as required.
+- Ordinary private pages with no external lease or DMA may be released once CPU references, mappings, TLB state and ownership accounting are verified. Do not impose irrelevant IOMMU work on non-DMA pages.
+- Shared/service-backed pages remain pinned until every lease/reference is released. DMA buffers remain pinned until DMA stop/quiescence and IOMMU revocation are independently established. IOMMU unmap alone is not proof that in-flight DMA has stopped.
+- QUARANTINED pages are excluded from all allocator free lists and cannot be mapped or assigned to another process/service. Recovery may retry quiescence, device reset and IOMMU verification; release occurs only after the complete safety predicate passes. If safety cannot be proven, retain the resource and report the leak/quarantine rather than risk reuse.
+- Deferred-free accounting is authoritative and idempotent: each resource has stable identity/generation, owner, pin/lease references, release state, reason, retry/recovery state and evidence links. Duplicate release requests cannot decrement references twice.
+- Evidence: E4 runtime snapshots/lease ledger/allocator state are required for implementation verification. DMA/IOMMU hardware claims require E5 hardware evidence; emulator-only evidence is not a physical isolation proof.
+
+Required Batch B adversarial tests:
+- Process creation failpoints at every allocation/initialization stage; interrupted commit; concurrent lookup during commit; rollback repeated and on multiple CPUs; registry/run-queue/allocator snapshots unchanged on rejected preflight.
+- Capability guessed/forged slot, wrong object type/generation, extra rights, unauthorized GRANT, excessive DERIVE, MOVE before/after commit, duplicate revoke, parent CASCADE, explicit INDEPENDENT child, SCOPE_BOUND group revoke, revoke-vs-lookup race and outstanding references.
+- EXITING concurrent with IPC admission, capability transfer and service lease creation; process crash during MOVE; stale handle after PID reuse; duplicate exit and repeated teardown.
+- PID reuse after crash, old Process Instance ID lookup, persistent Boot Epoch corruption/torn update, generation retirement boundary and no-wrap/no-zero-reset behavior.
+- Exit during active shared-memory/DMA lease, duplicate release, IOMMU invalidation failure, device reset/reverification, quarantine reuse attempt, stale TLB/reference and delayed service completion.
+
+Verification status: all eight Batch B invariant designs are DESIGN FINALIZED for planning purposes. Their implementation status remains NOT_VERIFIED until source inspection and the required tests/evidence pass. DESIGN FINALIZED, IMPLEMENTATION VERIFIED and PHASE/GATE PASSED are separate states.
+
 ### 3.3 Interrupt and scheduler
 
 - Define exact saved-frame ABI for CPL0/CPL3, including user RSP/SS tail and selector/RFLAGS validation.
@@ -207,6 +294,56 @@ Required tests: stale generation, invalid/type-confused handle, rights escalatio
 Copy IPC is correctness baseline. Protocol includes endpoint owner/identity, capability transfer/attenuation, fixed message bounds, ordering, queue limits, fairness, blocking/wakeup, timeout, cancel, backpressure, sender/receiver death, close and revocation. Shared memory defines mapping rights/direction, ownership, lifetime, synchronization, page alignment, alias/overflow checks, revoke and process death. DMA memory is a separate device API, not ordinary shared memory.
 
 Acceptance: oversized/malformed, unauthorized transfer, stale endpoint, timeout/cancel, queue full, peer death, close races, shared mapping rights, revocation, aliasing and leak tests. Measure zero-copy before performance claims.
+
+
+#### 4.4.1 C-01 — INV-IPC-ENDPOINT-IDENTITY
+
+An IPC endpoint is a kernel-mediated authority bridge, not a guessable channel number. Its authoritative identity is (Boot Epoch, Endpoint ID, Endpoint Generation, Owner/Service ID, Service Generation). Every connection also binds the authenticated client Process Instance ID and Process Generation, plus the capability/rights under which the connection was established.
+
+- User space cannot connect to or address an endpoint by a raw guessed number alone. Every open, send, receive, transfer, close and administrative operation resolves through the authoritative kernel endpoint table and validates the caller's capability, endpoint generation, owner and service generation.
+- Endpoint creation is transactional: ALLOCATING → AUTHENTICATING → staged owner/capability/service binding → atomic publication → ACTIVE. No partially authenticated or partially registered endpoint is externally visible or accepts traffic.
+- Endpoint lifecycle is ACTIVE → INVALIDATED → DRAINING → RETIRED. INVALIDATED closes new request admission immediately. DRAINING settles or safely aborts already-admitted requests and leases. RETIRED endpoint identity is never silently revived.
+- Service restart is a generation barrier. When Service Generation N is invalidated, every endpoint bound to N stops accepting new traffic before Generation N+1 is published. The new service instance creates or negotiates a new endpoint with a fresh endpoint/service generation binding. Old endpoints are never redirected to the new instance.
+- Endpoint ID reuse requires a generation advance and complete invalidation of old references. If generation cannot safely advance, retire the ID. Boot Epoch prevents cross-boot aliasing and follows the persistent boot-identity contract in INV-PROC-GENERATION.
+- A send racing service crash is linearized at request admission. Before admission, reject with native endpoint/service-invalid status. After admission, the operation must be drained, cancelled or reported OUTCOME_UNKNOWN if commit cannot be established. Never infer operation success from endpoint restart.
+- Endpoint invalidation is idempotent. A duplicate close/revoke cannot double-release waiters, capabilities or endpoint references.
+
+Required tests: IPC-EP-001 guessed/raw endpoint; IPC-EP-002 forged or insufficient capability; IPC-EP-003 stale service generation (for example 12 → 13); IPC-EP-004 endpoint ID reuse with stale reference; IPC-EP-005 crash during endpoint publication; IPC-EP-006 concurrent crash and send; IPC-EP-007 old endpoint after restart; IPC-EP-008 duplicate invalidation; IPC-EP-009 attempted old-generation rebuild; IPC-EP-010 unauthorized client. Minimum integration/fault-injection evidence E3; target runtime endpoint-table, generation and race-trace evidence E4.
+
+#### 4.4.2 C-02 — INV-IPC-REQUEST-IDENTITY
+
+Every admitted IPC operation has one immutable, generation-bound request identity. A request ID is correlation and replay-control metadata, not authority.
+
+- Request identity binds Boot Epoch, client Process Instance ID and Process Generation, endpoint ID and Endpoint Generation, Service ID and Service Generation, and Request ID. The kernel/IPC authority assigns or validates the request ID within this identity domain; a client-chosen integer alone is never trusted as globally unique.
+- Request IDs must not be reused while an earlier request, response, cancellation, waiter, replay record or outcome record can still refer to them. Use a monotonic per-client/endpoint sequence or an equivalently collision-safe allocator, with explicit exhaustion/retirement behavior and no silent wrap. Boot and generation fields prevent cross-instance confusion.
+- Responses must match the complete original request identity and authenticated peer/endpoint generation. A late response from an old service generation, a different client generation, or a reused request number is rejected and cannot complete a new request.
+- Request lifecycle is CREATED → SUBMITTED → ACCEPTED → RUNNING → COMPLETED, FAILED, CANCELLED or OUTCOME_UNKNOWN. ACCEPTED is not completion. Cancellation acknowledgement is distinct from operation completion; a cancellation race cannot turn an already-committed operation into a claimed cancellation.
+- Duplicate detection is scoped to the complete request identity. An exact duplicate with the same request identity and same validated operation/payload may attach to the existing in-flight result or receive its recorded terminal result where replay is permitted. Reuse of the same identity with a different opcode, target, rights or payload digest is a protocol violation and is rejected.
+- Mutating/non-idempotent operations must not be automatically retried after timeout, peer death or service restart unless a durable transaction/idempotency record proves whether the original operation committed and safely deduplicates replay. If commit cannot be determined, return OUTCOME_UNKNOWN. Read-only/idempotent operations may retry only when their semantics explicitly permit it.
+- Request records hold references to the endpoint, client identity, buffers and relevant objects until completion/cancellation/outcome settlement. Client death does not permit premature release of resources still used by a service/device. Recovery must account for pending requests before retiring old generation state.
+- Durable operations that promise duplicate suppression across service or system restart require durable replay/transaction records. A volatile request table cannot prove exactly-once behavior across power loss; do not claim exactly-once semantics without durable commit evidence.
+
+Required tests: duplicate identical request; same ID with altered payload/opcode/rights; late response after service restart; stale client generation; request ID retirement/exhaustion; response from wrong endpoint; timeout after commit; crash before/after commit; duplicate cancellation; client death with in-flight request; and replay after restart with/without a durable outcome record. Minimum E3; target E4 runtime request-state, response-correlation and replay evidence.
+
+#### 4.4.3 C-03 — INV-IPC-MESSAGE-VALIDATION
+
+All IPC messages, descriptors and user-provided buffer metadata are untrusted input, including messages from otherwise trusted processes. Validation must be complete before a message is admitted to a service parser or used to authorize an operation.
+
+- Define a versioned, fixed-width message envelope containing at minimum protocol version, header size, total message size, opcode, flags/reserved fields, request identity and bounded payload description. Field widths, byte order, alignment, maximum message size, maximum nested item count and supported versions are explicit per protocol.
+- Reject truncated/oversized headers, unknown mandatory versions/opcodes/flags, nonzero reserved fields, invalid alignment, inconsistent header/total/payload lengths, duplicate or overlapping forbidden regions, malformed nested structures and unsupported encodings. Unknown optional extensions may be skipped only when their framing and full bounds are validated.
+- Every offset/length calculation uses checked arithmetic before pointer formation or copy. Validate the complete half-open range, alignment, permitted address space, maximum size and ownership; reject integer overflow, wraparound, out-of-bounds and non-canonical addresses where applicable. Never trust a sender-supplied pointer as a kernel pointer.
+- Small control-plane messages use fault-safe copy-in to trusted storage before parsing. Do not hold an IPC queue lock while copying user memory. Do not retain an unpinned user pointer after admission.
+- Large data-plane payloads use an explicit shared-buffer capability/object with direction-specific rights, owner, generation, size, page alignment, lifetime and synchronization contract. Pin/reference the pages for the complete operation; validate mapping permissions and ownership at admission and use. Revoke only after all users/leases drain.
+- Prevent TOCTOU by parsing a trusted snapshot, copying the relevant control metadata, or using immutable/sealed ownership-protected buffers. A buffer that the sender can mutate concurrently after validation must not be trusted for later authorization or bounds decisions.
+- Nested offsets are relative to a validated containing message/buffer, not arbitrary process addresses. Validate each nested range independently, cap recursion/depth/count/work, and reject cyclic or aliased structures unless the protocol explicitly permits them.
+- Message validation does not grant authority. Endpoint, process/service generation, capability rights and object identity are checked independently. Validation failure has no partial side effect and does not publish partially parsed output.
+- Apply per-client and per-endpoint byte/message/queue budgets. Exhaustion returns bounded backpressure or a deterministic resource-limit error; it must not allocate without limit or starve unrelated endpoints.
+
+Required tests: truncated header; oversized message; unknown version/opcode/flags; nonzero reserved fields; offset-plus-length overflow; unaligned and non-canonical ranges; nested count/depth overflow; overlapping/aliased payload; forged capability; stale endpoint/request generation; concurrent buffer mutation; unmap during copy; shared-buffer permission mismatch; queue/payload quota exhaustion; and rejection with no partial side effect. Minimum E3; target E4 runtime permission, buffer-ownership, TOCTOU and failure-injection evidence.
+
+Control-plane messages should normally use safe-copy. Zero-copy is an optimization for measured data-plane workloads only and requires explicit ownership, pinning, mapping, synchronization, revocation and crash-recovery contracts. DMA buffers remain governed by the separate device/DMA/IOMMU contract; ordinary IPC shared memory does not implicitly authorize device DMA.
+
+C-01 through C-03 are DESIGN FINALIZED as contracts in this specification. Their implementation status remains NOT_VERIFIED. The remaining Batch C invariants (capability transfer over IPC, in-flight lifetime, cancellation, OUTCOME_UNKNOWN, service recovery, generation isolation, queue bounds and priority/deadlock behavior) remain separate follow-on contracts and must not be inferred complete from C-01–C-03.
 
 ## 5. Filesystem, VFS and storage
 
