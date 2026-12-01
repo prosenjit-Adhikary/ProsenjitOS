@@ -1,0 +1,52 @@
+diff --git a/source/include/platform/acenv.h b/source/include/platform/acenv.h
+--- a/source/include/platform/acenv.h
++++ b/source/include/platform/acenv.h
+@@
+-#if defined(_LINUX) || defined(__linux__)
++#if defined(__PROSENJITOS__)
++#include "acprosenjitos.h"
++
++#elif defined(_LINUX) || defined(__linux__)
+ #include "aclinux.h"
+ 
+ #elif defined(_APPLE) || defined(__APPLE__)
+ #include "acmacosx.h"
+diff --git a/source/include/platform/acprosenjitos.h b/source/include/platform/acprosenjitos.h
+new file mode 100644
+--- /dev/null
++++ b/source/include/platform/acprosenjitos.h
+@@
++/******************************************************************************
++ *
++ * Name: acprosenjitos.h - ProsenjitOS ACPICA platform configuration
++ *
++ * Copyright (c) 2026 Prosenjit Adhikary
++ * SPDX-License-Identifier: MIT
++ *
++ * This is a freestanding x86-64 platform selection header. ACPICA's compiler
++ * configuration (acgcc.h) is selected independently by platform/acenv.h.
++ *
++ *****************************************************************************/
++
++#ifndef __ACPROSENJITOS_H__
++#define __ACPROSENJITOS_H__
++
++#define PROSENJITOS_ACPICA_PLATFORM 1
++
++#if !defined(__x86_64__)
++#error "ProsenjitOS ACPICA integration currently requires x86-64"
++#endif
++
++#define ACPI_MACHINE_WIDTH          64
++#define COMPILER_DEPENDENT_INT64    long long
++#define COMPILER_DEPENDENT_UINT64   unsigned long long
++#define ACPI_OS_NAME                "ProsenjitOS"
++
++/* Initial table-discovery stage is strictly single-threaded. Do not enable
++ * namespace/AML execution until real scheduler and synchronization OSL
++ * primitives replace the deliberately unsupported stubs. */
++#define ACPI_SINGLE_THREADED
++#define ACPI_MUTEX_TYPE             ACPI_BINARY_SEMAPHORE
++#define ACPI_USE_NATIVE_MATH64
++
++#endif /* __ACPROSENJITOS_H__ */
