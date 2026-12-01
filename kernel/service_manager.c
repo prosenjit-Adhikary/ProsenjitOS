@@ -601,5 +601,10 @@ int service_manager_selftest(void)
             child_context.stop_successes != 1u)
             return -20;
     }
+
+    /* Do not leave test registrations pointing at expired stack contexts. */
+    if (service_manager_init() != PROS_SERVICE_OK ||
+        service_start("stop-base") != PROS_SERVICE_ENOENT)
+        return -22;
     return PROS_SERVICE_OK;
 }
