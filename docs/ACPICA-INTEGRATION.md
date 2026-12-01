@@ -32,6 +32,6 @@ This is **not** ACPICA runtime integration. The native BIOS path and GRUB/Multib
 
 ## Current implementation boundary
 
-The submodule is a source dependency only. ACPICA is not yet compiled into the kernel, linked, initialized, or used to evaluate AML. Existing table-discovery code remains the active non-ACPICA path. Firmware tables above the current 1-GiB early identity window, UEFI handoff, SCI, LAPIC/IOAPIC activation, power management and sleep remain unsupported.
+The submodule is a source dependency only. ACPICA is not yet compiled into the kernel, linked, initialized, or used to evaluate AML. Existing table-discovery code remains the active non-ACPICA path. The high-memory mapping and map/unmap reader path are being introduced in PR #697 and require exact-head CI before verification. ACPICA OSL/namespace/AML, UEFI handoff, SCI, LAPIC/IOAPIC activation, power management and sleep remain unsupported.
 
 See [ACPICA OSL readiness audit](ACPICA-OSL-READINESS-AUDIT.md) for the primitive-by-primitive reuse map and staged acceptance gates.
