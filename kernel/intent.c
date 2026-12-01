@@ -238,6 +238,12 @@ static int security_quarantine_prepare_ipc_waiter(
     struct pros_thread *thread, struct pros_ipc_channel *channel) {
     if (!thread || !channel || channel->waiter_count >= PROSENJIT_IPC_CAPACITY)
         return -1;
+    /*
+     * This self-test constructs the waiter list directly instead of calling
+     * ipc_channel_wait(); mirror the production link's channel lifetime pin.
+     */
+    if (object_retain(&channel->object) != 0)
+        return -1;
     /* A USER interrupt frame must belong to a user-entry process thread. */
     thread->entry = PROSENJIT_USER_CODE_VA;
     thread->state = PROS_THREAD_BLOCKED;
