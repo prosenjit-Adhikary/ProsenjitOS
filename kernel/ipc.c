@@ -374,6 +374,17 @@ int ipc_channel_receive_reserve(struct pros_ipc_channel *channel, void *data,
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
+    /*
+     * The reservation outlives the waiter link. Give the token its own pin
+     * before dropping the waiter pin below, so close/teardown cannot retire
+     * the channel between reserve and commit/cancel.
+     */
+    if (object_retain(&channel->object) != 0) {
+        ipc_unlock(channel, irq_flags);
+        if (detached_waiter > 0)
+            (void)object_release(&channel->object);
+        return PROSENJIT_IPC_EINVAL;
+    }
     uint64_t token = channel->receive_reservation_sequence + 1u;
     for (uint32_t i = 0u; i < message->length; ++i)
         ((uint8_t *)data)[i] = message->data[i];
@@ -418,6 +429,8 @@ int ipc_channel_receive_commit(struct pros_ipc_channel *channel,
     channel->receive_reservation_token = 0u;
     ipc_unlock(channel, irq_flags);
     (void)ipc_channel_wake_one(channel);
+    /* Release the reservation-owned channel pin after the final channel use. */
+    (void)object_release(&channel->object);
     return PROSENJIT_IPC_OK;
 }
 
@@ -439,6 +452,8 @@ int ipc_channel_receive_cancel(struct pros_ipc_channel *channel,
     channel->receive_reservation_token = 0u;
     ipc_unlock(channel, irq_flags);
     (void)ipc_channel_wake_one(channel);
+    /* Release the reservation-owned channel pin after the final channel use. */
+    (void)object_release(&channel->object);
     return PROSENJIT_IPC_OK;
 }
 
