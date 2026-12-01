@@ -53,6 +53,12 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
     -o "$BUILD/acpi_madt_test"
 "$BUILD/acpi_madt_test"
 
+# Discover MADT from a validated copied RSDP through a bounded physical reader.
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/boot_protocol.c" "$ROOT/kernel/acpi_root.c" \
+    "$ROOT/tests/acpi_root_test.c" -o "$BUILD/acpi_root_test"
+"$BUILD/acpi_root_test"
+
 # Exercise the real PMM initializer against a parsed v1 handoff. The host
 # fixture verifies that only usable pages are exposed and all firmware-owned
 # ranges stay unavailable; unused kernel code is discarded at link time.
@@ -76,7 +82,8 @@ CFLAGS=(-m64 -march=x86-64 -mtune=generic -mno-bmi2 -ffreestanding -fno-builtin 
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/kernel.c" -o "$BUILD/obj/kernel.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/memory.c" -o "$BUILD/obj/memory.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/boot_protocol.c" -o "$BUILD/obj/boot_protocol.o"
-gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi_madt.c" -o "$BUILD/obj/acpi_madt.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi_madt.c" -o "$BUILD/obj/acpi_madt.o" "$BUILD/obj/acpi_root.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi_root.c" -o "$BUILD/obj/acpi_root.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/paging.c" -o "$BUILD/obj/paging.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/heap.c" -o "$BUILD/obj/heap.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/address_space.c" -o "$BUILD/obj/address_space.o"
