@@ -526,6 +526,20 @@ int pros_driver_bind(uint32_t device_id)
     int probe_rc = driver->ops->probe(device);
     --driver_callback_depth;
     if (probe_rc != PROS_DRIVER_OK) {
+        /*
+         * Probe may have acquired resources before returning an error.
+         * Keep the device in BINDING while the optional rollback callback
+         * runs so re-entrant unregister/bind/reset operations remain blocked.
+         */
+        if (driver->ops->probe_abort) {
+            if (driver_callback_depth == UINT32_MAX) {
+                device->state = PROS_DEVICE_FAILED;
+                return PROS_DRIVER_EBUSY;
+            }
+            ++driver_callback_depth;
+            driver->ops->probe_abort(device);
+            --driver_callback_depth;
+        }
         device->state = PROS_DEVICE_FAILED;
         device->driver = 0;
         device->driver_data = 0;
@@ -701,6 +715,9 @@ static __attribute__((unused)) int driver_test_remove(struct pros_driver_device 
 
 static const struct pros_driver *driver_selftest_probe_owner;
 static uint32_t driver_selftest_probe_guard_mask;
+static uint32_t driver_selftest_probe_abort_count;
+static uint32_t driver_selftest_probe_abort_guard_mask;
+static uint8_t driver_selftest_force_probe_failure;
 
 static int driver_selftest_probe(struct pros_driver_device *device)
 {
@@ -717,7 +734,23 @@ static int driver_selftest_probe(struct pros_driver_device *device)
             driver_selftest_probe_guard_mask |= 8u;
     }
     device->driver_data = device->bus_data;
-    return PROS_DRIVER_OK;
+    return driver_selftest_force_probe_failure ? PROS_DRIVER_EIO : PROS_DRIVER_OK;
+}
+
+static void driver_selftest_probe_abort(struct pros_driver_device *device)
+{
+    if (!device)
+        return;
+    ++driver_selftest_probe_abort_count;
+    if (driver_selftest_probe_owner) {
+        if (pros_device_unregister(device->id) == PROS_DRIVER_EBUSY)
+            driver_selftest_probe_abort_guard_mask |= 1u;
+        if (pros_driver_unregister(driver_selftest_probe_owner) == PROS_DRIVER_EBUSY)
+            driver_selftest_probe_abort_guard_mask |= 2u;
+        if (pros_driver_manager_init() == PROS_DRIVER_EBUSY)
+            driver_selftest_probe_abort_guard_mask |= 4u;
+    }
+    device->driver_data = 0;
 }
 
 static uint32_t driver_selftest_remove_guard_mask;
@@ -748,7 +781,8 @@ int pros_driver_selftest(void)
     };
     static const struct pros_driver_ops ops = {
         .probe = driver_selftest_probe,
-        .remove = driver_selftest_remove
+        .remove = driver_selftest_remove,
+        .probe_abort = driver_selftest_probe_abort
     };
     static const struct pros_driver driver = {
         .name = "selftest-display",
@@ -830,6 +864,30 @@ int pros_driver_selftest(void)
         device.driver != 0 ||
         device.driver_data != 0)
         return -9;
+
+    /*
+     * A failed probe must run probe_abort before driver_data is discarded.
+     * The callback is guarded against re-entrant registry teardown.
+     */
+    driver_selftest_probe_owner = &driver;
+    driver_selftest_probe_abort_count = 0u;
+    driver_selftest_probe_abort_guard_mask = 0u;
+    driver_selftest_force_probe_failure = 1u;
+    int failed_probe_rc = pros_driver_bind(device.id);
+    driver_selftest_force_probe_failure = 0u;
+    driver_selftest_probe_owner = 0;
+    if (failed_probe_rc != PROS_DRIVER_EIO ||
+        driver_selftest_probe_abort_count != 1u ||
+        driver_selftest_probe_abort_guard_mask != 0x07u ||
+        device.state != PROS_DEVICE_FAILED ||
+        device.driver != 0 ||
+        device.driver_data != 0)
+        return -22;
+
+    if (pros_driver_bind(device.id) != PROS_DRIVER_OK ||
+        pros_driver_unbind(device.id) != PROS_DRIVER_OK)
+        return -23;
+
     if (pros_driver_unregister(&driver) != PROS_DRIVER_OK)
         return -10;
     if (pros_device_unregister(device.id) != PROS_DRIVER_OK)
