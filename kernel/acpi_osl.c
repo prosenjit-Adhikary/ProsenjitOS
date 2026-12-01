@@ -694,15 +694,15 @@ int pros_acpi_osl_selftest(void)
 
     void *root = AcpiOsMapMemory((ACPI_PHYSICAL_ADDRESS)physical,
                                  (ACPI_SIZE)length);
-    if (!root || !AcpiOsReadable(root, (ACPI_SIZE)length) ||
-        AcpiOsWritable(root, (ACPI_SIZE)length) ||
-        memcmp(root, "RSD PTR ", 8u) != 0)
-        return -2;
+    if (!root) return -2;
+    if (!AcpiOsReadable(root, (ACPI_SIZE)length)) return -3;
+    if (AcpiOsWritable(root, (ACPI_SIZE)length)) return -4;
+    if (memcmp(root, "RSD PTR ", 8u) != 0) return -5;
     {
         ACPI_PHYSICAL_ADDRESS mapped_physical = 0u;
         if (AcpiOsGetPhysicalAddress(root, &mapped_physical) != AE_OK ||
             mapped_physical != (ACPI_PHYSICAL_ADDRESS)physical)
-            return -3;
+            return -6;
     }
     AcpiOsUnmapMemory(root, (ACPI_SIZE)length);
 
@@ -715,18 +715,18 @@ int pros_acpi_osl_selftest(void)
     for (size_t i = 0u; i < 32u; ++i) {
         if (((uint8_t *)zeroed)[i] != 0u) {
             AcpiOsFree(zeroed);
-            return -5;
+            return -11;
         }
     }
     AcpiOsFree(zeroed);
 
     first_timer = AcpiOsGetTimer();
     second_timer = AcpiOsGetTimer();
-    if (second_timer < first_timer) return -6;
+    if (second_timer < first_timer) return -9;
     if (AcpiOsReadPort(0u, &port_value, 8u) != AE_SUPPORT ||
         AcpiOsWriteMemory(0u, 0u, 8u) != AE_SUPPORT ||
         AcpiOsExecute(OSL_GPE_HANDLER, NULL, NULL) != AE_SUPPORT)
-        return -7;
+        return -10;
     {
         ACPI_PCI_ID pci_id = {0};
         UINT64 pci_value = 0u;
@@ -735,6 +735,6 @@ int pros_acpi_osl_selftest(void)
             != AE_SUPPORT)
             return -8;
     }
-    if (AcpiOsTerminate() != AE_OK) return -9;
+    if (AcpiOsTerminate() != AE_OK) return -12;
     return 0;
 }
