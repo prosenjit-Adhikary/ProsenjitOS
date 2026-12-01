@@ -113,6 +113,18 @@ Physical address width derives from CPU, not the handoff. Prefer CPUID.80000008H
 
 **Boot acceptance:** valid and malformed v1 handoffs; offset/count/size overflow; map normalization; every reserved object; aliases; framebuffer geometry; RSDP checksum/length; E820 short/extended records; Multiboot2 malformed tags/strides; UEFI descriptor/map-key/retry/post-exit rules; legacy BIOS and GRUB QEMU boots; fail before PMM on malformed mandatory data. Physical hardware and UEFI tests reported separately.
 
+### 2.4 UEFI implementation and installer contract
+
+UEFI is a distinct boot producer, not a BIOS code path with a different entry point. It must emit the exact Boot Protocol v1 normalized handoff and satisfy §2.3's descriptor, ownership and ExitBootServices rules.
+
+- Implement an x86-64 PE/COFF EFI application with explicit firmware ABI, image/stack lifetime, protocol discovery and bounded allocation.
+- Allocate and reserve every object needed after firmware exit before the final memory-map capture. Retry only stale map-key failures with a bounded GetMemoryMap/ExitBootServices sequence; after successful ExitBootServices, never call boot services.
+- Preserve the final memory map, kernel/modules, copied ACPI data, framebuffer metadata and loader-owned objects in reserved ranges; do not assume boot-services memory is usable before successful exit.
+- Installer tooling owns GPT/ESP discovery, partition creation/formatting, EFI boot-entry/fallback-path setup, upgrade, repair and rollback. The BIOS fixed-LBA bootstrap remains independent of GPT/ESP.
+- Secure Boot signature verification, key enrollment/rotation/revocation, signed update and recovery policy are a later separately gated feature. A UEFI boot without Secure Boot does not qualify as Secure Boot support.
+
+**UEFI acceptance:** OVMF/QEMU positive and malformed tests; stale map-key retry and bounded failure; descriptor stride/version/overflow; reserved-object coverage; no post-exit firmware calls; cold/warm boot; install/upgrade/repair/uninstall and fallback path. Release qualification additionally requires recorded physical UEFI systems. Secure Boot requires its own key lifecycle and recovery test campaign.
+
 ## 3. CPU, memory, scheduler and privilege contracts
 
 ### 3.1 PMM/VMM and address spaces
@@ -126,6 +138,18 @@ Physical address width derives from CPU, not the handoff. Prefer CPUID.80000008H
 - Failed load/exit/partial map rolls back every acquired page and mapping.
 - Per-process/service budgets prevent global exhaustion.
 - SMP requires explicit TLB shootdown, per-CPU fault state, lock hierarchy and run-queue synchronization; single-CPU tests do not prove SMP.
+
+#### 3.1.1 High-memory support beyond the early 1 GiB limit
+
+The current early identity-map/PMM contract is explicitly limited to the usable physical-address intersection below 1 GiB (§2.2). This is a bootstrap limitation, not the final supported-memory ceiling. Do not advertise or expose RAM above that boundary as allocatable until the following work is complete:
+
+- Replace the early-only identity-map assumption with a documented kernel mapping strategy (direct map, bounded mapping windows or another reviewed design) that can address every admitted physical frame without requiring all RAM to be permanently mapped.
+- Use checked physical-width and page-index arithmetic throughout PMM, VMM, page-table construction, DMA pinning, memory accounting and diagnostics; preserve reserved, MMIO, firmware and unaccepted ranges.
+- Ensure allocators can allocate, zero, map, unmap, reclaim and quarantine frames above 1 GiB; define address-space and direct-map limits from CPUID/platform evidence rather than constants copied from the early boot path.
+- Test boundary-crossing allocations, sparse maps, fragmentation, page-table teardown, mapping failure rollback, exhaustion, DMA reachability constraints and physical-page ownership.
+- Keep the boot handoff able to describe the complete memory map even when the current kernel can use only a subset. Never silently truncate the map.
+
+**Status:** current early PMM/identity mapping is limited to 1 GiB. Full high-memory allocation/mapping is a future implementation milestone and is NOT VERIFIED by the boot-protocol parser or QEMU boot alone.
 
 ### 3.2 Process and thread lifecycle
 
@@ -554,6 +578,21 @@ Encryption is mandatory for the planned 1.1 release, but no implementation begin
 
 Journal operations define commit point, flush barriers, replay idempotence, corruption policy, ambiguous flush behavior, rollback and dirty/read-only state. I/O error must not be conflated with corruption. Denied/failed operations preserve durable/volatile/dirty media state as required. Self-healing only repairs from independently verified redundancy; checksum alone cannot reconstruct. Scrub/repair is bounded, resumable, cancellable and lower priority than foreground I/O.
 
+### 5.6 User-space VFS/ProsenjitFS migration contract
+
+Migration is gated, not a big-bang rewrite:
+
+1. Stabilize Phase 1 process, memory, capability, usercopy and device-trust foundations.
+2. Stabilize Phase 2 typed-object and handle lifetimes.
+3. Complete IPC endpoint/request/message contracts and service restart-generation behavior.
+4. Define versioned VFS client, provider and block-device service ABIs; prove permission and capability checks at both VFS and kernel boundaries.
+5. Port or wrap existing ProsenjitFS behavior without changing its on-disk format accidentally; preserve journal/recovery and corruption semantics.
+6. Run differential format/mount/read/write/rename/truncate/journal/recovery and permission tests against the existing implementation and fixtures.
+7. Inject VFS/provider/storage-service crash, timeout, cancellation, stale endpoint, partial commit and restart faults. Unknown commit outcome must remain explicit; do not replay non-idempotent writes without durable deduplication.
+8. Switch the default mount path only after the new service passes the full gate. Keep a tested rollback path; remove the old kernel implementation only after parity and recovery evidence.
+
+Stable test families must include service-crash recovery, stale service-generation rejection, capability denial, mount drain, open-handle lifetime, provider unregister, block-device revocation, journal replay and no-data-loss rollback. QEMU/software evidence does not prove physical-media durability or hardware DMA isolation.
+
 ## 6. Drivers, device broker and USB
 
 Native driver registry, hardware-ID matching, lifecycle and device permission broker are native foundations; do not duplicate them. Foreign drivers remain separate compatibility paths.
@@ -610,6 +649,27 @@ Every device resource has owner, type, range, grant/revoke and lifetime. DMA req
 ### 6.5 Current device/USB verification boundary
 
 The existence of a native registry, hardware-ID matching, PCI enumeration, a device-grant table, xHCI bootstrap or USB MSC registration does not mean all device classes or foreign drivers are supported. QEMU/host self-tests are not physical hardware evidence. Do not claim runtime hotplug, surprise-removal safety, arbitrary DMA isolation, physical USB compatibility or SMP-safe device lifecycle until the relevant gates pass.
+
+### 6.6 Reference hardware and device compatibility matrix
+
+This matrix is the sole normative hardware-support inventory. Populate exact IDs and evidence as devices are tested; an empty or unknown row is not implicitly supported.
+
+| Domain | Required matrix fields | Minimum evidence before Supported |
+|---|---|---|
+| CPU/platform | CPU vendor/family/model/stepping, required CPUID flags, physical-address width, microcode, chipset | boot, privilege, timer, interrupt, PMM/VMM and stress regression |
+| Firmware | BIOS/CSM or UEFI version, ACPI revision/tables, GPT/ESP layout, Secure Boot state | producer-specific cold/warm boot, memory ownership, install/repair/recovery |
+| RAM | installed size, usable/reserved map, DIMM topology where relevant, tested physical-address range | allocation/touch/release across tested range, fragmentation, exhaustion and reservation tests |
+| Storage | controller mode, PCI IDs, SATA/AHCI or NVMe revision, device model/firmware, media | identify/read/write/flush/trim as claimed, error/reset, crash recovery and physical-media evidence |
+| USB | xHCI/EHCI/OHCI controller IDs, port/hub topology, device VID:PID/revision, class/protocol | enumeration, transfer, disconnect/hotplug, cancellation, reset, DMA/IOMMU or safe-bounce evidence |
+| Network | Ethernet/Wi-Fi controller IDs, firmware, PHY/AP/security modes | link, DHCP/static configuration, IPv4/IPv6 as claimed, throughput, reconnect, suspend/resume |
+| Bluetooth | controller IDs/firmware, HCI transport, profiles | pairing, reconnect, input/audio profiles individually |
+| GPU/display | GPU IDs/revision, firmware, display connector/mode, backend/driver, monitor | framebuffer/display modes, acceleration API/version, reset/device loss and isolation |
+| Audio | codec/controller IDs, firmware, endpoints | playback/capture, format/rate, hotplug, latency and recovery |
+| Power/thermal | ACPI tables, battery/thermal sensor IDs, firmware methods | safe telemetry, idle, suspend/resume, thermal transitions and failure fallback |
+
+Each matrix entry also records OS commit, compiler/build, BIOS/UEFI configuration, driver/provider version, test IDs, test level (static/host/QEMU/physical), date, outcome and known limitations. Use the support tiers in MASTER-PLAN.md §6. Do not claim a device class is Supported based only on a successful PCI enumeration or a QEMU-emulated device.
+
+**Initial profile policy:** x86-64 only; start with one reproducible QEMU profile and a small set of named physical reference systems. Exact CPU flags, minimum RAM, storage controller and graphics requirements remain TBD until implementation and hardware evidence establish defensible values. Publish those values in release notes; do not invent them in advance.
 
 ## 7. Linux/POSIX compatibility contracts
 
@@ -751,21 +811,6 @@ The repository code layout is authoritative for current source placement; inspec
 
 Do not move code solely to make directory names match the target. Service extraction requires versioned IPC ABI, process isolation, capability-scoped block access, usercopy/shared-buffer lifetime, crash recovery, restart-generation handling and regression coverage. Do not infer role from directory name alone.
 
-### 5.6 User-space VFS/ProsenjitFS migration contract
-
-Migration is gated, not a big-bang rewrite:
-
-1. Stabilize Phase 1 process, memory, capability, usercopy and device-trust foundations.
-2. Stabilize Phase 2 typed-object and handle lifetimes.
-3. Complete IPC endpoint/request/message contracts and service restart-generation behavior.
-4. Define versioned VFS client, provider and block-device service ABIs; prove permission and capability checks at both VFS and kernel boundaries.
-5. Port or wrap existing ProsenjitFS behavior without changing its on-disk format accidentally; preserve journal/recovery and corruption semantics.
-6. Run differential format/mount/read/write/rename/truncate/journal/recovery and permission tests against the existing implementation and fixtures.
-7. Inject VFS/provider/storage-service crash, timeout, cancellation, stale endpoint, partial commit and restart faults. Unknown commit outcome must remain explicit; do not replay non-idempotent writes without durable deduplication.
-8. Switch the default mount path only after the new service passes the full gate. Keep a tested rollback path; remove the old kernel implementation only after parity and recovery evidence.
-
-Stable test families must include service-crash recovery, stale service-generation rejection, capability denial, mount drain, open-handle lifetime, provider unregister, block-device revocation, journal replay and no-data-loss rollback. QEMU/software evidence does not prove physical-media durability or hardware DMA isolation.
-
 ## 15. Required test taxonomy
 
 For every subsystem, tests cover:
@@ -858,6 +903,19 @@ Time contracts distinguish monotonic time (timeouts, ordering, health) from wall
 
 Power/platform services are userspace policy over kernel/HAL mechanisms. ACPI table parsing validates each table's signature, length, physical range, mapping and checksum; FACS has its own rules. Never dereference ACPI pointers before mapping and bounds validation. Suspend/resume requires quiescing DMA, devices, filesystems and services, saving state, restoring interrupt/timer/device ownership and validating every resumed service. A partial resume must enter a safe degraded/recovery path. Thermal/power telemetry is UNKNOWN when sensors are absent; never fabricate healthy values.
 
+### 20.1 Platform service implementation and acceptance sequence
+
+The contracts in this section define target behavior; they do not assert implementation. Implement in dependency order:
+
+1. **Discovery and baseline:** ACPI/firmware table validation, PCI/device discovery, monotonic and wall-clock sources, basic network-link reporting and explicit UNKNOWN/UNAVAILABLE telemetry.
+2. **Network foundation:** native Ethernet first on a named controller; IPv4/IPv6, DHCP/static configuration, DNS, socket service, per-identity policy and bounded diagnostics. Wi-Fi and Bluetooth are separate device/firmware/profile rows, not automatic consequences of Ethernet.
+3. **Power policy:** ACPI power/thermal/battery reporting with safe defaults; no fabricated sensor values and no unsafe firmware method execution.
+4. **Suspend/resume:** only after device drivers implement quiesce, DMA stop/revoke, state save/restore, interrupt/timer reinitialization and storage flush contracts. Test partial failure and safe degraded recovery.
+5. **AI security service:** only after identity, policy, telemetry provenance, file admission, quarantine and recovery gates; local deterministic policy remains authoritative and functional without AI.
+6. **Cloud sync adapter:** only after VFS, credentials, network, clock and crash-safe journal foundations; optional provider-specific integration, isolated from kernel and local filesystem availability.
+
+For every step, the matching Master Plan platform milestone defines the release gate. Keep implementation state in dated evidence logs; do not change this normative contract to imply a feature is implemented.
+
 ## 21. ProsenjitFS post-1.0 feature dependency policy
 
 The following are candidates, not commitments or current implementation claims. Do not begin a feature until its predecessor and format migration gates pass.
@@ -888,6 +946,22 @@ A release number is not evidence of approval or implementation. Defer if format,
 Security acceptance includes identity, process ancestry, privilege transition, injection, file/persistence/network correlation, tamper, queue flood, malformed AI output, AI timeout/unavailability, capability revocation, quarantine, recovery interruption and benign false-positive scenarios.
 
 Performance is measured against a recorded build/machine/VM baseline, not invented universal thresholds. Track boot/session startup, idle CPU/RSS, input-to-visible latency, frame pacing, IPC latency/throughput, storage latency, queue depth, lock contention, package install/update and crash recovery. Bound every queue, buffer, manifest, parser work budget, dependency traversal, retry count and recovery batch. Optimize measured bottlenecks only.
+
+### 22.1 Performance baseline and release budgets
+
+For each named reference profile in §6.6, first collect repeatable baseline data; only then set numeric release budgets. Every budget record must specify workload/version, machine/device IDs, firmware, OS commit, compiler/build flags, power mode, cold/warm state, sample count, median and tail percentile (at minimum p95 where meaningful), variance, measurement tool and approved regression tolerance.
+
+Required workload groups:
+- firmware-to-login and warm reboot;
+- idle CPU, memory footprint and background wakeups;
+- input-to-visible latency and frame pacing;
+- IPC round-trip, throughput and queue saturation;
+- storage sequential/random latency, flush and recovery;
+- network link/reconnect/throughput where supported;
+- package install/update/rollback and crash recovery;
+- suspend/resume and device reinitialization where supported.
+
+A release may set different budgets per profile. A missing baseline is NOT MEASURED, not zero and not a pass. A regression outside the approved tolerance blocks release unless a named owner records a reason, impact and expiry for the waiver.
 
 Every failure domain declares:
 - resources it owns and may revoke;
