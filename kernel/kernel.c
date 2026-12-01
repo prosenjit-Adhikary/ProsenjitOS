@@ -2906,6 +2906,15 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("ProsenjitOS: ERROR IPC waiter process-exit setup failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
+        /*
+         * These synthetic waiter links model ipc_channel_wait(): each linked
+         * thread must own one channel reference before process teardown.
+         */
+        if (object_retain(&ipc_exit_channel.object) != 0 ||
+            object_retain(&ipc_exit_channel.object) != 0) {
+            serial_write("ProsenjitOS: ERROR IPC waiter pin setup failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
         ipc_exit_thread.wait_channel = &ipc_exit_channel;
         ipc_exit_thread.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
         ipc_exit_thread_second.wait_channel = &ipc_exit_channel;
