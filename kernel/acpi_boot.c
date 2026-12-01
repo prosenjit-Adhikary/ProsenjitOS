@@ -3,11 +3,19 @@
 
 #define MB2_TAG_END 0u
 #define MB2_TAG_ACPI_OLD 14u
+#define MB2_TAG_ACPI_NEW 15u
+#define MB2_TAG_HEADER_SIZE 8u
 #define MB2_TAG_MMAP 6u
 #define MB2_MMAP_HEADER_SIZE 16u
 #define MB2_MMAP_ENTRY_MIN_SIZE 24u
 #define MB2_MMAP_ENTRY_MAX_SIZE 256u
 #define MB2_MMAP_MAX_ENTRIES 4096u
+
+static uint32_t read_le32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
 
 static uint64_t read_le64(const uint8_t *p)
 {
@@ -114,14 +122,6 @@ int pros_acpi_multiboot2_range_reserved(const void *info,
     return cursor == end;
 }
 
-#define MB2_TAG_ACPI_NEW 15u
-#define MB2_TAG_HEADER_SIZE 8u
-
-static uint32_t read_le32(const uint8_t *p)
-{
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
 
 int pros_acpi_rsdp_from_multiboot2(const void *info, size_t available_bytes,
                                    void *out, size_t out_capacity,
