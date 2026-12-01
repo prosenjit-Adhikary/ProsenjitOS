@@ -29,6 +29,8 @@ Completion does not mean every checkbox is ticked. It means every release-critic
 
 ## 2. Three-document rule
 
+Accepted Architecture Decision Records (ADRs) are maintained under [docs/decisions/](decisions/README.md). They preserve rationale and rejected alternatives; the three core documents remain the operational source of truth and must reflect every accepted decision.
+
 | File | Owns | Does not own |
 |---|---|---|
 | docs/MASTER-PLAN.md | Phase order, dependencies, priorities, milestones, gates, release strategy and handoff | Low-level field layouts or historical event logs |
