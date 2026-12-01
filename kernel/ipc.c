@@ -307,8 +307,6 @@ int ipc_channel_receive_reserve(struct pros_ipc_channel *channel, void *data,
     if (!ipc_channel_valid(channel) ||
         ipc_channel_state_valid_locked(channel) != 0) {
         ipc_unlock(channel, irq_flags);
-        if (detached_waiter > 0)
-            (void)object_release(&channel->object);
         return PROSENJIT_IPC_EINVAL;
     }
     if (channel->receive_reserved) {
