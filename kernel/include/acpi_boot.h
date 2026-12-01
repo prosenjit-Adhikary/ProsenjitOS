@@ -14,6 +14,12 @@
 #define PROS_ACPI_MB2_MAX_TAGS 4096u
 #define PROS_ACPI_MB2_MAX_RSDP_SIZE 4096u
 
+/* True only when a non-empty interval is fully covered by validated,
+ * non-available Multiboot2 memory-map entries (tag type 6). */
+int pros_acpi_multiboot2_range_reserved(const void *info,
+                                        size_t available_bytes,
+                                        uint64_t base, uint64_t length);
+
 /* Extracts and validates Multiboot2 ACPI old/new RSDP tags (14/15).
  * The complete info structure is read-only; output is committed on success. */
 int pros_acpi_rsdp_from_multiboot2(const void *info, size_t available_bytes,
