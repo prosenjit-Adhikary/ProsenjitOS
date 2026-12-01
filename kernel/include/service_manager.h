@@ -66,6 +66,7 @@ struct pros_service {
  * A stop callback that returns failure must leave the service safe to retry
  * stopping; the manager retains its active marker and keeps its dependencies.
  */
+/* Returns EBUSY rather than discarding registrations while any service is active. */
 int service_manager_init(void);
 int service_register(const struct pros_service_definition *definition);
 int service_start(const char *name);
