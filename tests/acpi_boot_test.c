@@ -64,7 +64,7 @@ static void make_rsdp0(uint8_t *p)
 
 int main(void)
 {
-    uint8_t info[128]={0}, rsdp2[36], rsdp0[20], output[64];
+    uint8_t info[256]={0}, rsdp2[36], rsdp0[20], output[64];
     size_t output_size=0u;
     make_rsdp2(rsdp2); make_rsdp0(rsdp0);
 
@@ -150,6 +150,15 @@ int main(void)
     make_mmap_info(info);
     put32(info + 8u, 99u);
     CHECK(!pros_acpi_multiboot2_range_reserved(info, 104u,
+                                                0x110000u, 0x1000u));
+
+    /* Duplicate memory-map tags are ambiguous and must be rejected. */
+    make_mmap_info(info);
+    memmove(info + 96u, info + 8u, 88u);
+    put32(info + 184u, 0u);
+    put32(info + 188u, 8u);
+    put32(info, 192u);
+    CHECK(!pros_acpi_multiboot2_range_reserved(info, 192u,
                                                 0x110000u, 0x1000u));
 
     puts("ProsenjitOS: Multiboot2 ACPI RSDP and memory-map tests passed");
