@@ -20,7 +20,7 @@ int pros_acpi_rsdp_from_multiboot2(const void *info, size_t available_bytes,
     const uint8_t *selected = 0;
     size_t selected_size = 0u;
     uint32_t total_size, offset = 8u, tags = 0u;
-    uint8_t seen_old = 0u, seen_new = 0u;
+    uint8_t seen_old = 0u, seen_new = 0u, seen_end = 0u;
 
     if (!bytes || !out || !out_size || out_capacity == 0u)
         return PROS_ACPI_MB2_EINVAL;
@@ -54,6 +54,7 @@ int pros_acpi_rsdp_from_multiboot2(const void *info, size_t available_bytes,
                 offset + size != total_size)
                 return PROS_ACPI_MB2_EFORMAT;
             offset += size;
+            seen_end = 1u;
             break;
         }
 
@@ -92,7 +93,9 @@ int pros_acpi_rsdp_from_multiboot2(const void *info, size_t available_bytes,
         offset += aligned_size;
     }
 
-    if (offset != total_size || !selected)
+    if (offset != total_size || !seen_end)
+        return PROS_ACPI_MB2_EFORMAT;
+    if (!selected)
         return PROS_ACPI_MB2_ENOTFOUND;
     if (selected_size > out_capacity)
         return PROS_ACPI_MB2_ENOSPC;
