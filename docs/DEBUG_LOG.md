@@ -2231,3 +2231,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - The first exact-head Build run passed the CPU feature decoder host test, all ACPI host tests, changed-path mapping, desktop/security-service checks, and timer/stack invariants.
 - Kernel link then exposed that cpu_features.o was compiled but missing from the final kernel link input list (undefined reference from kernel_main).
 - Added the object to the kernel link command. This is a real build integration fix; rerun exact-head Build, both QEMU boot paths, and Security before marking Stage A1 complete.
+
+
+## 2026-12-01 — #GP recovery prerequisite audit (PR #692)
+
+- Source audit confirms vector 13 already has an error-code ISR stub and enters the common exception dispatcher.
+- The existing recoverable exception mechanism is limited to a narrowly scoped user-copy page fault; unrelated exceptions including kernel #GP remain fatal.
+- An installed #GP gate does not make RDMSR safe. PR #692 documents a strict guarded-instruction fixup contract, kernel-CS/RIP validation, BSP-only interrupt-disabled first milestone, host state-machine tests, and controlled QEMU #GP injection as prerequisites.
+- No #GP recovery code, RDMSR/WRMSR helper, APIC MMIO, or interrupt routing was added. The APIC implementation remains blocked at this safety gate.
