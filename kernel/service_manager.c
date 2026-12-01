@@ -200,6 +200,14 @@ static int service_start_rollback(const uint32_t *started_order,
 
 int service_manager_init(void)
 {
+    /*
+     * Reinitialization must never discard live callback/context ownership.
+     * The single owner must stop all active services before resetting.
+     */
+    for (uint32_t i = 0; i < service_count; ++i)
+        if (services[i].active)
+            return PROS_SERVICE_EBUSY;
+
     for (uint32_t i = 0; i < PROS_SERVICE_MAX; ++i)
         services[i] = (struct pros_service){0};
     service_count = 0;
@@ -447,6 +455,12 @@ int service_manager_selftest(void)
         service_status("child", &state, &retries) != PROS_SERVICE_OK ||
         state != PROS_SERVICE_RUNNING || a != 1u || b != 1u)
         return -7;
+    if (service_manager_init() != PROS_SERVICE_EBUSY ||
+        service_status("child", &state, &retries) != PROS_SERVICE_OK ||
+        state != PROS_SERVICE_RUNNING || a != 1u || b != 1u)
+        return -23;
+    if (service_stop("base") != PROS_SERVICE_OK || a != 0u || b != 0u)
+        return -24;
 
     if (service_manager_init() != PROS_SERVICE_OK)
         return -8;
