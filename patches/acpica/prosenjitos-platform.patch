@@ -1,7 +1,7 @@
 diff --git a/source/include/platform/acenv.h b/source/include/platform/acenv.h
 --- a/source/include/platform/acenv.h
 +++ b/source/include/platform/acenv.h
-@@
+@@ -170,2 +170,5 @@
 -#if defined(_LINUX) || defined(__linux__)
 +#if defined(__PROSENJITOS__)
 +#include "acprosenjitos.h"
@@ -15,7 +15,7 @@ diff --git a/source/include/platform/acprosenjitos.h b/source/include/platform/a
 new file mode 100644
 --- /dev/null
 +++ b/source/include/platform/acprosenjitos.h
-@@
+@@ -0,0 +1,34 @@
 +/******************************************************************************
 + *
 + * Name: acprosenjitos.h - ProsenjitOS ACPICA platform configuration
