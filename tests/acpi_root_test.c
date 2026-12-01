@@ -1,0 +1,134 @@
+#include "acpi_root.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#define CHECK(x) do { if (!(x)) { \
+    fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); return 1; \
+} } while (0)
+
+struct region {
+    uint64_t base;
+    uint8_t bytes[256];
+    size_t size;
+};
+
+struct memory {
+    struct region regions[3];
+    size_t count;
+};
+
+static void put32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+
+static void put64(uint8_t *p, uint64_t v)
+{
+    put32(p, (uint32_t)v);
+    put32(p + 4u, (uint32_t)(v >> 32));
+}
+
+static void checksum(uint8_t *p, size_t n, size_t offset)
+{
+    uint8_t sum = 0u;
+    p[offset] = 0u;
+    for (size_t i = 0u; i < n; ++i) sum = (uint8_t)(sum + p[i]);
+    p[offset] = (uint8_t)(0u - sum);
+}
+
+static int read_phys(void *context, uint64_t physical, size_t length,
+                     const uint8_t **mapped)
+{
+    struct memory *memory = (struct memory *)context;
+    for (size_t i = 0u; i < memory->count; ++i) {
+        struct region *r = &memory->regions[i];
+        if (physical >= r->base && physical - r->base <= r->size &&
+            length <= r->size - (size_t)(physical - r->base)) {
+            *mapped = r->bytes + (size_t)(physical - r->base);
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static void init_sdt(uint8_t *p, const char *signature, uint32_t length)
+{
+    memset(p, 0, 256u);
+    memcpy(p, signature, 4u);
+    put32(p + 4u, length);
+    p[8] = 1u;
+    memcpy(p + 10u, "PROSENJIT", 9u);
+    checksum(p, length, 9u);
+}
+
+static void init_rsdp2(uint8_t *p, uint64_t xsdt)
+{
+    memset(p, 0, 36u);
+    memcpy(p, "RSD PTR ", 8u);
+    memcpy(p + 9u, "PROSEN", 6u);
+    p[15] = 2u;
+    put32(p + 20u, 36u);
+    put64(p + 24u, xsdt);
+    checksum(p, 20u, 8u);
+    checksum(p, 36u, 32u);
+}
+
+int main(void)
+{
+    struct memory memory = {0};
+    struct pros_acpi_root_result result;
+    struct pros_acpi_root_result sentinel;
+    uint8_t rsdp[36];
+
+    memory.count = 2u;
+    memory.regions[0].base = 0x1000u;
+    memory.regions[0].size = 44u;
+    init_sdt(memory.regions[0].bytes, "XSDT", 44u);
+    put64(memory.regions[0].bytes + 36u, 0x2000u);
+    checksum(memory.regions[0].bytes, 44u, 9u);
+
+    memory.regions[1].base = 0x2000u;
+    memory.regions[1].size = 44u;
+    init_sdt(memory.regions[1].bytes, "APIC", 44u);
+    init_rsdp2(rsdp, 0x1000u);
+
+    memset(&result, 0xA5, sizeof(result));
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
+                              &memory, &result) == PROS_ACPI_ROOT_OK);
+    CHECK(result.root_table_phys == 0x1000u);
+    CHECK(result.madt_phys == 0x2000u);
+    CHECK(result.root_table_length == 44u && result.madt_length == 44u);
+    CHECK(result.used_xsdt == 1u);
+
+    sentinel = result;
+    rsdp[8] ^= 1u;
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
+                              &memory, &result) == PROS_ACPI_ROOT_EFORMAT);
+    CHECK(memcmp(&result, &sentinel, sizeof(result)) == 0);
+    init_rsdp2(rsdp, 0x1000u);
+
+    /* A corrupt root checksum is rejected before its entries are consumed. */
+    memory.regions[0].bytes[10] ^= 1u;
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
+                              &memory, &result) == PROS_ACPI_ROOT_ECHECKSUM);
+    memory.regions[0].bytes[10] ^= 1u;
+
+    /* Root entry pointers outside the platform mapper's approved ranges fail. */
+    put64(memory.regions[0].bytes + 36u, 0x9000u);
+    checksum(memory.regions[0].bytes, 44u, 9u);
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
+                              &memory, &result) == PROS_ACPI_ROOT_ERANGE);
+    put64(memory.regions[0].bytes + 36u, 0x2000u);
+    checksum(memory.regions[0].bytes, 44u, 9u);
+
+    /* The callback is the only route to physical memory; null arguments fail. */
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), 0,
+                              &memory, &result) == PROS_ACPI_ROOT_EINVAL);
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
+                              &memory, 0) == PROS_ACPI_ROOT_EINVAL);
+
+    puts("ProsenjitOS: ACPI root-table discovery tests passed");
+    return 0;
+}
