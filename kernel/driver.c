@@ -257,6 +257,8 @@ int pros_driver_register(const struct pros_driver *driver)
                 !driver_string_copy(slot->version, driver->version))
                 return PROS_DRIVER_EINVAL;
             slot->descriptor = *driver;
+            for (uint32_t j = 0u; j < PROS_DRIVER_MAX_DEPENDENCIES; ++j)
+                slot->descriptor.dependencies[j] = 0;
             slot->descriptor.name = slot->name;
             slot->descriptor.version = slot->version;
             for (uint32_t j = 0u; j < driver->id_count; ++j)
@@ -989,6 +991,45 @@ int pros_driver_selftest(void)
         if (pros_driver_unregister(&dependant) != PROS_DRIVER_OK ||
             pros_driver_unregister(&base) != PROS_DRIVER_OK)
             return -18;
+    }
+
+    /*
+     * Registry-owned metadata must remain stable if the caller changes or
+     * releases its registration descriptor, strings, and ID array.
+     */
+    {
+        char mutable_name[] = "metadata-copy-driver";
+        char mutable_version[] = "9.8.7";
+        struct pros_driver_id mutable_id = {
+            PROS_DRIVER_BUS_VIRTUAL, 0xCAFEu, 0xBEEFu, 0x03u, 0u, 0u
+        };
+        struct pros_driver mutable_driver = driver;
+        struct pros_driver_id lookup_id = mutable_id;
+        const struct pros_driver *stored;
+
+        mutable_driver.name = mutable_name;
+        mutable_driver.version = mutable_version;
+        mutable_driver.ids = &mutable_id;
+        mutable_driver.id_count = 1u;
+        mutable_driver.dependency_count = 0u;
+
+        if (pros_driver_register(&mutable_driver) != PROS_DRIVER_OK)
+            return -24;
+
+        mutable_name[0] = 'X';
+        mutable_version[0] = 'X';
+        mutable_id.vendor_id = 0u;
+
+        stored = pros_driver_find(&lookup_id, PROS_DEVICE_CLASS_DISPLAY);
+        if (!stored ||
+            !driver_string_equal(stored->name, "metadata-copy-driver") ||
+            !driver_string_equal(stored->version, "9.8.7") ||
+            stored->ids[0].vendor_id != 0xCAFEu ||
+            !stored->ops || stored->ops->probe != driver.ops->probe)
+            return -25;
+
+        if (pros_driver_unregister(&mutable_driver) != PROS_DRIVER_OK)
+            return -26;
     }
     return PROS_DRIVER_OK;
 }
