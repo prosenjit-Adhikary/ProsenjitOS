@@ -2231,3 +2231,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - The first exact-head Build run passed the CPU feature decoder host test, all ACPI host tests, changed-path mapping, desktop/security-service checks, and timer/stack invariants.
 - Kernel link then exposed that cpu_features.o was compiled but missing from the final kernel link input list (undefined reference from kernel_main).
 - Added the object to the kernel link command. This is a real build integration fix; rerun exact-head Build, both QEMU boot paths, and Security before marking Stage A1 complete.
+
+
+### PR #691 second CI correction
+
+- The first linker correction was inserted into the boot_protocol.c compile invocation instead of the final ld command. CI correctly rejected the malformed invocation (unused linker input and missing object).
+- Corrected scripts/build.sh: compile boot_protocol.c independently, compile cpu_features.c independently, and include cpu_features.o exactly once in the final kernel ld input list.
+- Re-run exact-head Build and Security. Kernel/ISO/native BIOS tests remain unverified until the new run completes.
