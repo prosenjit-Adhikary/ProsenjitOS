@@ -16,11 +16,21 @@
 #define PROS_ACPI_ROOT_MAX_LENGTH (1024u * 1024u)
 #define PROS_ACPI_ROOT_MAX_ENTRIES 4096u
 
-/* The platform supplies a bounded physical-memory reader. It must not return
- * a pointer unless the entire requested physical range is safely accessible.
- * The parser never casts a firmware physical address to a virtual pointer. */
-typedef int (*pros_acpi_phys_reader)(void *context, uint64_t physical,
-                                     size_t length, const uint8_t **mapped);
+/* A mapping is valid until its matching unmap callback. token==0 may represent
+ * an already identity-mapped low-memory range; nonzero tokens are mapper-owned. */
+struct pros_acpi_phys_mapping {
+    const uint8_t *bytes;
+    uint64_t token;
+};
+
+/* Map only after validating the complete requested interval. On failure the
+ * mapping must be left empty. Unmap must tolerate an empty/identity mapping. */
+typedef int (*pros_acpi_phys_map)(void *context, uint64_t physical,
+                                  size_t length,
+                                  struct pros_acpi_phys_mapping *mapping);
+typedef void (*pros_acpi_phys_unmap)(void *context,
+                                     struct pros_acpi_phys_mapping *mapping,
+                                     size_t length);
 
 struct pros_acpi_root_result {
     uint64_t root_table_phys;
@@ -34,7 +44,8 @@ struct pros_acpi_root_result {
  * The selected RSDT/XSDT and MADT are validated through the reader callback.
  * Output is unchanged unless the complete discovery succeeds. */
 int pros_acpi_find_madt(const void *rsdp, size_t rsdp_bytes,
-                        pros_acpi_phys_reader reader, void *reader_context,
+                        pros_acpi_phys_map map, pros_acpi_phys_unmap unmap,
+                        void *reader_context,
                         struct pros_acpi_root_result *out);
 
 #endif
