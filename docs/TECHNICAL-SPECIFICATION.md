@@ -244,6 +244,95 @@ Required Batch B adversarial tests:
 
 Verification status: all eight Batch B invariant designs are DESIGN FINALIZED for planning purposes. Their implementation status remains NOT_VERIFIED until source inspection and the required tests/evidence pass. DESIGN FINALIZED, IMPLEMENTATION VERIFIED and PHASE/GATE PASSED are separate states.
 
+
+#### 3.2.2 Batch B verification catalogue and evidence binding
+
+The following IDs are stable test identifiers. Implementations may split a test into subtests, but must preserve the parent ID and record the exact subtest/build/evidence mapping. A test name in this specification is a requirement, not evidence that the test has run.
+
+**Process creation and rollback**
+
+| Test ID | Required scenario | Required assertion |
+|---|---|---|
+| PROC-001 | PCB/process-object allocation failure | No published process; all prior reservations safely rolled back. |
+| PROC-002 | Address-space root or page-table allocation failure | No leaked mapping/table; no runnable process. |
+| PROC-003 | Kernel-stack allocation failure | Kernel-stack ownership/accounting unchanged; no partial publication. |
+| PROC-004 | User-stack allocation or mapping failure | User address space rolled back without releasing unrelated kernel resources. |
+| PROC-005 | Initial thread/context construction failure | No scheduler-visible thread; process remains unpublished. |
+| PROC-006 | Capability-table allocation/initialization failure | Partial capability slots revoked; no authority escapes. |
+| PROC-007 | IPC endpoint allocation/binding failure | Endpoint unregistered; no externally reachable half-created process. |
+| PROC-008 | Executable mapping violates W^X/NX contract | Commit rejected; no writable-executable alias or runnable process. |
+| PROC-009 | Interrupt/failure immediately before or during process commit | Exactly one outcome: fully committed or fully rolled back; never partial visibility. |
+| PROC-010 | Concurrent process/capability/IPC lookup during commit | Lookup observes either not-published or fully committed identity. |
+| PROC-011 | Rollback while multiple CPUs hold transient references | No premature page-table/stack/object reclamation; all required CPU acknowledgements observed. |
+| PROC-012 | Rollback while a service/DMA lease is active | Logical process teardown completes, but leased memory remains pinned/deferred or quarantined. |
+| PROC-013 | Duplicate/concurrent rollback request | Idempotent result; no double free, double revoke or accounting underflow. |
+| PROC-014 | Cleanup service interruption during rollback | State remains retryable and ownership metadata survives; no unsafe reclamation. |
+| PROC-015 | Allocator/ownership accounting mismatch | ROLLBACK_INCONSISTENT and critical diagnostic; do not guess or free. |
+| PROC-016 | Process crash during capability MOVE | Atomic commit boundary decides the result; no two active owners and no lost authority. |
+| PROC-017 | Process exit during IPC send/receive or waiter registration | EXITING closes new admission; admitted work drains/aborts/returns OUTCOME_UNKNOWN as specified. |
+| PROC-018 | Duplicate or concurrent process exit | Teardown is idempotent and finalization occurs once. |
+| PROC-019 | Old process handle/reference after PID reuse | Old generation/instance reference is rejected. |
+| PROC-020 | Capability/lease admission racing with EXITING | No new authority or lease is admitted after the EXITING linearization point. |
+
+**Capability authority, generations and revocation**
+
+| Test ID | Required scenario | Required assertion |
+|---|---|---|
+| CAP-001 | Guess a valid-looking handle/object number | Guessing alone grants no authority; kernel lookup rejects absent capability. |
+| CAP-002 | Forge slot/generation or reuse a retired slot | Authoritative slot generation and owner validation reject the forged/stale reference. |
+| CAP-003 | Request rights beyond the granted set | Entire request is rejected; no silent rights intersection. |
+| CAP-004 | Unauthorized GRANT to another process | Recipient receives no capability; sender remains unchanged. |
+| CAP-005 | DERIVE with rights exceeding parent rights | Derivation rejected; no child capability published. |
+| CAP-006 | MOVE before and after its commit point | Before commit sender retains authority; after commit recipient alone owns the moved authority. |
+| CAP-007 | Reuse capability slot while an old reference exists | Old slot generation cannot resolve to the new capability. |
+| CAP-008 | Service restart with stale service generation | Old capability is rejected after the generation barrier. |
+| CAP-009 | Process restart/PID reuse with stale process generation | Old process capability is rejected. |
+| CAP-010 | Generation retirement boundary / maximum counter value | No wrap, zero reset or unsafe reuse; identity domain is retired. |
+| CAP-011 | Object-type confusion | Capability for one object type cannot authorize an operation on another type. |
+| CAP-012 | Duplicate/repeated revocation | Revocation is idempotent; no double release or reference underflow. |
+| CAP-013 | Revoke while an operation is in flight | Admission closes at the linearization point; prior operation settles under its contract. |
+| CAP-014 | Attempt slot/object reuse before references drain | Reuse is rejected until the object is RECLAIMABLE. |
+| CAP-015 | Revocation races with MOVE commit | Exactly one atomic outcome is recorded; sender/recipient authority is never ambiguous. |
+| CAP-016 | Revoke parent with CASCADE descendants | All descendants are invalidated; none can create new operations. |
+| CAP-017 | SCOPE_BOUND group revoke racing with lookup | Scope admission closes first; all old-scope references are rejected after the barrier. |
+| CAP-018 | INDEPENDENT child after parent revoke | Child survives only if independent authority was explicitly authorized and recorded at derivation. |
+
+**Process identity and deferred physical reclamation**
+
+| Test ID | Required scenario | Required assertion |
+|---|---|---|
+| GEN-001 | Reuse PID after clean exit | Per-PID generation advances; old process instance lookup fails. |
+| GEN-002 | Reuse PID after crash with old service/IPC references | Identity invalidation prevents old references resolving to the new process. |
+| GEN-003 | Persistent Boot Epoch record torn, corrupt or unavailable | Fail-closed recovery; never reset to an epoch that can validate stale identities. |
+| GEN-004 | Process Generation or Process Instance ID at retirement threshold | Identity is retired before wrap; no zero reuse. |
+| GEN-005 | Reboot followed by replay of a prior-boot reference | Boot Epoch mismatch rejects the stale identity. |
+| DF-001 | Private page with no external lease or DMA | Free only after CPU references, mappings and required TLB acknowledgements are complete. |
+| DF-002 | Shared page with an outstanding service lease | Page remains pinned/deferred until the final valid lease is released. |
+| DF-003 | Process crash while a device is actively DMA-reading/writing a buffer | Buffer is not unpinned until DMA quiescence and IOMMU revocation are verified. |
+| DF-004 | IOMMU unmap/invalidation failure | Resource enters QUARANTINED; allocator reuse is forbidden. |
+| DF-005 | Device DMA stop/quiescence cannot be established | Resource remains QUARANTINED/PIN_PENDING; timeout is not proof of safety. |
+| DF-006 | Attempt to allocate a quarantined physical frame | Allocator rejects the frame; no process/service mapping is created. |
+| DF-007 | Duplicate or concurrent release/unpin request | Reference and lease accounting changes at most once per release token. |
+| DF-008 | Stale CPU mapping/TLB/reference during reclamation | Physical frame remains retained until all relevant CPU acknowledgements and references are complete. |
+| DF-009 | Delayed service completion after process exit | Completion cannot revive the old process identity or release a resource still in use. |
+| DF-010 | Device reset followed by IOMMU and ownership re-verification | Release occurs only after the complete SAFE_TO_UNPIN predicate passes. |
+
+**Evidence binding by invariant**
+
+| Invariant | Minimum evidence for a component-level PASS | Implementation verification target | Hardware-specific condition |
+|---|---|---|---|
+| INV-PROC-ATOMIC-CREATE | E3 | E4 publication/lookup/scheduler snapshots | Not normally E5 |
+| INV-PROC-ROLLBACK-COMPLETE | E3 | E4 allocator/object/capability accounting and failpoint traces | E5 when DMA resources are involved |
+| INV-CAP-UNFORGEABLE | E3 | E4 authoritative lookup/rights/transfer traces | Not normally E5 |
+| INV-CAP-GEN-STALE | E3 | E4 generation table and stale-reference rejection traces | Persistent boot storage must be tested on the target platform where claimed |
+| INV-CAP-REVOCATION | E3 | E4 barrier, lineage, in-flight reference and revoke-race traces | E5 for device/IOMMU-backed authority |
+| INV-PROC-EXIT-REVOKE | E3 | E4 process-wide admission/drain/transfer traces | E5 when exit involves DMA/device leases |
+| INV-PROC-GENERATION | E3 | E4 PID/instance/epoch persistence and reuse traces | Target persistent-storage behavior must be verified for cross-reboot claims |
+| INV-PROC-DEFERRED-FREE | E4 | E4 pin/lease ledger, allocator exclusion and quiescence snapshots | E5 for physical DMA/IOMMU isolation and invalidation claims |
+
+E1 source/static inspection and E2 unit assertions are useful prerequisites but cannot alone establish a PASS for the above runtime invariants. E3 means component integration with observable cross-component state; E4 means runtime state/permission/revocation evidence; E5 means target-hardware evidence. Emulator-only evidence cannot satisfy a physical IOMMU/DMA requirement. Missing mandatory evidence yields INCONCLUSIVE, not PASS.
+
+
 ### 3.3 Interrupt and scheduler
 
 - Define exact saved-frame ABI for CPL0/CPL3, including user RSP/SS tail and selector/RFLAGS validation.
@@ -323,7 +412,7 @@ Every admitted IPC operation has one immutable, generation-bound request identit
 - Request records hold references to the endpoint, client identity, buffers and relevant objects until completion/cancellation/outcome settlement. Client death does not permit premature release of resources still used by a service/device. Recovery must account for pending requests before retiring old generation state.
 - Durable operations that promise duplicate suppression across service or system restart require durable replay/transaction records. A volatile request table cannot prove exactly-once behavior across power loss; do not claim exactly-once semantics without durable commit evidence.
 
-Required tests: duplicate identical request; same ID with altered payload/opcode/rights; late response after service restart; stale client generation; request ID retirement/exhaustion; response from wrong endpoint; timeout after commit; crash before/after commit; duplicate cancellation; client death with in-flight request; and replay after restart with/without a durable outcome record. Minimum E3; target E4 runtime request-state, response-correlation and replay evidence.
+Required tests (stable IDs): IPC-REQ-001 identical duplicate attaches to the same in-flight/result record; IPC-REQ-002 same request identity with altered opcode/payload/rights is rejected; IPC-REQ-003 late response after service restart is rejected; IPC-REQ-004 stale client generation is rejected; IPC-REQ-005 request sequence exhaustion/retirement does not wrap; IPC-REQ-006 response from wrong endpoint/service generation is rejected; IPC-REQ-007 timeout after a possible commit returns OUTCOME_UNKNOWN unless durable evidence resolves it; IPC-REQ-008 crash before commit versus after commit is distinguished; IPC-REQ-009 duplicate cancellation is idempotent and does not claim operation completion; IPC-REQ-010 client death with in-flight buffer/service references does not cause premature release; IPC-REQ-011 replay after restart is deduplicated only with a durable outcome record; IPC-REQ-012 same request ID under a different boot/client/endpoint identity is not the same request. Minimum E3; target E4 runtime request-state, response-correlation and replay evidence.
 
 #### 4.4.3 C-03 — INV-IPC-MESSAGE-VALIDATION
 
@@ -339,7 +428,7 @@ All IPC messages, descriptors and user-provided buffer metadata are untrusted in
 - Message validation does not grant authority. Endpoint, process/service generation, capability rights and object identity are checked independently. Validation failure has no partial side effect and does not publish partially parsed output.
 - Apply per-client and per-endpoint byte/message/queue budgets. Exhaustion returns bounded backpressure or a deterministic resource-limit error; it must not allocate without limit or starve unrelated endpoints.
 
-Required tests: truncated header; oversized message; unknown version/opcode/flags; nonzero reserved fields; offset-plus-length overflow; unaligned and non-canonical ranges; nested count/depth overflow; overlapping/aliased payload; forged capability; stale endpoint/request generation; concurrent buffer mutation; unmap during copy; shared-buffer permission mismatch; queue/payload quota exhaustion; and rejection with no partial side effect. Minimum E3; target E4 runtime permission, buffer-ownership, TOCTOU and failure-injection evidence.
+Required tests (stable IDs): IPC-MSG-001 truncated header; IPC-MSG-002 oversized total/header/payload; IPC-MSG-003 unknown mandatory version/opcode/flags; IPC-MSG-004 nonzero reserved fields; IPC-MSG-005 checked offset-plus-length overflow; IPC-MSG-006 unaligned or non-canonical address/range; IPC-MSG-007 nested item count/depth limit; IPC-MSG-008 forbidden overlapping/aliased payload regions; IPC-MSG-009 forged capability or insufficient rights; IPC-MSG-010 stale endpoint/request generation; IPC-MSG-011 concurrent sender mutation after validation; IPC-MSG-012 unmap/page fault during safe-copy; IPC-MSG-013 shared-buffer permission/direction mismatch; IPC-MSG-014 per-client/per-endpoint queue or payload quota exhaustion; IPC-MSG-015 malformed input rejected without partial side effect; IPC-MSG-016 integer-width conversion/truncation at ABI boundary; IPC-MSG-017 malicious cyclic/nested descriptor graph; IPC-MSG-018 shared buffer released while a consumer reference is active. Minimum E3; target E4 runtime permission, buffer-ownership, TOCTOU and failure-injection evidence.
 
 Control-plane messages should normally use safe-copy. Zero-copy is an optimization for measured data-plane workloads only and requires explicit ownership, pinning, mapping, synchronization, revocation and crash-recovery contracts. DMA buffers remain governed by the separate device/DMA/IOMMU contract; ordinary IPC shared memory does not implicitly authorize device DMA.
 
