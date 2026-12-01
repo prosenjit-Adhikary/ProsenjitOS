@@ -583,11 +583,24 @@ int pros_driver_unbind(uint32_t device_id)
     driver = device->driver;
     if (!driver)
         return PROS_DRIVER_ENODEV;
-    if (driver->ops->remove && driver->ops->remove(device) != PROS_DRIVER_OK) {
-        (void)pros_health_record(PROS_HEALTH_ERROR, PROS_HEALTH_DRIVER, device->id,
-                                 PROS_DRIVER_HEALTH_REMOVE_FAILURE,
-                                 (uint64_t)device->class_id);
+    if (device->state != PROS_DEVICE_BOUND)
         return PROS_DRIVER_EBUSY;
+    device->state = PROS_DEVICE_UNBINDING;
+    if (driver->ops->remove) {
+        if (driver_callback_depth == UINT32_MAX) {
+            device->state = PROS_DEVICE_BOUND;
+            return PROS_DRIVER_EBUSY;
+        }
+        ++driver_callback_depth;
+        int remove_rc = driver->ops->remove(device);
+        --driver_callback_depth;
+        if (remove_rc != PROS_DRIVER_OK) {
+            device->state = PROS_DEVICE_BOUND;
+            (void)pros_health_record(PROS_HEALTH_ERROR, PROS_HEALTH_DRIVER, device->id,
+                                     PROS_DRIVER_HEALTH_REMOVE_FAILURE,
+                                     (uint64_t)device->class_id);
+            return PROS_DRIVER_EBUSY;
+        }
     }
 
     pros_device_broker_drop_device(device_id);
@@ -646,10 +659,23 @@ static int driver_selftest_probe(struct pros_driver_device *device)
     return PROS_DRIVER_OK;
 }
 
+static uint32_t driver_selftest_remove_guard_mask;
+static const struct pros_driver *driver_selftest_remove_owner;
+
 static int driver_selftest_remove(struct pros_driver_device *device)
 {
     if (!device)
         return PROS_DRIVER_EINVAL;
+    if (driver_selftest_remove_owner) {
+        if (pros_device_unregister(device->id) == PROS_DRIVER_EBUSY)
+            driver_selftest_remove_guard_mask |= 1u;
+        if (pros_driver_unregister(driver_selftest_remove_owner) == PROS_DRIVER_EBUSY)
+            driver_selftest_remove_guard_mask |= 2u;
+        if (pros_driver_manager_init() == PROS_DRIVER_EBUSY)
+            driver_selftest_remove_guard_mask |= 4u;
+        if (pros_driver_unbind(device->id) == PROS_DRIVER_EBUSY)
+            driver_selftest_remove_guard_mask |= 8u;
+    }
     device->driver_data = 0;
     return PROS_DRIVER_OK;
 }
@@ -710,7 +736,12 @@ int pros_driver_selftest(void)
         return -7;
     if (pros_driver_bind(device.id) != PROS_DRIVER_EBUSY)
         return -8;
-    if (pros_driver_unbind(device.id) != PROS_DRIVER_OK ||
+    driver_selftest_remove_owner = &driver;
+    driver_selftest_remove_guard_mask = 0u;
+    int unbind_rc = pros_driver_unbind(device.id);
+    driver_selftest_remove_owner = 0;
+    if (unbind_rc != PROS_DRIVER_OK ||
+        driver_selftest_remove_guard_mask != 0x0Fu ||
         device.state != PROS_DEVICE_DISCOVERED ||
         device.driver != 0 ||
         device.driver_data != 0)
