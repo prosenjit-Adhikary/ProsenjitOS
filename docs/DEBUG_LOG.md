@@ -2221,3 +2221,57 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Aligned the 4096-byte RSDP buffer to one page so the maximum accepted RSDP fits within one contiguous physical page; the accessor translates it only after paging initialization and rejects unmapped, unaligned, or out-of-window results.
 - Added a boot-time contract check and exact required CI log markers for both Multiboot2/ISO and native BIOS QEMU.
 - This is only the root-pointer handoff contract; ACPICA remains uncompiled and no OSL, AML, SCI, APIC, or power-management behavior is claimed.
+
+
+## 2026-12-01 — ACPI firmware table physical-range admission
+
+- Added a bounded Multiboot2 memory-map tag (type 6) validator for ACPI physical reads. It checks the complete info/tag bounds, mandatory end tag, unique map tag, version 0, entry-size/count limits, reserved entry fields, nonzero lengths, checked range ends, sorted/non-overlapping descriptors, and complete interval coverage.
+- Non-usable Multiboot2 memory types are treated as reserved; type 1 (available RAM), gaps, malformed maps, duplicate maps and overflow are rejected. This policy is deliberately fail-closed.
+- The ACPI identity reader now requires every RSDT/XSDT/MADT physical read to be fully covered by reserved/non-usable entries from the active boot map: the validated Boot Protocol v1 view for native boot or the Multiboot2 map for GRUB. The existing 1-GiB early identity-map bound remains in force.
+- Added host regression coverage for reserved intervals, available-memory overlap, partial/gapped coverage, overflow, zero length, unsupported map version, overlapping descriptors and missing map tags.
+- Updated the ACPICA integration and OSL readiness documents. This does not add high-memory mapping, ACPICA OSL, AML, SCI, LAPIC/IOAPIC, or power-management support.
+- Implementation branch: `fix/acpi-firmware-range-validation-20261201`, based on PR #695 head `5d28a4dd3fa230c957b30a095d90750da399b058`. Exact-head CI has not yet run; build, ISO QEMU and native BIOS QEMU validation remain pending.
+
+
+### 2026-12-01 — ACPI range policy and native BIOS CI selection hardening
+
+- Tightened Multiboot2 ACPI table admission: only memory types 2 (reserved), 3 (ACPI reclaimable), and 4 (ACPI NVS) may back firmware table reads. Available RAM, bad RAM (type 5), and unknown types now fail closed.
+- Added host regression cases for bad-RAM and unknown memory types.
+- Fixed changed-path classification so shared ACPI reader, root-table parser, boot protocol, and kernel entry changes select both ISO and native BIOS build/boot tests. Added mapping regression cases for each shared contract.
+- The first exact-head run on `57f870e57ff76268c2436aecf8ae9993754978a2` passed Build/Boot and Security Architecture. ISO QEMU passed; native BIOS QEMU was skipped by the old classifier, so that run did not verify the native Boot Protocol v1 ACPI path. The classifier correction intentionally makes the next exact-head run select it.
+- New exact-head CI is pending after these hardening changes; no PASS is claimed for the added type-policy tests or native BIOS selection yet.
+
+
+### 2026-12-01 — ACPI range admission regression correction
+
+- The first full-matrix run after CI-selection hardening (`46698643617`, exact head `aafb5bd7dc1b17f7759a20b327a5a38be1bc7cdc`) correctly selected the CI mapping tests and both boot paths, but the ACPI host test exposed an over-strict rule: the parser rejected a valid available-memory descriptor even when it was outside the requested firmware-table interval.
+- Corrected the policy to validate supported Multiboot2 types globally (1–5), while admitting only types 2/3/4 for the requested table interval; type 1 (available) and type 5 (bad RAM) remain rejected when they overlap the requested interval. Unknown type IDs fail closed.
+- Added regression coverage proving unrelated bad-RAM descriptors do not invalidate an otherwise reserved table range, while overlapping bad-RAM and unknown-type descriptors are rejected.
+- The failed run's host ACPI test stopped the build before either QEMU boot test; no boot result is claimed for that head. Exact-head CI for the correction is pending.
+
+
+### 2026-12-01 — ACPI memory-range admission exact-head verification
+
+- Verified exact head `e103099e70df67363aef1e19d23df12a2bdfe9b7` on PR #696. Build and Boot workflow run `46699011295` completed **success**; Security Architecture run `46699011287` completed **success**.
+- The warnings-as-errors host build ran the Multiboot2 ACPI RSDP/memory-map regression test successfully, including reserved-range coverage, available-memory overlap, partial coverage, overflow, zero length, duplicate/missing maps, bad-RAM overlap, and unknown type rejection.
+- ISO QEMU boot test completed **success** and logged Multiboot2 RSDP validation, MADT discovery, and the kernel-owned RSDP accessor pass.
+- Native BIOS QEMU boot test completed **success** and logged Boot Protocol v1 validation, native RSDP copy/validation, MADT discovery, and the kernel-owned RSDP accessor pass. The corrected CI classifier selected both boot paths.
+- PR #696 remains Draft/Open and unmerged, stacked on PR #695. No high-memory ACPI mapping, ACPICA OSL/runtime, AML, SCI, LAPIC/IOAPIC activation, MSI/MSI-X, or power management is claimed.
+
+
+### 2026-12-01 — Native E820 bad-RAM and disabled-range preservation
+
+- Cross-audit found that native BIOS stage-2 previously normalized every non-usable E820 record to Boot Protocol v1 type 2 (reserved). That incorrectly made E820 type 5 (bad RAM), disabled records, and unknown source types eligible for the ACPI reserved-range reader.
+- Extended the v1 type vocabulary: 1=usable, 2=reserved, 3=bad RAM, 4=unavailable. The PMM still admits only type 1; firmware ownership/range checks now require exactly type 2. Unknown v1 types remain unavailable and cannot satisfy ACPI/module/handoff ownership.
+- Native stage-2 now preserves E820 type 5 as bad RAM, marks disabled/unknown records unavailable, and normalizes only enabled E820 types 2–4 to reserved. The RSDP scanner rejects bad, disabled, available, and unknown source records.
+- Added parser/range-helper tests for bad, unavailable, and unknown v1 memory types, including valid unrelated unsafe records that remain non-readable.
+- Exact-head Build/Boot and Security Architecture verification for this extension is pending. This is still a Draft PR #696 stacked on PR #695; no merge performed.
+
+
+### 2026-12-01 — Native E820 bad-memory policy exact-head verification
+
+- Verified exact code/test head `607796fc14932ea98230bc495d5fd7d2e2b0503a` on PR #696. Build and Boot workflow run `46700438235` completed **success**; Security Architecture run `46700438173` completed **success**.
+- Warnings-as-errors host tests passed for Boot Protocol v1 reserved-only ownership, bad/unavailable/unknown range rejection, and PMM usable-page admission. Multiboot2 ACPI memory-map tests also passed.
+- ISO QEMU and Native BIOS QEMU both completed **success**. Native BIOS serial logs showed the Boot Protocol v1 handoff, native RSDP copy/validation, MADT discovery, and kernel-owned RSDP accessor success.
+- Native stage-2 now distinguishes E820 type 5 bad RAM and disabled/unknown records from readable reserved/ACPI memory. Only explicitly reserved type-2 v1 ranges satisfy handoff/module/RSDP/ACPI ownership checks; only type 1 enters the PMM.
+- PR #696 remains Draft/Open and unmerged, stacked on PR #695. High-memory mapping and ACPICA OSL/runtime remain future work.

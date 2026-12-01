@@ -87,6 +87,16 @@ static uint8_t boot_acpi_rsdp[PROS_ACPI_MB2_MAX_RSDP_SIZE]
 static size_t boot_acpi_rsdp_size;
 static struct pros_acpi_root_result boot_acpi_topology;
 
+#define ACPI_BOOT_MAP_NONE 0u
+#define ACPI_BOOT_MAP_MULTIBOOT2 1u
+#define ACPI_BOOT_MAP_V1 2u
+struct acpi_boot_memory_context {
+    uint32_t kind;
+    uint32_t multiboot2_info;
+    struct pros_boot_v1_view v1;
+};
+static struct acpi_boot_memory_context boot_acpi_memory;
+
 
 
 #define BOOT_ELF_IMAGE_CAP 65536u
@@ -167,11 +177,31 @@ static void serial_hex64(uint64_t value) {
 static int acpi_identity_reader(void *context, uint64_t physical,
                                 size_t length, const uint8_t **mapped)
 {
-    (void)context;
-    if (!mapped || length == 0u ||
+    const struct acpi_boot_memory_context *boot =
+        (const struct acpi_boot_memory_context *)context;
+    if (!boot || !mapped || length == 0u ||
         physical >= BOOT_ACPI_EARLY_PHYS_LIMIT ||
         length > BOOT_ACPI_EARLY_PHYS_LIMIT - physical)
         return -1;
+
+    if (boot->kind == ACPI_BOOT_MAP_MULTIBOOT2) {
+        uint32_t info = boot->multiboot2_info;
+        if (!info || info >= BOOT_ACPI_EARLY_PHYS_LIMIT ||
+            !pros_acpi_multiboot2_range_reserved(
+                (const void *)(uintptr_t)info,
+                (size_t)(BOOT_ACPI_EARLY_PHYS_LIMIT - (uint64_t)info),
+                physical, length))
+            return -1;
+    } else if (boot->kind == ACPI_BOOT_MAP_V1) {
+        const struct pros_boot_v1_view *view = &boot->v1;
+        if (!view->header || !view->mmap ||
+            !pros_boot_v1_mmap_range_reserved(
+                view->mmap, view->header->mmap_count, physical, length))
+            return -1;
+    } else {
+        return -1;
+    }
+
     *mapped = (const uint8_t *)(uintptr_t)physical;
     return 0;
 }
@@ -180,8 +210,12 @@ static void acpi_capture_boot_rsdp(uint32_t boot_magic, uint32_t boot_info,
                                    const struct pros_boot_v1_view *boot_view)
 {
     boot_acpi_rsdp_size = 0u;
+    boot_acpi_memory.kind = ACPI_BOOT_MAP_NONE;
+    boot_acpi_memory.multiboot2_info = 0u;
 
     if (boot_magic == MULTIBOOT2_BOOT_MAGIC) {
+        boot_acpi_memory.kind = ACPI_BOOT_MAP_MULTIBOOT2;
+        boot_acpi_memory.multiboot2_info = boot_info;
         size_t copied = 0u;
         int rc;
         if (boot_info == 0u || (uint64_t)boot_info >=
@@ -204,6 +238,11 @@ static void acpi_capture_boot_rsdp(uint32_t boot_magic, uint32_t boot_info,
         serial_hex64(copied);
         serial_write("\n");
         return;
+    }
+
+    if (boot_magic == PROSENJIT_BOOT_V1_MAGIC && boot_view) {
+        boot_acpi_memory.kind = ACPI_BOOT_MAP_V1;
+        boot_acpi_memory.v1 = *boot_view;
     }
 
     if (boot_magic == PROSENJIT_BOOT_V1_MAGIC && boot_view &&
@@ -276,7 +315,7 @@ static void acpi_discover_boot_topology(void)
     serial_hex64(boot_acpi_rsdp[15]);
     serial_write("\n");
     rc = pros_acpi_find_madt(boot_acpi_rsdp, boot_acpi_rsdp_size,
-                             acpi_identity_reader, 0,
+                             acpi_identity_reader, &boot_acpi_memory,
                              &boot_acpi_topology);
     if (rc != PROS_ACPI_ROOT_OK) {
         serial_write("ProsenjitOS: ACPI RSDT/XSDT MADT discovery failed rc=");

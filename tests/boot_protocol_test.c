@@ -55,7 +55,7 @@ static void make_valid(void)
     m[0].type = PROSENJIT_BOOT_MEMORY_USABLE;
     m[1].base = 0x200000u;
     m[1].length = 0x1000u;
-    m[1].type = 2u;
+    m[1].type = PROSENJIT_BOOT_MEMORY_RESERVED;
 }
 
 #define CHECK(expr) do { if (!(expr)) { \
@@ -176,14 +176,14 @@ int main(void)
     ((struct pros_boot_v1_header *)block)->total_size = 176u;
     m = (struct pros_boot_v1_mmap_entry *)(block + 128u);
     m[0].base = 0x100000u; m[0].length = 0x2000u; m[0].type = 1u;
-    m[1].base = 0x101000u; m[1].length = 0x1000u; m[1].type = 2u;
+    m[1].base = 0x101000u; m[1].length = 0x1000u; m[1].type = PROSENJIT_BOOT_MEMORY_RESERVED;
     CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) != 0);
     make_valid();
     ((struct pros_boot_v1_header *)block)->mmap_count = 2u;
     ((struct pros_boot_v1_header *)block)->total_size = 176u;
     m = (struct pros_boot_v1_mmap_entry *)(block + 128u);
     m[0].base = 0x200000u; m[0].length = 0x1000u; m[0].type = 1u;
-    m[1].base = 0x100000u; m[1].length = 0x1000u; m[1].type = 2u;
+    m[1].base = 0x100000u; m[1].length = 0x1000u; m[1].type = PROSENJIT_BOOT_MEMORY_RESERVED;
     CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) != 0);
     make_valid();
     CHECK(pros_boot_v1_parse(block, sizeof(block), 0x40000000u, &view) != 0);
@@ -451,6 +451,37 @@ int main(void)
     CHECK(!pros_boot_v1_mmap_range_reserved(view.mmap, view.header->mmap_count, UINT64_MAX - 3u, 8u));
     CHECK(!pros_boot_v1_mmap_range_reserved(view.mmap, view.header->mmap_count, 0x200000u, 0u));
     CHECK(!pros_boot_v1_mmap_range_reserved(0, 2u, 0x200000u, 0x1000u));
+
+    /* Only explicitly reserved type-2 ranges may back ACPI tables or
+     * loader-owned objects. Bad, unavailable and unknown types are not RAM. */
+    make_valid();
+    m = (struct pros_boot_v1_mmap_entry *)(block + 128u);
+    m[1].type = PROSENJIT_BOOT_MEMORY_BAD;
+    CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) != 0);
+    make_valid();
+    m = (struct pros_boot_v1_mmap_entry *)(block + 128u);
+    m[1].type = PROSENJIT_BOOT_MEMORY_UNAVAILABLE;
+    CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) != 0);
+
+    /* Valid handoff plus a separate bad/unknown region remains parseable,
+     * but the unsafe region itself cannot satisfy a reserved-range query. */
+    make_valid();
+    {
+        struct pros_boot_v1_header *h = (struct pros_boot_v1_header *)block;
+        h->mmap_count = 3u;
+        h->total_size = 200u;
+        m = (struct pros_boot_v1_mmap_entry *)(block + 128u);
+        m[2].base = 0x201000u;
+        m[2].length = 0x1000u;
+        m[2].type = PROSENJIT_BOOT_MEMORY_BAD;
+        CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) == 0);
+        CHECK(!pros_boot_v1_mmap_range_reserved(view.mmap, 3u,
+                                                 0x201000u, 0x1000u));
+        m[2].type = 99u;
+        CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) == 0);
+        CHECK(!pros_boot_v1_mmap_range_reserved(view.mmap, 3u,
+                                                 0x201000u, 0x1000u));
+    }
 
     puts("Boot Protocol v1 structural parser tests passed.");
     return 0;
