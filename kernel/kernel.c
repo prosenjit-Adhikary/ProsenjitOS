@@ -268,7 +268,7 @@ static void acpi_discover_boot_topology(void)
         if (rc != PROS_ACPI_MADT_OK) {
             serial_write("ProsenjitOS: ACPI MADT parse failed rc=");
             serial_hex64((uint64_t)(int64_t)rc);
-            serial_write("\\n");
+            serial_write("\n");
             return;
         }
     }
@@ -278,7 +278,7 @@ static void acpi_discover_boot_topology(void)
     serial_hex64(boot_acpi_madt.ioapic_count);
     serial_write("; interrupt overrides=");
     serial_hex64(boot_acpi_madt.iso_count);
-    serial_write("\\n");
+    serial_write("\n");
 }
 
 static void native_storage_fail(const char *stage, int rc)
