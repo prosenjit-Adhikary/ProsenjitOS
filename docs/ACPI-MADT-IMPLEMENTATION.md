@@ -36,3 +36,28 @@ TinyUSB upstream references:
 - Kernel object is compiled and linked by the normal freestanding build.
 - Kernel source/header change selects the ISO QEMU integration gate under `scripts/classify_ci_changes.sh`.
 - A passing host parser test does not prove firmware table discovery or interrupt delivery.
+
+
+## RSDT/XSDT discovery foundation
+
+The next increment adds `kernel/acpi_root.c` and its public contract in
+`kernel/include/acpi_root.h`. Given a copied, checksum-validated RSDP, it
+selects the XSDT for ACPI revision 2+ when its address is nonzero, otherwise
+uses the RSDT. It validates the selected root table's signature, declared
+length, checksum, entry width, and bounded entry count before searching for
+the APIC (MADT) signature. The MADT header/table is also mapped and checksum
+validated, and its physical address and declared length are returned.
+
+All physical access is delegated to a platform-supplied bounded reader
+callback. The parser never casts firmware physical addresses into pointers.
+Its result is committed only after complete successful discovery. A host test
+covers valid XSDT discovery, malformed RSDP, root checksum failure, and an
+unmapped firmware address. The root parser and test are built into the normal
+kernel/host validation path.
+
+**Still not implemented:** neither boot producer currently supplies a copied
+RSDP to this API. The Multiboot2 information-request header still requests
+only the memory map, and the native BIOS stage-2 still advertises no ACPI
+copy. There is no firmware physical-memory mapper, no RSDT/XSDT discovery
+caller, and no LAPIC/IOAPIC initialization or interrupt routing. The new code
+is a tested decoder foundation, not proof of firmware discovery on hardware.
