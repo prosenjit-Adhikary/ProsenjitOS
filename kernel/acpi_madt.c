@@ -89,7 +89,10 @@ int pros_acpi_madt_parse(const void *table, size_t available_bytes,
 
     size_t offset = ACPI_MADT_FIXED_SIZE;
     uint8_t lapic_override_seen = 0u;
+    uint32_t entry_count = 0u;
     while (offset < (size_t)length) {
+        if (++entry_count > PROS_ACPI_MADT_MAX_ENTRIES)
+            return PROS_ACPI_MADT_ENOSPC;
         if ((size_t)length - offset < 2u)
             return PROS_ACPI_MADT_EBOUNDS;
         const uint8_t *entry = bytes + offset;
