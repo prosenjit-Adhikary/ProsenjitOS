@@ -6,6 +6,14 @@ static int valid_source(enum pros_driver_bundle_source s)
 {
     return s >= PROS_DRIVER_BUNDLE_ISO && s <= PROS_DRIVER_BUNDLE_LOCAL;
 }
+
+static int rollback_and_unregister_package(uint32_t package_id)
+{
+    int rc = pros_driver_compat_rollback(package_id);
+    if (rc != PROS_DRIVER_OK)
+        return rc;
+    return pros_driver_compat_unregister_package(package_id);
+}
 static struct pros_driver_bundle_entry *find(uint32_t id) {
     for (uint32_t i=0;i<PROS_DRIVER_BUNDLE_MAX_ENTRIES;++i) if(entries[i].package_id==id) return &entries[i];
     return 0;
@@ -206,43 +214,44 @@ int pros_driver_bundle_admit_package(
 
     rc = pros_driver_compat_hash_content(package_id, content, content_length);
     if (rc != PROS_DRIVER_OK) {
-        (void)pros_driver_compat_unregister_package(package_id);
-        return rc;
+        int cleanup_rc = rollback_and_unregister_package(package_id);
+        return cleanup_rc != PROS_DRIVER_OK ? cleanup_rc : rc;
     }
 
     rc = pros_driver_compat_bind_admission(package_id, admission);
     if (rc != PROS_DRIVER_OK) {
-        (void)pros_driver_compat_unregister_package(package_id);
-        return rc;
+        int cleanup_rc = rollback_and_unregister_package(package_id);
+        return cleanup_rc != PROS_DRIVER_OK ? cleanup_rc : rc;
     }
 
     rc = pros_driver_compat_begin(package_id);
     if (rc != PROS_DRIVER_OK) {
-        (void)pros_driver_compat_unregister_package(package_id);
-        return rc;
+        int cleanup_rc = rollback_and_unregister_package(package_id);
+        return cleanup_rc != PROS_DRIVER_OK ? cleanup_rc : rc;
     }
 
     rc = pros_driver_compat_verify(package_id);
     if (rc != PROS_DRIVER_OK) {
-        (void)pros_driver_compat_rollback(package_id);
+        int cleanup_rc = rollback_and_unregister_package(package_id);
+        if (cleanup_rc != PROS_DRIVER_OK)
+            return cleanup_rc;
         return rc;
     }
 
     {
         struct pros_compat_package package;
-        if (pros_driver_compat_get_package(package_id, &package) != PROS_DRIVER_OK ||
-            !package.content_sha256_valid) {
-            (void)pros_driver_compat_rollback(package_id);
-            (void)pros_driver_compat_unregister_package(package_id);
-            return PROS_DRIVER_EIO;
+        rc = pros_driver_compat_get_package(package_id, &package);
+        if (rc != PROS_DRIVER_OK || !package.content_sha256_valid) {
+            int failure_rc = rc != PROS_DRIVER_OK ? rc : PROS_DRIVER_EIO;
+            int cleanup_rc = rollback_and_unregister_package(package_id);
+            return cleanup_rc != PROS_DRIVER_OK ? cleanup_rc : failure_rc;
         }
         rc = pros_driver_bundle_add(
             package_id, source, major, minor, patch, package.content_sha256);
     }
     if (rc != PROS_DRIVER_OK) {
-        (void)pros_driver_compat_rollback(package_id);
-        (void)pros_driver_compat_unregister_package(package_id);
-        return rc;
+        int cleanup_rc = rollback_and_unregister_package(package_id);
+        return cleanup_rc != PROS_DRIVER_OK ? cleanup_rc : rc;
     }
 
     *package_id_out = package_id;
@@ -370,13 +379,13 @@ int pros_driver_bundle_selftest(void) {
     for(uint32_t i=0;i<PROS_FILE_SHA256_BYTES;++i){a[i]=(uint8_t)i;b[i]=(uint8_t)(i^0x55u);}
     if(pros_driver_bundle_init()!=0)return -1;
     if(pros_driver_compat_init()!=PROS_DRIVER_OK)return -2;
-    if(pros_driver_bundle_add(1,PROS_DRIVER_BUNDLE_ISO,1,2,3,a)!=0)return -2;
-    if(pros_driver_bundle_add(2,PROS_DRIVER_BUNDLE_REMOVABLE,1,3,0,b)!=0)return -3;
-    if(pros_driver_bundle_add(3,(enum pros_driver_bundle_source)-1,1,0,0,a)!=PROS_DRIVER_EINVAL)return -4;
-    int cmp=0;if(pros_driver_bundle_compare_version(1,2,&cmp)!=0||cmp>=0)return -5;
+    if(pros_driver_bundle_add(0xFFFFFFF1u,PROS_DRIVER_BUNDLE_ISO,1,2,3,a)!=0)return -2;
+    if(pros_driver_bundle_add(0xFFFFFFF2u,PROS_DRIVER_BUNDLE_REMOVABLE,1,3,0,b)!=0)return -3;
+    if(pros_driver_bundle_add(0xFFFFFFF3u,(enum pros_driver_bundle_source)-1,1,0,0,a)!=PROS_DRIVER_EINVAL)return -4;
+    int cmp=0;if(pros_driver_bundle_compare_version(0xFFFFFFF1u,0xFFFFFFF2u,&cmp)!=0||cmp>=0)return -5;
     struct pros_driver_bundle_entry e;
     struct pros_driver_bundle_entry entry_v2;
-    if (pros_driver_bundle_find(1, &e) != 0)
+    if (pros_driver_bundle_find(0xFFFFFFF1u, &e) != 0)
         return -6;
     for(uint32_t i=0;i<PROS_FILE_SHA256_BYTES;++i)if(e.content_sha256[i]!=a[i])return -7;
 
@@ -394,6 +403,7 @@ int pros_driver_bundle_selftest(void) {
         struct pros_compat_package package;
         struct pros_driver_bundle_entry imported;
         uint32_t imported_id = 0;
+        uint32_t expected_reclaimed_id = 0u;
 
         input.data = import_bytes;
         input.length = sizeof(import_bytes) - 1u;
@@ -405,21 +415,27 @@ int pros_driver_bundle_selftest(void) {
         input.metadata.reputation = PROS_FILE_REPUTATION_CLEAN;
         input.metadata.provenance_known = 1u;
 
-        if (pros_file_admission_evaluate(&input, &record) != 0 ||
-            pros_driver_bundle_admit_package(
+        if (pros_file_admission_evaluate(&input, &record) != 0)
+            return -91;
+        if (pros_driver_bundle_admit_package(
                 PROS_COMPAT_PACKAGE_INF, PROS_COMPAT_MODEL_WDM,
                 "offline-import.inf", &import_id, 1u, 0u,
                 PROS_DRIVER_BUNDLE_REMOVABLE, 2u, 1u, 0u,
                 import_bytes, sizeof(import_bytes) - 1u, &record,
-                &imported_id) != PROS_DRIVER_OK ||
-            pros_driver_compat_get_package(imported_id, &package) !=
-                PROS_DRIVER_OK ||
-            package.tx_state != PROS_COMPAT_TX_VERIFIED ||
-            package.trust != PROS_COMPAT_TRUST_VERIFIED ||
-            pros_driver_bundle_find(imported_id, &imported) !=
-                PROS_DRIVER_OK ||
-            !imported.content_sha256_valid)
-            return -9;
+                &imported_id) != PROS_DRIVER_OK)
+            return -92;
+        if (pros_driver_compat_get_package(imported_id, &package) !=
+                PROS_DRIVER_OK)
+            return -93;
+        if (package.tx_state != PROS_COMPAT_TX_VERIFIED)
+            return -94;
+        if (package.trust != PROS_COMPAT_TRUST_VERIFIED)
+            return -95;
+        if (pros_driver_bundle_find(imported_id, &imported) !=
+                PROS_DRIVER_OK)
+            return -96;
+        if (!imported.content_sha256_valid)
+            return -97;
 
         for (uint32_t i = 0u; i < PROS_FILE_SHA256_BYTES; ++i)
             if (imported.content_sha256[i] != package.content_sha256[i])
@@ -578,6 +594,7 @@ int pros_driver_bundle_selftest(void) {
                         selected_v4 != package_v3_id ||
                         score_v4 < 100)
                         return -16;
+                    expected_reclaimed_id = package_v4_id + 1u;
                 }
             }
         }
@@ -594,6 +611,30 @@ int pros_driver_bundle_selftest(void) {
                 return -12;
 
         /*
+         * Exercise the same rollback/unregister helper used by verification
+         * failure.  A downgraded in-flight package must be fully reclaimed.
+         */
+        {
+            uint32_t cleanup_id = 0u;
+            struct pros_compat_package cleanup_package;
+            if (pros_driver_compat_register_package(
+                    PROS_COMPAT_PACKAGE_INF, PROS_COMPAT_MODEL_WDM,
+                    "verify-cleanup.inf", &import_id, 1u, 0u,
+                    &cleanup_id) != PROS_DRIVER_OK)
+                return -261;
+            if (pros_driver_compat_begin(cleanup_id) != PROS_DRIVER_OK)
+                return -262;
+            if (pros_driver_compat_set_trust(
+                    cleanup_id, PROS_COMPAT_TRUST_UNKNOWN) != PROS_DRIVER_OK)
+                return -263;
+            if (rollback_and_unregister_package(cleanup_id) != PROS_DRIVER_OK)
+                return -264;
+            if (pros_driver_compat_get_package(cleanup_id, &cleanup_package) !=
+                    PROS_DRIVER_ENODEV)
+                return -265;
+        }
+
+        /*
          * A failed tail import must reclaim its registry slot so a later
          * offline import is not blocked by a permanently poisoned entry.
          */
@@ -603,7 +644,7 @@ int pros_driver_bundle_selftest(void) {
                     PROS_COMPAT_PACKAGE_INF, PROS_COMPAT_MODEL_WDM,
                     "offline-reclaim.inf", &import_id, 1u, 0u,
                     &reclaimed_id) != PROS_DRIVER_OK ||
-                reclaimed_id != imported_id ||
+                reclaimed_id != expected_reclaimed_id ||
                 pros_driver_compat_unregister_package(reclaimed_id) !=
                     PROS_DRIVER_OK)
                 return -13;
@@ -703,9 +744,22 @@ int pros_driver_bundle_selftest(void) {
                 PROS_DRIVER_OK)
             return -24;
 
-        (void)pros_driver_bundle_remove(parent_package);
-        (void)pros_driver_compat_unregister_package(child_package);
-        (void)pros_driver_compat_unregister_package(parent_package);
+        /*
+         * Both test locators must be removed before their package IDs can be
+         * reclaimed and reused by later self-tests.  In particular, leaving
+         * the child's locator behind aliases the next package allocated in
+         * the reclaimed tail slot.
+         */
+        if (pros_driver_bundle_remove(child_package) != PROS_DRIVER_OK)
+            return -281;
+        if (pros_driver_bundle_remove(parent_package) != PROS_DRIVER_OK)
+            return -282;
+        if (pros_driver_compat_unregister_package(child_package) !=
+                PROS_DRIVER_OK)
+            return -283;
+        if (pros_driver_compat_unregister_package(parent_package) !=
+                PROS_DRIVER_OK)
+            return -284;
     }
 
     /*
@@ -738,12 +792,14 @@ int pros_driver_bundle_selftest(void) {
         {
             struct pros_compat_package package;
             if (pros_driver_compat_get_package(package_id, &package)
-                    != PROS_DRIVER_OK ||
-                !package.content_sha256_valid ||
-                pros_driver_bundle_add(
+                    != PROS_DRIVER_OK)
+                return -98;
+            if (!package.content_sha256_valid)
+                return -99;
+            if (pros_driver_bundle_add(
                     package_id, PROS_DRIVER_BUNDLE_LOCAL, 1u, 0u, 0u,
                     package.content_sha256) != PROS_DRIVER_OK)
-                return -9;
+                return -100;
         }
 
         if (pros_driver_compat_hash_content(
@@ -759,6 +815,16 @@ int pros_driver_bundle_selftest(void) {
             pros_driver_bundle_select_best(
                 &id, &selected, &score) != PROS_DRIVER_ENODEV)
             return -22;
+
+        /*
+         * Rollback does not own the bundle index.  Remove its locator
+         * explicitly before reclaiming the compatibility package ID.
+         */
+        if (pros_driver_bundle_remove(package_id) != PROS_DRIVER_OK)
+            return -221;
+        if (pros_driver_compat_unregister_package(package_id) !=
+                PROS_DRIVER_OK)
+            return -222;
     }
 
     /*
@@ -775,14 +841,19 @@ int pros_driver_bundle_selftest(void) {
         if (pros_driver_compat_register_package(
                 PROS_COMPAT_PACKAGE_INF, PROS_COMPAT_MODEL_WDM,
                 "registry-only-retire.inf", &registry_only_hwid, 1u, 0u,
-                &registry_only_id) != PROS_DRIVER_OK ||
-            pros_driver_bundle_retire(registry_only_id) !=
-                PROS_DRIVER_ENODEV ||
-            pros_driver_compat_get_package(
-                registry_only_id, &registry_only_pkg) != PROS_DRIVER_OK ||
-            pros_driver_compat_unregister_package(registry_only_id) !=
+                &registry_only_id) != PROS_DRIVER_OK)
+            return -271;
+        {
+            int retire_rc = pros_driver_bundle_retire(registry_only_id);
+            if (retire_rc != PROS_DRIVER_ENODEV)
+                return -272;
+        }
+        if (pros_driver_compat_get_package(
+                registry_only_id, &registry_only_pkg) != PROS_DRIVER_OK)
+            return -273;
+        if (pros_driver_compat_unregister_package(registry_only_id) !=
                 PROS_DRIVER_OK)
-            return -26;
+            return -274;
     }
 
     return 0;
