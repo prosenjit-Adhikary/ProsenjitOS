@@ -436,9 +436,21 @@ C-01 through C-03 are DESIGN FINALIZED as contracts in this specification. Their
 
 ## 5. Filesystem, VFS and storage
 
-### 5.1 Architecture
+### 5.1 Architecture and ownership contract
 
-ProsenjitFS is the only native kernel-core filesystem. VFS provides common operations and authorization. FAT32/exFAT/NTFS/EXT4 are separate providers; provider implementation/execution model must be explicit. A kernel-compiled registry is not user-space isolation. Providers cannot bypass VFS permissions, file admission/quarantine or device broker.
+**Target:** VFS and ProsenjitFS execute as restartable user-space services/providers. ProsenjitFS is the native filesystem format/provider; it is not required to execute in kernel mode. The kernel remains the final authority for capabilities, address-space isolation, page pinning, block-device object access, DMA/IOMMU and interrupt enforcement.
+
+Ownership is separated as follows:
+
+- **Kernel:** memory/address-space and IPC primitives; capability and object enforcement; block-device capability validation; DMA/IOMMU/IRQ authority and safe reclamation. No general pathname namespace or filesystem policy engine is required in the kernel.
+- **Storage/Device Service:** partition discovery policy, block request queueing, device lifecycle and block-device client protocol, using kernel-issued capabilities.
+- **VFS Service:** mount namespaces, path resolution, vnode/file handles, guest-neutral filesystem operations, permission-policy orchestration and provider lifecycle.
+- **ProsenjitFS Service/Provider:** ProsenjitFS on-disk format, allocation, metadata, journal, recovery and native filesystem semantics.
+- **Compatibility providers:** FAT32/exFAT and future formats behind the same versioned provider contract. A linked provider registry is not process isolation.
+
+The current repository has kernel-resident VFS/ProsenjitFS foundations. This is transitional implementation state and must not be confused with target ownership. Preserve and test the existing implementation until Phase 1 process/capability foundations, Phase 2 object lifetime and Phase 3 IPC/service contracts are ready. Migrate in bounded stages; never create duplicate parallel VFS or filesystem authorities. A user-space service receives no raw kernel pointers, arbitrary physical addresses or unmediated DMA authority.
+
+Authorization is layered: VFS applies namespace and filesystem policy; the kernel independently validates the capability and enforces the underlying object, memory and device boundary. Neither layer substitutes for the other.
 
 ### 5.2 ProsenjitFS 1.0 release contract
 
@@ -548,14 +560,30 @@ Native driver registry, hardware-ID matching, lifecycle and device permission br
 
 1. **Native drivers:** audited ProsenjitOS drivers for high-value hardware families (storage controllers, USB host controllers/HID, display/framebuffer and common NICs).
 2. **Protocol/class drivers:** maximize coverage by implementing standard protocols once (USB HID, USB Mass Storage, AHCI, NVMe, standard framebuffer/display and standard network infrastructure) rather than writing a separate driver for every vendor.
-3. **Compatibility adapters:** inspect Windows driver packages and metadata, then use only an explicitly supported isolated adapter/runtime. A package or hardware-ID match never authorizes execution.
+3. **Compatibility adapters, in priority order:** first a declared, isolated **Windows UMDF 2 user-mode compatibility subset** for suitable device classes; later, narrowly scoped framework-specific WDM/KMDF research only after its separate Phase 10 gate. Linux driver compatibility is also a separate, explicitly scoped adapter path and never means loading arbitrary .ko code into the native kernel. A package or hardware-ID match never authorizes execution.
 4. **Safe generic fallback:** use a validated class/fallback driver or leave the device unbound with a clear diagnostic. Classify devices as boot-critical, important or optional; failure of optional hardware must not hang boot or installation.
+
+UMDF 2 is a compatibility target, not a claim that existing Windows UMDF binaries run today. Select an exact framework version and device class; specify host lifecycle, callbacks, queues, PnP/power, synchronization, object/reference semantics, request cancellation/completion, device interfaces, security and brokered resources. Reuse or binary compatibility requires separate ABI, licensing, provenance and test review. Never expose the native kernel or unrestricted device resources to the compatibility host.
 
 Deterministic selection order: exact native hardware match → native class/protocol match → exact admitted compatibility-package match → compatibility class adapter → safe generic fallback → unbound with diagnostic. Specificity precedes origin preference so a generic driver cannot steal a more exact match. Device inventory reports bus/location, hardware IDs, selected driver/origin/version, trust, capabilities, missing capabilities and selection/fallback reason.
 
 The installer/bootstrap environment must work offline and must not depend on the final desktop stack. Local media should contain the required native bootstrap drivers, generic class drivers, hardware-ID database, signed package metadata, compatibility adapter components and a bundle index. A vendor installer is never executed merely to obtain a driver.
 
-### 6.2 Offline driver-package inspection and trust boundary
+### 6.2 UMDF 2 compatibility boundary and acceptance gates
+
+UMDF 2 is the first Windows driver-framework compatibility candidate because it keeps the driver execution model in user mode. It is not a promise of universal UMDF binary compatibility. The initial target must name one exact UMDF 2 version and one device class, then define and test:
+
+- Framework/host startup, device enumeration, PnP and power callback ordering.
+- Driver object, device object, queue, request, completion and cancellation lifetimes.
+- Synchronization/callback execution context, timeout and re-entrancy rules.
+- Device interfaces, registry/configuration subset and per-device identity.
+- Capability-scoped MMIO, IRQ and DMA/buffer access through the device broker; no direct raw physical access.
+- Host crash, device reset, service-generation change, in-flight I/O drain and crash-loop quarantine.
+- Package signature/provenance, dependency trust, architecture/version checks and rollback.
+
+Unsupported WDF APIs, kernel-only callbacks, unsafe DMA paths or unmodelled PnP/power semantics are rejected deterministically. A UMDF package inspection result is not execution evidence. Exact supported framework version, device class and binary corpus must appear in the compatibility matrix.
+
+### 6.3 Offline driver-package inspection and trust boundary
 
 Accept local .exe, .zip, .cab and .inf as untrusted package containers for bounded inspection/extraction only. Determine actual format from content, not filename extension. Parse bounded INF manufacturer/model sections and hardware IDs without executing directives. Record package source, semantic version, SHA-256 identity, dependencies and signature/provenance evidence. SHA-256 is content identity, not publisher authenticity. Offline bundle entries are locators, not trust authorities; selection requires matching content identity and an admission-backed, verified active transaction with dependency trust. Deterministic candidate tie-breaks may use hardware-match score, semantic version, source precedence and package ID only after all trust gates pass.
 
@@ -563,7 +591,7 @@ Transactional package lifecycle is inspect → verify/admit → stage → bind t
 
 A four-layer strategy aims for maximum practical coverage and installation continuity, not literal 100% hardware compatibility. ReactOS may be studied as a public architectural reference; it is GPL-licensed and is not a runtime dependency or source-reuse permission. Direct code reuse requires explicit license approval.
 
-### 6.3 USB/xHCI runtime gates
+### 6.4 USB/xHCI runtime gates
 
 Every device resource has owner, type, range, grant/revoke and lifetime. DMA requires pinned pages, direction, device-specific map/unmap and IOMMU; without safe IOMMU use reviewed bounce buffers or deny. IRQ lifecycle includes register, mask, ack/EOI, deferred work, unregister and quiescence. MMIO/port I/O is brokered. Pending requests must cancel/drain before reset/unload. Driver crash requires capability revoke, outstanding I/O cleanup, DMA/IRQ quiescence, bounded restart and crash-loop quarantine.
 
@@ -577,7 +605,7 @@ Every device resource has owner, type, range, grant/revoke and lifetime. DMA req
 - Unregister block device and unmount only after VFS/storage users are quiescent. Reconnect uses fresh generation; stale completions rejected.
 - QEMU/mock tests do not replace physical controller hotplug/DMA stress.
 
-### 6.4 Current device/USB verification boundary
+### 6.5 Current device/USB verification boundary
 
 The existence of a native registry, hardware-ID matching, PCI enumeration, a device-grant table, xHCI bootstrap or USB MSC registration does not mean all device classes or foreign drivers are supported. QEMU/host self-tests are not physical hardware evidence. Do not claim runtime hotplug, surprise-removal safety, arbitrary DMA isolation, physical USB compatibility or SMP-safe device lifecycle until the relevant gates pass.
 
@@ -709,15 +737,32 @@ Monitoring is non-authoritative for boot/storage correctness and must never beco
 
 ## 14. Directory and subsystem ownership
 
-The repository code layout is authoritative for exact ownership; inspect the live tree before edits. Broad ownership:
+The repository code layout is authoritative for current source placement; inspect the live tree and build rules before edits. Target subsystem ownership is defined by ARCHITECTURE.md and the contracts below. Current code location does not override target ownership.
+
 - boot/: firmware entry, BIOS stages, boot protocol producers/adapters.
-- kernel/: privileged primitives, scheduler, memory, process/thread, syscall, object/capability, IPC, native VFS/ProsenjitFS, HAL/device authority and current kernel-resident foundations.
+- kernel/: privileged primitives, scheduler, memory, process/thread, syscall, object/capability, IPC, HAL/device authority and transitional kernel-resident VFS/ProsenjitFS foundations.
 - include/ and kernel/include/: shared ABI and kernel interfaces; version and ownership explicit.
-- user/: user-space services, runtimes, desktop and compatibility frontends.
+- user/: target VFS, ProsenjitFS and storage/device services; runtimes, desktop and compatibility frontends.
 - tests/: host unit, parser, fuzz, fault-injection and regression fixtures.
 - scripts/, Makefile, .github/workflows/: reproducible build/test integration.
-- docs/: three core design documents and dated logs/audit history.
-Do not infer directory role without checking current sources and build rules.
+- docs/: three core design documents, accepted architecture decisions and dated evidence/audit history.
+
+Do not move code solely to make directory names match the target. Service extraction requires versioned IPC ABI, process isolation, capability-scoped block access, usercopy/shared-buffer lifetime, crash recovery, restart-generation handling and regression coverage. Do not infer role from directory name alone.
+
+### 5.6 User-space VFS/ProsenjitFS migration contract
+
+Migration is gated, not a big-bang rewrite:
+
+1. Stabilize Phase 1 process, memory, capability, usercopy and device-trust foundations.
+2. Stabilize Phase 2 typed-object and handle lifetimes.
+3. Complete IPC endpoint/request/message contracts and service restart-generation behavior.
+4. Define versioned VFS client, provider and block-device service ABIs; prove permission and capability checks at both VFS and kernel boundaries.
+5. Port or wrap existing ProsenjitFS behavior without changing its on-disk format accidentally; preserve journal/recovery and corruption semantics.
+6. Run differential format/mount/read/write/rename/truncate/journal/recovery and permission tests against the existing implementation and fixtures.
+7. Inject VFS/provider/storage-service crash, timeout, cancellation, stale endpoint, partial commit and restart faults. Unknown commit outcome must remain explicit; do not replay non-idempotent writes without durable deduplication.
+8. Switch the default mount path only after the new service passes the full gate. Keep a tested rollback path; remove the old kernel implementation only after parity and recovery evidence.
+
+Stable test families must include service-crash recovery, stale service-generation rejection, capability denial, mount drain, open-handle lifetime, provider unregister, block-device revocation, journal replay and no-data-loss rollback. QEMU/software evidence does not prove physical-media durability or hardware DMA isolation.
 
 ## 15. Required test taxonomy
 
@@ -913,6 +958,8 @@ A future sleeping mutex defines:
 IPC-specific current source behavior has historically used local interrupt disabling to protect waiter publication on the single-CPU path. This is not a universal wait-queue protocol and is not SMP proof. Re-audit current source before relying on any historical interleaving description.
 
 ### VFS/provider lifetime
+
+These lifetime rules apply to the current in-kernel VFS/provider implementation and remain mandatory during extraction. The target user-space VFS/provider service must preserve equivalent or stronger admission, pinning, drain, generation and retry semantics across IPC and service restart; moving code to user space does not relax the lifetime contract.
 
 Mount lifecycle distinguishes ACTIVE, DRAINING and inactive states and tracks active operations. New operations are rejected after DRAINING begins. Deactivation must not drop the mount-owned root reference until active operations are zero and the root has no external references. File/directory handle operations need bounded per-handle admission gates; re-entry/contention returns a defined error rather than spinning through provider callbacks.
 
