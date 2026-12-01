@@ -1,6 +1,6 @@
 # ACPI MADT Discovery Foundation
 
-**Status:** bounded MADT table decoder implemented and host-test wired; firmware discovery and APIC activation are not implemented by this change.
+**Status:** bounded MADT decoder and RSDT/XSDT discovery implemented; Multiboot2 and native BIOS Boot Protocol v1 RSDP ingestion are wired. APIC activation and interrupt routing remain unimplemented.
 
 ## Scope delivered
 
@@ -78,9 +78,23 @@ checksum failures, missing end tag, and output preservation on failure.
 The parser is compiled and linked into the kernel and its test selects the
 kernel/ISO QEMU CI path.
 
-**Remaining integration boundary:** kernel entry does not yet call this
-extractor or pass the copied RSDP into `pros_acpi_find_madt()`. Native BIOS
-stage-2 still does not scan/copy an RSDP or reserve that copied range in its
-E820-derived handoff map. The firmware physical-reader callback is not yet
-wired to an approved mapped window. Therefore neither boot path is yet
-claiming operational ACPI discovery.
+**Native BIOS handoff integration (PR #686):** stage-2 scans the first 1 KiB
+of the EBDA and then the 0xE0000..0xFFFFF BIOS window on 16-byte boundaries.
+It accepts only revision-0 20-byte RSDPs or revision-2+ extended RSDPs whose
+length, legacy checksum, extended checksum, and reserved bytes validate.
+Before publishing the physical address and exact length in Boot Protocol v1,
+stage-2 proves that the complete RSDP range is contiguously covered by
+non-usable E820 descriptors. The kernel independently validates and copies
+the RSDP into kernel-owned storage before final paging; RSDT/XSDT and MADT
+discovery then use the bounded early identity reader.
+
+If no valid reserved RSDP is found, ACPI remains optional and the BIOS boot
+continues without ACPI topology. The handoff does not copy firmware tables in
+stage-2 and does not reserve or relocate them; it only publishes the original
+firmware-owned RSDP range after the E820 reservation proof.
+
+**Remaining integration boundary:** the UEFI loader does not yet exist, and
+the firmware physical-reader is limited to the current 0..1-GiB early identity
+window. Firmware ACPI tables above that window remain unsupported. LAPIC/
+IOAPIC mapping and initialization, vector allocation, EOI handling, PCI
+MSI/MSI-X programming, and xHCI interrupt delivery remain unimplemented.
