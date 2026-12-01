@@ -674,32 +674,49 @@ int pros_acpi_osl_selftest(void)
 
     if (pros_acpi_get_boot_rsdp(&physical, &length) != PROS_ACPI_BOOT_OK)
         return 1; /* No firmware RSDP: optional ACPI path is not active. */
+    if (AcpiOsInitialize() != AE_OK) return -1;
     if (AcpiOsGetRootPointer() != (ACPI_PHYSICAL_ADDRESS)physical)
         return -1;
 
     void *root = AcpiOsMapMemory((ACPI_PHYSICAL_ADDRESS)physical,
                                  (ACPI_SIZE)length);
     if (!root || !AcpiOsReadable(root, (ACPI_SIZE)length) ||
+        AcpiOsWritable(root, (ACPI_SIZE)length) ||
         memcmp(root, "RSD PTR ", 8u) != 0)
         return -2;
+    {
+        ACPI_PHYSICAL_ADDRESS mapped_physical = 0u;
+        if (AcpiOsGetPhysicalAddress(root, &mapped_physical) != AE_OK ||
+            mapped_physical != (ACPI_PHYSICAL_ADDRESS)physical)
+            return -3;
+    }
     AcpiOsUnmapMemory(root, (ACPI_SIZE)length);
 
     zeroed = AcpiOsAllocateZeroed(32u);
-    if (!zeroed) return -3;
+    if (!zeroed) return -4;
     for (size_t i = 0u; i < 32u; ++i) {
         if (((uint8_t *)zeroed)[i] != 0u) {
             AcpiOsFree(zeroed);
-            return -4;
+            return -5;
         }
     }
     AcpiOsFree(zeroed);
 
     first_timer = AcpiOsGetTimer();
     second_timer = AcpiOsGetTimer();
-    if (second_timer < first_timer) return -5;
+    if (second_timer < first_timer) return -6;
     if (AcpiOsReadPort(0u, &port_value, 8u) != AE_SUPPORT ||
         AcpiOsWriteMemory(0u, 0u, 8u) != AE_SUPPORT ||
         AcpiOsExecute(OSL_GPE_HANDLER, NULL, NULL) != AE_SUPPORT)
-        return -6;
+        return -7;
+    {
+        ACPI_PCI_ID pci_id = {0};
+        UINT64 pci_value = 0u;
+        pci_id.Segment = 1u;
+        if (AcpiOsReadPciConfiguration(&pci_id, 0u, &pci_value, 32u)
+            != AE_SUPPORT)
+            return -8;
+    }
+    if (AcpiOsTerminate() != AE_OK) return -9;
     return 0;
 }
