@@ -441,6 +441,17 @@ int main(void)
         CHECK(pros_boot_v1_validate_rsdp(0, 36u) != 0);
     }
 
+    /* Public interval policy reuses the already-validated v1 memory map. */
+    make_valid();
+    CHECK(pros_boot_v1_parse(block, sizeof(block), 0x200000u, &view) == 0);
+    CHECK(pros_boot_v1_mmap_range_reserved(view.mmap, view.header->mmap_count, 0x200000u, 0x1000u));
+    CHECK(pros_boot_v1_mmap_range_reserved(view.mmap, view.header->mmap_count, 0x200800u, 0x800u));
+    CHECK(!pros_boot_v1_mmap_range_reserved(view.mmap, view.header->mmap_count, 0x1ff000u, 0x2000u));
+    CHECK(!pros_boot_v1_mmap_range_reserved(view.mmap, view.header->mmap_count, 0x200000u, 0x2001u));
+    CHECK(!pros_boot_v1_mmap_range_reserved(view.mmap, view.header->mmap_count, UINT64_MAX - 3u, 8u));
+    CHECK(!pros_boot_v1_mmap_range_reserved(view.mmap, view.header->mmap_count, 0x200000u, 0u));
+    CHECK(!pros_boot_v1_mmap_range_reserved(0, 2u, 0x200000u, 0x1000u));
+
     puts("Boot Protocol v1 structural parser tests passed.");
     return 0;
 }

@@ -2205,3 +2205,19 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - CI now requires both Multiboot2/ISO and native BIOS QEMU logs to report successful RSDP validation and MADT discovery. This is intended to turn firmware handoff into an end-to-end regression gate rather than relying only on host parser tests.
 - Exact-head Build/Boot and Security Architecture results are pending. Until those checks pass, native BIOS ACPI discovery is implemented but not verified.
 - Remaining limitations: no UEFI loader, no ACPI mapping above the current 1-GiB early identity window, no LAPIC/IOAPIC activation, no interrupt vector/EOI path, no MSI/MSI-X, and no xHCI interrupt delivery.
+
+### 2026-12-01 — ACPICA source pin aligned with ACPI discovery foundation
+
+- Added the ACPICA upstream submodule at pinned commit `dee9a9e3c7979750d377995e6d58ffcc30c0d55d` to the native BIOS/Multiboot2 ACPI discovery line (PR #686), and enabled recursive checkout in Build CI.
+- Reused PR #686's existing EBDA/BIOS RSDP scan, reserved-E820 validation, kernel-owned RSDP copy and bounded RSDT/XSDT/MADT discovery. No duplicate scanner or MADT decoder was introduced.
+- Added the OSL readiness audit and corrected integration documentation to distinguish existing table discovery from ACPICA runtime support.
+- ACPICA is still source-only: no ACPICA source compilation, OSL, namespace initialization, AML execution, SCI, APIC/IOAPIC, or power-management support is claimed.
+- Exact-head Build/Boot and Security Architecture CI are required for the resulting source head before any integration milestone is considered validated.
+
+
+### 2026-12-01 — kernel-owned ACPI RSDP physical accessor
+
+- Exposed the validated kernel-owned RSDP copy as a bounded physical address for a future ACPICA `AcpiOsGetRootPointer()` adapter; output values are cleared on error and the copy is re-checksummed before publication.
+- Aligned the 4096-byte RSDP buffer to one page so the maximum accepted RSDP fits within one contiguous physical page; the accessor translates it only after paging initialization and rejects unmapped, unaligned, or out-of-window results.
+- Added a boot-time contract check and exact required CI log markers for both Multiboot2/ISO and native BIOS QEMU.
+- This is only the root-pointer handoff contract; ACPICA remains uncompiled and no OSL, AML, SCI, APIC, or power-management behavior is claimed.

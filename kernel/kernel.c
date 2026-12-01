@@ -80,8 +80,10 @@ static struct pros_storage_volume xhci_storage_volumes[PROS_STORAGE_MAX_VOLUMES]
 static struct pros_vfs_mount xhci_storage_mounts[PROS_STORAGE_MAX_VOLUMES];
 
 #define BOOT_ACPI_EARLY_PHYS_LIMIT (1ULL << 30)
+/* Keep the validated firmware RSDP in one page-aligned kernel-owned page.
+ * ACPICA's OSL consumes its physical address, not the original firmware pointer. */
 static uint8_t boot_acpi_rsdp[PROS_ACPI_MB2_MAX_RSDP_SIZE]
-    __attribute__((aligned(16)));
+    __attribute__((aligned(4096)));
 static size_t boot_acpi_rsdp_size;
 static struct pros_acpi_root_result boot_acpi_topology;
 
@@ -223,6 +225,35 @@ static void acpi_capture_boot_rsdp(uint32_t boot_magic, uint32_t boot_info,
         serial_hex64(length);
         serial_write("\n");
     }
+}
+
+
+/*
+ * Publish the kernel-owned RSDP copy as a physical address for a future
+ * ACPICA AcpiOsGetRootPointer() adapter. Call only after paging_init().
+ * The page-aligned, one-page buffer guarantees the complete bounded RSDP
+ * occupies one contiguous physical page.
+ */
+int pros_acpi_get_boot_rsdp(uint64_t *physical_address, size_t *length)
+{
+    uint64_t physical;
+    if (!physical_address || !length)
+        return PROS_ACPI_BOOT_EINVAL;
+    *physical_address = 0u;
+    *length = 0u;
+    if (boot_acpi_rsdp_size == 0u)
+        return PROS_ACPI_BOOT_ENOTFOUND;
+    if (boot_acpi_rsdp_size > sizeof(boot_acpi_rsdp) ||
+        pros_boot_v1_validate_rsdp(boot_acpi_rsdp, boot_acpi_rsdp_size) != 0)
+        return PROS_ACPI_BOOT_ESTATE;
+    physical = paging_translate((uint64_t)(uintptr_t)boot_acpi_rsdp);
+    if (physical == 0u || (physical & 0xFFFu) != 0u ||
+        physical >= BOOT_ACPI_EARLY_PHYS_LIMIT ||
+        boot_acpi_rsdp_size > BOOT_ACPI_EARLY_PHYS_LIMIT - physical)
+        return PROS_ACPI_BOOT_ESTATE;
+    *physical_address = physical;
+    *length = boot_acpi_rsdp_size;
+    return PROS_ACPI_BOOT_OK;
 }
 
 static void acpi_discover_boot_topology(void)
@@ -706,6 +737,33 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: paging deep invariant self-test passed\n");
+    {
+        uint64_t rsdp_physical = UINT64_MAX;
+        size_t rsdp_length = (size_t)-1;
+        int rsdp_rc = pros_acpi_get_boot_rsdp(&rsdp_physical, &rsdp_length);
+        if (rsdp_rc == PROS_ACPI_BOOT_OK) {
+            if (rsdp_physical == 0u || (rsdp_physical & 0xFFFu) != 0u ||
+                rsdp_physical != paging_translate((uint64_t)(uintptr_t)boot_acpi_rsdp) ||
+                rsdp_length < 20u ||
+                rsdp_length > PROS_ACPI_MB2_MAX_RSDP_SIZE) {
+                serial_write("ProsenjitOS: ERROR kernel-owned ACPI RSDP accessor contract failed\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+            serial_write("ProsenjitOS: kernel-owned ACPI RSDP physical accessor passed; bytes=");
+            serial_hex64(rsdp_length);
+            serial_write("\n");
+        } else if (rsdp_rc == PROS_ACPI_BOOT_ENOTFOUND) {
+            if (rsdp_physical != 0u || rsdp_length != 0u) {
+                serial_write("ProsenjitOS: ERROR absent ACPI RSDP accessor did not clear outputs\\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+        } else {
+            serial_write("ProsenjitOS: ERROR kernel-owned ACPI RSDP accessor failed rc=");
+            serial_hex64((uint64_t)(int64_t)rsdp_rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
 
     if (heap_init() != 0) {
         serial_write("ProsenjitOS: ERROR kernel heap initialization failed\n");

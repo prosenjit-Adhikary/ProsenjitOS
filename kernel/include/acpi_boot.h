@@ -20,4 +20,12 @@ int pros_acpi_rsdp_from_multiboot2(const void *info, size_t available_bytes,
                                    void *out, size_t out_capacity,
                                    size_t *out_size);
 
+#define PROS_ACPI_BOOT_OK 0
+#define PROS_ACPI_BOOT_EINVAL -1
+#define PROS_ACPI_BOOT_ENOTFOUND -2
+#define PROS_ACPI_BOOT_ESTATE -3
+
+/* Kernel-only accessor; call after paging_init(). Outputs are cleared on error. */
+int pros_acpi_get_boot_rsdp(uint64_t *physical_address, size_t *length);
+
 #endif

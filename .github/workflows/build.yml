@@ -65,6 +65,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           fetch-depth: 0
+          submodules: recursive
       - name: Verify pull-request merge checkout matches the tested head
         if: github.event_name == 'pull_request'
         env:
@@ -354,6 +355,7 @@ jobs:
 
           require_log "ProsenjitOS: Multiboot2 ACPI RSDP copied and validated"
           require_log "ProsenjitOS: ACPI MADT discovered; physical address="
+          require_log "ProsenjitOS: kernel-owned ACPI RSDP physical accessor passed"
           require_log "ProsenjitOS: x86-64 long mode active"
           require_log "ProsenjitOS: TSS RSP0 setter validation passed"
           require_log "ProsenjitOS: TSS RSP0 follows cooperative scheduler switches passed"
@@ -473,6 +475,7 @@ jobs:
           }
 
           require_native_log "ProsenjitOS: ProsenjitOS Boot Protocol v1 validated"
+          require_native_log "ProsenjitOS: kernel-owned ACPI RSDP physical accessor passed"
           require_native_log "ProsenjitOS: native Boot Protocol ACPI RSDP copied and validated"
           require_native_log "ProsenjitOS: ACPI MADT discovered; physical address="
           require_native_log "ProsenjitOS: ATA PIO real-disk block path self-test passed"

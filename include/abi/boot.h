@@ -101,6 +101,12 @@ int pros_boot_v1_parse_with_limit(const void *allocation, size_t available_bytes
                                   uint64_t expected_phys, uint64_t physical_limit,
                                   struct pros_boot_v1_view *out);
 
+/* True only when the complete non-empty physical interval is covered by
+ * contiguous non-usable entries in a previously validated v1 memory map. */
+int pros_boot_v1_mmap_range_reserved(
+    const struct pros_boot_v1_mmap_entry *entries, uint32_t count,
+    uint64_t base, uint64_t length);
+
 /* Decode the boot CPU's effective MAXPHYADDR from captured CPUID values.
  * If leaf 0x80000008 is unavailable, require PAE and use the 36-bit
  * architectural fallback. Outputs are written only on success. */
