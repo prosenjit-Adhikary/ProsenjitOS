@@ -1,253 +1,298 @@
-# ProsenjitOS Architecture
-
-ProsenjitOS is an independent 64-bit x86-64 operating system. Its architecture may take conceptual inspiration from Windows/NT and Unix-like systems, but all ProsenjitOS kernel and system interfaces will be independently implemented.
-
-## Core goals
-- 64-bit x86-64 first.
-- GUI and CUI/CLI as first-class interfaces.
-- Strong application isolation.
-- Explicit permission-based access to files, devices, processes, IPC, and network resources.
-- Windows application compatibility without copying Windows source code.
-- Linux application compatibility through native Linux-compatible interfaces where practical.
-- AI integration through APIs and optional remote/local services rather than requiring a large AI model inside the base OS.
+# ProsenjitOS — Unified Architecture
+
+**Authority:** This file defines the complete target architecture and component ownership.  
+**Implementation order:** [MASTER-PLAN.md](MASTER-PLAN.md).  
+**Normative contracts and tests:** [TECHNICAL-SPECIFICATION.md](TECHNICAL-SPECIFICATION.md).  
+**Status:** Target architecture, not a claim that every layer is implemented.
+
+---
+
+## 1. Architectural vision
+
+ProsenjitOS is one native operating system, one kernel authority, one security model, one desktop/session and one hardware foundation. It has three distinct application execution paths:
+
+- Native ELF applications using the ProsenjitOS ABI.
+- Linux ELF applications using a Linux/POSIX compatibility runtime.
+- Windows PE32/PE32+ applications using a ProsenjitOS-owned Win32/NT user-mode runtime.
+
+The paths remain semantically separate until they call ProsenjitOS-owned services and kernel primitives. There is no Windows/Linux kernel, no mandatory second OS installation, no full VM as the normal application path, and no Wine runtime dependency. Wine, ReactOS, DXVK, vkd3d-proton and other open projects may be studied as references only; reuse requires separate license, provenance, security and maintenance review.
+
+The design is microkernel-oriented and incremental. The current kernel must not be described as a completed microkernel merely because the target diagram uses that name. Kernel-resident functionality moves to isolated user-space services only after its ABI, ownership, capability boundary, process lifecycle, failure recovery and tests are proven. ProsenjitOS maintains its own product identity: original name, logos, icons, artwork, sounds, themes and package branding; familiar usability patterns do not authorize copying another vendor's protected visual identity.
+
+## 2. Whole-system topology
+
+    APPLICATIONS — UNTRUSTED CLIENTS
+      Native ELF / ProsenjitOS ABI
+      Linux ELF / POSIX ABI
+      Windows PE32/PE32+ / Win32 + NT ABI
+                    |
+                    v
+    SEPARATE LOADERS AND GUEST-SEMANTIC RUNTIMES
+      Native ELF loader and native libraries
+      Linux ELF startup + Linux syscall/API adapter
+      PE loader + DLL/API-set resolver + Win32/NT runtime
+      Virtual Windows Registry Engine
+                    |
+                    v
+    SHARED NATIVE USER-SPACE SERVICES AND BROKERS
+      Service manager + watchdog
+      Process/thread coordination adapters
+      Typed objects + guest HANDLE/FD adapters
+      VFS + ProsenjitFS + filesystem providers
+      IPC endpoints + shared-memory coordination
+      Identity/security/policy/file admission/quarantine
+      Graphics/display/window/input/clipboard
+      Audio/multimedia and networking
+      Package/dependency/application manager
+      Device manager + device/resource broker
+      Health/diagnostics/crash evidence/recovery
+                    |
+                    v
+    PROSENJITOS KERNEL — SINGLE AUTHORITY
+      CPU/interrupt/exception entry + privilege transitions
+      Scheduler + minimal process/thread primitives
+      PMM/VMM/page tables/address-space protection
+      Syscall dispatch + validated user memory access
+      Capabilities + typed-object enforcement
+      Validated IPC + shared-page mapping/revocation
+      Interrupt/DMA/IOMMU/device authority
+                    |
+                    v
+    DEVICE-SPECIFIC EXECUTION PATHS
+      Native ProsenjitOS drivers (preferred)
+      Isolated user-mode driver hosts
+      Restricted foreign-driver research host
+                    |
+                    v
+    HAL / BUS / CONTROLLER INTERFACES
+      Native storage/network/display/audio/USB providers
+                    |
+                    v
+    CPU / RAM / DISKS / GPU / NIC / USB / PERIPHERALS
+
+This is conceptual, not a fixed call chain. Ordinary application requests do not pass through foreign-driver compatibility. Only device requests may traverse the device broker and a selected driver path.
+
+## 3. Ownership and trust boundaries
+
+### 3.1 Applications and executable runtimes
+
+All applications are untrusted clients. They receive only explicit handles, capabilities, namespaces, permissions and resource budgets.
+
+- **Native path:** Native ELF loader, native libraries, native ABI and native service APIs.
+- **Linux path:** Linux ELF startup, guest register/stack/TLS/auxv setup, Linux syscall-number/argument adapter, Linux FD/errno/signal/process semantics.
+- **Windows path:** PE32/PE32+ image loader, DLL/API-set resolver, Windows process startup, Win32/NT API contracts, HANDLE/NTSTATUS/LastError/SEH semantics and virtual Registry view.
+
+Executable parsing, image mapping, process launch, API behavior and application compatibility are separate milestones. A valid executable header does not imply a runnable process. A success-returning API stub is not compatibility.
+
+### 3.2 Shared native user-space services
+
+The target user-space services are:
+- Service manager and watchdog.
+- Process/thread coordination adapters; kernel retains minimal execution authority.
+- Typed object and guest HANDLE/FD adapters.
+- VFS namespace and filesystem-provider services.
+- IPC endpoint and shared-memory coordination.
+- Identity, security policy, file admission and quarantine.
+- Graphics/display/window/input/clipboard.
+- Audio and multimedia.
+- Networking and per-application network policy.
+- Package, dependency, install/update/uninstall and application manager.
+- Device manager and device/resource broker.
+- Health, diagnostics, crash evidence and safe recovery.
 
-## Security architecture
+Each service has a versioned protocol, explicit owner and capability policy, startup/readiness, resource limits, request deadlines, shutdown and teardown semantics, health state, bounded restart policy and crash-loop quarantine. A service restart is not proof that an in-flight operation succeeded.
 
-Security is a kernel-level design requirement, not an application added later.
+IPC endpoint identity is bound to Boot Epoch, endpoint ID/generation, owner and service generation, with the authenticated client process identity and capability. Request identity is bound to that endpoint/client/service generation; responses must match the complete original request identity. Every message is untrusted input: version, structure, sizes, offsets, nested bounds, rights and buffer ownership are validated before use. Endpoint invalidation closes new admission before draining old requests; a restarted service receives a new generation and new endpoint binding. Full normative lifecycle, duplicate/replay, OUTCOME_UNKNOWN, safe-copy, shared-buffer and TOCTOU contracts live only in `TECHNICAL-SPECIFICATION.md` §4.4.1–§4.4.3.
 
-### Application isolation
-Every application gets an independent security identity and isolated execution environment. By default, one application must not be able to read or modify another application's private files, inspect another application's memory, control another application's processes, access private IPC endpoints, or access privileged hardware without authorization.
+### 3.3 Kernel authority
 
-Access must be mediated by the kernel security manager and explicit capabilities/permissions.
+The privileged kernel remains the single source of truth for:
+- CPU and interrupt/exception entry, privilege transitions and context switching.
+- PMM, VMM, page tables, address-space primitives, mapping permissions and reclamation.
+- Scheduler and minimal process/thread execution primitives.
+- Syscall dispatch and validated/fault-recoverable user memory access.
+- Capability and typed-object enforcement.
+- Validated IPC and shared-memory mapping/revocation authority.
+- Minimal device discovery, interrupt, DMA/IOMMU and hardware authority required by HAL.
 
-### Capability and permission model
-Files, processes, devices, sockets, IPC endpoints, and privileged operations will be represented by protected kernel objects/handles. Applications receive only the handles or capabilities they are authorized to use.
+PMM owns physical-page allocation/reservation/reference/lifetime; VMM owns virtual mappings, permissions, address-space isolation, replacement and teardown. These are separate contracts.
 
-A future permission broker can ask the user for sensitive operations such as reading Documents, microphone access, camera access, or network access. The default policy follows least privilege.
+### 3.4 Driver/device branch
 
-### Sandbox
-Normal desktop applications should run inside a sandbox with separate filesystem views where appropriate, restricted system calls, restricted device access, restricted process visibility, restricted IPC, policy-controlled network access, and resource limits.
+Driver path priority:
+1. Native ProsenjitOS driver framework.
+2. Isolated user-mode device services/drivers for suitable device classes.
+3. Restricted framework-specific Windows/Linux driver compatibility research only after all prerequisites.
 
-Flatpak demonstrates a useful real-world model: applications can be isolated from host files, processes, devices, network, and selected IPC/syscalls by default. ProsenjitOS will implement its own security architecture rather than copying Flatpak internals.
+Foreign .sys and .ko binaries are never ordinary native kernel modules. No driver host receives unrestricted physical memory, raw kernel pointers, arbitrary MMIO/port access or unmediated DMA. Device broker owns identity, resource grants, IOMMU/bounce buffers, IRQ, reset, cancellation and quiescence. If safe teardown cannot be proven, quarantine the device and retain DMA-visible allocations.
 
-### Malware resistance
-ProsenjitOS will use multiple defensive layers:
-1. Secure/verified boot support.
-2. Signed application/package metadata.
-3. Package integrity verification.
-4. Per-application identities.
-5. Sandboxing and least privilege.
-6. Kernel-enforced memory/process isolation.
-7. Controlled driver loading.
-8. Security event logging.
-9. Optional reputation/anti-malware services.
-10. Automatic security updates.
-11. Recovery mode.
+Hardware coverage uses four layers: (1) native ProsenjitOS drivers; (2) standard protocol/class drivers such as USB HID/MSC, AHCI, NVMe and standard network/display paths; (3) narrowly scoped, isolated compatibility adapters; and (4) safe generic fallback or an explicitly unbound device. Selection prefers exact native match, native class match, exact admitted compatibility package, compatibility class adapter, safe fallback, then unbound diagnostic. Installer/bootstrap media must work offline and must never execute vendor installers just to obtain drivers. The goal is broad practical coverage and installation continuity, not a false promise of universal hardware support. Package inspection and hardware-ID matching are not driver execution or trust approval.
 
-No operating system can guarantee that all malware will be stopped. The design goal is to prevent unauthorized actions and contain compromise when prevention fails.
+## 4. Native platform and filesystem architecture
 
-## GUI and CUI
-Both interfaces are first-class OS components.
+### 4.1 Target ownership
 
-### CUI
-- Interactive shell
-- Scripting
-- Pipes and redirection
-- Process management
-- Filesystem administration
-- Networking tools
-- Package management
-- Security and permission administration
-- Diagnostics and recovery commands
+The target architecture is a restartable user-space filesystem stack, consistent with the microkernel service model:
 
-### GUI
-- Window manager/compositor
-- Desktop shell
-- File manager
-- Terminal emulator
-- Settings/security center
-- Application launcher
-- Notification system
-- Permission prompts
-- Task/process manager
+- **Kernel:** owns physical memory and virtual mappings, capability enforcement, block-device object authority, DMA/IOMMU and interrupt enforcement, and the minimal syscall/IPC/shared-memory primitives. It does not own pathname policy or the general VFS namespace.
+- **Storage/Device Service:** owns device discovery policy, partition enumeration, block request scheduling and device lifecycle through kernel-granted block-device capabilities. Hardware drivers remain subject to the device broker and kernel/IOMMU enforcement.
+- **VFS Service:** owns mount namespaces, path resolution, vnode/file-handle namespace, permission-policy orchestration, mount/provider lifecycle and guest-neutral filesystem operations.
+- **ProsenjitFS Service/Provider:** owns the native ProsenjitFS format, allocation, journaling, metadata, recovery and native filesystem semantics behind the VFS provider protocol.
+- **Compatibility providers:** FAT32/exFAT and future NTFS/EXT4 providers run behind the same bounded provider contract. A provider registry or linked library is not, by itself, process isolation.
 
-The GUI must never bypass kernel security. GUI and CUI use the same protected services.
+ProsenjitFS remains the native filesystem format and first-class provider; “native” describes its format and integration, not a requirement that its implementation execute in ring 0. No user-space filesystem service receives raw kernel pointers, unrestricted physical addresses or direct unmediated DMA authority.
 
-## Application compatibility
+### 4.2 Transitional implementation boundary
 
-ProsenjitOS is the only operating-system authority. Native applications and supported guest-ABI applications use separate user-space runtime paths and share native services only through explicit, security-checked adapters.
+The repository currently contains kernel-resident VFS/ProsenjitFS foundations. This is an implementation-stage fact, not the final ownership target. Preserve the working implementation while Phase 1 kernel/process/capability foundations and Phase 2 object lifetimes are stabilized. Move VFS and ProsenjitFS behind versioned user-space service/provider interfaces only under the Phase 3 migration gate in MASTER-PLAN.md and the normative contracts in TECHNICAL-SPECIFICATION.md. Do not create a second parallel VFS or filesystem implementation during migration.
 
-### Native applications
-Native applications use the ProsenjitOS ABI, native ELF execution path, native libraries and SDK.
+### 4.3 Target storage flow
 
-### Linux applications
-Linux ELF applications use a separate Linux/POSIX startup and syscall/API compatibility runtime. Linux guest syscall numbers are never dispatched as native syscall IDs. Linux FD, errno, signal, namespace and process semantics remain guest-specific adapters.
+    Application / guest runtime
+              |
+       VFS client ABI / IPC
+              |
+       VFS Service (user space)
+              |
+       +------+-------------------------------+
+       |                                      |
+    ProsenjitFS                         Provider boundary
+    Service/Provider                    FAT32 / exFAT / future NTFS, EXT4
+       |                                      |
+       +------------------+-------------------+
+                          |
+              Storage/Device Service
+                          |
+             Kernel block-device capabilities
+                          |
+           Kernel DMA / IOMMU / IRQ enforcement
+                          |
+            AHCI / NVMe / USB MSC / VirtIO
+                          |
+                       Hardware
 
-### Windows applications
-Windows PE32/PE32+ applications use a ProsenjitOS-owned user-space PE loader, DLL/API-set resolver and Win32/NT compatibility runtime. Each Windows API is either mapped to a proven-equivalent native operation, implemented by a native user-space service, implemented as a composite compatibility operation, or reported as deterministically unsupported. Windows HANDLE, NTSTATUS, Win32 LastError, UTF-16 paths, registry, SEH, asynchronous I/O and security semantics must not be silently collapsed into POSIX/native equivalents.
+VFS authorization and kernel-enforced capabilities are complementary: VFS applies namespace and filesystem policy; the kernel remains the final authority for object access, memory, device resources and DMA. Filesystem providers must not bypass file admission, quarantine or device permissions. Unsupported or malformed media must not be guessed, mounted or modified. Physical USB removable-media support is distinct from synthetic/QEMU provider tests.
 
-Wine may be studied as an architectural and behavioral reference. **ProsenjitOS must not depend on or embed the Wine runtime.** Any third-party source reuse requires a separate license, provenance, security and architecture review. Windows kernel drivers are a separate, later compatibility problem; a Windows `.sys` file is never loaded as an ordinary native kernel module.
+### Native ProsenjitFS release intent
 
-### Single-OS execution topology
+- **1.0:** native format/mount, bounded allocation/inodes, directory/file operations, VFS integration, journal/recovery, corruption/error tests and enforced permissions.
+- **1.1:** mandatory authenticated encryption only after reviewed threat model, vetted AEAD, entropy/key provisioning, nonce uniqueness, key lifecycle and journal/recovery integration.
+- **Later versions:** individually gated xattrs, ACLs, extent allocation, CoW/refcounts, snapshots, reflinks, sparse files, compression, quotas, parallel I/O, TRIM, resize, pooling and verified self-healing. These are not 1.0 claims or automatic commitments.
 
-The complete layered diagram, native/Linux/Windows execution flows, device-only driver branch, security boundaries, and subsystem ownership are documented in [UNIFIED-OS-ARCHITECTURE.md](UNIFIED-OS-ARCHITECTURE.md). The key rule is that all three application paths use separate ABI/runtime adapters and converge on ProsenjitOS-owned native services and one kernel authority; ordinary application requests do not pass through foreign-driver compatibility.
+Checksums detect corruption; they do not reconstruct data. Automatic repair requires an independently verified redundant copy. Never guess or zero user data as a repair strategy.
 
-This is the target architecture, not a claim that all runtimes or user-space services are implemented. The authoritative dependency sequence and acceptance gates are in [COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md](COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md).
-## Package and application system
-Planned concepts:
-- Native `.proapp` packages.
-- Linux package/container integration.
-- Windows `.exe`/`.msi` compatibility installation through managed compatibility prefixes.
-- Signed package metadata.
-- Dependency management.
-- Per-application sandbox profiles.
-- Rollback/uninstall.
-- User-visible application permissions.
+## 5. Compatibility execution architecture
 
-The installer must never automatically grant broad privileges merely because an installer requests them.
+### 5.1 Native
 
-## AI architecture
+Native ELF → native loader/linker → Native ABI → native services/syscalls → kernel-enforced resources.
 
-AI should be available without forcing every ProsenjitOS computer to contain a large local model.
+No Linux/Windows translation on this path.
 
-### AI API layer
-Application -> ProsenjitOS AI API -> Policy/Permission Broker -> Local AI or Remote AI Provider
+### 5.2 Linux/POSIX
 
-Possible providers include a remote cloud API, a local lightweight model, a user-managed AI server on the LAN, or future hardware-accelerated local models.
+Linux ELF → Linux startup adapter → Linux syscall/API translator → Linux semantic adapters → native services/kernel primitives.
 
-Applications should not receive unrestricted API keys or credentials. The OS AI service should mediate authentication, permissions, quotas, privacy policy, and network access.
+Maintain Linux FD/file-description semantics, errno, signals, futex, clone/process, epoll/poll, mmap, sockets, paths and memory ordering as explicitly supported. Never treat guest syscall IDs as native syscall IDs.
 
-#
-## Natural-language system administration
+### 5.3 Windows
 
-A core planned workflow is:
+PE32/PE32+ → PE image loader → DLL/API-set resolver → Win32/NT runtime → Windows semantic adapters → native services/kernel primitives.
 
-> User: "Install Chrome."
+Maintain Windows HANDLE types/access masks, NTSTATUS/LastError, UTF-16 paths, Registry hives/views, PEB/TEB, TLS, SEH/unwind, asynchronous I/O and Windows-visible object lifetimes as supported. Registry is a distinct virtual service, not merely a folder.
 
-The AI service should translate the request into a structured action plan rather than executing arbitrary generated commands directly. The plan can include package lookup, dependency resolution, download verification, installation, configuration, and reporting.
+API behavior is classified as:
+- Direct native mapping only when semantics are demonstrably equivalent.
+- Native user-space service operation.
+- Composite compatibility implementation.
+- Deterministically unsupported.
 
-Before execution:
-1. Identify the requesting user/session.
-2. Check the policy for each requested action.
-3. Separate actions allowed at the current privilege level from protected actions.
-4. If elevation is required, show the requested privilege and intended operation and require authorization.
-5. Execute only approved, policy-compliant actions.
-6. Record relevant actions and elevation events for audit/troubleshooting.
+System DLL names resolve to ProsenjitOS-owned compatibility modules/API-set contracts. Third-party/app-private DLLs require provenance, architecture, version, sandboxed search path and explicit support tier. No global host DLL replacement or search-order hijacking.
 
-The AI service must never silently convert a Limited User session into a Super User session.
+### 5.4 CPU architecture and binary translation
 
-### User privilege model
+Same-ISA binaries with supported CPU features use the normal execution path; DBT is not required for x86-64 Windows/Linux binaries on an x86-64 host. Cross-ISA execution is an optional future backend with explicit guest CPU state, flags/SIMD, atomics/memory ordering, exception mapping, syscall routing, W^X-safe JIT, code-cache invalidation, feature gating, isolation and differential tests. ELF/PE parsing does not imply cross-ISA execution.
 
-The planned model includes at least:
+## 6. Graphics, audio, input, networking and desktop
 
-- **Limited User:** ordinary account with restricted access to protected system resources.
-- **Super User:** explicitly authorized account/session with permission to perform protected administrative operations.
+There is one ProsenjitOS desktop/session. Native window/display services own windows and presentation. Guest APIs are frontends.
 
-The distinction is enforced by the OS security architecture, not by the AI model. AI may request an authorization/elevation flow, but it cannot grant itself privileges.
+- **Graphics:** native backend boundary; Vulkan, OpenGL and Direct3D are separate API contracts. Optional Direct3D-to-Vulkan translation must report exact feature/API/GPU/backend combinations. Shader compilation/cache, GPU resource lifetime, fences, command validation, presentation, memory budgets, device loss/reset and software fallback are explicit.
+- **Audio:** guest adapters over native audio service; endpoint/format negotiation, clock, buffers, latency, callbacks/events, hotplug and permissions.
+- **Input:** HID, keyboard layout, pointer, focus, clipboard and game-controller semantics.
+- **Media:** exact codecs/containers/profiles, licensing/provenance, sandboxing and hardware acceleration. Extension-based detection is not sufficient.
+- **Networking:** native services with per-application capability policy and separate guest socket semantics.
+- **Desktop:** adopt supported mature display/window components incrementally; do not create a parallel Windows shell or unnecessary new windowing system.
 
-### AI safety and privacy boundaries
+Fallback is explicit and observable. Software rendering is not equivalent to hardware acceleration; degraded capability must be reported.
 
-- AI-generated actions are data, not authority.
-- Privilege is granted only by the OS policy/security layer.
-- Sensitive data must not be sent to remote AI providers without an applicable policy/authorization decision.
-- Provider credentials are isolated from applications.
-- Actions and elevation events should be auditable.
-- The system should support dry-run/planning mode before sensitive operations.
+## 7. Package and application lifecycle
 
-## Privacy
-AI requests should clearly indicate whether data is processed locally, sent to a remote provider, stored, or shared with an application. Sensitive OS data must never be silently uploaded because an application invokes the AI API.
+One launcher/application manager handles native and supported guest applications. It owns bounded package detection, provenance/signatures/hashes, architecture/version, dependencies, per-app profiles, private libraries, permissions, install/update/uninstall transactions, journaling and rollback. EXE/MSI custom actions are untrusted code; no implicit elevation. Installation parsing does not imply installer execution compatibility.
 
-## Hardware/resource strategy
-The base OS should remain lightweight. GUI, compatibility layers, containers, and AI services will be modular so a low-resource machine can run a minimal CUI installation while stronger machines can enable the full desktop stack.
+## 8. Security, autonomous defense and recovery
 
-## High-level architecture
+Security is least privilege, isolation, explicit authority and safe recovery—not a promise of being impossible to compromise.
 
-See [UNIFIED-OS-ARCHITECTURE.md](UNIFIED-OS-ARCHITECTURE.md) for the maintained Mermaid diagram and the detailed explanation of each layer. That guide deliberately separates the Native/Linux/Windows execution paths from the device-only driver path and distinguishes user-space service adapters from kernel primitives.
+Application identity includes process/app/package identity, user, trust state, capabilities, sandbox profile, resource limits and audit context. Kernel enforcement remains authoritative.
 
-Complex compatibility behavior and non-critical services belong in isolated user space wherever practical. The microkernel retains authority over privilege transitions, address spaces, capabilities, validated IPC, interrupts and device/DMA permissions.
+Autonomous security pipeline:
+1. Collect bounded process/file/memory/network/persistence telemetry and process-causality context.
+2. Apply deterministic rules and policy.
+3. Use AI analysis as an advisory/classification input when available.
+4. Ask policy engine to allow, monitor, restrict, quarantine, block, isolate or revoke selected capabilities.
+5. Kernel validates the principal, target and action and enforces the result.
+6. Preserve privacy-safe evidence; recover only through verified filesystem/system recovery paths.
 
-## Design principles
-1. Security boundaries must be enforced by the kernel, not trusted to applications.
-2. Default permissions should be minimal.
-3. GUI and CUI must use the same security model.
-4. Compatibility layers must be isolated from the kernel.
-5. Hardware-specific code stays behind HAL/driver interfaces.
-6. Security features should fail closed where practical.
-7. Performance-sensitive paths should avoid unnecessary full-system emulation.
-8. Never copy proprietary Microsoft implementation code.
-9. AI integration must be API-based and permission-aware.
-10. Keep optional components modular so the base OS remains lightweight.
+Unknown is not automatically safe or malicious. Low-risk unknown activity may be monitored; suspicious activity is restricted/quarantined; high-confidence critical activity can be contained without waiting for human approval. AI has no arbitrary kernel execution, memory-write, capability-grant or security-disable authority. If AI is unavailable, deterministic controls continue. False-positive control uses multiple signals, ancestry, behavior over time and resource sensitivity.
 
-## Shared user/kernel ABI
+Recovery sequence is Detect → Verify → Repair → Verify → Rollback. Destructive repair is disabled by default. A checksum is not a source of replacement data; repair needs verified redundancy. Recovery must not overwrite the only known-good copy.
 
-User-space and kernel-space interfaces are separated from private kernel headers.
+## 9. Health, diagnostics and observability
 
-- `include/abi/` contains ABI-visible definitions that may be consumed by both sides.
-- Syscall numbers and ABI-visible constants are defined centrally rather than duplicated in assembly and C.
-- Private kernel implementation headers remain under `kernel/include/`.
-- Once a published ABI value is used by user programs, changing it requires an explicit compatibility/versioning decision.
+Health state is UNKNOWN, HEALTHY, DEGRADED, CRITICAL or FAILED; missing telemetry is UNKNOWN, never HEALTHY. Monitor CPU/scheduler, memory, storage, filesystem, kernel faults, devices, thermal/power and network only where real counters exist. Use counters, bounded snapshots and event-driven fault notifications. Telemetry must be bounded, rate-limited, privacy-safe and non-blocking in panic/interrupt contexts. Dropped events are counted. Persistent crash writes happen only in safe context; fatal exception paths must not enter VFS/block I/O.
 
-The first syscall ABI currently uses `int 0x80` as a deliberately simple bootstrap mechanism. The syscall entry saves general-purpose registers, dispatches through C, restores the register state, and returns with `iretq`. This is an initial kernel boundary, not yet the final high-performance syscall mechanism.
+## 10. Non-negotiable architecture rules
 
-## Current implementation status
+1. One OS/kernel authority.
+2. Native/Linux/Windows ABIs remain separate.
+3. Complex compatibility and services stay in user space where practical.
+4. Kernel capabilities and security enforce every resource boundary.
+5. No untrusted compatibility code or AI receives kernel authority.
+6. Native drivers first; foreign drivers isolated and brokered.
+7. No raw kernel pointers or physical addresses passed as user pointers.
+8. No silent success stubs, unsupported API success or hidden fallback.
+9. No service restart before revoking authority and quiescing resources.
+10. No implementation claim without exact source/test evidence.
+11. No big-bang microkernel rewrite; migrate service by service.
+12. Third-party code requires license, provenance, security, portability and maintenance review.
 
-This file describes the target architecture; it is not the authoritative source-status ledger. For current source-backed implementation facts, missing functionality, lifecycle risks and verification limits, read [FOUNDATION-AUDIT.md](FOUNDATION-AUDIT.md) and [NATIVE-SPAWN-CONTRACT.md](NATIVE-SPAWN-CONTRACT.md). The compatibility implementation state is owned by the matrix and exact evidence required in [COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md](COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md).
+## 11. Relationship to the implementation plan and accepted decisions
 
-The 2026-11-14 source audit records that the repository has substantial native kernel primitives, but general transactional native spawn/exec and scheduler-created initial CPL3 process launch remain incomplete. Linux/POSIX runtime, Windows PE execution and Win32/NT user-space runtime, guest HANDLE/FD adapters, guest VFS namespaces, shared-memory objects, guest signals/SEH and isolated user-space driver hosts are not implemented. The kernel must not be described as a completed microkernel. A bootable image, parser, scaffolding, documentation or isolated test marker does not establish application compatibility or production readiness.
+The accepted target decisions and their rationale are indexed in [docs/decisions/](decisions/README.md); ADR-0001 records the user-space VFS/ProsenjitFS target and UMDF-first driver compatibility priority. These records explain why the canonical architecture is shaped as it is; the three core documents remain authoritative for current requirements and sequencing.
 
-Always re-fetch current source and exact-head CI before updating these statements.
-## Initial target
-The first target was a bootable x86-64 kernel that reaches a C kernel entry point and writes a diagnostic message. Security, application isolation, GUI/CUI, compatibility, and AI services will be built as explicit subsystems rather than bolted on at the end.
+This architecture does not authorize work by itself. The phase order and stop/go gates are exclusively in [MASTER-PLAN.md](MASTER-PLAN.md). Exact ABI, on-disk, lifecycle, error and test contracts are in [TECHNICAL-SPECIFICATION.md](TECHNICAL-SPECIFICATION.md). Current implementation status is always determined from current source, open PRs and exact-head workflows—not from this target diagram or an old status paragraph.
 
 
-## Object and handle foundation
+## 12. General AI service and natural-language administration
 
-Kernel resources are represented as typed objects. Processes own a handle table containing opaque numeric handles, object references, and an explicit rights mask. Kernel code can validate both the expected object type and required rights before exposing a resource through a syscall.
+The OS AI API is a user-space service boundary, not a kernel subsystem. Applications and system tools call a policy-controlled API that may route to a local model, a user-managed LAN service or a remote provider. Provider choice, network access, credentials, quotas, data minimization and retention are controlled by OS policy. Applications never receive unrestricted provider credentials.
 
-The current implementation is deliberately small: it establishes ownership, reference counting, handle allocation/close, and the Limited/Super security-level fields needed by the process model. It does not yet claim complete capability security; syscall integration and policy enforcement remain future work.
+Natural-language administration is converted into a structured, inspectable action plan. AI-generated text or commands are data, not authority. Before execution, the OS identifies the user/session, classifies each action, checks capabilities and policy, and obtains explicit authorization for protected operations. A dry-run/preview is available for sensitive changes. Limited users cannot be silently elevated to administrative authority by an AI model.
 
+AI availability is optional. Deterministic security, boot, permissions and recovery controls continue without AI. The AI service cannot execute arbitrary kernel code, alter kernel memory, grant capabilities, disable mandatory security, or directly mutate filesystem recovery state. The policy engine and kernel remain the enforcement authority.
 
-## Intent-aware kernel authorization
 
-ProsenjitOS now defines an experimental kernel authorization pipeline:
+## 13. Platform support and release profiles
 
-    Process
-       |
-    Intent
-       |
-    Capability check
-       |
-    Policy evaluation
-       |
-    Kernel decision
-       |
-    Reason Ledger
-       |
-    Execute / Deny / Quarantine
+ProsenjitOS is x86-64-first. Firmware producers, CPU/memory features, ACPI behavior and device drivers are independently versioned compatibility dimensions; a successful BIOS/QEMU boot is not evidence of UEFI, physical-device or suspend/resume support.
 
-An intent is a structured description of an operation: operation class, target object type, handle, requested rights, and creation tick. Intent is not authority; the capability/handle remains the authority boundary.
+Maintain three explicit platform profiles:
 
-The kernel authorization path validates the process and intent, then checks the requested rights against the process capability table and capability policy. A successful decision is ALLOW. Missing ordinary capability authority produces DENY. A sensitive unauthorized administrative request can produce QUARANTINE; quarantine is an attenuation/containment state and does not grant privilege.
+- **Minimum profile:** the smallest documented x86-64 CPU feature set, memory floor, firmware path and storage/display/input devices that the release guarantees. Exact CPU flags and minimum RAM/storage values must be selected from tested implementation evidence, not guessed.
+- **Reference profile:** named and revision-pinned systems used for continuous integration and release qualification, including at least one BIOS/legacy path and one UEFI/GPT path when both are advertised.
+- **Extended profile:** additional CPU, RAM, NVMe/SATA, USB, Ethernet/Wi-Fi, Bluetooth, GPU, audio and power-management combinations admitted only after their own driver/provider tests.
 
-Every decision is recorded in a bounded 128-entry Reason Ledger containing process/thread identity, intent ID, operation, object type, handle, requested rights, decision, reason code, and timer tick. The ledger is a diagnostic/security provenance mechanism, not a source of authority.
+The normative device-ID and evidence matrix belongs in TECHNICAL-SPECIFICATION.md §6.6. Each row records vendor/device/subsystem/revision IDs, firmware/ACPI version, driver/provider version, feature coverage, test level, known limitations and evidence. Unknown hardware remains unclaimed/unsupported; class-name recognition alone is not support.
 
-The quarantine state blocks a process from remaining READY/RUNNING and can be explicitly cleared by a trusted kernel policy path. No intent can elevate a Limited process into a Super process.
-
-The current implementation is intentionally deterministic and small. It is a security foundation rather than a complete sandbox, filesystem ACL system, device broker, or user-facing permission prompt.
-
-
-## Interrupt-frame scheduler ABI
-
-The timer IRQ now has an explicit kernel interrupt-frame contract. IRQ0 saves all general-purpose registers, records the synthetic vector/error fields used by the common layout, and passes a stable frame pointer to the C scheduler. The scheduler records the interrupted frame against the current thread and can synthesize a first-run CPL0 interrupt-return frame for a thread that has not previously been interrupted.
-
-The assembly return path can select the scheduler-returned frame, send the PIC EOI, restore the saved registers, and finish through iretq. The scheduler now also filters runnable threads whose owning process is already zombie/dead. The kernel-thread preemption path has now been exercised under QEMU with IRQ0 enabled for a bounded test window; both dedicated kernel test threads must make forward progress before boot continues. User-mode frame switching, address-space switching during preemption, nested-interrupt policy, scheduler locking, and SMP-safe scheduling remain future steps.
-
-
-## Syscall intent authorization
-
-Handle duplication is now routed through the same intent-aware security pipeline used by kernel self-tests. The syscall validates the source handle and resolves its object type before constructing a DUPLICATE intent. The security manager then checks the requested rights against the handle capability and process policy, records the decision in the Reason Ledger, and only then permits the existing duplication primitive to execute. This keeps the syscall as a policy enforcement boundary rather than allowing the syscall dispatcher to bypass the security model.
-
-
-## IPC
-
-The kernel now has a bounded IPC channel object (`PROS_OBJECT_IPC`) with eight 64-byte message slots. Existing capability handles authorize READ, WRITE, DUPLICATE, and TRANSFER access to the channel. CPL3 capability-mediated send/receive syscalls, complete user-range validation, blocking receive with scheduler handoff/wakeup, endpoint transfer, queue/waiter locking, and fault-recoverable user-copy are implemented and covered by kernel/QEMU regression markers. User-space channel creation and lifecycle ownership remain future work.
+The release sequence is: boot producer and memory contract → kernel/device authority → storage/input/display/network baseline → power lifecycle → optional AI/cloud adapters. Optional AI and cloud services must never be prerequisites for boot, local login, local files or baseline security. Secure Boot is not claimed until the complete signing, key-management, revocation, update and recovery chain is validated.
