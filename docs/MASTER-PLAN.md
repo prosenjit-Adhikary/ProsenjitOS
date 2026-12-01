@@ -69,7 +69,7 @@ At every work session:
 4. Identify the earliest unmet dependency gate—not the easiest task or newest feature.
 5. Produce a source-backed gap table: source/symbol, current behavior, missing behavior, security/lifetime risk, tests, exact commit and workflow evidence.
 6. Work on one coherent dependent milestone/PR. Independent research/specification may proceed in parallel only if it does not assume an unfinished interface.
-7. Run relevant exact-head checks and inspect logs. Update core documents only for durable design changes and append factual evidence to DEBUG_LOG.md.
+7. Run relevant exact-head checks and inspect logs. Update core documents only for durable design changes and append dated factual evidence to docs/debug/daily/YYYY/MM/YYYY-MM-DD.md; create an incident record only for a significant unresolved defect.
 8. Never claim completion because a design exists, a parser accepts one sample, a PR is open/approved, or an older commit had green CI.
 
 **Dependency rule:** A later phase cannot begin implementation until prerequisite exit gates pass. A failed gate stops dependent work. Fix it first; do not work around it with stubs, duplicate subsystems or security bypasses.
@@ -110,12 +110,14 @@ Order:
 
 **Goal:** stable typed objects before guest runtimes depend on them.
 
-- Typed native object references with generation/stale-reference protection, reference-counted lifetime and access checks.
+- Typed native object references with generation/stale-reference protection, stable acquire/release semantics, reference-counted lifetime, exactly-once type-specific finalization and access checks.
+- Stable handle lookup-acquire pins the object for the full operation; close/duplicate/transfer and final release have explicit synchronization and retry-safe teardown semantics.
 - Separate per-process Windows HANDLE table and Linux FD/file-description table; never alias guest values to native pointers or each other.
 - Define duplicate/close/inherit/close-on-exec/wait/cancel, object-type checks, access masks, exhaustion and process teardown.
-- Define synchronization objects and wait semantics only for named runtime targets.
+- Preserve VFS mount/vnode/provider ownership; a file-operation busy gate is not an object-storage reference. IPC waiters and pending operations hold explicit lifetime references.
+- Define synchronization objects and wait semantics only for named runtime targets; do not claim SMP safety until object/table locking and atomic reference semantics are tested.
 
-**Exit gate:** lifecycle, stale ID, type confusion, rights escalation, cross-process, exhaustion, duplicate-close and teardown tests; native process regression remains green.
+**Exit gate:** lifecycle, stable lookup-acquire versus close, stale ID, type confusion, rights escalation, cross-process, refcount overflow/underflow, finalizer exactly once, exhaustion, duplicate-close, waiter cancellation, VFS lifetime and teardown tests; native process regression remains green.
 
 ### Phase 3 — Native VFS namespaces, IPC and shared-memory adapters
 
@@ -147,7 +149,8 @@ Order:
 **Goal:** safely load declared Windows executable formats before broad API work.
 
 - User-space PE32/PE32+ parser/loader with machine/bitness/feature validation, DOS/PE headers, sections, relocations, imports, exports, TLS, exception/unwind metadata and strict bounds.
-- Deterministic sandboxed DLL search; API-set contracts; forwarded/delay imports; app-private dependencies; module reference lifetime.
+- Versioned Windows Compatibility Symbol Registry keyed by guest module/API-set identity, architecture/context, name/ordinal, function/data kind and ABI/semantic contract.
+- Bounded offline import/export inventory and coverage report; deterministic sandboxed DLL search; API-set contracts; forwarded/delay imports; dynamic lookup; app-private dependencies; module reference lifetime and partial-load rollback.
 - Windows startup state and process-image rollback.
 - Do not confuse kernel-side PE inspection or NT driver metadata with a runnable user-space PE loader.
 
@@ -251,7 +254,7 @@ Every implementation PR must:
 - Add success, malformed, boundary, permission-denial, resource-exhaustion, timeout/cancel, rollback and teardown tests as applicable.
 - Build on exact candidate SHA and run relevant exact-head workflows.
 - Inspect workflow job logs; skipped, queued, cancelled-before-steps or offline-runner results are not passes.
-- Project Build/Boot and Security checks run on the configured self-hosted Linux x64 runner only. If it is offline, leave checks queued/not run and report that limitation; do not silently fall back to GitHub-hosted runners.
+- Use the runner-selection policy defined in the workflow: prefer the configured self-hosted Linux x64 runner when confirmed online; otherwise use the configured GitHub-hosted fallback. Record the actual runner and never report queued, skipped, cancelled-before-steps or unavailable-runner checks as PASS.
 - Record QEMU evidence where applicable and physical hardware evidence separately.
 - Update the three core documents only for durable design changes; update dated logs for implementation evidence.
 - Do not merge until review, branch protection and required exact-head checks are satisfied.
@@ -270,6 +273,16 @@ This is a handoff snapshot based on a live GitHub PR metadata recheck on 2026-12
 - **PR #665**: Open, Draft, reported mergeable; one-commit BLOCK-enforcement fallback reported rebased onto #642 with Build/Boot and Security success on its exact head. Recheck its latest head and workflow logs before integration.
 - **Driver trust:** an earlier self-test failure was reported as rc = 0xFFFFFFFFFFFFFBAC, with a suspected mismatch between a bundle-selection comment and the actual dependency-trust enforcement path. This audit did not re-run that self-test or prove the suspected defect remains. Locate the exact current source/test/PR and resolve it before dependent driver/runtime work; do not incorrectly attribute this issue to PR #642 without source evidence.
 - **Filesystem:** retain existing ProsenjitFS, FAT32/exFAT and USB foundations. Do not recreate them. Physical USB hotplug/quiescence, physical-media validation and physical power-loss durability remain separate from QEMU/provider verification.
+
+
+### Documentation consolidation — PR #669 (2026-12-01)
+
+- PR #669 is the active three-document consolidation branch, based on current `main` commit `495291ecf1f2eda34d507e1c8ed09af641e9bb86`; audited head at this checkpoint: `3882b65cd00fbc19f86b4424c393daba3963d1ca`, 80 commits ahead and 0 behind.
+- The three authoritative documents are `docs/MASTER-PLAN.md`, `docs/ARCHITECTURE.md` and `docs/TECHNICAL-SPECIFICATION.md`. The README is an entry point; AGENTS.md is contributor policy; dated evidence is stored under `docs/debug/`; the four existing implementation/audit logs remain historical archives.
+- The semantic audit additionally identified durable material from open documentation PRs #649 (Windows symbol-resolution plan), #654 (native object-lifecycle audit) and #650 (mandatory per-PR progress records). Their requirements are being migrated into the Technical Specification and AGENTS.md rather than preserving competing plans/audits. These source PRs remain open until explicitly reconciled; do not merge duplicate standalone documents.
+- PR #657 is an auxiliary desktop application candidate catalogue, not a competing architecture or implementation roadmap. Keep candidates clearly marked untested and do not start app integration ahead of Phase 1.
+- Exact-head Build/Boot run `46558211163` is pending and Security run `46558211101` is queued for the audited head. Neither is a pass. No kernel/runtime/driver/filesystem source change or runtime test is part of the consolidation.
+- The consolidation branch must preserve the existing runner-selection policy from main. Documentation consolidation must not silently make Build/Boot or Security permanently self-hosted-only; runner policy is independent of document ownership.
 
 **Immediate policy:** Phase 1 remains the active priority. Refresh PR diffs, source, reviewers and exact-head workflow job logs before acting. Do not begin Linux/Windows application-runtime implementation or broader service migration until Phase 1 and device-trust prerequisites pass. Do not bypass branch protection or use old-head workflow results as current evidence.
 
