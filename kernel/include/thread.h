@@ -69,6 +69,7 @@ struct pros_thread {
     /* Stable per-thread backing for a saved CPL3 IRET frame. */
     struct pros_interrupt_frame user_interrupt_frame_storage;
     uint32_t interrupt_frame_kind;
+    /* IPC waiter link or in-flight receive-reservation ownership link. */
     void *wait_channel;
     uint64_t blocked_syscall;
     struct pros_thread *next;
