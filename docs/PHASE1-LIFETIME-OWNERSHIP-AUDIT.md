@@ -26,24 +26,12 @@ The latest workflow runs associated with the exact inspected heads of #642, #666
 
 ## Findings
 
-### F1 — IPC waiter does not visibly pin channel-object lifetime (high)
+### F1 — IPC waiter does not independently pin channel-object lifetime (medium / API ownership contract)
 
 Evidence:
 - `kernel/ipc.c: ipc_channel_wait()` calls `thread_block(channel)` and appends the thread pointer to `channel->waiters[]`; it does not call `object_retain(&channel->object)`.
 - `ipc_channel_cancel_waiter()` removes the waiter entry but does not itself release a channel reference. The normal receive detach path clears `thread->wait_channel`, also without an object release.
-- `kernel/object.c: object_release_impl()` changes the object type to `PROS_OBJECT_NONE` when its reference count reaches zero.
-
-Risk:
-A final handle/object release can invalidate the channel header while a waiter is still linked unless another owner guarantees the channel remains alive. The waiter list currently authenticates thread identity and back-pointers, but that is not the same as holding a lifetime reference to the channel.
-
-Required contract:
-Either each linked waiter owns a channel reference, released exactly once on every detach/cancel/wake-completion path, or channel destruction must be explicitly blocked until all waiters and receive reservations are gone. Define who owns the initial reference and who performs final destruction.
-
-Required regressions:
-- Close the final handle while one or more receivers are blocked.
-- Cancel/terminate a waiter and verify reference count and waiter list return to baseline.
-- Exercise wake -> retry -> detach, cancellation, failed receive, and process termination for exactly-once release.
-- Verify a channel cannot be reinitialized/reused while a stale waiter or reservation exists.
+undefined
 
 ### F2 — Driver and device registries retain caller-owned descriptor pointers (high)
 
@@ -112,7 +100,7 @@ Required regressions:
 - Driver dependency checks and refusal to unregister a driver while a registered device remains bound.
 - Service dependency ordering, reverse-order rollback, active-state tracking, and explicit single-owner/non-reentrant documentation.
 
-These are useful controls, but they do not close the independent ownership gaps above.
+These are useful controls, but they do not close the independent ownership gaps above. In particular, the process/thread teardown path already removes waiter links before a thread is marked DEAD; F1 is about the channel owner's lifetime, not an unhandled thread-descriptor teardown path.
 
 ## Next implementation order
 
