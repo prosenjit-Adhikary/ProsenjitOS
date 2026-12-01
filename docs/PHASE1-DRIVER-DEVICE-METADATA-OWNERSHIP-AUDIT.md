@@ -4,49 +4,37 @@
 
 This audit covers the public registration descriptors in `kernel/include/driver.h`, the registry implementation in `kernel/driver.c`, and the device broker's use of registry lookups. It does not change filesystem/VFS code.
 
-## Confirmed current ownership model
+## Verified implementation status at PR #685
 
-### Driver descriptors (F2-A)
+### Driver descriptors (F2-A) — metadata copy implemented
 
-`pros_driver_register()` stores the caller's `const struct pros_driver *` directly in a registry slot. It does not copy the descriptor or nested metadata. The following are therefore borrowed:
+PR #680 copies the registered driver descriptor, name/version strings, hardware-ID array, dependency strings, and callback table into registry-owned slots. The caller's descriptor address is retained only as an opaque unregister token and is not dereferenced after successful registration.
 
-- `name` and `version` strings;
-- `ids` array and its elements;
-- `ops` table and callback code;
-- dependency strings referenced by `dependencies[]`.
+The callback function pointers still refer to externally owned executable code. The module/code owner must keep that code resident while the driver is registered and while any bound device or failed-probe rollback can invoke it. No module pin/unload manager is implemented.
 
-The registry reads these objects after registration during name lookup, dependency traversal, match selection, probe, and remove. A caller that frees, mutates, or unloads any of them before successful unregister can cause stale reads or callback execution through invalid code.
+### Device descriptors (F2-B) — descriptor and name copy implemented
 
-The existing registration checks validate string termination and array counts, but validation does not transfer ownership or pin storage. Duplicate-name and dependency-unregister guards also rely on the borrowed strings remaining valid.
+PR #685 copies each `pros_driver_device` and its optional bounded name into registry-owned slot storage. The caller's descriptor is used only as registration input; the assigned device ID is written back, but registry state changes and driver callbacks operate on the registry-owned copy. Mutating the caller's descriptor or name after registration therefore cannot alter the registered identity or hardware ID.
 
-### Device descriptors (F2-B)
+Opaque context remains externally owned:
+- `bus_data` is bus-owned and must outlive registration and all driver callbacks that use it.
+- `driver_data` is owned by the currently bound driver; the registry clears the pointer during unbind but does not free the object.
+- The registry does not deep-copy arbitrary pointed-to contexts.
 
-`pros_device_register()` stores the caller's mutable `struct pros_driver_device *` directly. The registry assigns/updates `id`, `state`, `driver`, and `driver_data`, and reads the descriptor later during bind, unbind, lookup, broker checks, and unregister.
+The PCI bridge path uses a temporary static descriptor as registration input, then releases that descriptor slot after the registry copy succeeds or fails. The published device retains the separately owned PCI inventory context through `bus_data`.
 
-- The descriptor object and `name` storage are borrowed.
-- `bus_data` is opaque bus-owned context; the registry does not free it.
-- `driver_data` is opaque bound-driver-owned context; it is cleared by unbind but not freed by the registry.
-- The caller must not mutate registry-managed fields while the device is registered.
-- The descriptor and its referenced name/context must outlive successful unregister and any in-flight operation.
+### Lookup lifetime (F2-C) — pinned API implemented; legacy API remains
 
-The PCI bridge path uses a static internal descriptor array, but that special static storage does not make the public registration API safe for temporary/dynamically allocated descriptors.
+PR #678 added `pros_device_get_ref()` / `pros_device_put()` and makes unregister and unbind reject outstanding device references. The device broker and display consumers on this branch use balanced pins. The legacy `pros_device_get()` remains available as an explicitly unpinned compatibility lookup; callers must not retain its pointer across unregister-capable operations.
 
-### Lookup lifetime (F2-C)
+## Remaining implementation work
 
-`pros_device_get()` returns a raw pointer with no reference acquisition. A caller can retain it while another path unregisters the device and invalidates the pointer. The device broker currently performs short synchronous reads through this API; that usage does not establish a general safe lifetime contract for future asynchronous consumers.
-
-## Interim contract added to the public header
-
-The header now explicitly documents the current borrowed-lifetime requirements for driver and device descriptors, nested metadata, opaque context, and callback code. This is documentation of current behavior, not a claim that dynamic unload or concurrent teardown is safe.
-
-## Required implementation work (not closed by this audit)
-
-1. Choose a driver metadata ownership model: deep-copy bounded strings and ID arrays into registry-owned storage, while separately pinning the callback table/code and opaque driver context/module.
-2. Choose a device descriptor model: registry-owned internal descriptor or caller-owned stable object with an explicit registration token; define ownership of name and bus context.
-3. Add `pros_device_get_ref()` / `pros_device_put()` (or equivalent handle API), track references in each slot, and reject unregister while references remain.
-4. Migrate every raw lookup consumer, including the device broker, to balanced acquire/release paths.
-5. Define driver-context teardown ordering so remove callbacks finish before module/code/context release.
-6. Add negative tests for descriptor mutation, temporary strings/arrays, unregister with outstanding references, and callback/module lifetime.
+1. Add an explicit driver-module/code ownership contract that can pin executable callback code until unregister and all bound-device callbacks, including `probe_abort` and `remove`, have completed.
+2. Define and enforce ownership/pinning for opaque `bus_data` and `driver_data` contexts. Descriptor copying does not make those pointed-to objects safe to release early.
+3. Migrate or remove remaining legacy `pros_device_get()` consumers; retain it only where a strictly synchronous, non-retaining use is proven.
+4. Audit driver unregister and device unbind ordering against callback/module lifetime and any future asynchronous callback work.
+5. Preserve the current single-CPU assumptions explicitly; this series does not claim SMP-safe registry locking or atomic reference management.
+6. Add targeted tests for context-owner teardown and module unload once a real module lifecycle API exists. Do not invent a fake module pin abstraction before the loader/runtime has a concrete ownership contract.
 
 ## Safety boundary
 

@@ -19,7 +19,9 @@ struct driver_slot {
 };
 
 struct device_slot {
+    struct pros_driver_device descriptor;
     struct pros_driver_device *device;
+    char name[PROS_DRIVER_STRING_MAX + 1u];
     uint32_t references;
     uint8_t used;
 };
@@ -189,6 +191,10 @@ int pros_driver_manager_init(void)
     }
     for (uint32_t i = 0u; i < PROS_DEVICE_MAX; ++i) {
         devices[i].device = 0;
+        devices[i].descriptor.name = 0;
+        devices[i].descriptor.driver = 0;
+        devices[i].descriptor.driver_data = 0;
+        devices[i].descriptor.bus_data = 0;
         devices[i].references = 0u;
         devices[i].used = 0u;
     }
@@ -314,6 +320,13 @@ int pros_device_register(struct pros_driver_device *device)
                                  PROS_DRIVER_HEALTH_DEVICE_REGISTER_FAILURE, PROS_DRIVER_EINVAL);
         return PROS_DRIVER_EINVAL;
     }
+    if (device->name && !driver_string_valid(device->name)) {
+        (void)pros_health_record(PROS_HEALTH_ERROR, PROS_HEALTH_DRIVER,
+                                 device->id,
+                                 PROS_DRIVER_HEALTH_DEVICE_REGISTER_FAILURE,
+                                 PROS_DRIVER_EINVAL);
+        return PROS_DRIVER_EINVAL;
+    }
     if (device->id != 0u && device_id_used(device->id)) {
         (void)pros_health_record(PROS_HEALTH_WARN, PROS_HEALTH_DRIVER, device->id,
                                  PROS_DRIVER_HEALTH_DEVICE_REGISTER_FAILURE, PROS_DRIVER_EBUSY);
@@ -337,12 +350,19 @@ int pros_device_register(struct pros_driver_device *device)
                 if (next_device_id != UINT32_MAX)
                     ++next_device_id;
             }
-            device->state = PROS_DEVICE_DISCOVERED;
-            device->driver = 0;
-            device->driver_data = 0;
-            devices[i].device = device;
+            if (device->name &&
+                !driver_string_copy(devices[i].name, device->name))
+                return PROS_DRIVER_EINVAL;
+            devices[i].descriptor = *device;
+            devices[i].descriptor.state = PROS_DEVICE_DISCOVERED;
+            devices[i].descriptor.driver = 0;
+            devices[i].descriptor.driver_data = 0;
+            devices[i].descriptor.name = device->name ? devices[i].name : 0;
+            devices[i].device = &devices[i].descriptor;
             devices[i].references = 0u;
             devices[i].used = 1u;
+            /* Preserve the API's assigned-ID output without retaining the caller. */
+            device->id = devices[i].descriptor.id;
             return PROS_DRIVER_OK;
         }
     }
@@ -415,6 +435,7 @@ int pros_driver_register_pci_device(uint8_t bus, uint8_t slot, uint8_t function,
 
     int rc = pros_device_register(device);
     if (rc != PROS_DRIVER_OK) {
+        device->state = PROS_DEVICE_REMOVED;
         (void)pros_health_record(PROS_HEALTH_ERROR, PROS_HEALTH_DRIVER,
                                  device->id, PROS_DRIVER_HEALTH_DEVICE_REGISTER_FAILURE,
                                  (uint64_t)(uint32_t)(-rc));
@@ -429,6 +450,8 @@ int pros_driver_register_pci_device(uint8_t bus, uint8_t slot, uint8_t function,
                                          PROS_HEALTH_NETWORK_DEVICE_DISCOVERED,
                                          ((uint64_t)vendor_id << 16) | device_id);
 
+    /* The registry owns its copy; release this temporary bridge descriptor slot. */
+    device->state = PROS_DEVICE_REMOVED;
     return PROS_DRIVER_OK;
 }
 
@@ -450,7 +473,12 @@ int pros_device_unregister(uint32_t id)
                                              PROS_HEALTH_NETWORK_DEVICE_REMOVED,
                                              0u);
         devices[i].device->state = PROS_DEVICE_REMOVED;
+        devices[i].device->name = 0;
+        devices[i].device->driver = 0;
+        devices[i].device->driver_data = 0;
+        devices[i].device->bus_data = 0;
         devices[i].device = 0;
+        devices[i].name[0] = '\0';
         devices[i].used = 0u;
         return PROS_DRIVER_OK;
     }
@@ -821,6 +849,24 @@ static int driver_selftest_remove(struct pros_driver_device *device)
     return PROS_DRIVER_OK;
 }
 
+static int driver_selftest_device_matches(uint32_t id,
+                                            enum pros_device_state state,
+                                            const struct pros_driver *driver,
+                                            void *driver_data,
+                                            void *bus_data)
+{
+    const struct pros_driver_device *device = pros_device_get_ref(id);
+    int matches;
+
+    if (!device)
+        return 0;
+    matches = device->state == state && device->driver == driver &&
+              device->driver_data == driver_data &&
+              device->bus_data == bus_data;
+    (void)pros_device_put(id, device);
+    return matches;
+}
+
 int pros_driver_selftest(void)
 {
     static const struct pros_driver_id ids[] = {
@@ -842,13 +888,14 @@ int pros_driver_selftest(void)
         .ops = &ops,
         .dependency_count = 0u
     };
+    char device_name[] = "selftest-device";
     struct pros_driver_device device = {
         .id = 0u,
         .bus = PROS_DRIVER_BUS_VIRTUAL,
         .class_id = PROS_DEVICE_CLASS_DISPLAY,
         .state = PROS_DEVICE_DISCOVERED,
         .hwid = { PROS_DRIVER_BUS_VIRTUAL, 0x1234u, 0x5678u, 0x03u, 0u, 0u },
-        .name = "selftest-device",
+        .name = device_name,
         .driver = 0,
         .driver_data = 0,
         .bus_data = (void *)(uintptr_t)0xA5u
@@ -864,21 +911,42 @@ int pros_driver_selftest(void)
         return -4;
     if (pros_device_register(&device) != PROS_DRIVER_OK || device.id == 0u)
         return -5;
+    /* The registry owns a stable descriptor/name independent of caller memory. */
+    device_name[0] = 'X';
+    device.hwid.vendor_id = 0u;
+    {
+        const struct pros_driver_device *stored = pros_device_get_ref(device.id);
+        if (!stored || stored == &device ||
+            !driver_string_equal(stored->name, "selftest-device") ||
+            stored->hwid.vendor_id != 0x1234u ||
+            pros_device_put(device.id, stored) != PROS_DRIVER_OK)
+            return -27;
+    }
+    device.hwid.vendor_id = 0x1234u;
     /*
      * Reinitialization must not silently discard a published driver/device.
      * Verify both the EBUSY result and that the registry entries survive.
      */
     if (pros_driver_manager_init() != PROS_DRIVER_EBUSY ||
-        pros_device_get(device.id) != &device ||
+        !driver_selftest_device_matches(device.id, PROS_DEVICE_DISCOVERED,
+                                        0, 0, device.bus_data) ||
         !driver_registered(&driver))
         return -19;
-    if (!pros_driver_find(&device.hwid, device.class_id) ||
-        !driver_string_equal(pros_driver_find(&device.hwid, device.class_id)->name,
-                             driver.name))
-        return -6;
+    {
+        const struct pros_driver_device *stored = pros_device_get_ref(device.id);
+        const struct pros_driver *found;
+        int valid;
+        if (!stored)
+            return -6;
+        found = pros_driver_find(&stored->hwid, stored->class_id);
+        valid = found && driver_string_equal(found->name, driver.name);
+        (void)pros_device_put(device.id, stored);
+        if (!valid)
+            return -6;
+    }
     {
         const struct pros_driver_device *pinned = pros_device_get_ref(device.id);
-        if (pinned != &device ||
+        if (!pinned || pinned == &device ||
             pros_device_unregister(device.id) != PROS_DRIVER_EBUSY ||
             pros_device_put(device.id, pinned) != PROS_DRIVER_OK ||
             pros_device_put(device.id, pinned) != PROS_DRIVER_EINVAL)
@@ -889,16 +957,25 @@ int pros_driver_selftest(void)
     int initial_bind_rc = pros_driver_bind(device.id);
     driver_selftest_probe_owner = 0;
     if (initial_bind_rc != PROS_DRIVER_OK ||
-        driver_selftest_probe_guard_mask != 0x0Fu ||
-        device.state != PROS_DEVICE_BOUND ||
-        device.driver != pros_driver_find(&device.hwid, device.class_id) ||
-        device.driver_data != device.bus_data)
+        driver_selftest_probe_guard_mask != 0x0Fu)
         return -7;
+    {
+        const struct pros_driver_device *stored = pros_device_get_ref(device.id);
+        const struct pros_driver *expected = stored ?
+            pros_driver_find(&stored->hwid, stored->class_id) : 0;
+        int valid = stored && stored->state == PROS_DEVICE_BOUND &&
+                    stored->driver == expected &&
+                    stored->driver_data == stored->bus_data;
+        if (stored)
+            (void)pros_device_put(device.id, stored);
+        if (!valid)
+            return -7;
+    }
     if (pros_driver_bind(device.id) != PROS_DRIVER_EBUSY)
         return -8;
     {
         const struct pros_driver_device *pinned = pros_device_get_ref(device.id);
-        if (pinned != &device ||
+        if (!pinned || pinned == &device ||
             pros_driver_unbind(device.id) != PROS_DRIVER_EBUSY ||
             pros_device_put(device.id, pinned) != PROS_DRIVER_OK)
             return -21;
@@ -909,9 +986,8 @@ int pros_driver_selftest(void)
     driver_selftest_remove_owner = 0;
     if (unbind_rc != PROS_DRIVER_OK ||
         driver_selftest_remove_guard_mask != 0x0Fu ||
-        device.state != PROS_DEVICE_DISCOVERED ||
-        device.driver != 0 ||
-        device.driver_data != 0)
+        !driver_selftest_device_matches(device.id, PROS_DEVICE_DISCOVERED,
+                                        0, 0, device.bus_data))
         return -9;
 
     /*
@@ -928,9 +1004,8 @@ int pros_driver_selftest(void)
     if (failed_probe_rc != PROS_DRIVER_EIO ||
         driver_selftest_probe_abort_count != 1u ||
         driver_selftest_probe_abort_guard_mask != 0x07u ||
-        device.state != PROS_DEVICE_FAILED ||
-        device.driver != 0 ||
-        device.driver_data != 0)
+        !driver_selftest_device_matches(device.id, PROS_DEVICE_FAILED,
+                                        0, 0, device.bus_data))
         return -22;
 
     if (pros_driver_bind(device.id) != PROS_DRIVER_OK ||
@@ -961,10 +1036,13 @@ int pros_driver_selftest(void)
         dependent_device.driver = 0;
         dependent_device.driver_data = 0;
         dependent_device.state = PROS_DEVICE_DISCOVERED;
+        dependent_device.name = "dependent-selftest-device";
         if (pros_driver_register(&dependent) != PROS_DRIVER_OK ||
             pros_device_register(&dependent_device) != PROS_DRIVER_OK ||
             pros_driver_bind(dependent_device.id) != PROS_DRIVER_ENODEV ||
-            dependent_device.state != PROS_DEVICE_FAILED)
+            !driver_selftest_device_matches(dependent_device.id,
+                                            PROS_DEVICE_FAILED, 0, 0,
+                                            dependent_device.bus_data))
             return -13;
         if (pros_device_unregister(dependent_device.id) != PROS_DRIVER_OK ||
             pros_driver_unregister(&dependent) != PROS_DRIVER_OK)
