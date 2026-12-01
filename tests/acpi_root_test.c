@@ -9,7 +9,7 @@
 
 struct region {
     uint64_t base;
-    uint8_t bytes[256];
+    uint8_t bytes[512];
     size_t size;
 };
 
@@ -136,6 +136,27 @@ int main(void)
     CHECK(pros_acpi_find_madt(rsdp1, sizeof(rsdp1), read_phys,
                               &memory, &result) == PROS_ACPI_ROOT_OK);
     CHECK(result.used_xsdt == 0u && result.madt_phys == 0x2000u);
+
+    /* Firmware table objects are byte-packed: unaligned RSDT and MADT
+     * physical addresses must be parsed bytewise rather than rejected. */
+    {
+        uint8_t rsdp_unaligned[20] = {0};
+        memory.regions[0].size = 41u;
+        init_sdt(memory.regions[0].bytes + 1u, "RSDT", 40u);
+        put32(memory.regions[0].bytes + 1u + 36u, 0x2003u);
+        checksum(memory.regions[0].bytes + 1u, 40u, 9u);
+        memory.regions[1].size = 47u;
+        init_sdt(memory.regions[1].bytes + 3u, "APIC", 44u);
+        memcpy(rsdp_unaligned, "RSD PTR ", 8u);
+        memcpy(rsdp_unaligned + 9u, "PROSEN", 6u);
+        put32(rsdp_unaligned + 16u, 0x1001u);
+        checksum(rsdp_unaligned, sizeof(rsdp_unaligned), 8u);
+        CHECK(pros_acpi_find_madt(rsdp_unaligned, sizeof(rsdp_unaligned),
+                                  read_phys, &memory, &result) ==
+              PROS_ACPI_ROOT_OK);
+        CHECK(result.root_table_phys == 0x1001u);
+        CHECK(result.madt_phys == 0x2003u);
+    }
 
     /* The callback is the only route to physical memory; null arguments fail. */
     CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), 0,
