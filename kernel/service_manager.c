@@ -518,6 +518,20 @@ int service_manager_selftest(void)
     if (service_manager_init() != PROS_SERVICE_OK)
         return -12;
     {
+        const struct pros_service_definition failing = {
+            .name = "failing", .start = sm_test_fail, .stop = sm_test_stop,
+            .context = &a, .dependency_count = 0, .max_retries = 2
+        };
+        if (service_register(&failing) != PROS_SERVICE_OK ||
+            service_start("failing") != PROS_SERVICE_EFAILED ||
+            service_status("failing", &state, &retries) != PROS_SERVICE_OK ||
+            state != PROS_SERVICE_FAILED || retries != 3u)
+            return -13;
+    }
+
+    if (service_manager_init() != PROS_SERVICE_OK)
+        return -21;
+    {
         struct sm_lifecycle_test_context base_context = {0};
         struct sm_lifecycle_test_context child_context = {
             .fail_start = 1u
