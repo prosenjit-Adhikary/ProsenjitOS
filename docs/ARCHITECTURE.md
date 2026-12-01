@@ -102,6 +102,8 @@ The target user-space services are:
 
 Each service has a versioned protocol, explicit owner and capability policy, startup/readiness, resource limits, request deadlines, shutdown and teardown semantics, health state, bounded restart policy and crash-loop quarantine. A service restart is not proof that an in-flight operation succeeded.
 
+IPC endpoint identity is bound to Boot Epoch, endpoint ID/generation, owner and service generation, with the authenticated client process identity and capability. Request identity is bound to that endpoint/client/service generation; responses must match the complete original request identity. Every message is untrusted input: version, structure, sizes, offsets, nested bounds, rights and buffer ownership are validated before use. Endpoint invalidation closes new admission before draining old requests; a restarted service receives a new generation and new endpoint binding. Full normative lifecycle, duplicate/replay, OUTCOME_UNKNOWN, safe-copy, shared-buffer and TOCTOU contracts live only in `TECHNICAL-SPECIFICATION.md` §4.4.1–§4.4.3.
+
 ### 3.3 Kernel authority
 
 The privileged kernel remains the single source of truth for:
