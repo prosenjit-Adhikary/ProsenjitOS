@@ -982,7 +982,11 @@ int pros_driver_compat_match(uint32_t package_id,
 {
     uint32_t i;
     int score;
-    if (!hwid || !score_out || package_id == 0 || package_id > package_count)
+    if (!hwid || !score_out ||
+        package_count > PROS_DRIVER_COMPAT_MAX_PACKAGES ||
+        package_id == 0 || package_id > package_count)
+        return PROS_DRIVER_EINVAL;
+    if (packages[package_id - 1u].id_count > PROS_DRIVER_COMPAT_MAX_IDS)
         return PROS_DRIVER_EINVAL;
     if (packages[package_id - 1u].status == PROS_COMPAT_STATUS_REJECTED ||
         packages[package_id - 1u].trust == PROS_COMPAT_TRUST_REJECTED)
@@ -1047,7 +1051,10 @@ int pros_driver_compat_match(uint32_t package_id,
 int pros_driver_compat_get_id(uint32_t package_id, uint32_t index,
                               struct pros_driver_id *out)
 {
-    if (!out || package_id == 0 || package_id > package_count)
+    if (!out || package_count > PROS_DRIVER_COMPAT_MAX_PACKAGES ||
+        package_id == 0 || package_id > package_count)
+        return PROS_DRIVER_EINVAL;
+    if (packages[package_id - 1u].id_count > PROS_DRIVER_COMPAT_MAX_IDS)
         return PROS_DRIVER_EINVAL;
     if (index >= packages[package_id - 1u].id_count)
         return PROS_DRIVER_ENODEV;
@@ -1454,6 +1461,28 @@ int pros_driver_compat_selftest(void)
             pros_driver_compat_match(dep_a, &dep_id, &dep_score)
                 != PROS_DRIVER_OK || dep_score < 100)
             return -(int)__LINE__;
+
+        /*
+         * The hardware-ID count controls reads from a fixed-size parallel
+         * array. Corrupt metadata must fail closed before match/get_id can
+         * index beyond PROS_DRIVER_COMPAT_MAX_IDS.
+         */
+        {
+            uint32_t saved_id_count = packages[dep_a - 1u].id_count;
+            packages[dep_a - 1u].id_count =
+                PROS_DRIVER_COMPAT_MAX_IDS + 1u;
+            if (pros_driver_compat_match(dep_a, &dep_id, &dep_score) !=
+                    PROS_DRIVER_EINVAL ||
+                pros_driver_compat_get_id(dep_a, 0u, &id) !=
+                    PROS_DRIVER_EINVAL) {
+                packages[dep_a - 1u].id_count = saved_id_count;
+                return -(int)__LINE__;
+            }
+            packages[dep_a - 1u].id_count = saved_id_count;
+            if (pros_driver_compat_match(dep_a, &dep_id, &dep_score) !=
+                    PROS_DRIVER_OK || dep_score < 100)
+                return -(int)__LINE__;
+        }
 
         /*
          * A transitive dependency downgrade must immediately revoke root
