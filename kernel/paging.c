@@ -302,6 +302,7 @@ int paging_map_firmware_ram_region(uint64_t physical_address, uint64_t length,
                 continue;
             if (live->rounded_span == 0u ||
                 live->virtual_base < FIRMWARE_RAM_VIRTUAL_BASE ||
+                live->virtual_base >= FIRMWARE_RAM_VIRTUAL_LIMIT ||
                 live->rounded_span >
                     FIRMWARE_RAM_VIRTUAL_LIMIT - live->virtual_base)
                 return -1;
@@ -369,6 +370,7 @@ void paging_unmap_firmware_ram_region(uint64_t virtual_address,
             continue;
         if (record->rounded_span == 0u ||
             record->virtual_base < FIRMWARE_RAM_VIRTUAL_BASE ||
+            record->virtual_base >= FIRMWARE_RAM_VIRTUAL_LIMIT ||
             record->rounded_span >
                 FIRMWARE_RAM_VIRTUAL_LIMIT - record->virtual_base)
             return;
