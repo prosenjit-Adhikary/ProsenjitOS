@@ -10,7 +10,7 @@ Audited source:
 
 ## Findings that change the implementation plan
 
-1. **No OSL can be wired to the current boot view directly.** `boot_v1_view` is a local variable in `kernel_main()`. Although the validated Boot Protocol v1 header carries an RSDP physical address and size, there is no kernel-owned ACPI root-pointer accessor/state for a later ACPICA OSL call. The integration must publish a copied, validated RSDP object (or an immutable validated root descriptor) with a bounded lifetime before `AcpiOsGetRootPointer()` can be implemented.
+1. **The kernel-owned RSDP accessor now exists; the ACPICA adapter does not.** `boot_v1_view` remains local to `kernel_main()`, but the validated RSDP is copied into a page-aligned kernel-owned buffer and `pros_acpi_get_boot_rsdp()` publishes its translated physical address and exact length after `paging_init()`. The accessor revalidates the copy, clears outputs on error, and bounds the range to the early physical window. `AcpiOsGetRootPointer()` still needs an ACPICA OSL adapter and exact-head validation.
 2. **The current RAM mapping boundary is not a general ACPI mapper.** Bootstrap identity mapping covers the existing first 1-GiB window. `paging_map_mmio_region()` deliberately applies device MMIO cache attributes and must not be reused for ordinary ACPI table RAM. ACPI tables above the current identity window require a separate bounded cacheable firmware-RAM mapping API with MAXPHYADDR checks, reserved-range validation, rollback, and explicit unmap/lifetime rules.
 3. **Heap and timer primitives exist, but scheduler services are incomplete.** `kmalloc()`/`kfree()` and monotonic `timer_uptime_ms()` are available. `thread_current()`, `thread_block()`, and `thread_wake()` exist, but the repository explicitly lacks a general scheduler-aware mutex/wait-queue contract. Do not implement ACPICA semaphores/mutexes by naively wrapping those calls; lost wakeups and teardown races are not proven safe.
 4. **Interrupt delivery is not ready for ACPI SCI.** Existing PIC/PIT handling is a legacy timer path. There is no complete generic IRQ registration/removal contract for ACPICA SCI and no validated APIC/IOAPIC route/EOI path. `AcpiOsInstallInterruptHandler()` and removal must remain unsupported until that path exists and can quiesce in-flight callbacks.
@@ -40,7 +40,7 @@ Audited source:
 
 ### Stage A — boot-root handoff contract
 - Consume only a validated RSDP from the boot handoff.
-- Copy the complete RSDP into kernel-owned storage and publish an immutable accessor after validation.
+- Reuse the existing validated kernel-owned RSDP copy and `pros_acpi_get_boot_rsdp()` physical accessor; keep the copy immutable after boot capture.
 - Validate revision, length, both checksums, physical interval, CPU MAXPHYADDR, and the currently mapped/reserved memory boundary.
 - Host tests: null/zero address, truncated object, invalid legacy checksum, invalid extended checksum, oversized length, overflow, above-limit address, and mutation of the caller's original buffer after copy.
 
