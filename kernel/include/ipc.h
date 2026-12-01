@@ -30,6 +30,8 @@ struct pros_ipc_channel {
     struct pros_thread *waiters[PROSENJIT_IPC_CAPACITY];
     uint32_t waiter_count;
     uint32_t receive_reserved;
+    /* Active reserve/commit transaction pins the channel and its owner thread. */
+    struct pros_thread *receive_reservation_owner;
     uint64_t receive_reservation_sequence;
     uint64_t receive_reservation_token;
     volatile uint8_t lock;
