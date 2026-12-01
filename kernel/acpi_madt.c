@@ -88,6 +88,7 @@ int pros_acpi_madt_parse(const void *table, size_t available_bytes,
         return PROS_ACPI_MADT_EFORMAT;
 
     size_t offset = ACPI_MADT_FIXED_SIZE;
+    uint8_t lapic_override_seen = 0u;
     while (offset < (size_t)length) {
         if ((size_t)length - offset < 2u)
             return PROS_ACPI_MADT_EBOUNDS;
@@ -102,9 +103,9 @@ int pros_acpi_madt_parse(const void *table, size_t available_bytes,
         int rc = PROS_ACPI_MADT_OK;
         switch (type) {
         case 0u: /* Processor Local APIC */
-            if (entry_length != 8u || entry[3] != 0u)
+            if (entry_length != 8u)
                 return PROS_ACPI_MADT_EFORMAT;
-            rc = cpu_add(&parsed, entry[2], entry[3 - 1u],
+            rc = cpu_add(&parsed, entry[2], entry[3],
                          read_le32(entry + 4u), 0u);
             break;
         case 1u: /* I/O APIC */
@@ -149,8 +150,9 @@ int pros_acpi_madt_parse(const void *table, size_t available_bytes,
             break;
         case 5u: /* 64-bit Local APIC Address Override */
             if (entry_length != 12u || read_le16(entry + 2u) != 0u ||
-                parsed.local_apic_address != read_le32(bytes + ACPI_SDT_HEADER_SIZE))
+                lapic_override_seen)
                 return PROS_ACPI_MADT_EFORMAT;
+            lapic_override_seen = 1u;
             parsed.local_apic_address = read_le64(entry + 4u);
             if (parsed.local_apic_address == 0u ||
                 (parsed.local_apic_address & 0xFFFu) != 0u)
@@ -162,9 +164,11 @@ int pros_acpi_madt_parse(const void *table, size_t available_bytes,
             rc = cpu_add(&parsed, read_le32(entry + 12u),
                          read_le32(entry + 4u), read_le32(entry + 8u), 1u);
             break;
-        case 10u: /* Local x2APIC NMI: validate reserved and flag encoding. */
-            if (entry_length != 12u || read_le16(entry + 2u) != 0u ||
-                !iso_flags_valid(read_le16(entry + 3u)))
+        case 10u: /* Local x2APIC NMI. */
+            if (entry_length != 12u ||
+                !iso_flags_valid(read_le16(entry + 2u)) ||
+                entry[8] > 1u || entry[9] != 0u ||
+                entry[10] != 0u || entry[11] != 0u)
                 return PROS_ACPI_MADT_EFORMAT;
             break;
         default:
