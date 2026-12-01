@@ -25,12 +25,12 @@ Audited source:
 - `AcpiOsGetRootPointer()`: returns the validated kernel-owned RSDP physical address.
 - `AcpiOsMapMemory()` / `AcpiOsUnmapMemory()`: reuse the bounded ProsenjitOS ACPI map/unmap callbacks.
 - `AcpiOsAllocate()`, `AcpiOsAllocateZeroed()`, `AcpiOsFree()`: reuse `kmalloc()` / `kfree()`.
-- `AcpiOsGetPhysicalAddress()`, `AcpiOsReadable()`, `AcpiOsWritable()`: use page-table translation; firmware mappings are read-only and the adapter does not advertise memory as writable.
+- `AcpiOsGetPhysicalAddress()`, `AcpiOsReadable()`, `AcpiOsWritable()`: use page-table translation and report actual PTE permissions. High-memory firmware aliases remain read-only/NX; the trusted kernel-owned RSDP copy resides in writable kernel data and is correctly reported writable.
 - `AcpiOsGetTimer()`: monotonic millisecond clock converted to ACPICA 100-nanosecond units (coarse resolution).
 - `AcpiOsPrintf()` / `AcpiOsVprintf()`: bounded formatter routed to kernel serial diagnostics.
 - `AcpiOsReadPciConfiguration()`: read-only PCI config mechanism-1 adapter for segment zero and supported 8/16/32/64-bit widths.
 
-A boot-time OSL contract self-test checks root-pointer mapping, physical translation, read-only status, allocator zeroing/free, monotonic timer ordering, and explicit rejection of unsupported port/memory/worker/PCI-segment operations.
+A boot-time OSL contract self-test checks root-pointer mapping, physical translation, the writable permission of the trusted kernel-owned RSDP copy, allocator zeroing/free, monotonic timer ordering, and explicit rejection of unsupported port/memory/worker/PCI-segment operations. The separate paging self-tests verify that high-memory firmware aliases are read-only/NX.
 
 ### Deliberately unsupported
 
