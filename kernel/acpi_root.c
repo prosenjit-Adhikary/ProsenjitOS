@@ -163,7 +163,7 @@ int pros_acpi_find_madt(const void *rsdp, size_t rsdp_bytes,
             goto cleanup;
         }
 
-        rc = map(context, candidate_phys, PROS_ACPI_ROOT_HEADER_SIZE,
+        rc = map(reader_context, candidate_phys, PROS_ACPI_ROOT_HEADER_SIZE,
                  &candidate_header);
         if (rc != 0 || !candidate_header.bytes) {
             release_mapping(unmap, reader_context, &candidate_header,
