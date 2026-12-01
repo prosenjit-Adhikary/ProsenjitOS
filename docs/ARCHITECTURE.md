@@ -130,29 +130,48 @@ Hardware coverage uses four layers: (1) native ProsenjitOS drivers; (2) standard
 
 ## 4. Native platform and filesystem architecture
 
-The kernel-core native filesystem is ProsenjitFS. VFS is the common namespace/API authority. FAT32 and exFAT are separate compatibility providers; NTFS and EXT/EXT4 are later targets only after their own source and test evidence. A provider registry does not imply a user-space plug-in process.
+### 4.1 Target ownership
 
-Target storage flow:
+The target architecture is a restartable user-space filesystem stack, consistent with the microkernel service model:
 
-    Application / service
-             |
-    Native VFS + authorization
-             |
-       +-----+-----------------------+
-       |                             |
-    ProsenjitFS              Versioned provider boundary
-    (native)                         |
-                           FAT32 / exFAT / future NTFS, EXT4
-                                     |
-                          Permissioned block-device API
-                                     |
-                         MBR/GPT partition discovery
-                                     |
-                    ATA / AHCI / NVMe / USB MSC / VirtIO
-                                     |
-                                  Hardware
+- **Kernel:** owns physical memory and virtual mappings, capability enforcement, block-device object authority, DMA/IOMMU and interrupt enforcement, and the minimal syscall/IPC/shared-memory primitives. It does not own pathname policy or the general VFS namespace.
+- **Storage/Device Service:** owns device discovery policy, partition enumeration, block request scheduling and device lifecycle through kernel-granted block-device capabilities. Hardware drivers remain subject to the device broker and kernel/IOMMU enforcement.
+- **VFS Service:** owns mount namespaces, path resolution, vnode/file-handle namespace, permission-policy orchestration, mount/provider lifecycle and guest-neutral filesystem operations.
+- **ProsenjitFS Service/Provider:** owns the native ProsenjitFS format, allocation, journaling, metadata, recovery and native filesystem semantics behind the VFS provider protocol.
+- **Compatibility providers:** FAT32/exFAT and future NTFS/EXT4 providers run behind the same bounded provider contract. A provider registry or linked library is not, by itself, process isolation.
 
-Filesystem providers must not bypass VFS authorization, file admission, quarantine or device permissions. Unsupported or malformed media must not be guessed, mounted or modified. Physical USB removable-media support is distinct from synthetic/QEMU provider tests.
+ProsenjitFS remains the native filesystem format and first-class provider; “native” describes its format and integration, not a requirement that its implementation execute in ring 0. No user-space filesystem service receives raw kernel pointers, unrestricted physical addresses or direct unmediated DMA authority.
+
+### 4.2 Transitional implementation boundary
+
+The repository currently contains kernel-resident VFS/ProsenjitFS foundations. This is an implementation-stage fact, not the final ownership target. Preserve the working implementation while Phase 1 kernel/process/capability foundations and Phase 2 object lifetimes are stabilized. Move VFS and ProsenjitFS behind versioned user-space service/provider interfaces only under the Phase 3 migration gate in MASTER-PLAN.md and the normative contracts in TECHNICAL-SPECIFICATION.md. Do not create a second parallel VFS or filesystem implementation during migration.
+
+### 4.3 Target storage flow
+
+    Application / guest runtime
+              |
+       VFS client ABI / IPC
+              |
+       VFS Service (user space)
+              |
+       +------+-------------------------------+
+       |                                      |
+    ProsenjitFS                         Provider boundary
+    Service/Provider                    FAT32 / exFAT / future NTFS, EXT4
+       |                                      |
+       +------------------+-------------------+
+                          |
+              Storage/Device Service
+                          |
+             Kernel block-device capabilities
+                          |
+           Kernel DMA / IOMMU / IRQ enforcement
+                          |
+            AHCI / NVMe / USB MSC / VirtIO
+                          |
+                       Hardware
+
+VFS authorization and kernel-enforced capabilities are complementary: VFS applies namespace and filesystem policy; the kernel remains the final authority for object access, memory, device resources and DMA. Filesystem providers must not bypass file admission, quarantine or device permissions. Unsupported or malformed media must not be guessed, mounted or modified. Physical USB removable-media support is distinct from synthetic/QEMU provider tests.
 
 ### Native ProsenjitFS release intent
 
