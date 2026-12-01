@@ -14,9 +14,6 @@
 
 ## Not included / not a completion claim
 
-- Locating RSDP from Multiboot2 or the native Boot Protocol v1 handoff.
-- Mapping and validating RSDT/XSDT and child SDT physical ranges.
-- Selecting the MADT from XSDT/RSDT.
 - LAPIC/IOAPIC MMIO mapping, register access, timer/vector setup, APIC ID validation, interrupt routing, or EOI.
 - PCI MSI/MSI-X programming.
 - No xHCI interrupt is enabled by this parser.
@@ -55,12 +52,12 @@ covers valid XSDT discovery, malformed RSDP, root checksum failure, and an
 unmapped firmware address. The root parser and test are built into the normal
 kernel/host validation path.
 
-**Still not implemented:** neither boot producer currently supplies a copied
-RSDP to this API. The Multiboot2 information-request header still requests
-only the memory map, and the native BIOS stage-2 still advertises no ACPI
-copy. There is no firmware physical-memory mapper, no RSDT/XSDT discovery
-caller, and no LAPIC/IOAPIC initialization or interrupt routing. The new code
-is a tested decoder foundation, not proof of firmware discovery on hardware.
+The root-table decoder is now called during kernel startup after the paging
+layer establishes its existing 0..1-GiB identity window. Multiboot2 RSDP tags
+are extracted and copied into kernel-owned storage; native Boot Protocol v1
+RSDP fields are consumed only when the validated physical range lies inside
+that early window. The callback rejects any root/child table outside the
+window. This does not yet support ACPI tables above 1 GiB.
 
 
 ## Multiboot2 RSDP tag request and decoder
