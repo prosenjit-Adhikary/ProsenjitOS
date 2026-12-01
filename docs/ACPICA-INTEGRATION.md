@@ -14,7 +14,7 @@
 - Multiboot2 accepts the validated ACPI RSDP tags and parses the type-6 memory map with strict tag/entry bounds.
 - The kernel copies the RSDP into a page-aligned kernel-owned buffer and exposes its physical address/length through `pros_acpi_get_boot_rsdp()`.
 - RSDT/XSDT/MADT discovery uses bounded map/unmap callbacks. Low identity reads are admitted by the active boot map. Any WB high-memory alias requires the entire page-rounded span to be ACPI reclaimable/NVS: Boot Protocol v1 types 5/6 or Multiboot2 types 3/4. Generic reserved type 2 is excluded from WB aliases because it can include MMIO.
-- The high-memory firmware window is read-only, NX and default-WB; it is distinct from the uncached device-MMIO window. The mapper checks CPU MAXPHYADDR and PTE width, supports unaligned/multi-page intervals, rolls back partial mappings and has explicit unmap.
+- The high-memory firmware window is read-only, NX and default-WB; it is distinct from the uncached device-MMIO window. The mapper checks CPU MAXPHYADDR and PTE width, supports unaligned/multi-page intervals, rolls back partial mappings and has explicit unmap. PR #698 adds bounded first-fit virtual-range reuse and is required before ACPICA core repeatedly maps/unmaps high-memory tables.
 
 ## OSL adapter foundation
 
