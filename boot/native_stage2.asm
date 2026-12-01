@@ -346,8 +346,9 @@ acpi_rsdp_validate:
     stc
     ret
 
-; Capture the candidate physical address and require complete E820-reserved
-; coverage. The Boot Protocol parser independently repeats this proof.
+; Capture the candidate physical address and require enabled E820 type 2/3/4
+; coverage (reserved, ACPI reclaimable, or NVS). Reject available, bad, disabled
+; and unknown entries. The v1 parser repeats ownership using normalized type 2.
 acpi_rsdp_candidate_accept:
     pushad
     mov ax, es
@@ -370,9 +371,9 @@ acpi_rsdp_candidate_accept:
     clc
     ret
 
-; The RSDP range must be covered contiguously by non-usable E820 descriptors.
-; The native Boot Protocol v1 parser applies the same rule to the published
-; handoff. The scan is bounded by the firmware's fixed 32-entry E820 buffer.
+; The RSDP range must be covered contiguously by enabled E820 type 2/3/4
+; descriptors. The native v1 parser then requires normalized type-2 coverage.
+; The scan is bounded by the firmware's fixed 32-entry E820 buffer.
 acpi_rsdp_range_reserved:
     pushad
     mov eax, [acpi_rsdp_phys]
@@ -445,11 +446,11 @@ acpi_rsdp_range_reserved:
     ret
 
 ; Build a native ProsenjitOS Boot Protocol v1 block at 0x6000.
-; E820 records are required to be sorted and non-overlapping. The output map
-; preserves every record, normalizes disabled/non-usable records to reserved,
-; and splits the usable record containing the handoff into usable/reserved/
-; usable pieces. This ensures the parser can prove the whole handoff allocation
-; is firmware-reserved before the PMM accepts the map.
+; E820 records must be sorted and non-overlapping. The output map preserves
+; each record while classifying enabled type 1 as usable, enabled types 2-4 as
+; reserved, type 5 as bad RAM, and disabled/unknown records as unavailable.
+; A usable record containing the handoff is split into usable/reserved/usable
+; pieces so the parser can prove the handoff allocation is explicitly reserved.
 build_boot_v1_info:
     ; The BIOS may have changed ES; the handoff allocation is at physical
     ; 0x6000 and must be written through the zero-based real-mode segment.
@@ -580,8 +581,8 @@ build_boot_v1_info:
     jne .fail
     mov byte [handoff_covered], 1
 
-    ; Reserved source records can be copied as-is. A usable source record is
-    ; split so the complete handoff bytes become an explicit reserved range.
+    ; Non-usable source records retain their classified type. A usable source
+    ; record is split so the complete handoff bytes become explicitly reserved.
     cmp dword [map_type], 1
     jne .emit_whole
 
