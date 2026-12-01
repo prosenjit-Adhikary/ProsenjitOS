@@ -1,4 +1,5 @@
 #include "acpi.h"
+#include "acpiosxf.h"
 #include "acpi_root.h"
 #include "acpi_boot.h"
 #include "heap.h"
@@ -109,7 +110,10 @@ void AcpiOsVprintf(const char *format, va_list args)
             ++format;
         }
         while (*format >= '0' && *format <= '9') {
-            if (width < 128u) width = width * 10u + (unsigned)(*format - '0');
+            if (width < 128u) {
+                width = width * 10u + (unsigned)(*format - '0');
+                if (width > 128u) width = 128u;
+            }
             ++format;
         }
         if (*format == 'z') {
