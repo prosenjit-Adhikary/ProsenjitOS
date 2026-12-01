@@ -128,21 +128,21 @@ int main(void)
 
     sentinel = result;
     rsdp[8] ^= 1u;
-    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), map_phys, unmap_phys,
                               &memory, &result) == PROS_ACPI_ROOT_EFORMAT);
     CHECK(memcmp(&result, &sentinel, sizeof(result)) == 0);
     init_rsdp2(rsdp, 0x1000u);
 
     /* A corrupt root checksum is rejected before its entries are consumed. */
     memory.regions[0].bytes[10] ^= 1u;
-    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), map_phys, unmap_phys,
                               &memory, &result) == PROS_ACPI_ROOT_ECHECKSUM);
     memory.regions[0].bytes[10] ^= 1u;
 
     /* Root entry pointers outside the platform mapper's approved ranges fail. */
     put64(memory.regions[0].bytes + 36u, 0x9000u);
     checksum(memory.regions[0].bytes, 44u, 9u);
-    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), map_phys, unmap_phys,
                               &memory, &result) == PROS_ACPI_ROOT_ERANGE);
     put64(memory.regions[0].bytes + 36u, 0x2000u);
     checksum(memory.regions[0].bytes, 44u, 9u);
