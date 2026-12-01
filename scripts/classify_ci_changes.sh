@@ -37,6 +37,16 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # The ACPI MADT host test is executed by build.sh and is also an input
+  # to the kernel's firmware-topology integration contract.
+  case "$path" in
+    tests/acpi_madt_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      ;;
+  esac
+
   # Changing the selector or any workflow can invalidate the test-selection
   # policy itself. Fail safe: run every implemented gate and test the selector.
   case "$path" in
