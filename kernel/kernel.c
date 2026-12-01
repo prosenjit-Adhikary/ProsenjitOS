@@ -921,7 +921,19 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR kernel heap deep self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: kernel heap deep invariant self-test passed\n");
+    serial_write("ProsenjitOS: kernel heap deep invariant self-test passed\\n");
+    {
+        int acpi_osl_status = pros_acpi_osl_selftest();
+        if (acpi_osl_status < 0) {
+            serial_write("ProsenjitOS: ERROR ACPICA OSL self-test failed\\n");
+            serial_hex64((uint64_t)(int64_t)acpi_osl_status);
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        if (acpi_osl_status == 0)
+            serial_write("ProsenjitOS: ACPICA OSL primitives self-test passed\\n");
+        else
+            serial_write("ProsenjitOS: ACPICA OSL self-test skipped (no RSDP)\\n");
+    }
     if (address_space_selftest() != 0) {
         serial_write("ProsenjitOS: ERROR address-space deep self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
