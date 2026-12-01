@@ -11,7 +11,7 @@ Audited source:
 ## Findings that change the implementation plan
 
 1. **The kernel-owned RSDP accessor now exists; the ACPICA adapter does not.** `boot_v1_view` remains local to `kernel_main()`, but the validated RSDP is copied into a page-aligned kernel-owned buffer and `pros_acpi_get_boot_rsdp()` publishes its translated physical address and exact length after `paging_init()`. The accessor revalidates the copy, clears outputs on error, and bounds the range to the early physical window. `AcpiOsGetRootPointer()` still needs an ACPICA OSL adapter and exact-head validation.
-2. **The current RAM mapping boundary is not a general ACPI mapper.** Bootstrap identity mapping covers the existing first 1-GiB window. `paging_map_mmio_region()` deliberately applies device MMIO cache attributes and must not be reused for ordinary ACPI table RAM. ACPI tables above the current identity window require a separate bounded cacheable firmware-RAM mapping API with MAXPHYADDR checks, reserved-range validation, rollback, and explicit unmap/lifetime rules.
+2. **The current RAM mapping boundary is not a general ACPI mapper.** Bootstrap identity mapping covers the existing first 1-GiB window. `paging_map_mmio_region()` deliberately applies device MMIO cache attributes and must not be reused for ordinary ACPI table RAM. Within the current window, the ACPI reader now checks every requested table interval against the validated Boot Protocol v1 map or a bounded Multiboot2 type-6 map parser and rejects usable-memory overlap, gaps, malformed/overlapping descriptors, and overflow. ACPI tables above the current identity window still require a separate bounded cacheable firmware-RAM mapping API with MAXPHYADDR checks, reserved-range validation, rollback, and explicit unmap/lifetime rules.
 3. **Heap and timer primitives exist, but scheduler services are incomplete.** `kmalloc()`/`kfree()` and monotonic `timer_uptime_ms()` are available. `thread_current()`, `thread_block()`, and `thread_wake()` exist, but the repository explicitly lacks a general scheduler-aware mutex/wait-queue contract. Do not implement ACPICA semaphores/mutexes by naively wrapping those calls; lost wakeups and teardown races are not proven safe.
 4. **Interrupt delivery is not ready for ACPI SCI.** Existing PIC/PIT handling is a legacy timer path. There is no complete generic IRQ registration/removal contract for ACPICA SCI and no validated APIC/IOAPIC route/EOI path. `AcpiOsInstallInterruptHandler()` and removal must remain unsupported until that path exists and can quiesce in-flight callbacks.
 5. **Port I/O is not a safe unrestricted OSL primitive.** Existing port accessors are private to subsystems such as PCI/PIC. ACPICA AML may request operation-region I/O; the OSL must apply an explicit allowlist/resource policy and reject unsupported widths/ranges. Do not expose unrestricted port I/O merely by adding inline `in`/`out` instructions.
@@ -24,7 +24,7 @@ Audited source:
 |---|---|---|
 | Allocate/free | `kmalloc()`, `kfree()` | Reuse; add overflow/zero-size and allocation-failure tests in adapter |
 | Root pointer | Validated Boot Protocol v1 RSDP fields | Blocked until kernel-owned immutable root state/accessor exists |
-| Map/unmap RAM | First 1-GiB bootstrap identity map | Initial bounded-only mapping after table-range validation; separate API required above 1 GiB |
+| Map/unmap RAM | First 1-GiB bootstrap identity map plus boot-map interval admission | Bounded identity reads only when the full interval is reserved/non-usable in the validated boot map; separate API required above 1 GiB |
 | MMIO map | `paging_map_mmio_region()` | Not interchangeable with cacheable ACPI RAM mapping |
 | Physical address | `paging_query_physical_checked()` | Reuse only for known kernel mappings; validate output and page offsets |
 | Time | `timer_uptime_ms()` | Reuse for monotonic timer; microsecond stall needs a calibrated/bounded implementation |
@@ -46,7 +46,7 @@ Audited source:
 
 ### Stage B — bounded read-only table access
 - Implement an ACPI firmware-RAM mapping API distinct from device MMIO mapping.
-- Initially accept only table intervals fully inside the existing identity-mapped/reserved region; reject unsupported high physical addresses rather than mapping them with device cache attributes.
+- Accept only table intervals fully inside the existing identity-mapped window and covered by validated non-usable boot memory-map entries; reject missing/invalid maps and unsupported high physical addresses rather than mapping them with device cache attributes.
 - Validate every SDT signature, length, checksum, and nested physical interval before retaining a pointer.
 - Expose a read-only inventory of RSDP, XSDT/RSDT, and validated SDTs. Do not evaluate AML or touch hardware operation regions in this stage.
 
