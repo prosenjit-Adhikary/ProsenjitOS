@@ -34,7 +34,9 @@ static int map_table(pros_acpi_phys_reader reader, void *context,
     const uint8_t *table = 0;
     uint32_t declared;
 
-    if (!physical || (physical & 3u) != 0u)
+    /* ACPI structures are byte-packed; never assume firmware pointers
+     * are naturally aligned. All multibyte fields are read bytewise. */
+    if (!physical)
         return PROS_ACPI_ROOT_ERANGE;
     if (reader(context, physical, PROS_ACPI_ROOT_HEADER_SIZE, &header) != 0 ||
         !header)
@@ -121,7 +123,7 @@ int pros_acpi_find_madt(const void *rsdp, size_t rsdp_bytes,
             candidate_phys = read_le32(root + PROS_ACPI_ROOT_HEADER_SIZE +
                                        (size_t)i * entry_width);
         }
-        if (!candidate_phys || (candidate_phys & 3u) != 0u)
+        if (!candidate_phys)
             return PROS_ACPI_ROOT_ERANGE;
         if (reader(reader_context, candidate_phys,
                    PROS_ACPI_ROOT_HEADER_SIZE, &candidate_header) != 0 ||
