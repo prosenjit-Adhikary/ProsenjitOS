@@ -409,11 +409,15 @@ acpi_rsdp_range_reserved:
     cmp eax, [acpi_range_cursor]
     ja .range_invalid
 
-    cmp dword [si + 16], 1
-    jne .range_reserved
+    ; Only enabled E820 reserved/ACPI-reclaimable/NVS records may back
+    ; the RSDP. Available, bad, disabled, and unknown records are unsafe.
+    cmp dword [si + 16], 2
+    jb .range_invalid
+    cmp dword [si + 16], 4
+    ja .range_invalid
     test dword [si + 20], 1
-    jnz .range_invalid
-.range_reserved:
+    jz .range_invalid
+
     cmp edx, [acpi_range_end]
     jbe .range_update
     mov edx, [acpi_range_end]
@@ -519,12 +523,25 @@ build_boot_v1_info:
     mov [previous_end_low], eax
     mov [previous_end_high], edx
 
-    ; Treat every non-type-1 or disabled E820 entry as reserved.
-    mov dword [map_type], 2
-    cmp dword [si + 16], 1
-    jne .class_ready
+    ; Normalize E820 ownership without turning unsafe ranges into readable
+    ; reserved RAM: 1=usable, 2=reserved, 3=bad RAM, 4=disabled/unknown.
+    mov dword [map_type], 4
+    cmp dword [si + 16], 5
+    je .class_bad
     test dword [si + 20], 1
     jz .class_ready
+    cmp dword [si + 16], 1
+    je .class_usable
+    cmp dword [si + 16], 2
+    jb .class_ready
+    cmp dword [si + 16], 4
+    ja .class_ready
+    mov dword [map_type], 2
+    jmp .class_ready
+.class_bad:
+    mov dword [map_type], 3
+    jmp .class_ready
+.class_usable:
     mov dword [map_type], 1
 .class_ready:
 
