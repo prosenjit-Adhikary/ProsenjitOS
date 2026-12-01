@@ -31,10 +31,9 @@ static int add_u64(uint64_t a, uint64_t b, uint64_t *out)
 
 /*
  * Prove that a physical interval is completely covered by non-available
- * Multiboot2 memory-map entries. The caller supplies the still-live,
- * bounded Multiboot2 information block. Unknown memory types are reserved;
- * gaps, available-memory overlap, malformed maps and ambiguous duplicate
- * map tags fail closed.
+ * Multiboot2 memory-map entries. Only reserved (2), ACPI reclaimable (3),
+ * and ACPI NVS (4) types are readable; available, bad-RAM, and unknown types
+ * fail closed. The caller supplies the still-live, bounded info block.
  */
 int pros_acpi_multiboot2_range_reserved(const void *info,
                                         size_t available_bytes,
@@ -109,6 +108,7 @@ int pros_acpi_multiboot2_range_reserved(const void *info,
             uint64_t entry_end;
             uint32_t entry_type = read_le32(entry + 16u);
             if (!entry_length || read_le32(entry + 20u) != 0u ||
+                (entry_type != 2u && entry_type != 3u && entry_type != 4u) ||
                 !add_u64(entry_base, entry_length, &entry_end) ||
                 (i != 0u && entry_base < previous_end))
                 return 0;
