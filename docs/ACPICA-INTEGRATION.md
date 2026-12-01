@@ -16,6 +16,7 @@ PR #686 already supplies the firmware handoff and bounded discovery foundation:
 - It publishes the RSDP only when E820 proves complete reserved coverage.
 - Kernel copies and validates the RSDP into kernel-owned storage.
 - The existing read-only RSDT/XSDT reader discovers MADT through the bounded early identity reader.
+- ACPI table reads are now admitted only when the complete physical interval is covered by non-usable entries in the active boot memory map: validated Boot Protocol v1 descriptors for native boot, or a strictly parsed Multiboot2 memory-map tag (type 6) for GRUB. Missing maps, usable-memory overlap, gaps, duplicate map tags, malformed entries, and range overflow fail closed.
 
 This is **not** ACPICA runtime integration. The native BIOS path and GRUB/Multiboot2 path have an RSDP/table-discovery foundation; no ACPICA OSL or namespace/AML interpreter is initialized.
 
