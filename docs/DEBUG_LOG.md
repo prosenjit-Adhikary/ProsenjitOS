@@ -2266,3 +2266,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Native stage-2 now preserves E820 type 5 as bad RAM, marks disabled/unknown records unavailable, and normalizes only enabled E820 types 2–4 to reserved. The RSDP scanner rejects bad, disabled, available, and unknown source records.
 - Added parser/range-helper tests for bad, unavailable, and unknown v1 memory types, including valid unrelated unsafe records that remain non-readable.
 - Exact-head Build/Boot and Security Architecture verification for this extension is pending. This is still a Draft PR #696 stacked on PR #695; no merge performed.
+
+
+### 2026-12-01 — Native E820 bad-memory policy exact-head verification
+
+- Verified exact code/test head `607796fc14932ea98230bc495d5fd7d2e2b0503a` on PR #696. Build and Boot workflow run `46700438235` completed **success**; Security Architecture run `46700438173` completed **success**.
+- Warnings-as-errors host tests passed for Boot Protocol v1 reserved-only ownership, bad/unavailable/unknown range rejection, and PMM usable-page admission. Multiboot2 ACPI memory-map tests also passed.
+- ISO QEMU and Native BIOS QEMU both completed **success**. Native BIOS serial logs showed the Boot Protocol v1 handoff, native RSDP copy/validation, MADT discovery, and kernel-owned RSDP accessor success.
+- Native stage-2 now distinguishes E820 type 5 bad RAM and disabled/unknown records from readable reserved/ACPI memory. Only explicitly reserved type-2 v1 ranges satisfy handoff/module/RSDP/ACPI ownership checks; only type 1 enters the PMM.
+- PR #696 remains Draft/Open and unmerged, stacked on PR #695. High-memory mapping and ACPICA OSL/runtime remain future work.
