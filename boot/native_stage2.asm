@@ -342,6 +342,15 @@ acpi_rsdp_candidate_accept:
     mov [acpi_rsdp_size], ecx
     call acpi_rsdp_range_reserved
     popad
+    jnc .accepted
+    ; Do not leave an unreserved candidate in the handoff if later scan
+    ; locations also fail validation.
+    mov dword [acpi_rsdp_phys], 0
+    mov dword [acpi_rsdp_size], 0
+    stc
+    ret
+.accepted:
+    clc
     ret
 
 ; The RSDP range must be covered contiguously by non-usable E820 descriptors.
