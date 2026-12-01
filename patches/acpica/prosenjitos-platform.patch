@@ -53,7 +53,7 @@ new file mode 100644
 diff --git a/source/include/acconfig.h b/source/include/acconfig.h
 --- a/source/include/acconfig.h
 +++ b/source/include/acconfig.h
-@@ -40,7 +40,9 @@
+@@ -43 +43,3 @@
 -#define ACPI_OS_NAME                    "Microsoft Windows NT"
 +#ifndef ACPI_OS_NAME
 +#define ACPI_OS_NAME                    "Microsoft Windows NT"
