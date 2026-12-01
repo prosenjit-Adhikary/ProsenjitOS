@@ -869,6 +869,17 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 serial_write("ProsenjitOS: ERROR kernel-owned ACPI RSDP accessor contract failed\n");
                 for (;;) __asm__ volatile ("cli; hlt");
             }
+            struct pros_acpi_phys_mapping root_mapping = {0};
+            if (pros_acpi_map_phys(&boot_acpi_memory, rsdp_physical,
+                                   rsdp_length, &root_mapping) != 0 ||
+                root_mapping.bytes != boot_acpi_rsdp ||
+                root_mapping.token != 0u) {
+                serial_write("ProsenjitOS: ERROR ACPI OSL root-pointer map contract failed\\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+            pros_acpi_unmap_phys(&boot_acpi_memory, &root_mapping,
+                                 rsdp_length);
+            serial_write("ProsenjitOS: ACPI OSL kernel-owned RSDP mapping passed\\n");
             serial_write("ProsenjitOS: kernel-owned ACPI RSDP physical accessor passed; bytes=");
             serial_hex64(rsdp_length);
             serial_write("\n");
