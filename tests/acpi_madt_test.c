@@ -96,6 +96,16 @@ int main(void)
     finish_table(82u);
     CHECK(pros_acpi_madt_parse(table, 82u, &info) == PROS_ACPI_MADT_EDUPLICATE);
 
+    /* A Local-APIC-only MADT is valid; IOAPIC is not mandatory. */
+    memset(table, 0, sizeof(table));
+    memcpy(table, "APIC", 4u);
+    put32(table + 36u, 0xFEE00000u);
+    table[44] = 0u; table[45] = 8u; table[46] = 0u; table[47] = 1u;
+    put32(table + 48u, PROS_ACPI_MADT_CPU_ENABLED);
+    finish_table(52u);
+    CHECK(pros_acpi_madt_parse(table, 52u, &info) == PROS_ACPI_MADT_OK);
+    CHECK(info.cpu_count == 1u && info.ioapic_count == 0u);
+
     /* x2APIC CPU records are decoded without truncating 32-bit APIC IDs. */
     memset(table, 0, sizeof(table));
     memcpy(table, "APIC", 4u);
