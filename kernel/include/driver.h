@@ -143,11 +143,15 @@ int pros_driver_register_pci_device(uint8_t bus, uint8_t slot, uint8_t function,
                                     uint8_t prog_if, void *bus_data,
                                     const char *name, uint32_t *device_id_out);
 int pros_device_unregister(uint32_t id);
+/* Acquire/release a registry pin; unregister returns EBUSY while pinned. */
+const struct pros_driver_device *pros_device_get_ref(uint32_t id);
+int pros_device_put(uint32_t id, const struct pros_driver_device *device);
+/* Legacy unpinned lookup; do not retain the returned pointer. */
+const struct pros_driver_device *pros_device_get(uint32_t id);
 int pros_driver_bind(uint32_t device_id);
 int pros_driver_bind_all(void);
 int pros_driver_class_is_supported(enum pros_device_class class_id);
 int pros_driver_unbind(uint32_t device_id);
-const struct pros_driver_device *pros_device_get(uint32_t id);
 const struct pros_driver *pros_driver_find(const struct pros_driver_id *,
                                            enum pros_device_class);
 int pros_driver_selftest(void);
