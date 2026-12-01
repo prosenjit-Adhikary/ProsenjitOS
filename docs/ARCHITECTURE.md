@@ -267,7 +267,9 @@ Health state is UNKNOWN, HEALTHY, DEGRADED, CRITICAL or FAILED; missing telemetr
 11. No big-bang microkernel rewrite; migrate service by service.
 12. Third-party code requires license, provenance, security, portability and maintenance review.
 
-## 11. Relationship to the implementation plan
+## 11. Relationship to the implementation plan and accepted decisions
+
+The accepted target decisions and their rationale are indexed in [docs/decisions/](decisions/README.md); ADR-0001 records the user-space VFS/ProsenjitFS target and UMDF-first driver compatibility priority. These records explain why the canonical architecture is shaped as it is; the three core documents remain authoritative for current requirements and sequencing.
 
 This architecture does not authorize work by itself. The phase order and stop/go gates are exclusively in [MASTER-PLAN.md](MASTER-PLAN.md). Exact ABI, on-disk, lifecycle, error and test contracts are in [TECHNICAL-SPECIFICATION.md](TECHNICAL-SPECIFICATION.md). Current implementation status is always determined from current source, open PRs and exact-head workflows—not from this target diagram or an old status paragraph.
 
