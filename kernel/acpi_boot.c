@@ -108,13 +108,14 @@ int pros_acpi_multiboot2_range_reserved(const void *info,
             uint64_t entry_end;
             uint32_t entry_type = read_le32(entry + 16u);
             if (!entry_length || read_le32(entry + 20u) != 0u ||
-                (entry_type != 2u && entry_type != 3u && entry_type != 4u) ||
+                (entry_type < 1u || entry_type > 5u) ||
                 !add_u64(entry_base, entry_length, &entry_end) ||
                 (i != 0u && entry_base < previous_end))
                 return 0;
             previous_end = entry_end;
             if (cursor >= end || entry_end <= cursor) continue;
-            if (entry_base > cursor || entry_type == 1u) return 0;
+            if (entry_base > cursor || entry_type == 1u || entry_type == 5u)
+                return 0;
             cursor = entry_end < end ? entry_end : end;
         }
     }
