@@ -624,8 +624,13 @@ int paging_selftest(void) {
         paging_unmap_firmware_ram_region(firmware_va, 0x1800u);
         return -17;
     }
-    paging_unmap_firmware_ram_region(firmware_va, 0x800u);
-    if (paging_translate(firmware_va) != 0u)
+    if (paging_translate(firmware_va + 0x1000u) != 0x100001080ULL) {
+        paging_unmap_firmware_ram_region(firmware_va, 0x1800u);
+        return -17;
+    }
+    paging_unmap_firmware_ram_region(firmware_va, 0x1800u);
+    if (paging_translate(firmware_va) != 0u ||
+        paging_translate(firmware_va + 0x1000u) != 0u)
         return -18;
 
     /* Invalid high-RAM intervals must not modify the caller's output. */
