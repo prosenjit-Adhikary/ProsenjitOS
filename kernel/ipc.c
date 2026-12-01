@@ -213,7 +213,7 @@ int ipc_channel_receive(struct pros_ipc_channel *channel,
     }
     if (channel->receive_reserved) {
         detached_waiter = ipc_channel_detach_current_waiter_locked(channel);
-    if (detached_waiter < 0) {
+        if (detached_waiter < 0) {
             ipc_unlock(channel, irq_flags);
             return PROSENJIT_IPC_EINVAL;
         }
@@ -273,7 +273,7 @@ int ipc_channel_receive(struct pros_ipc_channel *channel,
         ((uint8_t *)data)[i] = message->data[i];
 
     detached_waiter = ipc_channel_detach_current_waiter_locked(channel);
-        if (detached_waiter < 0) {
+    if (detached_waiter < 0) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
@@ -370,10 +370,8 @@ int ipc_channel_receive_reserve(struct pros_ipc_channel *channel, void *data,
     }
 
     detached_waiter = ipc_channel_detach_current_waiter_locked(channel);
-        if (detached_waiter < 0) {
+    if (detached_waiter < 0) {
         ipc_unlock(channel, irq_flags);
-        if (detached_waiter > 0)
-            (void)object_release(&channel->object);
         return PROSENJIT_IPC_EINVAL;
     }
     uint64_t token = channel->receive_reservation_sequence + 1u;
