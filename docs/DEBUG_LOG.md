@@ -2231,3 +2231,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Added host regression coverage for reserved intervals, available-memory overlap, partial/gapped coverage, overflow, zero length, unsupported map version, overlapping descriptors and missing map tags.
 - Updated the ACPICA integration and OSL readiness documents. This does not add high-memory mapping, ACPICA OSL, AML, SCI, LAPIC/IOAPIC, or power-management support.
 - Implementation branch: `fix/acpi-firmware-range-validation-20261201`, based on PR #695 head `5d28a4dd3fa230c957b30a095d90750da399b058`. Exact-head CI has not yet run; build, ISO QEMU and native BIOS QEMU validation remain pending.
+
+
+### 2026-12-01 — ACPI range policy and native BIOS CI selection hardening
+
+- Tightened Multiboot2 ACPI table admission: only memory types 2 (reserved), 3 (ACPI reclaimable), and 4 (ACPI NVS) may back firmware table reads. Available RAM, bad RAM (type 5), and unknown types now fail closed.
+- Added host regression cases for bad-RAM and unknown memory types.
+- Fixed changed-path classification so shared ACPI reader, root-table parser, boot protocol, and kernel entry changes select both ISO and native BIOS build/boot tests. Added mapping regression cases for each shared contract.
+- The first exact-head run on `57f870e57ff76268c2436aecf8ae9993754978a2` passed Build/Boot and Security Architecture. ISO QEMU passed; native BIOS QEMU was skipped by the old classifier, so that run did not verify the native Boot Protocol v1 ACPI path. The classifier correction intentionally makes the next exact-head run select it.
+- New exact-head CI is pending after these hardening changes; no PASS is claimed for the added type-policy tests or native BIOS selection yet.
