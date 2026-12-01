@@ -534,21 +534,30 @@ int pros_driver_compat_unregister_package(uint32_t package_id)
 
     pkg = &packages[package_id - 1u];
 
-    if (pkg->tx_state == PROS_COMPAT_TX_VERIFIED ||
-        pkg->tx_state == PROS_COMPAT_TX_STAGED ||
-        pkg->tx_state == PROS_COMPAT_TX_HEALTHY ||
-        pkg->tx_state == PROS_COMPAT_TX_COMMITTED)
-        return PROS_DRIVER_EBUSY;
-
+    /*
+     * Validate the complete reverse-dependency metadata before deciding
+     * whether the target transaction is busy.  Corrupted graph metadata
+     * must fail closed even when the requested package is not removable.
+     */
     for (i = 0u; i < package_count; ++i) {
         if (packages[i].dependency_count > PROS_DRIVER_COMPAT_MAX_DEPS)
             return PROS_DRIVER_EINVAL;
         if (i + 1u == package_id)
             continue;
-        for (d = 0u; d < packages[i].dependency_count; ++d)
-            if (packages[i].dependencies[d] == package_id)
+        for (d = 0u; d < packages[i].dependency_count; ++d) {
+            uint32_t dependency = packages[i].dependencies[d];
+            if (dependency == 0u || dependency > package_count)
+                return PROS_DRIVER_EINVAL;
+            if (dependency == package_id)
                 return PROS_DRIVER_EBUSY;
+        }
     }
+
+    if (pkg->tx_state == PROS_COMPAT_TX_VERIFIED ||
+        pkg->tx_state == PROS_COMPAT_TX_STAGED ||
+        pkg->tx_state == PROS_COMPAT_TX_HEALTHY ||
+        pkg->tx_state == PROS_COMPAT_TX_COMMITTED)
+        return PROS_DRIVER_EBUSY;
 
     /*
      * Reclaim the complete bounded record, not only its identity fields.
