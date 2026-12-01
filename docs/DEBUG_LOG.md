@@ -2194,3 +2194,14 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Wired the host test into `scripts/build.sh`, compiled and linked the parser into the freestanding kernel, and added CI path-selection coverage.
 - This is only a parser foundation. It does not yet locate RSDP/RSDT/XSDT, map firmware tables, initialize LAPIC/IOAPIC, configure vectors, program PCI MSI/MSI-X, or enable xHCI interrupts.
 - No third-party source was copied in this increment; later TinyUSB class reuse remains subject to per-file MIT/provenance audit and a ProsenjitOS HCD adapter.
+
+
+## 2026-12-01 — native BIOS ACPI RSDP handoff integration
+
+- Native BIOS stage-2 now scans the first 1 KiB of the EBDA, then the 0xE0000..0xFFFFF BIOS window, using the ACPI-required 16-byte alignment.
+- The scanner accepts only revision-0 20-byte RSDPs or revision-2+ extended RSDPs with a valid signature, legacy checksum, declared length (36..4096), extended checksum, and zero reserved bytes. Revision 1 is rejected.
+- Before publishing the exact physical address/length into Boot Protocol v1, stage-2 proves the complete object is contiguously covered by reserved/non-usable E820 entries. An absent or unreserved RSDP remains optional and is not published.
+- The kernel's existing native Boot Protocol v1 path independently validates and copies the firmware-owned RSDP into kernel-owned storage, then uses the bounded RSDT/XSDT reader to discover MADT. No stage-2 RSDP copy or ACPI table relocation is claimed.
+- CI now requires both Multiboot2/ISO and native BIOS QEMU logs to report successful RSDP validation and MADT discovery. This is intended to turn firmware handoff into an end-to-end regression gate rather than relying only on host parser tests.
+- Exact-head Build/Boot and Security Architecture results are pending. Until those checks pass, native BIOS ACPI discovery is implemented but not verified.
+- Remaining limitations: no UEFI loader, no ACPI mapping above the current 1-GiB early identity window, no LAPIC/IOAPIC activation, no interrupt vector/EOI path, no MSI/MSI-X, and no xHCI interrupt delivery.
