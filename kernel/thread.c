@@ -2430,13 +2430,11 @@ static int thread_invalid_frame_cleanup(struct pros_thread *thread) {
         struct pros_ipc_channel *channel =
             (struct pros_ipc_channel *)thread->wait_channel;
         int preflight = ipc_channel_cancel_waiter_preflight(channel, thread);
-        if (preflight == PROSENJIT_IPC_OK) {
-            if (ipc_channel_cancel_waiter(channel, thread) !=
-                PROSENJIT_IPC_OK)
-                goto quarantine;
-        } else if (preflight != PROSENJIT_IPC_EEMPTY) {
+        if (preflight != PROSENJIT_IPC_OK)
             goto quarantine;
-        }
+        if (ipc_channel_cancel_waiter(channel, thread) !=
+            PROSENJIT_IPC_OK)
+            goto quarantine;
         thread->wait_channel = 0;
     }
 
