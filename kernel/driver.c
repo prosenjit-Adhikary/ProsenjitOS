@@ -6,7 +6,13 @@
 #include "nt_compat.h"
 
 struct driver_slot {
-    const struct pros_driver *driver;
+    const struct pros_driver *registration;
+    struct pros_driver descriptor;
+    char name[PROS_DRIVER_STRING_MAX + 1u];
+    char version[PROS_DRIVER_STRING_MAX + 1u];
+    char dependency_names[PROS_DRIVER_MAX_DEPENDENCIES][PROS_DRIVER_STRING_MAX + 1u];
+    struct pros_driver_id ids[PROS_DRIVER_MAX_IDS];
+    struct pros_driver_ops ops;
     uint8_t used;
 };
 
@@ -24,9 +30,9 @@ static uint8_t manager_ready;
 static uint32_t driver_callback_depth;
 static struct pros_driver_device pci_bridge_devices[PROS_DEVICE_MAX];
 
-static const struct pros_driver *driver_find_name(const char *name);
-
 #define PROS_DRIVER_STRING_MAX 127u
+
+static const struct pros_driver *driver_find_name(const char *name);
 
 static int driver_string_valid(const char *text)
 {
@@ -72,9 +78,9 @@ static const struct pros_driver *driver_find_name(const char *name)
 {
     if (!name) return 0;
     for (uint32_t i = 0u; i < PROS_DRIVER_MAX; ++i)
-        if (drivers[i].used && drivers[i].driver->name &&
-            driver_string_equal(drivers[i].driver->name, name))
-            return drivers[i].driver;
+        if (drivers[i].used && drivers[i].descriptor.name &&
+            driver_string_equal(drivers[i].descriptor.name, name))
+            return &drivers[i].descriptor;
     return 0;
 }
 
@@ -84,7 +90,7 @@ static int driver_dependency_walk(const struct pros_driver *driver,
     if (!driver || !visiting) return PROS_DRIVER_EINVAL;
     uint32_t index = 0u;
     for (; index < PROS_DRIVER_MAX; ++index)
-        if (drivers[index].used && drivers[index].driver == driver)
+        if (drivers[index].used && &drivers[index].descriptor == driver)
             break;
     if (index == PROS_DRIVER_MAX) return PROS_DRIVER_ENODEV;
     if (visiting[index]) return PROS_DRIVER_EBUSY;
@@ -108,7 +114,7 @@ static int driver_dependency_walk(const struct pros_driver *driver,
 static int driver_registered(const struct pros_driver *driver)
 {
     for (uint32_t i = 0u; i < PROS_DRIVER_MAX; ++i)
-        if (drivers[i].used && drivers[i].driver == driver)
+        if (drivers[i].used && (&drivers[i].descriptor == driver || drivers[i].registration == driver))
             return 1;
     return 0;
 }
@@ -122,7 +128,7 @@ static int driver_has_registered_dependants(const struct pros_driver *driver)
         const struct pros_driver *candidate;
         if (!drivers[i].used)
             continue;
-        candidate = drivers[i].driver;
+        candidate = &drivers[i].descriptor;
         for (uint32_t j = 0u; j < candidate->dependency_count; ++j)
             if (driver_string_equal(candidate->dependencies[j], driver->name))
                 return 1;
@@ -161,7 +167,11 @@ int pros_driver_manager_init(void)
     if (manager_ready && driver_manager_has_live_entries())
         return PROS_DRIVER_EBUSY;
     for (uint32_t i = 0u; i < PROS_DRIVER_MAX; ++i) {
-        drivers[i].driver = 0;
+        drivers[i].registration = 0;
+        drivers[i].descriptor.name = 0;
+        drivers[i].descriptor.version = 0;
+        drivers[i].descriptor.ids = 0;
+        drivers[i].descriptor.ops = 0;
         drivers[i].used = 0u;
     }
     for (uint32_t i = 0u; i < PROS_DEVICE_MAX; ++i) {
@@ -229,8 +239,26 @@ int pros_driver_register(const struct pros_driver *driver)
 
     for (uint32_t i = 0u; i < PROS_DRIVER_MAX; ++i) {
         if (!drivers[i].used) {
-            drivers[i].driver = driver;
-            drivers[i].used = 1u;
+            struct driver_slot *slot = &drivers[i];
+            if (!driver_string_copy(slot->name, driver->name) ||
+                !driver_string_copy(slot->version, driver->version))
+                return PROS_DRIVER_EINVAL;
+            slot->descriptor = *driver;
+            slot->descriptor.name = slot->name;
+            slot->descriptor.version = slot->version;
+            for (uint32_t j = 0u; j < driver->id_count; ++j)
+                slot->ids[j] = driver->ids[j];
+            slot->descriptor.ids = slot->ids;
+            slot->ops = *driver->ops;
+            slot->descriptor.ops = &slot->ops;
+            for (uint32_t j = 0u; j < driver->dependency_count; ++j) {
+                if (!driver_string_copy(slot->dependency_names[j],
+                                        driver->dependencies[j]))
+                    return PROS_DRIVER_EINVAL;
+                slot->descriptor.dependencies[j] = slot->dependency_names[j];
+            }
+            slot->registration = driver;
+            slot->used = 1u;
             return PROS_DRIVER_OK;
         }
     }
@@ -244,16 +272,20 @@ int pros_driver_unregister(const struct pros_driver *driver)
         return PROS_DRIVER_EINVAL;
 
     for (uint32_t i = 0u; i < PROS_DRIVER_MAX; ++i) {
-        if (!drivers[i].used || drivers[i].driver != driver)
+        if (!drivers[i].used || drivers[i].registration != driver)
             continue;
         for (uint32_t j = 0u; j < PROS_DEVICE_MAX; ++j)
             if (devices[j].used &&
-                (devices[j].device->driver == driver ||
+                (devices[j].device->driver == &drivers[i].descriptor ||
                  devices[j].device->state == PROS_DEVICE_BINDING))
                 return PROS_DRIVER_EBUSY;
-        if (driver_has_registered_dependants(driver))
+        if (driver_has_registered_dependants(&drivers[i].descriptor))
             return PROS_DRIVER_EBUSY;
-        drivers[i].driver = 0;
+        drivers[i].registration = 0;
+        drivers[i].descriptor.name = 0;
+        drivers[i].descriptor.version = 0;
+        drivers[i].descriptor.ids = 0;
+        drivers[i].descriptor.ops = 0;
         drivers[i].used = 0u;
         return PROS_DRIVER_OK;
     }
@@ -468,12 +500,12 @@ const struct pros_driver *pros_driver_find(const struct pros_driver_id *hwid,
         if (!drivers[i].used)
             continue;
 
-        for (uint32_t j = 0u; j < drivers[i].driver->id_count; ++j) {
-            int score = driver_match_score(drivers[i].driver,
-                                           &drivers[i].driver->ids[j],
+        for (uint32_t j = 0u; j < drivers[i].descriptor.id_count; ++j) {
+            int score = driver_match_score(&drivers[i].descriptor,
+                                           &drivers[i].ids[j],
                                            hwid, class_id);
             if (score > best_score) {
-                best = drivers[i].driver;
+                best = &drivers[i].descriptor;
                 best_score = score;
             }
         }
@@ -842,7 +874,7 @@ int pros_driver_selftest(void)
     if (initial_bind_rc != PROS_DRIVER_OK ||
         driver_selftest_probe_guard_mask != 0x0Fu ||
         device.state != PROS_DEVICE_BOUND ||
-        device.driver != &driver ||
+        device.driver != pros_driver_find(&device.hwid, device.class_id) ||
         device.driver_data != device.bus_data)
         return -7;
     if (pros_driver_bind(device.id) != PROS_DRIVER_EBUSY)
