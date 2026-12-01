@@ -90,9 +90,11 @@ int main(void)
     CHECK(pros_acpi_madt_parse(table, length, &info) == PROS_ACPI_MADT_EFORMAT);
 
     length = make_valid();
-    table[52] = 0u; table[53] = 8u; /* duplicate CPU APIC ID */
-    finish_table(length);
-    CHECK(pros_acpi_madt_parse(table, length, &info) == PROS_ACPI_MADT_EDUPLICATE);
+    table[74] = 0u; table[75] = 8u;
+    table[76] = 3u; table[77] = 7u;
+    put32(table + 78u, PROS_ACPI_MADT_CPU_ENABLED);
+    finish_table(82u);
+    CHECK(pros_acpi_madt_parse(table, 82u, &info) == PROS_ACPI_MADT_EDUPLICATE);
 
     /* x2APIC CPU records are decoded without truncating 32-bit APIC IDs. */
     memset(table, 0, sizeof(table));
@@ -109,6 +111,28 @@ int main(void)
     CHECK(info.cpu_count == 1u && info.cpus[0].x2apic);
     CHECK(info.cpus[0].apic_id == 0x12345678u);
     CHECK(info.cpus[0].processor_uid == 42u);
+
+    /* A 64-bit Local APIC address override is accepted exactly once. */
+    memset(table, 0, sizeof(table));
+    memcpy(table, "APIC", 4u);
+    put32(table + 36u, 0xFEE00000u);
+    table[44] = 0u; table[45] = 8u; table[46] = 0u; table[47] = 1u;
+    put32(table + 48u, PROS_ACPI_MADT_CPU_ENABLED);
+    table[52] = 1u; table[53] = 12u; table[54] = 0u;
+    put32(table + 56u, 0xFEC00000u);
+    table[64] = 5u; table[65] = 12u;
+    put64(table + 68u, 0x00000001FEE00000ULL);
+    finish_table(80u);
+    CHECK(pros_acpi_madt_parse(table, 80u, &info) == PROS_ACPI_MADT_OK);
+    CHECK(info.local_apic_address == 0x00000001FEE00000ULL);
+
+    /* Unknown well-formed entries are skipped, malformed lengths are not. */
+    table[80] = 0x7Fu; table[81] = 2u;
+    finish_table(82u);
+    CHECK(pros_acpi_madt_parse(table, 82u, &info) == PROS_ACPI_MADT_OK);
+    table[81] = 0u;
+    finish_table(82u);
+    CHECK(pros_acpi_madt_parse(table, 82u, &info) == PROS_ACPI_MADT_EFORMAT);
 
     CHECK(pros_acpi_madt_parse(0, 72u, &info) == PROS_ACPI_MADT_EINVAL);
     CHECK(pros_acpi_madt_parse(table, 72u, 0) == PROS_ACPI_MADT_EINVAL);
