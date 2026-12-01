@@ -1000,35 +1000,46 @@ int pros_driver_selftest(void)
     {
         char mutable_name[] = "metadata-copy-driver";
         char mutable_version[] = "9.8.7";
+        char mutable_base_name[] = "metadata-copy-base";
+        char mutable_dependency[] = "metadata-copy-base";
         struct pros_driver_id mutable_id = {
             PROS_DRIVER_BUS_VIRTUAL, 0xCAFEu, 0xBEEFu, 0x03u, 0u, 0u
         };
+        struct pros_driver base_copy = driver;
         struct pros_driver mutable_driver = driver;
         struct pros_driver_id lookup_id = mutable_id;
         const struct pros_driver *stored;
 
+        base_copy.name = mutable_base_name;
         mutable_driver.name = mutable_name;
         mutable_driver.version = mutable_version;
         mutable_driver.ids = &mutable_id;
         mutable_driver.id_count = 1u;
-        mutable_driver.dependency_count = 0u;
+        mutable_driver.dependency_count = 1u;
+        mutable_driver.dependencies[0] = mutable_dependency;
 
-        if (pros_driver_register(&mutable_driver) != PROS_DRIVER_OK)
+        if (pros_driver_register(&base_copy) != PROS_DRIVER_OK ||
+            pros_driver_register(&mutable_driver) != PROS_DRIVER_OK)
             return -24;
 
         mutable_name[0] = 'X';
         mutable_version[0] = 'X';
+        mutable_base_name[0] = 'X';
+        mutable_dependency[0] = 'X';
         mutable_id.vendor_id = 0u;
 
         stored = pros_driver_find(&lookup_id, PROS_DEVICE_CLASS_DISPLAY);
         if (!stored ||
             !driver_string_equal(stored->name, "metadata-copy-driver") ||
             !driver_string_equal(stored->version, "9.8.7") ||
+            !driver_string_equal(stored->dependencies[0], "metadata-copy-base") ||
             stored->ids[0].vendor_id != 0xCAFEu ||
-            !stored->ops || stored->ops->probe != driver.ops->probe)
+            !stored->ops || stored->ops->probe != driver.ops->probe ||
+            pros_driver_unregister(&base_copy) != PROS_DRIVER_EBUSY)
             return -25;
 
-        if (pros_driver_unregister(&mutable_driver) != PROS_DRIVER_OK)
+        if (pros_driver_unregister(&mutable_driver) != PROS_DRIVER_OK ||
+            pros_driver_unregister(&base_copy) != PROS_DRIVER_OK)
             return -26;
     }
     return PROS_DRIVER_OK;
