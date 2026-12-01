@@ -545,6 +545,8 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
             channel->waiters[j - 1] = channel->waiters[j];
         --channel->waiter_count;
         channel->waiters[channel->waiter_count] = 0;
+        /* Clear the thread back-pointer before its pin can be the final ref. */
+        thread->wait_channel = 0;
         ipc_unlock(channel, irq_flags);
         /* Drop the reference acquired when this waiter was linked. */
         (void)object_release(&channel->object);
