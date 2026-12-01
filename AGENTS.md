@@ -85,6 +85,8 @@ For each meaningful checkpoint:
 - After merging, verify the merge commit and confirm the intended changes are present on the target branch. Then update the log.
 - Do not force-push, bypass required checks, or close another PR as a substitute for resolving its work without an explicit reason.
 
+> **Source-PR preservation note — PR #650:** These mandatory progress, test-evidence and handover requirements preserve the intent of PR #650. The PR description/comment and dated debug log remain the evidence trail; this policy is canonical here and does not create a fourth status document.
+
 ### Mandatory per-PR progress record
 
 Every PR must maintain an evidence-backed progress record at each meaningful checkpoint and before a handoff, regardless of whether it is draft, open, blocked, ready, or merged. Keep the record in the PR description/comments and the relevant dated debug log; update exactly one core document only when a durable plan, architecture or technical contract changes. Do not create a competing subsystem status document.
