@@ -12,6 +12,7 @@ struct driver_slot {
 
 struct device_slot {
     struct pros_driver_device *device;
+    uint32_t references;
     uint8_t used;
 };
 
@@ -165,6 +166,7 @@ int pros_driver_manager_init(void)
     }
     for (uint32_t i = 0u; i < PROS_DEVICE_MAX; ++i) {
         devices[i].device = 0;
+        devices[i].references = 0u;
         devices[i].used = 0u;
     }
     next_device_id = 1u;
@@ -292,6 +294,7 @@ int pros_device_register(struct pros_driver_device *device)
             device->driver = 0;
             device->driver_data = 0;
             devices[i].device = device;
+            devices[i].references = 0u;
             devices[i].used = 1u;
             return PROS_DRIVER_OK;
         }
@@ -391,7 +394,8 @@ int pros_device_unregister(uint32_t id)
         if (!devices[i].used || devices[i].device->id != id)
             continue;
         if (devices[i].device->driver ||
-            devices[i].device->state == PROS_DEVICE_BINDING)
+            devices[i].device->state == PROS_DEVICE_BINDING ||
+            devices[i].references != 0u)
             return PROS_DRIVER_EBUSY;
         pros_device_broker_drop_device(id);
         if (devices[i].device->class_id == PROS_DEVICE_CLASS_NETWORK)
@@ -634,6 +638,40 @@ int pros_driver_unbind(uint32_t device_id)
     return PROS_DRIVER_OK;
 }
 
+const struct pros_driver_device *pros_device_get_ref(uint32_t id)
+{
+    if (!manager_ready || id == 0u)
+        return 0;
+    for (uint32_t i = 0u; i < PROS_DEVICE_MAX; ++i) {
+        if (!devices[i].used || devices[i].device->id != id)
+            continue;
+        if (devices[i].references == UINT32_MAX)
+            return 0;
+        ++devices[i].references;
+        return devices[i].device;
+    }
+    return 0;
+}
+
+int pros_device_put(uint32_t id, const struct pros_driver_device *device)
+{
+    if (!manager_ready || id == 0u || !device)
+        return PROS_DRIVER_EINVAL;
+    for (uint32_t i = 0u; i < PROS_DEVICE_MAX; ++i) {
+        if (!devices[i].used || devices[i].device->id != id)
+            continue;
+        if (devices[i].device != device || devices[i].references == 0u)
+            return PROS_DRIVER_EINVAL;
+        --devices[i].references;
+        return PROS_DRIVER_OK;
+    }
+    return PROS_DRIVER_ENODEV;
+}
+
+/*
+ * Legacy unpinned lookup. Callers must not retain this pointer across an
+ * operation that can unregister the device; new code must use get_ref/put.
+ */
 const struct pros_driver_device *pros_device_get(uint32_t id)
 {
     if (!manager_ready || id == 0u)
@@ -750,6 +788,14 @@ int pros_driver_selftest(void)
         return -19;
     if (pros_driver_find(&device.hwid, device.class_id) != &driver)
         return -6;
+    {
+        const struct pros_driver_device *pinned = pros_device_get_ref(device.id);
+        if (pinned != &device ||
+            pros_device_unregister(device.id) != PROS_DRIVER_EBUSY ||
+            pros_device_put(device.id, pinned) != PROS_DRIVER_OK ||
+            pros_device_put(device.id, pinned) != PROS_DRIVER_EINVAL)
+            return -20;
+    }
     driver_selftest_probe_owner = &driver;
     driver_selftest_probe_guard_mask = 0u;
     int initial_bind_rc = pros_driver_bind(device.id);
