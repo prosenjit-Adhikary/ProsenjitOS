@@ -2213,3 +2213,14 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Wired the host test into `scripts/build.sh`, compiled and linked the parser into the freestanding kernel, and added CI path-selection coverage.
 - This is only a parser foundation. It does not yet locate RSDP/RSDT/XSDT, map firmware tables, initialize LAPIC/IOAPIC, configure vectors, program PCI MSI/MSI-X, or enable xHCI interrupts.
 - No third-party source was copied in this increment; later TinyUSB class reuse remains subject to per-file MIT/provenance audit and a ProsenjitOS HCD adapter.
+
+
+## 2026-12-01 — Boot-captured CPU feature snapshot (PR #691)
+
+- Repository audit found that boot/entry.asm already captures CPUID.01H:EDX and passes it to kernel_main for MAXPHYADDR/PAE validation. No kernel CPU feature helper or IA32_APIC_BASE read path existed.
+- Reused that exact captured value; did not add another CPUID instruction or duplicate boot-time feature capture.
+- Added a freestanding pure decoder for MSR (EDX bit 5), PAE (bit 6), and APIC (bit 9), plus host tests for independent bits, combined bits, zero bits, and null output.
+- Kernel boot now logs the three capability flags. Lack of APIC support does not halt boot and does not alter PIC/PIT configuration.
+- This is CPU capability reporting only. No RDMSR/WRMSR, APIC MMIO, LAPIC/IOAPIC initialization, vector allocation, EOI, routing, or interrupt enablement was added.
+- Changed-path CI now selects native BIOS build/boot for the new shared CPU feature source/header; host test selection is separately covered.
+- Exact-head CI evidence must be checked before this increment is marked complete.
