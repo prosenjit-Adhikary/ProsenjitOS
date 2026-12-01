@@ -90,11 +90,12 @@ static struct pros_acpi_root_result boot_acpi_topology;
 #define ACPI_BOOT_MAP_NONE 0u
 #define ACPI_BOOT_MAP_MULTIBOOT2 1u
 #define ACPI_BOOT_MAP_V1 2u
-static struct {
+struct acpi_boot_memory_context {
     uint32_t kind;
     uint32_t multiboot2_info;
     struct pros_boot_v1_view v1;
-} boot_acpi_memory;
+};
+static struct acpi_boot_memory_context boot_acpi_memory;
 
 
 
@@ -176,21 +177,23 @@ static void serial_hex64(uint64_t value) {
 static int acpi_identity_reader(void *context, uint64_t physical,
                                 size_t length, const uint8_t **mapped)
 {
-    if (!context || !mapped || length == 0u ||
+    const struct acpi_boot_memory_context *boot =
+        (const struct acpi_boot_memory_context *)context;
+    if (!boot || !mapped || length == 0u ||
         physical >= BOOT_ACPI_EARLY_PHYS_LIMIT ||
         length > BOOT_ACPI_EARLY_PHYS_LIMIT - physical)
         return -1;
 
-    if (boot_acpi_memory.kind == ACPI_BOOT_MAP_MULTIBOOT2) {
-        uint32_t info = boot_acpi_memory.multiboot2_info;
+    if (boot->kind == ACPI_BOOT_MAP_MULTIBOOT2) {
+        uint32_t info = boot->multiboot2_info;
         if (!info || info >= BOOT_ACPI_EARLY_PHYS_LIMIT ||
             !pros_acpi_multiboot2_range_reserved(
                 (const void *)(uintptr_t)info,
                 (size_t)(BOOT_ACPI_EARLY_PHYS_LIMIT - (uint64_t)info),
                 physical, length))
             return -1;
-    } else if (boot_acpi_memory.kind == ACPI_BOOT_MAP_V1) {
-        const struct pros_boot_v1_view *view = &boot_acpi_memory.v1;
+    } else if (boot->kind == ACPI_BOOT_MAP_V1) {
+        const struct pros_boot_v1_view *view = &boot->v1;
         if (!view->header || !view->mmap ||
             !pros_boot_v1_mmap_range_reserved(
                 view->mmap, view->header->mmap_count, physical, length))
