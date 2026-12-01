@@ -49,6 +49,7 @@ int ipc_channel_receive_cancel(struct pros_ipc_channel *channel,
 uint32_t ipc_channel_count(struct pros_ipc_channel *channel);
 uint32_t ipc_channel_wake_capacity(struct pros_ipc_channel *channel);
 uint32_t ipc_channel_capacity(const struct pros_ipc_channel *channel);
+/* A successful wait pins the channel until receive retry or waiter cancellation. */
 int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *thread);
 int ipc_channel_wake_one(struct pros_ipc_channel *channel);
 /*
