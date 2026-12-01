@@ -31,7 +31,23 @@ The latest workflow runs associated with the exact inspected heads of #642, #666
 Evidence:
 - `kernel/ipc.c: ipc_channel_wait()` calls `thread_block(channel)` and appends the thread pointer to `channel->waiters[]`; it does not call `object_retain(&channel->object)`.
 - `ipc_channel_cancel_waiter()` removes the waiter entry but does not itself release a channel reference. The normal receive detach path clears `thread->wait_channel`, also without an object release.
-undefined
+Additional path verification:
+- `object_init_impl()` establishes an initial owner reference (`refcount = 1`); `handle_alloc_impl()` adds a separate reference for each installed handle.
+- The current production boot channel, `user_test_channel`, is static storage in `kernel/kernel.c`. Its initial owner reference is not released, and the boot path grants handles to the init process and a child. Thus the audit has **not** demonstrated a present-day use-after-free in the currently instantiated channel.
+- Process teardown validates every non-NULL waiter link in `thread_terminate_process_preflight_locked()`; `thread_terminate_process()` removes each registered waiter before clearing `wait_channel` and marking the thread DEAD; `process_exit()` publishes ZOMBIE only after that succeeds; `process_wait()` reaps only after the thread lifecycle gates pass.
+- `object_release_impl()` changes the object type to `PROS_OBJECT_NONE` at refcount zero. If a caller releases the channel's initial owner reference while a waiter is still linked, channel validation then fails; process termination preflight can no longer detach that waiter. There is no channel-specific final-release/destroy API that gates release on `waiter_count` and receive reservations.
+
+Risk:
+This is an API-level lifetime-contract gap, not a confirmed UAF in the current static boot-channel path. A future stack/dynamic channel owner can release or reuse backing storage while waiter links still exist; even before storage reuse, releasing the final owner can strand a process in a state that fails termination preflight. The waiter list authenticates thread identity/back-pointers, but does not itself pin channel lifetime.
+
+Required contract:
+Either each linked waiter owns a channel reference, released exactly once on every detach/cancel/wake-completion path, or channel final release/reinitialization must be rejected until all waiters and receive reservations are gone. Define who owns the initial reference and who performs final destruction. Prefer a single channel finalization API over unguarded `object_release()` for IPC objects.
+
+Required regressions:
+- Attempt to release the initial owner reference while one or more receivers are blocked; require safe rejection or retained lifetime.
+- Cancel/terminate a waiter and verify reference count and waiter list return to baseline.
+- Exercise wake -> retry -> detach, cancellation, failed receive, and process termination for exactly-once release.
+- Verify a channel cannot be reinitialized/reused while a stale waiter or reservation exists.
 
 ### F2 — Driver and device registries retain caller-owned descriptor pointers (high)
 
