@@ -40,20 +40,21 @@ static int regions_overlap(struct boot_region a, struct boot_region b)
     return (uint64_t)a.offset < b_end && (uint64_t)b.offset < a_end;
 }
 
-static int range_reserved_by_map(
-    const struct pros_boot_v1_mmap_entry *entries, uint32_t count,
-    uint64_t base, uint64_t length)
+int pros_boot_v1_range_reserved(const struct pros_boot_v1_view *view,
+                                uint64_t base, uint64_t length)
 {
     uint64_t end, cursor;
-    if (!length || !add_u64(base, length, &end)) return 0;
+    if (!view || !view->header || !view->mmap || !length ||
+        !add_u64(base, length, &end))
+        return 0;
     cursor = base;
-    for (uint32_t i = 0; i < count && cursor < end; ++i) {
+    for (uint32_t i = 0; i < view->header->mmap_count && cursor < end; ++i) {
         uint64_t entry_end;
-        if (!add_u64(entries[i].base, entries[i].length, &entry_end))
+        if (!add_u64(view->mmap[i].base, view->mmap[i].length, &entry_end))
             return 0;
         if (entry_end <= cursor) continue;
-        if (entries[i].base > cursor ||
-            entries[i].type == PROSENJIT_BOOT_MEMORY_USABLE)
+        if (view->mmap[i].base > cursor ||
+            view->mmap[i].type == PROSENJIT_BOOT_MEMORY_USABLE)
             return 0;
         cursor = entry_end < end ? entry_end : end;
     }
