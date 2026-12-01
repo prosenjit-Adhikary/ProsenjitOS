@@ -18,7 +18,7 @@
 
 ## OSL adapter foundation
 
-PR #698 adds a small ProsenjitOS-specific ACPICA OSL adapter compiled against the pinned upstream headers:
+PR #699 adds a small ProsenjitOS-specific ACPICA OSL adapter compiled against the pinned upstream headers:
 - A reproducible local platform shim selects ProsenjitOS in ACPICA's `acenv.h`; `scripts/prepare_acpica.sh` verifies the exact upstream pin before applying it.
 - Root-pointer, map/unmap, allocation/free/zeroed allocation, physical translation, page-table-backed readable/writable checks, monotonic timer and bounded serial diagnostics are implemented. High-memory firmware aliases remain read-only/NX; the trusted kernel-owned RSDP copy is correctly reported writable.
 - PCI configuration reads reuse the existing serialized mechanism-1 accessor for segment zero; PCI writes remain unsupported.
