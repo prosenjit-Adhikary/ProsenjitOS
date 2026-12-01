@@ -167,12 +167,14 @@ static void serial_putc(char c) {
     while (!serial_ready()) __asm__ volatile ("pause");
     io_out8(COM1_PORT, (uint8_t)c);
 }
-static void serial_write(const char *text) {
+void pros_serial_write(const char *text) {
+    if (!text) return;
     for (uint32_t i = 0; text[i] != '\0'; ++i) {
         if (text[i] == '\n') serial_putc('\r');
         serial_putc(text[i]);
     }
 }
+static void serial_write(const char *text) { pros_serial_write(text); }
 static void serial_hex64(uint64_t value) {
     static const char hex[] = "0123456789ABCDEF";
     serial_write("0x");
