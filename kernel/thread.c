@@ -3076,6 +3076,7 @@ int thread_kernel_selftest(void) {
      */
     {
         struct pros_ipc_channel channel = {0};
+        struct pros_ipc_channel waiter_channel = {0};
         const uint8_t payload = 0x6Du;
         uint8_t staged = 0u;
         uint32_t staged_length = 0u;
@@ -3087,6 +3088,20 @@ int thread_kernel_selftest(void) {
 
         current_thread = &probe;
         probe.state = PROS_THREAD_RUNNING;
+        if (ipc_channel_init(&waiter_channel) != PROSENJIT_IPC_OK ||
+            ipc_channel_wait(&waiter_channel, &probe) != PROSENJIT_IPC_OK ||
+            probe.state != PROS_THREAD_BLOCKED ||
+            probe.wait_channel != &waiter_channel ||
+            waiter_channel.object.refcount != 2u ||
+            ipc_channel_cancel_waiter_preflight(&waiter_channel, &probe) !=
+                PROSENJIT_IPC_OK ||
+            ipc_channel_cancel_waiter(&waiter_channel, &probe) !=
+                PROSENJIT_IPC_OK ||
+            probe.wait_channel || waiter_channel.waiter_count != 0u ||
+            waiter_channel.object.refcount != 1u)
+            goto reservation_test_out;
+        probe.state = PROS_THREAD_RUNNING;
+
         if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK ||
             ipc_channel_send(&channel, &payload, 1u) != PROSENJIT_IPC_OK ||
             ipc_channel_receive_reserve(&channel, &staged, 1u,
