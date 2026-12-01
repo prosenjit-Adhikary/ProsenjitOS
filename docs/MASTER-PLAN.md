@@ -223,6 +223,47 @@ Order:
 
 **Exit gate:** framework-specific conformance, threat-model, privilege, device and recovery tests. No foreign kernel driver receives unrestricted native-kernel authority.
 
+## 4.11 Platform-readiness milestones and release gates
+
+These milestones are mandatory for a broadly installable desktop release, but they do not reorder the active Phase 1 engineering priority. They may be split into dependent PRs; each milestone must retain a single owner, test corpus and evidence record.
+
+### P-UEFI — UEFI boot and installation
+- **Specification:** Boot Protocol v1 producer contract, memory-map normalization, reserved-object inventory, ExitBootServices retry rules and post-exit restrictions are normative in TECHNICAL-SPECIFICATION.md §2.
+- **Implementation:** add a native x86-64 UEFI application/loader that produces the same normalized handoff as BIOS/GRUB; preserve working BIOS/GRUB paths.
+- **Installer:** implement GPT/ESP discovery and creation, EFI System Partition layout, boot-entry/fallback-path installation, uninstall/repair and safe rollback. Keep fixed-LBA BIOS bootstrap independent of GPT/ESP.
+- **Trust:** add Secure Boot only after key ownership, signing, revocation, update and recovery policy are implemented. Measured boot is conditional on a trustworthy measurement root.
+- **Exit gate:** OVMF/UEFI QEMU plus at least two recorded physical UEFI systems; cold boot, reboot, stale-map-key retry, descriptor normalization, memory ownership, install/upgrade/repair/uninstall, boot-entry fallback and recovery. Secure Boot is a separate gate and cannot be inferred from ordinary UEFI boot.
+
+### P-MEM — memory above the early 1 GiB limit
+- Extend PMM/VMM and all physical-address consumers to support RAM above 1 GiB; do not silently cap the installed-memory view or truncate descriptors.
+- Prove page allocator coverage, high-memory mapping/unmapping, kernel mapping-window policy, page-table construction, DMA constraints, reserved-range exclusion, allocation failure rollback and reclamation.
+- **Exit gate:** deterministic sparse/high-address fixtures and QEMU memory configurations above 1 GiB, then physical systems with more than 1 GiB; allocate/touch/release memory across the boundary, test fragmentation, exhaustion, reservations, page-table teardown and no alias/leak. Release claims state the tested RAM range.
+
+### P-HW — reference hardware and compatibility matrix
+- Maintain one normative device matrix in TECHNICAL-SPECIFICATION.md §6.6: platform profile, exact device IDs/revisions, firmware, driver/provider, tested features, limitations, test level and evidence link.
+- Define minimum, reference and extended profiles. Begin with a deliberately narrow x86-64 baseline; add devices only after repeatable test evidence.
+- **Exit gate:** each release lists exact tested machines/devices and Supported/Partial/Experimental/Unsupported tier. No generic claim such as “USB”, “Wi-Fi”, “GPU” or “all modern PCs” without exact class/device evidence.
+
+### P-SVC — platform services and power lifecycle
+- Implement ACPI/platform discovery, clock/time, network link and socket services, thermal/battery telemetry, power policy, suspend/resume and device reinitialization only after kernel/HAL contracts and device ownership are stable.
+- Suspend/resume must coordinate DMA quiescence, storage flush, service checkpoint, interrupt/timer restore, device reset/re-enumeration and recovery from partial resume.
+- **Exit gate:** per-device power-state matrix; repeated suspend/resume, lid/battery/thermal transitions, network reconnect, storage integrity, DMA revocation and injected device/service failure. Unsupported systems must remain safely awake or report the unavailable capability.
+
+### P-AI — AI security and administration
+- Implement the policy/decision service only after identity, capabilities, telemetry provenance, file admission, quarantine and recovery primitives are enforced independently of AI.
+- AI is advisory and policy-bounded: no direct kernel authority, unrestricted shell, silent privilege grant or unreviewed destructive action. Timeout, malformed output, provider outage and prompt/data injection fail closed to deterministic local policy.
+- **Exit gate:** adversarial prompt/data injection, false positives, provider offline/timeout, malformed/conflicting response, resource exhaustion, auditability, user consent and recovery tests. AI unavailability must not disable baseline security.
+
+### P-CLOUD — OneDrive-style cloud synchronization
+- Deliver as an optional user-space provider over the native VFS, credential and network services; never a kernel dependency or permission bypass.
+- Gate authentication/token storage, selective sync, conflict semantics, offline queue, resumable transfer, integrity, deletion safety, quota, privacy and account isolation.
+- **Exit gate:** token revoke/expiry, duplicate events, conflict, disk full, partial transfer, clock skew, provider outage, account switch and crash/restart tests. State exact provider/API/version and do not imply desktop Office support.
+
+### P-PERF — measurable performance budgets
+- First capture reproducible baselines on each reference profile; then approve numeric budgets for boot/session startup, idle CPU/RSS, input latency/frame pacing, IPC, storage, network, update/install and recovery.
+- Every budget names workload, machine, power mode, build/compiler, warm/cold state, sample count, percentile/variance, measurement tool and regression tolerance.
+- **Exit gate:** repeated measurements with variance reporting, no regression beyond approved tolerance without a documented waiver. Do not invent cross-hardware universal numbers.
+
 ## 5. Cross-cutting requirements
 
 ### Seven mandatory contracts
@@ -269,7 +310,9 @@ Every implementation PR must:
 
 ## 8. Current checkpoint and handoff — 2026-12-01
 
-This is a handoff snapshot based on a live GitHub PR metadata recheck on 2026-12-01. Mergeability is GitHub's conflict estimate only; it does not prove required checks, approval, or readiness.
+**Live documentation-PR status (rechecked before this update):** PR #669 is OPEN, Ready for Review (not Draft), mergeable according to GitHub's current conflict estimate, and UNMERGED. Current head before the gap-fix commit is `459cb1d7c9968b38cfabb6f83ed7ffe81c4bc6c0`; base is `main`. Exact-head Security and Build/Boot workflows reported SUCCESS on that pre-update head (runs [46574821384](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46574821384) and [46574821661](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46574821661)). These results do **not** validate commits added by this update. No merge is authorized or performed.
+
+The PR's long-form historical tracking below records dependency snapshots from earlier checkpoints. Treat those PR states, SHAs and workflow outcomes as historical evidence only; always re-query live PR metadata and exact-head workflows before implementation or merge. Mergeability is only GitHub's conflict estimate, not approval or release readiness.
 
 - **PR #642** (transactional process wait/reap): Open, non-draft, reported mergeable. Latest PR comment (2026-11-30) says no approving review is recorded; protected-main requires an independent approval. Draft PR #665 is a separate one-commit BLOCK-enforcement fallback stacked on its head; its reported Build/Boot and Security runs passed, but it remains Draft/unmerged and does not approve or complete #642.
 - **PR #648**: Open, Draft, currently reported non-mergeable. Do not treat its source fix as integrated; inspect conflict and exact-head checks.
@@ -283,7 +326,7 @@ This is a handoff snapshot based on a live GitHub PR metadata recheck on 2026-12
 - **Filesystem:** retain existing ProsenjitFS, FAT32/exFAT and USB foundations. Do not recreate them. Physical USB hotplug/quiescence, physical-media validation and physical power-loss durability remain separate from QEMU/provider verification.
 
 
-### Documentation consolidation — PR #669 (2026-12-01)
+### Historical documentation consolidation checkpoint — PR #669 (2026-12-01; superseded by live status above)
 
 - PR #669 is the active three-document consolidation branch, based on current `main` commit `495291ecf1f2eda34d507e1c8ed09af641e9bb86`; pre-correction audited head: `3882b65cd00fbc19f86b4424c393daba3963d1ca`, 80 commits ahead and 0 behind.
 - The three authoritative documents are `docs/MASTER-PLAN.md`, `docs/ARCHITECTURE.md` and `docs/TECHNICAL-SPECIFICATION.md`. The README is an entry point; AGENTS.md is contributor policy; dated evidence is stored under `docs/debug/`; the four existing implementation/audit logs remain historical archives.
@@ -293,14 +336,14 @@ This is a handoff snapshot based on a live GitHub PR metadata recheck on 2026-12
 - The consolidation branch must preserve the existing runner-selection policy from main. Documentation consolidation must not silently make Build/Boot or Security permanently self-hosted-only; runner policy is independent of document ownership.
 
 
-### PR #669 continuation — exact current documentation head (2026-12-01)
+### Historical PR #669 continuation checkpoint (2026-12-01; superseded by live status above)
 
 - Latest documentation branch head after semantic migration and workflow-policy correction: `35f3e7909af157a8260e6c8bcdf2d13deddde763`; comparison with main: 88 commits ahead, 0 behind.
-- PR #669 remains Draft/Open/Unmerged. The review API returned no submitted reviews or inline review threads at this checkpoint.
+- At this historical checkpoint PR #669 was Draft/Open/Unmerged and no submitted reviews or inline review threads were returned. This state is superseded: the live PR is now Ready for Review / Open / Unmerged.
 - The predecessor-head Build/Boot run `46558211163` and Security run `46558211101` do not validate the latest head. The commit-specific workflow query and combined status query for `35f3e7909af157a8260e6c8bcdf2d13deddde763` returned no runs/status entries: exact-head CI is **NOT RUN / NOT REPORTED**, not PASS.
 - Static GitHub-content checks passed for the eight active entry/core/debug Markdown files: balanced code fences, no duplicate headings, and all discovered local links resolve to the three core documents, retained logs, AGENTS.md and the incident index.
 - `.github/workflows/build.yml` was restored byte-for-byte to main. `.github/workflows/security-design.yml` now checks the consolidated core security markers while preserving main's self-hosted-preferred/GitHub-hosted-fallback runner selection.
-- No kernel/runtime/driver/filesystem source, build rules outside the security workflow, or executable tests were changed/run. Keep PR #669 Draft until exact-head Build/Boot and Security checks actually execute and the full diff receives required review.
+- No kernel/runtime/driver/filesystem source, build rules outside the security workflow, or executable tests were changed/run. At that historical checkpoint the PR was to remain Draft until exact-head Build/Boot and Security checks executed. It was subsequently marked Ready for Review; current exact-head checks must still be rerun after each new commit and normal review/branch-protection requirements remain mandatory.
 
 
 ### Phase 1 cross-PR dependency refresh — 2026-12-01
