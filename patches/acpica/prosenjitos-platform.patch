@@ -1,7 +1,7 @@
 diff --git a/source/include/platform/acenv.h b/source/include/platform/acenv.h
 --- a/source/include/platform/acenv.h
 +++ b/source/include/platform/acenv.h
-@@ -170,4 +170,7 @@
+@@ -170,5 +170,8 @@
 -#if defined(_LINUX) || defined(__linux__)
 +#if defined(__PROSENJITOS__)
 +#include "acprosenjitos.h"
