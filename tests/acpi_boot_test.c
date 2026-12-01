@@ -139,6 +139,12 @@ int main(void)
     CHECK(!pros_acpi_multiboot2_range_reserved(info, 104u,
                                                 0x110000u, 0u));
 
+    /* Unrelated bad RAM does not block a separately reserved table range. */
+    put32(info + 40u, 5u);
+    CHECK(pros_acpi_multiboot2_range_reserved(info, 104u,
+                                               0x110000u, 0x20000u));
+    make_mmap_info(info);
+
     /* Bad-RAM and unknown memory types are not safe ACPI table backing. */
     put32(info + 64u, 5u);
     CHECK(!pros_acpi_multiboot2_range_reserved(info, 104u,
