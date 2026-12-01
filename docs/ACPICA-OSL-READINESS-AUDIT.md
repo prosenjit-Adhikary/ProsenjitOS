@@ -24,7 +24,7 @@ Audited source:
 |---|---|---|
 | Allocate/free | `kmalloc()`, `kfree()` | Reuse; add overflow/zero-size and allocation-failure tests in adapter |
 | Root pointer | Validated Boot Protocol v1 RSDP fields | Blocked until kernel-owned immutable root state/accessor exists |
-| Map/unmap RAM | First 1-GiB bootstrap identity map plus boot-map interval admission | Bounded identity reads only when the full interval is reserved/non-usable in the validated boot map; separate API required above 1 GiB |
+| Map/unmap RAM | First 1-GiB bootstrap identity map plus boot-map interval admission | Native v1: full interval must be type-2 reserved; Multiboot2: full interval must be type 2/3/4; separate API required above 1 GiB |
 | MMIO map | `paging_map_mmio_region()` | Not interchangeable with cacheable ACPI RAM mapping |
 | Physical address | `paging_query_physical_checked()` | Reuse only for known kernel mappings; validate output and page offsets |
 | Time | `timer_uptime_ms()` | Reuse for monotonic timer; microsecond stall needs a calibrated/bounded implementation |
@@ -46,7 +46,7 @@ Audited source:
 
 ### Stage B — bounded read-only table access
 - Implement an ACPI firmware-RAM mapping API distinct from device MMIO mapping.
-- Accept only table intervals fully inside the existing identity-mapped window and covered by validated non-usable boot memory-map entries; reject missing/invalid maps and unsupported high physical addresses rather than mapping them with device cache attributes.
+- Accept only table intervals fully inside the existing identity-mapped window and covered by type-2 reserved Boot Protocol v1 entries (native) or Multiboot2 type-2/3/4 entries; reject bad, unavailable, usable, unknown, missing/invalid-map and unsupported high physical ranges rather than mapping them with device cache attributes.
 - Validate every SDT signature, length, checksum, and nested physical interval before retaining a pointer.
 - Expose a read-only inventory of RSDP, XSDT/RSDT, and validated SDTs. Do not evaluate AML or touch hardware operation regions in this stage.
 
