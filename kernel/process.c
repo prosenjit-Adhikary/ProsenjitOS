@@ -2346,6 +2346,8 @@ static int process_exit_ipc_preflight_selftest(struct pros_process *parent) {
         return -14;
 
     success_thread.state = PROS_THREAD_BLOCKED;
+    if (object_retain(&success_channel.object) != 0)
+        return -28; /* Match the pin acquired by ipc_channel_wait(). */
     success_thread.wait_channel = &success_channel;
     success_channel.waiters[0] = &success_thread;
     success_channel.waiter_count = 1u;
@@ -2412,6 +2414,8 @@ static int process_exit_ipc_preflight_selftest(struct pros_process *parent) {
      * changing either thread, or publishing ZOMBIE.
      */
     multi_second.state = PROS_THREAD_BLOCKED;
+    if (object_retain(&multi_channel.object) != 0)
+        return -29; /* Match the pin acquired by ipc_channel_wait(). */
     multi_second.wait_channel = &multi_channel;
     multi_channel.waiters[0] = &multi_second;
     multi_channel.waiter_count = 1u;
@@ -2438,8 +2442,12 @@ static int process_exit_ipc_preflight_selftest(struct pros_process *parent) {
 
     /* Convert the repaired fixture into an interleaved shared-channel case. */
     multi_first.state = PROS_THREAD_BLOCKED;
+    if (object_retain(&multi_channel.object) != 0)
+        return -30; /* Match the pin acquired by ipc_channel_wait(). */
     multi_first.wait_channel = &multi_channel;
     multi_survivor_thread.state = PROS_THREAD_BLOCKED;
+    if (object_retain(&multi_channel.object) != 0)
+        return -31; /* Match the pin acquired by ipc_channel_wait(). */
     multi_survivor_thread.wait_channel = &multi_channel;
     multi_second.state = PROS_THREAD_BLOCKED;
     multi_second.wait_channel = &multi_channel;
