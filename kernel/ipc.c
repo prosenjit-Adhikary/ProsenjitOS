@@ -459,14 +459,22 @@ int ipc_channel_receive_cancel(struct pros_ipc_channel *channel,
     if (!ipc_channel_valid(channel) ||
         ipc_channel_state_valid_locked(channel) != 0 ||
         !channel->receive_reserved ||
-        channel->receive_reservation_token != token) {
+        channel->receive_reservation_token != token ||
+        (channel->receive_reservation_owner &&
+         channel->receive_reservation_owner != thread_current())) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
+    struct pros_thread *reservation_owner =
+        channel->receive_reservation_owner;
     channel->receive_reserved = 0u;
     channel->receive_reservation_token = 0u;
+    channel->receive_reservation_owner = 0;
+    if (reservation_owner)
+        reservation_owner->wait_channel = 0;
     ipc_unlock(channel, irq_flags);
     (void)ipc_channel_wake_one(channel);
+    (void)object_release(&channel->object);
     return PROSENJIT_IPC_OK;
 }
 
@@ -547,6 +555,11 @@ int ipc_channel_cancel_waiter_preflight(struct pros_ipc_channel *channel,
         ipc_channel_state_valid_locked(channel) != 0)
         goto out;
 
+    if (channel->receive_reserved &&
+        channel->receive_reservation_owner == thread) {
+        result = PROSENJIT_IPC_OK;
+        goto out;
+    }
     uint32_t matches = 0u;
     for (uint32_t i = 0u; i < channel->waiter_count; ++i)
         if (channel->waiters[i] == thread)
@@ -566,6 +579,18 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
         ipc_channel_state_valid_locked(channel) != 0) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
+    }
+    if (channel->receive_reserved &&
+        channel->receive_reservation_owner == thread) {
+        channel->receive_reserved = 0u;
+        channel->receive_reservation_token = 0u;
+        channel->receive_reservation_owner = 0;
+        thread->wait_channel = 0;
+        ipc_unlock(channel, irq_flags);
+        (void)ipc_channel_wake_one(channel);
+        /* Release the reservation pin after the final channel access. */
+        (void)object_release(&channel->object);
+        return PROSENJIT_IPC_OK;
     }
     for (uint32_t i = 0; i < channel->waiter_count; ++i) {
         if (channel->waiters[i] != thread) continue;
