@@ -116,11 +116,13 @@ struct pros_driver_ops {
 };
 
 /*
- * Registration currently borrows this descriptor and its nested metadata:
- * name/version, ids[], ops, and dependency strings. They must remain valid
- * and immutable until successful pros_driver_unregister(). Function pointers
- * and callback code must remain resident for the same interval, including
- * probe_abort while probe rollback may be invoked. The registry does not own/free these objects.
+ * Registration copies the descriptor, name/version, ID array, dependency
+ * strings, and callback table into registry-owned storage. The caller's
+ * descriptor address is retained only as the unregister token; it is never
+ * dereferenced after registration. Callback function code and its owning
+ * module must remain resident while registered and while any device is bound,
+ * including probe_abort during failed-probe rollback. The registry cannot
+ * pin or unload external callback code.
  */
 struct pros_driver {
     const char *name;
@@ -137,6 +139,7 @@ struct pros_driver {
 
 int pros_driver_manager_init(void);
 int pros_driver_register(const struct pros_driver *);
+/* Unregister with the same descriptor address supplied to register(). */
 int pros_driver_unregister(const struct pros_driver *);
 int pros_device_register(struct pros_driver_device *);
 int pros_driver_register_pci_device(uint8_t bus, uint8_t slot, uint8_t function,
@@ -154,6 +157,7 @@ int pros_driver_bind(uint32_t device_id);
 int pros_driver_bind_all(void);
 int pros_driver_class_is_supported(enum pros_device_class class_id);
 int pros_driver_unbind(uint32_t device_id);
+/* Returns a registry-owned descriptor valid until that driver is unregistered. */
 const struct pros_driver *pros_driver_find(const struct pros_driver_id *,
                                            enum pros_device_class);
 int pros_driver_selftest(void);
