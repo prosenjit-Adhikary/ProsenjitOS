@@ -64,9 +64,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          submodules: recursive
-        with:
           fetch-depth: 0
+          submodules: recursive
       - name: Verify pull-request merge checkout matches the tested head
         if: github.event_name == 'pull_request'
         env:
