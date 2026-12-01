@@ -40,7 +40,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   # The ACPI MADT host test is executed by build.sh and is also an input
   # to the kernel's firmware-topology integration contract.
   case "$path" in
-    tests/acpi_madt_test.c)
+    tests/acpi_madt_test.c|tests/acpi_root_test.c)
       kernel_build=true
       iso_build=true
       iso_boot=true
