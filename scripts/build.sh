@@ -93,8 +93,7 @@ gcc "${CFLAGS[@]}" -c "$ROOT/kernel/boot_protocol.c" -o "$BUILD/obj/boot_protoco
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi_madt.c" -o "$BUILD/obj/acpi_madt.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi_root.c" -o "$BUILD/obj/acpi_root.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi_boot.c" -o "$BUILD/obj/acpi_boot.o"
-gcc "${CFLAGS[@]}" -I"$ROOT/third_party/acpica/source/include" -D__PROSENJITOS__ \\
-    -c "$ROOT/kernel/acpi_osl.c" -o "$BUILD/obj/acpi_osl.o"
+gcc "${CFLAGS[@]}" -I"$ROOT/third_party/acpica/source/include" -D__PROSENJITOS__  -c "$ROOT/kernel/acpi_osl.c" -o "$BUILD/obj/acpi_osl.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/paging.c" -o "$BUILD/obj/paging.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/heap.c" -o "$BUILD/obj/heap.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/address_space.c" -o "$BUILD/obj/address_space.o"
