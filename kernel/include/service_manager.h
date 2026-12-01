@@ -45,7 +45,8 @@ struct pros_service {
     enum pros_service_state state;
     uint32_t restart_count;
     uint8_t registered;
-    uint8_t reserved[3];
+    uint8_t active;
+    uint8_t reserved[2];
     /*
      * The manager owns identifier storage. Registration must not retain
      * pointers into a caller's stack or mutable configuration buffer.
@@ -60,7 +61,12 @@ struct pros_service {
  * Current kernel service-manager API is single-owner: callers must serialize
  * operations and must not re-enter the manager from a callback. Add explicit
  * synchronization before using it concurrently or from SMP runtime paths.
+ * A start callback that returns failure must undo any resources it acquired;
+ * the manager rolls back only dependencies whose start callbacks succeeded.
+ * A stop callback that returns failure must leave the service safe to retry
+ * stopping; the manager retains its active marker and keeps its dependencies.
  */
+/* Returns EBUSY rather than discarding registrations while any service is active. */
 int service_manager_init(void);
 int service_register(const struct pros_service_definition *definition);
 int service_start(const char *name);

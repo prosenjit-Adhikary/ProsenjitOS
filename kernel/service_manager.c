@@ -51,15 +51,20 @@ static int service_find(const char *name)
     return -1;
 }
 
-static int service_start_index(uint32_t index, uint8_t *visiting)
+static int service_start_index(uint32_t index, uint8_t *visiting,
+                               uint32_t *started_order,
+                               uint32_t *started_count)
 {
     struct pros_service *service;
-    if (index >= service_count || !visiting)
+    if (index >= service_count || !visiting || !started_order ||
+        !started_count || *started_count > PROS_SERVICE_MAX)
         return PROS_SERVICE_EINVAL;
     service = &services[index];
 
-    if (service->state == PROS_SERVICE_RUNNING)
+    if (service->state == PROS_SERVICE_RUNNING && service->active)
         return PROS_SERVICE_OK;
+    if (service->active)
+        return PROS_SERVICE_EBUSY;
     if (service->state == PROS_SERVICE_STARTING)
         return PROS_SERVICE_ELOOP;
     if (visiting[index])
@@ -78,7 +83,8 @@ static int service_start_index(uint32_t index, uint8_t *visiting)
             visiting[index] = 0u;
             return PROS_SERVICE_ENOENT;
         }
-        rc = service_start_index((uint32_t)dep, visiting);
+        rc = service_start_index((uint32_t)dep, visiting,
+                                 started_order, started_count);
         if (rc != PROS_SERVICE_OK) {
             service->state = PROS_SERVICE_FAILED;
             visiting[index] = 0u;
@@ -94,7 +100,15 @@ static int service_start_index(uint32_t index, uint8_t *visiting)
         for (uint32_t attempt = 0; attempt <= limit; ++attempt) {
             int rc = service->definition.start(service->definition.context);
             if (rc == 0) {
+                service->active = 1u;
                 service->state = PROS_SERVICE_RUNNING;
+                if (*started_count >= PROS_SERVICE_MAX) {
+                    service->state = PROS_SERVICE_FAILED;
+                    service->active = 0u;
+                    visiting[index] = 0u;
+                    return PROS_SERVICE_ENOSPC;
+                }
+                started_order[(*started_count)++] = index;
                 visiting[index] = 0u;
                 return PROS_SERVICE_OK;
             }
@@ -105,36 +119,45 @@ static int service_start_index(uint32_t index, uint8_t *visiting)
         }
     }
 
+    /* A failed start callback must release any resources it acquired itself. */
     service->state = PROS_SERVICE_FAILED;
+    service->active = 0u;
     visiting[index] = 0u;
     return PROS_SERVICE_EFAILED;
 }
 
 static int service_stop_index(uint32_t index, uint8_t *visiting)
 {
+    enum pros_service_state previous_state;
     if (index >= service_count || !visiting)
         return PROS_SERVICE_EINVAL;
     if (services[index].state == PROS_SERVICE_STOPPED ||
         services[index].state == PROS_SERVICE_DEFINED)
         return PROS_SERVICE_OK;
+    if (!services[index].active) {
+        services[index].state = PROS_SERVICE_STOPPED;
+        return PROS_SERVICE_OK;
+    }
     if (visiting[index])
         return PROS_SERVICE_ELOOP;
     if (!services[index].definition.stop)
         return PROS_SERVICE_EINVAL;
 
+    previous_state = services[index].state;
     visiting[index] = 1u;
     services[index].state = PROS_SERVICE_STOPPING;
 
-    /* Stop dependants first, preserving dependency shutdown ordering. */
+    /* Stop only live dependants, preserving dependency shutdown ordering. */
     for (uint32_t i = 0; i < service_count; ++i) {
-        if (!services[i].registered)
+        if (!services[i].registered || !services[i].active)
             continue;
         for (uint32_t d = 0; d < services[i].definition.dependency_count; ++d) {
             const char *dep = services[i].definition.dependencies[d];
             if (dep && service_name_equal(dep, services[index].definition.name)) {
                 int rc = service_stop_index(i, visiting);
                 if (rc != PROS_SERVICE_OK) {
-                    services[index].state = PROS_SERVICE_FAILED;
+                    /* The parent is still live; preserve its prior state. */
+                    services[index].state = previous_state;
                     visiting[index] = 0u;
                     return rc;
                 }
@@ -148,13 +171,43 @@ static int service_stop_index(uint32_t index, uint8_t *visiting)
         return PROS_SERVICE_EFAILED;
     }
 
+    services[index].active = 0u;
     services[index].state = PROS_SERVICE_STOPPED;
     visiting[index] = 0u;
     return PROS_SERVICE_OK;
 }
 
+static int service_start_rollback(const uint32_t *started_order,
+                                  uint32_t started_count)
+{
+    if (!started_order || started_count > PROS_SERVICE_MAX)
+        return PROS_SERVICE_EINVAL;
+    while (started_count > 0u) {
+        struct pros_service *service =
+            &services[started_order[--started_count]];
+        if (!service->active)
+            continue;
+        if (service->definition.stop(service->definition.context) != 0) {
+            service->state = PROS_SERVICE_FAILED;
+            /* Keep dependencies alive if a dependant could not be stopped. */
+            return PROS_SERVICE_EFAILED;
+        }
+        service->active = 0u;
+        service->state = PROS_SERVICE_STOPPED;
+    }
+    return PROS_SERVICE_OK;
+}
+
 int service_manager_init(void)
 {
+    /*
+     * Reinitialization must never discard live callback/context ownership.
+     * The single owner must stop all active services before resetting.
+     */
+    for (uint32_t i = 0; i < service_count; ++i)
+        if (services[i].active)
+            return PROS_SERVICE_EBUSY;
+
     for (uint32_t i = 0; i < PROS_SERVICE_MAX; ++i)
         services[i] = (struct pros_service){0};
     service_count = 0;
@@ -216,9 +269,18 @@ int service_start(const char *name)
 {
     int index = service_find(name);
     uint8_t visiting[PROS_SERVICE_MAX] = {0};
+    uint32_t started_order[PROS_SERVICE_MAX] = {0};
+    uint32_t started_count = 0u;
+    int rc;
     if (index < 0)
         return PROS_SERVICE_ENOENT;
-    return service_start_index((uint32_t)index, visiting);
+    rc = service_start_index((uint32_t)index, visiting,
+                             started_order, &started_count);
+    if (rc != PROS_SERVICE_OK &&
+        service_start_rollback(started_order, started_count) !=
+            PROS_SERVICE_OK)
+        return PROS_SERVICE_EFAILED;
+    return rc;
 }
 
 int service_stop(const char *name)
@@ -240,10 +302,18 @@ int service_restart(const char *name)
 
 int service_start_all(void)
 {
+    uint32_t started_order[PROS_SERVICE_MAX] = {0};
+    uint32_t started_count = 0u;
     for (uint32_t i = 0; i < service_count; ++i) {
-        int rc = service_start(services[i].definition.name);
-        if (rc != PROS_SERVICE_OK)
+        uint8_t visiting[PROS_SERVICE_MAX] = {0};
+        int rc = service_start_index(i, visiting, started_order,
+                                     &started_count);
+        if (rc != PROS_SERVICE_OK) {
+            if (service_start_rollback(started_order, started_count) !=
+                PROS_SERVICE_OK)
+                return PROS_SERVICE_EFAILED;
             return rc;
+        }
     }
     return PROS_SERVICE_OK;
 }
@@ -292,6 +362,37 @@ static int sm_test_stop(void *context)
     if (*value == 0)
         return -1;
     --*value;
+    return 0;
+}
+
+struct sm_lifecycle_test_context {
+    uint32_t starts;
+    uint32_t stop_attempts;
+    uint32_t stop_successes;
+    uint8_t fail_start;
+    uint8_t fail_stop;
+};
+
+static int sm_lifecycle_test_start(void *context)
+{
+    struct sm_lifecycle_test_context *test =
+        (struct sm_lifecycle_test_context *)context;
+    if (!test)
+        return -1;
+    ++test->starts;
+    return test->fail_start ? -1 : 0;
+}
+
+static int sm_lifecycle_test_stop(void *context)
+{
+    struct sm_lifecycle_test_context *test =
+        (struct sm_lifecycle_test_context *)context;
+    if (!test)
+        return -1;
+    ++test->stop_attempts;
+    if (test->fail_stop)
+        return -1;
+    ++test->stop_successes;
     return 0;
 }
 
@@ -354,6 +455,12 @@ int service_manager_selftest(void)
         service_status("child", &state, &retries) != PROS_SERVICE_OK ||
         state != PROS_SERVICE_RUNNING || a != 1u || b != 1u)
         return -7;
+    if (service_manager_init() != PROS_SERVICE_EBUSY ||
+        service_status("child", &state, &retries) != PROS_SERVICE_OK ||
+        state != PROS_SERVICE_RUNNING || a != 1u || b != 1u)
+        return -23;
+    if (service_stop("base") != PROS_SERVICE_OK || a != 0u || b != 0u)
+        return -24;
 
     if (service_manager_init() != PROS_SERVICE_OK)
         return -8;
@@ -435,5 +542,83 @@ int service_manager_selftest(void)
             state != PROS_SERVICE_FAILED || retries != 3u)
             return -13;
     }
+
+    if (service_manager_init() != PROS_SERVICE_OK)
+        return -21;
+    {
+        struct sm_lifecycle_test_context base_context = {0};
+        struct sm_lifecycle_test_context child_context = {
+            .fail_start = 1u
+        };
+        const struct pros_service_definition base = {
+            .name = "rollback-base", .start = sm_lifecycle_test_start,
+            .stop = sm_lifecycle_test_stop, .context = &base_context,
+            .dependency_count = 0, .max_retries = 0
+        };
+        const struct pros_service_definition child = {
+            .name = "rollback-child", .start = sm_lifecycle_test_start,
+            .stop = sm_lifecycle_test_stop, .context = &child_context,
+            .dependency_count = 1,
+            .dependencies = {"rollback-base"}, .max_retries = 0
+        };
+        if (service_manager_init() != PROS_SERVICE_OK ||
+            service_register(&base) != PROS_SERVICE_OK ||
+            service_register(&child) != PROS_SERVICE_OK ||
+            service_start_all() != PROS_SERVICE_EFAILED ||
+            service_status("rollback-base", &state, &retries) !=
+                PROS_SERVICE_OK || state != PROS_SERVICE_STOPPED ||
+            service_status("rollback-child", &state, &retries) !=
+                PROS_SERVICE_OK || state != PROS_SERVICE_FAILED ||
+            base_context.starts != 1u ||
+            base_context.stop_successes != 1u ||
+            child_context.stop_attempts != 0u)
+            return -18;
+    }
+
+    {
+        struct sm_lifecycle_test_context base_context = {0};
+        struct sm_lifecycle_test_context child_context = {
+            .fail_stop = 1u
+        };
+        const struct pros_service_definition base = {
+            .name = "stop-base", .start = sm_lifecycle_test_start,
+            .stop = sm_lifecycle_test_stop, .context = &base_context,
+            .dependency_count = 0, .max_retries = 0
+        };
+        const struct pros_service_definition child = {
+            .name = "stop-child", .start = sm_lifecycle_test_start,
+            .stop = sm_lifecycle_test_stop, .context = &child_context,
+            .dependency_count = 1,
+            .dependencies = {"stop-base"}, .max_retries = 0
+        };
+        if (service_manager_init() != PROS_SERVICE_OK ||
+            service_register(&base) != PROS_SERVICE_OK ||
+            service_register(&child) != PROS_SERVICE_OK ||
+            service_start("stop-child") != PROS_SERVICE_OK ||
+            service_stop("stop-base") != PROS_SERVICE_EFAILED ||
+            service_status("stop-base", &state, &retries) !=
+                PROS_SERVICE_OK || state != PROS_SERVICE_RUNNING ||
+            service_status("stop-child", &state, &retries) !=
+                PROS_SERVICE_OK || state != PROS_SERVICE_FAILED ||
+            base_context.stop_attempts != 0u ||
+            child_context.stop_attempts != 1u ||
+            child_context.stop_successes != 0u)
+            return -19;
+
+        child_context.fail_stop = 0u;
+        if (service_stop("stop-base") != PROS_SERVICE_OK ||
+            service_status("stop-base", &state, &retries) !=
+                PROS_SERVICE_OK || state != PROS_SERVICE_STOPPED ||
+            service_status("stop-child", &state, &retries) !=
+                PROS_SERVICE_OK || state != PROS_SERVICE_STOPPED ||
+            base_context.stop_successes != 1u ||
+            child_context.stop_successes != 1u)
+            return -20;
+    }
+
+    /* Do not leave test registrations pointing at expired stack contexts. */
+    if (service_manager_init() != PROS_SERVICE_OK ||
+        service_start("stop-base") != PROS_SERVICE_ENOENT)
+        return -22;
     return PROS_SERVICE_OK;
 }
