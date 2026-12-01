@@ -1,0 +1,3 @@
+[submodule "third_party/acpica"]
+	path = third_party/acpica
+	url = https://github.com/open-acpica/acpica.git
