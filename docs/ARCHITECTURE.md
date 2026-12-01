@@ -281,3 +281,18 @@ The OS AI API is a user-space service boundary, not a kernel subsystem. Applicat
 Natural-language administration is converted into a structured, inspectable action plan. AI-generated text or commands are data, not authority. Before execution, the OS identifies the user/session, classifies each action, checks capabilities and policy, and obtains explicit authorization for protected operations. A dry-run/preview is available for sensitive changes. Limited users cannot be silently elevated to administrative authority by an AI model.
 
 AI availability is optional. Deterministic security, boot, permissions and recovery controls continue without AI. The AI service cannot execute arbitrary kernel code, alter kernel memory, grant capabilities, disable mandatory security, or directly mutate filesystem recovery state. The policy engine and kernel remain the enforcement authority.
+
+
+## 13. Platform support and release profiles
+
+ProsenjitOS is x86-64-first. Firmware producers, CPU/memory features, ACPI behavior and device drivers are independently versioned compatibility dimensions; a successful BIOS/QEMU boot is not evidence of UEFI, physical-device or suspend/resume support.
+
+Maintain three explicit platform profiles:
+
+- **Minimum profile:** the smallest documented x86-64 CPU feature set, memory floor, firmware path and storage/display/input devices that the release guarantees. Exact CPU flags and minimum RAM/storage values must be selected from tested implementation evidence, not guessed.
+- **Reference profile:** named and revision-pinned systems used for continuous integration and release qualification, including at least one BIOS/legacy path and one UEFI/GPT path when both are advertised.
+- **Extended profile:** additional CPU, RAM, NVMe/SATA, USB, Ethernet/Wi-Fi, Bluetooth, GPU, audio and power-management combinations admitted only after their own driver/provider tests.
+
+The normative device-ID and evidence matrix belongs in TECHNICAL-SPECIFICATION.md §6.6. Each row records vendor/device/subsystem/revision IDs, firmware/ACPI version, driver/provider version, feature coverage, test level, known limitations and evidence. Unknown hardware remains unclaimed/unsupported; class-name recognition alone is not support.
+
+The release sequence is: boot producer and memory contract → kernel/device authority → storage/input/display/network baseline → power lifecycle → optional AI/cloud adapters. Optional AI and cloud services must never be prerequisites for boot, local login, local files or baseline security. Secure Boot is not claimed until the complete signing, key-management, revocation, update and recovery chain is validated.
