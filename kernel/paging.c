@@ -27,7 +27,16 @@ extern char ist2_stack_top[];
 #define FIRMWARE_RAM_VIRTUAL_LIMIT 0xFFFFE00000000000ULL
 
 static uint64_t mmio_next_virtual;
-static uint64_t firmware_ram_next_virtual;
+#define FIRMWARE_RAM_MAPPING_MAX 128u
+struct firmware_ram_mapping_record {
+    uint64_t virtual_base;
+    uint64_t virtual_address;
+    uint64_t requested_length;
+    uint64_t rounded_span;
+    uint8_t active;
+};
+static struct firmware_ram_mapping_record
+    firmware_ram_mappings[FIRMWARE_RAM_MAPPING_MAX];
 /* Zero until the boot CPU's CPUID-derived physical limit is installed. */
 static uint64_t paging_physical_limit;
 
@@ -264,17 +273,59 @@ int paging_map_firmware_ram_region(uint64_t physical_address, uint64_t length,
     rounded_span = (span + 0xFFFu) & ~0xFFFULL;
     pages = rounded_span / PROSENJIT_PAGE_SIZE;
 
-    if (firmware_ram_next_virtual == 0u)
-        firmware_ram_next_virtual = FIRMWARE_RAM_VIRTUAL_BASE;
-    if (firmware_ram_next_virtual > UINT64_MAX - 0xFFFu)
+    uint32_t slot = FIRMWARE_RAM_MAPPING_MAX;
+    for (uint32_t i = 0u; i < FIRMWARE_RAM_MAPPING_MAX; ++i) {
+        if (!firmware_ram_mappings[i].active) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == FIRMWARE_RAM_MAPPING_MAX)
         return -1;
-    virtual_base = (firmware_ram_next_virtual + 0xFFFu) & ~0xFFFULL;
-    if (virtual_base < FIRMWARE_RAM_VIRTUAL_BASE ||
-        virtual_base >= FIRMWARE_RAM_VIRTUAL_LIMIT ||
-        rounded_span > FIRMWARE_RAM_VIRTUAL_LIMIT - virtual_base ||
-        !canonical_address(virtual_base) ||
+
+    /* First-fit over live extents: released virtual ranges are reusable. */
+    virtual_base = FIRMWARE_RAM_VIRTUAL_BASE;
+    for (;;) {
+        uint64_t candidate_end;
+        uint64_t advance_to = virtual_base;
+        int collision = 0;
+        if (virtual_base < FIRMWARE_RAM_VIRTUAL_BASE ||
+            virtual_base >= FIRMWARE_RAM_VIRTUAL_LIMIT ||
+            rounded_span > FIRMWARE_RAM_VIRTUAL_LIMIT - virtual_base)
+            return -1;
+        candidate_end = virtual_base + rounded_span;
+        for (uint32_t i = 0u; i < FIRMWARE_RAM_MAPPING_MAX; ++i) {
+            const struct firmware_ram_mapping_record *live =
+                &firmware_ram_mappings[i];
+            uint64_t live_end;
+            if (!live->active)
+                continue;
+            if (live->rounded_span == 0u ||
+                live->virtual_base < FIRMWARE_RAM_VIRTUAL_BASE ||
+                live->rounded_span >
+                    FIRMWARE_RAM_VIRTUAL_LIMIT - live->virtual_base)
+                return -1;
+            live_end = live->virtual_base + live->rounded_span;
+            if (virtual_base < live_end && live->virtual_base < candidate_end) {
+                if (live_end > advance_to)
+                    advance_to = live_end;
+                collision = 1;
+            }
+        }
+        if (!collision)
+            break;
+        if (advance_to <= virtual_base ||
+            advance_to >= FIRMWARE_RAM_VIRTUAL_LIMIT)
+            return -1;
+        virtual_base = advance_to;
+    }
+    if (!canonical_address(virtual_base) ||
         !canonical_address(virtual_base + rounded_span - 1u))
         return -1;
+
+    firmware_ram_mappings[slot].virtual_base = virtual_base;
+    firmware_ram_mappings[slot].rounded_span = rounded_span;
+    firmware_ram_mappings[slot].active = 1u;
 
     /* Firmware RAM is read-only, NX, and cacheable with the architectural
      * default WB type (PWT=0, PCD=0, PAT=0). It is not device MMIO. */
@@ -289,36 +340,45 @@ int paging_map_firmware_ram_region(uint64_t physical_address, uint64_t length,
                 paging_unmap_page(virtual_base +
                                   mapped * PROSENJIT_PAGE_SIZE);
             }
+            firmware_ram_mappings[slot] =
+                (struct firmware_ram_mapping_record){0};
             return rc;
         }
         ++mapped;
     }
 
-    firmware_ram_next_virtual = virtual_base + rounded_span;
     *virtual_address = virtual_base + offset;
+    firmware_ram_mappings[slot].virtual_address = *virtual_address;
+    firmware_ram_mappings[slot].requested_length = length;
     return 0;
 }
 
 void paging_unmap_firmware_ram_region(uint64_t virtual_address,
                                       uint64_t length) {
-    uint64_t offset, span, rounded_span, virtual_base;
     if (length == 0u || virtual_address < FIRMWARE_RAM_VIRTUAL_BASE ||
         virtual_address >= FIRMWARE_RAM_VIRTUAL_LIMIT)
         return;
-    offset = virtual_address & 0xFFFu;
-    virtual_base = virtual_address & ~0xFFFULL;
-    if (length > UINT64_MAX - offset)
+
+    /* Only the exact live mapping handle and original length may release it. */
+    for (uint32_t i = 0u; i < FIRMWARE_RAM_MAPPING_MAX; ++i) {
+        struct firmware_ram_mapping_record *record =
+            &firmware_ram_mappings[i];
+        if (!record->active ||
+            record->virtual_address != virtual_address ||
+            record->requested_length != length)
+            continue;
+        if (record->rounded_span == 0u ||
+            record->virtual_base < FIRMWARE_RAM_VIRTUAL_BASE ||
+            record->rounded_span >
+                FIRMWARE_RAM_VIRTUAL_LIMIT - record->virtual_base)
+            return;
+        for (uint64_t offset_pages = 0u;
+             offset_pages < record->rounded_span;
+             offset_pages += PROSENJIT_PAGE_SIZE)
+            paging_unmap_page(record->virtual_base + offset_pages);
+        *record = (struct firmware_ram_mapping_record){0};
         return;
-    span = offset + length;
-    if (span > UINT64_MAX - 0xFFFu)
-        return;
-    rounded_span = (span + 0xFFFu) & ~0xFFFULL;
-    if (rounded_span > FIRMWARE_RAM_VIRTUAL_LIMIT - virtual_base)
-        return;
-    for (uint64_t offset_pages = 0u;
-         offset_pages < rounded_span;
-         offset_pages += PROSENJIT_PAGE_SIZE)
-        paging_unmap_page(virtual_base + offset_pages);
+    }
 }
 
 void paging_unmap_mmio_region(uint64_t virtual_address, uint64_t length) {
@@ -632,6 +692,31 @@ int paging_selftest(void) {
     if (paging_translate(firmware_va) != 0u ||
         paging_translate(firmware_va + 0x1000u) != 0u)
         return -18;
+
+    /* A mismatched length must not release a live mapping. */
+    uint64_t first_firmware_va = firmware_va;
+    if (paging_map_firmware_ram_region(0x100000080ULL, 0x1800u,
+                                       &firmware_va) != 0)
+        return -20;
+    paging_unmap_firmware_ram_region(firmware_va, 0x1801u);
+    if (paging_translate(firmware_va) != 0x100000080ULL)
+        return -21;
+    paging_unmap_firmware_ram_region(firmware_va, 0x1800u);
+    if (paging_translate(firmware_va) != 0u)
+        return -22;
+
+    /* Repeated map/unmap must reuse released VA instead of leaking the window. */
+    for (uint32_t i = 0u; i < 200u; ++i) {
+        if (paging_map_firmware_ram_region(0x100000080ULL, 0x1800u,
+                                           &firmware_va) != 0)
+            return -23;
+        if (firmware_va != first_firmware_va)
+            return -24;
+        paging_unmap_firmware_ram_region(firmware_va, 0x1800u);
+        if (paging_translate(firmware_va) != 0u ||
+            paging_translate(firmware_va + 0x1000u) != 0u)
+            return -25;
+    }
 
     /* Invalid high-RAM intervals must not modify the caller's output. */
     firmware_va = 0x12345000u;
