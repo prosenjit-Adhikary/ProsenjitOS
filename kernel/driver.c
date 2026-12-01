@@ -112,6 +112,23 @@ static int driver_registered(const struct pros_driver *driver)
     return 0;
 }
 
+/* Registered dependants hold a logical reference to each named dependency. */
+static int driver_has_registered_dependants(const struct pros_driver *driver)
+{
+    if (!driver || !driver_string_valid(driver->name))
+        return 0;
+    for (uint32_t i = 0u; i < PROS_DRIVER_MAX; ++i) {
+        const struct pros_driver *candidate;
+        if (!drivers[i].used)
+            continue;
+        candidate = drivers[i].driver;
+        for (uint32_t j = 0u; j < candidate->dependency_count; ++j)
+            if (driver_string_equal(candidate->dependencies[j], driver->name))
+                return 1;
+    }
+    return 0;
+}
+
 static int device_id_used(uint32_t id)
 {
     for (uint32_t i = 0u; i < PROS_DEVICE_MAX; ++i)
@@ -183,6 +200,12 @@ int pros_driver_register(const struct pros_driver *driver)
         (void)pros_health_record(PROS_HEALTH_WARN, PROS_HEALTH_DRIVER, 0u, PROS_DRIVER_HEALTH_REGISTER_FAILURE, PROS_DRIVER_EBUSY);
         return PROS_DRIVER_EBUSY;
     }
+    if (driver_find_name(driver->name)) {
+        (void)pros_health_record(PROS_HEALTH_WARN, PROS_HEALTH_DRIVER, 0u,
+                                 PROS_DRIVER_HEALTH_REGISTER_FAILURE,
+                                 PROS_DRIVER_EBUSY);
+        return PROS_DRIVER_EBUSY;
+    }
 
     for (uint32_t i = 0u; i < PROS_DRIVER_MAX; ++i) {
         if (!drivers[i].used) {
@@ -208,6 +231,8 @@ int pros_driver_unregister(const struct pros_driver *driver)
                 (devices[j].device->driver == driver ||
                  devices[j].device->state == PROS_DEVICE_BINDING))
                 return PROS_DRIVER_EBUSY;
+        if (driver_has_registered_dependants(driver))
+            return PROS_DRIVER_EBUSY;
         drivers[i].driver = 0;
         drivers[i].used = 0u;
         return PROS_DRIVER_OK;
@@ -722,6 +747,28 @@ int pros_driver_selftest(void)
         if (pros_device_unregister(dependent_device.id) != PROS_DRIVER_OK ||
             pros_driver_unregister(&dependent) != PROS_DRIVER_OK)
             return -14;
+    }
+
+    /* A registered dependant prevents removal of its named dependency. */
+    {
+        struct pros_driver base = driver;
+        struct pros_driver dependant = driver;
+        struct pros_driver duplicate = driver;
+        base.name = "lifetime-base";
+        dependant.name = "lifetime-dependant";
+        dependant.dependency_count = 1u;
+        dependant.dependencies[0] = "lifetime-base";
+        duplicate.name = "lifetime-base";
+        if (pros_driver_register(&base) != PROS_DRIVER_OK ||
+            pros_driver_register(&dependant) != PROS_DRIVER_OK)
+            return -15;
+        if (pros_driver_register(&duplicate) != PROS_DRIVER_EBUSY)
+            return -16;
+        if (pros_driver_unregister(&base) != PROS_DRIVER_EBUSY)
+            return -17;
+        if (pros_driver_unregister(&dependant) != PROS_DRIVER_OK ||
+            pros_driver_unregister(&base) != PROS_DRIVER_OK)
+            return -18;
     }
     return PROS_DRIVER_OK;
 }
