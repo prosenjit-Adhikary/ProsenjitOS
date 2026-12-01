@@ -127,6 +127,15 @@ int main(void)
     CHECK(result.used_xsdt == 1u);
 
     sentinel = result;
+
+    /* Non-MADT candidates are unmapped before the scan continues. */
+    init_sdt(memory.regions[1].bytes, "FACP", 44u);
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), map_phys, unmap_phys,
+                              &memory, &result) == PROS_ACPI_ROOT_ENOTFOUND);
+    CHECK(memory.active == 0u &&
+          memory.map_count == memory.unmap_count);
+    init_sdt(memory.regions[1].bytes, "APIC", 44u);
+
     rsdp[8] ^= 1u;
     CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), map_phys, unmap_phys,
                               &memory, &result) == PROS_ACPI_ROOT_EFORMAT);
