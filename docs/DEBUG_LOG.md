@@ -2238,3 +2238,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - The first linker correction was inserted into the boot_protocol.c compile invocation instead of the final ld command. CI correctly rejected the malformed invocation (unused linker input and missing object).
 - Corrected scripts/build.sh: compile boot_protocol.c independently, compile cpu_features.c independently, and include cpu_features.o exactly once in the final kernel ld input list.
 - Re-run exact-head Build and Security. Kernel/ISO/native BIOS tests remain unverified until the new run completes.
+
+
+## 2026-12-01 — #GP recovery prerequisite audit (rebased documentation PR)
+
+- Source audit confirms vector 13 already has an error-code ISR stub and enters the common exception dispatcher.
+- The existing recoverable exception mechanism is limited to a narrowly scoped user-copy page fault; unrelated exceptions including kernel #GP remain fatal.
+- An installed #GP gate does not make RDMSR safe. The APIC design now documents a strict guarded-instruction fixup contract, kernel-CS/RIP validation, BSP-only interrupt-disabled first milestone, host state-machine tests, and controlled QEMU #GP injection as prerequisites.
+- No #GP recovery code, RDMSR/WRMSR helper, APIC MMIO, or interrupt routing is added. APIC hardware implementation remains blocked at this safety gate.

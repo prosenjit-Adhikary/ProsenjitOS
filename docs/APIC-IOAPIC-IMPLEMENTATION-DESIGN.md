@@ -24,7 +24,20 @@ Status: **Stage A1 implemented in PR #691; APIC MSR discovery and all hardware i
 
 1. Completed in PR #691: reuse the CPUID.01H:EDX value already captured by boot/entry.asm and passed to kernel_main. No second CPUID instruction or alternate feature source is introduced.
 2. Completed in PR #691: decode MSR, PAE, and APIC feature bits through kernel/cpu_features.c; host tests cover each bit independently, combined bits, zero bits, and null output. Kernel boot logs the snapshot. Missing APIC support is informational and does not stop legacy PIC/PIT boot.
-3. Pending: check MSR support before reading IA32_APIC_BASE (MSR 0x1B). Do not execute RDMSR until a fault-safe policy is defined; unsupported hardware must remain a recoverable unavailable status.
+3. Pending: check MSR support before reading IA32_APIC_BASE (MSR 0x1B). Do not execute RDMSR until the guarded-instruction #GP recovery prerequisite below is implemented and tested; unsupported hardware must remain a recoverable unavailable status.
+
+### Required #GP-safe MSR access policy (source-audited)
+
+- The current IDT assembly already installs the CPU-error-code ISR for vector 13 (#GP) and routes it through `isr_common` to `exception_dispatch`.
+- The existing C exception path has one narrowly scoped recoverable page-fault mechanism for active user-copy operations. Other kernel exceptions, including #GP, are logged and halt the machine.
+- Therefore the presence of an #GP gate is **not** evidence that an RDMSR fault can be recovered.
+- Before any RDMSR/WRMSR helper is added, define a kernel-only, single-operation fault-fixup contract: an explicitly armed per-CPU (initially BSP-only) recovery record, exact faulting instruction range, fixup RIP, result/status destination, and guaranteed disarm on both success and fault.
+- The #GP handler may redirect RIP only when the saved CS is kernel privilege, the recovery record is armed, and saved RIP lies within the exact expected instruction range. All other #GP cases must retain current fatal behavior.
+- Avoid a global unprotected boolean or a broad "skip next #GP" flag: nested faults, interrupts, stale state, or unrelated faults could be misclassified.
+- The initial implementation must run with interrupts disabled around the armed RDMSR sequence, use compiler barriers, and guarantee no sleeping/callback between arm and disarm. This is a BSP-only constraint until per-CPU storage and SMP synchronization exist.
+- Host tests must exercise state-machine transitions (unarmed, wrong RIP, user CS, exact fault, success/disarm, stale record). A QEMU test must inject a controlled #GP at the exact guarded instruction and prove the kernel continues; merely testing the decoder is insufficient.
+- If the kernel cannot provide a trustworthy fixup contract, do not execute RDMSR. Keep APIC capability reporting informational and preserve the PIC/PIT path.
+
 4. Pending: read the APIC base and enable bit. Validate the physical base against the CPU physical-address width and the kernel's configured physical limit.
 5. Pending: first hardware milestone supports xAPIC MMIO mode only. Detect x2APIC mode and return an explicit unsupported status without writing mode-changing MSR bits.
 6. Pending: if MADT reports the PCAT-compatible flag, preserve the legacy PIC path. The flag is a platform hint, not permission to disable PIC before APIC setup is complete.
@@ -97,13 +110,13 @@ Status: **Stage A1 implemented in PR #691; APIC MSR discovery and all hardware i
 
 1. Completed in PR #691: audited the integration candidate; no kernel CPUID/MSR helper or IA32_APIC_BASE handling existed. Reused the existing boot-captured CPUID.01H:EDX snapshot; no duplicate CPUID capture was added.
 2. Completed in PR #691: added a pure, freestanding decoder for MSR/PAE/APIC capability bits, kernel boot diagnostics, host unit tests, and changed-path coverage. This is feature discovery only; it does not read or write any MSR.
-3. Next: design a safe IA32_APIC_BASE read policy. MSR capability bit is a prerequisite, but a recoverable #GP/fault policy and privilege context must be settled before RDMSR is attempted.
+3. Pending: implement and test the guarded-instruction #GP recovery contract described in Stage A before any RDMSR/WRMSR use.
 4. Add/test LAPIC xAPIC read-only discovery and mapping.
-4. Add/test LAPIC software-enable and spurious-vector handler.
-5. Add/test IOAPIC read-only discovery and GSI range map.
-6. Add/test masked redirection programming and readback.
-7. Add vector allocator/handler/EOI path before enabling any route.
-8. Add one controlled non-critical GSI test.
-9. Only then design MSI/MSI-X programming and xHCI interrupt integration.
+5. Add/test LAPIC software-enable and spurious-vector handler.
+6. Add/test IOAPIC read-only discovery and GSI range map.
+7. Add/test masked redirection programming and readback.
+8. Add vector allocator/handler/EOI path before enabling any route.
+9. Add one controlled non-critical GSI test.
+10. Only then design MSI/MSI-X programming and xHCI interrupt integration.
 
 At every stage, failure must leave the legacy PIC/PIT boot path intact. If a dependency is missing, stop at that stage rather than adding a partial interrupt path.
