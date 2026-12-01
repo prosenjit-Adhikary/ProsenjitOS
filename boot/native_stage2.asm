@@ -257,11 +257,12 @@ acpi_rsdp_validate:
     cmp dword [es:di + 4], 0x20525450   ; "PTR "
     jne .validate_done
 
+    mov bx, di
     xor si, si
     xor al, al
     mov cx, 20
 .legacy_checksum:
-    add al, [es:di + si]
+    add al, [es:bx + si]
     inc si
     loop .legacy_checksum
     test al, al
@@ -300,11 +301,12 @@ acpi_rsdp_validate:
     jne .validate_done
 
     mov [acpi_candidate_size], ecx
+    mov bx, di
     xor si, si
     xor al, al
     mov cx, [acpi_candidate_size]
 .extended_checksum:
-    add al, [es:di + si]
+    add al, [es:bx + si]
     inc si
     loop .extended_checksum
     test al, al
