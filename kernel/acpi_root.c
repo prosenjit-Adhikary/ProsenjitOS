@@ -48,6 +48,8 @@ static int map_table(pros_acpi_phys_map map, pros_acpi_phys_unmap unmap,
 
     if (!physical || !table_mapping || !length)
         return PROS_ACPI_ROOT_ERANGE;
+    table_mapping->bytes = 0;
+    table_mapping->token = 0u;
     rc = map(context, physical, PROS_ACPI_ROOT_HEADER_SIZE, &header_mapping);
     if (rc != 0 || !header_mapping.bytes) {
         release_mapping(unmap, context, &header_mapping,
