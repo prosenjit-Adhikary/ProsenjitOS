@@ -67,7 +67,7 @@ int main(void)
     /* Output is unchanged on every rejected table. */
     struct pros_acpi_madt_info sentinel;
     memset(&sentinel, 0x5A, sizeof(sentinel));
-    info = sentinel;
+    memcpy(&info, &sentinel, sizeof(info));
     CHECK(pros_acpi_madt_parse(table, length - 1u, &info) == PROS_ACPI_MADT_EBOUNDS);
     CHECK(memcmp(&info, &sentinel, sizeof(info)) == 0);
     table[10] ^= 1u;
@@ -125,6 +125,10 @@ int main(void)
     finish_table(76u);
     CHECK(pros_acpi_madt_parse(table, 76u, &info) == PROS_ACPI_MADT_OK);
     CHECK(info.local_apic_address == 0x00000001FEE00000ULL);
+    table[76] = 5u; table[77] = 12u;
+    put64(table + 80u, 0x00000002FEE00000ULL);
+    finish_table(92u);
+    CHECK(pros_acpi_madt_parse(table, 92u, &info) == PROS_ACPI_MADT_EFORMAT);
 
     /* Unknown well-formed entries are skipped, malformed lengths are not. */
     table[76] = 0x7Fu; table[77] = 2u;
