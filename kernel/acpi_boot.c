@@ -35,9 +35,10 @@ static int add_u64(uint64_t a, uint64_t b, uint64_t *out)
  * and ACPI NVS (4) types are readable; available, bad-RAM, and unknown types
  * fail closed. The caller supplies the still-live, bounded info block.
  */
-int pros_acpi_multiboot2_range_reserved(const void *info,
-                                        size_t available_bytes,
-                                        uint64_t base, uint64_t length)
+static int multiboot2_range_covered(const void *info,
+                                     size_t available_bytes,
+                                     uint64_t base, uint64_t length,
+                                     uint32_t allowed_types)
 {
     const uint8_t *bytes = (const uint8_t *)info;
     const uint8_t *map_entries = 0;
@@ -114,7 +115,8 @@ int pros_acpi_multiboot2_range_reserved(const void *info,
                 return 0;
             previous_end = entry_end;
             if (cursor >= end || entry_end <= cursor) continue;
-            if (entry_base > cursor || entry_type == 1u || entry_type == 5u)
+            if (entry_base > cursor || entry_type >= 32u ||
+                (allowed_types & (1u << entry_type)) == 0u)
                 return 0;
             cursor = entry_end < end ? entry_end : end;
         }
@@ -215,4 +217,20 @@ int pros_acpi_rsdp_from_multiboot2(const void *info, size_t available_bytes,
         ((uint8_t *)out)[i] = selected[i];
     *out_size = selected_size;
     return PROS_ACPI_MB2_OK;
+}
+
+int pros_acpi_multiboot2_range_reserved(const void *info,
+                                        size_t available_bytes,
+                                        uint64_t base, uint64_t length)
+{
+    return multiboot2_range_covered(info, available_bytes, base, length,
+                                    (1u << 2) | (1u << 3) | (1u << 4));
+}
+
+int pros_acpi_multiboot2_range_acpi_ram(const void *info,
+                                        size_t available_bytes,
+                                        uint64_t base, uint64_t length)
+{
+    return multiboot2_range_covered(info, available_bytes, base, length,
+                                    (1u << 3) | (1u << 4));
 }
