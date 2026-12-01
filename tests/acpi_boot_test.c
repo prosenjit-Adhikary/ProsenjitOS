@@ -13,6 +13,33 @@ static void put32(uint8_t *p, uint32_t v)
     p[2]=(uint8_t)(v>>16); p[3]=(uint8_t)(v>>24);
 }
 
+static void put64(uint8_t *p, uint64_t v)
+{
+    put32(p, (uint32_t)v);
+    put32(p + 4u, (uint32_t)(v >> 32));
+}
+
+static void make_mmap_info(uint8_t *info)
+{
+    memset(info, 0, 128u);
+    put32(info, 104u);
+    put32(info + 8u, 6u);
+    put32(info + 12u, 88u);
+    put32(info + 16u, 24u);
+    put32(info + 20u, 0u);
+    put64(info + 24u, 0x100000u);
+    put64(info + 32u, 0x10000u);
+    put32(info + 40u, 1u);
+    put64(info + 48u, 0x110000u);
+    put64(info + 56u, 0x10000u);
+    put32(info + 64u, 2u);
+    put64(info + 72u, 0x120000u);
+    put64(info + 80u, 0x10000u);
+    put32(info + 88u, 2u);
+    put32(info + 96u, 0u);
+    put32(info + 100u, 8u);
+}
+
 static void checksum(uint8_t *p, size_t n, size_t offset)
 {
     uint8_t sum=0u; p[offset]=0u;
@@ -97,6 +124,34 @@ int main(void)
 
     CHECK(pros_acpi_rsdp_from_multiboot2(info,112u,output,sizeof(output),0)
           ==PROS_ACPI_MB2_EINVAL);
-    puts("ProsenjitOS: Multiboot2 ACPI RSDP tests passed");
+    /* Reserved physical intervals must be fully covered by type != 1. */
+    make_mmap_info(info);
+    CHECK(pros_acpi_multiboot2_range_reserved(info, 104u,
+                                               0x110000u, 0x20000u));
+    CHECK(!pros_acpi_multiboot2_range_reserved(info, 104u,
+                                                0x100000u, 0x1000u));
+    CHECK(!pros_acpi_multiboot2_range_reserved(info, 104u,
+                                                0x10FFF0u, 0x20u));
+    CHECK(!pros_acpi_multiboot2_range_reserved(info, 104u,
+                                                0x110000u, 0x20001u));
+    CHECK(!pros_acpi_multiboot2_range_reserved(info, 104u,
+                                                UINT64_MAX - 3u, 8u));
+    CHECK(!pros_acpi_multiboot2_range_reserved(info, 104u,
+                                                0x110000u, 0u));
+
+    /* Invalid version, overlapping descriptors, and missing maps fail closed. */
+    put32(info + 20u, 1u);
+    CHECK(!pros_acpi_multiboot2_range_reserved(info, 104u,
+                                                0x110000u, 0x1000u));
+    put32(info + 20u, 0u);
+    put64(info + 72u, 0x11F000u);
+    CHECK(!pros_acpi_multiboot2_range_reserved(info, 104u,
+                                                0x110000u, 0x20000u));
+    make_mmap_info(info);
+    put32(info + 8u, 99u);
+    CHECK(!pros_acpi_multiboot2_range_reserved(info, 104u,
+                                                0x110000u, 0x1000u));
+
+    puts("ProsenjitOS: Multiboot2 ACPI RSDP and memory-map tests passed");
     return 0;
 }
