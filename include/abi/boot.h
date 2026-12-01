@@ -12,9 +12,9 @@
 #define PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES 4096u
 #define PROSENJIT_BOOT_V1_MAX_MODULES       256u
 
-/* Only USABLE enters the PMM. RESERVED is the sole type eligible for
- * loader-object/firmware-table ownership checks. BAD and UNAVAILABLE remain
- * unavailable; unknown future types are also never treated as readable. */
+/* Only USABLE enters the PMM. RESERVED owns loader objects. ACPI_RECLAIMABLE
+ * and ACPI_NVS remain excluded from PMM but may back firmware tables. BAD and
+ * UNAVAILABLE never back firmware reads; unknown future types fail closed. */
 #define PROSENJIT_BOOT_MEMORY_USABLE       1u
 #define PROSENJIT_BOOT_MEMORY_RESERVED     2u
 #define PROSENJIT_BOOT_MEMORY_BAD          3u
