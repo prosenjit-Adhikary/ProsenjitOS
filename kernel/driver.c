@@ -435,6 +435,7 @@ int pros_driver_register_pci_device(uint8_t bus, uint8_t slot, uint8_t function,
 
     int rc = pros_device_register(device);
     if (rc != PROS_DRIVER_OK) {
+        device->state = PROS_DEVICE_REMOVED;
         (void)pros_health_record(PROS_HEALTH_ERROR, PROS_HEALTH_DRIVER,
                                  device->id, PROS_DRIVER_HEALTH_DEVICE_REGISTER_FAILURE,
                                  (uint64_t)(uint32_t)(-rc));
