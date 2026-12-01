@@ -2248,3 +2248,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Corrected the policy to validate supported Multiboot2 types globally (1–5), while admitting only types 2/3/4 for the requested table interval; type 1 (available) and type 5 (bad RAM) remain rejected when they overlap the requested interval. Unknown type IDs fail closed.
 - Added regression coverage proving unrelated bad-RAM descriptors do not invalidate an otherwise reserved table range, while overlapping bad-RAM and unknown-type descriptors are rejected.
 - The failed run's host ACPI test stopped the build before either QEMU boot test; no boot result is claimed for that head. Exact-head CI for the correction is pending.
+
+
+### 2026-12-01 — ACPI memory-range admission exact-head verification
+
+- Verified exact head `e103099e70df67363aef1e19d23df12a2bdfe9b7` on PR #696. Build and Boot workflow run `46699011295` completed **success**; Security Architecture run `46699011287` completed **success**.
+- The warnings-as-errors host build ran the Multiboot2 ACPI RSDP/memory-map regression test successfully, including reserved-range coverage, available-memory overlap, partial coverage, overflow, zero length, duplicate/missing maps, bad-RAM overlap, and unknown type rejection.
+- ISO QEMU boot test completed **success** and logged Multiboot2 RSDP validation, MADT discovery, and the kernel-owned RSDP accessor pass.
+- Native BIOS QEMU boot test completed **success** and logged Boot Protocol v1 validation, native RSDP copy/validation, MADT discovery, and the kernel-owned RSDP accessor pass. The corrected CI classifier selected both boot paths.
+- PR #696 remains Draft/Open and unmerged, stacked on PR #695. No high-memory ACPI mapping, ACPICA OSL/runtime, AML, SCI, LAPIC/IOAPIC activation, MSI/MSI-X, or power management is claimed.
