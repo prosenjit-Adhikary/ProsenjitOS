@@ -17,7 +17,7 @@ Audited source:
 - The shared `pros_acpi_map_phys()` callback admits that exact kernel-owned RSDP buffer as a trusted special case, so ACPICA's `AcpiOsGetRootPointer()` result can be mapped back to the kernel-owned bytes.
 - Low physical table reads use the existing identity map and the validated boot memory map.
 - High-memory firmware mapping uses a separate cacheable, read-only, NX window, distinct from device MMIO. The complete page-rounded span must be ACPI reclaimable/NVS: Boot Protocol v1 types 5/6 or Multiboot2 types 3/4. Generic reserved type 2 is excluded from WB aliases because it may include MMIO.
-- The root-table parser and OSL adapter use explicit map/unmap lifetimes. High mappings are unmapped through the same returned virtual address and length.
+- The root-table parser and OSL adapter use explicit map/unmap lifetimes. High mappings are unmapped through the same returned virtual address and length. PR #698 separately adds bounded first-fit virtual-range reuse; it is a required dependency before ACPICA core performs repeated high-memory table map/unmap operations. This PR's boot self-test exercises the trusted kernel-owned RSDP mapping, not repeated high-memory table mappings.
 
 ### OSL functions implemented in the adapter
 
