@@ -2257,3 +2257,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - ISO QEMU boot test completed **success** and logged Multiboot2 RSDP validation, MADT discovery, and the kernel-owned RSDP accessor pass.
 - Native BIOS QEMU boot test completed **success** and logged Boot Protocol v1 validation, native RSDP copy/validation, MADT discovery, and the kernel-owned RSDP accessor pass. The corrected CI classifier selected both boot paths.
 - PR #696 remains Draft/Open and unmerged, stacked on PR #695. No high-memory ACPI mapping, ACPICA OSL/runtime, AML, SCI, LAPIC/IOAPIC activation, MSI/MSI-X, or power management is claimed.
+
+
+### 2026-12-01 — Native E820 bad-RAM and disabled-range preservation
+
+- Cross-audit found that native BIOS stage-2 previously normalized every non-usable E820 record to Boot Protocol v1 type 2 (reserved). That incorrectly made E820 type 5 (bad RAM), disabled records, and unknown source types eligible for the ACPI reserved-range reader.
+- Extended the v1 type vocabulary: 1=usable, 2=reserved, 3=bad RAM, 4=unavailable. The PMM still admits only type 1; firmware ownership/range checks now require exactly type 2. Unknown v1 types remain unavailable and cannot satisfy ACPI/module/handoff ownership.
+- Native stage-2 now preserves E820 type 5 as bad RAM, marks disabled/unknown records unavailable, and normalizes only enabled E820 types 2–4 to reserved. The RSDP scanner rejects bad, disabled, available, and unknown source records.
+- Added parser/range-helper tests for bad, unavailable, and unknown v1 memory types, including valid unrelated unsafe records that remain non-readable.
+- Exact-head Build/Boot and Security Architecture verification for this extension is pending. This is still a Draft PR #696 stacked on PR #695; no merge performed.
