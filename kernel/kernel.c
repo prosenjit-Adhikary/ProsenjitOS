@@ -228,10 +228,22 @@ static void acpi_capture_boot_rsdp(uint32_t boot_magic, uint32_t boot_info,
 static void acpi_discover_boot_topology(void)
 {
     int rc;
+    uint32_t root_offset;
+    uint32_t root_width;
+    uint64_t root_phys = 0u;
     if (boot_acpi_rsdp_size == 0u) {
         serial_write("ProsenjitOS: ACPI topology discovery skipped: no boot RSDP\n");
         return;
     }
+    root_offset = boot_acpi_rsdp[15] >= 2u ? 24u : 16u;
+    root_width = boot_acpi_rsdp[15] >= 2u ? 8u : 4u;
+    for (uint32_t i = 0u; i < root_width; ++i)
+        root_phys |= (uint64_t)boot_acpi_rsdp[root_offset + i] << (i * 8u);
+    serial_write("ProsenjitOS: ACPI RSDP root physical address=");
+    serial_hex64(root_phys);
+    serial_write("; revision=");
+    serial_hex64(boot_acpi_rsdp[15]);
+    serial_write("\n");
     rc = pros_acpi_find_madt(boot_acpi_rsdp, boot_acpi_rsdp_size,
                              acpi_identity_reader, 0,
                              &boot_acpi_topology);
