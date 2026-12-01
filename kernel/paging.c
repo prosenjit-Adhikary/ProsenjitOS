@@ -720,6 +720,42 @@ int paging_selftest(void) {
             return -25;
     }
 
+    /* The bounded mapping-handle table must reject excess live mappings
+     * without overwriting an existing handle, then recover after release. */
+    uint64_t active_firmware_va[FIRMWARE_RAM_MAPPING_MAX];
+    for (uint32_t i = 0u; i < FIRMWARE_RAM_MAPPING_MAX; ++i) {
+        if (paging_map_firmware_ram_region(0x100000080ULL, 0x1800u,
+                                           &active_firmware_va[i]) != 0) {
+            while (i != 0u) {
+                --i;
+                paging_unmap_firmware_ram_region(active_firmware_va[i],
+                                                  0x1800u);
+            }
+            return -26;
+        }
+        for (uint32_t j = 0u; j < i; ++j) {
+            if (active_firmware_va[j] == active_firmware_va[i]) {
+                for (uint32_t k = 0u; k <= i; ++k)
+                    paging_unmap_firmware_ram_region(active_firmware_va[k],
+                                                      0x1800u);
+                return -27;
+            }
+        }
+    }
+    firmware_va = 0x12345000u;
+    if (paging_map_firmware_ram_region(0x100000080ULL, 0x1800u,
+                                       &firmware_va) == 0 ||
+        firmware_va != 0x12345000u) {
+        for (uint32_t i = 0u; i < FIRMWARE_RAM_MAPPING_MAX; ++i)
+            paging_unmap_firmware_ram_region(active_firmware_va[i], 0x1800u);
+        return -28;
+    }
+    for (uint32_t i = 0u; i < FIRMWARE_RAM_MAPPING_MAX; ++i) {
+        paging_unmap_firmware_ram_region(active_firmware_va[i], 0x1800u);
+        if (paging_translate(active_firmware_va[i]) != 0u)
+            return -29;
+    }
+
     /* Invalid high-RAM intervals must not modify the caller's output. */
     firmware_va = 0x12345000u;
     if (paging_map_firmware_ram_region(paging_physical_limit, 1u,
