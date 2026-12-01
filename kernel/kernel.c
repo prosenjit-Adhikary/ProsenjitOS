@@ -180,7 +180,7 @@ static int acpi_map_phys(void *context, uint64_t physical,
 {
     const struct acpi_boot_memory_context *boot =
         (const struct acpi_boot_memory_context *)context;
-    uint64_t end, page_start, page_end, low_end, high_start;
+    uint64_t end, page_start, page_end, rounded_length;
     uint64_t virtual_address = 0u;
 
     if (!boot || !mapping || length == 0u ||
@@ -219,53 +219,30 @@ static int acpi_map_phys(void *context, uint64_t physical,
     if (end > UINT64_MAX - 0xFFFu)
         return -1;
     page_end = (end + 0xFFFu) & ~0xFFFULL;
-    low_end = page_end < BOOT_ACPI_EARLY_PHYS_LIMIT
-        ? page_end : BOOT_ACPI_EARLY_PHYS_LIMIT;
-    high_start = page_start > BOOT_ACPI_EARLY_PHYS_LIMIT
-        ? page_start : BOOT_ACPI_EARLY_PHYS_LIMIT;
+    rounded_length = page_end - page_start;
+    if (rounded_length > SIZE_MAX)
+        return -1;
 
-    if (page_start < low_end) {
-        size_t low_length = (size_t)(low_end - page_start);
-        if (boot->kind == ACPI_BOOT_MAP_MULTIBOOT2) {
-            uint32_t info = boot->multiboot2_info;
-            if (!info || info >= BOOT_ACPI_EARLY_PHYS_LIMIT ||
-                !pros_acpi_multiboot2_range_reserved(
-                    (const void *)(uintptr_t)info,
-                    (size_t)(BOOT_ACPI_EARLY_PHYS_LIMIT - (uint64_t)info),
-                    page_start, low_length))
-                return -1;
-        } else if (boot->kind == ACPI_BOOT_MAP_V1) {
-            const struct pros_boot_v1_view *view = &boot->v1;
-            if (!view->header || !view->mmap ||
-                !pros_boot_v1_mmap_range_acpi(
-                    view->mmap, view->header->mmap_count,
-                    page_start, low_length))
-                return -1;
-        } else {
+    /* The mapper creates a WB alias for every page in the rounded span.
+     * Therefore every page, including any low-edge page, must be ACPI RAM;
+     * generic reserved type 2 can include MMIO and is never aliased as WB. */
+    if (boot->kind == ACPI_BOOT_MAP_MULTIBOOT2) {
+        uint32_t info = boot->multiboot2_info;
+        if (!info || info >= BOOT_ACPI_EARLY_PHYS_LIMIT ||
+            !pros_acpi_multiboot2_range_acpi_ram(
+                (const void *)(uintptr_t)info,
+                (size_t)(BOOT_ACPI_EARLY_PHYS_LIMIT - (uint64_t)info),
+                page_start, (size_t)rounded_length))
             return -1;
-        }
-    }
-
-    if (high_start < page_end) {
-        size_t high_length = (size_t)(page_end - high_start);
-        if (boot->kind == ACPI_BOOT_MAP_MULTIBOOT2) {
-            uint32_t info = boot->multiboot2_info;
-            if (!info || info >= BOOT_ACPI_EARLY_PHYS_LIMIT ||
-                !pros_acpi_multiboot2_range_acpi_ram(
-                    (const void *)(uintptr_t)info,
-                    (size_t)(BOOT_ACPI_EARLY_PHYS_LIMIT - (uint64_t)info),
-                    high_start, high_length))
-                return -1;
-        } else if (boot->kind == ACPI_BOOT_MAP_V1) {
-            const struct pros_boot_v1_view *view = &boot->v1;
-            if (!view->header || !view->mmap ||
-                !pros_boot_v1_mmap_range_acpi_ram(
-                    view->mmap, view->header->mmap_count,
-                    high_start, high_length))
-                return -1;
-        } else {
+    } else if (boot->kind == ACPI_BOOT_MAP_V1) {
+        const struct pros_boot_v1_view *view = &boot->v1;
+        if (!view->header || !view->mmap ||
+            !pros_boot_v1_mmap_range_acpi_ram(
+                view->mmap, view->header->mmap_count,
+                page_start, rounded_length))
             return -1;
-        }
+    } else {
+        return -1;
     }
 
     if (paging_map_firmware_ram_region(physical, length,
