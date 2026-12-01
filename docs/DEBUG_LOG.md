@@ -157,7 +157,7 @@
 - FAT32, exFAT, NTFS and future formats will be separate filesystem drivers/providers exposed through the common VFS interface, following the general multi-filesystem model used by mainstream operating systems.
 - The earlier EXT4 boot + read/write proposal is not the selected first-release baseline and is not a kernel-core requirement. EXT4 may be considered later as an optional compatibility provider if explicitly prioritized.
 - Provider execution model (loadable kernel module versus isolated userspace service) remains a separate technical decision; do not claim userspace isolation unless implemented and tested.
-- Canonical updated plan: [docs/FILESYSTEM.md](TECHNICAL-SPECIFICATION.md). Roadmap updated to match.
+- Canonical updated plan: [docs/FILESYSTEM.md](FILESYSTEM.md). Roadmap updated to match.
 
 ## 2026-10-25 — Filesystem plan reconciliation audit
 
@@ -169,7 +169,7 @@
 - Initially identified a conflict between earlier EXT4 boot + read/write planning and the current ProsenjitFS implementation; the owner subsequently resolved it. EXT4 is not the first-release baseline and is not to be added to the native kernel core.
 - This was a documentation/source-tree audit only. No kernel code changed and no filesystem runtime tests were run. An empty commit-status response is not a CI pass.
 
-Authoritative plan/status and preserved historical notes: [docs/FILESYSTEM.md](TECHNICAL-SPECIFICATION.md).
+Authoritative plan/status and preserved historical notes: [docs/FILESYSTEM.md](FILESYSTEM.md).
 
 ## 2026-10-25 — ProsenjitFS Part 2 verification summary
 
@@ -2184,63 +2184,3 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - QEMU was terminated by the workflow's configured timeout after the expected kernel regression markers had completed; the native BIOS boot-test step and overall workflow job concluded **success**. This is a bounded boot/regression test, not a claim that the OS ran indefinitely.
 - Conditional tests excluded by the changed-path policy remain skipped, not passed. The passing native BIOS test specifically covers the v1 handoff and persistent ProsenjitFS mount path described above.
 - This supersedes earlier entries that said no native BIOS v1 producer or v1 QEMU handoff test existed. Those entries describe earlier branch states only.
-
-
-## 2026-11-30 — Three-document architecture and plan consolidation
-
-- Audited the current main-branch documentation inventory, including the compatibility master specification, old ROADMAP, architecture guides, V2 Windows runtime, boot/Boot Protocol v1, ProsenjitFS release and implementation material, native spawn/process lifecycle, IPC, driver/device broker, USB hotplug gates, desktop/DML plan, security model, autonomous AI security, health monitoring, Windows installation, project structure, CI policy, README and AGENTS.
-- Consolidated the authoritative implementation roadmap into docs/MASTER-PLAN.md. It preserves the existing Phase 0–10 dependency order and stop/go gates; it does not revive the older broad Phase 0–11 roadmap or create a competing desktop/compatibility sequence.
-- Consolidated the whole-system target topology into docs/ARCHITECTURE.md: one OS/kernel authority; separate Native/Linux/Windows execution paths; incremental microkernel migration; native services; filesystem and device boundaries; AI policy boundary; one desktop; driver isolation; recovery and observability.
-- Consolidated normative technical contracts into docs/TECHNICAL-SPECIFICATION.md: Boot Protocol v1 and producer rules; PMM/VMM/process/spawn/reap; syscall/usercopy/object/IPC; ProsenjitFS and provider boundaries; USB/xHCI DMA quiescence; Linux and Windows compatibility; DBT/JIT; graphics/audio/input/media; driver broker; package/installer transactions; autonomous security and Reason Ledger; health/diagnostics; desktop/DML; cloud sync; verified boot/update/recovery; test taxonomy and support tiers.
-- Added the four compatibility tiers and the seven cross-cutting contracts/five safety rules to the single core plan/specification. Same-ISA execution remains first; cross-ISA DBT is optional. No universal app/driver/codec/GPU compatibility is claimed.
-- Updated AGENTS.md and README.md to direct contributors to only the three core documents. Updated the Security architecture workflow to validate the consolidated Technical Specification rather than the superseded SECURITY-MALWARE.md and ROADMAP.md paths.
-- No kernel/runtime/driver/filesystem implementation was changed. No build, QEMU, hardware, parser fuzzing or runtime test was run for this documentation consolidation. Exact-head CI and local-link validation remain pending.
-- This branch is documentation/governance work only: docs/three-core-documents-20261130. Review and verify the full diff before merge. The three core documents define design and order; source/tests/current PRs remain the only implementation-status authority.
-
-
-### 2026-11-30 consolidation cleanup follow-up
-
-- Removed superseded standalone roadmap, architecture, subsystem specification, status and regression-matrix documents after their durable requirements were incorporated into the three core documents.
-- The docs directory now contains exactly three authoritative design documents plus the four existing dated implementation/debug logs: DEBUG_LOG, DESKTOP-IMPLEMENTATION-LOG, FOUNDATION-AUDIT-LOG and NATIVE-SPAWN-IMPLEMENTATION-LOG.
-- Reduced README.md to a short project entry point and updated AGENTS.md to enforce the three-document rule.
-- Updated the Security architecture workflow to validate the consolidated Technical Specification; its required security vocabulary and policy markers were checked against the branch content.
-- Historical log contents were retained. Old document paths mentioned inside historical logs are historical references only and must not be treated as current instructions or status.
-
-
-## 2026-12-01 — Three-core-document deep reconciliation follow-up
-
-- Re-fetched the default-branch documentation inventory and reviewed the former master plan/roadmap, architecture and compatibility guides, Boot Protocol/BIOS/UEFI audit, ProsenjitFS specification and historical appendices, native spawn/process/reap and IPC contracts, driver model/coverage and USB hotplug gates, Windows installation/Office plan, DML/desktop plan, autonomous security, health monitoring, CI/regression policy, repository structure and originality policy.
-- Expanded TECHNICAL-SPECIFICATION.md with ProsenjitFS v1 block layout, superblock conflict policy, inode/directory/UTF-8 semantics, strict record padding, redo-journal commit/flush order, read-only integrity/orphan reporting, mount-scoped reservation semantics, append/truncate limits, exact permission boundary and explicit unsupported v1 features.
-- Reconciled filesystem provider claims: FAT32/exFAT use the pinned patched FatFs R0.16 provider and have historical exact merged QEMU/CI evidence; physical USB and hotplug remain pending. NTFS write claims in historical appendices are superseded; the reconciled source audit found no NTFS implementation source/build target. EXT/EXT4 remain future targets.
-- Expanded driver contracts with four-layer native/protocol/compatibility/fallback strategy, offline installer bootstrap, deterministic selection, bounded INF/package inspection, content identity versus publisher trust, active verified dependency admission, transaction/rollback and explicit no-foreign-kernel-module rules.
-- Added Windows EXE/MSI installation pipeline and Microsoft 365 Apps/Office feasibility and test requirements; preserved that Office is a target, not current support. OneDrive sync remains a separate provider target.
-- Added aggregate process/thread teardown preflight requirements: bounded acyclic registries, exact run-queue/process membership, whole-registry stack alias checks, object reference accounting and zero-mutation rejection tests.
-- Added native BIOS fixed-LBA/Boot Protocol v1 implementation boundaries, including current 1-GiB PMM window, sorted/non-overlapping E820 producer limitation, separate GRUB adapter and future UEFI producer.
-- Expanded health monitoring implementation boundaries and preserved the distinction between bounded event-ring/export/persistent rotation foundations and unimplemented full service/network instrumentation or fatal-path reboot persistence.
-- Added a source-document consolidation map to MASTER-PLAN.md so future contributors can locate the durable requirements from every removed standalone document. Updated the Phase 1 handoff with a live PR metadata recheck as of 2026-12-01; mergeability is not treated as approval or passing checks.
-- Removed hosted runner selection/fallback from Build/Boot and Security workflows. Both project workflows now run directly on the configured self-hosted Linux x64 runner; if it is offline, jobs remain queued/not run. Updated AGENTS.md and MASTER-PLAN.md to enforce the same rule.
-- Updated ARCHITECTURE.md with independent product identity and the practical four-layer hardware-coverage model.
-- Documentation-only. No kernel, filesystem, driver, boot, runtime or application source was changed. No build, QEMU, physical hardware, fuzz or runtime test was executed in this consolidation follow-up. Markdown structure/local-link validation and exact-head Security workflow are still pending.
-- Branch: docs/three-core-documents-20261130. Core docs remain target specifications; current source and exact-head tests determine implementation status. No merge is performed by this log entry.
-
-
-## 2026-12-01 — README and final architecture gap reconciliation
-
-- Reviewed the former 566-line README rather than treating it as disposable. Its durable vision/security/AI/Office/OneDrive/release-hardening requirements were mapped into the core documents; the README is now an entry point only and retains the MIT license declaration.
-- Preserved the kernel-security principle that release security must not depend on source secrecy: source reviewability, debug-symbol separation, minimal exported surface, compiler/linker hardening, no embedded secrets, signed updates, verified/measured boot, anti-rollback and reproducible artifacts are now in TECHNICAL-SPECIFICATION.md.
-- Preserved Limited User/Super User policy roles as human-facing roles only; actual authority remains capability-based, explicit, scoped and kernel-enforced.
-- Added optional external reputation-provider privacy boundaries (hash-only queries preferred; sample upload requires explicit authorization; offline operation remains safe), and public vendor security research references without copying proprietary implementations.
-- Expanded the Office target to include Outlook-specific MAPI/COM, account/profile, mail, calendar/contact, attachment, offline cache and update compatibility gates. OneDrive remains a separate user-space sync provider with token protection, selective/resumable sync, offline queueing, conflict resolution and data-loss prevention.
-- Added APFS/Btrfs only as possible future filesystem-provider candidates, not current commitments; retained fail-closed VFS/provider boundaries.
-- Reviewed and corrected technical specification hierarchy (removed a duplicate USB heading and renamed the earlier “Final technical rule” heading so later normative sections remain clearly within the document).
-- README and core-doc local links, code fences and docs inventory are included in the final validation pass below. No kernel/runtime tests were run by this documentation task.
-
-
-## 2026-12-01 — final consolidation validation and PR handoff
-
-- Final docs-tree inventory on branch docs/three-core-documents-20261130 contains exactly seven Markdown files: MASTER-PLAN.md, ARCHITECTURE.md, TECHNICAL-SPECIFICATION.md and the four retained chronological logs.
-- Rechecked README.md, AGENTS.md and the three core documents: all Markdown code fences are balanced; all local links resolve; the three core documents have no duplicate headings. Required security/compatibility markers and Phase 0–10 count are present.
-- Rechecked Build/Boot and Security workflow definitions: both now run directly on [self-hosted, linux, x64]; no ubuntu-latest or GitHub-hosted fallback remains in either project test workflow.
-- Confirmed the branch is not behind main. Final consolidation PR is #669, current head f51a72e82542411d0227a1a8c47c79da0a4ad8cc, open and Draft.
-- Exact-head Build/Boot run 46488824010 and Security run 46488823839 are QUEUED; jobs 142095536779 and 142095538904 have not started. No PASS is claimed for this head. Earlier passing workflow runs recorded in the PR body belong to the prior head and prior runner policy only.
-- No source implementation, build, QEMU, fuzz or physical hardware test was performed in this documentation consolidation. Keep PR #669 Draft/open until both exact-head self-hosted workflows actually execute and the full diff receives review. Do not merge or bypass branch protection.
