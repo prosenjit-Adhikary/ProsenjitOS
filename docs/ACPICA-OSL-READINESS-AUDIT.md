@@ -40,7 +40,7 @@ The adapter returns `AE_SUPPORT` or a null handle for services that do not yet h
 - Interrupt handler registration/removal and SCI delivery.
 - Work-queue execution and worker draining.
 - Port I/O, physical memory operation-region reads/writes, and PCI configuration writes.
-- AML-driven sleep/stall behavior; `AcpiOsStall()` is intentionally not a calibrated hardware delay.
+- General AML sleep/stall behavior. `AcpiOsSleep()` currently busy-waits on the millisecond timer rather than blocking a thread, so it is not safe as a general scheduler sleep primitive (especially with interrupts disabled). `AcpiOsStall()` is a no-op because no calibrated sub-millisecond delay exists.
 - Directory/debugger input services.
 
 The ACPICA platform configuration defines `ACPI_SINGLE_THREADED`. This is an explicit initialization-stage constraint, not evidence of SMP-safe synchronization. Do not enable namespace initialization, AML execution, operation regions, SCI, or power management while these services remain unsupported.
