@@ -22,7 +22,7 @@ PR #699 adds a small ProsenjitOS-specific ACPICA OSL adapter compiled against th
 - A reproducible local platform shim selects ProsenjitOS in ACPICA's `acenv.h`; `scripts/prepare_acpica.sh` verifies the exact upstream pin before applying it.
 - Root-pointer, map/unmap, allocation/free/zeroed allocation, physical translation, page-table-backed readable/writable checks, monotonic timer and bounded serial diagnostics are implemented. High-memory firmware aliases remain read-only/NX; the trusted kernel-owned RSDP copy is correctly reported writable.
 - PCI configuration reads reuse the existing serialized mechanism-1 accessor for segment zero; PCI writes remain unsupported.
-- Unsupported locks/semaphores/caches, worker execution, interrupt registration, port I/O, operation-region memory access, calibrated stalls and debugger input return `AE_SUPPORT` or null handles.
+- Unsupported locks/semaphores/caches, worker execution, interrupt registration, port I/O, operation-region memory access, calibrated stalls and debugger input return `AE_SUPPORT` or null handles. `AcpiOsSleep()` is currently a timer-based busy wait, not a blocking scheduler sleep, and must not be treated as general AML sleep support.
 - `ACPI_SINGLE_THREADED` is a compile-time guard for this early adapter stage. It is not an SMP-safe synchronization implementation.
 
 The boot-time OSL contract self-test checks the kernel-owned root-pointer mapping, physical translation, writable permission of the trusted RSDP copy, allocator zeroing/free, timer monotonicity, and representative unsupported-service rejection. Existing paging self-tests separately cover read-only/NX high-memory firmware aliases.
