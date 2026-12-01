@@ -61,3 +61,29 @@ only the memory map, and the native BIOS stage-2 still advertises no ACPI
 copy. There is no firmware physical-memory mapper, no RSDT/XSDT discovery
 caller, and no LAPIC/IOAPIC initialization or interrupt routing. The new code
 is a tested decoder foundation, not proof of firmware discovery on hardware.
+
+
+## Multiboot2 RSDP tag request and decoder
+
+The Multiboot2 header now requests ACPI old/new RSDP information tags (types
+14 and 15) in a separate **optional** information-request tag. This does not
+make GRUB boot contingent on firmware exposing either tag.
+
+`kernel/acpi_boot.c` provides a bounded extractor for the Multiboot2
+information structure. It validates total size, reserved header word, every
+tag's size and alignment, the mandatory terminal end tag, a 4096-tag work
+budget, and the RSDP signature/revision/checksums. It rejects duplicate ACPI
+tags and prefers the extended tag when both old and new tags are present.
+Output is copied only after the complete tag stream validates.
+
+Host tests cover old/new RSDP, precedence, malformed lengths, duplicate tags,
+checksum failures, missing end tag, and output preservation on failure.
+The parser is compiled and linked into the kernel and its test selects the
+kernel/ISO QEMU CI path.
+
+**Remaining integration boundary:** kernel entry does not yet call this
+extractor or pass the copied RSDP into `pros_acpi_find_madt()`. Native BIOS
+stage-2 still does not scan/copy an RSDP or reserve that copied range in its
+E820-derived handoff map. The firmware physical-reader callback is not yet
+wired to an approved mapped window. Therefore neither boot path is yet
+claiming operational ACPI discovery.
