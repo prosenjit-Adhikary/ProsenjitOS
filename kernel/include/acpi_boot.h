@@ -19,6 +19,10 @@
 int pros_acpi_multiboot2_range_reserved(const void *info,
                                         size_t available_bytes,
                                         uint64_t base, uint64_t length);
+/* High physical ACPI RAM mapping excludes generic reserved/MMIO type 2. */
+int pros_acpi_multiboot2_range_acpi_ram(const void *info,
+                                        size_t available_bytes,
+                                        uint64_t base, uint64_t length);
 
 /* Extracts and validates Multiboot2 ACPI old/new RSDP tags (14/15).
  * The complete info structure is read-only; output is committed on success. */
