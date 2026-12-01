@@ -695,8 +695,13 @@ int pros_acpi_osl_selftest(void)
     void *root = AcpiOsMapMemory((ACPI_PHYSICAL_ADDRESS)physical,
                                  (ACPI_SIZE)length);
     if (!root) return -2;
+    /*
+     * This is the trusted kernel-owned RSDP copy, not a firmware-window
+     * alias. Its kernel data page is writable; AcpiOsWritable must report
+     * the actual PTE permission rather than assume every ACPI buffer is RO.
+     */
     if (!AcpiOsReadable(root, (ACPI_SIZE)length)) return -3;
-    if (AcpiOsWritable(root, (ACPI_SIZE)length)) return -4;
+    if (!AcpiOsWritable(root, (ACPI_SIZE)length)) return -4;
     if (memcmp(root, "RSD PTR ", 8u) != 0) return -5;
     {
         ACPI_PHYSICAL_ADDRESS mapped_physical = 0u;
