@@ -20,6 +20,11 @@ int paging_map_page(uint64_t virtual_address, uint64_t physical_address, uint64_
 int paging_map_mmio_region(uint64_t physical_address, uint64_t length,
                            uint64_t *virtual_address);
 void paging_unmap_mmio_region(uint64_t virtual_address, uint64_t length);
+/* Map firmware ACPI RAM read-only, NX, and cacheable in a separate window.
+ * Caller must validate the complete page-rounded range against ACPI RAM types. */
+int paging_map_firmware_ram_region(uint64_t physical_address, uint64_t length,
+                                   uint64_t *virtual_address);
+void paging_unmap_firmware_ram_region(uint64_t virtual_address, uint64_t length);
 void paging_unmap_page(uint64_t virtual_address);
 uint64_t paging_translate(uint64_t virtual_address);
 int paging_query_page(uint64_t virtual_address, uint64_t *flags_out);
