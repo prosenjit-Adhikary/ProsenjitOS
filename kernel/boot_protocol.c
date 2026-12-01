@@ -54,7 +54,7 @@ int pros_boot_v1_mmap_range_reserved(
             return 0;
         if (entry_end <= cursor) continue;
         if (entries[i].base > cursor ||
-            entries[i].type == PROSENJIT_BOOT_MEMORY_USABLE)
+            entries[i].type != PROSENJIT_BOOT_MEMORY_RESERVED)
             return 0;
         cursor = entry_end < end ? entry_end : end;
     }
