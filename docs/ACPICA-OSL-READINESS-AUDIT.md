@@ -1,6 +1,6 @@
 # ACPICA OSL Readiness Audit
 
-Status: **OSL adapter foundation implemented; exact-head CI pending. ACPICA core remains inactive.** This document separates compiled adapter code from an initialized ACPICA runtime.
+Status: **OSL adapter foundation implemented; exact-head Build/Boot, ISO QEMU, native BIOS QEMU and Security Architecture checks passed at `e4d27067930217707592179150a710a91b461e78`. ACPICA core remains inactive.** This document separates compiled adapter code from an initialized ACPICA runtime.
 
 Audited source:
 - ACPICA upstream pin: `dee9a9e3c7979750d377995e6d58ffcc30c0d55d`
@@ -72,7 +72,7 @@ The ACPICA platform configuration defines `ACPI_SINGLE_THREADED`. This is an exp
 
 ## Staged implementation sequence
 
-1. Complete exact-head build, Security Architecture, ISO QEMU and native BIOS QEMU validation for the adapter.
+1. [x] Complete exact-head build, Security Architecture, ISO QEMU and native BIOS QEMU validation for the adapter (head `e4d27067930217707592179150a710a91b461e78`; runs 46711706609 and 46711706644).
 2. Implement a safe single-CPU/IRQ-save lock and scheduler-aware semaphore/wait-queue contract; add lost-wakeup, timeout, cancellation and teardown tests.
 3. Implement bounded worker execution with drain/cancel semantics.
 4. Compile a minimal BSD-3-Clause ACPICA core source manifest against the ProsenjitOS platform configuration; add a link-time OSL symbol-completeness check.
