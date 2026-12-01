@@ -277,12 +277,22 @@ This is a handoff snapshot based on a live GitHub PR metadata recheck on 2026-12
 
 ### Documentation consolidation — PR #669 (2026-12-01)
 
-- PR #669 is the active three-document consolidation branch, based on current `main` commit `495291ecf1f2eda34d507e1c8ed09af641e9bb86`; audited head at this checkpoint: `3882b65cd00fbc19f86b4424c393daba3963d1ca`, 80 commits ahead and 0 behind.
+- PR #669 is the active three-document consolidation branch, based on current `main` commit `495291ecf1f2eda34d507e1c8ed09af641e9bb86`; pre-correction audited head: `3882b65cd00fbc19f86b4424c393daba3963d1ca`, 80 commits ahead and 0 behind.
 - The three authoritative documents are `docs/MASTER-PLAN.md`, `docs/ARCHITECTURE.md` and `docs/TECHNICAL-SPECIFICATION.md`. The README is an entry point; AGENTS.md is contributor policy; dated evidence is stored under `docs/debug/`; the four existing implementation/audit logs remain historical archives.
 - The semantic audit additionally identified durable material from open documentation PRs #649 (Windows symbol-resolution plan), #654 (native object-lifecycle audit) and #650 (mandatory per-PR progress records). Their requirements are being migrated into the Technical Specification and AGENTS.md rather than preserving competing plans/audits. These source PRs remain open until explicitly reconciled; do not merge duplicate standalone documents.
 - PR #657 is an auxiliary desktop application candidate catalogue, not a competing architecture or implementation roadmap. Keep candidates clearly marked untested and do not start app integration ahead of Phase 1.
 - Exact-head Build/Boot run `46558211163` is pending and Security run `46558211101` is queued for the audited head. Neither is a pass. No kernel/runtime/driver/filesystem source change or runtime test is part of the consolidation.
 - The consolidation branch must preserve the existing runner-selection policy from main. Documentation consolidation must not silently make Build/Boot or Security permanently self-hosted-only; runner policy is independent of document ownership.
+
+
+### PR #669 continuation — exact current documentation head (2026-12-01)
+
+- Latest documentation branch head after semantic migration and workflow-policy correction: `35f3e7909af157a8260e6c8bcdf2d13deddde763`; comparison with main: 88 commits ahead, 0 behind.
+- PR #669 remains Draft/Open/Unmerged. The review API returned no submitted reviews or inline review threads at this checkpoint.
+- The predecessor-head Build/Boot run `46558211163` and Security run `46558211101` do not validate the latest head. The commit-specific workflow query and combined status query for `35f3e7909af157a8260e6c8bcdf2d13deddde763` returned no runs/status entries: exact-head CI is **NOT RUN / NOT REPORTED**, not PASS.
+- Static GitHub-content checks passed for the eight active entry/core/debug Markdown files: balanced code fences, no duplicate headings, and all discovered local links resolve to the three core documents, retained logs, AGENTS.md and the incident index.
+- `.github/workflows/build.yml` was restored byte-for-byte to main. `.github/workflows/security-design.yml` now checks the consolidated core security markers while preserving main's self-hosted-preferred/GitHub-hosted-fallback runner selection.
+- No kernel/runtime/driver/filesystem source, build rules outside the security workflow, or executable tests were changed/run. Keep PR #669 Draft until exact-head Build/Boot and Security checks actually execute and the full diff receives required review.
 
 **Immediate policy:** Phase 1 remains the active priority. Refresh PR diffs, source, reviewers and exact-head workflow job logs before acting. Do not begin Linux/Windows application-runtime implementation or broader service migration until Phase 1 and device-trust prerequisites pass. Do not bypass branch protection or use old-head workflow results as current evidence.
 
