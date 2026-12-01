@@ -80,7 +80,15 @@ int pros_boot_v1_parse_with_limit(const void *allocation, size_t available_bytes
     uint64_t module_bytes;
     int has_usable = 0;
 
-    if (!bytes || !out || available_bytes < PROSENJIT_BOOT_V1_HEADER_SIZE)
+    if (!out) return -1;
+
+    /* A failed parse must never leave stale validated pointers published. */
+    out->header = (const struct pros_boot_v1_header *)0;
+    out->mmap = (const struct pros_boot_v1_mmap_entry *)0;
+    out->modules = (const struct pros_boot_v1_module_entry *)0;
+    out->boot_device = (const uint8_t *)0;
+
+    if (!bytes || available_bytes < PROSENJIT_BOOT_V1_HEADER_SIZE)
         return -1;
     if (physical_limit < BOOT_EARLY_PHYS_LIMIT || physical_limit > (1ULL << 52) ||
         (physical_limit & (physical_limit - 1u)) != 0u)
