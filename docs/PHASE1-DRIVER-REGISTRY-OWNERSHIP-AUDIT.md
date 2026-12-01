@@ -94,6 +94,32 @@ The current bound-pointer check is a useful guard for the ordinary remove path, 
 Required contract:
 Use the same explicit callback pin for probe/remove/suspend/resume and any future asynchronous completion. Define failed-probe rollback semantics (e.g. a dedicated abort callback or a strict probe contract that self-rolls back before returning failure). Do not claim suspend/resume lifetime safety until those paths exist and are tested.
 
+
+### F2-F — Registered dependants do not pin dependency drivers (Medium)
+
+Evidence:
+- Dependencies are stored as names in `struct pros_driver.dependencies[]` and resolved by `driver_find_name()` during `driver_dependency_walk()`.
+- `pros_driver_unregister()` checks bound devices only; it does not scan registered drivers for dependency names that resolve to the target descriptor.
+- A driver can therefore be unregistered while another registered driver still declares it as a dependency, provided no device is currently bound to the target.
+
+Risk:
+The dependent driver remains registered with a dependency that no longer resolves. Future bind attempts fail late, and a future unloadable dependency could release callback code/resources while dependants still assume its availability.
+
+Required contract:
+Track dependency edges by stable driver identity (not only mutable names), and reject unregister while any registered or active dependant retains the target. Unregister dependants in reverse dependency order.
+
+### F2-G — Driver names are not unique although dependency resolution uses names (Low / correctness)
+
+Evidence:
+- `pros_driver_register()` rejects duplicate descriptor pointers but does not reject a second descriptor with the same `name`.
+- `driver_find_name()` returns the first matching registered name, so dependency resolution becomes registration-order-dependent when names collide.
+
+Risk:
+Two distinct registered descriptors can claim the same dependency identity. A dependent driver may bind against a different descriptor than intended, and unregistering one duplicate can change which descriptor later dependency walks resolve.
+
+Required contract:
+Reject duplicate normalized driver names at registration, or replace string-based dependency identity with an immutable unique driver ID and generation.
+
 ## Existing controls
 
 - Driver dependency graph validation detects missing dependencies and cycles during bind.
