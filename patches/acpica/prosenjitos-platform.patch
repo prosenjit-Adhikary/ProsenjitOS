@@ -50,3 +50,11 @@ new file mode 100644
 +#define ACPI_USE_NATIVE_MATH64
 +
 +#endif /* __ACPROSENJITOS_H__ */
+diff --git a/source/include/acconfig.h b/source/include/acconfig.h
+--- a/source/include/acconfig.h
++++ b/source/include/acconfig.h
+@@ -40,7 +40,9 @@
+-#define ACPI_OS_NAME                    "Microsoft Windows NT"
++#ifndef ACPI_OS_NAME
++#define ACPI_OS_NAME                    "Microsoft Windows NT"
++#endif
