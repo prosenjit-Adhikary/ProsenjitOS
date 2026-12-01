@@ -104,7 +104,7 @@ static int test_remove(struct pros_driver_device *d)
 int pros_display_selftest(void)
 {
     static const struct pros_driver_id ids[]={{PROS_DRIVER_BUS_VIRTUAL,0xD15Au,1u,3u,0u,0u}};
-    static const struct pros_driver_ops ops={test_probe,test_remove,0,0};
+    static const struct pros_driver_ops ops={test_probe,test_remove,0,0,0};
     static const struct pros_driver drv={
         "display-selftest","1.0.0",PROS_DRIVER_ABI_VERSION,PROS_DRIVER_FLAG_NATIVE,
         PROS_DRIVER_ORIGIN_NATIVE,ids,1u,&ops,0,{0}
