@@ -39,6 +39,7 @@
 #include "security_hardening.h"
 #include "acpi_boot.h"
 #include "acpi_root.h"
+#include "serial.h"
 #include "../include/abi/syscall.h"
 #include "../include/abi/boot.h"
 
