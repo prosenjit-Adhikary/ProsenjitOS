@@ -122,16 +122,16 @@ int main(void)
     put32(table + 56u, 0xFEC00000u);
     table[64] = 5u; table[65] = 12u;
     put64(table + 68u, 0x00000001FEE00000ULL);
-    finish_table(80u);
-    CHECK(pros_acpi_madt_parse(table, 80u, &info) == PROS_ACPI_MADT_OK);
+    finish_table(76u);
+    CHECK(pros_acpi_madt_parse(table, 76u, &info) == PROS_ACPI_MADT_OK);
     CHECK(info.local_apic_address == 0x00000001FEE00000ULL);
 
     /* Unknown well-formed entries are skipped, malformed lengths are not. */
-    table[80] = 0x7Fu; table[81] = 2u;
-    finish_table(82u);
-    CHECK(pros_acpi_madt_parse(table, 82u, &info) == PROS_ACPI_MADT_OK);
-    table[81] = 0u;
-    finish_table(82u);
+    table[76] = 0x7Fu; table[77] = 2u;
+    finish_table(78u);
+    CHECK(pros_acpi_madt_parse(table, 78u, &info) == PROS_ACPI_MADT_OK);
+    table[77] = 0u;
+    finish_table(78u);
     CHECK(pros_acpi_madt_parse(table, 82u, &info) == PROS_ACPI_MADT_EFORMAT);
 
     CHECK(pros_acpi_madt_parse(0, 72u, &info) == PROS_ACPI_MADT_EINVAL);
