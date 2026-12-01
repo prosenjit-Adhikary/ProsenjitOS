@@ -214,20 +214,36 @@ acpi_rsdp_scan:
     jnz .ebda_next
 
 .bios:
+    ; A real-mode segment exposes only 64 KiB at a time. Scan both halves
+    ; separately; allowing DI to wrap while keeping ES=0xE000 would rescan
+    ; 0xE0000..0xEFFFF and never inspect 0xF0000..0xFFFFF.
     mov ax, 0xE000
     mov es, ax
     xor di, di
-    ; 0xE0000..0xFFFFF is 128 KiB: 8192 aligned 16-byte candidates.
-    mov bp, 8192
-.bios_next:
+    mov bp, 4096
+.bios_e000_next:
     call acpi_rsdp_validate
-    jc .bios_advance
+    jc .bios_e000_advance
     call acpi_rsdp_candidate_accept
     jnc .found
-.bios_advance:
+.bios_e000_advance:
     add di, 16
     dec bp
-    jnz .bios_next
+    jnz .bios_e000_next
+
+    mov ax, 0xF000
+    mov es, ax
+    xor di, di
+    mov bp, 4096
+.bios_f000_next:
+    call acpi_rsdp_validate
+    jc .bios_f000_advance
+    call acpi_rsdp_candidate_accept
+    jnc .found
+.bios_f000_advance:
+    add di, 16
+    dec bp
+    jnz .bios_f000_next
 
 .found:
     pop es
