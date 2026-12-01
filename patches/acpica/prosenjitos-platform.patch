@@ -40,7 +40,7 @@ new file mode 100644
 +#define ACPI_MACHINE_WIDTH          64
 +#define COMPILER_DEPENDENT_INT64    long long
 +#define COMPILER_DEPENDENT_UINT64   unsigned long long
-+#define ACPI_OS_NAME                "ProsenjitOS"
++/* ACPI_OS_NAME remains ACPICA default until a deliberate _OSI policy exists. */
 +
 +/* Initial table-discovery stage is strictly single-threaded. Do not enable
 + * namespace/AML execution until real scheduler and synchronization OSL
