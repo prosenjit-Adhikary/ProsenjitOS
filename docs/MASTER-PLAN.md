@@ -123,12 +123,13 @@ Order:
 
 **Goal:** safe common resource services while preserving guest namespace semantics.
 
-- Native VFS authorization and mount lifecycle remain authoritative.
+- Migrate the current kernel-resident VFS/ProsenjitFS foundations toward the target restartable user-space VFS and ProsenjitFS service/provider model. Kernel retains capability/object enforcement, memory/IPC primitives, block-device authority and DMA/IOMMU/IRQ enforcement; VFS owns namespace and filesystem policy.
+- Preserve the existing on-disk format and tested filesystem behavior during extraction. Do not create a parallel second VFS/filesystem implementation; use a compatibility facade or staged provider boundary until the new service passes parity and recovery gates.
 - Separate Linux POSIX path/mount namespace and Windows UTF-16 drive/device/path namespace, case rules, sharing, reparse/link behavior and error adapters.
 - Versioned IPC contracts with generation-bound endpoint identity (C-01), immutable request identity and duplicate/response correlation (C-02), and strict message/buffer validation including checked bounds and TOCTOU protection (C-03); detailed contracts are normative in TECHNICAL-SPECIFICATION.md §4.4.1–§4.4.3.
 - Capability transfer/attenuation, bounded copy transport, shared-memory lifetime, deterministic timeout/cancel/death cleanup and service crash recovery remain dependent on their own contracts and gates.
 - Shared-memory/page mapping only after ownership, permissions, synchronization, revocation and teardown are complete; copy IPC is baseline.
-- Explicitly decide provider isolation model; a provider registry does not imply user-space isolation.
+- Exit gate includes VFS/provider service crash and restart, stale-generation rejection, mount drain/open-handle lifetime, block-device capability revocation, filesystem differential tests and rollback/recovery.
 
 **Exit gate:** path traversal and namespace isolation; cross-process capability/IPC; oversized/malformed messages; peer death, timeout, cancellation, revocation and queue exhaustion; mount/provider lifecycle and stale-handle tests.
 
@@ -196,26 +197,29 @@ Order:
 
 **Exit gate:** trusted/rejected package paths, dependency resolution, interrupted transaction recovery, rollback, launch, update, uninstall, privilege and per-app isolation tests.
 
-### Phase 9 — Isolated user-mode driver/device framework
+### Phase 9 — Isolated user-mode driver/device framework (UMDF-first compatibility)
 
-**Goal:** extend device support without expanding kernel trust unnecessarily.
+**Goal:** extend device support without expanding kernel trust unnecessarily, with Windows UMDF 2 as the first explicitly scoped foreign framework candidate.
 
-- Native drivers remain preferred; restricted user-mode driver hosts have private address spaces and capability-scoped device access.
+- Native drivers remain preferred; standard protocol/class drivers are the second coverage layer.
+- Build an isolated user-mode driver host and device broker with private address spaces and capability-scoped device access.
+- Start with one exact UMDF 2 framework version and one suitable device class. Specify only a tested subset of framework callbacks, queues, requests, PnP/power, synchronization, cancellation, completion and device-interface behavior.
 - Device broker owns device identity, resource grants, DMA/IOMMU or safe bounce-buffer policy, IRQ/MMIO/port-I/O, watchdog, reset and quiescence.
 - Define request lifecycle, cancellation, timeout, outstanding I/O cleanup, bounded restart and crash-loop quarantine.
-- Start with suitable classes and exact declared framework subsets; no generic foreign-driver claim.
+- UMDF package/signature inspection or framework metadata parsing is not proof of binary execution compatibility. Unsupported APIs and unsafe resource paths fail closed. No universal UMDF support claim.
 
-**Exit gate:** driver crash/hang/malformed request, capability revocation, DMA cleanup, IRQ unregister, in-flight I/O cancellation, reset and device-quiescence tests. Physical claims require physical hardware evidence.
+**Exit gate:** exact framework/device-class corpus; host isolation; driver crash/hang/malformed request; capability revocation; DMA cleanup; IRQ unregister; in-flight I/O cancellation; PnP/power transitions; reset and device-quiescence tests. Physical claims require physical hardware evidence.
 
 ### Phase 10 — Restricted WDM/KMDF and other foreign kernel-driver research
 
-**Goal:** optional, narrowly scoped research after native and user-mode driver stacks are stable.
+**Goal:** optional, narrowly scoped research only after native, protocol/class and UMDF-first user-mode driver stacks are stable.
 
-- Select one exact framework/version and device class.
+- Select one exact WDM or KMDF framework/version and one device class; treat Linux .ko compatibility as a separate research track, not a shared driver ABI.
 - Specify exact binary ABI, structures, calling convention, IRP/IO_STACK_LOCATION, pending/completion/cancel, MDLs, IRQL, PnP/power, DMA, interrupts, trust and rollback.
-- Keep compatibility host isolated and brokered. Never load arbitrary .sys/.ko into native kernel.
+- Keep compatibility host isolated and brokered. Never load arbitrary .sys/.ko into native kernel. Prefer a user-mode or mediated implementation whenever feasible.
+- This phase is optional and is not a prerequisite for broad application compatibility; unsupported drivers remain Unsupported.
 
-**Exit gate:** framework-specific conformance, threat-model, privilege, device and recovery tests. This phase is not required for broad application compatibility; unsupported drivers remain Unsupported.
+**Exit gate:** framework-specific conformance, threat-model, privilege, device and recovery tests. No foreign kernel driver receives unrestricted native-kernel authority.
 
 ## 5. Cross-cutting requirements
 
@@ -258,6 +262,7 @@ Every implementation PR must:
 - Use the runner-selection policy defined in the workflow: prefer the configured self-hosted Linux x64 runner when confirmed online; otherwise use the configured GitHub-hosted fallback. Record the actual runner and never report queued, skipped, cancelled-before-steps or unavailable-runner checks as PASS.
 - Record QEMU evidence where applicable and physical hardware evidence separately.
 - Update the three core documents only for durable design changes; update dated logs for implementation evidence.
+- Accepted architecture decisions live under docs/decisions/ and must be reflected in ARCHITECTURE.md, TECHNICAL-SPECIFICATION.md and the phase plan; decision records do not override those canonical documents.
 - Do not merge until review, branch protection and required exact-head checks are satisfied.
 
 ## 8. Current checkpoint and handoff — 2026-12-01
