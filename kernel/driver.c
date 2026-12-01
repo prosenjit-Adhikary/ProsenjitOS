@@ -137,9 +137,27 @@ static int device_id_used(uint32_t id)
     return 0;
 }
 
+static int driver_manager_has_live_entries(void)
+{
+    for (uint32_t i = 0u; i < PROS_DRIVER_MAX; ++i)
+        if (drivers[i].used)
+            return 1;
+    for (uint32_t i = 0u; i < PROS_DEVICE_MAX; ++i)
+        if (devices[i].used)
+            return 1;
+    return 0;
+}
+
 int pros_driver_manager_init(void)
 {
     if (driver_callback_depth != 0u)
+        return PROS_DRIVER_EBUSY;
+    /*
+     * Initialization is not a reset API. Once published entries exist,
+     * callers must unregister them through their lifecycle paths first.
+     * This also preserves device-broker grants and PCI bridge ownership.
+     */
+    if (manager_ready && driver_manager_has_live_entries())
         return PROS_DRIVER_EBUSY;
     for (uint32_t i = 0u; i < PROS_DRIVER_MAX; ++i) {
         drivers[i].driver = 0;
@@ -722,6 +740,14 @@ int pros_driver_selftest(void)
         return -4;
     if (pros_device_register(&device) != PROS_DRIVER_OK || device.id == 0u)
         return -5;
+    /*
+     * Reinitialization must not silently discard a published driver/device.
+     * Verify both the EBUSY result and that the registry entries survive.
+     */
+    if (pros_driver_manager_init() != PROS_DRIVER_EBUSY ||
+        pros_device_get(device.id) != &device ||
+        !driver_registered(&driver))
+        return -19;
     if (pros_driver_find(&device.hwid, device.class_id) != &driver)
         return -6;
     driver_selftest_probe_owner = &driver;
