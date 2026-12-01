@@ -45,11 +45,11 @@ static int make_valid_view(struct pros_boot_v1_view *view)
     h->acpi_rsdp_size = 36u;
 
     put_map(m, 0u, 0x100000u, 0x100000u, PROSENJIT_BOOT_MEMORY_USABLE);
-    put_map(m, 1u, HANDOFF_PHYS, PAGE, 2u);
+    put_map(m, 1u, HANDOFF_PHYS, PAGE, PROSENJIT_BOOT_MEMORY_RESERVED);
     put_map(m, 2u, 0x201000u, 0x0ff000u, PROSENJIT_BOOT_MEMORY_USABLE);
-    put_map(m, 3u, MODULE_PHYS, PAGE, 2u);
+    put_map(m, 3u, MODULE_PHYS, PAGE, PROSENJIT_BOOT_MEMORY_RESERVED);
     put_map(m, 4u, 0x301000u, 0x04f000u, PROSENJIT_BOOT_MEMORY_USABLE);
-    put_map(m, 5u, RSDP_PHYS, PAGE, 2u);
+    put_map(m, 5u, RSDP_PHYS, PAGE, PROSENJIT_BOOT_MEMORY_RESERVED);
     put_map(m, 6u, 0x351000u, 0x0af000u, PROSENJIT_BOOT_MEMORY_USABLE);
 
     mod->start = MODULE_PHYS;
