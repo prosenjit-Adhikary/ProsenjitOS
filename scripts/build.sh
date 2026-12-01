@@ -93,7 +93,7 @@ CFLAGS=(-m64 -march=x86-64 -mtune=generic -mno-bmi2 -ffreestanding -fno-builtin 
 
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/kernel.c" -o "$BUILD/obj/kernel.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/memory.c" -o "$BUILD/obj/memory.o"
-gcc "${CFLAGS[@]}" -c "$ROOT/kernel/boot_protocol.c" -o "$BUILD/obj/boot_protocol.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/boot_protocol.c" -o "$BUILD/obj/boot_protocol.o" "$BUILD/obj/cpu_features.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_features.c" -o "$BUILD/obj/cpu_features.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi_madt.c" -o "$BUILD/obj/acpi_madt.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi_root.c" -o "$BUILD/obj/acpi_root.o"
