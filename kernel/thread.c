@@ -2430,11 +2430,17 @@ static int thread_invalid_frame_cleanup(struct pros_thread *thread) {
         struct pros_ipc_channel *channel =
             (struct pros_ipc_channel *)thread->wait_channel;
         int preflight = ipc_channel_cancel_waiter_preflight(channel, thread);
-        if (preflight != PROSENJIT_IPC_OK)
+        if (preflight == PROSENJIT_IPC_OK) {
+            if (ipc_channel_cancel_waiter(channel, thread) !=
+                PROSENJIT_IPC_OK)
+                goto quarantine;
+        } else if (preflight != PROSENJIT_IPC_EEMPTY) {
             goto quarantine;
-        if (ipc_channel_cancel_waiter(channel, thread) !=
-            PROSENJIT_IPC_OK)
-            goto quarantine;
+        }
+        /*
+         * EEMPTY proves no waiter link exists, hence no waiter-owned pin is
+         * held. Clear this stale back-pointer without dropping a reference.
+         */
         thread->wait_channel = 0;
     }
 
@@ -3211,6 +3217,8 @@ int thread_kernel_selftest(void) {
     probe.process = entry_owner;
     probe.entry = PROSENJIT_USER_CODE_VA;
     probe.state = PROS_THREAD_BLOCKED;
+    if (object_retain(&invalid_frame_channel.object) != 0)
+        return -32; /* Match the pin acquired by ipc_channel_wait(). */
     probe.wait_channel = &invalid_frame_channel;
     probe.blocked_syscall = 0x55u;
     probe.interrupt_frame = &probe.user_interrupt_frame_storage;
@@ -3243,6 +3251,8 @@ int thread_kernel_selftest(void) {
      * IPC waiter before the thread becomes DEAD.
      */
     probe.state = PROS_THREAD_READY;
+    if (object_retain(&invalid_frame_channel.object) != 0)
+        return -32; /* Match the pin acquired by ipc_channel_wait(). */
     probe.wait_channel = &invalid_frame_channel;
     probe.blocked_syscall = 0x57u;
     probe.interrupt_frame = &probe.user_interrupt_frame_storage;
