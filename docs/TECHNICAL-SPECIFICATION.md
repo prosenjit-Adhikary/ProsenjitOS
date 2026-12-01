@@ -184,6 +184,8 @@ Native objects have typed identity, generation, references and access policy. Wi
 - Both map to validated native references; no guessed numeric equality; every operation rechecks access.
 
 
+> **Source-PR preservation note — PR #654:** This section preserves the native object-lifetime source audit and its proposed invariants: stable handle lookup that pins a reference, reference-count/finalizer ownership, close-versus-lookup safety, duplicate/transfer rules, IPC waiter lifetime, and the distinction between VFS operation serialization and actual vnode/open-file storage lifetime. The dated source-audit baseline and its limitations are retained below; re-audit current source before claiming implementation.
+
 #### 4.3.1 Native object lifetime and stable handle acquisition
 
 The native object layer is the shared lifetime foundation; guest HANDLE and FD tables are adapters, not independent object managers.
@@ -386,6 +388,8 @@ Kernel captures sanitized fault event. Linux signals and Windows SEH are separat
 
 Deterministic per-process search order, sandboxed app-private paths, architecture/version/provenance checks, API-set and forwarded export rules, delay-load behavior, refcount/unload lifetime, no path traversal or global DLL replacement. Only implemented exports resolve as supported; unsupported APIs return documented errors.
 
+
+> **Source-PR preservation note — PR #649:** This subsection carries forward the full technical intent of the Windows DLL/API-set symbol-resolution plan: guest DLL/API-set identity, name and ordinal imports, function/data distinction, forwarded exports, delay-load and dynamic lookup, deterministic per-process resolution, versioned dependency/symbol registry, app-private dependency isolation, module lifetime/refcount/unload behavior, rollback and the acceptance corpus. PR #649 remains a traceable source proposal; this specification is the canonical maintained contract, not a claim that every resolver feature is implemented.
 
 #### 8.4.1 Windows symbol identity, registry and import audit
 
