@@ -357,6 +357,37 @@ static int sm_test_stop(void *context)
     return 0;
 }
 
+struct sm_lifecycle_test_context {
+    uint32_t starts;
+    uint32_t stop_attempts;
+    uint32_t stop_successes;
+    uint8_t fail_start;
+    uint8_t fail_stop;
+};
+
+static int sm_lifecycle_test_start(void *context)
+{
+    struct sm_lifecycle_test_context *test =
+        (struct sm_lifecycle_test_context *)context;
+    if (!test)
+        return -1;
+    ++test->starts;
+    return test->fail_start ? -1 : 0;
+}
+
+static int sm_lifecycle_test_stop(void *context)
+{
+    struct sm_lifecycle_test_context *test =
+        (struct sm_lifecycle_test_context *)context;
+    if (!test)
+        return -1;
+    ++test->stop_attempts;
+    if (test->fail_stop)
+        return -1;
+    ++test->stop_successes;
+    return 0;
+}
+
 int service_manager_selftest(void)
 {
     uint32_t a = 0, b = 0;
@@ -487,15 +518,74 @@ int service_manager_selftest(void)
     if (service_manager_init() != PROS_SERVICE_OK)
         return -12;
     {
-        const struct pros_service_definition failing = {
-            .name = "failing", .start = sm_test_fail, .stop = sm_test_stop,
-            .context = &a, .dependency_count = 0, .max_retries = 2
+        struct sm_lifecycle_test_context base_context = {0};
+        struct sm_lifecycle_test_context child_context = {
+            .fail_start = 1u
         };
-        if (service_register(&failing) != PROS_SERVICE_OK ||
-            service_start("failing") != PROS_SERVICE_EFAILED ||
-            service_status("failing", &state, &retries) != PROS_SERVICE_OK ||
-            state != PROS_SERVICE_FAILED || retries != 3u)
-            return -13;
+        const struct pros_service_definition base = {
+            .name = "rollback-base", .start = sm_lifecycle_test_start,
+            .stop = sm_lifecycle_test_stop, .context = &base_context,
+            .dependency_count = 0, .max_retries = 0
+        };
+        const struct pros_service_definition child = {
+            .name = "rollback-child", .start = sm_lifecycle_test_start,
+            .stop = sm_lifecycle_test_stop, .context = &child_context,
+            .dependency_count = 1,
+            .dependencies = {"rollback-base"}, .max_retries = 0
+        };
+        if (service_manager_init() != PROS_SERVICE_OK ||
+            service_register(&base) != PROS_SERVICE_OK ||
+            service_register(&child) != PROS_SERVICE_OK ||
+            service_start_all() != PROS_SERVICE_EFAILED ||
+            service_status("rollback-base", &state, &retries) !=
+                PROS_SERVICE_OK || state != PROS_SERVICE_STOPPED ||
+            service_status("rollback-child", &state, &retries) !=
+                PROS_SERVICE_OK || state != PROS_SERVICE_FAILED ||
+            base_context.starts != 1u ||
+            base_context.stop_successes != 1u ||
+            child_context.stop_attempts != 0u)
+            return -18;
+    }
+
+    {
+        struct sm_lifecycle_test_context base_context = {0};
+        struct sm_lifecycle_test_context child_context = {
+            .fail_stop = 1u
+        };
+        const struct pros_service_definition base = {
+            .name = "stop-base", .start = sm_lifecycle_test_start,
+            .stop = sm_lifecycle_test_stop, .context = &base_context,
+            .dependency_count = 0, .max_retries = 0
+        };
+        const struct pros_service_definition child = {
+            .name = "stop-child", .start = sm_lifecycle_test_start,
+            .stop = sm_lifecycle_test_stop, .context = &child_context,
+            .dependency_count = 1,
+            .dependencies = {"stop-base"}, .max_retries = 0
+        };
+        if (service_manager_init() != PROS_SERVICE_OK ||
+            service_register(&base) != PROS_SERVICE_OK ||
+            service_register(&child) != PROS_SERVICE_OK ||
+            service_start("stop-child") != PROS_SERVICE_OK ||
+            service_stop("stop-base") != PROS_SERVICE_EFAILED ||
+            service_status("stop-base", &state, &retries) !=
+                PROS_SERVICE_OK || state != PROS_SERVICE_RUNNING ||
+            service_status("stop-child", &state, &retries) !=
+                PROS_SERVICE_OK || state != PROS_SERVICE_FAILED ||
+            base_context.stop_attempts != 0u ||
+            child_context.stop_attempts != 1u ||
+            child_context.stop_successes != 0u)
+            return -19;
+
+        child_context.fail_stop = 0u;
+        if (service_stop("stop-base") != PROS_SERVICE_OK ||
+            service_status("stop-base", &state, &retries) !=
+                PROS_SERVICE_OK || state != PROS_SERVICE_STOPPED ||
+            service_status("stop-child", &state, &retries) !=
+                PROS_SERVICE_OK || state != PROS_SERVICE_STOPPED ||
+            base_context.stop_successes != 1u ||
+            child_context.stop_successes != 1u)
+            return -20;
     }
     return PROS_SERVICE_OK;
 }
