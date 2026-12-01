@@ -2736,3 +2736,12 @@ The exact-head Build passed warnings-as-errors compilation, ISO QEMU, native BIO
 - Signed-admission regressions cover unknown signer, explicit local trust, explicit local deny, invalid signature, and invalid signature with local deny.
 - Exact-head Build/Boot run [46297127898](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46297127898) and Security Architecture run [46297127909](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46297127909) both SUCCESS. Build includes DML tests, Security Control Center validation, kernel build, ISO QEMU, native BIOS QEMU, and production crash-record two-boot recovery.
 - A trusted signer registry and key provisioning/revocation lifecycle remain unimplemented. Until that exists, signature-only automatic authorization stays disabled. Physical hardware and broad fuzzing remain separate acceptance gates.
+
+
+### 2026-12-01 — ACPICA OSL readiness/source audit
+
+- Audited pinned ACPICA `acpiosxf.h` and the upstream Unix OSL reference files at `dee9a9e3c7979750d377995e6d58ffcc30c0d55d`; the inspected OSL files carry `BSD-3-Clause OR GPL-2.0-only` SPDX notices. Unix/POSIX implementations are reference only, not kernel-ready code.
+- Confirmed existing ProsenjitOS allocator, timer, PCI config, and bounded early mapping primitives can be reused. Device MMIO mapping uses device cache attributes and is not an ACPI RAM-table mapper.
+- Confirmed Boot Protocol v1's parsed view is local to `kernel_main()`; ACPICA needs a kernel-owned immutable validated RSDP accessor before `AcpiOsGetRootPointer()` can be safely wired.
+- Confirmed general scheduler-aware semaphore/mutex, worker drain/cancel, and SCI IRQ registration/quiescence are not yet proven. No unsafe stubs, POSIX OSL copy, AML execution, or interrupt support added.
+- Added a staged implementation and exact-head acceptance plan in `docs/ACPICA-OSL-READINESS-AUDIT.md`. Documentation/audit only; ACPICA is still not compiled or initialized at runtime.
