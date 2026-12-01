@@ -125,7 +125,8 @@ Order:
 
 - Native VFS authorization and mount lifecycle remain authoritative.
 - Separate Linux POSIX path/mount namespace and Windows UTF-16 drive/device/path namespace, case rules, sharing, reparse/link behavior and error adapters.
-- Versioned IPC contracts, endpoint identity, capability transfer/attenuation, bounded copy transport and deterministic timeout/cancel/death cleanup.
+- Versioned IPC contracts with generation-bound endpoint identity (C-01), immutable request identity and duplicate/response correlation (C-02), and strict message/buffer validation including checked bounds and TOCTOU protection (C-03); detailed contracts are normative in TECHNICAL-SPECIFICATION.md §4.4.1–§4.4.3.
+- Capability transfer/attenuation, bounded copy transport, shared-memory lifetime, deterministic timeout/cancel/death cleanup and service crash recovery remain dependent on their own contracts and gates.
 - Shared-memory/page mapping only after ownership, permissions, synchronization, revocation and teardown are complete; copy IPC is baseline.
 - Explicitly decide provider isolation model; a provider registry does not imply user-space isolation.
 
@@ -314,6 +315,15 @@ This subsection supersedes older PR-state paragraphs where they conflict. PR hea
 No source PR above is merged by this documentation consolidation. Phase 1 remains active and incomplete until the agreed dependencies are integrated and the full exit gate is revalidated on the combined exact head.
 
 **Immediate policy:** Phase 1 remains the active priority. Refresh PR diffs, source, reviewers and exact-head workflow job logs before acting. Do not begin Linux/Windows application-runtime implementation or broader service migration until Phase 1 and device-trust prerequisites pass. Do not bypass branch protection or use old-head workflow results as current evidence.
+
+
+### Batch B / Batch C documentation handoff — 2026-12-01
+
+- Batch B Process & Capability design has eight recorded invariants: atomic process creation, complete rollback, unforgeable capabilities, generation-bound stale-reference rejection, explicit capability revocation policy, process EXITING revocation barrier, boot-scoped process identity/PID reuse, and deferred physical reclamation/quarantine.
+- Batch C C-01 through C-03 are specified: endpoint identity and service-generation barrier; request identity, duplicate/replay and response correlation; message structure, bounds, safe-copy/shared-buffer ownership and TOCTOU validation.
+- These are **design contracts only**. Implementation status is NOT_VERIFIED; no implementation, runtime test, fault-injection test or hardware evidence is implied. Remaining Batch C contracts C-04 onward are not complete.
+- Normative details and test catalogues belong exclusively to `docs/TECHNICAL-SPECIFICATION.md` §3.2.1 and §4.4.1–§4.4.3. This Master Plan records phase ordering and handoff only; ARCHITECTURE.md records the high-level IPC trust/data-flow boundary. Do not duplicate the detailed state machines in multiple documents.
+- Documentation update is on PR #669 branch `docs/three-core-documents-20261130`; prior head before this cross-document alignment was `aae586475a21e67706292de8d64ebe6856559c85`. PR remains open/unmerged. Exact-head CI for each subsequent documentation commit must be checked independently.
 
 ## 9. Completion and maintenance
 
