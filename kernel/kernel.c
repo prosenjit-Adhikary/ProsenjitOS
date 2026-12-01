@@ -97,6 +97,11 @@ struct acpi_boot_memory_context {
 };
 static struct acpi_boot_memory_context boot_acpi_memory;
 
+void *pros_acpi_get_boot_memory_context(void)
+{
+    return &boot_acpi_memory;
+}
+
 
 
 #define BOOT_ELF_IMAGE_CAP 65536u
@@ -174,7 +179,7 @@ static void serial_hex64(uint64_t value) {
     for (int shift = 60; shift >= 0; shift -= 4) serial_putc(hex[(value >> shift) & 0xFu]);
 }
 
-static int acpi_map_phys(void *context, uint64_t physical,
+int pros_acpi_map_phys(void *context, uint64_t physical,
                           size_t length,
                           struct pros_acpi_phys_mapping *mapping)
 {
@@ -189,6 +194,23 @@ static int acpi_map_phys(void *context, uint64_t physical,
     mapping->bytes = 0;
     mapping->token = 0u;
     end = physical + (uint64_t)length;
+
+    /* ACPICA's root-pointer API returns the trusted kernel-owned RSDP copy.
+     * Admit that exact buffer even though its backing pages are ordinary
+     * kernel RAM rather than firmware ACPI memory-map types. */
+    {
+        uint64_t rsdp_physical = 0u;
+        size_t rsdp_length = 0u;
+        if (pros_acpi_get_boot_rsdp(&rsdp_physical, &rsdp_length) ==
+                PROS_ACPI_BOOT_OK &&
+            physical >= rsdp_physical &&
+            physical - rsdp_physical <= (uint64_t)rsdp_length &&
+            length <= rsdp_length - (size_t)(physical - rsdp_physical)) {
+            mapping->bytes = boot_acpi_rsdp +
+                             (size_t)(physical - rsdp_physical);
+            return 0;
+        }
+    }
 
     /* Existing identity mapping is safe for exact low-memory intervals. */
     if (end <= BOOT_ACPI_EARLY_PHYS_LIMIT) {
@@ -253,7 +275,7 @@ static int acpi_map_phys(void *context, uint64_t physical,
     return 0;
 }
 
-static void acpi_unmap_phys(void *context,
+void pros_acpi_unmap_phys(void *context,
                             struct pros_acpi_phys_mapping *mapping,
                             size_t length)
 {
@@ -374,7 +396,7 @@ static void acpi_discover_boot_topology(void)
     serial_hex64(boot_acpi_rsdp[15]);
     serial_write("\n");
     rc = pros_acpi_find_madt(boot_acpi_rsdp, boot_acpi_rsdp_size,
-                             acpi_map_phys, acpi_unmap_phys,
+                             pros_acpi_map_phys, pros_acpi_unmap_phys,
                              &boot_acpi_memory, &boot_acpi_topology);
     if (rc != PROS_ACPI_ROOT_OK) {
         serial_write("ProsenjitOS: ACPI RSDT/XSDT MADT discovery failed rc=");
