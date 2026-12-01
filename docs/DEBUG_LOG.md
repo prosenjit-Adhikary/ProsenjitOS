@@ -2224,3 +2224,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - This is CPU capability reporting only. No RDMSR/WRMSR, APIC MMIO, LAPIC/IOAPIC initialization, vector allocation, EOI, routing, or interrupt enablement was added.
 - Changed-path CI now selects native BIOS build/boot for the new shared CPU feature source/header; host test selection is separately covered.
 - Exact-head CI evidence must be checked before this increment is marked complete.
+
+
+### PR #691 first CI correction
+
+- The first exact-head Build run passed the CPU feature decoder host test, all ACPI host tests, changed-path mapping, desktop/security-service checks, and timer/stack invariants.
+- Kernel link then exposed that cpu_features.o was compiled but missing from the final kernel link input list (undefined reference from kernel_main).
+- Added the object to the kernel link command. This is a real build integration fix; rerun exact-head Build, both QEMU boot paths, and Security before marking Stage A1 complete.
