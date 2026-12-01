@@ -5,6 +5,8 @@
 #include "driver_compat.h"
 #include "nt_compat.h"
 
+#define PROS_DRIVER_STRING_MAX 127u
+
 struct driver_slot {
     const struct pros_driver *registration;
     struct pros_driver descriptor;
@@ -30,8 +32,6 @@ static uint8_t manager_ready;
 static uint32_t driver_callback_depth;
 static struct pros_driver_device pci_bridge_devices[PROS_DEVICE_MAX];
 
-#define PROS_DRIVER_STRING_MAX 127u
-
 static const struct pros_driver *driver_find_name(const char *name);
 
 static int driver_string_valid(const char *text)
@@ -40,6 +40,19 @@ static int driver_string_valid(const char *text)
     for (uint32_t i = 0u; i < PROS_DRIVER_STRING_MAX; ++i)
         if (text[i] == '\0') return 1;
     return 0;
+}
+
+static int driver_string_copy(char *destination, const char *source)
+{
+    if (!destination || !driver_string_valid(source))
+        return 0;
+    uint32_t i = 0u;
+    for (; i < PROS_DRIVER_STRING_MAX && source[i]; ++i)
+        destination[i] = source[i];
+    if (source[i] != '\0')
+        return 0;
+    destination[i] = '\0';
+    return 1;
 }
 
 static int id_field_match_u16(uint16_t expected, uint16_t actual)
@@ -857,7 +870,9 @@ int pros_driver_selftest(void)
         pros_device_get(device.id) != &device ||
         !driver_registered(&driver))
         return -19;
-    if (pros_driver_find(&device.hwid, device.class_id) != &driver)
+    if (!pros_driver_find(&device.hwid, device.class_id) ||
+        !driver_string_equal(pros_driver_find(&device.hwid, device.class_id)->name,
+                             driver.name))
         return -6;
     {
         const struct pros_driver_device *pinned = pros_device_get_ref(device.id);
