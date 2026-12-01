@@ -106,6 +106,16 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # kernel_main() contains both Multiboot2 and native Boot Protocol dispatch.
+  # Any edit to this shared entry point must boot both loaders, even when the
+  # changed code is not a storage-specific path.
+  case "$path" in
+    kernel/kernel.c)
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
   # Native BIOS QEMU also verifies the real-disk, partition, VFS and filesystem
   # contracts. These are dependencies of the native persistent-mount path.
   case "$path" in

@@ -1,3 +1,11 @@
+## 2026-12-01 — Native BIOS CI gate for shared kernel entry-point changes
+
+- Audit of PR #687 showed that kernel/kernel.c changes selected kernel build, ISO QEMU boot, and timer/IRQ checks, but did not select native BIOS build/boot. The kernel entry point contains both Multiboot2 and native Boot Protocol dispatch, so this left the native loader's shared kernel entry path without an exact-head boot regression.
+- Added a narrow classifier rule: changes to kernel/kernel.c now select native BIOS build and QEMU boot in addition to the existing kernel/ISO/timer checks. Other kernel translation units retain their existing selection policy; this does not turn every kernel edit into a native boot run.
+- Added a dedicated changed-path mapping regression for kernel/kernel.c while preserving the generic kernel-runtime expectation that kernel/heap.c does not select native BIOS.
+- Changing the classifier intentionally selects the full validation matrix, including CI mapping tests and native BIOS QEMU boot. Completion is pending exact-head workflow results; no test pass is claimed by this log entry.
+- PR #687 itself remains unchanged; its prior native BIOS QEMU step was skipped. This follow-up closes the selection gap for future kernel entry-point changes.
+
 ## 2026-12-01 — ACPI MADT boot integration and interrupt-delivery source audit
 
 - PR #687 (kernel: parse discovered ACPI MADT during boot) is Draft/Open/unmerged, stacked on PR #684. Exact head: bdde55a38ca2483d2f9d6fd7487410ac8b29fe1c.
