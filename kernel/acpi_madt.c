@@ -179,8 +179,7 @@ int pros_acpi_madt_parse(const void *table, size_t available_bytes,
         offset += entry_length;
     }
 
-    if (offset != (size_t)length || parsed.cpu_count == 0u ||
-        parsed.ioapic_count == 0u)
+    if (offset != (size_t)length || parsed.cpu_count == 0u)
         return PROS_ACPI_MADT_EFORMAT;
     *out = parsed;
     return PROS_ACPI_MADT_OK;
