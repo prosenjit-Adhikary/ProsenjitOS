@@ -89,6 +89,7 @@ int pros_acpi_find_madt(const void *rsdp, size_t rsdp_bytes,
     const uint8_t *root;
     uint64_t root_phys;
     uint32_t root_length = 0u;
+    uint32_t candidate_mapping_length = 0u;
     uint32_t entry_width;
     uint32_t entry_count;
     uint8_t use_xsdt = 0u;
@@ -146,7 +147,6 @@ int pros_acpi_find_madt(const void *rsdp, size_t rsdp_bytes,
 
     for (uint32_t i = 0u; i < entry_count; ++i) {
         uint64_t candidate_phys;
-        uint32_t candidate_length = 0u;
         int is_madt;
 
         if (use_xsdt) {
@@ -179,10 +179,10 @@ int pros_acpi_find_madt(const void *rsdp, size_t rsdp_bytes,
             continue;
 
         rc = map_table(map, unmap, reader_context, candidate_phys,
-                       &candidate_mapping, &candidate_length);
+                       &candidate_mapping, &candidate_mapping_length);
         if (rc != PROS_ACPI_ROOT_OK)
             goto cleanup;
-        if (candidate_length < 44u) {
+        if (candidate_mapping_length < 44u) {
             rc = PROS_ACPI_ROOT_EFORMAT;
             goto cleanup;
         }
@@ -190,7 +190,7 @@ int pros_acpi_find_madt(const void *rsdp, size_t rsdp_bytes,
         result.root_table_phys = root_phys;
         result.madt_phys = candidate_phys;
         result.root_table_length = root_length;
-        result.madt_length = candidate_length;
+        result.madt_length = candidate_mapping_length;
         result.used_xsdt = use_xsdt;
         rc = PROS_ACPI_ROOT_OK;
         goto cleanup;
@@ -202,7 +202,7 @@ cleanup:
     release_mapping(unmap, reader_context, &candidate_header,
                     PROS_ACPI_ROOT_HEADER_SIZE);
     release_mapping(unmap, reader_context, &candidate_mapping,
-                    candidate_mapping.bytes ? candidate_mapping.bytes[4] : 0u);
+                    candidate_mapping_length);
     release_mapping(unmap, reader_context, &root_mapping, root_length);
     if (rc == PROS_ACPI_ROOT_OK)
         *out = result;
