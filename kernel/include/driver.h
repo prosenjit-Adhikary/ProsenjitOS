@@ -13,7 +13,7 @@
 #define PROS_DRIVER_EPERM        -6
 #define PROS_DRIVER_EIO          -7
 
-#define PROS_DRIVER_ABI_VERSION   1u
+#define PROS_DRIVER_ABI_VERSION   2u
 #define PROS_DRIVER_MAX           32u
 #define PROS_DEVICE_MAX           64u
 #define PROS_DRIVER_MAX_IDS        8u
@@ -111,14 +111,16 @@ struct pros_driver_ops {
     int (*remove)(struct pros_driver_device *);
     int (*suspend)(struct pros_driver_device *);
     int (*resume)(struct pros_driver_device *);
+    /* Called after a failed probe to release any partially acquired resources. */
+    void (*probe_abort)(struct pros_driver_device *);
 };
 
 /*
  * Registration currently borrows this descriptor and its nested metadata:
  * name/version, ids[], ops, and dependency strings. They must remain valid
  * and immutable until successful pros_driver_unregister(). Function pointers
- * and callback code must remain resident for the same interval and while any
- * device is bound to this driver. The registry does not own/free these objects.
+ * and callback code must remain resident for the same interval, including
+ * probe_abort while probe rollback may be invoked. The registry does not own/free these objects.
  */
 struct pros_driver {
     const char *name;
