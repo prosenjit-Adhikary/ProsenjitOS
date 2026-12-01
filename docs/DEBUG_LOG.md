@@ -2240,3 +2240,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Fixed changed-path classification so shared ACPI reader, root-table parser, boot protocol, and kernel entry changes select both ISO and native BIOS build/boot tests. Added mapping regression cases for each shared contract.
 - The first exact-head run on `57f870e57ff76268c2436aecf8ae9993754978a2` passed Build/Boot and Security Architecture. ISO QEMU passed; native BIOS QEMU was skipped by the old classifier, so that run did not verify the native Boot Protocol v1 ACPI path. The classifier correction intentionally makes the next exact-head run select it.
 - New exact-head CI is pending after these hardening changes; no PASS is claimed for the added type-policy tests or native BIOS selection yet.
+
+
+### 2026-12-01 — ACPI range admission regression correction
+
+- The first full-matrix run after CI-selection hardening (`46698643617`, exact head `aafb5bd7dc1b17f7759a20b327a5a38be1bc7cdc`) correctly selected the CI mapping tests and both boot paths, but the ACPI host test exposed an over-strict rule: the parser rejected a valid available-memory descriptor even when it was outside the requested firmware-table interval.
+- Corrected the policy to validate supported Multiboot2 types globally (1–5), while admitting only types 2/3/4 for the requested table interval; type 1 (available) and type 5 (bad RAM) remain rejected when they overlap the requested interval. Unknown type IDs fail closed.
+- Added regression coverage proving unrelated bad-RAM descriptors do not invalidate an otherwise reserved table range, while overlapping bad-RAM and unknown-type descriptors are rejected.
+- The failed run's host ACPI test stopped the build before either QEMU boot test; no boot result is claimed for that head. Exact-head CI for the correction is pending.
