@@ -795,6 +795,8 @@ static int compat_dependency_trust_check(uint32_t package_id)
     uint32_t stack[PROS_DRIVER_COMPAT_MAX_PACKAGES];
     uint32_t i, top = 0;
 
+    if (package_count > PROS_DRIVER_COMPAT_MAX_PACKAGES)
+        return PROS_DRIVER_EINVAL;
     for (i = 0; i < package_count; ++i)
         seen[i] = 0;
 
@@ -810,6 +812,8 @@ static int compat_dependency_trust_check(uint32_t package_id)
         seen[id - 1u] = 1u;
 
         pkg = &packages[id - 1u];
+        if (pkg->dependency_count > PROS_DRIVER_COMPAT_MAX_DEPS)
+            return PROS_DRIVER_EINVAL;
         if (pkg->status == PROS_COMPAT_STATUS_REJECTED ||
             pkg->trust == PROS_COMPAT_TRUST_REJECTED)
             return PROS_DRIVER_EPERM;
@@ -912,7 +916,8 @@ int pros_driver_compat_dependency_check(uint32_t package_id)
     struct pros_dep_frame stack[PROS_DRIVER_COMPAT_MAX_PACKAGES];
     uint32_t i, top = 0;
 
-    if (package_id == 0 || package_id > package_count)
+    if (package_id == 0 || package_id > package_count ||
+        package_count > PROS_DRIVER_COMPAT_MAX_PACKAGES)
         return PROS_DRIVER_EINVAL;
     for (i = 0; i < package_count; ++i) state[i] = 0;
 
@@ -925,6 +930,8 @@ int pros_driver_compat_dependency_check(uint32_t package_id)
         struct pros_dep_frame *frame = &stack[top - 1u];
         struct pros_compat_package *pkg = &packages[frame->id - 1u];
 
+        if (pkg->dependency_count > PROS_DRIVER_COMPAT_MAX_DEPS)
+            return PROS_DRIVER_EINVAL;
         if (frame->next_dep >= pkg->dependency_count) {
             state[frame->id - 1u] = 2u;
             --top;
@@ -1458,6 +1465,51 @@ int pros_driver_compat_selftest(void)
         if (pros_driver_compat_match(dep_d, &dep_id, &dep_score)
             != PROS_DRIVER_OK || dep_score < 100)
             return -(int)__LINE__;
+
+        /*
+         * Corrupted package metadata must be rejected before either bounded
+         * traversal indexes its fixed-size stack/visited arrays or reads past
+         * the dependency vector.  Selection must propagate that rejection
+         * without publishing a score to the caller.
+         */
+        {
+            uint32_t saved_count = packages[dep_a - 1u].dependency_count;
+            int saved_score = 0x13579;
+            packages[dep_a - 1u].dependency_count =
+                PROS_DRIVER_COMPAT_MAX_DEPS + 1u;
+            if (compat_dependency_trust_check(dep_a) != PROS_DRIVER_EINVAL ||
+                pros_driver_compat_dependency_check(dep_a) !=
+                    PROS_DRIVER_EINVAL ||
+                pros_driver_compat_match(dep_a, &dep_id, &saved_score) !=
+                    PROS_DRIVER_EINVAL ||
+                saved_score != 0x13579) {
+                packages[dep_a - 1u].dependency_count = saved_count;
+                return -(int)__LINE__;
+            }
+            packages[dep_a - 1u].dependency_count = saved_count;
+            if (pros_driver_compat_match(dep_a, &dep_id, &dep_score) !=
+                    PROS_DRIVER_OK || dep_score < 100)
+                return -(int)__LINE__;
+        }
+
+        /*
+         * The traversal workspaces are sized to the compile-time package
+         * limit.  A corrupted global count must fail before array clearing.
+         */
+        {
+            uint32_t saved_count = package_count;
+            package_count = PROS_DRIVER_COMPAT_MAX_PACKAGES + 1u;
+            if (compat_dependency_trust_check(dep_a) != PROS_DRIVER_EINVAL ||
+                pros_driver_compat_dependency_check(dep_a) !=
+                    PROS_DRIVER_EINVAL) {
+                package_count = saved_count;
+                return -(int)__LINE__;
+            }
+            package_count = saved_count;
+            if (pros_driver_compat_match(dep_a, &dep_id, &dep_score) !=
+                    PROS_DRIVER_OK || dep_score < 100)
+                return -(int)__LINE__;
+        }
     }
 
     /*
