@@ -1,0 +1,38 @@
+# ACPI MADT Discovery Foundation
+
+**Status:** bounded MADT table decoder implemented and host-test wired; firmware discovery and APIC activation are not implemented by this change.
+
+## Scope delivered
+
+- Parses a caller-supplied, already copied ACPI MADT byte range.
+- Validates the APIC signature, declared table length, 1 MiB work bound, full-table checksum, fixed header, Local APIC base alignment, and reserved MADT flags.
+- Decodes legacy Local APIC processor entries and x2APIC processor entries without truncating 32-bit APIC IDs.
+- Decodes I/O APIC records, ISA interrupt source overrides, and the 64-bit Local APIC address override.
+- Validates known entry lengths, reserved bytes, interrupt polarity/trigger encodings, duplicate processor identities/APIC IDs, duplicate I/O APIC identities/addresses/GSI bases, and duplicate ISA source overrides.
+- Skips unknown length-delimited entry types for forward compatibility.
+- Uses bounded fixed-capacity arrays; output is committed only when the entire table validates.
+
+## Not included / not a completion claim
+
+- Locating RSDP from Multiboot2 or the native Boot Protocol v1 handoff.
+- Mapping and validating RSDT/XSDT and child SDT physical ranges.
+- Selecting the MADT from XSDT/RSDT.
+- LAPIC/IOAPIC MMIO mapping, register access, timer/vector setup, APIC ID validation, interrupt routing, or EOI.
+- PCI MSI/MSI-X programming.
+- No xHCI interrupt is enabled by this parser.
+
+## Reuse and provenance
+
+This parser is a small freestanding decoder for the ACPI MADT wire format; no third-party kernel, scheduler, driver manager, or ACPI implementation code is copied in this change. The later USB host-class stage is planned to reuse selected TinyUSB host class sources under their upstream MIT licensing, with an xHCI HCD adapter over the existing ProsenjitOS controller. Per-file license/provenance review remains mandatory before vendoring.
+
+TinyUSB upstream references:
+- https://github.com/hathach/tinyusb
+- https://docs.tinyusb.org/en/latest/reference/class/host.html
+- https://github.com/hathach/tinyusb/blob/master/src/host/hcd.h
+
+## Verification required
+
+- Host adversarial parser test is run by `scripts/build.sh`.
+- Kernel object is compiled and linked by the normal freestanding build.
+- Kernel source/header change selects the ISO QEMU integration gate under `scripts/classify_ci_changes.sh`.
+- A passing host parser test does not prove firmware table discovery or interrupt delivery.
