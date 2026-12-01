@@ -249,9 +249,14 @@ ACPI_STATUS AcpiOsGetPhysicalAddress(void *logical_address,
     uint64_t physical;
     if (!logical_address || !physical_address)
         return AE_BAD_PARAMETER;
+    {
+        uint64_t page_flags = 0u;
+        if (paging_query_page((uint64_t)(uintptr_t)logical_address,
+                              &page_flags) != 0 ||
+            !(page_flags & PROSENJIT_PAGE_PRESENT))
+            return AE_SUPPORT;
+    }
     physical = paging_translate((uint64_t)(uintptr_t)logical_address);
-    if (physical == 0u)
-        return AE_SUPPORT;
     *physical_address = (ACPI_PHYSICAL_ADDRESS)physical;
     return AE_OK;
 }
@@ -500,7 +505,9 @@ ACPI_STATUS AcpiOsWritePciConfiguration(ACPI_PCI_ID *pci_id, UINT32 reg,
     return pci_id ? AE_SUPPORT : AE_BAD_PARAMETER;
 }
 
-BOOLEAN AcpiOsReadable(void *pointer, ACPI_SIZE length)
+static BOOLEAN acpi_osl_check_memory_range(void *pointer,
+                                           ACPI_SIZE length,
+                                           BOOLEAN require_writable)
 {
     uint64_t start, end, page;
     if (!pointer || length == 0u) return FALSE;
@@ -509,18 +516,25 @@ BOOLEAN AcpiOsReadable(void *pointer, ACPI_SIZE length)
     end = start + (uint64_t)length;
     page = start & ~0xFFFULL;
     while (page < end) {
-        if (paging_translate(page) == 0u) return FALSE;
+        uint64_t flags = 0u;
+        if (paging_query_page(page, &flags) != 0 ||
+            !(flags & PROSENJIT_PAGE_PRESENT) ||
+            (require_writable && !(flags & PROSENJIT_PAGE_WRITABLE)))
+            return FALSE;
         if (page > UINT64_MAX - 0x1000u) return FALSE;
         page += 0x1000u;
     }
     return TRUE;
 }
 
+BOOLEAN AcpiOsReadable(void *pointer, ACPI_SIZE length)
+{
+    return acpi_osl_check_memory_range(pointer, length, FALSE);
+}
+
 BOOLEAN AcpiOsWritable(void *pointer, ACPI_SIZE length)
 {
-    (void)pointer;
-    (void)length;
-    return FALSE;
+    return acpi_osl_check_memory_range(pointer, length, TRUE);
 }
 
 UINT64 AcpiOsGetTimer(void)
@@ -693,7 +707,11 @@ int pros_acpi_osl_selftest(void)
     AcpiOsUnmapMemory(root, (ACPI_SIZE)length);
 
     zeroed = AcpiOsAllocateZeroed(32u);
-    if (!zeroed) return -4;
+    if (!zeroed || !AcpiOsReadable(zeroed, 32u) ||
+        !AcpiOsWritable(zeroed, 32u)) {
+        if (zeroed) AcpiOsFree(zeroed);
+        return -4;
+    }
     for (size_t i = 0u; i < 32u; ++i) {
         if (((uint8_t *)zeroed)[i] != 0u) {
             AcpiOsFree(zeroed);
