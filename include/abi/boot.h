@@ -19,6 +19,8 @@
 #define PROSENJIT_BOOT_MEMORY_RESERVED     2u
 #define PROSENJIT_BOOT_MEMORY_BAD          3u
 #define PROSENJIT_BOOT_MEMORY_UNAVAILABLE  4u
+#define PROSENJIT_BOOT_MEMORY_ACPI_RECLAIMABLE 5u
+#define PROSENJIT_BOOT_MEMORY_ACPI_NVS          6u
 #define PROSENJIT_BOOT_MODULE_INITRAMFS 1u
 #define PROSENJIT_BOOT_MODULE_DRIVER_BUNDLE 2u
 #define PROSENJIT_BOOT_MODULE_OPTIONAL 1u
@@ -110,6 +112,14 @@ int pros_boot_v1_parse_with_limit(const void *allocation, size_t available_bytes
 /* True only when the complete non-empty physical interval is covered by
  * contiguous type-2 RESERVED entries in a previously validated v1 map. */
 int pros_boot_v1_mmap_range_reserved(
+    const struct pros_boot_v1_mmap_entry *entries, uint32_t count,
+    uint64_t base, uint64_t length);
+/* ACPI ranges may also reside in explicitly typed ACPI reclaimable/NVS RAM.
+ * The *_ram variant excludes generic reserved regions (which may be MMIO). */
+int pros_boot_v1_mmap_range_acpi(
+    const struct pros_boot_v1_mmap_entry *entries, uint32_t count,
+    uint64_t base, uint64_t length);
+int pros_boot_v1_mmap_range_acpi_ram(
     const struct pros_boot_v1_mmap_entry *entries, uint32_t count,
     uint64_t base, uint64_t length);
 
