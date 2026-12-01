@@ -8,7 +8,6 @@
 #define MB2_TAG_MMAP 6u
 #define MB2_MMAP_HEADER_SIZE 16u
 #define MB2_MMAP_ENTRY_MIN_SIZE 24u
-#define MB2_MMAP_ENTRY_MAX_SIZE 256u
 #define MB2_MMAP_MAX_ENTRIES 4096u
 
 static uint32_t read_le32(const uint8_t *p)
@@ -82,8 +81,6 @@ int pros_acpi_multiboot2_range_reserved(const void *info,
             payload_size = size - MB2_MMAP_HEADER_SIZE;
             if (entry_version != 0u ||
                 entry_size < MB2_MMAP_ENTRY_MIN_SIZE ||
-                entry_size > MB2_MMAP_ENTRY_MAX_SIZE ||
-                (entry_size & 7u) != 0u ||
                 payload_size == 0u || payload_size % entry_size != 0u)
                 return 0;
             map_count = payload_size / entry_size;
