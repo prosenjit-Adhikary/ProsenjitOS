@@ -16,6 +16,7 @@
 - Device unregister now refuses to retire a pinned slot.
 - Driver self-test checks acquire, unregister rejection, successful release, and double-put rejection.
 - Device broker grant/revoke/check paths now use balanced pins and no longer use the raw getter.
+- Display bind/unbind/info/present paths now pin the device while inspecting or invoking its backend.
 
 ## Limits
 
