@@ -7,13 +7,14 @@
 - A put with the wrong pointer, or without a matching outstanding reference, returns `PROS_DRIVER_EINVAL`.
 - A missing device returns `PROS_DRIVER_ENODEV`; reference-count overflow fails closed.
 - `pros_device_unregister(id)` returns `PROS_DRIVER_EBUSY` while any acquired references remain.
+- `pros_driver_unbind(id)` also returns `PROS_DRIVER_EBUSY` while references remain, protecting `driver_data` and callback-backed resources during pinned use.
 - The legacy `pros_device_get(id)` remains available for compatibility but is unpinned; new code must not retain its result.
 
 ## Implementation in this change
 
 - Added per-device-slot reference counts.
 - Added acquire/release API and exact slot/pointer validation.
-- Device unregister now refuses to retire a pinned slot.
+- Device unregister refuses to retire a pinned slot; unbind refuses to tear down driver-owned resources while a pin is held.
 - Driver self-test checks acquire, unregister rejection, successful release, and double-put rejection.
 - Device broker grant/revoke/check paths now use balanced pins and no longer use the raw getter.
 - Display bind/unbind/info/present paths now pin the device while inspecting or invoking its backend.
