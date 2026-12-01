@@ -6,32 +6,40 @@
 - Upstream: https://github.com/open-acpica/acpica
 - Pinned commit: `dee9a9e3c7979750d377995e6d58ffcc30c0d55d`
 - Local path: `third_party/acpica` (Git submodule)
-- Source selection policy: import only files explicitly covered by BSD-3-Clause; preserve original copyright/SPDX notices. Do not import GPL-only files.
+- Source selection policy: select only files covered by BSD-3-Clause; preserve original copyright/SPDX notices. Do not import GPL-only files.
 
-## Existing ACPI discovery foundation
+## Existing discovery and mapping foundation
 
-PR #686 already supplies the firmware handoff and bounded discovery foundation:
-- Native BIOS stage-2 scans EBDA and the 0xE0000..0xFFFFF BIOS region on 16-byte boundaries.
-- It validates RSDP signature, exact legacy/extended length, checksums and reserved bytes.
-- It publishes the RSDP only when E820 proves complete reserved coverage.
-- Kernel copies and validates the RSDP into kernel-owned storage.
-- The existing read-only RSDT/XSDT reader discovers MADT through the bounded early identity reader.
-- ACPI table reads are now admitted only when the complete physical interval is covered by non-usable entries in the active boot memory map: explicitly reserved type-2 Boot Protocol v1 descriptors for native boot, or a strictly parsed Multiboot2 memory-map tag (type 6) for GRUB (types 2/3/4 only). Only Multiboot2 memory types 2 (reserved), 3 (ACPI reclaimable), and 4 (ACPI NVS) are admitted; type 1 (available), type 5 (bad RAM), unknown types, gaps, duplicate map tags, malformed entries, and range overflow fail closed.
+- Native BIOS stage-2 scans EBDA and the 0xE0000..0xFFFFF BIOS region on 16-byte boundaries, validates RSDP signature/length/checksums/reserved bytes, and publishes only an E820-covered firmware object.
+- Multiboot2 accepts the validated ACPI RSDP tags and parses the type-6 memory map with strict tag/entry bounds.
+- The kernel copies the RSDP into a page-aligned kernel-owned buffer and exposes its physical address/length through `pros_acpi_get_boot_rsdp()`.
+- RSDT/XSDT/MADT discovery uses bounded map/unmap callbacks. Low identity reads are admitted by the active boot map. Any WB high-memory alias requires the entire page-rounded span to be ACPI reclaimable/NVS: Boot Protocol v1 types 5/6 or Multiboot2 types 3/4. Generic reserved type 2 is excluded from WB aliases because it can include MMIO.
+- The high-memory firmware window is read-only, NX and default-WB; it is distinct from the uncached device-MMIO window. The mapper checks CPU MAXPHYADDR and PTE width, supports unaligned/multi-page intervals, rolls back partial mappings and has explicit unmap.
 
-This is **not** ACPICA runtime integration. The native BIOS path and GRUB/Multiboot2 path have an RSDP/table-discovery foundation; no ACPICA OSL or namespace/AML interpreter is initialized.
+## OSL adapter foundation
 
-## ACPICA integration sequence
+PR #698 adds a small ProsenjitOS-specific ACPICA OSL adapter compiled against the pinned upstream headers:
+- A reproducible local platform shim selects ProsenjitOS in ACPICA's `acenv.h`; `scripts/prepare_acpica.sh` verifies the exact upstream pin before applying it.
+- Root-pointer, map/unmap, allocation/free/zeroed allocation, physical translation, read-only memory checks, monotonic timer and bounded serial diagnostics are implemented.
+- PCI configuration reads reuse the existing serialized mechanism-1 accessor for segment zero; PCI writes remain unsupported.
+- Unsupported locks/semaphores/caches, worker execution, interrupt registration, port I/O, operation-region memory access, calibrated stalls and debugger input return `AE_SUPPORT` or null handles.
+- `ACPI_SINGLE_THREADED` is a compile-time guard for this early adapter stage. It is not an SMP-safe synchronization implementation.
 
-1. Keep the upstream submodule pinned; verify per-file BSD-3-Clause coverage before importing any source.
-2. Reuse the existing RSDP capture and table discovery; do not implement a second RSDP scanner or duplicate MADT decoder.
-3. Reuse the kernel-owned `pros_acpi_get_boot_rsdp()` physical accessor; add a bounded firmware-RAM mapping contract where needed by ACPICA.
-4. Implement a minimal OSL for allocator, physical mapping, PCI configuration, monotonic time and diagnostics, with unsupported services explicitly rejected.
-5. Add scheduler-aware semaphores/mutexes and worker queue drain/cancel before namespace loading or AML execution.
-6. Add SCI/APIC interrupt services only after routing, EOI, callback quiescence and teardown are validated.
-7. Expose read-only table inventory before enabling AML or hardware operation regions.
+The boot-time OSL contract self-test checks the kernel-owned root-pointer mapping, physical translation, read-only state, allocator zeroing/free, timer monotonicity, and representative unsupported-service rejection.
+
+## Integration sequence
+
+1. Keep the upstream submodule pinned; preserve per-file BSD-3-Clause notices for any future imported source.
+2. Reuse the existing RSDP capture, table discovery and mapping; do not add a second scanner or MADT decoder.
+3. Complete exact-head Build, Security Architecture, ISO QEMU and native BIOS QEMU validation for the OSL adapter.
+4. Implement scheduler-aware semaphores/mutexes, safe lock semantics and bounded worker queue drain/cancel before ACPICA namespace initialization.
+5. Compile only the required BSD-3-Clause ACPICA core source manifest; add a link-time OSL symbol-completeness check.
+6. Expose a read-only ACPICA table inventory and compare it with the existing RSDT/XSDT/MADT parser.
+7. Add SCI/APIC interrupt services only after routing, EOI, callback quiescence and teardown are validated.
+8. Enable AML and hardware operation regions only behind explicit address/width/resource policy.
 
 ## Current implementation boundary
 
-The submodule is a source dependency only. ACPICA is not yet compiled into the kernel, linked, initialized, or used to evaluate AML. Existing table-discovery code remains the active non-ACPICA path. The high-memory mapping and map/unmap reader path are being introduced in PR #697 and require exact-head CI before verification. ACPICA OSL/namespace/AML, UEFI handoff, SCI, LAPIC/IOAPIC activation, power management and sleep remain unsupported.
+The OSL adapter object is compiled and linked, but ACPICA core source files are **not** compiled or linked. The kernel does not call `AcpiInitializeSubsystem()`, initialize an ACPICA namespace, evaluate AML, or expose ACPI operation regions. Semaphore/mutex/cache/worker/interrupt/port/memory-write services remain unsupported. UEFI handoff, SCI, LAPIC/IOAPIC activation, MSI/MSI-X, power management and sleep remain unsupported.
 
-See [ACPICA OSL readiness audit](ACPICA-OSL-READINESS-AUDIT.md) for the primitive-by-primitive reuse map and staged acceptance gates.
+See [ACPICA OSL readiness audit](ACPICA-OSL-READINESS-AUDIT.md) for the detailed interface mapping, unsupported contracts, and acceptance gates.
