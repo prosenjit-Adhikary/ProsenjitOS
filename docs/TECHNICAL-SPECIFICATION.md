@@ -9,6 +9,8 @@
 
 ## 1. Global contract rules
 
+Accepted architecture decisions are indexed in [docs/decisions/](decisions/README.md). ADR-0001 records the target ownership decision for VFS/ProsenjitFS and the UMDF-first driver compatibility priority. This specification contains the normative contracts and acceptance gates; an ADR does not override these requirements.
+
 Every stable boundary defines:
 - owner and authority; version, namespace and stable identifiers;
 - fixed-width field types, alignment, endianness, structure size and reserved-field rules;
