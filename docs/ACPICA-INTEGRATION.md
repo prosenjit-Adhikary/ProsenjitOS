@@ -23,7 +23,7 @@ This is **not** ACPICA runtime integration. The native BIOS path and GRUB/Multib
 
 1. Keep the upstream submodule pinned; verify per-file BSD-3-Clause coverage before importing any source.
 2. Reuse the existing RSDP capture and table discovery; do not implement a second RSDP scanner or duplicate MADT decoder.
-3. Add a kernel-owned immutable RSDP accessor and a bounded firmware-RAM mapping contract where needed by ACPICA.
+3. Reuse the kernel-owned `pros_acpi_get_boot_rsdp()` physical accessor; add a bounded firmware-RAM mapping contract where needed by ACPICA.
 4. Implement a minimal OSL for allocator, physical mapping, PCI configuration, monotonic time and diagnostics, with unsupported services explicitly rejected.
 5. Add scheduler-aware semaphores/mutexes and worker queue drain/cancel before namespace loading or AML execution.
 6. Add SCI/APIC interrupt services only after routing, EOI, callback quiescence and teardown are validated.
