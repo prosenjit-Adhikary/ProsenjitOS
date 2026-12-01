@@ -21,7 +21,7 @@ Completion does not mean every checkbox is ticked. It means every release-critic
 - One ProsenjitOS OS/kernel authority; no second guest OS kernel.
 - Native applications never pass through guest compatibility shims.
 - Linux and Windows ABIs remain separate from each other and from the native ABI.
-- Native ProsenjitFS is the native kernel-core filesystem; other formats are providers behind VFS.
+- ProsenjitFS is the native filesystem format/provider in the target user-space VFS stack; current kernel-resident VFS/ProsenjitFS code is transitional and is migrated only after the Phase 1–3 gates.
 - Native drivers are preferred. Foreign drivers are isolated and brokered; never load arbitrary .sys/.ko as native kernel modules.
 - Kernel authority, capabilities, memory protection, device access and security policy cannot be bypassed by compatibility runtimes or AI.
 - Complex services move to user space incrementally, only after ABI, lifecycle, isolation and recovery gates pass.
