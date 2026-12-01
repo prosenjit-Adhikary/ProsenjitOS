@@ -183,6 +183,23 @@ Native objects have typed identity, generation, references and access policy. Wi
 - Linux: integer descriptors, descriptor flags, close-on-exec, dup family and file-description sharing.
 - Both map to validated native references; no guessed numeric equality; every operation rechecks access.
 
+
+#### 4.3.1 Native object lifetime and stable handle acquisition
+
+The native object layer is the shared lifetime foundation; guest HANDLE and FD tables are adapters, not independent object managers.
+
+- Every object has a stable type, generation/identity, access policy, reference ownership and a defined finalization/destruction path. A reference count reaching zero invokes the type-specific finalizer exactly once; destruction must not race an operation holding a live reference.
+- Handle lookup is an acquire operation, not merely a table-slot validation. Under the table's synchronization boundary, validate slot state, generation, object type and granted rights, then acquire a stable object reference before releasing that boundary. The caller holds that reference for the complete operation and releases it on every success and failure path.
+- Close removes or invalidates the handle entry exactly once and drops the handle-owned reference only after the table mutation is committed. A concurrent lookup either obtains a valid pinned reference or receives a deterministic stale/closed-handle error; it must never observe freed object storage.
+- Duplicate and transfer create new references only after validating source rights, target policy and reference-count capacity. Cross-process transfer attenuates rights explicitly; native pointers, object addresses and raw capability-table entries are never exposed to guests.
+- Object/table synchronization must match the actual execution model. The current single-CPU interrupt-exclusion pattern is not an SMP lock. Before enabling SMP, use a documented lock/atomic-reference design with lock ordering, memory ordering, per-CPU rules and race tests.
+- The VFS file-operation busy gate serializes operations on a live file handle; it is not a storage-lifetime reference count. Preserve mount pins, vnode references and provider active-operation accounting. A future shared native file object owns the VFS open-file lifetime and closes it exactly once after the last stable reference is released.
+- IPC waiters, pending operations and cancellation paths hold explicit references for as long as they can access the channel/object. Peer death, timeout, cancellation and close must unregister waiters before releasing the final object reference.
+
+Required tests: stale generation, invalid/type-confused handle, rights escalation, duplicate/transfer, double close, close-versus-lookup, reference overflow/underflow, finalizer exactly once, cross-process isolation, table exhaustion, peer death/waiter cancellation, VFS close/unmount ordering and leak-free process teardown. Single-CPU tests do not establish SMP safety.
+
+**Source-audit baseline (main `495291ecf1f2eda34d507e1c8ed09af641e9bb86`, 2026-11-28/29):** the audit recorded ordinary non-atomic native reference counters without a type-specific finalizer, handle lookup that did not pin a stable object reference across the caller's operation, and a VFS operation gate that was not an object-storage reference. PRs #642 and #651 were open, overlapping proposals and were not integrated into main at that baseline. Re-fetch current source and reconcile those PRs before treating any of these findings as current implementation status. This is a source-audit record, not a claim that the proposed lifetime API already exists.
+
 ### 4.4 IPC and shared memory
 
 Copy IPC is correctness baseline. Protocol includes endpoint owner/identity, capability transfer/attenuation, fixed message bounds, ordering, queue limits, fairness, blocking/wakeup, timeout, cancel, backpressure, sender/receiver death, close and revocation. Shared memory defines mapping rights/direction, ownership, lifetime, synchronization, page alignment, alias/overflow checks, revoke and process death. DMA memory is a separate device API, not ordinary shared memory.
@@ -368,6 +385,26 @@ Kernel captures sanitized fault event. Linux signals and Windows SEH are separat
 ### 8.4 DLL resolver
 
 Deterministic per-process search order, sandboxed app-private paths, architecture/version/provenance checks, API-set and forwarded export rules, delay-load behavior, refcount/unload lifetime, no path traversal or global DLL replacement. Only implemented exports resolve as supported; unsupported APIs return documented errors.
+
+
+#### 8.4.1 Windows symbol identity, registry and import audit
+
+A Windows import is resolved by its guest module identity and ABI contract, not by a global function-name lookup. The symbol key includes:
+- importing DLL or API-set contract, architecture/bitness and applicable version/context;
+- symbol kind (name or ordinal) and function-versus-data export;
+- forwarded-export/API-set resolution chain;
+- requesting process/package identity and app-private dependency scope;
+- selected compatibility module/export implementation and its ABI/signature/semantic contract.
+
+Maintain a versioned Compatibility Symbol Registry. Each entry records guest module/contract identity, architecture/context, export name or ordinal, symbol kind, calling convention and ABI/signature reference, observable Windows semantics and error behavior, native adapter/service target, dependency/version constraints, support state and exact test/source evidence. Guest Windows identities remain separate from native ProsenjitOS symbol names. Unknown or ambiguous exports remain unsupported; never substitute a same-named export from an unrelated DLL.
+
+A bounded offline PE import/export audit tool should inventory normal and delay-load imports, name/ordinal imports, exports, forwarded exports, API-set references where discoverable, architecture and dependency graph without executing the image. Its report distinguishes implemented-and-tested, partial, stub, missing, unsupported-by-policy and unverified. Parser output or a registry entry is not proof of runtime compatibility.
+
+The runtime resolver uses the same policy for static imports, forwarded exports, API-set contracts, delay-load and dynamic lookup (including the supported subset of LoadLibrary/GetProcAddress behavior). Resolution is deterministic, per-process, architecture-aware, sandbox-aware and resistant to DLL search-order hijacking. Bound forwarder/API-set cycles and recursion depth. Preserve module reference counts, initialization order, TLS/module callbacks, unload semantics and rollback after partial load. Missing, malformed, ambiguous, version-incompatible or denied symbols return deterministic guest-visible errors; no false-success stubs.
+
+AnyPS5 may be studied as a public architectural/behavioral reference for relinking and import-audit techniques only. Its PS5-specific NID format is not a Windows identifier. Do not copy source, generated databases, proprietary material or binaries; record the exact upstream revision and license before considering reuse.
+
+Acceptance corpus: name and ordinal imports; duplicate symbol names in different DLLs; forwarded exports; API-set contracts; delay-load and dynamic lookup; missing/ambiguous exports; architecture/version mismatch; cyclic forwarders; malformed tables/overflow; unsafe search paths; app-private dependency isolation; module initialization/TLS/unload; reference-count and partial-load rollback; deterministic unsupported diagnostics.
 
 ### 8.5 Windows application installation and Microsoft 365 target
 
