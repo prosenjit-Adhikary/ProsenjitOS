@@ -320,6 +320,13 @@ int pros_device_register(struct pros_driver_device *device)
                                  PROS_DRIVER_HEALTH_DEVICE_REGISTER_FAILURE, PROS_DRIVER_EINVAL);
         return PROS_DRIVER_EINVAL;
     }
+    if (device->name && !driver_string_valid(device->name)) {
+        (void)pros_health_record(PROS_HEALTH_ERROR, PROS_HEALTH_DRIVER,
+                                 device->id,
+                                 PROS_DRIVER_HEALTH_DEVICE_REGISTER_FAILURE,
+                                 PROS_DRIVER_EINVAL);
+        return PROS_DRIVER_EINVAL;
+    }
     if (device->id != 0u && device_id_used(device->id)) {
         (void)pros_health_record(PROS_HEALTH_WARN, PROS_HEALTH_DRIVER, device->id,
                                  PROS_DRIVER_HEALTH_DEVICE_REGISTER_FAILURE, PROS_DRIVER_EBUSY);
@@ -342,13 +349,6 @@ int pros_device_register(struct pros_driver_device *device)
                 device->id = next_device_id;
                 if (next_device_id != UINT32_MAX)
                     ++next_device_id;
-            }
-            if (device->name && !driver_string_valid(device->name)) {
-                (void)pros_health_record(PROS_HEALTH_ERROR, PROS_HEALTH_DRIVER,
-                                         device->id,
-                                         PROS_DRIVER_HEALTH_DEVICE_REGISTER_FAILURE,
-                                         PROS_DRIVER_EINVAL);
-                return PROS_DRIVER_EINVAL;
             }
             if (device->name &&
                 !driver_string_copy(devices[i].name, device->name))
@@ -449,6 +449,8 @@ int pros_driver_register_pci_device(uint8_t bus, uint8_t slot, uint8_t function,
                                          PROS_HEALTH_NETWORK_DEVICE_DISCOVERED,
                                          ((uint64_t)vendor_id << 16) | device_id);
 
+    /* The registry owns its copy; release this temporary bridge descriptor slot. */
+    device->state = PROS_DEVICE_REMOVED;
     return PROS_DRIVER_OK;
 }
 
