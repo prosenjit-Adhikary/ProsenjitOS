@@ -12,7 +12,7 @@ Before starting a task:
 4. Search for existing implementations and in-progress PRs/issues before creating duplicate work.
 5. Identify dependencies, invariants, security boundaries, and the exact acceptance criteria.
 
-The three authoritative design/planning documents are `docs/MASTER-PLAN.md` (only roadmap and dependency order), `docs/ARCHITECTURE.md` (whole-OS topology and ownership), and `docs/TECHNICAL-SPECIFICATION.md` (normative subsystem contracts and acceptance tests). Read all three before any implementation. Do not create new subsystem plan/status/specification files or maintain competing roadmaps. Put durable requirements in the relevant one of these three files; put dated implementation evidence in `docs/DEBUG_LOG.md` and existing historical logs.
+The three authoritative design/planning documents are `docs/MASTER-PLAN.md` (only roadmap and dependency order), `docs/ARCHITECTURE.md` (whole-OS topology and ownership), and `docs/TECHNICAL-SPECIFICATION.md` (normative subsystem contracts and acceptance tests). Read all three before any implementation. Do not create new subsystem plan/status/specification files or maintain competing roadmaps. Put durable requirements in the relevant one of these three files; put dated implementation evidence in `docs/debug/daily/YYYY/MM/YYYY-MM-DD.md`; create a separate `docs/debug/incidents/INC-YYYYMMDD-NNN.md` only for significant tracked incidents. `docs/DEBUG_LOG.md` is the pre-cutover historical archive.
 
 ## 2. Architecture and scope
 
@@ -69,7 +69,9 @@ The three authoritative design/planning documents are `docs/MASTER-PLAN.md` (onl
 For each meaningful checkpoint:
 
 - Update the relevant section in exactly one of the three core documents with durable scope, design decisions, implementation status, acceptance criteria, and remaining gates. Do not recreate a standalone subsystem document.
-- Append a dated entry to `docs/DEBUG_LOG.md` describing files changed, rationale, tests actually run, exact-head evidence, failures, and next action.
+- Append a dated entry to `docs/debug/daily/YYYY/MM/YYYY-MM-DD.md` describing files changed, rationale, tests actually run, exact-head evidence, failures, and next action. Follow `docs/debug/README.md`; use UTC timestamps, distinguish facts from hypotheses, and never log secrets.
+- Create a separate incident record under `docs/debug/incidents/` only for significant unresolved defects, regressions, security concerns, or data-integrity risks. Keep incident records open until exact-head verification passes; do not create a new incident for every routine warning.
+- Treat `docs/DEBUG_LOG.md` as the pre-cutover historical archive; do not append new entries to it.
 - Clearly label work as **planned**, **implemented**, **built**, **tested**, **verified**, or **not tested**. These states are not interchangeable.
 - Record upstream dependencies and license decisions when third-party code is introduced.
 - Keep the log factual and chronological; do not erase unresolved failures or historical evidence.
@@ -104,7 +106,7 @@ Before declaring a task complete, confirm:
 - [ ] Implementation, callers, build integration, and tests are consistent.
 - [ ] Relevant tests ran successfully on the exact candidate head.
 - [ ] Diff and workflow logs were reviewed.
-- [ ] One of the three core documents is updated only if a durable requirement/architecture/plan changed; `docs/DEBUG_LOG.md` records dated implementation evidence.
+- [ ] One of the three core documents is updated only if a durable requirement/architecture/plan changed; the structured daily/incident logs record dated implementation evidence under `docs/debug/`.
 - [ ] Remaining limitations and separate release gates are clearly stated.
 - [ ] PR is merged only after all required gates pass; otherwise it remains open.
 
