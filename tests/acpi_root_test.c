@@ -123,6 +123,20 @@ int main(void)
     put64(memory.regions[0].bytes + 36u, 0x2000u);
     checksum(memory.regions[0].bytes, 44u, 9u);
 
+    /* ACPI revision 0 uses the 32-bit RSDT path. */
+    memory.regions[0].size = 40u;
+    init_sdt(memory.regions[0].bytes, "RSDT", 40u);
+    put32(memory.regions[0].bytes + 36u, 0x2000u);
+    checksum(memory.regions[0].bytes, 40u, 9u);
+    uint8_t rsdp1[20] = {0};
+    memcpy(rsdp1, "RSD PTR ", 8u);
+    memcpy(rsdp1 + 9u, "PROSEN", 6u);
+    put32(rsdp1 + 16u, 0x1000u);
+    checksum(rsdp1, sizeof(rsdp1), 8u);
+    CHECK(pros_acpi_find_madt(rsdp1, sizeof(rsdp1), read_phys,
+                              &memory, &result) == PROS_ACPI_ROOT_OK);
+    CHECK(result.used_xsdt == 0u && result.madt_phys == 0x2000u);
+
     /* The callback is the only route to physical memory; null arguments fail. */
     CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), 0,
                               &memory, &result) == PROS_ACPI_ROOT_EINVAL);
