@@ -40,6 +40,7 @@
 #include "acpi_boot.h"
 #include "acpi_root.h"
 #include "acpi_madt.h"
+#include "cpu_features.h"
 #include "../include/abi/syscall.h"
 #include "../include/abi/boot.h"
 
@@ -86,6 +87,7 @@ static uint8_t boot_acpi_rsdp[PROS_ACPI_MB2_MAX_RSDP_SIZE]
 static size_t boot_acpi_rsdp_size;
 static struct pros_acpi_root_result boot_acpi_topology;
 static struct pros_acpi_madt_info boot_acpi_madt;
+static struct pros_cpu_features boot_cpu_features;
 
 
 
@@ -590,6 +592,18 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     uint64_t physical_limit = 0u;
 
     serial_init();
+    if (pros_cpu_features_decode_leaf1_edx(leaf1_edx,
+                                           &boot_cpu_features) != 0) {
+        serial_write("ProsenjitOS: ERROR boot CPU feature snapshot failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: boot CPU features MSR/PAE/APIC = ");
+    serial_hex64(boot_cpu_features.has_msr);
+    serial_write("/");
+    serial_hex64(boot_cpu_features.has_pae);
+    serial_write("/");
+    serial_hex64(boot_cpu_features.has_apic);
+    serial_write("\n");
     if (pros_boot_v1_decode_maxphyaddr(max_extended_leaf, leaf8_eax,
                                        leaf1_edx, &physical_bits,
                                        &physical_limit) != 0) {

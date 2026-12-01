@@ -37,6 +37,24 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # CPU feature discovery is shared by native BIOS and Multiboot2 kernel boots.
+  # The host decoder test is executed by build.sh; runtime source/header changes
+  # must exercise both boot paths because the captured CPUID snapshot is shared.
+  case "$path" in
+    kernel/cpu_features.c|kernel/include/cpu_features.h)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
+    tests/cpu_features_test.c)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      ;;
+  esac
+
   # The ACPI MADT host test is executed by build.sh and is also an input
   # to the kernel's firmware-topology integration contract.
   case "$path" in
