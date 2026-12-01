@@ -2221,3 +2221,13 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Aligned the 4096-byte RSDP buffer to one page so the maximum accepted RSDP fits within one contiguous physical page; the accessor translates it only after paging initialization and rejects unmapped, unaligned, or out-of-window results.
 - Added a boot-time contract check and exact required CI log markers for both Multiboot2/ISO and native BIOS QEMU.
 - This is only the root-pointer handoff contract; ACPICA remains uncompiled and no OSL, AML, SCI, APIC, or power-management behavior is claimed.
+
+
+## 2026-12-01 — ACPI firmware table physical-range admission
+
+- Added a bounded Multiboot2 memory-map tag (type 6) validator for ACPI physical reads. It checks the complete info/tag bounds, mandatory end tag, unique map tag, version 0, entry-size/count limits, reserved entry fields, nonzero lengths, checked range ends, sorted/non-overlapping descriptors, and complete interval coverage.
+- Non-usable Multiboot2 memory types are treated as reserved; type 1 (available RAM), gaps, malformed maps, duplicate maps and overflow are rejected. This policy is deliberately fail-closed.
+- The ACPI identity reader now requires every RSDT/XSDT/MADT physical read to be fully covered by reserved/non-usable entries from the active boot map: the validated Boot Protocol v1 view for native boot or the Multiboot2 map for GRUB. The existing 1-GiB early identity-map bound remains in force.
+- Added host regression coverage for reserved intervals, available-memory overlap, partial/gapped coverage, overflow, zero length, unsupported map version, overlapping descriptors and missing map tags.
+- Updated the ACPICA integration and OSL readiness documents. This does not add high-memory mapping, ACPICA OSL, AML, SCI, LAPIC/IOAPIC, or power-management support.
+- Implementation branch: `fix/acpi-firmware-range-validation-20261201`, based on PR #695 head `5d28a4dd3fa230c957b30a095d90750da399b058`. Exact-head CI has not yet run; build, ISO QEMU and native BIOS QEMU validation remain pending.
