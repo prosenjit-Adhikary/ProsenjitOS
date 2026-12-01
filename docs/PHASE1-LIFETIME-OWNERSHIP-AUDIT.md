@@ -49,7 +49,7 @@ Required regressions:
 - Exercise wake -> retry -> detach, cancellation, failed receive, and process termination for exactly-once release.
 - Verify a channel cannot be reinitialized/reused while a stale waiter or reservation exists.
 
-### F2 — Driver and device registries retain caller-owned descriptor pointers (high)
+### F2 — Driver and device registries retain caller-owned descriptor pointers (medium / API ownership contract)
 
 Evidence:
 - `kernel/driver.c: pros_driver_register()` stores `drivers[i].driver = driver`; it does not copy the descriptor, ID array, ops table, dependency strings, or their backing storage.
@@ -57,8 +57,12 @@ Evidence:
 - `pros_driver_unregister()` checks whether a registered device is currently bound to that driver, but there is no visible reference count or active-callback pin.
 - `pros_device_unregister()` rejects a currently bound device, but there is no visible active-operation counter or registry lock around callback execution and unregister.
 
+Additional path verification:
+- The inspected current call sites do not show a production driver-bundle registration path: `kernel/driver_bundle.c` and `kernel/pci.c` do not call `pros_driver_register()` / `pros_device_register()` in this baseline.
+- The in-tree driver-manager self-test uses local driver/device descriptors and unregisters them before returning. This is bounded test usage, not evidence of a current production dangling pointer.
+
 Risk:
-The registry relies on undocumented external storage lifetime and serialized mutation. A driver descriptor, ops table, ID array, dependency string, device descriptor, or context can become stale while the manager still holds its address. Concurrent unregister/bind/remove is not protected by an explicit ownership protocol.
+The registry API relies on caller storage lifetime and serialized mutation without enforcing either. A future registered driver descriptor, ops table, ID array, dependency string, device descriptor, or context can become stale while the manager still holds its address. Concurrent unregister/bind/remove is not protected by an explicit ownership protocol. No current production UAF was established by the inspected registration call sites.
 
 Required contract:
 Choose and document one model:
@@ -73,7 +77,7 @@ Required regressions:
 - Verify descriptor/ID/ops/dependency storage cannot be invalidated before successful unregister.
 - Verify device/name/bus_data/driver_data ownership across removal and failed probe rollback.
 
-### F3 — Service callback/context lifetime is documented but not owned or releasable (high)
+### F3 — Service callback/context lifetime is documented but not owned or releasable (medium / API ownership contract)
 
 Evidence:
 - `kernel/service_manager.c: service_register()` copies the definition structure by value, then copies only service/dependency names. The callback pointers and `context` remain caller-owned.
@@ -81,8 +85,12 @@ Evidence:
 - There is no `service_unregister()` API in the current service-manager interface. `service_manager_init()` clears registrations once no service is active, but a stopped service remains registered until that reset.
 - The manager is explicitly single-owner and non-reentrant; concurrent operations and callback re-entry are unsupported.
 
+Additional path verification:
+- The inspected startup path does not register a non-test service. The service-manager self-test uses scoped callback contexts and resets the manager after the test registrations have been stopped.
+- Therefore this is a future service-registration/unload contract gap; the inspected current boot path does not establish a live dangling callback/context.
+
 Risk:
-The contract places indefinite lifetime responsibility on the caller, but offers no per-service unregister operation to release that ownership. A stopped service can later be restarted, so its callback/context must remain valid after stop.
+The API places indefinite lifetime responsibility on the caller, but offers no per-service unregister operation to release that ownership. Any future dynamically registered service must keep its callback code and context valid after stop because the stopped service remains registered and can be restarted. No current production callback UAF was established.
 
 Required contract:
 Add a defined unregister/release lifecycle (or an explicit permanent-static-lifetime rule for all registrations). Unregister must reject active services, active dependants, and callbacks in flight; only successful unregister releases the callback/context owner. Define who owns driver service context and how driver unload is ordered against service stop/unregister.
@@ -121,9 +129,9 @@ These are useful controls, but they do not close the independent ownership gaps 
 ## Next implementation order
 
 1. Define the common lifetime vocabulary: owner, borrower/reference, active operation, unregistering, final release.
-2. Close F1 first: IPC waiter/channel reference ownership and destruction gate.
-3. Close F2: driver/device descriptor ownership and in-flight callback pinning.
-4. Close F3: service unregister and callback/context ownership, then bind driver-service shutdown ordering.
+2. Define and test F1 before introducing dynamically allocated IPC channels; current boot channel storage is static.
+3. Define F2 before enabling non-test driver registration or unload; add descriptor ownership and in-flight callback pinning.
+4. Define F3 before registering unloadable services; add service unregister and callback/context ownership, then bind driver-service shutdown ordering.
 5. Keep F4 as an explicit SMP gate; do not claim SMP safety from local interrupt masking.
 6. Add focused regressions for each contract before implementation is marked complete.
 
