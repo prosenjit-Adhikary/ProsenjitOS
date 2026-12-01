@@ -45,14 +45,14 @@ start:
     ; Gather the firmware E820 memory map before entering protected mode.
     call collect_e820
     jc fatal
+    ; BIOS calls may alter segment registers; restore the flat real-mode
+    ; data segment before validating or reading the E820 handoff buffers.
+    xor ax, ax
+    mov ds, ax
     DEBUG_CHAR 'B'
     call validate_load_ranges
     jc fatal
 
-    ; BIOS calls may alter segment registers; restore the flat real-mode
-    ; data segment before reading the BDA and E820 handoff buffers.
-    xor ax, ax
-    mov ds, ax
     ; Locate a checksum-valid ACPI RSDP in the EBDA or BIOS search window.
     ; Publish it only when the E820 map proves the complete object reserved.
     call acpi_rsdp_scan
