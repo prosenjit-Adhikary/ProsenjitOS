@@ -12,6 +12,9 @@
 #define PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES 4096u
 #define PROSENJIT_BOOT_V1_MAX_MODULES       256u
 
+/* Only USABLE enters the PMM. RESERVED is the sole type eligible for
+ * loader-object/firmware-table ownership checks. BAD and UNAVAILABLE remain
+ * unavailable; unknown future types are also never treated as readable. */
 #define PROSENJIT_BOOT_MEMORY_USABLE       1u
 #define PROSENJIT_BOOT_MEMORY_RESERVED     2u
 #define PROSENJIT_BOOT_MEMORY_BAD          3u
@@ -105,7 +108,7 @@ int pros_boot_v1_parse_with_limit(const void *allocation, size_t available_bytes
                                   struct pros_boot_v1_view *out);
 
 /* True only when the complete non-empty physical interval is covered by
- * contiguous non-usable entries in a previously validated v1 memory map. */
+ * contiguous type-2 RESERVED entries in a previously validated v1 map. */
 int pros_boot_v1_mmap_range_reserved(
     const struct pros_boot_v1_mmap_entry *entries, uint32_t count,
     uint64_t base, uint64_t length);
