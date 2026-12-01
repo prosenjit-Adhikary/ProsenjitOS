@@ -41,6 +41,9 @@ run_case kernel-runtime kernel/heap.c \
 run_case acpi-madt-host-test tests/acpi_madt_test.c \
   kernel_build true iso_build true iso_boot true native_build false native_boot false
 
+run_case acpi-root-host-test tests/acpi_root_test.c \
+  kernel_build true iso_build true iso_boot true native_build false native_boot false
+
 run_case linker-layout kernel/linker.ld \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
 
