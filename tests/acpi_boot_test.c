@@ -51,6 +51,11 @@ int main(void)
                                          &output_size)==PROS_ACPI_MB2_OK);
     CHECK(output_size==36u && memcmp(output,rsdp2,36u)==0);
 
+    /* A missing mandatory Multiboot2 end tag is rejected. */
+    put32(info,56u);
+    CHECK(pros_acpi_rsdp_from_multiboot2(info,56u,output,sizeof(output),
+                                         &output_size)==PROS_ACPI_MB2_EFORMAT);
+
     /* Old RSDP tag remains supported for ACPI revision zero. */
     memset(info,0,sizeof(info)); put32(info,48u);
     put32(info+8u,14u); put32(info+12u,28u);
