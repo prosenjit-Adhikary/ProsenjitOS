@@ -315,7 +315,7 @@ static int paging_mmio_find_free_range(uint64_t rounded_span,
         uint64_t advance_to = candidate;
         for (uint32_t i = 0u; i < MMIO_MAPPING_RECORD_COUNT; ++i) {
             const struct paging_mmio_record *record = &mmio_records[i];
-            if (record->state != 1u)
+            if (record->state == 0u)
                 continue;
             uint64_t record_end = record->virtual_base + record->rounded_span;
             if (candidate < record_end && record->virtual_base < candidate_end &&
@@ -403,17 +403,38 @@ int paging_map_mmio_region(uint64_t physical_address, uint64_t length,
                 PROSENJIT_PAGE_CACHE_DISABLE,
             1);
         if (rc != 0) {
-            while (mapped != 0u) {
-                --mapped;
-                paging_unmap_page_unowned(virtual_base +
-                                           mapped * PROSENJIT_PAGE_SIZE);
+            int rollback_valid = 1;
+            for (uint64_t offset = 0u;
+                 offset < mapped * PROSENJIT_PAGE_SIZE;
+                 offset += PROSENJIT_PAGE_SIZE) {
+                uint64_t *leaf = 0;
+                if (paging_checked_leaf(virtual_base + offset, &leaf) != 0 ||
+                    !(*leaf & PROSENJIT_PAGE_PRESENT) ||
+                    (*leaf & PAGE_MASK) != aligned_physical + offset) {
+                    rollback_valid = 0;
+                    break;
+                }
             }
-            record->state = 0u;
-            record->virtual_base = 0u;
-            record->returned_virtual = 0u;
-            record->physical_base = 0u;
-            record->requested_length = 0u;
-            record->rounded_span = 0u;
+            if (rollback_valid) {
+                for (uint64_t offset = 0u;
+                     offset < mapped * PROSENJIT_PAGE_SIZE;
+                     offset += PROSENJIT_PAGE_SIZE) {
+                    uint64_t *leaf = 0;
+                    (void)paging_checked_leaf(virtual_base + offset, &leaf);
+                    *leaf = 0u;
+                    __asm__ volatile ("invlpg (%0)" : :
+                                      "r"(virtual_base + offset) : "memory");
+                }
+                record->state = 0u;
+                record->virtual_base = 0u;
+                record->returned_virtual = 0u;
+                record->physical_base = 0u;
+                record->requested_length = 0u;
+                record->rounded_span = 0u;
+            } else {
+                /* Keep the extent quarantined; never reuse a possibly live PTE. */
+                record->state = 2u;
+            }
             irq_guard_leave(irq_token);
             return rc;
         }
@@ -1665,12 +1686,12 @@ permission_tests_done:
     if (paging_physical_limit < 2u ||
         paging_map_mmio_region(paging_physical_limit - 1u, 2u,
                                &mmio_handle) == 0)
-        return -14;
+        return -17;
 
     /* The x86-64 PTE address field is independently capped at 52 bits. */
     if (paging_map_mmio_region(PAGE_MASK + PROSENJIT_PAGE_SIZE, 1u,
                                &mmio_handle) == 0)
-        return -15;
+        return -18;
 
     if (paging_map_page_unowned(0x0000800000000000ULL, physical,
                          PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) == 0)
