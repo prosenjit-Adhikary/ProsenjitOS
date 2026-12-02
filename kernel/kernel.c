@@ -67,6 +67,11 @@ volatile uint64_t pros_thread_start_debug_thread;
 volatile uint64_t pros_thread_start_debug_base;
 volatile uint64_t pros_thread_start_debug_size;
 volatile uint64_t pros_thread_start_debug_rsp;
+volatile uint64_t pros_sched_debug_thread;
+volatile uint64_t pros_sched_debug_base;
+volatile uint64_t pros_sched_debug_size;
+volatile uint64_t pros_sched_debug_entry;
+volatile uint64_t pros_sched_debug_context_rsp;
 
 static volatile uint64_t scheduler_test_init_progress;
 static volatile uint64_t scheduler_test_worker_progress;
@@ -638,6 +643,17 @@ void exception_dispatch(uint64_t *frame) {
         serial_hex64(pros_thread_start_debug_size);
         serial_write(" rsp=");
         serial_hex64(pros_thread_start_debug_rsp);
+        serial_write("\n");
+        serial_write("ProsenjitOS: scheduler selection diag thread=");
+        serial_hex64(pros_sched_debug_thread);
+        serial_write(" base=");
+        serial_hex64(pros_sched_debug_base);
+        serial_write(" size=");
+        serial_hex64(pros_sched_debug_size);
+        serial_write(" entry=");
+        serial_hex64(pros_sched_debug_entry);
+        serial_write(" context_rsp=");
+        serial_hex64(pros_sched_debug_context_rsp);
         serial_write("\n");
     }
     if (vector == 128) {
