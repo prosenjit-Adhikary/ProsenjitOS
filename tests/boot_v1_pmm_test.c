@@ -141,6 +141,11 @@ static int test_legacy_reserved_wins(void)
     CHECK(!physical_page_is_managed(GIB + 2ULL * 1024ULL * 1024ULL));
     CHECK(!physical_page_is_managed(GIB + 3ULL * 1024ULL * 1024ULL - PAGE));
     CHECK(physical_page_is_managed(GIB + 3ULL * 1024ULL * 1024ULL));
+
+    /* An overflowing usable interval must fail closed, not expose the tail. */
+    tag->entries[1].length = UINT64_MAX;
+    CHECK(physical_memory_init((uint64_t)(uintptr_t)legacy_mbi) != 0);
+    CHECK(!physical_page_is_managed(GIB));
     return 0;
 }
 
