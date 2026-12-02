@@ -20,6 +20,7 @@ int va_registry_heap_range_valid(uint64_t start, uint64_t length);
 int va_registry_stack_range_valid(uint64_t start, uint64_t length);
 int va_registry_mmio_range_valid(uint64_t start, uint64_t length);
 int va_registry_module_range_valid(uint64_t start, uint64_t length);
+int va_registry_firmware_range_valid(uint64_t start, uint64_t length);
 
 /* Boot-time structural/layout regression, including synthetic root conflicts. */
 int va_registry_selftest(void);
