@@ -250,6 +250,15 @@ for invariant in \
         exit 1
     }
 done
+
+grep -Fq 'channel->count != 0u && !channel->receive_reserved' "$IPC_C" || {
+    echo "IPC wait must permit a waiter behind an active receive reservation" >&2
+    exit 1
+}
+grep -Fq 'rc == PROSENJIT_IPC_EEMPTY || rc == PROSENJIT_IPC_EBUSY' "$SYSCALL_C" || {
+    echo "IPC syscall must wait/retry when another receiver owns the reservation" >&2
+    exit 1
+}
 grep -Fq 'ipc_channel_wake_one(' "$THREAD_C" || {
     echo "scheduler does not retry an early IPC wake after frame publication" >&2
     exit 1
