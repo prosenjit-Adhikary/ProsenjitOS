@@ -200,3 +200,85 @@ synchronization primitives, driver bind/unbind admission points, callback drain
 mechanism, and build/test integration points. Each must be linked to an existing
 implementation or a separately scoped prerequisite; no placeholder API should
 be introduced merely to satisfy this document.
+
+
+## Repository API audit (2026-12-02)
+
+This section records concrete source findings from the current #685 stack. It
+narrows the prerequisites above; it does not claim the missing facilities exist.
+
+### Memory allocation and virtual-address ownership
+
+- The physical allocator already exposes typed page allocation:
+  `physical_page_alloc()` and `physical_page_alloc_table()`, with matching
+  typed frees and bounded batch/mixed teardown helpers. The managed physical
+  range is currently capped at 1 GiB by `PROSENJIT_PHYS_LIMIT`.
+- PMM mutation is serialized on the supported single-CPU model by private
+  `pmm_irq_save()/pmm_irq_restore()` helpers. These are not a reusable kernel
+  lock API and explicitly are not SMP synchronization.
+- The kernel heap exposes `kmalloc()/kfree()`; its chain and growth paths use
+  private IRQ exclusion and are documented as uniprocessor-only. It is not a
+  module virtual-address allocator and does not provide executable-page
+  ownership or per-module section placement.
+- Existing high-half mappings include dedicated thread-stack and MMIO regions.
+  No general kernel virtual-address range allocator/reservation API was found
+  in the inspected headers and build source list. A module loader must not
+  choose arbitrary high-half addresses or collide with these fixed windows.
+
+### Page permissions and W^X
+
+- `paging_map_page()` accepts writable, user, and NX leaf flags; kernel mappings
+  can therefore be created non-executable with NX or executable without NX.
+- The production header does not expose a general mapping-permission transition
+  API. The only visible level-flag mutation helper is explicitly
+  `paging_test_modify_level_flags()`, intended for self-tests.
+- Therefore a safe module relocation pipeline still needs a production,
+  ownership-checked permission-finalization API that can transition pages from
+  writable/non-executable relocation state to final RX or R/NX state, reject
+  W+X, invalidate TLB entries, and verify effective permissions.
+- A module-specific rollback ledger must track both physical pages and every
+  reserved virtual range; current page unmap/free helpers validate expected
+  mappings but do not reserve/release a general module VA range.
+
+### Synchronization and callback drain
+
+- PMM and heap protect their own internal state with separate private
+  IRQ-save helpers. Thread/run-queue code also has a private IRQ-save helper.
+  There is no common public IRQ-save/restore or IRQ-safe lock abstraction in
+  the inspected public headers.
+- Thread source explicitly describes the stack-slot allocator as single-CPU
+  until scheduler/run-queue locking is implemented. Existing IRQ exclusion
+  preserves uniprocessor invariants but must not be advertised as SMP safety.
+- The driver registry uses a synchronous callback-depth guard to block certain
+  re-entrant unregister/reset operations. It is not an in-flight callback
+  reference count, asynchronous work drain, module pin, or cross-CPU barrier.
+- Bind executes `probe` and optional `probe_abort` synchronously; unbind checks
+  device-slot references and executes `remove` synchronously. These paths are
+  useful integration points, but callback code residency is still an external
+  requirement until module-owner references exist.
+- The current build script explicitly compiles a fixed list of kernel source
+  files and links a monolithic kernel image. A module subsystem will require
+  deliberate build/test integration rather than assuming modules are already
+  discovered or linked automatically.
+
+### Updated implementation blockers
+
+Before any runtime module-loader branch is started, the following must be
+implemented or explicitly scoped as prerequisites:
+
+1. A general kernel virtual-address reservation allocator for module sections,
+   with collision checks against existing fixed kernel windows.
+2. An ownership-checked production page-permission transition API with W^X
+   enforcement and TLB invalidation.
+3. A reusable synchronization contract appropriate to the supported CPU model.
+   If the first implementation remains single-CPU, state and test that limit;
+   do not label IRQ exclusion as SMP locking.
+4. A module/driver callback admission and drain protocol. The current callback
+   depth guard cannot stand in for callback references.
+5. A module memory rollback ledger covering VA reservations, physical pages,
+   page-table pages, relocations, dependencies, and initialization side effects.
+
+The existing typed PMM page allocator, kernel heap, checked page-table
+translation/unmap helpers, and synchronous driver bind/unbind paths should be
+reused where their documented contracts fit. Do not create duplicate page
+allocators, heap allocators, or device descriptor/reference mechanisms.
