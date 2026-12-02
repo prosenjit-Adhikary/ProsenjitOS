@@ -747,3 +747,49 @@ This closes an important design gap: owner-scoped mapping alone is not a
 complete VA ownership system. Mapping, unmapping, rollback, reservation
 release, and module lifecycle teardown all need one consistent ownership
 proof.
+
+
+## Cross-PR paging integration: firmware-RAM range reuse (2026-12-02)
+
+A separate open draft, PR #698 (`fix/paging: recycle released firmware RAM virtual mappings`),
+already changes `kernel/paging.c` to track up to 128 live firmware-RAM
+mappings and first-fit reuse released intervals. It also adds paging-change CI
+classification and a mapping-script regression case. Its base is PR #697's
+high-memory firmware mapping branch, not this lifecycle-contract branch.
+
+This work is useful and must not be reimplemented. However, it is a
+purpose-specific firmware-RAM mapping table, not the proposed generic kernel
+VA ownership registry:
+
+- It tracks exact returned VA plus original requested length and rounded span.
+- It rejects mismatched VA/length on firmware-RAM unmap and permits reuse after
+  a valid release.
+- It still calls the generic `paging_unmap_page()` internally and does not
+  pass an owner capability through the shared mapping/unmapping transaction.
+- Its own live-range table does not reserve or arbitrate heap, thread-stack,
+  MMIO, or future module-section intervals.
+- Its mapping table is not a substitute for module reservation generation,
+  section-level permissions, or unload/reference barriers.
+
+### Required integration order
+
+1. Preserve PR #698's firmware-RAM exact-handle/reuse behavior; do not replace
+   it with a second firmware-specific allocator.
+2. When the shared owner-scoped paging interface is implemented, migrate the
+   firmware-RAM path to a firmware-RAM owner capability (or a rigorously
+   equivalent private capability) and make rollback/unmap use that capability.
+3. Keep firmware-RAM, PCI MMIO, heap, thread-stack, and module reservations
+   distinct by owner and policy even if they share one reservation registry.
+4. Resolve the branch dependency explicitly: #698 is based on #697, while this
+   design PR is based on the driver descriptor branch. Reconcile the paging.c
+   changes before any implementation PR is opened; do not copy either branch's
+   implementation into the other without a three-way diff.
+5. Retain #698's CI classification so paging changes trigger the appropriate
+   kernel build and BIOS/ISO boot coverage.
+
+As checked during this audit, #698 is Draft/Open/Unmerged, based on
+`feat/acpi-high-memory-firmware-map`, with head
+`97591cb9efa1b346ca9d9d4918be71c96d849c4c`. Its three changed files are
+`kernel/paging.c`, `scripts/classify_ci_changes.sh`, and
+`scripts/test_ci_change_mapping.sh`. This is a cross-PR dependency note, not
+a claim that either branch has been merged or runtime-verified.
