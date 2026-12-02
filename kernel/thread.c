@@ -298,7 +298,8 @@ int thread_manager_init(void) {
 static int thread_initialize(struct pros_thread *thread,
                               struct pros_process *process,
                               uint32_t owner_kind,
-                              uint64_t tid, uint64_t entry) {
+                              uint64_t tid, uint64_t entry,
+                              const struct pros_interrupt_frame *user_frame) {
     if (!thread || tid == 0 || entry == 0 ||
         (owner_kind != PROS_THREAD_OWNER_PROCESS &&
          owner_kind != PROS_THREAD_OWNER_KERNEL) ||
@@ -356,6 +357,11 @@ static int thread_initialize(struct pros_thread *thread,
     thread->context.rsp = (uint64_t)(uintptr_t)stack;
     thread->context.rip = entry;
     thread->context.rflags = 0x202;
+    if (user_frame) {
+        thread->user_interrupt_frame_storage = *user_frame;
+        thread->interrupt_frame = &thread->user_interrupt_frame_storage;
+        thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    }
     thread->next = 0;
     thread->prev = 0;
     thread->registry_next = thread_registry;
@@ -366,12 +372,12 @@ static int thread_initialize(struct pros_thread *thread,
 int thread_init(struct pros_thread *thread, struct pros_process *process,
                 uint64_t tid, uint64_t entry) {
     return thread_initialize(thread, process, PROS_THREAD_OWNER_PROCESS,
-                             tid, entry);
+                             tid, entry, 0);
 }
 
 int thread_init_kernel(struct pros_thread *thread, uint64_t tid,
                        uint64_t entry) {
-    return thread_initialize(thread, 0, PROS_THREAD_OWNER_KERNEL, tid, entry);
+    return thread_initialize(thread, 0, PROS_THREAD_OWNER_KERNEL, tid, entry, 0);
 }
 
 /*
@@ -413,12 +419,7 @@ int thread_init_user(struct pros_thread *thread, struct pros_process *process,
     frame.user_ss = 0x23u;
 
     int rc = thread_initialize(thread, process, PROS_THREAD_OWNER_PROCESS,
-                               tid, entry);
-    if (rc == 0) {
-        thread->user_interrupt_frame_storage = frame;
-        thread->interrupt_frame = &thread->user_interrupt_frame_storage;
-        thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
-    }
+                               tid, entry, &frame);
     thread_irq_restore(irq_flags);
     return rc;
 }
