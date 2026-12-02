@@ -238,6 +238,35 @@ NATIVE_PFS_START_LBA=2048
 NATIVE_PFS_SECTORS=512
 objcopy -O binary "$BUILD/prosenjit.elf" "$BUILD/prosenjit.bin"
 KERNEL_BYTES="$(stat -c%s "$BUILD/prosenjit.bin")"
+KERNEL_START_HEX="$(nm -n "$BUILD/prosenjit.elf" | awk '$3 == "__kernel_start" { print $1; exit }')"
+KERNEL_END_HEX="$(nm -n "$BUILD/prosenjit.elf" | awk '$3 == "__kernel_end" { print $1; exit }')"
+KERNEL_BSS_START_HEX="$(nm -n "$BUILD/prosenjit.elf" | awk '$3 == "__kernel_bss_start" { print $1; exit }')"
+KERNEL_BSS_END_HEX="$(nm -n "$BUILD/prosenjit.elf" | awk '$3 == "__kernel_bss_end" { print $1; exit }')"
+KERNEL_BSS_AFTER_GUARD_HEX="$(nm -n "$BUILD/prosenjit.elf" | awk '$3 == "__kernel_bss_after_guard" { print $1; exit }')"
+# Keep the native BSS poison/canary fixture bounded by the linker-reserved kernel image.
+if [[ ! "$KERNEL_START_HEX" =~ ^[0-9A-Fa-f]+$ ||
+      ! "$KERNEL_END_HEX" =~ ^[0-9A-Fa-f]+$ ||
+      ! "$KERNEL_BSS_START_HEX" =~ ^[0-9A-Fa-f]+$ ||
+      ! "$KERNEL_BSS_END_HEX" =~ ^[0-9A-Fa-f]+$ ||
+      ! "$KERNEL_BSS_AFTER_GUARD_HEX" =~ ^[0-9A-Fa-f]+$ ]]; then
+    echo "Unable to resolve linked kernel/BSS bounds for native BIOS validation" >&2
+    exit 1
+fi
+KERNEL_START=$((16#$KERNEL_START_HEX))
+KERNEL_END=$((16#$KERNEL_END_HEX))
+KERNEL_BSS_START=$((16#$KERNEL_BSS_START_HEX))
+KERNEL_BSS_END=$((16#$KERNEL_BSS_END_HEX))
+KERNEL_BSS_AFTER_GUARD=$((16#$KERNEL_BSS_AFTER_GUARD_HEX))
+KERNEL_MEMORY_BYTES=$((KERNEL_END - KERNEL_START))
+if (( KERNEL_START != 0x100000 || KERNEL_END <= KERNEL_START ||
+      KERNEL_END > 0xFFFFFFFF || KERNEL_MEMORY_BYTES < KERNEL_BYTES ||
+      KERNEL_MEMORY_BYTES <= 0 || KERNEL_BSS_START <= KERNEL_START ||
+      KERNEL_BSS_END <= KERNEL_BSS_START ||
+      KERNEL_BSS_AFTER_GUARD != KERNEL_BSS_END ||
+      KERNEL_BSS_AFTER_GUARD >= KERNEL_END )); then
+    echo "Linked kernel memory extent is invalid for the native BIOS loader" >&2
+    exit 1
+fi
 
 # The Multiboot2 header is not guaranteed to be immediately followed by
 # _start: the linker must honor the input .text alignment. Resolve the
@@ -277,6 +306,9 @@ nasm -f bin -dSTAGE2_SECTORS="$NATIVE_STAGE2_SECTORS" \
     "$ROOT/boot/native_stage1.asm" -o "$BUILD/native_stage1.bin"
 nasm -f bin -l "$BUILD/native_stage2.lst" \
     -dKERNEL_LBA="$NATIVE_KERNEL_LBA" -dKERNEL_SECTORS="$NATIVE_KERNEL_SECTORS" \
+    -dKERNEL_MEMORY_BYTES="$KERNEL_MEMORY_BYTES" \
+    -dKERNEL_BSS_START="$KERNEL_BSS_START" \
+    -dKERNEL_BSS_END="$KERNEL_BSS_END" \
     -dKERNEL_ENTRY_OFFSET="$NATIVE_KERNEL_ENTRY_OFFSET" \
     "$ROOT/boot/native_stage2.asm" -o "$BUILD/native_stage2.bin"
 

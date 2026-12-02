@@ -1,7 +1,7 @@
 #include "usb_dma.h"
 #include "memory.h"
 
-#define USB_DMA_PHYS_LIMIT PROSENJIT_PHYS_LIMIT
+#define USB_DMA_PHYS_LIMIT (1ULL << 30)
 #define USB_DMA_MAX_ALLOCS 64u
 
 struct usb_dma_record {
@@ -86,7 +86,8 @@ int pros_usb_dma_alloc(uint64_t size, uint64_t alignment,
         return PROS_USB_DMA_ENOMEM;
     }
 
-    physical = physical_page_alloc_contiguous(page_count, alignment_pages);
+    physical = physical_page_alloc_contiguous_below(page_count, alignment_pages,
+                                                    USB_DMA_PHYS_LIMIT);
     if (physical == 0u) {
         usb_dma_unlock();
         return PROS_USB_DMA_ENOMEM;
@@ -99,7 +100,7 @@ int pros_usb_dma_alloc(uint64_t size, uint64_t alignment,
         return PROS_USB_DMA_ESTATE;
     }
 
-    /* The kernel keeps the allocator-managed first GiB identity mapped. */
+    /* DMA remains restricted to the legacy low 1-GiB bus-address window. */
     usb_dma_zero((void *)(uintptr_t)physical, allocation_size);
     id = usb_dma_next_id;
     if (id == 0u) {
