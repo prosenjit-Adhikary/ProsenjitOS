@@ -49,8 +49,8 @@ thread_start_trampoline:
     mov [rel pros_thread_start_debug_base], rax
     mov rdx, [r12 + 336]
     mov [rel pros_thread_start_debug_size], rdx
-    mov rsp, rax
-    add rsp, rdx
+    mov rsp, [r12 + 328]
+    add rsp, [r12 + 336]
     mov [rel pros_thread_start_debug_rsp], rsp
     and rsp, -16
     call thread_bootstrap
