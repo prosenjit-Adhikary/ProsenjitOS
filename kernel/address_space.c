@@ -543,15 +543,21 @@ int address_space_selftest(void) {
     }
 
     uint64_t executable_physical = physical_page_alloc_user();
-    if (!executable_physical ||
-        address_space_map_user_page_owned(&space,
+    if (!executable_physical) {
+        address_space_destroy(&space);
+        return -4;
+    }
+    if (address_space_map_user_page_owned(&space,
                                           PROSENJIT_USER_CODE_VA,
-                                          executable_physical, 0) != 0 ||
-        address_space_validate_user_entry(&space,
+                                          executable_physical, 0) != 0) {
+        physical_page_free(executable_physical);
+        address_space_destroy(&space);
+        return -4;
+    }
+    if (address_space_validate_user_entry(&space,
                                           PROSENJIT_USER_CODE_VA) != 0 ||
         address_space_validate_user_stack(&space,
                                           PROSENJIT_USER_CODE_VA + 0x1000u) == 0) {
-        if (executable_physical) physical_page_free(executable_physical);
         address_space_destroy(&space);
         return -4;
     }
