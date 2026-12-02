@@ -370,7 +370,7 @@ grep -Fq 'enter_user_mode_frame(&init_thread.user_interrupt_frame_storage)' "$KE
     echo "runtime CPL3 entry does not consume the constructed stable frame" >&2
     exit 1
 }
-user_entry_block="$(sed -n '/^enter_user_mode_frame:/,/^enter_user_mode:/p' "$ENTRY_ASM")"
+user_entry_block="$(sed -n '/^enter_user_mode_frame:/,/^user_mode_exit_trampoline:/p' "$ENTRY_ASM")"
 [[ -n "$user_entry_block" ]] || {
     echo "CPL3 constructed-frame entry stub is missing" >&2
     exit 1
