@@ -619,3 +619,71 @@ root slots. It must not accidentally select the future module arena.
 No runtime source was changed in this audit. The shared registry remains a
 prerequisite; implementing it without the test-only admission path and complete
 fixed-window registration would leave known bypasses.
+
+
+## Concrete fixed-window ownership contract (2026-12-02)
+
+The fixed-window sizes were checked against the exact target-base headers and
+mapping producers. They are recorded here so a future registry implementation
+does not reserve a guessed or partial interval.
+
+| Owner | Exact half-open VA interval | Size / internal policy |
+|---|---|---|
+| Kernel heap | `[0xFFFF800000100000, 0xFFFF800001100000)` | 16 MiB; heap frontier grows monotonically inside this complete bounded window |
+| Thread-stack arena | `[0xFFFF800800000000, 0xFFFF800800180000)` | 64 slots × 6 pages × 4 KiB = 1.5 MiB; each slot has one unmapped guard page, four mapped stack pages, and one unmapped guard page |
+| PCI MMIO | `[0xFFFFC00000000000, 0xFFFFD00000000000)` | 1 TiB virtual window; monotonic cursor; current unmap does not return address space to the allocator |
+
+The thread-stack interval is computed from the current constants
+`PROS_THREAD_STACK_SLOT_COUNT = 64`,
+`PROS_THREAD_STACK_SLOT_PAGES = 6`, and
+`PROSENJIT_PAGE_SIZE = 4096`. Do not register only the four mapped pages:
+both guard pages in every slot are owned reservations.
+
+### Required ownership API split
+
+The current public `paging_map_page(va, pa, flags)` has no owner argument and
+accepts any canonical VA. The future change must not merely add a range table
+while leaving that unrestricted production entry point available.
+
+The implementation should expose two distinct paths:
+
+1. **Owner-scoped production path** — the caller supplies an opaque,
+   non-forgeable reservation handle; the paging layer validates that the full
+   mapped page interval is covered by that live handle and that the requested
+   mapping permissions are allowed for its owner. Heap, thread-stack, MMIO,
+   and module-section owners receive separate handles.
+2. **Privileged boot/self-test path** — narrowly scoped to early boot and
+   test-only fixtures. It must not be exported as a capability available to
+   production drivers or future modules. Existing deliberate alias/corruption
+   tests must continue to be possible without weakening production admission.
+
+Reservation lifetime and PTE lifetime are separate: unmapping a leaf does not
+release its VA reservation. Heap and thread owners retain their existing
+suballocators; the registry owns only each complete outer window. MMIO retains
+its monotonic no-reuse policy. Module-section handles may be released only
+after all section mappings are removed and the module lifecycle has reached a
+state where no code or data reference can still use them.
+
+### Initialization and build integration gate
+
+- Initialize the allocation-free registry after `paging_selftest()` has
+  returned successfully and before `heap_init()` can trigger its first map.
+- At initialization, verify all three fixed intervals are canonical,
+  page-aligned, mutually non-overlapping, and compatible with the live root;
+  fail closed on any unexpected pre-existing mapping or root ownership.
+- The earlier usercopy/paging boot fixtures remain on the privileged
+  pre-registry path. Any test that maps after registry initialization must
+  obtain a scoped test reservation; the dynamic root-alias test must not select
+  a registry-owned PML4 slot.
+- Keep registry storage static and allocation-free so it does not depend on
+  the heap it is protecting.
+- The build is an explicit object list in `scripts/build.sh`; a new registry
+  translation unit must be added to both compilation and final link lists,
+  and its self-tests must be wired into the boot/test sequence. Merely adding
+  a header or source file does not integrate it.
+
+This is a design contract, not an implementation claim. The current tree still
+has no owner-token mapping API, no shared reservation registry, and no runtime
+module VA allocator. The implementation must be tested with collision,
+forged/stale-token, partial-coverage, guard-page, rollback, and injected
+mapping-failure cases before any module loader can depend on it.
