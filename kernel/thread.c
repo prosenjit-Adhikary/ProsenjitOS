@@ -8,11 +8,6 @@
 static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
 static struct pros_thread *current_thread;
-extern volatile uint64_t pros_sched_debug_thread;
-extern volatile uint64_t pros_sched_debug_base;
-extern volatile uint64_t pros_sched_debug_size;
-extern volatile uint64_t pros_sched_debug_entry;
-extern volatile uint64_t pros_sched_debug_context_rsp;
 static struct pros_thread *thread_registry;
 
 /* Preserve the caller's IF state across single-CPU scheduler transactions. */
@@ -930,15 +925,6 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
 
     current_thread = next;
     current_thread->state = PROS_THREAD_RUNNING;
-
-    /* Temporary diagnostics for the first real kernel-thread handoff. */
-    pros_sched_debug_thread = (uint64_t)(uintptr_t)next;
-    pros_sched_debug_base = (uint64_t)(uintptr_t)next->kernel_stack_base;
-    pros_sched_debug_size = next->kernel_stack_size;
-    pros_sched_debug_context_rsp = next->context.rsp;
-    pros_sched_debug_entry = next->interrupt_frame
-        ? next->interrupt_frame->rip
-        : (uint64_t)(uintptr_t)thread_start_trampoline;
 
     if (next->interrupt_frame)
         return next->interrupt_frame;
