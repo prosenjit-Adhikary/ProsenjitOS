@@ -186,26 +186,42 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
         process_has_children(process))
         return -1;
 
+    uint64_t irq_flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) :: "memory");
+
+    /*
+     * Validate waiter registrations before changing CR3/current_process.
+     * Keep IF clear through the later termination commit so the checked
+     * waiter set cannot change on this single-CPU kernel.
+     */
+    if (thread_process_termination_preflight(process) != 0) {
+        if (irq_flags & (1ULL << 9))
+            __asm__ volatile ("sti" ::: "memory");
+        return -1;
+    }
+
     if (current_process == process) {
-        /*
-         * Return to the kernel address space before terminating the current
-         * process. A failed CR3 transition leaves both process and thread
-         * state untouched, so the exit remains retryable.
-         */
-        if (paging_switch_kernel() != 0)
+        if (paging_switch_kernel() != 0) {
+            if (irq_flags & (1ULL << 9))
+                __asm__ volatile ("sti" ::: "memory");
             return -1;
+        }
         current_process = 0;
     }
 
-    if (thread_terminate_process(process) != 0)
+    if (thread_terminate_process(process) != 0) {
+        if (irq_flags & (1ULL << 9))
+            __asm__ volatile ("sti" ::: "memory");
         return -1;
+    }
 
-    /* Publish the exit result only after the irreversible thread transition
-     * has succeeded, keeping failed exits observationally non-destructive. */
     process->exit_code = exit_code;
     process->quarantined = 0u;
     process->quarantine_previous_state = 0u;
     process->state = PROS_PROCESS_ZOMBIE;
+
+    if (irq_flags & (1ULL << 9))
+        __asm__ volatile ("sti" ::: "memory");
     return 0;
 }
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) {
