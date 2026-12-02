@@ -241,7 +241,7 @@ static int heap_grow(uint64_t required_end) {
             failure = 1;
             break;
         }
-        if (paging_map_page(mapped_end, physical,
+        if (paging_map_heap_page(mapped_end, physical,
                             PROSENJIT_PAGE_WRITABLE |
                             PROSENJIT_PAGE_NX) != 0) {
             /*
@@ -250,8 +250,8 @@ static int heap_grow(uint64_t required_end) {
              * free API. If ownership validation fails, poison the heap so no
              * later allocation can reuse a potentially leaked page.
              */
-            if (paging_unmap_pages_expected_and_free(
-                    0, 0, 0u, &physical, 1u) != 0) {
+            if (paging_heap_free_unmapped_pages(mapped_end,
+                                                    &physical, 1u) != 0) {
                 heap_growth_poisoned = 1u;
                 irq_guard_leave(irq_token);
                 return -2;
@@ -292,7 +292,7 @@ static int heap_grow(uint64_t required_end) {
          * rejects, it restores the saved PTEs before returning.
          */
         if (heap_growth_rollback_should_fail() ||
-            paging_unmap_pages_expected_and_free(
+            paging_heap_unmap_pages_expected_and_free(
                 virtual_pages, physical_pages, count,
                 physical_pages, count) != 0) {
             heap_growth_poisoned = 1u;
@@ -868,7 +868,7 @@ int heap_selftest(void) {
         return -23;
 
     const uint64_t retained_va = saved_end;
-    if (paging_unmap_pages_expected_and_free(
+    if (paging_heap_unmap_pages_expected_and_free(
             &retained_va, &retained_physical, 1u,
             &retained_physical, 1u) != 0 ||
         physical_page_is_allocated(retained_physical))
