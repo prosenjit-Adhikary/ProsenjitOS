@@ -306,8 +306,6 @@ int process_spawn_abort(struct pros_process *child,
             child->quarantine_previous_state =
                 (uint8_t)(child->state + 1u);
             child->state = PROS_PROCESS_BLOCKED;
-            if (thread->state != PROS_THREAD_DEAD)
-                thread->state = PROS_THREAD_BLOCKED;
             process_irq_restore(irq_flags);
             return -3;
         }
