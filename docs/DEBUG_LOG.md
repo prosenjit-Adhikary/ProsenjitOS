@@ -2184,3 +2184,14 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - QEMU was terminated by the workflow's configured timeout after the expected kernel regression markers had completed; the native BIOS boot-test step and overall workflow job concluded **success**. This is a bounded boot/regression test, not a claim that the OS ran indefinitely.
 - Conditional tests excluded by the changed-path policy remain skipped, not passed. The passing native BIOS test specifically covers the v1 handoff and persistent ProsenjitFS mount path described above.
 - This supersedes earlier entries that said no native BIOS v1 producer or v1 QEMU handoff test existed. Those entries describe earlier branch states only.
+
+
+## 2026-12-01 — USB runtime completion source reconciliation
+
+- Re-audited current `main` USB/xHCI/MSC/PCI/thread sources, kernel boot path, USB hotplug gates, filesystem roadmap, build source list, and TinyUSB host HCD/task contracts.
+- Corrected the USB status: current boot path performs a single-device USB 2.x xHCI bootstrap, descriptor/MSC endpoint setup, BOT/SCSI INQUIRY + READ CAPACITY, block registry publication, and invokes a USB FAT32 persistence test. This must not be mislabeled as a mere controller probe.
+- Confirmed MSI/MSI-X capability discovery is present in `pci.c` but read-only; interrupt routing, APIC/IOAPIC, vector/EOI path, and MSI/MSI-X programming are not present as a complete delivery system.
+- Confirmed xHCI deferred port-event polling/pending notification and kernel thread/block/wake foundations exist, but no persistent USB worker consumes events; runtime detach/reconnect and DMA quiescence remain incomplete.
+- Confirmed TinyUSB host classes require a ProsenjitOS HCD adapter and task/OSAL integration. Native MSC remains authoritative; do not import duplicate TinyUSB MSC or MCU controller drivers.
+- Updated `docs/USB-HOTPLUG-RUNTIME-GATES.md` and corrected the USB status paragraph in `docs/ROADMAP.md`. No kernel code changed and no build, QEMU, or physical hardware test is claimed by this documentation-only audit.
+- Next implementation gate: complete interrupt delivery and verify it independently before enabling xHCI interrupts; then worker/event delivery, runtime connect, safe disconnect/DMA quiescence, reconnect, and finally selective TinyUSB HID/CDC/Hub support.
