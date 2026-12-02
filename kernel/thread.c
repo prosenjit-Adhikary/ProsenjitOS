@@ -740,6 +740,8 @@ static int thread_interrupt_frame_valid(
     if (frame_kind == PROS_INTERRUPT_FRAME_USER)
         return frame->cs == 0x1Bu &&
                frame->user_ss == 0x23u &&
+               frame->rip != 0u &&
+               frame->rip < 0x0000800000000000ULL &&
                frame->user_rsp != 0u &&
                frame->user_rsp < 0x0000800000000000ULL &&
                (frame->rflags & 0x2u) != 0u &&
