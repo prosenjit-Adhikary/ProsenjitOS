@@ -500,7 +500,13 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
      * A queued message takes precedence over waiter capacity: callers must
      * retry receive instead of blocking after a sender has already won.
      */
-    if (channel->count != 0) {
+    /*
+     * A queued message normally means the caller must retry receive.
+     * While another receiver owns the head reservation, however, that
+     * message is temporarily unavailable; let this receiver wait so cancel
+     * can wake it and commit can leave it asleep until a later send.
+     */
+    if (channel->count != 0u && !channel->receive_reserved) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EALREADY;
     }
