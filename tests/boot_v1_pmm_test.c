@@ -214,6 +214,7 @@ int main(void)
     CHECK(physical_page_free_contiguous(run, 4u) == 0);
     CHECK(physical_memory_free_pages() == 4u);
 
-    puts("Boot Protocol v1 PMM reservation tests passed.");
+    CHECK(test_legacy_reserved_wins() == 0);
+    puts("Boot Protocol v1/Multiboot2 64-GiB PMM reservation tests passed.");
     return 0;
 }
