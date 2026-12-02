@@ -2,7 +2,6 @@ BITS 32
 
 section .text
 global _start
-global enter_user_mode
 global enter_user_mode_frame
 global user_mode_exit_trampoline
 global cpu_load_tss
@@ -149,27 +148,6 @@ enter_user_mode_frame:
     pop r13
     pop r14
     pop r15
-    iretq
-
-enter_user_mode:
-    ; RDI=entry, RSI=stack_top, RDX=initial capability handle.
-    ; Load CPL3-compatible data segments before IRET so the first user
-    ; memory access does not inherit the CPL0 data-segment cache.
-    mov ax, gdt64.user_data + 3
-    mov ds, ax
-    mov es, ax
-    mov rax, rdi
-    mov r8, rdx
-    mov rdx, rsi
-    push qword 0x23
-    push rdx
-    pushfq
-    ; User-mode timer preemption is not yet scheduler-safe. Keep IF clear
-    ; until user interrupt-frame/address-space switching is implemented.
-    and qword [rsp], ~0x200
-    push qword 0x1B
-    push rax
-    mov rdi, r8
     iretq
 
 user_mode_exit_trampoline:
