@@ -124,7 +124,7 @@ This contract does not implement a Windows PE/.exe runtime, MSI installation, dy
 
 ## CPL3 initial-frame hardening — 2026-12-02
 
-- The initial CPL3 frame now sets `RFLAGS=0x202`: reserved bit 1 plus IF enabled. Leaving IF enabled (RFLAGS=0x202) across IRET would prevent maskable hardware interrupts from being serviced by the first user thread; ring-3 code cannot execute `STI` with IOPL=0 to repair that state.
+- The initial CPL3 frame now sets `RFLAGS=0x202`: reserved bit 1 plus IF enabled. Leaving IF clear across IRET would prevent maskable hardware interrupts from being serviced by the first user thread; ring-3 code cannot execute `STI` with IOPL=0 to repair that state.
 - The frame constructor now rejects writable executable entry pages (W^X) and delegates stack validation to `address_space_validate_user_stack()` so effective user/write/NX permissions and 16-byte alignment are checked consistently.
 - The boot regression asserts the exact initial RFLAGS value. Exact-head build and QEMU verification remain pending.
 
