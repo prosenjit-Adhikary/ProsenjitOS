@@ -111,11 +111,12 @@ static void reserve_range(uint64_t base, uint64_t length) {
     }
 }
 
-static void mark_available(uint64_t base, uint64_t length) {
-    if (length == 0 || base >= PROSENJIT_PHYS_LIMIT) return;
+static int mark_available(uint64_t base, uint64_t length) {
+    if (length == 0u || base >= PROSENJIT_PHYS_LIMIT) return 0;
 
     uint64_t end = base + length;
-    if (end < base || end > PROSENJIT_PHYS_LIMIT) end = PROSENJIT_PHYS_LIMIT;
+    if (end < base) return -1;
+    if (end > PROSENJIT_PHYS_LIMIT) end = PROSENJIT_PHYS_LIMIT;
 
     uint64_t first = (base + PROSENJIT_PAGE_SIZE - 1ULL) / PROSENJIT_PAGE_SIZE;
     uint64_t last = end / PROSENJIT_PAGE_SIZE;
@@ -128,6 +129,7 @@ static void mark_available(uint64_t base, uint64_t length) {
             ++free_pages;
         }
     }
+    return 0;
 }
 
 int physical_memory_init(uint64_t multiboot_info_address) {
@@ -171,8 +173,9 @@ int physical_memory_init(uint64_t multiboot_info_address) {
                  p += mmap->entry_size) {
                 const struct multiboot_mmap_entry *entry =
                     (const struct multiboot_mmap_entry *)(uintptr_t)p;
-                if (entry->type == MULTIBOOT2_MEMORY_AVAILABLE)
-                    mark_available(entry->base_addr, entry->length);
+                if (entry->type == MULTIBOOT2_MEMORY_AVAILABLE &&
+                    mark_available(entry->base_addr, entry->length) != 0)
+                    return -5;
             }
         }
 
@@ -251,8 +254,9 @@ int physical_memory_init_from_boot_v1(const struct pros_boot_v1_view *view,
     /* Only explicitly usable records enter the allocator. Every other type,
      * unknown type, and every gap remains unavailable by construction. */
     for (uint32_t i = 0u; i < view->header->mmap_count; ++i) {
-        if (view->mmap[i].type == PROSENJIT_BOOT_MEMORY_USABLE)
-            mark_available(view->mmap[i].base, view->mmap[i].length);
+        if (view->mmap[i].type == PROSENJIT_BOOT_MEMORY_USABLE &&
+            mark_available(view->mmap[i].base, view->mmap[i].length) != 0)
+            return -4;
     }
 
     reserve_range(0u, 0x100000u);
