@@ -742,7 +742,23 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         prev->interrupt_frame = thread_capture_interrupt_frame(
             prev, current_frame, frame_kind);
         if (!prev->interrupt_frame) {
-            prev->state = PROS_THREAD_DEAD;
+            int waiter_cleanup_ok = 1;
+            if (prev->wait_channel &&
+                ipc_channel_cancel_waiter(
+                    (struct pros_ipc_channel *)prev->wait_channel,
+                    prev) != PROSENJIT_IPC_OK)
+                waiter_cleanup_ok = 0;
+            /*
+             * Keep the same fail-closed waiter lifetime rule as the invalid
+             * frame path above. A future capture failure must not orphan a
+             * channel queue entry or make its blocked thread reapable.
+             */
+            if (waiter_cleanup_ok) {
+                prev->blocked_syscall = 0;
+                prev->interrupt_frame = 0;
+                prev->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+                prev->state = PROS_THREAD_DEAD;
+            }
             current_thread = 0;
             (void)thread_activate_bootstrap_stack();
             for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
