@@ -57,6 +57,9 @@ struct pros_pci_interrupt_caps {
 
 struct pros_pci_mmio_bar {
     uint64_t physical_address;
+    /* Convenience view for controller drivers; mapping is teardown authority. */
+    uint64_t virtual_address;
+    uint64_t size;
     struct paging_mmio_handle mapping;
 };
 
