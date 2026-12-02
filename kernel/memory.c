@@ -6,6 +6,7 @@
 #define MULTIBOOT2_MEMORY_AVAILABLE 1u
 
 #define MAX_PAGES (PROSENJIT_PHYS_LIMIT / PROSENJIT_PAGE_SIZE)
+#define BOOTSTRAP_PHYS_LIMIT (1ULL << 30)
 #define BITMAP_WORDS ((MAX_PAGES + 63ULL) / 64ULL)
 
 struct multiboot_tag {
@@ -38,6 +39,9 @@ static uint64_t user_bitmap[BITMAP_WORDS];
 static uint64_t total_pages;
 static uint64_t free_pages;
 static uint64_t failed_allocations;
+/* High pages are tracked at boot but stay unavailable until the RAM direct map is live. */
+static uint64_t allocation_limit = BOOTSTRAP_PHYS_LIMIT;
+static uint64_t allocation_hint_page;
 
 static inline void bitmap_set(uint64_t page) {
     page_bitmap[page >> 6] |= 1ULL << (page & 63ULL);
@@ -107,11 +111,12 @@ static void reserve_range(uint64_t base, uint64_t length) {
     }
 }
 
-static void mark_available(uint64_t base, uint64_t length) {
-    if (length == 0 || base >= PROSENJIT_PHYS_LIMIT) return;
+static int mark_available(uint64_t base, uint64_t length) {
+    if (length == 0u || base >= PROSENJIT_PHYS_LIMIT) return 0;
 
     uint64_t end = base + length;
-    if (end < base || end > PROSENJIT_PHYS_LIMIT) end = PROSENJIT_PHYS_LIMIT;
+    if (end < base) return -1;
+    if (end > PROSENJIT_PHYS_LIMIT) end = PROSENJIT_PHYS_LIMIT;
 
     uint64_t first = (base + PROSENJIT_PAGE_SIZE - 1ULL) / PROSENJIT_PAGE_SIZE;
     uint64_t last = end / PROSENJIT_PAGE_SIZE;
@@ -124,6 +129,7 @@ static void mark_available(uint64_t base, uint64_t length) {
             ++free_pages;
         }
     }
+    return 0;
 }
 
 int physical_memory_init(uint64_t multiboot_info_address) {
@@ -135,6 +141,8 @@ int physical_memory_init(uint64_t multiboot_info_address) {
     total_pages = 0;
     free_pages = 0;
     failed_allocations = 0;
+    allocation_limit = BOOTSTRAP_PHYS_LIMIT;
+    allocation_hint_page = 0u;
 
     if (multiboot_info_address == 0) return -1;
 
@@ -165,8 +173,9 @@ int physical_memory_init(uint64_t multiboot_info_address) {
                  p += mmap->entry_size) {
                 const struct multiboot_mmap_entry *entry =
                     (const struct multiboot_mmap_entry *)(uintptr_t)p;
-                if (entry->type == MULTIBOOT2_MEMORY_AVAILABLE)
-                    mark_available(entry->base_addr, entry->length);
+                if (entry->type == MULTIBOOT2_MEMORY_AVAILABLE &&
+                    mark_available(entry->base_addr, entry->length) != 0)
+                    return -5;
             }
         }
 
@@ -239,12 +248,15 @@ int physical_memory_init_from_boot_v1(const struct pros_boot_v1_view *view,
     total_pages = 0u;
     free_pages = 0u;
     failed_allocations = 0u;
+    allocation_limit = BOOTSTRAP_PHYS_LIMIT;
+    allocation_hint_page = 0u;
 
     /* Only explicitly usable records enter the allocator. Every other type,
      * unknown type, and every gap remains unavailable by construction. */
     for (uint32_t i = 0u; i < view->header->mmap_count; ++i) {
-        if (view->mmap[i].type == PROSENJIT_BOOT_MEMORY_USABLE)
-            mark_available(view->mmap[i].base, view->mmap[i].length);
+        if (view->mmap[i].type == PROSENJIT_BOOT_MEMORY_USABLE &&
+            mark_available(view->mmap[i].base, view->mmap[i].length) != 0)
+            return -4;
     }
 
     reserve_range(0u, 0x100000u);
@@ -267,30 +279,51 @@ int physical_memory_init_from_boot_v1(const struct pros_boot_v1_view *view,
     return free_pages != 0u ? 0 : -5;
 }
 
-uint64_t physical_page_alloc(void) {
-    for (uint64_t word = 0; word < BITMAP_WORDS; ++word) {
-        uint64_t bits = page_bitmap[word];
-        if (bits != 0) {
-            uint64_t bit = bitmap_ctz64(bits);
-            uint64_t page = (word << 6) + bit;
-            if (page >= MAX_PAGES) {
-                ++failed_allocations;
-                return 0;
-            }
+/* Call only after paging has installed and verified the complete RAM direct map. */
+int physical_memory_enable_high_allocations(void) {
+    if (allocation_limit != BOOTSTRAP_PHYS_LIMIT)
+        return -1;
+    allocation_limit = PROSENJIT_PHYS_LIMIT;
+    allocation_hint_page = 0u;
+    return 0;
+}
 
+uint64_t physical_page_alloc(void) {
+    uint64_t page_limit = allocation_limit / PROSENJIT_PAGE_SIZE;
+    uint64_t word_count = (page_limit + 63ULL) / 64ULL;
+    uint64_t start_word = allocation_hint_page >> 6;
+    uint64_t start_bit = allocation_hint_page & 63ULL;
+
+    /* Search from the hint to the end, then wrap once to the beginning. */
+    for (uint64_t pass = 0u; pass < 2u; ++pass) {
+        uint64_t first = pass == 0u ? start_word : 0u;
+        uint64_t last = pass == 0u ? word_count : start_word + 1u;
+        for (uint64_t word = first; word < last; ++word) {
+            uint64_t bits = page_bitmap[word];
+            if (pass == 0u && word == start_word && start_bit != 0u)
+                bits &= (~0ULL << start_bit);
+            if (pass == 1u && word == start_word) {
+                if (start_bit == 0u) bits = 0u;
+                else bits &= ((1ULL << start_bit) - 1ULL);
+            }
+            if (bits == 0u) continue;
+            uint64_t page = (word << 6) + bitmap_ctz64(bits);
+            if (page >= page_limit || page >= MAX_PAGES) continue;
             bitmap_clear(page);
             --free_pages;
+            allocation_hint_page = page + 1u;
+            if (allocation_hint_page >= page_limit) allocation_hint_page = 0u;
             return page * PROSENJIT_PAGE_SIZE;
         }
     }
     ++failed_allocations;
-    return 0;
+    return 0u;
 }
 
 uint64_t physical_page_alloc_contiguous(uint64_t page_count,
                                         uint64_t alignment_pages) {
-    if (page_count == 0u || page_count > MAX_PAGES ||
-        alignment_pages == 0u || alignment_pages > MAX_PAGES ||
+    if (page_count == 0u || page_count > allocation_limit / PROSENJIT_PAGE_SIZE ||
+        alignment_pages == 0u || alignment_pages > allocation_limit / PROSENJIT_PAGE_SIZE ||
         (alignment_pages & (alignment_pages - 1u)) != 0u) {
         ++failed_allocations;
         return 0u;
@@ -301,11 +334,12 @@ uint64_t physical_page_alloc_contiguous(uint64_t page_count,
         return 0u;
     }
 
-    for (uint64_t start = 0u; start <= MAX_PAGES - page_count;) {
+    uint64_t allocation_pages = allocation_limit / PROSENJIT_PAGE_SIZE;
+    for (uint64_t start = 0u; start <= allocation_pages - page_count;) {
         uint64_t remainder = start & (alignment_pages - 1u);
         if (remainder != 0u) {
             uint64_t adjustment = alignment_pages - remainder;
-            if (start > MAX_PAGES - adjustment)
+            if (start > allocation_pages - adjustment)
                 break;
             start += adjustment;
             continue;
@@ -355,6 +389,7 @@ int physical_page_free_contiguous(uint64_t physical_address,
         uint64_t page = first + i;
         user_bitmap[page >> 6] &= ~(1ULL << (page & 63ULL));
         bitmap_set(page);
+        if (page < allocation_hint_page) allocation_hint_page = page;
     }
     free_pages += page_count;
     return 0;
@@ -394,7 +429,15 @@ void physical_page_free(uint64_t physical_address) {
 
     user_bitmap[page >> 6] &= ~(1ULL << (page & 63ULL));
     bitmap_set(page);
+    if (page < allocation_hint_page) allocation_hint_page = page;
     ++free_pages;
+}
+
+int physical_page_is_managed(uint64_t physical_address) {
+    if ((physical_address & (PROSENJIT_PAGE_SIZE - 1ULL)) != 0u)
+        return 0;
+    uint64_t page = physical_address / PROSENJIT_PAGE_SIZE;
+    return page < MAX_PAGES && managed_test(page);
 }
 
 uint64_t physical_memory_total_pages(void) {

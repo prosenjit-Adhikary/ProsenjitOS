@@ -372,7 +372,7 @@ int paging_init(void) {
      * subsequently changed to read/execute only, giving the kernel a
      * section-aware W^X foundation.
      */
-    if (map_identity_range(0, PROSENJIT_PHYS_LIMIT,
+    if (map_identity_range(0, PROSENJIT_BOOTSTRAP_PHYS_LIMIT,
                            PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0)
         return -1;
 
