@@ -422,8 +422,3 @@ if grep -Fqx 'enter_user_mode:' "$ENTRY_ASM"; then
     exit 1
 fi
 echo "ProsenjitOS: 20-qword C/assembly CPL3 frame ABI and validation ordering passed"
- "$ENTRY_ASM"; then
-    echo "obsolete ad-hoc CPL3 IRET entry path remains" >&2
-    exit 1
-fi
-echo "ProsenjitOS: 20-qword C/assembly CPL3 frame ABI and validation ordering passed"
