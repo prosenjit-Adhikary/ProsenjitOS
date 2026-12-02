@@ -117,13 +117,20 @@ This contract does not implement a Windows PE/.exe runtime, MSI installation, dy
 ## PR #719 source-audit checkpoint — 2026-12-02
 
 - Exact feature head at this checkpoint: `0d561f514acfa661cb0a70f04acf9e1702ff17fb` (subsequent source-audit fixes may advance it).
-- Source-level assertions passed for the `process_spawn()` declaration/definition, NEW-state CPL3 constructor admission, stable frame installation before thread-registry insertion, selector/RFLAGS values (including CPL3 IF enablement), W^X executable-entry and writable/aligned-stack validation, queue-before-final-registry-publication ordering, fail-closed unpublished-process quarantine, and boot regression source for duplicate TID/invalid ELF/argv/envp contents.
+- Source-level assertions passed for the `process_spawn()` declaration/definition, NEW-state CPL3 constructor admission, stable frame installation before thread-registry insertion, selector/RFLAGS values (including CPL3 IF enablement), W^X executable-entry and writable/aligned-stack validation, queue-before-final-registry-publication ordering, fail-closed unpublished-process quarantine, and boot regression source for duplicate TID, invalid ELF/RSP, registered-thread rollback isolation, argv/envp contents.
 - These assertions are source inspection only. No compiler, Build/Boot workflow, QEMU, or Security Architecture PASS is claimed. Current-head exact validation remains mandatory.
 - Remaining implementation/acceptance gates: aggregate rollback preflight and corruption-injection matrix, a scheduler-driven first execution of a child created by `process_spawn()`, VFS-backed executable admission and handle inheritance, public spawn/exec ABI design, and SMP synchronization.
 
 
 ## CPL3 initial-frame hardening — 2026-12-02
 
-- The initial CPL3 frame now sets `RFLAGS=0x202`: reserved bit 1 plus IF enabled. Leaving IF clear across IRET would prevent maskable hardware interrupts from being serviced by the first user thread; ring-3 code cannot execute `STI` with IOPL=0 to repair that state.
+- The initial CPL3 frame now sets `RFLAGS=0x202`: reserved bit 1 plus IF enabled. Leaving IF enabled (RFLAGS=0x202) across IRET would prevent maskable hardware interrupts from being serviced by the first user thread; ring-3 code cannot execute `STI` with IOPL=0 to repair that state.
 - The frame constructor now rejects writable executable entry pages (W^X) and delegates stack validation to `address_space_validate_user_stack()` so effective user/write/NX permissions and 16-byte alignment are checked consistently.
 - The boot regression asserts the exact initial RFLAGS value. Exact-head build and QEMU verification remain pending.
+
+
+## Registry-authoritative rollback — 2026-12-02
+
+- `process_spawn_abort()` now treats the thread registry as the authoritative ownership set instead of trusting the caller-supplied thread pointer. It terminates and reaps every child-owned thread even if that pointer is NULL, stale, or belongs to a different process; unrelated caller-owned threads are left untouched.
+- Boot regression source covers both a NULL thread-pointer abort with a registered child thread and a failed spawn that reuses a thread object already registered to another process. Both cases assert the failed child has no visible PID, address-space root, or object reference while the original thread remains intact.
+- Exact-head compiler, QEMU and Security Architecture results are still unavailable; these regressions are source additions, not runtime PASS claims.
