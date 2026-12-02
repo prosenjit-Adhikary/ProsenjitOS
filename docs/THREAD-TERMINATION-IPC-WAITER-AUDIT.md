@@ -103,3 +103,51 @@ invariant; they must not bypass pin accounting.
 
 The single-CPU limitation remains. This follow-up does not implement a runtime
 fix or claim SMP-safe reference counting.
+
+## Additional call-site audit: scheduler fatal-frame cleanup and test bypasses
+
+The repository-wide call-site search found a second production cleanup path:
+`thread_schedule_interrupt()` handles an invalid interrupt frame by calling
+`ipc_channel_cancel_waiter()`, ignoring its result, clearing
+`prev->wait_channel`, and marking the thread DEAD. The same failure mode
+therefore exists outside `thread_terminate_process()`. Both paths must use
+the same checked cancellation/preflight contract; fixing only process exit
+would leave the scheduler fatal-frame path inconsistent.
+
+The normal wake paths are also part of the eventual pin accounting:
+`ipc_channel_send()` and `ipc_channel_wake_one()` remove a waiter only after
+`thread_wake()` succeeds. Once waiter-held references are introduced, each
+successful removal must release exactly one pin. A failed `thread_wake()`
+must leave both the queue entry and pin intact for the later scheduler retry.
+
+The current boot regression in `kernel/kernel.c` manually fabricates
+`ipc_exit_thread.wait_channel` and `ipc_exit_channel.waiters[0]` rather than
+using the registration API. It therefore bypasses any future pin acquisition.
+That test must explicitly acquire the equivalent test pin or be refactored to
+exercise a dedicated registration helper; otherwise a correct release path
+could underflow the object's base reference and the test would not validate
+the production lifecycle. The normal `ipc_wait_test` does use
+`ipc_channel_wait()` and is a suitable place to assert retain/release balance.
+
+### Expanded fix checklist
+
+1. Introduce one waiter-registration path that acquires the channel pin before
+   publishing either side of the registration and rolls it back on failure.
+2. Add a read-only exact-membership validator: the thread backlink must match
+   the channel and exactly one queue slot must contain the thread.
+3. Preflight every affected process waiter before changing runqueue, thread,
+   process, or object state. Preserve the incoming IF state across the complete
+   preflight/commit sequence under the documented single-CPU model.
+4. Make cancellation remove one unique entry, clear the backlink only as part
+   of the successful transition, and release exactly one pin.
+5. Make both successful wake paths release one pin only after queue removal;
+   failed wake keeps the registration and pin.
+6. Route process termination and fatal interrupt-frame cleanup through the
+   checked contract. On an unresolvable invariant failure, fail closed: do not
+   erase the backlink or make the thread reapable.
+7. Update the synthetic process-exit regression so it obeys pin accounting;
+   add tests for last-handle close while blocked, unique/missing/duplicate
+   membership, cancellation failure with no partial process mutation, wake
+   success/failure, and exact reference balance.
+
+No runtime changes are included in this audit update.
