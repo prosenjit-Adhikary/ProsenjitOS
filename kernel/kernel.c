@@ -1529,6 +1529,19 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR IPC cancellation test message drain failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    /* A failed block transition must roll back the channel pin before publishing a waiter. */
+    init_thread.state = PROS_THREAD_READY;
+    uint32_t failed_block_refcount = ipc_wait_test.object.refcount;
+    if (ipc_channel_wait(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
+        init_thread.state != PROS_THREAD_READY ||
+        init_thread.wait_channel != 0 ||
+        ipc_wait_test.waiter_count != 0 ||
+        ipc_wait_test.object.refcount != failed_block_refcount) {
+        serial_write("ProsenjitOS: ERROR IPC failed-block pin rollback regression failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    init_thread.state = PROS_THREAD_RUNNING;
+
     init_thread.user_interrupt_frame_storage.rax = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
     init_thread.user_interrupt_frame_storage.rip = 0x2002;
     init_thread.user_interrupt_frame_storage.cs = 0x1B;
