@@ -298,17 +298,27 @@ int process_spawn_abort(struct pros_process *child,
      * process so a queued thread cannot execute. A later call may retry after
      * the integrity problem has been repaired.
      */
-    if (thread && thread->process == child) {
-        if (thread_terminate_process(child) != 0 ||
-            !thread_process_reapable(child) ||
-            thread_reap_process(child) != 0) {
-            child->quarantined = 1u;
-            child->quarantine_previous_state =
-                (uint8_t)(child->state + 1u);
-            child->state = PROS_PROCESS_BLOCKED;
-            process_irq_restore(irq_flags);
-            return -3;
-        }
+    if (thread && thread->process && thread->process != child) {
+        process_irq_restore(irq_flags);
+        return -2;
+    }
+
+    /*
+     * Never trust the caller's thread pointer as the complete ownership set.
+     * The registry is authoritative: terminate every live child thread, then
+     * preflight/reap every matching record even when the supplied pointer is
+     * NULL or the caller passed a thread that was already detached.
+     */
+    if ((thread_process_has_live(child) &&
+         thread_terminate_process(child) != 0) ||
+        !thread_process_reapable(child) ||
+        thread_reap_process(child) != 0) {
+        child->quarantined = 1u;
+        child->quarantine_previous_state =
+            (uint8_t)(child->state + 1u);
+        child->state = PROS_PROCESS_BLOCKED;
+        process_irq_restore(irq_flags);
+        return -3;
     }
 
     if (child->address_space.root &&
