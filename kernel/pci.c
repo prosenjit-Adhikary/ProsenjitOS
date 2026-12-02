@@ -761,8 +761,10 @@ int pci_selftest(void)
         pci_map_mmio_bar(&usb, 6u, &mapped) != PROS_PCI_EINVAL)
         return -13;
     pci_unmap_mmio_bar(&mapped);
-    if (mapped.physical_address != 0u || mapped.virtual_address != 0u ||
-        mapped.size != 0u)
+    if (mapped.physical_address != 0u ||
+        mapped.mapping.virtual_address != 0u ||
+        mapped.mapping.length != 0u ||
+        mapped.mapping.generation != 0u)
         return -14;
     if (pci_command_update_bits(PCI_COMMAND_IO | PCI_COMMAND_MEMORY,
             PCI_COMMAND_MASTER, 0u) !=
