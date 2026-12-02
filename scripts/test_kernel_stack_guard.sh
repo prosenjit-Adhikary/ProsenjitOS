@@ -77,7 +77,7 @@ grep -Fq 'va_registry_firmware_range_valid(base, rounded)' "$ROOT/kernel/paging.
 grep -Fq 'struct paging_firmware_ram_handle' "$PAGING_H"
 grep -Fq 'record->generation != handle->generation' "$ROOT/kernel/paging.c"
 grep -Fq 'PAGING_MAP_FIRMWARE_RAM' "$ROOT/kernel/paging.c"
-grep -Fq 'paging_firmware_ram_selftest() != 0' "$KERNEL_C"
+grep -Fq 'int firmware_ram_test_rc = paging_firmware_ram_selftest();' "$KERNEL_C"
 
 grep -Fq 'paging_range_is_unmapped(VA_MMIO_START, VA_MMIO_END)' "$VA_REGISTRY_C"
 grep -Fq 'int paging_range_is_unmapped(uint64_t start, uint64_t end);' "$PAGING_H"
