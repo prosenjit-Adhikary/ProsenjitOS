@@ -261,16 +261,21 @@ static int paging_map_page_unowned(uint64_t virtual_address,
 
 int paging_test_map_page(uint64_t virtual_address, uint64_t physical_address,
                          uint64_t flags) {
-    if (virtual_address != 0xFFFF800000001000ULL)
+    if (virtual_address != PROSENJIT_KERNEL_TEST_VA &&
+        virtual_address != PROSENJIT_KERNEL_TEST_VA + PROSENJIT_PAGE_SIZE)
         return -1;
     return paging_map_page_unowned(virtual_address, physical_address, flags);
 }
 
 int paging_test_unmap_page(uint64_t virtual_address, uint64_t expected_physical) {
-    if (virtual_address != 0xFFFF800000001000ULL)
+    if (virtual_address != PROSENJIT_KERNEL_TEST_VA &&
+        virtual_address != PROSENJIT_KERNEL_TEST_VA + PROSENJIT_PAGE_SIZE)
         return -1;
-    return paging_unmap_pages_expected_unowned(&virtual_address,
-                                                &expected_physical, 1u);
+    uint64_t token = irq_guard_enter();
+    int rc = paging_unmap_pages_expected_unowned(&virtual_address,
+                                                  &expected_physical, 1u);
+    irq_guard_leave(token);
+    return rc;
 }
 
 int paging_map_heap_page(uint64_t virtual_address, uint64_t physical_address,
@@ -906,6 +911,17 @@ static int paging_unmap_pages_expected_and_free_unowned(
     return 0;
 }
 
+
+int paging_test_unmap_pages_expected_and_free(
+    const uint64_t *vas, const uint64_t *pas, uint64_t mapped_count,
+    const uint64_t *allocated, uint64_t allocated_count) {
+    if (!vas || mapped_count != 1u ||
+        (vas[0] != PROSENJIT_KERNEL_TEST_VA &&
+         vas[0] != PROSENJIT_KERNEL_TEST_VA + PROSENJIT_PAGE_SIZE))
+        return -1;
+    return paging_unmap_pages_expected_and_free_unowned(
+        vas, pas, mapped_count, allocated, allocated_count);
+}
 
 static int paging_owner_page_list_valid(const uint64_t *vas,
                                         uint64_t count, int heap_owner) {
