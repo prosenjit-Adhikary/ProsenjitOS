@@ -41,8 +41,20 @@ grep -Fq 'address_space_owned_pages_preflight(space)' "$ROOT/kernel/address_spac
 grep -Fq 'heap_is_live_allocation' "$ROOT/kernel/heap.c"
 grep -Fq 'thread_address_space_disjoint_preflight(&alias_space) != 0' "$THREAD_C"
 grep -Fq 'thread_stack_quarantined_slots' "$THREAD_C"
-grep -Fq 'thread_irq_save()' "$THREAD_C"
-grep -Fq 'thread_irq_restore(irq_flags)' "$THREAD_C"
+# Thread/heap/paging critical sections share the nested UP IRQ guard.
+IRQ_GUARD_C="$ROOT/kernel/irq_guard.c"
+IRQ_GUARD_H="$ROOT/kernel/include/irq_guard.h"
+grep -Fq '#include "irq_guard.h"' "$THREAD_C"
+grep -Fq 'uint64_t irq_token = irq_guard_enter();' "$THREAD_C"
+grep -Fq 'irq_guard_leave(irq_token);' "$THREAD_C"
+grep -Fq 'if (token == 0u || token != irq_guard_depth)' "$IRQ_GUARD_C"
+grep -Fq 'irq_guard_depth == UINT32_MAX' "$IRQ_GUARD_C"
+grep -Fq 'int irq_guard_selftest(void);' "$IRQ_GUARD_H"
+grep -Fq 'irq_guard_selftest() != 0' "$KERNEL_C"
+if grep -Eq 'thread_irq_save|thread_irq_restore' "$THREAD_C"; then
+    echo "thread-local IRQ save/restore bypasses the shared guard" >&2
+    exit 1
+fi
 grep -Fq 'thread->user_interrupt_frame_storage = *user_frame;' "$THREAD_C"
 awk '
     /thread->user_interrupt_frame_storage = \*user_frame;/ { frame = NR }
