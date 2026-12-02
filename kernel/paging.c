@@ -1,6 +1,8 @@
 #include "paging.h"
 #include "memory.h"
 
+extern char __kernel_start[];
+extern char __kernel_end[];
 extern char __kernel_text_start[];
 extern char __kernel_text_end[];
 extern char __kernel_rodata_start[];
@@ -357,6 +359,63 @@ static int map_identity_range(uint64_t start, uint64_t end, uint64_t flags) {
     return 0;
 }
 
+/*
+ * Build the physical==virtual RAM direct map from the PMM's normalized page
+ * ownership bitmap. Fully usable 2-MiB extents use huge pages; edge extents
+ * containing a reserved page or a memory hole use 4-KiB leaves so no
+ * non-usable physical page is accidentally exposed by the direct map.
+ *
+ * The bootstrap allocator remains capped below 1 GiB while these page tables
+ * are built, so every table page is addressable through the old bootstrap map.
+ */
+static int map_ram_direct_map(void) {
+    const uint64_t huge_size = 2ULL * 1024ULL * 1024ULL;
+    const uint64_t pages_per_huge = huge_size / PROSENJIT_PAGE_SIZE;
+    uint64_t limit = PROSENJIT_PHYS_LIMIT;
+    if (paging_physical_limit != 0u && paging_physical_limit < limit)
+        limit = paging_physical_limit;
+    limit &= ~(huge_size - 1u);
+
+    uint64_t *pdpt = ensure_table(kernel_pml4, 0u, PROSENJIT_PAGE_WRITABLE);
+    if (!pdpt) return -1;
+
+    for (uint64_t base = 0u; base < limit; base += huge_size) {
+        uint64_t managed = 0u;
+        for (uint64_t page = 0u; page < pages_per_huge; ++page) {
+            if (physical_page_is_managed(base + page * PROSENJIT_PAGE_SIZE))
+                ++managed;
+        }
+        if (managed == 0u) continue;
+
+        uint32_t pdpt_index = PDPT_INDEX(base);
+        uint32_t pd_index = PD_INDEX(base);
+        uint64_t *pd = ensure_table(pdpt, pdpt_index,
+                                    PROSENJIT_PAGE_WRITABLE);
+        if (!pd) return -1;
+
+        if (managed == pages_per_huge) {
+            if (pd[pd_index] & PROSENJIT_PAGE_PRESENT) return -1;
+            pd[pd_index] = base | PROSENJIT_PAGE_PRESENT |
+                           PROSENJIT_PAGE_WRITABLE |
+                           PROSENJIT_PAGE_NX | LARGE_PAGE_FLAG;
+            continue;
+        }
+
+        uint64_t *pt = ensure_table(pd, pd_index,
+                                    PROSENJIT_PAGE_WRITABLE);
+        if (!pt) return -1;
+        for (uint64_t page = 0u; page < pages_per_huge; ++page) {
+            uint64_t physical = base + page * PROSENJIT_PAGE_SIZE;
+            if (!physical_page_is_managed(physical)) continue;
+            uint32_t pti = PT_INDEX(physical);
+            if (pt[pti] & PROSENJIT_PAGE_PRESENT) return -1;
+            pt[pti] = physical | PROSENJIT_PAGE_PRESENT |
+                      PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX;
+        }
+    }
+    return 0;
+}
+
 int paging_init(void) {
     kernel_pml4 = alloc_table();
     if (!kernel_pml4) return -1;
@@ -367,12 +426,19 @@ int paging_init(void) {
                      PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE;
 
     /*
-     * Replace the bootstrap 2 MiB identity mapping with 4 KiB mappings.
-     * All identity-mapped pages default to writable + NX. Kernel text is
-     * subsequently changed to read/execute only, giving the kernel a
-     * section-aware W^X foundation.
+     * Replace the broad bootstrap identity map with a RAM-only direct map.
+     * Reserved ranges and firmware memory holes are omitted. Kernel image
+     * pages are added explicitly below because the image itself is reserved
+     * from PMM; the legacy VGA text aperture is mapped as a separate device
+     * exception rather than being treated as ordinary RAM.
      */
-    if (map_identity_range(0, PROSENJIT_PHYS_LIMIT,
+    if (map_ram_direct_map() != 0)
+        return -1;
+    uint64_t kernel_start = (uint64_t)(uintptr_t)__kernel_start;
+    uint64_t kernel_end = (uint64_t)(uintptr_t)__kernel_end;
+    if (map_identity_range(kernel_start, kernel_end,
+                           PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0 ||
+        map_identity_range(0xB8000u, 0xB9000u,
                            PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0)
         return -1;
 
@@ -443,6 +509,12 @@ int paging_init(void) {
     }
 
     __asm__ volatile ("mov %0, %%cr3" : : "r"((uint64_t)kernel_pml4) : "memory");
+    /* High pages become allocatable only after the RAM-only direct map is live. */
+    if (physical_memory_enable_high_allocations() != 0) {
+        paging_unmap_page(PROSENJIT_KERNEL_TEST_VA);
+        physical_page_free(test_page);
+        return -1;
+    }
     paging_unmap_page(PROSENJIT_KERNEL_TEST_VA);
     if (paging_translate(PROSENJIT_KERNEL_TEST_VA) != 0) {
         physical_page_free(test_page);
