@@ -7,7 +7,7 @@
 - `process_spawn()`, which creates a NEW process, loads ELF plus argv/envp, prepares the initial user thread, queues it while local interrupts are disabled, and publishes the process registry entry as the final commit point.
 - `process_spawn_abort()`, which retries cleanup of an unpublished process and places it in a non-runnable quarantined state if a cleanup preflight rejects.
 
-Boot regression source has been added for successful prepare/publish, CPL3 frame storage/selectors, exit/wait/reap, and invalid-ELF rollback. Exact-head build, QEMU execution and Security Architecture checks have **not** yet been observed for PR #719. Therefore this is not yet a verified general launcher.
+Boot regression source has been added for successful prepare/publish, CPL3 frame storage/selectors, exit/wait/reap, duplicate-TID rollback, invalid ELF rollback, invalid initial-RSP rejection, and complete argv/envp pointer/string verification. Exact-head build, QEMU execution and Security Architecture checks have **not** yet been observed for PR #719. Therefore this is not yet a verified general launcher.
 
 The API is kernel-internal. There is still no public userspace spawn/exec syscall, VFS path-resolution/admission interface, handle-inheritance contract, or verified scheduler-driven first execution of a process created by `process_spawn()`. The current transaction relies on the documented single-CPU interrupt-exclusion model; it is not SMP-safe. Cleanup corruption/failpoint coverage and exact-head CI remain mandatory before this slice can be called complete.
 
@@ -112,3 +112,11 @@ Do not run broad smoke-test matrices for every documentation change. Run only th
 ## Explicit non-goals
 
 This contract does not implement a Windows PE/.exe runtime, MSI installation, dynamic linker, display server, input service, compositor, XFCE session, or general package manager. Those depend on the native launch contract and separate subsystem interfaces.
+
+
+## PR #719 source-audit checkpoint — 2026-12-02
+
+- Exact feature head at this checkpoint: `0d561f514acfa661cb0a70f04acf9e1702ff17fb` (subsequent source-audit fixes may advance it).
+- Source-level assertions passed for the `process_spawn()` declaration/definition, NEW-state CPL3 constructor admission, stable frame installation before thread-registry insertion, selector/RFLAGS values, executable-entry and writable/aligned-stack validation, queue-before-final-registry-publication ordering, fail-closed unpublished-process quarantine, and boot regression source for duplicate TID/invalid ELF/argv/envp contents.
+- These assertions are source inspection only. No compiler, Build/Boot workflow, QEMU, or Security Architecture PASS is claimed. Current-head exact validation remains mandatory.
+- Remaining implementation/acceptance gates: aggregate rollback preflight and corruption-injection matrix, a scheduler-driven first execution of a child created by `process_spawn()`, VFS-backed executable admission and handle inheritance, public spawn/exec ABI design, and SMP synchronization.
