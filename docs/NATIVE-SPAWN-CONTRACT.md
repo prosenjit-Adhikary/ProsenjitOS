@@ -3,7 +3,7 @@
 ## Status and scope
 
 **Kernel-internal implementation in progress (PR #719; not merged or runtime-verified).** The current feature branch now contains:
-- `thread_init_user()`, which validates an ELF entry and initial user stack and builds a stable per-thread 20-qword CPL3 IRET frame (`CS=0x1B`, `SS=0x23`, reserved RFLAGS bit 1 set, IF clear).
+- `thread_init_user()`, which validates an ELF entry and initial user stack and builds a stable per-thread 20-qword CPL3 IRET frame (`CS=0x1B`, `SS=0x23`, reserved RFLAGS bit 1 set, IF enabled (0x202)).
 - `process_spawn()`, which creates a NEW process, loads ELF plus argv/envp, prepares the initial user thread, queues it while local interrupts are disabled, and publishes the process registry entry as the final commit point.
 - `process_spawn_abort()`, which retries cleanup of an unpublished process and places it in a non-runnable quarantined state if a cleanup preflight rejects.
 
@@ -117,6 +117,13 @@ This contract does not implement a Windows PE/.exe runtime, MSI installation, dy
 ## PR #719 source-audit checkpoint — 2026-12-02
 
 - Exact feature head at this checkpoint: `0d561f514acfa661cb0a70f04acf9e1702ff17fb` (subsequent source-audit fixes may advance it).
-- Source-level assertions passed for the `process_spawn()` declaration/definition, NEW-state CPL3 constructor admission, stable frame installation before thread-registry insertion, selector/RFLAGS values, executable-entry and writable/aligned-stack validation, queue-before-final-registry-publication ordering, fail-closed unpublished-process quarantine, and boot regression source for duplicate TID/invalid ELF/argv/envp contents.
+- Source-level assertions passed for the `process_spawn()` declaration/definition, NEW-state CPL3 constructor admission, stable frame installation before thread-registry insertion, selector/RFLAGS values (including CPL3 IF enablement), W^X executable-entry and writable/aligned-stack validation, queue-before-final-registry-publication ordering, fail-closed unpublished-process quarantine, and boot regression source for duplicate TID/invalid ELF/argv/envp contents.
 - These assertions are source inspection only. No compiler, Build/Boot workflow, QEMU, or Security Architecture PASS is claimed. Current-head exact validation remains mandatory.
 - Remaining implementation/acceptance gates: aggregate rollback preflight and corruption-injection matrix, a scheduler-driven first execution of a child created by `process_spawn()`, VFS-backed executable admission and handle inheritance, public spawn/exec ABI design, and SMP synchronization.
+
+
+## CPL3 initial-frame hardening — 2026-12-02
+
+- The initial CPL3 frame now sets `RFLAGS=0x202`: reserved bit 1 plus IF enabled. Leaving IF clear across IRET would prevent maskable hardware interrupts from being serviced by the first user thread; ring-3 code cannot execute `STI` with IOPL=0 to repair that state.
+- The frame constructor now rejects writable executable entry pages (W^X) and delegates stack validation to `address_space_validate_user_stack()` so effective user/write/NX permissions and 16-byte alignment are checked consistently.
+- The boot regression asserts the exact initial RFLAGS value. Exact-head build and QEMU verification remain pending.
