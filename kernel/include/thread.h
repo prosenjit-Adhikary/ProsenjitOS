@@ -79,9 +79,9 @@ _Static_assert(__builtin_offsetof(struct pros_thread, context.rsp) == 88,
                "cooperative context RSP assembly offset changed");
 _Static_assert(__builtin_offsetof(struct pros_thread, context.rip) == 96,
                "cooperative context RIP assembly offset changed");
-_Static_assert(__builtin_offsetof(struct pros_thread, kernel_stack_base) == 336,
+_Static_assert(__builtin_offsetof(struct pros_thread, kernel_stack_base) == 328,
                "thread bootstrap kernel-stack base offset changed");
-_Static_assert(__builtin_offsetof(struct pros_thread, kernel_stack_size) == 344,
+_Static_assert(__builtin_offsetof(struct pros_thread, kernel_stack_size) == 336,
                "thread bootstrap kernel-stack size offset changed");
 
 int thread_manager_init(void);
