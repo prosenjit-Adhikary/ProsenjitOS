@@ -341,11 +341,41 @@ int thread_process_has_live(const struct pros_process *process) {
 int thread_process_reapable(const struct pros_process *process) {
     if (!process || thread_process_is_current(process) ||
         thread_process_has_live(process)) return 0;
+
+    /*
+     * This is the read-only gate used by process_wait() before it closes
+     * handles or destroys the address space. Keep the complete stack/TSS/RSP
+     * checks here as well as in thread_reap_process(): a late stack failure
+     * must not be discovered only after process resources are released.
+     */
+    uint64_t rsp;
+    __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
+    uint64_t active_tss_stack = cpu_get_kernel_stack();
+
     for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next) {
-        if (thread->process == process &&
-            (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
-             thread_is_queued(thread))) return 0;
+        if (thread->process != process) continue;
+        if (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
+            thread_is_queued(thread)) return 0;
+
+        if (thread->kernel_stack_base) {
+            uint64_t stack_base =
+                (uint64_t)(uintptr_t)thread->kernel_stack_base;
+            if (stack_base > UINT64_MAX - thread->kernel_stack_size)
+                return 0;
+            uint64_t stack_top = stack_base + thread->kernel_stack_size;
+            if (active_tss_stack == stack_top ||
+                (rsp >= stack_base && rsp < stack_top) ||
+                !thread_kernel_stack_valid(thread))
+                return 0;
+        } else if (thread->kernel_stack_size ||
+                   thread->kernel_stack_pages[0] ||
+                   thread->kernel_stack_pages[1] ||
+                   thread->kernel_stack_pages[2] ||
+                   thread->kernel_stack_pages[3]) {
+            /* Reject partially-owned stack metadata instead of reaping it. */
+            return 0;
+        }
     }
     return 1;
 }
