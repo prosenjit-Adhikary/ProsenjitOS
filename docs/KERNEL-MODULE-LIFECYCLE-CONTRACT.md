@@ -409,3 +409,62 @@ the first root-layout summary is not sufficient to approve an allocator range.
 
 Until these gates pass, PML4[257..383] remains a research candidate only. No
 runtime allocator implementation should be based on the current partial audit.
+
+
+## Kernel VA mapping call-site inventory (2026-12-02)
+
+The target base `fix/device-descriptor-ownership-20261201` was checked directly.
+The relevant mapping producers and current fixed/test ranges are:
+
+| Producer / owner | Current VA range or policy | Ownership observation |
+|---|---|---|
+| `paging_init()` identity mapper | Low 1-GiB identity map, PML4[0] | Boot-owned; maps linker text/rodata/BSS and bootstrap/IST/panic stacks |
+| `paging_init()` smoke test | `PROSENJIT_KERNEL_TEST_VA = 0xFFFF800000000000`, PML4[256]/PDPT[0] | Temporary mapping is removed before `paging_init()` returns |
+| Thread descriptor test | `0xFFFF800000001000`, PML4[256]/PDPT[0] | Fixed test-only page; must remain distinct from production heap allocations |
+| Kernel heap | `0xFFFF800000100000`, bounded by `PROSENJIT_HEAP_MAX` | Heap growth maps pages through generic `paging_map_page()` |
+| Thread stacks | `0xFFFF800800000000`, PML4[256]/PDPT[32], 64 fixed slots | Slot bitmap owns virtual slots; pages map through generic `paging_map_page()` |
+| PCI BAR MMIO | `0xFFFFC00000000000..0xFFFFD00000000000`, PML4[384] | Dedicated monotonic MMIO VA cursor; PCI owns map/unmap lifecycle |
+| Paging self-test | `0xFFFFE08000000000` and `0xFFFFE00000000000`, PML4[448] | Temporary map/unmap and injected hierarchy-failure tests |
+| Paging alias self-test | First currently empty PML4 slot, selected dynamically | Temporarily duplicates a page-table root entry, then clears the alias |
+
+The kernel mapping API accepts any canonical, page-aligned VA and rejects an
+already-present leaf, but it has no range reservation table and does not
+restrict callers to subsystem-owned windows. Thus an absent PML4 slot can be
+claimed later by any caller. The current production call-site inventory found
+heap growth, thread-stack allocation, and PCI MMIO as the main independent
+mapping producers; the paging implementation itself owns boot and self-test
+mappings. This is a source inventory, not a proof against future or external
+callers.
+
+### Consequences for the proposed module arena
+
+- PML4[256], [384], and [448] are demonstrably occupied or test-owned and must
+  remain excluded.
+- The current tests execute before heap and address-space initialization. The
+  module arena must not be initialized until the paging self-test has completed
+  and its temporary root alias is confirmed cleared.
+- The dynamic alias test scans all 512 PML4 entries rather than using a
+  dedicated test-only slot. A future module-arena boot assertion would make
+  that test order-sensitive unless the test explicitly excludes reserved
+  module slots or is moved before arena initialization.
+- The heap and thread-stack allocators currently enforce their own fixed
+  windows, but generic `paging_map_page()` does not consult either allocator's
+  ownership records. A module VA ownership registry must become the shared
+  admission point for every dynamic kernel mapping producer; simply checking
+  for empty PML4 entries at boot cannot enforce this.
+- `address_space_create()` shares kernel PML4[256..511] supervisor entries
+  into every process. User mapping admission is limited to the low user range,
+  so ordinary user mapping cannot claim the proposed high-half arena. Kernel
+  mapping APIs remain the collision risk.
+
+### Implementation decision
+
+Do not implement the module allocator as a private bitmap layered over the
+current unrestricted mapper. First introduce a shared kernel VA range
+reservation contract with explicit owners for heap, thread stacks, MMIO,
+temporary tests, and future module sections. Existing fixed windows need
+registration or compile-time exclusion, and mapping must require a valid owner
+reservation (or remain restricted to a narrowly documented boot/test path).
+The registry must be initialized before any runtime mapping producer and
+must preserve the current single-CPU synchronization limitation until SMP
+locking is implemented.
