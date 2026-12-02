@@ -45,7 +45,7 @@ grep -Fq 'call thread_schedule_interrupt' <<<"$syscall_isr" || {
 }
 no_switch="$(line_of '.timer_no_switch:')"
 skip_words="$(line_of 'add rsp, 16')"
-no_switch_block="$(sed -n '/^\\.timer_no_switch:/,/^\\.timer_restore_switched:/p' <<<"$isr")"
+no_switch_block="$(sed -n '/^\.timer_no_switch:/,/^\.timer_restore_switched:/p' <<<"$isr")"
 grep -Fq 'add rsp, 16' <<<"$no_switch_block" || {
     echo "timer no-switch restore must skip exactly vector+error (16 bytes)" >&2
     exit 1
