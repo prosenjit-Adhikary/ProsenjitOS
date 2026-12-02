@@ -341,11 +341,42 @@ int thread_process_has_live(const struct pros_process *process) {
 int thread_process_reapable(const struct pros_process *process) {
     if (!process || thread_process_is_current(process) ||
         thread_process_has_live(process)) return 0;
+
+    /*
+     * This is the read-only gate used by process_wait() before it closes
+     * handles or destroys the address space. Keep the complete stack/TSS/RSP
+     * checks here as well as in thread_reap_process(): a late stack failure
+     * must not be discovered only after process resources are released.
+     */
+    uint64_t rsp;
+    __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
+    uint64_t active_tss_stack = cpu_get_kernel_stack();
+
     for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next) {
-        if (thread->process == process &&
-            (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
-             thread_is_queued(thread))) return 0;
+        if (thread->process != process) continue;
+        if (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
+            thread_is_queued(thread)) return 0;
+
+        if (thread->kernel_stack_base) {
+            uint64_t stack_base =
+                (uint64_t)(uintptr_t)thread->kernel_stack_base;
+            if (stack_base > UINT64_MAX - thread->kernel_stack_size)
+                return 0;
+            uint64_t stack_top = stack_base + thread->kernel_stack_size;
+            if (active_tss_stack == stack_top ||
+                (rsp >= stack_base && rsp < stack_top) ||
+                !thread_kernel_stack_valid(thread))
+                return 0;
+        } else if (thread->kernel_stack_size ||
+                   thread->kernel_stack_slot != PROS_THREAD_STACK_SLOT_COUNT ||
+                   thread->kernel_stack_pages[0] ||
+                   thread->kernel_stack_pages[1] ||
+                   thread->kernel_stack_pages[2] ||
+                   thread->kernel_stack_pages[3]) {
+            /* Reject partially-owned stack metadata instead of reaping it. */
+            return 0;
+        }
     }
     return 1;
 }
@@ -979,6 +1010,46 @@ int thread_kernel_selftest(void) {
     if (process_current() != saved_process) return -6;
 
     probe.state = PROS_THREAD_DEAD;
+
+    /*
+     * The process-wait preflight must reject a dead thread whose owned stack
+     * metadata is invalid, before process resources are irreversibly released.
+     */
+    struct pros_process reap_probe;
+    probe.process = &reap_probe;
+    if (!thread_process_reapable(&reap_probe))
+        return -7;
+    uint32_t saved_stack_slot = probe.kernel_stack_slot;
+    probe.kernel_stack_slot = PROS_THREAD_STACK_SLOT_COUNT;
+    if (thread_process_reapable(&reap_probe))
+        return -7;
+    probe.kernel_stack_slot = saved_stack_slot;
+
+    /*
+     * A cleared base with a stale allocator slot is still partial ownership,
+     * not an already-released stack. Reap preflight must reject it.
+     */
+    {
+        void *saved_base = probe.kernel_stack_base;
+        uint64_t saved_size = probe.kernel_stack_size;
+        uint64_t saved_pages[PROS_THREAD_STACK_PAGE_COUNT];
+        for (uint32_t i = 0; i < PROS_THREAD_STACK_PAGE_COUNT; ++i) {
+            saved_pages[i] = probe.kernel_stack_pages[i];
+            probe.kernel_stack_pages[i] = 0u;
+        }
+        probe.kernel_stack_base = 0;
+        probe.kernel_stack_size = 0u;
+        probe.kernel_stack_slot = 0u;
+        if (thread_process_reapable(&reap_probe))
+            return -7;
+        probe.kernel_stack_base = saved_base;
+        probe.kernel_stack_size = saved_size;
+        probe.kernel_stack_slot = saved_stack_slot;
+        for (uint32_t i = 0; i < PROS_THREAD_STACK_PAGE_COUNT; ++i)
+            probe.kernel_stack_pages[i] = saved_pages[i];
+    }
+    probe.process = 0;
+
     if (cpu_get_kernel_stack() ==
         (uint64_t)(uintptr_t)probe.kernel_stack_base + probe.kernel_stack_size)
         return -7;
