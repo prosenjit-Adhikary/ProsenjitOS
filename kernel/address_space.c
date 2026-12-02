@@ -580,6 +580,23 @@ int address_space_selftest(void) {
         return -7;
     }
 
+    if (address_space_can_destroy(0) ||
+        !address_space_can_destroy(&space))
+        return -8;
+
+    /*
+     * Destruction must be rejected while this address space is active.
+     * Restore the kernel CR3 before continuing with the ordinary destroy
+     * path, even when the rejection assertion fails.
+     */
+    if (address_space_switch(&space) != 0)
+        return -8;
+    int active_destroy_rejected = !address_space_can_destroy(&space);
+    if (paging_switch_kernel() != 0)
+        return -8;
+    if (!active_destroy_rejected || !address_space_can_destroy(&space))
+        return -8;
+
     if (address_space_destroy(&space) != 0 || space.root != 0 ||
         space.owned_pages != 0)
         return -9;
