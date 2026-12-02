@@ -1621,8 +1621,20 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         init_thread.interrupt_frame->user_rsp != PROSENJIT_USER_STACK_TOP ||
         init_thread.interrupt_frame->user_ss != 0x23 ||
         ipc_wait_test.waiter_count != 1u ||
-        ipc_channel_count(&ipc_wait_test) != 1 ||
-        thread_schedule() != 0 ||
+        ipc_channel_count(&ipc_wait_test) != 1) {
+        serial_write("ProsenjitOS: ERROR IPC early-wakeup frame publication failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    /*
+     * A CPL3 continuation must be resumed only through the interrupt/IRET
+     * scheduler. The cooperative context switch deliberately skips USER frames.
+     */
+    struct pros_interrupt_frame worker_resume_frame = { .cs = 0x08u };
+    struct pros_interrupt_frame *early_retry_frame =
+        thread_schedule_interrupt(&worker_resume_frame,
+                                  PROS_INTERRUPT_FRAME_KERNEL);
+    if (!early_retry_frame ||
+        early_retry_frame != &init_thread.user_interrupt_frame_storage ||
         thread_current() != &init_thread ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING) {
         serial_write("ProsenjitOS: ERROR IPC early-wakeup scheduler retry regression failed\n");
