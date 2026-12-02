@@ -324,6 +324,11 @@ grep -Fq 'frame->rflags = 0x002;' "$THREAD_C" || {
     echo "first-run synthetic kernel frame must keep IF clear until stack setup" >&2
     exit 1
 }
+bootstrap="$(sed -n '/^void thread_bootstrap(/,/^extern void thread_start_trampoline/p' "$THREAD_C")"
+grep -Fq '__asm__ volatile ("sti" ::: "memory");' <<<"$bootstrap" || {
+    echo "kernel thread bootstrap must enable IRQs after the owned stack is active" >&2
+    exit 1
+}
 for invariant in \
     'offsetof(struct pros_thread, context.rsp) == 88' \
     'offsetof(struct pros_thread, context.rip) == 96' \
