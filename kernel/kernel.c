@@ -997,6 +997,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR process manager initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    if (ipc_channel_integrity_selftest() != 0) {
+        serial_write("ProsenjitOS: ERROR IPC reservation/waiter integrity self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: IPC reservation/waiter integrity self-test passed\n");
     struct pros_ipc_channel user_test_channel;
     uint64_t user_test_handle;
     if (ipc_channel_init(&user_test_channel) != PROSENJIT_IPC_OK ||
