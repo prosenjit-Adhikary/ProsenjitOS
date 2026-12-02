@@ -1344,6 +1344,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             thread_init(&ipc_exit_thread, &ipc_exit_process, 12,
                         (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
             ipc_channel_init(&ipc_exit_channel) != PROSENJIT_IPC_OK ||
+            object_retain(&ipc_exit_channel.object) != 0 ||
             thread_set_state(&ipc_exit_thread, PROS_THREAD_BLOCKED) != 0) {
             serial_write("ProsenjitOS: ERROR IPC waiter process-exit setup failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
@@ -1353,12 +1354,27 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         ipc_exit_channel.waiters[0] = &ipc_exit_thread;
         ipc_exit_channel.waiter_count = 1u;
 
+        /* Corrupt duplicate membership must reject exit before any mutation. */
+        ipc_exit_channel.waiters[1] = &ipc_exit_thread;
+        ipc_exit_channel.waiter_count = 2u;
+        if (process_exit(&ipc_exit_process, 22) == 0 ||
+            thread_state(&ipc_exit_thread) != PROS_THREAD_BLOCKED ||
+            ipc_exit_thread.wait_channel != &ipc_exit_channel ||
+            ipc_exit_channel.waiter_count != 2u ||
+            ipc_exit_channel.object.refcount != 2u) {
+            serial_write("ProsenjitOS: ERROR process exit mutated state after waiter preflight failure\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        ipc_exit_channel.waiters[1] = 0;
+        ipc_exit_channel.waiter_count = 1u;
+
         if (process_exit(&ipc_exit_process, 22) != 0 ||
             thread_state(&ipc_exit_thread) != PROS_THREAD_DEAD ||
             ipc_exit_channel.waiter_count != 0u ||
             ipc_exit_channel.waiters[0] != 0 ||
             ipc_exit_thread.wait_channel != 0 ||
-            ipc_exit_thread.blocked_syscall != 0) {
+            ipc_exit_thread.blocked_syscall != 0 ||
+            ipc_exit_channel.object.refcount != 1u) {
             serial_write("ProsenjitOS: ERROR process-exit IPC waiter cleanup failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
@@ -1378,6 +1394,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * only after publishing the fresh CPL3 syscall frame.
      */
     struct pros_ipc_channel ipc_wait_test;
+    struct pros_handle_table ipc_wait_handles;
+    uint64_t ipc_wait_handle = PROSENJIT_HANDLE_INVALID;
     scheduler_init_frame.rax = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
     scheduler_init_frame.rip = 0x1002;
     scheduler_init_frame.cs = 0x1B;
@@ -1387,12 +1405,24 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     init_thread.interrupt_frame = 0;
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     init_thread.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
+    handle_table_init(&ipc_wait_handles);
     if (ipc_channel_init(&ipc_wait_test) != PROSENJIT_IPC_OK ||
+        (ipc_wait_handle = handle_alloc(&ipc_wait_handles,
+                                        &ipc_wait_test.object,
+                                        PROSENJIT_CAP_READ)) == PROSENJIT_HANDLE_INVALID ||
         thread_current() != &init_thread ||
         ipc_channel_wait(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_OK ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
-        init_thread.wait_channel != &ipc_wait_test) {
+        init_thread.wait_channel != &ipc_wait_test ||
+        ipc_wait_test.object.refcount != 3u) {
         serial_write("ProsenjitOS: ERROR IPC wait-block regression failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    /* Closing the final handle must not invalidate a channel pinned by a waiter. */
+    if (handle_close(&ipc_wait_handles, ipc_wait_handle) != 0 ||
+        ipc_wait_test.object.refcount != 2u ||
+        ipc_wait_test.object.type != PROS_OBJECT_IPC) {
+        serial_write("ProsenjitOS: ERROR IPC waiter did not retain channel lifetime\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
@@ -1433,6 +1463,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         init_thread.wait_channel != &ipc_wait_test ||
         init_thread.blocked_syscall != PROSENJIT_SYS_IPC_RECEIVE ||
         ipc_wait_test.waiter_count != 1 ||
+        ipc_wait_test.object.refcount != 2u ||
         ipc_channel_count(&ipc_wait_test) != 1) {
         serial_write("ProsenjitOS: ERROR early IPC wake was not deferred safely\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -1445,6 +1476,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         thread_state(&init_thread) != PROS_THREAD_READY ||
         init_thread.wait_channel != 0 ||
         init_thread.blocked_syscall != 0 ||
+        ipc_wait_test.object.refcount != 1u ||
         init_thread.interrupt_frame != &init_thread.user_interrupt_frame_storage ||
         init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
         init_thread.interrupt_frame == &scheduler_init_frame ||
@@ -1497,6 +1529,19 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR IPC cancellation test message drain failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    /* A failed block transition must roll back the channel pin before publishing a waiter. */
+    init_thread.state = PROS_THREAD_READY;
+    uint32_t failed_block_refcount = ipc_wait_test.object.refcount;
+    if (ipc_channel_wait(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
+        init_thread.state != PROS_THREAD_READY ||
+        init_thread.wait_channel != 0 ||
+        ipc_wait_test.waiter_count != 0 ||
+        ipc_wait_test.object.refcount != failed_block_refcount) {
+        serial_write("ProsenjitOS: ERROR IPC failed-block pin rollback regression failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    init_thread.state = PROS_THREAD_RUNNING;
+
     init_thread.user_interrupt_frame_storage.rax = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
     init_thread.user_interrupt_frame_storage.rip = 0x2002;
     init_thread.user_interrupt_frame_storage.cs = 0x1B;
@@ -1509,10 +1554,75 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     if (ipc_channel_wait(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_OK ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
         ipc_wait_test.waiter_count != 1 ||
-        ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_OK ||
-        ipc_wait_test.waiter_count != 0 ||
-        thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
+        ipc_wait_test.object.refcount != 2u ||
+        !ipc_channel_waiter_valid(&ipc_wait_test, &init_thread)) {
+        serial_write("ProsenjitOS: ERROR IPC waiter pin registration regression failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    /* A waiter backlink is valid only while its thread remains BLOCKED. */
+    init_thread.state = PROS_THREAD_READY;
+    if (ipc_channel_waiter_valid(&ipc_wait_test, &init_thread) ||
+        ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
+        ipc_wait_test.waiter_count != 1u ||
+        ipc_wait_test.object.refcount != 2u ||
+        init_thread.wait_channel != &ipc_wait_test) {
+        serial_write("ProsenjitOS: ERROR non-blocked IPC waiter was accepted\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    init_thread.state = PROS_THREAD_BLOCKED;
+
+    /* Every queued waiter needs one pin in addition to the channel owner reference. */
+    ipc_wait_test.object.refcount = 1u;
+    if (ipc_channel_waiter_valid(&ipc_wait_test, &init_thread) ||
+        ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
+        ipc_wait_test.waiter_count != 1u ||
         init_thread.wait_channel != &ipc_wait_test ||
+        ipc_wait_test.object.refcount != 1u) {
+        serial_write("ProsenjitOS: ERROR under-pinned IPC waiter channel was accepted\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    ipc_wait_test.object.refcount = 2u;
+
+    /* Reject corrupted waiter counts before indexing the fixed waiter array. */
+    ipc_wait_test.waiter_count = PROSENJIT_IPC_CAPACITY + 1u;
+    if (ipc_channel_waiter_valid(&ipc_wait_test, &init_thread) ||
+        ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
+        ipc_wait_test.object.refcount != 2u ||
+        init_thread.wait_channel != &ipc_wait_test) {
+        serial_write("ProsenjitOS: ERROR oversized IPC waiter count was accepted\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    ipc_wait_test.waiter_count = 1u;
+
+    /* Missing queue membership must not consume the backlink or its pin. */
+    ipc_wait_test.waiter_count = 0u;
+    if (ipc_channel_waiter_valid(&ipc_wait_test, &init_thread) ||
+        ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EEMPTY ||
+        ipc_wait_test.object.refcount != 2u ||
+        init_thread.wait_channel != &ipc_wait_test) {
+        serial_write("ProsenjitOS: ERROR missing IPC waiter membership was accepted\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    ipc_wait_test.waiter_count = 1u;
+
+    /* Duplicate queue membership must fail closed without consuming the pin. */
+    ipc_wait_test.waiters[1] = &init_thread;
+    ipc_wait_test.waiter_count = 2u;
+    if (ipc_channel_waiter_valid(&ipc_wait_test, &init_thread) ||
+        ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
+        ipc_wait_test.waiter_count != 2u ||
+        ipc_wait_test.object.refcount != 2u ||
+        init_thread.wait_channel != &ipc_wait_test) {
+        serial_write("ProsenjitOS: ERROR duplicate IPC waiter membership was accepted\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    ipc_wait_test.waiters[1] = 0;
+    ipc_wait_test.waiter_count = 1u;
+    if (ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_OK ||
+        ipc_wait_test.waiter_count != 0 ||
+        ipc_wait_test.object.refcount != 1u ||
+        thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
+        init_thread.wait_channel != 0 ||
         ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EEMPTY) {
         serial_write("ProsenjitOS: ERROR IPC waiter cancellation registration regression failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
