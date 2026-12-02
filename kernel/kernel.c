@@ -62,16 +62,6 @@ static struct pros_ipc_channel *cpl3_ipc_test_channel;
 static struct pros_thread *cpl3_ipc_test_receiver;
 static struct pros_thread cpl3_ipc_sender_thread;
 
-/* Temporary QEMU diagnosis for the first-run kernel-thread stack handoff. */
-volatile uint64_t pros_thread_start_debug_thread;
-volatile uint64_t pros_thread_start_debug_base;
-volatile uint64_t pros_thread_start_debug_size;
-volatile uint64_t pros_thread_start_debug_rsp;
-volatile uint64_t pros_sched_debug_thread;
-volatile uint64_t pros_sched_debug_base;
-volatile uint64_t pros_sched_debug_size;
-volatile uint64_t pros_sched_debug_entry;
-volatile uint64_t pros_sched_debug_context_rsp;
 
 static volatile uint64_t scheduler_test_init_progress;
 static volatile uint64_t scheduler_test_worker_progress;
@@ -209,29 +199,6 @@ static void cpl3_ipc_sender_thread_entry(void) {
     }
 
     /* The sender runs only after the CPL3 receiver blocks in INT 0x80. */
-    serial_write("ProsenjitOS: CPL3 wake diag state=");
-    serial_hex64(thread_state(receiver));
-    serial_write(" wait_channel=");
-    serial_hex64((uint64_t)(uintptr_t)receiver->wait_channel);
-    serial_write(" blocked_syscall=");
-    serial_hex64(receiver->blocked_syscall);
-    serial_write(" frame=");
-    serial_hex64((uint64_t)(uintptr_t)receiver->interrupt_frame);
-    serial_write(" expected_frame=");
-    serial_hex64((uint64_t)(uintptr_t)&receiver->user_interrupt_frame_storage);
-    serial_write(" frame_kind=");
-    serial_hex64(receiver->interrupt_frame_kind);
-    serial_write(" rax=");
-    serial_hex64(receiver->interrupt_frame ? receiver->interrupt_frame->rax : UINT64_MAX);
-    serial_write(" rip=");
-    serial_hex64(receiver->interrupt_frame ? receiver->interrupt_frame->rip : UINT64_MAX);
-    serial_write(" cs=");
-    serial_hex64(receiver->interrupt_frame ? receiver->interrupt_frame->cs : UINT64_MAX);
-    serial_write(" rsp=");
-    serial_hex64(receiver->interrupt_frame ? receiver->interrupt_frame->user_rsp : UINT64_MAX);
-    serial_write(" ss=");
-    serial_hex64(receiver->interrupt_frame ? receiver->interrupt_frame->user_ss : UINT64_MAX);
-    serial_write("\n");
     if (thread_state(receiver) != PROS_THREAD_READY ||
         receiver->wait_channel != cpl3_ipc_test_channel ||
         receiver->blocked_syscall != 0 ||
@@ -660,28 +627,6 @@ void exception_dispatch(uint64_t *frame) {
     serial_write("ProsenjitOS: CR2 = ");
     serial_hex64(cr2);
     serial_write("\n");
-    if (vector == 14u) {
-        serial_write("ProsenjitOS: first-run stack diag thread=");
-        serial_hex64(pros_thread_start_debug_thread);
-        serial_write(" base=");
-        serial_hex64(pros_thread_start_debug_base);
-        serial_write(" size=");
-        serial_hex64(pros_thread_start_debug_size);
-        serial_write(" rsp=");
-        serial_hex64(pros_thread_start_debug_rsp);
-        serial_write("\n");
-        serial_write("ProsenjitOS: scheduler selection diag thread=");
-        serial_hex64(pros_sched_debug_thread);
-        serial_write(" base=");
-        serial_hex64(pros_sched_debug_base);
-        serial_write(" size=");
-        serial_hex64(pros_sched_debug_size);
-        serial_write(" entry=");
-        serial_hex64(pros_sched_debug_entry);
-        serial_write(" context_rsp=");
-        serial_hex64(pros_sched_debug_context_rsp);
-        serial_write("\n");
-    }
     if (vector == 128) {
         if (((volatile uint8_t *)(uintptr_t)USER_DATA_VA)[0] != 0x5A) {
             serial_write("ProsenjitOS: ERROR user-mode write verification failed\n");
@@ -713,15 +658,6 @@ void user_mode_test_complete(void) {
         serial_write("ProsenjitOS: ERROR CPL3 IPC completion context missing\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: CPL3 completion diag waiters=");
-    serial_hex64(cpl3_ipc_test_channel->waiter_count);
-    serial_write(" wait_channel=");
-    serial_hex64((uint64_t)(uintptr_t)cpl3_ipc_test_receiver->wait_channel);
-    serial_write(" blocked_syscall=");
-    serial_hex64(cpl3_ipc_test_receiver->blocked_syscall);
-    serial_write(" channel_refs=");
-    serial_hex64(cpl3_ipc_test_channel->object.refcount);
-    serial_write("\n");
     if (cpl3_ipc_test_channel->waiter_count != 0u ||
         cpl3_ipc_test_receiver->wait_channel != 0 ||
         cpl3_ipc_test_receiver->blocked_syscall != 0 ||
