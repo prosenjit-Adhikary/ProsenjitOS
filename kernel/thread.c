@@ -1009,6 +1009,22 @@ int thread_kernel_selftest(void) {
     if (process_current() != saved_process) return -6;
 
     probe.state = PROS_THREAD_DEAD;
+
+    /*
+     * The process-wait preflight must reject a dead thread whose owned stack
+     * metadata is invalid, before process resources are irreversibly released.
+     */
+    struct pros_process reap_probe;
+    probe.process = &reap_probe;
+    if (!thread_process_reapable(&reap_probe))
+        return -7;
+    uint32_t saved_stack_slot = probe.kernel_stack_slot;
+    probe.kernel_stack_slot = PROS_THREAD_STACK_SLOT_COUNT;
+    if (thread_process_reapable(&reap_probe))
+        return -7;
+    probe.kernel_stack_slot = saved_stack_slot;
+    probe.process = 0;
+
     if (cpu_get_kernel_stack() ==
         (uint64_t)(uintptr_t)probe.kernel_stack_base + probe.kernel_stack_size)
         return -7;
