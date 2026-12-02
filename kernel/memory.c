@@ -6,6 +6,8 @@
 #define MULTIBOOT2_MEMORY_AVAILABLE 1u
 
 #define MAX_PAGES (PROSENJIT_PHYS_LIMIT / PROSENJIT_PAGE_SIZE)
+#define BOOTSTRAP_PHYS_LIMIT (1ULL << 30)
+#define BOOTSTRAP_MAX_PAGES (BOOTSTRAP_PHYS_LIMIT / PROSENJIT_PAGE_SIZE)
 #define BITMAP_WORDS ((MAX_PAGES + 63ULL) / 64ULL)
 
 struct multiboot_tag {
@@ -38,6 +40,8 @@ static uint64_t user_bitmap[BITMAP_WORDS];
 static uint64_t total_pages;
 static uint64_t free_pages;
 static uint64_t failed_allocations;
+/* High pages are tracked at boot but stay unavailable until the RAM direct map is live. */
+static uint64_t allocation_limit = BOOTSTRAP_PHYS_LIMIT;
 
 static inline void bitmap_set(uint64_t page) {
     page_bitmap[page >> 6] |= 1ULL << (page & 63ULL);
@@ -135,6 +139,7 @@ int physical_memory_init(uint64_t multiboot_info_address) {
     total_pages = 0;
     free_pages = 0;
     failed_allocations = 0;
+    allocation_limit = BOOTSTRAP_PHYS_LIMIT;
 
     if (multiboot_info_address == 0) return -1;
 
@@ -239,6 +244,7 @@ int physical_memory_init_from_boot_v1(const struct pros_boot_v1_view *view,
     total_pages = 0u;
     free_pages = 0u;
     failed_allocations = 0u;
+    allocation_limit = BOOTSTRAP_PHYS_LIMIT;
 
     /* Only explicitly usable records enter the allocator. Every other type,
      * unknown type, and every gap remains unavailable by construction. */
@@ -268,7 +274,7 @@ int physical_memory_init_from_boot_v1(const struct pros_boot_v1_view *view,
 }
 
 uint64_t physical_page_alloc(void) {
-    for (uint64_t word = 0; word < BITMAP_WORDS; ++word) {
+    for (uint64_t word = 0; word < (allocation_limit / PROSENJIT_PAGE_SIZE + 63ULL) / 64ULL; ++word) {
         uint64_t bits = page_bitmap[word];
         if (bits != 0) {
             uint64_t bit = bitmap_ctz64(bits);
@@ -289,8 +295,8 @@ uint64_t physical_page_alloc(void) {
 
 uint64_t physical_page_alloc_contiguous(uint64_t page_count,
                                         uint64_t alignment_pages) {
-    if (page_count == 0u || page_count > MAX_PAGES ||
-        alignment_pages == 0u || alignment_pages > MAX_PAGES ||
+    if (page_count == 0u || page_count > allocation_limit / PROSENJIT_PAGE_SIZE ||
+        alignment_pages == 0u || alignment_pages > allocation_limit / PROSENJIT_PAGE_SIZE ||
         (alignment_pages & (alignment_pages - 1u)) != 0u) {
         ++failed_allocations;
         return 0u;
@@ -301,11 +307,12 @@ uint64_t physical_page_alloc_contiguous(uint64_t page_count,
         return 0u;
     }
 
-    for (uint64_t start = 0u; start <= MAX_PAGES - page_count;) {
+    uint64_t allocation_pages = allocation_limit / PROSENJIT_PAGE_SIZE;
+    for (uint64_t start = 0u; start <= allocation_pages - page_count;) {
         uint64_t remainder = start & (alignment_pages - 1u);
         if (remainder != 0u) {
             uint64_t adjustment = alignment_pages - remainder;
-            if (start > MAX_PAGES - adjustment)
+            if (start > allocation_pages - adjustment)
                 break;
             start += adjustment;
             continue;
