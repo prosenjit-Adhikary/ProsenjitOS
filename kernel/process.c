@@ -287,6 +287,7 @@ int process_spawn_abort(struct pros_process *child,
                         struct pros_thread *thread) {
     if (!child)
         return -1;
+    (void)thread; /* Registry membership, not this hint, owns rollback. */
     uint64_t irq_flags = process_irq_save();
     if (process_pointer_registered(child)) {
         process_irq_restore(irq_flags);
