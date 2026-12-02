@@ -687,3 +687,63 @@ has no owner-token mapping API, no shared reservation registry, and no runtime
 module VA allocator. The implementation must be tested with collision,
 forged/stale-token, partial-coverage, guard-page, rollback, and injected
 mapping-failure cases before any module loader can depend on it.
+
+
+## Unmap-side ownership and rollback admission audit (2026-12-02)
+
+The mapping API audit must cover teardown as well as admission. The current
+public header exposes all of the following without an owner/reservation token:
+
+- `paging_unmap_page(va)`
+- `paging_unmap_mmio_region(va, length)`
+- `paging_unmap_pages_expected(vas, expected_pas, count)`
+- `paging_unmap_pages_expected_and_free_preflight(...)`
+- `paging_unmap_pages_expected_and_free(...)`
+
+The expected-PA variants authenticate leaf contents and PMM ownership, but
+they do not authenticate the VA reservation owner. Consequently, adding
+owner checks only to `paging_map_page()` would leave a caller able to remove
+another subsystem's mapping or bypass a module's VA lifetime barrier.
+A module reservation must not be released just because an arbitrary unmap
+succeeded.
+
+### Required paired API contract
+
+- Every production map and unmap transaction must carry the same opaque
+  reservation capability (or an internal owner-specific capability derived
+  from it). Batch unmap/free must validate that every VA lies fully within
+  that reservation before mutating any PTE or PMM state.
+- Preflight and commit must use the same owner capability and must revalidate
+  reservation generation/state at commit. The current UP/IRQ-exclusion
+  transaction model may remain explicitly single-CPU for this first phase;
+  do not advertise SMP safety.
+- Generic unmap must not clear a present mapping in a fixed heap, stack,
+  MMIO, or module window when the caller lacks its owner capability.
+- MMIO rollback after partial map failure must use the in-progress MMIO
+  reservation capability; successful BAR unmap removes PTEs but does not
+  release the monotonic virtual interval.
+- Heap growth rollback must use the heap-window capability. Thread-stack
+  allocation rollback and final stack teardown must use the thread-stack
+  capability, including only the four mapped pages while retaining the
+  two guard pages as reserved-but-unmapped.
+- Module image teardown must first pass lifecycle/refcount/callback-drain
+  preflight, then unmap all sections through its module reservation, then
+  release the reservation. The paging layer must not infer that module unload
+  is safe from the fact that PTEs are absent.
+
+### Current call-site implications
+
+The existing heap growth path performs a multi-page map and uses
+`paging_unmap_pages_expected_and_free()` for rollback. Thread-stack allocation
+uses the same transactional helper for partial rollback; stack lifecycle
+teardown also uses the expected-map batch APIs. PCI maps a whole BAR through
+`paging_map_mmio_region()`, and its failure and normal teardown paths call
+`paging_unmap_mmio_region()`. These are the first owner-token migration
+targets. Test fixtures that deliberately create aliases or corrupted mappings
+must use a privileged test capability and must never receive a production
+owner handle.
+
+This closes an important design gap: owner-scoped mapping alone is not a
+complete VA ownership system. Mapping, unmapping, rollback, reservation
+release, and module lifecycle teardown all need one consistent ownership
+proof.
