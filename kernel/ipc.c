@@ -131,6 +131,10 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
     if (!ipc_channel_valid(channel) || !thread || thread_current() != thread)
         return PROSENJIT_IPC_EINVAL;
     uint64_t irq_flags = ipc_lock(channel);
+    if (!ipc_channel_valid(channel)) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
     /*
      * A queued message takes precedence over waiter capacity: callers must
      * retry receive instead of blocking after a sender has already won.
@@ -169,10 +173,13 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
 
 int ipc_channel_waiter_valid(struct pros_ipc_channel *channel,
                               struct pros_thread *thread) {
-    if (!ipc_channel_valid(channel) || !thread ||
-        thread->wait_channel != channel)
+    if (!ipc_channel_valid(channel) || !thread)
         return 0;
     uint64_t irq_flags = ipc_lock(channel);
+    if (!ipc_channel_valid(channel) || thread->wait_channel != channel) {
+        ipc_unlock(channel, irq_flags);
+        return 0;
+    }
     uint32_t matches = 0;
     for (uint32_t i = 0; i < channel->waiter_count; ++i)
         if (channel->waiters[i] == thread)
@@ -187,6 +194,10 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
     if (!ipc_channel_valid(channel) || !thread)
         return PROSENJIT_IPC_EINVAL;
     uint64_t irq_flags = ipc_lock(channel);
+    if (!ipc_channel_valid(channel)) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
     uint32_t match = PROSENJIT_IPC_CAPACITY;
     uint32_t matches = 0;
     for (uint32_t i = 0; i < channel->waiter_count; ++i) {
