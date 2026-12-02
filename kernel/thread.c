@@ -953,7 +953,12 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     frame->r13 = frame->r14 = frame->r15 = 0;
     frame->rip = (uint64_t)(uintptr_t)thread_start_trampoline;
     frame->cs = 0x08;
-    frame->rflags = 0x202;
+    /*
+     * Keep IF clear until the first-run trampoline has rebased RSP onto the
+     * owning thread's kernel stack. The thread entry enables interrupts when
+     * its own stack and execution state are ready.
+     */
+    frame->rflags = 0x002;
     next->interrupt_frame = frame;
     next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
     return frame;
