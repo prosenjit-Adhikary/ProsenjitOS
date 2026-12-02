@@ -2875,7 +2875,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         uint64_t entry_physical = 0, entry_flags = 0;
         uint64_t stack_physical = 0, stack_flags = 0;
         uint64_t stack_word = 0;
-        if (address_space_translate_user(&init_process.address_space,
+        if (address_space_validate_user_entry(&init_process.address_space,
+                                                   elf_result.entry) != 0 ||
+            address_space_validate_user_stack(&init_process.address_space,
+                                              elf_result.stack_top) != 0 ||
+            address_space_translate_user(&init_process.address_space,
                                          elf_result.entry,
                                          &entry_physical, &entry_flags) != 0 ||
             !(entry_flags & PROSENJIT_PAGE_USER) ||
