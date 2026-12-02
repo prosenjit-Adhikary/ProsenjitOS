@@ -392,14 +392,8 @@ int thread_process_reapable(const struct pros_process *process) {
     return 1;
 }
 
-int thread_terminate_process(struct pros_process *process) {
+int thread_process_termination_preflight(struct pros_process *process) {
     if (!process) return -1;
-
-    /*
-     * Preflight every IPC waiter before touching the run queue or thread
-     * states. Keep interrupts disabled through validation and commit so the
-     * single-CPU scheduler cannot wake/remove a waiter between the two.
-     */
     uint64_t irq_flags = thread_irq_save();
     for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next) {
@@ -418,6 +412,23 @@ int thread_terminate_process(struct pros_process *process) {
             thread_irq_restore(irq_flags);
             return -1;
         }
+    }
+    thread_irq_restore(irq_flags);
+    return 0;
+}
+
+int thread_terminate_process(struct pros_process *process) {
+    if (!process) return -1;
+
+    /*
+     * Keep interrupts disabled from the all-waiter preflight through commit.
+     * process_exit() may also call the read-only preflight before switching
+     * CR3, preventing a failed validation from stranding current_process.
+     */
+    uint64_t irq_flags = thread_irq_save();
+    if (thread_process_termination_preflight(process) != 0) {
+        thread_irq_restore(irq_flags);
+        return -1;
     }
 
     int terminated_current = 0;
