@@ -1629,9 +1629,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * A CPL3 continuation must be resumed only through the interrupt/IRET
      * scheduler. The cooperative context switch deliberately skips USER frames.
      */
-    struct pros_interrupt_frame worker_resume_frame = { .cs = 0x08u };
+    scheduler_worker_frame = (struct pros_interrupt_frame){ .cs = 0x08u };
     struct pros_interrupt_frame *early_retry_frame =
-        thread_schedule_interrupt(&worker_resume_frame,
+        thread_schedule_interrupt(&scheduler_worker_frame,
                                   PROS_INTERRUPT_FRAME_KERNEL);
     if (!early_retry_frame ||
         early_retry_frame != &init_thread.user_interrupt_frame_storage ||
