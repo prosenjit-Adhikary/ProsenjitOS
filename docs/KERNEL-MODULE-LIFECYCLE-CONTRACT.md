@@ -1119,10 +1119,20 @@ The #685 implementation baseline was rechecked before choosing a registry lock:
 
 - `kernel/paging.c` contains several private inline `pushfq; popq; cli` critical sections, but exposes no shared paging/VA-registry exclusion primitive.
 - `kernel/heap.c` owns private `heap_irq_save()/heap_irq_restore()`; `kernel/thread.c` owns separate `thread_irq_save()/thread_irq_restore()`. Both use local interrupt-flag save/restore, not a common lock object or shared lock API.
-- A repository code search for `irq_save_disable` and `spinlock` did not identify a reusable shared IRQ-save lock API in the current #685 source baseline. The spinlock search only surfaced scheduler/mutex prerequisite documentation; it is not evidence of a usable paging lock.
+- The current source does contain private IRQ-save atomic-lock patterns in `kernel/ipc.c` (`ipc_lock`) and `kernel/pci.c` (`pci_config_lock`). They protect their own channel/configuration resources; neither exports a general lock primitive suitable for the paging registry. The `spinlock` text search alone was therefore too narrow to establish absence of all lock implementations.
 - Consequently, the existing heap and thread guards cannot be described as one shared registry lock. A paging registry must not assume that entering either subsystem's private helper serializes all mapping owners.
 - For the current explicitly single-CPU kernel, a narrowly scoped common IRQ-save exclusion primitive may serialize registry admission and PTE/PMM commit against interrupt re-entry, provided nested save/restore preserves the caller's IF state and every relevant transaction uses it. This is only a uniprocessor exclusion mechanism; it must not be advertised as SMP-safe.
 - Before implementation, inspect the actual architecture interrupt/CPU header and boot initialization order, then place the common primitive in a dependency-neutral kernel header/source that can be used by paging, heap, and thread without circular includes. Do not duplicate another private `cli` helper and call it a shared lock.
 - If/when SMP is introduced, replace or extend this mechanism with a real cross-CPU lock and defined interrupt/preemption ordering before enabling concurrent mapping operations.
 
 Implementation gate: the common exclusion primitive, registry state transitions, owner capability validation, PTE updates, and PMM ownership commit must share one documented critical-section contract. Preflight remains advisory; commit repeats validation while holding that same exclusion. Legacy unscoped production unmap/free entry points remain a blocker until all production callers are migrated.
+
+
+### Lock-pattern cross-check correction
+
+A follow-up source search found two additional, relevant patterns that must be distinguished from a shared registry lock:
+
+- `ipc_lock()` in `kernel/ipc.c` disables local interrupts, acquires its channel's atomic flag, and restores the caller's interrupt-enable state on unlock.
+- `pci_config_lock()` in `kernel/pci.c` uses the same IRQ-save + atomic test-and-set pattern for the PCI configuration address/data register pair.
+- These are useful implementation references for acquire/release ordering and nested interrupt-state preservation. They are private to IPC and PCI and do not serialize paging, heap, thread-stack, firmware, and module VA ownership as one registry.
+- The correct conclusion is therefore **no reusable shared paging/VA registry lock API was found**, not that the kernel has no atomic IRQ-safe locks at all. A common primitive should be extracted/designed deliberately, with explicit single-CPU/SMP semantics, rather than reusing or reaching into either subsystem's private lock.
