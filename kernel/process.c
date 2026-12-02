@@ -275,30 +275,68 @@ int process_spawn(struct pros_process *parent,
     return 0;
 
 rollback_thread:
+rollback_process:
+    {
+        int abort_rc = process_spawn_abort(child, thread);
+        process_irq_restore(irq_flags);
+        return abort_rc == 0 ? failure_code : -4000 + abort_rc;
+    }
+}
+
+int process_spawn_abort(struct pros_process *child,
+                        struct pros_thread *thread) {
+    if (!child)
+        return -1;
+    uint64_t irq_flags = process_irq_save();
+    if (process_pointer_registered(child)) {
+        process_irq_restore(irq_flags);
+        return -2;
+    }
+
     /*
-     * The just-created thread is either NEW or READY and cannot have run while
-     * IF is clear. Termination and reap are the same checked lifecycle paths
-     * used by ordinary process exit/wait.
+     * Abort is retryable: if a preflight rejects, quarantine the unpublished
+     * process so a queued thread cannot execute. A later call may retry after
+     * the integrity problem has been repaired.
      */
-    if (thread_terminate_process(child) != 0 ||
-        !thread_process_reapable(child) ||
-        thread_reap_process(child) != 0) {
+    if (thread && thread->process == child) {
+        if (thread_terminate_process(child) != 0 ||
+            !thread_process_reapable(child) ||
+            thread_reap_process(child) != 0) {
+            child->quarantined = 1u;
+            child->quarantine_previous_state =
+                (uint8_t)(child->state + 1u);
+            child->state = PROS_PROCESS_BLOCKED;
+            if (thread->state != PROS_THREAD_DEAD)
+                thread->state = PROS_THREAD_BLOCKED;
+            process_irq_restore(irq_flags);
+            return -3;
+        }
+    }
+
+    if (child->address_space.root &&
+        process_release_resources(child) != 0) {
+        child->quarantined = 1u;
+        child->quarantine_previous_state =
+            (uint8_t)(child->state + 1u);
+        child->state = PROS_PROCESS_BLOCKED;
         process_irq_restore(irq_flags);
         return -4;
     }
-rollback_process:
-    if (process_release_resources(child) != 0) {
-        process_irq_restore(irq_flags);
-        return -5;
-    }
+
+    child->quarantined = 0u;
+    child->quarantine_previous_state = 0u;
     child->state = PROS_PROCESS_DEAD;
+    if (child->object.refcount == 0u) {
+        process_irq_restore(irq_flags);
+        return 0;
+    }
     if (child->object.refcount != 1u ||
         object_release(&child->object) != 0) {
         process_irq_restore(irq_flags);
-        return -6;
+        return -5;
     }
     process_irq_restore(irq_flags);
-    return failure_code;
+    return 0;
 }
 
 int process_exit(struct pros_process *process, int32_t exit_code) {
