@@ -40,8 +40,8 @@ thread_start_trampoline:
     mov rdi, r12
     ; The synthetic IRET frame is only a control-transfer frame. Rebase onto
     ; the owning thread's stack before making the first C call.
-    mov rsp, [r12 + 336]       ; pros_thread.kernel_stack_base
-    add rsp, [r12 + 344]       ; pros_thread.kernel_stack_size
+    mov rsp, [r12 + 328]       ; pros_thread.kernel_stack_base
+    add rsp, [r12 + 336]       ; pros_thread.kernel_stack_size
     and rsp, -16
     call thread_bootstrap
     ud2
