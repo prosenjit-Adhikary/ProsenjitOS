@@ -1362,7 +1362,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             ipc_exit_thread.wait_channel != &ipc_exit_channel ||
             ipc_exit_channel.waiter_count != 2u ||
             ipc_exit_channel.object.refcount != 2u) {
-            serial_write("ProsenjitOS: ERROR process exit mutated state after waiter preflight failure\\n");
+            serial_write("ProsenjitOS: ERROR process exit mutated state after waiter preflight failure\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
         ipc_exit_channel.waiters[1] = 0;
