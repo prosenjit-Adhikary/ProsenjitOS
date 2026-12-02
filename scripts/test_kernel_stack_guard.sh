@@ -44,6 +44,30 @@ grep -Fq 'thread_stack_quarantined_slots' "$THREAD_C"
 # Thread/heap/paging critical sections share the nested UP IRQ guard.
 IRQ_GUARD_C="$ROOT/kernel/irq_guard.c"
 IRQ_GUARD_H="$ROOT/kernel/include/irq_guard.h"
+VA_REGISTRY_C="$ROOT/kernel/va_registry.c"
+VA_REGISTRY_H="$ROOT/kernel/include/va_registry.h"
+PAGING_H="$ROOT/kernel/include/paging.h"
+BUILD_SH="$ROOT/scripts/build.sh"
+grep -Fq 'int va_registry_init(const uint64_t *kernel_pml4);' "$VA_REGISTRY_H"
+grep -Fq 'int va_registry_selftest(void);' "$VA_REGISTRY_H"
+grep -Fq 'VA_HEAP_START 0xFFFF800000100000ULL' "$VA_REGISTRY_C"
+grep -Fq 'VA_STACK_START 0xFFFF800800000000ULL' "$VA_REGISTRY_C"
+grep -Fq 'va_pml4_index(VA_STACK_START) != 256u' "$VA_REGISTRY_C"
+grep -Fq 'VA_MODULE_PML4_FIRST 258u' "$VA_REGISTRY_C"
+grep -Fq 'VA_MODULE_PML4_LIMIT 384u' "$VA_REGISTRY_C"
+grep -Fq 'paging_range_is_unmapped(VA_MMIO_START, VA_MMIO_END)' "$VA_REGISTRY_C"
+grep -Fq 'int paging_range_is_unmapped(uint64_t start, uint64_t end);' "$PAGING_H"
+grep -Fq 'paging_range_is_unmapped(MMIO_VIRTUAL_BASE' "$ROOT/kernel/paging.c"
+grep -Fq 'va_registry_selftest() != 0' "$KERNEL_C"
+grep -Fq 'va_registry_init(paging_kernel_root()) != 0' "$KERNEL_C"
+grep -Fq 'kernel/va_registry.c' "$BUILD_SH"
+grep -Fq 'obj/va_registry.o' "$BUILD_SH"
+awk '
+    /paging_selftest\(\)/ { paging = NR }
+    /va_registry_init\(paging_kernel_root\(\)\)/ { registry = NR }
+    /heap_init\(\)/ { heap = NR }
+    END { if (!paging || !registry || !heap || paging >= registry || registry >= heap) exit 1 }
+' "$KERNEL_C"
 grep -Fq '#include "irq_guard.h"' "$THREAD_C"
 grep -Fq 'uint64_t irq_token = irq_guard_enter();' "$THREAD_C"
 grep -Fq 'irq_guard_leave(irq_token);' "$THREAD_C"
