@@ -10,6 +10,18 @@ static struct pros_thread *runq_tail;
 static struct pros_thread *current_thread;
 static struct pros_thread *thread_registry;
 
+/* Preserve the caller's IF state across single-CPU scheduler transactions. */
+static uint64_t thread_irq_save(void) {
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+    return flags;
+}
+
+static void thread_irq_restore(uint64_t flags) {
+    if (flags & (1ULL << 9))
+        __asm__ volatile ("sti" ::: "memory");
+}
+
 extern int cpu_set_kernel_stack(uint64_t stack_top);
 extern uint64_t cpu_get_kernel_stack(void);
 extern char stack_top[];
@@ -383,11 +395,27 @@ int thread_process_reapable(const struct pros_process *process) {
 int thread_terminate_process(struct pros_process *process) {
     if (!process) return -1;
 
+    /*
+     * Preflight every IPC waiter before touching the run queue or thread
+     * states. Keep interrupts disabled through validation and commit so the
+     * single-CPU scheduler cannot wake/remove a waiter between the two.
+     */
+    uint64_t irq_flags = thread_irq_save();
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next) {
+        if (thread->process != process || thread->state == PROS_THREAD_DEAD)
+            continue;
+        if (thread->wait_channel &&
+            !ipc_channel_waiter_valid(
+                (struct pros_ipc_channel *)thread->wait_channel, thread)) {
+            thread_irq_restore(irq_flags);
+            return -1;
+        }
+    }
+
     int terminated_current = 0;
 
-    /* Remove process-owned threads from the run queue before clearing their
-     * next/prev links. These fields are the run-queue links, so clearing them
-     * first can truncate traversal of unrelated runnable threads. */
+    /* Remove process-owned threads from the run queue before clearing links. */
     struct pros_thread *prev = 0;
     struct pros_thread *it = runq_head;
     while (it) {
@@ -403,13 +431,24 @@ int thread_terminate_process(struct pros_process *process) {
         it = next;
     }
 
-    for (struct pros_thread *thread = thread_registry; thread; thread = thread->registry_next) {
-        if (thread->process != process || thread->state == PROS_THREAD_DEAD) continue;
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next) {
+        if (thread->process != process || thread->state == PROS_THREAD_DEAD)
+            continue;
         if (thread == current_thread)
             terminated_current = 1;
         if (thread->wait_channel) {
-            (void)ipc_channel_cancel_waiter((struct pros_ipc_channel *)thread->wait_channel, thread);
-            thread->wait_channel = 0;
+            /*
+             * The all-waiter preflight plus IF-off single-CPU transaction
+             * makes this removal deterministic; cancellation owns backlink
+             * clearing and the waiter-held object reference release.
+             */
+            if (ipc_channel_cancel_waiter(
+                    (struct pros_ipc_channel *)thread->wait_channel,
+                    thread) != PROSENJIT_IPC_OK) {
+                thread_irq_restore(irq_flags);
+                return -1;
+            }
         }
         thread->blocked_syscall = 0;
         thread->interrupt_frame = 0;
@@ -419,13 +458,11 @@ int thread_terminate_process(struct pros_process *process) {
         thread->state = PROS_THREAD_DEAD;
     }
 
-    /* No dead process thread may remain visible as the current thread. */
     if (terminated_current) {
         current_thread = 0;
-        /* The dead thread may be reaped after this transition. */
         (void)thread_activate_bootstrap_stack();
     }
-
+    thread_irq_restore(irq_flags);
     return 0;
 }
 
@@ -655,15 +692,23 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
          * privilege stack until another eligible thread can be scheduled.
          */
         if (prev) {
-            if (prev->wait_channel) {
-                (void)ipc_channel_cancel_waiter(
-                    (struct pros_ipc_channel *)prev->wait_channel, prev);
+            int waiter_cleanup_ok = 1;
+            if (prev->wait_channel &&
+                ipc_channel_cancel_waiter(
+                    (struct pros_ipc_channel *)prev->wait_channel,
+                    prev) != PROSENJIT_IPC_OK)
+                waiter_cleanup_ok = 0;
+            /*
+             * If the queue/backlink invariant cannot be repaired, retain the
+             * blocked thread and its waiter pin. Leaking a blocked thread is
+             * safer than orphaning a channel pointer or making it reapable.
+             */
+            if (waiter_cleanup_ok) {
+                prev->blocked_syscall = 0;
+                prev->interrupt_frame = 0;
+                prev->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+                prev->state = PROS_THREAD_DEAD;
             }
-            prev->wait_channel = 0;
-            prev->blocked_syscall = 0;
-            prev->interrupt_frame = 0;
-            prev->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
-            prev->state = PROS_THREAD_DEAD;
         }
         current_thread = 0;
         (void)thread_activate_bootstrap_stack();
