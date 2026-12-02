@@ -1344,11 +1344,16 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     /* The CPL3 constructor must reject an out-of-range initial user RSP. */
     static struct pros_process failed_frame_probe;
     static struct pros_thread failed_frame_thread;
+    struct pros_elf_load_result failed_frame_loaded;
     if (process_init(&failed_frame_probe, 0xD003u,
                      PROS_SECURITY_LIMITED) != 0 ||
+        pros_elf_load_with_args(&failed_frame_probe, boot_user_elf,
+                                boot_elf_offset + user_text_size,
+                                elf_argv, 2u, elf_envp, 1u,
+                                &failed_frame_loaded) != PROS_ELF_OK ||
         thread_init_user(&failed_frame_thread, &failed_frame_probe,
-                         0xD003u, PROSENJIT_USER_CODE_VA,
-                         PROSENJIT_USER_STACK_TOP + 16u) == 0 ||
+                         0xD003u, failed_frame_loaded.entry,
+                         failed_frame_loaded.stack_top + 16u) == 0 ||
         process_spawn_abort(&failed_frame_probe,
                             &failed_frame_thread) != 0 ||
         failed_frame_probe.address_space.root != 0 ||
