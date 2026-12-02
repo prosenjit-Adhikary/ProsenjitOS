@@ -347,6 +347,8 @@ for invariant in \
     'int thread_build_initial_user_frame(' \
     'address_space_validate_user_entry(&process->address_space, entry)' \
     'address_space_validate_user_stack(&process->address_space,' \
+    'process->user_entry != entry' \
+    'process->user_stack_top != user_stack_top' \
     'frame.rdi = initial_arg0' \
     'frame.rip = entry' \
     'frame.cs = 0x1Bu' \
@@ -385,3 +387,13 @@ grep -Fq 'iretq' <<<"$user_entry_block" || {
     exit 1
 }
 echo "ProsenjitOS: initial CPL3 IRET frame constructor/entry invariants passed"
+constructor_block="$(sed -n '/^int thread_build_initial_user_frame(/,/^int thread_process_is_current/p' "$THREAD_C")"
+if grep -Eq 'thread_enqueue|process_register|process_set_state' <<<"$constructor_block"; then
+    echo "initial frame constructor must not publish process/thread state" >&2
+    exit 1
+fi
+grep -Fq 'elf_result.entry + 1u' "$KERNEL_C" || {
+    echo "runtime test does not reject an entry outside the admitted ELF entry" >&2
+    exit 1
+}
+echo "ProsenjitOS: initial CPL3 frame validation-before-publication invariant passed"
