@@ -22,6 +22,7 @@ uint64_t physical_page_alloc_contiguous(uint64_t page_count,
 int physical_page_free_contiguous(uint64_t physical_address,
                                   uint64_t page_count);
 int physical_page_is_allocated(uint64_t physical_address);
+int physical_page_is_managed(uint64_t physical_address);
 int physical_page_is_user_mappable(uint64_t physical_address);
 void physical_page_free(uint64_t physical_address);
 uint64_t physical_memory_total_pages(void);
