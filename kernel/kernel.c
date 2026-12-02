@@ -39,6 +39,8 @@
 #include "security_hardening.h"
 #include "acpi_boot.h"
 #include "acpi_root.h"
+#include "acpi_osl.h"
+#include "serial.h"
 #include "../include/abi/syscall.h"
 #include "../include/abi/boot.h"
 
@@ -96,6 +98,11 @@ struct acpi_boot_memory_context {
     struct pros_boot_v1_view v1;
 };
 static struct acpi_boot_memory_context boot_acpi_memory;
+
+void *pros_acpi_get_boot_memory_context(void)
+{
+    return &boot_acpi_memory;
+}
 
 
 
@@ -162,19 +169,21 @@ static void serial_putc(char c) {
     while (!serial_ready()) __asm__ volatile ("pause");
     io_out8(COM1_PORT, (uint8_t)c);
 }
-static void serial_write(const char *text) {
+void pros_serial_write(const char *text) {
+    if (!text) return;
     for (uint32_t i = 0; text[i] != '\0'; ++i) {
         if (text[i] == '\n') serial_putc('\r');
         serial_putc(text[i]);
     }
 }
+static void serial_write(const char *text) { pros_serial_write(text); }
 static void serial_hex64(uint64_t value) {
     static const char hex[] = "0123456789ABCDEF";
     serial_write("0x");
     for (int shift = 60; shift >= 0; shift -= 4) serial_putc(hex[(value >> shift) & 0xFu]);
 }
 
-static int acpi_map_phys(void *context, uint64_t physical,
+int pros_acpi_map_phys(void *context, uint64_t physical,
                           size_t length,
                           struct pros_acpi_phys_mapping *mapping)
 {
@@ -189,6 +198,23 @@ static int acpi_map_phys(void *context, uint64_t physical,
     mapping->bytes = 0;
     mapping->token = 0u;
     end = physical + (uint64_t)length;
+
+    /* ACPICA's root-pointer API returns the trusted kernel-owned RSDP copy.
+     * Admit that exact buffer even though its backing pages are ordinary
+     * kernel RAM rather than firmware ACPI memory-map types. */
+    {
+        uint64_t rsdp_physical = 0u;
+        size_t rsdp_length = 0u;
+        if (pros_acpi_get_boot_rsdp(&rsdp_physical, &rsdp_length) ==
+                PROS_ACPI_BOOT_OK &&
+            physical >= rsdp_physical &&
+            physical - rsdp_physical <= (uint64_t)rsdp_length &&
+            length <= rsdp_length - (size_t)(physical - rsdp_physical)) {
+            mapping->bytes = boot_acpi_rsdp +
+                             (size_t)(physical - rsdp_physical);
+            return 0;
+        }
+    }
 
     /* Existing identity mapping is safe for exact low-memory intervals. */
     if (end <= BOOT_ACPI_EARLY_PHYS_LIMIT) {
@@ -253,7 +279,7 @@ static int acpi_map_phys(void *context, uint64_t physical,
     return 0;
 }
 
-static void acpi_unmap_phys(void *context,
+void pros_acpi_unmap_phys(void *context,
                             struct pros_acpi_phys_mapping *mapping,
                             size_t length)
 {
@@ -374,7 +400,7 @@ static void acpi_discover_boot_topology(void)
     serial_hex64(boot_acpi_rsdp[15]);
     serial_write("\n");
     rc = pros_acpi_find_madt(boot_acpi_rsdp, boot_acpi_rsdp_size,
-                             acpi_map_phys, acpi_unmap_phys,
+                             pros_acpi_map_phys, pros_acpi_unmap_phys,
                              &boot_acpi_memory, &boot_acpi_topology);
     if (rc != PROS_ACPI_ROOT_OK) {
         serial_write("ProsenjitOS: ACPI RSDT/XSDT MADT discovery failed rc=");
@@ -847,6 +873,17 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 serial_write("ProsenjitOS: ERROR kernel-owned ACPI RSDP accessor contract failed\n");
                 for (;;) __asm__ volatile ("cli; hlt");
             }
+            struct pros_acpi_phys_mapping root_mapping = {0};
+            if (pros_acpi_map_phys(&boot_acpi_memory, rsdp_physical,
+                                   rsdp_length, &root_mapping) != 0 ||
+                root_mapping.bytes != boot_acpi_rsdp ||
+                root_mapping.token != 0u) {
+                serial_write("ProsenjitOS: ERROR ACPI OSL root-pointer map contract failed\\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+            pros_acpi_unmap_phys(&boot_acpi_memory, &root_mapping,
+                                 rsdp_length);
+            serial_write("ProsenjitOS: ACPI OSL kernel-owned RSDP mapping passed\\n");
             serial_write("ProsenjitOS: kernel-owned ACPI RSDP physical accessor passed; bytes=");
             serial_hex64(rsdp_length);
             serial_write("\n");
@@ -884,7 +921,19 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR kernel heap deep self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: kernel heap deep invariant self-test passed\n");
+    serial_write("ProsenjitOS: kernel heap deep invariant self-test passed\\n");
+    {
+        int acpi_osl_status = pros_acpi_osl_selftest();
+        if (acpi_osl_status < 0) {
+            serial_write("ProsenjitOS: ERROR ACPICA OSL self-test failed\\n");
+            serial_hex64((uint64_t)(int64_t)acpi_osl_status);
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        if (acpi_osl_status == 0)
+            serial_write("ProsenjitOS: ACPICA OSL primitives self-test passed\\n");
+        else
+            serial_write("ProsenjitOS: ACPICA OSL self-test skipped (no RSDP)\\n");
+    }
     if (address_space_selftest() != 0) {
         serial_write("ProsenjitOS: ERROR address-space deep self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");

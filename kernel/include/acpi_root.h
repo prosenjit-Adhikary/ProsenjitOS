@@ -43,6 +43,14 @@ struct pros_acpi_root_result {
 /* RSDP bytes must already have been copied into trusted kernel memory.
  * The selected RSDT/XSDT and MADT are validated through the reader callback.
  * Output is unchanged unless the complete discovery succeeds. */
+/* Shared boot-map context and bounded map/unmap callbacks for the ACPI OSL. */
+void *pros_acpi_get_boot_memory_context(void);
+int pros_acpi_map_phys(void *context, uint64_t physical, size_t length,
+                       struct pros_acpi_phys_mapping *mapping);
+void pros_acpi_unmap_phys(void *context,
+                          struct pros_acpi_phys_mapping *mapping,
+                          size_t length);
+
 int pros_acpi_find_madt(const void *rsdp, size_t rsdp_bytes,
                         pros_acpi_phys_map map, pros_acpi_phys_unmap unmap,
                         void *reader_context,
