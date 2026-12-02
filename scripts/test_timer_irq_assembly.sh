@@ -53,7 +53,7 @@ grep -Fq 'add rsp, 16' <<<"$no_switch_block" || {
 if grep -Fq 'add rsp, 24' <<<"$no_switch_block"; then
     echo "timer no-switch restore must not discard saved RAX with vector/error" >&2
     exit 1
-}
+fi
 restore_switched="$(line_of '.timer_restore_switched:')"
 
 (( saved_stack < frame_arg && frame_arg < dispatch && dispatch < preempt ))
