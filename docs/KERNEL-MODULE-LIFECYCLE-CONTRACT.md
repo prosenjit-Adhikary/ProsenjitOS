@@ -1020,12 +1020,12 @@ Recomputing the x86-64 PML4 indices from the actual virtual addresses gives:
 | Region | Half-open interval | PML4 index | Owner |
 |---|---|---:|---|
 | Heap | `0xFFFF800000100000 .. 0xFFFF800001100000` | 256 | Heap |
-| Thread stacks | `0xFFFF800800000000 .. 0xFFFF800800180000` | 257 | Thread stack allocator |
+| Thread stacks | `0xFFFF800800000000 .. 0xFFFF800800180000` | 256 | Thread stack allocator |
 | PCI MMIO | `0xFFFFC00000000000 .. 0xFFFFD00000000000` | 384 | MMIO allocator |
 | Firmware RAM (PR #697) | `0xFFFFD00000000000 .. 0xFFFFE00000000000` | 416 | Firmware mapper |
 | Paging self-test fixtures | Existing test VAs, including `0xFFFFE00000000000`-class dynamic aliases where selected | Test-selected | Test-only |
 
-The earlier broad candidate range 257..383 for modules must therefore be narrowed: **PML4[257] is already the thread-stack arena**. PML4[256], [257], [384], [416], and [448] are excluded from module VA allocation. PML4[258..383] are only candidates, not approved free space: the registry must inspect the live kernel root and reject any non-empty entry or collision before it can admit a range. Other high-half entries remain unavailable until a complete owner/root audit proves otherwise.
+The heap and thread-stack windows both occupy PML4[256], but distinct PDPT subranges (heap PDPT[0], thread stacks PDPT[32]). PML4[256], [384], [416], and [448] are excluded from module VA allocation. PML4[257..383] are only candidates, not approved free space: the registry must inspect the live kernel root and reject any non-empty entry or collision before it can admit a range. The implementation may use PML4[257] only after that runtime admission check; other high-half entries remain unavailable until a complete owner/root audit proves otherwise.
 
 The firmware interval at PML4[416] is introduced by the separate #697 branch and is not present in the #685 integration baseline. Its interval must be reserved in the common registry only when firmware mapping is actually ported to that baseline. Do not reserve it speculatively in #685 if doing so would conflict with an existing root owner.
 
