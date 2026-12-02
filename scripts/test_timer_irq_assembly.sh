@@ -238,6 +238,18 @@ grep -Fq 'channel->receive_reserved' "$IPC_C" || {
     echo "IPC wakeup must require an unassigned queued message and no active reservation" >&2
     exit 1
 }
+
+SYSCALL_C="$ROOT/kernel/syscall.c"
+for invariant in \
+    'ipc_channel_receive_reserve(' \
+    'ipc_channel_receive_cancel(' \
+    'ipc_channel_receive_commit(' \
+    'syscall_ranges_overlap(buffer, capacity, length_out'; do
+    grep -Fq "$invariant" "$SYSCALL_C" || {
+        echo "IPC syscall receive reservation invariant is missing: $invariant" >&2
+        exit 1
+    }
+done
 grep -Fq 'ipc_channel_wake_one(' "$THREAD_C" || {
     echo "scheduler does not retry an early IPC wake after frame publication" >&2
     exit 1
