@@ -12,6 +12,13 @@
 
 #define PROSENJIT_KERNEL_TEST_VA 0xFFFF800000000000ULL
 
+struct paging_mmio_handle {
+    uint64_t virtual_address;
+    uint64_t length;
+    uint64_t generation;
+    uint32_t slot;
+};
+
 /* Install the boot CPU's validated exclusive MAXPHYADDR limit before MMIO maps. */
 int paging_set_physical_limit(uint64_t exclusive_limit);
 int paging_init(void);
@@ -39,8 +46,9 @@ int paging_test_unmap_pages_expected_and_free(
     uint64_t allocated_count);
 /* Map device MMIO uncached in a reserved high-half virtual window. */
 int paging_map_mmio_region(uint64_t physical_address, uint64_t length,
-                           uint64_t *virtual_address);
-void paging_unmap_mmio_region(uint64_t virtual_address, uint64_t length);
+                           struct paging_mmio_handle *handle);
+/* Exact generation-bearing release; stale or altered handles are rejected. */
+int paging_unmap_mmio_region(struct paging_mmio_handle *handle);
 /* Generic single-page unmap is private to paging self-tests. */
 /* Verify a canonical page range has no live leaves; sparse hierarchies are skipped safely. */
 int paging_range_is_unmapped(uint64_t start, uint64_t end);
