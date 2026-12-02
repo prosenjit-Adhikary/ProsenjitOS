@@ -1,6 +1,7 @@
 #include "paging.h"
 #include "memory.h"
 #include "irq_guard.h"
+#include "va_registry.h"
 #include "include/panic_handoff.h"
 
 extern char __kernel_text_start[];
@@ -109,6 +110,9 @@ static int paging_test_should_fail_table_alloc(void) {
 static uint64_t *kernel_pml4;
 
 static int paging_checked_leaf(uint64_t virtual_address, uint64_t **leaf_out);
+static int paging_unmap_pages_expected_unowned(const uint64_t *virtual_addresses,
+                                                const uint64_t *expected_physical,
+                                                uint64_t page_count);
 
 static int canonical_address(uint64_t address) {
     uint64_t upper = address >> 48;
@@ -247,11 +251,40 @@ static int paging_map_page_internal(uint64_t virtual_address,
     return 0;
 }
 
-int paging_map_page(uint64_t virtual_address, uint64_t physical_address,
-                    uint64_t flags) {
+static int paging_map_page_unowned(uint64_t virtual_address,
+                                   uint64_t physical_address,
+                                   uint64_t flags) {
     if (paging_test_should_fail_map())
         return -3;
     return paging_map_page_internal(virtual_address, physical_address, flags, 0);
+}
+
+int paging_test_map_page(uint64_t virtual_address, uint64_t physical_address,
+                         uint64_t flags) {
+    if (virtual_address != 0xFFFF800000001000ULL)
+        return -1;
+    return paging_map_page_unowned(virtual_address, physical_address, flags);
+}
+
+int paging_test_unmap_page(uint64_t virtual_address, uint64_t expected_physical) {
+    if (virtual_address != 0xFFFF800000001000ULL)
+        return -1;
+    return paging_unmap_pages_expected_unowned(&virtual_address,
+                                                &expected_physical, 1u);
+}
+
+int paging_map_heap_page(uint64_t virtual_address, uint64_t physical_address,
+                         uint64_t flags) {
+    if (!va_registry_heap_range_valid(virtual_address, PROSENJIT_PAGE_SIZE))
+        return -1;
+    return paging_map_page_unowned(virtual_address, physical_address, flags);
+}
+
+int paging_map_stack_page(uint64_t virtual_address, uint64_t physical_address,
+                          uint64_t flags) {
+    if (!va_registry_stack_range_valid(virtual_address, PROSENJIT_PAGE_SIZE))
+        return -1;
+    return paging_map_page_unowned(virtual_address, physical_address, flags);
 }
 
 int paging_map_mmio_region(uint64_t physical_address, uint64_t length,
@@ -297,7 +330,7 @@ int paging_map_mmio_region(uint64_t physical_address, uint64_t length,
         if (rc != 0) {
             while (mapped != 0u) {
                 --mapped;
-                paging_unmap_page(virtual_base +
+                paging_unmap_page_unowned(virtual_base +
                                   mapped * PROSENJIT_PAGE_SIZE);
             }
             return rc;
@@ -328,10 +361,10 @@ void paging_unmap_mmio_region(uint64_t virtual_address, uint64_t length) {
     for (uint64_t offset_pages = 0u;
          offset_pages < rounded_span;
          offset_pages += PROSENJIT_PAGE_SIZE)
-        paging_unmap_page(virtual_base + offset_pages);
+        paging_unmap_page_unowned(virtual_base + offset_pages);
 }
 
-void paging_unmap_page(uint64_t virtual_address) {
+static void paging_unmap_page_unowned(uint64_t virtual_address) {
     uint64_t *leaf = 0;
     if ((virtual_address & (PROSENJIT_PAGE_SIZE - 1ULL)) != 0u ||
         paging_checked_leaf(virtual_address, &leaf) != 0 ||
@@ -495,7 +528,7 @@ int paging_query_physical_checked(uint64_t virtual_address,
     return 0;
 }
 
-int paging_unmap_pages_expected(const uint64_t *virtual_addresses,
+static int paging_unmap_pages_expected_unowned(const uint64_t *virtual_addresses,
                                 const uint64_t *expected_physical,
                                 uint64_t page_count) {
     uint64_t *leaves[64];
@@ -820,7 +853,7 @@ static int paging_unmap_pages_expected_and_free_preflight_unlocked(
  * compose this release with other resource teardown can establish the entire
  * stack/page ownership gate before their first destructive operation.
  */
-int paging_unmap_pages_expected_and_free_preflight(
+static int paging_unmap_pages_expected_and_free_preflight_unowned(
     const uint64_t *virtual_addresses,
     const uint64_t *expected_physical,
     uint64_t mapped_count,
@@ -835,7 +868,7 @@ int paging_unmap_pages_expected_and_free_preflight(
     return rc;
 }
 
-int paging_unmap_pages_expected_and_free(
+static int paging_unmap_pages_expected_and_free_unowned(
     const uint64_t *virtual_addresses,
     const uint64_t *expected_physical,
     uint64_t mapped_count,
@@ -871,6 +904,78 @@ int paging_unmap_pages_expected_and_free(
     }
     irq_guard_leave(irq_token);
     return 0;
+}
+
+
+static int paging_owner_page_list_valid(const uint64_t *vas,
+                                        uint64_t count, int heap_owner) {
+    if (count == 0u || !vas || !va_registry_ready()) return 0;
+    for (uint64_t i = 0u; i < count; ++i) {
+        int valid = heap_owner ?
+            va_registry_heap_range_valid(vas[i], PROSENJIT_PAGE_SIZE) :
+            va_registry_stack_range_valid(vas[i], PROSENJIT_PAGE_SIZE);
+        if (!valid) return 0;
+    }
+    return 1;
+}
+
+int paging_stack_unmap_pages_expected(const uint64_t *vas,
+                                      const uint64_t *pas, uint64_t count) {
+    if (!paging_owner_page_list_valid(vas, count, 0)) return -1;
+    uint64_t token = irq_guard_enter();
+    int rc = paging_unmap_pages_expected_unowned(vas, pas, count);
+    irq_guard_leave(token);
+    return rc;
+}
+
+int paging_stack_unmap_pages_expected_and_free_preflight(
+    const uint64_t *vas, const uint64_t *pas, uint64_t mapped_count,
+    const uint64_t *allocated, uint64_t allocated_count) {
+    if (!paging_owner_page_list_valid(vas, mapped_count, 0)) return -1;
+    return paging_unmap_pages_expected_and_free_preflight_unowned(
+        vas, pas, mapped_count, allocated, allocated_count);
+}
+
+int paging_stack_unmap_pages_expected_and_free(
+    const uint64_t *vas, const uint64_t *pas, uint64_t mapped_count,
+    const uint64_t *allocated, uint64_t allocated_count) {
+    if (!paging_owner_page_list_valid(vas, mapped_count, 0)) return -1;
+    return paging_unmap_pages_expected_and_free_unowned(
+        vas, pas, mapped_count, allocated, allocated_count);
+}
+
+int paging_heap_unmap_pages_expected_and_free_preflight(
+    const uint64_t *vas, const uint64_t *pas, uint64_t mapped_count,
+    const uint64_t *allocated, uint64_t allocated_count) {
+    if (!paging_owner_page_list_valid(vas, mapped_count, 1)) return -1;
+    return paging_unmap_pages_expected_and_free_preflight_unowned(
+        vas, pas, mapped_count, allocated, allocated_count);
+}
+
+int paging_heap_unmap_pages_expected_and_free(
+    const uint64_t *vas, const uint64_t *pas, uint64_t mapped_count,
+    const uint64_t *allocated, uint64_t allocated_count) {
+    if (!paging_owner_page_list_valid(vas, mapped_count, 1)) return -1;
+    return paging_unmap_pages_expected_and_free_unowned(
+        vas, pas, mapped_count, allocated, allocated_count);
+}
+
+int paging_heap_free_unmapped_pages(uint64_t heap_va,
+                                    const uint64_t *allocated,
+                                    uint64_t allocated_count) {
+    if (!va_registry_heap_range_valid(heap_va, PROSENJIT_PAGE_SIZE))
+        return -1;
+    return paging_unmap_pages_expected_and_free_unowned(
+        0, 0, 0u, allocated, allocated_count);
+}
+
+int paging_stack_free_unmapped_pages(uint64_t stack_va,
+                                     const uint64_t *allocated,
+                                     uint64_t allocated_count) {
+    if (!va_registry_stack_range_valid(stack_va, PROSENJIT_PAGE_SIZE))
+        return -1;
+    return paging_unmap_pages_expected_and_free_unowned(
+        0, 0, 0u, allocated, allocated_count);
 }
 
 uint64_t paging_translate(uint64_t virtual_address) {
@@ -1182,7 +1287,7 @@ int paging_init(void) {
 
     uint64_t test_page = physical_page_alloc();
     if (!test_page) return -1;
-    if (paging_map_page(PROSENJIT_KERNEL_TEST_VA, test_page,
+    if (paging_map_page_unowned(PROSENJIT_KERNEL_TEST_VA, test_page,
                         PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX)) {
         physical_page_free(test_page);
         return -1;
@@ -1190,7 +1295,7 @@ int paging_init(void) {
 
     if (paging_range_is_unmapped(PROSENJIT_KERNEL_TEST_VA,
                                  PROSENJIT_KERNEL_TEST_VA + PROSENJIT_PAGE_SIZE) == 0) {
-        paging_unmap_page(PROSENJIT_KERNEL_TEST_VA);
+        paging_unmap_page_unowned(PROSENJIT_KERNEL_TEST_VA);
         physical_page_free(test_page);
         return -1;
     }
@@ -1204,13 +1309,13 @@ int paging_init(void) {
         paging_translate(panic_stack_end - 1u) == 0 ||
         paging_translate(panic_frame_start) == 0 ||
         paging_translate(panic_frame_end - 1u) == 0) {
-        paging_unmap_page(PROSENJIT_KERNEL_TEST_VA);
+        paging_unmap_page_unowned(PROSENJIT_KERNEL_TEST_VA);
         physical_page_free(test_page);
         return -1;
     }
 
     __asm__ volatile ("mov %0, %%cr3" : : "r"((uint64_t)kernel_pml4) : "memory");
-    paging_unmap_page(PROSENJIT_KERNEL_TEST_VA);
+    paging_unmap_page_unowned(PROSENJIT_KERNEL_TEST_VA);
     if (paging_translate(PROSENJIT_KERNEL_TEST_VA) != 0) {
         physical_page_free(test_page);
         return -1;
@@ -1225,7 +1330,7 @@ int paging_selftest(void) {
     uint64_t physical = physical_page_alloc();
     if (!physical) return -1;
 
-    if (paging_map_page(va, physical, PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
+    if (paging_map_page_unowned(va, physical, PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
         physical_page_free(physical);
         return -2;
     }
@@ -1236,7 +1341,7 @@ int paging_selftest(void) {
         !(flags & PROSENJIT_PAGE_PRESENT) ||
         !(flags & PROSENJIT_PAGE_WRITABLE) ||
         !(flags & PROSENJIT_PAGE_NX)) {
-        paging_unmap_page(va);
+        paging_unmap_page_unowned(va);
         physical_page_free(physical);
         return -3;
     }
@@ -1306,7 +1411,7 @@ permission_test_failed:
     for (uint32_t level = 0u; level < 4u; ++level)
         permission_tables[level][permission_indices[level]] = permission_saved[level];
     __asm__ volatile ("invlpg (%0)" : : "r"(va) : "memory");
-    paging_unmap_page(va);
+    paging_unmap_page_unowned(va);
     physical_page_free(physical);
     return -30;
 permission_tests_done:
@@ -1316,29 +1421,29 @@ permission_tests_done:
     uint64_t batch_pa[2] = {physical, 0u};
     uint64_t second_physical = physical_page_alloc();
     if (!second_physical ||
-        paging_map_page(batch_va[1], second_physical,
+        paging_map_page_unowned(batch_va[1], second_physical,
                         PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
         if (second_physical) physical_page_free(second_physical);
-        paging_unmap_page(va);
+        paging_unmap_page_unowned(va);
         physical_page_free(physical);
         return -13;
     }
     batch_pa[1] = second_physical + PROSENJIT_PAGE_SIZE; /* Wrong expected PA. */
-    if (paging_unmap_pages_expected(batch_va, batch_pa, 2u) == 0 ||
+    if (paging_unmap_pages_expected_unowned(batch_va, batch_pa, 2u) == 0 ||
         paging_translate(batch_va[0]) != physical ||
         paging_translate(batch_va[1]) != second_physical) {
-        paging_unmap_page(batch_va[1]);
-        paging_unmap_page(batch_va[0]);
+        paging_unmap_page_unowned(batch_va[1]);
+        paging_unmap_page_unowned(batch_va[0]);
         physical_page_free(second_physical);
         physical_page_free(physical);
         return -14;
     }
     batch_pa[1] = second_physical;
-    if (paging_unmap_pages_expected(batch_va, batch_pa, 2u) != 0 ||
+    if (paging_unmap_pages_expected_unowned(batch_va, batch_pa, 2u) != 0 ||
         paging_translate(batch_va[0]) != 0u ||
         paging_translate(batch_va[1]) != 0u) {
-        paging_unmap_page(batch_va[1]);
-        paging_unmap_page(batch_va[0]);
+        paging_unmap_page_unowned(batch_va[1]);
+        paging_unmap_page_unowned(batch_va[0]);
         physical_page_free(second_physical);
         physical_page_free(physical);
         return -15;
@@ -1347,20 +1452,20 @@ permission_tests_done:
     physical_page_free(physical);
     physical = physical_page_alloc();
     if (!physical) return -16;
-    if (paging_map_page(va, physical,
+    if (paging_map_page_unowned(va, physical,
                         PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
         physical_page_free(physical);
         return -17;
     }
 
     /* A second mapping must never silently replace an existing live PTE. */
-    if (paging_map_page(va, physical, PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) == 0) {
-        paging_unmap_page(va);
+    if (paging_map_page_unowned(va, physical, PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) == 0) {
+        paging_unmap_page_unowned(va);
         physical_page_free(physical);
         return -4;
     }
 
-    paging_unmap_page(va);
+    paging_unmap_page_unowned(va);
     if (paging_translate(va) != 0 || paging_query_page(va, &flags) == 0) {
         physical_page_free(physical);
         return -5;
@@ -1421,10 +1526,10 @@ permission_tests_done:
                                &mmio_va) == 0)
         return -15;
 
-    if (paging_map_page(0x0000800000000000ULL, physical,
+    if (paging_map_page_unowned(0x0000800000000000ULL, physical,
                          PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) == 0)
         return -6;
-    if (paging_map_page(PROSENJIT_KERNEL_TEST_VA, PROSENJIT_PHYS_LIMIT,
+    if (paging_map_page_unowned(PROSENJIT_KERNEL_TEST_VA, PROSENJIT_PHYS_LIMIT,
                         PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) == 0)
         return -7;
 
@@ -1442,7 +1547,7 @@ permission_tests_done:
     for (uint32_t fail_after = 0u; fail_after < 3u; ++fail_after) {
         uint64_t free_before = physical_memory_free_pages();
         paging_test_table_alloc_fail_after(fail_after);
-        int map_rc = paging_map_page(hierarchy_test_va, hierarchy_data,
+        int map_rc = paging_map_page_unowned(hierarchy_test_va, hierarchy_data,
                                      PROSENJIT_PAGE_WRITABLE |
                                      PROSENJIT_PAGE_NX);
         paging_test_table_alloc_fail_clear();
@@ -1480,14 +1585,14 @@ permission_tests_done:
     uint64_t transaction_mapped = physical_page_alloc();
     uint64_t transaction_unmapped = physical_page_alloc();
     if (!transaction_mapped || !transaction_unmapped ||
-        paging_map_page(transaction_va, transaction_mapped,
+        paging_map_page_unowned(transaction_va, transaction_mapped,
                         PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
         if (transaction_mapped) physical_page_free(transaction_mapped);
         if (transaction_unmapped) physical_page_free(transaction_unmapped);
         return -22;
     }
     uint64_t duplicate_free[2] = {transaction_mapped, transaction_mapped};
-    if (paging_unmap_pages_expected_and_free(
+    if (paging_unmap_pages_expected_and_free_unowned(
             &transaction_va, &transaction_mapped, 1u,
             duplicate_free, 2u) == 0 ||
         paging_query_physical_checked(transaction_va, &rejected_physical) != 0 ||
@@ -1497,7 +1602,7 @@ permission_tests_done:
         return -23;
     }
     uint64_t transaction_pages[2] = {transaction_mapped, transaction_unmapped};
-    if (paging_unmap_pages_expected_and_free(
+    if (paging_unmap_pages_expected_and_free_unowned(
             &transaction_va, &transaction_mapped, 1u,
             transaction_pages, 2u) != 0 ||
         paging_query_physical_checked(transaction_va, &rejected_physical) != 0 ||
@@ -1522,12 +1627,12 @@ permission_tests_done:
         if (reverse_extra) physical_page_free(reverse_extra);
         return -36;
     }
-    if (paging_map_page(reverse_va_a, reverse_mapped,
+    if (paging_map_page_unowned(reverse_va_a, reverse_mapped,
                         PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0 ||
-        paging_map_page(reverse_va_b, reverse_extra,
+        paging_map_page_unowned(reverse_va_b, reverse_extra,
                         PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
-        paging_unmap_page(reverse_va_b);
-        paging_unmap_page(reverse_va_a);
+        paging_unmap_page_unowned(reverse_va_b);
+        paging_unmap_page_unowned(reverse_va_a);
         physical_page_free(reverse_mapped);
         physical_page_free(reverse_extra);
         return -37;
@@ -1535,18 +1640,18 @@ permission_tests_done:
     reverse_expected[0] = reverse_mapped;
     reverse_allocated[0] = reverse_mapped;
     reverse_allocated[1] = reverse_extra;
-    if (paging_unmap_pages_expected_and_free_preflight(
+    if (paging_unmap_pages_expected_and_free_preflight_unowned(
             &reverse_va_a, reverse_expected, 1u,
             reverse_allocated, 2u) == 0 ||
-        paging_unmap_pages_expected_and_free(
+        paging_unmap_pages_expected_and_free_unowned(
             &reverse_va_a, reverse_expected, 1u,
             reverse_allocated, 2u) == 0 ||
         paging_translate(reverse_va_a) != reverse_mapped ||
         paging_translate(reverse_va_b) != reverse_extra ||
         !physical_page_is_allocated(reverse_mapped) ||
         !physical_page_is_allocated(reverse_extra)) {
-        paging_unmap_page(reverse_va_b);
-        paging_unmap_page(reverse_va_a);
+        paging_unmap_page_unowned(reverse_va_b);
+        paging_unmap_page_unowned(reverse_va_a);
         if (physical_page_is_allocated(reverse_mapped))
             physical_page_free(reverse_mapped);
         if (physical_page_is_allocated(reverse_extra))
@@ -1554,12 +1659,12 @@ permission_tests_done:
         return -38;
     }
 
-    paging_unmap_page(reverse_va_b);
+    paging_unmap_page_unowned(reverse_va_b);
     if (paging_translate(reverse_va_b) != 0u ||
-        paging_unmap_pages_expected_and_free_preflight(
+        paging_unmap_pages_expected_and_free_preflight_unowned(
             &reverse_va_a, reverse_expected, 1u,
             reverse_allocated, 2u) != 0 ||
-        paging_unmap_pages_expected_and_free(
+        paging_unmap_pages_expected_and_free_unowned(
             &reverse_va_a, reverse_expected, 1u,
             reverse_allocated, 2u) != 0 ||
         paging_translate(reverse_va_a) != 0u ||
@@ -1572,24 +1677,24 @@ permission_tests_done:
     /* A zero-mapped rollback must reject an allocated page with any alias. */
     uint64_t zero_mapped_extra = physical_page_alloc();
     if (!zero_mapped_extra ||
-        paging_map_page(reverse_va_b, zero_mapped_extra,
+        paging_map_page_unowned(reverse_va_b, zero_mapped_extra,
                         PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
         if (zero_mapped_extra) physical_page_free(zero_mapped_extra);
         return -40;
     }
-    if (paging_unmap_pages_expected_and_free_preflight(
+    if (paging_unmap_pages_expected_and_free_preflight_unowned(
             0, 0, 0u, &zero_mapped_extra, 1u) == 0 ||
-        paging_unmap_pages_expected_and_free(
+        paging_unmap_pages_expected_and_free_unowned(
             0, 0, 0u, &zero_mapped_extra, 1u) == 0 ||
         paging_translate(reverse_va_b) != zero_mapped_extra ||
         !physical_page_is_allocated(zero_mapped_extra)) {
-        paging_unmap_page(reverse_va_b);
+        paging_unmap_page_unowned(reverse_va_b);
         if (physical_page_is_allocated(zero_mapped_extra))
             physical_page_free(zero_mapped_extra);
         return -41;
     }
-    paging_unmap_page(reverse_va_b);
-    if (paging_unmap_pages_expected_and_free(
+    paging_unmap_page_unowned(reverse_va_b);
+    if (paging_unmap_pages_expected_and_free_unowned(
             0, 0, 0u, &zero_mapped_extra, 1u) != 0 ||
         physical_page_is_allocated(zero_mapped_extra) ||
         paging_translate(zero_mapped_extra) != zero_mapped_extra)
@@ -1626,13 +1731,13 @@ permission_tests_done:
         (large_page_target & LARGE_2M_ADDRESS_MASK) |
         PROSENJIT_PAGE_PRESENT | LARGE_PAGE_FLAG;
     int large_2m_rejected =
-        paging_unmap_pages_expected_and_free_preflight(
+        paging_unmap_pages_expected_and_free_preflight_unowned(
             0, 0, 0u, &large_page_target, 1u) != 0;
     large_pd[large_pd_index] = saved_large_pde;
     if (!large_2m_rejected ||
-        paging_unmap_pages_expected_and_free_preflight(
+        paging_unmap_pages_expected_and_free_preflight_unowned(
             0, 0, 0u, &large_page_target, 1u) != 0 ||
-        paging_unmap_pages_expected_and_free(
+        paging_unmap_pages_expected_and_free_unowned(
             0, 0, 0u, &large_page_target, 1u) != 0 ||
         physical_page_is_allocated(large_page_target) ||
         paging_translate(large_page_target) != large_page_target)
@@ -1645,13 +1750,13 @@ permission_tests_done:
         (large_page_target & LARGE_1G_ADDRESS_MASK) |
         PROSENJIT_PAGE_PRESENT | LARGE_PAGE_FLAG;
     int large_1g_rejected =
-        paging_unmap_pages_expected_and_free_preflight(
+        paging_unmap_pages_expected_and_free_preflight_unowned(
             0, 0, 0u, &large_page_target, 1u) != 0;
     large_pdpt[large_pdpt_index] = saved_large_pdpte;
     if (!large_1g_rejected ||
-        paging_unmap_pages_expected_and_free_preflight(
+        paging_unmap_pages_expected_and_free_preflight_unowned(
             0, 0, 0u, &large_page_target, 1u) != 0 ||
-        paging_unmap_pages_expected_and_free(
+        paging_unmap_pages_expected_and_free_unowned(
             0, 0, 0u, &large_page_target, 1u) != 0 ||
         physical_page_is_allocated(large_page_target) ||
         paging_translate(large_page_target) != large_page_target)
@@ -1688,7 +1793,7 @@ permission_tests_done:
     if (free_index == ENTRIES) return -28;
     uint64_t alias_data = physical_page_alloc();
     if (!alias_data ||
-        paging_map_page(hierarchy_test_va, alias_data,
+        paging_map_page_unowned(hierarchy_test_va, alias_data,
                         PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
         if (alias_data) physical_page_free(alias_data);
         return -29;
@@ -1698,12 +1803,12 @@ permission_tests_done:
     const uint64_t alias_vas[1] = {alias_va};
 
     kernel_pml4[free_index] = alias_pml4e;
-    int alias_rc = paging_unmap_pages_expected_and_free(
+    int alias_rc = paging_unmap_pages_expected_and_free_unowned(
         alias_vas, alias_pages, 1u, alias_pages, 1u);
     kernel_pml4[free_index] = 0u;
     if (alias_rc == 0 || paging_translate(alias_va) != alias_data ||
         !physical_page_is_allocated(alias_data)) {
-        paging_unmap_page(alias_va);
+        paging_unmap_page_unowned(alias_va);
         physical_page_free(alias_data);
         return -30;
     }
@@ -1715,17 +1820,17 @@ permission_tests_done:
             break;
         }
     if (free_index == ENTRIES) {
-        paging_unmap_page(alias_va);
+        paging_unmap_page_unowned(alias_va);
         physical_page_free(alias_data);
         return -31;
     }
     alias_pdpt[free_index] = alias_pdpte;
-    alias_rc = paging_unmap_pages_expected_and_free(
+    alias_rc = paging_unmap_pages_expected_and_free_unowned(
         alias_vas, alias_pages, 1u, alias_pages, 1u);
     alias_pdpt[free_index] = 0u;
     if (alias_rc == 0 || paging_translate(alias_va) != alias_data ||
         !physical_page_is_allocated(alias_data)) {
-        paging_unmap_page(alias_va);
+        paging_unmap_page_unowned(alias_va);
         physical_page_free(alias_data);
         return -32;
     }
@@ -1737,21 +1842,21 @@ permission_tests_done:
             break;
         }
     if (free_index == ENTRIES) {
-        paging_unmap_page(alias_va);
+        paging_unmap_page_unowned(alias_va);
         physical_page_free(alias_data);
         return -33;
     }
     alias_pd[free_index] = alias_pde;
-    alias_rc = paging_unmap_pages_expected_and_free(
+    alias_rc = paging_unmap_pages_expected_and_free_unowned(
         alias_vas, alias_pages, 1u, alias_pages, 1u);
     alias_pd[free_index] = 0u;
     if (alias_rc == 0 || paging_translate(alias_va) != alias_data ||
         !physical_page_is_allocated(alias_data)) {
-        paging_unmap_page(alias_va);
+        paging_unmap_page_unowned(alias_va);
         physical_page_free(alias_data);
         return -34;
     }
-    if (paging_unmap_pages_expected_and_free(
+    if (paging_unmap_pages_expected_and_free_unowned(
             alias_vas, alias_pages, 1u, alias_pages, 1u) != 0 ||
         paging_translate(alias_va) != 0u ||
         physical_page_is_allocated(alias_data))
@@ -1766,7 +1871,7 @@ permission_tests_done:
     uint64_t commit_fail_mapped = physical_page_alloc();
     uint64_t commit_fail_user = physical_page_alloc_user();
     if (!commit_fail_mapped || !commit_fail_user ||
-        paging_map_page(commit_fail_va, commit_fail_mapped,
+        paging_map_page_unowned(commit_fail_va, commit_fail_mapped,
                         PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
         if (commit_fail_mapped) physical_page_free(commit_fail_mapped);
         if (commit_fail_user) physical_page_free(commit_fail_user);
@@ -1780,7 +1885,7 @@ permission_tests_done:
                      __ATOMIC_RELEASE);
     __atomic_store_n(&paging_test_free_batch_fail_armed, 1u,
                      __ATOMIC_RELEASE);
-    int commit_fail_rc = paging_unmap_pages_expected_and_free(
+    int commit_fail_rc = paging_unmap_pages_expected_and_free_unowned(
         &commit_fail_va, &commit_fail_mapped, 1u,
         commit_fail_allocated, 2u);
     uint64_t commit_fail_translation = 0u;
@@ -1795,14 +1900,14 @@ permission_tests_done:
         physical_page_is_user_mappable(commit_fail_mapped) ||
         !physical_page_is_user_mappable(commit_fail_user) ||
         physical_memory_free_pages() != commit_fail_free_before) {
-        paging_unmap_page(commit_fail_va);
+        paging_unmap_page_unowned(commit_fail_va);
         if (physical_page_is_allocated(commit_fail_mapped))
             physical_page_free(commit_fail_mapped);
         if (physical_page_is_allocated(commit_fail_user))
             physical_page_free(commit_fail_user);
         return -51;
     }
-    if (paging_unmap_pages_expected_and_free(
+    if (paging_unmap_pages_expected_and_free_unowned(
             &commit_fail_va, &commit_fail_mapped, 1u,
             commit_fail_allocated, 2u) != 0 ||
         paging_query_physical_checked(commit_fail_va,
