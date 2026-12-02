@@ -2293,3 +2293,13 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - ISO QEMU and native BIOS QEMU both completed **success**. Both paths reached ACPI MADT discovery and the kernel-owned RSDP physical accessor; native BIOS also logged successful Boot Protocol v1 RSDP copy/validation.
 - The high mapper validates the full page-rounded span as ACPI reclaimable/NVS before making a WB alias, excluding generic reserved/MMIO type 2. The ACPI parser releases root, candidate-header and candidate-table mappings on all exit paths.
 - PR #697 remains Draft/Open, stacked on PR #696; no merge performed. ACPICA itself is still source-only: OSL services, namespace/AML execution, SCI, APIC/IOAPIC, MSI/MSI-X and power management are not implemented.
+
+ 
+## 2026-12-01 — ACPICA OSL adapter foundation (PR #698; verification pending)
+
+- Added a ProsenjitOS-specific ACPICA platform configuration patch against the pinned upstream commit `dee9a9e3c7979750d377995e6d58ffcc30c0d55d`. The preparation script verifies the exact pin and applies the patch idempotently; no Unix/Zephyr OSL source is copied.
+- Added a freestanding OSL adapter for the validated root pointer, bounded map/unmap, allocator/free/zeroed allocation, physical translation, read-only memory checks, monotonic timer conversion, bounded serial diagnostics, and read-only PCI configuration reads.
+- Unsupported semaphore/mutex/cache, worker, interrupt, port, operation-region memory access, PCI writes, calibrated stall, and debugger services return `AE_SUPPORT` or null handles. `ACPI_SINGLE_THREADED` is a temporary compile-time constraint; namespace/AML initialization remains disabled.
+- Added a boot-time OSL self-test for the kernel-owned RSDP mapping, physical translation, read-only policy, allocator zeroing/free, timer monotonicity, and unsupported-service rejection. Build CI now requires the OSL self-test markers in ISO and native BIOS QEMU.
+- ACPICA core source files are not yet compiled or linked, and `AcpiInitializeSubsystem()` is not called. This is an adapter foundation only.
+- Exact-head Build/Boot, Security Architecture and QEMU verification are pending for this PR; no pass is claimed.
