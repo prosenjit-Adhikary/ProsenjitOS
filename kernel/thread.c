@@ -401,9 +401,9 @@ int thread_init_user(struct pros_thread *thread, struct pros_process *process,
         address_space_translate_user(&process->address_space, entry,
                                      &physical, &page_flags) != 0 ||
         !(page_flags & PROSENJIT_PAGE_USER) ||
-        (page_flags & PROSENJIT_PAGE_NX) != 0u ||
-        address_space_validate_user_range(&process->address_space,
-                                          user_rsp - 1u, 1u, 1) != 0) {
+        (page_flags & (PROSENJIT_PAGE_NX | PROSENJIT_PAGE_WRITABLE)) != 0u ||
+        address_space_validate_user_stack(&process->address_space,
+                                          user_rsp) != 0) {
         thread_irq_restore(irq_flags);
         return -1;
     }
@@ -413,8 +413,8 @@ int thread_init_user(struct pros_thread *thread, struct pros_process *process,
         ((uint64_t *)&frame)[i] = 0u;
     frame.rip = entry;
     frame.cs = 0x1Bu;
-    /* IF stays clear until the scheduler's CPL3 return path is active. */
-    frame.rflags = 0x2u;
+    /* Enable maskable interrupts on the first CPL3 instruction. */
+    frame.rflags = 0x202u;
     frame.user_rsp = user_rsp;
     frame.user_ss = 0x23u;
 
