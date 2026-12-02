@@ -1479,9 +1479,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     if (!early_wake_switch ||
         thread_current() != &worker_thread ||
         thread_state(&init_thread) != PROS_THREAD_READY ||
-        init_thread.wait_channel != 0 ||
+        init_thread.wait_channel != &ipc_wait_test ||
         init_thread.blocked_syscall != 0 ||
-        ipc_wait_test.object.refcount != 1u ||
+        ipc_wait_test.object.refcount != 2u ||
         init_thread.interrupt_frame != &init_thread.user_interrupt_frame_storage ||
         init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
         init_thread.interrupt_frame == &scheduler_init_frame ||
@@ -1491,12 +1491,25 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         init_thread.interrupt_frame->rip != 0x1000 ||
         init_thread.interrupt_frame->user_rsp != PROSENJIT_USER_STACK_TOP ||
         init_thread.interrupt_frame->user_ss != 0x23 ||
-        ipc_wait_test.waiter_count != 0 ||
+        ipc_wait_test.waiter_count != 1u ||
         ipc_channel_count(&ipc_wait_test) != 1 ||
         thread_schedule() != 0 ||
         thread_current() != &init_thread ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING) {
         serial_write("ProsenjitOS: ERROR IPC early-wakeup scheduler retry regression failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    uint8_t early_message[sizeof(wait_message)];
+    uint32_t early_length = 0u;
+    if (ipc_channel_receive(&ipc_wait_test, early_message,
+                            sizeof(early_message), &early_length) !=
+            PROSENJIT_IPC_OK ||
+        early_length != sizeof(wait_message) ||
+        ipc_wait_test.waiter_count != 0u ||
+        init_thread.wait_channel != 0 ||
+        ipc_wait_test.object.refcount != 1u ||
+        ipc_channel_count(&ipc_wait_test) != 0u) {
+        serial_write("ProsenjitOS: ERROR IPC resumed waiter retry/detach failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: IPC wait-queue block/wakeup test passed\n");
@@ -1508,7 +1521,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * blocking the thread or adding a stale waiter. syscall_dispatch() must
      * retry receive for this result rather than return a spurious error.
      */
-    if (thread_current() != &init_thread ||
+    if (ipc_channel_send(&ipc_wait_test, wait_message,
+                        sizeof(wait_message)) != PROSENJIT_IPC_OK ||
+        thread_current() != &init_thread ||
         ipc_channel_wait(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EALREADY ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING ||
         init_thread.wait_channel != 0 ||
@@ -1564,14 +1579,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR IPC waiter pin registration regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    /* A waiter backlink is valid only while its thread remains BLOCKED. */
-    init_thread.state = PROS_THREAD_READY;
+    /* DEAD threads are never valid queued waiters, even with a stale backlink. */
+    init_thread.state = PROS_THREAD_DEAD;
     if (ipc_channel_waiter_valid(&ipc_wait_test, &init_thread) ||
         ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
         ipc_wait_test.waiter_count != 1u ||
         ipc_wait_test.object.refcount != 2u ||
         init_thread.wait_channel != &ipc_wait_test) {
-        serial_write("ProsenjitOS: ERROR non-blocked IPC waiter was accepted\\n");
+        serial_write("ProsenjitOS: ERROR dead IPC waiter was accepted\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     init_thread.state = PROS_THREAD_BLOCKED;
