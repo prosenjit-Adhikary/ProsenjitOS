@@ -163,6 +163,11 @@ int main(void)
     CHECK(make_valid_view(&view) == 0);
     CHECK(physical_memory_init_from_boot_v1(&view, HANDOFF_PHYS) == 0);
 
+    uint64_t dma_low = physical_page_alloc_contiguous_below(3u, 4u, GIB);
+    CHECK(dma_low != 0u && dma_low < GIB &&
+          dma_low + 3u * PAGE <= GIB);
+    CHECK(physical_page_free_contiguous(dma_low, 3u) == 0);
+
     uint64_t allocated = 0u;
     for (;;) {
         uint64_t p = physical_page_alloc();
