@@ -358,3 +358,54 @@ reservation separate from PMM allocation, page-table mapping, and permission
 finalization so each ownership transition can be independently validated and
 rolled back. The exact arena bounds remain provisional until the boot-time
 root audit and tests are implemented.
+
+
+## Boot-time PML4 ownership follow-up (2026-12-02)
+
+A second source pass confirms that the candidate window must remain provisional;
+the first root-layout summary is not sufficient to approve an allocator range.
+
+- `paging_init()` creates PML4[0] for the 1-GiB identity map and explicitly
+  creates PML4[256] / PDPT[32] for the supervisor thread-stack hierarchy.
+  The kernel image is linked at 1 MiB and remains identity-mapped in this
+  address-space design.
+- `paging_selftest()` deliberately maps `0xFFFFE08000000000`, which is in
+  PML4[448], then unmaps it. Its hierarchy-allocation failure test also uses
+  `0xFFFFE00000000000` (PML4[448]) and requires that root slot to be empty
+  before injecting failures. This is a test-owned transient slot, not evidence
+  that all other high-half slots are globally reserved.
+- `paging_map_page()` accepts canonical kernel virtual addresses; it does not
+  consult a global virtual-range reservation registry or reject addresses in
+  a future module arena. Therefore an empty-root check at allocator startup is
+  necessary but not sufficient: every later kernel mapping producer must
+  either use the same ownership registry or be restricted away from the arena.
+- `address_space_create()` copies PML4[256..511] from the kernel root into
+  every process root. Kernel/module mappings in this region are consequently
+  shared supervisor mappings. The user-page mapping API's low-half restriction
+  prevents ordinary user mappings from claiming this high-half region, but it
+  does not protect the region from kernel mapping APIs.
+- The existing MMIO allocator remains bounded to PML4[384]. Heap and thread
+  stacks remain in PML4[256]. PML4[448] is exercised by paging self-tests.
+  These facts do not yet prove that every PML4 slot in 257..383 is unused by
+  every subsystem or every mapping call site.
+
+### Required gate before selecting or implementing an arena
+
+1. Inventory all production and self-test callers of `paging_map_page()`,
+   `paging_map_mmio_region()`, and any direct page-table-root mutation on the
+   exact target base; classify each VA range as fixed, transient-test, or
+   dynamically owned.
+2. Add an explicit global reservation/ownership interface before permitting
+   module reservations. A boot-time PML4 scan alone cannot prevent a later
+   unrestricted kernel mapper from colliding with a live reservation.
+3. Make self-test VA reservations explicit and ensure tests release them before
+   production allocator initialization, or give tests a disjoint test-only arena.
+4. Verify the bootloader handoff and every page-table root transition on the
+   supported boot paths; do not infer the runtime root solely from the linker
+   layout or the initial bootstrap PML4.
+5. Keep module VA reservation separate from page mapping and physical allocation.
+   Fail closed if any mapping producer cannot participate in the ownership
+   contract.
+
+Until these gates pass, PML4[257..383] remains a research candidate only. No
+runtime allocator implementation should be based on the current partial audit.
