@@ -87,6 +87,8 @@ int thread_process_is_current(const struct pros_process *process);
 int thread_process_has_live(const struct pros_process *process);
 int thread_process_reapable(const struct pros_process *process);
 int thread_process_termination_preflight(struct pros_process *process);
+int thread_ipc_waiter_validate(const struct pros_thread *candidate,
+                               const void *channel);
 int thread_terminate_process(struct pros_process *process);
 int thread_reap_process(struct pros_process *process);
 int thread_reap_kernel(struct pros_thread *thread);
