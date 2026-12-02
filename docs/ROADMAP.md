@@ -82,6 +82,8 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
 - [x] Early boot security checks
 
 ## Phase 2 — CPU and memory isolation
+
+**Physical RAM capacity target:** ProsenjitOS must support systems with up to at least 64 GiB of installed physical RAM as usable memory for kernel and user processes. The current 1-GiB allocator/identity-map limit is an implementation constraint, not the product target. Track the implementation gates in [docs/64GB-RAM-SUPPORT.md](64GB-RAM-SUPPORT.md); do not mark this target complete until high-memory allocation, normal-cache RAM mapping, user mappings, and 64-GiB regression tests pass.
 - [x] GDT/IDT
 - [x] Interrupt and exception handlers
 - [x] Timer (PIT channel 0, IRQ0 tick source)
