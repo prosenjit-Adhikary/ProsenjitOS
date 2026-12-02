@@ -341,6 +341,102 @@ void paging_unmap_page(uint64_t virtual_address) {
     __asm__ volatile ("invlpg (%0)" : : "r"(virtual_address) : "memory");
 }
 
+static uint64_t paging_range_next_boundary(uint64_t address, uint32_t shift)
+{
+    uint64_t span = 1ULL << shift;
+    uint64_t base = address & ~(span - 1u);
+    if (base > UINT64_MAX - span)
+        return UINT64_MAX;
+    return base + span;
+}
+
+/*
+ * Read-only verification that a complete canonical page range has no live
+ * leaves. Skip absent hierarchy at its natural granularity, but authenticate
+ * every present child table. This makes large sparse windows (e.g. 1 TiB
+ * MMIO) cheap to inspect without walking every possible 4-KiB page.
+ */
+int paging_range_is_unmapped(uint64_t start, uint64_t end)
+{
+    uint64_t irq_token;
+    if (!kernel_pml4 || start >= end ||
+        (start & (PROSENJIT_PAGE_SIZE - 1u)) != 0u ||
+        (end & (PROSENJIT_PAGE_SIZE - 1u)) != 0u ||
+        !canonical_address(start) || !canonical_address(end - 1u) ||
+        (((start >> 47) & 1u) != (((end - 1u) >> 47) & 1u)) ||
+        !physical_page_is_page_table((uint64_t)(uintptr_t)kernel_pml4))
+        return -1;
+
+    irq_token = irq_guard_enter();
+    uint64_t address = start;
+    while (address < end) {
+        uint64_t entry = kernel_pml4[PML4_INDEX(address)];
+        if (!(entry & PROSENJIT_PAGE_PRESENT)) {
+            uint64_t next = paging_range_next_boundary(address, 39u);
+            address = next < end ? next : end;
+            continue;
+        }
+        if (entry & LARGE_PAGE_FLAG) {
+            irq_guard_leave(irq_token);
+            return -1;
+        }
+        uint64_t table_pa = entry & PAGE_MASK;
+        if (!physical_page_is_page_table(table_pa)) {
+            irq_guard_leave(irq_token);
+            return -1;
+        }
+        uint64_t *pdpt = (uint64_t *)(uintptr_t)table_pa;
+
+        entry = pdpt[PDPT_INDEX(address)];
+        if (!(entry & PROSENJIT_PAGE_PRESENT)) {
+            uint64_t next = paging_range_next_boundary(address, 30u);
+            address = next < end ? next : end;
+            continue;
+        }
+        if (entry & LARGE_PAGE_FLAG) {
+            irq_guard_leave(irq_token);
+            return -1;
+        }
+        table_pa = entry & PAGE_MASK;
+        if (!physical_page_is_page_table(table_pa)) {
+            irq_guard_leave(irq_token);
+            return -1;
+        }
+        uint64_t *pd = (uint64_t *)(uintptr_t)table_pa;
+
+        entry = pd[PD_INDEX(address)];
+        if (!(entry & PROSENJIT_PAGE_PRESENT)) {
+            uint64_t next = paging_range_next_boundary(address, 21u);
+            address = next < end ? next : end;
+            continue;
+        }
+        if (entry & LARGE_PAGE_FLAG) {
+            irq_guard_leave(irq_token);
+            return -1;
+        }
+        table_pa = entry & PAGE_MASK;
+        if (!physical_page_is_page_table(table_pa)) {
+            irq_guard_leave(irq_token);
+            return -1;
+        }
+        uint64_t *pt = (uint64_t *)(uintptr_t)table_pa;
+        uint64_t block_end = paging_range_next_boundary(address, 21u);
+        if (block_end > end)
+            block_end = end;
+        for (uint64_t page = address; page < block_end;
+             page += PROSENJIT_PAGE_SIZE) {
+            if (pt[PT_INDEX(page)] & PROSENJIT_PAGE_PRESENT) {
+                irq_guard_leave(irq_token);
+                return -1;
+            }
+        }
+        address = block_end;
+    }
+
+    irq_guard_leave(irq_token);
+    return 0;
+}
+
 /*
  * Resolve a kernel page-table leaf only after authenticating every table
  * page as aligned, allocator-owned memory. This helper is intentionally for
