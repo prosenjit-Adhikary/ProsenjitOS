@@ -45,15 +45,15 @@ grep -Fq 'call thread_schedule_interrupt' <<<"$syscall_isr" || {
 }
 no_switch="$(line_of '.timer_no_switch:')"
 skip_words="$(line_of 'add rsp, 16')"
-no_switch_block="$(sed -n '/^\\.timer_no_switch:/,/^\\.timer_restore_switched:/p' <<<\"$isr\")"
-grep -Fq 'add rsp, 16' <<<\"$no_switch_block\" || {
-    echo \"timer no-switch restore must skip exactly vector+error (16 bytes)\" >&2
+no_switch_block="$(sed -n '/^\\.timer_no_switch:/,/^\\.timer_restore_switched:/p' <<<"$isr")"
+grep -Fq 'add rsp, 16' <<<"$no_switch_block" || {
+    echo "timer no-switch restore must skip exactly vector+error (16 bytes)" >&2
     exit 1
 }
-if grep -Fq 'add rsp, 24' <<<\"$no_switch_block\"; then
-    echo \"timer no-switch restore must not discard saved RAX with vector/error\" >&2
+if grep -Fq 'add rsp, 24' <<<"$no_switch_block"; then
+    echo "timer no-switch restore must not discard saved RAX with vector/error" >&2
     exit 1
-fi
+}
 restore_switched="$(line_of '.timer_restore_switched:')"
 
 (( saved_stack < frame_arg && frame_arg < dispatch && dispatch < preempt ))
