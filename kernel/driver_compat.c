@@ -1481,6 +1481,43 @@ int pros_driver_compat_selftest(void)
         if (pros_driver_compat_match(dep_d, &dep_id, &dep_score)
             != PROS_DRIVER_OK || dep_score < 100)
             return -(int)__LINE__;
+
+        /*
+         * Corrupt bounded metadata must be rejected before array traversal.
+         * Restore each field immediately so later tests use a valid registry.
+         */
+        {
+            uint32_t saved_dependencies = packages[dep_a - 1u].dependency_count;
+            packages[dep_a - 1u].dependency_count =
+                PROS_DRIVER_COMPAT_MAX_DEPS + 1u;
+            if (pros_driver_compat_dependency_check(dep_a) !=
+                    PROS_DRIVER_EINVAL ||
+                compat_dependency_trust_check(dep_a) != PROS_DRIVER_EINVAL ||
+                pros_driver_compat_match(dep_a, &dep_id, &dep_score) !=
+                    PROS_DRIVER_EINVAL)
+                return -(int)__LINE__;
+            packages[dep_a - 1u].dependency_count = saved_dependencies;
+        }
+        {
+            uint32_t saved_ids = packages[dep_a - 1u].id_count;
+            packages[dep_a - 1u].id_count =
+                PROS_DRIVER_COMPAT_MAX_IDS + 1u;
+            if (pros_driver_compat_match(dep_a, &dep_id, &dep_score) !=
+                    PROS_DRIVER_EINVAL ||
+                pros_driver_compat_get_id(dep_a, 0u, &id) !=
+                    PROS_DRIVER_EINVAL)
+                return -(int)__LINE__;
+            packages[dep_a - 1u].id_count = saved_ids;
+        }
+        {
+            uint32_t saved_dependencies = packages[dep_c - 1u].dependency_count;
+            packages[dep_c - 1u].dependency_count =
+                PROS_DRIVER_COMPAT_MAX_DEPS + 1u;
+            if (pros_driver_compat_unregister_package(dep_a) !=
+                    PROS_DRIVER_EINVAL)
+                return -(int)__LINE__;
+            packages[dep_c - 1u].dependency_count = saved_dependencies;
+        }
     }
 
     /*
