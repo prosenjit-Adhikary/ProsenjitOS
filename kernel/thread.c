@@ -3753,15 +3753,3 @@ int thread_has_runnable(void) {
     return result;
 }
 
-int thread_schedule_preempt(void) {
-    uint64_t irq_token = irq_guard_enter();
-    struct pros_thread *prev = current_thread;
-    if (thread_schedule() != 0) {
-        irq_guard_leave(irq_token);
-        return -1;
-    }
-    if (prev && prev != current_thread)
-        thread_context_switch(prev, current_thread);
-    irq_guard_leave(irq_token);
-    return 0;
-}
