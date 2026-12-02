@@ -2,6 +2,7 @@
 #include "memory.h"
 #include "paging.h"
 #include "irq_guard.h"
+#include "va_registry.h"
 #include "heap.h"
 #include "health.h"
 #include "crash_record.h"
@@ -1970,6 +1971,16 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: nested UP IRQ guard self-test passed\n");
+
+    if (va_registry_selftest() != 0) {
+        serial_write("ProsenjitOS: ERROR VA ownership registry layout self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (va_registry_init(paging_kernel_root()) != 0) {
+        serial_write("ProsenjitOS: ERROR VA ownership registry initialization failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: fixed kernel VA ownership registry online\n");
 
     if (heap_init() != 0) {
         serial_write("ProsenjitOS: ERROR kernel heap initialization failed\n");
