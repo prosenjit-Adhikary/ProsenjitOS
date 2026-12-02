@@ -7,6 +7,7 @@
 
 #define MAX_PAGES (PROSENJIT_PHYS_LIMIT / PROSENJIT_PAGE_SIZE)
 #define BOOTSTRAP_PHYS_LIMIT (1ULL << 30)
+#define BOOTSTRAP_MAX_PAGES (BOOTSTRAP_PHYS_LIMIT / PROSENJIT_PAGE_SIZE)
 #define BITMAP_WORDS ((MAX_PAGES + 63ULL) / 64ULL)
 
 struct multiboot_tag {
@@ -312,7 +313,11 @@ int physical_memory_enable_high_allocations(void) {
     if (allocation_limit != BOOTSTRAP_PHYS_LIMIT)
         return -1;
     allocation_limit = PROSENJIT_PHYS_LIMIT;
-    allocation_hint_page = 0u;
+    uint64_t high_free_pages = 0u;
+    uint64_t first_high_word = BOOTSTRAP_MAX_PAGES / 64ULL;
+    for (uint64_t word = first_high_word; word < BITMAP_WORDS; ++word)
+        high_free_pages += bitmap_popcount64(page_bitmap[word]);
+    allocation_hint_page = high_free_pages != 0u ? BOOTSTRAP_MAX_PAGES : 0u;
     return 0;
 }
 
