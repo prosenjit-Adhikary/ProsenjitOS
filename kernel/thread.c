@@ -274,6 +274,14 @@ static int thread_interrupt_should_park_after_switch_failure(
 
 void thread_bootstrap(struct pros_thread *thread) {
     if (!thread || !thread->entry) for (;;) __asm__ volatile ("cli; hlt");
+    /*
+     * The first-run IRET frame keeps IF clear until thread_start_trampoline
+     * has installed this thread's owned kernel stack. From this point onward
+     * the C bootstrap is on a valid stack, so normal kernel-thread entries
+     * start with interrupts enabled; an entry may mask them for its own
+     * critical section.
+     */
+    __asm__ volatile ("sti" ::: "memory");
     ((void (*)(void))(uintptr_t)thread->entry)();
     thread->state = PROS_THREAD_DEAD;
     current_thread = 0;
