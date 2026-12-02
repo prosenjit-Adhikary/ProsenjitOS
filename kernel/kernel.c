@@ -878,18 +878,18 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                                    rsdp_length, &root_mapping) != 0 ||
                 root_mapping.bytes != boot_acpi_rsdp ||
                 root_mapping.token != 0u) {
-                serial_write("ProsenjitOS: ERROR ACPI OSL root-pointer map contract failed\\n");
+                serial_write("ProsenjitOS: ERROR ACPI OSL root-pointer map contract failed\n");
                 for (;;) __asm__ volatile ("cli; hlt");
             }
             pros_acpi_unmap_phys(&boot_acpi_memory, &root_mapping,
                                  rsdp_length);
-            serial_write("ProsenjitOS: ACPI OSL kernel-owned RSDP mapping passed\\n");
+            serial_write("ProsenjitOS: ACPI OSL kernel-owned RSDP mapping passed\n");
             serial_write("ProsenjitOS: kernel-owned ACPI RSDP physical accessor passed; bytes=");
             serial_hex64(rsdp_length);
             serial_write("\n");
         } else if (rsdp_rc == PROS_ACPI_BOOT_ENOTFOUND) {
             if (rsdp_physical != 0u || rsdp_length != 0u) {
-                serial_write("ProsenjitOS: ERROR absent ACPI RSDP accessor did not clear outputs\\n");
+                serial_write("ProsenjitOS: ERROR absent ACPI RSDP accessor did not clear outputs\n");
                 for (;;) __asm__ volatile ("cli; hlt");
             }
         } else {
@@ -921,18 +921,18 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR kernel heap deep self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: kernel heap deep invariant self-test passed\\n");
+    serial_write("ProsenjitOS: kernel heap deep invariant self-test passed\n");
     {
         int acpi_osl_status = pros_acpi_osl_selftest();
         if (acpi_osl_status < 0) {
-            serial_write("ProsenjitOS: ERROR ACPICA OSL self-test failed\\n");
+            serial_write("ProsenjitOS: ERROR ACPICA OSL self-test failed\n");
             serial_hex64((uint64_t)(int64_t)acpi_osl_status);
             for (;;) __asm__ volatile ("cli; hlt");
         }
         if (acpi_osl_status == 0)
-            serial_write("ProsenjitOS: ACPICA OSL primitives self-test passed\\n");
+            serial_write("ProsenjitOS: ACPICA OSL primitives self-test passed\n");
         else
-            serial_write("ProsenjitOS: ACPICA OSL self-test skipped (no RSDP)\\n");
+            serial_write("ProsenjitOS: ACPICA OSL self-test skipped (no RSDP)\n");
     }
     if (address_space_selftest() != 0) {
         serial_write("ProsenjitOS: ERROR address-space deep self-test failed\n");
@@ -1401,14 +1401,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
         init_thread.wait_channel != &ipc_wait_test ||
         ipc_wait_test.object.refcount != 3u) {
-        serial_write("ProsenjitOS: ERROR IPC wait-block regression failed\\n");
+        serial_write("ProsenjitOS: ERROR IPC wait-block regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     /* Closing the final handle must not invalidate a channel pinned by a waiter. */
     if (handle_close(&ipc_wait_handles, ipc_wait_handle) != 0 ||
         ipc_wait_test.object.refcount != 2u ||
         ipc_wait_test.object.type != PROS_OBJECT_IPC) {
-        serial_write("ProsenjitOS: ERROR IPC waiter did not retain channel lifetime\\n");
+        serial_write("ProsenjitOS: ERROR IPC waiter did not retain channel lifetime\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
@@ -1481,7 +1481,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: IPC wait-queue block/wakeup test passed\n");
-    serial_write("ProsenjitOS: IPC early-wakeup stale-frame retry regression passed\\n");
+    serial_write("ProsenjitOS: IPC early-wakeup stale-frame retry regression passed\n");
 
     /*
      * Regression: if a message is already queued when a receiver tries to
@@ -1512,7 +1512,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                             sizeof(drained_message), &drained_length) != PROSENJIT_IPC_OK ||
         drained_length != sizeof(wait_message) ||
         ipc_channel_count(&ipc_wait_test) != 0) {
-        serial_write("ProsenjitOS: ERROR IPC cancellation test message drain failed\\n");
+        serial_write("ProsenjitOS: ERROR IPC cancellation test message drain failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     init_thread.user_interrupt_frame_storage.rax = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
@@ -1529,7 +1529,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         ipc_wait_test.waiter_count != 1 ||
         ipc_wait_test.object.refcount != 2u ||
         !ipc_channel_waiter_valid(&ipc_wait_test, &init_thread)) {
-        serial_write("ProsenjitOS: ERROR IPC waiter pin registration regression failed\\n");
+        serial_write("ProsenjitOS: ERROR IPC waiter pin registration regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     /* Duplicate queue membership must fail closed without consuming the pin. */
@@ -1540,7 +1540,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         ipc_wait_test.waiter_count != 2u ||
         ipc_wait_test.object.refcount != 2u ||
         init_thread.wait_channel != &ipc_wait_test) {
-        serial_write("ProsenjitOS: ERROR duplicate IPC waiter membership was accepted\\n");
+        serial_write("ProsenjitOS: ERROR duplicate IPC waiter membership was accepted\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     ipc_wait_test.waiters[1] = 0;
@@ -1551,7 +1551,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
         init_thread.wait_channel != 0 ||
         ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EEMPTY) {
-        serial_write("ProsenjitOS: ERROR IPC waiter cancellation registration regression failed\\n");
+        serial_write("ProsenjitOS: ERROR IPC waiter cancellation registration regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (thread_wake(&init_thread) != 0 ||
@@ -1565,10 +1565,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         thread_schedule() != 0 ||
         thread_current() != &init_thread ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING) {
-        serial_write("ProsenjitOS: ERROR IPC waiter cancellation wake recovery regression failed\\n");
+        serial_write("ProsenjitOS: ERROR IPC waiter cancellation wake recovery regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: IPC waiter cancellation and wake recovery regression passed\\n");
+    serial_write("ProsenjitOS: IPC waiter cancellation and wake recovery regression passed\n");
 
     /* Regression guard for interrupt-driven scheduler frame save/restore. */
     scheduler_init_frame.rax = 0x1111111111111111ULL;
@@ -2424,7 +2424,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                             &resources->device_slot.msc);
                         serial_write("ProsenjitOS: ERROR xHCI MSC controller owner rebinding failed; block publication revoked; detach rc = ");
                         serial_hex64((uint64_t)(int64_t)detach_rc);
-                        serial_write("; DMA owner retained\\n");
+                        serial_write("; DMA owner retained\n");
                     }
                     ++xhci_attached_count;
                     if (rc == PROS_USB_XHCI_OK) {
