@@ -374,6 +374,55 @@ int thread_init_kernel(struct pros_thread *thread, uint64_t tid,
     return thread_initialize(thread, 0, PROS_THREAD_OWNER_KERNEL, tid, entry);
 }
 
+/*
+ * Prepare the first user-mode return context for a newly loaded ELF image.
+ * This is deliberately separate from the cooperative kernel bootstrap
+ * context: a user entry must only be reached through the validated IRET frame.
+ * The caller keeps the owning process unpublished (NEW) until process and
+ * thread resources have both been prepared.
+ */
+int thread_init_user(struct pros_thread *thread, struct pros_process *process,
+                     uint64_t tid, uint64_t entry, uint64_t user_rsp) {
+    uint64_t irq_flags = thread_irq_save();
+    uint64_t physical = 0u;
+    uint64_t page_flags = 0u;
+    struct pros_interrupt_frame frame;
+
+    if (!thread || !process || tid == 0u || entry == 0u ||
+        process_state(process) != PROS_PROCESS_NEW ||
+        user_rsp == 0u || user_rsp <= PROSENJIT_USER_STACK_VA ||
+        user_rsp > PROSENJIT_USER_STACK_TOP || (user_rsp & 0xFULL) != 0u ||
+        address_space_translate_user(&process->address_space, entry,
+                                     &physical, &page_flags) != 0 ||
+        !(page_flags & PROSENJIT_PAGE_USER) ||
+        (page_flags & PROSENJIT_PAGE_NX) != 0u ||
+        address_space_validate_user_range(&process->address_space,
+                                          user_rsp - 1u, 1u, 1) != 0) {
+        thread_irq_restore(irq_flags);
+        return -1;
+    }
+
+    /* The full 20-qword IRET frame is stable per-thread storage. */
+    for (size_t i = 0u; i < sizeof(frame) / sizeof(uint64_t); ++i)
+        ((uint64_t *)&frame)[i] = 0u;
+    frame.rip = entry;
+    frame.cs = 0x1Bu;
+    /* IF stays clear until the scheduler's CPL3 return path is active. */
+    frame.rflags = 0x2u;
+    frame.user_rsp = user_rsp;
+    frame.user_ss = 0x23u;
+
+    int rc = thread_initialize(thread, process, PROS_THREAD_OWNER_PROCESS,
+                               tid, entry);
+    if (rc == 0) {
+        thread->user_interrupt_frame_storage = frame;
+        thread->interrupt_frame = &thread->user_interrupt_frame_storage;
+        thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    }
+    thread_irq_restore(irq_flags);
+    return rc;
+}
+
 int thread_process_is_current(const struct pros_process *process) {
     return process && current_thread && current_thread->process == process;
 }
