@@ -83,6 +83,62 @@ static int is_usable_page(uint64_t p)
     fprintf(stderr, "FAIL %s:%d: %s\\n", __FILE__, __LINE__, #x); return 1; \
 } } while (0)
 
+struct mb2_mmap_entry_test {
+    uint64_t base;
+    uint64_t length;
+    uint32_t type;
+    uint32_t reserved;
+} __attribute__((packed));
+
+struct mb2_mmap_tag_test {
+    uint32_t type;
+    uint32_t size;
+    uint32_t entry_size;
+    uint32_t entry_version;
+    struct mb2_mmap_entry_test entries[2];
+} __attribute__((packed));
+
+struct mb2_end_tag_test {
+    uint32_t type;
+    uint32_t size;
+} __attribute__((packed));
+
+static uint8_t legacy_mbi[80] __attribute__((aligned(8)));
+
+static int test_legacy_reserved_wins(void)
+{
+    memset(legacy_mbi, 0, sizeof(legacy_mbi));
+    uint32_t total_size = sizeof(legacy_mbi);
+    memcpy(legacy_mbi, &total_size, sizeof(total_size));
+
+    struct mb2_mmap_tag_test *tag =
+        (struct mb2_mmap_tag_test *)(legacy_mbi + 8u);
+    tag->type = 6u;
+    tag->size = sizeof(*tag);
+    tag->entry_size = sizeof(struct mb2_mmap_entry_test);
+    tag->entry_version = 0u;
+    /* Deliberately publish the reserved record before the usable record. */
+    tag->entries[0].base = GIB + 2ULL * 1024ULL * 1024ULL;
+    tag->entries[0].length = 1024ULL * 1024ULL;
+    tag->entries[0].type = 2u;
+    tag->entries[1].base = GIB;
+    tag->entries[1].length = 4ULL * 1024ULL * 1024ULL;
+    tag->entries[1].type = 1u;
+
+    struct mb2_end_tag_test *end =
+        (struct mb2_end_tag_test *)(legacy_mbi + 8u + sizeof(*tag));
+    end->type = 0u;
+    end->size = sizeof(*end);
+
+    CHECK(physical_memory_init((uint64_t)(uintptr_t)legacy_mbi) == 0);
+    CHECK(physical_page_is_managed(GIB));
+    CHECK(physical_page_is_managed(GIB + 2ULL * 1024ULL * 1024ULL - PAGE));
+    CHECK(!physical_page_is_managed(GIB + 2ULL * 1024ULL * 1024ULL));
+    CHECK(!physical_page_is_managed(GIB + 3ULL * 1024ULL * 1024ULL - PAGE));
+    CHECK(physical_page_is_managed(GIB + 3ULL * 1024ULL * 1024ULL));
+    return 0;
+}
+
 int main(void)
 {
     struct pros_boot_v1_view view;
