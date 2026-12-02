@@ -323,6 +323,11 @@ int process_spawn_abort(struct pros_process *child,
 
     child->quarantined = 0u;
     child->quarantine_previous_state = 0u;
+    child->parent = 0;
+    child->parent_pid = 0u;
+    child->next = 0;
+    child->user_entry = 0u;
+    child->user_stack_top = 0u;
     child->state = PROS_PROCESS_DEAD;
     if (child->object.refcount == 0u) {
         process_irq_restore(irq_flags);
