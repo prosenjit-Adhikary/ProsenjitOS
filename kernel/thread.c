@@ -369,6 +369,7 @@ int thread_process_reapable(const struct pros_process *process) {
                 !thread_kernel_stack_valid(thread))
                 return 0;
         } else if (thread->kernel_stack_size ||
+                   thread->kernel_stack_slot != PROS_THREAD_STACK_SLOT_COUNT ||
                    thread->kernel_stack_pages[0] ||
                    thread->kernel_stack_pages[1] ||
                    thread->kernel_stack_pages[2] ||
