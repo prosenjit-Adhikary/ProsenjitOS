@@ -1,5 +1,6 @@
 #include "paging.h"
 #include "memory.h"
+#include "irq_guard.h"
 #include "include/panic_handoff.h"
 
 extern char __kernel_text_start[];
@@ -585,11 +586,11 @@ static int paging_kernel_hierarchy_is_unique(void) {
         !physical_page_is_page_table((uint64_t)(uintptr_t)kernel_pml4))
         return -1;
     uint64_t irq_flags;
-    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) : : "memory");
+    irq_flags = irq_guard_enter();
     paging_reset_alias_scratch();
     int rc = paging_collect_unique_tables(kernel_pml4, 4u, 0u);
     paging_reset_alias_scratch();
-    __asm__ volatile ("pushq %0; popfq" : : "r"(irq_flags) : "memory", "cc");
+    irq_guard_leave(irq_flags);
     return rc;
 }
 
@@ -730,11 +731,11 @@ int paging_unmap_pages_expected_and_free_preflight(
     const uint64_t *allocated_physical,
     uint64_t allocated_count) {
     uint64_t irq_flags;
-    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) : : "memory");
+    irq_flags = irq_guard_enter();
     int rc = paging_unmap_pages_expected_and_free_preflight_unlocked(
         virtual_addresses, expected_physical, mapped_count,
         allocated_physical, allocated_count, 0, 0);
-    __asm__ volatile ("pushq %0; popfq" : : "r"(irq_flags) : "memory", "cc");
+    irq_guard_leave(irq_flags);
     return rc;
 }
 
@@ -748,13 +749,13 @@ int paging_unmap_pages_expected_and_free(
     static uint64_t *leaves[256];
     static uint64_t saved_entries[256];
     uint64_t irq_flags;
-    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) : : "memory");
+    irq_flags = irq_guard_enter();
 
     if (paging_unmap_pages_expected_and_free_preflight_unlocked(
             virtual_addresses, expected_physical, mapped_count,
             allocated_physical, allocated_count,
             leaves, saved_entries) != 0) {
-        __asm__ volatile ("pushq %0; popfq" : : "r"(irq_flags) : "memory", "cc");
+        irq_guard_leave(irq_flags);
         return -1;
     }
 
@@ -769,10 +770,10 @@ int paging_unmap_pages_expected_and_free(
             *leaves[i] = saved_entries[i];
             __asm__ volatile ("invlpg (%0)" : : "r"(virtual_addresses[i]) : "memory");
         }
-        __asm__ volatile ("pushq %0; popfq" : : "r"(irq_flags) : "memory", "cc");
+        irq_guard_leave(irq_flags);
         return -1;
     }
-    __asm__ volatile ("pushq %0; popfq" : : "r"(irq_flags) : "memory", "cc");
+    irq_guard_leave(irq_flags);
     return 0;
 }
 
@@ -877,7 +878,7 @@ int paging_test_modify_level_flags(uint64_t virtual_address, uint32_t level,
         (set_flags & ~allowed) != 0u || (clear_flags & set_flags) != 0u ||
         (virtual_address & (PROSENJIT_PAGE_SIZE - 1ULL)) != 0u)
         return -1;
-    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) : : "memory");
+    irq_flags = irq_guard_enter();
     uint64_t *table = kernel_pml4;
     const uint32_t indices[4] = {
         PML4_INDEX(virtual_address), PDPT_INDEX(virtual_address),
@@ -904,7 +905,7 @@ int paging_test_modify_level_flags(uint64_t virtual_address, uint32_t level,
         table = (uint64_t *)(uintptr_t)child;
     }
 done:
-    __asm__ volatile ("pushq %0; popfq" : : "r"(irq_flags) : "memory", "cc");
+    irq_guard_leave(irq_flags);
     return rc;
 }
 
