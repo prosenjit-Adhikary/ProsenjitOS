@@ -1583,6 +1583,16 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     scheduler_init_frame.rflags = 0x202;
+    /*
+     * The negative-RIP probe above intentionally mutates this frame. Restore
+     * the complete syscall-entry frame before the early-wakeup test:
+     * thread_wake() must rewind 0x1002 to 0x1000 exactly once.
+     */
+    scheduler_init_frame.rax = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
+    scheduler_init_frame.rip = 0x1002;
+    scheduler_init_frame.cs = 0x1B;
+    scheduler_init_frame.user_rsp = PROSENJIT_USER_STACK_TOP;
+    scheduler_init_frame.user_ss = 0x23;
 
     /*
      * Model a sender winning after waiter registration but before the
@@ -1622,37 +1632,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         init_thread.interrupt_frame->user_ss != 0x23 ||
         ipc_wait_test.waiter_count != 1u ||
         ipc_channel_count(&ipc_wait_test) != 1) {
-        serial_write("ProsenjitOS: IPC early-wakeup diagnostic switch/current/state/wait/syscall = ");
-        serial_hex64((uint64_t)(uintptr_t)early_wake_switch);
-        serial_write("/");
-        serial_hex64((uint64_t)(uintptr_t)thread_current());
-        serial_write("/");
-        serial_hex64(thread_state(&init_thread));
-        serial_write("/");
-        serial_hex64((uint64_t)(uintptr_t)init_thread.wait_channel);
-        serial_write("/");
-        serial_hex64(init_thread.blocked_syscall);
-        serial_write("\\n");
-        serial_write("ProsenjitOS: IPC early-wakeup diagnostic frame/kind/refcount/waiters/count = ");
-        serial_hex64((uint64_t)(uintptr_t)init_thread.interrupt_frame);
-        serial_write("/");
-        serial_hex64(init_thread.interrupt_frame_kind);
-        serial_write("/");
-        serial_hex64(ipc_wait_test.object.refcount);
-        serial_write("/");
-        serial_hex64(ipc_wait_test.waiter_count);
-        serial_write("/");
-        serial_hex64(ipc_channel_count(&ipc_wait_test));
-        serial_write("\\n");
-        serial_write("ProsenjitOS: IPC early-wakeup diagnostic saved/original RIP/RAX = ");
-        serial_hex64(init_thread.interrupt_frame ? init_thread.interrupt_frame->rip : 0u);
-        serial_write("/");
-        serial_hex64(init_thread.interrupt_frame ? init_thread.interrupt_frame->rax : 0u);
-        serial_write("/");
-        serial_hex64(scheduler_init_frame.rip);
-        serial_write("/");
-        serial_hex64(scheduler_init_frame.rax);
-        serial_write("\\n");
         serial_write("ProsenjitOS: ERROR IPC early-wakeup frame publication failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
