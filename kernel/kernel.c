@@ -3043,7 +3043,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     for (uint32_t i = 0; i < 15u; ++i) {
         if (i != 5u &&
             ((uint64_t *)&init_thread.user_interrupt_frame_storage)[i] != 0u) {
-            serial_write("ProsenjitOS: ERROR initial CPL3 IRET GPR initialization failed\\n");
+            serial_write("ProsenjitOS: ERROR initial CPL3 IRET GPR initialization failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
