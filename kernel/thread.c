@@ -2437,6 +2437,10 @@ static int thread_invalid_frame_cleanup(struct pros_thread *thread) {
         } else if (preflight != PROSENJIT_IPC_EEMPTY) {
             goto quarantine;
         }
+        /*
+         * EEMPTY proves no waiter link exists, hence no waiter-owned pin is
+         * held. Clear this stale back-pointer without dropping a reference.
+         */
         thread->wait_channel = 0;
     }
 
@@ -3213,6 +3217,8 @@ int thread_kernel_selftest(void) {
     probe.process = entry_owner;
     probe.entry = PROSENJIT_USER_CODE_VA;
     probe.state = PROS_THREAD_BLOCKED;
+    if (object_retain(&invalid_frame_channel.object) != 0)
+        return -32; /* Match the pin acquired by ipc_channel_wait(). */
     probe.wait_channel = &invalid_frame_channel;
     probe.blocked_syscall = 0x55u;
     probe.interrupt_frame = &probe.user_interrupt_frame_storage;
@@ -3245,6 +3251,8 @@ int thread_kernel_selftest(void) {
      * IPC waiter before the thread becomes DEAD.
      */
     probe.state = PROS_THREAD_READY;
+    if (object_retain(&invalid_frame_channel.object) != 0)
+        return -32; /* Match the pin acquired by ipc_channel_wait(). */
     probe.wait_channel = &invalid_frame_channel;
     probe.blocked_syscall = 0x57u;
     probe.interrupt_frame = &probe.user_interrupt_frame_storage;
@@ -3755,15 +3763,3 @@ int thread_has_runnable(void) {
     return result;
 }
 
-int thread_schedule_preempt(void) {
-    uint64_t irq_flags = thread_irq_save();
-    struct pros_thread *prev = current_thread;
-    if (thread_schedule() != 0) {
-        thread_irq_restore(irq_flags);
-        return -1;
-    }
-    if (prev && prev != current_thread)
-        thread_context_switch(prev, current_thread);
-    thread_irq_restore(irq_flags);
-    return 0;
-}
