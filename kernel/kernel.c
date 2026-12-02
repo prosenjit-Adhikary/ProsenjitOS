@@ -1276,7 +1276,24 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR native spawn failed-load rollback test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: native spawn failed-load rollback test passed\n");
+    serial_write("ProsenjitOS: native spawn failed-load rollback test passed\\n");
+
+    /* The CPL3 constructor must reject an out-of-range initial user RSP. */
+    static struct pros_process failed_frame_probe;
+    static struct pros_thread failed_frame_thread;
+    if (process_init(&failed_frame_probe, 0xD003u,
+                     PROS_SECURITY_LIMITED) != 0 ||
+        thread_init_user(&failed_frame_thread, &failed_frame_probe,
+                         0xD003u, PROSENJIT_USER_CODE_VA,
+                         PROSENJIT_USER_STACK_TOP + 16u) == 0 ||
+        process_spawn_abort(&failed_frame_probe,
+                            &failed_frame_thread) != 0 ||
+        failed_frame_probe.address_space.root != 0 ||
+        failed_frame_probe.object.refcount != 0u) {
+        serial_write("ProsenjitOS: ERROR invalid CPL3 initial-frame rejection test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: invalid CPL3 initial-frame rejection test passed\\n");
 
     struct pros_thread init_thread;
     struct pros_thread worker_thread;
