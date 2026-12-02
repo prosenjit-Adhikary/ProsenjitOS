@@ -1008,3 +1008,91 @@ reservation release, and lifecycle unload barriers are implemented and tested.
 This matrix is derived from the live #685 source callsites. It is an API
 migration plan only; no runtime code, build scripts, or test behavior changed
 in this commit.
+
+
+
+## Registry initialization, VA ownership map, and implementation gate (2026-12-02)
+
+### Corrected address-space ownership map
+
+Recomputing the x86-64 PML4 indices from the actual virtual addresses gives:
+
+| Region | Half-open interval | PML4 index | Owner |
+|---|---|---:|---|
+| Heap | `0xFFFF800000100000 .. 0xFFFF800001100000` | 256 | Heap |
+| Thread stacks | `0xFFFF800800000000 .. 0xFFFF800800180000` | 257 | Thread stack allocator |
+| PCI MMIO | `0xFFFFC00000000000 .. 0xFFFFD00000000000` | 384 | MMIO allocator |
+| Firmware RAM (PR #697) | `0xFFFFD00000000000 .. 0xFFFFE00000000000` | 416 | Firmware mapper |
+| Paging self-test fixtures | Existing test VAs, including `0xFFFFE00000000000`-class dynamic aliases where selected | Test-selected | Test-only |
+
+The earlier broad candidate range 257..383 for modules must therefore be narrowed: **PML4[257] is already the thread-stack arena**. PML4[256], [257], [384], [416], and [448] are excluded from module VA allocation. PML4[258..383] are only candidates, not approved free space: the registry must inspect the live kernel root and reject any non-empty entry or collision before it can admit a range. Other high-half entries remain unavailable until a complete owner/root audit proves otherwise.
+
+The firmware interval at PML4[416] is introduced by the separate #697 branch and is not present in the #685 integration baseline. Its interval must be reserved in the common registry only when firmware mapping is actually ported to that baseline. Do not reserve it speculatively in #685 if doing so would conflict with an existing root owner.
+
+### Boot-time initialization boundary
+
+The #685 `kernel_main()` sequence is verified as:
+
+1. `paging_init()`
+2. `percpu_init()`
+3. `usercopy_fault_frame_selftest()`
+4. `paging_selftest()` (cleans up its test mappings and temporary root alias)
+5. `heap_init()`
+6. First `kmalloc()`, which can trigger heap page mapping.
+
+The fixed-window registry must be initialized **after step 4 returns successfully and before step 5**. It must use static storage only: no `kmalloc()`, no PMM allocation, and no page-table mapping during registry initialization. If any reserved interval has an unexpected existing root entry/leaf, initialization fails closed before the heap or later subsystem can allocate from it. The paging self-test's dynamic root-alias scan must continue to run before registry initialization; if test order ever changes, it must explicitly exclude registered ranges.
+
+### Registry record and capability invariants
+
+The first implementation should use a bounded static record array with a compile-time capacity and explicit exhaustion failure. No heap-backed registry and no silent record eviction. Each live record tracks:
+
+- owner class (fixed internal owner class, not caller-selected authority);
+- exact half-open VA interval and page count;
+- monotonically advancing generation (zero is invalid; wrap must fail closed);
+- lifecycle state (reserved, mapping, live, draining, released);
+- private owner identity / handle association;
+- whether the interval is fixed-lifetime or dynamically releasable.
+
+For dynamic capabilities, validate that a supplied handle points to an aligned record inside the registry array before dereferencing it, then validate live state, owner association, generation, and exact range. Never trust a raw VA, length, owner enum, or caller-supplied generation as a capability by itself. Fixed heap/stack/MMIO operations should use narrow owner-specific entry points and private subsystem authority, not a public API that accepts an arbitrary owner class.
+
+A reservation is an interval claim independent of PTE presence. Guard pages remain reserved while unmapped. Mapping APIs require complete page coverage by one live reservation; a batch cannot straddle records or combine owners. Release requires the exact handle/generation and no remaining mappings or in-flight transaction. Fixed heap and stack outer reservations are never released during normal operation. MMIO must preserve its existing monotonic VA policy unless a separately reviewed extent-reuse contract is adopted.
+
+### Mapping transaction contract
+
+Every map/unmap/free operation follows this order under one paging/registry exclusion discipline:
+
+1. Validate handle/owner/generation and overflow-safe canonical page-aligned range.
+2. Validate every VA belongs to the same reservation and every expected VA->PA leaf is exact.
+3. Validate the full PMM allocated-page set, including uniqueness and absence of duplicates.
+4. Validate all required page-table structures and any allocation needed for the transaction.
+5. Only after the entire preflight succeeds, mutate PTEs and PMM ownership.
+6. On an injected/real commit failure, restore the exact prior PTE and PMM state or quarantine the reservation; never expose a partially released range.
+7. Revalidate the reservation generation at commit. A preflight result is not a durable authorization.
+8. Release dynamic VA only after the registry proves there are no mappings, transactions, references, or lifecycle pins remaining.
+
+The initial implementation may retain the documented single-CPU contract, but all reservation and paging mutations must share one IRQ-save exclusion mechanism. Independent heap IRQ exclusion and paging IRQ exclusion do not serialize cross-owner operations. Do not claim SMP safety until a common lock/atomic protocol and shootdown semantics exist.
+
+### Required build and test integration
+
+The current `scripts/build.sh` compiles each kernel translation unit explicitly and separately lists every object in the final `ld` command. Any new registry translation unit must be added to **both** lists; adding it to only one creates either an uncompiled source or an unresolved link. The boot sequence must call registry initialization at the exact boundary above and fail boot if it rejects the layout.
+
+Required tests before removing the legacy generic APIs:
+
+- Registry init succeeds only with the expected empty VA windows and rejects injected root/leaf conflicts.
+- Fixed heap/stack/MMIO intervals are non-overlapping, canonical, aligned, and exact.
+- Module candidate PML4[258..383] admission checks the complete root entry and refuses all excluded/occupied slots.
+- Reserve/map/unmap/release requires valid owner + generation; forged, stale, wrong-owner, partial-range, duplicate, and double-release attempts fail without mutation.
+- Batch preflight validates all VA/PA and PMM entries before any PTE is cleared; commit rechecks generation and the complete set.
+- Heap map failure with zero mapped VAs can free only its exact PMM page set; heap partial-growth rollback cannot unmap a non-heap VA.
+- Thread-stack rollback/release handles four mapped pages while preserving two guard pages; slot generation prevents stale teardown.
+- PCI MMIO enable-failure rollback and normal unmap are limited to the exact live BAR extent; a wrong length or duplicate unmap is rejected.
+- Firmware map rollback/unmap uses firmware authority and preserves PR #698's extent reuse semantics only after its algorithm is ported and tested.
+- Test-only corruption/alias operations cannot be called through production owner APIs and cannot leak test authority.
+- Allocation, map, PMM commit, and rollback failure injection leaves either the exact original state or a quarantined, non-reusable reservation.
+- Existing paging, heap, thread, address-space, PCI and ACPI regression suites pass; then full kernel build and QEMU boot prove integration.
+
+### Completion status and safety decision
+
+This section completes the source-derived **design and migration contract**, not the runtime implementation. The implementation is deliberately not started as a partial API conversion: the current public generic mapping/unmapping functions have many self-test callers, and the heap, thread-stack, and PCI callers must move together to avoid an unrestricted bypass or broken rollback. The PR #697/#698 firmware implementation is also on a divergent, older paging baseline. A runtime PR is ready to begin only when it can include the common registry, owner-specific caller migration, test-only API split, build integration, and the full regression evidence above as one coherent change set.
+
+No runtime source, build script, or tests were modified by this documentation update.
