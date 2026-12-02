@@ -592,6 +592,8 @@ int pci_map_mmio_bar(const struct pros_pci_device *device, uint8_t bar_index,
     if (!mapped)
         return PROS_PCI_EINVAL;
     mapped->physical_address = 0u;
+    mapped->virtual_address = 0u;
+    mapped->size = 0u;
     mapped->mapping = (struct paging_mmio_handle){0};
     if (!device || bar_index >= 6u)
         return PROS_PCI_EINVAL;
@@ -610,12 +612,16 @@ int pci_map_mmio_bar(const struct pros_pci_device *device, uint8_t bar_index,
         if (paging_unmap_mmio_region(&mapping) != 0) {
             /* Keep the live handle so the caller can retry safe teardown. */
             mapped->physical_address = bar.base;
+            mapped->virtual_address = mapping.virtual_address;
+            mapped->size = mapping.length;
             mapped->mapping = mapping;
         }
         return rc;
     }
 
     mapped->physical_address = bar.base;
+    mapped->virtual_address = mapping.virtual_address;
+    mapped->size = mapping.length;
     mapped->mapping = mapping;
     return PROS_PCI_OK;
 }
@@ -624,8 +630,11 @@ void pci_unmap_mmio_bar(struct pros_pci_mmio_bar *mapped)
 {
     if (!mapped || mapped->mapping.virtual_address == 0u)
         return;
-    if (paging_unmap_mmio_region(&mapped->mapping) == 0)
+    if (paging_unmap_mmio_region(&mapped->mapping) == 0) {
         mapped->physical_address = 0u;
+        mapped->virtual_address = 0u;
+        mapped->size = 0u;
+    }
 }
 
 int pci_enable_memory_and_bus_master(const struct pros_pci_device *device)
@@ -761,8 +770,8 @@ int pci_selftest(void)
         pci_map_mmio_bar(&usb, 6u, &mapped) != PROS_PCI_EINVAL)
         return -13;
     pci_unmap_mmio_bar(&mapped);
-    if (mapped.physical_address != 0u ||
-        mapped.mapping.virtual_address != 0u ||
+    if (mapped.physical_address != 0u || mapped.virtual_address != 0u ||
+        mapped.size != 0u || mapped.mapping.virtual_address != 0u ||
         mapped.mapping.length != 0u ||
         mapped.mapping.generation != 0u)
         return -14;
