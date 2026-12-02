@@ -516,3 +516,106 @@ associated with completed runs:
 
 No runtime VA registry, allocator, kernel build, QEMU boot, or physical-hardware
 validation is claimed by these documentation checks.
+
+
+## Complete exact-base mapping-call inventory and initialization gate (2026-12-02)
+
+The complete recursive source tree for
+`fix/device-descriptor-ownership-20261201` was enumerated (149 C/header/
+assembly source files); all kernel C implementation files were scanned for
+`paging_map_page()`, `paging_map_mmio_region()`, CR3 writes, and direct
+`kernel_pml4[]` assignments. Relevant call sites are classified below.
+This is a source-tree audit, not a guarantee about external modules or future
+code.
+
+### Production mapping producers
+
+| Producer | Mapping API | Reservation contract required |
+|---|---|---|
+| `kernel/heap.c:254` — `heap_grow()` | `paging_map_page()` | Reserve the complete bounded heap window, not just the current frontier; keep heap IRQ exclusion around map/rollback. |
+| `kernel/thread.c:65` — `thread_kernel_stack_allocate()` | `paging_map_page()` | Reserve the full fixed stack arena including unmapped guard pages; keep slot bitmap and lifecycle exclusion in agreement with registry ownership. |
+| `kernel/pci.c:607` — PCI BAR mapping | `paging_map_mmio_region()` | Preserve the dedicated MMIO window, monotonic cursor, all-pages rollback, and no-reuse-after-unmap behavior. |
+
+No other production caller of these two mapping APIs was found in the audited
+kernel C source set.
+
+### Test-only and boot-time mappings
+
+- `kernel/paging.c:paging_init()` builds the identity map and performs a
+  temporary `PROSENJIT_KERNEL_TEST_VA` smoke mapping before removing it.
+  This is boot-owned and occurs before any proposed runtime registry.
+- `kernel/kernel.c:1598` uses the same test VA for
+  `usercopy_fault_frame_selftest()`; it is a transient test mapping and runs
+  before `paging_selftest()` and heap initialization.
+- `kernel/paging.c:paging_selftest()` maps fixed test VAs in PML4[448],
+  injects page-table allocation failures, and exercises temporary root aliases.
+  Its alias test searches for the first empty PML4 slot dynamically.
+- `kernel/thread.c` uses direct map/unmap/remap sequences in descriptor,
+  stack-ownership and alias-corruption self-tests (including lines 546, 561,
+  2991, 3386–3425 in the audited base). These are not new production mapping
+  owners; they need explicit scoped test reservations or a narrowly gated
+  test-only mapping API.
+- `kernel/kernel.c` also constructs and restores deliberate cross-thread
+  stack-page aliases in its lifecycle/reap self-test (lines 2667–2764).
+  These operations intentionally violate normal physical-page uniqueness to
+  test rejection, so they must use a test-only capability that cannot be
+  obtained by production drivers or a module.
+- Other occurrences in `kernel/paging.c` are paging self-test fixtures,
+  including hierarchy corruption/alias injection and transaction rollback.
+  Direct writes to `kernel_pml4[]` are confined to paging initialization,
+  paging-owned hierarchy teardown, and these deliberate self-test aliases in
+  the audited source. `address_space.c` creates/switches process roots and
+  shares supervisor kernel-root entries; it does not add a separate arbitrary
+  high-half mapping allocator.
+
+### Initialization order and consequence
+
+The exact `kernel_main()` order is:
+
+1. Initialize PMM and run physical-memory self-tests.
+2. Run `paging_init()`.
+3. Initialize per-CPU usercopy fault state.
+4. Run `usercopy_fault_frame_selftest()` (temporary test VA mapping).
+5. Run `paging_selftest()` (PML4[448] and dynamic root-alias fixtures).
+6. Run `heap_init()` and the first `kmalloc()`; heap growth may map pages.
+7. Later initialize threads and use the fixed stack-slot allocator; PCI BAR
+   mapping uses the MMIO-specific path when devices are enabled.
+
+This gives a viable integration boundary only if the first registry is a
+static, allocation-free object and is initialized after `paging_selftest()`
+has fully cleaned up, but before `heap_init()` can map its first page. The
+earlier usercopy test remains a boot/test-only pre-registry mapping. The
+registry must pre-register the full heap, thread-stack, and MMIO windows as
+exclusive fixed-owner ranges before the first production mapping. Thread and
+PCI producers then need owner-scoped mapping admission; test code after registry
+initialization needs scoped test reservations.
+
+The paging self-test's dynamic “first empty PML4 slot” alias fixture must either
+run before the registry reserves its arena or explicitly skip all reserved
+root slots. It must not accidentally select the future module arena.
+
+### API design constraints before implementation
+
+1. Do not make `paging_map_page()` silently infer ownership from the VA. Require
+   an opaque reservation handle (or provide a private, separately named
+   boot/test entry point) and validate that the entire mapped page is covered.
+2. Reservation records must include owner identity, exact half-open interval,
+   generation/non-reusable token identity, and state. Reject forged, stale,
+   wrong-owner, partial-coverage, duplicate, and double-release operations.
+3. Reserve fixed windows once at registry initialization. Heap and stack
+   allocators retain their existing internal suballocation/slot bitmaps; the
+   registry owns the outer VA interval and must not duplicate those allocators.
+4. Preserve guard pages as reserved-but-unmapped space. A page mapper must not
+   treat “PTE absent” as “VA free.”
+5. Keep MMIO's current monotonic no-reuse rule. Unmapping device PTEs must not
+   release the outer MMIO reservation or make its cursor reusable.
+6. Test-only alias/corruption operations require a compile-time/test-mode
+   capability and must never be reachable through a production module owner.
+7. The registry's first implementation may document a single-CPU contract, but
+   must use one consistent exclusion discipline across reservation and mapping
+   admission. Per-subsystem IRQ exclusion alone does not serialize owners
+   against one another if calls can interleave through different paths.
+
+No runtime source was changed in this audit. The shared registry remains a
+prerequisite; implementing it without the test-only admission path and complete
+fixed-window registration would leave known bypasses.
