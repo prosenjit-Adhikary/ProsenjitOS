@@ -531,50 +531,36 @@ Cross-checked the parser against the GNU GRUB Multiboot2 specification, especial
 
 Specification reference: GNU GRUB, *Multiboot2 Specification*, sections 3.6.1, 3.6.2, and 3.6.8.
 
-### Native BIOS raw-image BSS initialization requirement
+### Native BIOS raw-image BSS initialization (implemented in PR #714)
 
-The current native BIOS producer converts the linked ELF kernel with `objcopy -O binary`, computes the disk payload size from that raw file, and loads only those sectors before jumping to `_start`. The linker script places `.bss` in a separate `SHT_NOBITS` output section between `__kernel_bss_start` and `__kernel_bss_end`; the raw payload therefore does not carry the zero-initialized storage bytes that an ELF loader accounts for through the load segment's memory size. The native stage-2 path has no corresponding BSS-clear loop before entry. By contrast, the GRUB path loads the ELF image and applies its ELF segment memory-size semantics.
+The native raw-image path now satisfies the common kernel zero-initialized-storage contract before entering C or using BSS-backed bootstrap storage.
 
-This is a concrete native-vs-GRUB handoff mismatch: zero-initialized C static-storage objects and assembly BSS storage are not guaranteed to begin as zero on the native path. Some current subsystems explicitly reset their own state, and the entry code explicitly clears its page-table pages, but those local resets do not satisfy the whole-kernel BSS contract. In particular, future or existing globals may silently depend on the C zero-initialization guarantee.
+**Implemented**
+- boot/entry.asm preserves the incoming boot magic and information pointer in registers, loads the kernel's flat data selectors, and clears the complete linker-defined [__kernel_bss_start, __kernel_bss_end) interval before setting the bootstrap stack or constructing page tables.
+- The handoff values are restored to kernel boot-argument storage after the clear. The same common entry runs under GRUB/ELF, so both producers reach equivalent zeroed BSS state.
+- The clear covers BSS-backed page tables, stacks, TSS/IST storage, allocator metadata, and C globals; it does not depend on firmware RAM being initially zero.
 
-**Required producer/entry behavior**
-- The native BIOS producer must obtain the exact linker-defined BSS start/end (or an equivalently validated image manifest range), check ordering, alignment, physical-width and overflow, and zero the complete BSS interval before entering code that reads or writes BSS-backed state.
-- The BSS clear must not erase the boot handoff values or the active low-memory stage-2 stack. Keep the boot arguments in registers or protected storage until the clear completes, then pass the documented magic and information pointer in EAX/EBX.
-- Ensure the clear covers all `SHT_NOBITS`/COMMON storage, including the bootstrap stack, page tables, TSS/IST storage, and C globals, and does not extend beyond the reserved kernel image allocation.
-- GRUB/ELF and native/raw producers must produce equivalent zero-initialized BSS state at the common `_start` entry. Do not rely on firmware RAM being zero.
-
-**Required regression cases**
-- Fill the entire native kernel BSS interval with a nonzero pattern before the loader's clear step; verify every byte is zero at `_start` while EAX/EBX retain the exact native magic and handoff pointer.
-- Place sentinels immediately before and after the BSS interval; verify neither boundary byte is modified.
-- Reject reversed, empty when the linked image declares non-empty BSS, overflowing, out-of-kernel, or unaligned BSS ranges before the final jump.
-- Compare ELF program-header file-size/memory-size coverage with linker BSS symbols and the native flat-image manifest; require complete BSS coverage without overlapping the loaded file payload or stage-2 scratch memory.
-- Boot the same deterministic image through GRUB and native BIOS and compare selected zero-initialized global state at the common entry and after early initialization.
-
-This is a source-audit finding and implementation requirement only. No loader, entry assembly, linker script, or kernel source was changed in this PR; no build or firmware/QEMU runtime test was run.
+**Verification**
+- The linker reserves a non-BSS guard page immediately after the exact BSS interval; the complete kernel reservation and E820 validation include this page.
+- Native stage-2 poisons every byte in `[__kernel_bss_start, __kernel_bss_end)` with `0xA5`, writes `0x5A` immediately before the interval and `0xC3` immediately after it, then enters the common `_start`.
+- Before restoring the boot handoff globals or using the bootstrap stack, `_start` verifies every BSS byte is zero and both canaries are unchanged. Failure halts with the `X` debugcon marker; success emits `BSS_OK`.
+- The native BIOS QEMU workflow requires `BSS_OK` and separately requires the high-memory user-page allocation/mapping milestone while booting with 1536 MiB RAM.
+- GRUB/ELF follows the same BSS clear path but skips native-only canary assertions because GRUB does not install those canaries.
 
 ### Native BIOS BSS physical-range validation and image reservation
 
-The native build derives `NATIVE_KERNEL_SECTORS` from the byte length of `objcopy -O binary` output. Stage-2 `validate_load_ranges` then checks the bounce buffer and only `[KERNEL_LOAD, KERNEL_LOAD + KERNEL_SECTORS * 512)`. That is the disk-backed flat-image extent, not necessarily the complete in-memory kernel extent: the linker-defined `__kernel_end` follows `.bss`, while `.bss` is `SHT_NOBITS` and is not represented by ordinary file payload bytes. The current stage-2 therefore does not prove that the full `[__kernel_start, __kernel_end)` interval is covered by usable firmware RAM before the kernel begins using BSS.
+The native build now distinguishes the disk-backed flat-file size from the complete in-memory kernel extent.
 
-The PMM does later reserve `[__kernel_start, __kernel_end)` through `reserve_range`, which is the correct ownership intent once `physical_memory_init` runs. This does not close the earlier loader gap: the BSS must already be valid, writable RAM and zeroed before `_start` reads/writes BSS-backed variables, including `boot_magic`, `boot_info`, bootstrap page tables, and stack storage. Loader validation must therefore cover the full linker memory extent before any BSS clear or kernel entry; the PMM reservation remains a separate later defense against allocator reuse.
+**Implemented**
+- scripts/build.sh resolves __kernel_start and __kernel_end from the linked ELF, verifies the expected 1-MiB load base, ordered bounds, 32-bit end-exclusive limit, and that the complete memory extent is at least as large as the raw file payload.
+- The build passes KERNEL_MEMORY_BYTES (the full linker memory extent, including BSS) to boot/native_stage2.asm.
+- Stage-2 validates the complete [KERNEL_LOAD, KERNEL_LOAD + KERNEL_MEMORY_BYTES) range against enabled E820 usable RAM before loading/jumping to the kernel. The PMM later reserves [__kernel_start, __kernel_end) so the kernel image and BSS cannot be allocated.
 
-**Required native image manifest and validation**
-- Export and consume both the flat file extent and the complete memory extent: file start/end (or file byte count), `__kernel_start`, `__kernel_bss_start`, `__kernel_bss_end`, and `__kernel_end`. Do not infer BSS length from raw file size or sector count.
-- Validate all arithmetic with checked wide intermediates: `KERNEL_LOAD + file_bytes`, `KERNEL_LOAD + memory_bytes`, sector rounding, and end-exclusive ranges. Reject wraparound, reversed bounds, values outside the supported physical-address width, and a memory end beyond the early identity-map/PMM ceiling.
-- Before clearing BSS, require the complete kernel memory interval (including BSS) to be covered by safe usable E820 memory. A single-record coverage check may conservatively reject adjacent usable records, but must never accept a range where any reserved, disabled, or unknown descriptor overlaps it; normalize/split the map with reserved-wins semantics or prove equivalent coverage.
-- Check the full memory interval against stage-1/stage-2, E820/MB2 buffers, BIOS bounce buffer, loader scratch/stack, and the ProsenjitFS partition/disk layout. The current fixed 1-MiB kernel destination is distinct from low-memory loader areas, but future layout changes must retain explicit overlap checks.
-- Only after validation, zero `[KERNEL_LOAD + (__kernel_bss_start - __kernel_start), KERNEL_LOAD + (__kernel_bss_end - __kernel_start))` (using checked offsets), then pass the native magic and MB2 pointer to `_start`. The clear must precede any kernel instruction that depends on BSS and must not overwrite stage-2's low-memory stack or boot arguments.
-- Verify the PMM continues to reserve the complete linker interval `[__kernel_start, __kernel_end)` after initialization, including the zeroed BSS pages, and that malformed E820 input cannot make any part allocator-visible.
+**Conservative behavior and remaining gates**
+- The current stage-2 coverage check requires one enabled usable E820 record to cover the complete extent. Adjacent usable records may be conservatively rejected; they are never combined in a way that could ignore a reserved/disabled overlap.
+- Keep checked arithmetic and loader/partition overlap checks when changing the native memory layout.
+- Add explicit host regressions for file-end versus BSS-end coverage, reserved overlays, overflow, and one-page-short extents. These cases are not yet claimed as independently tested.
 
-**Additional regression cases**
-- Make the flat file end before BSS by construction and verify the manifest still reports the larger complete memory extent.
-- E820 coverage ends at the file end but not the BSS end: reject before the clear and before the final jump.
-- E820 records split at a page boundary across adjacent usable entries: accept only if the normalized union covers the full interval and no reserved/disabled/unknown entry overlaps any part.
-- Place a reserved/disabled descriptor over only the first, middle, or final BSS page while a larger usable descriptor overlaps it: reject (reserved-wins).
-- Verify all BSS pages are zero at `_start`, then verify PMM allocation never returns any page in `[__kernel_start, __kernel_end)`.
-- Exercise exact file-end, exact memory-end, one-byte-short memory coverage, one-page-short coverage, 1-GiB ceiling, arithmetic overflow, and collision with each loader/partition range.
-
-This supplements the BSS zero-initialization finding above. It is a source-audit/specification requirement only; no implementation or runtime test was performed.
 ### E820 usable-range coverage must reject 64-bit end overflow
 
 A further check of `boot/native_stage2.asm::validate_usable_range` found that an E820 entry whose base high dword is zero is treated as covering the requested low-memory range immediately when the length high dword is nonzero. The code does not first calculate and validate the complete 64-bit exclusive end `base + length`. A malformed descriptor whose 64-bit addition wraps can therefore be treated as an unbounded/covering range even though its mathematical interval is invalid. This check is used before writing the BIOS bounce buffer and kernel image, so it must fail closed.

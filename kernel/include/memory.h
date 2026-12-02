@@ -19,10 +19,17 @@ uint64_t physical_page_alloc_user(void);
 /* Allocate/free physically contiguous pages aligned to an N-page boundary. */
 uint64_t physical_page_alloc_contiguous(uint64_t page_count,
                                         uint64_t alignment_pages);
+/* Allocate contiguous pages wholly below an exclusive physical-address limit. */
+uint64_t physical_page_alloc_contiguous_below(uint64_t page_count,
+                                              uint64_t alignment_pages,
+                                              uint64_t exclusive_limit);
 int physical_page_free_contiguous(uint64_t physical_address,
                                   uint64_t page_count);
 int physical_page_is_allocated(uint64_t physical_address);
 int physical_page_is_managed(uint64_t physical_address);
+int physical_memory_extent_managed_pages(uint64_t physical_base,
+                                         uint64_t length,
+                                         uint64_t *managed_count);
 int physical_page_is_user_mappable(uint64_t physical_address);
 void physical_page_free(uint64_t physical_address);
 uint64_t physical_memory_total_pages(void);

@@ -10,26 +10,76 @@ extern kernel_main
 extern cpu_security_init
 extern user_mode_test_complete
 extern paging_switch_kernel
+extern __kernel_bss_start
+extern __kernel_bss_end
 
 _start:
     cli
     cld
 
-    ; GRUB supplies:
-    ; EAX = Multiboot2 boot magic
-    ; EBX = Multiboot2 information structure address
-    mov [boot_magic], eax
-    mov [boot_info], ebx
+    ; Preserve the bootloader handoff registers while establishing the
+    ; C/assembly zero-initialized-storage contract for both ELF and raw BIOS
+    ; boots. The raw native image omits SHT_NOBITS, so clear the complete
+    ; linker-defined BSS interval before using the bootstrap stack or tables.
+    mov esi, eax
+    mov edx, ebx
 
-    ; Temporary bootstrap stack.
+    ; Establish known flat data segments before the BSS clear. Use CS for the
+    ; descriptor-table operand because the incoming DS/ES caches are not part
+    ; of the Multiboot2 handoff contract.
+    lgdt [cs:gdt64.pointer]
+    mov ax, gdt64.data
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    mov ss, ax
+
+    mov edi, __kernel_bss_start
+    mov ecx, __kernel_bss_end
+    sub ecx, edi
+    xor eax, eax
+    rep stosb
+
+    ; Native BIOS supplies a poisoned BSS plus two canaries from stage-2.
+    ; Verify the complete interval is zero and both adjacent bytes survive.
+    ; GRUB does not install these canaries, so it follows the normal path.
+    cmp esi, 0x31534F50
+    jne .bss_contract_verified
+    mov edi, __kernel_bss_start
+    mov ecx, __kernel_bss_end
+    sub ecx, edi
+    xor eax, eax
+    repe scasb
+    jnz bss_contract_failure
+    cmp byte [__kernel_bss_start - 1], 0x5A
+    jne bss_contract_failure
+    cmp byte [__kernel_bss_end], 0xC3
+    jne bss_contract_failure
+    mov dx, 0x00E9
+    mov al, 'B'
+    out dx, al
+    mov al, 'S'
+    out dx, al
+    out dx, al
+    mov al, '_'
+    out dx, al
+    mov al, 'O'
+    out dx, al
+    mov al, 'K'
+    out dx, al
+.bss_contract_verified:
+    ; DX was used for the debugcon port above; restore the original
+    ; handoff pointer from the untouched BIOS/Multiboot EBX register.
+    mov edx, ebx
+    mov [boot_magic], esi
+    mov [boot_info], edx
+
+    ; Temporary bootstrap stack (now known to be zeroed).
     mov esp, stack_top
 
     ; Build a minimal identity-mapped 64-bit page table:
-    ; 0..1 GiB using 2 MiB pages.
-    mov edi, page_tables
-    xor eax, eax
-    mov ecx, (4096 * 5) / 4
-    rep stosd
+    ; 0..1 GiB using 2 MiB pages. The full BSS clear above also cleared it.
 
     ; PML4[0] -> PDPT
     mov eax, pdpt
@@ -60,11 +110,6 @@ _start:
     mov eax, pml4
     mov cr3, eax
 
-    ; Load the kernel GDT while still in legacy 32-bit protected mode.
-    ; Do this before enabling IA-32e paging so the descriptor-table operand
-    ; is interpreted with the intended 32-bit absolute address semantics.
-    lgdt [gdt64.pointer]
-
     ; Enable long mode in EFER.
     mov ecx, 0xC0000080
     rdmsr
@@ -76,6 +121,15 @@ _start:
     or eax, (1 << 31)
     mov cr0, eax
     jmp gdt64.code:long_mode_entry
+
+bss_contract_failure:
+    mov dx, 0x00E9
+    mov al, 'X'
+    out dx, al
+    cli
+.bss_contract_halt:
+    hlt
+    jmp .bss_contract_halt
 
 BITS 64
 long_mode_entry:
