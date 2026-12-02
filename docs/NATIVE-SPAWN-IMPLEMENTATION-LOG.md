@@ -67,3 +67,15 @@ Reviewed Part 1's `docs/FOUNDATION-AUDIT.md` and `docs/FOUNDATION-AUDIT-LOG.md`,
 - `pros_interrupt_frame` still represents the CPL0 three-word IRET tail; user RSP/SS are not yet part of the scheduler frame contract.
 - No scheduler-created CPL3 thread, general spawn/exec syscall, CPL3 timer preemption, SMP scheduler locking, or Windows/Linux application compatibility is implemented by this change.
 - Next: design and test a stable per-thread syscall/exception entry frame, move user syscall entry from shared IST1 to a per-thread entry stack only after bootstrap handoff is safe, then add CPL3 RSP/SS save/restore and a scheduler-owned first-user-entry frame. Keep CPL3 timer preemption disabled until those invariants pass.
+
+
+## 2026-12-02 — Initial CPL3 IRET frame constructor (PR #718, Draft)
+
+- Added `thread_build_initial_user_frame()` as a failure-atomic constructor for the shared 20-qword CPL3 interrupt/IRET frame ABI.
+- The constructor accepts only a process-owned thread in NEW state (or the currently running boot thread for the one-off boot handoff), with a valid owned supervisor kernel stack, no waiter/blocked-syscall state, and no run-queue membership.
+- It verifies that the requested RIP/RSP exactly match the ELF loader's admitted `process->user_entry` and `process->user_stack_top`; the RIP must translate as executable user memory and the aligned RSP must terminate in writable, user, NX memory.
+- It constructs a local zeroed frame, sets initial RDI, `CS=0x1B`, `RFLAGS=0x202`, `SS=0x23`, and only then publishes the frame pointer/kind in stable per-thread storage. Failure leaves prior frame bytes and metadata unchanged.
+- Replaced the boot-time hand-built IRET push sequence with `enter_user_mode_frame()`, which restores all 15 GPRs and executes `IRETQ` using the constructed frame.
+- QEMU runtime checks reject a non-canonical RIP, an entry that differs from the admitted ELF entry, and a misaligned stack; they compare frame bytes/metadata after failures, then verify the successful frame fields before CPL3 entry.
+- The general native spawn publication/rollback transaction and scheduler-created user-thread launch test remain separate gates. This PR is stacked on #717/#715 and must not be merged independently.
+- Exact-head Build/Boot and Security Architecture validation: pending.
