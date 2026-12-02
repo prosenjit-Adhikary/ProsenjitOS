@@ -308,7 +308,21 @@ int ipc_channel_receive_reserve(struct pros_ipc_channel *channel, void *data,
         return PROSENJIT_IPC_EINVAL;
     }
     if (channel->receive_reserved) {
+        /*
+         * A receiver may have been woken before another receiver acquired
+         * the single outstanding reservation. It must detach its pending
+         * waiter link before returning EBUSY; otherwise its READY/RUNNING
+         * entry remains counted as a pending wake and can starve other
+         * receivers indefinitely.
+         */
+        detached_waiter = ipc_channel_detach_current_waiter_locked(channel);
+        if (detached_waiter < 0) {
+            ipc_unlock(channel, irq_flags);
+            return PROSENJIT_IPC_EINVAL;
+        }
         ipc_unlock(channel, irq_flags);
+        if (detached_waiter > 0)
+            (void)object_release(&channel->object);
         return PROSENJIT_IPC_EBUSY;
     }
     if (channel->count == 0u) {
