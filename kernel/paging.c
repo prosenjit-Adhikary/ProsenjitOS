@@ -364,10 +364,14 @@ int paging_map_mmio_region(uint64_t physical_address, uint64_t length,
 
     irq_token = irq_guard_enter();
     for (uint32_t i = 0u; i < MMIO_MAPPING_RECORD_COUNT; ++i) {
-        if (mmio_records[i].state == 0u) {
-            slot = i;
-            break;
+        if (mmio_records[i].state != 0u)
+            continue;
+        if (mmio_records[i].generation == UINT64_MAX) {
+            mmio_records[i].state = 2u;
+            continue;
         }
+        slot = i;
+        break;
     }
     if (slot == MMIO_MAPPING_RECORD_COUNT ||
         paging_mmio_find_free_range(rounded_span, &virtual_base) != 0) {
@@ -376,11 +380,6 @@ int paging_map_mmio_region(uint64_t physical_address, uint64_t length,
     }
 
     struct paging_mmio_record *record = &mmio_records[slot];
-    if (record->generation == UINT64_MAX) {
-        record->state = 2u;
-        irq_guard_leave(irq_token);
-        return -1;
-    }
     ++record->generation;
     if (record->generation == 0u) {
         record->state = 2u;
