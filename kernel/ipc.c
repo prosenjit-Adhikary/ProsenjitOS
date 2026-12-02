@@ -25,7 +25,7 @@ static void ipc_unlock(struct pros_ipc_channel *channel, uint64_t irq_flags) {
 static int ipc_channel_valid(const struct pros_ipc_channel *channel) {
     return channel &&
            channel->object.type == PROS_OBJECT_IPC &&
-           channel->object.refcount != 0 &&
+           channel->object.refcount > channel->waiter_count &&
            channel->head < PROSENJIT_IPC_CAPACITY &&
            channel->tail < PROSENJIT_IPC_CAPACITY &&
            channel->count <= PROSENJIT_IPC_CAPACITY &&
