@@ -839,6 +839,8 @@ int ipc_channel_integrity_selftest(void) {
     channel.object.refcount = 2u;
     channel.waiter_count = 0u;
     channel.waiters[0] = 0;
+    /* Restore the standalone owner-only fixture before reservation tests. */
+    channel.object.refcount = 1u;
 
     channel.waiters[0] = synthetic;
     channel.waiter_count = 1u;
