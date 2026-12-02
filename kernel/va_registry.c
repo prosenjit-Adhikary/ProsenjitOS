@@ -62,7 +62,7 @@ static int va_root_admission(const uint64_t *root)
     if (!root)
         return -1;
 
-    /* The module arena and the existing MMIO/firmware windows must be free. */
+    /* The module arena and firmware window must be free; MMIO may retain empty tables. */
     for (uint32_t i = VA_MODULE_PML4_FIRST;
          i < VA_MODULE_PML4_LIMIT; ++i) {
         if (root[i] != 0u)
@@ -92,7 +92,7 @@ static int va_regions_valid(void)
     }
 
     if (va_pml4_index(VA_HEAP_START) != 256u ||
-        va_pml4_index(VA_STACK_START) != 257u ||
+        va_pml4_index(VA_STACK_START) != 256u ||
         va_pml4_index(VA_MMIO_START) != 384u ||
         va_pml4_index(VA_MODULE_START) != VA_MODULE_PML4_FIRST ||
         va_pml4_index(VA_MODULE_END - 1u) != VA_MODULE_PML4_LIMIT - 1u ||
@@ -121,7 +121,7 @@ int va_registry_init(const uint64_t *kernel_pml4)
     /*
      * paging_selftest() has already completed. Confirm the fixed heap and
      * stack windows contain no live leaves before registering their owners.
-     * The query treats absent intermediate tables as unmapped.
+     * The sparse walk accepts empty intermediate tables but rejects live leaves.
      */
     if (paging_range_is_unmapped(VA_HEAP_START, VA_HEAP_END) != 0 ||
         paging_range_is_unmapped(VA_STACK_START, VA_STACK_END) != 0 ||
