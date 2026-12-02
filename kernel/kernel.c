@@ -208,6 +208,29 @@ static void cpl3_ipc_sender_thread_entry(void) {
     }
 
     /* The sender runs only after the CPL3 receiver blocks in INT 0x80. */
+    serial_write("ProsenjitOS: CPL3 wake diag state=");
+    serial_hex64(thread_state(receiver));
+    serial_write(" wait_channel=");
+    serial_hex64((uint64_t)(uintptr_t)receiver->wait_channel);
+    serial_write(" blocked_syscall=");
+    serial_hex64(receiver->blocked_syscall);
+    serial_write(" frame=");
+    serial_hex64((uint64_t)(uintptr_t)receiver->interrupt_frame);
+    serial_write(" expected_frame=");
+    serial_hex64((uint64_t)(uintptr_t)&receiver->user_interrupt_frame_storage);
+    serial_write(" frame_kind=");
+    serial_hex64(receiver->interrupt_frame_kind);
+    serial_write(" rax=");
+    serial_hex64(receiver->interrupt_frame ? receiver->interrupt_frame->rax : UINT64_MAX);
+    serial_write(" rip=");
+    serial_hex64(receiver->interrupt_frame ? receiver->interrupt_frame->rip : UINT64_MAX);
+    serial_write(" cs=");
+    serial_hex64(receiver->interrupt_frame ? receiver->interrupt_frame->cs : UINT64_MAX);
+    serial_write(" rsp=");
+    serial_hex64(receiver->interrupt_frame ? receiver->interrupt_frame->user_rsp : UINT64_MAX);
+    serial_write(" ss=");
+    serial_hex64(receiver->interrupt_frame ? receiver->interrupt_frame->user_ss : UINT64_MAX);
+    serial_write("\n");
     if (thread_state(receiver) != PROS_THREAD_READY ||
         receiver->wait_channel != 0 ||
         receiver->blocked_syscall != PROSENJIT_SYS_IPC_RECEIVE ||
