@@ -183,6 +183,38 @@ int physical_memory_init(uint64_t multiboot_info_address) {
     }
 
     /*
+     * Reserved-wins normalization for the legacy Multiboot2 adapter:
+     * first admit type-1 RAM, then subtract every non-usable/unknown range.
+     * This second pass makes descriptor order irrelevant and ensures the
+     * direct-map bitmap cannot expose a firmware hole as ordinary RAM.
+     */
+    current = multiboot_info_address + 8ULL;
+    while (current <= end && end - current >= 8ULL) {
+        const struct multiboot_tag *tag =
+            (const struct multiboot_tag *)(uintptr_t)current;
+        if (tag->type == MULTIBOOT2_TAG_END) break;
+        if (tag->size < 8u || current + tag->size > end) return -3;
+        if (tag->type == MULTIBOOT2_TAG_MMAP) {
+            const struct multiboot_tag_mmap *mmap =
+                (const struct multiboot_tag_mmap *)tag;
+            if (mmap->size < 16u || mmap->entry_size < 24u) return -4;
+            uint64_t entries_start = current + 16ULL;
+            uint64_t entries_end = current + mmap->size;
+            for (uint64_t p = entries_start;
+                 p <= entries_end && entries_end - p >= mmap->entry_size;
+                 p += mmap->entry_size) {
+                const struct multiboot_mmap_entry *entry =
+                    (const struct multiboot_mmap_entry *)(uintptr_t)p;
+                if (entry->type != MULTIBOOT2_MEMORY_AVAILABLE)
+                    reserve_range(entry->base_addr, entry->length);
+            }
+        }
+        uint64_t next = current + (uint64_t)tag->size;
+        if (next > UINT64_MAX - 7ULL) return -3;
+        current = (next + 7ULL) & ~7ULL;
+    }
+
+    /*
      * Keep low memory and all boot/kernel storage unavailable to the allocator.
      * The current bootstrap page tables identity-map only the first 1 GiB, so
      * this first allocator deliberately exposes only that range.
@@ -316,36 +348,32 @@ uint64_t physical_page_alloc(void) {
     return 0u;
 }
 
-uint64_t physical_page_alloc_contiguous(uint64_t page_count,
-                                        uint64_t alignment_pages) {
-    if (page_count == 0u || page_count > allocation_limit / PROSENJIT_PAGE_SIZE ||
-        alignment_pages == 0u || alignment_pages > allocation_limit / PROSENJIT_PAGE_SIZE ||
+static uint64_t physical_page_alloc_contiguous_bounded(
+    uint64_t page_count, uint64_t alignment_pages, uint64_t exclusive_limit) {
+    if (exclusive_limit > allocation_limit) exclusive_limit = allocation_limit;
+    uint64_t allocation_pages = exclusive_limit / PROSENJIT_PAGE_SIZE;
+    if (page_count == 0u || page_count > allocation_pages ||
+        alignment_pages == 0u || alignment_pages > allocation_pages ||
         (alignment_pages & (alignment_pages - 1u)) != 0u) {
         ++failed_allocations;
         return 0u;
     }
-
     if (page_count > free_pages) {
         ++failed_allocations;
         return 0u;
     }
-
-    uint64_t allocation_pages = allocation_limit / PROSENJIT_PAGE_SIZE;
     for (uint64_t start = 0u; start <= allocation_pages - page_count;) {
         uint64_t remainder = start & (alignment_pages - 1u);
         if (remainder != 0u) {
             uint64_t adjustment = alignment_pages - remainder;
-            if (start > allocation_pages - adjustment)
-                break;
+            if (start > allocation_pages - adjustment) break;
             start += adjustment;
             continue;
         }
-
         uint64_t offset = 0u;
         while (offset < page_count) {
             uint64_t page = start + offset;
-            if (!managed_test(page) || !bitmap_test(page))
-                break;
+            if (!managed_test(page) || !bitmap_test(page)) break;
             ++offset;
         }
         if (offset == page_count) {
@@ -359,9 +387,26 @@ uint64_t physical_page_alloc_contiguous(uint64_t page_count,
         }
         start += offset + 1u;
     }
-
     ++failed_allocations;
     return 0u;
+}
+
+uint64_t physical_page_alloc_contiguous(uint64_t page_count,
+                                        uint64_t alignment_pages) {
+    return physical_page_alloc_contiguous_bounded(
+        page_count, alignment_pages, allocation_limit);
+}
+
+uint64_t physical_page_alloc_contiguous_below(uint64_t page_count,
+                                              uint64_t alignment_pages,
+                                              uint64_t exclusive_limit) {
+    if (exclusive_limit == 0u ||
+        (exclusive_limit & (PROSENJIT_PAGE_SIZE - 1u)) != 0u) {
+        ++failed_allocations;
+        return 0u;
+    }
+    return physical_page_alloc_contiguous_bounded(
+        page_count, alignment_pages, exclusive_limit);
 }
 
 int physical_page_free_contiguous(uint64_t physical_address,
