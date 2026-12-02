@@ -312,6 +312,20 @@ int address_space_unmap_user_page(struct pros_address_space *space,
     return 0;
 }
 
+int address_space_can_destroy(const struct pros_address_space *space) {
+    if (!space || !space->root) return 0;
+
+    /*
+     * This is the complete set of recoverable preconditions currently
+     * enforced by address_space_destroy(). It is a read-only preflight,
+     * not a validation of arbitrary/corrupted page-table contents.
+     */
+    uint64_t current_cr3;
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(current_cr3) : : "memory");
+    return (current_cr3 & PAGE_MASK) !=
+           ((uint64_t)(uintptr_t)space->root & PAGE_MASK);
+}
+
 int address_space_destroy(struct pros_address_space *space) {
     if (!space || !space->root) return -1;
 
@@ -319,11 +333,7 @@ int address_space_destroy(struct pros_address_space *space) {
      * Never free the page tables currently loaded in CR3. A caller must
      * switch to another address space before destroying the active one.
      */
-    uint64_t current_cr3;
-    __asm__ volatile ("mov %%cr3, %0" : "=r"(current_cr3) : : "memory");
-    if ((current_cr3 & PAGE_MASK) ==
-        ((uint64_t)(uintptr_t)space->root & PAGE_MASK))
-        return -2;
+    if (!address_space_can_destroy(space)) return -2;
 
     /*
      * PML4[0] and PML4[256..511] reference shared kernel mappings and are
@@ -569,6 +579,23 @@ int address_space_selftest(void) {
         address_space_destroy(&space);
         return -7;
     }
+
+    if (address_space_can_destroy(0) ||
+        !address_space_can_destroy(&space))
+        return -8;
+
+    /*
+     * Destruction must be rejected while this address space is active.
+     * Restore the kernel CR3 before continuing with the ordinary destroy
+     * path, even when the rejection assertion fails.
+     */
+    if (address_space_switch(&space) != 0)
+        return -8;
+    int active_destroy_rejected = !address_space_can_destroy(&space);
+    if (paging_switch_kernel() != 0)
+        return -8;
+    if (!active_destroy_rejected || !address_space_can_destroy(&space))
+        return -8;
 
     if (address_space_destroy(&space) != 0 || space.root != 0 ||
         space.owned_pages != 0)
