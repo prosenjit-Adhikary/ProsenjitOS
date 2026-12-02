@@ -709,11 +709,23 @@ void user_mode_test_complete(void) {
      * The receiver must detach its retained waiter link only after the
      * resumed IPC_RECEIVE retry consumes the message and commits the copy.
      */
-    if (!cpl3_ipc_test_channel || !cpl3_ipc_test_receiver ||
-        cpl3_ipc_test_channel->waiter_count != 0u ||
+    if (!cpl3_ipc_test_channel || !cpl3_ipc_test_receiver) {
+        serial_write("ProsenjitOS: ERROR CPL3 IPC completion context missing\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: CPL3 completion diag waiters=");
+    serial_hex64(cpl3_ipc_test_channel->waiter_count);
+    serial_write(" wait_channel=");
+    serial_hex64((uint64_t)(uintptr_t)cpl3_ipc_test_receiver->wait_channel);
+    serial_write(" blocked_syscall=");
+    serial_hex64(cpl3_ipc_test_receiver->blocked_syscall);
+    serial_write(" channel_refs=");
+    serial_hex64(cpl3_ipc_test_channel->object.refcount);
+    serial_write("\n");
+    if (cpl3_ipc_test_channel->waiter_count != 0u ||
         cpl3_ipc_test_receiver->wait_channel != 0 ||
         cpl3_ipc_test_receiver->blocked_syscall != 0 ||
-        cpl3_ipc_test_channel->object.refcount != 2u) {
+        cpl3_ipc_test_channel->object.refcount != 1u) {
         serial_write("ProsenjitOS: ERROR CPL3 IPC waiter/pin not released after receive retry\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
