@@ -417,7 +417,7 @@ commit_line="$(grep -nF 'thread->user_interrupt_frame_storage = frame;' "$THREAD
     echo "frame storage is committed before the final user-stack range validation" >&2
     exit 1
 }
-if grep -Eq '^enter_user_mode:
+if grep -Fqx 'enter_user_mode:' "$ENTRY_ASM"; then
     echo "obsolete ad-hoc CPL3 IRET entry path remains" >&2
     exit 1
 fi
