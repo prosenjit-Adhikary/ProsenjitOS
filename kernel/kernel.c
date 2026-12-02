@@ -1380,6 +1380,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * only after publishing the fresh CPL3 syscall frame.
      */
     struct pros_ipc_channel ipc_wait_test;
+    struct pros_handle_table ipc_wait_handles;
+    uint64_t ipc_wait_handle = PROSENJIT_HANDLE_INVALID;
     scheduler_init_frame.rax = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
     scheduler_init_frame.rip = 0x1002;
     scheduler_init_frame.cs = 0x1B;
@@ -1389,13 +1391,24 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     init_thread.interrupt_frame = 0;
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     init_thread.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
+    handle_table_init(&ipc_wait_handles);
     if (ipc_channel_init(&ipc_wait_test) != PROSENJIT_IPC_OK ||
+        (ipc_wait_handle = handle_alloc(&ipc_wait_handles,
+                                        &ipc_wait_test.object,
+                                        PROSENJIT_CAP_READ)) == PROSENJIT_HANDLE_INVALID ||
         thread_current() != &init_thread ||
         ipc_channel_wait(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_OK ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
         init_thread.wait_channel != &ipc_wait_test ||
-        ipc_wait_test.object.refcount != 2u) {
-        serial_write("ProsenjitOS: ERROR IPC wait-block regression failed\n");
+        ipc_wait_test.object.refcount != 3u) {
+        serial_write("ProsenjitOS: ERROR IPC wait-block regression failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    /* Closing the final handle must not invalidate a channel pinned by a waiter. */
+    if (handle_close(&ipc_wait_handles, ipc_wait_handle) != 0 ||
+        ipc_wait_test.object.refcount != 2u ||
+        ipc_wait_test.object.type != PROS_OBJECT_IPC) {
+        serial_write("ProsenjitOS: ERROR IPC waiter did not retain channel lifetime\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
