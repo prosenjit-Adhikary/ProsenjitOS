@@ -1626,6 +1626,45 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         init_thread.interrupt_frame->user_ss != 0x23 ||
         ipc_wait_test.waiter_count != 1u ||
         ipc_channel_count(&ipc_wait_test) != 1) {
+        serial_write("ProsenjitOS: early-wake current/init/worker=");
+        serial_hex64((uint64_t)(uintptr_t)thread_current());
+        serial_write("/");
+        serial_hex64((uint64_t)(uintptr_t)&init_thread);
+        serial_write("/");
+        serial_hex64((uint64_t)(uintptr_t)&worker_thread);
+        serial_write(" state=");
+        serial_hex64(thread_state(&init_thread));
+        serial_write(" worker_state=");
+        serial_hex64(thread_state(&worker_thread));
+        serial_write(" wait_channel=");
+        serial_hex64((uint64_t)(uintptr_t)init_thread.wait_channel);
+        serial_write(" blocked_syscall=");
+        serial_hex64(init_thread.blocked_syscall);
+        serial_write(" frame/kind=");
+        serial_hex64((uint64_t)(uintptr_t)init_thread.interrupt_frame);
+        serial_write("/");
+        serial_hex64(init_thread.interrupt_frame_kind);
+        serial_write(" frame_rax/rip/rsp/ss=");
+        if (init_thread.interrupt_frame) {
+            serial_hex64(init_thread.interrupt_frame->rax);
+            serial_write("/");
+            serial_hex64(init_thread.interrupt_frame->rip);
+            serial_write("/");
+            serial_hex64(init_thread.interrupt_frame->user_rsp);
+            serial_write("/");
+            serial_hex64(init_thread.interrupt_frame->user_ss);
+        }
+        serial_write(" current_frame_rax/rip=");
+        serial_hex64(scheduler_init_frame.rax);
+        serial_write("/");
+        serial_hex64(scheduler_init_frame.rip);
+        serial_write(" channel ref/waiters/count=");
+        serial_hex64(ipc_wait_test.object.refcount);
+        serial_write("/");
+        serial_hex64(ipc_wait_test.waiter_count);
+        serial_write("/");
+        serial_hex64(ipc_channel_count(&ipc_wait_test));
+        serial_write("\\n");
         serial_write("ProsenjitOS: ERROR IPC early-wakeup frame publication failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
