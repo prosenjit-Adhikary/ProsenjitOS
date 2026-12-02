@@ -403,8 +403,15 @@ int thread_terminate_process(struct pros_process *process) {
     uint64_t irq_flags = thread_irq_save();
     for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next) {
-        if (thread->process != process || thread->state == PROS_THREAD_DEAD)
+        if (thread->process != process)
             continue;
+        if (thread->state == PROS_THREAD_DEAD) {
+            if (thread->wait_channel) {
+                thread_irq_restore(irq_flags);
+                return -1;
+            }
+            continue;
+        }
         if (thread->wait_channel &&
             !ipc_channel_waiter_valid(
                 (struct pros_ipc_channel *)thread->wait_channel, thread)) {
