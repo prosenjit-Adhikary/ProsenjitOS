@@ -62,7 +62,7 @@ static int ipc_channel_valid(const struct pros_ipc_channel *channel) {
     return ipc_channel_pointer_writable(channel) &&
            channel->object.type == PROS_OBJECT_IPC &&
            channel->object.reserved == 0 &&
-           channel->object.refcount != 0 &&
+           channel->object.refcount > channel->waiter_count &&
            channel->head < PROSENJIT_IPC_CAPACITY &&
            channel->tail < PROSENJIT_IPC_CAPACITY &&
            channel->count <= PROSENJIT_IPC_CAPACITY &&
@@ -787,6 +787,24 @@ int ipc_channel_integrity_selftest(void) {
     if (ipc_channel_cancel_waiter_preflight(&channel, synthetic) !=
         PROSENJIT_IPC_EEMPTY)
         return -3;
+
+    /*
+     * Each registered waiter must be backed by one object reference in
+     * addition to the channel's owner reference. Reject an under-pinned
+     * channel before inspecting any waiter pointer or mutating its queue.
+     */
+    channel.waiters[0] = synthetic;
+    channel.waiter_count = 1u;
+    channel.object.refcount = 1u;
+    if (ipc_channel_send(&channel, 0, 0) != PROSENJIT_IPC_EINVAL ||
+        ipc_channel_cancel_waiter_preflight(&channel, synthetic) !=
+            PROSENJIT_IPC_EINVAL ||
+        channel.waiter_count != 1u || channel.waiters[0] != synthetic ||
+        channel.object.refcount != 1u)
+        return -18;
+    channel.object.refcount = 2u;
+    channel.waiter_count = 0u;
+    channel.waiters[0] = 0;
 
     channel.waiters[0] = synthetic;
     channel.waiter_count = 1u;
