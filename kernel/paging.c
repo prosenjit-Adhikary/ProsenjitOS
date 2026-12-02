@@ -409,7 +409,11 @@ int paging_map_mmio_region(uint64_t physical_address, uint64_t length,
                 uint64_t *leaf = 0;
                 if (paging_checked_leaf(virtual_base + offset, &leaf) != 0 ||
                     !(*leaf & PROSENJIT_PAGE_PRESENT) ||
-                    (*leaf & PAGE_MASK) != aligned_physical + offset) {
+                    (*leaf & PAGE_MASK) != aligned_physical + offset ||
+                    !(*leaf & PROSENJIT_PAGE_CACHE_DISABLE) ||
+                    !(*leaf & PROSENJIT_PAGE_WRITE_THROUGH) ||
+                    !(*leaf & PROSENJIT_PAGE_WRITABLE) ||
+                    !(*leaf & PROSENJIT_PAGE_NX)) {
                     rollback_valid = 0;
                     break;
                 }
@@ -419,7 +423,11 @@ int paging_map_mmio_region(uint64_t physical_address, uint64_t length,
                      offset < mapped * PROSENJIT_PAGE_SIZE;
                      offset += PROSENJIT_PAGE_SIZE) {
                     uint64_t *leaf = 0;
-                    (void)paging_checked_leaf(virtual_base + offset, &leaf);
+                    if (paging_checked_leaf(virtual_base + offset, &leaf) != 0) {
+                        record->state = 2u;
+                        irq_guard_leave(irq_token);
+                        return rc;
+                    }
                     *leaf = 0u;
                     __asm__ volatile ("invlpg (%0)" : :
                                       "r"(virtual_base + offset) : "memory");
