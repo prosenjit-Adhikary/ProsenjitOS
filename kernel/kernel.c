@@ -3000,15 +3000,20 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     struct pros_interrupt_frame *frame_pointer_before =
         init_thread.interrupt_frame;
     uint32_t frame_kind_before = init_thread.interrupt_frame_kind;
+    uint32_t thread_state_before = thread_state(&init_thread);
     int frame_unchanged = 1;
     if (thread_build_initial_user_frame(
             &init_thread, 0x0000800000000000ULL,
             elf_result.stack_top, user_test_handle) == 0 ||
         thread_build_initial_user_frame(
+            &init_thread, elf_result.entry + 1u,
+            elf_result.stack_top, user_test_handle) == 0 ||
+        thread_build_initial_user_frame(
             &init_thread, elf_result.entry,
             elf_result.stack_top + 1u, user_test_handle) == 0 ||
         init_thread.interrupt_frame != frame_pointer_before ||
-        init_thread.interrupt_frame_kind != frame_kind_before)
+        init_thread.interrupt_frame_kind != frame_kind_before ||
+        thread_state(&init_thread) != thread_state_before)
         frame_unchanged = 0;
     for (uint32_t i = 0; i < sizeof(frame_before) / sizeof(uint64_t); ++i) {
         if (((uint64_t *)&frame_before)[i] !=
@@ -3027,10 +3032,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         init_thread.user_interrupt_frame_storage.cs != 0x1Bu ||
         init_thread.user_interrupt_frame_storage.rflags != 0x202u ||
         init_thread.user_interrupt_frame_storage.user_rsp != elf_result.stack_top ||
-        init_thread.user_interrupt_frame_storage.user_ss != 0x23u) {
-        serial_write("ProsenjitOS: ERROR initial CPL3 IRET frame constructor failed\\n");
+        init_thread.user_interrupt_frame_storage.user_ss != 0x23u ||
+        thread_state(&init_thread) != thread_state_before) {
+        serial_write("ProsenjitOS: ERROR initial CPL3 IRET frame constructor failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: initial CPL3 IRET frame constructor passed\\n");
+    serial_write("ProsenjitOS: initial CPL3 IRET frame constructor passed\n");
     enter_user_mode_frame(&init_thread.user_interrupt_frame_storage);
 }
