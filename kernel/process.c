@@ -222,8 +222,8 @@ int process_spawn(struct pros_process *parent,
     uint64_t irq_flags = process_irq_save();
     if (process_pointer_registered(child) ||
         process_lookup(pid) != 0 ||
-        (parent && (!process_is_active(parent) ||
-                    !process_pointer_registered(parent)))) {
+        (parent && (!process_pointer_registered(parent) ||
+                    !process_is_active(parent)))) {
         process_irq_restore(irq_flags);
         return -2;
     }
@@ -235,19 +235,24 @@ int process_spawn(struct pros_process *parent,
     child->parent = parent;
     child->parent_pid = parent ? parent->pid : 0u;
 
+    int failure_code = -7;
     struct pros_elf_load_result loaded;
     int loader_rc = pros_elf_load_with_args(child, image, image_size,
                                              argv, argc, envp, envc,
                                              &loaded);
-    if (loader_rc != PROS_ELF_OK)
+    if (loader_rc != PROS_ELF_OK) {
+        failure_code = -1000 + loader_rc;
         goto rollback_process;
+    }
 
     child->user_entry = loaded.entry;
     child->user_stack_top = loaded.stack_top;
 
     if (thread_init_user(thread, child, tid, loaded.entry,
-                         loaded.stack_top) != 0)
+                         loaded.stack_top) != 0) {
+        failure_code = -2001;
         goto rollback_process;
+    }
 
     /*
      * READY is an internal prepared state here. Interrupts remain disabled,
@@ -255,11 +260,15 @@ int process_spawn(struct pros_process *parent,
      * queue admission and process registration have succeeded.
      */
     child->state = PROS_PROCESS_READY;
-    if (thread_enqueue(thread) != 0)
+    if (thread_enqueue(thread) != 0) {
+        failure_code = -3001;
         goto rollback_thread;
+    }
 
-    if (process_register(child) != 0)
+    if (process_register(child) != 0) {
+        failure_code = -3002;
         goto rollback_thread;
+    }
 
     (void)pros_security_monitor_clear(child->pid);
     process_irq_restore(irq_flags);
@@ -289,7 +298,7 @@ rollback_process:
         return -6;
     }
     process_irq_restore(irq_flags);
-    return -7;
+    return failure_code;
 }
 
 int process_exit(struct pros_process *process, int32_t exit_code) {
