@@ -1285,6 +1285,68 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
+    /*
+     * IPC wake selection must skip a quarantined waiter without unlinking it,
+     * then wake the next eligible receiver for the queued message. Both links
+     * retain the channel until explicit receive retry/cancellation.
+     */
+    {
+        struct pros_ipc_channel quarantine_wake_channel;
+        const uint8_t quarantine_message[] = { 'Q', 'S', 'K', 'P' };
+        uint8_t quarantine_received[sizeof(quarantine_message)];
+        uint32_t quarantine_length = 0u;
+        if (ipc_channel_init(&quarantine_wake_channel) != PROSENJIT_IPC_OK ||
+            object_retain(&quarantine_wake_channel.object) != 0 ||
+            object_retain(&quarantine_wake_channel.object) != 0) {
+            serial_write("ProsenjitOS: ERROR IPC quarantine-wake setup failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+
+        worker_thread.wait_channel = &quarantine_wake_channel;
+        worker_thread.state = PROS_THREAD_BLOCKED;
+        init_thread.wait_channel = &quarantine_wake_channel;
+        init_thread.state = PROS_THREAD_BLOCKED;
+        quarantine_wake_channel.waiters[0] = &worker_thread;
+        quarantine_wake_channel.waiters[1] = &init_thread;
+        quarantine_wake_channel.waiter_count = 2u;
+
+        if (ipc_channel_send(&quarantine_wake_channel, quarantine_message,
+                             sizeof(quarantine_message)) != PROSENJIT_IPC_OK ||
+            worker_thread.state != PROS_THREAD_BLOCKED ||
+            worker_thread.wait_channel != &quarantine_wake_channel ||
+            init_thread.state != PROS_THREAD_READY ||
+            init_thread.wait_channel != &quarantine_wake_channel ||
+            quarantine_wake_channel.waiter_count != 2u ||
+            quarantine_wake_channel.object.refcount != 3u ||
+            ipc_channel_count(&quarantine_wake_channel) != 1u ||
+            thread_schedule() != 0 ||
+            thread_current() != &init_thread ||
+            thread_state(&init_thread) != PROS_THREAD_RUNNING ||
+            ipc_channel_cancel_waiter(&quarantine_wake_channel,
+                                      &worker_thread) != PROSENJIT_IPC_OK ||
+            ipc_channel_cancel_waiter(&quarantine_wake_channel,
+                                      &init_thread) != PROSENJIT_IPC_OK ||
+            quarantine_wake_channel.waiter_count != 0u ||
+            worker_thread.wait_channel != 0 ||
+            init_thread.wait_channel != 0 ||
+            quarantine_wake_channel.object.refcount != 1u ||
+            ipc_channel_receive(&quarantine_wake_channel,
+                                quarantine_received,
+                                sizeof(quarantine_received),
+                                &quarantine_length) != PROSENJIT_IPC_OK ||
+            quarantine_length != sizeof(quarantine_message) ||
+            quarantine_received[0] != quarantine_message[0] ||
+            quarantine_received[1] != quarantine_message[1] ||
+            quarantine_received[2] != quarantine_message[2] ||
+            quarantine_received[3] != quarantine_message[3] ||
+            quarantine_wake_channel.count != 0u ||
+            quarantine_wake_channel.object.refcount != 1u) {
+            serial_write("ProsenjitOS: ERROR IPC quarantined-waiter skip regression failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: IPC quarantined-waiter skip/eligible-wake regression passed\n");
+
     worker_thread.process = &init_process;
     worker_thread.state = PROS_THREAD_READY;
     if (thread_enqueue(&worker_thread) != 0 ||
