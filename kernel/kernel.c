@@ -1296,6 +1296,32 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     serial_write("ProsenjitOS: native spawn failed-load rollback test passed\n");
 
+    /*
+     * Rollback must discover registered child threads from the registry even
+     * when the caller no longer has (or supplies) the original thread pointer.
+     */
+    static struct pros_process null_thread_abort_probe;
+    static struct pros_thread null_thread_abort_thread;
+    struct pros_elf_load_result null_thread_abort_loaded;
+    if (process_init(&null_thread_abort_probe, 0xD005u,
+                     PROS_SECURITY_LIMITED) != 0 ||
+        pros_elf_load_with_args(&null_thread_abort_probe, boot_user_elf,
+                                boot_elf_offset + user_text_size,
+                                elf_argv, 2u, elf_envp, 1u,
+                                &null_thread_abort_loaded) != PROS_ELF_OK ||
+        thread_init_user(&null_thread_abort_thread, &null_thread_abort_probe,
+                         0xD005u, null_thread_abort_loaded.entry,
+                         null_thread_abort_loaded.stack_top) != 0 ||
+        process_spawn_abort(&null_thread_abort_probe, 0) != 0 ||
+        null_thread_abort_probe.address_space.root != 0 ||
+        null_thread_abort_probe.object.refcount != 0u ||
+        null_thread_abort_thread.process != 0 ||
+        null_thread_abort_thread.interrupt_frame != 0) {
+        serial_write("ProsenjitOS: ERROR registry-driven NULL-thread rollback test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: registry-driven NULL-thread rollback test passed\\n");
+
     /* The CPL3 constructor must reject an out-of-range initial user RSP. */
     static struct pros_process failed_frame_probe;
     static struct pros_thread failed_frame_thread;
