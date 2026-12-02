@@ -2184,3 +2184,13 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - QEMU was terminated by the workflow's configured timeout after the expected kernel regression markers had completed; the native BIOS boot-test step and overall workflow job concluded **success**. This is a bounded boot/regression test, not a claim that the OS ran indefinitely.
 - Conditional tests excluded by the changed-path policy remain skipped, not passed. The passing native BIOS test specifically covers the v1 handoff and persistent ProsenjitFS mount path described above.
 - This supersedes earlier entries that said no native BIOS v1 producer or v1 QEMU handoff test existed. Those entries describe earlier branch states only.
+
+
+## 2026-12-01 — ACPI MADT parser foundation
+
+- Added a freestanding bounded ACPI MADT decoder for legacy Local APIC CPU, x2APIC CPU, I/O APIC, ISA interrupt-source override, and 64-bit Local APIC address override entries.
+- Added strict signature/length/checksum/reserved-field/entry-length/duplicate/capacity validation. Parser commits output only after the complete table validates.
+- Added host-side adversarial tests for valid topology, checksum and truncation failures, malformed lengths/flags, duplicate CPU identity, x2APIC IDs, LAPIC address override and unknown entry skipping.
+- Wired the host test into `scripts/build.sh`, compiled and linked the parser into the freestanding kernel, and added CI path-selection coverage.
+- This is only a parser foundation. It does not yet locate RSDP/RSDT/XSDT, map firmware tables, initialize LAPIC/IOAPIC, configure vectors, program PCI MSI/MSI-X, or enable xHCI interrupts.
+- No third-party source was copied in this increment; later TinyUSB class reuse remains subject to per-file MIT/provenance audit and a ProsenjitOS HCD adapter.
