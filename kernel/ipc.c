@@ -908,10 +908,12 @@ int ipc_channel_integrity_selftest(void) {
         token == 0u || staged_length != sizeof(payload) ||
         staged[0] != payload[0] || staged[1] != payload[1] ||
         staged[2] != payload[2] || channel.count != 1u ||
+        channel.object.refcount != 2u ||
         ipc_channel_receive(&channel, staged, sizeof(staged),
                             &staged_length) != PROSENJIT_IPC_EBUSY)
         return -13;
     if (ipc_channel_receive_cancel(&channel, token) != PROSENJIT_IPC_OK ||
+        channel.object.refcount != 1u ||
         ipc_channel_receive_commit(&channel, token) != PROSENJIT_IPC_EINVAL ||
         channel.count != 1u)
         return -14;
@@ -924,6 +926,7 @@ int ipc_channel_integrity_selftest(void) {
         ipc_channel_receive_reserve(&channel, staged, sizeof(staged),
                                     &staged_length, &duplicate_token) !=
             PROSENJIT_IPC_EBUSY ||
+        channel.object.refcount != 2u ||
         token <= 1u ||
         ipc_channel_receive_commit(&channel, token - 1u) !=
             PROSENJIT_IPC_EINVAL ||
@@ -931,7 +934,8 @@ int ipc_channel_integrity_selftest(void) {
             PROSENJIT_IPC_EINVAL ||
         channel.count != 1u || channel.receive_reserved != 1u ||
         ipc_channel_receive_commit(&channel, token) != PROSENJIT_IPC_OK ||
-        channel.count != 0u || channel.receive_reserved != 0u)
+        channel.count != 0u || channel.receive_reserved != 0u ||
+        channel.object.refcount != 1u)
         return -15;
     return 0;
 }
