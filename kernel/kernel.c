@@ -2972,22 +2972,37 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
-    /* Runtime loader contract: inspect the actual mapped PT_LOAD page and
-     * initial user stack through the process address space before CPL3 entry. */
+    /*
+     * Runtime loader contract: inspect the mapped PT_LOAD page and every
+     * argv/envp pointer/string through the process address space before CPL3.
+     */
     {
-        uint64_t entry_physical = 0, entry_flags = 0;
-        uint64_t stack_physical = 0, stack_flags = 0;
-        uint64_t stack_word = 0;
+        uint64_t entry_physical = 0u, entry_flags = 0u;
+        uint64_t stack_physical = 0u, stack_flags = 0u;
+        uint64_t stack_page_va =
+            elf_result.stack_top & ~(PROSENJIT_PAGE_SIZE - 1u);
+        uint64_t stack_offset =
+            elf_result.stack_top & (PROSENJIT_PAGE_SIZE - 1u);
+        uint64_t stack_page_physical = 0u;
+        uint64_t *stack_words = 0;
+        int stack_vectors_valid = 1;
+        const char *expected_strings[3] = {
+            "/init", "elf-runtime", "PROS_ELF_RUNTIME=1"
+        };
+        uint64_t string_pointers[3] = {0u, 0u, 0u};
+
         if (address_space_validate_user_entry(&init_process.address_space,
-                                                   elf_result.entry) != 0 ||
+                                               elf_result.entry) != 0 ||
             address_space_validate_user_stack(&init_process.address_space,
                                               elf_result.stack_top) != 0 ||
+            (elf_result.stack_top & 0xFULL) != 0u ||
+            stack_offset > PROSENJIT_PAGE_SIZE - 6u * sizeof(uint64_t) ||
             address_space_translate_user(&init_process.address_space,
                                          elf_result.entry,
                                          &entry_physical, &entry_flags) != 0 ||
             !(entry_flags & PROSENJIT_PAGE_USER) ||
-            (entry_flags & PROSENJIT_PAGE_NX) != 0 ||
-            (entry_flags & PROSENJIT_PAGE_WRITABLE) != 0 ||
+            (entry_flags & PROSENJIT_PAGE_NX) != 0u ||
+            (entry_flags & PROSENJIT_PAGE_WRITABLE) != 0u ||
             ((uint8_t *)(uintptr_t)entry_physical)[0] !=
                 ((uint8_t *)(uintptr_t)user_text_start)[0] ||
             address_space_translate_user(&init_process.address_space,
@@ -2996,13 +3011,59 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             !(stack_flags & PROSENJIT_PAGE_USER) ||
             !(stack_flags & PROSENJIT_PAGE_WRITABLE) ||
             !(stack_flags & PROSENJIT_PAGE_NX) ||
-            (((uint64_t *)(uintptr_t)stack_physical)[0] != 2u)) {
+            stack_physical < stack_offset) {
             serial_write("ProsenjitOS: ERROR ELF runtime mapping/stack verification failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
-        stack_word = ((uint64_t *)(uintptr_t)stack_physical)[0];
-        serial_write("ProsenjitOS: ELF runtime mapping/stack verification passed argc=");
-        serial_hex64(stack_word);
+
+        stack_page_physical = stack_physical - stack_offset;
+        stack_words = (uint64_t *)(uintptr_t)stack_physical;
+        if (stack_words[0] != 2u || stack_words[1] == 0u ||
+            stack_words[2] == 0u || stack_words[3] != 0u ||
+            stack_words[4] == 0u || stack_words[5] != 0u) {
+            stack_vectors_valid = 0;
+        } else {
+            string_pointers[0] = stack_words[1];
+            string_pointers[1] = stack_words[2];
+            string_pointers[2] = stack_words[4];
+        }
+
+        for (uint32_t i = 0u; i < 3u && stack_vectors_valid; ++i) {
+            uint64_t length = 0u;
+            uint64_t string_physical = 0u, string_flags = 0u;
+            while (expected_strings[i][length] != '\0')
+                ++length;
+            if (string_pointers[i] < stack_page_va ||
+                string_pointers[i] >= stack_page_va + PROSENJIT_PAGE_SIZE ||
+                length + 1u > stack_page_va + PROSENJIT_PAGE_SIZE -
+                                  string_pointers[i] ||
+                address_space_translate_user(&init_process.address_space,
+                                             string_pointers[i],
+                                             &string_physical,
+                                             &string_flags) != 0 ||
+                !(string_flags & PROSENJIT_PAGE_USER) ||
+                !(string_flags & PROSENJIT_PAGE_WRITABLE) ||
+                !(string_flags & PROSENJIT_PAGE_NX) ||
+                string_physical != stack_page_physical +
+                                   (string_pointers[i] - stack_page_va)) {
+                stack_vectors_valid = 0;
+                break;
+            }
+            for (uint64_t j = 0u; j <= length; ++j) {
+                if (((const char *)(uintptr_t)string_physical)[j] !=
+                    expected_strings[i][j]) {
+                    stack_vectors_valid = 0;
+                    break;
+                }
+            }
+        }
+
+        if (!stack_vectors_valid) {
+            serial_write("ProsenjitOS: ERROR ELF argv/envp vector content verification failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        serial_write("ProsenjitOS: ELF runtime mapping/argv/envp stack verification passed argc=");
+        serial_hex64(stack_words[0]);
         serial_write("\n");
     }
     serial_write("ProsenjitOS: ELF64 userspace image loaded, mapped, and stack-validated\n");
