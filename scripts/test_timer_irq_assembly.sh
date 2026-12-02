@@ -233,8 +233,30 @@ grep -Fq 'thread_schedule_interrupt(&scheduler_init_frame, PROS_INTERRUPT_FRAME_
     echo "runtime IPC regression does not exercise the interrupt scheduler handoff" >&2
     exit 1
 }
-grep -Fq 'channel->waiter_count == 0 || channel->count == 0' "$IPC_C" || {
-    echo "IPC wakeup can resume a receiver without a queued message" >&2
+grep -Fq 'channel->count <= ipc_channel_wake_pending_locked(channel) ||' "$IPC_C" &&
+grep -Fq 'channel->receive_reserved' "$IPC_C" || {
+    echo "IPC wakeup must require an unassigned queued message and no active reservation" >&2
+    exit 1
+}
+
+SYSCALL_C="$ROOT/kernel/syscall.c"
+for invariant in \
+    'ipc_channel_receive_reserve(' \
+    'ipc_channel_receive_cancel(' \
+    'ipc_channel_receive_commit(' \
+    'syscall_ranges_overlap(buffer, capacity, length_out'; do
+    grep -Fq "$invariant" "$SYSCALL_C" || {
+        echo "IPC syscall receive reservation invariant is missing: $invariant" >&2
+        exit 1
+    }
+done
+
+grep -Fq 'channel->count != 0u && !channel->receive_reserved' "$IPC_C" || {
+    echo "IPC wait must permit a waiter behind an active receive reservation" >&2
+    exit 1
+}
+grep -Fq 'rc == PROSENJIT_IPC_EEMPTY || rc == PROSENJIT_IPC_EBUSY' "$SYSCALL_C" || {
+    echo "IPC syscall must wait/retry when another receiver owns the reservation" >&2
     exit 1
 }
 grep -Fq 'ipc_channel_wake_one(' "$THREAD_C" || {

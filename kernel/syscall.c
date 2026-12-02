@@ -49,6 +49,16 @@ static int syscall_rights_valid(uint64_t rights) {
            (rights & ~PROSENJIT_CAP_RIGHTS_ALL) == 0;
 }
 
+/* Reject overlapping or overflowing output ranges before copy-out. */
+static int syscall_ranges_overlap(uint64_t a, uint64_t a_size,
+                                  uint64_t b, uint64_t b_size) {
+    if (a_size > UINT64_MAX - a || b_size > UINT64_MAX - b)
+        return 1;
+    uint64_t a_end = a + a_size;
+    uint64_t b_end = b + b_size;
+    return a < b_end && b < a_end;
+}
+
 extern void user_mode_exit_trampoline(void);
 extern uint64_t cpu_get_kernel_stack(void);
 
@@ -328,6 +338,8 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
 
             if (!process || capacity > PROSENJIT_IPC_MESSAGE_MAX ||
                 capacity == 0 ||
+                syscall_ranges_overlap(buffer, capacity, length_out,
+                                       sizeof(uint32_t)) ||
                 address_space_validate_user_range(&process->address_space,
                                                   buffer, capacity, 1) != 0 ||
                 address_space_validate_user_range(&process->address_space,
@@ -354,10 +366,12 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
 
             uint8_t message[PROSENJIT_IPC_MESSAGE_MAX];
             uint32_t received = 0;
+            uint64_t receive_token = 0u;
 ipc_receive_retry: ;
-            int rc = ipc_channel_receive((struct pros_ipc_channel *)entry->object,
-                                          message, (uint32_t)capacity, &received);
-            if (rc == PROSENJIT_IPC_EEMPTY) {
+            int rc = ipc_channel_receive_reserve(
+                (struct pros_ipc_channel *)entry->object, message,
+                (uint32_t)capacity, &received, &receive_token);
+            if (rc == PROSENJIT_IPC_EEMPTY || rc == PROSENJIT_IPC_EBUSY) {
                 /*
                  * Do not block if there is no runnable successor. Until the
                  * kernel has a dedicated idle thread, returning an error is
@@ -411,11 +425,23 @@ ipc_receive_retry: ;
             }
             if (received != 0 && copy_to_user(&process->address_space,
                                                buffer, message, received) != 0) {
+                (void)ipc_channel_receive_cancel(
+                    (struct pros_ipc_channel *)entry->object, receive_token);
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
             if (copy_to_user(&process->address_space, length_out,
                              &received, sizeof(received)) != 0) {
+                (void)ipc_channel_receive_cancel(
+                    (struct pros_ipc_channel *)entry->object, receive_token);
+                registers[0] = PROSENJIT_SYSCALL_EBADF;
+                return;
+            }
+            if (ipc_channel_receive_commit(
+                    (struct pros_ipc_channel *)entry->object,
+                    receive_token) != PROSENJIT_IPC_OK) {
+                (void)ipc_channel_receive_cancel(
+                    (struct pros_ipc_channel *)entry->object, receive_token);
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }

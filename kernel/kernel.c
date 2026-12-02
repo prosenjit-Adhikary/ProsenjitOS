@@ -997,6 +997,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR process manager initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    int ipc_integrity_rc = ipc_channel_integrity_selftest();
+    if (ipc_integrity_rc != 0) {
+        serial_write("ProsenjitOS: ERROR IPC reservation/waiter integrity self-test rc=");
+        serial_hex64((uint64_t)(int64_t)ipc_integrity_rc);
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: IPC reservation/waiter integrity self-test passed\n");
     struct pros_ipc_channel user_test_channel;
     uint64_t user_test_handle;
     if (ipc_channel_init(&user_test_channel) != PROSENJIT_IPC_OK ||
@@ -1277,6 +1285,68 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
+    /*
+     * IPC wake selection must skip a quarantined waiter without unlinking it,
+     * then wake the next eligible receiver for the queued message. Both links
+     * retain the channel until explicit receive retry/cancellation.
+     */
+    {
+        struct pros_ipc_channel quarantine_wake_channel;
+        const uint8_t quarantine_message[] = { 'Q', 'S', 'K', 'P' };
+        uint8_t quarantine_received[sizeof(quarantine_message)];
+        uint32_t quarantine_length = 0u;
+        if (ipc_channel_init(&quarantine_wake_channel) != PROSENJIT_IPC_OK ||
+            object_retain(&quarantine_wake_channel.object) != 0 ||
+            object_retain(&quarantine_wake_channel.object) != 0) {
+            serial_write("ProsenjitOS: ERROR IPC quarantine-wake setup failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+
+        worker_thread.wait_channel = &quarantine_wake_channel;
+        worker_thread.state = PROS_THREAD_BLOCKED;
+        init_thread.wait_channel = &quarantine_wake_channel;
+        init_thread.state = PROS_THREAD_BLOCKED;
+        quarantine_wake_channel.waiters[0] = &worker_thread;
+        quarantine_wake_channel.waiters[1] = &init_thread;
+        quarantine_wake_channel.waiter_count = 2u;
+
+        if (ipc_channel_send(&quarantine_wake_channel, quarantine_message,
+                             sizeof(quarantine_message)) != PROSENJIT_IPC_OK ||
+            worker_thread.state != PROS_THREAD_BLOCKED ||
+            worker_thread.wait_channel != &quarantine_wake_channel ||
+            init_thread.state != PROS_THREAD_READY ||
+            init_thread.wait_channel != &quarantine_wake_channel ||
+            quarantine_wake_channel.waiter_count != 2u ||
+            quarantine_wake_channel.object.refcount != 3u ||
+            ipc_channel_count(&quarantine_wake_channel) != 1u ||
+            thread_schedule() != 0 ||
+            thread_current() != &init_thread ||
+            thread_state(&init_thread) != PROS_THREAD_RUNNING ||
+            ipc_channel_cancel_waiter(&quarantine_wake_channel,
+                                      &worker_thread) != PROSENJIT_IPC_OK ||
+            ipc_channel_cancel_waiter(&quarantine_wake_channel,
+                                      &init_thread) != PROSENJIT_IPC_OK ||
+            quarantine_wake_channel.waiter_count != 0u ||
+            worker_thread.wait_channel != 0 ||
+            init_thread.wait_channel != 0 ||
+            quarantine_wake_channel.object.refcount != 1u ||
+            ipc_channel_receive(&quarantine_wake_channel,
+                                quarantine_received,
+                                sizeof(quarantine_received),
+                                &quarantine_length) != PROSENJIT_IPC_OK ||
+            quarantine_length != sizeof(quarantine_message) ||
+            quarantine_received[0] != quarantine_message[0] ||
+            quarantine_received[1] != quarantine_message[1] ||
+            quarantine_received[2] != quarantine_message[2] ||
+            quarantine_received[3] != quarantine_message[3] ||
+            quarantine_wake_channel.count != 0u ||
+            quarantine_wake_channel.object.refcount != 1u) {
+            serial_write("ProsenjitOS: ERROR IPC quarantined-waiter skip regression failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: IPC quarantined-waiter skip/eligible-wake regression passed\n");
+
     worker_thread.process = &init_process;
     worker_thread.state = PROS_THREAD_READY;
     if (thread_enqueue(&worker_thread) != 0 ||
@@ -1474,9 +1544,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     if (!early_wake_switch ||
         thread_current() != &worker_thread ||
         thread_state(&init_thread) != PROS_THREAD_READY ||
-        init_thread.wait_channel != 0 ||
+        init_thread.wait_channel != &ipc_wait_test ||
         init_thread.blocked_syscall != 0 ||
-        ipc_wait_test.object.refcount != 1u ||
+        ipc_wait_test.object.refcount != 2u ||
         init_thread.interrupt_frame != &init_thread.user_interrupt_frame_storage ||
         init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
         init_thread.interrupt_frame == &scheduler_init_frame ||
@@ -1486,7 +1556,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         init_thread.interrupt_frame->rip != 0x1000 ||
         init_thread.interrupt_frame->user_rsp != PROSENJIT_USER_STACK_TOP ||
         init_thread.interrupt_frame->user_ss != 0x23 ||
-        ipc_wait_test.waiter_count != 0 ||
+        ipc_wait_test.waiter_count != 1u ||
         ipc_channel_count(&ipc_wait_test) != 1 ||
         thread_schedule() != 0 ||
         thread_current() != &init_thread ||
@@ -1494,8 +1564,115 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR IPC early-wakeup scheduler retry regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    uint8_t early_message[sizeof(wait_message)];
+    uint32_t early_length = 0u;
+    if (ipc_channel_receive(&ipc_wait_test, early_message,
+                            sizeof(early_message), &early_length) !=
+            PROSENJIT_IPC_OK ||
+        early_length != sizeof(wait_message) ||
+        ipc_wait_test.waiter_count != 0u ||
+        init_thread.wait_channel != 0 ||
+        ipc_wait_test.object.refcount != 1u ||
+        ipc_channel_count(&ipc_wait_test) != 0u) {
+        serial_write("ProsenjitOS: ERROR IPC resumed waiter retry/detach failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
     serial_write("ProsenjitOS: IPC wait-queue block/wakeup test passed\n");
     serial_write("ProsenjitOS: IPC early-wakeup stale-frame retry regression passed\\n");
+
+    /*
+     * Two receivers may be awakened before either runs. If another receiver
+     * owns the head-message reservation, the losing resumed receiver must
+     * detach its waiter entry and release only its waiter pin.
+     */
+    uint64_t busy_reservation_token =
+        ipc_wait_test.receive_reservation_sequence + 1u;
+    uint8_t busy_message[sizeof(wait_message)];
+    uint32_t busy_length = 0u;
+    if (busy_reservation_token == 0u ||
+        object_retain(&ipc_wait_test.object) != 0 ||
+        object_retain(&ipc_wait_test.object) != 0 ||
+        ipc_channel_send(&ipc_wait_test, wait_message,
+                         sizeof(wait_message)) != PROSENJIT_IPC_OK) {
+        serial_write("ProsenjitOS: ERROR IPC busy-reservation setup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    ipc_wait_test.receive_reserved = 1u;
+    ipc_wait_test.receive_reservation_sequence = busy_reservation_token;
+    ipc_wait_test.receive_reservation_token = busy_reservation_token;
+    ipc_wait_test.waiters[0] = &init_thread;
+    ipc_wait_test.waiter_count = 1u;
+    init_thread.wait_channel = &ipc_wait_test;
+    uint64_t losing_token = 0u;
+    uint32_t losing_length = 0u;
+    if (ipc_channel_receive_reserve(&ipc_wait_test, busy_message,
+                                    sizeof(busy_message), &losing_length,
+                                    &losing_token) != PROSENJIT_IPC_EBUSY ||
+        ipc_wait_test.waiter_count != 0u ||
+        init_thread.wait_channel != 0 ||
+        !ipc_wait_test.receive_reserved ||
+        ipc_wait_test.count != 1u ||
+        ipc_wait_test.object.refcount != 2u ||
+        ipc_channel_receive_cancel(&ipc_wait_test,
+                                   busy_reservation_token) !=
+            PROSENJIT_IPC_OK ||
+        ipc_wait_test.object.refcount != 1u ||
+        ipc_channel_receive(&ipc_wait_test, busy_message,
+                            sizeof(busy_message), &busy_length) !=
+            PROSENJIT_IPC_OK ||
+        busy_length != sizeof(wait_message) ||
+        ipc_wait_test.waiter_count != 0u ||
+        init_thread.wait_channel != 0 ||
+        ipc_wait_test.object.refcount != 1u) {
+        serial_write("ProsenjitOS: ERROR IPC busy-reservation waiter-detach regression failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: IPC busy-reservation waiter-detach regression passed\n");
+
+    /*
+     * A second receiver arriving while the head message is reserved must
+     * block, then be woken if the first receiver cancels its reservation.
+     */
+    uint64_t waiting_reservation_token =
+        ipc_wait_test.receive_reservation_sequence + 1u;
+    if (waiting_reservation_token == 0u ||
+        ipc_channel_send(&ipc_wait_test, wait_message,
+                         sizeof(wait_message)) != PROSENJIT_IPC_OK ||
+        object_retain(&ipc_wait_test.object) != 0) {
+        serial_write("ProsenjitOS: ERROR IPC reserved-wait setup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    ipc_wait_test.receive_reserved = 1u;
+    ipc_wait_test.receive_reservation_sequence = waiting_reservation_token;
+    ipc_wait_test.receive_reservation_token = waiting_reservation_token;
+    if (ipc_channel_wait(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_OK ||
+        thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
+        init_thread.wait_channel != &ipc_wait_test ||
+        ipc_wait_test.waiter_count != 1u ||
+        ipc_wait_test.object.refcount != 3u ||
+        ipc_channel_receive_cancel(&ipc_wait_test,
+                                   waiting_reservation_token) !=
+            PROSENJIT_IPC_OK ||
+        thread_state(&init_thread) != PROS_THREAD_READY ||
+        init_thread.wait_channel != &ipc_wait_test ||
+        ipc_wait_test.waiter_count != 1u ||
+        ipc_wait_test.object.refcount != 2u ||
+        thread_schedule() != 0 ||
+        thread_current() != &worker_thread ||
+        thread_schedule() != 0 ||
+        thread_current() != &init_thread ||
+        thread_state(&init_thread) != PROS_THREAD_RUNNING ||
+        ipc_channel_receive(&ipc_wait_test, busy_message,
+                            sizeof(busy_message), &busy_length) !=
+            PROSENJIT_IPC_OK ||
+        busy_length != sizeof(wait_message) ||
+        ipc_wait_test.waiter_count != 0u ||
+        init_thread.wait_channel != 0 ||
+        ipc_wait_test.object.refcount != 1u) {
+        serial_write("ProsenjitOS: ERROR IPC waiter behind active reservation regression failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: IPC waiter behind active reservation regression passed\n");
 
     /*
      * Regression: if a message is already queued when a receiver tries to
@@ -1503,7 +1680,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * blocking the thread or adding a stale waiter. syscall_dispatch() must
      * retry receive for this result rather than return a spurious error.
      */
-    if (thread_current() != &init_thread ||
+    if (ipc_channel_send(&ipc_wait_test, wait_message,
+                        sizeof(wait_message)) != PROSENJIT_IPC_OK ||
+        thread_current() != &init_thread ||
         ipc_channel_wait(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EALREADY ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING ||
         init_thread.wait_channel != 0 ||
@@ -1559,14 +1738,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR IPC waiter pin registration regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    /* A waiter backlink is valid only while its thread remains BLOCKED. */
-    init_thread.state = PROS_THREAD_READY;
+    /* DEAD threads are never valid queued waiters, even with a stale backlink. */
+    init_thread.state = PROS_THREAD_DEAD;
     if (ipc_channel_waiter_valid(&ipc_wait_test, &init_thread) ||
         ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
         ipc_wait_test.waiter_count != 1u ||
         ipc_wait_test.object.refcount != 2u ||
         init_thread.wait_channel != &ipc_wait_test) {
-        serial_write("ProsenjitOS: ERROR non-blocked IPC waiter was accepted\\n");
+        serial_write("ProsenjitOS: ERROR dead IPC waiter was accepted\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     init_thread.state = PROS_THREAD_BLOCKED;
@@ -1596,6 +1775,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
 
     /* Missing queue membership must not consume the backlink or its pin. */
     ipc_wait_test.waiter_count = 0u;
+    ipc_wait_test.waiters[0] = 0;
     if (ipc_channel_waiter_valid(&ipc_wait_test, &init_thread) ||
         ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EEMPTY ||
         ipc_wait_test.object.refcount != 2u ||
@@ -1603,6 +1783,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR missing IPC waiter membership was accepted\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    ipc_wait_test.waiters[0] = &init_thread;
     ipc_wait_test.waiter_count = 1u;
 
     /* Duplicate queue membership must fail closed without consuming the pin. */
