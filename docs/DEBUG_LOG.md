@@ -2184,3 +2184,15 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - QEMU was terminated by the workflow's configured timeout after the expected kernel regression markers had completed; the native BIOS boot-test step and overall workflow job concluded **success**. This is a bounded boot/regression test, not a claim that the OS ran indefinitely.
 - Conditional tests excluded by the changed-path policy remain skipped, not passed. The passing native BIOS test specifically covers the v1 handoff and persistent ProsenjitFS mount path described above.
 - This supersedes earlier entries that said no native BIOS v1 producer or v1 QEMU handoff test existed. Those entries describe earlier branch states only.
+
+
+## 2026-12-01 — Preliminary open-source reuse matrix
+
+- Audited the GitHub `main` tree at baseline `495291ecf1f2eda34d507e1c8ed09af641e9bb86` and reviewed `AGENTS.md`, architecture/driver/boot specifications, current network and USB source/header files, boot protocol sources/tests, and open PR state.
+- Added `docs/OPEN-SOURCE-REUSE-MATRIX.md` with explicit overlap exclusions, preliminary licensing/provenance gates, integration boundaries, acceptance tests, and status for lwIP, TinyUSB, and EDK II.
+- Confirmed source-level overlap: native Ethernet/ARP/IPv4/TCP foundation exists; native xHCI/DMA/rings, descriptor validation, and USB MSC BOT/SCSI exist; UEFI loader source/entry point and executable EFI memory-map/ExitBootServices path are absent while the ProsenjitOS boot ABI and host tests exist.
+- The matrix does not authorize wholesale kernel, host-controller, MSC, process, IPC, driver-manager, or filesystem replacement. lwIP and TinyUSB remain conditional on proving non-duplicating adapters; EDK II is approved in principle only for selected UEFI-loader definitions/libraries after file-level review.
+- Noted the existing network self-test failure recorded in the debug history as a prerequisite to any lwIP integration. USB hotplug/disconnect/DMA teardown remains a separate acceptance gate.
+- Documentation-only change. No source code, build rules, third-party submodules, or runtime behavior changed. No build, QEMU, firmware, physical hardware, or self-test PASS is claimed.
+- Matrix commit: `ef2a1d18e77cce11399ca58451dc739dfd7ae0f9`; branch: `audit/open-source-reuse-matrix-20261201`; base: `main` at `495291ecf1f2eda34d507e1c8ed09af641e9bb86`.
+- Next: review the matrix PR, then pin exact upstream revisions and perform file-level license/dependency audits. Resolve the network self-test failure before networking integration; prove TinyUSB-to-xHCI HCD compatibility before enabling host classes; begin UEFI loader work only through the existing ProsenjitOS boot ABI.
