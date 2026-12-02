@@ -766,6 +766,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     uint64_t lifecycle_handle = PROSENJIT_HANDLE_INVALID;
     uint64_t lifecycle_free_before = physical_memory_free_pages();
     uint64_t lifecycle_user_page = physical_page_alloc_user();
+    uint64_t lifecycle_mapped_physical = 0u;
+    uint64_t lifecycle_mapped_flags = 0u;
     object_init(&lifecycle_object, PROS_OBJECT_FILE);
     if (!lifecycle_user_page ||
         process_create(&init_process, &lifecycle_parent, 6,
@@ -774,6 +776,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                                           PROSENJIT_USER_TEST_VA,
                                           lifecycle_user_page,
                                           PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0 ||
+        address_space_translate_user(&lifecycle_parent.address_space,
+                                     PROSENJIT_USER_TEST_VA,
+                                     &lifecycle_mapped_physical,
+                                     &lifecycle_mapped_flags) != 0 ||
+        lifecycle_mapped_physical != lifecycle_user_page ||
+        (lifecycle_user_page >= (1ULL << 30) &&
+         paging_translate(lifecycle_user_page) != lifecycle_user_page) ||
         address_space_map_user_page_owned(&lifecycle_parent.address_space,
                                           PROSENJIT_USER_TEST_VA + PROSENJIT_PAGE_SIZE,
                                           lifecycle_user_page,
@@ -793,6 +802,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR address-space page-table cleanup regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    if (lifecycle_user_page >= (1ULL << 30))
+        serial_write("ProsenjitOS: high-memory user-page allocation/mapping passed\n");
     serial_write("ProsenjitOS: process resource cleanup regression passed\n");
 
     /* Address-space switch/reap regression. */
