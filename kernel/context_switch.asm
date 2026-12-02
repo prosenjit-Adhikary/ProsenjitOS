@@ -35,23 +35,13 @@ thread_context_switch:
 
 
 extern thread_bootstrap
-extern pros_thread_start_debug_thread
-extern pros_thread_start_debug_base
-extern pros_thread_start_debug_size
-extern pros_thread_start_debug_rsp
 thread_start_trampoline:
     ; r12 is intentionally reserved as the bootstrap thread pointer.
     mov rdi, r12
-    ; Temporary QEMU diagnostics: capture the selected thread and stack
-    ; fields before replacing the synthetic IRET stack cursor.
-    mov [rel pros_thread_start_debug_thread], r12
-    mov rax, [r12 + 328]
-    mov [rel pros_thread_start_debug_base], rax
-    mov rdx, [r12 + 336]
-    mov [rel pros_thread_start_debug_size], rdx
-    mov rsp, [r12 + 328]
-    add rsp, [r12 + 336]
-    mov [rel pros_thread_start_debug_rsp], rsp
+    ; The synthetic IRET frame is only a control-transfer frame. Rebase
+    ; onto the owning thread's allocated kernel stack before the first C call.
+    mov rsp, [r12 + 328]       ; pros_thread.kernel_stack_base
+    add rsp, [r12 + 336]       ; pros_thread.kernel_stack_size
     and rsp, -16
     call thread_bootstrap
     ud2
