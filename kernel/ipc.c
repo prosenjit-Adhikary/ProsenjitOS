@@ -907,11 +907,17 @@ int ipc_channel_integrity_selftest(void) {
                                     &staged_length, &token) !=
             PROSENJIT_IPC_OK)
         return -131;
-    if (token == 0u || staged_length != sizeof(payload) ||
-        staged[0] != payload[0] || staged[1] != payload[1] ||
-        staged[2] != payload[2] || channel.count != 1u ||
-        channel.object.refcount != 2u)
-        return -132;
+    if (token == 0u)
+        return -1321;
+    if (staged_length != sizeof(payload))
+        return -1322;
+    if (staged[0] != payload[0] || staged[1] != payload[1] ||
+        staged[2] != payload[2])
+        return -1323;
+    if (channel.count != 1u)
+        return -1324;
+    if (channel.object.refcount != 2u)
+        return -1325;
     if (ipc_channel_receive(&channel, staged, sizeof(staged),
                             &staged_length) != PROSENJIT_IPC_EBUSY)
         return -133;
