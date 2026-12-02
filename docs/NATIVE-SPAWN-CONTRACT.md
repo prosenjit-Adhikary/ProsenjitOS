@@ -134,3 +134,8 @@ This contract does not implement a Windows PE/.exe runtime, MSI installation, dy
 - `process_spawn_abort()` now treats the thread registry as the authoritative ownership set instead of trusting the caller-supplied thread pointer. It terminates and reaps every child-owned thread even if that pointer is NULL, stale, or belongs to a different process; unrelated caller-owned threads are left untouched.
 - Boot regression source covers both a NULL thread-pointer abort with a registered child thread and a failed spawn that reuses a thread object already registered to another process. Both cases assert the failed child has no visible PID, address-space root, or object reference while the original thread remains intact.
 - Exact-head compiler, QEMU and Security Architecture results are still unavailable; these regressions are source additions, not runtime PASS claims.
+
+
+## Invalid initial-RSP regression correction — 2026-12-02
+
+- The invalid-RSP boot test now first loads a valid ELF image into the unpublished process and then passes an out-of-range initial RSP to `thread_init_user()`. This isolates the stack-boundary rejection from the independent executable-entry validation.
