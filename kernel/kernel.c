@@ -1264,10 +1264,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         duplicate_tid_probe.object.refcount != 0u ||
         native_spawn_thread.state != PROS_THREAD_READY ||
         native_spawn_thread.process != &native_spawn_probe) {
-        serial_write("ProsenjitOS: ERROR duplicate-TID native spawn rollback test failed\\n");
+        serial_write("ProsenjitOS: ERROR duplicate-TID native spawn rollback test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: duplicate-TID native spawn rollback test passed\\n");
+    serial_write("ProsenjitOS: duplicate-TID native spawn rollback test passed\n");
 
     if (process_exit(&native_spawn_probe, 0) != 0 ||
         process_wait(&init_process, 0xD001u, &waited_exit) != 0 ||
