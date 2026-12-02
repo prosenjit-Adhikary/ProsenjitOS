@@ -233,8 +233,9 @@ grep -Fq 'thread_schedule_interrupt(&scheduler_init_frame, PROS_INTERRUPT_FRAME_
     echo "runtime IPC regression does not exercise the interrupt scheduler handoff" >&2
     exit 1
 }
-grep -Fq 'channel->waiter_count == 0 || channel->count == 0' "$IPC_C" || {
-    echo "IPC wakeup can resume a receiver without a queued message" >&2
+grep -Fq 'channel->count <= ipc_channel_wake_pending_locked(channel) ||' "$IPC_C" &&
+grep -Fq 'channel->receive_reserved' "$IPC_C" || {
+    echo "IPC wakeup must require an unassigned queued message and no active reservation" >&2
     exit 1
 }
 grep -Fq 'ipc_channel_wake_one(' "$THREAD_C" || {
