@@ -1,6 +1,6 @@
 # Thread Termination: IPC Waiter Lifetime Audit
 
-**Status:** Confirmed source-level teardown defect; remediation design required before changing the termination path.
+**Status:** Source-level cancellation error-propagation gap; current static channel ownership prevents last-handle invalidation, while waiter pins provide an explicit future lifetime contract.
 **Audited commit:** `a21271978691db30a86ce4a3e67bac3bfb60e53f` (PR #702 head).
 **Scope:** Single-CPU scheduler/IPC implementation. This audit does not claim SMP safety.
 
@@ -16,7 +16,7 @@
 
 `ipc_channel_cancel_waiter()` in `kernel/ipc.c` can fail before removing the waiter. In particular, it returns `PROSENJIT_IPC_EINVAL` when `ipc_channel_valid()` rejects the channel or the thread argument. On that path, the channel's waiter array is not changed. Because the caller ignores the error and clears the thread's only wait-channel backlink, a channel can retain a pointer to a thread that termination has already declared DEAD.
 
-This is a concrete error-propagation and bidirectional-registration invariant defect. It does not mean every normal cancellation leaves a stale pointer: successful cancellation removes the entry. The defect is that failure is silently converted into apparent success.
+This is a source-level error-propagation and bidirectional-registration invariant gap. It does not establish that ordinary IPC handle closure currently invalidates a channel: `object_init()` starts the object at refcount 1, `handle_alloc()` adds a handle reference, and `handle_close()` releases only that handle reference. Current static IPC channels have no destroy path that releases the initial owner reference. Therefore, closing the final handle normally leaves refcount 1 and the channel type remains `PROS_OBJECT_IPC`. The ignored cancellation result is still unsafe if the channel is invalid for another reason or the waiter queue/backlink invariant is already inconsistent, but this audit does not claim that last-handle close alone is a reachable trigger.
 
 ## Why the current reap preflight does not catch it
 
@@ -62,47 +62,42 @@ Before implementing the fix:
 - No SMP guarantee is added.
 - This document records an audited defect and its acceptance gate; it is not a code fix.
 
-## Follow-up: channel object lifetime is not pinned by waiter registration
+## Follow-up: channel owner reference and waiter pin contract
 
-A second pass over `kernel/ipc.c`, `kernel/object.c`, `kernel/process.c`,
-and the IPC receive syscall confirms that waiter registration currently does
-not retain the channel object:
+The object reference-count implementation was rechecked against the complete
+channel initialization and handle-close path:
 
-- `ipc_channel_wait()` records the raw channel pointer in
-  `thread->wait_channel` and the channel's waiter array, but does not call
-  `object_retain()`.
-- `handle_close()` clears the handle entry and calls `object_release()`.
-  When the last handle reference is released, `object_release()` changes the
-  object's type to `PROS_OBJECT_NONE`.
-- A process handle table is shared by its threads. A sibling thread can close
-  the last channel handle while another thread is blocked in IPC receive.
-- `ipc_channel_valid()` then rejects the channel because its type/refcount is
-  no longer live. The blocked thread still has a raw `wait_channel` pointer,
-  and termination's cancellation attempt can fail before removing the channel
-  waiter entry.
+- `ipc_channel_init()` calls `object_init()`, which establishes an initial
+  owner reference of 1.
+- `handle_alloc()` retains one additional reference for each handle.
+- `handle_close()` releases the handle reference only.
+- There is currently no `ipc_channel_destroy()` or other channel-owner
+  release path for the statically owned IPC channels.
 
-This establishes a concrete reachable lifetime sequence at the current object
-model level; it is not merely a hypothetical corrupted-refcount case. The
-current channel objects used by boot self-tests are statically allocated, and
-user-space channel creation/destruction is documented as future work, so this
-audit does not claim a demonstrated use-after-free of dynamically reclaimed
-channel memory. It does establish premature logical object death and a stale
-waiter registration.
+Consequently, closing the final process handle normally reduces the reference
+count to the initial owner reference (1), not zero. The object remains
+`PROS_OBJECT_IPC`; the earlier hypothesis that last-handle close by itself
+makes `ipc_channel_valid()` reject the channel was incorrect. No current
+dynamic use-after-free or ordinary last-handle logical-death sequence is
+claimed.
 
-### Revised remediation gate
+A waiter-held reference is still a useful explicit ownership rule for future
+channel destruction: if/when a channel owner releases its reference, every
+published waiter must keep the object alive until its registration is removed.
+The new pin must be acquired before publishing the waiter and released exactly
+once after successful wake/cancel removal. Dynamic channel storage must also
+remain allocated until the final owner/handle/waiter reference is released;
+the current reference count does not itself free channel memory.
 
-A future runtime change must add a waiter-held object reference (or an
-equivalent explicit channel pin) acquired before publishing the waiter and
-released exactly once after successful wake/cancel removal. It must also define
-the storage-lifetime/destructor contract before dynamically allocated channel
-objects are introduced. The pin/release path must be covered for normal wake,
-explicit cancellation, process termination, duplicate/absent waiter entries,
-and failed registration rollback. Existing manually constructed test waiters
-must be converted to a registration path that establishes the same ownership
-invariant; they must not bypass pin accounting.
+The runtime fix should therefore be understood as establishing waiter ownership
+and hardening error paths, not as fixing a demonstrated final-handle-close bug
+in the current static-channel implementation. Regression tests should verify
+reference balance, final-handle closure while a waiter remains, duplicate or
+absent queue membership, cancellation failure without partial termination,
+and wake/cancel release exactly once.
 
-The single-CPU limitation remains. This follow-up does not implement a runtime
-fix or claim SMP-safe reference counting.
+The single-CPU limitation remains. This does not claim SMP-safe reference
+counting or a dynamic channel allocator/destructor.
 
 ## Additional call-site audit: scheduler fatal-frame cleanup and test bypasses
 
