@@ -1251,6 +1251,24 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR transactional native spawn prepare/publish test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    /* A live TID collision must roll back the second unpublished process. */
+    static struct pros_process duplicate_tid_probe;
+    static struct pros_thread duplicate_tid_thread;
+    if (process_spawn(&init_process, &duplicate_tid_probe,
+                      &duplicate_tid_thread, 0xD004u, 0xD001u,
+                      PROS_SECURITY_LIMITED, boot_user_elf,
+                      boot_elf_offset + user_text_size,
+                      elf_argv, 2u, elf_envp, 1u) == 0 ||
+        process_lookup(0xD004u) != 0 ||
+        duplicate_tid_probe.address_space.root != 0 ||
+        duplicate_tid_probe.object.refcount != 0u ||
+        native_spawn_thread.state != PROS_THREAD_READY ||
+        native_spawn_thread.process != &native_spawn_probe) {
+        serial_write("ProsenjitOS: ERROR duplicate-TID native spawn rollback test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: duplicate-TID native spawn rollback test passed\\n");
+
     if (process_exit(&native_spawn_probe, 0) != 0 ||
         process_wait(&init_process, 0xD001u, &waited_exit) != 0 ||
         waited_exit != 0 || process_lookup(0xD001u) != 0 ||
