@@ -82,6 +82,9 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
 - [x] Early boot security checks
 
 ## Phase 2 — CPU and memory isolation
+
+**Physical RAM capacity target:** The core implementation for up to 64 GiB is merged into main through PRs #712 and #714: PMM metadata/allocation, RAM-only direct mapping, high-memory user-page mapping, and low-DMA constraints. Synthetic 64-GiB memory-map tests and QEMU high-memory user-page regressions pass. Full boot qualification on a 64-GiB-equipped VM or physical machine remains pending; see [docs/64GB-RAM-SUPPORT.md](64GB-RAM-SUPPORT.md) for the exact boundary and remaining gates.
+- [~] 64-GiB physical RAM: core implementation merged; actual 64-GiB hardware/VM qualification pending.
 - [x] GDT/IDT
 - [x] Interrupt and exception handlers
 - [x] Timer (PIT channel 0, IRQ0 tick source)
