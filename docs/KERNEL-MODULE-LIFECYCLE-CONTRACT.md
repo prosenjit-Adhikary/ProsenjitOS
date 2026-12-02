@@ -282,3 +282,26 @@ The existing typed PMM page allocator, kernel heap, checked page-table
 translation/unmap helpers, and synchronous driver bind/unbind paths should be
 reused where their documented contracts fit. Do not create duplicate page
 allocators, heap allocators, or device descriptor/reference mechanisms.
+
+
+### Confirmed high-half address windows
+
+The inspected source defines these existing mappings/consumers:
+
+| Region | Address / ownership | Consequence |
+|---|---|---|
+| Kernel heap | `PROSENJIT_HEAP_BASE = 0xFFFF800000100000` | Module VA reservation must not overlap heap growth. |
+| Thread-stack arena | `0xFFFF800800000000`, fixed 64-slot guarded arena | Must remain reserved for thread stacks and guard pages. |
+| MMIO window | `0xFFFFC00000000000` through `0xFFFFD00000000000` | Existing PCI BAR mappings consume this allocator-managed window. |
+| USB DMA buffers | Current virtual pointer equals allocated physical address | Physical/identity-mapped ownership; not a module VA arena. |
+| Kernel image and boot mappings | Linker/boot-owned mappings | Must be discovered from linker/boot layout and reserved before module placement. |
+
+The module VA allocator must reserve the full ranges, not merely currently mapped
+pages: heap growth and the MMIO allocator advance within their windows over time.
+It must also reject non-canonical addresses, overflow, overlap, and aliasing with
+the kernel image, page-table pages, and existing mappings.
+
+The PMM's current 1-GiB managed physical limit is a separate constraint from the
+paging code's wider physical-address validation. Module section allocation must
+obey the allocator's actual managed range and must not infer that all CPU-
+addressable RAM is currently allocatable.
