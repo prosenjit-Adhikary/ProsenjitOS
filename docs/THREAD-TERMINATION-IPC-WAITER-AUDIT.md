@@ -146,3 +146,16 @@ the production lifecycle. The normal `ipc_wait_test` does use
    success/failure, and exact reference balance.
 
 No runtime changes are included in this audit update.
+
+## Runtime hardening implementation checkpoint (PR #704)
+
+The follow-up implementation adds the following checked ownership behavior:
+
+- `ipc_channel_wait()` retains the channel object before publishing the waiter and rolls the reference back if blocking fails.
+- Successful send/wake removal releases exactly one waiter pin after `thread_wake()` clears the backlink.
+- Cancellation requires one unique queue entry and a matching backlink; duplicate/absent/mismatched registrations are not silently consumed.
+- Process termination preflights every process-owned waiter before runqueue/thread mutation. `process_exit()` performs this preflight before CR3/current-process changes and preserves the caller's IF state through the single-CPU transaction.
+- Invalid interrupt-frame cleanup marks a thread DEAD only after successful waiter cancellation; failure leaves the waiter registration and pin intact.
+- Boot self-tests cover final-handle close while a waiter pin is present, duplicate membership, reference balance, and non-destructive process-exit preflight failure.
+
+This is reference-accounting and failure-path hardening. Since current channels retain their initial owner reference and have no destroy API, the final-handle test does not demonstrate a currently reachable logical-death bug. The pin prepares the ownership contract for a future channel-owner release/destructor path. Dynamic storage reclamation and SMP-safe reference accounting remain out of scope.
