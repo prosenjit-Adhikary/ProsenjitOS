@@ -405,6 +405,8 @@ int thread_build_initial_user_frame(struct pros_thread *thread,
         (process_state(process) != PROS_PROCESS_NEW &&
          process_state(process) != PROS_PROCESS_READY &&
          process_state(process) != PROS_PROCESS_RUNNING) ||
+        process->user_entry != entry ||
+        process->user_stack_top != user_stack_top ||
         (thread->interrupt_frame &&
          (thread->interrupt_frame != &thread->user_interrupt_frame_storage ||
           thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER)) ||
