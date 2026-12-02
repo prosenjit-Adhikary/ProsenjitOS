@@ -5,9 +5,8 @@
 #include "heap.h"
 #include "memory.h"
 #include "paging.h"
+#include "irq_guard.h"
 
-static uint64_t thread_irq_save(void);
-static void thread_irq_restore(uint64_t flags);
 
 static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
@@ -343,7 +342,7 @@ static int thread_registry_validate(void) {
  */
 int thread_address_space_disjoint_preflight(
     const struct pros_address_space *space) {
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     int result = -1;
     if (!space || thread_registry_validate() != 0 ||
         address_space_owned_pages_preflight(space) != 0)
@@ -371,7 +370,7 @@ int thread_address_space_disjoint_preflight(
     }
     result = 0;
 out:
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return result;
 }
 
@@ -389,7 +388,7 @@ int thread_registry_integrity_selftest(void) {
     struct pros_thread *saved_next[PROS_THREAD_STACK_SLOT_COUNT];
     uint64_t saved_slots;
     uint64_t saved_quarantine;
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     uint32_t count = 0u;
     int result = -1;
 
@@ -622,18 +621,18 @@ int thread_registry_integrity_selftest(void) {
 
     result = 0;
 out:
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return result;
 }
 
 static int thread_kernel_stack_release(struct pros_thread *thread) {
-    uint64_t irq_flags;
-    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) : : "memory");
+    uint64_t irq_token;
+    irq_token = irq_guard_enter();
     if (!thread_kernel_stack_valid(thread)) {
         if (thread && thread->kernel_stack_slot < PROS_THREAD_STACK_SLOT_COUNT)
             thread_stack_quarantined_slots[thread->kernel_stack_slot >> 6] |=
                 1ULL << (thread->kernel_stack_slot & 63u);
-        __asm__ volatile ("pushq %0; popfq" : : "r"(irq_flags) : "memory", "cc");
+        irq_guard_leave(irq_token);
         return -1;
     }
 
@@ -645,7 +644,7 @@ static int thread_kernel_stack_release(struct pros_thread *thread) {
     uint64_t active_tss_stack = cpu_get_kernel_stack();
     if ((active_tss_stack >= stack_base && active_tss_stack <= stack_top) ||
         (rsp >= stack_base && rsp < stack_top)) {
-        __asm__ volatile ("pushq %0; popfq" : : "r"(irq_flags) : "memory", "cc");
+        irq_guard_leave(irq_token);
         return -1;
     }
 
@@ -664,7 +663,7 @@ static int thread_kernel_stack_release(struct pros_thread *thread) {
             thread->kernel_stack_pages,
             PROS_THREAD_STACK_PAGE_COUNT) != 0) {
         thread_stack_quarantined_slots[slot >> 6] |= 1ULL << (slot & 63u);
-        __asm__ volatile ("pushq %0; popfq" : : "r"(irq_flags) : "memory", "cc");
+        irq_guard_leave(irq_token);
         return -1;
     }
 
@@ -677,7 +676,7 @@ static int thread_kernel_stack_release(struct pros_thread *thread) {
     thread->kernel_stack_base = 0;
     thread->kernel_stack_size = 0;
     thread->kernel_stack_slot = PROS_THREAD_STACK_SLOT_COUNT;
-    __asm__ volatile ("pushq %0; popfq" : : "r"(irq_flags) : "memory", "cc");
+    irq_guard_leave(irq_token);
     return 0;
 }
 
@@ -746,7 +745,7 @@ static int thread_registry_contains(const struct pros_thread *candidate) {
  */
 int thread_ipc_waiter_validate(const struct pros_thread *candidate,
                                const void *channel) {
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     int result = -1;
     if (candidate && channel && thread_registry_validate() == 0 &&
         thread_registry_contains(candidate) &&
@@ -755,7 +754,7 @@ int thread_ipc_waiter_validate(const struct pros_thread *candidate,
          candidate->state == PROS_THREAD_RUNNING) &&
         candidate->wait_channel == channel)
         result = 0;
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return result;
 }
 
@@ -808,9 +807,9 @@ static int thread_remove_queued_impl(struct pros_thread *thread) {
 }
 
 int thread_remove_queued(struct pros_thread *thread) {
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     int result = thread_remove_queued_impl(thread);
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return result;
 }
 
@@ -893,13 +892,13 @@ void thread_bootstrap(struct pros_thread *thread) {
     /* Publish thread exit atomically before allowing the timer scheduler to
      * observe current_thread == NULL. Otherwise an IRQ between these stores
      * can capture a partially transitioned, already-dead current thread. */
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     if (thread_registry_validate() == 0 &&
         thread_registry_contains(thread) && current_thread == thread)
         thread->state = PROS_THREAD_DEAD;
     current_thread = 0;
     (void)thread_activate_bootstrap_stack();
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
 
     /* This is the scheduler's idle context. Keep IRQ0 enabled so the next
      * timer tick can select another runnable thread instead of halting the CPU
@@ -981,15 +980,6 @@ int thread_manager_init(void) {
     return 0;
 }
 
-static uint64_t thread_irq_save(void) {
-    uint64_t flags;
-    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
-    return flags;
-}
-
-static void thread_irq_restore(uint64_t flags) {
-    __asm__ volatile ("pushq %0; popfq" : : "r"(flags) : "memory", "cc");
-}
 
 /*
  * Test/diagnostic snapshot of the fixed 64-slot allocator bitmaps. This
@@ -1000,10 +990,10 @@ int thread_stack_allocator_snapshot(uint64_t *allocated_slots,
                                     uint64_t *quarantined_slots) {
     if (!allocated_slots || !quarantined_slots)
         return -1;
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     *allocated_slots = thread_stack_slots[0];
     *quarantined_slots = thread_stack_quarantined_slots[0];
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return 0;
 }
 
@@ -1106,25 +1096,25 @@ static int thread_initialize(struct pros_thread *thread,
 
 int thread_init(struct pros_thread *thread, struct pros_process *process,
                 uint64_t tid, uint64_t entry) {
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     int rc = thread_initialize(thread, process, PROS_THREAD_OWNER_PROCESS,
                                tid, entry, 0);
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return rc;
 }
 
 int thread_init_kernel(struct pros_thread *thread, uint64_t tid,
                        uint64_t entry) {
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     int rc = thread_initialize(thread, 0, PROS_THREAD_OWNER_KERNEL,
                                tid, entry, 0);
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return rc;
 }
 
 int thread_init_user(struct pros_thread *thread, struct pros_process *process,
                      uint64_t tid, uint64_t entry, uint64_t user_rsp) {
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     uint64_t physical = 0, flags = 0;
     struct pros_interrupt_frame frame;
 
@@ -1143,7 +1133,7 @@ int thread_init_user(struct pros_thread *thread, struct pros_process *process,
         user_rsp <= PROSENJIT_USER_CODE_VA ||
         address_space_validate_user_range(&process->address_space,
                                           user_rsp - 1u, 1u, 1) != 0) {
-        thread_irq_restore(irq_flags);
+        irq_guard_leave(irq_token);
         return -1;
     }
 
@@ -1160,7 +1150,7 @@ int thread_init_user(struct pros_thread *thread, struct pros_process *process,
 
     int rc = thread_initialize(thread, process, PROS_THREAD_OWNER_PROCESS,
                                tid, entry, &frame);
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return rc;
 }
 
@@ -1179,7 +1169,7 @@ int thread_spawn_process_rollback_preflight(
     const struct pros_process *process,
     struct pros_thread *expected_thread,
     int queued) {
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     int valid = 0;
     uint32_t owned_count = 0u;
 
@@ -1209,12 +1199,12 @@ int thread_spawn_process_rollback_preflight(
 
     valid = 1;
 out:
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return valid ? 0 : -1;
 }
 
 int thread_spawn_rollback_preflight(struct pros_thread *thread, int queued) {
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     int valid = 0;
     uint32_t expected_state = queued ? PROS_THREAD_READY : PROS_THREAD_NEW;
 
@@ -1288,7 +1278,7 @@ int thread_spawn_rollback_preflight(struct pros_thread *thread, int queued) {
 
     valid = 1;
 out:
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return valid ? 0 : -1;
 }
 
@@ -1298,16 +1288,16 @@ int thread_abort_unpublished(struct pros_thread *thread) {
      * single-CPU lifecycle transaction. Callers may already hold IRQ
      * exclusion; save/restore preserves that outer state.
      */
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     if (thread_spawn_rollback_preflight(thread, 0) != 0) {
-        thread_irq_restore(irq_flags);
+        irq_guard_leave(irq_token);
         return -1;
     }
 
     struct pros_thread **link = &thread_registry;
     while (*link && *link != thread) link = &(*link)->registry_next;
     if (!*link || thread_kernel_stack_release(thread) != 0) {
-        thread_irq_restore(irq_flags);
+        irq_guard_leave(irq_token);
         return -1;
     }
     *link = thread->registry_next;
@@ -1318,27 +1308,27 @@ int thread_abort_unpublished(struct pros_thread *thread) {
     thread->wait_channel = 0;
     thread->blocked_syscall = 0;
     thread->state = PROS_THREAD_DEAD;
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return 0;
 }
 
 
 int thread_process_is_current(const struct pros_process *process) {
     if (!process) return 0;
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     /* Authenticate the current pointer before dereferencing it. */
     int result = thread_registry_validate() == 0 && current_thread &&
                  current_thread->process == process;
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return result;
 }
 
 int thread_process_has_live(const struct pros_process *process) {
     if (!process) return 0;
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     /* Validate trusted identities and acyclicity before following any link. */
     if (thread_registry_validate() != 0) {
-        thread_irq_restore(irq_flags);
+        irq_guard_leave(irq_token);
         return 1;
     }
 
@@ -1346,15 +1336,15 @@ int thread_process_has_live(const struct pros_process *process) {
     for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next) {
         if (visited++ >= PROS_THREAD_STACK_SLOT_COUNT) {
-            thread_irq_restore(irq_flags);
+            irq_guard_leave(irq_token);
             return 1;
         }
         if (thread->process == process && thread->state != PROS_THREAD_DEAD) {
-            thread_irq_restore(irq_flags);
+            irq_guard_leave(irq_token);
             return 1;
         }
     }
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return 0;
 }
 
@@ -1369,9 +1359,9 @@ int thread_process_unregister_registry_cycle_selftest(
     if (!process || thread_registry_validate() != 0)
         return -1;
 
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     if (thread_registry_validate() != 0) {
-        thread_irq_restore(irq_flags);
+        irq_guard_leave(irq_token);
         return -2;
     }
 
@@ -1380,13 +1370,13 @@ int thread_process_unregister_registry_cycle_selftest(
     uint32_t visited = 0u;
     while (last && last->registry_next) {
         if (visited++ >= PROS_THREAD_STACK_SLOT_COUNT) {
-            thread_irq_restore(irq_flags);
+            irq_guard_leave(irq_token);
             return -3;
         }
         last = last->registry_next;
     }
     if (!first || !last || visited >= PROS_THREAD_STACK_SLOT_COUNT) {
-        thread_irq_restore(irq_flags);
+        irq_guard_leave(irq_token);
         return -4;
     }
 
@@ -1400,7 +1390,7 @@ int thread_process_unregister_registry_cycle_selftest(
         process->state == PROS_PROCESS_DEAD &&
         process->address_space.root == 0 &&
         process->object.refcount == 1u;
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
 
     return unregister_rc != 0 && registry_valid && process_preserved ? 0 : -5;
 }
@@ -1580,15 +1570,15 @@ static int thread_spawn_rollback_snapshot_capture(
 }
 
 int thread_spawn_rollback_snapshot_begin(void) {
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     int rc = thread_spawn_rollback_snapshot_capture(
         &thread_spawn_snapshot_before);
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return rc;
 }
 
 int thread_spawn_rollback_snapshot_matches(void) {
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     int matches = thread_spawn_rollback_snapshot_capture(
         &thread_spawn_snapshot_after) == 0;
     const struct thread_spawn_rollback_snapshot *a =
@@ -1640,7 +1630,7 @@ int thread_spawn_rollback_snapshot_matches(void) {
                 matches = 0;
         }
     }
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return matches;
 }
 
@@ -1670,7 +1660,7 @@ int thread_runq_corruption_wait_selftest(struct pros_process *parent,
         thread_registry_validate() != 0 || thread_runq_validate() != 0)
         return -1;
 
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     struct pros_thread *saved_head = runq_head;
     struct pros_thread *saved_tail = runq_tail;
     struct pros_thread *saved_registry = thread_registry;
@@ -1821,7 +1811,7 @@ int thread_runq_corruption_wait_selftest(struct pros_process *parent,
 
     runq_head = saved_head;
     runq_tail = saved_tail;
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return result;
 }
 
@@ -1833,7 +1823,7 @@ static int thread_process_reapable_with_context(
      * handles/address-space pages. Keep registry, queue, stack mappings, CPU
      * stack pointers, page-table hierarchy, and PMM ownership stable together.
      */
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     uint32_t thread_count = 0u;
     uint64_t page_count = 0u;
     int valid = 0;
@@ -1887,7 +1877,7 @@ static int thread_process_reapable_with_context(
 
     valid = 1;
 out:
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return valid;
 }
 
@@ -1895,13 +1885,13 @@ int thread_process_reapable(const struct pros_process *process) {
     /* Capture both CPU stack pointers inside the same lifecycle exclusion as
      * the registry/queue/mapping validation; otherwise a timer switch between
      * the RSP read and RSP0 read could validate a mixed-context snapshot. */
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     uint64_t rsp;
     __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
     uint64_t active_tss_stack = cpu_get_kernel_stack();
     int result = thread_process_reapable_with_context(
         process, rsp, active_tss_stack);
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return result;
 }
 
@@ -1940,12 +1930,12 @@ int thread_process_reap_context_selftest(const struct pros_process *process) {
      * own mapping valid but makes the kernel hierarchy non-unique. The gate
      * must reject without freeing a page; restore the root before IRQ restore.
      */
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     uint64_t *root = paging_kernel_root();
     uint32_t source_index = 512u;
     uint32_t empty_index = 512u;
     if (!root) {
-        thread_irq_restore(irq_flags);
+        irq_guard_leave(irq_token);
         return -5;
     }
     for (uint32_t index = 256u; index < 512u; ++index) {
@@ -1957,7 +1947,7 @@ int thread_process_reap_context_selftest(const struct pros_process *process) {
             empty_index = index;
     }
     if (source_index == 512u || empty_index == 512u) {
-        thread_irq_restore(irq_flags);
+        irq_guard_leave(irq_token);
         return -6;
     }
 
@@ -1971,7 +1961,7 @@ int thread_process_reap_context_selftest(const struct pros_process *process) {
         process, 0u, 0u);
     int registry_valid = thread_registry_validate() == 0;
     uint64_t restored_free_pages = physical_memory_free_pages();
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
 
     return rejected_alias && restored_valid && registry_valid &&
            restored_free_pages == saved_free_pages ? 0 : -7;
@@ -2010,16 +2000,16 @@ static int thread_terminate_process_preflight_locked(
 }
 
 int thread_terminate_process_preflight(struct pros_process *process) {
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     int rc = thread_terminate_process_preflight_locked(process);
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return rc;
 }
 
 int thread_terminate_process(struct pros_process *process) {
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     if (thread_terminate_process_preflight_locked(process) != 0) {
-        thread_irq_restore(irq_flags);
+        irq_guard_leave(irq_token);
         return -1;
     }
 
@@ -2059,7 +2049,7 @@ int thread_terminate_process(struct pros_process *process) {
             if (ipc_channel_cancel_waiter(
                     (struct pros_ipc_channel *)thread->wait_channel,
                     thread) != PROSENJIT_IPC_OK) {
-                thread_irq_restore(irq_flags);
+                irq_guard_leave(irq_token);
                 return -1;
             }
             thread->wait_channel = 0;
@@ -2080,15 +2070,15 @@ int thread_terminate_process(struct pros_process *process) {
     if (!current_thread)
         (void)thread_activate_bootstrap_stack();
 
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return 0;
 }
 
 int thread_reap_process(struct pros_process *process) {
-    uint64_t irq_flags;
-    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) : : "memory");
+    uint64_t irq_token;
+    irq_token = irq_guard_enter();
     if (!thread_process_reapable(process)) {
-        __asm__ volatile ("pushq %0; popfq" : : "r"(irq_flags) : "memory", "cc");
+        irq_guard_leave(irq_token);
         return -1;
     }
 
@@ -2105,14 +2095,14 @@ int thread_reap_process(struct pros_process *process) {
         if (thread_count >= PROS_THREAD_STACK_SLOT_COUNT ||
             it->state != PROS_THREAD_DEAD ||
             !thread_kernel_stack_valid(it)) {
-            __asm__ volatile ("pushq %0; popfq" : : "r"(irq_flags) : "memory", "cc");
+            irq_guard_leave(irq_token);
             return -1;
         }
         process_reap_threads[thread_count++] = it;
         uint64_t base = (uint64_t)(uintptr_t)it->kernel_stack_base;
         for (uint32_t p = 0u; p < PROS_THREAD_STACK_PAGE_COUNT; ++p) {
             if (page_count >= 256u) {
-                __asm__ volatile ("pushq %0; popfq" : : "r"(irq_flags) : "memory", "cc");
+                irq_guard_leave(irq_token);
                 return -1;
             }
             process_reap_virtual_pages[page_count] =
@@ -2123,14 +2113,14 @@ int thread_reap_process(struct pros_process *process) {
     }
 
     if (thread_count == 0u) {
-        __asm__ volatile ("pushq %0; popfq" : : "r"(irq_flags) : "memory", "cc");
+        irq_guard_leave(irq_token);
         return 0;
     }
 
     if (paging_unmap_pages_expected_and_free(
             process_reap_virtual_pages, process_reap_physical_pages,
             page_count, process_reap_physical_pages, page_count) != 0) {
-        __asm__ volatile ("pushq %0; popfq" : : "r"(irq_flags) : "memory", "cc");
+        irq_guard_leave(irq_token);
         return -1;
     }
 
@@ -2169,7 +2159,7 @@ int thread_reap_process(struct pros_process *process) {
         thread->blocked_syscall = 0;
     }
 
-    __asm__ volatile ("pushq %0; popfq" : : "r"(irq_flags) : "memory", "cc");
+    irq_guard_leave(irq_token);
     return 0;
 }
 int thread_reap_kernel(struct pros_thread *thread) {
@@ -2178,7 +2168,7 @@ int thread_reap_kernel(struct pros_thread *thread) {
      * lifecycle transaction. Own interrupt exclusion here rather than
      * relying on a caller to have entered with IF clear.
      */
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     if (thread_registry_validate() != 0 || thread_runq_validate() != 0 ||
         !thread || !thread_registry_contains(thread) ||
         thread->owner_kind != PROS_THREAD_OWNER_KERNEL ||
@@ -2208,44 +2198,44 @@ int thread_reap_kernel(struct pros_thread *thread) {
     thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     thread->wait_channel = 0;
     thread->blocked_syscall = 0;
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return 0;
 
 reject:
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return -1;
 }
 
 int thread_set_state(struct pros_thread *thread, uint32_t state) {
     if (!thread || state > PROS_THREAD_DEAD)
         return -1;
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     if (thread_registry_validate() != 0 ||
         !thread_registry_contains(thread)) {
-        thread_irq_restore(irq_flags);
+        irq_guard_leave(irq_token);
         return -1;
     }
     if (thread->state == PROS_THREAD_DEAD && state != PROS_THREAD_DEAD) {
-        thread_irq_restore(irq_flags);
+        irq_guard_leave(irq_token);
         return -1;
     }
     /* A queued thread cannot become BLOCKED/DEAD behind the run queue's back.
      * Callers must use the scheduler/wait/termination paths to unlink it first. */
     if (state != thread->state && thread_is_queued(thread)) {
-        thread_irq_restore(irq_flags);
+        irq_guard_leave(irq_token);
         return -1;
     }
     thread->state = state;
     if (state != PROS_THREAD_BLOCKED)
         thread->quarantine_parked = 0u;
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return 0;
 }
 
 uint32_t thread_state(const struct pros_thread *thread) {
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     uint32_t result = thread ? thread->state : PROS_THREAD_DEAD;
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return result;
 }
 
@@ -2285,23 +2275,23 @@ static struct pros_thread *thread_dequeue_impl(void) {
 }
 
 int thread_enqueue(struct pros_thread *thread) {
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     int result = thread_enqueue_impl(thread);
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return result;
 }
 
 struct pros_thread *thread_dequeue(void) {
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     struct pros_thread *result = thread_dequeue_impl();
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return result;
 }
 
 struct pros_thread *thread_current(void) {
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     struct pros_thread *result = current_thread;
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return result;
 }
 
@@ -2374,9 +2364,9 @@ static int thread_schedule_impl(void) {
 }
 
 int thread_schedule(void) {
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     int result = thread_schedule_impl();
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return result;
 }
 
@@ -2701,15 +2691,15 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
 }
 
 int thread_block(void *wait_channel) {
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     if (!current_thread || !wait_channel ||
         current_thread->state != PROS_THREAD_RUNNING) {
-        thread_irq_restore(irq_flags);
+        irq_guard_leave(irq_token);
         return -1;
     }
     current_thread->wait_channel = wait_channel;
     current_thread->state = PROS_THREAD_BLOCKED;
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return 0;
 }
 
@@ -2777,9 +2767,9 @@ static int thread_wake_impl(struct pros_thread *thread) {
 }
 
 int thread_wake(struct pros_thread *thread) {
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     int result = thread_wake_impl(thread);
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return result;
 }
 
@@ -2803,7 +2793,7 @@ int thread_process_unquarantine(struct pros_process *process) {
     uint32_t ipc_waiter_count = 0u;
     uint32_t budget_count = 0u;
     uint32_t restored_count = 0u;
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     int result = -1;
 
     if (!process || process_validate_integrity(process) != 0 ||
@@ -2952,7 +2942,7 @@ rollback:
     process->quarantined = 1u;
     process->state = PROS_PROCESS_BLOCKED;
 out:
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return result;
 }
 
@@ -2962,7 +2952,7 @@ _Static_assert(sizeof(struct pros_thread) <= PROSENJIT_PAGE_SIZE,
                "thread descriptor test fixture must fit in one page");
 
 static int thread_descriptor_permission_selftest(void) {
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     struct pros_process *saved_process = process_current();
     const uint64_t va = PROS_THREAD_DESCRIPTOR_TEST_VA;
     uint64_t physical = 0u;
@@ -3060,7 +3050,7 @@ restore_context:
         if (process_current() != saved_process)
             result = -1;
     }
-    __asm__ volatile ("pushq %0; popfq" : : "r"(irq_flags) : "memory", "cc");
+    irq_guard_leave(irq_token);
     return result;
 }
 
@@ -3112,7 +3102,7 @@ int thread_kernel_selftest(void) {
      * The probe is not running, and IRQs remain disabled while entries are
      * modified and restored.
      */
-    uint64_t permission_irq = thread_irq_save();
+    uint64_t permission_irq = irq_guard_enter();
     uint64_t probe_stack_va = (uint64_t)(uintptr_t)probe.kernel_stack_base;
     for (uint32_t level = 0u; level < 4u; ++level) {
         if (paging_test_modify_level_flags(probe_stack_va, level,
@@ -3120,7 +3110,7 @@ int thread_kernel_selftest(void) {
             thread_kernel_stack_valid(&probe) ||
             paging_test_modify_level_flags(probe_stack_va, level, 0u,
                                            PROSENJIT_PAGE_WRITABLE) != 0) {
-            thread_irq_restore(permission_irq);
+            irq_guard_leave(permission_irq);
             return -29;
         }
     }
@@ -3130,7 +3120,7 @@ int thread_kernel_selftest(void) {
             for (uint32_t restore = 0u; restore <= level; ++restore)
                 (void)paging_test_modify_level_flags(probe_stack_va, restore,
                                                      PROSENJIT_PAGE_USER, 0u);
-            thread_irq_restore(permission_irq);
+            irq_guard_leave(permission_irq);
             return -29;
         }
     int user_stack_rejected = !thread_kernel_stack_valid(&probe);
@@ -3143,12 +3133,12 @@ int thread_kernel_selftest(void) {
         thread_kernel_stack_valid(&probe)) {
         (void)paging_test_modify_level_flags(probe_stack_va, 3u, 0u,
                                              PROSENJIT_PAGE_NX);
-        thread_irq_restore(permission_irq);
+        irq_guard_leave(permission_irq);
         return -29;
     }
     (void)paging_test_modify_level_flags(probe_stack_va, 3u, 0u,
                                          PROSENJIT_PAGE_NX);
-    thread_irq_restore(permission_irq);
+    irq_guard_leave(permission_irq);
     if (!thread_kernel_stack_valid(&probe)) return -29;
 
     /* Generic kernel-thread construction must never accept a CPL3 entry. */
@@ -3167,7 +3157,7 @@ int thread_kernel_selftest(void) {
      * queued for the IRET-frame scheduler; it must not enter the thread's
      * bootstrap C trampoline.
      */
-    uint64_t scheduler_irq = thread_irq_save();
+    uint64_t scheduler_irq = irq_guard_enter();
     struct pros_thread *saved_current = current_thread;
     uint64_t saved_rsp0 = cpu_get_kernel_stack();
     uintptr_t probe_stack_top =
@@ -3200,7 +3190,7 @@ int thread_kernel_selftest(void) {
     probe.state = PROS_THREAD_NEW;
     probe.interrupt_frame = 0;
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
-    thread_irq_restore(scheduler_irq);
+    irq_guard_leave(scheduler_irq);
     if (!cooperative_rejected || cooperative_remove_rc != 0)
         return -34;
 
@@ -3705,7 +3695,7 @@ int thread_kernel_selftest(void) {
 }
 
 uint64_t thread_runnable_count(void) {
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     uint64_t count = 0;
     if (thread_registry_validate() == 0) {
         for (struct pros_thread *thread = thread_registry; thread;
@@ -3715,12 +3705,12 @@ uint64_t thread_runnable_count(void) {
                  thread->state == PROS_THREAD_RUNNING))
                 ++count;
     }
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return count;
 }
 
 uint64_t thread_blocked_count(void) {
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     uint64_t count = 0;
     if (thread_registry_validate() == 0) {
         for (struct pros_thread *thread = thread_registry; thread;
@@ -3728,12 +3718,12 @@ uint64_t thread_blocked_count(void) {
             if (thread->state == PROS_THREAD_BLOCKED)
                 ++count;
     }
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return count;
 }
 
 uint64_t thread_dead_count(void) {
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     uint64_t count = 0;
     if (thread_registry_validate() == 0) {
         for (struct pros_thread *thread = thread_registry; thread;
@@ -3741,12 +3731,12 @@ uint64_t thread_dead_count(void) {
             if (thread->state == PROS_THREAD_DEAD)
                 ++count;
     }
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return count;
 }
 
 int thread_has_runnable(void) {
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     int result = 0;
     /* A cyclic or malformed queue must not turn this probe into a hang. */
     if (thread_runq_validate() == 0) {
@@ -3759,19 +3749,7 @@ int thread_has_runnable(void) {
             }
         }
     }
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return result;
 }
 
-int thread_schedule_preempt(void) {
-    uint64_t irq_flags = thread_irq_save();
-    struct pros_thread *prev = current_thread;
-    if (thread_schedule() != 0) {
-        thread_irq_restore(irq_flags);
-        return -1;
-    }
-    if (prev && prev != current_thread)
-        thread_context_switch(prev, current_thread);
-    thread_irq_restore(irq_flags);
-    return 0;
-}

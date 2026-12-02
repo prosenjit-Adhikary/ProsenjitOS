@@ -1,6 +1,7 @@
 #include "prosenjit.h"
 #include "memory.h"
 #include "paging.h"
+#include "irq_guard.h"
 #include "heap.h"
 #include "health.h"
 #include "crash_record.h"
@@ -1964,6 +1965,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: paging deep invariant self-test passed\n");
+    if (irq_guard_selftest() != 0) {
+        serial_write("ProsenjitOS: ERROR nested IRQ guard self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: nested UP IRQ guard self-test passed\n");
 
     if (heap_init() != 0) {
         serial_write("ProsenjitOS: ERROR kernel heap initialization failed\n");
