@@ -1514,10 +1514,29 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     if (ipc_channel_wait(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_OK ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
         ipc_wait_test.waiter_count != 1 ||
-        ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_OK ||
+        ipc_wait_test.object.refcount != 2u ||
+        !ipc_channel_waiter_valid(&ipc_wait_test, &init_thread)) {
+        serial_write("ProsenjitOS: ERROR IPC waiter pin registration regression failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    /* Duplicate queue membership must fail closed without consuming the pin. */
+    ipc_wait_test.waiters[1] = &init_thread;
+    ipc_wait_test.waiter_count = 2u;
+    if (ipc_channel_waiter_valid(&ipc_wait_test, &init_thread) ||
+        ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
+        ipc_wait_test.waiter_count != 2u ||
+        ipc_wait_test.object.refcount != 2u ||
+        init_thread.wait_channel != &ipc_wait_test) {
+        serial_write("ProsenjitOS: ERROR duplicate IPC waiter membership was accepted\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    ipc_wait_test.waiters[1] = 0;
+    ipc_wait_test.waiter_count = 1u;
+    if (ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_OK ||
         ipc_wait_test.waiter_count != 0 ||
+        ipc_wait_test.object.refcount != 1u ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
-        init_thread.wait_channel != &ipc_wait_test ||
+        init_thread.wait_channel != 0 ||
         ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EEMPTY) {
         serial_write("ProsenjitOS: ERROR IPC waiter cancellation registration regression failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
