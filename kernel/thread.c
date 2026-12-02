@@ -31,6 +31,34 @@ extern char stack_top[];
 #define PROS_THREAD_STACK_SLOT_COUNT 64u
 #define PROS_THREAD_STACK_PAGE_COUNT 4u
 
+
+/*
+ * Authenticate IPC waiter pointers against the bounded kernel thread registry
+ * before any caller dereferences a waiter supplied by a channel queue.
+ */
+int thread_ipc_waiter_validate(const struct pros_thread *candidate,
+                               const void *channel) {
+    if (!candidate || !channel)
+        return -1;
+    uint64_t irq_flags = thread_irq_save();
+    int result = -1;
+    uint32_t visited = 0u;
+    for (struct pros_thread *node = thread_registry;
+         node && visited < PROS_THREAD_STACK_SLOT_COUNT;
+         node = node->registry_next, ++visited) {
+        if (node != candidate)
+            continue;
+        if ((candidate->state == PROS_THREAD_BLOCKED ||
+             candidate->state == PROS_THREAD_READY ||
+             candidate->state == PROS_THREAD_RUNNING) &&
+            candidate->wait_channel == channel)
+            result = 0;
+        break;
+    }
+    thread_irq_restore(irq_flags);
+    return result;
+}
+
 /* Single-CPU allocator until scheduler/run-queue locking is implemented. */
 static uint64_t thread_stack_slots[(PROS_THREAD_STACK_SLOT_COUNT + 63u) / 64u];
 
