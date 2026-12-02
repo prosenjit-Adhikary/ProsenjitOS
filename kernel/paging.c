@@ -1188,6 +1188,13 @@ int paging_init(void) {
         return -1;
     }
 
+    if (paging_range_is_unmapped(PROSENJIT_KERNEL_TEST_VA,
+                                 PROSENJIT_KERNEL_TEST_VA + PROSENJIT_PAGE_SIZE) == 0) {
+        paging_unmap_page(PROSENJIT_KERNEL_TEST_VA);
+        physical_page_free(test_page);
+        return -1;
+    }
+
     if (stack_end <= stack_start || ist1_end <= ist1_start ||
         ist2_end <= ist2_start ||
         paging_translate(stack_end - 1u) == 0 ||
@@ -1805,6 +1812,10 @@ permission_tests_done:
         physical_page_is_allocated(commit_fail_user) ||
         physical_memory_free_pages() != commit_fail_free_before + 2u)
         return -52;
+
+    if (paging_range_is_unmapped(MMIO_VIRTUAL_BASE,
+                                 MMIO_VIRTUAL_LIMIT) != 0)
+        return -53;
 
     return 0;
 }
