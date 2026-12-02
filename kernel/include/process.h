@@ -69,6 +69,8 @@ int process_spawn(struct pros_process *parent,
                   const uint8_t *image, uint64_t image_size,
                   const char *const *argv, uint32_t argc,
                   const char *const *envp, uint32_t envc);
+/* Retry cleanup of an unpublished process after a spawn rollback rejection. */
+int process_spawn_abort(struct pros_process *child, struct pros_thread *thread);
 int process_set_state(struct pros_process *process, uint32_t state);
 uint32_t process_state(const struct pros_process *process);
 uint64_t process_allowed_capabilities(const struct pros_process *process);
