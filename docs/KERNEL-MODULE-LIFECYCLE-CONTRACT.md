@@ -793,3 +793,66 @@ As checked during this audit, #698 is Draft/Open/Unmerged, based on
 `kernel/paging.c`, `scripts/classify_ci_changes.sh`, and
 `scripts/test_ci_change_mapping.sh`. This is a cross-PR dependency note, not
 a claim that either branch has been merged or runtime-verified.
+
+
+## Three-way source-baseline audit: #685 vs #697 vs #698 (2026-12-02)
+
+A direct source comparison shows that the firmware mapping series cannot be
+integrated by simply merging or copying its current `paging.c` over the
+driver-ownership baseline.
+
+### Observed source/API differences
+
+- PR #685 head (`fix/device-descriptor-ownership-20261201`) has a 70-KiB-class
+  `kernel/paging.c` and a substantially expanded `kernel/include/paging.h`.
+  Its paging interface includes `paging_unmap_pages_expected()`,
+  `paging_unmap_pages_expected_and_free_preflight()`, and
+  `paging_unmap_pages_expected_and_free()`, plus test failure-injection and
+  checked-query interfaces.
+- PR #697 head (`feat/acpi-high-memory-firmware-map-20261201`) has a different,
+  older paging source/header baseline. It introduces the firmware-RAM window,
+  a firmware-specific mapping mode in `paging_map_page_internal()`, and
+  `paging_map_firmware_ram_region()` / `paging_unmap_firmware_ram_region()`.
+  Its header does not contain the expanded expected-PA batch teardown APIs
+  present on #685's head.
+- PR #698 is a five-commit child of #697. Its only paging-source change replaces
+  the monotonic firmware virtual cursor with a 128-record live-extent table
+  and first-fit reuse. It retains the older paging API surface and still calls
+  the unscoped `paging_unmap_page()` for rollback and release.
+- PR #685 itself changes driver metadata ownership files, not `paging.c`.
+  Therefore its head is a useful newer paging/API integration baseline, but
+  #697/#698 do not currently inherit its complete paging teardown interface.
+
+### Integration decision
+
+Do not merge #697/#698's current `kernel/paging.c` wholesale onto #685, and do
+not copy the #685 paging file backwards into the firmware branch. The source
+and public-header baselines differ materially; a naive merge risks dropping
+the checked batch teardown/preflight interfaces and their call-site contract.
+
+The safe port plan is:
+
+1. Establish the chosen integration base that contains the current driver,
+   process, address-space and paging teardown work. Verify ancestry and exact
+   base/head SHAs before changing branch targets.
+2. Port only the firmware-specific semantic changes from #697: validated
+   physical-range admission, read-only/NX/WB mapping policy, the dedicated
+   firmware VA window, and the ACPI map/unmap caller integration. Preserve all
+   newer paging APIs and their implementations.
+3. Port #698's bounded live-extent/first-fit behavior as an algorithmic
+   requirement, not as a verbatim source replacement. A firmware mapping
+   record must carry an unforgeable firmware owner capability and generation;
+   exact VA/length matching alone is not sufficient ownership proof.
+4. Route firmware map rollback and unmap through the same owner-scoped
+   map/unmap transaction used by the shared VA registry. Do not call generic
+   `paging_unmap_page()` from firmware mapping teardown.
+5. Extend the #698 CI path-classification and regression tests onto the chosen
+   integration base. The paging change must trigger kernel build and both
+   relevant boot paths; a path-classifier unit test alone is not runtime proof.
+6. Only after the port is reviewed should the PR dependency chain be retargeted
+   or rebased. Keep #697 and #698 Draft/Open until the resulting diff, build,
+   boot, and regression evidence are available.
+
+This audit is based on the live PR refs and file contents checked on
+2026-12-02. It identifies a source/API integration hazard; it does not claim a
+successful merge, rebase, build, or boot.
