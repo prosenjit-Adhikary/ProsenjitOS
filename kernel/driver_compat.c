@@ -528,24 +528,32 @@ int pros_driver_compat_unregister_package(uint32_t package_id)
     struct pros_compat_package *pkg;
     uint32_t i, d;
 
-    if (package_id == 0u || package_id > package_count)
+    if (package_count > PROS_DRIVER_COMPAT_MAX_PACKAGES ||
+        package_id == 0u || package_id > package_count)
         return PROS_DRIVER_EINVAL;
 
     pkg = &packages[package_id - 1u];
+
+    /* Validate reverse-dependency metadata before deciding whether busy. */
+    for (i = 0u; i < package_count; ++i) {
+        if (packages[i].dependency_count > PROS_DRIVER_COMPAT_MAX_DEPS)
+            return PROS_DRIVER_EINVAL;
+        if (i + 1u == package_id)
+            continue;
+        for (d = 0u; d < packages[i].dependency_count; ++d) {
+            uint32_t dependency = packages[i].dependencies[d];
+            if (dependency == 0u || dependency > package_count)
+                return PROS_DRIVER_EINVAL;
+            if (dependency == package_id)
+                return PROS_DRIVER_EBUSY;
+        }
+    }
 
     if (pkg->tx_state == PROS_COMPAT_TX_VERIFIED ||
         pkg->tx_state == PROS_COMPAT_TX_STAGED ||
         pkg->tx_state == PROS_COMPAT_TX_HEALTHY ||
         pkg->tx_state == PROS_COMPAT_TX_COMMITTED)
         return PROS_DRIVER_EBUSY;
-
-    for (i = 0u; i < package_count; ++i) {
-        if (i + 1u == package_id)
-            continue;
-        for (d = 0u; d < packages[i].dependency_count; ++d)
-            if (packages[i].dependencies[d] == package_id)
-                return PROS_DRIVER_EBUSY;
-    }
 
     /*
      * Reclaim the complete bounded record, not only its identity fields.
@@ -795,6 +803,9 @@ static int compat_dependency_trust_check(uint32_t package_id)
     uint32_t stack[PROS_DRIVER_COMPAT_MAX_PACKAGES];
     uint32_t i, top = 0;
 
+    if (package_count > PROS_DRIVER_COMPAT_MAX_PACKAGES ||
+        package_id == 0u || package_id > package_count)
+        return PROS_DRIVER_EINVAL;
     for (i = 0; i < package_count; ++i)
         seen[i] = 0;
 
@@ -810,6 +821,8 @@ static int compat_dependency_trust_check(uint32_t package_id)
         seen[id - 1u] = 1u;
 
         pkg = &packages[id - 1u];
+        if (pkg->dependency_count > PROS_DRIVER_COMPAT_MAX_DEPS)
+            return PROS_DRIVER_EINVAL;
         if (pkg->status == PROS_COMPAT_STATUS_REJECTED ||
             pkg->trust == PROS_COMPAT_TRUST_REJECTED)
             return PROS_DRIVER_EPERM;
@@ -912,7 +925,8 @@ int pros_driver_compat_dependency_check(uint32_t package_id)
     struct pros_dep_frame stack[PROS_DRIVER_COMPAT_MAX_PACKAGES];
     uint32_t i, top = 0;
 
-    if (package_id == 0 || package_id > package_count)
+    if (package_id == 0 || package_id > package_count ||
+        package_count > PROS_DRIVER_COMPAT_MAX_PACKAGES)
         return PROS_DRIVER_EINVAL;
     for (i = 0; i < package_count; ++i) state[i] = 0;
 
@@ -925,6 +939,8 @@ int pros_driver_compat_dependency_check(uint32_t package_id)
         struct pros_dep_frame *frame = &stack[top - 1u];
         struct pros_compat_package *pkg = &packages[frame->id - 1u];
 
+        if (pkg->dependency_count > PROS_DRIVER_COMPAT_MAX_DEPS)
+            return PROS_DRIVER_EINVAL;
         if (frame->next_dep >= pkg->dependency_count) {
             state[frame->id - 1u] = 2u;
             --top;
@@ -963,7 +979,11 @@ int pros_driver_compat_match(uint32_t package_id,
 {
     uint32_t i;
     int score;
-    if (!hwid || !score_out || package_id == 0 || package_id > package_count)
+    if (!hwid || !score_out ||
+        package_count > PROS_DRIVER_COMPAT_MAX_PACKAGES ||
+        package_id == 0 || package_id > package_count)
+        return PROS_DRIVER_EINVAL;
+    if (packages[package_id - 1u].id_count > PROS_DRIVER_COMPAT_MAX_IDS)
         return PROS_DRIVER_EINVAL;
     if (packages[package_id - 1u].status == PROS_COMPAT_STATUS_REJECTED ||
         packages[package_id - 1u].trust == PROS_COMPAT_TRUST_REJECTED)
@@ -1028,7 +1048,10 @@ int pros_driver_compat_match(uint32_t package_id,
 int pros_driver_compat_get_id(uint32_t package_id, uint32_t index,
                               struct pros_driver_id *out)
 {
-    if (!out || package_id == 0 || package_id > package_count)
+    if (!out || package_count > PROS_DRIVER_COMPAT_MAX_PACKAGES ||
+        package_id == 0 || package_id > package_count)
+        return PROS_DRIVER_EINVAL;
+    if (packages[package_id - 1u].id_count > PROS_DRIVER_COMPAT_MAX_IDS)
         return PROS_DRIVER_EINVAL;
     if (index >= packages[package_id - 1u].id_count)
         return PROS_DRIVER_ENODEV;
