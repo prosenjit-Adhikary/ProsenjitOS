@@ -856,3 +856,71 @@ The safe port plan is:
 This audit is based on the live PR refs and file contents checked on
 2026-12-02. It identifies a source/API integration hazard; it does not claim a
 successful merge, rebase, build, or boot.
+
+
+
+## Concrete paging call-site audit and firmware branch ancestry (2026-12-02)
+
+A follow-up audit read the live #685-head versions of `kernel/paging.c`,
+`kernel/include/paging.h`, `kernel/heap.c`, `kernel/thread.c`, and
+`kernel/pci.c`. It confirms that the owner-token migration must be treated
+as a cross-subsystem API change, not a local paging helper edit.
+
+### Production ownership domains found
+
+- **Heap:** `heap_grow()` maps each newly allocated page with
+  `paging_map_page()`. On map failure it uses
+  `paging_unmap_pages_expected_and_free()` to return the never-mapped page;
+  after partial growth it batches the mapped VA/PA set through the same
+  unmap/free helper. Both paths need the heap reservation capability, including
+  the zero-mapped-pages PMM-only case without accidentally authorizing an
+  arbitrary VA.
+- **Thread stacks:** `thread_kernel_stack_allocate()` maps four pages inside
+  a six-page slot and uses expected-unmap/free for partial rollback.
+  `thread_kernel_stack_release()` uses expected-unmap/free for final teardown.
+  The stack-registry corruption self-test temporarily unmaps/remaps a stack
+  page, and other stack tests create deliberate aliases. These test paths need
+  a restricted test capability; production stack paths need the stack-slot
+  or stack-arena capability. The two guard pages remain reserved and unmapped.
+- **PCI MMIO:** `pci_map_mmio_bar()` obtains a BAR mapping from
+  `paging_map_mmio_region()`; failure to enable memory decode and normal
+  `pci_unmap_mmio_bar()` both call `paging_unmap_mmio_region()`. The MMIO
+  mapping API must internally retain and consume an MMIO owner capability.
+- **Paging self-tests:** `paging_selftest()` directly exercises generic map,
+  single-page unmap, expected-PA batch unmap/free, MMIO map/unmap, and
+  intentional alias/failure cases. These must be migrated deliberately to
+  privileged test-only entry points rather than left as a public production
+  bypass.
+- **Thread/page-table tests:** the stack descriptor and mapping-integrity
+  tests include temporary unmap/remap operations. A blanket ban on generic
+  unmap without first migrating these tests would break legitimate fixtures;
+  conversely, leaving the generic interface public would defeat owner checks.
+
+### API migration constraints
+
+The public #685 header currently exposes unscoped
+`paging_map_page(va, pa, flags)`, `paging_unmap_page(va)`,
+`paging_unmap_mmio_region(va, length)`, expected-PA batch unmap, and
+expected-unmap/free preflight/commit. Expected physical addresses prove leaf
+identity, not VA ownership. The migration therefore needs distinct internal
+capabilities for heap, stack, PCI MMIO, firmware RAM, module image, and
+test-only fixtures. Every batch must validate all VA intervals against the
+same live capability before changing any PTE or PMM state; preflight/commit
+must revalidate its generation. A PMM-only free batch must not be treated as
+an unmap authorization.
+
+### Firmware branch ancestry recheck
+
+The GitHub compare endpoint reports #685 head
+`ab624d63bce951a105192c985485bb452304bfd7` versus #697 head
+`d1690ff130588435ddbb4b89c9c721488f7434e8` as **diverged**: 143 commits
+ahead and 1,297 behind, with merge base
+`495291ecf1f2eda34d507e1c8ed09af641e9bb86`. #698 is five commits ahead of
+#697 and retains that older paging API lineage. This is a large ancestry gap,
+not a small clean follow-on. Do not retarget or rebase these branches blindly;
+first select the authoritative integration base and port the ACPI/firmware
+semantics while preserving #685's newer teardown APIs and migrating all
+owner-scoped callers together.
+
+This call-site audit is source inspection only. No runtime code was changed,
+no build or boot was run, and no PR was merged by this update.
