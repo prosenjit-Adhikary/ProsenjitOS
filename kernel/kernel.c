@@ -1571,6 +1571,18 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     init_thread.state = PROS_THREAD_BLOCKED;
 
+    /* Every queued waiter needs one pin in addition to the channel owner reference. */
+    ipc_wait_test.object.refcount = 1u;
+    if (ipc_channel_waiter_valid(&ipc_wait_test, &init_thread) ||
+        ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
+        ipc_wait_test.waiter_count != 1u ||
+        init_thread.wait_channel != &ipc_wait_test ||
+        ipc_wait_test.object.refcount != 1u) {
+        serial_write("ProsenjitOS: ERROR under-pinned IPC waiter channel was accepted\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    ipc_wait_test.object.refcount = 2u;
+
     /* Reject corrupted waiter counts before indexing the fixed waiter array. */
     ipc_wait_test.waiter_count = PROSENJIT_IPC_CAPACITY + 1u;
     if (ipc_channel_waiter_valid(&ipc_wait_test, &init_thread) ||
