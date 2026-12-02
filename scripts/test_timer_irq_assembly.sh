@@ -349,6 +349,9 @@ for invariant in \
     'address_space_validate_user_stack(&process->address_space,' \
     'process->user_entry != entry' \
     'process->user_stack_top != user_stack_top' \
+    'cpu_get_kernel_stack() ==' \
+    'process_current() == process' \
+    'user_stack_top - sizeof(uint64_t)' \
     'frame.rdi = initial_arg0' \
     'frame.rip = entry' \
     'frame.cs = 0x1Bu' \
