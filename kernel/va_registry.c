@@ -6,7 +6,6 @@
 #define VA_PML4_ENTRIES 512u
 #define VA_MODULE_PML4_FIRST 258u
 #define VA_MODULE_PML4_LIMIT 384u
-#define VA_MMIO_PML4_INDEX 384u
 #define VA_FIRMWARE_PML4_INDEX 416u
 
 #define VA_HEAP_START 0xFFFF800000100000ULL
@@ -69,8 +68,7 @@ static int va_root_admission(const uint64_t *root)
         if (root[i] != 0u)
             return -1;
     }
-    if (root[VA_MMIO_PML4_INDEX] != 0u ||
-        root[VA_FIRMWARE_PML4_INDEX] != 0u)
+    if (root[VA_FIRMWARE_PML4_INDEX] != 0u)
         return -1;
     return 0;
 }
@@ -112,16 +110,6 @@ static int va_range_inside(uint64_t start, uint64_t length,
     return start >= region_start && end <= region_end;
 }
 
-static int va_range_is_unmapped(uint64_t start, uint64_t end)
-{
-    for (uint64_t address = start; address < end; address += VA_PAGE_SIZE) {
-        uint64_t flags = 0u;
-        if (paging_query_page(address, &flags) == 0)
-            return 0;
-    }
-    return 1;
-}
-
 int va_registry_init(const uint64_t *kernel_pml4)
 {
     if (va_registry_initialized || !va_regions_valid() || !kernel_pml4 ||
@@ -135,8 +123,9 @@ int va_registry_init(const uint64_t *kernel_pml4)
      * stack windows contain no live leaves before registering their owners.
      * The query treats absent intermediate tables as unmapped.
      */
-    if (!va_range_is_unmapped(VA_HEAP_START, VA_HEAP_END) ||
-        !va_range_is_unmapped(VA_STACK_START, VA_STACK_END))
+    if (paging_range_is_unmapped(VA_HEAP_START, VA_HEAP_END) != 0 ||
+        paging_range_is_unmapped(VA_STACK_START, VA_STACK_END) != 0 ||
+        paging_range_is_unmapped(VA_MMIO_START, VA_MMIO_END) != 0)
         return -1;
 
     va_regions[0] = (struct va_region_record) {
@@ -215,10 +204,6 @@ int va_registry_selftest(void)
     if (va_root_admission(synthetic_root) == 0)
         return -1;
     synthetic_root[VA_MODULE_PML4_FIRST] = 0u;
-    synthetic_root[VA_MMIO_PML4_INDEX] = PROSENJIT_PAGE_PRESENT;
-    if (va_root_admission(synthetic_root) == 0)
-        return -1;
-    synthetic_root[VA_MMIO_PML4_INDEX] = 0u;
     synthetic_root[VA_FIRMWARE_PML4_INDEX] = PROSENJIT_PAGE_PRESENT;
     if (va_root_admission(synthetic_root) == 0)
         return -1;
