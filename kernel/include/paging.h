@@ -30,6 +30,8 @@ int paging_map_mmio_region(uint64_t physical_address, uint64_t length,
                            uint64_t *virtual_address);
 void paging_unmap_mmio_region(uint64_t virtual_address, uint64_t length);
 void paging_unmap_page(uint64_t virtual_address);
+/* Verify a canonical page range has no live leaves; sparse hierarchies are skipped safely. */
+int paging_range_is_unmapped(uint64_t start, uint64_t end);
 /* Atomically unmap up to 64 unique kernel VA->expected-PA mappings. */
 /* Checked kernel translation; returns PA 0 for an absent leaf. */
 int paging_query_physical_checked(uint64_t virtual_address,
