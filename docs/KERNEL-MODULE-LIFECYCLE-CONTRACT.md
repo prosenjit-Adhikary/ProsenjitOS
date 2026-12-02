@@ -1111,3 +1111,18 @@ The current #685 source baseline was re-read after the documentation CI complete
 **CI interpretation for this documentation commit:** the exact-head Security Architecture job passed, including its architecture-contract validator. The Build and Boot workflow also concluded successfully, but its path classifier correctly skipped kernel build, ISO QEMU and native BIOS QEMU steps because this commit changed only `docs/KERNEL-MODULE-LIFECYCLE-CONTRACT.md`. Therefore this run is not evidence of a fresh kernel build or boot for the registry design.
 
 **Implementation gate remains unchanged:** do not add a standalone registry file that no caller uses, and do not convert only the map API while leaving generic unmap/free bypasses. The next runtime patch must establish one shared paging/VA exclusion primitive, introduce private fixed-owner authorities plus generation-checked dynamic handles, migrate heap + stack + MMIO + privileged self-tests, and only then make legacy generic operations private/test-only. Firmware #697/#698 remains a separate older paging lineage and must be ported semantically after the common owner transaction exists.
+
+
+## Shared paging exclusion prerequisite (2026-12-02, source recheck)
+
+The #685 implementation baseline was rechecked before choosing a registry lock:
+
+- `kernel/paging.c` contains several private inline `pushfq; popq; cli` critical sections, but exposes no shared paging/VA-registry exclusion primitive.
+- `kernel/heap.c` owns private `heap_irq_save()/heap_irq_restore()`; `kernel/thread.c` owns separate `thread_irq_save()/thread_irq_restore()`. Both use local interrupt-flag save/restore, not a common lock object or shared lock API.
+- A repository code search for `irq_save_disable` and `spinlock` did not identify a reusable shared IRQ-save lock API in the current #685 source baseline. The spinlock search only surfaced scheduler/mutex prerequisite documentation; it is not evidence of a usable paging lock.
+- Consequently, the existing heap and thread guards cannot be described as one shared registry lock. A paging registry must not assume that entering either subsystem's private helper serializes all mapping owners.
+- For the current explicitly single-CPU kernel, a narrowly scoped common IRQ-save exclusion primitive may serialize registry admission and PTE/PMM commit against interrupt re-entry, provided nested save/restore preserves the caller's IF state and every relevant transaction uses it. This is only a uniprocessor exclusion mechanism; it must not be advertised as SMP-safe.
+- Before implementation, inspect the actual architecture interrupt/CPU header and boot initialization order, then place the common primitive in a dependency-neutral kernel header/source that can be used by paging, heap, and thread without circular includes. Do not duplicate another private `cli` helper and call it a shared lock.
+- If/when SMP is introduced, replace or extend this mechanism with a real cross-CPU lock and defined interrupt/preemption ordering before enabling concurrent mapping operations.
+
+Implementation gate: the common exclusion primitive, registry state transitions, owner capability validation, PTE updates, and PMM ownership commit must share one documented critical-section contract. Preflight remains advisory; commit repeats validation while holding that same exclusion. Legacy unscoped production unmap/free entry points remain a blocker until all production callers are migrated.
