@@ -509,6 +509,13 @@ int paging_init(void) {
     }
 
     __asm__ volatile ("mov %0, %%cr3" : : "r"((uint64_t)kernel_pml4) : "memory");
+    /* Reserved low pages must be absent; VGA is a separate explicit mapping. */
+    if (paging_translate(0x1000u) != 0u ||
+        paging_translate(0xB8000u) != 0xB8000u) {
+        paging_unmap_page(PROSENJIT_KERNEL_TEST_VA);
+        physical_page_free(test_page);
+        return -1;
+    }
     /* High pages become allocatable only after the RAM-only direct map is live. */
     if (physical_memory_enable_high_allocations() != 0) {
         paging_unmap_page(PROSENJIT_KERNEL_TEST_VA);
