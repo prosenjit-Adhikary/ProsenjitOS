@@ -85,9 +85,6 @@ static int heap_growth_should_fail(void)
     return 0;
 }
 
-static uint64_t heap_irq_save(void) { return irq_guard_enter(); }
-
-static void heap_irq_restore(uint64_t token) { irq_guard_leave(token); }
 
 /* One-shot deterministic allocation failure seam for kernel self-tests. */
 #define HEAP_TEST_FAIL_ARMED 0x80000000u
@@ -222,14 +219,14 @@ static int heap_validate_chain_locked(void)
  * interrupt-context allocations from observing the temporary mappings.
  */
 static int heap_grow(uint64_t required_end) {
-    uint64_t irq_flags = heap_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     uint64_t original_end = heap_end;
     uint64_t mapped_end = original_end;
     int failure = 0;
 
     if (heap_growth_poisoned || required_end < original_end ||
         required_end - PROSENJIT_HEAP_BASE > PROSENJIT_HEAP_MAX) {
-        heap_irq_restore(irq_flags);
+        irq_guard_leave(irq_token);
         return -1;
     }
 
@@ -256,7 +253,7 @@ static int heap_grow(uint64_t required_end) {
             if (paging_unmap_pages_expected_and_free(
                     0, 0, 0u, &physical, 1u) != 0) {
                 heap_growth_poisoned = 1u;
-                heap_irq_restore(irq_flags);
+                irq_guard_leave(irq_token);
                 return -2;
             }
             failure = 1;
@@ -266,7 +263,7 @@ static int heap_grow(uint64_t required_end) {
     }
 
     if (!failure) {
-        heap_irq_restore(irq_flags);
+        irq_guard_leave(irq_token);
         return 0;
     }
 
@@ -280,7 +277,7 @@ static int heap_grow(uint64_t required_end) {
             if (paging_query_physical_checked(rollback, &physical) != 0 ||
                 physical == 0u || !physical_page_is_allocated(physical)) {
                 heap_growth_poisoned = 1u;
-                heap_irq_restore(irq_flags);
+                irq_guard_leave(irq_token);
                 return -2;
             }
             virtual_pages[count] = rollback;
@@ -299,12 +296,12 @@ static int heap_grow(uint64_t required_end) {
                 virtual_pages, physical_pages, count,
                 physical_pages, count) != 0) {
             heap_growth_poisoned = 1u;
-            heap_irq_restore(irq_flags);
+            irq_guard_leave(irq_token);
             return -2;
         }
     }
 
-    heap_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return -1;
 }
 
@@ -388,9 +385,9 @@ static void *kmalloc_locked(uint64_t size) {
 /* Serialize allocator metadata and the heap frontier against interrupt reentry. */
 void *kmalloc(uint64_t size)
 {
-    uint64_t irq_flags = heap_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     void *result = kmalloc_locked(size);
-    heap_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return result;
 }
 
@@ -461,9 +458,9 @@ static void kfree_locked(void *address) {
 
 void kfree(void *address)
 {
-    uint64_t irq_flags = heap_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     kfree_locked(address);
-    heap_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
 }
 
 /*
@@ -475,7 +472,7 @@ void kfree(void *address)
  */
 int heap_is_live_allocation(const void *address, uint64_t minimum_size)
 {
-    uint64_t irq_flags = heap_irq_save();
+    uint64_t irq_token = irq_guard_enter();
     int valid = 0;
     uint64_t payload = (uint64_t)(uintptr_t)address;
     uint64_t heap_limit = PROSENJIT_HEAP_BASE + PROSENJIT_HEAP_MAX;
@@ -562,7 +559,7 @@ int heap_is_live_allocation(const void *address, uint64_t minimum_size)
 
     valid = 1;
 out:
-    heap_irq_restore(irq_flags);
+    irq_guard_leave(irq_token);
     return valid;
 }
 
