@@ -640,6 +640,22 @@ struct pros_thread *thread_dequeue(void) {
     return thread;
 }
 
+/*
+ * Cooperative context switching restores context.rsp/context.rip and can
+ * only resume kernel execution. Leave CPL3 IRET-frame threads queued for
+ * thread_schedule_interrupt(), which is the only path allowed to resume them.
+ */
+static struct pros_thread *thread_dequeue_cooperative(void) {
+    for (struct pros_thread *thread = runq_head; thread; thread = thread->next) {
+        if (thread->interrupt_frame_kind == PROS_INTERRUPT_FRAME_USER)
+            continue;
+        if (thread_remove_queued(thread) != 0)
+            return 0;
+        return thread;
+    }
+    return 0;
+}
+
 struct pros_thread *thread_current(void) {
     return current_thread;
 }
@@ -649,7 +665,7 @@ int thread_schedule(void) {
     struct pros_thread *prev = current_thread;
 
     do {
-        next = thread_dequeue();
+        next = thread_dequeue_cooperative();
         if (!next) return -1;
         if (!thread_process_runnable(next)) {
             /* A blocked kernel worker remains wakeable; invalid owners die. */
@@ -1034,8 +1050,22 @@ int thread_kernel_selftest(void) {
                     (uint64_t)(uintptr_t)thread_kernel_selftest_entry) == 0)
         return -4;
     if (thread_set_state(&probe, PROS_THREAD_READY) != 0 ||
-        !thread_process_runnable(&probe) ||
-        thread_enqueue(&probe) != 0 ||
+        !thread_process_runnable(&probe))
+        return -4;
+
+    /* CPL3 frames must remain queued for the IRET-based scheduler only. */
+    probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    if (thread_enqueue(&probe) != 0 ||
+        thread_dequeue_cooperative() != 0 ||
+        !thread_is_queued(&probe))
+        return -4;
+    probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    if (thread_dequeue_cooperative() != &probe ||
+        thread_is_queued(&probe) ||
+        thread_state(&probe) != PROS_THREAD_READY)
+        return -4;
+
+    if (thread_enqueue(&probe) != 0 ||
         !thread_is_queued(&probe) ||
         thread_remove_queued(&probe) != 0 ||
         thread_state(&probe) != PROS_THREAD_READY)
