@@ -12,8 +12,7 @@ static uint64_t process_irq_save(void) {
 }
 
 static void process_irq_restore(uint64_t flags) {
-    __asm__ volatile ("pushq %0; popq %%r11; testq $0x200, %%r11; jz 1f; sti; 1:"
-                      : : "r"(flags) : "r11", "memory", "cc");
+    __asm__ volatile ("pushq %0; popfq" : : "r"(flags) : "memory", "cc");
 }
 
 extern int paging_switch_kernel(void);
@@ -224,7 +223,7 @@ int process_spawn(struct pros_process *parent,
     if (process_pointer_registered(child) ||
         process_lookup(pid) != 0 ||
         (parent && (!process_is_active(parent) ||
-                    process_pointer_registered(parent)))) {
+                    !process_pointer_registered(parent)))) {
         process_irq_restore(irq_flags);
         return -2;
     }
