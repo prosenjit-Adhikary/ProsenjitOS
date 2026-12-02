@@ -78,6 +78,8 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
                 channel->waiters[i - 1] = channel->waiters[i];
             --channel->waiter_count;
             channel->waiters[channel->waiter_count] = 0;
+            /* Drop the reference acquired when this waiter was published. */
+            (void)object_release(&channel->object);
         }
     }
     ipc_unlock(channel, irq_flags);
@@ -147,7 +149,16 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
             return PROSENJIT_IPC_EINVAL;
         }
     }
+    /*
+     * Pin the channel before publishing the waiter. A sibling thread may
+     * close the final process handle while this receiver is blocked.
+     */
+    if (object_retain(&channel->object) != 0) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
     if (thread_block(channel) != 0) {
+        (void)object_release(&channel->object);
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
@@ -156,21 +167,48 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
     return PROSENJIT_IPC_OK;
 }
 
-int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
-                                struct pros_thread *thread) {
-    if (!ipc_channel_valid(channel) || !thread) return PROSENJIT_IPC_EINVAL;
+int ipc_channel_waiter_valid(struct pros_ipc_channel *channel,
+                              struct pros_thread *thread) {
+    if (!ipc_channel_valid(channel) || !thread ||
+        thread->wait_channel != channel)
+        return 0;
     uint64_t irq_flags = ipc_lock(channel);
-    for (uint32_t i = 0; i < channel->waiter_count; ++i) {
-        if (channel->waiters[i] != thread) continue;
-        for (uint32_t j = i + 1; j < channel->waiter_count; ++j)
-            channel->waiters[j - 1] = channel->waiters[j];
-        --channel->waiter_count;
-        channel->waiters[channel->waiter_count] = 0;
-        ipc_unlock(channel, irq_flags);
-        return PROSENJIT_IPC_OK;
-    }
+    uint32_t matches = 0;
+    for (uint32_t i = 0; i < channel->waiter_count; ++i)
+        if (channel->waiters[i] == thread)
+            ++matches;
+    int valid = matches == 1u;
     ipc_unlock(channel, irq_flags);
-    return PROSENJIT_IPC_EEMPTY;
+    return valid;
+}
+
+int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
+                              struct pros_thread *thread) {
+    if (!ipc_channel_valid(channel) || !thread)
+        return PROSENJIT_IPC_EINVAL;
+    uint64_t irq_flags = ipc_lock(channel);
+    uint32_t match = PROSENJIT_IPC_CAPACITY;
+    uint32_t matches = 0;
+    for (uint32_t i = 0; i < channel->waiter_count; ++i) {
+        if (channel->waiters[i] == thread) {
+            match = i;
+            ++matches;
+        }
+    }
+    if (matches != 1u || thread->wait_channel != channel ||
+        channel->object.refcount == 0) {
+        ipc_unlock(channel, irq_flags);
+        return matches == 0u ? PROSENJIT_IPC_EEMPTY : PROSENJIT_IPC_EINVAL;
+    }
+    for (uint32_t i = match + 1u; i < channel->waiter_count; ++i)
+        channel->waiters[i - 1u] = channel->waiters[i];
+    --channel->waiter_count;
+    channel->waiters[channel->waiter_count] = 0;
+    thread->wait_channel = 0;
+    /* The queue entry and backlink are gone before releasing its channel pin. */
+    int release_rc = object_release(&channel->object);
+    ipc_unlock(channel, irq_flags);
+    return release_rc == 0 ? PROSENJIT_IPC_OK : PROSENJIT_IPC_EINVAL;
 }
 
 int ipc_channel_wake_one(struct pros_ipc_channel *channel) {
@@ -192,6 +230,8 @@ int ipc_channel_wake_one(struct pros_ipc_channel *channel) {
             channel->waiters[i - 1] = channel->waiters[i];
         --channel->waiter_count;
         channel->waiters[channel->waiter_count] = 0;
+        /* thread_wake() cleared the backlink; release the matching pin. */
+        (void)object_release(&channel->object);
     }
     ipc_unlock(channel, irq_flags);
     return rc == 0 ? PROSENJIT_IPC_OK : PROSENJIT_IPC_EINVAL;
