@@ -391,7 +391,34 @@ int process_selftest(void)
 {
     struct pros_process parent;
     struct pros_process child;
+    struct pros_handle_table close_probe;
+    struct pros_object close_object;
     int32_t exit_code = 0;
+
+    /*
+     * A refcount underrun must be rejected before close-all consumes even
+     * the first handle. Restore the synthetic count and prove retry succeeds.
+     */
+    handle_table_init(&close_probe);
+    object_init(&close_object, PROS_OBJECT_FILE);
+    uint64_t close_a = handle_alloc(&close_probe, &close_object,
+                                    PROSENJIT_CAP_DUPLICATE);
+    uint64_t close_b = handle_alloc(&close_probe, &close_object,
+                                    PROSENJIT_CAP_DUPLICATE);
+    if (close_a == PROSENJIT_HANDLE_INVALID ||
+        close_b == PROSENJIT_HANDLE_INVALID)
+        return -40;
+    close_object.refcount = 1u;
+    if (handle_table_close_all(&close_probe) == 0 ||
+        close_probe.entries[close_a & 0xFFULL].object != &close_object ||
+        close_probe.entries[close_b & 0xFFULL].object != &close_object)
+        return -41;
+    close_object.refcount = 3u;
+    if (handle_table_close_all(&close_probe) != 0 ||
+        close_object.refcount != 1u ||
+        close_probe.entries[close_a & 0xFFULL].object != 0 ||
+        close_probe.entries[close_b & 0xFFULL].object != 0)
+        return -42;
 
     if (process_manager_init() != 0)
         return -1;
