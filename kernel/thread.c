@@ -398,7 +398,11 @@ int thread_build_initial_user_frame(struct pros_thread *thread,
     if (!process || thread->owner_kind != PROS_THREAD_OWNER_PROCESS ||
         (thread->state != PROS_THREAD_NEW &&
          !(thread->state == PROS_THREAD_RUNNING &&
-           current_thread == thread)) ||
+           current_thread == thread &&
+           process_current() == process &&
+           cpu_get_kernel_stack() ==
+               (uint64_t)(uintptr_t)thread->kernel_stack_base +
+                   thread->kernel_stack_size)) ||
         thread->wait_channel || thread->blocked_syscall ||
         thread_is_queued(thread) || !thread_kernel_stack_valid(thread) ||
         process->quarantined ||
@@ -413,9 +417,13 @@ int thread_build_initial_user_frame(struct pros_thread *thread,
         (!thread->interrupt_frame &&
          thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE) ||
         (user_stack_top & 0xFULL) != 0u ||
+        user_stack_top < sizeof(uint64_t) ||
         address_space_validate_user_entry(&process->address_space, entry) != 0 ||
         address_space_validate_user_stack(&process->address_space,
-                                          user_stack_top) != 0)
+                                          user_stack_top) != 0 ||
+        address_space_validate_user_range(&process->address_space,
+                                          user_stack_top - sizeof(uint64_t),
+                                          sizeof(uint64_t), 1) != 0)
         goto out;
 
     struct pros_interrupt_frame frame = {0};
