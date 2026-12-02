@@ -371,7 +371,7 @@ ipc_receive_retry: ;
             int rc = ipc_channel_receive_reserve(
                 (struct pros_ipc_channel *)entry->object, message,
                 (uint32_t)capacity, &received, &receive_token);
-            if (rc == PROSENJIT_IPC_EEMPTY) {
+            if (rc == PROSENJIT_IPC_EEMPTY || rc == PROSENJIT_IPC_EBUSY) {
                 /*
                  * Do not block if there is no runnable successor. Until the
                  * kernel has a dedicated idle thread, returning an error is
