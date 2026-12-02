@@ -233,8 +233,9 @@ static void cpl3_ipc_sender_thread_entry(void) {
     serial_hex64(receiver->interrupt_frame ? receiver->interrupt_frame->user_ss : UINT64_MAX);
     serial_write("\n");
     if (thread_state(receiver) != PROS_THREAD_READY ||
-        receiver->wait_channel != 0 ||
-        receiver->blocked_syscall != PROSENJIT_SYS_IPC_RECEIVE ||
+        receiver->wait_channel != cpl3_ipc_test_channel ||
+        receiver->blocked_syscall != 0 ||
+        cpl3_ipc_test_channel->waiter_count != 1u ||
         receiver->interrupt_frame != &receiver->user_interrupt_frame_storage ||
         receiver->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
         receiver->interrupt_frame->rax != PROSENJIT_SYS_IPC_RECEIVE ||
@@ -704,6 +705,19 @@ void exception_dispatch(uint64_t *frame) {
 }
 
 void user_mode_test_complete(void) {
+    /*
+     * The receiver must detach its retained waiter link only after the
+     * resumed IPC_RECEIVE retry consumes the message and commits the copy.
+     */
+    if (!cpl3_ipc_test_channel || !cpl3_ipc_test_receiver ||
+        cpl3_ipc_test_channel->waiter_count != 0u ||
+        cpl3_ipc_test_receiver->wait_channel != 0 ||
+        cpl3_ipc_test_receiver->blocked_syscall != 0 ||
+        cpl3_ipc_test_channel->object.refcount != 2u) {
+        serial_write("ProsenjitOS: ERROR CPL3 IPC waiter/pin not released after receive retry\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: CPL3 blocked IPC waiter detached after receive retry passed\n");
     serial_write("ProsenjitOS: CPL3 user-mode and IPC syscall test passed\n");
     vga_write("ProsenjitOS: CPL3 user mode online", 0x0F);
     for (;;) __asm__ volatile ("cli; hlt");
