@@ -339,3 +339,49 @@ done
 grep -Fq 'mov [rdi + 88], rsp' "$CONTEXT_ASM" && grep -Fq 'mov rsp, [rsi + 88]' "$CONTEXT_ASM" || { echo "context switch RSP offset does not match C layout" >&2; exit 1; }
 if grep -Fq 'mov [rdi + 80], rsp' "$CONTEXT_ASM" || grep -Fq 'mov rsp, [rsi + 80]' "$CONTEXT_ASM"; then echo "stale context-switch offset 80 remains" >&2; exit 1; fi
 echo "ProsenjitOS: first-run stack and cooperative context ABI invariants passed"
+
+# The initial CPL3 IRET frame is constructed in C, validated against the
+# process address space, kept in stable per-thread storage, then consumed
+# by the assembly entry stub in the exact 20-qword ABI order.
+for invariant in \
+    'int thread_build_initial_user_frame(' \
+    'address_space_validate_user_entry(&process->address_space, entry)' \
+    'address_space_validate_user_stack(&process->address_space,' \
+    'frame.rdi = initial_arg0' \
+    'frame.rip = entry' \
+    'frame.cs = 0x1Bu' \
+    'frame.rflags = 0x202u' \
+    'frame.user_rsp = user_stack_top' \
+    'frame.user_ss = 0x23u' \
+    'thread->interrupt_frame = &thread->user_interrupt_frame_storage' \
+    'thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER'; do
+    grep -Fq "$invariant" "$THREAD_C" || {
+        echo "missing initial CPL3 frame-constructor invariant: $invariant" >&2
+        exit 1
+    }
+done
+grep -Fq 'thread_build_initial_user_frame(&init_thread' "$KERNEL_C" || {
+    echo "runtime kernel path does not invoke the initial CPL3 frame constructor" >&2
+    exit 1
+}
+grep -Fq 'enter_user_mode_frame(&init_thread.user_interrupt_frame_storage)' "$KERNEL_C" || {
+    echo "runtime CPL3 entry does not consume the constructed stable frame" >&2
+    exit 1
+}
+user_entry_block="$(sed -n '/^enter_user_mode_frame:/,/^enter_user_mode:/p' "$ENTRY_ASM")"
+[[ -n "$user_entry_block" ]] || {
+    echo "CPL3 constructed-frame entry stub is missing" >&2
+    exit 1
+}
+for pop in rax rbx rcx rdx rsi rdi rbp r8 r9 r10 r11 r12 r13 r14 r15; do
+    grep -Eq "^[[:space:]]*pop $pop([[:space:]]|$)" <<<"$user_entry_block" || {
+        echo "constructed-frame IRET stub does not restore $pop" >&2
+        exit 1
+    }
+done
+grep -Fq 'mov rsp, rdi' <<<"$user_entry_block" &&
+grep -Fq 'iretq' <<<"$user_entry_block" || {
+    echo "constructed-frame entry must load the frame stack and return with IRETQ" >&2
+    exit 1
+}
+echo "ProsenjitOS: initial CPL3 IRET frame constructor/entry invariants passed"
