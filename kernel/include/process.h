@@ -5,6 +5,8 @@
 #include "object.h"
 #include "address_space.h"
 
+struct pros_thread; /* forward declaration for process spawn interfaces */
+
 enum pros_process_state {
     PROS_PROCESS_NEW = 0,
     PROS_PROCESS_READY = 1,
