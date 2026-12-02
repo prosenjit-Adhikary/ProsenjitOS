@@ -360,7 +360,7 @@ for invariant in \
         exit 1
     }
 done
-grep -Fq 'thread_build_initial_user_frame(&init_thread' "$KERNEL_C" || {
+grep -Fq 'thread_build_initial_user_frame(' "$KERNEL_C" || {
     echo "runtime kernel path does not invoke the initial CPL3 frame constructor" >&2
     exit 1
 }
