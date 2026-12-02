@@ -924,3 +924,87 @@ owner-scoped callers together.
 
 This call-site audit is source inspection only. No runtime code was changed,
 no build or boot was run, and no PR was merged by this update.
+
+
+
+## Owner-capability migration matrix (2026-12-02)
+
+The #685 call-site inspection now identifies the concrete first migration
+surface. The following is the required API ownership map; it is not yet a
+source-code API or implementation.
+
+| Caller / operation | Required authority | Migration rule |
+|---|---|---|
+| `heap_grow()` page map | Fixed heap-window authority | Replace unrestricted map with heap-scoped map; validate VA lies in the live heap interval. |
+| Heap map-failure PMM-only free | Heap transaction authority, zero mapped VAs | Keep the empty-VA case explicit; it authorizes freeing only the exact allocated PMM page set, not arbitrary unmap. |
+| Heap partial-growth rollback and poison cleanup | Heap-window authority | Same authority must cover every VA->PA leaf and every allocated page in one atomic batch. |
+| `thread_kernel_stack_allocate()` map and rollback | Thread-stack arena authority plus allocated slot interval | Validate only the four usable pages; preserve both guard pages as reserved/unmapped. |
+| `thread_kernel_stack_release()` and preflight | Thread-stack arena authority plus exact slot/generation | Preflight and commit must use the same slot identity and revalidate generation. |
+| PCI BAR map, enable-failure rollback, normal unmap | Internal MMIO extent authority | Keep the handle inside paging's MMIO extent record; do not expose a raw VA/length pair as proof. |
+| Firmware ACPI map, rollback and unmap | Firmware-RAM extent authority | Port #697/#698 semantics onto the common registry; preserve exact extent reuse and RO/NX/WB policy. |
+| Future module image sections | Module reservation handle | Map/unmap section pages only through the loader-owned reservation; release only after lifecycle drain. |
+| Paging/thread self-tests and corruption fixtures | Privileged test-only authority | Keep explicit, build/test-gated APIs; never hand this authority to heap, PCI, firmware, or module production callers. |
+
+### API shape decision
+
+Do not solve this by adding a public `owner` enum parameter to the existing
+generic functions. An enum is forgeable by every caller and would turn the
+ownership check into a caller assertion. Also do not treat an opaque pointer
+or a caller-supplied numeric token as sufficient by itself if ordinary code
+can manufacture or retrieve another subsystem's token.
+
+For fixed kernel subsystems, prefer narrow owner-specific entry points
+(e.g. heap page map/transaction, stack-slot map/transaction, and MMIO extent
+map/release) whose private authority is held by the owning subsystem or
+paging registry. For dynamically allocated module and firmware extents, use
+an opaque handle issued by the registry, bound to owner class, exact interval,
+generation, and state; only the creator/owner retains it. Do not export
+registry internals or an API that lets arbitrary callers request another
+owner's class.
+
+The old unrestricted production interfaces
+`paging_map_page()`, `paging_unmap_page()`, and ownerless expected-PA
+unmap/free helpers must become private implementation details or
+test/boot-only functions. Keep the following transaction properties:
+
+1. Validate the complete set of VA ranges, expected leaf PAs, PMM ownership,
+   and handle generation before the first PTE mutation.
+2. A mapped-page unmap and PMM free batch is all-or-nothing. A zero-mapped
+   PMM-only free is a separate explicit operation with no VA authority.
+3. Preflight is advisory only; commit repeats the complete validation under
+   the same exclusion discipline and checks the same generation.
+4. Failed multi-page map must roll back only mappings admitted under the
+   same in-progress authority; it must never call a generic unmap escape hatch.
+5. Reservation release is separate from PTE removal. Heap and stack fixed
+   windows remain reserved for their lifetime; MMIO retains its monotonic
+   no-reuse rule unless the chosen extent policy explicitly supports safe
+   release; module/firmware extents may be reused only after valid owner
+   release.
+6. Test-only alias/corruption operations are not a fallback for production
+   callers and must not be compiled into an unrestricted production API.
+
+### Important test migration exception
+
+The current thread tests deliberately unmap/remap a live stack page, create
+a cross-stack alias, and temporarily map a descriptor probe in the stack
+arena. These are intentional corruption fixtures, not normal stack lifetime
+operations. They cannot be silently granted the ordinary stack authority.
+They must use a privileged test-only capability that can target a specifically
+declared fixture interval and must restore/quarantine the fixture on every
+failure path. The paging self-test has similar alias and rollback fixtures.
+This test capability must be unavailable to module, heap, PCI and firmware
+code.
+
+### Implementation sequencing gate
+
+Do not change the public paging signatures piecemeal. First add the registry
+and private capability model behind the existing implementation, migrate the
+heap, stack, MMIO, and test callers in one reviewed change set, then remove or
+restrict legacy entry points. Firmware mapping must be ported only after this
+shared contract is in place. Module VA allocation remains later in the chain:
+the allocator must not be used until the owner-scoped map/unmap transaction,
+reservation release, and lifecycle unload barriers are implemented and tested.
+
+This matrix is derived from the live #685 source callsites. It is an API
+migration plan only; no runtime code, build scripts, or test behavior changed
+in this commit.
