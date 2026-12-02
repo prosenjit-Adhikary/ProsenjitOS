@@ -2,6 +2,7 @@
 #define PROSENJIT_PCI_H
 
 #include <stdint.h>
+#include "paging.h"
 
 #define PROS_PCI_OK 0
 #define PROS_PCI_EINVAL -1
@@ -56,8 +57,7 @@ struct pros_pci_interrupt_caps {
 
 struct pros_pci_mmio_bar {
     uint64_t physical_address;
-    uint64_t virtual_address;
-    uint64_t size;
+    struct paging_mmio_handle mapping;
 };
 
 int pci_config_read32(uint8_t bus, uint8_t slot, uint8_t function,
