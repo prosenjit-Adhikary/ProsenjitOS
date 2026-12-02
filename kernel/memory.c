@@ -7,7 +7,6 @@
 
 #define MAX_PAGES (PROSENJIT_PHYS_LIMIT / PROSENJIT_PAGE_SIZE)
 #define BOOTSTRAP_PHYS_LIMIT (1ULL << 30)
-#define BOOTSTRAP_MAX_PAGES (BOOTSTRAP_PHYS_LIMIT / PROSENJIT_PAGE_SIZE)
 #define BITMAP_WORDS ((MAX_PAGES + 63ULL) / 64ULL)
 
 struct multiboot_tag {
@@ -42,8 +41,6 @@ static uint64_t free_pages;
 static uint64_t failed_allocations;
 /* High pages are tracked at boot but stay unavailable until the RAM direct map is live. */
 static uint64_t allocation_limit = BOOTSTRAP_PHYS_LIMIT;
-    allocation_hint_page = 0u;
-    allocation_hint_page = 0u;
 static uint64_t allocation_hint_page;
 
 static inline void bitmap_set(uint64_t page) {
@@ -143,6 +140,7 @@ int physical_memory_init(uint64_t multiboot_info_address) {
     free_pages = 0;
     failed_allocations = 0;
     allocation_limit = BOOTSTRAP_PHYS_LIMIT;
+    allocation_hint_page = 0u;
 
     if (multiboot_info_address == 0) return -1;
 
@@ -248,6 +246,7 @@ int physical_memory_init_from_boot_v1(const struct pros_boot_v1_view *view,
     free_pages = 0u;
     failed_allocations = 0u;
     allocation_limit = BOOTSTRAP_PHYS_LIMIT;
+    allocation_hint_page = 0u;
 
     /* Only explicitly usable records enter the allocator. Every other type,
      * unknown type, and every gap remains unavailable by construction. */
@@ -274,6 +273,15 @@ int physical_memory_init_from_boot_v1(const struct pros_boot_v1_view *view,
     for (uint64_t word = 0u; word < BITMAP_WORDS; ++word)
         total_pages += bitmap_popcount64(managed_bitmap[word]);
     return free_pages != 0u ? 0 : -5;
+}
+
+/* Call only after paging has installed and verified the complete RAM direct map. */
+int physical_memory_enable_high_allocations(void) {
+    if (allocation_limit != BOOTSTRAP_PHYS_LIMIT)
+        return -1;
+    allocation_limit = PROSENJIT_PHYS_LIMIT;
+    allocation_hint_page = 0u;
+    return 0;
 }
 
 uint64_t physical_page_alloc(void) {
@@ -377,6 +385,7 @@ int physical_page_free_contiguous(uint64_t physical_address,
         uint64_t page = first + i;
         user_bitmap[page >> 6] &= ~(1ULL << (page & 63ULL));
         bitmap_set(page);
+        if (page < allocation_hint_page) allocation_hint_page = page;
     }
     free_pages += page_count;
     return 0;
