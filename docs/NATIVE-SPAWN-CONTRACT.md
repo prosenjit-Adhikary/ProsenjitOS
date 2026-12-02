@@ -116,7 +116,7 @@ This contract does not implement a Windows PE/.exe runtime, MSI installation, dy
 
 ## PR #719 source-audit checkpoint — 2026-12-02
 
-- Exact feature head at this checkpoint: `0d561f514acfa661cb0a70f04acf9e1702ff17fb` (subsequent source-audit fixes may advance it).
+- Exact feature revision: use the live head SHA of PR #719; this document is updated with each source-audit checkpoint and must not be treated as a substitute for exact-head CI.
 - Source-level assertions passed for the `process_spawn()` declaration/definition, NEW-state CPL3 constructor admission, stable frame installation before thread-registry insertion, selector/RFLAGS values (including CPL3 IF enablement), W^X executable-entry and writable/aligned-stack validation, queue-before-final-registry-publication ordering, fail-closed unpublished-process quarantine, and boot regression source for duplicate TID, invalid ELF/RSP, registered-thread rollback isolation, argv/envp contents.
 - These assertions are source inspection only. No compiler, Build/Boot workflow, QEMU, or Security Architecture PASS is claimed. Current-head exact validation remains mandatory.
 - Remaining implementation/acceptance gates: aggregate rollback preflight and corruption-injection matrix, a scheduler-driven first execution of a child created by `process_spawn()`, VFS-backed executable admission and handle inheritance, public spawn/exec ABI design, and SMP synchronization.
@@ -139,3 +139,10 @@ This contract does not implement a Windows PE/.exe runtime, MSI installation, dy
 ## Invalid initial-RSP regression correction — 2026-12-02
 
 - The invalid-RSP boot test now first loads a valid ELF image into the unpublished process and then passes an out-of-range initial RSP to `thread_init_user()`. This isolates the stack-boundary rejection from the independent executable-entry validation.
+
+
+## Current source-audit result — 2026-12-02
+
+- Rechecked the GitHub feature branch: exactly one `process_spawn()` and one `process_spawn_abort()` definition, one `thread_init_user()` definition, queue admission precedes final process registration, the user frame is copied into stable thread storage before registry insertion, and rollback enumerates all child-owned thread records.
+- Rechecked boot regression source for exact RFLAGS `0x202`, invalid ELF, valid-ELF/out-of-range-RSP rejection, duplicate TID, NULL-thread-pointer rollback, and foreign-thread-object isolation.
+- These are source-structure assertions only. The exact PR #719 head still has no Actions check runs or workflow runs; do not mark implementation runtime-verified until Build/Boot, QEMU and Security Architecture checks complete.
