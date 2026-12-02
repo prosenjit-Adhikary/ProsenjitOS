@@ -61,7 +61,7 @@ static int thread_kernel_stack_allocate(struct pros_thread *thread) {
     for (uint32_t i = 0; i < PROS_THREAD_STACK_PAGE_COUNT; ++i) {
         pages[i] = physical_page_alloc();
         if (!pages[i]) goto rollback;
-        if (paging_map_page(stack_base + (uint64_t)i * PROSENJIT_PAGE_SIZE,
+        if (paging_map_stack_page(stack_base + (uint64_t)i * PROSENJIT_PAGE_SIZE,
                             pages[i],
                             PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0)
             goto rollback;
@@ -92,9 +92,13 @@ rollback: {
      * quarantine reservation. Never recycle a VA whose cleanup is uncertain.
      */
     if (allocated_count != 0u &&
-        paging_unmap_pages_expected_and_free(
-            rollback_vas, rollback_pas, mapped,
-            allocated_pages, allocated_count) != 0) {
+        (mapped != 0u ?
+         paging_stack_unmap_pages_expected_and_free(
+             rollback_vas, rollback_pas, mapped,
+             allocated_pages, allocated_count) :
+         paging_stack_free_unmapped_pages(slot_base,
+                                          allocated_pages,
+                                          allocated_count)) != 0) {
         thread_stack_quarantined_slots[slot >> 6] |= 1ULL << (slot & 63u);
         return -1;
     }
@@ -538,14 +542,14 @@ int thread_registry_integrity_selftest(void) {
         if (!table_page)
             goto out;
 
-        if (paging_unmap_pages_expected(&stack_va, &original_page, 1u) != 0) {
+        if (paging_stack_unmap_pages_expected(&stack_va, &original_page, 1u) != 0) {
             (void)physical_page_free_table(table_page);
             goto out;
         }
-        if (paging_map_page(stack_va, table_page,
+        if (paging_map_stack_page(stack_va, table_page,
                             PROSENJIT_PAGE_WRITABLE |
                             PROSENJIT_PAGE_NX) != 0) {
-            (void)paging_map_page(stack_va, original_page,
+            (void)paging_map_stack_page(stack_va, original_page,
                                   PROSENJIT_PAGE_WRITABLE |
                                   PROSENJIT_PAGE_NX);
             (void)physical_page_free_table(table_page);
@@ -556,8 +560,8 @@ int thread_registry_integrity_selftest(void) {
         int rejected = thread_registry_validate() != 0;
         target->kernel_stack_pages[0] = original_page;
 
-        int unmap_rc = paging_unmap_pages_expected(&stack_va, &table_page, 1u);
-        int remap_rc = paging_map_page(stack_va, original_page,
+        int unmap_rc = paging_stack_unmap_pages_expected(&stack_va, &table_page, 1u);
+        int remap_rc = paging_map_stack_page(stack_va, original_page,
                                        PROSENJIT_PAGE_WRITABLE |
                                        PROSENJIT_PAGE_NX);
         int free_rc = physical_page_free_table(table_page);
@@ -657,7 +661,7 @@ static int thread_kernel_stack_release(struct pros_thread *thread) {
      * clearing any PTE. Interrupt exclusion keeps the subsequent allocator
      * batch-free preflight/commit stable on the supported single-CPU model.
      */
-    if (paging_unmap_pages_expected_and_free(
+    if (paging_stack_unmap_pages_expected_and_free(
             virtual_pages, thread->kernel_stack_pages,
             PROS_THREAD_STACK_PAGE_COUNT,
             thread->kernel_stack_pages,
@@ -1241,7 +1245,7 @@ int thread_spawn_rollback_preflight(struct pros_thread *thread, int queued) {
     for (uint32_t page = 0u; page < PROS_THREAD_STACK_PAGE_COUNT; ++page)
         stack_virtual_pages[page] =
             base + (uint64_t)page * PROSENJIT_PAGE_SIZE;
-    if (paging_unmap_pages_expected_and_free_preflight(
+    if (paging_stack_unmap_pages_expected_and_free_preflight(
             stack_virtual_pages, thread->kernel_stack_pages,
             PROS_THREAD_STACK_PAGE_COUNT, thread->kernel_stack_pages,
             PROS_THREAD_STACK_PAGE_COUNT) != 0)
@@ -1870,7 +1874,7 @@ static int thread_process_reapable_with_context(
      * complete PMM free set before process_wait() destroys any other resource.
      */
     if (page_count != 0u &&
-        paging_unmap_pages_expected_and_free_preflight(
+        paging_stack_unmap_pages_expected_and_free_preflight(
             process_reap_virtual_pages, process_reap_physical_pages,
             page_count, process_reap_physical_pages, page_count) != 0)
         goto out;
@@ -2117,7 +2121,7 @@ int thread_reap_process(struct pros_process *process) {
         return 0;
     }
 
-    if (paging_unmap_pages_expected_and_free(
+    if (paging_stack_unmap_pages_expected_and_free(
             process_reap_virtual_pages, process_reap_physical_pages,
             page_count, process_reap_physical_pages, page_count) != 0) {
         irq_guard_leave(irq_token);
@@ -2978,8 +2982,8 @@ static int thread_descriptor_permission_selftest(void) {
         goto out;
     physical = physical_page_alloc();
     if (!physical ||
-        paging_map_page(va, physical,
-                        PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0)
+        paging_test_map_page(va, physical,
+                             PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0)
         goto out;
     mapped = 1u;
 
@@ -3031,7 +3035,8 @@ out:
     }
 
     if (mapped && !initialized && modified_level == 4u) {
-        paging_unmap_page(va);
+        if (paging_test_unmap_page(va, physical) != 0)
+            result = -1;
         if (paging_translate(va) == 0u) {
             physical_page_free(physical);
             physical = 0u;
@@ -3367,17 +3372,17 @@ int thread_kernel_selftest(void) {
     uint64_t shared_page = probe.kernel_stack_pages[0];
     uint64_t alias_vas[1] = {alias_va};
     uint64_t alias_pas[1] = {original_alias_page};
-    if (paging_unmap_pages_expected(alias_vas, alias_pas, 1u) != 0) {
+    if (paging_stack_unmap_pages_expected_and_free(
+            alias_vas, alias_pas, 1u, alias_pas, 1u) != 0) {
         alias_probe.state = PROS_THREAD_DEAD;
         (void)thread_reap_kernel(&alias_probe);
         return -16;
     }
-    physical_page_free(original_alias_page);
-    if (paging_map_page(alias_va, shared_page,
+    if (paging_map_stack_page(alias_va, shared_page,
                         PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
         uint64_t replacement = physical_page_alloc();
         if (replacement &&
-            paging_map_page(alias_va, replacement,
+            paging_map_stack_page(alias_va, replacement,
                             PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) == 0)
             alias_probe.kernel_stack_pages[alias_page_index] = replacement;
         else
@@ -3398,10 +3403,12 @@ int thread_kernel_selftest(void) {
         alias_probe.kernel_stack_pages[alias_page_index] != shared_page ||
         physical_memory_free_pages() != alias_free_before) {
         /* Restore a valid, independently-owned page before reporting failure. */
-        paging_unmap_page(alias_va);
+        uint64_t shared_expected[1] = {shared_page};
+        if (paging_stack_unmap_pages_expected(alias_vas, shared_expected, 1u) != 0)
+            return -18;
         uint64_t replacement = physical_page_alloc();
         if (!replacement ||
-            paging_map_page(alias_va, replacement,
+            paging_map_stack_page(alias_va, replacement,
                             PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0)
             return -18;
         alias_probe.kernel_stack_pages[alias_page_index] = replacement;
@@ -3409,10 +3416,12 @@ int thread_kernel_selftest(void) {
         (void)thread_reap_kernel(&alias_probe);
         return -18;
     }
-    paging_unmap_page(alias_va);
+    uint64_t shared_expected_final[1] = {shared_page};
+    if (paging_stack_unmap_pages_expected(alias_vas, shared_expected_final, 1u) != 0)
+        return -19;
     uint64_t restored_page = physical_page_alloc();
     if (!restored_page ||
-        paging_map_page(alias_va, restored_page,
+        paging_map_stack_page(alias_va, restored_page,
                         PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0)
         return -19;
     alias_probe.kernel_stack_pages[alias_page_index] = restored_page;
