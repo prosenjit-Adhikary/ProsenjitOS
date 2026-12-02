@@ -209,7 +209,8 @@ static void cpl3_ipc_sender_thread_entry(void) {
 
     /* The sender runs only after the CPL3 receiver blocks in INT 0x80. */
     if (thread_state(receiver) != PROS_THREAD_READY ||
-        receiver->wait_channel != 0 || receiver->blocked_syscall != 0 ||
+        receiver->wait_channel != 0 ||
+        receiver->blocked_syscall != PROSENJIT_SYS_IPC_RECEIVE ||
         receiver->interrupt_frame != &receiver->user_interrupt_frame_storage ||
         receiver->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
         receiver->interrupt_frame->rax != PROSENJIT_SYS_IPC_RECEIVE ||
