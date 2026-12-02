@@ -1024,6 +1024,30 @@ int thread_kernel_selftest(void) {
     if (thread_process_reapable(&reap_probe))
         return -7;
     probe.kernel_stack_slot = saved_stack_slot;
+
+    /*
+     * A cleared base with a stale allocator slot is still partial ownership,
+     * not an already-released stack. Reap preflight must reject it.
+     */
+    {
+        void *saved_base = probe.kernel_stack_base;
+        uint64_t saved_size = probe.kernel_stack_size;
+        uint64_t saved_pages[PROS_THREAD_STACK_PAGE_COUNT];
+        for (uint32_t i = 0; i < PROS_THREAD_STACK_PAGE_COUNT; ++i) {
+            saved_pages[i] = probe.kernel_stack_pages[i];
+            probe.kernel_stack_pages[i] = 0u;
+        }
+        probe.kernel_stack_base = 0;
+        probe.kernel_stack_size = 0u;
+        probe.kernel_stack_slot = 0u;
+        if (thread_process_reapable(&reap_probe))
+            return -7;
+        probe.kernel_stack_base = saved_base;
+        probe.kernel_stack_size = saved_size;
+        probe.kernel_stack_slot = saved_stack_slot;
+        for (uint32_t i = 0; i < PROS_THREAD_STACK_PAGE_COUNT; ++i)
+            probe.kernel_stack_pages[i] = saved_pages[i];
+    }
     probe.process = 0;
 
     if (cpu_get_kernel_stack() ==
