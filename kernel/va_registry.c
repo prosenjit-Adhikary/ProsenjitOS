@@ -202,7 +202,9 @@ int va_registry_selftest(void)
         !va_range_inside(VA_MMIO_START, VA_PAGE_SIZE,
                          VA_MMIO_START, VA_MMIO_END) ||
         !va_range_inside(VA_MODULE_START, VA_PAGE_SIZE,
-                         VA_MODULE_START, VA_MODULE_END))
+                         VA_MODULE_START, VA_MODULE_END) ||
+        !va_range_inside(VA_FIRMWARE_START, VA_PAGE_SIZE,
+                         VA_FIRMWARE_START, VA_FIRMWARE_END))
         return -1;
 
     if (va_range_inside(VA_HEAP_START - VA_PAGE_SIZE, VA_PAGE_SIZE,
@@ -211,6 +213,10 @@ int va_registry_selftest(void)
                         VA_HEAP_START, VA_HEAP_END) ||
         va_range_inside(VA_MODULE_END, VA_PAGE_SIZE,
                         VA_MODULE_START, VA_MODULE_END) ||
+        va_range_inside(VA_FIRMWARE_START - VA_PAGE_SIZE, VA_PAGE_SIZE,
+                        VA_FIRMWARE_START, VA_FIRMWARE_END) ||
+        va_range_inside(VA_FIRMWARE_END, VA_PAGE_SIZE,
+                        VA_FIRMWARE_START, VA_FIRMWARE_END) ||
         va_range_inside(UINT64_MAX - VA_PAGE_SIZE + 1u, VA_PAGE_SIZE * 2u,
                         VA_MODULE_START, VA_MODULE_END))
         return -1;
