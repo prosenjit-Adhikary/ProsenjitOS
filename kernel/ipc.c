@@ -901,17 +901,20 @@ int ipc_channel_integrity_selftest(void) {
     uint32_t staged_length = 0u;
     uint64_t token = 0u;
     if (ipc_channel_send(&channel, payload, sizeof(payload)) !=
-            PROSENJIT_IPC_OK ||
-        ipc_channel_receive_reserve(&channel, staged, sizeof(staged),
+            PROSENJIT_IPC_OK)
+        return -130;
+    if (ipc_channel_receive_reserve(&channel, staged, sizeof(staged),
                                     &staged_length, &token) !=
-            PROSENJIT_IPC_OK ||
-        token == 0u || staged_length != sizeof(payload) ||
+            PROSENJIT_IPC_OK)
+        return -131;
+    if (token == 0u || staged_length != sizeof(payload) ||
         staged[0] != payload[0] || staged[1] != payload[1] ||
         staged[2] != payload[2] || channel.count != 1u ||
-        channel.object.refcount != 2u ||
-        ipc_channel_receive(&channel, staged, sizeof(staged),
+        channel.object.refcount != 2u)
+        return -132;
+    if (ipc_channel_receive(&channel, staged, sizeof(staged),
                             &staged_length) != PROSENJIT_IPC_EBUSY)
-        return -13;
+        return -133;
     if (ipc_channel_receive_cancel(&channel, token) != PROSENJIT_IPC_OK ||
         channel.object.refcount != 1u ||
         ipc_channel_receive_commit(&channel, token) != PROSENJIT_IPC_EINVAL ||
