@@ -124,7 +124,9 @@ static int va_range_is_unmapped(uint64_t start, uint64_t end)
 
 int va_registry_init(const uint64_t *kernel_pml4)
 {
-    if (va_registry_initialized || !va_regions_valid() ||
+    if (va_registry_initialized || !va_regions_valid() || !kernel_pml4 ||
+        ((uint64_t)(uintptr_t)kernel_pml4 & (VA_PAGE_SIZE - 1u)) != 0u ||
+        !physical_page_is_page_table((uint64_t)(uintptr_t)kernel_pml4) ||
         va_root_admission(kernel_pml4) != 0)
         return -1;
 
