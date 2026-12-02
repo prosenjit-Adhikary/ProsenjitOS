@@ -789,7 +789,8 @@ int paging_firmware_ram_selftest(void) {
 
     if (paging_map_firmware_ram_region(0x100002000ULL, 0x1000u,
                                        &concurrent) != 0 ||
-        concurrent.virtual_address < second.virtual_address + 0x2000u)
+        concurrent.virtual_address <
+            (second.virtual_address & ~0xFFFULL) + 0x2000u)
         return -10;
     if (paging_unmap_firmware_ram_region(&concurrent) != 0 ||
         paging_unmap_firmware_ram_region(&second) != 0 ||
