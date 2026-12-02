@@ -1569,6 +1569,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     scheduler_init_frame.user_ss = 0x23;
+    scheduler_init_frame.rip = 0x0000800000000000ULL;
+    if (thread_wake(&init_thread) == 0 ||
+        thread_state(&init_thread) != PROS_THREAD_BLOCKED) {
+        serial_write("ProsenjitOS: ERROR non-canonical user RIP wakeup was accepted\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    scheduler_init_frame.rip = 0x1000;
     scheduler_init_frame.rflags = 0x3202;
     if (thread_wake(&init_thread) == 0 ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED) {
