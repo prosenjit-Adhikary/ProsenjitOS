@@ -468,3 +468,51 @@ reservation (or remain restricted to a narrowly documented boot/test path).
 The registry must be initialized before any runtime mapping producer and
 must preserve the current single-CPU synchronization limitation until SMP
 locking is implemented.
+
+
+## Additional transient mapping and allocator exclusion audit (2026-12-02)
+
+A further exact-base pass identified one more mapping producer in
+`kernel/kernel.c`: `usercopy_fault_frame_selftest()` maps
+`PROSENJIT_KERNEL_TEST_VA` (the same PML4[256]/PDPT[0] test VA used by
+`paging_init()`) to exercise a cross-page copy-out fault. It is a later,
+separate test phase: `paging_init()` removes its smoke-test mapping before
+returning, and the usercopy test uses the address only after paging is active.
+This mapping must be represented as a scoped test reservation or remain behind
+an explicitly permitted test-only mapping path; it is not a production heap
+reservation.
+
+The allocator exclusion contracts are also distinct:
+
+- `heap_grow()` takes the heap's local IRQ-save exclusion for its complete
+  page-map/rollback transaction; `kmalloc()` also serializes heap metadata.
+- `thread_initialize()` documents that its caller holds the single-CPU
+  lifecycle exclusion from validation through publication. Stack-slot
+  allocation relies on that caller-held exclusion; stack release takes its
+  own IRQ-save exclusion.
+- PCI MMIO mapping advances a monotonic `mmio_next_virtual` cursor only after
+  all pages map successfully. `paging_unmap_mmio_region()` removes leaves but
+  does not rewind the cursor, so current MMIO VA reuse is intentionally absent.
+  A shared registry must preserve that non-reuse behavior unless a separately
+  validated release contract is introduced.
+
+These findings reinforce that a registry cannot be integrated only at the
+module allocator: the heap, thread lifecycle, PCI MMIO, and test-only mapping
+paths have different exclusion and rollback contracts. The mapping admission
+API must preserve each caller's transaction boundary and reject an owner token
+that does not cover the complete page range.
+
+### Exact-head CI for this documentation update
+
+The documentation head `d709200ed0094b8bd2081ea70496c5a2076f6be2` was
+associated with completed runs:
+
+- Build/boot workflow run `46811538800`: workflow conclusion SUCCESS.
+  Architecture/documentation contract validation passed. Kernel build,
+  QEMU boot, and other runtime steps were SKIPPED by the changed-path policy;
+  this is not a kernel build/boot pass.
+- Security architecture workflow run `46811538917`: conclusion SUCCESS;
+  security architecture contract validation passed.
+
+No runtime VA registry, allocator, kernel build, QEMU boot, or physical-hardware
+validation is claimed by these documentation checks.
