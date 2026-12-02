@@ -3,6 +3,7 @@ BITS 32
 section .text
 global _start
 global enter_user_mode
+global enter_user_mode_frame
 global user_mode_exit_trampoline
 global cpu_load_tss
 global stack_top
@@ -124,6 +125,31 @@ long_mode_entry:
     cli
     hlt
     jmp .halt
+
+; Enter CPL3 using the complete, validated 20-qword frame built by C.
+; RDI points at rax..r15, RIP, CS, RFLAGS, user RSP and user SS.
+enter_user_mode_frame:
+    cli
+    mov cx, gdt64.user_data + 3
+    mov ds, cx
+    mov es, cx
+    mov rsp, rdi
+    pop rax
+    pop rbx
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    pop rbp
+    pop r8
+    pop r9
+    pop r10
+    pop r11
+    pop r12
+    pop r13
+    pop r14
+    pop r15
+    iretq
 
 enter_user_mode:
     ; RDI=entry, RSI=stack_top, RDX=initial capability handle.
