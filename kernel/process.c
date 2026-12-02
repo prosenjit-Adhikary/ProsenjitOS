@@ -3,6 +3,18 @@
 #include "paging.h"
 #include "thread.h"
 #include "security_monitor.h"
+#include "elf_loader.h"
+
+static uint64_t process_irq_save(void) {
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    return flags;
+}
+
+static void process_irq_restore(uint64_t flags) {
+    __asm__ volatile ("pushq %0; popq %%r11; testq $0x200, %%r11; jz 1f; sti; 1:"
+                      : : "r"(flags) : "r11", "memory", "cc");
+}
 
 extern int paging_switch_kernel(void);
 
@@ -11,6 +23,7 @@ static int process_is_live(const struct pros_process *process);
 static int process_is_active(const struct pros_process *process);
 static int process_release_resources(struct pros_process *process);
 static int process_has_children(const struct pros_process *process);
+static int process_pointer_registered(const struct pros_process *process);
 static struct pros_process *process_list;
 static uint64_t next_pid = 1;
 
@@ -177,6 +190,107 @@ int process_create(struct pros_process *parent,
      */
     (void)pros_security_monitor_clear(child->pid);
     return 0;
+}
+
+
+/* Caller holds process IRQ exclusion when using this registry membership test. */
+static int process_pointer_registered(const struct pros_process *process) {
+    for (struct pros_process *it = process_list; it; it = it->next)
+        if (it == process)
+            return 1;
+    return 0;
+}
+
+/*
+ * General native ELF spawn transaction:
+ *   NEW process -> load ELF/argv/envp -> prepare stable CPL3 thread frame
+ *   -> enqueue thread -> publish process registry entry.
+ *
+ * The final publication is protected by the current UP interrupt exclusion.
+ * This is not an SMP lock; the API must be upgraded before SMP is enabled.
+ */
+int process_spawn(struct pros_process *parent,
+                  struct pros_process *child,
+                  struct pros_thread *thread,
+                  uint64_t pid, uint64_t tid, uint32_t security_level,
+                  const uint8_t *image, uint64_t image_size,
+                  const char *const *argv, uint32_t argc,
+                  const char *const *envp, uint32_t envc) {
+    if (!child || !thread || !image || image_size == 0u ||
+        pid == 0u || tid == 0u)
+        return -1;
+
+    uint64_t irq_flags = process_irq_save();
+    if (process_pointer_registered(child) ||
+        process_lookup(pid) != 0 ||
+        (parent && (!process_is_active(parent) ||
+                    process_pointer_registered(parent)))) {
+        process_irq_restore(irq_flags);
+        return -2;
+    }
+
+    if (process_init(child, pid, security_level) != 0) {
+        process_irq_restore(irq_flags);
+        return -3;
+    }
+    child->parent = parent;
+    child->parent_pid = parent ? parent->pid : 0u;
+
+    struct pros_elf_load_result loaded;
+    int loader_rc = pros_elf_load_with_args(child, image, image_size,
+                                             argv, argc, envp, envc,
+                                             &loaded);
+    if (loader_rc != PROS_ELF_OK)
+        goto rollback_process;
+
+    child->user_entry = loaded.entry;
+    child->user_stack_top = loaded.stack_top;
+
+    if (thread_init_user(thread, child, tid, loaded.entry,
+                         loaded.stack_top) != 0)
+        goto rollback_process;
+
+    /*
+     * READY is an internal prepared state here. Interrupts remain disabled,
+     * so neither lookup nor scheduling can observe the child until both
+     * queue admission and process registration have succeeded.
+     */
+    child->state = PROS_PROCESS_READY;
+    if (thread_enqueue(thread) != 0)
+        goto rollback_thread;
+
+    if (process_register(child) != 0)
+        goto rollback_thread;
+
+    (void)pros_security_monitor_clear(child->pid);
+    process_irq_restore(irq_flags);
+    return 0;
+
+rollback_thread:
+    /*
+     * The just-created thread is either NEW or READY and cannot have run while
+     * IF is clear. Termination and reap are the same checked lifecycle paths
+     * used by ordinary process exit/wait.
+     */
+    if (thread_terminate_process(child) != 0 ||
+        !thread_process_reapable(child) ||
+        thread_reap_process(child) != 0) {
+        process_irq_restore(irq_flags);
+        return -4;
+    }
+rollback_process:
+    if (process_release_resources(child) != 0) {
+        process_irq_restore(irq_flags);
+        return -5;
+    }
+    child->state = PROS_PROCESS_DEAD;
+    if (child->object.refcount != 1u ||
+        object_release(&child->object) != 0) {
+        process_irq_restore(irq_flags);
+        return -6;
+    }
+    process_irq_restore(irq_flags);
+    return -7;
 }
 
 int process_exit(struct pros_process *process, int32_t exit_code) {
