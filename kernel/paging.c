@@ -342,7 +342,9 @@ static int map_identity_4k(uint64_t virtual_address, uint64_t physical_address, 
     pt[PT_INDEX(virtual_address)] = (physical_address & PAGE_MASK) |
                                     PROSENJIT_PAGE_PRESENT |
                                     (flags & (PROSENJIT_PAGE_WRITABLE |
-                                              PROSENJIT_PAGE_NX));
+                                              PROSENJIT_PAGE_NX |
+                                              PROSENJIT_PAGE_WRITE_THROUGH |
+                                              PROSENJIT_PAGE_CACHE_DISABLE));
     return 0;
 }
 
@@ -439,7 +441,9 @@ int paging_init(void) {
     if (map_identity_range(kernel_start, kernel_end,
                            PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0 ||
         map_identity_range(0xB8000u, 0xB9000u,
-                           PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0)
+                           PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX |
+                               PROSENJIT_PAGE_WRITE_THROUGH |
+                               PROSENJIT_PAGE_CACHE_DISABLE) != 0)
         return -1;
 
     /*
