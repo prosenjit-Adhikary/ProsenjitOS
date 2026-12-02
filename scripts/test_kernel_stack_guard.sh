@@ -15,6 +15,8 @@ grep -Fq 'ensure_table(kernel_high_pdpt, 32u, PROSENJIT_PAGE_WRITABLE)' "$ROOT/k
 grep -Fq 'paging_map_stack_page(stack_base +' "$THREAD_C"
 grep -Fq 'paging_test_map_page(va, physical' "$THREAD_C"
 grep -Fq 'paging_test_unmap_page(va, physical)' "$THREAD_C"
+grep -Fq 'paging_test_unmap_pages_expected_and_free(' "$ROOT/kernel/kernel.c"
+grep -Fq 'paging_stack_unmap_pages_expected_and_free(' "$ROOT/kernel/kernel.c"
 grep -Fq 'paging_stack_unmap_pages_expected(' "$THREAD_C"
 grep -Fq 'paging_heap_free_unmapped_pages(mapped_end' "$ROOT/kernel/heap.c"
 grep -Fq 'paging_stack_unmap_pages_expected_and_free(' "$THREAD_C"
