@@ -193,6 +193,7 @@ void pros_serial_write(const char *text) {
     }
 }
 static void serial_write(const char *text) { pros_serial_write(text); }
+static void serial_hex64(uint64_t value);
 
 static void cpl3_ipc_sender_thread_entry(void) {
     static const uint8_t payload[] = { 'W', 'A', 'K', 'E' };
