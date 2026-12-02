@@ -110,6 +110,7 @@ static int paging_test_should_fail_table_alloc(void) {
 static uint64_t *kernel_pml4;
 
 static int paging_checked_leaf(uint64_t virtual_address, uint64_t **leaf_out);
+static void paging_unmap_page_unowned(uint64_t virtual_address);
 static int paging_unmap_pages_expected_unowned(const uint64_t *virtual_addresses,
                                                 const uint64_t *expected_physical,
                                                 uint64_t page_count);
