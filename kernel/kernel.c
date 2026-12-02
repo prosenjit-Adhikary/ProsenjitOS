@@ -1572,7 +1572,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     scheduler_init_frame.rip = 0x0000800000000000ULL;
     if (thread_wake(&init_thread) == 0 ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED) {
-        serial_write("ProsenjitOS: ERROR non-canonical user RIP wakeup was accepted\\n");
+        serial_write("ProsenjitOS: ERROR non-canonical user RIP wakeup was accepted\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     scheduler_init_frame.rip = 0x1000;
@@ -1632,7 +1632,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         init_thread.interrupt_frame->user_ss != 0x23 ||
         ipc_wait_test.waiter_count != 1u ||
         ipc_channel_count(&ipc_wait_test) != 1) {
-        serial_write("ProsenjitOS: ERROR IPC early-wakeup frame publication failed\\n");
+        serial_write("ProsenjitOS: ERROR IPC early-wakeup frame publication failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     /*
