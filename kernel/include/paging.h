@@ -33,6 +33,10 @@ int paging_map_stack_page(uint64_t virtual_address, uint64_t physical_address,
 int paging_test_map_page(uint64_t virtual_address, uint64_t physical_address,
                          uint64_t flags);
 int paging_test_unmap_page(uint64_t virtual_address, uint64_t expected_physical);
+int paging_test_unmap_pages_expected_and_free(
+    const uint64_t *virtual_addresses, const uint64_t *expected_physical,
+    uint64_t mapped_count, const uint64_t *allocated_physical,
+    uint64_t allocated_count);
 /* Map device MMIO uncached in a reserved high-half virtual window. */
 int paging_map_mmio_region(uint64_t physical_address, uint64_t length,
                            uint64_t *virtual_address);
