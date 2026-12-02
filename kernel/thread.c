@@ -3763,15 +3763,3 @@ int thread_has_runnable(void) {
     return result;
 }
 
-int thread_schedule_preempt(void) {
-    uint64_t irq_flags = thread_irq_save();
-    struct pros_thread *prev = current_thread;
-    if (thread_schedule() != 0) {
-        thread_irq_restore(irq_flags);
-        return -1;
-    }
-    if (prev && prev != current_thread)
-        thread_context_switch(prev, current_thread);
-    thread_irq_restore(irq_flags);
-    return 0;
-}
