@@ -7,6 +7,8 @@
 #define VA_MODULE_PML4_FIRST 257u
 #define VA_MODULE_PML4_LIMIT 384u
 #define VA_FIRMWARE_PML4_INDEX 416u
+#define VA_FIRMWARE_START 0xFFFFD00000000000ULL
+#define VA_FIRMWARE_END   0xFFFFE00000000000ULL
 
 #define VA_HEAP_START 0xFFFF800000100000ULL
 #define VA_HEAP_END   0xFFFF800001100000ULL
@@ -21,7 +23,8 @@ enum va_owner_class {
     VA_OWNER_HEAP = 1u,
     VA_OWNER_THREAD_STACK = 2u,
     VA_OWNER_PCI_MMIO = 3u,
-    VA_OWNER_MODULE_ARENA = 4u
+    VA_OWNER_MODULE_ARENA = 4u,
+    VA_OWNER_FIRMWARE_RAM = 5u
 };
 
 struct va_region_record {
@@ -32,7 +35,7 @@ struct va_region_record {
     uint8_t active;
 };
 
-static struct va_region_record va_regions[4];
+static struct va_region_record va_regions[5];
 static uint32_t va_registry_initialized;
 
 static uint32_t va_pml4_index(uint64_t address)
@@ -75,14 +78,16 @@ static int va_root_admission(const uint64_t *root)
 
 static int va_regions_valid(void)
 {
-    const uint64_t starts[4] = {
-        VA_HEAP_START, VA_STACK_START, VA_MMIO_START, VA_MODULE_START
+    const uint64_t starts[5] = {
+        VA_HEAP_START, VA_STACK_START, VA_MMIO_START, VA_MODULE_START,
+        VA_FIRMWARE_START
     };
-    const uint64_t ends[4] = {
-        VA_HEAP_END, VA_STACK_END, VA_MMIO_END, VA_MODULE_END
+    const uint64_t ends[5] = {
+        VA_HEAP_END, VA_STACK_END, VA_MMIO_END, VA_MODULE_END,
+        VA_FIRMWARE_END
     };
 
-    for (uint32_t i = 0u; i < 4u; ++i) {
+    for (uint32_t i = 0u; i < 5u; ++i) {
         if (starts[i] >= ends[i] ||
             !va_range_well_formed(starts[i], ends[i] - starts[i]))
             return 0;
@@ -96,7 +101,9 @@ static int va_regions_valid(void)
         va_pml4_index(VA_MMIO_START) != 384u ||
         va_pml4_index(VA_MODULE_START) != VA_MODULE_PML4_FIRST ||
         va_pml4_index(VA_MODULE_END - 1u) != VA_MODULE_PML4_LIMIT - 1u ||
-        va_pml4_index(VA_MMIO_END - 1u) != 415u)
+        va_pml4_index(VA_MMIO_END - 1u) != 415u ||
+        va_pml4_index(VA_FIRMWARE_START) != VA_FIRMWARE_PML4_INDEX ||
+        va_pml4_index(VA_FIRMWARE_END - 1u) != 447u)
         return 0;
     return 1;
 }
@@ -125,7 +132,8 @@ int va_registry_init(const uint64_t *kernel_pml4)
      */
     if (paging_range_is_unmapped(VA_HEAP_START, VA_HEAP_END) != 0 ||
         paging_range_is_unmapped(VA_STACK_START, VA_STACK_END) != 0 ||
-        paging_range_is_unmapped(VA_MMIO_START, VA_MMIO_END) != 0)
+        paging_range_is_unmapped(VA_MMIO_START, VA_MMIO_END) != 0 ||
+        paging_range_is_unmapped(VA_FIRMWARE_START, VA_FIRMWARE_END) != 0)
         return -1;
 
     va_regions[0] = (struct va_region_record) {
@@ -139,6 +147,9 @@ int va_registry_init(const uint64_t *kernel_pml4)
     };
     va_regions[3] = (struct va_region_record) {
         VA_MODULE_START, VA_MODULE_END, VA_OWNER_MODULE_ARENA, 1u, 1u
+    };
+    va_regions[4] = (struct va_region_record) {
+        VA_FIRMWARE_START, VA_FIRMWARE_END, VA_OWNER_FIRMWARE_RAM, 1u, 1u
     };
     va_registry_initialized = 1u;
     return 0;
@@ -171,6 +182,12 @@ int va_registry_module_range_valid(uint64_t start, uint64_t length)
 {
     return va_registry_ready() &&
            va_range_inside(start, length, VA_MODULE_START, VA_MODULE_END);
+}
+
+int va_registry_firmware_range_valid(uint64_t start, uint64_t length)
+{
+    return va_registry_ready() &&
+           va_range_inside(start, length, VA_FIRMWARE_START, VA_FIRMWARE_END);
 }
 
 int va_registry_selftest(void)
