@@ -305,3 +305,56 @@ The PMM's current 1-GiB managed physical limit is a separate constraint from the
 paging code's wider physical-address validation. Module section allocation must
 obey the allocator's actual managed range and must not infer that all CPU-
 addressable RAM is currently allocatable.
+
+
+## Candidate module virtual-address arena (audit-derived, not yet allocated)
+
+### Current root layout verified
+
+- `paging_init()` creates the kernel root and identity map at PML4[0].
+- It explicitly creates the supervisor hierarchy at PML4[256], PDPT[32]
+  for the thread-stack arena. The heap also lives under PML4[256].
+- `address_space_create()` copies kernel PML4 entries 256 through 511 into
+  each process root. These entries are shared supervisor mappings, not
+  private user mappings.
+- The MMIO allocator owns the fixed range
+  `0xFFFFC00000000000..0xFFFFD00000000000`, whose PML4 index is 384.
+- User mappings are restricted below `0x0000800000000000`; user PML4
+  indices are therefore disjoint from the high-half module arena.
+
+### Provisional candidate
+
+The currently inspected initialization code only pre-creates PML4[0] and
+PML4[256]; MMIO later creates mappings in PML4[384]. This suggests PML4
+indices 257..383 as a possible module-only reservation window, subject to
+runtime collision checks and a boot-time assertion that every candidate root
+entry is absent. This is a candidate, not an approved fixed ABI: future kernel
+subsystems may claim entries, and the allocator must fail closed if any entry
+or leaf is already owned.
+
+Do not allocate from PML4[256] (heap/thread-stack/test VA), PML4[384] (MMIO),
+or any range outside the candidate without a fresh full-root ownership audit.
+A module VA reservation must be page-aligned, overflow-safe, canonical,
+supervisor-only, non-overlapping, and tracked independently from PTE presence.
+It must support release only when the exact reservation token and owner match.
+
+### Required allocator tests before use by a loader
+
+1. Empty-arena initialization rejects any unexpected pre-existing root entry.
+2. First-fit or deterministic allocation returns aligned, non-overlapping spans.
+3. Zero size, non-page size, arithmetic overflow, non-canonical bounds, and
+   end-of-arena exhaustion are rejected without mutating allocator state.
+4. A collision with any pre-existing mapping or reserved interval is rejected.
+5. Adjacent reservations are allowed; partial and full overlaps are rejected.
+6. A stale, forged, wrong-owner, or double-release token cannot free a range.
+7. Failed multi-section reservation rolls back all earlier reservations.
+8. Reuse after valid release succeeds without reusing a still-live reservation.
+9. Process address spaces observe only supervisor mappings and cannot alter
+   module mappings through user page APIs.
+10. Invariants are checked after every injected allocation/map failure.
+
+The arena allocator must not map pages itself in its first layer. Keep address
+reservation separate from PMM allocation, page-table mapping, and permission
+finalization so each ownership transition can be independently validated and
+rolled back. The exact arena bounds remain provisional until the boot-time
+root audit and tests are implemented.
