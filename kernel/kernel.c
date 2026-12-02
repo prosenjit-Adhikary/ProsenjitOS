@@ -1344,6 +1344,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             thread_init(&ipc_exit_thread, &ipc_exit_process, 12,
                         (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
             ipc_channel_init(&ipc_exit_channel) != PROSENJIT_IPC_OK ||
+            object_retain(&ipc_exit_channel.object) != 0 ||
             thread_set_state(&ipc_exit_thread, PROS_THREAD_BLOCKED) != 0) {
             serial_write("ProsenjitOS: ERROR IPC waiter process-exit setup failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
@@ -1358,7 +1359,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             ipc_exit_channel.waiter_count != 0u ||
             ipc_exit_channel.waiters[0] != 0 ||
             ipc_exit_thread.wait_channel != 0 ||
-            ipc_exit_thread.blocked_syscall != 0) {
+            ipc_exit_thread.blocked_syscall != 0 ||
+            ipc_exit_channel.object.refcount != 1u) {
             serial_write("ProsenjitOS: ERROR process-exit IPC waiter cleanup failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
@@ -1391,7 +1393,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         thread_current() != &init_thread ||
         ipc_channel_wait(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_OK ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
-        init_thread.wait_channel != &ipc_wait_test) {
+        init_thread.wait_channel != &ipc_wait_test ||
+        ipc_wait_test.object.refcount != 2u) {
         serial_write("ProsenjitOS: ERROR IPC wait-block regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
@@ -1433,6 +1436,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         init_thread.wait_channel != &ipc_wait_test ||
         init_thread.blocked_syscall != PROSENJIT_SYS_IPC_RECEIVE ||
         ipc_wait_test.waiter_count != 1 ||
+        ipc_wait_test.object.refcount != 2u ||
         ipc_channel_count(&ipc_wait_test) != 1) {
         serial_write("ProsenjitOS: ERROR early IPC wake was not deferred safely\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -1445,6 +1449,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         thread_state(&init_thread) != PROS_THREAD_READY ||
         init_thread.wait_channel != 0 ||
         init_thread.blocked_syscall != 0 ||
+        ipc_wait_test.object.refcount != 1u ||
         init_thread.interrupt_frame != &init_thread.user_interrupt_frame_storage ||
         init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
         init_thread.interrupt_frame == &scheduler_init_frame ||
