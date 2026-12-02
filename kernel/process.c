@@ -2272,6 +2272,8 @@ static int process_exit_ipc_preflight_selftest(struct pros_process *parent) {
         PROSENJIT_IPC_EINVAL)
         return -9;
 
+    if (object_retain(&channel.object) != 0)
+        return -11; /* Match the pin acquired by ipc_channel_wait(). */
     channel.waiters[0] = &thread;
     channel.waiters[1] = 0;
     channel.waiter_count = 1u;
@@ -2281,6 +2283,8 @@ static int process_exit_ipc_preflight_selftest(struct pros_process *parent) {
 
     channel.waiters[0] = 0;
     channel.waiter_count = 0u;
+    if (object_release(&channel.object) != 0)
+        return -12;
     struct pros_process *saved_current = current_process;
     current_process = &child;
 
@@ -2542,10 +2546,14 @@ static int process_exit_ipc_preflight_selftest(struct pros_process *parent) {
         return -31;
 
     distinct_first.state = PROS_THREAD_BLOCKED;
+    if (object_retain(&distinct_channel_a.object) != 0)
+        return -33; /* Match the pin acquired by ipc_channel_wait(). */
     distinct_first.wait_channel = &distinct_channel_a;
     distinct_channel_a.waiters[0] = &distinct_first;
     distinct_channel_a.waiter_count = 1u;
     distinct_second.state = PROS_THREAD_BLOCKED;
+    if (object_retain(&distinct_channel_b.object) != 0)
+        return -34; /* Match the pin acquired by ipc_channel_wait(). */
     distinct_second.wait_channel = &distinct_channel_b;
     distinct_channel_b.waiters[0] = &distinct_second;
     distinct_channel_b.waiter_count = 1u;
