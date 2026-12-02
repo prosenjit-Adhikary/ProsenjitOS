@@ -28,14 +28,17 @@ static int ipc_channel_valid(const struct pros_ipc_channel *channel) {
            channel->object.refcount != 0 &&
            channel->head < PROSENJIT_IPC_CAPACITY &&
            channel->tail < PROSENJIT_IPC_CAPACITY &&
-           channel->count <= PROSENJIT_IPC_CAPACITY;
+           channel->count <= PROSENJIT_IPC_CAPACITY &&
+           channel->waiter_count <= PROSENJIT_IPC_CAPACITY;
 }
 
 /* Caller holds channel->lock; a waiter owns exactly one channel pin. */
 static int ipc_channel_waiter_unique_locked(
     const struct pros_ipc_channel *channel,
     const struct pros_thread *thread) {
-    if (!channel || !thread || thread->wait_channel != channel)
+    if (!channel || !thread ||
+        thread->state != PROS_THREAD_BLOCKED ||
+        thread->wait_channel != channel)
         return 0;
     uint32_t matches = 0;
     for (uint32_t i = 0; i < channel->waiter_count; ++i)
@@ -216,8 +219,8 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
             ++matches;
         }
     }
-    if (matches != 1u || thread->wait_channel != channel ||
-        channel->object.refcount == 0) {
+    if (matches != 1u || thread->state != PROS_THREAD_BLOCKED ||
+        thread->wait_channel != channel || channel->object.refcount == 0) {
         ipc_unlock(channel, irq_flags);
         return matches == 0u ? PROSENJIT_IPC_EEMPTY : PROSENJIT_IPC_EINVAL;
     }
