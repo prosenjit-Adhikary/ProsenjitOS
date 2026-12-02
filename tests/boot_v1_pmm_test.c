@@ -29,18 +29,18 @@ static int make_valid_view(struct pros_boot_v1_view *view)
     struct pros_boot_v1_mmap_entry *m =
         (struct pros_boot_v1_mmap_entry *)(block + 128u);
     struct pros_boot_v1_module_entry *mod =
-        (struct pros_boot_v1_module_entry *)(block + 368u);
+        (struct pros_boot_v1_module_entry *)(block + 392u);
 
     memset(block, 0, sizeof(block));
     h->magic = PROSENJIT_BOOT_V1_MAGIC;
     h->version = PROSENJIT_BOOT_V1_VERSION;
     h->header_size = PROSENJIT_BOOT_V1_HEADER_SIZE;
-    h->total_size = 392u;
+    h->total_size = 416u;
     h->self_phys = HANDOFF_PHYS;
     h->mmap_offset = 128u;
-    h->mmap_count = 10u;
+    h->mmap_count = 11u;
     h->mmap_entry_size = sizeof(*m);
-    h->modules_offset = 368u;
+    h->modules_offset = 392u;
     h->modules_count = 1u;
     h->module_entry_size = sizeof(*mod);
     h->acpi_rsdp_phys = RSDP_PHYS;
@@ -53,10 +53,13 @@ static int make_valid_view(struct pros_boot_v1_view *view)
     put_map(m, 4u, 0x301000u, 0x04f000u, PROSENJIT_BOOT_MEMORY_USABLE);
     put_map(m, 5u, RSDP_PHYS, PAGE, 2u);
     put_map(m, 6u, 0x351000u, 0x0af000u, PROSENJIT_BOOT_MEMORY_USABLE);
-    put_map(m, 7u, GIB, GIB, PROSENJIT_BOOT_MEMORY_USABLE);
-    put_map(m, 8u, 2ULL * GIB, 2ULL * 1024ULL * 1024ULL, 2u);
-    put_map(m, 9u, 2ULL * GIB + 2ULL * 1024ULL * 1024ULL,
-            RAM_LIMIT - (2ULL * GIB + 2ULL * 1024ULL * 1024ULL),
+    put_map(m, 7u, GIB, 2ULL * 1024ULL * 1024ULL,
+            PROSENJIT_BOOT_MEMORY_USABLE);
+    put_map(m, 8u, GIB + 2ULL * 1024ULL * 1024ULL,
+            2ULL * 1024ULL * 1024ULL, 2u);
+    put_map(m, 9u, GIB + 4ULL * 1024ULL * 1024ULL,
+            4ULL * 1024ULL * 1024ULL, PROSENJIT_BOOT_MEMORY_USABLE);
+    put_map(m, 10u, RAM_LIMIT - PAGE, PAGE,
             PROSENJIT_BOOT_MEMORY_USABLE);
 
     mod->start = MODULE_PHYS;
@@ -74,8 +77,10 @@ static int is_usable_page(uint64_t p)
     if (p >= 0x201000u && p < MODULE_PHYS) return 1;
     if (p >= 0x301000u && p < RSDP_PHYS) return 1;
     if (p >= 0x351000u && p < 0x400000u) return 1;
-    if (p >= GIB && p < 2ULL * GIB) return 1;
-    if (p >= 2ULL * GIB + 2ULL * 1024ULL * 1024ULL && p < RAM_LIMIT) return 1;
+    if (p >= GIB && p < GIB + 2ULL * 1024ULL * 1024ULL) return 1;
+    if (p >= GIB + 4ULL * 1024ULL * 1024ULL &&
+        p < GIB + 8ULL * 1024ULL * 1024ULL) return 1;
+    if (p == RAM_LIMIT - PAGE) return 1;
     return 0;
 }
 
@@ -175,16 +180,34 @@ int main(void)
     /* High RAM is tracked but cannot be allocated before direct-map activation. */
     CHECK(physical_page_alloc() == 0u);
     CHECK(physical_page_is_managed(GIB));
-    CHECK(!physical_page_is_managed(2ULL * GIB));
-    CHECK(physical_page_is_managed(2ULL * GIB + 2ULL * 1024ULL * 1024ULL));
+    CHECK(!physical_page_is_managed(GIB + 2ULL * 1024ULL * 1024ULL));
+    CHECK(physical_page_is_managed(GIB + 4ULL * 1024ULL * 1024ULL));
+    CHECK(!physical_page_is_managed(GIB + 8ULL * 1024ULL * 1024ULL));
     CHECK(physical_page_is_managed(RAM_LIMIT - PAGE));
     CHECK(physical_memory_enable_high_allocations() == 0);
+    /* DMA remains below 1 GiB even when all available pages are high RAM. */
+    CHECK(physical_page_alloc_contiguous_below(1u, 1u, GIB) == 0u);
     uint64_t high = physical_page_alloc();
     CHECK(high == GIB);
     CHECK(is_usable_page(high));
     physical_page_free(high);
-    CHECK(physical_memory_free_pages() ==
-          physical_memory_total_pages() - allocated);
+
+    /* Contiguous allocation, fragmentation, reuse and full exhaustion. */
+    uint64_t run = physical_page_alloc_contiguous(4u, 1u);
+    CHECK(run == GIB);
+    uint64_t fragment_a = physical_page_alloc();
+    uint64_t fragment_b = physical_page_alloc();
+    CHECK(fragment_a == GIB + 4u * PAGE);
+    CHECK(fragment_b == GIB + 5u * PAGE);
+    physical_page_free(fragment_a);
+    CHECK(physical_page_alloc() == fragment_a);
+    while (physical_page_alloc() != 0u) { }
+    CHECK(physical_memory_free_pages() == 0u);
+    CHECK(physical_page_free_contiguous(run, 4u) == 0);
+    CHECK(physical_memory_free_pages() == 4u);
+    CHECK(physical_page_alloc_contiguous(4u, 1u) == run);
+    CHECK(physical_page_free_contiguous(run, 4u) == 0);
+    CHECK(physical_memory_free_pages() == 4u);
 
     puts("Boot Protocol v1 PMM reservation tests passed.");
     return 0;
