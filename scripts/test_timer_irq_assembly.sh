@@ -317,14 +317,14 @@ echo "ProsenjitOS: NMI/double-fault/page-fault IST assignments passed"
 CONTEXT_ASM="$ROOT/kernel/context_switch.asm"
 trampoline="$(sed -n '/^thread_start_trampoline:/,/^section .note.GNU-stack/p' "$CONTEXT_ASM")"
 [[ -n "$trampoline" ]] || { echo "thread start trampoline not found" >&2; exit 1; }
-for invariant in 'mov rsp, [r12 + 336]' 'add rsp, [r12 + 344]' 'and rsp, -16' 'call thread_bootstrap'; do
+for invariant in 'mov rsp, [r12 + 328]' 'add rsp, [r12 + 336]' 'and rsp, -16' 'call thread_bootstrap'; do
     grep -Fq "$invariant" <<<"$trampoline" || { echo "missing first-run stack invariant: $invariant" >&2; exit 1; }
 done
 for invariant in \
     'offsetof(struct pros_thread, context.rsp) == 88' \
     'offsetof(struct pros_thread, context.rip) == 96' \
-    'offsetof(struct pros_thread, kernel_stack_base) == 336' \
-    'offsetof(struct pros_thread, kernel_stack_size) == 344'; do
+    'offsetof(struct pros_thread, kernel_stack_base) == 328' \
+    'offsetof(struct pros_thread, kernel_stack_size) == 336'; do
     grep -Fq "$invariant" "$HEADER" || { echo "missing thread/NASM offset assertion: $invariant" >&2; exit 1; }
 done
 grep -Fq 'mov [rdi + 88], rsp' "$CONTEXT_ASM" && grep -Fq 'mov rsp, [rsi + 88]' "$CONTEXT_ASM" || { echo "context switch RSP offset does not match C layout" >&2; exit 1; }
