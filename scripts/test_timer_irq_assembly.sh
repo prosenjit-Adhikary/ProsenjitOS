@@ -400,3 +400,25 @@ grep -Fq 'elf_result.entry + 1u' "$KERNEL_C" || {
     exit 1
 }
 echo "ProsenjitOS: initial CPL3 frame validation-before-publication invariant passed"
+
+# Pin the C/assembly frame ABI, including the hardware IRET tail.
+for invariant in \
+    'sizeof(struct pros_interrupt_frame) == 160' \
+    '__builtin_offsetof(struct pros_interrupt_frame, rip) == 120' \
+    '__builtin_offsetof(struct pros_interrupt_frame, user_rsp) == 144'; do
+    grep -Fq "$invariant" "$HEADER" || {
+        echo "missing 20-qword CPL3 IRET frame ABI assertion: $invariant" >&2
+        exit 1
+    }
+done
+validation_line="$(grep -nF 'address_space_validate_user_range(&process->address_space,' "$THREAD_C" | tail -n1 | cut -d: -f1)"
+commit_line="$(grep -nF 'thread->user_interrupt_frame_storage = frame;' "$THREAD_C" | cut -d: -f1)"
+[[ -n "$validation_line" && -n "$commit_line" && "$validation_line" -lt "$commit_line" ]] || {
+    echo "frame storage is committed before the final user-stack range validation" >&2
+    exit 1
+}
+if grep -Eq '^enter_user_mode: "$ENTRY_ASM"; then
+    echo "obsolete ad-hoc CPL3 IRET entry path remains" >&2
+    exit 1
+fi
+echo "ProsenjitOS: 20-qword C/assembly CPL3 frame ABI and validation ordering passed"
