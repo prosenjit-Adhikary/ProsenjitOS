@@ -31,6 +31,19 @@ static int ipc_channel_valid(const struct pros_ipc_channel *channel) {
            channel->count <= PROSENJIT_IPC_CAPACITY;
 }
 
+/* Caller holds channel->lock; a waiter owns exactly one channel pin. */
+static int ipc_channel_waiter_unique_locked(
+    const struct pros_ipc_channel *channel,
+    const struct pros_thread *thread) {
+    if (!channel || !thread || thread->wait_channel != channel)
+        return 0;
+    uint32_t matches = 0;
+    for (uint32_t i = 0; i < channel->waiter_count; ++i)
+        if (channel->waiters[i] == thread)
+            ++matches;
+    return matches == 1u;
+}
+
 int ipc_channel_init(struct pros_ipc_channel *channel) {
     if (!channel) return PROSENJIT_IPC_EINVAL;
     object_init(&channel->object, PROS_OBJECT_IPC);
@@ -73,7 +86,8 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
      */
     if (channel->waiter_count != 0) {
         struct pros_thread *thread = channel->waiters[0];
-        if (thread_wake(thread) == 0) {
+        if (ipc_channel_waiter_unique_locked(channel, thread) &&
+            thread_wake(thread) == 0) {
             for (uint32_t i = 1; i < channel->waiter_count; ++i)
                 channel->waiters[i - 1] = channel->waiters[i];
             --channel->waiter_count;
@@ -180,11 +194,7 @@ int ipc_channel_waiter_valid(struct pros_ipc_channel *channel,
         ipc_unlock(channel, irq_flags);
         return 0;
     }
-    uint32_t matches = 0;
-    for (uint32_t i = 0; i < channel->waiter_count; ++i)
-        if (channel->waiters[i] == thread)
-            ++matches;
-    int valid = matches == 1u;
+    int valid = ipc_channel_waiter_unique_locked(channel, thread);
     ipc_unlock(channel, irq_flags);
     return valid;
 }
@@ -235,6 +245,10 @@ int ipc_channel_wake_one(struct pros_ipc_channel *channel) {
         return PROSENJIT_IPC_EEMPTY;
     }
     struct pros_thread *thread = channel->waiters[0];
+    if (!ipc_channel_waiter_unique_locked(channel, thread)) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
     int rc = thread_wake(thread);
     if (rc == 0) {
         for (uint32_t i = 1; i < channel->waiter_count; ++i)
