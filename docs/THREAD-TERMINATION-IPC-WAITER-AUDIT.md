@@ -61,3 +61,45 @@ Before implementing the fix:
 - No generic wait-queue API is claimed.
 - No SMP guarantee is added.
 - This document records an audited defect and its acceptance gate; it is not a code fix.
+
+## Follow-up: channel object lifetime is not pinned by waiter registration
+
+A second pass over `kernel/ipc.c`, `kernel/object.c`, `kernel/process.c`,
+and the IPC receive syscall confirms that waiter registration currently does
+not retain the channel object:
+
+- `ipc_channel_wait()` records the raw channel pointer in
+  `thread->wait_channel` and the channel's waiter array, but does not call
+  `object_retain()`.
+- `handle_close()` clears the handle entry and calls `object_release()`.
+  When the last handle reference is released, `object_release()` changes the
+  object's type to `PROS_OBJECT_NONE`.
+- A process handle table is shared by its threads. A sibling thread can close
+  the last channel handle while another thread is blocked in IPC receive.
+- `ipc_channel_valid()` then rejects the channel because its type/refcount is
+  no longer live. The blocked thread still has a raw `wait_channel` pointer,
+  and termination's cancellation attempt can fail before removing the channel
+  waiter entry.
+
+This establishes a concrete reachable lifetime sequence at the current object
+model level; it is not merely a hypothetical corrupted-refcount case. The
+current channel objects used by boot self-tests are statically allocated, and
+user-space channel creation/destruction is documented as future work, so this
+audit does not claim a demonstrated use-after-free of dynamically reclaimed
+channel memory. It does establish premature logical object death and a stale
+waiter registration.
+
+### Revised remediation gate
+
+A future runtime change must add a waiter-held object reference (or an
+equivalent explicit channel pin) acquired before publishing the waiter and
+released exactly once after successful wake/cancel removal. It must also define
+the storage-lifetime/destructor contract before dynamically allocated channel
+objects are introduced. The pin/release path must be covered for normal wake,
+explicit cancellation, process termination, duplicate/absent waiter entries,
+and failed registration rollback. Existing manually constructed test waiters
+must be converted to a registration path that establishes the same ownership
+invariant; they must not bypass pin accounting.
+
+The single-CPU limitation remains. This follow-up does not implement a runtime
+fix or claim SMP-safe reference counting.
