@@ -1,6 +1,7 @@
 #include "heap.h"
 #include "memory.h"
 #include "paging.h"
+#include "irq_guard.h"
 
 #define BLOCK_MAGIC 0x50524F5348454150ULL
 #define BLOCK_FREE  0ULL
@@ -84,17 +85,9 @@ static int heap_growth_should_fail(void)
     return 0;
 }
 
-static uint64_t heap_irq_save(void)
-{
-    uint64_t flags;
-    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) : : "memory", "cc");
-    return flags;
-}
+static uint64_t heap_irq_save(void) { return irq_guard_enter(); }
 
-static void heap_irq_restore(uint64_t flags)
-{
-    __asm__ volatile ("pushq %0; popfq" : : "r"(flags) : "memory", "cc");
-}
+static void heap_irq_restore(uint64_t token) { irq_guard_leave(token); }
 
 /* One-shot deterministic allocation failure seam for kernel self-tests. */
 #define HEAP_TEST_FAIL_ARMED 0x80000000u
