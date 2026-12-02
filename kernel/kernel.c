@@ -62,6 +62,12 @@ static struct pros_ipc_channel *cpl3_ipc_test_channel;
 static struct pros_thread *cpl3_ipc_test_receiver;
 static struct pros_thread cpl3_ipc_sender_thread;
 
+/* Temporary QEMU diagnosis for the first-run kernel-thread stack handoff. */
+volatile uint64_t pros_thread_start_debug_thread;
+volatile uint64_t pros_thread_start_debug_base;
+volatile uint64_t pros_thread_start_debug_size;
+volatile uint64_t pros_thread_start_debug_rsp;
+
 static volatile uint64_t scheduler_test_init_progress;
 static volatile uint64_t scheduler_test_worker_progress;
 static volatile uint64_t health_exception_count;
@@ -623,6 +629,17 @@ void exception_dispatch(uint64_t *frame) {
     serial_write("ProsenjitOS: CR2 = ");
     serial_hex64(cr2);
     serial_write("\n");
+    if (vector == 14u) {
+        serial_write("ProsenjitOS: first-run stack diag thread=");
+        serial_hex64(pros_thread_start_debug_thread);
+        serial_write(" base=");
+        serial_hex64(pros_thread_start_debug_base);
+        serial_write(" size=");
+        serial_hex64(pros_thread_start_debug_size);
+        serial_write(" rsp=");
+        serial_hex64(pros_thread_start_debug_rsp);
+        serial_write("\n");
+    }
     if (vector == 128) {
         if (((volatile uint8_t *)(uintptr_t)USER_DATA_VA)[0] != 0x5A) {
             serial_write("ProsenjitOS: ERROR user-mode write verification failed\n");
