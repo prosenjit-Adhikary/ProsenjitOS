@@ -1136,3 +1136,31 @@ A follow-up source search found two additional, relevant patterns that must be d
 - `pci_config_lock()` in `kernel/pci.c` uses the same IRQ-save + atomic test-and-set pattern for the PCI configuration address/data register pair.
 - These are useful implementation references for acquire/release ordering and nested interrupt-state preservation. They are private to IPC and PCI and do not serialize paging, heap, thread-stack, firmware, and module VA ownership as one registry.
 - The correct conclusion is therefore **no reusable shared paging/VA registry lock API was found**, not that the kernel has no atomic IRQ-safe locks at all. A common primitive should be extracted/designed deliberately, with explicit single-CPU/SMP semantics, rather than reusing or reaching into either subsystem's private lock.
+
+
+## Boot-time placement and UP guard integration audit (2026-12-02)
+
+The live #685 boot path was re-read around paging and heap initialization:
+
+1. Physical memory initialization and PMM self-tests complete first.
+2. `paging_init()` establishes the kernel root and its temporary smoke mapping, then removes that mapping before returning.
+3. `percpu_init()` initializes the explicitly single-CPU usercopy fault state.
+4. `usercopy_fault_frame_selftest()` completes.
+5. `paging_selftest()` completes its page-table, mapping, alias and transaction fixtures.
+6. `heap_init()` runs next; the first `kmalloc()` may grow/map the heap.
+
+Therefore, if the registry is initialized from the boot path, the only currently justified placement is **after successful `paging_selftest()` and before `heap_init()`**. Initialization must be static/allocation-free: no `kmalloc()`, PMM allocation, or page mapping while the registry is validating its initial reserved windows. A failure must stop boot before heap users can issue mappings.
+
+Architecture/header inventory on this baseline:
+- `kernel/include` has no dedicated `cpu.h`, `interrupts.h`, or `irq.h` abstraction; interrupt/CPU setup is currently concentrated in `kernel/kernel.c`, `kernel/idt.asm`, and local inline assembly in C translation units.
+- The build script compiles each C translation unit explicitly and separately enumerates the final linker object list. Any new `irq_guard.c` or `va_registry.c` must be added to both lists, and to relevant CI path classification/tests.
+- Existing `heap_irq_save/restore` and `thread_irq_save/restore` are balanced local nesting pairs. Paging also has direct IRQ-save/restore critical sections. A shared single-CPU guard must support nested entry across these call layers (for example heap -> paging -> PMM), preserve the original IF state only at the outermost exit, and fail closed on depth overflow/underflow.
+- A plain non-recursive spinlock is not a safe drop-in: heap and thread operations call paging while already inside their own IRQ-disabled critical sections, so a shared lock acquired again by paging would self-deadlock on the current CPU.
+- A nested IRQ-depth guard is only local-CPU interrupt exclusion. It is not a cross-CPU mutex and must remain explicitly UP-only until SMP lock and interrupt/preemption ordering are designed and tested.
+
+Implementation order is now constrained:
+1. Add and unit/self-test the nested UP IRQ guard; migrate heap, thread and paging critical sections to the same guard without changing public mapping behavior yet.
+2. Add the static VA reservation registry and initialize it between paging self-test and heap initialization.
+3. Add owner-specific heap/stack/MMIO operations and generation-checked dynamic reservations.
+4. Migrate every production map/unmap/free caller and privileged paging self-test fixture. Keep generic legacy mutation private/test-only only after call-site coverage proves there is no production bypass.
+5. Extend build/CI mapping and boot regressions. Do not start firmware #697/#698 port or module VA allocation before the shared transaction contract is live and tested.
