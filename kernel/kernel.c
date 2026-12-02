@@ -1247,7 +1247,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         native_spawn_thread.interrupt_frame->rip != PROSENJIT_USER_CODE_VA ||
         native_spawn_thread.interrupt_frame->cs != 0x1Bu ||
         native_spawn_thread.interrupt_frame->user_ss != 0x23u ||
-        (native_spawn_thread.interrupt_frame->rflags & 0x200u) != 0u) {
+        native_spawn_thread.interrupt_frame->rflags != 0x202u) {
         serial_write("ProsenjitOS: ERROR transactional native spawn prepare/publish test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
