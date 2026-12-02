@@ -1546,6 +1546,40 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR IPC waiter pin registration regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    /* A waiter backlink is valid only while its thread remains BLOCKED. */
+    init_thread.state = PROS_THREAD_READY;
+    if (ipc_channel_waiter_valid(&ipc_wait_test, &init_thread) ||
+        ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
+        ipc_wait_test.waiter_count != 1u ||
+        ipc_wait_test.object.refcount != 2u ||
+        init_thread.wait_channel != &ipc_wait_test) {
+        serial_write("ProsenjitOS: ERROR non-blocked IPC waiter was accepted\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    init_thread.state = PROS_THREAD_BLOCKED;
+
+    /* Reject corrupted waiter counts before indexing the fixed waiter array. */
+    ipc_wait_test.waiter_count = PROSENJIT_IPC_CAPACITY + 1u;
+    if (ipc_channel_waiter_valid(&ipc_wait_test, &init_thread) ||
+        ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EINVAL ||
+        ipc_wait_test.object.refcount != 2u ||
+        init_thread.wait_channel != &ipc_wait_test) {
+        serial_write("ProsenjitOS: ERROR oversized IPC waiter count was accepted\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    ipc_wait_test.waiter_count = 1u;
+
+    /* Missing queue membership must not consume the backlink or its pin. */
+    ipc_wait_test.waiter_count = 0u;
+    if (ipc_channel_waiter_valid(&ipc_wait_test, &init_thread) ||
+        ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EEMPTY ||
+        ipc_wait_test.object.refcount != 2u ||
+        init_thread.wait_channel != &ipc_wait_test) {
+        serial_write("ProsenjitOS: ERROR missing IPC waiter membership was accepted\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    ipc_wait_test.waiter_count = 1u;
+
     /* Duplicate queue membership must fail closed without consuming the pin. */
     ipc_wait_test.waiters[1] = &init_thread;
     ipc_wait_test.waiter_count = 2u;
