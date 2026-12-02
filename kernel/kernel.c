@@ -1402,14 +1402,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
         init_thread.wait_channel != &ipc_wait_test ||
         ipc_wait_test.object.refcount != 3u) {
-        serial_write("ProsenjitOS: ERROR IPC wait-block regression failed\\n");
+        serial_write("ProsenjitOS: ERROR IPC wait-block regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     /* Closing the final handle must not invalidate a channel pinned by a waiter. */
     if (handle_close(&ipc_wait_handles, ipc_wait_handle) != 0 ||
         ipc_wait_test.object.refcount != 2u ||
         ipc_wait_test.object.type != PROS_OBJECT_IPC) {
-        serial_write("ProsenjitOS: ERROR IPC waiter did not retain channel lifetime\\n");
+        serial_write("ProsenjitOS: ERROR IPC waiter did not retain channel lifetime\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
