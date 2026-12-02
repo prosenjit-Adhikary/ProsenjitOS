@@ -298,10 +298,8 @@ int process_spawn_abort(struct pros_process *child,
      * process so a queued thread cannot execute. A later call may retry after
      * the integrity problem has been repaired.
      */
-    if (thread && thread->process && thread->process != child) {
-        process_irq_restore(irq_flags);
-        return -2;
-    }
+    /* The supplied thread pointer is only a hint; the registry below is
+     * authoritative. Never touch or reject an unrelated caller-owned thread. */
 
     /*
      * Never trust the caller's thread pointer as the complete ownership set.
