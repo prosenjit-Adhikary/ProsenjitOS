@@ -1096,3 +1096,18 @@ Required tests before removing the legacy generic APIs:
 This section completes the source-derived **design and migration contract**, not the runtime implementation. The implementation is deliberately not started as a partial API conversion: the current public generic mapping/unmapping functions have many self-test callers, and the heap, thread-stack, and PCI callers must move together to avoid an unrestricted bypass or broken rollback. The PR #697/#698 firmware implementation is also on a divergent, older paging baseline. A runtime PR is ready to begin only when it can include the common registry, owner-specific caller migration, test-only API split, build integration, and the full regression evidence above as one coherent change set.
 
 No runtime source, build script, or tests were modified by this documentation update.
+
+
+### Exact implementation-readiness audit (2026-12-02, refreshed)
+
+The current #685 source baseline was re-read after the documentation CI completed:
+
+- `kernel/paging.c` is 70,086 bytes and still exports the unscoped map/unmap and expected-PA batch teardown entry points. Its public teardown path has no owner-capability parameter. The self-test itself calls these generic interfaces extensively, including alias and failure-injection fixtures.
+- `kernel/heap.c` has its own `heap_irq_save()/heap_irq_restore()` around heap growth and rollback. It maps through `paging_map_page()`; a failed first mapping uses the zero-VA PMM-only free case, while partial growth uses expected VA/PA batch teardown.
+- `kernel/thread.c` has a separate `thread_irq_save()/thread_irq_restore()` discipline. Stack allocation/release uses expected-PA teardown; self-tests deliberately unmap/remap live stack pages, create cross-stack aliases, and probe stack-arena mappings. These are privileged fixtures, not ordinary stack-owner operations.
+- `kernel/paging.c` does not currently provide a common owner-registry lock or a shared exclusion primitive that serializes heap, thread and paging admission. Merely wrapping each subsystem's current IRQ-save region does not establish cross-subsystem serialization.
+- `scripts/build.sh` explicitly compiles `paging.c`, `heap.c`, and `thread.c` separately and explicitly enumerates their objects in the final linker command. A new registry translation unit must be inserted in both places.
+
+**CI interpretation for this documentation commit:** the exact-head Security Architecture job passed, including its architecture-contract validator. The Build and Boot workflow also concluded successfully, but its path classifier correctly skipped kernel build, ISO QEMU and native BIOS QEMU steps because this commit changed only `docs/KERNEL-MODULE-LIFECYCLE-CONTRACT.md`. Therefore this run is not evidence of a fresh kernel build or boot for the registry design.
+
+**Implementation gate remains unchanged:** do not add a standalone registry file that no caller uses, and do not convert only the map API while leaving generic unmap/free bypasses. The next runtime patch must establish one shared paging/VA exclusion primitive, introduce private fixed-owner authorities plus generation-checked dynamic handles, migrate heap + stack + MMIO + privileged self-tests, and only then make legacy generic operations private/test-only. Firmware #697/#698 remains a separate older paging lineage and must be ported semantically after the common owner transaction exists.
