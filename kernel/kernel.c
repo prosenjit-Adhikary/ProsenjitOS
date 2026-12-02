@@ -1981,8 +1981,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: fixed kernel VA ownership registry online\n");
-    if (paging_firmware_ram_selftest() != 0) {
-        serial_write("ProsenjitOS: ERROR firmware RAM mapping self-test failed\n");
+    int firmware_ram_test_rc = paging_firmware_ram_selftest();
+    if (firmware_ram_test_rc != 0) {
+        serial_write("ProsenjitOS: ERROR firmware RAM mapping self-test rc=");
+        serial_hex64((uint64_t)(int64_t)firmware_ram_test_rc);
+        serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: generation-safe firmware RAM mapping passed\n");
