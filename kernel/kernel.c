@@ -1597,7 +1597,7 @@ static int usercopy_fault_frame_selftest(void)
     uint64_t partial_pa = physical_page_alloc();
     if (!partial_pa)
         return -8;
-    if (paging_map_page(partial_va, partial_pa,
+    if (paging_test_map_page(partial_va, partial_pa,
                         PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
         physical_page_free(partial_pa);
         return -9;
@@ -1640,7 +1640,7 @@ static int usercopy_fault_frame_selftest(void)
             return -12;
     }
     const uint64_t partial_pages[1] = {partial_pa};
-    if (paging_unmap_pages_expected_and_free(
+    if (paging_test_unmap_pages_expected_and_free(
             &partial_va, partial_pages, 1u, partial_pages, 1u) != 0)
         return -13;
 
@@ -2676,16 +2676,16 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         uint64_t original_pages[1] = {original_page};
         uint64_t shared_pages[1] = {shared_page};
 
-        if (paging_unmap_pages_expected(alias_vas, original_pages, 1u) != 0) {
+        if (paging_stack_unmap_pages_expected_and_free(
+                alias_vas, original_pages, 1u, original_pages, 1u) != 0) {
             serial_write("ProsenjitOS: ERROR cross-thread process alias fixture unmap failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
-        physical_page_free(original_page);
-        if (paging_map_page(alias_va, shared_page,
+        if (paging_map_stack_page(alias_va, shared_page,
                             PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
             uint64_t replacement = physical_page_alloc();
             if (!replacement ||
-                paging_map_page(alias_va, replacement,
+                paging_map_stack_page(alias_va, replacement,
                                 PROSENJIT_PAGE_WRITABLE |
                                 PROSENJIT_PAGE_NX) != 0) {
                 serial_write("ProsenjitOS: ERROR cross-thread process alias fixture recovery failed\n");
@@ -2772,13 +2772,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
 
         /* Restore a unique, independently allocated page before later tests. */
-        if (paging_unmap_pages_expected(alias_vas, shared_pages, 1u) != 0) {
+        if (paging_stack_unmap_pages_expected(alias_vas, shared_pages, 1u) != 0) {
             serial_write("ProsenjitOS: ERROR cross-thread process alias unmap recovery failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
         uint64_t restored_page = physical_page_alloc();
         if (!restored_page ||
-            paging_map_page(alias_va, restored_page,
+            paging_map_stack_page(alias_va, restored_page,
                             PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
             serial_write("ProsenjitOS: ERROR cross-thread process alias page restore failed\n");
             for (;;) __asm__ volatile ("cli; hlt");

@@ -3560,7 +3560,7 @@ int process_selftest(void)
         reap_test_expected[reap_test_index - 1u];
     reap_test_expected[reap_test_index - 1u] =
         final_expected ^ PROSENJIT_PAGE_SIZE;
-    if (paging_unmap_pages_expected_and_free(
+    if (paging_stack_unmap_pages_expected_and_free(
             reap_test_virtual, reap_test_expected, reap_test_index,
             reap_test_allocated, reap_test_index) == 0) {
         reap_test_expected[reap_test_index - 1u] = final_expected;
