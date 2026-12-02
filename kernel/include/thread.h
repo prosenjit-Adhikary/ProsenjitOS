@@ -146,7 +146,6 @@ struct pros_thread *thread_dequeue(void);
 struct pros_thread *thread_current(void);
 /* Cooperative kernel-stack switching refuses saved IRET/user-entry threads. */
 int thread_schedule(void);
-int thread_schedule_preempt(void);
 int thread_block(void *wait_channel);
 int thread_wake(struct pros_thread *thread);
 int thread_has_runnable(void);
