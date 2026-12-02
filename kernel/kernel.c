@@ -1981,6 +1981,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: fixed kernel VA ownership registry online\n");
+    if (paging_firmware_ram_selftest() != 0) {
+        serial_write("ProsenjitOS: ERROR firmware RAM mapping self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: generation-safe firmware RAM mapping passed\n");
 
     if (heap_init() != 0) {
         serial_write("ProsenjitOS: ERROR kernel heap initialization failed\n");
