@@ -217,8 +217,9 @@ int physical_memory_init(uint64_t multiboot_info_address) {
 
     /*
      * Keep low memory and all boot/kernel storage unavailable to the allocator.
-     * The current bootstrap page tables identity-map only the first 1 GiB, so
-     * this first allocator deliberately exposes only that range.
+     * PMM records usable RAM through 64 GiB, but the bootstrap page tables
+     * expose only the first 1 GiB. Allocation stays in that window until the
+     * post-paging high-memory gate is opened.
      */
     reserve_range(0, 0x100000ULL);
     reserve_range((uint64_t)(uintptr_t)__kernel_start,
@@ -237,9 +238,9 @@ int physical_memory_init(uint64_t multiboot_info_address) {
 /*
  * Initialize the allocator from a fully validated Boot Protocol v1 view.
  * The v1 parser guarantees sorted, non-overlapping descriptors and verifies
- * ownership of the handoff, modules, and copied ACPI RSDP. The allocator
- * deliberately manages only its existing 1-GiB bootstrap window; high RAM
- * remains described by the ABI but is not exposed until the PMM is extended.
+ * ownership of the handoff, modules, and copied ACPI RSDP. PMM metadata tracks
+ * usable pages through 64 GiB, while allocation remains capped to the 1-GiB
+ * bootstrap window until paging installs the RAM-only direct map.
  */
 int physical_memory_init_from_boot_v1(const struct pros_boot_v1_view *view,
                                       uint64_t handoff_physical_address) {
