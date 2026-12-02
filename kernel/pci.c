@@ -586,7 +586,7 @@ int pci_map_mmio_bar(const struct pros_pci_device *device, uint8_t bar_index,
                      struct pros_pci_mmio_bar *mapped)
 {
     struct pros_pci_bar bar;
-    uint64_t virtual_address = 0u;
+    struct paging_mmio_handle mapping = {0};
     int rc;
 
     if (!mapped)
@@ -594,6 +594,7 @@ int pci_map_mmio_bar(const struct pros_pci_device *device, uint8_t bar_index,
     mapped->physical_address = 0u;
     mapped->virtual_address = 0u;
     mapped->size = 0u;
+    mapped->mapping = (struct paging_mmio_handle){0};
     if (!device || bar_index >= 6u)
         return PROS_PCI_EINVAL;
 
@@ -604,28 +605,36 @@ int pci_map_mmio_bar(const struct pros_pci_device *device, uint8_t bar_index,
         return PROS_PCI_EUNSUPPORTED;
 
     /* Map the complete BAR uncached before enabling device memory decode. */
-    if (paging_map_mmio_region(bar.base, bar.size, &virtual_address) != 0)
+    if (paging_map_mmio_region(bar.base, bar.size, &mapping) != 0)
         return PROS_PCI_EIO;
     rc = pci_enable_memory_space(device);
     if (rc != PROS_PCI_OK) {
-        paging_unmap_mmio_region(virtual_address, bar.size);
+        if (paging_unmap_mmio_region(&mapping) != 0) {
+            /* Keep the live handle so the caller can retry safe teardown. */
+            mapped->physical_address = bar.base;
+            mapped->virtual_address = mapping.virtual_address;
+            mapped->size = mapping.length;
+            mapped->mapping = mapping;
+        }
         return rc;
     }
 
     mapped->physical_address = bar.base;
-    mapped->virtual_address = virtual_address;
-    mapped->size = bar.size;
+    mapped->virtual_address = mapping.virtual_address;
+    mapped->size = mapping.length;
+    mapped->mapping = mapping;
     return PROS_PCI_OK;
 }
 
 void pci_unmap_mmio_bar(struct pros_pci_mmio_bar *mapped)
 {
-    if (!mapped || mapped->virtual_address == 0u || mapped->size == 0u)
+    if (!mapped || mapped->mapping.virtual_address == 0u)
         return;
-    paging_unmap_mmio_region(mapped->virtual_address, mapped->size);
-    mapped->physical_address = 0u;
-    mapped->virtual_address = 0u;
-    mapped->size = 0u;
+    if (paging_unmap_mmio_region(&mapped->mapping) == 0) {
+        mapped->physical_address = 0u;
+        mapped->virtual_address = 0u;
+        mapped->size = 0u;
+    }
 }
 
 int pci_enable_memory_and_bus_master(const struct pros_pci_device *device)
@@ -762,7 +771,9 @@ int pci_selftest(void)
         return -13;
     pci_unmap_mmio_bar(&mapped);
     if (mapped.physical_address != 0u || mapped.virtual_address != 0u ||
-        mapped.size != 0u)
+        mapped.size != 0u || mapped.mapping.virtual_address != 0u ||
+        mapped.mapping.length != 0u ||
+        mapped.mapping.generation != 0u)
         return -14;
     if (pci_command_update_bits(PCI_COMMAND_IO | PCI_COMMAND_MEMORY,
             PCI_COMMAND_MASTER, 0u) !=
