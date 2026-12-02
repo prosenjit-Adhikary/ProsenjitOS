@@ -5,9 +5,8 @@
 #include "heap.h"
 #include "memory.h"
 #include "paging.h"
+#include "irq_guard.h"
 
-static uint64_t thread_irq_save(void);
-static void thread_irq_restore(uint64_t flags);
 
 static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
@@ -343,7 +342,7 @@ static int thread_registry_validate(void) {
  */
 int thread_address_space_disjoint_preflight(
     const struct pros_address_space *space) {
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t irq_flags = irq_guard_enter();
     int result = -1;
     if (!space || thread_registry_validate() != 0 ||
         address_space_owned_pages_preflight(space) != 0)
@@ -371,7 +370,7 @@ int thread_address_space_disjoint_preflight(
     }
     result = 0;
 out:
-    thread_irq_restore(irq_flags);
+    irq_guard_leave(irq_flags);
     return result;
 }
 
@@ -628,12 +627,12 @@ out:
 
 static int thread_kernel_stack_release(struct pros_thread *thread) {
     uint64_t irq_flags;
-    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) : : "memory");
+    irq_flags = irq_guard_enter();
     if (!thread_kernel_stack_valid(thread)) {
         if (thread && thread->kernel_stack_slot < PROS_THREAD_STACK_SLOT_COUNT)
             thread_stack_quarantined_slots[thread->kernel_stack_slot >> 6] |=
                 1ULL << (thread->kernel_stack_slot & 63u);
-        __asm__ volatile ("pushq %0; popfq" : : "r"(irq_flags) : "memory", "cc");
+        irq_guard_leave(irq_flags);
         return -1;
     }
 
@@ -645,7 +644,7 @@ static int thread_kernel_stack_release(struct pros_thread *thread) {
     uint64_t active_tss_stack = cpu_get_kernel_stack();
     if ((active_tss_stack >= stack_base && active_tss_stack <= stack_top) ||
         (rsp >= stack_base && rsp < stack_top)) {
-        __asm__ volatile ("pushq %0; popfq" : : "r"(irq_flags) : "memory", "cc");
+        irq_guard_leave(irq_flags);
         return -1;
     }
 
@@ -664,7 +663,7 @@ static int thread_kernel_stack_release(struct pros_thread *thread) {
             thread->kernel_stack_pages,
             PROS_THREAD_STACK_PAGE_COUNT) != 0) {
         thread_stack_quarantined_slots[slot >> 6] |= 1ULL << (slot & 63u);
-        __asm__ volatile ("pushq %0; popfq" : : "r"(irq_flags) : "memory", "cc");
+        irq_guard_leave(irq_flags);
         return -1;
     }
 
@@ -677,7 +676,7 @@ static int thread_kernel_stack_release(struct pros_thread *thread) {
     thread->kernel_stack_base = 0;
     thread->kernel_stack_size = 0;
     thread->kernel_stack_slot = PROS_THREAD_STACK_SLOT_COUNT;
-    __asm__ volatile ("pushq %0; popfq" : : "r"(irq_flags) : "memory", "cc");
+    irq_guard_leave(irq_flags);
     return 0;
 }
 
@@ -981,15 +980,6 @@ int thread_manager_init(void) {
     return 0;
 }
 
-static uint64_t thread_irq_save(void) {
-    uint64_t flags;
-    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
-    return flags;
-}
-
-static void thread_irq_restore(uint64_t flags) {
-    __asm__ volatile ("pushq %0; popfq" : : "r"(flags) : "memory", "cc");
-}
 
 /*
  * Test/diagnostic snapshot of the fixed 64-slot allocator bitmaps. This
@@ -2086,9 +2076,9 @@ int thread_terminate_process(struct pros_process *process) {
 
 int thread_reap_process(struct pros_process *process) {
     uint64_t irq_flags;
-    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) : : "memory");
+    irq_flags = irq_guard_enter();
     if (!thread_process_reapable(process)) {
-        __asm__ volatile ("pushq %0; popfq" : : "r"(irq_flags) : "memory", "cc");
+        irq_guard_leave(irq_flags);
         return -1;
     }
 
@@ -2105,14 +2095,14 @@ int thread_reap_process(struct pros_process *process) {
         if (thread_count >= PROS_THREAD_STACK_SLOT_COUNT ||
             it->state != PROS_THREAD_DEAD ||
             !thread_kernel_stack_valid(it)) {
-            __asm__ volatile ("pushq %0; popfq" : : "r"(irq_flags) : "memory", "cc");
+            irq_guard_leave(irq_flags);
             return -1;
         }
         process_reap_threads[thread_count++] = it;
         uint64_t base = (uint64_t)(uintptr_t)it->kernel_stack_base;
         for (uint32_t p = 0u; p < PROS_THREAD_STACK_PAGE_COUNT; ++p) {
             if (page_count >= 256u) {
-                __asm__ volatile ("pushq %0; popfq" : : "r"(irq_flags) : "memory", "cc");
+                irq_guard_leave(irq_flags);
                 return -1;
             }
             process_reap_virtual_pages[page_count] =
@@ -2123,14 +2113,14 @@ int thread_reap_process(struct pros_process *process) {
     }
 
     if (thread_count == 0u) {
-        __asm__ volatile ("pushq %0; popfq" : : "r"(irq_flags) : "memory", "cc");
+        irq_guard_leave(irq_flags);
         return 0;
     }
 
     if (paging_unmap_pages_expected_and_free(
             process_reap_virtual_pages, process_reap_physical_pages,
             page_count, process_reap_physical_pages, page_count) != 0) {
-        __asm__ volatile ("pushq %0; popfq" : : "r"(irq_flags) : "memory", "cc");
+        irq_guard_leave(irq_flags);
         return -1;
     }
 
@@ -2169,7 +2159,7 @@ int thread_reap_process(struct pros_process *process) {
         thread->blocked_syscall = 0;
     }
 
-    __asm__ volatile ("pushq %0; popfq" : : "r"(irq_flags) : "memory", "cc");
+    irq_guard_leave(irq_flags);
     return 0;
 }
 int thread_reap_kernel(struct pros_thread *thread) {
@@ -3060,7 +3050,7 @@ restore_context:
         if (process_current() != saved_process)
             result = -1;
     }
-    __asm__ volatile ("pushq %0; popfq" : : "r"(irq_flags) : "memory", "cc");
+    irq_guard_leave(irq_flags);
     return result;
 }
 
