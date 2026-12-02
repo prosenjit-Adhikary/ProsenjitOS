@@ -1519,6 +1519,55 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: IPC early-wakeup stale-frame retry regression passed\\n");
 
     /*
+     * Two receivers may be awakened before either runs. If another receiver
+     * owns the head-message reservation, the losing resumed receiver must
+     * detach its waiter entry and release only its waiter pin.
+     */
+    uint64_t busy_reservation_token =
+        ipc_wait_test.receive_reservation_sequence + 1u;
+    uint8_t busy_message[sizeof(wait_message)];
+    uint32_t busy_length = 0u;
+    if (busy_reservation_token == 0u ||
+        object_retain(&ipc_wait_test.object) != 0 ||
+        object_retain(&ipc_wait_test.object) != 0 ||
+        ipc_channel_send(&ipc_wait_test, wait_message,
+                         sizeof(wait_message)) != PROSENJIT_IPC_OK) {
+        serial_write("ProsenjitOS: ERROR IPC busy-reservation setup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    ipc_wait_test.receive_reserved = 1u;
+    ipc_wait_test.receive_reservation_sequence = busy_reservation_token;
+    ipc_wait_test.receive_reservation_token = busy_reservation_token;
+    ipc_wait_test.waiters[0] = &init_thread;
+    ipc_wait_test.waiter_count = 1u;
+    init_thread.wait_channel = &ipc_wait_test;
+    uint64_t losing_token = 0u;
+    uint32_t losing_length = 0u;
+    if (ipc_channel_receive_reserve(&ipc_wait_test, busy_message,
+                                    sizeof(busy_message), &losing_length,
+                                    &losing_token) != PROSENJIT_IPC_EBUSY ||
+        ipc_wait_test.waiter_count != 0u ||
+        init_thread.wait_channel != 0 ||
+        !ipc_wait_test.receive_reserved ||
+        ipc_wait_test.count != 1u ||
+        ipc_wait_test.object.refcount != 2u ||
+        ipc_channel_receive_cancel(&ipc_wait_test,
+                                   busy_reservation_token) !=
+            PROSENJIT_IPC_OK ||
+        ipc_wait_test.object.refcount != 1u ||
+        ipc_channel_receive(&ipc_wait_test, busy_message,
+                            sizeof(busy_message), &busy_length) !=
+            PROSENJIT_IPC_OK ||
+        busy_length != sizeof(wait_message) ||
+        ipc_wait_test.waiter_count != 0u ||
+        init_thread.wait_channel != 0 ||
+        ipc_wait_test.object.refcount != 1u) {
+        serial_write("ProsenjitOS: ERROR IPC busy-reservation waiter-detach regression failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: IPC busy-reservation waiter-detach regression passed\n");
+
+    /*
      * Regression: if a message is already queued when a receiver tries to
      * register as a waiter, the wait operation must report EALREADY without
      * blocking the thread or adding a stale waiter. syscall_dispatch() must
