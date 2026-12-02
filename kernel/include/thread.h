@@ -89,6 +89,9 @@ int thread_init(struct pros_thread *thread, struct pros_process *process,
                 uint64_t tid, uint64_t entry);
 /* Create a supervisor-only thread with no process/address-space owner. */
 int thread_init_kernel(struct pros_thread *thread, uint64_t tid, uint64_t entry);
+/* Prepare a NEW process-owned thread with a validated initial CPL3 IRET frame. */
+int thread_init_user(struct pros_thread *thread, struct pros_process *process,
+                     uint64_t tid, uint64_t entry, uint64_t user_rsp);
 /* Validate kernel-thread ownership, queue admission, and stack cleanup. */
 int thread_kernel_selftest(void);
 int thread_set_state(struct pros_thread *thread, uint32_t state);
