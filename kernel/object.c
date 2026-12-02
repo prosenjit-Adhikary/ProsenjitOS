@@ -97,14 +97,38 @@ int handle_check(const struct pros_handle_table *table,
 
 int handle_table_close_all(struct pros_handle_table *table) {
     if (!table) return -1;
-    int rc = 0;
+
+    /*
+     * Preflight the entire table before mutating any entry. A corrupted
+     * refcount must not let an early close succeed and a later close fail,
+     * leaving the table only partially consumed.
+     */
+    for (uint32_t i = 1; i < PROSENJIT_HANDLE_MAX; ++i) {
+        struct pros_object *object = table->entries[i].object;
+        if (!object) continue;
+        if (table->entries[i].generation == 0 || object->refcount == 0)
+            return -1;
+
+        uint32_t table_refs = 0;
+        for (uint32_t j = 1; j < PROSENJIT_HANDLE_MAX; ++j)
+            if (table->entries[j].object == object)
+                ++table_refs;
+        if (object->refcount < table_refs)
+            return -1;
+    }
+
+    /*
+     * On the current single-CPU object model, no other execution context
+     * mutates these references between preflight and this close pass.
+     */
     for (uint32_t i = 1; i < PROSENJIT_HANDLE_MAX; ++i) {
         if (table->entries[i].object) {
             uint64_t handle = make_handle(i, table->entries[i].generation);
-            if (handle_close(table, handle) != 0) rc = -1;
+            if (handle_close(table, handle) != 0)
+                return -1;
         }
     }
-    return rc;
+    return 0;
 }
 
 int handle_close(struct pros_handle_table *table, uint64_t handle) {
