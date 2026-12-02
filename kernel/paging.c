@@ -30,8 +30,19 @@ extern char ist2_stack_top[];
 #define LARGE_PAGE_FLAG (1ULL << 7)
 #define MMIO_VIRTUAL_BASE  0xFFFFC00000000000ULL
 #define MMIO_VIRTUAL_LIMIT 0xFFFFD00000000000ULL
+#define MMIO_MAPPING_RECORD_COUNT 128u
 
-static uint64_t mmio_next_virtual;
+struct paging_mmio_record {
+    uint64_t virtual_base;
+    uint64_t returned_virtual;
+    uint64_t physical_base;
+    uint64_t requested_length;
+    uint64_t rounded_span;
+    uint64_t generation;
+    uint8_t state; /* 0 free, 1 active, 2 retired after generation exhaustion */
+};
+
+static struct paging_mmio_record mmio_records[MMIO_MAPPING_RECORD_COUNT];
 /* Zero until the boot CPU's CPUID-derived physical limit is installed. */
 static uint64_t paging_physical_limit;
 /* One-shot page-table allocation fault injection for paging self-tests. */
@@ -293,12 +304,45 @@ int paging_map_stack_page(uint64_t virtual_address, uint64_t physical_address,
     return paging_map_page_unowned(virtual_address, physical_address, flags);
 }
 
+static int paging_mmio_find_free_range(uint64_t rounded_span,
+                                         uint64_t *virtual_base_out) {
+    uint64_t candidate = MMIO_VIRTUAL_BASE;
+    for (uint32_t pass = 0u; pass <= MMIO_MAPPING_RECORD_COUNT; ++pass) {
+        if (candidate >= MMIO_VIRTUAL_LIMIT ||
+            rounded_span > MMIO_VIRTUAL_LIMIT - candidate)
+            return -1;
+        uint64_t candidate_end = candidate + rounded_span;
+        uint64_t advance_to = candidate;
+        for (uint32_t i = 0u; i < MMIO_MAPPING_RECORD_COUNT; ++i) {
+            const struct paging_mmio_record *record = &mmio_records[i];
+            if (record->state != 1u)
+                continue;
+            uint64_t record_end = record->virtual_base + record->rounded_span;
+            if (candidate < record_end && record->virtual_base < candidate_end &&
+                record_end > advance_to)
+                advance_to = record_end;
+        }
+        if (advance_to == candidate) {
+            *virtual_base_out = candidate;
+            return 0;
+        }
+        candidate = (advance_to + PROSENJIT_PAGE_SIZE - 1u) &
+                    ~(PROSENJIT_PAGE_SIZE - 1u);
+    }
+    return -1;
+}
+
 int paging_map_mmio_region(uint64_t physical_address, uint64_t length,
-                           uint64_t *virtual_address) {
+                           struct paging_mmio_handle *handle) {
     uint64_t offset, aligned_physical, span, rounded_span;
     uint64_t virtual_base, pages, mapped = 0u;
+    uint32_t slot = MMIO_MAPPING_RECORD_COUNT;
+    uint64_t irq_token;
 
-    if (!kernel_pml4 || !virtual_address || length == 0u)
+    if (!handle)
+        return -1;
+    *handle = (struct paging_mmio_handle){0};
+    if (!kernel_pml4 || length == 0u)
         return -1;
     const uint64_t pte_physical_limit = PAGE_MASK + PROSENJIT_PAGE_SIZE;
     if (paging_physical_limit == 0u ||
@@ -318,12 +362,37 @@ int paging_map_mmio_region(uint64_t physical_address, uint64_t length,
     rounded_span = (span + 0xFFFu) & ~0xFFFULL;
     pages = rounded_span / PROSENJIT_PAGE_SIZE;
 
-    if (mmio_next_virtual == 0u)
-        mmio_next_virtual = MMIO_VIRTUAL_BASE;
-    virtual_base = (mmio_next_virtual + 0xFFFu) & ~0xFFFULL;
-    if (virtual_base >= MMIO_VIRTUAL_LIMIT ||
-        rounded_span > MMIO_VIRTUAL_LIMIT - virtual_base)
+    irq_token = irq_guard_enter();
+    for (uint32_t i = 0u; i < MMIO_MAPPING_RECORD_COUNT; ++i) {
+        if (mmio_records[i].state == 0u) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == MMIO_MAPPING_RECORD_COUNT ||
+        paging_mmio_find_free_range(rounded_span, &virtual_base) != 0) {
+        irq_guard_leave(irq_token);
         return -1;
+    }
+
+    struct paging_mmio_record *record = &mmio_records[slot];
+    if (record->generation == UINT64_MAX) {
+        record->state = 2u;
+        irq_guard_leave(irq_token);
+        return -1;
+    }
+    ++record->generation;
+    if (record->generation == 0u) {
+        record->state = 2u;
+        irq_guard_leave(irq_token);
+        return -1;
+    }
+    record->virtual_base = virtual_base;
+    record->returned_virtual = virtual_base + offset;
+    record->physical_base = aligned_physical;
+    record->requested_length = length;
+    record->rounded_span = rounded_span;
+    record->state = 1u;
 
     while (mapped < pages) {
         int rc = paging_map_page_internal(
@@ -337,37 +406,83 @@ int paging_map_mmio_region(uint64_t physical_address, uint64_t length,
             while (mapped != 0u) {
                 --mapped;
                 paging_unmap_page_unowned(virtual_base +
-                                  mapped * PROSENJIT_PAGE_SIZE);
+                                           mapped * PROSENJIT_PAGE_SIZE);
             }
+            record->state = 0u;
+            record->virtual_base = 0u;
+            record->returned_virtual = 0u;
+            record->physical_base = 0u;
+            record->requested_length = 0u;
+            record->rounded_span = 0u;
+            irq_guard_leave(irq_token);
             return rc;
         }
         ++mapped;
     }
 
-    mmio_next_virtual = virtual_base + rounded_span;
-    *virtual_address = virtual_base + offset;
+    handle->virtual_address = record->returned_virtual;
+    handle->length = record->requested_length;
+    handle->generation = record->generation;
+    handle->slot = slot;
+    irq_guard_leave(irq_token);
     return 0;
 }
 
-void paging_unmap_mmio_region(uint64_t virtual_address, uint64_t length) {
-    uint64_t offset, span, rounded_span, virtual_base;
-    if (length == 0u || virtual_address < MMIO_VIRTUAL_BASE ||
-        virtual_address >= MMIO_VIRTUAL_LIMIT)
-        return;
-    offset = virtual_address & 0xFFFu;
-    virtual_base = virtual_address & ~0xFFFULL;
-    if (length > UINT64_MAX - offset)
-        return;
-    span = offset + length;
-    if (span > UINT64_MAX - 0xFFFu)
-        return;
-    rounded_span = (span + 0xFFFu) & ~0xFFFULL;
-    if (rounded_span > MMIO_VIRTUAL_LIMIT - virtual_base)
-        return;
-    for (uint64_t offset_pages = 0u;
-         offset_pages < rounded_span;
-         offset_pages += PROSENJIT_PAGE_SIZE)
-        paging_unmap_page_unowned(virtual_base + offset_pages);
+int paging_unmap_mmio_region(struct paging_mmio_handle *handle) {
+    if (!handle || handle->slot >= MMIO_MAPPING_RECORD_COUNT ||
+        handle->virtual_address == 0u || handle->length == 0u ||
+        handle->generation == 0u)
+        return -1;
+
+    uint64_t irq_token = irq_guard_enter();
+    struct paging_mmio_record *record = &mmio_records[handle->slot];
+    if (record->state != 1u ||
+        record->generation != handle->generation ||
+        record->returned_virtual != handle->virtual_address ||
+        record->requested_length != handle->length) {
+        irq_guard_leave(irq_token);
+        return -1;
+    }
+
+    for (uint64_t offset = 0u; offset < record->rounded_span;
+         offset += PROSENJIT_PAGE_SIZE) {
+        uint64_t *leaf = 0;
+        uint64_t expected = record->physical_base + offset;
+        if (paging_checked_leaf(record->virtual_base + offset, &leaf) != 0 ||
+            !(*leaf & PROSENJIT_PAGE_PRESENT) ||
+            (*leaf & PAGE_MASK) != expected ||
+            !(*leaf & PROSENJIT_PAGE_CACHE_DISABLE) ||
+            !(*leaf & PROSENJIT_PAGE_WRITE_THROUGH) ||
+            !(*leaf & PROSENJIT_PAGE_WRITABLE) ||
+            !(*leaf & PROSENJIT_PAGE_NX)) {
+            irq_guard_leave(irq_token);
+            return -1;
+        }
+    }
+
+    /* UP + IRQ exclusion keeps the preflighted page-table leaves stable. */
+    for (uint64_t offset = 0u; offset < record->rounded_span;
+         offset += PROSENJIT_PAGE_SIZE) {
+        uint64_t *leaf = 0;
+        if (paging_checked_leaf(record->virtual_base + offset, &leaf) != 0) {
+            record->state = 2u; /* Quarantine instead of reusing a corrupt extent. */
+            irq_guard_leave(irq_token);
+            return -1;
+        }
+        *leaf = 0u;
+        __asm__ volatile ("invlpg (%0)" : :
+                          "r"(record->virtual_base + offset) : "memory");
+    }
+
+    record->state = 0u;
+    record->virtual_base = 0u;
+    record->returned_virtual = 0u;
+    record->physical_base = 0u;
+    record->requested_length = 0u;
+    record->rounded_span = 0u;
+    *handle = (struct paging_mmio_handle){0};
+    irq_guard_leave(irq_token);
+    return 0;
 }
 
 static void paging_unmap_page_unowned(uint64_t virtual_address) {
@@ -1490,40 +1605,54 @@ permission_tests_done:
 
     physical_page_free(physical);
 
-    /* MMIO mappings must preserve the physical offset and be uncached. */
+    /* MMIO mappings preserve offsets, enforce uncached flags, and use generations. */
     uint64_t mmio_page = physical_page_alloc();
     uint64_t mmio_va = 0u;
+    struct paging_mmio_handle mmio_handle = {0};
+    struct paging_mmio_handle stale_mmio_handle = {0};
+    struct paging_mmio_handle altered_mmio_handle = {0};
     if (!mmio_page ||
-        paging_map_mmio_region(mmio_page + 0x80u, 0x800u, &mmio_va) != 0) {
+        paging_map_mmio_region(mmio_page + 0x80u, 0x800u,
+                               &mmio_handle) != 0) {
         if (mmio_page) physical_page_free(mmio_page);
         return -8;
     }
+    mmio_va = mmio_handle.virtual_address;
     if ((mmio_va & 0xFFFu) != 0x80u ||
         paging_translate(mmio_va) != mmio_page + 0x80u ||
         paging_query_page(mmio_va, &flags) != 0 ||
         !(flags & PROSENJIT_PAGE_CACHE_DISABLE) ||
         !(flags & PROSENJIT_PAGE_WRITE_THROUGH)) {
-        paging_unmap_mmio_region(mmio_va, 0x800u);
-        physical_page_free(mmio_page);
+        if (paging_unmap_mmio_region(&mmio_handle) == 0)
+            physical_page_free(mmio_page);
         return -9;
     }
-    paging_unmap_mmio_region(mmio_va, 0x800u);
-    if (paging_translate(mmio_va) != 0u) {
-        physical_page_free(mmio_page);
+    stale_mmio_handle = mmio_handle;
+    if (paging_unmap_mmio_region(&mmio_handle) != 0 ||
+        paging_translate(mmio_va) != 0u) {
         return -10;
     }
     physical_page_free(mmio_page);
 
-    /* PCI MMIO BARs commonly live above the allocator's 1-GiB RAM window. */
-    if (paging_map_mmio_region(0x100000080ULL, 0x800u, &mmio_va) != 0)
+    /* A released VA is reused, but the stale handle cannot release its successor. */
+    if (paging_map_mmio_region(0x100000080ULL, 0x800u, &mmio_handle) != 0)
         return -11;
-    if (paging_translate(mmio_va) != 0x100000080ULL) {
-        paging_unmap_mmio_region(mmio_va, 0x800u);
-        return -11;
-    }
-    paging_unmap_mmio_region(mmio_va, 0x800u);
-    if (paging_translate(mmio_va) != 0u)
+    mmio_va = mmio_handle.virtual_address;
+    if (paging_translate(mmio_va) != 0x100000080ULL ||
+        mmio_va != stale_mmio_handle.virtual_address ||
+        mmio_handle.generation == stale_mmio_handle.generation)
         return -12;
+    if (paging_unmap_mmio_region(&stale_mmio_handle) == 0 ||
+        paging_translate(mmio_va) != 0x100000080ULL)
+        return -13;
+    altered_mmio_handle = mmio_handle;
+    altered_mmio_handle.length += PROSENJIT_PAGE_SIZE;
+    if (paging_unmap_mmio_region(&altered_mmio_handle) == 0 ||
+        paging_translate(mmio_va) != 0x100000080ULL)
+        return -14;
+    if (paging_unmap_mmio_region(&mmio_handle) != 0 ||
+        paging_translate(mmio_va) != 0u)
+        return -15;
 
     /*
      * The exclusive CPU physical limit must reject both an address starting
@@ -1531,16 +1660,16 @@ permission_tests_done:
      * These checks must not create partial page-table mappings.
      */
     if (paging_physical_limit == 0u ||
-        paging_map_mmio_region(paging_physical_limit, 1u, &mmio_va) == 0)
+        paging_map_mmio_region(paging_physical_limit, 1u, &mmio_handle) == 0)
         return -13;
     if (paging_physical_limit < 2u ||
         paging_map_mmio_region(paging_physical_limit - 1u, 2u,
-                               &mmio_va) == 0)
+                               &mmio_handle) == 0)
         return -14;
 
     /* The x86-64 PTE address field is independently capped at 52 bits. */
     if (paging_map_mmio_region(PAGE_MASK + PROSENJIT_PAGE_SIZE, 1u,
-                               &mmio_va) == 0)
+                               &mmio_handle) == 0)
         return -15;
 
     if (paging_map_page_unowned(0x0000800000000000ULL, physical,
