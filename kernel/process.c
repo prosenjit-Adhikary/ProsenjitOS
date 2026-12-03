@@ -895,6 +895,7 @@ static int process_selftest_run(void)
     struct pros_process child;
     struct pros_block_device mount_device = {0};
     struct pros_vfs_mount test_mount = {0};
+    struct pros_vfs_mount replacement_mount = {0};
     struct pros_handle_table close_probe;
     struct pros_object close_object;
     int32_t exit_code = 0;
@@ -935,8 +936,22 @@ static int process_selftest_run(void)
         vfs_mount_activate(&test_mount) != PROS_VFS_OK ||
         process_set_root_mount(&parent, &test_mount) != 0 ||
         parent.root_mount != &test_mount ||
-        test_mount.lifetime_refs != 1u)
+        test_mount.lifetime_refs != 1u ||
+        vfs_mount_deactivate(&test_mount) != PROS_VFS_EBUSY)
         return -20;
+    if (vfs_mount_init(&replacement_mount, PROS_FS_PROSENJIT,
+                       &mount_device, 0, 1u) != PROS_VFS_OK ||
+        vfs_mount_activate(&replacement_mount) != PROS_VFS_OK ||
+        process_set_root_mount(&parent, &replacement_mount) != 0 ||
+        parent.root_mount != &replacement_mount ||
+        test_mount.lifetime_refs != 0u ||
+        replacement_mount.lifetime_refs != 1u ||
+        process_set_root_mount(&parent, &test_mount) != 0 ||
+        parent.root_mount != &test_mount ||
+        test_mount.lifetime_refs != 1u ||
+        replacement_mount.lifetime_refs != 0u ||
+        vfs_mount_deactivate(&replacement_mount) != PROS_VFS_OK)
+        return -22;
     if (parent.state != PROS_PROCESS_READY ||
         process_lookup(1001u) != &parent)
         return -3;
