@@ -2433,3 +2433,14 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - The adjacent 8 MiB + 1 case still returns `PROS_VFS_EOVERFLOW` before allocation or read. The exact-boundary case does not claim successful 8 MiB staging, loading, or execution.
 - Exact code-bearing head `e68033c416763ae49986ae2c6b1683cceb5fc0da`: Build/Boot run #12971 (`47137979732`) **PASS** — kernel build, exFAT formatter, ISO QEMU and native BIOS QEMU. Security Architecture run #12459 (`47137979750`) **PASS**. The later head update only records validation in this debug log; no kernel source changed after the tested code-bearing head.
 - PR #745 is Draft/Open/Unmerged and stacked on PR #744. No merge performed.
+
+
+## 2026-12-03 — ProsenjitFS VFS snapshot and authoritative-size support (PR #746)
+
+- Added volume-wide `snapshot_readers` and `write_open_handles` accounting to the native ProsenjitFS mount state.
+- Added writable-open admission and close accounting. Snapshot acquisition fails while any writable handle is open; new writable opens fail while a snapshot is active.
+- Added a fail-fast mutation gate, serialized with the existing ProsenjitFS I/O lock, and applied it to file writes/truncates, metadata changes, namespace mutations, allocator/inode mutation APIs, and unmount. Mutations return EBUSY while a snapshot reader exists; ordinary reads remain allowed.
+- Added provider callbacks for stable snapshot acquire/release, authoritative inode-size retrieval, and executable security metadata. Security metadata deliberately reports UNKNOWN/UNAVAILABLE; no local trust source or executable-trust authority is granted to ProsenjitFS.
+- Added ProsenjitFS self-tests for writer-handle exclusion, snapshot acquire/release, authoritative size, read stability, mutation and new-writer denial during snapshot, unmount denial while pinned, close-based release, and write resumption after release.
+- Exact-head Build/Boot and Security Architecture validation pending.
+- PR #746 is Draft/Open/Unmerged and stacked on PR #745. No merge performed.
