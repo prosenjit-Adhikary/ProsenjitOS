@@ -104,6 +104,8 @@ int process_spawn_path_owned(struct pros_process *parent, const char *path,
 int process_spawn_path_retry_cleanup(uint64_t cleanup_token);
 int process_spawn_path_contract_selftest(void);
 uint32_t process_owned_slots_in_use(void);
+/* Kernel self-test visibility for bounded executable staging slots. */
+uint32_t process_exec_stage_slots_in_use(void);
 int process_owned_spawn_selftest(struct pros_process *parent);
 int process_owned_spawn_lifecycle_selftest(
     struct pros_process *parent, const uint8_t *image, uint64_t image_size,
