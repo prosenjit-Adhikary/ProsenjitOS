@@ -2555,10 +2555,12 @@ static int pfs_file_snapshot_lock(struct pros_vfs_file *file,
         return PROS_VFS_EINVAL;
     data = (struct pfs_vnode_data *)file->vnode->private_data;
     fs = data->fs;
-    if (!fs || !fs->mount.active)
-        return PROS_VFS_EPERM;
+    if (!fs)
+        return PROS_VFS_EINVAL;
 
     if (acquire) {
+        if (!fs->mount.active)
+            return PROS_VFS_EPERM;
         if (file->snapshot_locked)
             return PROS_VFS_EBUSY;
         rc = pfs_io_lock(fs);
