@@ -1,3 +1,13 @@
+## 2026-12-03 — Fail closed on untrusted executable signing keys (PR #739)
+
+- Audit found that `pros_file_admission_evaluate_signed()` verified a caller-supplied public key and then converted that result into local trust. This proved signature mathematics but did not establish that the signing key was authorized by ProsenjitOS.
+- Removed that authorization shortcut. The signed admission API still validates its inputs and may run the cryptographic verifier, but it strips caller-provided signature, local-trust, local-deny, reputation, and provenance claims before policy evaluation.
+- A valid signature under an unprovisioned key now remains UNKNOWN/quarantined. An invalid signature also remains non-authorizing and is not mislabeled as malware.
+- Updated admission self-tests to use the RFC 8032 vector strictly as test data: valid signature plus forged local-trust/clean-reputation metadata must still quarantine; a corrupted signature must also quarantine. No test-vector key is installed as a production trust anchor.
+- No kernel-owned trust-anchor store, authenticated key-provisioning chain, key identity/provenance validation, or freeze boundary exists yet. Signed executable authorization therefore remains intentionally unavailable.
+- Exact-head Build/Boot and Security Architecture validation are pending; no PASS is claimed for PR #739 until both workflows finish on the same final source/test head.
+- PR #739 is Draft/Open/Unmerged and stacked on PR #738. No merge performed.
+
 ## 2026-12-03 — Explicit kernel-provider executable trust authority (PR #738)
 
 - Security audit found that PR #737's metadata callback contract described kernel-authoritative local trust but did not enforce which provider could assert `local_trusted`.
