@@ -970,6 +970,36 @@ int vfs_file_close(struct pros_vfs_file *file)
     return rc;
 }
 
+/*
+ * A snapshot lock is provider-specific because only the filesystem knows
+ * which open handles can mutate the same underlying object. Fail closed when
+ * a provider cannot establish that guarantee.
+ */
+int vfs_file_snapshot_lock(struct pros_vfs_file *file, uint8_t acquire)
+{
+    int rc;
+    if (acquire > 1u)
+        return PROS_VFS_EINVAL;
+    rc = vfs_file_operation_enter(file);
+    if (rc != PROS_VFS_OK)
+        return rc;
+    if (!file->open || !file->vnode || !file->ops ||
+        !file->ops->snapshot_lock ||
+        (file->flags & PROS_VFS_O_READ) == 0u ||
+        (file->flags & PROS_VFS_O_WRITE) != 0u) {
+        rc = PROS_VFS_ENOTSUP;
+    } else {
+        rc = vfs_operation_authorize(file->vnode, &file->auth,
+                                     PROS_VFS_ACCESS_READ);
+        if (rc == PROS_VFS_OK)
+            rc = file->ops->snapshot_lock(file, acquire);
+        if (rc > 0)
+            rc = PROS_VFS_EIO;
+    }
+    vfs_file_operation_leave(file);
+    return rc;
+}
+
 
 static uint64_t vfs_64bit_test_offset;
 
