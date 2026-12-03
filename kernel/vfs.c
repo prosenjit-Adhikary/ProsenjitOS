@@ -1281,6 +1281,12 @@ int vfs_file_admit(const struct pros_vfs_mount *mount,
     if (!mount || !mount->device || !mount->active ||
         !data || length == 0 || !metadata || !record)
         return PROS_VFS_EINVAL;
+    if (metadata->local_trusted &&
+        (!mount->provider ||
+         (mount->provider->flags &
+              PROS_VFS_PROVIDER_EXEC_TRUST_AUTHORITY) == 0u ||
+         (mount->provider->flags & PROS_VFS_PROVIDER_USERSPACE) != 0u))
+        return PROS_VFS_EPERM;
 
     /*
      * The provider supplies only trusted local-policy evidence. ELF format
@@ -1299,6 +1305,7 @@ static int vfs_security_admission_selftest(void)
 {
     struct pros_block_device device;
     struct pros_vfs_mount mount = { 0 };
+    struct pros_vfs_provider test_provider = {0};
     struct pros_file_admission_record record;
     struct pros_file_security_metadata metadata = {
         .format_valid = 1,
@@ -1328,13 +1335,24 @@ static int vfs_security_admission_selftest(void)
         record.security.action != PROS_FILE_QUARANTINE)
         return -1;
 
-    /* Explicit local policy is the only unsigned allow path. */
+    /* A metadata bit alone cannot create an executable trust authority. */
     metadata.local_trusted = 1u;
+    if (vfs_file_admit(&mount, data, sizeof(data), &metadata, &record) !=
+        PROS_VFS_EPERM)
+        return -2;
+    test_provider.flags = PROS_VFS_PROVIDER_EXEC_TRUST_AUTHORITY |
+                          PROS_VFS_PROVIDER_USERSPACE;
+    mount.provider = &test_provider;
+    if (vfs_file_admit(&mount, data, sizeof(data), &metadata, &record) !=
+        PROS_VFS_EPERM)
+        return -3;
+    test_provider.flags = PROS_VFS_PROVIDER_EXEC_TRUST_AUTHORITY;
     if (vfs_file_admit(&mount, data, sizeof(data), &metadata, &record) != 0 ||
         record.security.state != PROS_FILE_TRUSTED ||
         record.security.action != PROS_FILE_ALLOW)
-        return -2;
+        return -4;
     metadata.local_trusted = 0u;
+    mount.provider = 0;
 
     if (vfs_mount_activate(&mount) != PROS_VFS_EBUSY ||
         vfs_mount_deactivate(&mount) != PROS_VFS_OK ||
