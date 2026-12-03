@@ -2896,8 +2896,8 @@ static int vfs_spawn_path_failure_selftest(
     struct vfs_selftest_node *file_node)
 {
     struct pros_process *previous = process_current();
-    const struct pros_vfs_file_ops *original_ops = file_vnode->file_ops;
-    uint16_t original_mode = file_node->mode;
+    const struct pros_vfs_file_ops *original_ops;
+    uint16_t original_mode;
     uint32_t owned_before;
     uint64_t pid = UINT64_MAX;
     uint64_t token = UINT64_MAX;
@@ -2907,13 +2907,20 @@ static int vfs_spawn_path_failure_selftest(
 
     if (!parent || !mount || !file_vnode || !file_node)
         return -1;
+    original_ops = file_vnode->file_ops;
+    original_mode = file_node->mode;
+    vfs_spawn_test_read_calls = 0u;
+    if (vfs_spawn_test_snapshot_active)
+        return -1;
     parent->pid = 1002u;
     parent->fs_uid = 1002u;
     parent->fs_gid = 1001u;
     parent->fs_identity_valid = 1u;
     parent->state = PROS_PROCESS_READY;
-    if (process_register(parent) != 0)
-        return -2;
+    if (process_register(parent) != 0) {
+        rc = -2;
+        goto out;
+    }
     registered = 1u;
     if (process_set_root_mount(parent, mount) != 0) {
         rc = -3;
@@ -3053,8 +3060,12 @@ out:
     if (address_space_destroy(&parent->address_space) != 0 && rc == 0)
         rc = -15;
     parent->state = PROS_PROCESS_DEAD;
-    if (registered && process_unregister(parent) != 0 && rc == 0)
-        rc = -16;
+    if (registered) {
+        if (process_unregister(parent) != 0 && rc == 0)
+            rc = -16;
+    } else if (object_release(&parent->object) != 0 && rc == 0) {
+        rc = -18;
+    }
     return rc;
 }
 
