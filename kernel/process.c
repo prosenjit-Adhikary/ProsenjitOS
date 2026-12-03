@@ -902,6 +902,56 @@ int process_spawn_path_retry_cleanup(uint64_t cleanup_token)
 }
 
 
+/*
+ * Validate path-spawn argument rejection before it can reserve a staging
+ * slot, retain a mount, allocate memory, or publish a child. Full provider
+ * and failure-injection coverage is exercised separately once a test mount
+ * fixture is available.
+ */
+int process_spawn_path_contract_selftest(void)
+{
+    struct pros_process dummy_parent = {0};
+    uint64_t pid = UINT64_MAX;
+    uint64_t token = UINT64_MAX;
+    uint32_t free_slots = 0u;
+
+    if (process_spawn_path_owned(0, "/", 0, 0u, 0, 0u,
+                                 &pid, &token) != PROS_VFS_EINVAL ||
+        pid != 0u || token != 0u)
+        return -1;
+
+    pid = UINT64_MAX;
+    token = UINT64_MAX;
+    if (process_spawn_path_owned(&dummy_parent, "relative", 0, 0u, 0, 0u,
+                                 &pid, &token) != PROS_VFS_EINVAL ||
+        pid != 0u || token != 0u)
+        return -2;
+
+    pid = UINT64_MAX;
+    token = UINT64_MAX;
+    if (process_spawn_path_owned(&dummy_parent, "/", 0, 1u, 0, 0u,
+                                 &pid, &token) != PROS_VFS_EINVAL ||
+        pid != 0u || token != 0u)
+        return -3;
+
+    pid = UINT64_MAX;
+    token = UINT64_MAX;
+    if (process_spawn_path_owned(&dummy_parent, "/", 0, 0u, 0, 1u,
+                                 &pid, &token) != PROS_VFS_EINVAL ||
+        pid != 0u || token != 0u)
+        return -4;
+
+    for (uint32_t i = 0u; i < PROS_PROCESS_EXEC_STAGE_SLOT_COUNT; ++i) {
+        if (process_exec_stage_slots[i].state == PROCESS_EXEC_STAGE_FREE &&
+            !process_exec_stage_slots[i].file.open &&
+            !process_exec_stage_slots[i].mount &&
+            !process_exec_stage_slots[i].image &&
+            process_exec_stage_slots[i].token == 0u)
+            ++free_slots;
+    }
+    return free_slots == PROS_PROCESS_EXEC_STAGE_SLOT_COUNT ? 0 : -5;
+}
+
 int process_spawn_owned_retry_abort(uint64_t pid) {
     if (pid == 0u) return -1;
     uint64_t irq_flags = process_irq_save();
