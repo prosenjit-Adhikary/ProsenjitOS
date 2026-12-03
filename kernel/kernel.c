@@ -67,6 +67,7 @@ static struct pros_thread cpl3_spawn_reap_worker;
 static struct pros_process *cpl3_spawn_parent;
 static uint64_t cpl3_spawn_image_size;
 static volatile uint8_t cpl3_spawn_timer_preempt_observed;
+static volatile uint8_t cpl3_spawn_preempt_diag_printed;
 
 
 static volatile uint64_t scheduler_test_init_progress;
@@ -688,6 +689,24 @@ static void cpl3_spawn_reap_worker_entry(void) {
 
         struct pros_interrupt_frame *saved =
             cpl3_spawn_child_thread.interrupt_frame;
+        if (!cpl3_spawn_preempt_diag_printed) {
+            cpl3_spawn_preempt_diag_printed = 1u;
+            serial_write("ProsenjitOS: CPL3 preemption diagnostic state/frame-kind/frame/runnable=");
+            serial_hex64(cpl3_spawn_child_thread.state);
+            serial_write("/");
+            serial_hex64(cpl3_spawn_child_thread.interrupt_frame_kind);
+            serial_write("/");
+            serial_hex64((uint64_t)(uintptr_t)saved);
+            serial_write("/");
+            serial_hex64(thread_runnable_count());
+            serial_write(" rip/spin-begin/spin-end=");
+            serial_hex64(saved ? saved->rip : 0u);
+            serial_write("/");
+            serial_hex64(spin_begin);
+            serial_write("/");
+            serial_hex64(spin_end);
+            serial_write("\\n");
+        }
         if (cpl3_spawn_child_thread.state == PROS_THREAD_READY &&
             cpl3_spawn_child_thread.interrupt_frame_kind ==
                 PROS_INTERRUPT_FRAME_USER &&
