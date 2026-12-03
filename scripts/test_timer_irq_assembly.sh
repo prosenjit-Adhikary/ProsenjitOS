@@ -356,10 +356,17 @@ if grep -Fq 'scheduler_worker_frame = (struct pros_interrupt_frame){ .cs = 0x08u
     exit 1
 fi
 cancel_recovery_block="$(sed -n '/Cancellation wakes a CPL3 receiver/,/IPC waiter cancellation and wake recovery regression passed/p' "$KERNEL_C")"
-grep -Fq 'thread_schedule_interrupt(&scheduler_worker_frame,' <<<"$cancel_recovery_block" || {
+if ! grep -Fq 'thread_schedule_interrupt(&scheduler_cancel_worker_frame,' <<<"$cancel_recovery_block" &&
+   ! grep -Fq 'thread_schedule_interrupt(&scheduler_worker_frame,' <<<"$cancel_recovery_block"; then
     echo "CPL3 cancellation wake recovery is not resumed through the interrupt-frame scheduler" >&2
     exit 1
-}
+fi
+if grep -Fq 'thread_schedule_interrupt(&scheduler_cancel_worker_frame,' <<<"$cancel_recovery_block"; then
+    grep -Fq 'worker_thread.interrupt_frame = saved_worker_interrupt_frame;' <<<"$cancel_recovery_block" || {
+        echo "synthetic cancellation handoff does not restore the worker's saved frame" >&2
+        exit 1
+    }
+fi
 echo "ProsenjitOS: CPL3 cancellation wake uses interrupt-frame scheduler invariant passed"
 
 # The initial CPL3 IRET frame is constructed in C, validated against the
