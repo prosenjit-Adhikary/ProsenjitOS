@@ -666,6 +666,7 @@ int vfs_file_init(struct pros_vfs_file *file,
     file->flags = flags;
     file->open = 1u;
     file->operation_busy = 0u;
+    file->snapshot_locked = 0u;
     file->auth.uid = UINT32_MAX;
     file->auth.gid = UINT32_MAX;
     file->auth.valid = 0u;
@@ -884,6 +885,7 @@ static int vfs_file_close_impl(struct pros_vfs_file *file)
     if (rc != PROS_VFS_OK)
         return rc;
     file->open = 0u;
+    file->snapshot_locked = 0u;
     if (file->vnode)
         vfs_vnode_put(file->vnode);
     file->vnode = 0;
@@ -1126,6 +1128,23 @@ static int vfs_64bit_test_get_size(struct pros_vfs_file *file,
     return PROS_VFS_OK;
 }
 
+static int vfs_64bit_test_get_security_metadata(
+    struct pros_vfs_file *file,
+    struct pros_file_security_metadata *metadata_out)
+{
+    if (!file || !metadata_out)
+        return PROS_VFS_EINVAL;
+    *metadata_out = (struct pros_file_security_metadata){
+        .format_valid = 1u,
+        .signature_valid = 1u,
+        .signature_present = 1u,
+        .local_trusted = 1u,
+        .reputation = PROS_FILE_REPUTATION_CLEAN,
+        .provenance_known = 1u
+    };
+    return PROS_VFS_OK;
+}
+
 static uint32_t vfs_64bit_snapshot_lock_count;
 
 static int vfs_64bit_test_snapshot_lock(struct pros_vfs_file *file,
@@ -1151,7 +1170,8 @@ int vfs_file_64bit_selftest(void)
         .close = vfs_64bit_test_close,
         .read64 = vfs_64bit_test_read64,
         .snapshot_lock = vfs_64bit_test_snapshot_lock,
-        .get_size = vfs_64bit_test_get_size
+        .get_size = vfs_64bit_test_get_size,
+        .get_security_metadata = vfs_64bit_test_get_security_metadata
     };
     static const struct pros_vfs_file_ops legacy_ops = {
         .read = vfs_64bit_test_read,
@@ -1163,6 +1183,7 @@ int vfs_file_64bit_selftest(void)
     struct pros_vfs_file file;
     uint8_t byte = 0u;
     uint32_t count = 0u;
+    struct pros_file_security_metadata metadata = {0};
     const uint64_t offset = 0x100000123ULL;
 
     mount.active = 1u;
@@ -1180,8 +1201,12 @@ int vfs_file_64bit_selftest(void)
     uint64_t reported_size = 0u;
     if (vfs_file_get_size(&file, &reported_size) != PROS_VFS_OK ||
         reported_size != 0x123456789ULL ||
+        vfs_file_get_security_metadata(&file, &metadata) != PROS_VFS_EPERM ||
         vfs_file_snapshot_lock(&file, 1u) != PROS_VFS_OK ||
         vfs_64bit_snapshot_lock_count != 1u ||
+        vfs_file_get_security_metadata(&file, &metadata) != PROS_VFS_OK ||
+        metadata.local_trusted != 1u || metadata.format_valid != 0u ||
+        metadata.signature_valid != 0u || metadata.signature_present != 0u ||
         vfs_file_snapshot_lock(&file, 0u) != PROS_VFS_OK ||
         vfs_64bit_snapshot_lock_count != 0u ||
         vfs_file_snapshot_lock(&file, 2u) != PROS_VFS_EINVAL ||
@@ -1205,6 +1230,7 @@ int vfs_file_64bit_selftest(void)
     if (vfs_file_get_size(&file, &reported_size) != PROS_VFS_ENOTSUP ||
         reported_size != 0u ||
         vfs_file_snapshot_lock(&file, 1u) != PROS_VFS_ENOTSUP ||
+        vfs_file_get_security_metadata(&file, &metadata) != PROS_VFS_ENOTSUP ||
         vfs_file_seek(&file, offset) != PROS_VFS_EOVERFLOW ||
         vfs_file_close(&file) != PROS_VFS_OK)
         return -4;
