@@ -3344,6 +3344,60 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     serial_write("ProsenjitOS: transactional native ELF prepare/publish + CPL3 frame test passed\n");
 
+    /*
+     * Wait/reap failure injection: fill every child handle slot, reject the
+     * next allocation, then corrupt one occupied entry's reserved field.
+     * A failed wait must preserve the ZOMBIE, address space, handles,
+     * references and caller output so the reap can be retried.
+     */
+    static struct pros_process wait_preflight_probe;
+    static struct pros_object wait_preflight_object;
+    int32_t wait_preflight_exit = 0x13572468;
+    if (process_create(&init_process, &wait_preflight_probe, 0xD012u,
+                       PROS_SECURITY_LIMITED) != 0) {
+        serial_write("ProsenjitOS: ERROR wait/reap preflight test setup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    object_init(&wait_preflight_object, PROS_OBJECT_FILE);
+    for (uint32_t i = 0; i < PROSENJIT_HANDLE_MAX - 1u; ++i) {
+        if (handle_alloc(&wait_preflight_probe.handles,
+                         &wait_preflight_object, PROSENJIT_CAP_READ) ==
+            PROSENJIT_HANDLE_INVALID) {
+            serial_write("ProsenjitOS: ERROR wait/reap handle exhaustion fixture failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    if (handle_alloc(&wait_preflight_probe.handles, &wait_preflight_object,
+                     PROSENJIT_CAP_READ) != PROSENJIT_HANDLE_INVALID ||
+        wait_preflight_object.refcount != PROSENJIT_HANDLE_MAX ||
+        process_exit(&wait_preflight_probe, 73) != 0) {
+        serial_write("ProsenjitOS: ERROR wait/reap handle exhaustion or exit gate failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    wait_preflight_probe.handles.entries[1].reserved = 1u;
+    if (process_wait(&init_process, 0xD012u, &wait_preflight_exit) != -3 ||
+        wait_preflight_probe.state != PROS_PROCESS_ZOMBIE ||
+        !wait_preflight_probe.address_space.root ||
+        wait_preflight_probe.object.refcount != 1u ||
+        wait_preflight_object.refcount != PROSENJIT_HANDLE_MAX ||
+        wait_preflight_probe.handles.entries[1].object != &wait_preflight_object ||
+        wait_preflight_exit != 0x13572468) {
+        serial_write("ProsenjitOS: ERROR wait/reap failed-preflight atomicity test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    wait_preflight_probe.handles.entries[1].reserved = 0u;
+    if (process_wait(&init_process, 0xD012u, &wait_preflight_exit) != 0 ||
+        wait_preflight_exit != 73 ||
+        process_lookup(0xD012u) != 0 ||
+        wait_preflight_probe.address_space.root != 0 ||
+        wait_preflight_probe.object.refcount != 0u ||
+        wait_preflight_object.refcount != 1u ||
+        object_release(&wait_preflight_object) != 0) {
+        serial_write("ProsenjitOS: ERROR wait/reap preflight retry commit failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: wait/reap malformed-handle preflight and 255-slot exhaustion retry passed\n");
+
     /* Invalid ELF admission must leave no PID, address-space root or object ref. */
     static struct pros_process failed_spawn_probe;
     static struct pros_thread failed_spawn_thread;
