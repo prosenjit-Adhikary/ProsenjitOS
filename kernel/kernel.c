@@ -691,11 +691,21 @@ void user_mode_test_complete(void) {
     serial_write("ProsenjitOS: CPL3 blocked IPC waiter detached after receive retry passed\n");
     serial_write("ProsenjitOS: CPL3 user-mode and IPC syscall test passed\n");
 
-    if (!cpl3_spawn_parent || cpl3_spawn_image_size == 0u) {
-        serial_write("ProsenjitOS: ERROR CPL3 spawn lifecycle context missing\n");
+    struct boot_elf_header *header = (struct boot_elf_header *)(uintptr_t)boot_user_elf;
+    if (!cpl3_spawn_parent || header->phnum != 1u ||
+        header->phoff > BOOT_ELF_IMAGE_CAP - sizeof(struct boot_elf_phdr)) {
+        serial_write("ProsenjitOS: ERROR CPL3 spawn lifecycle context/header invalid\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    struct boot_elf_header *header = (struct boot_elf_header *)(uintptr_t)boot_user_elf;
+    struct boot_elf_phdr *program =
+        (struct boot_elf_phdr *)(uintptr_t)(boot_user_elf + header->phoff);
+    if (program->offset > BOOT_ELF_IMAGE_CAP ||
+        program->filesz > BOOT_ELF_IMAGE_CAP - program->offset ||
+        program->offset + program->filesz < sizeof(*header) + sizeof(*program)) {
+        serial_write("ProsenjitOS: ERROR CPL3 spawn ELF image bounds invalid\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    cpl3_spawn_image_size = program->offset + program->filesz;
     uint64_t saved_entry = header->entry;
     uint64_t text_start = (uint64_t)(uintptr_t)__user_text_start;
     uint64_t child_entry_offset = (uint64_t)(uintptr_t)user_spawn_lifecycle_test_entry - text_start;
