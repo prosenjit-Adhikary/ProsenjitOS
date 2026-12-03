@@ -3386,6 +3386,16 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     wait_preflight_probe.handles.entries[1].reserved = 0u;
+    if (address_space_switch(&wait_preflight_probe.address_space) != 0 ||
+        process_wait(&init_process, 0xD012u, &wait_preflight_exit) != -3 ||
+        wait_preflight_probe.state != PROS_PROCESS_ZOMBIE ||
+        !wait_preflight_probe.address_space.root ||
+        wait_preflight_object.refcount != PROSENJIT_HANDLE_MAX ||
+        wait_preflight_exit != 0x13572468 ||
+        address_space_switch(&init_process.address_space) != 0) {
+        serial_write("ProsenjitOS: ERROR wait/reap active-CR3 preflight atomicity test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
     if (process_wait(&init_process, 0xD012u, &wait_preflight_exit) != 0 ||
         wait_preflight_exit != 73 ||
         process_lookup(0xD012u) != 0 ||
