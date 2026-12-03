@@ -51,6 +51,37 @@ int thread_stack_test_fail_was_triggered(void) {
                            __ATOMIC_ACQUIRE) != 0u;
 }
 
+/* Read-only observability for deterministic rollback self-tests. */
+uint32_t thread_test_stack_slots_in_use(void) {
+    uint64_t flags = thread_irq_save();
+    uint32_t count = 0u;
+    for (uint32_t i = 0; i < (uint32_t)(sizeof(thread_stack_slots) /
+                                         sizeof(thread_stack_slots[0])); ++i) {
+        uint64_t bits = thread_stack_slots[i];
+        while (bits) {
+            count += (uint32_t)(bits & 1ULL);
+            bits >>= 1;
+        }
+    }
+    thread_irq_restore(flags);
+    return count;
+}
+
+int thread_test_registry_contains_tid(uint64_t tid) {
+    if (tid == 0u) return 0;
+    uint64_t flags = thread_irq_save();
+    int found = 0;
+    for (struct pros_thread *node = thread_registry; node;
+         node = node->registry_next) {
+        if (node->tid == tid) {
+            found = 1;
+            break;
+        }
+    }
+    thread_irq_restore(flags);
+    return found;
+}
+
 static int thread_stack_test_should_fail(void) {
     uint32_t remaining =
         __atomic_load_n(&thread_stack_test_fail_remaining, __ATOMIC_ACQUIRE);
