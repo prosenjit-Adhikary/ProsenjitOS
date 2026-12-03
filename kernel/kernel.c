@@ -3243,6 +3243,86 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     serial_write("ProsenjitOS: native spawn failed-load rollback test passed\n");
 
+    /* A queued but unpublished child thread must be removed by rollback. */
+    static struct pros_process queued_spawn_abort_probe;
+    static struct pros_thread queued_spawn_abort_thread;
+    struct pros_elf_load_result queued_spawn_abort_loaded;
+    if (process_init(&queued_spawn_abort_probe, 0xD007u,
+                     PROS_SECURITY_LIMITED) != 0 ||
+        pros_elf_load_with_args(&queued_spawn_abort_probe, boot_user_elf,
+                                boot_elf_offset + user_text_size,
+                                elf_argv, 2u, elf_envp, 1u,
+                                &queued_spawn_abort_loaded) != PROS_ELF_OK) {
+        serial_write("ProsenjitOS: ERROR queued spawn rollback setup failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    queued_spawn_abort_probe.user_entry = queued_spawn_abort_loaded.entry;
+    queued_spawn_abort_probe.user_stack_top = queued_spawn_abort_loaded.stack_top;
+    if (thread_init(&queued_spawn_abort_thread, &queued_spawn_abort_probe,
+                    0xD007u, queued_spawn_abort_loaded.entry) != 0 ||
+        thread_build_initial_user_frame(&queued_spawn_abort_thread,
+                                        queued_spawn_abort_loaded.entry,
+                                        queued_spawn_abort_loaded.stack_top,
+                                        0u) != 0) {
+        serial_write("ProsenjitOS: ERROR queued spawn rollback frame setup failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    queued_spawn_abort_probe.state = PROS_PROCESS_READY;
+    if (thread_enqueue(&queued_spawn_abort_thread) != 0 ||
+        queued_spawn_abort_thread.state != PROS_THREAD_READY ||
+        process_spawn_abort(&queued_spawn_abort_probe,
+                            &queued_spawn_abort_thread) != 0 ||
+        process_lookup(0xD007u) != 0 ||
+        queued_spawn_abort_probe.address_space.root != 0 ||
+        queued_spawn_abort_probe.object.refcount != 0u ||
+        queued_spawn_abort_thread.state != PROS_THREAD_DEAD ||
+        queued_spawn_abort_thread.process != 0 ||
+        queued_spawn_abort_thread.interrupt_frame != 0 ||
+        queued_spawn_abort_thread.next != 0 ||
+        queued_spawn_abort_thread.prev != 0) {
+        serial_write("ProsenjitOS: ERROR queued native spawn rollback test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: native spawn queued-thread rollback test passed\\n");
+
+    /* A rollback blocked by an outstanding object reference must quarantine,
+     * then succeed when the external reference is returned. */
+    static struct pros_process retry_spawn_abort_probe;
+    if (process_init(&retry_spawn_abort_probe, 0xD008u,
+                     PROS_SECURITY_LIMITED) != 0 ||
+        object_retain(&retry_spawn_abort_probe.object) != 0 ||
+        process_spawn_abort(&retry_spawn_abort_probe, 0) != -5 ||
+        !retry_spawn_abort_probe.quarantined ||
+        retry_spawn_abort_probe.state != PROS_PROCESS_BLOCKED ||
+        retry_spawn_abort_probe.object.refcount != 2u ||
+        retry_spawn_abort_probe.address_space.root == 0 ||
+        object_release(&retry_spawn_abort_probe.object) != 0 ||
+        retry_spawn_abort_probe.object.refcount != 1u ||
+        process_spawn_abort(&retry_spawn_abort_probe, 0) != 0 ||
+        retry_spawn_abort_probe.quarantined ||
+        retry_spawn_abort_probe.address_space.root != 0 ||
+        retry_spawn_abort_probe.object.refcount != 0u) {
+        serial_write("ProsenjitOS: ERROR retryable spawn rollback quarantine test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: native spawn rollback quarantine retry test passed\\n");
+
+    /* Filesystem identity fields are 32-bit; reject unrepresentable PIDs. */
+    static struct pros_process invalid_identity_spawn_probe;
+    static struct pros_thread invalid_identity_spawn_thread;
+    if (process_spawn(&init_process, &invalid_identity_spawn_probe,
+                      &invalid_identity_spawn_thread, UINT32_MAX, 0xD009u,
+                      PROS_SECURITY_LIMITED, boot_user_elf,
+                      boot_elf_offset + user_text_size,
+                      elf_argv, 2u, elf_envp, 1u) != -4 ||
+        process_lookup(UINT32_MAX) != 0 ||
+        invalid_identity_spawn_probe.address_space.root != 0 ||
+        invalid_identity_spawn_probe.object.refcount != 0u) {
+        serial_write("ProsenjitOS: ERROR native spawn filesystem identity gate failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: native spawn filesystem identity fail-closed regression passed\\n");
+
     /*
      * Rollback must discover registered child threads from the registry even
      * when the caller no longer has (or supplies) the original thread pointer.
