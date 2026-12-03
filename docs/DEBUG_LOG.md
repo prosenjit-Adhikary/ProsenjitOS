@@ -1,3 +1,14 @@
+## 2026-12-03 — VFS-backed executable trust admission gate (PR #737)
+
+- Added an optional provider `get_security_metadata` callback and VFS API `vfs_file_get_security_metadata()`. Metadata retrieval requires a successful, active read snapshot; the VFS validates boolean/reputation ranges and strips provider-supplied ELF-format and signature-validity flags.
+- Added explicit `snapshot_locked` state to the VFS open-file object. It is set only after provider snapshot admission succeeds, remains set after failed close/release attempts, and is cleared on successful release/close.
+- FatFs now reports UNKNOWN executable trust because no authenticated local executable trust database exists. It does not synthesize local trust from FAT attributes, file names, execute bits, or provider-controlled signature booleans.
+- `process_spawn_path_owned()` now validates ELF structure with `pros_elf_validate()`, retrieves metadata for the same locked snapshot, and runs `vfs_file_admit()` before closing the handle or reserving/publishing a child. Only `PROS_FILE_ALLOW` proceeds; UNKNOWN/quarantine and all other non-allow actions fail closed.
+- Expanded VFS self-tests for metadata-query-before-snapshot rejection, stripping of provider format/signature claims, unsupported-provider rejection, and explicit local-trust admission. Existing admission tests continue to verify UNKNOWN/quarantine.
+- Important limitation: FatFs-backed executables are intentionally not launchable until a kernel-authenticated local trust source or verifiable signed-package metadata is implemented. This is not end-to-end spawn validation; missing-path, I/O/allocation/close failure injection, trusted-provider success, and no-child-publication tests remain outstanding.
+- No `pros_security_exec_admit()` symbol exists in this repository; the actual admission chain is `vfs_file_admit()` → `pros_file_admission_evaluate()` → `pros_file_admit()`.
+- Build/Boot and Security Architecture exact-head workflows are pending for this PR. No PASS is claimed here.
+
 ## 2026-11-14 — Unified OS architecture guide added to documentation handoff
 
 - Added `docs/UNIFIED-OS-ARCHITECTURE.md` as a visual guide to the approved target architecture, with a Mermaid diagram and separate Native, Linux/POSIX, Windows, native-service, microkernel, driver/device, platform, and hardware layers.
