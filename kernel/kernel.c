@@ -699,12 +699,20 @@ static void cpl3_spawn_reap_worker_entry(void) {
             serial_hex64((uint64_t)(uintptr_t)saved);
             serial_write("/");
             serial_hex64(thread_runnable_count());
+            serial_write(" storage=");
+            serial_hex64((uint64_t)(uintptr_t)
+                &cpl3_spawn_child_thread.user_interrupt_frame_storage);
+            serial_write(" ptr-match=");
+            serial_hex64(saved == &cpl3_spawn_child_thread.user_interrupt_frame_storage);
             serial_write(" rip/spin-begin/spin-end=");
             serial_hex64(saved ? saved->rip : 0u);
             serial_write("/");
             serial_hex64(spin_begin);
             serial_write("/");
             serial_hex64(spin_end);
+            serial_write(" range-match=");
+            serial_hex64(saved && saved->rip >= spin_begin &&
+                         saved->rip < spin_end);
             serial_write("\\n");
         }
         if (cpl3_spawn_child_thread.state == PROS_THREAD_READY &&
