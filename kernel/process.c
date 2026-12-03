@@ -999,6 +999,34 @@ uint32_t process_owned_slots_in_use(void) {
     return count;
 }
 
+/*
+ * Return the stable thread descriptor owned by a published process_spawn_owned
+ * PID. The caller may inspect it while the process remains published; the
+ * descriptor itself remains kernel-owned and is never supplied by the caller.
+ */
+struct pros_thread *process_owned_thread_lookup(uint64_t pid)
+{
+    struct pros_thread *found = 0;
+    uint64_t irq_flags;
+    if (pid == 0u)
+        return 0;
+    irq_flags = process_irq_save();
+    for (uint32_t i = 0u; i < PROS_PROCESS_OWNED_SLOT_COUNT; ++i) {
+        struct pros_process *child = &process_owned_slots[i];
+        struct pros_thread *thread = &process_owned_threads[i];
+        if (process_owned_slot_used[i] && child->pid == pid &&
+            child->object.type == PROS_OBJECT_PROCESS &&
+            child->object.refcount != 0u && thread->process == child &&
+            thread->owner_kind == PROS_THREAD_OWNER_PROCESS &&
+            thread->state != PROS_THREAD_DEAD) {
+            found = thread;
+            break;
+        }
+    }
+    process_irq_restore(irq_flags);
+    return found;
+}
+
 /* Invalid ELF must fail transactionally and return its reserved descriptor. */
 int process_owned_spawn_selftest(struct pros_process *parent) {
     static const uint8_t invalid_image[4] = { 0u, 0u, 0u, 0u };

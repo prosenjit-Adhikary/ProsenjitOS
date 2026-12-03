@@ -2433,3 +2433,17 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - The adjacent 8 MiB + 1 case still returns `PROS_VFS_EOVERFLOW` before allocation or read. The exact-boundary case does not claim successful 8 MiB staging, loading, or execution.
 - Exact code-bearing head `e68033c416763ae49986ae2c6b1683cceb5fc0da`: Build/Boot run #12971 (`47137979732`) **PASS** — kernel build, exFAT formatter, ISO QEMU and native BIOS QEMU. Security Architecture run #12459 (`47137979750`) **PASS**. The later head update only records validation in this debug log; no kernel source changed after the tested code-bearing head.
 - PR #745 is Draft/Open/Unmerged and stacked on PR #744. No merge performed.
+
+
+## 2026-12-03 — VFS-backed CPL3 scheduler execution (PR #747)
+
+- Extended the existing kernel-owned trusted VFS test provider fixture with a persistent in-memory mount and a valid lifecycle ELF image. The fixture is test-only and is unregistered after the child has been reaped.
+- The boot lifecycle now invokes the real process_spawn_path_owned() path against /spawn-test.elf, so path lookup, read/execute permission checks, provider snapshot locking, authoritative size, exact staged read, ELF validation, test-provider trust admission, close, and transactional process publication all precede execution.
+- Added process_owned_thread_lookup(pid) to resolve the stable kernel-owned thread paired with a published owned PID. It does not expose a caller-supplied descriptor or add a userspace ABI.
+- The kernel reaper worker is allocated before the VFS spawn baseline is recorded and enqueued after child publication. It observes the child's saved USER IRET RIP inside the bounded CPL3 spin window, proves timer preemption and resume, then waits for PROCESS_EXIT status 37.
+- After wait/reap, the regression verifies PID removal, process-object release, address-space teardown, dead/detached child thread, process/thread slot counts returned to baseline, and zero test-mount lifetime references. It then drops fixture vnode references, deactivates the mount, releases the provider pin, and unregisters the test provider.
+- Build/Boot exact-head 3a2433f1d8043e0b2c2984155f6f19482d80dbbf: run #12979 (47144543240) PASS — PR-head checkout verification, kernel build, exFAT formatter, ISO QEMU boot, and native BIOS QEMU boot. Security Architecture run #12467 (47144543047) PASS.
+- PR #746 is a separate ProsenjitFS snapshot/authoritative-size implementation. Exact-head ffb0e653a7aad22a574b65b19a151e6b7d5707f2: Build/Boot run #12974 (47141544079) PASS; Security Architecture run #12462 (47141544511) PASS. Its metadata deliberately remains UNKNOWN; it does not authorize executable launch.
+- Production executable trust remains blocked: neither FatFs nor ProsenjitFS has an authenticated local trust source, no kernel-owned trust-anchor provisioning path exists, and no verified boot/root-of-trust implementation was found. The synthetic provider is not a production trust anchor.
+- Physical hardware tests were excluded. PR #747 remains Draft/Open/Unmerged and stacked on PR #745. No PR was merged.
+

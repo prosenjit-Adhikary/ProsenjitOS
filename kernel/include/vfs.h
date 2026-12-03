@@ -325,4 +325,16 @@ uint64_t vfs_health_io_error_count(void);
 uint64_t vfs_health_permission_error_count(void);
 uint64_t vfs_health_corruption_error_count(void);
 
+
+/* Test-only VFS path-spawn fixture used by the scheduler-driven CPL3 boot regression. */
+struct pros_process;
+int vfs_spawn_path_scheduler_test_prepare(struct pros_process *parent,
+                                          const uint8_t *image,
+                                          uint64_t image_size,
+                                          const char *const *argv,
+                                          uint32_t argc,
+                                          const char *const *envp,
+                                          uint32_t envc,
+                                          uint64_t *pid_out);
+int vfs_spawn_path_scheduler_test_cleanup(void);
 #endif
