@@ -970,11 +970,7 @@ int vfs_file_close(struct pros_vfs_file *file)
     return rc;
 }
 
-/*
- * A snapshot lock is provider-specific because only the filesystem knows
- * which open handles can mutate the same underlying object. Fail closed when
- * a provider cannot establish that guarantee.
- */
+/* Query current size through the provider while retaining open-handle identity. */
 int vfs_file_get_size(struct pros_vfs_file *file, uint64_t *size_out)
 {
     int rc;
@@ -1005,6 +1001,11 @@ int vfs_file_get_size(struct pros_vfs_file *file, uint64_t *size_out)
 }
 
 
+/*
+ * A snapshot lock is provider-specific because only the filesystem knows
+ * which open handles can mutate the same underlying object. Fail closed when
+ * a provider cannot establish that guarantee.
+ */
 int vfs_file_snapshot_lock(struct pros_vfs_file *file, uint8_t acquire)
 {
     int rc;
