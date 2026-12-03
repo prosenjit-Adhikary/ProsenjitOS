@@ -146,3 +146,10 @@ This contract does not implement a Windows PE/.exe runtime, MSI installation, dy
 - Rechecked the GitHub feature branch: exactly one `process_spawn()` and one `process_spawn_abort()` definition, one `thread_init_user()` definition, queue admission precedes final process registration, the user frame is copied into stable thread storage before registry insertion, and rollback enumerates all child-owned thread records.
 - Rechecked boot regression source for exact RFLAGS `0x202`, invalid ELF, valid-ELF/out-of-range-RSP rejection, duplicate TID, NULL-thread-pointer rollback, and foreign-thread-object isolation.
 - These are source-structure assertions only. The exact PR #719 head still has no Actions check runs or workflow runs; do not mark implementation runtime-verified until Build/Boot, QEMU and Security Architecture checks complete.
+
+
+## Spawn rollback preflight hardening — 2026-12-03
+
+- `process_spawn_abort()` now checks the process object's type and requires exactly the creator reference before terminating threads or releasing handles/address-space pages. An unexpected extra reference leaves the unpublished process quarantined and BLOCKED, rather than partially tearing down resources and discovering the reference mismatch afterward.
+- The boot IPC regression fixtures now route CPL3 waiter recovery through the interrupt-frame scheduler. Synthetic kernel frames carry the bootstrap trampoline RIP, and the cancellation fixture restores the worker's original saved frame after the handoff.
+- Exact-head Build/Boot and QEMU must still pass before this contract can be marked runtime-verified. The spawn API remains kernel-internal and UP-only; it is not a public syscall or SMP-safe transaction.
