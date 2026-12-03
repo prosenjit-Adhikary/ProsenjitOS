@@ -2338,3 +2338,16 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Changed the kernel reaper worker to poll the nonblocking `process_wait()` result. While the child is still running, it accepts preemption evidence only when the child is READY, owns its stable USER frame, and the saved RIP lies inside the deliberate CPL3 spin interval. It continues waiting until the child exits and the normal wait/reap checks pass.
 - Added mandatory serial-marker checks to both ISO QEMU and native BIOS QEMU jobs.
 - Exact-head Build/Boot and Security Architecture runs are still required. Do not mark CPL3 timer preemption verified until both boot modes emit the new marker. SMP remains unimplemented: run queues, thread registry, process registry, timer state, stack-slot allocator and lifecycle transactions still rely on UP/local-IRQ serialization and need explicit per-CPU state/locking and cross-CPU TLB/lifecycle protocols.
+
+
+## 2026-12-03 — VFS-backed native executable spawn adapter (PR #736; exact-head verification pending)
+
+- Added vfs_file_get_size() with provider callback dispatch and a FatFs implementation; the VFS 64-bit self-test checks a wide size value and unsupported-provider fail-closed behavior.
+- Added process_spawn_path_owned() with a two-slot kernel-owned staging table, parent root-mount retention, read and execute permission checks, provider snapshot admission, authoritative bounded size (8 MiB cap), exact-length read, close-before-publication, and delegation to the existing transactional process_spawn_owned() path.
+- Added cleanup tokens and process_spawn_path_retry_cleanup() so a failed provider close retains the stable VFS file object and mount reference until a later close succeeds. FatFs releases its snapshot lock only after successful close.
+- Follow-up audit removed an additional outer process IRQ guard around process_spawn_owned(); the transactional spawn call now runs after the local parent/root-mount consistency check has restored that guard.
+- Added boot-time argument/slot contract checks for null parent, relative path, missing argv/envp, zeroed outputs, and no staging-slot reservation on rejected calls. This is not a real VFS path-spawn or provider-failure integration test.
+- Security audit found a mandatory remaining gap: the adapter does not yet retrieve trusted executable-security metadata from the VFS provider or invoke pros_security_exec_admit() on the completed image. Read/execute permission and snapshot consistency do not replace executable trust/admission. Do not expose this as a complete or safe user-facing launcher until that gate is implemented.
+- ProsenjitFS/native-provider snapshot-lock and authoritative-size callbacks remain unsupported and fail closed. Public PROCESS_SPAWN/PROCESS_WAIT ABI and user-pointer copy validation remain out of scope.
+- Exact-head Build/Boot and Security workflows are running/pending on the latest branch head; previous exact head db82d8bd1acb32f6079d069d9fd92d5f22a2748a passed Build/Boot run 47106688976 (#12927) and Security run 47106689123 (#12415). Do not transfer those results to later commits.
+- PR #736 remains Draft/Open/Unmerged and stacked on PR #735. No merge performed.
