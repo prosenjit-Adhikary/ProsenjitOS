@@ -759,6 +759,15 @@ void user_mode_test_complete(void) {
     }
     header->entry = PROSENJIT_USER_CODE_VA + child_entry_offset;
     uint64_t child_entry = header->entry;
+    /*
+     * Allocate the kernel reaper worker before recording VFS spawn baselines.
+     * It is not enqueued yet, so FIFO scheduling still selects the child first.
+     */
+    if (thread_init_kernel(&cpl3_spawn_reap_worker, 0xD102u,
+            (uint64_t)(uintptr_t)cpl3_spawn_reap_worker_entry) != 0) {
+        serial_write("ProsenjitOS: ERROR CPL3 child reaper worker allocation failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
     const char *child_argv[] = { "/spawn-lifecycle-test" };
     const char *child_envp[] = { "PROSENJITOS_TEST=spawn-lifecycle" };
     int spawn_rc = vfs_spawn_path_scheduler_test_prepare(
@@ -782,11 +791,9 @@ void user_mode_test_complete(void) {
         serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    if (thread_init_kernel(&cpl3_spawn_reap_worker, 0xD102u,
-            (uint64_t)(uintptr_t)cpl3_spawn_reap_worker_entry) != 0 ||
-        thread_set_state(&cpl3_spawn_reap_worker, PROS_THREAD_READY) != 0 ||
+    if (thread_set_state(&cpl3_spawn_reap_worker, PROS_THREAD_READY) != 0 ||
         thread_enqueue(&cpl3_spawn_reap_worker) != 0) {
-        serial_write("ProsenjitOS: ERROR CPL3 child reaper worker setup failed\n");
+        serial_write("ProsenjitOS: ERROR CPL3 child reaper worker enqueue failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     /*
