@@ -9550,6 +9550,11 @@ int prosenjitfs_selftest(void)
          * rather than spinning; byte-count outputs remain deterministic.
          */
         __atomic_store_n(&fs.io_lock, 1u, __ATOMIC_RELEASE);
+        if (vfs_file_snapshot_lock(&held_read_file, 1u) != PROS_VFS_EBUSY) {
+            __atomic_store_n(&fs.io_lock, 0u, __ATOMIC_RELEASE);
+            test_rc = 680u;
+            goto pfs_permission_test_cleanup;
+        }
         {
             struct pros_vfs_vnode *lookup_result = fs.mount.root;
             int lookup_rc = fs.mount.root->ops->lookup(
@@ -9599,6 +9604,16 @@ int prosenjitfs_selftest(void)
         if (vfs_file_read(&snapshot_file, &snapshot_byte, 1u, &done) !=
                 PROS_VFS_OK || done != 1u || snapshot_byte != byte) {
             test_rc = 6811u;
+            goto pfs_permission_test_cleanup;
+        }
+        done = UINT32_MAX;
+        if (vfs_file_read(&held_read_file, &snapshot_byte, 1u, &done) !=
+                PROS_VFS_EBUSY || done != 0u) {
+            test_rc = 6818u;
+            goto pfs_permission_test_cleanup;
+        }
+        if (vfs_file_snapshot_lock(&snapshot_file, 1u) != PROS_VFS_EBUSY) {
+            test_rc = 6819u;
             goto pfs_permission_test_cleanup;
         }
         done = UINT32_MAX;
@@ -10071,15 +10086,16 @@ pfs_permission_test_cleanup:
         if (denied_dir.open && vfs_dir_close(&denied_dir) != PROS_VFS_OK &&
             test_rc == 0u)
             test_rc = 40u;
+        /* Release the snapshot gate before closing any competing handles. */
+        if (snapshot_file.open && vfs_file_close(&snapshot_file) != PROS_VFS_OK &&
+            test_rc == 0u)
+            test_rc = 6817u;
         if (held_file.open && vfs_file_close(&held_file) != PROS_VFS_OK &&
             test_rc == 0u)
             test_rc = 17u;
         if (held_read_file.open && vfs_file_close(&held_read_file) != PROS_VFS_OK &&
             test_rc == 0u)
             test_rc = 47u;
-        if (snapshot_file.open && vfs_file_close(&snapshot_file) != PROS_VFS_OK &&
-            test_rc == 0u)
-            test_rc = 6817u;
         if (setup_file.open && vfs_file_close(&setup_file) != PROS_VFS_OK &&
             test_rc == 0u)
             test_rc = 21u;
