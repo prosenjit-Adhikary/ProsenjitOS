@@ -22,6 +22,14 @@ struct pros_prosenjitfs {
      * authoritative inode state, notably O_APPEND. */
     volatile uint32_t io_lock;
     /*
+     * Volume-wide VFS executable-read snapshot state. Snapshot acquisition
+     * and every mutation serialize through io_lock; writers fail fast while
+     * snapshot_readers is nonzero. Writable opens are counted so a snapshot
+     * cannot begin while an already-open writer exists.
+     */
+    uint32_t snapshot_readers;
+    uint32_t write_open_handles;
+    /*
      * Volatile, current-mount proof that an allocated FREE inode was reserved
      * by alloc_inode() and has not yet been published or released. V1 caps
      * inode_count at 1024; this registry is exactly 1024 bits and is never
