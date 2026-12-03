@@ -219,13 +219,21 @@ int process_spawn(struct pros_process *parent,
         return -1;
 
     uint64_t irq_flags = process_irq_save();
-    if (process_pointer_registered(child) ||
-        process_lookup(pid) != 0 ||
-        (parent && (!process_pointer_registered(parent) ||
-                    !process_is_active(parent) ||
-                    security_level > parent->security_level))) {
+    if (process_pointer_registered(child) || process_lookup(pid) != 0) {
         process_irq_restore(irq_flags);
         return -2;
+    }
+    if (parent && !process_pointer_registered(parent)) {
+        process_irq_restore(irq_flags);
+        return -20;
+    }
+    if (parent && !process_is_active(parent)) {
+        process_irq_restore(irq_flags);
+        return -21;
+    }
+    if (parent && security_level > parent->security_level) {
+        process_irq_restore(irq_flags);
+        return -22;
     }
 
     if (process_init(child, pid, security_level) != 0) {
