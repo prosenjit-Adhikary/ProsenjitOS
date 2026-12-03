@@ -4,6 +4,7 @@
 #include "prosenjitfs.h"
 #include "health.h"
 #include "process.h"
+#include "heap.h"
 
 #define PROS_VFS_PROBE_SECTOR_MAX 4096u
 
@@ -2991,10 +2992,34 @@ static int vfs_spawn_path_failure_selftest(
     if (process_spawn_path_owned(parent, "/hello.txt", 0, 0u, 0, 0u,
                                  &pid, &token) != PROS_VFS_ECORRUPT ||
         pid != 0u || token != 0u ||
+        process_lookup(pid) != 0 ||
         process_owned_slots_in_use() != owned_before ||
         vfs_spawn_test_snapshot_active) {
         rc = -11;
         goto out;
+    }
+
+    /*
+     * Fail the first kernel-heap allocation after open/snapshot/size admission.
+     * The staging path must close the provider handle, release the snapshot,
+     * return ENOSPC, and leave both the child PID output and owned-slot count
+     * unchanged. This specifically exercises the image-buffer allocation.
+     */
+    heap_test_fail_after(0u);
+    pid = UINT64_MAX;
+    token = UINT64_MAX;
+    {
+        int allocation_rc = process_spawn_path_owned(
+            parent, "/hello.txt", 0, 0u, 0, 0u, &pid, &token);
+        int allocation_triggered = heap_test_fail_was_triggered();
+        heap_test_fail_clear();
+        if (allocation_rc != PROS_VFS_ENOSPC || !allocation_triggered ||
+            pid != 0u || token != 0u || process_lookup(pid) != 0 ||
+            process_owned_slots_in_use() != owned_before ||
+            vfs_spawn_test_snapshot_active) {
+            rc = -17;
+            goto out;
+        }
     }
 
     /* A failed provider close retains the handle and snapshot until retry. */
