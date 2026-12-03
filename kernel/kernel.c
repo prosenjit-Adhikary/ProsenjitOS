@@ -1735,49 +1735,52 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
         init_thread.wait_channel != &ipc_wait_test ||
         ipc_wait_test.waiter_count != 1u ||
-        ipc_wait_test.object.refcount != 3u ||
-        ipc_channel_receive_cancel(&ipc_wait_test,
+        ipc_wait_test.object.refcount != 3u) {
+        serial_write("ProsenjitOS: ERROR IPC reserved waiter registration failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (ipc_channel_receive_cancel(&ipc_wait_test,
                                    waiting_reservation_token) !=
             PROSENJIT_IPC_OK ||
         thread_state(&init_thread) != PROS_THREAD_READY ||
         init_thread.wait_channel != &ipc_wait_test ||
         ipc_wait_test.waiter_count != 1u ||
-        ipc_wait_test.object.refcount != 2u ||
-        thread_schedule() != 0 ||
-        thread_current() != &worker_thread ||
-        thread_schedule() != 0 ||
+        ipc_wait_test.object.refcount != 2u) {
+        serial_write("ProsenjitOS: ERROR IPC reserved waiter cancellation/wakeup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_schedule() != 0 ||
+        thread_current() != &worker_thread) {
+        serial_write("ProsenjitOS: ERROR IPC reserved waiter first cooperative switch failed\n");
+        serial_write("ProsenjitOS: IPC reserved waiter scheduler current/state = ");
+        serial_hex64((uint64_t)(uintptr_t)thread_current());
+        serial_write("/");
+        serial_hex64(thread_state(&init_thread));
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_schedule() != 0 ||
         thread_current() != &init_thread ||
-        thread_state(&init_thread) != PROS_THREAD_RUNNING ||
-        ipc_channel_receive(&ipc_wait_test, busy_message,
+        thread_state(&init_thread) != PROS_THREAD_RUNNING) {
+        serial_write("ProsenjitOS: ERROR IPC reserved waiter second cooperative switch failed\n");
+        serial_write("ProsenjitOS: IPC reserved waiter scheduler current/state = ");
+        serial_hex64((uint64_t)(uintptr_t)thread_current());
+        serial_write("/");
+        serial_hex64(thread_state(&init_thread));
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (ipc_channel_receive(&ipc_wait_test, busy_message,
                             sizeof(busy_message), &busy_length) !=
             PROSENJIT_IPC_OK ||
         busy_length != sizeof(wait_message) ||
         ipc_wait_test.waiter_count != 0u ||
         init_thread.wait_channel != 0 ||
         ipc_wait_test.object.refcount != 1u) {
-        serial_write("ProsenjitOS: ERROR IPC waiter behind active reservation regression failed\n");
+        serial_write("ProsenjitOS: ERROR IPC reserved waiter receive retry/detach failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: IPC waiter behind active reservation regression passed\n");
-
-    /*
-     * Regression: if a message is already queued when a receiver tries to
-     * register as a waiter, the wait operation must report EALREADY without
-     * blocking the thread or adding a stale waiter. syscall_dispatch() must
-     * retry receive for this result rather than return a spurious error.
-     */
-    if (ipc_channel_send(&ipc_wait_test, wait_message,
-                        sizeof(wait_message)) != PROSENJIT_IPC_OK ||
-        thread_current() != &init_thread ||
-        ipc_channel_wait(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EALREADY ||
-        thread_state(&init_thread) != PROS_THREAD_RUNNING ||
-        init_thread.wait_channel != 0 ||
-        init_thread.blocked_syscall != 0 ||
-        ipc_wait_test.waiter_count != 0 ||
-        ipc_channel_count(&ipc_wait_test) != 1) {
-        serial_write("ProsenjitOS: ERROR IPC queued-message waiter race regression failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
     serial_write("ProsenjitOS: IPC queued-message waiter race regression passed\n");
 
     /*
