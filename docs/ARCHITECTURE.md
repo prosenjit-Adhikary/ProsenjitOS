@@ -193,9 +193,9 @@ The first syscall ABI currently uses `int 0x80` as a deliberately simple bootstr
 
 This file describes the target architecture; it is not the authoritative source-status ledger. For current source-backed implementation facts, missing functionality, lifecycle risks and verification limits, read [FOUNDATION-AUDIT.md](FOUNDATION-AUDIT.md) and [NATIVE-SPAWN-CONTRACT.md](NATIVE-SPAWN-CONTRACT.md). The compatibility implementation state is owned by the matrix and exact evidence required in [COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md](COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md).
 
-The 2026-11-14 source audit records that the repository has substantial native kernel primitives, but general transactional native spawn/exec and scheduler-created initial CPL3 process launch remain incomplete. Linux/POSIX runtime, Windows PE execution and Win32/NT user-space runtime, guest HANDLE/FD adapters, guest VFS namespaces, shared-memory objects, guest signals/SEH and isolated user-space driver hosts are not implemented. The kernel must not be described as a completed microkernel. A bootable image, parser, scaffolding, documentation or isolated test marker does not establish application compatibility or production readiness.
+The source/status checkpoint was re-audited on 2026-12-03 against default-branch baseline `7bb921612a22a831d659875987a459d54be884aa`. On that inspected main head, general transactional native spawn/exec and scheduler-created initial CPL3 process launch remain incomplete. PRs #715, #717, #718, #726 and #727 contain open, unmerged candidate work in the dependent Phase 1 sequence; none is evidence that its changes are already present on main. Linux/POSIX runtime, Windows PE execution and Win32/NT user-space runtime, guest HANDLE/FD adapters, guest VFS namespaces, shared-memory objects, guest signals/SEH and isolated user-space driver hosts remain unimplemented on that baseline. The kernel must not be described as a completed microkernel. A bootable image, parser, scaffolding, documentation or isolated test marker does not establish application compatibility or production readiness.
 
-Always re-fetch current source and exact-head CI before updating these statements.
+This is a dated snapshot, not a live status guarantee. Re-fetch the default-branch commit, source, open PRs and exact-head CI before updating or relying on these statements.
 ## Initial target
 The first target was a bootable x86-64 kernel that reaches a C kernel entry point and writes a diagnostic message. Security, application isolation, GUI/CUI, compatibility, and AI services will be built as explicit subsystems rather than bolted on at the end.
 
@@ -204,7 +204,7 @@ The first target was a bootable x86-64 kernel that reaches a C kernel entry poin
 
 Kernel resources are represented as typed objects. Processes own a handle table containing opaque numeric handles, object references, and an explicit rights mask. Kernel code can validate both the expected object type and required rights before exposing a resource through a syscall.
 
-The current implementation is deliberately small: it establishes ownership, reference counting, handle allocation/close, and the Limited/Super security-level fields needed by the process model. It does not yet claim complete capability security; syscall integration and policy enforcement remain future work.
+The current implementation is deliberately small: it establishes ownership, reference counting, handle allocation/close, and the Limited/Super security-level fields needed by the process model. This is not complete capability security or blanket syscall policy enforcement. Specific integrations do exist: handle duplication is routed through the intent-aware authorization pipeline (see “Syscall intent authorization”), and the documented CPL3 IPC send/receive path performs capability-mediated checks. Those bounded integrations must not be generalized into a claim that every syscall or kernel resource is already covered by a complete capability policy.
 
 
 ## Intent-aware kernel authorization
