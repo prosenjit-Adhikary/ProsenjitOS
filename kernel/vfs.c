@@ -3720,6 +3720,22 @@ static int vfs_vnode_api_selftest(void)
             goto permission_actor_restore;
         }
 
+        /*
+         * Run path-spawn failures against a separately registered parent.
+         * The test fixture proves VFS authorization, stable snapshot/size,
+         * bounded read, ELF rejection, close retry and no child publication.
+         */
+        {
+            static struct pros_process spawn_parent;
+            if (process_init(&spawn_parent, 0x7FFFFFE0u,
+                             PROS_SECURITY_LIMITED) != 0 ||
+                vfs_spawn_path_failure_selftest(&spawn_parent, &mount,
+                                                &hello_node, &hello_data) != 0) {
+                actor_rc = -144;
+                goto permission_actor_restore;
+            }
+        }
+
 permission_actor_restore:
         mount.read_only = 1u;
         process_set_current(previous);
