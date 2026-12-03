@@ -3128,6 +3128,17 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         native_spawn_thread.interrupt_frame->cs != 0x1Bu ||
         native_spawn_thread.interrupt_frame->user_ss != 0x23u ||
         native_spawn_thread.interrupt_frame->rflags != 0x202u) {
+        serial_write("ProsenjitOS: native spawn parent pid/state/ref/lookup/current = ");
+        serial_hex64(init_process.pid);
+        serial_write("/");
+        serial_hex64(process_state(&init_process));
+        serial_write("/");
+        serial_hex64(init_process.object.refcount);
+        serial_write("/");
+        serial_hex64((uint64_t)(uintptr_t)process_lookup(1));
+        serial_write("/");
+        serial_hex64((uint64_t)(uintptr_t)process_current());
+        serial_write("\\n");
         serial_write("ProsenjitOS: native spawn diagnostic rc/state/pid/tid/frame = ");
         serial_hex64((uint64_t)(int64_t)native_spawn_rc);
         serial_write("/");
