@@ -1380,6 +1380,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR thread manager foundation test failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    if (process_owned_spawn_selftest(&init_process) != 0) {
+        serial_write("ProsenjitOS: ERROR kernel-owned process slot rollback self-test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: kernel-owned process slot rollback self-test passed\\n");
 
     /*
      * Exhaust the bounded kernel-stack arena deliberately. The 65th thread
@@ -3202,6 +3207,15 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR CPL3 user stack/data mapping failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+
+    if (process_owned_spawn_lifecycle_selftest(
+            &init_process, boot_user_elf,
+            boot_elf_offset + user_text_size,
+            elf_argv, 2u, elf_envp, 1u) != 0) {
+        serial_write("ProsenjitOS: ERROR kernel-owned process slot publish/reap self-test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: kernel-owned process slot publish/reap self-test passed\\n");
 
     /*
      * Exercise the general native spawn prepare/publish transaction using
