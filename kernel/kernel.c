@@ -1759,10 +1759,19 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    if (thread_schedule() != 0 ||
+    /*
+     * The woken receiver owns a CPL3 IRET frame. Cooperative scheduling must
+     * skip it; only the interrupt-frame scheduler may resume it safely.
+     */
+    scheduler_worker_frame = (struct pros_interrupt_frame){ .cs = 0x08u };
+    struct pros_interrupt_frame *reserved_waiter_frame =
+        thread_schedule_interrupt(&scheduler_worker_frame,
+                                  PROS_INTERRUPT_FRAME_KERNEL);
+    if (!reserved_waiter_frame ||
+        reserved_waiter_frame != &init_thread.user_interrupt_frame_storage ||
         thread_current() != &init_thread ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING) {
-        serial_write("ProsenjitOS: ERROR IPC reserved waiter second cooperative switch failed\n");
+        serial_write("ProsenjitOS: ERROR IPC reserved waiter interrupt-frame switch failed\n");
         serial_write("ProsenjitOS: IPC reserved waiter scheduler current/state = ");
         serial_hex64((uint64_t)(uintptr_t)thread_current());
         serial_write("/");
