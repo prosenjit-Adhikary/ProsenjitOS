@@ -339,3 +339,9 @@ done
 grep -Fq 'mov [rdi + 88], rsp' "$CONTEXT_ASM" && grep -Fq 'mov rsp, [rsi + 88]' "$CONTEXT_ASM" || { echo "context switch RSP offset does not match C layout" >&2; exit 1; }
 if grep -Fq 'mov [rdi + 80], rsp' "$CONTEXT_ASM" || grep -Fq 'mov rsp, [rsi + 80]' "$CONTEXT_ASM"; then echo "stale context-switch offset 80 remains" >&2; exit 1; fi
 echo "ProsenjitOS: first-run stack and cooperative context ABI invariants passed"
+reserved_waiter_block="$(sed -n '/A second receiver arriving while the head message is reserved/,/IPC waiter behind active reservation regression passed/p' "$KERNEL_C")"
+grep -Fq 'thread_schedule_interrupt(&scheduler_worker_frame,' <<<"$reserved_waiter_block" || {
+    echo "CPL3 reserved waiter is not resumed through the interrupt-frame scheduler" >&2
+    exit 1
+}
+echo "ProsenjitOS: CPL3 reserved waiter uses interrupt-frame scheduler invariant passed"
