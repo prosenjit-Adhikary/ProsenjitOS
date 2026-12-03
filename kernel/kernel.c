@@ -61,6 +61,11 @@ static struct pros_interrupt_frame scheduler_worker_frame;
 static struct pros_ipc_channel *cpl3_ipc_test_channel;
 static struct pros_thread *cpl3_ipc_test_receiver;
 static struct pros_thread cpl3_ipc_sender_thread;
+static struct pros_process cpl3_spawn_child;
+static struct pros_thread cpl3_spawn_child_thread;
+static struct pros_thread cpl3_spawn_reap_worker;
+static struct pros_process *cpl3_spawn_parent;
+static uint64_t cpl3_spawn_image_size;
 
 
 static volatile uint64_t scheduler_test_init_progress;
@@ -489,6 +494,7 @@ extern uint64_t cpu_get_kernel_stack(void);
 extern char stack_top[];
 extern void thread_start_trampoline(void);
 extern void user_test_entry(void);
+extern void user_spawn_lifecycle_test_entry(void);
 
 struct gdtr_snapshot {
     uint16_t limit;
@@ -649,11 +655,28 @@ void exception_dispatch(uint64_t *frame) {
     for (;;) __asm__ volatile ("cli; hlt");
 }
 
+static void cpl3_spawn_reap_worker_entry(void) {
+    int32_t exit_code = -1;
+    if (!cpl3_spawn_parent ||
+        process_wait(cpl3_spawn_parent, 0xD101u, &exit_code) != 0 ||
+        exit_code != 37 ||
+        process_lookup(0xD101u) != 0 ||
+        cpl3_spawn_child.object.refcount != 0u ||
+        cpl3_spawn_child.address_space.root != 0 ||
+        cpl3_spawn_child_thread.process != 0 ||
+        cpl3_spawn_child_thread.interrupt_frame != 0 ||
+        cpl3_spawn_child_thread.state != PROS_THREAD_DEAD) {
+        serial_write("ProsenjitOS: ERROR real CPL3 child exit/wait/reap verification failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: scheduler-launched CPL3 child executed GET_VERSION and exited with status 37\n");
+    serial_write("ProsenjitOS: parent wait/reap released child thread, handles and address space\n");
+    serial_write("ProsenjitOS: real CPL3 spawn/execute/exit/wait/reap lifecycle passed\n");
+    vga_write("ProsenjitOS: Phase 1 CPL3 lifecycle passed", 0x0F);
+    for (;;) __asm__ volatile ("cli; hlt");
+}
+
 void user_mode_test_complete(void) {
-    /*
-     * The receiver must detach its retained waiter link only after the
-     * resumed IPC_RECEIVE retry consumes the message and commits the copy.
-     */
     if (!cpl3_ipc_test_channel || !cpl3_ipc_test_receiver) {
         serial_write("ProsenjitOS: ERROR CPL3 IPC completion context missing\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -667,7 +690,58 @@ void user_mode_test_complete(void) {
     }
     serial_write("ProsenjitOS: CPL3 blocked IPC waiter detached after receive retry passed\n");
     serial_write("ProsenjitOS: CPL3 user-mode and IPC syscall test passed\n");
-    vga_write("ProsenjitOS: CPL3 user mode online", 0x0F);
+
+    if (!cpl3_spawn_parent || cpl3_spawn_image_size == 0u) {
+        serial_write("ProsenjitOS: ERROR CPL3 spawn lifecycle context missing\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    struct boot_elf_header *header = (struct boot_elf_header *)(uintptr_t)boot_user_elf;
+    uint64_t saved_entry = header->entry;
+    uint64_t text_start = (uint64_t)(uintptr_t)__user_text_start;
+    uint64_t child_entry_offset = (uint64_t)(uintptr_t)user_spawn_lifecycle_test_entry - text_start;
+    if (child_entry_offset >= (uint64_t)(uintptr_t)__user_text_end - text_start) {
+        serial_write("ProsenjitOS: ERROR spawned CPL3 entry lies outside user text\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    header->entry = PROSENJIT_USER_CODE_VA + child_entry_offset;
+    const char *child_argv[] = { "/spawn-lifecycle-test" };
+    const char *child_envp[] = { "PROSENJITOS_TEST=spawn-lifecycle" };
+    int spawn_rc = process_spawn(cpl3_spawn_parent, &cpl3_spawn_child,
+        &cpl3_spawn_child_thread, 0xD101u, 0xD101u, PROS_SECURITY_LIMITED,
+        boot_user_elf, cpl3_spawn_image_size, child_argv, 1u, child_envp, 1u);
+    header->entry = saved_entry;
+    if (spawn_rc != 0 || process_lookup(0xD101u) != &cpl3_spawn_child ||
+        cpl3_spawn_child_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
+        cpl3_spawn_child_thread.interrupt_frame != &cpl3_spawn_child_thread.user_interrupt_frame_storage) {
+        serial_write("ProsenjitOS: ERROR scheduler CPL3 child spawn preparation failed rc=");
+        serial_hex64((uint64_t)(int64_t)spawn_rc);
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_init_kernel(&cpl3_spawn_reap_worker, 0xD102u,
+            (uint64_t)(uintptr_t)cpl3_spawn_reap_worker_entry) != 0 ||
+        thread_set_state(&cpl3_spawn_reap_worker, PROS_THREAD_READY) != 0 ||
+        thread_enqueue(&cpl3_spawn_reap_worker) != 0) {
+        serial_write("ProsenjitOS: ERROR CPL3 child reaper worker setup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_terminate_process(cpl3_spawn_parent) != 0) {
+        serial_write("ProsenjitOS: ERROR CPL3 parent test-thread retirement failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    struct pros_interrupt_frame bootstrap_frame = {0};
+    bootstrap_frame.cs = 0x08u;
+    struct pros_interrupt_frame *next_frame =
+        thread_schedule_interrupt(&bootstrap_frame, PROS_INTERRUPT_FRAME_KERNEL);
+    if (next_frame != cpl3_spawn_child_thread.interrupt_frame ||
+        thread_current() != &cpl3_spawn_child_thread ||
+        process_current() != &cpl3_spawn_child ||
+        thread_state(&cpl3_spawn_child_thread) != PROS_THREAD_RUNNING) {
+        serial_write("ProsenjitOS: ERROR scheduler did not select spawned CPL3 child\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: entering scheduler-created native child at CPL3\n");
+    enter_user_mode_frame(next_frame);
     for (;;) __asm__ volatile ("cli; hlt");
 }
 
@@ -3454,6 +3528,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: CPL3 blocked IPC runtime sender armed\n");
+    cpl3_spawn_parent = &init_process;
+    cpl3_spawn_image_size = boot_elf_offset + user_text_size;
     serial_write("ProsenjitOS: entering CPL3 user-mode syscall test\n");
     /*
      * Exercise failure atomicity before committing the valid initial frame.
