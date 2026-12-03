@@ -96,6 +96,10 @@ int thread_build_initial_user_frame(struct pros_thread *thread,
                                     uint64_t initial_arg0);
 /* Validate kernel-thread ownership, queue admission, and stack cleanup. */
 int thread_kernel_selftest(void);
+/* Deterministic kernel-stack allocation fault injection for rollback tests. */
+void thread_stack_test_fail_after(uint32_t successful_pages);
+void thread_stack_test_fail_clear(void);
+int thread_stack_test_fail_was_triggered(void);
 int thread_set_state(struct pros_thread *thread, uint32_t state);
 int thread_process_is_current(const struct pros_process *process);
 int thread_process_has_live(const struct pros_process *process);
