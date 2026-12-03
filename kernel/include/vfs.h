@@ -122,6 +122,8 @@ struct pros_vfs_file_ops {
      * conflicting writes until the matching acquire=0 succeeds.
      */
     int (*snapshot_lock)(struct pros_vfs_file *, uint8_t acquire);
+    /* Optional authoritative size query for a stable open-file snapshot. */
+    int (*get_size)(struct pros_vfs_file *, uint64_t *size_out);
 };
 
 struct pros_vfs_vnode {
@@ -269,6 +271,8 @@ int vfs_file_read(struct pros_vfs_file *, void *, uint32_t, uint32_t *);
 int vfs_file_write(struct pros_vfs_file *, const void *, uint32_t, uint32_t *);
 int vfs_file_truncate(struct pros_vfs_file *, uint64_t);
 int vfs_file_seek(struct pros_vfs_file *, uint64_t);
+/* Query current size through the provider while retaining open-handle identity. */
+int vfs_file_get_size(struct pros_vfs_file *, uint64_t *size_out);
 /* Pin a read-only open file against provider-mediated writes during snapshot. */
 int vfs_file_snapshot_lock(struct pros_vfs_file *, uint8_t acquire);
 int vfs_file_close(struct pros_vfs_file *);
