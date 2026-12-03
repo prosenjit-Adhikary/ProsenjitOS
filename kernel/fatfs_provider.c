@@ -4347,6 +4347,11 @@ static int fatfs_mount_selftest(struct pros_vfs_provider *provider)
     }
     file_open = 0u;
 
+    if (vfs_provider_unknown_trust_selftest(&mount, 0u) != PROS_VFS_OK) {
+        failure_stage = __LINE__;
+        goto cleanup;
+    }
+
     /*
      * Extend an existing one-cluster FAT32 file and fail the new cluster's
      * data-sector write. The previous FAT tail must remain EOC, the new
