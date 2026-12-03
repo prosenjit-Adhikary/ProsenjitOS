@@ -2381,6 +2381,24 @@ static int vfs_selftest_close_file(struct pros_vfs_file *file)
     return PROS_VFS_OK;
 }
 
+/* A transient provider close error must preserve a retryable live handle. */
+static uint32_t vfs_selftest_close_failures;
+
+static int vfs_selftest_close_once_error(struct pros_vfs_file *file)
+{
+    if (!file)
+        return PROS_VFS_EINVAL;
+    if (vfs_selftest_close_failures != 0u) {
+        --vfs_selftest_close_failures;
+        return PROS_VFS_EIO;
+    }
+    return PROS_VFS_OK;
+}
+
+static const struct pros_vfs_file_ops vfs_selftest_retry_close_ops = {
+    .close = vfs_selftest_close_once_error
+};
+
 static int vfs_selftest_read_file(struct pros_vfs_file *file, uint32_t offset,
                                   uint32_t length, void *buffer)
 {
@@ -2964,9 +2982,35 @@ static int vfs_vnode_api_selftest(void)
         vfs_kernel_dir_open(&mount, "/hello.txt", &dir) != PROS_VFS_ENOTDIR)
         return -108;
 
+
     if (vfs_kernel_file_open(&mount, "/hello.txt", PROS_VFS_O_READ, &file) !=
         PROS_VFS_OK)
         return -109;
+
+    /*
+     * Provider close failure is retryable. The caller-owned handle storage,
+     * vnode pin and provider-private state must remain live until retry wins.
+     */
+    {
+        struct pros_vfs_vnode *pinned_vnode = file.vnode;
+        uint32_t refs_before = __atomic_load_n(&pinned_vnode->refcount,
+                                               __ATOMIC_ACQUIRE);
+        file.ops = &vfs_selftest_retry_close_ops;
+        vfs_selftest_close_failures = 1u;
+        if (vfs_file_close(&file) != PROS_VFS_EIO ||
+            !file.open || file.vnode != pinned_vnode ||
+            __atomic_load_n(&pinned_vnode->refcount, __ATOMIC_ACQUIRE) !=
+                refs_before ||
+            vfs_file_close(&file) != PROS_VFS_OK ||
+            file.open || file.vnode != 0 ||
+            __atomic_load_n(&pinned_vnode->refcount, __ATOMIC_ACQUIRE) + 1u !=
+                refs_before)
+            return -1091;
+    }
+
+    if (vfs_kernel_file_open(&mount, "/hello.txt", PROS_VFS_O_READ, &file) !=
+        PROS_VFS_OK)
+        return -1092;
 
     /* A mount with an open file must remain active; unmount is refused. */
     if (vfs_mount_deactivate(&mount) != PROS_VFS_EBUSY)
