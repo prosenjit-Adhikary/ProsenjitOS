@@ -1,6 +1,6 @@
 # VFS-Backed Native Executable Loading Contract
 
-Status: implementation contract only. This document does not claim that a VFS-backed process launcher or public spawn syscall exists.
+Status: partial kernel-internal implementation exists in PR #736. This is not a public spawn syscall, and path-backed spawn end-to-end regression coverage is still pending.
 
 Base implementation reviewed: PR #732 exact head `cf2095f79aebd9267fe50a19727d84c7e4e206a9`.
 
@@ -11,6 +11,8 @@ The current VFS already provides the building blocks below; do not duplicate the
 - `vfs_path_lookup()` performs bounded path traversal and checks search/execute permission on the root and traversed directories using the current process credentials.
 - `vfs_file_open()` resolves a path, requires a regular file, checks requested read permission, retains the resulting vnode for the open handle, and invokes the provider's open callback.
 - `vfs_file_read()` supports bounded reads through 32-bit or 64-bit provider offsets and returns an explicit byte count.
+- `vfs_file_get_size()` obtains authoritative size from the open provider handle.
+- `vfs_file_snapshot_lock()` requests provider-specific stable-read admission and fails closed when unsupported.
 - `vfs_vnode_authorize()` can check execute permission against authoritative provider metadata.
 - `process_spawn()` inherits and retains the parent's root mount, applies the parent's capability/syscall restrictions, and publishes only after image/thread preparation.
 - `process_spawn_owned()` supplies kernel-owned process/thread descriptors and uses the transactional spawn/rollback path.
@@ -18,23 +20,31 @@ The current VFS already provides the building blocks below; do not duplicate the
 
 Relevant source: `kernel/vfs.c`, `kernel/include/vfs.h`, `kernel/process.c`, `kernel/include/process.h`, `kernel/elf_loader.c`, and `kernel/usercopy.c`.
 
-## Required kernel-internal path-backed spawn flow
+## Implemented kernel-internal path-backed spawn slice (PR #736)
 
-1. Require an active parent process, its retained `root_mount`, and the parent's execute capability. The path operation must execute in the parent's credential context; it must not silently use kernel/root credentials.
-2. Open the path read-only through `vfs_file_open(parent->root_mount, path, PROS_VFS_O_READ, &file)`. This enforces directory search and file read access using the current process identity.
-3. Require `file.vnode` to be an initialized regular file on the expected active mount.
-4. Separately require `vfs_vnode_authorize(file.vnode, &file.auth, PROS_VFS_ACCESS_EXECUTE)`. Read permission alone must never authorize execution.
-5. Enforce the ELF loader's current maximum image size (32 MiB) before allocating or reading. Reject zero-length, oversized, and arithmetic-overflow sizes.
-6. Read the exact bounded image using fixed-size chunks. Every successful call must report no more bytes than requested. A short read before the snapshotted size, provider error, or unexpected trailing byte rejects the image.
-7. The VFS must provide a stable executable-content view for the complete read. A retained vnode prevents object reclamation but does not, by itself, prove that another writable handle cannot modify the inode during loading. Add an explicit deny-write/content-generation or immutable snapshot contract before claiming race-free executable admission.
-8. Validate/admit the completed image using the existing ELF validation and security admission path, then pass the kernel-owned buffer to `process_spawn_owned()`.
-9. Release the temporary image buffer and executable-file handle on every path before returning. No child is published if file close or any earlier stage fails.
+The current implementation adds `process_spawn_path_owned()` and
+`process_spawn_path_retry_cleanup()`. It is an internal kernel API only.
+
+1. Require the current process to be the supplied active parent, require its execute capability, and capture/retain its root mount under the process IRQ guard.
+2. Open the absolute path read-only through `vfs_file_open()`. Directory traversal and file read permission are checked in the parent's credential context.
+3. Separately check execute permission on the opened vnode. The check is repeated after snapshot admission.
+4. Acquire `vfs_file_snapshot_lock()`. Providers without this guarantee are rejected with `ENOTSUP`.
+5. Obtain the authoritative size through `vfs_file_get_size()` while the snapshot is held. Reject zero-length and images larger than 8 MiB.
+6. Allocate a kernel-owned staging buffer and perform one bounded read for the exact reported size. Any provider error or short read rejects the image.
+7. Close the VFS handle before process publication. Successful close must release the snapshot lock. Failed close preserves the stable slot and mount reference; the caller receives a cleanup token and must retry with `process_spawn_path_retry_cleanup()`.
+8. Only after successful close and a final parent/root-mount consistency check call `process_spawn_owned()`. The existing transactional spawn path inherits the same root mount and publishes the child only after ELF/thread preparation and queue/registry admission succeed.
+
+The current kernel heap virtual budget is 16 MiB, so this slice deliberately caps executable staging at 8 MiB rather than claiming the ELF loader's broader 32 MiB input bound. Allocation failure is handled without publishing a child. Two kernel-owned staging slots are available; slots with pending close retries remain occupied.
+
+At present, FatFs implements both snapshot locking and authoritative size queries. Other providers without both callbacks fail closed. ProsenjitFS/native-provider support is not yet implemented.
+
+This PR's Build/Boot and Security Architecture workflows pass at its exact tested head, but those workflows do not constitute an end-to-end path-spawn regression test. Missing-path, permission, malformed-image, short-read, allocation-failure, close-retry, and no-publication tests remain required.
 
 ## Critical close-failure ownership rule
 
 `vfs_file_close()` leaves the VFS handle open and its vnode reference retained when a provider close callback fails. The caller must therefore keep the `struct pros_vfs_file` storage alive and retry cleanup; it is unsafe to put that object on a stack and return after a failed close.
 
-The FatFs provider can return a transient busy/error result from its close callback, and its close path deliberately preserves the open-file object when `f_close()` fails. The executable loader must consequently use kernel-owned, stable staging storage (or a VFS-owned deferred-close mechanism) for the open handle. A failed close must remain visible and retryable; it must not be hidden by freeing the staging slot or reporting an ordinary spawn failure with leaked VFS ownership.
+The FatFs provider retains its live `FIL`, writer/snapshot accounting, and provider-private state when `f_close()` fails. The executable staging slot therefore remains allocated and holds its mount reference until close retry succeeds. Successful close releases the provider snapshot lock and only then may the staging slot be recycled.
 
 ## Required bounded-read and rollback invariants
 
@@ -73,10 +83,9 @@ The public `PROCESS_WAIT` syscall is also separate. It must preflight the user e
 
 ## Implementation order
 
-1. Add a kernel-owned executable staging-slot lifecycle with retryable close ownership.
-2. Add the internal VFS path -> read/execute authorization -> bounded snapshot read -> existing transactional spawn adapter.
-3. Add provider-level deny-write/content-generation semantics or an equivalent immutable read snapshot.
-4. Add path-backed spawn and close/read/allocation failure-injection regressions.
-5. Only then design and implement public `PROCESS_SPAWN` and `PROCESS_WAIT` syscall ABIs.
-6. Run exact-head warnings-as-errors build, ISO QEMU, native BIOS QEMU, and Security Architecture workflows. Do not merge this stack.
+1. Complete path-backed spawn and close/read/allocation failure-injection regressions; verify no child or runnable thread is published on any rejection.
+2. Add equivalent snapshot-lock and authoritative-size support to ProsenjitFS/native providers, with provider-specific tests.
+3. Reconcile the current 8 MiB staging limit with a future page-backed or otherwise bounded staging allocator before raising it toward the ELF loader's 32 MiB limit.
+4. Only after those tests, design and implement public `PROCESS_SPAWN` and `PROCESS_WAIT` syscall ABIs with complete user-pointer copy-in/copy-out validation.
+5. Run exact-head warnings-as-errors build, ISO QEMU, native BIOS QEMU, and Security Architecture workflows. Do not merge this stack.
 
