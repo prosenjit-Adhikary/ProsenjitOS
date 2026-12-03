@@ -3036,7 +3036,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                      boot_elf_offset + user_text_size,
                      elf_argv, 2u, elf_envp, 1u) == 0 ||
         limited_spawn_child.object.refcount != 0u ||
-        limited_spawn_child.address_space.root != 0u) {
+        limited_spawn_child.address_space.root != 0) {
         serial_write("ProsenjitOS: ERROR limited parent privilege escalation was accepted\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
