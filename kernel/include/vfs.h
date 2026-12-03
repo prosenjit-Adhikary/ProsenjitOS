@@ -120,6 +120,8 @@ struct pros_vfs_file_ops {
     /*
      * Optional provider-wide stable-read admission. acquire=1 prevents
      * conflicting writes until the matching acquire=0 succeeds.
+     * Successful close releases any held lock; failed close retains the lock
+     * and open handle for a later close retry.
      */
     int (*snapshot_lock)(struct pros_vfs_file *, uint8_t acquire);
     /* Optional authoritative size query for a stable open-file snapshot. */
