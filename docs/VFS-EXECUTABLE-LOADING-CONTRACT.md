@@ -67,7 +67,7 @@ The FatFs provider retains its live `FIL`, writer/snapshot accounting, and provi
 
 Add deterministic tests for:
 
-1. [PR #740] Missing path, execute denied before provider read, unsupported snapshot-lock/size callbacks, short read, provider read error, malformed ELF, image-staging allocation failure, and provider close failure with explicit retry. Rejection checks cover PID publication, process/thread slots, mount refs, and snapshot cleanup.
+1. [x] [PR #740] Missing path, execute denied before provider read, unsupported snapshot-lock/size callbacks, short read, provider read error, malformed ELF, image-staging allocation failure, and provider close failure with explicit retry. Rejection checks cover PID publication, process/thread slots, mount refs, and snapshot cleanup.
 2. Directory-as-executable, inactive mount, invalid path length, denied directory search, and read denied.
 3. Zero-byte, truncated, oversized (over 32 MiB), and exact-boundary ELF images.
 4. Provider read errors at every chunk boundary and content mutation/extension during the read.
