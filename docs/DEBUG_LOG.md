@@ -2194,3 +2194,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Tightened the master Phase 1 order: lifecycle/IPC teardown prerequisites, canonical CPL3 frame, transactional spawn, real execute/exit/wait/reap, then complete malformed-input/resource-exhaustion/failure-injection coverage. Made exact-head CI evidence mandatory and kept CPL3 timer preemption/SMP out of this phase.
 - Tightened Phase 2 entry criteria and clarified native object handles versus distinct Windows HANDLE and Linux FD namespaces. Clarified that Phase 3 extends the Phase 1 IPC foundation rather than rebuilding it.
 - Documentation-only change. No build, QEMU, host test, or security workflow was run for this edit. No implementation status or test result is claimed. The PR must receive documentation/link review before merge.
+
+
+## 2026-12-03 — Cross-document architecture consistency review
+
+- Re-audited `docs/COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md`, `docs/UNIFIED-OS-ARCHITECTURE.md`, and `docs/ARCHITECTURE.md` against the inspected default-branch baseline `7bb921612a22a831d659875987a459d54be884aa` and current PR metadata.
+- Replaced the stale Phase 0 / PR #641 handoff with a dated checkpoint: PR #641 is merged, Phase 1 remains incomplete on main, and the dependent implementation candidates #715, #717, #718, #726 and #727 remain open/unmerged at the time of audit.
+- Clarified that the Layer 4 VFS node is a logical namespace/service API boundary while Layer 7 is the single native VFS/ProsenjitFS provider/storage authority; this does not introduce a second filesystem implementation.
+- Corrected the object/handle security wording: limited handle-duplication and CPL3 IPC authorization integrations exist, but they do not establish complete capability security or blanket syscall policy enforcement.
+- Documentation-only changes. No kernel source, ABI, workflow, or runtime behavior changed. Previous green workflow runs on the earlier PR head do not validate this updated head; exact-head checks and full diff review are required before merge.
