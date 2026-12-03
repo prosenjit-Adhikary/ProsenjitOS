@@ -2795,6 +2795,244 @@ static const struct pros_vfs_file_ops vfs_selftest_read_error_ops = {
     .close = vfs_selftest_close_file
 };
 
+/*
+ * Dedicated provider fixture for process_spawn_path_owned() failure-path
+ * integration. This is deliberately not a production filesystem provider.
+ */
+static uint8_t vfs_spawn_test_snapshot_active;
+static uint8_t vfs_spawn_test_read_mode;
+static uint32_t vfs_spawn_test_close_failures;
+static uint32_t vfs_spawn_test_read_calls;
+
+#define VFS_SPAWN_TEST_READ_NORMAL 0u
+#define VFS_SPAWN_TEST_READ_SHORT  1u
+#define VFS_SPAWN_TEST_READ_ERROR  2u
+
+static int vfs_spawn_test_read(struct pros_vfs_file *file, uint32_t offset,
+                               uint32_t length, void *buffer)
+{
+    if (vfs_spawn_test_read_mode == VFS_SPAWN_TEST_READ_ERROR)
+        return PROS_VFS_EIO;
+    if (vfs_spawn_test_read_mode == VFS_SPAWN_TEST_READ_SHORT && length != 0u)
+        --length;
+    ++vfs_spawn_test_read_calls;
+    return vfs_selftest_read_file(file, offset, length, buffer);
+}
+
+static int vfs_spawn_test_snapshot_lock(struct pros_vfs_file *file,
+                                        uint8_t acquire)
+{
+    if (!file || acquire > 1u)
+        return PROS_VFS_EINVAL;
+    if (acquire) {
+        if (vfs_spawn_test_snapshot_active)
+            return PROS_VFS_EBUSY;
+        vfs_spawn_test_snapshot_active = 1u;
+        return PROS_VFS_OK;
+    }
+    if (!vfs_spawn_test_snapshot_active)
+        return PROS_VFS_EINVAL;
+    vfs_spawn_test_snapshot_active = 0u;
+    return PROS_VFS_OK;
+}
+
+static int vfs_spawn_test_get_size(struct pros_vfs_file *file,
+                                   uint64_t *size_out)
+{
+    struct vfs_selftest_node *node;
+    if (!file || !size_out || !file->private_data)
+        return PROS_VFS_EINVAL;
+    node = (struct vfs_selftest_node *)file->private_data;
+    *size_out = node->size;
+    return PROS_VFS_OK;
+}
+
+static int vfs_spawn_test_close(struct pros_vfs_file *file)
+{
+    if (!file)
+        return PROS_VFS_EINVAL;
+    if (vfs_spawn_test_close_failures != 0u) {
+        --vfs_spawn_test_close_failures;
+        return PROS_VFS_EIO;
+    }
+    if (file->snapshot_locked) {
+        if (!vfs_spawn_test_snapshot_active)
+            return PROS_VFS_EIO;
+        vfs_spawn_test_snapshot_active = 0u;
+    }
+    return PROS_VFS_OK;
+}
+
+static const struct pros_vfs_file_ops vfs_spawn_test_file_ops = {
+    .read = vfs_spawn_test_read,
+    .close = vfs_spawn_test_close,
+    .snapshot_lock = vfs_spawn_test_snapshot_lock,
+    .get_size = vfs_spawn_test_get_size
+};
+
+static const struct pros_vfs_file_ops vfs_spawn_test_no_snapshot_ops = {
+    .read = vfs_spawn_test_read,
+    .close = vfs_spawn_test_close,
+    .get_size = vfs_spawn_test_get_size
+};
+
+static const struct pros_vfs_file_ops vfs_spawn_test_no_size_ops = {
+    .read = vfs_spawn_test_read,
+    .close = vfs_spawn_test_close,
+    .snapshot_lock = vfs_spawn_test_snapshot_lock
+};
+
+/*
+ * Exercise the real path-spawn/VFS boundary with a registered kernel test
+ * parent and an in-memory VFS fixture. The fixture bytes are intentionally
+ * malformed ELF: this test verifies that no failure path publishes a child.
+ * Successful executable publication remains covered by the trusted-image
+ * process lifecycle test and is not simulated by this untrusted fixture.
+ */
+static int vfs_spawn_path_failure_selftest(
+    struct pros_process *parent, struct pros_vfs_mount *mount,
+    struct pros_vfs_vnode *file_vnode,
+    struct vfs_selftest_node *file_node)
+{
+    struct pros_process *previous = process_current();
+    const struct pros_vfs_file_ops *original_ops = file_vnode->file_ops;
+    uint16_t original_mode = file_node->mode;
+    uint32_t owned_before;
+    uint64_t pid = UINT64_MAX;
+    uint64_t token = UINT64_MAX;
+    int rc = 0;
+    uint8_t registered = 0u;
+    uint8_t mount_bound = 0u;
+
+    if (!parent || !mount || !file_vnode || !file_node)
+        return -1;
+    parent->pid = 0x7FFFFFE0u;
+    parent->fs_uid = 1002u;
+    parent->fs_gid = 1001u;
+    parent->fs_identity_valid = 1u;
+    parent->state = PROS_PROCESS_READY;
+    if (process_register(parent) != 0)
+        return -2;
+    registered = 1u;
+    if (process_set_root_mount(parent, mount) != 0) {
+        rc = -3;
+        goto out;
+    }
+    mount_bound = 1u;
+    process_set_current(parent);
+    if (process_current() != parent) {
+        rc = -4;
+        goto out;
+    }
+
+    owned_before = process_owned_slots_in_use();
+    file_vnode->file_ops = &vfs_spawn_test_file_ops;
+    file_node->mode = 0640u; /* group-readable, deliberately not executable */
+    pid = UINT64_MAX;
+    token = UINT64_MAX;
+    if (process_spawn_path_owned(parent, "/not-present", 0, 0u, 0, 0u,
+                                 &pid, &token) != PROS_VFS_ENOENT ||
+        pid != 0u || token != 0u ||
+        process_owned_slots_in_use() != owned_before) {
+        rc = -5;
+        goto out;
+    }
+
+    if (process_spawn_path_owned(parent, "/hello.txt", 0, 0u, 0, 0u,
+                                 &pid, &token) != PROS_VFS_EPERM ||
+        pid != 0u || token != 0u ||
+        vfs_spawn_test_read_calls != 0u ||
+        process_owned_slots_in_use() != owned_before) {
+        rc = -6;
+        goto out;
+    }
+
+    file_node->mode = 0750u; /* actor has group read+execute */
+    file_vnode->file_ops = &vfs_spawn_test_no_snapshot_ops;
+    if (process_spawn_path_owned(parent, "/hello.txt", 0, 0u, 0, 0u,
+                                 &pid, &token) != PROS_VFS_ENOTSUP ||
+        pid != 0u || token != 0u ||
+        process_owned_slots_in_use() != owned_before) {
+        rc = -7;
+        goto out;
+    }
+
+    file_vnode->file_ops = &vfs_spawn_test_no_size_ops;
+    if (process_spawn_path_owned(parent, "/hello.txt", 0, 0u, 0, 0u,
+                                 &pid, &token) != PROS_VFS_ENOTSUP ||
+        pid != 0u || token != 0u ||
+        process_owned_slots_in_use() != owned_before) {
+        rc = -8;
+        goto out;
+    }
+
+    file_vnode->file_ops = &vfs_spawn_test_file_ops;
+    vfs_spawn_test_read_mode = VFS_SPAWN_TEST_READ_SHORT;
+    if (process_spawn_path_owned(parent, "/hello.txt", 0, 0u, 0, 0u,
+                                 &pid, &token) != PROS_VFS_EIO ||
+        pid != 0u || token != 0u ||
+        process_owned_slots_in_use() != owned_before ||
+        vfs_spawn_test_snapshot_active) {
+        rc = -9;
+        goto out;
+    }
+
+    vfs_spawn_test_read_mode = VFS_SPAWN_TEST_READ_ERROR;
+    if (process_spawn_path_owned(parent, "/hello.txt", 0, 0u, 0, 0u,
+                                 &pid, &token) != PROS_VFS_EIO ||
+        pid != 0u || token != 0u ||
+        process_owned_slots_in_use() != owned_before ||
+        vfs_spawn_test_snapshot_active) {
+        rc = -10;
+        goto out;
+    }
+
+    vfs_spawn_test_read_mode = VFS_SPAWN_TEST_READ_NORMAL;
+    if (process_spawn_path_owned(parent, "/hello.txt", 0, 0u, 0, 0u,
+                                 &pid, &token) != PROS_VFS_ECORRUPT ||
+        pid != 0u || token != 0u ||
+        process_owned_slots_in_use() != owned_before ||
+        vfs_spawn_test_snapshot_active) {
+        rc = -11;
+        goto out;
+    }
+
+    /* A failed provider close retains the handle and snapshot until retry. */
+    vfs_spawn_test_close_failures = 1u;
+    if (process_spawn_path_owned(parent, "/hello.txt", 0, 0u, 0, 0u,
+                                 &pid, &token) != PROS_VFS_EIO ||
+        pid != 0u || token == 0u ||
+        process_owned_slots_in_use() != owned_before ||
+        !vfs_spawn_test_snapshot_active) {
+        rc = -12;
+        goto out;
+    }
+    if (process_spawn_path_retry_cleanup(token) != PROS_VFS_OK ||
+        vfs_spawn_test_snapshot_active ||
+        process_owned_slots_in_use() != owned_before) {
+        rc = -13;
+        goto out;
+    }
+    token = 0u;
+
+out:
+    vfs_spawn_test_read_mode = VFS_SPAWN_TEST_READ_NORMAL;
+    vfs_spawn_test_close_failures = 0u;
+    if (token != 0u)
+        (void)process_spawn_path_retry_cleanup(token);
+    file_vnode->file_ops = original_ops;
+    file_node->mode = original_mode;
+    process_set_current(previous);
+    if (mount_bound && process_set_root_mount(parent, 0) != 0 && rc == 0)
+        rc = -14;
+    if (address_space_destroy(&parent->address_space) != 0 && rc == 0)
+        rc = -15;
+    parent->state = PROS_PROCESS_DEAD;
+    if (registered && process_unregister(parent) != 0 && rc == 0)
+        rc = -16;
+    return rc;
+}
+
 static int vfs_vnode_api_selftest(void)
 {
     static const uint8_t hello[] = "hello-vfs";
