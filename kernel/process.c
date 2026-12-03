@@ -1,4 +1,5 @@
 #include "process.h"
+#include "heap.h"
 #include "../../include/abi/syscall.h"
 #include "paging.h"
 #include "thread.h"
@@ -38,6 +39,79 @@ static struct pros_thread process_owned_threads[PROS_PROCESS_OWNED_SLOT_COUNT];
 static uint8_t process_owned_slot_used[PROS_PROCESS_OWNED_SLOT_COUNT];
 static uint64_t process_next_owned_tid = 0x8000000000000000ULL;
 
+#define PROS_PROCESS_EXEC_STAGE_SLOT_COUNT 2u
+#define PROCESS_EXEC_STAGE_FREE 0u
+#define PROCESS_EXEC_STAGE_ACTIVE 1u
+#define PROCESS_EXEC_STAGE_PENDING_CLOSE 2u
+#define PROCESS_EXEC_STAGE_RETRYING 3u
+
+struct process_exec_stage_slot {
+    struct pros_vfs_file file;
+    uint8_t *image;
+    uint64_t token;
+    uint8_t state;
+};
+
+static struct process_exec_stage_slot
+    process_exec_stage_slots[PROS_PROCESS_EXEC_STAGE_SLOT_COUNT];
+static uint64_t process_exec_next_cleanup_token = 1u;
+
+static void process_exec_stage_release(uint32_t index)
+{
+    struct process_exec_stage_slot *slot;
+    uint64_t irq_flags;
+    if (index >= PROS_PROCESS_EXEC_STAGE_SLOT_COUNT)
+        return;
+    slot = &process_exec_stage_slots[index];
+    if (slot->image) {
+        kfree(slot->image);
+        slot->image = 0;
+    }
+    irq_flags = process_irq_save();
+    slot->file = (struct pros_vfs_file){0};
+    slot->token = 0u;
+    slot->state = PROCESS_EXEC_STAGE_FREE;
+    process_irq_restore(irq_flags);
+}
+
+static int process_exec_stage_close(struct process_exec_stage_slot *slot)
+{
+    if (!slot)
+        return PROS_VFS_EINVAL;
+    if (!slot->file.open)
+        return PROS_VFS_OK;
+    return vfs_file_close(&slot->file);
+}
+
+static int process_exec_stage_fail(uint32_t index, int primary_rc,
+                                   uint64_t *cleanup_token_out)
+{
+    struct process_exec_stage_slot *slot;
+    uint64_t irq_flags;
+    int close_rc;
+    if (cleanup_token_out)
+        *cleanup_token_out = 0u;
+    if (index >= PROS_PROCESS_EXEC_STAGE_SLOT_COUNT)
+        return primary_rc;
+    slot = &process_exec_stage_slots[index];
+    close_rc = process_exec_stage_close(slot);
+    if (close_rc != PROS_VFS_OK) {
+        if (slot->image) {
+            kfree(slot->image);
+            slot->image = 0;
+        }
+        irq_flags = process_irq_save();
+        slot->state = PROCESS_EXEC_STAGE_PENDING_CLOSE;
+        if (cleanup_token_out)
+            *cleanup_token_out = slot->token;
+        process_irq_restore(irq_flags);
+        return close_rc;
+    }
+    process_exec_stage_release(index);
+    return primary_rc;
+}
+
+
 static int process_owned_slot_index(const struct pros_process *process) {
     if (!process) return -1;
     for (uint32_t i = 0; i < PROS_PROCESS_OWNED_SLOT_COUNT; ++i)
@@ -57,6 +131,13 @@ int process_manager_init(void) {
     current_process = 0;
     next_pid = 1;
     process_next_owned_tid = 0x8000000000000000ULL;
+    process_exec_next_cleanup_token = 1u;
+    for (uint32_t i = 0u; i < PROS_PROCESS_EXEC_STAGE_SLOT_COUNT; ++i) {
+        process_exec_stage_slots[i].file = (struct pros_vfs_file){0};
+        process_exec_stage_slots[i].image = 0;
+        process_exec_stage_slots[i].token = 0u;
+        process_exec_stage_slots[i].state = PROCESS_EXEC_STAGE_FREE;
+    }
     for (uint32_t i = 0; i < PROS_PROCESS_OWNED_SLOT_COUNT; ++i)
         process_owned_slot_used[i] = 0u;
     return 0;
@@ -632,6 +713,156 @@ int process_spawn_owned(struct pros_process *parent, uint32_t security_level,
     }
     return 0;
 }
+
+/*
+ * VFS-backed native executable path. The stable slot owns the open-file
+ * object across provider close failures; no process is published until the
+ * complete image has been read under a provider snapshot lock and close has
+ * succeeded.
+ */
+int process_spawn_path_owned(struct pros_process *parent, const char *path,
+                             const char *const *argv, uint32_t argc,
+                             const char *const *envp, uint32_t envc,
+                             uint64_t *pid_out,
+                             uint64_t *cleanup_token_out)
+{
+    uint64_t irq_flags;
+    uint64_t image_size = 0u;
+    uint32_t slot_index = PROS_PROCESS_EXEC_STAGE_SLOT_COUNT;
+    uint32_t bytes_read = 0u;
+    int rc;
+    struct process_exec_stage_slot *slot;
+
+    if (pid_out)
+        *pid_out = 0u;
+    if (cleanup_token_out)
+        *cleanup_token_out = 0u;
+    if (!parent || !path || path[0] != '/' || !pid_out ||
+        !cleanup_token_out || (argc != 0u && !argv) ||
+        (envc != 0u && !envp))
+        return PROS_VFS_EINVAL;
+    if (process_current() != parent || !process_is_active(parent) ||
+        !parent->root_mount || !parent->root_mount->active)
+        return PROS_VFS_EPERM;
+
+    irq_flags = process_irq_save();
+    for (uint32_t i = 0u; i < PROS_PROCESS_EXEC_STAGE_SLOT_COUNT; ++i) {
+        if (process_exec_stage_slots[i].state == PROCESS_EXEC_STAGE_FREE) {
+            slot_index = i;
+            break;
+        }
+    }
+    if (slot_index == PROS_PROCESS_EXEC_STAGE_SLOT_COUNT ||
+        process_exec_next_cleanup_token == 0u ||
+        process_exec_next_cleanup_token == UINT64_MAX) {
+        process_irq_restore(irq_flags);
+        return PROS_VFS_EBUSY;
+    }
+    slot = &process_exec_stage_slots[slot_index];
+    slot->file = (struct pros_vfs_file){0};
+    slot->image = 0;
+    slot->token = process_exec_next_cleanup_token++;
+    slot->state = PROCESS_EXEC_STAGE_ACTIVE;
+    process_irq_restore(irq_flags);
+
+    rc = vfs_file_open(parent->root_mount, path, PROS_VFS_O_READ,
+                       &slot->file);
+    if (rc != PROS_VFS_OK)
+        return process_exec_stage_fail(slot_index, rc, cleanup_token_out);
+
+    /* Read permission is checked by open; execute permission is independent. */
+    rc = vfs_vnode_authorize(slot->file.vnode, &slot->file.auth,
+                             PROS_VFS_ACCESS_EXECUTE);
+    if (rc != PROS_VFS_OK)
+        return process_exec_stage_fail(slot_index, rc, cleanup_token_out);
+
+    /* Providers without a stable-read guarantee are deliberately rejected. */
+    rc = vfs_file_snapshot_lock(&slot->file, 1u);
+    if (rc != PROS_VFS_OK)
+        return process_exec_stage_fail(slot_index, rc, cleanup_token_out);
+
+    rc = vfs_file_get_size(&slot->file, &image_size);
+    if (rc != PROS_VFS_OK)
+        return process_exec_stage_fail(slot_index, rc, cleanup_token_out);
+    if (image_size == 0u || image_size > PROS_PROCESS_EXEC_IMAGE_MAX ||
+        image_size > UINT32_MAX)
+        return process_exec_stage_fail(slot_index, PROS_VFS_EOVERFLOW,
+                                       cleanup_token_out);
+
+    slot->image = (uint8_t *)kmalloc(image_size);
+    if (!slot->image)
+        return process_exec_stage_fail(slot_index, PROS_VFS_ENOSPC,
+                                       cleanup_token_out);
+
+    rc = vfs_file_seek(&slot->file, 0u);
+    if (rc != PROS_VFS_OK)
+        return process_exec_stage_fail(slot_index, rc, cleanup_token_out);
+    rc = vfs_file_read(&slot->file, slot->image, (uint32_t)image_size,
+                       &bytes_read);
+    if (rc != PROS_VFS_OK)
+        return process_exec_stage_fail(slot_index, rc, cleanup_token_out);
+    if ((uint64_t)bytes_read != image_size)
+        return process_exec_stage_fail(slot_index, PROS_VFS_EIO,
+                                       cleanup_token_out);
+
+    /*
+     * Closing is the snapshot release operation. Provider contract requires
+     * successful close to release the lock; failed close retains it for retry.
+     */
+    rc = process_exec_stage_close(slot);
+    if (rc != PROS_VFS_OK) {
+        if (slot->image) {
+            kfree(slot->image);
+            slot->image = 0;
+        }
+        irq_flags = process_irq_save();
+        slot->state = PROCESS_EXEC_STAGE_PENDING_CLOSE;
+        *cleanup_token_out = slot->token;
+        process_irq_restore(irq_flags);
+        return rc;
+    }
+
+    rc = process_spawn_owned(parent, PROS_SECURITY_LIMITED, slot->image,
+                             image_size, argv, argc, envp, envc, pid_out);
+    process_exec_stage_release(slot_index);
+    return rc;
+}
+
+int process_spawn_path_retry_cleanup(uint64_t cleanup_token)
+{
+    uint32_t slot_index = PROS_PROCESS_EXEC_STAGE_SLOT_COUNT;
+    struct process_exec_stage_slot *slot;
+    uint64_t irq_flags;
+    int rc;
+
+    if (cleanup_token == 0u)
+        return PROS_VFS_EINVAL;
+    irq_flags = process_irq_save();
+    for (uint32_t i = 0u; i < PROS_PROCESS_EXEC_STAGE_SLOT_COUNT; ++i) {
+        if (process_exec_stage_slots[i].token == cleanup_token &&
+            process_exec_stage_slots[i].state ==
+                PROCESS_EXEC_STAGE_PENDING_CLOSE) {
+            slot_index = i;
+            process_exec_stage_slots[i].state = PROCESS_EXEC_STAGE_RETRYING;
+            break;
+        }
+    }
+    process_irq_restore(irq_flags);
+    if (slot_index == PROS_PROCESS_EXEC_STAGE_SLOT_COUNT)
+        return PROS_VFS_ESTALE;
+
+    slot = &process_exec_stage_slots[slot_index];
+    rc = process_exec_stage_close(slot);
+    if (rc != PROS_VFS_OK) {
+        irq_flags = process_irq_save();
+        slot->state = PROCESS_EXEC_STAGE_PENDING_CLOSE;
+        process_irq_restore(irq_flags);
+        return rc;
+    }
+    process_exec_stage_release(slot_index);
+    return PROS_VFS_OK;
+}
+
 
 int process_spawn_owned_retry_abort(uint64_t pid) {
     if (pid == 0u) return -1;
