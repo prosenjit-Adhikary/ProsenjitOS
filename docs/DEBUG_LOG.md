@@ -2444,3 +2444,14 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Added ProsenjitFS self-tests for writer-handle exclusion, snapshot acquire/release, authoritative size, read stability, mutation and new-writer denial during snapshot, unmount denial while pinned, close-based release, and write resumption after release.
 - Exact-head Build/Boot and Security Architecture validation pending.
 - PR #746 is Draft/Open/Unmerged and stacked on PR #745. No merge performed.
+
+
+## 2026-12-03 — Real-provider UNKNOWN executable admission tests (PR #748)
+
+- Added a bounded executable-stage slot counter for kernel self-tests so rejected VFS path-spawn attempts can prove staging-slot return to baseline.
+- Added a shared provider regression that writes a valid ELF fixture to a disposable mount, obtains a stable read snapshot, verifies explicit UNKNOWN metadata (no local trust/deny, signature, or provenance claim), and checks the provider can reacquire a snapshot after the failed spawn.
+- FatFs regression: metadata is UNKNOWN and read access succeeds, but FAT has no executable permission bit. Path spawn is denied at the execute-permission gate; no child PID is published and process/thread/stage/mount references return to baseline.
+- ProsenjitFS regression: the test file is chmod 0755 and execute permission is verified; the real path-spawn adapter stages, reads, and validates the ELF, then rejects UNKNOWN metadata with EPERM before process publication. The provider snapshot is reacquired successfully afterward.
+- The fixture is unlinked on success. No production trust authority is enabled; both providers remain fail-closed.
+- Exact-head Build/Boot and Security Architecture workflows are pending. Physical hardware tests remain excluded. PR #748 is Draft/Open/Unmerged, stacked on PR #746; no PR was merged.
+
