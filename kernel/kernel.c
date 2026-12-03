@@ -1376,9 +1376,54 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
 
     struct pros_thread init_thread;
     struct pros_thread worker_thread;
-    if (thread_manager_init() != 0 ||
-        thread_kernel_selftest() != 0 ||
-        thread_init(&init_thread, &init_process, 1,
+    if (thread_manager_init() != 0 || thread_kernel_selftest() != 0) {
+        serial_write("ProsenjitOS: ERROR thread manager foundation test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    /*
+     * Exhaust the bounded kernel-stack arena deliberately. The 65th thread
+     * must fail before registry publication and without consuming PMM pages
+     * or changing the allocator bitmap; then every successful probe is reaped.
+     */
+    static struct pros_thread stack_slot_exhaustion_threads[64];
+    static struct pros_thread stack_slot_exhaustion_overflow_thread;
+    uint32_t stack_slots_before = thread_test_stack_slots_in_use();
+    uint32_t stack_slots_available = 64u - stack_slots_before;
+    for (uint32_t i = 0; i < stack_slots_available; ++i) {
+        if (thread_init_kernel(&stack_slot_exhaustion_threads[i],
+                               0xD200u + i,
+                               (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0) {
+            serial_write("ProsenjitOS: ERROR kernel-stack slot exhaustion setup failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    uint64_t stack_slots_full_free_pages = physical_memory_free_pages();
+    if (thread_test_stack_slots_in_use() != 64u ||
+        thread_init_kernel(&stack_slot_exhaustion_overflow_thread, 0xD280u,
+                           (uint64_t)(uintptr_t)scheduler_test_worker_entry) == 0 ||
+        thread_test_registry_contains_tid(0xD280u) ||
+        stack_slot_exhaustion_overflow_thread.kernel_stack_base != 0 ||
+        stack_slot_exhaustion_overflow_thread.kernel_stack_size != 0u ||
+        thread_test_stack_slots_in_use() != 64u ||
+        physical_memory_free_pages() != stack_slots_full_free_pages) {
+        serial_write("ProsenjitOS: ERROR kernel-stack slot exhaustion rollback test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    for (uint32_t i = 0; i < stack_slots_available; ++i) {
+        if (thread_set_state(&stack_slot_exhaustion_threads[i], PROS_THREAD_DEAD) != 0 ||
+            thread_reap_kernel(&stack_slot_exhaustion_threads[i]) != 0) {
+            serial_write("ProsenjitOS: ERROR kernel-stack slot exhaustion cleanup failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    if (thread_test_stack_slots_in_use() != stack_slots_before) {
+        serial_write("ProsenjitOS: ERROR kernel-stack slot exhaustion leaked allocator slots\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: kernel-stack slot exhaustion rollback passed\\n");
+
+    if (thread_init(&init_thread, &init_process, 1,
                     (uint64_t)(uintptr_t)scheduler_test_init_entry) != 0 ||
         thread_init(&worker_thread, &init_process, 2,
                     (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
