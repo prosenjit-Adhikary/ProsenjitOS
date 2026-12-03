@@ -38,6 +38,8 @@ The current kernel heap virtual budget is 16 MiB, so this slice deliberately cap
 
 At present, FatFs implements both snapshot locking and authoritative size queries. Other providers without both callbacks fail closed. ProsenjitFS/native-provider support is not yet implemented.
 
+**Security-admission gap:** the current adapter does not yet retrieve trusted file-security metadata from the provider or submit the completed image through `pros_security_exec_admit()`. POSIX execute permission is not a substitute for executable trust/admission. This is a mandatory security gate; the current path-spawn slice must not be treated as a safe/complete user-facing executable launcher until that boundary is implemented and tested.
+
 The current boot self-test checks early argument rejection, output initialization, and that invalid calls do not reserve a staging slot. It does not execute a real VFS-backed spawn. Build/Boot and Security Architecture passed at the previously validated exact head `db82d8bd1acb32f6079d069d9fd92d5f22a2748a`; follow-up commits add the argument/slot self-test and remove an outer IRQ guard around the spawn adapter, and are awaiting their own exact-head workflow results. Missing-path, permission, malformed-image, short-read, allocation-failure, close-retry, and no-publication integration tests remain required.
 
 ## Critical close-failure ownership rule
