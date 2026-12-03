@@ -31,7 +31,7 @@ These PRs form a dependent sequence. Their current base/head and exact-head chec
 
 The two green Build/Boot-test and Security architecture runs reported for documentation PR #728 are documentation-candidate checks only. They do not satisfy the Phase 1 kernel exit gate. The full failure-injection matrix, resource-exhaustion cases, retry-after-failure behavior, leak/double-release checks and end-to-end exact-head launch evidence remain required.
 
-Audit date: 2026-10-29  
+Historical audit date: 2026-10-29  
 Audited ref: `main`  
 Starting commit: `fc8604aca130561182e0e1b50077654569ba5e80`  
 Repository: [prosenjit-Adhikary/ProsenjitOS](https://github.com/prosenjit-Adhikary/ProsenjitOS)  
