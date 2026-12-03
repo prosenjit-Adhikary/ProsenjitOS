@@ -3573,6 +3573,37 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     serial_write("ProsenjitOS: native spawn kernel-stack allocation failure rollback passed\\n");
 
+    /* Fail after one kernel-stack page has been allocated and mapped.
+     * Verify partial unmap/free and process rollback, not only first-page
+     * allocation failure. */
+    static struct pros_process partial_stack_failed_spawn_probe;
+    static struct pros_thread partial_stack_failed_spawn_thread;
+    uint64_t partial_stack_spawn_free_before = physical_memory_free_pages();
+    uint64_t partial_stack_spawn_heap_before = heap_used_bytes();
+    thread_stack_test_fail_after(1u);
+    int partial_stack_failed_spawn_rc = process_spawn(
+        &init_process, &partial_stack_failed_spawn_probe,
+        &partial_stack_failed_spawn_thread, 0xD026u, 0xD026u,
+        PROS_SECURITY_LIMITED, boot_user_elf,
+        boot_elf_offset + user_text_size, elf_argv, 2u, elf_envp, 1u);
+    int partial_stack_spawn_failure_observed =
+        thread_stack_test_fail_was_triggered();
+    thread_stack_test_fail_clear();
+    if (partial_stack_failed_spawn_rc == 0 ||
+        !partial_stack_spawn_failure_observed ||
+        process_lookup(0xD026u) != 0 ||
+        partial_stack_failed_spawn_probe.address_space.root != 0 ||
+        partial_stack_failed_spawn_probe.address_space.owned_pages != 0 ||
+        partial_stack_failed_spawn_probe.object.refcount != 0u ||
+        partial_stack_failed_spawn_thread.kernel_stack_base != 0 ||
+        partial_stack_failed_spawn_thread.kernel_stack_size != 0u ||
+        physical_memory_free_pages() != partial_stack_spawn_free_before ||
+        heap_used_bytes() != partial_stack_spawn_heap_before) {
+        serial_write("ProsenjitOS: ERROR native spawn partial kernel-stack allocation failure rollback test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: native spawn partial kernel-stack allocation failure rollback passed\\n");
+
     /* Malformed argv/envp vectors must fail before publication and roll back. */
     static struct pros_process oversized_argv_spawn_probe;
     static struct pros_thread oversized_argv_spawn_thread;
