@@ -992,6 +992,21 @@ static int pfs_vnode_get_metadata(struct pros_vfs_vnode *vnode,
         data->metadata_cache_valid = 0u;
         return PROS_VFS_OK;
     }
+    /*
+     * A snapshot owns io_lock across calls. Its vnode metadata was refreshed
+     * from the authoritative inode when the snapshot was admitted, and all
+     * metadata writers are excluded until release. Use that stable copy rather
+     * than trying to reacquire the held provider gate.
+     */
+    if (__atomic_load_n(&data->fs->io_lock, __ATOMIC_ACQUIRE) == 1u &&
+        vnode->metadata_valid) {
+        metadata->uid = vnode->uid;
+        metadata->gid = vnode->gid;
+        metadata->mode = vnode->mode;
+        metadata->reserved[0] = 0u;
+        metadata->reserved[1] = 0u;
+        return PROS_VFS_OK;
+    }
     rc = pfs_io_lock(data->fs);
     if (rc != PROSENJITFS_OK)
         return pfs_vfs_error(rc);
@@ -2553,6 +2568,28 @@ static int pfs_file_snapshot_lock(struct pros_vfs_file *file,
         if (!fs->mount.active) {
             pfs_io_unlock(fs);
             return PROS_VFS_EPERM;
+        }
+        /*
+         * Refresh the vnode's permission cache while the provider gate is
+         * held. VFS rechecks permissions on every read/size operation; those
+         * checks must use this stable metadata rather than reacquiring io_lock.
+         */
+        {
+            struct pros_prosenjitfs_inode inode;
+            rc = pfs_vnode_validate_inode(data, &inode);
+            if (rc == PROSENJITFS_OK)
+                rc = vfs_vnode_set_metadata(file->vnode, inode.mode,
+                                            inode.uid, inode.gid);
+            if (rc != PROSENJITFS_OK) {
+                pfs_io_unlock(fs);
+                return pfs_vfs_error(rc);
+            }
+        }
+        rc = vfs_vnode_authorize(file->vnode, &file->auth,
+                                 PROS_VFS_ACCESS_READ);
+        if (rc != PROS_VFS_OK) {
+            pfs_io_unlock(fs);
+            return rc;
         }
         return PROS_VFS_OK;
     }
