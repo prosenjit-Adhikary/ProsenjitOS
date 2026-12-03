@@ -345,3 +345,10 @@ grep -Fq 'thread_schedule_interrupt(&scheduler_worker_frame,' <<<"$reserved_wait
     exit 1
 }
 echo "ProsenjitOS: CPL3 reserved waiter uses interrupt-frame scheduler invariant passed"
+cancel_recovery_block="$(sed -n '/Cancellation wakes a CPL3 receiver/,/IPC waiter cancellation and wake recovery regression passed/p' "$KERNEL_C")"
+grep -Fq 'thread_schedule_interrupt(&scheduler_worker_frame,' <<<"$cancel_recovery_block" || {
+    echo "CPL3 cancellation wake recovery is not resumed through the interrupt-frame scheduler" >&2
+    exit 1
+}
+echo "ProsenjitOS: CPL3 cancellation wake uses interrupt-frame scheduler invariant passed"
+
