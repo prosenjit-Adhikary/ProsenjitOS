@@ -1,3 +1,13 @@
+## 2026-12-03 — VFS-to-process path-spawn failure matrix (PR #740)
+
+- Added a dedicated in-memory VFS test provider fixture for the actual `process_spawn_path_owned()` path; the fixture is test-only and does not advertise executable trust.
+- Runs with a registered limited parent process and an active root mount, so the path-spawn current-parent, execute-capability, namespace, and VFS credential gates are exercised.
+- Regression cases: missing path; execute permission denial before provider read; missing snapshot-lock callback; missing authoritative-size callback; short read; provider read error; malformed ELF; and provider close failure followed by `process_spawn_path_retry_cleanup()`.
+- The fixture verifies rejected calls do not publish a PID, do not change owned process-slot count, and release snapshot state on successful cleanup. The close-failure case verifies snapshot exclusion remains held while the failed-close handle is retained and is released only after retry succeeds.
+- No allocator fault injection or trusted-provider successful executable launch is claimed. Those require a deterministic kernel allocation-failure hook and an authenticated local trust policy fixture, respectively.
+- Exact-head Build/Boot and Security Architecture workflows are pending; no PASS is claimed until both finish on the same source/test head.
+- PR #740 is Draft/Open/Unmerged and stacked on PR #739. No merge performed.
+
 ## 2026-12-03 — Fail closed on untrusted executable signing keys (PR #739)
 
 - Audit found that `pros_file_admission_evaluate_signed()` verified a caller-supplied public key and then converted that result into local trust. This proved signature mathematics but did not establish that the signing key was authorized by ProsenjitOS.
