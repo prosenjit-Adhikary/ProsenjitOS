@@ -999,6 +999,17 @@ uint32_t process_owned_slots_in_use(void) {
     return count;
 }
 
+uint32_t process_exec_stage_slots_in_use(void)
+{
+    uint64_t irq_flags = process_irq_save();
+    uint32_t count = 0u;
+    for (uint32_t i = 0u; i < PROS_PROCESS_EXEC_STAGE_SLOT_COUNT; ++i)
+        if (process_exec_stage_slots[i].state != PROCESS_EXEC_STAGE_FREE)
+            ++count;
+    process_irq_restore(irq_flags);
+    return count;
+}
+
 /* Invalid ELF must fail transactionally and return its reserved descriptor. */
 int process_owned_spawn_selftest(struct pros_process *parent) {
     static const uint8_t invalid_image[4] = { 0u, 0u, 0u, 0u };
