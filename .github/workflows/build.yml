@@ -439,6 +439,7 @@ jobs:
           require_log "ProsenjitOS: CPL3 user-mode and IPC syscall test passed"
           require_log "ProsenjitOS: real CPL3 spawn/execute/exit/wait/reap lifecycle passed"
           require_log "ProsenjitOS: malformed native spawn argv/count rollback tests passed"
+          require_log "ProsenjitOS: oversized native spawn string and aggregate stack-bound tests passed"
           require_log "ProsenjitOS: wait/reap malformed-handle preflight and 255-slot exhaustion retry passed"
 
       - name: Boot-test native BIOS image in QEMU
@@ -573,6 +574,7 @@ jobs:
           require_native_log "ProsenjitOS: CPL3 user-mode and IPC syscall test passed"
           require_native_log "ProsenjitOS: real CPL3 spawn/execute/exit/wait/reap lifecycle passed"
           require_native_log "ProsenjitOS: malformed native spawn argv/count rollback tests passed"
+          require_native_log "ProsenjitOS: oversized native spawn string and aggregate stack-bound tests passed"
           require_native_log "ProsenjitOS: wait/reap malformed-handle preflight and 255-slot exhaustion retry passed"
 
       # QEMU serial/debug output is already printed in the job log. Skip artifact upload
