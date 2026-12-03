@@ -1,3 +1,13 @@
+## 2026-12-03 — VFS-to-process path-spawn failure matrix (PR #740)
+
+- Added a dedicated in-memory VFS test provider fixture for the actual `process_spawn_path_owned()` path; the fixture is test-only and does not advertise executable trust.
+- Runs with a registered limited parent process and an active root mount, so the path-spawn current-parent, execute-capability, namespace, and VFS credential gates are exercised.
+- Regression cases: missing path; execute permission denial before provider read; missing snapshot-lock callback; missing authoritative-size callback; short read; provider read error; malformed ELF; and provider close failure followed by `process_spawn_path_retry_cleanup()`.
+- The fixture verifies rejected calls do not publish a PID, do not change owned process-slot count, and release snapshot state on successful cleanup. The close-failure case verifies snapshot exclusion remains held while the failed-close handle is retained and is released only after retry succeeds.
+- Initial image-staging allocation failure is injected through the existing one-shot heap self-test hook; the test requires ENOSPC, confirms the hook fired, and verifies no PID/process/thread-slot/mount-reference leak plus snapshot release. Later chunk-allocation failure is not applicable to the current single-buffer staging path. A trusted-provider successful executable launch is still not claimed; that requires an authenticated local trust policy fixture.
+- Exact-head Build/Boot and Security Architecture workflows are pending; no PASS is claimed until both finish on the same source/test head.
+- PR #740 is Draft/Open/Unmerged and stacked on PR #739. No merge performed.
+
 ## 2026-12-03 — Fail closed on untrusted executable signing keys (PR #739)
 
 - Audit found that `pros_file_admission_evaluate_signed()` verified a caller-supplied public key and then converted that result into local trust. This proved signature mathematics but did not establish that the signing key was authorized by ProsenjitOS.
@@ -2382,3 +2392,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - ProsenjitFS/native-provider snapshot-lock and authoritative-size callbacks remain unsupported and fail closed. Public PROCESS_SPAWN/PROCESS_WAIT ABI and user-pointer copy validation remain out of scope.
 - Exact tested head `62ba26641bfe28d49347862b0e97b6662370ff10`: Build/Boot run `47113204151` (#12934) completed **success**; Security Architecture run `47113204459` (#12422) completed **success**. Kernel build, exFAT formatter, ISO QEMU boot, and native BIOS QEMU boot all passed. These workflows verify build/boot/security contracts, not an end-to-end VFS path-spawn or executable-security-admission test.
 - PR #736 remains Draft/Open/Unmerged and stacked on PR #735. No merge performed.
+
+
+## 2026-12-03 — VFS path-spawn failure matrix completed (PR #740)
+
+- Extended the real `process_spawn_path_owned()` boot integration fixture with deterministic kernel heap failure injection at the executable image staging allocation. The test requires `PROS_VFS_ENOSPC`, confirms the allocator fault hook fired, and checks cleanup before returning.
+- The failure matrix now covers missing path, execute permission denial before provider reads, unsupported snapshot-lock callback, unsupported authoritative-size callback, short read, provider read error, malformed ELF, staging allocation failure, and provider close failure followed by explicit cleanup retry.
+- Strengthened rejection invariants: no returned PID or cleanup token (except the expected close-retry token), no process lookup result, unchanged owned process-slot count, unchanged kernel-thread stack-slot count, unchanged mount lifetime references, and no residual snapshot lock. During injected close failure, the mount reference and snapshot remain retained until the explicit retry succeeds, then return to baseline.
+- The fixture is invoked from the VFS boot self-test. Exact-head PR #740 Build/Boot run `47129480090` completed **success**; kernel build, exFAT formatter, ISO QEMU boot and native BIOS QEMU boot passed. Exact-head Security Architecture run `47129480004` completed **success**.
+- Latest test-source head before this documentation update: `fee2cf8723b416243131f9bdcd3d3acee9ab8090`. PR #740 remains Draft/Open/Unmerged and stacked on the executable-trust dependency chain. This completes the specifically requested failure matrix, not the broader VFS executable-loading roadmap: authenticated trusted-provider successful spawn, ProsenjitFS provider callbacks, extended boundary/multi-chunk tests, and public spawn/wait ABI remain out of scope.
