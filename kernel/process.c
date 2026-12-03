@@ -753,6 +753,7 @@ int process_spawn_path_owned(struct pros_process *parent, const char *path,
         return PROS_VFS_EINVAL;
     irq_flags = process_irq_save();
     if (process_current() != parent || !process_is_active(parent) ||
+        (parent->capability_policy & PROSENJIT_CAP_EXECUTE) == 0u ||
         !parent->root_mount || !parent->root_mount->active) {
         process_irq_restore(irq_flags);
         return PROS_VFS_EPERM;
@@ -795,6 +796,12 @@ int process_spawn_path_owned(struct pros_process *parent, const char *path,
 
     /* Providers without a stable-read guarantee are deliberately rejected. */
     rc = vfs_file_snapshot_lock(&slot->file, 1u);
+    if (rc != PROS_VFS_OK)
+        return process_exec_stage_fail(slot_index, rc, cleanup_token_out);
+
+    /* Recheck execute access after the provider has admitted the snapshot. */
+    rc = vfs_vnode_authorize(slot->file.vnode, &slot->file.auth,
+                             PROS_VFS_ACCESS_EXECUTE);
     if (rc != PROS_VFS_OK)
         return process_exec_stage_fail(slot_index, rc, cleanup_token_out);
 
