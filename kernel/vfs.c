@@ -3191,17 +3191,6 @@ static int vfs_spawn_test_failure_is_unpublished(
 }
 
 /*
- * Exercise the real path-spawn/VFS boundary with a registered kernel test
- * parent and an in-memory VFS fixture. The rejection matrix includes missing
- * and directory paths, read/execute denial, provider open/snapshot/size/read/
- * close failures, overlong paths, empty/truncated/malformed/oversized images,
- * and staging allocation failure. Every rejected request must remain
- * unpublished and return owned resources to their pre-call baselines.
- * Successful executable publication is covered by the separate trusted
- * provider fixture below; production filesystems remain untrusted.
- */
-
-/*
  * Persistent in-memory provider fixture for the scheduler-driven VFS spawn
  * regression. It is deliberately test-only: no production filesystem or
  * external media receives executable-trust authority.
@@ -3218,6 +3207,8 @@ static uint8_t vfs_spawn_sched_mount_initialized;
 static uint8_t vfs_spawn_sched_provider_registered;
 static uint8_t vfs_spawn_sched_provider_pinned;
 static uint8_t vfs_spawn_sched_fixture_active;
+static uint32_t vfs_spawn_sched_process_slots_before;
+static uint32_t vfs_spawn_sched_thread_slots_before;
 
 int vfs_spawn_path_scheduler_test_cleanup(void)
 {
@@ -3235,6 +3226,11 @@ int vfs_spawn_path_scheduler_test_cleanup(void)
     if (vfs_spawn_sched_mount_initialized &&
         __atomic_load_n(&vfs_spawn_sched_mount.lifetime_refs,
                         __ATOMIC_ACQUIRE) != 0u)
+        return PROS_VFS_EBUSY;
+    if (process_owned_slots_in_use() !=
+            vfs_spawn_sched_process_slots_before ||
+        thread_test_stack_slots_in_use() !=
+            vfs_spawn_sched_thread_slots_before)
         return PROS_VFS_EBUSY;
 
     /* Drop fixture-owned vnode references before the mount root is released. */
@@ -3290,6 +3286,8 @@ int vfs_spawn_path_scheduler_test_cleanup(void)
     vfs_spawn_sched_file_data = (struct vfs_selftest_node){0};
     vfs_spawn_sched_parent = 0;
     vfs_spawn_sched_parent_old_mount = 0;
+    vfs_spawn_sched_process_slots_before = 0u;
+    vfs_spawn_sched_thread_slots_before = 0u;
     vfs_spawn_sched_fixture_active = 0u;
     return PROS_VFS_OK;
 }
@@ -3322,6 +3320,8 @@ int vfs_spawn_path_scheduler_test_prepare(
     vfs_spawn_sched_fixture_active = 1u;
     vfs_spawn_sched_parent = parent;
     vfs_spawn_sched_parent_old_mount = parent->root_mount;
+    vfs_spawn_sched_process_slots_before = process_owned_slots_in_use();
+    vfs_spawn_sched_thread_slots_before = thread_test_stack_slots_in_use();
     vfs_spawn_sched_device = (struct pros_block_device){0};
     vfs_spawn_sched_mount = (struct pros_vfs_mount){0};
     vfs_spawn_sched_root = (struct pros_vfs_vnode){0};
@@ -3408,6 +3408,15 @@ int vfs_spawn_path_scheduler_test_prepare(
             rc = PROS_VFS_EIO;
         goto fail;
     }
+    if (process_owned_slots_in_use() !=
+            vfs_spawn_sched_process_slots_before + 1u ||
+        thread_test_stack_slots_in_use() !=
+            vfs_spawn_sched_thread_slots_before + 1u ||
+        __atomic_load_n(&vfs_spawn_sched_mount.lifetime_refs,
+                        __ATOMIC_ACQUIRE) != 1u) {
+        rc = PROS_VFS_EIO;
+        goto fail;
+    }
 
     *pid_out = pid;
     return PROS_VFS_OK;
@@ -3422,6 +3431,17 @@ fail:
         return PROS_VFS_EBUSY;
     return rc;
 }
+
+/*
+ * Exercise the real path-spawn/VFS boundary with a registered kernel test
+ * parent and an in-memory VFS fixture. The rejection matrix includes missing
+ * and directory paths, read/execute denial, provider open/snapshot/size/read/
+ * close failures, overlong paths, empty/truncated/malformed/oversized images,
+ * and staging allocation failure. Every rejected request must remain
+ * unpublished and return owned resources to their pre-call baselines.
+ * Successful executable publication is covered by the separate trusted
+ * provider fixture below; production filesystems remain untrusted.
+ */
 
 static int vfs_spawn_path_failure_selftest(
     struct pros_process *parent, struct pros_vfs_mount *mount,
