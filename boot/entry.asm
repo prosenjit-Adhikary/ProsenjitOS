@@ -398,23 +398,23 @@ user_spawn_lifecycle_test_entry:
     mov rax, 1                  ; PROSENJIT_SYS_GET_VERSION
     int 0x80
     cmp rax, 0x0000000000010000
-    jne .spawn_test_halt
+    jne user_spawn_test_halt
 
     ; Stay in ring 3 long enough for PIT preemption to save this exact
     ; user frame, run the kernel reaper worker, and later resume this loop.
     mov ecx, 0x08000000
 user_spawn_preempt_spin_begin:
-.spawn_preempt_spin:
+user_spawn_preempt_spin_loop:
     pause
     dec ecx
-    jnz .spawn_preempt_spin
+    jnz user_spawn_preempt_spin_loop
 user_spawn_preempt_spin_end:
     mov rdi, 37                 ; exit status observed by parent wait/reap
     mov rax, 8                  ; PROSENJIT_SYS_PROCESS_EXIT
     int 0x80
-.spawn_test_halt:
+user_spawn_test_halt:
     pause
-    jmp .spawn_test_halt
+    jmp user_spawn_test_halt
 
 section .data
 align 8
