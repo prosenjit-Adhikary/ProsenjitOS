@@ -5,6 +5,7 @@
 #include "health.h"
 #include "process.h"
 #include "address_space.h"
+#include "memory.h"
 #include "security_file.h"
 #include "heap.h"
 #include "thread.h"
