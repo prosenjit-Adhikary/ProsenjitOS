@@ -2906,7 +2906,7 @@ static int vfs_spawn_path_failure_selftest(
 
     if (!parent || !mount || !file_vnode || !file_node)
         return -1;
-    parent->pid = 0x7FFFFFE0u;
+    parent->pid = 1002u;
     parent->fs_uid = 1002u;
     parent->fs_gid = 1001u;
     parent->fs_identity_valid = 1u;
@@ -3727,7 +3727,7 @@ static int vfs_vnode_api_selftest(void)
          */
         {
             static struct pros_process spawn_parent;
-            if (process_init(&spawn_parent, 0x7FFFFFE0u,
+            if (process_init(&spawn_parent, 1002u,
                              PROS_SECURITY_LIMITED) != 0 ||
                 vfs_spawn_path_failure_selftest(&spawn_parent, &mount,
                                                 &hello_node, &hello_data) != 0) {
