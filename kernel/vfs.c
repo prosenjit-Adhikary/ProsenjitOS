@@ -355,7 +355,8 @@ int vfs_mount_init(struct pros_vfs_mount *mount,
      */
     if (mount->active || mount->root || mount->provider ||
         mount->namespace_busy ||
-        __atomic_load_n(&mount->lifecycle_state, __ATOMIC_ACQUIRE) != 0u)
+        __atomic_load_n(&mount->lifecycle_state, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&mount->lifetime_refs, __ATOMIC_ACQUIRE) != 0u)
         return PROS_VFS_EBUSY;
     mount->type = type;
     mount->provider = 0;
@@ -456,6 +457,8 @@ int vfs_mount_activate(struct pros_vfs_mount *mount)
     uint32_t expected = 0u;
     if (!mount || !mount->device)
         return PROS_VFS_EINVAL;
+    if (__atomic_load_n(&mount->lifetime_refs, __ATOMIC_ACQUIRE) != 0u)
+        return PROS_VFS_EBUSY;
     if (!__atomic_compare_exchange_n(&mount->lifecycle_state, &expected,
                                      VFS_MOUNT_ACTIVE_BIT, 0,
                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
@@ -463,6 +466,48 @@ int vfs_mount_activate(struct pros_vfs_mount *mount)
     mount->active = 1u;
     ++health_mount_count;
     return PROS_VFS_OK;
+}
+
+/*
+ * Persistent references pin a mounted filesystem between operations, e.g.
+ * while a process owns it as its root mount. The short-lived lifecycle pin
+ * closes the retain-vs-unmount race; the persistent counter then survives
+ * after the operation pin is dropped.
+ */
+int vfs_mount_retain(struct pros_vfs_mount *mount)
+{
+    int rc = vfs_mount_operation_enter(mount);
+    if (rc != PROS_VFS_OK)
+        return rc;
+
+    uint32_t refs = __atomic_load_n(&mount->lifetime_refs, __ATOMIC_ACQUIRE);
+    for (;;) {
+        if (refs == UINT32_MAX) {
+            vfs_mount_operation_leave(mount);
+            return PROS_VFS_EOVERFLOW;
+        }
+        if (__atomic_compare_exchange_n(&mount->lifetime_refs, &refs,
+                                        refs + 1u, 0, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_ACQUIRE)) {
+            vfs_mount_operation_leave(mount);
+            return PROS_VFS_OK;
+        }
+    }
+}
+
+int vfs_mount_release(struct pros_vfs_mount *mount)
+{
+    if (!mount)
+        return PROS_VFS_EINVAL;
+    uint32_t refs = __atomic_load_n(&mount->lifetime_refs, __ATOMIC_ACQUIRE);
+    for (;;) {
+        if (refs == 0u)
+            return PROS_VFS_EINVAL;
+        if (__atomic_compare_exchange_n(&mount->lifetime_refs, &refs,
+                                        refs - 1u, 0, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_ACQUIRE))
+            return PROS_VFS_OK;
+    }
 }
 
 static int vfs_mount_deactivate_internal(struct pros_vfs_mount *mount)
@@ -481,6 +526,16 @@ static int vfs_mount_deactivate_internal(struct pros_vfs_mount *mount)
                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         if ((expected & (VFS_MOUNT_ACTIVE_BIT | VFS_MOUNT_DRAINING_BIT)) == 0u)
             return PROS_VFS_EINVAL;
+        return PROS_VFS_EBUSY;
+    }
+
+    /*
+     * Persistent owners (process mount bindings) must detach before unmount.
+     * Restore ACTIVE so they can finish using the mount and release safely.
+     */
+    if (__atomic_load_n(&mount->lifetime_refs, __ATOMIC_ACQUIRE) != 0u) {
+        __atomic_store_n(&mount->lifecycle_state, VFS_MOUNT_ACTIVE_BIT,
+                         __ATOMIC_RELEASE);
         return PROS_VFS_EBUSY;
     }
 
@@ -540,7 +595,8 @@ int vfs_mount_abort(struct pros_vfs_mount *mount)
 {
     if (!mount || mount->provider || mount->active ||
         mount->namespace_busy ||
-        __atomic_load_n(&mount->lifecycle_state, __ATOMIC_ACQUIRE) != 0u)
+        __atomic_load_n(&mount->lifecycle_state, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&mount->lifetime_refs, __ATOMIC_ACQUIRE) != 0u)
         return PROS_VFS_EINVAL;
 
     /* An unactivated mount has no lookup pins; only its own root ref may remain. */
