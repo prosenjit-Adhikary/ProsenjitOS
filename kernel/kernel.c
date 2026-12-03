@@ -3545,6 +3545,34 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: native spawn page-table allocation failure rollback passed\\n");
+    /* Fail the first physical-page request inside the child's kernel-stack
+     * allocator, after ELF loading has completed. Spawn rollback must release
+     * the loaded user image, stack, page tables, root and ownership records. */
+    static struct pros_process stack_failed_spawn_probe;
+    static struct pros_thread stack_failed_spawn_thread;
+    uint64_t stack_spawn_free_before = physical_memory_free_pages();
+    uint64_t stack_spawn_heap_before = heap_used_bytes();
+    thread_stack_test_fail_after(0u);
+    int stack_failed_spawn_rc = process_spawn(
+        &init_process, &stack_failed_spawn_probe, &stack_failed_spawn_thread,
+        0xD025u, 0xD025u, PROS_SECURITY_LIMITED, boot_user_elf,
+        boot_elf_offset + user_text_size, elf_argv, 2u, elf_envp, 1u);
+    int stack_spawn_failure_observed = thread_stack_test_fail_was_triggered();
+    thread_stack_test_fail_clear();
+    if (stack_failed_spawn_rc == 0 || !stack_spawn_failure_observed ||
+        process_lookup(0xD025u) != 0 ||
+        stack_failed_spawn_probe.address_space.root != 0 ||
+        stack_failed_spawn_probe.address_space.owned_pages != 0 ||
+        stack_failed_spawn_probe.object.refcount != 0u ||
+        stack_failed_spawn_thread.kernel_stack_base != 0 ||
+        stack_failed_spawn_thread.kernel_stack_size != 0u ||
+        physical_memory_free_pages() != stack_spawn_free_before ||
+        heap_used_bytes() != stack_spawn_heap_before) {
+        serial_write("ProsenjitOS: ERROR native spawn kernel-stack allocation failure rollback test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: native spawn kernel-stack allocation failure rollback passed\\n");
+
     /* Malformed argv/envp vectors must fail before publication and roll back. */
     static struct pros_process oversized_argv_spawn_probe;
     static struct pros_thread oversized_argv_spawn_thread;
