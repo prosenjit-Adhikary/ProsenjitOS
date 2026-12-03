@@ -989,8 +989,15 @@ int vfs_file_snapshot_lock(struct pros_vfs_file *file, uint8_t acquire)
         (file->flags & PROS_VFS_O_WRITE) != 0u) {
         rc = PROS_VFS_ENOTSUP;
     } else {
-        rc = vfs_operation_authorize(file->vnode, &file->auth,
-                                     PROS_VFS_ACCESS_READ);
+        /*
+         * Release must remain possible after chmod/revocation: otherwise a
+         * successful acquire could strand the provider's write exclusion.
+         * The open actor identity is still mandatory for both directions.
+         */
+        rc = acquire ?
+             vfs_operation_authorize(file->vnode, &file->auth,
+                                     PROS_VFS_ACCESS_READ) :
+             vfs_operation_identity_validate(&file->auth);
         if (rc == PROS_VFS_OK)
             rc = file->ops->snapshot_lock(file, acquire);
         if (rc > 0)
