@@ -3129,6 +3129,10 @@ static int vfs_spawn_path_success_selftest(
     rc = PROS_VFS_OK;
 
 out:
+    if (cleanup_token != 0u) {
+        (void)process_spawn_path_retry_cleanup(cleanup_token);
+        cleanup_token = 0u;
+    }
     if (pid != 0u) {
         struct pros_process *child = process_lookup(pid);
         if (child) {
