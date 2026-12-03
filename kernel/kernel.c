@@ -1609,6 +1609,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
+    /*
+     * The malformed-frame probes above deliberately changed RIP. Re-seed the
+     * synthetic syscall-entry frame at the post-INT address immediately before
+     * scheduler publication; thread_wake() must rewind it exactly once.
+     */
+    scheduler_init_frame.rip = 0x1002;
     struct pros_interrupt_frame *early_wake_switch =
         thread_schedule_interrupt(&scheduler_init_frame, PROS_INTERRUPT_FRAME_USER);
     if (!early_wake_switch ||
