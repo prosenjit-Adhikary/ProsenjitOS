@@ -1029,11 +1029,31 @@ static int vfs_64bit_test_close(struct pros_vfs_file *file)
     return file ? PROS_VFS_OK : PROS_VFS_EINVAL;
 }
 
+static uint32_t vfs_64bit_snapshot_lock_count;
+
+static int vfs_64bit_test_snapshot_lock(struct pros_vfs_file *file,
+                                        uint8_t acquire)
+{
+    if (!file || acquire > 1u)
+        return PROS_VFS_EINVAL;
+    if (acquire) {
+        if (vfs_64bit_snapshot_lock_count == UINT32_MAX)
+            return PROS_VFS_EOVERFLOW;
+        ++vfs_64bit_snapshot_lock_count;
+    } else {
+        if (vfs_64bit_snapshot_lock_count == 0u)
+            return PROS_VFS_EINVAL;
+        --vfs_64bit_snapshot_lock_count;
+    }
+    return PROS_VFS_OK;
+}
+
 int vfs_file_64bit_selftest(void)
 {
     static const struct pros_vfs_file_ops wide_ops = {
         .close = vfs_64bit_test_close,
-        .read64 = vfs_64bit_test_read64
+        .read64 = vfs_64bit_test_read64,
+        .snapshot_lock = vfs_64bit_test_snapshot_lock
     };
     static const struct pros_vfs_file_ops legacy_ops = {
         .read = vfs_64bit_test_read,
@@ -1058,7 +1078,13 @@ int vfs_file_64bit_selftest(void)
     file.auth.gid = 0u;
     file.auth.valid = 1u;
     file.auth.privileged = 1u;
-    if (vfs_file_seek(&file, offset) != PROS_VFS_OK ||
+    vfs_64bit_snapshot_lock_count = 0u;
+    if (vfs_file_snapshot_lock(&file, 1u) != PROS_VFS_OK ||
+        vfs_64bit_snapshot_lock_count != 1u ||
+        vfs_file_snapshot_lock(&file, 0u) != PROS_VFS_OK ||
+        vfs_64bit_snapshot_lock_count != 0u ||
+        vfs_file_snapshot_lock(&file, 2u) != PROS_VFS_EINVAL ||
+        vfs_file_seek(&file, offset) != PROS_VFS_OK ||
         vfs_file_read(&file, &byte, 1u, &count) != PROS_VFS_OK ||
         count != 1u || byte != 0x5Au || vfs_64bit_test_offset != offset ||
         vfs_file_close(&file) != PROS_VFS_OK)
@@ -1070,7 +1096,12 @@ int vfs_file_64bit_selftest(void)
             PROS_VFS_OK)
         return -3;
     file.vnode = &vnode;
-    if (vfs_file_seek(&file, offset) != PROS_VFS_EOVERFLOW ||
+    file.auth.uid = 0u;
+    file.auth.gid = 0u;
+    file.auth.valid = 1u;
+    file.auth.privileged = 1u;
+    if (vfs_file_snapshot_lock(&file, 1u) != PROS_VFS_ENOTSUP ||
+        vfs_file_seek(&file, offset) != PROS_VFS_EOVERFLOW ||
         vfs_file_close(&file) != PROS_VFS_OK)
         return -4;
     return PROS_VFS_OK;
