@@ -32,17 +32,17 @@ extern char stack_top[];
 
 /* Deterministic one-shot fault injection for process-spawn stack rollback tests. */
 #define THREAD_STACK_TEST_FAIL_DISABLED UINT32_MAX
-static uint32_t thread_stack_test_fail_countdown = THREAD_STACK_TEST_FAIL_DISABLED;
+static uint32_t thread_stack_test_fail_remaining = THREAD_STACK_TEST_FAIL_DISABLED;
 static uint32_t thread_stack_test_fail_triggered;
 
-void thread_stack_test_fail_countdown(uint32_t successful_pages) {
+void thread_stack_test_fail_after(uint32_t successful_pages) {
     __atomic_store_n(&thread_stack_test_fail_triggered, 0u, __ATOMIC_RELEASE);
-    __atomic_store_n(&thread_stack_test_fail_countdown, successful_pages,
+    __atomic_store_n(&thread_stack_test_fail_remaining, successful_pages,
                      __ATOMIC_RELEASE);
 }
 
 void thread_stack_test_fail_clear(void) {
-    __atomic_store_n(&thread_stack_test_fail_countdown,
+    __atomic_store_n(&thread_stack_test_fail_remaining,
                      THREAD_STACK_TEST_FAIL_DISABLED, __ATOMIC_RELEASE);
 }
 
@@ -53,11 +53,11 @@ int thread_stack_test_fail_was_triggered(void) {
 
 static int thread_stack_test_should_fail(void) {
     uint32_t remaining =
-        __atomic_load_n(&thread_stack_test_fail_countdown, __ATOMIC_ACQUIRE);
+        __atomic_load_n(&thread_stack_test_fail_remaining, __ATOMIC_ACQUIRE);
     while (remaining != THREAD_STACK_TEST_FAIL_DISABLED) {
         uint32_t desired = remaining == 0u
             ? THREAD_STACK_TEST_FAIL_DISABLED : remaining - 1u;
-        if (__atomic_compare_exchange_n(&thread_stack_test_fail_countdown,
+        if (__atomic_compare_exchange_n(&thread_stack_test_fail_remaining,
                                         &remaining, desired, 1,
                                         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
             if (remaining == 0u) {
