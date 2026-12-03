@@ -17,11 +17,11 @@ All current filesystem decisions, exact-head evidence, implementation status, se
 - **1.2 and later:** remaining native features staged after the above gates, such as extended ACLs, quotas, snapshots, compression, deduplication, online checking/repair, performance improvements, and stronger concurrency/durability. These are backlog candidates, not fixed promises.
 - The detailed feature contract and caveats live in [docs/FILESYSTEM.md](FILESYSTEM.md).
 
-## Current status — 2026-09-30
+## Historical status snapshot — 2026-09-30 (not current)
 
 The repository has moved beyond the original boot/kernel-only milestone. The kernel core contains only native ProsenjitFS. FAT32, exFAT, NTFS, and future compatibility filesystems must be implemented as modular external providers behind the VFS/provider ABI, so new formats can be added without adding their parsers to kernel core. All filesystem architecture, implementation status, compatibility-provider work, release gates, and test evidence are tracked in the single source of truth: [docs/FILESYSTEM.md](FILESYSTEM.md). Do not create separate filesystem planning/status/test documents; update FILESYSTEM.md.
 
-### Current engineering focus
+### Engineering focus recorded at that time
 1. **Filesystem workstream (single source of truth: [docs/FILESYSTEM.md](FILESYSTEM.md)):** finish native ProsenjitFS storage, transaction, crash, recovery and LBA verification; define the stable external provider ABI; then implement FAT32/exFAT/NTFS providers outside kernel core.
 4. **Security integration:** connect real filesystem-backed file reads/execute paths to the existing File admission/security broker and quarantine boundary, then add replaceable external reputation-provider adapters without making cloud access mandatory.
 5. **I/O foundation:** the driver model foundation is now implemented around the PCI enumeration layer; next work is the device permission broker and concrete keyboard/display/network device abstractions.
@@ -30,17 +30,45 @@ The repository has moved beyond the original boot/kernel-only milestone. The ker
 8. **Desktop/compatibility strategy:** use mature existing desktop/display components first (for example XFCE with existing X11/Xorg and/or Wayland components); do not build a new windowing system at this stage.
 9. **Windows/OneDrive compatibility:** track Win32/Office application compatibility and reliable OneDrive-style background synchronization as long-term application-level compatibility targets.
 10. **Self-healing/recovery architecture:** add layered health detection and safe recovery without allowing the recovery system to become a new source of corruption. The design must follow **Detect -> Verify -> Repair -> Verify -> Rollback** and keep destructive repair disabled by default.
-11. **Display binding:** kernel owns only device discovery/binding, framebuffer/backend validation, permissions and lifecycle; window systems and desktop components remain userspace.\n\n- **Driver compatibility:** build an independently implemented, ReactOS-inspired NT/WDM compatibility track after the native driver and package-management foundations are stable. This is a long-term compatibility subsystem, not a replacement for native drivers.
+11. **Display binding:** kernel owns only device discovery/binding, framebuffer/backend validation, permissions and lifecycle; window systems and desktop components remain userspace.
 
-### Latest verified repository work
+- **Driver compatibility:** build an independently implemented, ReactOS-inspired NT/WDM compatibility track after the native driver and package-management foundations are stable. This is a long-term compatibility subsystem, not a replacement for native drivers.
+
+### Latest verified work recorded at that time
 - PCI configuration/enumeration foundation implemented and marked complete.
 - Firewall-inspired unknown-threat handling documented as a standing security requirement.
 - Signature-verification trust boundary contains a freestanding Ed25519 verification implementation with strict point/scalar validation, SHA-512 challenge hashing, subgroup-small-order rejection, and an RFC 8032 known-answer self-test; source-level implementation is present, but current GitHub Actions runner failures prevent claiming current crypto CI verification. RSA-PSS remains fail-closed as unsupported.
 - Ed25519 field arithmetic foundation now uses a 5×51-bit representation with canonical encoding/reduction, explicit carry-safe multiplication, subtraction, and constant-schedule inversion; the extended-coordinate point layer now includes identity, complete add/double formulas, curve-equation checking, canonical point decoding with sign-bit recovery, affine encoding, and base-point round-trip self-tests. Ed25519 scalar reduction/multiplication and signature verification are now implemented and startup-gated by self-tests. GitHub Actions currently starts push runs but the runner job is failing before any workflow step is created, so this new crypto implementation remains unverified by CI.
 - Both repository GitHub Actions workflows were green on the last verified storage/VFS commit (`3ed84998`). The Up-case parser work is intentionally isolated on a feature branch until CI verifies it.
 
-### CI note
+### CI note recorded at that time
 The repository contains build/boot and security-architecture GitHub Actions workflows. The latest verified storage/security implementation passed both repository GitHub Actions workflows: build/boot and security-architecture CI. Future storage changes must preserve both gates.
+
+## Current implementation checkpoint — 2026-12-03
+
+**Inspected default-branch baseline:** `7bb921612a22a831d659875987a459d54be884aa`. This is a source/documentation checkpoint, not a claim that every subsystem has been re-audited or that Phase 1 is complete.
+
+### Active authoritative milestone
+
+The active implementation order is defined only by [COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md](COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md). Phase 1 — Native microkernel and process-execution foundation — remains incomplete on the inspected `main` baseline. Phase 2 must not begin until Phase 1 passes its full exit gate and is merged to `main`.
+
+### Phase 1 implementation candidates (open/unmerged at audit time)
+
+These are dependent PRs, not code already present on `main`:
+
+1. [#715](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/715) — reservation-safe IPC waiter lifecycle.
+2. [#717](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/717) — CPL3 blocked-IPC wake/scheduler regression.
+3. [#718](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/718) — initial CPL3 IRET frame constructor.
+4. [#726](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/726) — transactional native ELF spawn prepare/publish.
+5. [#727](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/727) — actual CPL3 execute/exit/wait/reap verification.
+
+Re-fetch each PR's base, head, dependency, diff and exact-head workflows before acting. Do not merge out of order or infer implementation completion from an open PR.
+
+### Current verified documentation checks
+
+The documentation-only PR #728 passed Build/Boot-test and Security architecture workflows on its earlier exact head `c76b53c88621314a9b6bbfa63a7144e258e3790a` (runs #12876 and #12364). These runs validate that documentation candidate only; they do not prove Phase 1 kernel behavior. Any subsequent documentation commit requires fresh exact-head checks.
+
+The Phase 1 exit gate still requires malformed-input and resource-exhaustion tests, full failure injection, rollback/retry safety, leak/double-release checks, exact-candidate warnings-as-errors build, focused tests, ISO/native-BIOS QEMU launch and security workflows. CPL3 timer preemption, SMP and dynamic ELF linking remain outside Phase 1.
 
 ## Version 2 — Unified Application Runtime (design approved; implementation pending)
 
