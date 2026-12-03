@@ -3068,10 +3068,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         pros_elf_load_with_args(&null_thread_abort_probe, boot_user_elf,
                                 boot_elf_offset + user_text_size,
                                 elf_argv, 2u, elf_envp, 1u,
-                                &null_thread_abort_loaded) != PROS_ELF_OK ||
-        (null_thread_abort_probe.user_entry = null_thread_abort_loaded.entry, 0) ||
-        (null_thread_abort_probe.user_stack_top = null_thread_abort_loaded.stack_top, 0) ||
-        thread_init(&null_thread_abort_thread, &null_thread_abort_probe,
+                                &null_thread_abort_loaded) != PROS_ELF_OK) {
+        serial_write("ProsenjitOS: ERROR registry-driven NULL-thread rollback setup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    null_thread_abort_probe.user_entry = null_thread_abort_loaded.entry;
+    null_thread_abort_probe.user_stack_top = null_thread_abort_loaded.stack_top;
+    if (thread_init(&null_thread_abort_thread, &null_thread_abort_probe,
                     0xD005u, null_thread_abort_loaded.entry) != 0 ||
         thread_build_initial_user_frame(&null_thread_abort_thread,
                                         null_thread_abort_loaded.entry,
@@ -3096,10 +3099,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         pros_elf_load_with_args(&failed_frame_probe, boot_user_elf,
                                 boot_elf_offset + user_text_size,
                                 elf_argv, 2u, elf_envp, 1u,
-                                &failed_frame_loaded) != PROS_ELF_OK ||
-        (failed_frame_probe.user_entry = failed_frame_loaded.entry, 0) ||
-        (failed_frame_probe.user_stack_top = failed_frame_loaded.stack_top, 0) ||
-        thread_init(&failed_frame_thread, &failed_frame_probe,
+                                &failed_frame_loaded) != PROS_ELF_OK) {
+        serial_write("ProsenjitOS: ERROR invalid CPL3 frame setup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    failed_frame_probe.user_entry = failed_frame_loaded.entry;
+    failed_frame_probe.user_stack_top = failed_frame_loaded.stack_top;
+    if (thread_init(&failed_frame_thread, &failed_frame_probe,
                     0xD003u, failed_frame_loaded.entry) != 0 ||
         thread_build_initial_user_frame(&failed_frame_thread,
                                         failed_frame_loaded.entry,
