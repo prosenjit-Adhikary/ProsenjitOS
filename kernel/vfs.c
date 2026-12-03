@@ -5,6 +5,7 @@
 #include "health.h"
 #include "process.h"
 #include "heap.h"
+#include "thread.h"
 
 #define PROS_VFS_PROBE_SECTOR_MAX 4096u
 
@@ -2884,6 +2885,20 @@ static const struct pros_vfs_file_ops vfs_spawn_test_no_size_ops = {
 };
 
 /*
+ * A rejected path spawn must leave no published child, owned process slot,
+ * kernel thread stack, or extra root-mount lifetime reference.
+ */
+static int vfs_spawn_test_failure_is_unpublished(
+    struct pros_vfs_mount *mount, uint64_t pid, uint32_t owned_before,
+    uint32_t thread_slots_before, uint32_t mount_refs_before)
+{
+    return mount && pid == 0u && process_lookup(pid) == 0 &&
+           process_owned_slots_in_use() == owned_before &&
+           thread_test_stack_slots_in_use() == thread_slots_before &&
+           mount->lifetime_refs == mount_refs_before;
+}
+
+/*
  * Exercise the real path-spawn/VFS boundary with a registered kernel test
  * parent and an in-memory VFS fixture. The fixture bytes are intentionally
  * malformed ELF: this test verifies that no failure path publishes a child.
@@ -2899,6 +2914,8 @@ static int vfs_spawn_path_failure_selftest(
     const struct pros_vfs_file_ops *original_ops;
     uint16_t original_mode;
     uint32_t owned_before;
+    uint32_t thread_slots_before;
+    uint32_t mount_refs_before;
     uint64_t pid = UINT64_MAX;
     uint64_t token = UINT64_MAX;
     int rc = 0;
@@ -2934,14 +2951,17 @@ static int vfs_spawn_path_failure_selftest(
     }
 
     owned_before = process_owned_slots_in_use();
+    thread_slots_before = thread_test_stack_slots_in_use();
+    mount_refs_before = mount->lifetime_refs;
     file_vnode->file_ops = &vfs_spawn_test_file_ops;
     file_node->mode = 0640u; /* group-readable, deliberately not executable */
     pid = UINT64_MAX;
     token = UINT64_MAX;
     if (process_spawn_path_owned(parent, "/not-present", 0, 0u, 0, 0u,
                                  &pid, &token) != PROS_VFS_ENOENT ||
-        pid != 0u || token != 0u ||
-        process_owned_slots_in_use() != owned_before) {
+        token != 0u ||
+        !vfs_spawn_test_failure_is_unpublished(
+            mount, pid, owned_before, thread_slots_before, mount_refs_before)) {
         rc = -5;
         goto out;
     }
@@ -2950,7 +2970,8 @@ static int vfs_spawn_path_failure_selftest(
                                  &pid, &token) != PROS_VFS_EPERM ||
         pid != 0u || token != 0u ||
         vfs_spawn_test_read_calls != 0u ||
-        process_owned_slots_in_use() != owned_before) {
+        !vfs_spawn_test_failure_is_unpublished(
+            mount, pid, owned_before, thread_slots_before, mount_refs_before)) {
         rc = -6;
         goto out;
     }
@@ -2960,7 +2981,8 @@ static int vfs_spawn_path_failure_selftest(
     if (process_spawn_path_owned(parent, "/hello.txt", 0, 0u, 0, 0u,
                                  &pid, &token) != PROS_VFS_ENOTSUP ||
         pid != 0u || token != 0u ||
-        process_owned_slots_in_use() != owned_before) {
+        !vfs_spawn_test_failure_is_unpublished(
+            mount, pid, owned_before, thread_slots_before, mount_refs_before)) {
         rc = -7;
         goto out;
     }
@@ -2969,7 +2991,8 @@ static int vfs_spawn_path_failure_selftest(
     if (process_spawn_path_owned(parent, "/hello.txt", 0, 0u, 0, 0u,
                                  &pid, &token) != PROS_VFS_ENOTSUP ||
         pid != 0u || token != 0u ||
-        process_owned_slots_in_use() != owned_before) {
+        !vfs_spawn_test_failure_is_unpublished(
+            mount, pid, owned_before, thread_slots_before, mount_refs_before)) {
         rc = -8;
         goto out;
     }
@@ -2979,7 +3002,8 @@ static int vfs_spawn_path_failure_selftest(
     if (process_spawn_path_owned(parent, "/hello.txt", 0, 0u, 0, 0u,
                                  &pid, &token) != PROS_VFS_EIO ||
         pid != 0u || token != 0u ||
-        process_owned_slots_in_use() != owned_before ||
+        !vfs_spawn_test_failure_is_unpublished(
+            mount, pid, owned_before, thread_slots_before, mount_refs_before) ||
         vfs_spawn_test_snapshot_active) {
         rc = -9;
         goto out;
@@ -2989,7 +3013,8 @@ static int vfs_spawn_path_failure_selftest(
     if (process_spawn_path_owned(parent, "/hello.txt", 0, 0u, 0, 0u,
                                  &pid, &token) != PROS_VFS_EIO ||
         pid != 0u || token != 0u ||
-        process_owned_slots_in_use() != owned_before ||
+        !vfs_spawn_test_failure_is_unpublished(
+            mount, pid, owned_before, thread_slots_before, mount_refs_before) ||
         vfs_spawn_test_snapshot_active) {
         rc = -10;
         goto out;
@@ -2999,8 +3024,8 @@ static int vfs_spawn_path_failure_selftest(
     if (process_spawn_path_owned(parent, "/hello.txt", 0, 0u, 0, 0u,
                                  &pid, &token) != PROS_VFS_ECORRUPT ||
         pid != 0u || token != 0u ||
-        process_lookup(pid) != 0 ||
-        process_owned_slots_in_use() != owned_before ||
+        !vfs_spawn_test_failure_is_unpublished(
+            mount, pid, owned_before, thread_slots_before, mount_refs_before) ||
         vfs_spawn_test_snapshot_active) {
         rc = -11;
         goto out;
@@ -3021,8 +3046,9 @@ static int vfs_spawn_path_failure_selftest(
         int allocation_triggered = heap_test_fail_was_triggered();
         heap_test_fail_clear();
         if (allocation_rc != PROS_VFS_ENOSPC || !allocation_triggered ||
-            pid != 0u || token != 0u || process_lookup(pid) != 0 ||
-            process_owned_slots_in_use() != owned_before ||
+            pid != 0u || token != 0u ||
+            !vfs_spawn_test_failure_is_unpublished(
+                mount, pid, owned_before, thread_slots_before, mount_refs_before) ||
             vfs_spawn_test_snapshot_active) {
             rc = -17;
             goto out;
@@ -3035,13 +3061,16 @@ static int vfs_spawn_path_failure_selftest(
                                  &pid, &token) != PROS_VFS_EIO ||
         pid != 0u || token == 0u ||
         process_owned_slots_in_use() != owned_before ||
+        thread_test_stack_slots_in_use() != thread_slots_before ||
+        mount->lifetime_refs != mount_refs_before + 1u ||
         !vfs_spawn_test_snapshot_active) {
         rc = -12;
         goto out;
     }
     if (process_spawn_path_retry_cleanup(token) != PROS_VFS_OK ||
         vfs_spawn_test_snapshot_active ||
-        process_owned_slots_in_use() != owned_before) {
+        !vfs_spawn_test_failure_is_unpublished(
+            mount, pid, owned_before, thread_slots_before, mount_refs_before)) {
         rc = -13;
         goto out;
     }
