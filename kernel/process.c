@@ -4,6 +4,7 @@
 #include "thread.h"
 #include "security_monitor.h"
 #include "elf_loader.h"
+#include "vfs.h"
 
 static uint64_t process_irq_save(void) {
     uint64_t flags;
@@ -88,7 +89,8 @@ int process_unregister(struct pros_process *process) {
     while (*link && *link != process) link = &(*link)->next;
     if (!*link || process->state != PROS_PROCESS_DEAD ||
         process->address_space.root != 0 || process->object.refcount != 1 ||
-        thread_process_has_live(process) || thread_process_is_current(process))
+        thread_process_has_live(process) || thread_process_is_current(process) ||
+        process->root_mount != 0)
         return -1;
     if (thread_reap_process(process) != 0) return -1;
     *link = process->next;
@@ -142,7 +144,14 @@ static int process_release_resources(struct pros_process *process) {
         handle_table_can_close_all(&process->handles) != 0)
         return -1;
     if (handle_table_close_all(&process->handles) != 0) return -1;
-    return address_space_destroy(&process->address_space);
+    if (address_space_destroy(&process->address_space) != 0)
+        return -1;
+    if (process->root_mount) {
+        if (vfs_mount_release(process->root_mount) != PROS_VFS_OK)
+            return -2;
+        process->root_mount = 0;
+    }
+    return 0;
 }
 
 int process_init(struct pros_process *process,
@@ -177,6 +186,7 @@ int process_init(struct pros_process *process,
     process->fs_identity_reserved[0] = 0u;
     process->fs_identity_reserved[1] = 0u;
     process->fs_identity_reserved[2] = 0u;
+    process->root_mount = 0;
     process->state = PROS_PROCESS_NEW;
     process->exit_code = 0;
     process->quarantined = 0;
@@ -201,6 +211,11 @@ int process_create(struct pros_process *parent,
     if (parent && !process_is_active(parent)) return -1;
     if (process_lookup(pid) != 0) return -1;
     if (process_init(child, pid, security_level) != 0) return -1;
+    if (parent && parent->root_mount &&
+        process_set_root_mount(child, parent->root_mount) != 0) {
+        (void)process_release_resources(child);
+        return -1;
+    }
 
     child->parent_pid = parent ? parent->pid : 0;
     child->parent = parent;
@@ -275,6 +290,12 @@ int process_spawn(struct pros_process *parent,
     }
     child->parent = parent;
     child->parent_pid = parent ? parent->pid : 0u;
+    if (parent && parent->root_mount &&
+        process_set_root_mount(child, parent->root_mount) != 0) {
+        int abort_rc = process_spawn_abort(child, thread);
+        process_irq_restore(irq_flags);
+        return abort_rc == 0 ? -24 : -4000 + abort_rc;
+    }
     if (!child->fs_identity_valid) {
         int abort_rc = process_spawn_abort(child, thread);
         process_irq_restore(irq_flags);
@@ -390,7 +411,7 @@ int process_spawn_abort(struct pros_process *child,
         return -3;
     }
 
-    if (child->address_space.root &&
+    if ((child->address_space.root || child->root_mount) &&
         process_release_resources(child) != 0) {
         child->quarantined = 1u;
         child->quarantine_previous_state =
@@ -422,6 +443,38 @@ int process_spawn_abort(struct pros_process *child,
     return 0;
 }
 
+
+/*
+ * Attach a process to a root mount. Retain the replacement before dropping
+ * the previous binding so failure leaves the original namespace intact.
+ */
+int process_set_root_mount(struct pros_process *process,
+                           struct pros_vfs_mount *mount) {
+    uint64_t irq_flags = process_irq_save();
+    if (!process_is_active(process)) {
+        process_irq_restore(irq_flags);
+        return -1;
+    }
+    if (process->root_mount == mount) {
+        process_irq_restore(irq_flags);
+        return 0;
+    }
+    if (mount && vfs_mount_retain(mount) != PROS_VFS_OK) {
+        process_irq_restore(irq_flags);
+        return -2;
+    }
+    struct pros_vfs_mount *previous = process->root_mount;
+    process->root_mount = mount;
+    if (previous && vfs_mount_release(previous) != PROS_VFS_OK) {
+        process->root_mount = previous;
+        if (mount)
+            (void)vfs_mount_release(mount);
+        process_irq_restore(irq_flags);
+        return -3;
+    }
+    process_irq_restore(irq_flags);
+    return 0;
+}
 
 int process_exit(struct pros_process *process, int32_t exit_code) {
     uint64_t irq_flags;
