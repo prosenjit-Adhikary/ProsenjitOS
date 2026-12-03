@@ -2303,3 +2303,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Added a boot-time OSL self-test for the kernel-owned RSDP mapping, physical translation, read-only policy, allocator zeroing/free, timer monotonicity, and unsupported-service rejection. Build CI now requires the OSL self-test markers in ISO and native BIOS QEMU.
 - ACPICA core source files are not yet compiled or linked, and `AcpiInitializeSubsystem()` is not called. This is an adapter foundation only.
 - Exact-head Build/Boot, Security Architecture and QEMU verification are pending for this PR; no pass is claimed.
+
+## 2026-12-03 — CPL3 IPC reserved-waiter scheduler regression
+
+- Corrected the “waiter behind active reservation” regression: after reservation cancellation wakes a receiver that owns a CPL3 USER IRET frame, the test must resume it through \`thread_schedule_interrupt()\`, not the cooperative scheduler.
+- The cooperative scheduler intentionally skips USER IRET frames; using it in this test incorrectly expected a kernel-only context switch to restore user mode.
+- Added a source invariant to the timer/IRQ assembly test script to keep the CPL3 waiter resume on the interrupt-frame scheduler path.
+- This is a test-fixture correction; it preserves the scheduler's USER-frame safety boundary.
