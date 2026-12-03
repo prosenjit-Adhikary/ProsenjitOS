@@ -293,6 +293,23 @@ int process_spawn_abort(struct pros_process *child,
         process_irq_restore(irq_flags);
         return -2;
     }
+    /*
+     * The process object must have exactly its creator reference before any
+     * destructive cleanup. Otherwise teardown could destroy the address space
+     * and handles, then discover an outstanding external reference too late.
+     */
+    if (child->object.type != PROS_OBJECT_PROCESS ||
+        child->object.refcount != 1u) {
+        if (child->object.type == PROS_OBJECT_PROCESS &&
+            child->object.refcount != 0u) {
+            child->quarantined = 1u;
+            child->quarantine_previous_state =
+                (uint8_t)(child->state + 1u);
+            child->state = PROS_PROCESS_BLOCKED;
+        }
+        process_irq_restore(irq_flags);
+        return -5;
+    }
 
     /*
      * Abort is retryable: if a preflight rejects, quarantine the unpublished
@@ -338,12 +355,12 @@ int process_spawn_abort(struct pros_process *child,
     child->user_entry = 0u;
     child->user_stack_top = 0u;
     child->state = PROS_PROCESS_DEAD;
-    if (child->object.refcount == 0u) {
-        process_irq_restore(irq_flags);
-        return 0;
-    }
-    if (child->object.refcount != 1u ||
-        object_release(&child->object) != 0) {
+    if (object_release(&child->object) != 0) {
+        /* Keep the descriptor quarantined if the final reference cannot drop. */
+        child->quarantined = 1u;
+        child->quarantine_previous_state =
+            (uint8_t)(child->state + 1u);
+        child->state = PROS_PROCESS_BLOCKED;
         process_irq_restore(irq_flags);
         return -5;
     }
