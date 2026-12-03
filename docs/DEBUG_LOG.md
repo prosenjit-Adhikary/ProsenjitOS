@@ -2414,3 +2414,13 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - **PASS:** [Security Architecture run #12448](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47135316008).
 - This does not grant executable trust. ProsenjitFS still has no `get_security_metadata` callback or authenticated local executable policy store, so path-backed spawn remains fail-closed at the security-metadata stage. No public spawn/wait ABI, physical-media certification, or SMP-safety claim is included.
 - PR #742 remains Draft/Open/Unmerged and depends on PR #740. Do not merge the stack until its dependency chain and required review gates are satisfied.
+
+
+## 2026-12-03 — Executable trust authority integration audit
+
+- Confirmed `kernel.c` mounts the native ProsenjitFS volume by calling `prosenjitfs_mount()` directly. That function initializes and activates a VFS mount without the provider-registry bridge, so `mount->provider` remains NULL.
+- Confirmed `vfs_file_get_security_metadata()` accepts `local_trusted` only when the mount has a registered in-kernel provider carrying `PROS_VFS_PROVIDER_EXEC_TRUST_AUTHORITY`; it rejects userspace providers. Therefore adding a ProsenjitFS metadata callback alone would not enable trust.
+- Confirmed the registered FatFs provider currently advertises `PROS_VFS_PROVIDER_PARTITION_AWARE` only and has no `get_security_metadata` callback. It is not an executable trust authority.
+- Confirmed `pros_file_admission_evaluate_signed()` strips caller-supplied local-trust and signature claims; a valid signature under an arbitrary supplied key remains UNKNOWN. No kernel-owned trust-anchor store or authenticated key-provisioning path exists.
+- Next security gate is not a filesystem feature: implement a kernel-owned immutable executable digest policy with deny precedence and a boot-time freeze boundary, then route ProsenjitFS through a registered built-in provider bridge before granting the provider trust-authority capability. Trust must be derived from the exact staged bytes, not a provider/user-supplied boolean. Dynamic trust provisioning stays disabled until a separately authenticated administrative path exists.
+- The 8 MiB executable staging cap remains intentionally unchanged; do not raise it until a page-backed/bounded staging design and its memory-pressure tests exist.
