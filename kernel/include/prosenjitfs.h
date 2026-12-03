@@ -24,6 +24,8 @@ struct pros_prosenjitfs {
      * reacquisition, while every competing provider operation returns EBUSY.
      */
     volatile uint32_t io_lock;
+    /* Non-owning identity; the VFS snapshot handle pins this vnode until release. */
+    struct pros_vfs_vnode *snapshot_vnode;
     /*
      * Volatile, current-mount proof that an allocated FREE inode was reserved
      * by alloc_inode() and has not yet been published or released. V1 caps
