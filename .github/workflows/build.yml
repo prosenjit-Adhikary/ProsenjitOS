@@ -437,6 +437,7 @@ jobs:
           require_log "ProsenjitOS: CPL3 blocked IPC sender wake/frame verification passed"
           require_log "ProsenjitOS: CPL3 blocked IPC waiter detached after receive retry passed"
           require_log "ProsenjitOS: CPL3 user-mode and IPC syscall test passed"
+          require_log "ProsenjitOS: real CPL3 spawn/execute/exit/wait/reap lifecycle passed"
 
       - name: Boot-test native BIOS image in QEMU
         if: steps.changes.outputs.native_boot == 'true'
@@ -568,6 +569,7 @@ jobs:
           require_native_log "ProsenjitOS: CPL3 blocked IPC sender wake/frame verification passed"
           require_native_log "ProsenjitOS: CPL3 blocked IPC waiter detached after receive retry passed"
           require_native_log "ProsenjitOS: CPL3 user-mode and IPC syscall test passed"
+          require_native_log "ProsenjitOS: real CPL3 spawn/execute/exit/wait/reap lifecycle passed"
 
       # QEMU serial/debug output is already printed in the job log. Skip artifact upload
       # because the GitHub Actions artifact quota is exhausted on this repository.
