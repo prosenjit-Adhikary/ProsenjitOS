@@ -2184,3 +2184,13 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - QEMU was terminated by the workflow's configured timeout after the expected kernel regression markers had completed; the native BIOS boot-test step and overall workflow job concluded **success**. This is a bounded boot/regression test, not a claim that the OS ran indefinitely.
 - Conditional tests excluded by the changed-path policy remain skipped, not passed. The passing native BIOS test specifically covers the v1 handoff and persistent ProsenjitFS mount path described above.
 - This supersedes earlier entries that said no native BIOS v1 producer or v1 QEMU handoff test existed. Those entries describe earlier branch states only.
+
+
+## 2026-12-03 — Phase sequence alignment audit
+
+- Audited the default branch at `7bb921612a22a831d659875987a459d54be884aa`.
+- Found conflicting numbering: this roadmap's legacy Phase 1 was boot/kernel foundation and legacy Phase 2 was CPU/memory isolation, while the authoritative compatibility master defines current Phase 1 as native microkernel/process execution and current Phase 2 as native object lifecycle plus guest HANDLE/FD adapters.
+- Updated the roadmap to mark its older numbered checklists as historical subsystem inventories and explicitly defer active sequencing to `docs/COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md`.
+- Tightened the master Phase 1 order: lifecycle/IPC teardown prerequisites, canonical CPL3 frame, transactional spawn, real execute/exit/wait/reap, then complete malformed-input/resource-exhaustion/failure-injection coverage. Made exact-head CI evidence mandatory and kept CPL3 timer preemption/SMP out of this phase.
+- Tightened Phase 2 entry criteria and clarified native object handles versus distinct Windows HANDLE and Linux FD namespaces. Clarified that Phase 3 extends the Phase 1 IPC foundation rather than rebuilding it.
+- Documentation-only change. No build, QEMU, host test, or security workflow was run for this edit. No implementation status or test result is claimed. The PR must receive documentation/link review before merge.
