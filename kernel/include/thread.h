@@ -98,6 +98,9 @@ int thread_build_initial_user_frame(struct pros_thread *thread,
 int thread_kernel_selftest(void);
 /* Deterministic kernel-stack allocation fault injection for rollback tests. */
 void thread_stack_test_fail_after(uint32_t successful_pages);
+void thread_stack_map_test_fail_after(uint32_t successful_mappings);
+void thread_stack_map_test_fail_clear(void);
+int thread_stack_map_test_fail_was_triggered(void);
 void thread_stack_test_fail_clear(void);
 int thread_stack_test_fail_was_triggered(void);
 int thread_set_state(struct pros_thread *thread, uint32_t state);
@@ -137,6 +140,8 @@ void thread_context_switch(struct pros_thread *prev,
 
 /* Read-only state probes for deterministic thread rollback self-tests. */
 uint32_t thread_test_stack_slots_in_use(void);
+uint32_t thread_test_first_free_stack_slot(void);
 int thread_test_registry_contains_tid(uint64_t tid);
+int thread_test_stack_slot_is_unmapped(uint32_t slot);
 
 #endif
