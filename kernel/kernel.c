@@ -3414,6 +3414,32 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: native spawn failed-load rollback test passed\n");
+    /* Malformed argv/envp vectors must fail before publication and roll back. */
+    static struct pros_process oversized_argv_spawn_probe;
+    static struct pros_thread oversized_argv_spawn_thread;
+    static struct pros_process null_argv_spawn_probe;
+    static struct pros_thread null_argv_spawn_thread;
+    if (process_spawn(&init_process, &oversized_argv_spawn_probe,
+                      &oversized_argv_spawn_thread, 0xD013u, 0xD013u,
+                      PROS_SECURITY_LIMITED, boot_user_elf,
+                      boot_elf_offset + user_text_size, elf_argv, 65u,
+                      elf_envp, 1u) == 0 ||
+        process_lookup(0xD013u) != 0 ||
+        oversized_argv_spawn_probe.address_space.root != 0 ||
+        oversized_argv_spawn_probe.object.refcount != 0u ||
+        process_spawn(&init_process, &null_argv_spawn_probe,
+                      &null_argv_spawn_thread, 0xD014u, 0xD014u,
+                      PROS_SECURITY_LIMITED, boot_user_elf,
+                      boot_elf_offset + user_text_size, 0, 1u,
+                      elf_envp, 1u) == 0 ||
+        process_lookup(0xD014u) != 0 ||
+        null_argv_spawn_probe.address_space.root != 0 ||
+        null_argv_spawn_probe.object.refcount != 0u) {
+        serial_write("ProsenjitOS: ERROR malformed native spawn argv rollback test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: malformed native spawn argv/count rollback tests passed\\n");
+
 
     /* A queued but unpublished child thread must be removed by rollback. */
     static struct pros_process queued_spawn_abort_probe;
