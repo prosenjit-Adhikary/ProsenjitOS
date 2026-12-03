@@ -4327,7 +4327,6 @@ int vfs_provider_unknown_trust_selftest(
     uint32_t written = 0u;
     int execute_rc;
     int rc;
-    uint8_t created = 0u;
     uint8_t root_changed = 0u;
 
     if (!mount || !mount->active || execute_permission_expected > 1u ||
@@ -4336,7 +4335,8 @@ int vfs_provider_unknown_trust_selftest(
         process_current() != parent)
         return PROS_VFS_EPERM;
     if (vfs_spawn_test_build_elf() != PROS_VFS_OK ||
-        vfs_spawn_test_elf_image_size == 0u)
+        vfs_spawn_test_elf_image_size == 0u ||
+        vfs_spawn_test_elf_image_size > UINT32_MAX)
         return PROS_VFS_ECORRUPT;
 
     process_slots_before = process_owned_slots_in_use();
@@ -4346,11 +4346,12 @@ int vfs_provider_unknown_trust_selftest(
                                         __ATOMIC_ACQUIRE);
     old_mount = parent->root_mount;
 
+    /* The mount is a disposable self-test volume; clear a stale fixture. */
+    (void)vfs_kernel_unlink(mount, path);
     rc = vfs_kernel_file_open(mount, path,
                               PROS_VFS_O_WRITE | PROS_VFS_O_CREATE, &file);
     if (rc != PROS_VFS_OK)
         goto cleanup;
-    created = 1u;
     rc = vfs_file_write(&file, vfs_spawn_test_elf_image,
                         (uint32_t)vfs_spawn_test_elf_image_size, &written);
     if (rc != PROS_VFS_OK ||
@@ -4463,8 +4464,7 @@ cleanup:
         (void)process_set_root_mount(parent, old_mount);
     if (cleanup_token != 0u)
         (void)process_spawn_path_retry_cleanup(cleanup_token);
-    if (created)
-        (void)vfs_kernel_unlink(mount, path);
+    (void)vfs_kernel_unlink(mount, path);
     return rc == PROS_VFS_OK ? PROS_VFS_EIO : rc;
 }
 
