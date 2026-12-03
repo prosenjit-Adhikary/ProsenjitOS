@@ -1078,6 +1078,8 @@ int vfs_file_get_security_metadata(
             (metadata_out->local_trusted > 1u ||
              metadata_out->local_denied > 1u ||
              metadata_out->provenance_known > 1u ||
+             (int)metadata_out->reputation <
+                 (int)PROS_FILE_REPUTATION_UNAVAILABLE ||
              metadata_out->reputation > PROS_FILE_REPUTATION_MALICIOUS))
             rc = PROS_VFS_ECORRUPT;
         metadata_out->format_valid = 0u;
@@ -1250,9 +1252,10 @@ int vfs_file_admit(const struct pros_vfs_mount *mount,
         return PROS_VFS_EINVAL;
 
     /*
-     * The VFS deliberately does not inspect or reinterpret filesystem
-     * formats here. The filesystem driver owns format/provenance/signature
-     * evidence; the security admission broker owns hashing and policy.
+     * The provider supplies only trusted local-policy evidence. ELF format
+     * validity is established by the ELF validator, while cryptographic
+     * signature evidence requires the separate signature authority. The
+     * admission broker owns hashing and final policy evaluation.
      */
     input.data = data;
     input.length = length;
@@ -1293,6 +1296,14 @@ static int vfs_security_admission_selftest(void)
         record.security.state != PROS_FILE_UNKNOWN ||
         record.security.action != PROS_FILE_QUARANTINE)
         return -1;
+
+    /* Explicit local policy is the only unsigned allow path. */
+    metadata.local_trusted = 1u;
+    if (vfs_file_admit(&mount, data, sizeof(data), &metadata, &record) != 0 ||
+        record.security.state != PROS_FILE_TRUSTED ||
+        record.security.action != PROS_FILE_ALLOW)
+        return -2;
+    metadata.local_trusted = 0u;
 
     if (vfs_mount_activate(&mount) != PROS_VFS_EBUSY ||
         vfs_mount_deactivate(&mount) != PROS_VFS_OK ||
