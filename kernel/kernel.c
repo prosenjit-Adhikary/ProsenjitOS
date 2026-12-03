@@ -3449,6 +3449,46 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: malformed native spawn argv/count rollback tests passed\\n");
+    static struct pros_process oversized_string_spawn_probe;
+    static struct pros_thread oversized_string_spawn_thread;
+    static struct pros_process stack_overflow_spawn_probe;
+    static struct pros_thread stack_overflow_spawn_thread;
+    static char oversized_spawn_arg[4098];
+    static char stack_pressure_a[2501];
+    static char stack_pressure_b[2501];
+    static const char *oversized_spawn_argv[1] = { oversized_spawn_arg };
+    static const char *stack_pressure_argv[2] = {
+        stack_pressure_a, stack_pressure_b
+    };
+    for (uint32_t i = 0; i < 4097u; ++i) oversized_spawn_arg[i] = 'A';
+    oversized_spawn_arg[4097] = '\\0';
+    for (uint32_t i = 0; i < 2500u; ++i) {
+        stack_pressure_a[i] = 'B';
+        stack_pressure_b[i] = 'C';
+    }
+    stack_pressure_a[2500] = '\\0';
+    stack_pressure_b[2500] = '\\0';
+    if (process_spawn(&init_process, &oversized_string_spawn_probe,
+                      &oversized_string_spawn_thread, 0xD015u, 0xD015u,
+                      PROS_SECURITY_LIMITED, boot_user_elf,
+                      boot_elf_offset + user_text_size, oversized_spawn_argv,
+                      1u, 0, 0u) == 0 ||
+        process_lookup(0xD015u) != 0 ||
+        oversized_string_spawn_probe.address_space.root != 0 ||
+        oversized_string_spawn_probe.object.refcount != 0u ||
+        process_spawn(&init_process, &stack_overflow_spawn_probe,
+                      &stack_overflow_spawn_thread, 0xD016u, 0xD016u,
+                      PROS_SECURITY_LIMITED, boot_user_elf,
+                      boot_elf_offset + user_text_size, stack_pressure_argv,
+                      2u, 0, 0u) == 0 ||
+        process_lookup(0xD016u) != 0 ||
+        stack_overflow_spawn_probe.address_space.root != 0 ||
+        stack_overflow_spawn_probe.object.refcount != 0u) {
+        serial_write("ProsenjitOS: ERROR oversized native spawn string/stack rollback test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: oversized native spawn string and aggregate stack-bound tests passed\\n");
+
 
 
     /* A queued but unpublished child thread must be removed by rollback. */
