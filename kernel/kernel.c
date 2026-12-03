@@ -1997,7 +1997,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     uint32_t saved_worker_frame_kind = worker_thread.interrupt_frame_kind;
     static struct pros_interrupt_frame scheduler_cancel_worker_frame;
     scheduler_cancel_worker_frame =
-        (struct pros_interrupt_frame){ .cs = 0x08u };
+        (struct pros_interrupt_frame){
+            .rip = (uint64_t)(uintptr_t)thread_start_trampoline,
+            .cs = 0x08u,
+            .rflags = 0x202u
+        };
     struct pros_interrupt_frame *cancel_wake_frame =
         thread_schedule_interrupt(&scheduler_cancel_worker_frame,
                                   PROS_INTERRUPT_FRAME_KERNEL);
