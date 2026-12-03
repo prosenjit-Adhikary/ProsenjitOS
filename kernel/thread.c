@@ -30,6 +30,47 @@ extern char stack_top[];
 #define PROS_THREAD_STACK_SLOT_COUNT 64u
 #define PROS_THREAD_STACK_PAGE_COUNT 4u
 
+/* Deterministic one-shot fault injection for process-spawn stack rollback tests. */
+#define THREAD_STACK_TEST_FAIL_DISABLED UINT32_MAX
+static uint32_t thread_stack_test_fail_after = THREAD_STACK_TEST_FAIL_DISABLED;
+static uint32_t thread_stack_test_fail_triggered;
+
+void thread_stack_test_fail_after(uint32_t successful_pages) {
+    __atomic_store_n(&thread_stack_test_fail_triggered, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&thread_stack_test_fail_after, successful_pages,
+                     __ATOMIC_RELEASE);
+}
+
+void thread_stack_test_fail_clear(void) {
+    __atomic_store_n(&thread_stack_test_fail_after,
+                     THREAD_STACK_TEST_FAIL_DISABLED, __ATOMIC_RELEASE);
+}
+
+int thread_stack_test_fail_was_triggered(void) {
+    return __atomic_load_n(&thread_stack_test_fail_triggered,
+                           __ATOMIC_ACQUIRE) != 0u;
+}
+
+static int thread_stack_test_should_fail(void) {
+    uint32_t remaining =
+        __atomic_load_n(&thread_stack_test_fail_after, __ATOMIC_ACQUIRE);
+    while (remaining != THREAD_STACK_TEST_FAIL_DISABLED) {
+        uint32_t desired = remaining == 0u
+            ? THREAD_STACK_TEST_FAIL_DISABLED : remaining - 1u;
+        if (__atomic_compare_exchange_n(&thread_stack_test_fail_after,
+                                        &remaining, desired, 1,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            if (remaining == 0u) {
+                __atomic_store_n(&thread_stack_test_fail_triggered, 1u,
+                                 __ATOMIC_RELEASE);
+                return 1;
+            }
+            return 0;
+        }
+    }
+    return 0;
+}
+
 
 /*
  * Authenticate IPC waiter pointers against the bounded kernel thread registry
@@ -81,6 +122,7 @@ static int thread_kernel_stack_allocate(struct pros_thread *thread) {
     uint32_t mapped = 0u;
 
     for (uint32_t i = 0; i < PROS_THREAD_STACK_PAGE_COUNT; ++i) {
+        if (thread_stack_test_should_fail()) goto rollback;
         pages[i] = physical_page_alloc();
         if (!pages[i]) goto rollback;
         if (paging_map_page(stack_base + (uint64_t)i * PROSENJIT_PAGE_SIZE,
