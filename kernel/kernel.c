@@ -1727,27 +1727,58 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
         init_thread.wait_channel != &ipc_wait_test ||
         ipc_wait_test.waiter_count != 1u ||
-        ipc_wait_test.object.refcount != 3u ||
-        ipc_channel_receive_cancel(&ipc_wait_test,
+        ipc_wait_test.object.refcount != 3u) {
+        serial_write("ProsenjitOS: ERROR IPC reserved waiter registration failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (ipc_channel_receive_cancel(&ipc_wait_test,
                                    waiting_reservation_token) !=
             PROSENJIT_IPC_OK ||
         thread_state(&init_thread) != PROS_THREAD_READY ||
         init_thread.wait_channel != &ipc_wait_test ||
         ipc_wait_test.waiter_count != 1u ||
-        ipc_wait_test.object.refcount != 2u ||
-        thread_schedule() != 0 ||
-        thread_current() != &worker_thread ||
-        thread_schedule() != 0 ||
+        ipc_wait_test.object.refcount != 2u) {
+        serial_write("ProsenjitOS: ERROR IPC reserved waiter cancellation/wakeup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_schedule() != 0 ||
+        thread_current() != &worker_thread) {
+        serial_write("ProsenjitOS: ERROR IPC reserved waiter first cooperative switch failed\n");
+        serial_write("ProsenjitOS: IPC reserved waiter scheduler current/state = ");
+        serial_hex64((uint64_t)(uintptr_t)thread_current());
+        serial_write("/");
+        serial_hex64(thread_state(&init_thread));
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    /*
+     * The woken receiver owns a CPL3 IRET frame. Cooperative scheduling must
+     * skip it; only the interrupt-frame scheduler may resume it safely.
+     */
+    scheduler_worker_frame = (struct pros_interrupt_frame){ .cs = 0x08u };
+    struct pros_interrupt_frame *reserved_waiter_frame =
+        thread_schedule_interrupt(&scheduler_worker_frame,
+                                  PROS_INTERRUPT_FRAME_KERNEL);
+    if (!reserved_waiter_frame ||
+        reserved_waiter_frame != &init_thread.user_interrupt_frame_storage ||
         thread_current() != &init_thread ||
-        thread_state(&init_thread) != PROS_THREAD_RUNNING ||
-        ipc_channel_receive(&ipc_wait_test, busy_message,
+        thread_state(&init_thread) != PROS_THREAD_RUNNING) {
+        serial_write("ProsenjitOS: ERROR IPC reserved waiter interrupt-frame switch failed\n");
+        serial_write("ProsenjitOS: IPC reserved waiter scheduler current/state = ");
+        serial_hex64((uint64_t)(uintptr_t)thread_current());
+        serial_write("/");
+        serial_hex64(thread_state(&init_thread));
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (ipc_channel_receive(&ipc_wait_test, busy_message,
                             sizeof(busy_message), &busy_length) !=
             PROSENJIT_IPC_OK ||
         busy_length != sizeof(wait_message) ||
         ipc_wait_test.waiter_count != 0u ||
         init_thread.wait_channel != 0 ||
         ipc_wait_test.object.refcount != 1u) {
-        serial_write("ProsenjitOS: ERROR IPC waiter behind active reservation regression failed\n");
+        serial_write("ProsenjitOS: ERROR IPC reserved waiter receive retry/detach failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: IPC waiter behind active reservation regression passed\n");
