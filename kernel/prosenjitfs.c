@@ -9128,6 +9128,7 @@ static int pfs_selftest_vfs_snapshot_contract(struct pros_prosenjitfs *fs)
                              &writer) != PROS_VFS_OK)
         goto cleanup;
     created = 1u;
+    done = 0u;
     if (vfs_file_write(&writer, initial_data,
                        (uint32_t)sizeof(initial_data), &done) != PROS_VFS_OK ||
         done != sizeof(initial_data) ||
@@ -9150,6 +9151,8 @@ static int pfs_selftest_vfs_snapshot_contract(struct pros_prosenjitfs *fs)
     /* The authoritative size and metadata are queried under a stable snapshot. */
     if (vfs_file_snapshot_lock(&reader, 1u) != PROS_VFS_OK ||
         fs->snapshot_readers != 1u ||
+        prosenjitfs_unmount(fs) != PROSENJITFS_EBUSY ||
+        !fs->mount.active ||
         vfs_file_get_size(&reader, &size) != PROS_VFS_OK ||
         size != sizeof(initial_data) ||
         vfs_file_get_security_metadata(&reader, &metadata) != PROS_VFS_OK ||
@@ -9190,8 +9193,10 @@ static int pfs_selftest_vfs_snapshot_contract(struct pros_prosenjitfs *fs)
 
     /* Writes resume after snapshot release; verify the new content by reread. */
     if (vfs_kernel_file_open(&fs->mount, path, PROS_VFS_O_WRITE,
-                             &writer) != PROS_VFS_OK ||
-        vfs_file_write(&writer, updated_data,
+                             &writer) != PROS_VFS_OK)
+        goto cleanup;
+    done = 0u;
+    if (vfs_file_write(&writer, updated_data,
                        (uint32_t)sizeof(updated_data), &done) != PROS_VFS_OK ||
         done != sizeof(updated_data) ||
         vfs_file_close(&writer) != PROS_VFS_OK)
