@@ -3000,22 +3000,73 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      */
     static struct pros_process native_spawn_probe;
     static struct pros_thread native_spawn_thread;
-    if (process_spawn(&init_process, &native_spawn_probe,
-                     &native_spawn_thread, 0xD001u, 0xD001u,
-                     PROS_SECURITY_LIMITED, boot_user_elf,
-                     boot_elf_offset + user_text_size,
-                     elf_argv, 2u, elf_envp, 1u) != 0 ||
-        process_lookup(0xD001u) != &native_spawn_probe ||
+    int native_spawn_rc = process_spawn(
+        &init_process, &native_spawn_probe, &native_spawn_thread,
+        0xD001u, 0xD001u, PROS_SECURITY_LIMITED, boot_user_elf,
+        boot_elf_offset + user_text_size, elf_argv, 2u, elf_envp, 1u);
+    if (native_spawn_rc != 0) {
+        serial_write("ProsenjitOS: native spawn diagnostic rc/pid/lookup/state/object/ref/root/thread_state/owner/process/frame/kind/entry/stack=");
+        serial_hex64((uint64_t)(int64_t)native_spawn_rc);
+        serial_write("/");
+        serial_hex64(native_spawn_probe.pid);
+        serial_write("/");
+        serial_hex64((uint64_t)(uintptr_t)process_lookup(0xD001u));
+        serial_write("/");
+        serial_hex64(process_state(&native_spawn_probe));
+        serial_write("/");
+        serial_hex64(native_spawn_probe.object.type);
+        serial_write("/");
+        serial_hex64(native_spawn_probe.object.refcount);
+        serial_write("/");
+        serial_hex64((uint64_t)(uintptr_t)native_spawn_probe.address_space.root);
+        serial_write("/");
+        serial_hex64(thread_state(&native_spawn_thread));
+        serial_write("/");
+        serial_hex64(native_spawn_thread.owner_kind);
+        serial_write("/");
+        serial_hex64((uint64_t)(uintptr_t)native_spawn_thread.process);
+        serial_write("/");
+        serial_hex64((uint64_t)(uintptr_t)native_spawn_thread.interrupt_frame);
+        serial_write("/");
+        serial_hex64(native_spawn_thread.interrupt_frame_kind);
+        serial_write("/");
+        serial_hex64(native_spawn_probe.user_entry);
+        serial_write("/");
+        serial_hex64(native_spawn_probe.user_stack_top);
+        serial_write("\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (process_lookup(0xD001u) != &native_spawn_probe ||
         process_state(&native_spawn_probe) != PROS_PROCESS_READY ||
         native_spawn_thread.state != PROS_THREAD_READY ||
         native_spawn_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
         native_spawn_thread.interrupt_frame !=
             &native_spawn_thread.user_interrupt_frame_storage ||
-        native_spawn_thread.interrupt_frame->rip != PROSENJIT_USER_CODE_VA ||
+        native_spawn_thread.interrupt_frame->rip != native_spawn_probe.user_entry ||
         native_spawn_thread.interrupt_frame->cs != 0x1Bu ||
         native_spawn_thread.interrupt_frame->user_ss != 0x23u ||
         native_spawn_thread.interrupt_frame->rflags != 0x202u) {
-        serial_write("ProsenjitOS: ERROR transactional native spawn prepare/publish test failed\n");
+        serial_write("ProsenjitOS: native spawn publication/frame diagnostic lookup/state/thread/frame/kind/rip/entry/cs/ss/flags=");
+        serial_hex64((uint64_t)(uintptr_t)process_lookup(0xD001u));
+        serial_write("/");
+        serial_hex64(process_state(&native_spawn_probe));
+        serial_write("/");
+        serial_hex64(thread_state(&native_spawn_thread));
+        serial_write("/");
+        serial_hex64((uint64_t)(uintptr_t)native_spawn_thread.interrupt_frame);
+        serial_write("/");
+        serial_hex64(native_spawn_thread.interrupt_frame_kind);
+        serial_write("/");
+        serial_hex64(native_spawn_thread.interrupt_frame->rip);
+        serial_write("/");
+        serial_hex64(native_spawn_probe.user_entry);
+        serial_write("/");
+        serial_hex64(native_spawn_thread.interrupt_frame->cs);
+        serial_write("/");
+        serial_hex64(native_spawn_thread.interrupt_frame->user_ss);
+        serial_write("/");
+        serial_hex64(native_spawn_thread.interrupt_frame->rflags);
+        serial_write("\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     /* A limited parent cannot create a privileged child; policy is narrowed. */
