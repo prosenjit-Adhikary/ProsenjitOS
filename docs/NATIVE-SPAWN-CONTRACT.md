@@ -17,6 +17,10 @@ Architecture boundary: native ELF applications use the Native Subsystem; Windows
 
 These facts are prerequisites and constraints, not proof of a working native application launcher.
 
+## Current-main checkpoint — 2026-12-03
+
+The source facts above were rechecked against `main` commit `7bb921612a22a831d659875987a459d54be884aa`. On that baseline, the general transactional spawn/publish path and scheduler-created initial CPL3 child launch are not complete. PR #718 (initial CPL3 frame), #726 (transactional spawn) and #727 (end-to-end CPL3 execute/exit/wait/reap) were open and unmerged; prerequisite IPC PRs #715 and #717 were also open and unmerged. Do not describe these candidate changes as current-main behavior. Re-fetch exact heads, dependencies, diffs and workflows before relying on them.
+
 ## Required spawn contract
 
 ### Inputs

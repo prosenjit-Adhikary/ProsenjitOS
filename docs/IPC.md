@@ -23,7 +23,9 @@ An IPC channel can already use the existing capability-handle system.
 - DUPLICATE allows attenuated capability duplication.
 - TRANSFER allows the existing copy/move capability-transfer primitives.
 
-The current kernel API is exposed to CPL3 through capability-mediated send/receive syscalls. The syscall layer validates user ranges before copying data and checks READ/WRITE authority through the security intent pipeline. Blocking receive, scheduler handoff/wakeup, concurrency locking, fault-recoverable user-copy, and per-CPU fault state are implemented. User-space channel creation/lifecycle ownership remains outside this milestone.
+The current kernel API is exposed to CPL3 through capability-mediated send/receive syscalls. The syscall layer validates user ranges before copying data and checks READ/WRITE authority through the security intent pipeline. Blocking receive, scheduler handoff/wakeup, channel locking, and a fault-recoverable user-copy fixup path exist on the inspected main baseline. **The user-copy fault state is global/single-copy-at-a-time, not per-CPU**; per-CPU fault state and SMP-safe scheduler/IPC synchronization are not implemented. User-space channel creation/lifecycle ownership remains outside this milestone.
+
+**Main-branch limitation:** waiter slots currently retain raw thread pointers. Reservation/pinning and complete waiter/channel teardown safety are not established by the basic block/wake path. PR #715 (reservation-safe waiter lifecycle) and dependent PR #717 (CPL3 blocked-IPC wake regression) were open/unmerged at the 2026-12-03 audit checkpoint; their changes are not part of main.
 
 ## Next IPC milestones
 
@@ -59,8 +61,7 @@ yet provide a fault-safe copy-from/to-user primitive.
 IPC syscall payloads now pass through shared `copy_from_user` and `copy_to_user`
 helpers. Each helper validates the complete user range and required permissions before
 performing the copy, and IPC queue locks are not held during user-memory access.
-This reduces duplicated raw user-pointer dereferences. It is not yet fault-recoverable:
-a concurrent unmap or page fault after validation still requires a page-fault fixup path.
+This reduces duplicated raw user-pointer dereferences. The subsequent fault-recoverable user-copy section records the page-fault fixup path that was added after this earlier validation-only milestone. The current fixup state is global/single-copy-at-a-time; it is not per-CPU and does not establish SMP safety.
 
 
 ## Fault-recoverable user copy

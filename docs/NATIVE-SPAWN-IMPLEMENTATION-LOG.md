@@ -1,5 +1,7 @@
 # Native Spawn Implementation Log
 
+> **Historical log:** entries below record the exact branches/commits and test results at the time they were produced. They are not a live statement of current `main` status. See the 2026-12-03 checkpoint at the end of this file and the current [Native Spawn Contract](NATIVE-SPAWN-CONTRACT.md).
+
 ## 2026-10-29 — Part 2 lifecycle gate
 
 - Branch: `part2/native-thread-stack-lifecycle-20261029` (PR #307)
@@ -67,3 +69,13 @@ Reviewed Part 1's `docs/FOUNDATION-AUDIT.md` and `docs/FOUNDATION-AUDIT-LOG.md`,
 - `pros_interrupt_frame` still represents the CPL0 three-word IRET tail; user RSP/SS are not yet part of the scheduler frame contract.
 - No scheduler-created CPL3 thread, general spawn/exec syscall, CPL3 timer preemption, SMP scheduler locking, or Windows/Linux application compatibility is implemented by this change.
 - Next: design and test a stable per-thread syscall/exception entry frame, move user syscall entry from shared IST1 to a per-thread entry stack only after bootstrap handoff is safe, then add CPL3 RSP/SS save/restore and a scheduler-owned first-user-entry frame. Keep CPL3 timer preemption disabled until those invariants pass.
+
+
+## 2026-12-03 — Current-main and dependent PR checkpoint
+
+- Inspected default-branch baseline: `7bb921612a22a831d659875987a459d54be884aa`.
+- General transactional native spawn and scheduler-created CPL3 child launch remain incomplete on that main baseline.
+- Dependent candidates were open/unmerged: #715 (reservation-safe IPC waiter lifecycle), #717 (CPL3 blocked-IPC wake/scheduler regression), #718 (initial CPL3 IRET frame), #726 (transactional native ELF spawn), and #727 (CPL3 execute/exit/wait/reap).
+- The PRs are stacked. Re-fetch each current base/head, source diff and exact-head Build/Boot and Security workflow results before continuing or merging. Do not treat an open PR or an older green workflow as merged implementation evidence.
+- The known wait/reap destructive-order hazard remains documented in `NATIVE-SPAWN-CONTRACT.md` and `PROCESS-LIFECYCLE.md`; Phase 1 is not complete until the full failure-injection/resource-exhaustion matrix and exact-candidate launch gates pass.
+- This is a documentation/source-checkpoint update only. No kernel code, ABI, or runtime behavior changed; no kernel build, host tests, QEMU boot, fuzzing, or hardware tests were run for this entry.
