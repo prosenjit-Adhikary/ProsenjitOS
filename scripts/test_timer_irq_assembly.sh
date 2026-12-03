@@ -379,6 +379,8 @@ for invariant in \
     'process->user_entry != entry' \
     'process->user_stack_top != user_stack_top' \
     'cpu_get_kernel_stack() ==' \
+    'int current_boot_handoff =' \
+    'thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL' \
     'process_current() == process' \
     'user_stack_top - sizeof(uint64_t)' \
     'frame.rdi = initial_arg0' \
