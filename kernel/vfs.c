@@ -355,7 +355,8 @@ int vfs_mount_init(struct pros_vfs_mount *mount,
      */
     if (mount->active || mount->root || mount->provider ||
         mount->namespace_busy ||
-        __atomic_load_n(&mount->lifecycle_state, __ATOMIC_ACQUIRE) != 0u)
+        __atomic_load_n(&mount->lifecycle_state, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&mount->lifetime_refs, __ATOMIC_ACQUIRE) != 0u)
         return PROS_VFS_EBUSY;
     mount->type = type;
     mount->provider = 0;
@@ -365,6 +366,7 @@ int vfs_mount_init(struct pros_vfs_mount *mount,
     mount->read_only = read_only ? 1u : 0u;
     mount->active = 0;
     mount->namespace_busy = 0u;
+    __atomic_store_n(&mount->lifetime_refs, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&mount->lifecycle_state, 0u, __ATOMIC_RELEASE);
     return PROS_VFS_OK;
 }
@@ -382,7 +384,8 @@ int vfs_mount_partition(struct pros_vfs_mount *mount,
     /* Validate mount ownership state before mutating the partition view. */
     if (mount->active || mount->root || mount->provider ||
         mount->namespace_busy ||
-        __atomic_load_n(&mount->lifecycle_state, __ATOMIC_ACQUIRE) != 0u)
+        __atomic_load_n(&mount->lifecycle_state, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&mount->lifetime_refs, __ATOMIC_ACQUIRE) != 0u)
         return PROS_VFS_EBUSY;
     {
         int rc = partition_device_init(view, parent, partition);
@@ -456,6 +459,8 @@ int vfs_mount_activate(struct pros_vfs_mount *mount)
     uint32_t expected = 0u;
     if (!mount || !mount->device)
         return PROS_VFS_EINVAL;
+    if (__atomic_load_n(&mount->lifetime_refs, __ATOMIC_ACQUIRE) != 0u)
+        return PROS_VFS_EBUSY;
     if (!__atomic_compare_exchange_n(&mount->lifecycle_state, &expected,
                                      VFS_MOUNT_ACTIVE_BIT, 0,
                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
@@ -463,6 +468,48 @@ int vfs_mount_activate(struct pros_vfs_mount *mount)
     mount->active = 1u;
     ++health_mount_count;
     return PROS_VFS_OK;
+}
+
+/*
+ * Persistent references pin a mounted filesystem between operations, e.g.
+ * while a process owns it as its root mount. The short-lived lifecycle pin
+ * closes the retain-vs-unmount race; the persistent counter then survives
+ * after the operation pin is dropped.
+ */
+int vfs_mount_retain(struct pros_vfs_mount *mount)
+{
+    int rc = vfs_mount_operation_enter(mount);
+    if (rc != PROS_VFS_OK)
+        return rc;
+
+    uint32_t refs = __atomic_load_n(&mount->lifetime_refs, __ATOMIC_ACQUIRE);
+    for (;;) {
+        if (refs == UINT32_MAX) {
+            vfs_mount_operation_leave(mount);
+            return PROS_VFS_EOVERFLOW;
+        }
+        if (__atomic_compare_exchange_n(&mount->lifetime_refs, &refs,
+                                        refs + 1u, 0, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_ACQUIRE)) {
+            vfs_mount_operation_leave(mount);
+            return PROS_VFS_OK;
+        }
+    }
+}
+
+int vfs_mount_release(struct pros_vfs_mount *mount)
+{
+    if (!mount)
+        return PROS_VFS_EINVAL;
+    uint32_t refs = __atomic_load_n(&mount->lifetime_refs, __ATOMIC_ACQUIRE);
+    for (;;) {
+        if (refs == 0u)
+            return PROS_VFS_EINVAL;
+        if (__atomic_compare_exchange_n(&mount->lifetime_refs, &refs,
+                                        refs - 1u, 0, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_ACQUIRE))
+            return PROS_VFS_OK;
+    }
 }
 
 static int vfs_mount_deactivate_internal(struct pros_vfs_mount *mount)
@@ -481,6 +528,16 @@ static int vfs_mount_deactivate_internal(struct pros_vfs_mount *mount)
                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
         if ((expected & (VFS_MOUNT_ACTIVE_BIT | VFS_MOUNT_DRAINING_BIT)) == 0u)
             return PROS_VFS_EINVAL;
+        return PROS_VFS_EBUSY;
+    }
+
+    /*
+     * Persistent owners (process mount bindings) must detach before unmount.
+     * Restore ACTIVE so they can finish using the mount and release safely.
+     */
+    if (__atomic_load_n(&mount->lifetime_refs, __ATOMIC_ACQUIRE) != 0u) {
+        __atomic_store_n(&mount->lifecycle_state, VFS_MOUNT_ACTIVE_BIT,
+                         __ATOMIC_RELEASE);
         return PROS_VFS_EBUSY;
     }
 
@@ -540,7 +597,8 @@ int vfs_mount_abort(struct pros_vfs_mount *mount)
 {
     if (!mount || mount->provider || mount->active ||
         mount->namespace_busy ||
-        __atomic_load_n(&mount->lifecycle_state, __ATOMIC_ACQUIRE) != 0u)
+        __atomic_load_n(&mount->lifecycle_state, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&mount->lifetime_refs, __ATOMIC_ACQUIRE) != 0u)
         return PROS_VFS_EINVAL;
 
     /* An unactivated mount has no lookup pins; only its own root ref may remain. */
@@ -2526,6 +2584,16 @@ static int vfs_vnode_api_selftest(void)
         partition_view.parent != 0)
         return -1021;
 
+    partition_mount.namespace_busy = 0u;
+    partition_mount.lifetime_refs = 1u;
+    if (vfs_mount_partition(&partition_mount, PROS_FS_PROSENJIT,
+                            &partition_view, &device, &partition, 0, 0u) !=
+            PROS_VFS_EBUSY ||
+        partition_view.first_lba != UINT64_MAX ||
+        partition_view.parent != 0)
+        return -1022;
+    partition_mount.lifetime_refs = 0u;
+
     if (vfs_vnode_init(&root, &mount, &root, PROS_VFS_NODE_DIRECTORY,
                        &vfs_selftest_vnode_ops, 0, &root_data, 0) !=
             PROS_VFS_OK ||
@@ -2592,6 +2660,19 @@ static int vfs_vnode_api_selftest(void)
     vfs_vnode_put(&root);
     if (vfs_mount_activate(&mount) != PROS_VFS_OK)
         return -104;
+
+    /*
+     * Persistent ownership survives the operation that acquired it. A live
+     * process namespace must prevent unmount until its final release.
+     */
+    if (vfs_mount_retain(&mount) != PROS_VFS_OK ||
+        __atomic_load_n(&mount.lifetime_refs, __ATOMIC_ACQUIRE) != 1u ||
+        vfs_mount_deactivate(&mount) != PROS_VFS_EBUSY ||
+        !mount.active || mount.root != &root ||
+        vfs_mount_release(&mount) != PROS_VFS_OK ||
+        vfs_mount_release(&mount) != PROS_VFS_EINVAL ||
+        __atomic_load_n(&mount.lifetime_refs, __ATOMIC_ACQUIRE) != 0u)
+        return -10400;
 
     /*
      * A path lookup pins the mount lifecycle word. Unmount must refuse to
