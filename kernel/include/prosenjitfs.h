@@ -18,8 +18,11 @@ struct pros_prosenjitfs {
     uint8_t degraded_superblock;
     uint8_t *scratch;
     struct pros_prosenjitfs_tx tx;
-    /* Serializes filesystem operations that must observe and publish one
-     * authoritative inode state, notably O_APPEND. */
+    /*
+     * Fail-fast serialization for filesystem operations. A VFS read snapshot
+     * holds this gate across multiple calls; its owning read handle bypasses
+     * reacquisition, while every competing provider operation returns EBUSY.
+     */
     volatile uint32_t io_lock;
     /*
      * Volatile, current-mount proof that an allocated FREE inode was reserved
