@@ -2424,3 +2424,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Exact 8 MiB accepted-boundary allocation, inactive mount injection, scheduler-driven CPL3 execution through VFS path spawn, ProsenjitFS snapshot/size/security callbacks, and public spawn/wait ABI remain follow-up work.
 - Exact code-bearing head `1cf04414ed340c1343fd3499d589a1e7155865b6`: Build/Boot run #12969 (`47137012650`) **PASS**; kernel build, exFAT formatter, ISO QEMU and native BIOS QEMU all passed, including the boot-time VFS permission/security self-test. Security Architecture run #12457 (`47137012738`) **PASS**. The later head update only records validation in this debug log; no kernel source changed after the tested code-bearing head.
 - PR #744 is Draft/Open/Unmerged and stacked on PR #743. No merge performed.
+
+
+## 2026-12-03 — VFS inactive-mount and exact staging-size boundary (PR #745)
+
+- Added a stale/inactive parent root-mount test. The parent is temporarily pointed at a zeroed inactive mount descriptor; `process_spawn_path_owned()` must return `PROS_VFS_EPERM` before reserving a stage slot, taking a mount reference, or performing provider I/O. The original retained mount pointer is restored immediately after the call.
+- Added an exact `PROS_PROCESS_EXEC_IMAGE_MAX` (8 MiB) boundary test. The provider reports exactly 8 MiB; a one-shot heap fault is injected at the staging allocation. Expected `PROS_VFS_ENOSPC`, a triggered fault hook, zero provider reads, released snapshot, no child publication, and unchanged process/thread/mount-reference counts prove that the size passed the upper-bound check and reached allocation.
+- The adjacent 8 MiB + 1 case still returns `PROS_VFS_EOVERFLOW` before allocation or read. The exact-boundary case does not claim successful 8 MiB staging, loading, or execution.
+- Exact code-bearing head `e68033c416763ae49986ae2c6b1683cceb5fc0da`: Build/Boot run #12971 (`47137979732`) **PASS** — kernel build, exFAT formatter, ISO QEMU and native BIOS QEMU. Security Architecture run #12459 (`47137979750`) **PASS**. The later head update only records validation in this debug log; no kernel source changed after the tested code-bearing head.
+- PR #745 is Draft/Open/Unmerged and stacked on PR #744. No merge performed.
