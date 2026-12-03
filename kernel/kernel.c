@@ -3249,23 +3249,45 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     static struct pros_process failed_frame_probe;
     static struct pros_thread failed_frame_thread;
     struct pros_elf_load_result failed_frame_loaded;
-    if (process_init(&failed_frame_probe, 0xD003u,
-                     PROS_SECURITY_LIMITED) != 0 ||
-        pros_elf_load_with_args(&failed_frame_probe, boot_user_elf,
-                                boot_elf_offset + user_text_size,
-                                elf_argv, 2u, elf_envp, 1u,
-                                &failed_frame_loaded) != PROS_ELF_OK ||
-        thread_init_user(&failed_frame_thread, &failed_frame_probe,
-                         0xD003u, failed_frame_loaded.entry,
-                         failed_frame_loaded.stack_top + 16u) == 0 ||
-        process_spawn_abort(&failed_frame_probe,
-                            &failed_frame_thread) != 0 ||
+    int failed_frame_init_rc = process_init(&failed_frame_probe, 0xD003u,
+                                            PROS_SECURITY_LIMITED);
+    int failed_frame_load_rc = failed_frame_init_rc == 0
+        ? pros_elf_load_with_args(&failed_frame_probe, boot_user_elf,
+                                  boot_elf_offset + user_text_size,
+                                  elf_argv, 2u, elf_envp, 1u,
+                                  &failed_frame_loaded)
+        : -99;
+    int failed_frame_thread_rc = failed_frame_load_rc == PROS_ELF_OK
+        ? thread_init_user(&failed_frame_thread, &failed_frame_probe,
+                           0xD003u, failed_frame_loaded.entry,
+                           failed_frame_loaded.stack_top + 16u)
+        : -99;
+    int failed_frame_abort_rc = failed_frame_init_rc == 0
+        ? process_spawn_abort(&failed_frame_probe, &failed_frame_thread)
+        : -99;
+    if (failed_frame_init_rc != 0 ||
+        failed_frame_load_rc != PROS_ELF_OK ||
+        failed_frame_thread_rc == 0 ||
+        failed_frame_abort_rc != 0 ||
         failed_frame_probe.address_space.root != 0 ||
         failed_frame_probe.object.refcount != 0u) {
-        serial_write("ProsenjitOS: ERROR invalid CPL3 initial-frame rejection test failed\n");
+        serial_write("ProsenjitOS: invalid-frame diagnostic init/load/thread/abort/root/ref = ");
+        serial_hex64((uint64_t)(int64_t)failed_frame_init_rc);
+        serial_write("/");
+        serial_hex64((uint64_t)(int64_t)failed_frame_load_rc);
+        serial_write("/");
+        serial_hex64((uint64_t)(int64_t)failed_frame_thread_rc);
+        serial_write("/");
+        serial_hex64((uint64_t)(int64_t)failed_frame_abort_rc);
+        serial_write("/");
+        serial_hex64((uint64_t)(uintptr_t)failed_frame_probe.address_space.root);
+        serial_write("/");
+        serial_hex64(failed_frame_probe.object.refcount);
+        serial_write("\\n");
+        serial_write("ProsenjitOS: ERROR invalid CPL3 initial-frame rejection test failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: invalid CPL3 initial-frame rejection test passed\n");
+    serial_write("ProsenjitOS: invalid CPL3 initial-frame rejection test passed\\n");
 
     /*
      * Remove the synthetic scheduler-test worker before entering real CPL3.
