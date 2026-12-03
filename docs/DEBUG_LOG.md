@@ -1,3 +1,13 @@
+## 2026-12-03 — Explicit kernel-provider executable trust authority (PR #738)
+
+- Security audit found that PR #737's metadata callback contract described kernel-authoritative local trust but did not enforce which provider could assert `local_trusted`.
+- Added `PROS_VFS_PROVIDER_EXEC_TRUST_AUTHORITY`. Provider registration accepts it only for non-userspace providers; the capability cannot be combined with `PROS_VFS_PROVIDER_USERSPACE`.
+- `vfs_file_get_security_metadata()` now rejects `local_trusted` claims unless the mounted provider has the explicit in-kernel trust-authority capability.
+- `vfs_file_admit()` independently repeats the same authority check, so callers cannot bypass the metadata-query gate by constructing their own metadata structure.
+- Expanded VFS self-tests for no-provider rejection, userspace-provider rejection, explicit kernel-provider allow, and the final admission-boundary check. Provider registry self-test covers the forbidden userspace+trust capability combination.
+- No current provider is granted this capability. FatFs continues to return UNKNOWN and executable spawn remains blocked there. A future provider must implement an authenticated local policy source before opting in.
+- Exact-head Build/Boot and Security Architecture validation are pending. PR #737's earlier PASS does not validate this new code.
+
 ## 2026-12-03 — VFS-backed executable trust admission gate (PR #737)
 
 - Added an optional provider `get_security_metadata` callback and VFS API `vfs_file_get_security_metadata()`. Metadata retrieval requires a successful, active read snapshot; the VFS validates boolean/reputation ranges and strips provider-supplied ELF-format and signature-validity flags.

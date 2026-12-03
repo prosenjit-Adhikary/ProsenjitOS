@@ -58,7 +58,10 @@ int pros_vfs_provider_register(struct pros_vfs_provider *provider)
         !provider_name_valid(provider->name) ||
         (provider->flags & ~(PROS_VFS_PROVIDER_READ_ONLY |
                              PROS_VFS_PROVIDER_PARTITION_AWARE |
-                             PROS_VFS_PROVIDER_USERSPACE)) != 0u ||
+                             PROS_VFS_PROVIDER_USERSPACE |
+                             PROS_VFS_PROVIDER_EXEC_TRUST_AUTHORITY)) != 0u ||
+        ((provider->flags & PROS_VFS_PROVIDER_EXEC_TRUST_AUTHORITY) != 0u &&
+         (provider->flags & PROS_VFS_PROVIDER_USERSPACE) != 0u) ||
         !provider_ops_valid(provider->ops))
         return PROS_VFS_PROVIDER_EINVAL;
 
@@ -556,6 +559,12 @@ int pros_vfs_provider_selftest(void)
     invalid.flags = 1u << 31;
     if (pros_vfs_provider_register(&invalid) != PROS_VFS_PROVIDER_EINVAL)
         return -7;
+
+    invalid.flags = PROS_VFS_PROVIDER_EXEC_TRUST_AUTHORITY |
+                    PROS_VFS_PROVIDER_USERSPACE;
+    invalid.ops = &ops;
+    if (pros_vfs_provider_register(&invalid) != PROS_VFS_PROVIDER_EINVAL)
+        return -8;
 
     invalid.flags = 0u;
     invalid.ops = 0;
