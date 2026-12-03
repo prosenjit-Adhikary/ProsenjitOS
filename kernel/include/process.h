@@ -75,8 +75,8 @@ int process_spawn(struct pros_process *parent,
 int process_spawn_abort(struct pros_process *child, struct pros_thread *thread);
 /*
  * Kernel-owned bounded process/thread descriptors for future user ABI entry.
- * On failure, pid_out identifies an unpublished descriptor only when rollback
- * was quarantined; process_spawn_owned_retry_abort() may then retry teardown.
+ * pid_out reports the attempted PID. If rollback quarantines the unpublished
+ * descriptor, process_spawn_owned_retry_abort() may retry its teardown.
  */
 int process_spawn_owned(struct pros_process *parent, uint32_t security_level,
                         const uint8_t *image, uint64_t image_size,
@@ -86,6 +86,10 @@ int process_spawn_owned(struct pros_process *parent, uint32_t security_level,
 int process_spawn_owned_retry_abort(uint64_t pid);
 uint32_t process_owned_slots_in_use(void);
 int process_owned_spawn_selftest(struct pros_process *parent);
+int process_owned_spawn_lifecycle_selftest(
+    struct pros_process *parent, const uint8_t *image, uint64_t image_size,
+    const char *const *argv, uint32_t argc,
+    const char *const *envp, uint32_t envc);
 int process_set_state(struct pros_process *process, uint32_t state);
 uint32_t process_state(const struct pros_process *process);
 uint64_t process_allowed_capabilities(const struct pros_process *process);
