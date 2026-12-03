@@ -88,6 +88,20 @@ int process_spawn_owned(struct pros_process *parent, uint32_t security_level,
                         const char *const *envp, uint32_t envc,
                         uint64_t *pid_out);
 int process_spawn_owned_retry_abort(uint64_t pid);
+
+/*
+ * Open, authorize, snapshot and spawn an ELF image from the caller's root
+ * mount. Images are bounded by the kernel heap staging budget (8 MiB).
+ * If provider close fails, cleanup_token_out identifies the retained stable
+ * handle slot; retry it with process_spawn_path_retry_cleanup().
+ */
+#define PROS_PROCESS_EXEC_IMAGE_MAX (8ULL * 1024ULL * 1024ULL)
+int process_spawn_path_owned(struct pros_process *parent, const char *path,
+                             const char *const *argv, uint32_t argc,
+                             const char *const *envp, uint32_t envc,
+                             uint64_t *pid_out,
+                             uint64_t *cleanup_token_out);
+int process_spawn_path_retry_cleanup(uint64_t cleanup_token);
 uint32_t process_owned_slots_in_use(void);
 int process_owned_spawn_selftest(struct pros_process *parent);
 int process_owned_spawn_lifecycle_selftest(
