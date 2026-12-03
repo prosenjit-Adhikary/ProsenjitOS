@@ -1,6 +1,6 @@
 # VFS-Backed Native Executable Loading Contract
 
-Status: partial kernel-internal implementation exists in PR #736. This is not a public spawn syscall, and path-backed spawn end-to-end regression coverage is still pending.
+Status: partial kernel-internal implementation exists in PR #736; PR #737 adds a fail-closed executable-trust admission gate. This is not a public spawn syscall, and path-backed spawn end-to-end regression coverage is still pending.
 
 Base implementation reviewed: PR #732 exact head `cf2095f79aebd9267fe50a19727d84c7e4e206a9`.
 
@@ -13,6 +13,8 @@ The current VFS already provides the building blocks below; do not duplicate the
 - `vfs_file_read()` supports bounded reads through 32-bit or 64-bit provider offsets and returns an explicit byte count.
 - `vfs_file_get_size()` obtains authoritative size from the open provider handle.
 - `vfs_file_snapshot_lock()` requests provider-specific stable-read admission and fails closed when unsupported.
+- `vfs_file_get_security_metadata()` requires an active snapshot and retrieves provider-backed local-policy evidence; VFS strips provider-supplied ELF-format and signature-validity flags.
+- `vfs_file_admit()` hashes the exact staged bytes and routes the metadata through the kernel admission broker.
 - `vfs_vnode_authorize()` can check execute permission against authoritative provider metadata.
 - `process_spawn()` inherits and retains the parent's root mount, applies the parent's capability/syscall restrictions, and publishes only after image/thread preparation.
 - `process_spawn_owned()` supplies kernel-owned process/thread descriptors and uses the transactional spawn/rollback path.
@@ -31,17 +33,19 @@ The current implementation adds `process_spawn_path_owned()` and
 4. Acquire `vfs_file_snapshot_lock()`. Providers without this guarantee are rejected with `ENOTSUP`.
 5. Obtain the authoritative size through `vfs_file_get_size()` while the snapshot is held. Reject zero-length and images larger than 8 MiB.
 6. Allocate a kernel-owned staging buffer and perform one bounded read for the exact reported size. Any provider error or short read rejects the image.
-7. Close the VFS handle before process publication. Successful close must release the snapshot lock. Failed close preserves the stable slot and mount reference; the caller receives a cleanup token and must retry with `process_spawn_path_retry_cleanup()`.
-8. Only after successful close and a final parent/root-mount consistency check call `process_spawn_owned()`. The existing transactional spawn path inherits the same root mount and publishes the child only after ELF/thread preparation and queue/registry admission succeed.
+7. Validate staged bytes with `pros_elf_validate()`; this establishes ELF-format validity independently of filesystem trust claims.
+8. While the snapshot is held, retrieve metadata through `vfs_file_get_security_metadata()`. The VFS validates field ranges and strips provider-supplied format/signature flags. Unsigned local trust is accepted only as explicit provider-backed policy evidence.
+9. Set format-valid only after ELF validation and call `vfs_file_admit()` on the exact staged bytes. Continue only for `PROS_FILE_ALLOW`; UNKNOWN/quarantine, suspicious, malicious, or unsupported metadata blocks spawn before child publication.
+10. Close the VFS handle before process publication. Successful close releases the snapshot lock. Failed close preserves the stable slot and mount reference; the caller receives a cleanup token and must retry with `process_spawn_path_retry_cleanup()`.
+11. Only after successful close and a final parent/root-mount consistency check call `process_spawn_owned()`. The existing transactional spawn path inherits the same root mount and publishes the child only after ELF/thread preparation and queue/registry admission succeed.
 
 The current kernel heap virtual budget is 16 MiB, so this slice deliberately caps executable staging at 8 MiB rather than claiming the ELF loader's broader 32 MiB input bound. Allocation failure is handled without publishing a child. Two kernel-owned staging slots are available; slots with pending close retries remain occupied.
 
-At present, FatFs implements both snapshot locking and authoritative size queries. Other providers without both callbacks fail closed. ProsenjitFS/native-provider support is not yet implemented.
+At present, FatFs implements snapshot locking, authoritative size queries, and a metadata callback that explicitly reports no authenticated local trust database. Consequently, FatFs-backed executable files evaluate to UNKNOWN/quarantine and are rejected by the path-spawn admission gate. This is intentional fail-closed behavior, not an implicit allow. Providers without the metadata callback also fail closed with `ENOTSUP`. ProsenjitFS/native-provider snapshot, size, and trusted metadata support is not yet implemented.
 
-**Security-admission gap:** the current adapter does not yet retrieve trusted file-security metadata from the provider or submit the completed image through `pros_security_exec_admit()`. POSIX execute permission is not a substitute for executable trust/admission. This is a mandatory security gate; the current path-spawn slice must not be treated as a safe/complete user-facing executable launcher until that boundary is implemented and tested.
+**Admission limitation:** the metadata-only path can authorize an unsigned image only when a trusted provider callback supplies explicit `local_trusted` evidence from a kernel-authenticated local policy source. The VFS strips signature flags; a provider cannot assert cryptographic verification through this callback. Signature-based admission requires the dedicated signature authority and a future provider contract supplying verifiable signature material and key provenance. No `pros_security_exec_admit()` API exists in this codebase; the implemented broker is `vfs_file_admit()` → `pros_file_admission_evaluate()` → `pros_file_admit()`.
 
-The current boot self-test checks early argument rejection, output initialization, and that invalid calls do not reserve a staging slot. It does not execute a real VFS-backed spawn. Build/Boot and Security Architecture passed at the previously validated exact head `db82d8bd1acb32f6079d069d9fd92d5f22a2748a`; follow-up commits add the argument/slot self-test and remove an outer IRQ guard around the spawn adapter, and are awaiting their own exact-head workflow results. Missing-path, permission, malformed-image, short-read, allocation-failure, close-retry, and no-publication integration tests remain required.
-
+The current boot self-test checks early argument rejection, output initialization, and staging-slot non-reservation. The VFS 64-bit self-test now checks that metadata cannot be queried before snapshot acquisition, provider format/signature flags are stripped, and providers without the callback fail closed. The admission self-test checks UNKNOWN/quarantine and explicit local-trust allow policy. These are unit/contract tests, not end-to-end VFS-backed spawn tests. Missing-path, permission, short-read, allocation-failure, close-retry, trusted-provider successful spawn, and no-publication integration tests remain required.
 ## Critical close-failure ownership rule
 
 `vfs_file_close()` leaves the VFS handle open and its vnode reference retained when a provider close callback fails. The caller must therefore keep the `struct pros_vfs_file` storage alive and retry cleanup; it is unsafe to put that object on a stack and return after a failed close.
