@@ -69,7 +69,7 @@ Reviewed Part 1's `docs/FOUNDATION-AUDIT.md` and `docs/FOUNDATION-AUDIT-LOG.md`,
 - Next: design and test a stable per-thread syscall/exception entry frame, move user syscall entry from shared IST1 to a per-thread entry stack only after bootstrap handoff is safe, then add CPL3 RSP/SS save/restore and a scheduler-owned first-user-entry frame. Keep CPL3 timer preemption disabled until those invariants pass.
 
 
-## 2026-12-02 — Initial CPL3 IRET frame constructor (PR #718, Draft)
+## 2026-12-02 — Initial CPL3 IRET frame constructor (PR #718)
 
 - Added `thread_build_initial_user_frame()` as a failure-atomic constructor for the shared 20-qword CPL3 interrupt/IRET frame ABI.
 - The constructor accepts only a process-owned thread in NEW state (or the currently running boot thread for the one-off boot handoff), with a valid owned supervisor kernel stack, no waiter/blocked-syscall state, and no run-queue membership.
@@ -78,4 +78,7 @@ Reviewed Part 1's `docs/FOUNDATION-AUDIT.md` and `docs/FOUNDATION-AUDIT-LOG.md`,
 - Replaced the boot-time hand-built IRET push sequence with `enter_user_mode_frame()`, which restores all 15 GPRs and executes `IRETQ` using the constructed frame.
 - QEMU runtime checks reject a non-canonical RIP, an entry that differs from the admitted ELF entry, and a misaligned stack; they compare frame bytes/metadata after failures, then verify the successful frame fields before CPL3 entry.
 - The general native spawn publication/rollback transaction and scheduler-created user-thread launch test remain separate gates. This PR is stacked on #717/#715 and must not be merged independently.
-- Exact-head Build/Boot and Security Architecture validation: pending.
+- Exact-head Security Architecture checks passed. The kernel build and timer/IRQ assembly invariants passed; the first QEMU boot reached the initial CPL3 frame-constructor marker and passed the real CPL3 blocked-IPC syscall checks.
+- The subsequent boot initially failed in the synthetic “waiter behind active reservation” regression. Root cause: the test attempted to resume a thread carrying a CPL3 USER IRET frame through the cooperative scheduler, which intentionally skips USER frames. This was a test bug, not a reason to weaken that scheduler safety rule.
+- Corrected the regression to return to the CPL3 waiter through `thread_schedule_interrupt()` using the worker's kernel interrupt frame. Added a source invariant so the test cannot regress to cooperative USER-frame resume.
+- Exact-head QEMU ISO/native BIOS boot after this correction: pending. The constructor and end-to-end CPL3 launch are not marked fully verified until those boot gates pass.
