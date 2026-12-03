@@ -76,6 +76,15 @@ Add deterministic tests for:
 7. Every rejection leaves no published child, runnable thread, leaked process/thread slot, address space, temporary buffer, vnode reference, or mount reference.
 8. A successful trusted path-backed spawn reaches the existing scheduler-driven CPL3 execution/exit/wait/reap regression.
 
+## Real-provider UNKNOWN metadata regression — PR #748
+
+- The shared provider self-test writes a valid ELF fixture into a disposable filesystem test mount, opens it through the current process credentials, acquires a stable read snapshot, and verifies that the provider returns UNKNOWN metadata: no local-trust or local-deny claim, no signature/provenance assertion, and reputation UNAVAILABLE.
+- FatFs has no executable permission bit. Its test confirms that read access and UNKNOWN metadata are available, while path spawn is denied at the execute-permission gate. The failed attempt must not publish a PID or leak process/thread/executable-stage/mount references.
+- ProsenjitFS supports mode metadata. Its test sets the fixture to 0755, verifies execute permission succeeds, then invokes the real path-spawn adapter. The valid ELF is staged/read/validated, but UNKNOWN security metadata must reject admission with EPERM before child publication.
+- Both tests reacquire a provider snapshot after the failed spawn, proving the prior close released the snapshot. They then unlink the fixture and verify process, thread, staging-slot, and mount-reference counts return to their pre-test baselines.
+- The ISO and native BIOS QEMU workflows require separate FatFs and ProsenjitFS fail-closed serial milestones. Exact-head workflow validation is pending for PR #748.
+- This does not grant executable-trust authority to either filesystem. Production launch remains blocked until a kernel-authenticated trust root, trusted-key provisioning, and immutable policy exist.
+
 ## Public ABI remains a separate slice
 
 Do not add a public spawn syscall as part of the first VFS-loading slice. After the kernel-internal path-backed flow is tested, define a versioned ABI that:
