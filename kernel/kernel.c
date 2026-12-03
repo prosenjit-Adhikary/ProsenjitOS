@@ -3607,6 +3607,41 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     serial_write("ProsenjitOS: native spawn partial kernel-stack allocation failure rollback passed\\n");
 
+    /* Fail the second stack mapping after its physical page is allocated.
+     * Rollback must unmap page zero and free both physical pages. */
+    static struct pros_process stack_map_failed_spawn_probe;
+    static struct pros_thread stack_map_failed_spawn_thread;
+    uint64_t stack_map_spawn_free_before = physical_memory_free_pages();
+    uint64_t stack_map_spawn_heap_before = heap_used_bytes();
+    uint32_t stack_map_slots_before = thread_test_stack_slots_in_use();
+    uint32_t stack_map_probe_slot = thread_test_first_free_stack_slot();
+    thread_stack_map_test_fail_after(1u);
+    int stack_map_failed_spawn_rc = process_spawn(
+        &init_process, &stack_map_failed_spawn_probe,
+        &stack_map_failed_spawn_thread, 0xD027u, 0xD027u,
+        PROS_SECURITY_LIMITED, boot_user_elf,
+        boot_elf_offset + user_text_size, elf_argv, 2u, elf_envp, 1u);
+    int stack_map_failure_observed = thread_stack_map_test_fail_was_triggered();
+    thread_stack_map_test_fail_clear();
+    if (stack_map_failed_spawn_rc == 0 ||
+        !stack_map_failure_observed ||
+        stack_map_probe_slot >= 64u ||
+        !thread_test_stack_slot_is_unmapped(stack_map_probe_slot) ||
+        thread_test_stack_slots_in_use() != stack_map_slots_before ||
+        thread_test_registry_contains_tid(0xD027u) ||
+        process_lookup(0xD027u) != 0 ||
+        stack_map_failed_spawn_probe.address_space.root != 0 ||
+        stack_map_failed_spawn_probe.address_space.owned_pages != 0 ||
+        stack_map_failed_spawn_probe.object.refcount != 0u ||
+        stack_map_failed_spawn_thread.kernel_stack_base != 0 ||
+        stack_map_failed_spawn_thread.kernel_stack_size != 0u ||
+        physical_memory_free_pages() != stack_map_spawn_free_before ||
+        heap_used_bytes() != stack_map_spawn_heap_before) {
+        serial_write("ProsenjitOS: ERROR native spawn kernel-stack mapping failure rollback test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: native spawn kernel-stack mapping failure rollback passed\\n");
+
     /* Malformed argv/envp vectors must fail before publication and roll back. */
     static struct pros_process oversized_argv_spawn_probe;
     static struct pros_thread oversized_argv_spawn_thread;
