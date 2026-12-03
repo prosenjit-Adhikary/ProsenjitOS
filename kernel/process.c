@@ -26,10 +26,38 @@ static int process_pointer_registered(const struct pros_process *process);
 static struct pros_process *process_list;
 static uint64_t next_pid = 1;
 
+/*
+ * User-facing process creation must never depend on caller-owned descriptor
+ * storage. Keep a bounded kernel-owned descriptor pair for each process.
+ * The pool is deliberately UP-only, like the process registry transaction.
+ */
+#define PROS_PROCESS_OWNED_SLOT_COUNT 16u
+static struct pros_process process_owned_slots[PROS_PROCESS_OWNED_SLOT_COUNT];
+static struct pros_thread process_owned_threads[PROS_PROCESS_OWNED_SLOT_COUNT];
+static uint8_t process_owned_slot_used[PROS_PROCESS_OWNED_SLOT_COUNT];
+static uint64_t process_next_owned_tid = 0x8000000000000000ULL;
+
+static int process_owned_slot_index(const struct pros_process *process) {
+    if (!process) return -1;
+    for (uint32_t i = 0; i < PROS_PROCESS_OWNED_SLOT_COUNT; ++i)
+        if (&process_owned_slots[i] == process)
+            return (int)i;
+    return -1;
+}
+
+static void process_owned_slot_release(const struct pros_process *process) {
+    int index = process_owned_slot_index(process);
+    if (index >= 0)
+        process_owned_slot_used[(uint32_t)index] = 0u;
+}
+
 int process_manager_init(void) {
     process_list = 0;
     current_process = 0;
     next_pid = 1;
+    process_next_owned_tid = 0x8000000000000000ULL;
+    for (uint32_t i = 0; i < PROS_PROCESS_OWNED_SLOT_COUNT; ++i)
+        process_owned_slot_used[i] = 0u;
     return 0;
 }
 
@@ -79,6 +107,7 @@ int process_unregister(struct pros_process *process) {
 
     if (object_release(&process->object) != 0)
         return -1;
+    process_owned_slot_release(process);
     return 0;
 }
 
@@ -388,6 +417,7 @@ int process_spawn_abort(struct pros_process *child,
         process_irq_restore(irq_flags);
         return -5;
     }
+    process_owned_slot_release(child);
     process_irq_restore(irq_flags);
     return 0;
 }
@@ -488,6 +518,106 @@ out:
     process_irq_restore(irq_flags);
     return rc;
 }
+
+
+/*
+ * Reserve stable kernel-owned process and thread descriptors, then reuse the
+ * existing transactional spawn path. No descriptor becomes discoverable until
+ * process_spawn() has completed its queue + registry publication commit.
+ */
+int process_spawn_owned(struct pros_process *parent, uint32_t security_level,
+                        const uint8_t *image, uint64_t image_size,
+                        const char *const *argv, uint32_t argc,
+                        const char *const *envp, uint32_t envc,
+                        uint64_t *pid_out) {
+    if (pid_out) *pid_out = 0u;
+    if (!pid_out || !image || image_size == 0u)
+        return -1;
+
+    uint64_t irq_flags = process_irq_save();
+    uint32_t slot = PROS_PROCESS_OWNED_SLOT_COUNT;
+    for (uint32_t i = 0; i < PROS_PROCESS_OWNED_SLOT_COUNT; ++i) {
+        if (!process_owned_slot_used[i]) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == PROS_PROCESS_OWNED_SLOT_COUNT ||
+        next_pid == 0u || next_pid == UINT64_MAX ||
+        process_next_owned_tid == 0u ||
+        process_next_owned_tid == UINT64_MAX) {
+        process_irq_restore(irq_flags);
+        return -2;
+    }
+
+    uint64_t pid = next_pid++;
+    uint64_t tid = process_next_owned_tid++;
+    struct pros_process *child = &process_owned_slots[slot];
+    struct pros_thread *thread = &process_owned_threads[slot];
+    process_owned_slot_used[slot] = 1u;
+    *pid_out = pid;
+    process_irq_restore(irq_flags);
+
+    int rc = process_spawn(parent, child, thread, pid, tid, security_level,
+                           image, image_size, argv, argc, envp, envc);
+    if (rc != 0) {
+        irq_flags = process_irq_save();
+        /*
+         * Successful rollback releases the pool slot in process_spawn_abort.
+         * Early argument/parent failures happen before process_init; release
+         * those reservations here. A live quarantined descriptor is retained
+         * so the caller can explicitly retry cleanup by PID.
+         */
+        if (child->object.type != PROS_OBJECT_PROCESS ||
+            child->object.refcount == 0u)
+            process_owned_slot_release(child);
+        process_irq_restore(irq_flags);
+        return rc;
+    }
+    return 0;
+}
+
+int process_spawn_owned_retry_abort(uint64_t pid) {
+    if (pid == 0u) return -1;
+    uint64_t irq_flags = process_irq_save();
+    for (uint32_t i = 0; i < PROS_PROCESS_OWNED_SLOT_COUNT; ++i) {
+        struct pros_process *child = &process_owned_slots[i];
+        if (process_owned_slot_used[i] && child->pid == pid &&
+            child->object.type == PROS_OBJECT_PROCESS &&
+            child->object.refcount != 0u) {
+            int rc = process_spawn_abort(child, &process_owned_threads[i]);
+            process_irq_restore(irq_flags);
+            return rc;
+        }
+    }
+    process_irq_restore(irq_flags);
+    return -1;
+}
+
+uint32_t process_owned_slots_in_use(void) {
+    uint64_t irq_flags = process_irq_save();
+    uint32_t count = 0u;
+    for (uint32_t i = 0; i < PROS_PROCESS_OWNED_SLOT_COUNT; ++i)
+        if (process_owned_slot_used[i]) ++count;
+    process_irq_restore(irq_flags);
+    return count;
+}
+
+/* Invalid ELF must fail transactionally and return its reserved descriptor. */
+int process_owned_spawn_selftest(struct pros_process *parent) {
+    static const uint8_t invalid_image[4] = { 0u, 0u, 0u, 0u };
+    uint32_t before = process_owned_slots_in_use();
+    uint64_t attempted_pid = 0u;
+    int rc = process_spawn_owned(parent, PROS_SECURITY_LIMITED,
+                                 invalid_image, sizeof(invalid_image),
+                                 0, 0u, 0, 0u, &attempted_pid);
+    if (rc == 0 || attempted_pid == 0u ||
+        process_owned_slots_in_use() != before ||
+        process_lookup(attempted_pid) != 0)
+        return -1;
+    return 0;
+}
+
 
 int process_set_state(struct pros_process *process, uint32_t state) {
     if (!process_is_live(process) || state > PROS_PROCESS_DEAD) return -1;
