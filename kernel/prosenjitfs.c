@@ -27177,6 +27177,7 @@ pfs_auth_cleanup:
     pfs_zero(&fs, sizeof(fs));
     if (prosenjitfs_mount(&fs, &device, 0u) != PROSENJITFS_OK ||
         pfs_selftest_vfs_snapshot_contract(&fs) != PROSENJITFS_OK ||
+        vfs_provider_unknown_trust_selftest(&fs.mount, 1u) != PROS_VFS_OK ||
         prosenjitfs_unmount(&fs) != PROSENJITFS_OK)
         return pfs_selftest_fail(__LINE__, -421);
     if (prosenjitfs_unmount(&fs) != PROSENJITFS_EINVAL)
