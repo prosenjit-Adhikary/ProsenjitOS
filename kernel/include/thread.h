@@ -135,8 +135,8 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
 void thread_context_switch(struct pros_thread *prev,
                            struct pros_thread *next);
 
-#endif
-
 /* Read-only state probes for deterministic thread rollback self-tests. */
 uint32_t thread_test_stack_slots_in_use(void);
 int thread_test_registry_contains_tid(uint64_t tid);
+
+#endif
