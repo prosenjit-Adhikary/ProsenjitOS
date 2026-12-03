@@ -20,6 +20,88 @@ extern int paging_switch_kernel(void);
 static struct pros_process *current_process;
 static int process_is_live(const struct pros_process *process);
 static int process_is_active(const struct pros_process *process);
+static int process_release_resources(struct pros_process *process);
+static int process_has_children(const struct pros_process *process);
+static int process_pointer_registered(const struct pros_process *process);
+static struct pros_process *process_list;
+static uint64_t next_pid = 1;
+
+int process_manager_init(void) {
+    process_list = 0;
+    current_process = 0;
+    next_pid = 1;
+    return 0;
+}
+
+struct pros_process *process_lookup(uint64_t pid) {
+    for (struct pros_process *p = process_list; p; p = p->next)
+        if (p->pid == pid && p->state != PROS_PROCESS_DEAD)
+            return p;
+    return 0;
+}
+
+int process_register(struct pros_process *process) {
+    if (!process_is_live(process) || process->pid == 0 ||
+        process_lookup(process->pid) != 0) return -1;
+    process->next = process_list;
+    process_list = process;
+    if (process->pid >= next_pid) {
+        if (process->pid == UINT64_MAX)
+            next_pid = UINT64_MAX;
+        else
+            next_pid = process->pid + 1;
+    }
+    return 0;
+}
+
+int process_unregister(struct pros_process *process) {
+    if (!process) return -1;
+    struct pros_process **link = &process_list;
+    while (*link && *link != process) link = &(*link)->next;
+    if (!*link || process->state != PROS_PROCESS_DEAD ||
+        process->address_space.root != 0 || process->object.refcount != 1 ||
+        thread_process_has_live(process) || thread_process_is_current(process))
+        return -1;
+    if (thread_reap_process(process) != 0) return -1;
+    *link = process->next;
+    process->next = 0;
+    if (current_process == process) {
+        current_process = 0;
+        (void)paging_switch_kernel();
+    }
+
+    /*
+     * Security telemetry is lifetime-scoped. At final reap, discard
+     * the PID's monitor state before the process object disappears,
+     * so no historical score/action can leak into a later lifetime.
+     */
+    (void)pros_security_monitor_clear(process->pid);
+
+    if (object_release(&process->object) != 0)
+        return -1;
+    return 0;
+}
+
+
+static int process_is_live(const struct pros_process *process) {
+    return process && process->object.type == PROS_OBJECT_PROCESS &&
+           process->object.refcount != 0;
+}
+
+static int process_is_active(const struct pros_process *process) {
+    return process_is_live(process) &&
+           process->state != PROS_PROCESS_ZOMBIE &&
+           process->state != PROS_PROCESS_DEAD;
+}
+
+static int process_has_children(const struct pros_process *process) {
+    if (!process) return 0;
+    for (struct pros_process *child = process_list; child; child = child->next)
+        if (child->parent == process && child->state != PROS_PROCESS_DEAD)
+            return 1;
+    return 0;
+}
+
 static int process_release_resources(struct pros_process *process) {
     if (!process) return -1;
 
