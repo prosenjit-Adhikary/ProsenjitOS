@@ -13,7 +13,7 @@
 
 ## Security provenance
 
-The pinned Zephyr mirror states that its `ff.c` contains R0.16 patch-1 and patch-2, and a downstream fix for CVE-2026-6686 (zeroing the newly exposed region when `f_lseek()` extends a file). It also documents the CVE-2026-6685 range-check expression as intentional and harmless. Preserve this provenance and review the exact source diff before upgrading.
+The pinned Zephyr mirror states that its `ff.c` contains R0.16 patch-1 and patch-2, plus a downstream zero-fill hardening for CVE-2026-6686 (zeroing the newly exposed region when `f_lseek()` extends a file). That zero-fill code is already in the pinned mirror; it is not unique to ProsenjitOS. The mirror also documents the CVE-2026-6685 range-check expression as intentional and harmless. ProsenjitOS has additional downstream changes documented in `UPSTREAM.md`. Preserve this provenance and review the exact source diff before upgrading.
 
 ## ProsenjitOS integration and policy
 
