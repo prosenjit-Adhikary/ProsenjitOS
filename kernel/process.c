@@ -618,6 +618,40 @@ int process_owned_spawn_selftest(struct pros_process *parent) {
     return 0;
 }
 
+/*
+ * Exercise the complete owned-descriptor lifetime: reserve, publish, terminate,
+ * wait/reap, and return both process and thread slots to their prior counts.
+ */
+int process_owned_spawn_lifecycle_selftest(
+    struct pros_process *parent, const uint8_t *image, uint64_t image_size,
+    const char *const *argv, uint32_t argc,
+    const char *const *envp, uint32_t envc) {
+    uint32_t process_slots_before = process_owned_slots_in_use();
+    uint32_t thread_slots_before = thread_test_stack_slots_in_use();
+    uint64_t pid = 0u;
+    if (process_spawn_owned(parent, PROS_SECURITY_LIMITED,
+                           image, image_size, argv, argc, envp, envc,
+                           &pid) != 0)
+        return -1;
+
+    struct pros_process *child = process_lookup(pid);
+    if (!child || child->parent != parent ||
+        child->state != PROS_PROCESS_READY ||
+        process_owned_slots_in_use() != process_slots_before + 1u ||
+        thread_test_stack_slots_in_use() != thread_slots_before + 1u)
+        return -2;
+
+    if (process_exit(child, 73) != 0)
+        return -3;
+    int32_t exit_code = 0;
+    if (process_wait(parent, pid, &exit_code) != 0 ||
+        exit_code != 73 || process_lookup(pid) != 0 ||
+        process_owned_slots_in_use() != process_slots_before ||
+        thread_test_stack_slots_in_use() != thread_slots_before)
+        return -4;
+    return 0;
+}
+
 
 int process_set_state(struct pros_process *process, uint32_t state) {
     if (!process_is_live(process) || state > PROS_PROCESS_DEAD) return -1;
