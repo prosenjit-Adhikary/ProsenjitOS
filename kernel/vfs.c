@@ -975,6 +975,36 @@ int vfs_file_close(struct pros_vfs_file *file)
  * which open handles can mutate the same underlying object. Fail closed when
  * a provider cannot establish that guarantee.
  */
+int vfs_file_get_size(struct pros_vfs_file *file, uint64_t *size_out)
+{
+    int rc;
+    if (size_out)
+        *size_out = 0u;
+    if (!size_out)
+        return PROS_VFS_EINVAL;
+    rc = vfs_file_operation_enter(file);
+    if (rc != PROS_VFS_OK)
+        return rc;
+    if (!file->open || !file->vnode || !file->ops ||
+        !file->ops->get_size) {
+        rc = PROS_VFS_ENOTSUP;
+    } else if ((file->flags & PROS_VFS_O_READ) == 0u) {
+        rc = PROS_VFS_EPERM;
+    } else {
+        rc = vfs_operation_authorize(file->vnode, &file->auth,
+                                     PROS_VFS_ACCESS_READ);
+        if (rc == PROS_VFS_OK)
+            rc = file->ops->get_size(file, size_out);
+        if (rc > 0)
+            rc = PROS_VFS_EIO;
+        if (rc != PROS_VFS_OK)
+            *size_out = 0u;
+    }
+    vfs_file_operation_leave(file);
+    return rc;
+}
+
+
 int vfs_file_snapshot_lock(struct pros_vfs_file *file, uint8_t acquire)
 {
     int rc;
@@ -1036,6 +1066,15 @@ static int vfs_64bit_test_close(struct pros_vfs_file *file)
     return file ? PROS_VFS_OK : PROS_VFS_EINVAL;
 }
 
+static int vfs_64bit_test_get_size(struct pros_vfs_file *file,
+                                     uint64_t *size_out)
+{
+    if (!file || !size_out)
+        return PROS_VFS_EINVAL;
+    *size_out = 0x123456789ULL;
+    return PROS_VFS_OK;
+}
+
 static uint32_t vfs_64bit_snapshot_lock_count;
 
 static int vfs_64bit_test_snapshot_lock(struct pros_vfs_file *file,
@@ -1060,7 +1099,8 @@ int vfs_file_64bit_selftest(void)
     static const struct pros_vfs_file_ops wide_ops = {
         .close = vfs_64bit_test_close,
         .read64 = vfs_64bit_test_read64,
-        .snapshot_lock = vfs_64bit_test_snapshot_lock
+        .snapshot_lock = vfs_64bit_test_snapshot_lock,
+        .get_size = vfs_64bit_test_get_size
     };
     static const struct pros_vfs_file_ops legacy_ops = {
         .read = vfs_64bit_test_read,
@@ -1086,7 +1126,10 @@ int vfs_file_64bit_selftest(void)
     file.auth.valid = 1u;
     file.auth.privileged = 1u;
     vfs_64bit_snapshot_lock_count = 0u;
-    if (vfs_file_snapshot_lock(&file, 1u) != PROS_VFS_OK ||
+    uint64_t reported_size = 0u;
+    if (vfs_file_get_size(&file, &reported_size) != PROS_VFS_OK ||
+        reported_size != 0x123456789ULL ||
+        vfs_file_snapshot_lock(&file, 1u) != PROS_VFS_OK ||
         vfs_64bit_snapshot_lock_count != 1u ||
         vfs_file_snapshot_lock(&file, 0u) != PROS_VFS_OK ||
         vfs_64bit_snapshot_lock_count != 0u ||
@@ -1107,7 +1150,10 @@ int vfs_file_64bit_selftest(void)
     file.auth.gid = 0u;
     file.auth.valid = 1u;
     file.auth.privileged = 1u;
-    if (vfs_file_snapshot_lock(&file, 1u) != PROS_VFS_ENOTSUP ||
+    reported_size = 99u;
+    if (vfs_file_get_size(&file, &reported_size) != PROS_VFS_ENOTSUP ||
+        reported_size != 0u ||
+        vfs_file_snapshot_lock(&file, 1u) != PROS_VFS_ENOTSUP ||
         vfs_file_seek(&file, offset) != PROS_VFS_EOVERFLOW ||
         vfs_file_close(&file) != PROS_VFS_OK)
         return -4;
