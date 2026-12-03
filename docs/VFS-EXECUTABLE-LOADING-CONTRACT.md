@@ -71,7 +71,7 @@ Add deterministic tests for:
 2. Directory-as-executable, inactive mount, invalid path length, denied directory search, and read denied.
 3. Zero-byte, truncated, oversized (over 32 MiB), and exact-boundary ELF images.
 4. Provider read errors at every chunk boundary and content mutation/extension during the read.
-5. Allocation failure before the first read and after one or more successful chunks. [PR #740] covers failure of the initial image-staging allocation; later-chunk failures still require a chunked-read implementation/test.
+5. [partial] Image-staging allocation failure before the first provider read is covered by PR #740; allocation failure after one or more successful chunks remains pending. [PR #740] covers failure of the initial image-staging allocation; later-chunk failures still require a chunked-read implementation/test.
 6. Provider open failure and provider close failure. A failed close must retain a stable retryable staging object and vnode/mount ownership; successful retry must release each reference exactly once.
 7. Every rejection leaves no published child, runnable thread, leaked process/thread slot, address space, temporary buffer, vnode reference, or mount reference.
 8. A successful trusted path-backed spawn reaches the existing scheduler-driven CPL3 execution/exit/wait/reap regression.
@@ -90,7 +90,7 @@ The public `PROCESS_WAIT` syscall is also separate. It must preflight the user e
 
 ## Implementation order
 
-1. Complete path-backed spawn and close/read/allocation failure-injection regressions; verify no child or runnable thread is published on any rejection.
+1. [x] Complete the requested missing-path, permission, malformed-ELF, short-read, image-allocation-failure, close-retry and no-child-publication failure matrix (PR #740). Broader boundary and successful trusted-provider tests remain follow-up work.
 2. Add equivalent snapshot-lock and authoritative-size support to ProsenjitFS/native providers, with provider-specific tests.
 3. Reconcile the current 8 MiB staging limit with a future page-backed or otherwise bounded staging allocator before raising it toward the ELF loader's 32 MiB limit.
 4. Only after those tests, design and implement public `PROCESS_SPAWN` and `PROCESS_WAIT` syscall ABIs with complete user-pointer copy-in/copy-out validation.
