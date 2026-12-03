@@ -95,32 +95,43 @@ int handle_check(const struct pros_handle_table *table,
     return 0;
 }
 
-int handle_table_close_all(struct pros_handle_table *table) {
+int handle_table_can_close_all(const struct pros_handle_table *table) {
     if (!table) return -1;
 
-    /*
-     * Preflight the entire table before mutating any entry. A corrupted
-     * refcount must not let an early close succeed and a later close fail,
-     * leaving the table only partially consumed.
-     */
-    for (uint32_t i = 1; i < PROSENJIT_HANDLE_MAX; ++i) {
-        struct pros_object *object = table->entries[i].object;
-        if (!object) continue;
-        if (table->entries[i].generation == 0 || object->refcount == 0)
+    /* Validate every slot before dropping the first object reference. */
+    for (uint32_t i = 0; i < PROSENJIT_HANDLE_MAX; ++i) {
+        const struct pros_handle_entry *entry = &table->entries[i];
+        if (entry->reserved != 0u || entry->generation == 0u)
+            return -1;
+        if (i == 0u) {
+            if (entry->object || entry->rights != 0u) return -1;
+            continue;
+        }
+        if (!entry->object) {
+            if (entry->rights != 0u) return -1;
+            continue;
+        }
+        if (entry->object->type == PROS_OBJECT_NONE ||
+            entry->object->reserved != 0u ||
+            entry->object->refcount == 0u ||
+            entry->rights == 0u ||
+            (entry->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u)
             return -1;
 
         uint32_t table_refs = 0;
         for (uint32_t j = 1; j < PROSENJIT_HANDLE_MAX; ++j)
-            if (table->entries[j].object == object)
+            if (table->entries[j].object == entry->object)
                 ++table_refs;
-        if (object->refcount < table_refs)
+        if (entry->object->refcount < table_refs)
             return -1;
     }
+    return 0;
+}
 
-    /*
-     * On the current single-CPU object model, no other execution context
-     * mutates these references between preflight and this close pass.
-     */
+int handle_table_close_all(struct pros_handle_table *table) {
+    if (handle_table_can_close_all(table) != 0) return -1;
+
+    /* Caller serializes this commit against concurrent handle mutations. */
     for (uint32_t i = 1; i < PROSENJIT_HANDLE_MAX; ++i) {
         if (table->entries[i].object) {
             uint64_t handle = make_handle(i, table->entries[i].generation);
