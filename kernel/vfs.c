@@ -384,7 +384,8 @@ int vfs_mount_partition(struct pros_vfs_mount *mount,
     /* Validate mount ownership state before mutating the partition view. */
     if (mount->active || mount->root || mount->provider ||
         mount->namespace_busy ||
-        __atomic_load_n(&mount->lifecycle_state, __ATOMIC_ACQUIRE) != 0u)
+        __atomic_load_n(&mount->lifecycle_state, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&mount->lifetime_refs, __ATOMIC_ACQUIRE) != 0u)
         return PROS_VFS_EBUSY;
     {
         int rc = partition_device_init(view, parent, partition);
@@ -2582,6 +2583,16 @@ static int vfs_vnode_api_selftest(void)
         partition_view.first_lba != UINT64_MAX ||
         partition_view.parent != 0)
         return -1021;
+
+    partition_mount.namespace_busy = 0u;
+    partition_mount.lifetime_refs = 1u;
+    if (vfs_mount_partition(&partition_mount, PROS_FS_PROSENJIT,
+                            &partition_view, &device, &partition, 0, 0u) !=
+            PROS_VFS_EBUSY ||
+        partition_view.first_lba != UINT64_MAX ||
+        partition_view.parent != 0)
+        return -1022;
+    partition_mount.lifetime_refs = 0u;
 
     if (vfs_vnode_init(&root, &mount, &root, PROS_VFS_NODE_DIRECTORY,
                        &vfs_selftest_vnode_ops, 0, &root_data, 0) !=
