@@ -3260,7 +3260,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     int failed_frame_thread_rc = failed_frame_load_rc == PROS_ELF_OK
         ? thread_init_user(&failed_frame_thread, &failed_frame_probe,
                            0xD003u, failed_frame_loaded.entry,
-                           failed_frame_loaded.stack_top + 16u)
+                           PROSENJIT_USER_STACK_TOP + 16u)
         : -99;
     int failed_frame_abort_rc = failed_frame_init_rc == 0
         ? process_spawn_abort(&failed_frame_probe, &failed_frame_thread)
