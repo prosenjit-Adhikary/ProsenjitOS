@@ -2413,3 +2413,14 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Scope distinction: this validates VFS-backed admission and process publication/exit/reap. It does not claim that the VFS-loaded fixture itself ran under CPL3; the existing scheduler-driven CPL3 test still exercises the kernel-owned image-buffer spawn path. Public PROCESS_SPAWN/PROCESS_WAIT ABI, trusted-key provisioning, and verified boot remain future work.
 - Exact code-bearing head `8d2f7fdfe7d91b72ff3a5b7eaab9da690779cbfa`: Build/Boot run #12962 (`47135649382`) **PASS**; kernel build, exFAT formatter, ISO QEMU and native BIOS QEMU all passed. Security Architecture run #12450 (`47135649305`) **PASS**. The later head update only changes this debug log; no kernel source changed after the validated code-bearing head.
 - PR #743 is Draft/Open/Unmerged and stacked on PR #740. No merge performed.
+
+
+## 2026-12-03 — VFS executable-path rejection boundary coverage (PR #744)
+
+- Extended the in-memory VFS path-spawn regression with directory-as-executable, group-read denial despite execute permission, provider open callback failure, maximum path length, zero-byte image, truncated ELF header, and image size above the 8 MiB staging cap.
+- Rejection cases assert no child PID publication, no owned process/thread-slot growth, no leaked mount reference, and no retained snapshot. Directory/read-denied/open-error/overlong-path/zero-byte/oversized cases also assert provider data reads do not occur.
+- The provider open-error fixture owns no resources and returns EIO; VFS must clear the partially initialized file handle and release its vnode reference without invoking close on an unopened handle.
+- The truncated ELF case reads only its declared 8-byte image and must fail ELF validation before admission. The over-limit case is rejected from the provider's authoritative size before staging allocation or read.
+- Exact 8 MiB accepted-boundary allocation, inactive mount injection, scheduler-driven CPL3 execution through VFS path spawn, ProsenjitFS snapshot/size/security callbacks, and public spawn/wait ABI remain follow-up work.
+- Exact-head Build/Boot and Security Architecture validation pending.
+- PR #744 is Draft/Open/Unmerged and stacked on PR #743. No merge performed.
