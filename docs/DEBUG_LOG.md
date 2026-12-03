@@ -2422,5 +2422,5 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - The provider open-error fixture owns no resources and returns EIO; VFS must clear the partially initialized file handle and release its vnode reference without invoking close on an unopened handle.
 - The truncated ELF case reads only its declared 8-byte image and must fail ELF validation before admission. The over-limit case is rejected from the provider's authoritative size before staging allocation or read.
 - Exact 8 MiB accepted-boundary allocation, inactive mount injection, scheduler-driven CPL3 execution through VFS path spawn, ProsenjitFS snapshot/size/security callbacks, and public spawn/wait ABI remain follow-up work.
-- Exact-head Build/Boot and Security Architecture validation pending.
+- Exact code-bearing head `1cf04414ed340c1343fd3499d589a1e7155865b6`: Build/Boot run #12969 (`47137012650`) **PASS**; kernel build, exFAT formatter, ISO QEMU and native BIOS QEMU all passed, including the boot-time VFS permission/security self-test. Security Architecture run #12457 (`47137012738`) **PASS**. The later head update only records validation in this debug log; no kernel source changed after the tested code-bearing head.
 - PR #744 is Draft/Open/Unmerged and stacked on PR #743. No merge performed.
