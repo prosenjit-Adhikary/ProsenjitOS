@@ -4300,6 +4300,174 @@ uint64_t vfs_health_rename_count(void) { return health_rename_count; }
 uint64_t vfs_health_dir_open_count(void) { return health_dir_open_count; }
 uint64_t vfs_health_dir_read_count(void) { return health_dir_read_count; }
 
+
+/*
+ * Exercise real filesystem-provider metadata callbacks and the executable
+ * admission gate. execute_permission_expected=1 is used by ProsenjitFS:
+ * permission succeeds, then UNKNOWN trust must reject after the bounded ELF
+ * read. FatFs has no execute bit, so its path attempt must fail at permission
+ * while its snapshot-bound metadata callback is independently verified as
+ * UNKNOWN.
+ */
+int vfs_provider_unknown_trust_selftest(
+    struct pros_vfs_mount *mount, uint8_t execute_permission_expected)
+{
+    static const char path[] = "/PROSUNK.ELF";
+    static const char *const argv[] = { "/PROSUNK.ELF" };
+    struct pros_process *parent = process_current();
+    struct pros_vfs_mount *old_mount;
+    struct pros_vfs_file file = {0};
+    struct pros_file_security_metadata metadata = {0};
+    uint32_t process_slots_before;
+    uint32_t thread_slots_before;
+    uint32_t stage_slots_before;
+    uint64_t mount_refs_before;
+    uint64_t pid = 0u;
+    uint64_t cleanup_token = 0u;
+    uint32_t written = 0u;
+    int execute_rc;
+    int rc;
+    uint8_t created = 0u;
+    uint8_t root_changed = 0u;
+
+    if (!mount || !mount->active || execute_permission_expected > 1u ||
+        !parent || !parent->fs_identity_valid ||
+        (parent->capability_policy & PROSENJIT_CAP_EXECUTE) == 0u ||
+        process_current() != parent)
+        return PROS_VFS_EPERM;
+    if (vfs_spawn_test_build_elf() != PROS_VFS_OK ||
+        vfs_spawn_test_elf_image_size == 0u)
+        return PROS_VFS_ECORRUPT;
+
+    process_slots_before = process_owned_slots_in_use();
+    thread_slots_before = thread_test_stack_slots_in_use();
+    stage_slots_before = process_exec_stage_slots_in_use();
+    mount_refs_before = __atomic_load_n(&mount->lifetime_refs,
+                                        __ATOMIC_ACQUIRE);
+    old_mount = parent->root_mount;
+
+    rc = vfs_kernel_file_open(mount, path,
+                              PROS_VFS_O_WRITE | PROS_VFS_O_CREATE, &file);
+    if (rc != PROS_VFS_OK)
+        goto cleanup;
+    created = 1u;
+    rc = vfs_file_write(&file, vfs_spawn_test_elf_image,
+                        (uint32_t)vfs_spawn_test_elf_image_size, &written);
+    if (rc != PROS_VFS_OK ||
+        written != (uint32_t)vfs_spawn_test_elf_image_size) {
+        rc = PROS_VFS_EIO;
+        goto cleanup;
+    }
+    rc = vfs_file_close(&file);
+    if (rc != PROS_VFS_OK)
+        goto cleanup;
+
+    if (execute_permission_expected) {
+        rc = vfs_kernel_chmod(mount, path, 0755u);
+        if (rc != PROS_VFS_OK)
+            goto cleanup;
+    }
+
+    if (process_set_root_mount(parent, mount) != 0) {
+        rc = PROS_VFS_EPERM;
+        goto cleanup;
+    }
+    root_changed = 1u;
+
+    /* Confirm the provider reports UNKNOWN while the read snapshot is held. */
+    rc = vfs_file_open(mount, path, PROS_VFS_O_READ, &file);
+    if (rc != PROS_VFS_OK)
+        goto cleanup;
+    execute_rc = vfs_vnode_authorize(file.vnode, &file.auth,
+                                    PROS_VFS_ACCESS_EXECUTE);
+    if ((execute_permission_expected && execute_rc != PROS_VFS_OK) ||
+        (!execute_permission_expected && execute_rc != PROS_VFS_EPERM)) {
+        rc = PROS_VFS_EPERM;
+        goto cleanup;
+    }
+    rc = vfs_file_snapshot_lock(&file, 1u);
+    if (rc != PROS_VFS_OK)
+        goto cleanup;
+    rc = vfs_file_get_security_metadata(&file, &metadata);
+    if (rc != PROS_VFS_OK ||
+        metadata.local_trusted != 0u || metadata.local_denied != 0u ||
+        metadata.signature_present != 0u || metadata.signature_valid != 0u ||
+        metadata.provenance_known != 0u ||
+        metadata.reputation != PROS_FILE_REPUTATION_UNAVAILABLE) {
+        rc = PROS_VFS_EPERM;
+        goto cleanup;
+    }
+    rc = vfs_file_close(&file);
+    if (rc != PROS_VFS_OK)
+        goto cleanup;
+
+    /*
+     * The execute-capable ProsenjitFS case must reach admission and be
+     * rejected specifically as UNKNOWN. FatFs must fail earlier because FAT
+     * has no executable permission bit; both cases must remain unpublished.
+     */
+    rc = process_spawn_path_owned(parent, path, argv, 1u, 0, 0u,
+                                  &pid, &cleanup_token);
+    if (cleanup_token != 0u) {
+        int retry_rc = process_spawn_path_retry_cleanup(cleanup_token);
+        if (retry_rc != PROS_VFS_OK) {
+            rc = retry_rc;
+            goto cleanup;
+        }
+        cleanup_token = 0u;
+    }
+    if (rc != PROS_VFS_EPERM || pid != 0u) {
+        rc = PROS_VFS_EIO;
+        goto cleanup;
+    }
+
+    /* A second snapshot proves the failed spawn closed its provider handle. */
+    rc = vfs_file_open(mount, path, PROS_VFS_O_READ, &file);
+    if (rc != PROS_VFS_OK)
+        goto cleanup;
+    rc = vfs_file_snapshot_lock(&file, 1u);
+    if (rc != PROS_VFS_OK)
+        goto cleanup;
+    rc = vfs_file_close(&file);
+    if (rc != PROS_VFS_OK)
+        goto cleanup;
+
+    if (root_changed) {
+        if (process_set_root_mount(parent, old_mount) != 0) {
+            rc = PROS_VFS_EIO;
+            goto cleanup;
+        }
+        root_changed = 0u;
+    }
+    if (vfs_kernel_unlink(mount, path) != PROS_VFS_OK) {
+        rc = PROS_VFS_EIO;
+        goto cleanup;
+    }
+    created = 0u;
+
+    if (process_owned_slots_in_use() != process_slots_before ||
+        thread_test_stack_slots_in_use() != thread_slots_before ||
+        process_exec_stage_slots_in_use() != stage_slots_before ||
+        __atomic_load_n(&mount->lifetime_refs, __ATOMIC_ACQUIRE) !=
+            mount_refs_before)
+        return PROS_VFS_EBUSY;
+    return PROS_VFS_OK;
+
+cleanup:
+    if (file.open) {
+        int close_rc = vfs_file_close(&file);
+        if (close_rc != PROS_VFS_OK)
+            (void)vfs_file_close(&file);
+    }
+    if (root_changed)
+        (void)process_set_root_mount(parent, old_mount);
+    if (cleanup_token != 0u)
+        (void)process_spawn_path_retry_cleanup(cleanup_token);
+    if (created)
+        (void)vfs_kernel_unlink(mount, path);
+    return rc == PROS_VFS_OK ? PROS_VFS_EIO : rc;
+}
+
 int vfs_security_selftest(void)
 {
     if (vfs_permission_policy_selftest() != 0)
