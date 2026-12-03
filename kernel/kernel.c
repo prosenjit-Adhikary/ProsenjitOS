@@ -3461,13 +3461,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         stack_pressure_a, stack_pressure_b
     };
     for (uint32_t i = 0; i < 4097u; ++i) oversized_spawn_arg[i] = 'A';
-    oversized_spawn_arg[4097] = '\\0';
+    oversized_spawn_arg[4097] = '\0';
     for (uint32_t i = 0; i < 2500u; ++i) {
         stack_pressure_a[i] = 'B';
         stack_pressure_b[i] = 'C';
     }
-    stack_pressure_a[2500] = '\\0';
-    stack_pressure_b[2500] = '\\0';
+    stack_pressure_a[2500] = '\0';
+    stack_pressure_b[2500] = '\0';
     if (process_spawn(&init_process, &oversized_string_spawn_probe,
                       &oversized_string_spawn_thread, 0xD015u, 0xD015u,
                       PROS_SECURITY_LIMITED, boot_user_elf,
