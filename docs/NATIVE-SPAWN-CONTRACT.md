@@ -106,6 +106,14 @@ Before marking spawn implemented:
 
 Do not run broad smoke-test matrices for every documentation change. Run only the checks justified by changed source; run full build/QEMU and security gates when executable kernel code or ABI behavior changes.
 
+
+## Real scheduler-driven CPL3 child lifecycle evidence — 2026-12-03
+
+- Candidate PR #727 adds a boot-time child created through the transactional kernel-side `process_spawn()` path. The scheduler selects its validated USER IRET frame; the child executes the native `GET_VERSION` syscall from CPL3 and invokes `PROCESS_EXIT` with status 37.
+- A separate kernel reaper worker then calls the parent's `process_wait()` and verifies exit status 37, child PID lookup removal, zero child process-object references, cleared address-space root, and detached/dead child-thread state. This is an actual QEMU execution path, not only an initial-frame construction test.
+- Exact candidate head: `77e49bbc9435c1aee6f8af336b09745cb07bd6c3`. Build and Boot workflow run `47022250233` completed success; its QEMU serial output contains all three lifecycle markers: scheduler-launched CPL3 child exited with status 37, parent wait/reap released child resources, and real CPL3 spawn/execute/exit/wait/reap passed. Security Architecture run `47022250480` completed success.
+- Scope remains bounded: this proves the tested static native ELF fixture and single-CPU boot-time lifecycle path. It does not add a public user-facing spawn/wait syscall, enable CPL3 timer preemption or SMP, prove dynamic linking, or close every malformed-input/corruption-injection and concurrent lifecycle case. The PR stack remains open and unmerged.
+
 ## Explicit non-goals
 
 This contract does not implement a Windows PE/.exe runtime, MSI installation, dynamic linker, display server, input service, compositor, XFCE session, or general package manager. Those depend on the native launch contract and separate subsystem interfaces.
