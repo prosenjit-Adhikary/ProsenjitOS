@@ -4335,8 +4335,8 @@ int vfs_provider_unknown_trust_selftest(
         process_current() != parent)
         return PROS_VFS_EPERM;
     if (vfs_spawn_test_build_elf() != PROS_VFS_OK ||
-        vfs_spawn_test_elf_image_size == 0u ||
-        vfs_spawn_test_elf_image_size > UINT32_MAX)
+        VFS_SPAWN_TEST_ELF_SIZE == 0u ||
+        VFS_SPAWN_TEST_ELF_SIZE > UINT32_MAX)
         return PROS_VFS_ECORRUPT;
 
     process_slots_before = process_owned_slots_in_use();
@@ -4353,9 +4353,9 @@ int vfs_provider_unknown_trust_selftest(
     if (rc != PROS_VFS_OK)
         goto cleanup;
     rc = vfs_file_write(&file, vfs_spawn_test_elf_image,
-                        (uint32_t)vfs_spawn_test_elf_image_size, &written);
+                        (uint32_t)VFS_SPAWN_TEST_ELF_SIZE, &written);
     if (rc != PROS_VFS_OK ||
-        written != (uint32_t)vfs_spawn_test_elf_image_size) {
+        written != (uint32_t)VFS_SPAWN_TEST_ELF_SIZE) {
         rc = PROS_VFS_EIO;
         goto cleanup;
     }
@@ -4444,7 +4444,6 @@ int vfs_provider_unknown_trust_selftest(
         rc = PROS_VFS_EIO;
         goto cleanup;
     }
-    created = 0u;
 
     if (process_owned_slots_in_use() != process_slots_before ||
         thread_test_stack_slots_in_use() != thread_slots_before ||
