@@ -3033,6 +3033,22 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_hex64(native_spawn_probe.user_entry);
         serial_write("/");
         serial_hex64(native_spawn_probe.user_stack_top);
+        serial_write("/");
+        serial_hex64((uint64_t)(uintptr_t)process_lookup(init_process.pid));
+        serial_write("/");
+        serial_hex64((uint64_t)(uintptr_t)&init_process);
+        serial_write("/");
+        serial_hex64(process_state(&init_process));
+        serial_write("/");
+        serial_hex64(init_process.security_level);
+        serial_write("/");
+        serial_hex64(init_process.object.type);
+        serial_write("/");
+        serial_hex64(init_process.object.refcount);
+        serial_write("/");
+        serial_hex64(init_process.quarantined);
+        serial_write("/");
+        serial_hex64((uint64_t)(uintptr_t)process_current());
         serial_write("\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
