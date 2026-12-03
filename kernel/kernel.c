@@ -725,6 +725,19 @@ void user_mode_test_complete(void) {
         serial_write("ProsenjitOS: ERROR CPL3 child reaper worker setup failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    /*
+     * The CPL3 IPC sender is a persistent kernel worker. It remains READY
+     * after waking the receiver, so retire it from the run queue before
+     * selecting the newly spawned child; otherwise FIFO scheduling would
+     * select the sender instead of the child's USER IRET frame.
+     */
+    if (thread_state(&cpl3_ipc_sender_thread) == PROS_THREAD_READY) {
+        if (thread_remove_queued(&cpl3_ipc_sender_thread) != 0 ||
+            thread_set_state(&cpl3_ipc_sender_thread, PROS_THREAD_BLOCKED) != 0) {
+            serial_write("ProsenjitOS: ERROR CPL3 IPC sender cleanup before child launch failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
     if (thread_terminate_process(cpl3_spawn_parent) != 0) {
         serial_write("ProsenjitOS: ERROR CPL3 parent test-thread retirement failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -737,7 +750,23 @@ void user_mode_test_complete(void) {
         thread_current() != &cpl3_spawn_child_thread ||
         process_current() != &cpl3_spawn_child ||
         thread_state(&cpl3_spawn_child_thread) != PROS_THREAD_RUNNING) {
-        serial_write("ProsenjitOS: ERROR scheduler did not select spawned CPL3 child\n");
+        serial_write("ProsenjitOS: ERROR scheduler did not select spawned CPL3 child next/current/expected/process/current_process/state/runnable/sender=");
+        serial_hex64((uint64_t)(uintptr_t)next_frame);
+        serial_write("/");
+        serial_hex64((uint64_t)(uintptr_t)thread_current());
+        serial_write("/");
+        serial_hex64((uint64_t)(uintptr_t)cpl3_spawn_child_thread.interrupt_frame);
+        serial_write("/");
+        serial_hex64((uint64_t)(uintptr_t)cpl3_spawn_child_thread.process);
+        serial_write("/");
+        serial_hex64((uint64_t)(uintptr_t)process_current());
+        serial_write("/");
+        serial_hex64(thread_state(&cpl3_spawn_child_thread));
+        serial_write("/");
+        serial_hex64(thread_runnable_count());
+        serial_write("/");
+        serial_hex64(thread_state(&cpl3_ipc_sender_thread));
+        serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: entering scheduler-created native child at CPL3\n");
