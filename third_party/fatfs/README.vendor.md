@@ -4,7 +4,7 @@
 - Version: R0.16 with upstream patch-1 and patch-2, plus the downstream security hardening present in the pinned Zephyr mirror.
 - Source repository: https://github.com/zephyrproject-rtos/fatfs
 - Pinned commit: 4f60a12c58c3de4246857ad87c40239ecd93349b
-- Commit date: 2026-08-27
+- Commit author date: 2026-08-27; committer date: 2026-08-28
 - Upstream README identifies the source release as R0.16 and documents its patch/security state.
 - Imported source files: `ff.c`, `include/ff.h`, `include/diskio.h`, and `option/ffunicode.c`.
 - Local configuration: `include/ffconf.h` (FAT32 + exFAT at the provider boundary, UTF-8 LFN API, 64-bit LBA, variable 512–4096-byte sectors, no formatting API).
