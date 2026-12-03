@@ -5,16 +5,34 @@
 - Pinned commit: 4f60a12c58c3de4246857ad87c40239ecd93349b
 - Upstream release: R0.16 (July 22, 2025)
 - Source baseline: R0.16 with upstream patch-1 and patch-2 applied by the Zephyr mirror.
-- Security review: the mirror documents the 2026 R0.16 issues CVE-2026-6682, CVE-2026-6683 and CVE-2026-6687 as fixed by upstream patch-2; it also documents the local zero-fill hardening for CVE-2026-6686 and the CVE-2026-6685 readability-only change. See https://elm-chan.org/fsw/ff/patches.html and the pinned mirror README.
+- Security review: the mirror documents the 2026 R0.16 issues CVE-2026-6682, CVE-2026-6683 and CVE-2026-6687 as fixed by upstream patch-2; it also documents the downstream zero-fill hardening for CVE-2026-6686 and the CVE-2026-6685 readability-only change. See https://elm-chan.org/fsw/ff/patches.html and the pinned mirror README.
 - FatFs source license: source redistribution must retain the copyright notice, license condition and disclaimer. The original notice is retained verbatim in each upstream source file.
 - exFAT note: FatFs documentation notes that Microsoft exFAT patent/licensing requirements may apply depending on product destination and distribution. Review before shipping binaries or products.
-- Local files: ff.c, include/ff.h, include/diskio.h, include/ffconf.h, option/ffunicode.c.
-- Local changes: `ffconf.h` and the kernel disk/provider adapters are ProsenjitOS-specific. `ff.c` includes a documented ProsenjitOS exFAT mount hardening patch: validate that the allocation bitmap `DataLength` covers at least one bit per cluster, does not exceed the cluster-heap byte capacity, is backed by a contiguous FAT chain with sufficient capacity, and marks the root-directory and bitmap-file clusters as allocated. exFAT sector-size and sectors-per-cluster shift fields are range-checked before shifting, preventing undefined behavior on malformed boot sectors. This closes malformed-short-bitmap and out-of-range chain cases that the pinned upstream mount path did not fully validate. The pinned Zephyr mirror's documented downstream deltas (including the CVE-2026-6686 zero-fill hardening and CVE-2026-6685 readability-only change) remain part of the selected source baseline; see UPSTREAM_README.md.
-- Configuration: `FF_FS_NOFSINFO=3` ignores untrusted FAT32 free/next-cluster hints; read/write enabled; exFAT and 64-bit LBA enabled; UTF-8 LFN enabled; 255 UTF-16 code-unit LFN capacity and 1020-byte UTF-8 FILINFO buffer; variable sector size 512-4096; one logical FatFs drive per storage partition slot; formatting disabled; no trim; no RTC dependency; non-reentrant FatFs calls must be serialized by the provider.
-- FAT16/FAT12 are not supported by the ProsenjitOS provider even though the upstream library contains their parsers. The provider must reject them after mount classification.
-- Upstream source file blob IDs:
-  - ff.c: 739077c068e298eb96e40b40de53b1710c988cc1
-  - include/ff.h: ef678fb7a685d6bf0da807f0edbdec8b45b47250
-  - include/diskio.h: c3cda9661e5f9f1b5d3080dd3cb4692896ee8549
-  - option/ffunicode.c: 54ad526710595e64716d0bc6d01e8461e1b3821d
-- Upstream README was reviewed and is retained as UPSTREAM_README.md.
+- Local files: `ff.c`, `include/ff.h`, `include/diskio.h`, `include/ffconf.h`, and `option/ffunicode.c`.
+
+## Source comparison against the pinned commit
+
+The following files were fetched from both ProsenjitOS `main` and the exact pinned Zephyr mirror commit and compared by Git blob SHA:
+
+| File | ProsenjitOS blob | Pinned upstream blob | Result |
+|---|---|---|---|
+| `include/ff.h` | `ef678fb7a685d6bf0da807f0edbdec8b45b47250` | `ef678fb7a685d6bf0da807f0edbdec8b45b47250` | Byte-identical |
+| `include/diskio.h` | `c3cda9661e5f9f1b5d3080dd3cb4692896ee8549` | `c3cda9661e5f9f1b5d3080dd3cb4692896` | Byte-identical |
+| `option/ffunicode.c` | `54ad526710595e64716d0bc6d01e8461e1b3821d` | `54ad526710595e64716d0bc6d01e8461e1b3821d` | Byte-identical |
+| `ff.c` | `11f923df56e81c022e164229c147136a4e6e8de7` | `739077c068e298eb96e40b40de53b1710c988cc1` | Intentional downstream delta |
+
+Do not attribute the CVE-2026-6686 `f_lseek()` zero-fill implementation to a ProsenjitOS-only patch: that implementation is already present in the pinned Zephyr mirror source. The ProsenjitOS-specific `ff.c` delta adds exFAT mount validation for allocation-bitmap length/capacity, contiguous bitmap-chain capacity, allocation bits for the root/bitmap clusters, and safe validation of exFAT sector/cluster shift fields. Review the complete `ff.c` diff before changing the pin.
+
+## ProsenjitOS integration contract
+
+- Configuration: `include/ffconf.h` is ProsenjitOS-specific: FAT32 + exFAT, 64-bit LBA, UTF-8 LFN, 255 UTF-16 code-unit LFN capacity, 1020-byte UTF-8 `FILINFO` buffer, variable 512–4096-byte sectors, formatting disabled, no trim, no RTC dependency, and `FF_FS_NOFSINFO=3`.
+- `FF_FS_REENTRANT=0`: non-reentrant FatFs calls must be serialized by the provider-wide `fatfs_enter()` gate.
+- One logical FatFs drive is bound per storage partition slot. Disk I/O must remain inside the mounted partition view with checked bounds.
+- The provider accepts FAT32 and exFAT only; FAT12/FAT16 are rejected after FatFs classification.
+- The pinned library is integrated by `kernel/fatfs_disk.c` and `kernel/fatfs_provider.c`; it is not a custom filesystem implementation.
+
+## Validation status
+
+`pros_fatfs_provider_selftest()` is part of kernel initialization and includes probe, synthetic exFAT mount/I/O, FAT32 mount/I/O, corrupt-chain, and corrupt-directory-entry tests. The current audit found the required self-test marker in both ISO and native-BIOS QEMU logs for main commit `7bb921612a22a831d659875987a459d54be884aa`; the associated build/boot-test and security-architecture workflows completed successfully.
+
+QEMU virtual USB mass-storage persistence was exercised for two partitions. Physical removable-media hardware validation remains outstanding.
