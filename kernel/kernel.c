@@ -3580,6 +3580,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     static struct pros_thread partial_stack_failed_spawn_thread;
     uint64_t partial_stack_spawn_free_before = physical_memory_free_pages();
     uint64_t partial_stack_spawn_heap_before = heap_used_bytes();
+    uint32_t partial_stack_slots_before = thread_test_stack_slots_in_use();
     thread_stack_test_fail_after(1u);
     int partial_stack_failed_spawn_rc = process_spawn(
         &init_process, &partial_stack_failed_spawn_probe,
@@ -3591,6 +3592,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     thread_stack_test_fail_clear();
     if (partial_stack_failed_spawn_rc == 0 ||
         !partial_stack_spawn_failure_observed ||
+        thread_test_stack_slots_in_use() != partial_stack_slots_before ||
+        thread_test_registry_contains_tid(0xD026u) ||
         process_lookup(0xD026u) != 0 ||
         partial_stack_failed_spawn_probe.address_space.root != 0 ||
         partial_stack_failed_spawn_probe.address_space.owned_pages != 0 ||
