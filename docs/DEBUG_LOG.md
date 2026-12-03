@@ -2403,7 +2403,7 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Latest test-source head before this documentation update: `fee2cf8723b416243131f9bdcd3d3acee9ab8090`. PR #740 remains Draft/Open/Unmerged and stacked on the executable-trust dependency chain. This completes the specifically requested failure matrix, not the broader VFS executable-loading roadmap: authenticated trusted-provider successful spawn, ProsenjitFS provider callbacks, extended boundary/multi-chunk tests, and public spawn/wait ABI remain out of scope.
 
 
-## 2026-12-03 — Successful trusted VFS path-spawn lifecycle regression (PR #741)
+## 2026-12-03 — Successful trusted VFS path-spawn lifecycle regression (PR #743)
 
 - Added a test-only registered in-kernel VFS provider with the explicit executable-trust-authority capability. Its file metadata callback reports local trust only while the file's stable snapshot lock is held; the provider is never used to mount production media and is unregistered after the test.
 - Built a bounded, valid x86-64 ELF fixture in memory and routed it through the real `process_spawn_path_owned()` path: read permission, execute permission, snapshot acquisition, authoritative size, exact read, ELF validation, provider trust admission, close, and transactional process publication.
@@ -2412,4 +2412,4 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - The test provider is a narrowly scoped self-test fixture. No current production filesystem provider is granted `PROS_VFS_PROVIDER_EXEC_TRUST_AUTHORITY`; FatFs and ProsenjitFS remain fail-closed until authenticated local trust policy is implemented.
 - Scope distinction: this validates VFS-backed admission and process publication/exit/reap. It does not claim that the VFS-loaded fixture itself ran under CPL3; the existing scheduler-driven CPL3 test still exercises the kernel-owned image-buffer spawn path. Public PROCESS_SPAWN/PROCESS_WAIT ABI, trusted-key provisioning, and verified boot remain future work.
 - Exact-head Build/Boot and Security Architecture workflows are required before this PR can be marked validated.
-- PR #741 is Draft/Open/Unmerged and stacked on PR #740. No merge performed.
+- PR #743 is Draft/Open/Unmerged and stacked on PR #740. No merge performed.
