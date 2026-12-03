@@ -3213,6 +3213,8 @@ static int vfs_spawn_path_failure_selftest(
     uint32_t thread_slots_before;
     uint32_t mount_refs_before;
     uint32_t reads_before;
+    struct pros_vfs_mount inactive_mount = {0};
+    struct pros_vfs_mount *saved_parent_mount;
     uint64_t pid = UINT64_MAX;
     uint64_t token = UINT64_MAX;
     int rc = 0;
@@ -3251,6 +3253,24 @@ static int vfs_spawn_path_failure_selftest(
     owned_before = process_owned_slots_in_use();
     thread_slots_before = thread_test_stack_slots_in_use();
     mount_refs_before = mount->lifetime_refs;
+
+    /* A stale/inactive root mount must fail before staging or provider I/O. */
+    saved_parent_mount = parent->root_mount;
+    parent->root_mount = &inactive_mount;
+    pid = UINT64_MAX;
+    token = UINT64_MAX;
+    {
+        int inactive_rc = process_spawn_path_owned(
+            parent, "/hello.txt", 0, 0u, 0, 0u, &pid, &token);
+        parent->root_mount = saved_parent_mount;
+        if (inactive_rc != PROS_VFS_EPERM || pid != 0u || token != 0u ||
+            !vfs_spawn_test_failure_is_unpublished(
+                mount, pid, owned_before, thread_slots_before, mount_refs_before)) {
+            rc = -27;
+            goto out;
+        }
+    }
+
     file_vnode->file_ops = &vfs_spawn_test_file_ops;
     file_node->mode = 0640u; /* group-readable, deliberately not executable */
     pid = UINT64_MAX;
@@ -3371,6 +3391,31 @@ static int vfs_spawn_path_failure_selftest(
             mount, pid, owned_before, thread_slots_before, mount_refs_before)) {
         rc = -26;
         goto out;
+    }
+
+    /*
+     * Exact staging-cap boundary: 8 MiB must pass the size guard and reach
+     * the staging allocation. Inject failure at that allocation so the test
+     * proves boundary admission without requiring an 8 MiB heap reservation.
+     */
+    file_node->size = (uint32_t)PROS_PROCESS_EXEC_IMAGE_MAX;
+    reads_before = vfs_spawn_test_read_calls;
+    heap_test_fail_after(0u);
+    {
+        int boundary_rc = process_spawn_path_owned(
+            parent, "/hello.txt", 0, 0u, 0, 0u, &pid, &token);
+        int allocation_triggered = heap_test_fail_was_triggered();
+        heap_test_fail_clear();
+        if (boundary_rc != PROS_VFS_ENOSPC || !allocation_triggered ||
+            pid != 0u || token != 0u ||
+            vfs_spawn_test_read_calls != reads_before ||
+            vfs_spawn_test_snapshot_active ||
+            !vfs_spawn_test_failure_is_unpublished(
+                mount, pid, owned_before, thread_slots_before, mount_refs_before)) {
+            file_node->size = original_size;
+            rc = -28;
+            goto out;
+        }
     }
     file_node->size = original_size;
 
