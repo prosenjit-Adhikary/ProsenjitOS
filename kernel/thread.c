@@ -4,11 +4,13 @@
 #include "heap.h"
 #include "memory.h"
 #include "paging.h"
+#include "serial.h"
 
 static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
 static struct pros_thread *current_thread;
 static struct pros_thread *thread_registry;
+static uint32_t cpl3_worker_schedule_diag_count;
 
 /* Preserve the caller's IF state across single-CPU scheduler transactions. */
 static uint64_t thread_irq_save(void) {
@@ -919,6 +921,21 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     struct pros_thread *next;
     do {
         next = thread_dequeue();
+        if (prev && prev->tid == 0xD102u &&
+            cpl3_worker_schedule_diag_count < 4u) {
+            ++cpl3_worker_schedule_diag_count;
+            serial_write("ProsenjitOS: worker timer dequeue next tid/state/owner/frame-kind/process=");
+            serial_hex64(next ? next->tid : 0u);
+            serial_write("/");
+            serial_hex64(next ? next->state : 0u);
+            serial_write("/");
+            serial_hex64(next ? next->owner_kind : 0u);
+            serial_write("/");
+            serial_hex64(next ? next->interrupt_frame_kind : 0u);
+            serial_write("/");
+            serial_hex64((uint64_t)(uintptr_t)(next ? next->process : 0));
+            serial_write("\\n");
+        }
         if (!next) {
             /*
              * There is not yet a dedicated idle thread. Returning the saved
