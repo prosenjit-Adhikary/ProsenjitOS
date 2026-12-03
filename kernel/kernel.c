@@ -1385,6 +1385,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: kernel-owned process slot rollback self-test passed\\n");
+    if (process_spawn_path_contract_selftest() != 0) {
+        serial_write("ProsenjitOS: ERROR VFS executable path-spawn contract self-test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: VFS executable path-spawn argument/slot contract self-test passed\\n");
 
     /*
      * Exhaust the bounded kernel-stack arena deliberately. The 65th thread
