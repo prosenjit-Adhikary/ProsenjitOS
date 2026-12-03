@@ -1,5 +1,7 @@
 # ProsenjitOS Roadmap
 
+> **Phase numbering authority:** The only active implementation sequence is **Phase 0–10 in [COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md](COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md)**. This file's older numbered boot, memory, kernel, security, I/O, storage, user-mode, desktop, compatibility, AI and hardening checklists are retained as subsystem inventories and historical progress notes—not as a second phase sequence. Do not use their old "Phase 1", "Phase 2", etc. labels to decide what to implement next. When a checklist conflicts with the master sequence or current source, the master specification and the subsystem's canonical status document take precedence. In particular, the old "CPU and memory isolation" heading is not the current Phase 2; current Phase 2 is native object lifecycle and guest HANDLE/FD adapters.
+
 ## Filesystem scope gate — 2026-10-25
 
 The owner-confirmed release architecture is native ProsenjitFS as the only filesystem implementation in the kernel core. FAT32, exFAT, EXT/EXT4, NTFS, and future formats are separate providers behind the common VFS interface. **ProsenjitOS 1.0 requires FAT32 and exFAT support**, including end-to-end USB removable-media paths: USB mass storage, block-device registration, partition discovery, filesystem provider mount, VFS file I/O, safe unmount, and media-removal tests. **EXT/EXT4 and NTFS are deferred to later releases**, not 1.0 blockers. None of these compatibility formats is part of native ProsenjitFS.
@@ -44,7 +46,7 @@ The repository contains build/boot and security-architecture GitHub Actions work
 
 Version 2 targets a single ProsenjitOS desktop for native applications and supported Windows applications, without requiring a complete Windows OS installation, a Windows VM as the normal app path, or Wine as a runtime dependency. Windows binaries still require an independently implemented or properly licensed Windows ABI/API runtime; this is a substantial compatibility-engineering effort, not something that can be omitted.
 
-The cross-platform compatibility master plan, **sole authoritative dependency order**, phase exit gates, shared HANDLE/FD and VFS/IPC boundaries, driver isolation rules, and AI/human handoff instructions are documented in [docs/COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md](COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md). The detailed Windows runtime is subordinate in [docs/V2-UNIFIED-APPLICATION-RUNTIME.md](V2-UNIFIED-APPLICATION-RUNTIME.md); it maps its work to the master phases and must not create a competing sequence.
+The cross-platform compatibility master plan, **sole authoritative Phase 0–10 dependency order**, phase exit gates, shared HANDLE/FD and VFS/IPC boundaries, driver isolation rules, and AI/human handoff instructions are documented in [docs/COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md](COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md). The detailed Windows runtime is subordinate in [docs/V2-UNIFIED-APPLICATION-RUNTIME.md](V2-UNIFIED-APPLICATION-RUNTIME.md); it maps its work to the master phases and must not create a competing sequence.
 
 - [ ] Stabilize and verify kernel/process/syscall/VFS/security/userspace prerequisites.
 - [ ] Implement a bounded PE32/PE32+ parser and loader with malformed-input tests.
@@ -57,14 +59,14 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
 
 **Sequencing rule:** follow the exact Phase 0–10 order and exit gates in the compatibility master specification. The checkboxes above summarize Version 2 outcomes; they are not an independent implementation order. Version 2 remains a target, not a claim that Windows applications currently run.
 
-## Phase 0 — Repository bootstrap
+## Historical subsystem inventory — Repository bootstrap
 - [x] Repository created
 - [x] Initial README
 - [x] License and ignore rules
 - [x] Architecture/security requirements documented
 - [x] First bootable image
 
-## Phase 1 — 64-bit boot and kernel foundation
+## Historical subsystem inventory — 64-bit boot and kernel foundation
 - [x] BIOS boot path foundation
 - [ ] Native ProsenjitOS bootloader
   - [ ] Stable ProsenjitOS Boot Protocol
@@ -81,7 +83,7 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
 - [x] Linker script and reproducible build
 - [x] Early boot security checks
 
-## Phase 2 — CPU and memory isolation
+## Historical subsystem inventory — CPU and memory isolation
 - [x] GDT/IDT
 - [x] Interrupt and exception handlers
 - [x] Timer (PIT channel 0, IRQ0 tick source)
@@ -92,7 +94,7 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
 - [~] Process/thread/syscall runtime verification (process lifecycle/reap, address-space switching, scheduler/run-queue, process-thread teardown, IPC block/wake, synthetic interrupt-frame save/restore, syscall ABI/allowlist/unknown-call checks; real CPL3 context-frame lifetime and full privilege-return switching remain unverified)
 - [x] NX/W^X memory policy where supported
 
-## Phase 3 — Kernel architecture
+## Historical subsystem inventory — Kernel architecture
 - [x] Kernel object model
 - [x] Protected handles
 - [x] Process manager
@@ -131,7 +133,7 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
   - [ ] Per-CPU usercopy fault state for SMP
   - [ ] SMP-safe scheduler/run-queue locking
 
-## Phase 4 — Security foundation
+## Historical subsystem inventory — Security foundation
 - [x] Per-process security identity
 - [x] Capability/permission model
   - [x] Kernel capability-handle foundation
@@ -161,7 +163,7 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
 - [ ] Filesystem-backed file admission/security broker
 - [ ] External reputation provider adapters
 
-## Phase 5 — I/O and drivers
+## Historical subsystem inventory — I/O and drivers
 - [x] Driver model
   - [x] Stable device/driver registry, hardware-ID matching, lifecycle bind/unbind, native/compatibility origin metadata, and boot self-test
   - [x] Legacy ATA PIO block-device provider (polling, LBA28/LBA48, write and flush)
@@ -198,7 +200,7 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
 - [x] Display abstraction (kernel framebuffer/backend contract, validation, present path, lifecycle boundary)
 - [ ] Network device abstraction
 
-## Phase 6 — Storage and networking
+## Historical subsystem inventory — Storage and networking
 - [ ] VFS
   - [x] VFS mount object foundation
   - [x] Native ProsenjitFS filesystem type contract
@@ -226,7 +228,7 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
 - [ ] UDP/TCP
 - [ ] Network sandbox policy
 
-## Phase 7 — User mode and CUI
+## Historical subsystem inventory — User mode and CUI
 - [x] User address spaces
 - [x] ELF64 loader (ET_EXEC validation, PT_LOAD mapping, NX/W^X enforcement, argv/env stack construction, rollback; dynamic relocation deferred)\n- [x] ELF64 loader runtime verification (boot-time real address-space mapping/permission checks, loaded-code byte check, argv/env stack/argc validation, then CPL3 entry; dynamic relocation deferred)
 - [ ] Process startup
@@ -235,7 +237,7 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
 - [ ] Basic utilities
 - [ ] Package manager
 
-## Phase 8 — GUI
+## Historical subsystem inventory — GUI
 
 - [~] Initial userspace DML registry/preflight source (versioned size-tagged manifests, relative-path validation, required-feature checks, bounded registry, dependency/cycle checks, default selection); host unit tests added but not yet run.
 
@@ -259,7 +261,7 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
 - [ ] Settings/security center
 - [ ] Permission prompts
 
-## Phase 9 — Application compatibility
+## Historical subsystem inventory — Application compatibility
 - [ ] Native ProsenjitOS SDK
 - [ ] POSIX-compatible user API
 - [ ] Linux ELF compatibility environment
@@ -272,7 +274,7 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
 - [ ] Compatibility sandbox profiles
 - [ ] Application permissions UI
 
-## Phase 10 — AI API
+## Historical subsystem inventory — AI API
 - [ ] OS AI service
 - [ ] Stable AI API for applications
 - [ ] Permission broker for AI requests
@@ -282,7 +284,7 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
 - [ ] Credential isolation
 - [ ] AI data/privacy policy
 
-## Phase 11 — Hardening
+## Historical subsystem inventory — Hardening
 - [ ] Production/release build separation from debug artifacts
 - [ ] Release symbol/debug-metadata minimization
 - [ ] Compiler/linker and memory-safety hardening
