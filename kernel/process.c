@@ -235,6 +235,10 @@ int process_spawn(struct pros_process *parent,
         process_irq_restore(irq_flags);
         return -22;
     }
+    if (parent && !(parent->capability_policy & PROSENJIT_CAP_EXECUTE)) {
+        process_irq_restore(irq_flags);
+        return -23;
+    }
 
     if (process_init(child, pid, security_level) != 0) {
         process_irq_restore(irq_flags);
