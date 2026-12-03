@@ -1038,6 +1038,8 @@ static struct fatfs_volume *fatfs_volume_allocate(void)
             fatfs_volumes[i].device = 0;
             fatfs_volumes[i].open_files = 0;
             fatfs_volumes[i].read_only = 0u;
+            fatfs_volumes[i].snapshot_readers = 0u;
+            fatfs_volumes[i].write_open_count = 0u;
             return &fatfs_volumes[i];
         }
     }
