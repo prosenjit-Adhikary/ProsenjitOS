@@ -2328,3 +2328,13 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Build/Boot workflow now requires the malformed-input, stack-boundary, and wait/reap fault-injection markers in both ISO and native BIOS QEMU logs.
 - An intermediate exact-head build caught a process.c helper replacement error; the original lifecycle helper block was restored and the intended edits were reapplied against the function definition. That failed run is not a pass. Exact-head Build/Boot and Security Architecture validation must pass after the repair and latest test additions.
 - CPL3 timer preemption and SMP remain disabled/unproven. This patch does not claim Phase 1 completion.
+
+
+## 2026-12-03 — CPL3 timer preemption and resume test
+
+- Exact-head audit of `kernel/idt.asm` found an explicit CPL3 timer-preemption gate: after each PIT IRQ's scheduling tick, the handler skipped `thread_schedule_interrupt()` whenever the interrupted CS had RPL3. The interrupt-frame scheduler already had USER-frame capture/validation and TSS/CR3 switch logic, but this gate meant CPL3 timer preemption was not actually proven.
+- Removed that gate. Timer IRQ scheduling now derives the frame kind from the saved CS and submits either CPL0 or CPL3 frames to the same validated scheduler.
+- Extended the spawned CPL3 test entry with a bounded ring-3 spin interval and exported its exact start/end symbols.
+- Changed the kernel reaper worker to poll the nonblocking `process_wait()` result. While the child is still running, it accepts preemption evidence only when the child is READY, owns its stable USER frame, and the saved RIP lies inside the deliberate CPL3 spin interval. It continues waiting until the child exits and the normal wait/reap checks pass.
+- Added mandatory serial-marker checks to both ISO QEMU and native BIOS QEMU jobs.
+- Exact-head Build/Boot and Security Architecture runs are still required. Do not mark CPL3 timer preemption verified until both boot modes emit the new marker. SMP remains unimplemented: run queues, thread registry, process registry, timer state, stack-slot allocator and lifecycle transactions still rely on UP/local-IRQ serialization and need explicit per-CPU state/locking and cross-CPU TLB/lifecycle protocols.
