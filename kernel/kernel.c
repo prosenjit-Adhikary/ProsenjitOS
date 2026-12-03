@@ -2994,6 +2994,205 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
 
     /*
+     * Exercise the general native spawn prepare/publish transaction using
+     * the already validated boot ELF image. The process must become visible
+     * only with a complete user thread and stable CPL3 IRET frame.
+     */
+    static struct pros_process native_spawn_probe;
+    static struct pros_thread native_spawn_thread;
+    if (process_spawn(&init_process, &native_spawn_probe,
+                     &native_spawn_thread, 0xD001u, 0xD001u,
+                     PROS_SECURITY_LIMITED, boot_user_elf,
+                     boot_elf_offset + user_text_size,
+                     elf_argv, 2u, elf_envp, 1u) != 0 ||
+        process_lookup(0xD001u) != &native_spawn_probe ||
+        process_state(&native_spawn_probe) != PROS_PROCESS_READY ||
+        native_spawn_thread.state != PROS_THREAD_READY ||
+        native_spawn_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
+        native_spawn_thread.interrupt_frame !=
+            &native_spawn_thread.user_interrupt_frame_storage ||
+        native_spawn_thread.interrupt_frame->rip != PROSENJIT_USER_CODE_VA ||
+        native_spawn_thread.interrupt_frame->cs != 0x1Bu ||
+        native_spawn_thread.interrupt_frame->user_ss != 0x23u ||
+        native_spawn_thread.interrupt_frame->rflags != 0x202u) {
+        serial_write("ProsenjitOS: ERROR transactional native spawn prepare/publish test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    /* A limited parent cannot create a privileged child; policy is narrowed. */
+    static struct pros_process limited_spawn_parent;
+    static struct pros_process limited_spawn_child;
+    static struct pros_thread limited_spawn_thread;
+    if (process_create(&init_process, &limited_spawn_parent, 0xD010u,
+                       PROS_SECURITY_LIMITED) != 0) {
+        serial_write("ProsenjitOS: ERROR limited spawn parent setup failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    limited_spawn_parent.capability_policy = PROSENJIT_CAP_READ;
+    limited_spawn_parent.syscall_policy =
+        PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_GET_VERSION);
+    if (process_spawn(&limited_spawn_parent, &limited_spawn_child,
+                     &limited_spawn_thread, 0xD011u, 0xD011u,
+                     PROS_SECURITY_SUPER, boot_user_elf,
+                     boot_elf_offset + user_text_size,
+                     elf_argv, 2u, elf_envp, 1u) == 0 ||
+        limited_spawn_child.object.refcount != 0u ||
+        limited_spawn_child.address_space.root != 0u) {
+        serial_write("ProsenjitOS: ERROR limited parent privilege escalation was accepted\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (process_spawn(&limited_spawn_parent, &limited_spawn_child,
+                      &limited_spawn_thread, 0xD011u, 0xD011u,
+                      PROS_SECURITY_LIMITED, boot_user_elf,
+                      boot_elf_offset + user_text_size,
+                      elf_argv, 2u, elf_envp, 1u) != 0 ||
+        (limited_spawn_child.capability_policy &
+         ~limited_spawn_parent.capability_policy) != 0u ||
+        (limited_spawn_child.syscall_policy &
+         ~limited_spawn_parent.syscall_policy) != 0u ||
+        limited_spawn_child.handles.entries[1].object != 0) {
+        serial_write("ProsenjitOS: ERROR native spawn least-privilege inheritance failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (process_exit(&limited_spawn_child, 0) != 0 ||
+        process_wait(&limited_spawn_parent, 0xD011u, &waited_exit) != 0 ||
+        waited_exit != 0 ||
+        process_exit(&limited_spawn_parent, 0) != 0 ||
+        process_wait(&init_process, 0xD010u, &waited_exit) != 0 ||
+        waited_exit != 0) {
+        serial_write("ProsenjitOS: ERROR native spawn least-privilege reap failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: native spawn privilege and policy inheritance regression passed\\n");
+
+    /* A live TID collision must roll back the second unpublished process. */
+    static struct pros_process duplicate_tid_probe;
+    static struct pros_thread duplicate_tid_thread;
+    if (process_spawn(&init_process, &duplicate_tid_probe,
+                      &duplicate_tid_thread, 0xD004u, 0xD001u,
+                      PROS_SECURITY_LIMITED, boot_user_elf,
+                      boot_elf_offset + user_text_size,
+                      elf_argv, 2u, elf_envp, 1u) == 0 ||
+        process_lookup(0xD004u) != 0 ||
+        duplicate_tid_probe.address_space.root != 0 ||
+        duplicate_tid_probe.object.refcount != 0u ||
+        native_spawn_thread.state != PROS_THREAD_READY ||
+        native_spawn_thread.process != &native_spawn_probe) {
+        serial_write("ProsenjitOS: ERROR duplicate-TID native spawn rollback test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: duplicate-TID native spawn rollback test passed\n");
+
+    /* A registered foreign thread object must not prevent child rollback. */
+    static struct pros_process reused_thread_probe;
+    if (process_spawn(&init_process, &reused_thread_probe,
+                      &native_spawn_thread, 0xD006u, 0xD006u,
+                      PROS_SECURITY_LIMITED, boot_user_elf,
+                      boot_elf_offset + user_text_size,
+                      elf_argv, 2u, elf_envp, 1u) == 0 ||
+        process_lookup(0xD006u) != 0 ||
+        reused_thread_probe.address_space.root != 0 ||
+        reused_thread_probe.object.refcount != 0u ||
+        native_spawn_thread.process != &native_spawn_probe ||
+        native_spawn_thread.state != PROS_THREAD_READY ||
+        native_spawn_thread.interrupt_frame !=
+            &native_spawn_thread.user_interrupt_frame_storage) {
+        serial_write("ProsenjitOS: ERROR reused-thread rollback isolation test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: reused-thread rollback isolation test passed\\n");
+
+    if (process_exit(&native_spawn_probe, 0) != 0 ||
+        process_wait(&init_process, 0xD001u, &waited_exit) != 0 ||
+        waited_exit != 0 || process_lookup(0xD001u) != 0 ||
+        native_spawn_thread.process != 0 ||
+        native_spawn_thread.interrupt_frame != 0) {
+        serial_write("ProsenjitOS: ERROR native spawn exit/wait/reap test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: transactional native ELF prepare/publish + CPL3 frame test passed\n");
+
+    /* Invalid ELF admission must leave no PID, address-space root or object ref. */
+    static struct pros_process failed_spawn_probe;
+    static struct pros_thread failed_spawn_thread;
+    static const uint8_t invalid_spawn_image[4] = { 0u, 1u, 2u, 3u };
+    if (process_spawn(&init_process, &failed_spawn_probe,
+                      &failed_spawn_thread, 0xD002u, 0xD002u,
+                      PROS_SECURITY_LIMITED, invalid_spawn_image,
+                      sizeof(invalid_spawn_image), elf_argv, 2u,
+                      elf_envp, 1u) == 0 ||
+        process_lookup(0xD002u) != 0 ||
+        failed_spawn_probe.address_space.root != 0 ||
+        failed_spawn_probe.object.refcount != 0u) {
+        serial_write("ProsenjitOS: ERROR native spawn failed-load rollback test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: native spawn failed-load rollback test passed\n");
+
+    /*
+     * Rollback must discover registered child threads from the registry even
+     * when the caller no longer has (or supplies) the original thread pointer.
+     */
+    static struct pros_process null_thread_abort_probe;
+    static struct pros_thread null_thread_abort_thread;
+    struct pros_elf_load_result null_thread_abort_loaded;
+    if (process_init(&null_thread_abort_probe, 0xD005u,
+                     PROS_SECURITY_LIMITED) != 0 ||
+        pros_elf_load_with_args(&null_thread_abort_probe, boot_user_elf,
+                                boot_elf_offset + user_text_size,
+                                elf_argv, 2u, elf_envp, 1u,
+                                &null_thread_abort_loaded) != PROS_ELF_OK) {
+        serial_write("ProsenjitOS: ERROR registry-driven NULL-thread rollback setup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    null_thread_abort_probe.user_entry = null_thread_abort_loaded.entry;
+    null_thread_abort_probe.user_stack_top = null_thread_abort_loaded.stack_top;
+    if (thread_init(&null_thread_abort_thread, &null_thread_abort_probe,
+                    0xD005u, null_thread_abort_loaded.entry) != 0 ||
+        thread_build_initial_user_frame(&null_thread_abort_thread,
+                                        null_thread_abort_loaded.entry,
+                                        null_thread_abort_loaded.stack_top,
+                                        0u) != 0 ||
+        process_spawn_abort(&null_thread_abort_probe, 0) != 0 ||
+        null_thread_abort_probe.address_space.root != 0 ||
+        null_thread_abort_probe.object.refcount != 0u ||
+        null_thread_abort_thread.process != 0 ||
+        null_thread_abort_thread.interrupt_frame != 0) {
+        serial_write("ProsenjitOS: ERROR registry-driven NULL-thread rollback test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: registry-driven NULL-thread rollback test passed\\n");
+
+    /* The CPL3 constructor must reject an out-of-range initial user RSP. */
+    static struct pros_process failed_frame_probe;
+    static struct pros_thread failed_frame_thread;
+    struct pros_elf_load_result failed_frame_loaded;
+    if (process_init(&failed_frame_probe, 0xD003u,
+                     PROS_SECURITY_LIMITED) != 0 ||
+        pros_elf_load_with_args(&failed_frame_probe, boot_user_elf,
+                                boot_elf_offset + user_text_size,
+                                elf_argv, 2u, elf_envp, 1u,
+                                &failed_frame_loaded) != PROS_ELF_OK) {
+        serial_write("ProsenjitOS: ERROR invalid CPL3 frame setup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    failed_frame_probe.user_entry = failed_frame_loaded.entry;
+    failed_frame_probe.user_stack_top = failed_frame_loaded.stack_top;
+    if (thread_init(&failed_frame_thread, &failed_frame_probe,
+                    0xD003u, failed_frame_loaded.entry) != 0 ||
+        thread_build_initial_user_frame(&failed_frame_thread,
+                                        failed_frame_loaded.entry,
+                                        failed_frame_loaded.stack_top + 16u,
+                                        0u) == 0 ||
+        process_spawn_abort(&failed_frame_probe,
+                            &failed_frame_thread) != 0 ||
+        failed_frame_probe.address_space.root != 0 ||
+        failed_frame_probe.object.refcount != 0u) {
+        serial_write("ProsenjitOS: ERROR invalid CPL3 initial-frame rejection test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: invalid CPL3 initial-frame rejection test passed\n");
+
+    /*
      * Remove the synthetic scheduler-test worker before entering real CPL3.
      * Its READY frame intentionally points at a test sentinel, not code.
      */
