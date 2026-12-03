@@ -2,7 +2,7 @@ BITS 32
 
 section .text
 global _start
-global enter_user_mode
+global enter_user_mode_frame
 global user_mode_exit_trampoline
 global cpu_load_tss
 global stack_top
@@ -125,25 +125,29 @@ long_mode_entry:
     hlt
     jmp .halt
 
-enter_user_mode:
-    ; RDI=entry, RSI=stack_top, RDX=initial capability handle.
-    ; Load CPL3-compatible data segments before IRET so the first user
-    ; memory access does not inherit the CPL0 data-segment cache.
-    mov ax, gdt64.user_data + 3
-    mov ds, ax
-    mov es, ax
-    mov rax, rdi
-    mov r8, rdx
-    mov rdx, rsi
-    push qword 0x23
-    push rdx
-    pushfq
-    ; User-mode timer preemption is not yet scheduler-safe. Keep IF clear
-    ; until user interrupt-frame/address-space switching is implemented.
-    and qword [rsp], ~0x200
-    push qword 0x1B
-    push rax
-    mov rdi, r8
+; Enter CPL3 using the complete, validated 20-qword frame built by C.
+; RDI points at rax..r15, RIP, CS, RFLAGS, user RSP and user SS.
+enter_user_mode_frame:
+    cli
+    mov cx, gdt64.user_data + 3
+    mov ds, cx
+    mov es, cx
+    mov rsp, rdi
+    pop rax
+    pop rbx
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    pop rbp
+    pop r8
+    pop r9
+    pop r10
+    pop r11
+    pop r12
+    pop r13
+    pop r14
+    pop r15
     iretq
 
 user_mode_exit_trampoline:

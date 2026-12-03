@@ -482,7 +482,7 @@ static struct idt_gate idt[IDT_ENTRIES];
 extern void idt_load(const struct idt_pointer *ptr);
 extern void isr128(void);
 extern void isr32(void);
-extern void enter_user_mode(uint64_t entry, uint64_t stack_top, uint64_t initial_handle);
+extern void enter_user_mode_frame(struct pros_interrupt_frame *frame);
 extern void cpu_load_tss(void);
 extern int cpu_set_kernel_stack(uint64_t stack_top);
 extern uint64_t cpu_get_kernel_stack(void);
@@ -1572,7 +1572,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     scheduler_init_frame.rip = 0x0000800000000000ULL;
     if (thread_wake(&init_thread) == 0 ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED) {
-        serial_write("ProsenjitOS: ERROR non-canonical user RIP wakeup was accepted\\n");
+        serial_write("ProsenjitOS: ERROR non-canonical user RIP wakeup was accepted\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     scheduler_init_frame.rip = 0x1000;
@@ -1583,8 +1583,16 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     scheduler_init_frame.rflags = 0x202;
-    /* Restore the post-INT instruction pointer after the malformed-frame probes. */
+    /*
+     * The negative-RIP probe above intentionally mutates this frame. Restore
+     * the complete syscall-entry frame before the early-wakeup test:
+     * thread_wake() must rewind 0x1002 to 0x1000 exactly once.
+     */
+    scheduler_init_frame.rax = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
     scheduler_init_frame.rip = 0x1002;
+    scheduler_init_frame.cs = 0x1B;
+    scheduler_init_frame.user_rsp = PROSENJIT_USER_STACK_TOP;
+    scheduler_init_frame.user_ss = 0x23;
 
     /*
      * Model a sender winning after waiter registration but before the
@@ -1624,7 +1632,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         init_thread.interrupt_frame->user_ss != 0x23 ||
         ipc_wait_test.waiter_count != 1u ||
         ipc_channel_count(&ipc_wait_test) != 1) {
-        serial_write("ProsenjitOS: ERROR IPC early-wakeup frame publication failed\\n");
+        serial_write("ProsenjitOS: ERROR IPC early-wakeup frame publication failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     /*
@@ -3053,5 +3061,63 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     serial_write("ProsenjitOS: CPL3 blocked IPC runtime sender armed\n");
     serial_write("ProsenjitOS: entering CPL3 user-mode syscall test\n");
-    enter_user_mode(elf_result.entry, elf_result.stack_top, user_test_handle);
+    /*
+     * Exercise failure atomicity before committing the valid initial frame.
+     * A non-canonical RIP and a misaligned user RSP must be rejected without
+     * changing the thread's saved frame bytes or publication metadata.
+     */
+    struct pros_interrupt_frame frame_before =
+        init_thread.user_interrupt_frame_storage;
+    struct pros_interrupt_frame *frame_pointer_before =
+        init_thread.interrupt_frame;
+    uint32_t frame_kind_before = init_thread.interrupt_frame_kind;
+    uint32_t thread_state_before = thread_state(&init_thread);
+    uint32_t process_state_before = process_state(&init_process);
+    int frame_unchanged = 1;
+    if (thread_build_initial_user_frame(
+            &init_thread, 0x0000800000000000ULL,
+            elf_result.stack_top, user_test_handle) == 0 ||
+        thread_build_initial_user_frame(
+            &init_thread, elf_result.entry + 1u,
+            elf_result.stack_top, user_test_handle) == 0 ||
+        thread_build_initial_user_frame(
+            &init_thread, elf_result.entry,
+            elf_result.stack_top + 1u, user_test_handle) == 0 ||
+        init_thread.interrupt_frame != frame_pointer_before ||
+        init_thread.interrupt_frame_kind != frame_kind_before ||
+        thread_state(&init_thread) != thread_state_before ||
+        process_state(&init_process) != process_state_before)
+        frame_unchanged = 0;
+    for (uint32_t i = 0; i < sizeof(frame_before) / sizeof(uint64_t); ++i) {
+        if (((uint64_t *)&frame_before)[i] !=
+            ((uint64_t *)&init_thread.user_interrupt_frame_storage)[i])
+            frame_unchanged = 0;
+    }
+    if (!frame_unchanged ||
+        thread_build_initial_user_frame(&init_thread, elf_result.entry,
+                                        elf_result.stack_top,
+                                        user_test_handle) != 0 ||
+        init_thread.interrupt_frame !=
+            &init_thread.user_interrupt_frame_storage ||
+        init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
+        init_thread.user_interrupt_frame_storage.rdi != user_test_handle ||
+        init_thread.user_interrupt_frame_storage.rip != elf_result.entry ||
+        init_thread.user_interrupt_frame_storage.cs != 0x1Bu ||
+        init_thread.user_interrupt_frame_storage.rflags != 0x202u ||
+        init_thread.user_interrupt_frame_storage.user_rsp != elf_result.stack_top ||
+        init_thread.user_interrupt_frame_storage.user_ss != 0x23u ||
+        thread_state(&init_thread) != thread_state_before ||
+        process_state(&init_process) != process_state_before) {
+        serial_write("ProsenjitOS: ERROR initial CPL3 IRET frame constructor failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    for (uint32_t i = 0; i < 15u; ++i) {
+        if (i != 5u &&
+            ((uint64_t *)&init_thread.user_interrupt_frame_storage)[i] != 0u) {
+            serial_write("ProsenjitOS: ERROR initial CPL3 IRET GPR initialization failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: initial CPL3 IRET frame constructor passed\n");
+    enter_user_mode_frame(&init_thread.user_interrupt_frame_storage);
 }

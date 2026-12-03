@@ -369,3 +369,87 @@ if grep -Fq 'thread_schedule_interrupt(&scheduler_cancel_worker_frame,' <<<"$can
 fi
 echo "ProsenjitOS: CPL3 cancellation wake uses interrupt-frame scheduler invariant passed"
 
+# The initial CPL3 IRET frame is constructed in C, validated against the
+# process address space, kept in stable per-thread storage, then consumed
+# by the assembly entry stub in the exact 20-qword ABI order.
+for invariant in \
+    'int thread_build_initial_user_frame(' \
+    'address_space_validate_user_entry(&process->address_space, entry)' \
+    'address_space_validate_user_stack(&process->address_space,' \
+    'process->user_entry != entry' \
+    'process->user_stack_top != user_stack_top' \
+    'cpu_get_kernel_stack() ==' \
+    'int current_boot_handoff =' \
+    'thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL' \
+    'process_current() == process' \
+    'user_stack_top - sizeof(uint64_t)' \
+    'frame.rdi = initial_arg0' \
+    'frame.rip = entry' \
+    'frame.cs = 0x1Bu' \
+    'frame.rflags = 0x202u' \
+    'frame.user_rsp = user_stack_top' \
+    'frame.user_ss = 0x23u' \
+    'thread->interrupt_frame = &thread->user_interrupt_frame_storage' \
+    'thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER'; do
+    grep -Fq "$invariant" "$THREAD_C" || {
+        echo "missing initial CPL3 frame-constructor invariant: $invariant" >&2
+        exit 1
+    }
+done
+grep -Fq 'thread_build_initial_user_frame(' "$KERNEL_C" || {
+    echo "runtime kernel path does not invoke the initial CPL3 frame constructor" >&2
+    exit 1
+}
+grep -Fq 'enter_user_mode_frame(&init_thread.user_interrupt_frame_storage)' "$KERNEL_C" || {
+    echo "runtime CPL3 entry does not consume the constructed stable frame" >&2
+    exit 1
+}
+user_entry_block="$(sed -n '/^enter_user_mode_frame:/,/^user_mode_exit_trampoline:/p' "$ENTRY_ASM")"
+[[ -n "$user_entry_block" ]] || {
+    echo "CPL3 constructed-frame entry stub is missing" >&2
+    exit 1
+}
+for pop in rax rbx rcx rdx rsi rdi rbp r8 r9 r10 r11 r12 r13 r14 r15; do
+    grep -Eq "^[[:space:]]*pop $pop([[:space:]]|$)" <<<"$user_entry_block" || {
+        echo "constructed-frame IRET stub does not restore $pop" >&2
+        exit 1
+    }
+done
+grep -Fq 'mov rsp, rdi' <<<"$user_entry_block" &&
+grep -Fq 'iretq' <<<"$user_entry_block" || {
+    echo "constructed-frame entry must load the frame stack and return with IRETQ" >&2
+    exit 1
+}
+echo "ProsenjitOS: initial CPL3 IRET frame constructor/entry invariants passed"
+constructor_block="$(sed -n '/^int thread_build_initial_user_frame(/,/^int thread_process_is_current/p' "$THREAD_C")"
+if grep -Eq 'thread_enqueue|process_register|process_set_state' <<<"$constructor_block"; then
+    echo "initial frame constructor must not publish process/thread state" >&2
+    exit 1
+fi
+grep -Fq 'elf_result.entry + 1u' "$KERNEL_C" || {
+    echo "runtime test does not reject an entry outside the admitted ELF entry" >&2
+    exit 1
+}
+echo "ProsenjitOS: initial CPL3 frame validation-before-publication invariant passed"
+
+# Pin the C/assembly frame ABI, including the hardware IRET tail.
+for invariant in \
+    'sizeof(struct pros_interrupt_frame) == 160' \
+    '__builtin_offsetof(struct pros_interrupt_frame, rip) == 120' \
+    '__builtin_offsetof(struct pros_interrupt_frame, user_rsp) == 144'; do
+    grep -Fq "$invariant" "$HEADER" || {
+        echo "missing 20-qword CPL3 IRET frame ABI assertion: $invariant" >&2
+        exit 1
+    }
+done
+validation_line="$(grep -nF 'address_space_validate_user_range(&process->address_space,' "$THREAD_C" | tail -n1 | cut -d: -f1)"
+commit_line="$(grep -nF 'thread->user_interrupt_frame_storage = frame;' "$THREAD_C" | cut -d: -f1)"
+[[ -n "$validation_line" && -n "$commit_line" && "$validation_line" -lt "$commit_line" ]] || {
+    echo "frame storage is committed before the final user-stack range validation" >&2
+    exit 1
+}
+if grep -Fqx 'enter_user_mode:' "$ENTRY_ASM"; then
+    echo "obsolete ad-hoc CPL3 IRET entry path remains" >&2
+    exit 1
+fi
+echo "ProsenjitOS: 20-qword C/assembly CPL3 frame ABI and validation ordering passed"

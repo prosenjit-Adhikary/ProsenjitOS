@@ -67,3 +67,21 @@ Reviewed Part 1's `docs/FOUNDATION-AUDIT.md` and `docs/FOUNDATION-AUDIT-LOG.md`,
 - `pros_interrupt_frame` still represents the CPL0 three-word IRET tail; user RSP/SS are not yet part of the scheduler frame contract.
 - No scheduler-created CPL3 thread, general spawn/exec syscall, CPL3 timer preemption, SMP scheduler locking, or Windows/Linux application compatibility is implemented by this change.
 - Next: design and test a stable per-thread syscall/exception entry frame, move user syscall entry from shared IST1 to a per-thread entry stack only after bootstrap handoff is safe, then add CPL3 RSP/SS save/restore and a scheduler-owned first-user-entry frame. Keep CPL3 timer preemption disabled until those invariants pass.
+
+
+## 2026-12-02 — Initial CPL3 IRET frame constructor (PR #718)
+
+- Added `thread_build_initial_user_frame()` as a failure-atomic constructor for the shared 20-qword CPL3 interrupt/IRET frame ABI.
+- The constructor accepts only a process-owned thread in NEW state (or the currently running boot thread for the one-off boot handoff), with a valid owned supervisor kernel stack, no waiter/blocked-syscall state, and no run-queue membership.
+- It verifies that the requested RIP/RSP exactly match the ELF loader's admitted `process->user_entry` and `process->user_stack_top`; the RIP must translate as executable user memory and the aligned RSP must terminate in writable, user, NX memory.
+- It constructs a local zeroed frame, sets initial RDI, `CS=0x1B`, `RFLAGS=0x202`, `SS=0x23`, and only then publishes the frame pointer/kind in stable per-thread storage. Failure leaves prior frame bytes and metadata unchanged.
+- Replaced the boot-time hand-built IRET push sequence with `enter_user_mode_frame()`, which restores all 15 GPRs and executes `IRETQ` using the constructed frame.
+- QEMU runtime checks reject a non-canonical RIP, an entry that differs from the admitted ELF entry, and a misaligned stack; they compare frame bytes/metadata after failures, then verify the successful frame fields before CPL3 entry.
+- The general native spawn publication/rollback transaction and scheduler-created user-thread launch test remain separate gates. This PR is stacked on #717/#715 and must not be merged independently.
+- Exact-head Security Architecture checks passed. The kernel build and timer/IRQ assembly invariants passed; the first QEMU boot reached the initial CPL3 frame-constructor marker and passed the real CPL3 blocked-IPC syscall checks.
+- The subsequent boot initially failed in the synthetic “waiter behind active reservation” regression. Root cause: the test attempted to resume a thread carrying a CPL3 USER IRET frame through the cooperative scheduler, which intentionally skips USER frames. This was a test bug, not a reason to weaken that scheduler safety rule.
+- Corrected the regression to return to the CPL3 waiter through `thread_schedule_interrupt()` using the worker's kernel interrupt frame. Added a source invariant so the test cannot regress to cooperative USER-frame resume.
+- The first constructor runtime attempt exposed a stale-frame precondition: the boot thread still held a KERNEL interrupt-frame pointer from earlier scheduler self-tests. The constructor now permits replacing that stale KERNEL frame only for the currently running process-owned boot thread when current-process, TSS RSP0, owned-stack, queue, and waiter checks all pass. NEW threads still must have no pre-existing frame; unrelated USER/KERNEL frame states remain rejected.
+- The cancellation-wakeup regression now uses a separate synthetic kernel interrupt frame and restores the worker's original saved frame metadata, so the later first-switch/trampoline test remains valid.
+- Exact-head PR #718 validation passed: Security Architecture, kernel build, timer/IRQ and 20-qword frame ABI source checks, ISO QEMU boot, and native BIOS QEMU boot. The ISO boot log included the initial CPL3 IRET frame constructor success marker and the end-to-end CPL3 blocked-IPC syscall test markers.
+- This completes the initial CPL3 frame-construction primitive and boot-time IRETQ integration. General native spawn publication/rollback and scheduler-created user-thread launch remain separate work items, not claims of this PR.
