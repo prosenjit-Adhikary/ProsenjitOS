@@ -2579,9 +2579,14 @@ static int pfs_file_snapshot_lock(struct pros_vfs_file *file,
         {
             struct pros_prosenjitfs_inode inode;
             rc = pfs_vnode_validate_inode(data, &inode);
-            if (rc == PROSENJITFS_OK)
+            if (rc == PROSENJITFS_OK) {
+                data->metadata_uid = inode.uid;
+                data->metadata_gid = inode.gid;
+                data->metadata_mode = inode.mode;
+                data->metadata_cache_valid = 0u;
                 rc = vfs_vnode_set_metadata(file->vnode, inode.mode,
                                             inode.uid, inode.gid);
+            }
             if (rc != PROSENJITFS_OK) {
                 pfs_io_unlock(fs);
                 return pfs_vfs_error(rc);
