@@ -853,6 +853,26 @@ static int fatfs_file_read64(struct pros_vfs_file *file, uint64_t offset,
     return (int)transferred;
 }
 
+static int fatfs_file_get_size(struct pros_vfs_file *file,
+                                uint64_t *size_out)
+{
+    struct fatfs_open_file *opened;
+    int rc;
+    if (!file || !file->vnode || !file->private_data || !size_out)
+        return PROS_VFS_EINVAL;
+    *size_out = 0u;
+    if ((file->flags & PROS_VFS_O_READ) == 0u)
+        return PROS_VFS_EPERM;
+    opened = (struct fatfs_open_file *)file->private_data;
+    rc = fatfs_enter();
+    if (rc != PROS_VFS_OK)
+        return rc;
+    *size_out = (uint64_t)f_size(&opened->file);
+    file->vnode->size = *size_out;
+    fatfs_leave();
+    return PROS_VFS_OK;
+}
+
 static int fatfs_file_write64(struct pros_vfs_file *file, uint64_t offset,
                               uint32_t length, const void *buffer)
 {
@@ -1020,7 +1040,8 @@ static const struct pros_vfs_file_ops fatfs_file_ops = {
     .read64 = fatfs_file_read64,
     .write64 = fatfs_file_write64,
     .truncate = fatfs_file_truncate,
-    .snapshot_lock = fatfs_file_snapshot_lock
+    .snapshot_lock = fatfs_file_snapshot_lock,
+    .get_size = fatfs_file_get_size
 };
 
 static struct fatfs_volume *fatfs_volume_allocate(void)
