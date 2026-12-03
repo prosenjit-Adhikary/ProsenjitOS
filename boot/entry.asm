@@ -391,12 +391,24 @@ user_test_entry:
 ; It proves CPL3 execution with a normal syscall, then exits through the
 ; scheduler path rather than the boot-only USER_TEST_COMPLETE trampoline.
 align 16
+global user_spawn_preempt_spin_begin
+global user_spawn_preempt_spin_end
 global user_spawn_lifecycle_test_entry
 user_spawn_lifecycle_test_entry:
     mov rax, 1                  ; PROSENJIT_SYS_GET_VERSION
     int 0x80
     cmp rax, 0x0000000000010000
     jne .spawn_test_halt
+
+    ; Stay in ring 3 long enough for PIT preemption to save this exact
+    ; user frame, run the kernel reaper worker, and later resume this loop.
+    mov ecx, 0x08000000
+user_spawn_preempt_spin_begin:
+.spawn_preempt_spin:
+    pause
+    dec ecx
+    jnz .spawn_preempt_spin
+user_spawn_preempt_spin_end:
     mov rdi, 37                 ; exit status observed by parent wait/reap
     mov rax, 8                  ; PROSENJIT_SYS_PROCESS_EXIT
     int 0x80
