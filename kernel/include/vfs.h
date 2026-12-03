@@ -126,6 +126,13 @@ struct pros_vfs_file_ops {
     int (*snapshot_lock)(struct pros_vfs_file *, uint8_t acquire);
     /* Optional authoritative size query for a stable open-file snapshot. */
     int (*get_size)(struct pros_vfs_file *, uint64_t *size_out);
+    /*
+     * Optional trusted executable-policy metadata for the currently opened
+     * object. The callback must report only kernel-authoritative local policy
+     * evidence; signature booleans and ELF-format validity are ignored by VFS.
+     */
+    int (*get_security_metadata)(struct pros_vfs_file *,
+                                 struct pros_file_security_metadata *);
 };
 
 struct pros_vfs_vnode {
@@ -164,6 +171,8 @@ struct pros_vfs_file {
     uint8_t open;
     /* Non-blocking serialization for operations sharing this open handle. */
     uint8_t operation_busy;
+    /* Set only after provider snapshot admission succeeds; cleared on release. */
+    uint8_t snapshot_locked;
     /* Trusted open-time identity. Operations also require the same current actor. */
     struct pros_vfs_credentials auth;
 };
@@ -277,6 +286,9 @@ int vfs_file_seek(struct pros_vfs_file *, uint64_t);
 int vfs_file_get_size(struct pros_vfs_file *, uint64_t *size_out);
 /* Pin a read-only open file against provider-mediated writes during snapshot. */
 int vfs_file_snapshot_lock(struct pros_vfs_file *, uint8_t acquire);
+/* Query provider trust evidence; requires an active stable-read snapshot. */
+int vfs_file_get_security_metadata(
+    struct pros_vfs_file *, struct pros_file_security_metadata *metadata_out);
 int vfs_file_close(struct pros_vfs_file *);
 int vfs_file_64bit_selftest(void);
 
