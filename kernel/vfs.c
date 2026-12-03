@@ -366,6 +366,7 @@ int vfs_mount_init(struct pros_vfs_mount *mount,
     mount->read_only = read_only ? 1u : 0u;
     mount->active = 0;
     mount->namespace_busy = 0u;
+    __atomic_store_n(&mount->lifetime_refs, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&mount->lifecycle_state, 0u, __ATOMIC_RELEASE);
     return PROS_VFS_OK;
 }
@@ -2648,6 +2649,19 @@ static int vfs_vnode_api_selftest(void)
     vfs_vnode_put(&root);
     if (vfs_mount_activate(&mount) != PROS_VFS_OK)
         return -104;
+
+    /*
+     * Persistent ownership survives the operation that acquired it. A live
+     * process namespace must prevent unmount until its final release.
+     */
+    if (vfs_mount_retain(&mount) != PROS_VFS_OK ||
+        __atomic_load_n(&mount.lifetime_refs, __ATOMIC_ACQUIRE) != 1u ||
+        vfs_mount_deactivate(&mount) != PROS_VFS_EBUSY ||
+        !mount.active || mount.root != &root ||
+        vfs_mount_release(&mount) != PROS_VFS_OK ||
+        vfs_mount_release(&mount) != PROS_VFS_EINVAL ||
+        __atomic_load_n(&mount.lifetime_refs, __ATOMIC_ACQUIRE) != 0u)
+        return -10400;
 
     /*
      * A path lookup pins the mount lifecycle word. Unmount must refuse to
