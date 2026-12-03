@@ -938,6 +938,12 @@ static int pfs_io_lock(struct pros_prosenjitfs *fs)
     if (!fs)
         return PROSENJITFS_EINVAL;
     /*
+     * A non-NULL snapshot owner with an unlocked gate is an impossible
+     * ownership state. Do not let ordinary I/O normalize or bypass it.
+     */
+    if (__atomic_load_n(&fs->snapshot_vnode, __ATOMIC_ACQUIRE) != 0)
+        return PROSENJITFS_EBUSY;
+    /*
      * Admit only the canonical unlocked state. A corrupt non-zero value must
      * remain untouched so diagnostics and recovery can identify it; never
      * normalize an invalid gate while attempting to acquire it.
