@@ -2310,3 +2310,31 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - The cooperative scheduler intentionally skips USER IRET frames; using it in this test incorrectly expected a kernel-only context switch to restore user mode.
 - Added a source invariant to the timer/IRQ assembly test script to keep the CPL3 waiter resume on the interrupt-frame scheduler path.
 - This is a test-fixture correction; it preserves the scheduler's USER-frame safety boundary.
+
+
+## 2026-12-03 — Real CPL3 native child spawn/exit/wait/reap (PR #727)
+
+- Added a scheduler-driven child process to the boot-time CPL3 regression. The child is created with the transactional kernel-side `process_spawn()` path, starts from its validated USER IRET frame, executes `GET_VERSION`, and exits through `PROSENJIT_SYS_PROCESS_EXIT` with status 37.
+- A separate kernel reaper worker waits from the parent and verifies exit status, process-registry removal, zero process-object references, cleared address-space root, and dead/detached child-thread state.
+- Exact tested head: `77e49bbc9435c1aee6f8af336b09745cb07bd6c3`. Build/Boot workflow run `47022250233` completed success; QEMU serial output contains the child execution, exit-status-37, parent wait/reap, and full lifecycle PASS markers. Security Architecture run `47022250480` completed success.
+- This verifies the bounded static-ELF, single-CPU boot-time lifecycle test only. It does not provide a public spawn/wait ABI, dynamic linking, CPL3 timer preemption, SMP safety, exhaustive corruption injection, or concurrent lifecycle proof. PR #727 and its dependency stack remain open/unmerged; no mainline merge was performed.
+
+
+## 2026-12-03 — Wait/reap fault injection and malformed spawn boundaries (PR #727)
+
+- Added a read-only full handle-table teardown validator and made process_wait() hold local IRQ exclusion across the UP-only preflight/commit window. Wait now checks child reference count, full thread-stack/TSS/RSP reapability, inactive target CR3, and handle-table integrity before releasing resources.
+- Added deterministic boot regressions for a fully occupied 255-slot child handle table, rejection of the next handle allocation, corrupted handle-entry metadata, unchanged ZOMBIE/address-space/handle/object-reference/exit-output state after rejected wait, repair and successful retry, and active-child-CR3 rejection followed by successful retry.
+- Added spawn regressions for over-limit argv count, NULL argv with nonzero count, a 4097-byte argument payload, and aggregate argv stack overflow. Each failed spawn must leave no PID-visible child, address-space root, or process-object reference.
+- Build/Boot workflow now requires the malformed-input, stack-boundary, and wait/reap fault-injection markers in both ISO and native BIOS QEMU logs.
+- An intermediate exact-head build caught a process.c helper replacement error; the original lifecycle helper block was restored and the intended edits were reapplied against the function definition. That failed run is not a pass. Exact-head Build/Boot and Security Architecture validation must pass after the repair and latest test additions.
+- CPL3 timer preemption and SMP remain disabled/unproven. This patch does not claim Phase 1 completion.
+
+
+## 2026-12-03 — CPL3 timer preemption and resume test
+
+- Exact-head audit of `kernel/idt.asm` found an explicit CPL3 timer-preemption gate: after each PIT IRQ's scheduling tick, the handler skipped `thread_schedule_interrupt()` whenever the interrupted CS had RPL3. The interrupt-frame scheduler already had USER-frame capture/validation and TSS/CR3 switch logic, but this gate meant CPL3 timer preemption was not actually proven.
+- Removed that gate. Timer IRQ scheduling now derives the frame kind from the saved CS and submits either CPL0 or CPL3 frames to the same validated scheduler.
+- Extended the spawned CPL3 test entry with a bounded ring-3 spin interval and exported its exact start/end symbols.
+- Changed the kernel reaper worker to poll the nonblocking `process_wait()` result. While the child is still running, it accepts preemption evidence only when the child is READY, owns its stable USER frame, and the saved RIP lies inside the deliberate CPL3 spin interval. It continues waiting until the child exits and the normal wait/reap checks pass.
+- Added mandatory serial-marker checks to both ISO QEMU and native BIOS QEMU jobs.
+- Exact-head Build/Boot and Security Architecture runs are still required. Do not mark CPL3 timer preemption verified until both boot modes emit the new marker. SMP remains unimplemented: run queues, thread registry, process registry, timer state, stack-slot allocator and lifecycle transactions still rely on UP/local-IRQ serialization and need explicit per-CPU state/locking and cross-CPU TLB/lifecycle protocols.

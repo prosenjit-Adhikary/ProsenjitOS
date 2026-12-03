@@ -24,6 +24,10 @@ void physical_page_free(uint64_t physical_address);
 uint64_t physical_memory_total_pages(void);
 uint64_t physical_memory_free_pages(void);
 uint64_t physical_memory_failed_allocations(void);
+/* Deterministic PMM failure injection for kernel rollback self-tests. */
+void physical_memory_test_fail_after(uint32_t successful_allocations);
+void physical_memory_test_fail_clear(void);
+int physical_memory_test_fail_was_triggered(void);
 int physical_memory_selftest(void);
 
 #endif

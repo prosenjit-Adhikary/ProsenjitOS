@@ -39,6 +39,46 @@ static uint64_t total_pages;
 static uint64_t free_pages;
 static uint64_t failed_allocations;
 
+/* Deterministic one-shot PMM failure injection for allocator/rollback tests. */
+#define PMM_TEST_FAIL_DISABLED UINT32_MAX
+static uint32_t pmm_test_fail_after_count = PMM_TEST_FAIL_DISABLED;
+static uint32_t pmm_test_fail_triggered;
+
+void physical_memory_test_fail_after(uint32_t successful_allocations) {
+    __atomic_store_n(&pmm_test_fail_triggered, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&pmm_test_fail_after_count, successful_allocations,
+                     __ATOMIC_RELEASE);
+}
+
+void physical_memory_test_fail_clear(void) {
+    __atomic_store_n(&pmm_test_fail_after_count, PMM_TEST_FAIL_DISABLED,
+                     __ATOMIC_RELEASE);
+}
+
+int physical_memory_test_fail_was_triggered(void) {
+    return __atomic_load_n(&pmm_test_fail_triggered, __ATOMIC_ACQUIRE) != 0u;
+}
+
+static int pmm_test_should_fail(void) {
+    uint32_t remaining =
+        __atomic_load_n(&pmm_test_fail_after_count, __ATOMIC_ACQUIRE);
+    while (remaining != PMM_TEST_FAIL_DISABLED) {
+        uint32_t desired = remaining == 0u
+            ? PMM_TEST_FAIL_DISABLED : remaining - 1u;
+        if (__atomic_compare_exchange_n(&pmm_test_fail_after_count,
+                                        &remaining, desired, 1,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            if (remaining == 0u) {
+                __atomic_store_n(&pmm_test_fail_triggered, 1u,
+                                 __ATOMIC_RELEASE);
+                return 1;
+            }
+            return 0;
+        }
+    }
+    return 0;
+}
+
 static inline void bitmap_set(uint64_t page) {
     page_bitmap[page >> 6] |= 1ULL << (page & 63ULL);
 }
@@ -127,6 +167,8 @@ static void mark_available(uint64_t base, uint64_t length) {
 }
 
 int physical_memory_init(uint64_t multiboot_info_address) {
+    physical_memory_test_fail_clear();
+    __atomic_store_n(&pmm_test_fail_triggered, 0u, __ATOMIC_RELEASE);
     for (uint64_t i = 0; i < BITMAP_WORDS; ++i) {
         page_bitmap[i] = 0;
         managed_bitmap[i] = 0;
@@ -204,6 +246,8 @@ int physical_memory_init(uint64_t multiboot_info_address) {
  */
 int physical_memory_init_from_boot_v1(const struct pros_boot_v1_view *view,
                                       uint64_t handoff_physical_address) {
+    physical_memory_test_fail_clear();
+    __atomic_store_n(&pmm_test_fail_triggered, 0u, __ATOMIC_RELEASE);
     if (!view || !view->header || !view->mmap ||
         view->header->mmap_count == 0u ||
         view->header->mmap_count > PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES ||
@@ -268,6 +312,10 @@ int physical_memory_init_from_boot_v1(const struct pros_boot_v1_view *view,
 }
 
 uint64_t physical_page_alloc(void) {
+    if (pmm_test_should_fail()) {
+        ++failed_allocations;
+        return 0u;
+    }
     for (uint64_t word = 0; word < BITMAP_WORDS; ++word) {
         uint64_t bits = page_bitmap[word];
         if (bits != 0) {
@@ -297,6 +345,10 @@ uint64_t physical_page_alloc_contiguous(uint64_t page_count,
     }
 
     if (page_count > free_pages) {
+        ++failed_allocations;
+        return 0u;
+    }
+    if (pmm_test_should_fail()) {
         ++failed_allocations;
         return 0u;
     }
@@ -464,6 +516,31 @@ int physical_memory_selftest(void) {
     physical_page_free(0);
     if (free_pages != before || managed_test(0))
         return -5;
+
+    /*
+     * Inject failure after one successful allocation. The successful page
+     * remains owned by the caller; the failed second request must not consume
+     * a page or change the free-page count.
+     */
+    physical_memory_test_fail_after(1u);
+    uint64_t injected_first = physical_page_alloc();
+    uint64_t injected_second = physical_page_alloc();
+    int injected = physical_memory_test_fail_was_triggered();
+    physical_memory_test_fail_clear();
+    if (!injected_first || injected_second || !injected ||
+        free_pages != before - 1u)
+        return -9;
+    physical_page_free(injected_first);
+    if (free_pages != before)
+        return -10;
+
+    /* Contiguous allocation failure must also be side-effect free. */
+    physical_memory_test_fail_after(0u);
+    uint64_t injected_contiguous = physical_page_alloc_contiguous(2u, 2u);
+    injected = physical_memory_test_fail_was_triggered();
+    physical_memory_test_fail_clear();
+    if (injected_contiguous || !injected || free_pages != before)
+        return -11;
 
     return 0;
 }

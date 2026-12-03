@@ -9,7 +9,6 @@ static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
 static struct pros_thread *current_thread;
 static struct pros_thread *thread_registry;
-
 /* Preserve the caller's IF state across single-CPU scheduler transactions. */
 static uint64_t thread_irq_save(void) {
     uint64_t flags;
@@ -30,6 +29,82 @@ extern char stack_top[];
 #define PROS_THREAD_STACK_SLOT_PAGES 6ULL
 #define PROS_THREAD_STACK_SLOT_COUNT 64u
 #define PROS_THREAD_STACK_PAGE_COUNT 4u
+
+/* Deterministic one-shot fault injection for process-spawn stack rollback tests. */
+#define THREAD_STACK_TEST_FAIL_DISABLED UINT32_MAX
+static uint32_t thread_stack_test_fail_remaining = THREAD_STACK_TEST_FAIL_DISABLED;
+static uint32_t thread_stack_test_fail_triggered;
+static uint32_t thread_stack_map_test_fail_remaining = THREAD_STACK_TEST_FAIL_DISABLED;
+static uint32_t thread_stack_map_test_fail_triggered;
+
+void thread_stack_test_fail_after(uint32_t successful_pages) {
+    __atomic_store_n(&thread_stack_test_fail_triggered, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&thread_stack_test_fail_remaining, successful_pages,
+                     __ATOMIC_RELEASE);
+}
+
+void thread_stack_test_fail_clear(void) {
+    __atomic_store_n(&thread_stack_test_fail_remaining,
+                     THREAD_STACK_TEST_FAIL_DISABLED, __ATOMIC_RELEASE);
+}
+
+int thread_stack_test_fail_was_triggered(void) {
+    return __atomic_load_n(&thread_stack_test_fail_triggered,
+                           __ATOMIC_ACQUIRE) != 0u;
+}
+
+static int thread_stack_test_should_fail(void) {
+    uint32_t remaining =
+        __atomic_load_n(&thread_stack_test_fail_remaining, __ATOMIC_ACQUIRE);
+    while (remaining != THREAD_STACK_TEST_FAIL_DISABLED) {
+        uint32_t desired = remaining == 0u
+            ? THREAD_STACK_TEST_FAIL_DISABLED : remaining - 1u;
+        if (__atomic_compare_exchange_n(&thread_stack_test_fail_remaining,
+                                        &remaining, desired, 1,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            if (remaining == 0u) {
+                __atomic_store_n(&thread_stack_test_fail_triggered, 1u,
+                                 __ATOMIC_RELEASE);
+                return 1;
+            }
+            return 0;
+        }
+    }
+    return 0;
+}
+
+void thread_stack_map_test_fail_after(uint32_t successful_mappings) {
+    __atomic_store_n(&thread_stack_map_test_fail_triggered, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&thread_stack_map_test_fail_remaining, successful_mappings,
+                     __ATOMIC_RELEASE);
+}
+void thread_stack_map_test_fail_clear(void) {
+    __atomic_store_n(&thread_stack_map_test_fail_remaining,
+                     THREAD_STACK_TEST_FAIL_DISABLED, __ATOMIC_RELEASE);
+}
+int thread_stack_map_test_fail_was_triggered(void) {
+    return __atomic_load_n(&thread_stack_map_test_fail_triggered,
+                           __ATOMIC_ACQUIRE) != 0u;
+}
+static int thread_stack_map_test_should_fail(void) {
+    uint32_t remaining =
+        __atomic_load_n(&thread_stack_map_test_fail_remaining, __ATOMIC_ACQUIRE);
+    while (remaining != THREAD_STACK_TEST_FAIL_DISABLED) {
+        uint32_t desired = remaining == 0u
+            ? THREAD_STACK_TEST_FAIL_DISABLED : remaining - 1u;
+        if (__atomic_compare_exchange_n(&thread_stack_map_test_fail_remaining,
+                                        &remaining, desired, 1,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            if (remaining == 0u) {
+                __atomic_store_n(&thread_stack_map_test_fail_triggered, 1u,
+                                 __ATOMIC_RELEASE);
+                return 1;
+            }
+            return 0;
+        }
+    }
+    return 0;
+}
 
 
 /*
@@ -62,6 +137,65 @@ int thread_ipc_waiter_validate(const struct pros_thread *candidate,
 /* Single-CPU allocator until scheduler/run-queue locking is implemented. */
 static uint64_t thread_stack_slots[(PROS_THREAD_STACK_SLOT_COUNT + 63u) / 64u];
 
+/* Read-only observability for deterministic rollback self-tests. */
+uint32_t thread_test_first_free_stack_slot(void) {
+    uint64_t flags = thread_irq_save();
+    uint32_t slot = PROS_THREAD_STACK_SLOT_COUNT;
+    for (uint32_t i = 0; i < PROS_THREAD_STACK_SLOT_COUNT; ++i) {
+        if (!(thread_stack_slots[i >> 6] & (1ULL << (i & 63u)))) {
+            slot = i;
+            break;
+        }
+    }
+    thread_irq_restore(flags);
+    return slot;
+}
+
+uint32_t thread_test_stack_slots_in_use(void) {
+    uint64_t flags = thread_irq_save();
+    uint32_t count = 0u;
+    for (uint32_t i = 0; i < (uint32_t)(sizeof(thread_stack_slots) /
+                                         sizeof(thread_stack_slots[0])); ++i) {
+        uint64_t bits = thread_stack_slots[i];
+        while (bits) {
+            count += (uint32_t)(bits & 1ULL);
+            bits >>= 1;
+        }
+    }
+    thread_irq_restore(flags);
+    return count;
+}
+
+int thread_test_registry_contains_tid(uint64_t tid) {
+    if (tid == 0u) return 0;
+    uint64_t flags = thread_irq_save();
+    int found = 0;
+    for (struct pros_thread *node = thread_registry; node;
+         node = node->registry_next) {
+        if (node->tid == tid) {
+            found = 1;
+            break;
+        }
+    }
+    thread_irq_restore(flags);
+    return found;
+}
+
+int thread_test_stack_slot_is_unmapped(uint32_t slot) {
+    if (slot >= PROS_THREAD_STACK_SLOT_COUNT) return 0;
+    uint64_t slot_base = PROS_THREAD_STACK_ARENA_BASE +
+                         (uint64_t)slot * PROS_THREAD_STACK_SLOT_PAGES *
+                         PROSENJIT_PAGE_SIZE;
+    uint64_t stack_base = slot_base + PROSENJIT_PAGE_SIZE;
+    if (paging_translate(slot_base) != 0u ||
+        paging_translate(slot_base + 5u * PROSENJIT_PAGE_SIZE) != 0u)
+        return 0;
+    for (uint32_t i = 0; i < PROS_THREAD_STACK_PAGE_COUNT; ++i)
+        if (paging_translate(stack_base + (uint64_t)i * PROSENJIT_PAGE_SIZE) != 0u)
+            return 0;
+    return 1;
+}
+
 static int thread_kernel_stack_allocate(struct pros_thread *thread) {
     uint32_t slot = PROS_THREAD_STACK_SLOT_COUNT;
     for (uint32_t i = 0; i < PROS_THREAD_STACK_SLOT_COUNT; ++i) {
@@ -82,9 +216,11 @@ static int thread_kernel_stack_allocate(struct pros_thread *thread) {
     uint32_t mapped = 0u;
 
     for (uint32_t i = 0; i < PROS_THREAD_STACK_PAGE_COUNT; ++i) {
+        if (thread_stack_test_should_fail()) goto rollback;
         pages[i] = physical_page_alloc();
         if (!pages[i]) goto rollback;
-        if (paging_map_page(stack_base + (uint64_t)i * PROSENJIT_PAGE_SIZE,
+        if (thread_stack_map_test_should_fail() ||
+            paging_map_page(stack_base + (uint64_t)i * PROSENJIT_PAGE_SIZE,
                             pages[i],
                             PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0)
             goto rollback;

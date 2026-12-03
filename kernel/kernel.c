@@ -61,6 +61,12 @@ static struct pros_interrupt_frame scheduler_worker_frame;
 static struct pros_ipc_channel *cpl3_ipc_test_channel;
 static struct pros_thread *cpl3_ipc_test_receiver;
 static struct pros_thread cpl3_ipc_sender_thread;
+static struct pros_process cpl3_spawn_child;
+static struct pros_thread cpl3_spawn_child_thread;
+static struct pros_thread cpl3_spawn_reap_worker;
+static struct pros_process *cpl3_spawn_parent;
+static uint64_t cpl3_spawn_image_size;
+static volatile uint8_t cpl3_spawn_timer_preempt_observed;
 
 
 static volatile uint64_t scheduler_test_init_progress;
@@ -489,6 +495,9 @@ extern uint64_t cpu_get_kernel_stack(void);
 extern char stack_top[];
 extern void thread_start_trampoline(void);
 extern void user_test_entry(void);
+extern void user_spawn_lifecycle_test_entry(void);
+extern char user_spawn_preempt_spin_begin[];
+extern char user_spawn_preempt_spin_end[];
 
 struct gdtr_snapshot {
     uint16_t limit;
@@ -649,11 +658,65 @@ void exception_dispatch(uint64_t *frame) {
     for (;;) __asm__ volatile ("cli; hlt");
 }
 
-void user_mode_test_complete(void) {
+static void cpl3_spawn_reap_worker_entry(void) {
+    int32_t exit_code = -1;
+    if (!cpl3_spawn_parent) {
+        serial_write("ProsenjitOS: ERROR CPL3 preemption test parent missing\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
     /*
-     * The receiver must detach its retained waiter link only after the
-     * resumed IPC_RECEIVE retry consumes the message and commits the copy.
+     * process_wait() is intentionally nonblocking (-2 while the child is
+     * running). Keep this kernel worker runnable so a PIT interrupt from
+     * CPL3 must save the child's USER frame, run this worker, then later
+     * resume the child. Validate that the saved RIP is inside the deliberate
+     * ring-3 spin window before accepting timer preemption as proven.
      */
+    uint64_t user_text_start = (uint64_t)(uintptr_t)__user_text_start;
+    uint64_t spin_begin = PROSENJIT_USER_CODE_VA +
+        ((uint64_t)(uintptr_t)user_spawn_preempt_spin_begin - user_text_start);
+    uint64_t spin_end = PROSENJIT_USER_CODE_VA +
+        ((uint64_t)(uintptr_t)user_spawn_preempt_spin_end - user_text_start);
+    for (;;) {
+        int wait_rc = process_wait(cpl3_spawn_parent, 0xD101u, &exit_code);
+        if (wait_rc == 0)
+            break;
+        if (wait_rc != -2) {
+            serial_write("ProsenjitOS: ERROR CPL3 child wait failed before exit\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+
+        struct pros_interrupt_frame *saved =
+            cpl3_spawn_child_thread.interrupt_frame;
+        if (cpl3_spawn_child_thread.state == PROS_THREAD_READY &&
+            cpl3_spawn_child_thread.interrupt_frame_kind ==
+                PROS_INTERRUPT_FRAME_USER &&
+            saved == &cpl3_spawn_child_thread.user_interrupt_frame_storage &&
+            saved->rip >= spin_begin && saved->rip < spin_end)
+            cpl3_spawn_timer_preempt_observed = 1u;
+
+        __asm__ volatile ("pause");
+    }
+
+    if (!cpl3_spawn_timer_preempt_observed || exit_code != 37 ||
+        process_lookup(0xD101u) != 0 ||
+        cpl3_spawn_child.object.refcount != 0u ||
+        cpl3_spawn_child.address_space.root != 0 ||
+        cpl3_spawn_child_thread.process != 0 ||
+        cpl3_spawn_child_thread.interrupt_frame != 0 ||
+        cpl3_spawn_child_thread.state != PROS_THREAD_DEAD) {
+        serial_write("ProsenjitOS: ERROR CPL3 timer-preempt/resume/exit/reap verification failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: CPL3 timer preemption saved USER frame and resumed child through kernel worker\n");
+    serial_write("ProsenjitOS: scheduler-launched CPL3 child executed GET_VERSION and exited with status 37\n");
+    serial_write("ProsenjitOS: parent wait/reap released child thread, handles and address space\n");
+    serial_write("ProsenjitOS: real CPL3 spawn/execute/exit/wait/reap lifecycle passed\n");
+    vga_write("ProsenjitOS: Phase 1 CPL3 lifecycle passed", 0x0F);
+    for (;;) __asm__ volatile ("cli; hlt");
+}
+
+void user_mode_test_complete(void) {
     if (!cpl3_ipc_test_channel || !cpl3_ipc_test_receiver) {
         serial_write("ProsenjitOS: ERROR CPL3 IPC completion context missing\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -667,7 +730,97 @@ void user_mode_test_complete(void) {
     }
     serial_write("ProsenjitOS: CPL3 blocked IPC waiter detached after receive retry passed\n");
     serial_write("ProsenjitOS: CPL3 user-mode and IPC syscall test passed\n");
-    vga_write("ProsenjitOS: CPL3 user mode online", 0x0F);
+
+    struct boot_elf_header *header = (struct boot_elf_header *)(uintptr_t)boot_user_elf;
+    if (!cpl3_spawn_parent || header->phnum != 1u ||
+        header->phoff > BOOT_ELF_IMAGE_CAP - sizeof(struct boot_elf_phdr)) {
+        serial_write("ProsenjitOS: ERROR CPL3 spawn lifecycle context/header invalid\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    struct boot_elf_phdr *program =
+        (struct boot_elf_phdr *)(uintptr_t)(boot_user_elf + header->phoff);
+    if (program->offset > BOOT_ELF_IMAGE_CAP ||
+        program->filesz > BOOT_ELF_IMAGE_CAP - program->offset ||
+        program->offset + program->filesz < sizeof(*header) + sizeof(*program)) {
+        serial_write("ProsenjitOS: ERROR CPL3 spawn ELF image bounds invalid\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    cpl3_spawn_image_size = program->offset + program->filesz;
+    uint64_t saved_entry = header->entry;
+    uint64_t text_start = (uint64_t)(uintptr_t)__user_text_start;
+    uint64_t child_entry_offset = (uint64_t)(uintptr_t)user_spawn_lifecycle_test_entry - text_start;
+    if (child_entry_offset >= (uint64_t)(uintptr_t)__user_text_end - text_start) {
+        serial_write("ProsenjitOS: ERROR spawned CPL3 entry lies outside user text\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    header->entry = PROSENJIT_USER_CODE_VA + child_entry_offset;
+    const char *child_argv[] = { "/spawn-lifecycle-test" };
+    const char *child_envp[] = { "PROSENJITOS_TEST=spawn-lifecycle" };
+    int spawn_rc = process_spawn(cpl3_spawn_parent, &cpl3_spawn_child,
+        &cpl3_spawn_child_thread, 0xD101u, 0xD101u, PROS_SECURITY_LIMITED,
+        boot_user_elf, cpl3_spawn_image_size, child_argv, 1u, child_envp, 1u);
+    header->entry = saved_entry;
+    if (spawn_rc != 0 || process_lookup(0xD101u) != &cpl3_spawn_child ||
+        cpl3_spawn_child_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
+        cpl3_spawn_child_thread.interrupt_frame != &cpl3_spawn_child_thread.user_interrupt_frame_storage) {
+        serial_write("ProsenjitOS: ERROR scheduler CPL3 child spawn preparation failed rc=");
+        serial_hex64((uint64_t)(int64_t)spawn_rc);
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_init_kernel(&cpl3_spawn_reap_worker, 0xD102u,
+            (uint64_t)(uintptr_t)cpl3_spawn_reap_worker_entry) != 0 ||
+        thread_set_state(&cpl3_spawn_reap_worker, PROS_THREAD_READY) != 0 ||
+        thread_enqueue(&cpl3_spawn_reap_worker) != 0) {
+        serial_write("ProsenjitOS: ERROR CPL3 child reaper worker setup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    /*
+     * The CPL3 IPC sender is a persistent kernel worker. It remains READY
+     * after waking the receiver, so retire it from the run queue before
+     * selecting the newly spawned child; otherwise FIFO scheduling would
+     * select the sender instead of the child's USER IRET frame.
+     */
+    if (thread_state(&cpl3_ipc_sender_thread) == PROS_THREAD_READY) {
+        if (thread_remove_queued(&cpl3_ipc_sender_thread) != 0 ||
+            thread_set_state(&cpl3_ipc_sender_thread, PROS_THREAD_BLOCKED) != 0) {
+            serial_write("ProsenjitOS: ERROR CPL3 IPC sender cleanup before child launch failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    if (thread_terminate_process(cpl3_spawn_parent) != 0) {
+        serial_write("ProsenjitOS: ERROR CPL3 parent test-thread retirement failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    struct pros_interrupt_frame bootstrap_frame = {0};
+    bootstrap_frame.cs = 0x08u;
+    struct pros_interrupt_frame *next_frame =
+        thread_schedule_interrupt(&bootstrap_frame, PROS_INTERRUPT_FRAME_KERNEL);
+    if (next_frame != cpl3_spawn_child_thread.interrupt_frame ||
+        thread_current() != &cpl3_spawn_child_thread ||
+        process_current() != &cpl3_spawn_child ||
+        thread_state(&cpl3_spawn_child_thread) != PROS_THREAD_RUNNING) {
+        serial_write("ProsenjitOS: ERROR scheduler did not select spawned CPL3 child next/current/expected/process/current_process/state/runnable/sender=");
+        serial_hex64((uint64_t)(uintptr_t)next_frame);
+        serial_write("/");
+        serial_hex64((uint64_t)(uintptr_t)thread_current());
+        serial_write("/");
+        serial_hex64((uint64_t)(uintptr_t)cpl3_spawn_child_thread.interrupt_frame);
+        serial_write("/");
+        serial_hex64((uint64_t)(uintptr_t)cpl3_spawn_child_thread.process);
+        serial_write("/");
+        serial_hex64((uint64_t)(uintptr_t)process_current());
+        serial_write("/");
+        serial_hex64(thread_state(&cpl3_spawn_child_thread));
+        serial_write("/");
+        serial_hex64(thread_runnable_count());
+        serial_write("/");
+        serial_hex64(thread_state(&cpl3_ipc_sender_thread));
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: entering scheduler-created native child at CPL3\n");
+    enter_user_mode_frame(next_frame);
     for (;;) __asm__ volatile ("cli; hlt");
 }
 
@@ -1223,9 +1376,54 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
 
     struct pros_thread init_thread;
     struct pros_thread worker_thread;
-    if (thread_manager_init() != 0 ||
-        thread_kernel_selftest() != 0 ||
-        thread_init(&init_thread, &init_process, 1,
+    if (thread_manager_init() != 0 || thread_kernel_selftest() != 0) {
+        serial_write("ProsenjitOS: ERROR thread manager foundation test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    /*
+     * Exhaust the bounded kernel-stack arena deliberately. The 65th thread
+     * must fail before registry publication and without consuming PMM pages
+     * or changing the allocator bitmap; then every successful probe is reaped.
+     */
+    static struct pros_thread stack_slot_exhaustion_threads[64];
+    static struct pros_thread stack_slot_exhaustion_overflow_thread;
+    uint32_t stack_slots_before = thread_test_stack_slots_in_use();
+    uint32_t stack_slots_available = 64u - stack_slots_before;
+    for (uint32_t i = 0; i < stack_slots_available; ++i) {
+        if (thread_init_kernel(&stack_slot_exhaustion_threads[i],
+                               0xD200u + i,
+                               (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0) {
+            serial_write("ProsenjitOS: ERROR kernel-stack slot exhaustion setup failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    uint64_t stack_slots_full_free_pages = physical_memory_free_pages();
+    if (thread_test_stack_slots_in_use() != 64u ||
+        thread_init_kernel(&stack_slot_exhaustion_overflow_thread, 0xD280u,
+                           (uint64_t)(uintptr_t)scheduler_test_worker_entry) == 0 ||
+        thread_test_registry_contains_tid(0xD280u) ||
+        stack_slot_exhaustion_overflow_thread.kernel_stack_base != 0 ||
+        stack_slot_exhaustion_overflow_thread.kernel_stack_size != 0u ||
+        thread_test_stack_slots_in_use() != 64u ||
+        physical_memory_free_pages() != stack_slots_full_free_pages) {
+        serial_write("ProsenjitOS: ERROR kernel-stack slot exhaustion rollback test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    for (uint32_t i = 0; i < stack_slots_available; ++i) {
+        if (thread_set_state(&stack_slot_exhaustion_threads[i], PROS_THREAD_DEAD) != 0 ||
+            thread_reap_kernel(&stack_slot_exhaustion_threads[i]) != 0) {
+            serial_write("ProsenjitOS: ERROR kernel-stack slot exhaustion cleanup failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    if (thread_test_stack_slots_in_use() != stack_slots_before) {
+        serial_write("ProsenjitOS: ERROR kernel-stack slot exhaustion leaked allocator slots\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: kernel-stack slot exhaustion rollback passed\\n");
+
+    if (thread_init(&init_thread, &init_process, 1,
                     (uint64_t)(uintptr_t)scheduler_test_init_entry) != 0 ||
         thread_init(&worker_thread, &init_process, 2,
                     (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
@@ -3231,6 +3429,70 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     serial_write("ProsenjitOS: transactional native ELF prepare/publish + CPL3 frame test passed\n");
 
+    /*
+     * Wait/reap failure injection: fill every child handle slot, reject the
+     * next allocation, then corrupt one occupied entry's reserved field.
+     * A failed wait must preserve the ZOMBIE, address space, handles,
+     * references and caller output so the reap can be retried.
+     */
+    static struct pros_process wait_preflight_probe;
+    static struct pros_object wait_preflight_object;
+    int32_t wait_preflight_exit = 0x13572468;
+    if (process_create(&init_process, &wait_preflight_probe, 0xD012u,
+                       PROS_SECURITY_LIMITED) != 0) {
+        serial_write("ProsenjitOS: ERROR wait/reap preflight test setup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    object_init(&wait_preflight_object, PROS_OBJECT_FILE);
+    for (uint32_t i = 0; i < PROSENJIT_HANDLE_MAX - 1u; ++i) {
+        if (handle_alloc(&wait_preflight_probe.handles,
+                         &wait_preflight_object, PROSENJIT_CAP_READ) ==
+            PROSENJIT_HANDLE_INVALID) {
+            serial_write("ProsenjitOS: ERROR wait/reap handle exhaustion fixture failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    if (handle_alloc(&wait_preflight_probe.handles, &wait_preflight_object,
+                     PROSENJIT_CAP_READ) != PROSENJIT_HANDLE_INVALID ||
+        wait_preflight_object.refcount != PROSENJIT_HANDLE_MAX ||
+        process_exit(&wait_preflight_probe, 73) != 0) {
+        serial_write("ProsenjitOS: ERROR wait/reap handle exhaustion or exit gate failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    wait_preflight_probe.handles.entries[1].reserved = 1u;
+    if (process_wait(&init_process, 0xD012u, &wait_preflight_exit) != -3 ||
+        wait_preflight_probe.state != PROS_PROCESS_ZOMBIE ||
+        !wait_preflight_probe.address_space.root ||
+        wait_preflight_probe.object.refcount != 1u ||
+        wait_preflight_object.refcount != PROSENJIT_HANDLE_MAX ||
+        wait_preflight_probe.handles.entries[1].object != &wait_preflight_object ||
+        wait_preflight_exit != 0x13572468) {
+        serial_write("ProsenjitOS: ERROR wait/reap failed-preflight atomicity test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    wait_preflight_probe.handles.entries[1].reserved = 0u;
+    if (address_space_switch(&wait_preflight_probe.address_space) != 0 ||
+        process_wait(&init_process, 0xD012u, &wait_preflight_exit) != -3 ||
+        wait_preflight_probe.state != PROS_PROCESS_ZOMBIE ||
+        !wait_preflight_probe.address_space.root ||
+        wait_preflight_object.refcount != PROSENJIT_HANDLE_MAX ||
+        wait_preflight_exit != 0x13572468 ||
+        address_space_switch(&init_process.address_space) != 0) {
+        serial_write("ProsenjitOS: ERROR wait/reap active-CR3 preflight atomicity test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (process_wait(&init_process, 0xD012u, &wait_preflight_exit) != 0 ||
+        wait_preflight_exit != 73 ||
+        process_lookup(0xD012u) != 0 ||
+        wait_preflight_probe.address_space.root != 0 ||
+        wait_preflight_probe.object.refcount != 0u ||
+        wait_preflight_object.refcount != 1u ||
+        object_release(&wait_preflight_object) != 0) {
+        serial_write("ProsenjitOS: ERROR wait/reap preflight retry commit failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: wait/reap malformed-handle preflight and 255-slot exhaustion retry passed\n");
+
     /* Invalid ELF admission must leave no PID, address-space root or object ref. */
     static struct pros_process failed_spawn_probe;
     static struct pros_thread failed_spawn_thread;
@@ -3247,6 +3509,250 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: native spawn failed-load rollback test passed\n");
+
+    /* Deterministically fail the first kernel-heap allocation while loading a
+     * valid ELF. The unpublished process must release every prior resource. */
+    static struct pros_process allocation_failed_spawn_probe;
+    static struct pros_thread allocation_failed_spawn_thread;
+    uint64_t spawn_heap_before = heap_used_bytes();
+    heap_test_fail_after(0u);
+    int allocation_failed_spawn_rc = process_spawn(
+        &init_process, &allocation_failed_spawn_probe,
+        &allocation_failed_spawn_thread, 0xD022u, 0xD022u,
+        PROS_SECURITY_LIMITED, boot_user_elf,
+        boot_elf_offset + user_text_size, elf_argv, 2u,
+        elf_envp, 1u);
+    int allocation_failure_observed = heap_test_fail_was_triggered();
+    heap_test_fail_clear();
+    if (allocation_failed_spawn_rc == 0 || !allocation_failure_observed ||
+        process_lookup(0xD022u) != 0 ||
+        allocation_failed_spawn_probe.address_space.root != 0 ||
+        allocation_failed_spawn_probe.object.refcount != 0u ||
+        allocation_failed_spawn_thread.kernel_stack_base != 0 ||
+        heap_used_bytes() != spawn_heap_before) {
+        serial_write("ProsenjitOS: ERROR native spawn first-allocation failure rollback test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: native spawn first-allocation failure rollback passed\\n");
+
+    /* Fail the second owned-page metadata allocation. The first ELF page
+     * must be unmapped and its metadata/physical page reclaimed as the
+     * loader unwinds the partially constructed address space. */
+    static struct pros_process second_allocation_failed_spawn_probe;
+    static struct pros_thread second_allocation_failed_spawn_thread;
+    uint64_t second_spawn_heap_before = heap_used_bytes();
+    heap_test_fail_after(1u);
+    int second_allocation_failed_spawn_rc = process_spawn(
+        &init_process, &second_allocation_failed_spawn_probe,
+        &second_allocation_failed_spawn_thread, 0xD023u, 0xD023u,
+        PROS_SECURITY_LIMITED, boot_user_elf,
+        boot_elf_offset + user_text_size, elf_argv, 2u,
+        elf_envp, 1u);
+    int second_allocation_failure_observed = heap_test_fail_was_triggered();
+    heap_test_fail_clear();
+    if (second_allocation_failed_spawn_rc == 0 ||
+        !second_allocation_failure_observed ||
+        process_lookup(0xD023u) != 0 ||
+        second_allocation_failed_spawn_probe.address_space.root != 0 ||
+        second_allocation_failed_spawn_probe.object.refcount != 0u ||
+        second_allocation_failed_spawn_probe.address_space.owned_pages != 0 ||
+        second_allocation_failed_spawn_thread.kernel_stack_base != 0 ||
+        heap_used_bytes() != second_spawn_heap_before) {
+        serial_write("ProsenjitOS: ERROR native spawn second-allocation failure rollback test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: native spawn second-allocation failure rollback passed\\n");
+
+    /* Fail the first page-table allocation after process root and ELF image
+     * page allocations have succeeded. The image page and heap ownership
+     * record must be reclaimed while process_init's root is destroyed. */
+    static struct pros_process pmm_failed_spawn_probe;
+    static struct pros_thread pmm_failed_spawn_thread;
+    uint64_t pmm_spawn_free_before = physical_memory_free_pages();
+    uint64_t pmm_spawn_heap_before = heap_used_bytes();
+    physical_memory_test_fail_after(2u);
+    int pmm_failed_spawn_rc = process_spawn(
+        &init_process, &pmm_failed_spawn_probe, &pmm_failed_spawn_thread,
+        0xD024u, 0xD024u, PROS_SECURITY_LIMITED, boot_user_elf,
+        boot_elf_offset + user_text_size, elf_argv, 2u, elf_envp, 1u);
+    int pmm_spawn_failure_observed =
+        physical_memory_test_fail_was_triggered();
+    physical_memory_test_fail_clear();
+    if (pmm_failed_spawn_rc == 0 || !pmm_spawn_failure_observed ||
+        process_lookup(0xD024u) != 0 ||
+        pmm_failed_spawn_probe.address_space.root != 0 ||
+        pmm_failed_spawn_probe.address_space.owned_pages != 0 ||
+        pmm_failed_spawn_probe.object.refcount != 0u ||
+        pmm_failed_spawn_thread.kernel_stack_base != 0 ||
+        physical_memory_free_pages() != pmm_spawn_free_before ||
+        heap_used_bytes() != pmm_spawn_heap_before) {
+        serial_write("ProsenjitOS: ERROR native spawn page-table allocation failure rollback test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: native spawn page-table allocation failure rollback passed\\n");
+    /* Fail the first physical-page request inside the child's kernel-stack
+     * allocator, after ELF loading has completed. Spawn rollback must release
+     * the loaded user image, stack, page tables, root and ownership records. */
+    static struct pros_process stack_failed_spawn_probe;
+    static struct pros_thread stack_failed_spawn_thread;
+    uint64_t stack_spawn_free_before = physical_memory_free_pages();
+    uint64_t stack_spawn_heap_before = heap_used_bytes();
+    thread_stack_test_fail_after(0u);
+    int stack_failed_spawn_rc = process_spawn(
+        &init_process, &stack_failed_spawn_probe, &stack_failed_spawn_thread,
+        0xD025u, 0xD025u, PROS_SECURITY_LIMITED, boot_user_elf,
+        boot_elf_offset + user_text_size, elf_argv, 2u, elf_envp, 1u);
+    int stack_spawn_failure_observed = thread_stack_test_fail_was_triggered();
+    thread_stack_test_fail_clear();
+    if (stack_failed_spawn_rc == 0 || !stack_spawn_failure_observed ||
+        process_lookup(0xD025u) != 0 ||
+        stack_failed_spawn_probe.address_space.root != 0 ||
+        stack_failed_spawn_probe.address_space.owned_pages != 0 ||
+        stack_failed_spawn_probe.object.refcount != 0u ||
+        stack_failed_spawn_thread.kernel_stack_base != 0 ||
+        stack_failed_spawn_thread.kernel_stack_size != 0u ||
+        physical_memory_free_pages() != stack_spawn_free_before ||
+        heap_used_bytes() != stack_spawn_heap_before) {
+        serial_write("ProsenjitOS: ERROR native spawn kernel-stack allocation failure rollback test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: native spawn kernel-stack allocation failure rollback passed\\n");
+
+    /* Fail after one kernel-stack page has been allocated and mapped.
+     * Verify partial unmap/free and process rollback, not only first-page
+     * allocation failure. */
+    static struct pros_process partial_stack_failed_spawn_probe;
+    static struct pros_thread partial_stack_failed_spawn_thread;
+    uint64_t partial_stack_spawn_free_before = physical_memory_free_pages();
+    uint64_t partial_stack_spawn_heap_before = heap_used_bytes();
+    uint32_t partial_stack_slots_before = thread_test_stack_slots_in_use();
+    thread_stack_test_fail_after(1u);
+    int partial_stack_failed_spawn_rc = process_spawn(
+        &init_process, &partial_stack_failed_spawn_probe,
+        &partial_stack_failed_spawn_thread, 0xD026u, 0xD026u,
+        PROS_SECURITY_LIMITED, boot_user_elf,
+        boot_elf_offset + user_text_size, elf_argv, 2u, elf_envp, 1u);
+    int partial_stack_spawn_failure_observed =
+        thread_stack_test_fail_was_triggered();
+    thread_stack_test_fail_clear();
+    if (partial_stack_failed_spawn_rc == 0 ||
+        !partial_stack_spawn_failure_observed ||
+        thread_test_stack_slots_in_use() != partial_stack_slots_before ||
+        thread_test_registry_contains_tid(0xD026u) ||
+        process_lookup(0xD026u) != 0 ||
+        partial_stack_failed_spawn_probe.address_space.root != 0 ||
+        partial_stack_failed_spawn_probe.address_space.owned_pages != 0 ||
+        partial_stack_failed_spawn_probe.object.refcount != 0u ||
+        partial_stack_failed_spawn_thread.kernel_stack_base != 0 ||
+        partial_stack_failed_spawn_thread.kernel_stack_size != 0u ||
+        physical_memory_free_pages() != partial_stack_spawn_free_before ||
+        heap_used_bytes() != partial_stack_spawn_heap_before) {
+        serial_write("ProsenjitOS: ERROR native spawn partial kernel-stack allocation failure rollback test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: native spawn partial kernel-stack allocation failure rollback passed\\n");
+
+    /* Fail the second stack mapping after its physical page is allocated.
+     * Rollback must unmap page zero and free both physical pages. */
+    static struct pros_process stack_map_failed_spawn_probe;
+    static struct pros_thread stack_map_failed_spawn_thread;
+    uint64_t stack_map_spawn_free_before = physical_memory_free_pages();
+    uint64_t stack_map_spawn_heap_before = heap_used_bytes();
+    uint32_t stack_map_slots_before = thread_test_stack_slots_in_use();
+    uint32_t stack_map_probe_slot = thread_test_first_free_stack_slot();
+    thread_stack_map_test_fail_after(1u);
+    int stack_map_failed_spawn_rc = process_spawn(
+        &init_process, &stack_map_failed_spawn_probe,
+        &stack_map_failed_spawn_thread, 0xD027u, 0xD027u,
+        PROS_SECURITY_LIMITED, boot_user_elf,
+        boot_elf_offset + user_text_size, elf_argv, 2u, elf_envp, 1u);
+    int stack_map_failure_observed = thread_stack_map_test_fail_was_triggered();
+    thread_stack_map_test_fail_clear();
+    if (stack_map_failed_spawn_rc == 0 ||
+        !stack_map_failure_observed ||
+        stack_map_probe_slot >= 64u ||
+        !thread_test_stack_slot_is_unmapped(stack_map_probe_slot) ||
+        thread_test_stack_slots_in_use() != stack_map_slots_before ||
+        thread_test_registry_contains_tid(0xD027u) ||
+        process_lookup(0xD027u) != 0 ||
+        stack_map_failed_spawn_probe.address_space.root != 0 ||
+        stack_map_failed_spawn_probe.address_space.owned_pages != 0 ||
+        stack_map_failed_spawn_probe.object.refcount != 0u ||
+        stack_map_failed_spawn_thread.kernel_stack_base != 0 ||
+        stack_map_failed_spawn_thread.kernel_stack_size != 0u ||
+        physical_memory_free_pages() != stack_map_spawn_free_before ||
+        heap_used_bytes() != stack_map_spawn_heap_before) {
+        serial_write("ProsenjitOS: ERROR native spawn kernel-stack mapping failure rollback test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: native spawn kernel-stack mapping failure rollback passed\\n");
+
+    /* Malformed argv/envp vectors must fail before publication and roll back. */
+    static struct pros_process oversized_argv_spawn_probe;
+    static struct pros_thread oversized_argv_spawn_thread;
+    static struct pros_process null_argv_spawn_probe;
+    static struct pros_thread null_argv_spawn_thread;
+    if (process_spawn(&init_process, &oversized_argv_spawn_probe,
+                      &oversized_argv_spawn_thread, 0xD013u, 0xD013u,
+                      PROS_SECURITY_LIMITED, boot_user_elf,
+                      boot_elf_offset + user_text_size, elf_argv, 65u,
+                      elf_envp, 1u) == 0 ||
+        process_lookup(0xD013u) != 0 ||
+        oversized_argv_spawn_probe.address_space.root != 0 ||
+        oversized_argv_spawn_probe.object.refcount != 0u ||
+        process_spawn(&init_process, &null_argv_spawn_probe,
+                      &null_argv_spawn_thread, 0xD014u, 0xD014u,
+                      PROS_SECURITY_LIMITED, boot_user_elf,
+                      boot_elf_offset + user_text_size, 0, 1u,
+                      elf_envp, 1u) == 0 ||
+        process_lookup(0xD014u) != 0 ||
+        null_argv_spawn_probe.address_space.root != 0 ||
+        null_argv_spawn_probe.object.refcount != 0u) {
+        serial_write("ProsenjitOS: ERROR malformed native spawn argv rollback test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: malformed native spawn argv/count rollback tests passed\\n");
+    static struct pros_process oversized_string_spawn_probe;
+    static struct pros_thread oversized_string_spawn_thread;
+    static struct pros_process stack_overflow_spawn_probe;
+    static struct pros_thread stack_overflow_spawn_thread;
+    static char oversized_spawn_arg[4098];
+    static char stack_pressure_a[2501];
+    static char stack_pressure_b[2501];
+    static const char *oversized_spawn_argv[1] = { oversized_spawn_arg };
+    static const char *stack_pressure_argv[2] = {
+        stack_pressure_a, stack_pressure_b
+    };
+    for (uint32_t i = 0; i < 4097u; ++i) oversized_spawn_arg[i] = 'A';
+    oversized_spawn_arg[4097] = '\0';
+    for (uint32_t i = 0; i < 2500u; ++i) {
+        stack_pressure_a[i] = 'B';
+        stack_pressure_b[i] = 'C';
+    }
+    stack_pressure_a[2500] = '\0';
+    stack_pressure_b[2500] = '\0';
+    if (process_spawn(&init_process, &oversized_string_spawn_probe,
+                      &oversized_string_spawn_thread, 0xD015u, 0xD015u,
+                      PROS_SECURITY_LIMITED, boot_user_elf,
+                      boot_elf_offset + user_text_size, oversized_spawn_argv,
+                      1u, 0, 0u) == 0 ||
+        process_lookup(0xD015u) != 0 ||
+        oversized_string_spawn_probe.address_space.root != 0 ||
+        oversized_string_spawn_probe.object.refcount != 0u ||
+        process_spawn(&init_process, &stack_overflow_spawn_probe,
+                      &stack_overflow_spawn_thread, 0xD016u, 0xD016u,
+                      PROS_SECURITY_LIMITED, boot_user_elf,
+                      boot_elf_offset + user_text_size, stack_pressure_argv,
+                      2u, 0, 0u) == 0 ||
+        process_lookup(0xD016u) != 0 ||
+        stack_overflow_spawn_probe.address_space.root != 0 ||
+        stack_overflow_spawn_probe.object.refcount != 0u) {
+        serial_write("ProsenjitOS: ERROR oversized native spawn string/stack rollback test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: oversized native spawn string and aggregate stack-bound tests passed\\n");
+
+
 
     /* A queued but unpublished child thread must be removed by rollback. */
     static struct pros_process queued_spawn_abort_probe;
@@ -3454,6 +3960,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: CPL3 blocked IPC runtime sender armed\n");
+    cpl3_spawn_parent = &init_process;
+    cpl3_spawn_image_size = boot_elf_offset + user_text_size;
     serial_write("ProsenjitOS: entering CPL3 user-mode syscall test\n");
     /*
      * Exercise failure atomicity before committing the valid initial frame.

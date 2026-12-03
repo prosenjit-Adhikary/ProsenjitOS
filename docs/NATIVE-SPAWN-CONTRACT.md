@@ -2,6 +2,11 @@
 
 ## Status and scope
 
+### CPL3 timer-preemption validation added (2026-12-03)
+
+The timer IRQ path now submits both CPL0 and CPL3 frames to the validated interrupt scheduler. The spawned lifecycle test keeps its user task in a bounded CPL3 spin window; the kernel reaper worker remains runnable and records success only after observing that the child's saved USER IRET frame points inside that window. The worker then waits non-blockingly for process exit, allowing the timer scheduler to resume the user frame before the child exits. Both ISO and native BIOS QEMU workflows require the corresponding serial milestone. This is evidence for single-CPU CPL3 timer preemption/resume only when the exact-head boot jobs pass; it does not establish SMP safety or per-CPU scheduler synchronization.
+
+
 **Kernel-internal native ELF spawn prepare/publish is implemented on this feature branch (PR #726), but is not yet merged or runtime-verified.** `process_spawn()` takes a kernel-owned ELF image and bounded kernel-side argv/envp, loads the image, prepares a process-owned thread using `thread_build_initial_user_frame()`, enqueues the prepared thread with local interrupts disabled, and publishes the process registry entry last. `process_spawn_abort()` tears down unpublished children, discovers owned threads from the registry, and quarantines the child if rollback preflight rejects. The parent must hold `PROSENJIT_CAP_EXECUTE`; child security level cannot exceed the parent's, child capabilities/syscall policy are intersected with the parent's policy, and no handles are inherited.
 
 Boot regression source covers successful prepare/publish, CPL3 frame ownership/selectors, duplicate-TID and reused-thread rollback, invalid ELF and invalid initial-RSP rollback, registry-driven cleanup, queued-thread rollback, retryable quarantine rollback, filesystem-identity rejection, execute-capability denial, privilege-escalation rejection, handle-isolation/least-privilege inheritance, and exit/wait/reap. Exact-head ISO QEMU, native BIOS QEMU, and security workflow results are still required before this implementation can be called verified.
@@ -106,6 +111,14 @@ Before marking spawn implemented:
 
 Do not run broad smoke-test matrices for every documentation change. Run only the checks justified by changed source; run full build/QEMU and security gates when executable kernel code or ABI behavior changes.
 
+
+## Real scheduler-driven CPL3 child lifecycle evidence — 2026-12-03
+
+- Candidate PR #727 adds a boot-time child created through the transactional kernel-side `process_spawn()` path. The scheduler selects its validated USER IRET frame; the child executes the native `GET_VERSION` syscall from CPL3 and invokes `PROCESS_EXIT` with status 37.
+- A separate kernel reaper worker then calls the parent's `process_wait()` and verifies exit status 37, child PID lookup removal, zero child process-object references, cleared address-space root, and detached/dead child-thread state. This is an actual QEMU execution path, not only an initial-frame construction test.
+- Exact candidate head: `77e49bbc9435c1aee6f8af336b09745cb07bd6c3`. Build and Boot workflow run `47022250233` completed success; its QEMU serial output contains all three lifecycle markers: scheduler-launched CPL3 child exited with status 37, parent wait/reap released child resources, and real CPL3 spawn/execute/exit/wait/reap passed. Security Architecture run `47022250480` completed success.
+- Scope remains bounded: this proves the tested static native ELF fixture and single-CPU boot-time lifecycle path. It does not add a public user-facing spawn/wait syscall, enable CPL3 timer preemption or SMP, prove dynamic linking, or close every malformed-input/corruption-injection and concurrent lifecycle case. The PR stack remains open and unmerged.
+
 ## Explicit non-goals
 
 This contract does not implement a Windows PE/.exe runtime, MSI installation, dynamic linker, display server, input service, compositor, XFCE session, or general package manager. Those depend on the native launch contract and separate subsystem interfaces.
@@ -116,3 +129,15 @@ This contract does not implement a Windows PE/.exe runtime, MSI installation, dy
 - This spawn branch now includes the complete latest PR #718 head, including the current-boot handoff rule in `thread_build_initial_user_frame()`, the cancellation-wakeup test's preserved worker frame, and the matching CI source invariants.
 - The spawn transaction continues to use the canonical frame builder; no duplicate initial-frame constructor is added here.
 - Exact-head Security Architecture, build, ISO QEMU, and native BIOS QEMU validation are being rerun after this synchronization.
+
+
+## Wait/reap transaction hardening and deterministic rejection evidence — 2026-12-03
+
+- `process_wait()` now holds local interrupt exclusion from parent/child validation through the final reap commit. This closes the UP timer-scheduling window between the read-only preflight and teardown; it is not an SMP lock.
+- Added `handle_table_can_close_all()` as a read-only full-table validator. It checks every slot's generation/reserved fields, empty-slot rights, occupied-object type/refcount, rights mask, and aggregate references before any handle is closed.
+- `process_wait()` now explicitly preflights thread-stack/TSS/current-RSP reapability, inactive target CR3, and the complete handle table before releasing resources. A commit-time invariant failure is quarantined and is never reported as a successful reap.
+- Boot regression fills all 255 usable handle slots, confirms the next allocation fails without changing the object reference count, injects a malformed occupied entry, and verifies a failed wait preserves the ZOMBIE, address space, every handle/reference, and caller exit-code output. It then repairs the metadata and proves a retry reaps successfully.
+- A second injected failure activates the child's CR3 before wait; the inactive-address-space preflight rejects it without consuming handles or changing exit status. The test restores the parent CR3 and retries.
+- Spawn regression now rejects an argument count above the ABI bound and a NULL argument vector with a nonzero count, and verifies both failures leave no PID-visible child, address-space root, or process-object reference.
+- The Build/Boot workflow requires the new malformed-input and wait/reap fault-injection serial markers in both ISO and native BIOS boots.
+- This remains a single-CPU, kernel-internal image-buffer spawn path. CPL3 timer preemption, SMP synchronization, public VFS-backed spawn/wait ABI, concurrent lifecycle proof, and allocator-wide forced-failure injection remain unproven/out of scope for this candidate.

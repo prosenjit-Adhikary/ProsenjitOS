@@ -386,6 +386,36 @@ user_test_entry:
 .user_halt:
     jmp .user_halt
 
+
+; Minimal real spawned-process entry used by the Phase 1 lifecycle gate.
+; It proves CPL3 execution with a normal syscall, then exits through the
+; scheduler path rather than the boot-only USER_TEST_COMPLETE trampoline.
+align 16
+global user_spawn_preempt_spin_begin
+global user_spawn_preempt_spin_end
+global user_spawn_lifecycle_test_entry
+user_spawn_lifecycle_test_entry:
+    mov rax, 1                  ; PROSENJIT_SYS_GET_VERSION
+    int 0x80
+    cmp rax, 0x0000000000010000
+    jne user_spawn_test_halt
+
+    ; Stay in ring 3 long enough for PIT preemption to save this exact
+    ; user frame, run the kernel reaper worker, and later resume this loop.
+    mov ecx, 0x00400000
+user_spawn_preempt_spin_begin:
+user_spawn_preempt_spin_loop:
+    pause
+    dec ecx
+    jnz user_spawn_preempt_spin_loop
+user_spawn_preempt_spin_end:
+    mov rdi, 37                 ; exit status observed by parent wait/reap
+    mov rax, 8                  ; PROSENJIT_SYS_PROCESS_EXIT
+    int 0x80
+user_spawn_test_halt:
+    pause
+    jmp user_spawn_test_halt
+
 section .data
 align 8
 gdt64:
