@@ -2992,6 +2992,52 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR transactional native spawn prepare/publish test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    /* A limited parent cannot create a privileged child; policy is narrowed. */
+    static struct pros_process limited_spawn_parent;
+    static struct pros_process limited_spawn_child;
+    static struct pros_thread limited_spawn_thread;
+    if (process_create(&init_process, &limited_spawn_parent, 0xD010u,
+                       PROS_SECURITY_LIMITED) != 0) {
+        serial_write("ProsenjitOS: ERROR limited spawn parent setup failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    limited_spawn_parent.capability_policy = PROSENJIT_CAP_READ;
+    limited_spawn_parent.syscall_policy =
+        PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_GET_VERSION);
+    if (process_spawn(&limited_spawn_parent, &limited_spawn_child,
+                     &limited_spawn_thread, 0xD011u, 0xD011u,
+                     PROS_SECURITY_SUPER, boot_user_elf,
+                     boot_elf_offset + user_text_size,
+                     elf_argv, 2u, elf_envp, 1u) == 0 ||
+        limited_spawn_child.object.refcount != 0u ||
+        limited_spawn_child.address_space.root != 0u) {
+        serial_write("ProsenjitOS: ERROR limited parent privilege escalation was accepted\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (process_spawn(&limited_spawn_parent, &limited_spawn_child,
+                      &limited_spawn_thread, 0xD011u, 0xD011u,
+                      PROS_SECURITY_LIMITED, boot_user_elf,
+                      boot_elf_offset + user_text_size,
+                      elf_argv, 2u, elf_envp, 1u) != 0 ||
+        (limited_spawn_child.capability_policy &
+         ~limited_spawn_parent.capability_policy) != 0u ||
+        (limited_spawn_child.syscall_policy &
+         ~limited_spawn_parent.syscall_policy) != 0u ||
+        limited_spawn_child.handles.entries[1].object != 0) {
+        serial_write("ProsenjitOS: ERROR native spawn least-privilege inheritance failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (process_exit(&limited_spawn_child, 0) != 0 ||
+        process_wait(&limited_spawn_parent, 0xD011u, &waited_exit) != 0 ||
+        waited_exit != 0 ||
+        process_exit(&limited_spawn_parent, 0) != 0 ||
+        process_wait(&init_process, 0xD010u, &waited_exit) != 0 ||
+        waited_exit != 0) {
+        serial_write("ProsenjitOS: ERROR native spawn least-privilege reap failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: native spawn privilege and policy inheritance regression passed\\n");
+
     /* A live TID collision must roll back the second unpublished process. */
     static struct pros_process duplicate_tid_probe;
     static struct pros_thread duplicate_tid_thread;
