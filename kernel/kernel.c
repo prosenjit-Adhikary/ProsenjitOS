@@ -1779,35 +1779,36 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    int reserved_receive_rc = ipc_channel_receive(
-        &ipc_wait_test, busy_message, sizeof(busy_message), &busy_length);
-    if (reserved_receive_rc != PROSENJIT_IPC_OK ||
+    if (ipc_channel_receive(&ipc_wait_test, busy_message,
+                            sizeof(busy_message), &busy_length) !=
+            PROSENJIT_IPC_OK ||
         busy_length != sizeof(wait_message) ||
         ipc_wait_test.waiter_count != 0u ||
         init_thread.wait_channel != 0 ||
-        ipc_wait_test.object.refcount != 1u ||
-        thread_current() != &init_thread) {
-        serial_write("ProsenjitOS: IPC reserved waiter receive diagnostic rc/len/count/waiters/ref/state/wait/current=");
-        serial_hex64((uint64_t)(int64_t)reserved_receive_rc);
-        serial_write("/");
-        serial_hex64(busy_length);
-        serial_write("/");
-        serial_hex64(ipc_wait_test.count);
-        serial_write("/");
-        serial_hex64(ipc_wait_test.waiter_count);
-        serial_write("/");
-        serial_hex64(ipc_wait_test.object.refcount);
-        serial_write("/");
-        serial_hex64(thread_state(&init_thread));
-        serial_write("/");
-        serial_hex64((uint64_t)(uintptr_t)init_thread.wait_channel);
-        serial_write("/");
-        serial_hex64((uint64_t)(uintptr_t)thread_current());
-        serial_write("\\n");
-        serial_write("ProsenjitOS: ERROR IPC reserved waiter receive retry/detach failed\\n");
+        ipc_wait_test.object.refcount != 1u) {
+        serial_write("ProsenjitOS: ERROR IPC reserved waiter receive retry/detach failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: IPC waiter behind active reservation regression passed\n");
+
+    /*
+     * Regression: if a message is already queued when a receiver tries to
+     * register as a waiter, the wait operation must report EALREADY without
+     * blocking the thread or adding a stale waiter. syscall_dispatch() must
+     * retry receive for this result rather than return a spurious error.
+     */
+    if (ipc_channel_send(&ipc_wait_test, wait_message,
+                        sizeof(wait_message)) != PROSENJIT_IPC_OK ||
+        thread_current() != &init_thread ||
+        ipc_channel_wait(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EALREADY ||
+        thread_state(&init_thread) != PROS_THREAD_RUNNING ||
+        init_thread.wait_channel != 0 ||
+        init_thread.blocked_syscall != 0 ||
+        ipc_wait_test.waiter_count != 0 ||
+        ipc_channel_count(&ipc_wait_test) != 1) {
+        serial_write("ProsenjitOS: ERROR IPC queued-message waiter race regression failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
     serial_write("ProsenjitOS: IPC queued-message waiter race regression passed\n");
 
     /*
