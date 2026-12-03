@@ -740,6 +740,8 @@ int process_spawn_path_owned(struct pros_process *parent, const char *path,
     struct pros_vfs_mount *mount;
     uint32_t slot_index = PROS_PROCESS_EXEC_STAGE_SLOT_COUNT;
     uint32_t bytes_read = 0u;
+    struct pros_file_security_metadata security_metadata = {0};
+    struct pros_file_admission_record admission = {0};
     int rc;
     struct process_exec_stage_slot *slot;
 
@@ -827,6 +829,25 @@ int process_spawn_path_owned(struct pros_process *parent, const char *path,
         return process_exec_stage_fail(slot_index, rc, cleanup_token_out);
     if ((uint64_t)bytes_read != image_size)
         return process_exec_stage_fail(slot_index, PROS_VFS_EIO,
+                                       cleanup_token_out);
+
+    /* Validate ELF format independently of provider-supplied trust evidence. */
+    rc = pros_elf_validate(slot->image, image_size);
+    if (rc != PROS_ELF_OK)
+        return process_exec_stage_fail(slot_index, PROS_VFS_ECORRUPT,
+                                       cleanup_token_out);
+
+    /* Trust evidence is bound to this exact read snapshot. */
+    rc = vfs_file_get_security_metadata(&slot->file, &security_metadata);
+    if (rc != PROS_VFS_OK)
+        return process_exec_stage_fail(slot_index, rc, cleanup_token_out);
+    security_metadata.format_valid = 1u; /* established by pros_elf_validate */
+    rc = vfs_file_admit(slot->mount, slot->image, image_size,
+                        &security_metadata, &admission);
+    if (rc != PROS_VFS_OK)
+        return process_exec_stage_fail(slot_index, rc, cleanup_token_out);
+    if (admission.security.action != PROS_FILE_ALLOW)
+        return process_exec_stage_fail(slot_index, PROS_VFS_EPERM,
                                        cleanup_token_out);
 
     /*
