@@ -91,7 +91,7 @@ The public `PROCESS_WAIT` syscall is also separate. It must preflight the user e
 ## Implementation order
 
 1. [x] Complete the requested missing-path, permission, malformed-ELF, short-read, image-allocation-failure, close-retry and no-child-publication failure matrix (PR #740). Broader boundary and successful trusted-provider tests remain follow-up work.
-2. [x] Add ProsenjitFS snapshot-lock, authoritative-size and explicit UNKNOWN security-metadata callbacks, including writer exclusion, mutation blocking, close-release accounting and provider-specific tests (PR #746).
+2. [partial] Add ProsenjitFS snapshot-lock, authoritative-size and explicit UNKNOWN security-metadata callbacks, including writer exclusion, mutation blocking, close-release accounting and provider-specific tests (PR #746); exact-head validation pending.
 3. Reconcile the current 8 MiB staging limit with a future page-backed or otherwise bounded staging allocator before raising it toward the ELF loader's 32 MiB limit.
 4. Only after those tests, design and implement public `PROCESS_SPAWN` and `PROCESS_WAIT` syscall ABIs with complete user-pointer copy-in/copy-out validation.
 5. Run exact-head warnings-as-errors build, ISO QEMU, native BIOS QEMU, and Security Architecture workflows. Do not merge this stack.
