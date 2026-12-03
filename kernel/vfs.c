@@ -1033,6 +1033,56 @@ int vfs_file_snapshot_lock(struct pros_vfs_file *file, uint8_t acquire)
             rc = file->ops->snapshot_lock(file, acquire);
         if (rc > 0)
             rc = PROS_VFS_EIO;
+        if (rc == PROS_VFS_OK)
+            file->snapshot_locked = acquire ? 1u : 0u;
+    }
+    vfs_file_operation_leave(file);
+    return rc;
+}
+
+/*
+ * Security metadata is meaningful only for the exact provider snapshot whose
+ * bytes are being admitted. Missing provider support fails closed. VFS never
+ * accepts provider claims of ELF validity or cryptographic verification via
+ * this metadata-only interface.
+ */
+int vfs_file_get_security_metadata(
+    struct pros_vfs_file *file,
+    struct pros_file_security_metadata *metadata_out)
+{
+    int rc;
+    if (metadata_out)
+        *metadata_out = (struct pros_file_security_metadata){0};
+    if (!metadata_out)
+        return PROS_VFS_EINVAL;
+    rc = vfs_file_operation_enter(file);
+    if (rc != PROS_VFS_OK)
+        return rc;
+    if (!file->open || !file->vnode || !file->ops ||
+        !file->ops->get_security_metadata) {
+        rc = PROS_VFS_ENOTSUP;
+    } else if (!file->snapshot_locked ||
+               (file->flags & PROS_VFS_O_READ) == 0u ||
+               (file->flags & PROS_VFS_O_WRITE) != 0u) {
+        rc = PROS_VFS_EPERM;
+    } else {
+        rc = vfs_operation_authorize(file->vnode, &file->auth,
+                                     PROS_VFS_ACCESS_READ);
+        if (rc == PROS_VFS_OK)
+            rc = file->ops->get_security_metadata(file, metadata_out);
+        if (rc > 0)
+            rc = PROS_VFS_EIO;
+        if (rc == PROS_VFS_OK &&
+            (metadata_out->local_trusted > 1u ||
+             metadata_out->local_denied > 1u ||
+             metadata_out->provenance_known > 1u ||
+             metadata_out->reputation > PROS_FILE_REPUTATION_MALICIOUS))
+            rc = PROS_VFS_ECORRUPT;
+        metadata_out->format_valid = 0u;
+        metadata_out->signature_valid = 0u;
+        metadata_out->signature_present = 0u;
+        if (rc != PROS_VFS_OK)
+            *metadata_out = (struct pros_file_security_metadata){0};
     }
     vfs_file_operation_leave(file);
     return rc;
