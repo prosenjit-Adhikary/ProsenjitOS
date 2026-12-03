@@ -3517,6 +3517,34 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: native spawn second-allocation failure rollback passed\\n");
+
+    /* Fail the first page-table allocation after process root and ELF image
+     * page allocations have succeeded. The image page and heap ownership
+     * record must be reclaimed while process_init's root is destroyed. */
+    static struct pros_process pmm_failed_spawn_probe;
+    static struct pros_thread pmm_failed_spawn_thread;
+    uint64_t pmm_spawn_free_before = physical_memory_free_pages();
+    uint64_t pmm_spawn_heap_before = heap_used_bytes();
+    physical_memory_test_fail_after(2u);
+    int pmm_failed_spawn_rc = process_spawn(
+        &init_process, &pmm_failed_spawn_probe, &pmm_failed_spawn_thread,
+        0xD024u, 0xD024u, PROS_SECURITY_LIMITED, boot_user_elf,
+        boot_elf_offset + user_text_size, elf_argv, 2u, elf_envp, 1u);
+    int pmm_spawn_failure_observed =
+        physical_memory_test_fail_was_triggered();
+    physical_memory_test_fail_clear();
+    if (pmm_failed_spawn_rc == 0 || !pmm_spawn_failure_observed ||
+        process_lookup(0xD024u) != 0 ||
+        pmm_failed_spawn_probe.address_space.root != 0 ||
+        pmm_failed_spawn_probe.address_space.owned_pages != 0 ||
+        pmm_failed_spawn_probe.object.refcount != 0u ||
+        pmm_failed_spawn_thread.kernel_stack_base != 0 ||
+        physical_memory_free_pages() != pmm_spawn_free_before ||
+        heap_used_bytes() != pmm_spawn_heap_before) {
+        serial_write("ProsenjitOS: ERROR native spawn page-table allocation failure rollback test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: native spawn page-table allocation failure rollback passed\\n");
     /* Malformed argv/envp vectors must fail before publication and roll back. */
     static struct pros_process oversized_argv_spawn_probe;
     static struct pros_thread oversized_argv_spawn_thread;
