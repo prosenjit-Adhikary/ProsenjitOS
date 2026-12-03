@@ -3192,10 +3192,13 @@ static int vfs_spawn_test_failure_is_unpublished(
 
 /*
  * Exercise the real path-spawn/VFS boundary with a registered kernel test
- * parent and an in-memory VFS fixture. The fixture bytes are intentionally
- * malformed ELF: this test verifies that no failure path publishes a child.
- * Successful executable publication remains covered by the trusted-image
- * process lifecycle test and is not simulated by this untrusted fixture.
+ * parent and an in-memory VFS fixture. The rejection matrix includes missing
+ * and directory paths, read/execute denial, provider open/snapshot/size/read/
+ * close failures, overlong paths, empty/truncated/malformed/oversized images,
+ * and staging allocation failure. Every rejected request must remain
+ * unpublished and return owned resources to their pre-call baselines.
+ * Successful executable publication is covered by the separate trusted
+ * provider fixture below; production filesystems remain untrusted.
  */
 static int vfs_spawn_path_failure_selftest(
     struct pros_process *parent, struct pros_vfs_mount *mount,
