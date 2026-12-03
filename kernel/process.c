@@ -468,14 +468,13 @@ int process_set_root_mount(struct pros_process *process,
         return -2;
     }
     struct pros_vfs_mount *previous = process->root_mount;
-    process->root_mount = mount;
     if (previous && vfs_mount_release(previous) != PROS_VFS_OK) {
-        process->root_mount = previous;
         if (mount)
             (void)vfs_mount_release(mount);
         process_irq_restore(irq_flags);
         return -3;
     }
+    process->root_mount = mount;
     process_irq_restore(irq_flags);
     return 0;
 }
