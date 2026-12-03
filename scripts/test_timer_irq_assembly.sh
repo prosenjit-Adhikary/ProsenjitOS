@@ -23,14 +23,17 @@ preempt="$(line_of 'call timer_should_preempt')"
 save_decision="$(line_of 'mov r12d, eax')"
 eoi="$(line_of 'call pic_eoi_master')"
 schedule="$(line_of 'call thread_schedule_interrupt')"
-frame_kind="$(line_of 'mov esi, 1')"
-user_cpl="$(line_of 'test qword [rbx + 144], 3')"
-user_preempt_gate="$(line_of 'jnz .timer_no_switch')"
-frame_kind_test="$(grep -nF 'test qword [rbx + 144], 3' <<<"$isr" | tail -n1 | cut -d: -f1)"
+frame_kind_kernel="$(line_of 'mov esi, 1')"
+frame_kind_test="$(line_of 'test qword [rbx + 144], 3')"
+frame_kind_user="$(line_of 'mov esi, 2')"
 compare="$(line_of 'cmp rax, rdx')"
-(( user_cpl < user_preempt_gate && user_preempt_gate < frame_kind &&
-   frame_kind < frame_kind_test && frame_kind_test < schedule )) || {
-    echo "timer entry does not gate CPL3 preemption before scheduler handoff" >&2
+if grep -Fq 'jnz .timer_no_switch' <<<"$isr"; then
+    echo "timer entry still skips scheduler handoff for CPL3 frames" >&2
+    exit 1
+fi
+(( eoi < frame_kind_kernel && frame_kind_kernel < frame_kind_test &&
+   frame_kind_test < frame_kind_user && frame_kind_user < schedule )) || {
+    echo "timer entry does not derive CPL0/CPL3 frame kind before scheduler handoff" >&2
     exit 1
 }
 
