@@ -124,3 +124,15 @@ This contract does not implement a Windows PE/.exe runtime, MSI installation, dy
 - This spawn branch now includes the complete latest PR #718 head, including the current-boot handoff rule in `thread_build_initial_user_frame()`, the cancellation-wakeup test's preserved worker frame, and the matching CI source invariants.
 - The spawn transaction continues to use the canonical frame builder; no duplicate initial-frame constructor is added here.
 - Exact-head Security Architecture, build, ISO QEMU, and native BIOS QEMU validation are being rerun after this synchronization.
+
+
+## Wait/reap transaction hardening and deterministic rejection evidence — 2026-12-03
+
+- `process_wait()` now holds local interrupt exclusion from parent/child validation through the final reap commit. This closes the UP timer-scheduling window between the read-only preflight and teardown; it is not an SMP lock.
+- Added `handle_table_can_close_all()` as a read-only full-table validator. It checks every slot's generation/reserved fields, empty-slot rights, occupied-object type/refcount, rights mask, and aggregate references before any handle is closed.
+- `process_wait()` now explicitly preflights thread-stack/TSS/current-RSP reapability, inactive target CR3, and the complete handle table before releasing resources. A commit-time invariant failure is quarantined and is never reported as a successful reap.
+- Boot regression fills all 255 usable handle slots, confirms the next allocation fails without changing the object reference count, injects a malformed occupied entry, and verifies a failed wait preserves the ZOMBIE, address space, every handle/reference, and caller exit-code output. It then repairs the metadata and proves a retry reaps successfully.
+- A second injected failure activates the child's CR3 before wait; the inactive-address-space preflight rejects it without consuming handles or changing exit status. The test restores the parent CR3 and retries.
+- Spawn regression now rejects an argument count above the ABI bound and a NULL argument vector with a nonzero count, and verifies both failures leave no PID-visible child, address-space root, or process-object reference.
+- The Build/Boot workflow requires the new malformed-input and wait/reap fault-injection serial markers in both ISO and native BIOS boots.
+- This remains a single-CPU, kernel-internal image-buffer spawn path. CPL3 timer preemption, SMP synchronization, public VFS-backed spawn/wait ABI, concurrent lifecycle proof, and allocator-wide forced-failure injection remain unproven/out of scope for this candidate.
