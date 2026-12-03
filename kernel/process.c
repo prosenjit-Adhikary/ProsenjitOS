@@ -847,7 +847,7 @@ int process_spawn_path_owned(struct pros_process *parent, const char *path,
                                        cleanup_token_out);
     }
     rc = process_spawn_owned(parent, PROS_SECURITY_LIMITED, slot->image,
-                             image_size, argv, argc, envp, pid_out);
+                             image_size, argv, argc, envp, envc, pid_out);
     process_irq_restore(irq_flags);
     process_exec_stage_release(slot_index);
     return rc;
