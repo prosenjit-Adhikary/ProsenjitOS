@@ -2310,3 +2310,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - The cooperative scheduler intentionally skips USER IRET frames; using it in this test incorrectly expected a kernel-only context switch to restore user mode.
 - Added a source invariant to the timer/IRQ assembly test script to keep the CPL3 waiter resume on the interrupt-frame scheduler path.
 - This is a test-fixture correction; it preserves the scheduler's USER-frame safety boundary.
+
+
+## 2026-12-03 — Real CPL3 native child spawn/exit/wait/reap (PR #727)
+
+- Added a scheduler-driven child process to the boot-time CPL3 regression. The child is created with the transactional kernel-side `process_spawn()` path, starts from its validated USER IRET frame, executes `GET_VERSION`, and exits through `PROSENJIT_SYS_PROCESS_EXIT` with status 37.
+- A separate kernel reaper worker waits from the parent and verifies exit status, process-registry removal, zero process-object references, cleared address-space root, and dead/detached child-thread state.
+- Exact tested head: `77e49bbc9435c1aee6f8af336b09745cb07bd6c3`. Build/Boot workflow run `47022250233` completed success; QEMU serial output contains the child execution, exit-status-37, parent wait/reap, and full lifecycle PASS markers. Security Architecture run `47022250480` completed success.
+- This verifies the bounded static-ELF, single-CPU boot-time lifecycle test only. It does not provide a public spawn/wait ABI, dynamic linking, CPL3 timer preemption, SMP safety, exhaustive corruption injection, or concurrent lifecycle proof. PR #727 and its dependency stack remain open/unmerged; no mainline merge was performed.
