@@ -25,7 +25,7 @@ Do not attribute the CVE-2026-6686 `f_lseek()` zero-fill implementation to a Pro
 
 ## ProsenjitOS integration contract
 
-- Configuration: `include/ffconf.h` is ProsenjitOS-specific: FAT32 + exFAT, 64-bit LBA, UTF-8 LFN, 255 UTF-16 code-unit LFN capacity, 1020-byte UTF-8 `FILINFO` buffer, variable 512–4096-byte sectors, formatting disabled, no trim, no RTC dependency, and `FF_FS_NOFSINFO=3`.
+- Configuration: `include/ffconf.h` is ProsenjitOS-specific: FAT32 + exFAT, 64-bit LBA, UTF-8 LFN, 255 UTF-16 code-unit LFN capacity, 1020-byte UTF-8 `FILINFO` buffer, variable 512–4096-byte sectors, formatting disabled, no trim, no RTC dependency, `FF_FS_NOFSINFO=3`, and `FS_FATFS_WINDOW_ALIGNMENT=16`. The alignment macro is required by the unchanged upstream `ff.h` declaration of `FATFS.win`.
 - `FF_FS_REENTRANT=0`: non-reentrant FatFs calls must be serialized by the provider-wide `fatfs_enter()` gate.
 - One logical FatFs drive is bound per storage partition slot. Disk I/O must remain inside the mounted partition view with checked bounds.
 - The provider accepts FAT32 and exFAT only; FAT12/FAT16 are rejected after FatFs classification.
