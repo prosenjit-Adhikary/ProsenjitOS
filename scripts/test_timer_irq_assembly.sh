@@ -346,16 +346,27 @@ grep -Fq 'thread_schedule_interrupt(&scheduler_worker_frame,' <<<"$reserved_wait
 }
 echo "ProsenjitOS: CPL3 reserved waiter uses interrupt-frame scheduler invariant passed"
 worker_frame_rip_count="$(grep -Fc '.rip = (uint64_t)(uintptr_t)thread_start_trampoline,' "$KERNEL_C" || true)"
-[[ "$worker_frame_rip_count" -ge 3 ]] || {
+[[ "$worker_frame_rip_count" -ge 2 ]] || {
     echo "synthetic interrupt scheduler frames must preserve the worker bootstrap RIP" >&2
     exit 1
 }
 echo "ProsenjitOS: synthetic worker interrupt-frame bootstrap RIP invariant passed"
+if grep -Fq 'scheduler_worker_frame = (struct pros_interrupt_frame){ .cs = 0x08u };' "$KERNEL_C"; then
+    echo "a synthetic worker frame still drops the bootstrap RIP" >&2
+    exit 1
+fi
 cancel_recovery_block="$(sed -n '/Cancellation wakes a CPL3 receiver/,/IPC waiter cancellation and wake recovery regression passed/p' "$KERNEL_C")"
-grep -Fq 'thread_schedule_interrupt(&scheduler_worker_frame,' <<<"$cancel_recovery_block" || {
+if ! grep -Fq 'thread_schedule_interrupt(&scheduler_cancel_worker_frame,' <<<"$cancel_recovery_block" &&
+   ! grep -Fq 'thread_schedule_interrupt(&scheduler_worker_frame,' <<<"$cancel_recovery_block"; then
     echo "CPL3 cancellation wake recovery is not resumed through the interrupt-frame scheduler" >&2
     exit 1
-}
+fi
+if grep -Fq 'thread_schedule_interrupt(&scheduler_cancel_worker_frame,' <<<"$cancel_recovery_block"; then
+    grep -Fq 'worker_thread.interrupt_frame = saved_worker_interrupt_frame;' <<<"$cancel_recovery_block" || {
+        echo "synthetic cancellation handoff does not restore the worker's saved frame" >&2
+        exit 1
+    }
+fi
 echo "ProsenjitOS: CPL3 cancellation wake uses interrupt-frame scheduler invariant passed"
 
 # The initial CPL3 IRET frame is constructed in C, validated against the
@@ -368,6 +379,8 @@ for invariant in \
     'process->user_entry != entry' \
     'process->user_stack_top != user_stack_top' \
     'cpu_get_kernel_stack() ==' \
+    'int current_boot_handoff =' \
+    'thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL' \
     'process_current() == process' \
     'user_stack_top - sizeof(uint64_t)' \
     'frame.rdi = initial_arg0' \
