@@ -983,6 +983,28 @@ static int pfs_vnode_get_metadata(struct pros_vfs_vnode *vnode,
     data = (struct pfs_vnode_data *)vnode->private_data;
     if (!data->fs)
         return PROS_VFS_EINVAL;
+    /*
+     * While the provider gate is held, only the exact vnode pinned by the
+     * snapshot handle may use its refreshed metadata. Other vnode metadata
+     * requests fail closed instead of observing a stale cached permission set.
+     */
+    {
+        uint32_t lock_state =
+            __atomic_load_n(&data->fs->io_lock, __ATOMIC_ACQUIRE);
+        struct pros_vfs_vnode *snapshot_vnode =
+            __atomic_load_n(&data->fs->snapshot_vnode, __ATOMIC_ACQUIRE);
+        if (lock_state != 0u) {
+            if (lock_state != 1u || snapshot_vnode != vnode ||
+                !vnode->metadata_valid)
+                return PROS_VFS_EBUSY;
+            metadata->uid = vnode->uid;
+            metadata->gid = vnode->gid;
+            metadata->mode = vnode->mode;
+            metadata->reserved[0] = 0u;
+            metadata->reserved[1] = 0u;
+            return PROS_VFS_OK;
+        }
+    }
     if (data->metadata_cache_valid) {
         metadata->uid = data->metadata_uid;
         metadata->gid = data->metadata_gid;
@@ -990,21 +1012,6 @@ static int pfs_vnode_get_metadata(struct pros_vfs_vnode *vnode,
         metadata->reserved[0] = 0u;
         metadata->reserved[1] = 0u;
         data->metadata_cache_valid = 0u;
-        return PROS_VFS_OK;
-    }
-    /*
-     * A snapshot owns io_lock across calls. Its vnode metadata was refreshed
-     * from the authoritative inode when the snapshot was admitted, and all
-     * metadata writers are excluded until release. Use that stable copy rather
-     * than trying to reacquire the held provider gate.
-     */
-    if (__atomic_load_n(&data->fs->io_lock, __ATOMIC_ACQUIRE) == 1u &&
-        vnode->metadata_valid) {
-        metadata->uid = vnode->uid;
-        metadata->gid = vnode->gid;
-        metadata->mode = vnode->mode;
-        metadata->reserved[0] = 0u;
-        metadata->reserved[1] = 0u;
         return PROS_VFS_OK;
     }
     rc = pfs_io_lock(data->fs);
@@ -1567,7 +1574,9 @@ static int pfs_file_read(struct pros_vfs_file *file, uint32_t offset,
          * this exact VFS handle may use the unlocked read path while the gate
          * remains held; every other provider operation fails fast at pfs_io_lock.
          */
-        if (!fs || __atomic_load_n(&fs->io_lock, __ATOMIC_ACQUIRE) != 1u)
+        if (!fs || __atomic_load_n(&fs->io_lock, __ATOMIC_ACQUIRE) != 1u ||
+            __atomic_load_n(&fs->snapshot_vnode, __ATOMIC_ACQUIRE) !=
+                file->vnode)
             return PROS_VFS_EBUSY;
         return pfs_file_read_unserialized(file, offset, length, buffer);
     }
@@ -2567,9 +2576,10 @@ static int pfs_file_snapshot_lock(struct pros_vfs_file *file,
         if (rc != PROSENJITFS_OK)
             return pfs_vfs_error(rc);
         /* Recheck the mount after taking the exclusive provider gate. */
-        if (!fs->mount.active) {
+        if (!fs->mount.active ||
+            __atomic_load_n(&fs->snapshot_vnode, __ATOMIC_ACQUIRE) != 0) {
             pfs_io_unlock(fs);
-            return PROS_VFS_EPERM;
+            return fs->mount.active ? PROS_VFS_EIO : PROS_VFS_EPERM;
         }
         /*
          * Refresh the vnode's permission cache while the provider gate is
@@ -2592,9 +2602,11 @@ static int pfs_file_snapshot_lock(struct pros_vfs_file *file,
                 return pfs_vfs_error(rc);
             }
         }
+        __atomic_store_n(&fs->snapshot_vnode, file->vnode, __ATOMIC_RELEASE);
         rc = vfs_vnode_authorize(file->vnode, &file->auth,
                                  PROS_VFS_ACCESS_READ);
         if (rc != PROS_VFS_OK) {
+            __atomic_store_n(&fs->snapshot_vnode, 0, __ATOMIC_RELEASE);
             pfs_io_unlock(fs);
             return rc;
         }
@@ -2602,8 +2614,11 @@ static int pfs_file_snapshot_lock(struct pros_vfs_file *file,
     }
 
     if (!file->snapshot_locked ||
-        __atomic_load_n(&fs->io_lock, __ATOMIC_ACQUIRE) != 1u)
+        __atomic_load_n(&fs->io_lock, __ATOMIC_ACQUIRE) != 1u ||
+        __atomic_load_n(&fs->snapshot_vnode, __ATOMIC_ACQUIRE) !=
+            file->vnode)
         return PROS_VFS_EIO;
+    __atomic_store_n(&fs->snapshot_vnode, 0, __ATOMIC_RELEASE);
     pfs_io_unlock(fs);
     return PROS_VFS_OK;
 }
@@ -2623,7 +2638,9 @@ static int pfs_file_get_size(struct pros_vfs_file *file,
         return PROS_VFS_EINVAL;
     data = (struct pfs_vnode_data *)file->vnode->private_data;
     fs = data->fs;
-    if (!fs || __atomic_load_n(&fs->io_lock, __ATOMIC_ACQUIRE) != 1u)
+    if (!fs || __atomic_load_n(&fs->io_lock, __ATOMIC_ACQUIRE) != 1u ||
+        __atomic_load_n(&fs->snapshot_vnode, __ATOMIC_ACQUIRE) !=
+            file->vnode)
         return PROS_VFS_EBUSY;
 
     /* The held I/O gate makes this inode size authoritative for the snapshot. */
@@ -2646,9 +2663,12 @@ static int pfs_file_close(struct pros_vfs_file *file)
         return PROS_VFS_OK;
     data = (struct pfs_vnode_data *)file->vnode->private_data;
     fs = data ? data->fs : 0;
-    if (!fs || __atomic_load_n(&fs->io_lock, __ATOMIC_ACQUIRE) != 1u)
+    if (!fs || __atomic_load_n(&fs->io_lock, __ATOMIC_ACQUIRE) != 1u ||
+        __atomic_load_n(&fs->snapshot_vnode, __ATOMIC_ACQUIRE) !=
+            file->vnode)
         return PROS_VFS_EIO;
     /* Successful VFS close is the final snapshot-release operation. */
+    __atomic_store_n(&fs->snapshot_vnode, 0, __ATOMIC_RELEASE);
     pfs_io_unlock(fs);
     return PROS_VFS_OK;
 }
