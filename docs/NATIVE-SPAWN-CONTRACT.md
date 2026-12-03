@@ -153,3 +153,10 @@ This contract does not implement a Windows PE/.exe runtime, MSI installation, dy
 - `process_spawn_abort()` now checks the process object's type and requires exactly the creator reference before terminating threads or releasing handles/address-space pages. An unexpected extra reference leaves the unpublished process quarantined and BLOCKED, rather than partially tearing down resources and discovering the reference mismatch afterward.
 - The boot IPC regression fixtures now route CPL3 waiter recovery through the interrupt-frame scheduler. Synthetic kernel frames carry the bootstrap trampoline RIP, and the cancellation fixture restores the worker's original saved frame after the handoff.
 - Exact-head Build/Boot and QEMU must still pass before this contract can be marked runtime-verified. The spawn API remains kernel-internal and UP-only; it is not a public syscall or SMP-safe transaction.
+
+
+## Boot-regression closure — 2026-12-03
+
+- `process_selftest()` now snapshots and restores the live process registry, current-process pointer, and PID allocator around its isolated lifecycle test. Its temporary `process_manager_init()` no longer erases the boot `init_process` entry or leaves a dangling test registry.
+- The invalid initial-RSP regression now tests an address beyond `PROSENJIT_USER_STACK_TOP`; `loaded.stack_top + 16` may still be inside the mapped stack page and is not intrinsically invalid.
+- Exact-head GitHub Actions build, ISO QEMU boot, native BIOS QEMU boot, and security-architecture checks passed on the preceding implementation commit. The final diagnostics-cleanup commit must be revalidated before merge.
