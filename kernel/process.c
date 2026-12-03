@@ -132,13 +132,13 @@ static void process_owned_slot_release(const struct pros_process *process) {
 }
 
 int process_manager_init(void) {
+    for (uint32_t i = 0u; i < PROS_PROCESS_EXEC_STAGE_SLOT_COUNT; ++i)
+        if (process_exec_stage_slots[i].state != PROCESS_EXEC_STAGE_FREE)
+            return -1;
     process_list = 0;
     current_process = 0;
     next_pid = 1;
     process_next_owned_tid = 0x8000000000000000ULL;
-    for (uint32_t i = 0u; i < PROS_PROCESS_EXEC_STAGE_SLOT_COUNT; ++i)
-        if (process_exec_stage_slots[i].state != PROCESS_EXEC_STAGE_FREE)
-            return -1;
     process_exec_next_cleanup_token = 1u;
     for (uint32_t i = 0u; i < PROS_PROCESS_EXEC_STAGE_SLOT_COUNT; ++i) {
         process_exec_stage_slots[i].file = (struct pros_vfs_file){0};
