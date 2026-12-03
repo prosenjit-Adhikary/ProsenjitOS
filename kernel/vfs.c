@@ -1021,6 +1021,9 @@ int vfs_file_snapshot_lock(struct pros_vfs_file *file, uint8_t acquire)
         (file->flags & PROS_VFS_O_READ) == 0u ||
         (file->flags & PROS_VFS_O_WRITE) != 0u) {
         rc = PROS_VFS_ENOTSUP;
+    } else if ((acquire && file->snapshot_locked) ||
+               (!acquire && !file->snapshot_locked)) {
+        rc = acquire ? PROS_VFS_EBUSY : PROS_VFS_EINVAL;
     } else {
         /*
          * Release must remain possible after chmod/revocation: otherwise a
@@ -1206,11 +1209,14 @@ int vfs_file_64bit_selftest(void)
         vfs_file_get_security_metadata(&file, &metadata) != PROS_VFS_EPERM ||
         vfs_file_snapshot_lock(&file, 1u) != PROS_VFS_OK ||
         vfs_64bit_snapshot_lock_count != 1u ||
+        vfs_file_snapshot_lock(&file, 1u) != PROS_VFS_EBUSY ||
+        vfs_64bit_snapshot_lock_count != 1u ||
         vfs_file_get_security_metadata(&file, &metadata) != PROS_VFS_OK ||
         metadata.local_trusted != 1u || metadata.format_valid != 0u ||
         metadata.signature_valid != 0u || metadata.signature_present != 0u ||
         vfs_file_snapshot_lock(&file, 0u) != PROS_VFS_OK ||
         vfs_64bit_snapshot_lock_count != 0u ||
+        vfs_file_snapshot_lock(&file, 0u) != PROS_VFS_EINVAL ||
         vfs_file_snapshot_lock(&file, 2u) != PROS_VFS_EINVAL ||
         vfs_file_seek(&file, offset) != PROS_VFS_OK ||
         vfs_file_read(&file, &byte, 1u, &count) != PROS_VFS_OK ||
