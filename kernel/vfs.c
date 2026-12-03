@@ -3200,6 +3200,229 @@ static int vfs_spawn_test_failure_is_unpublished(
  * Successful executable publication is covered by the separate trusted
  * provider fixture below; production filesystems remain untrusted.
  */
+
+/*
+ * Persistent in-memory provider fixture for the scheduler-driven VFS spawn
+ * regression. It is deliberately test-only: no production filesystem or
+ * external media receives executable-trust authority.
+ */
+static struct pros_block_device vfs_spawn_sched_device;
+static struct pros_vfs_mount vfs_spawn_sched_mount;
+static struct pros_vfs_vnode vfs_spawn_sched_root;
+static struct pros_vfs_vnode vfs_spawn_sched_file;
+static struct vfs_selftest_node vfs_spawn_sched_root_data;
+static struct vfs_selftest_node vfs_spawn_sched_file_data;
+static struct pros_process *vfs_spawn_sched_parent;
+static struct pros_vfs_mount *vfs_spawn_sched_parent_old_mount;
+static uint8_t vfs_spawn_sched_mount_initialized;
+static uint8_t vfs_spawn_sched_provider_registered;
+static uint8_t vfs_spawn_sched_provider_pinned;
+static uint8_t vfs_spawn_sched_fixture_active;
+
+int vfs_spawn_path_scheduler_test_cleanup(void)
+{
+    int rc;
+
+    if (vfs_spawn_sched_parent &&
+        vfs_spawn_sched_parent->root_mount == &vfs_spawn_sched_mount) {
+        if (process_set_root_mount(vfs_spawn_sched_parent,
+                                   vfs_spawn_sched_parent_old_mount) != 0)
+            return PROS_VFS_EBUSY;
+    }
+
+    if (vfs_spawn_test_snapshot_active)
+        return PROS_VFS_EBUSY;
+    if (vfs_spawn_sched_mount_initialized &&
+        __atomic_load_n(&vfs_spawn_sched_mount.lifetime_refs,
+                        __ATOMIC_ACQUIRE) != 0u)
+        return PROS_VFS_EBUSY;
+
+    /* Drop fixture-owned vnode references before the mount root is released. */
+    if (vfs_spawn_sched_file.initialized) {
+        rc = vfs_vnode_put(&vfs_spawn_sched_file);
+        if (rc != PROS_VFS_OK)
+            return rc;
+    }
+    if (vfs_spawn_sched_root.initialized) {
+        rc = vfs_vnode_put(&vfs_spawn_sched_root);
+        if (rc != PROS_VFS_OK)
+            return rc;
+    }
+
+    if (vfs_spawn_sched_mount_initialized) {
+        if (vfs_spawn_sched_mount.active) {
+            rc = vfs_spawn_sched_mount.provider ==
+                     &vfs_spawn_test_trust_provider
+                ? vfs_mount_deactivate_provider(
+                      &vfs_spawn_sched_mount, &vfs_spawn_test_trust_provider)
+                : vfs_mount_deactivate(&vfs_spawn_sched_mount);
+        } else if (vfs_spawn_sched_mount.provider ==
+                   &vfs_spawn_test_trust_provider) {
+            rc = vfs_mount_abort_provider(
+                &vfs_spawn_sched_mount, &vfs_spawn_test_trust_provider);
+        } else {
+            rc = vfs_mount_abort(&vfs_spawn_sched_mount);
+        }
+        if (rc != PROS_VFS_OK)
+            return rc;
+        vfs_spawn_sched_mount.provider = 0;
+        vfs_spawn_sched_mount_initialized = 0u;
+    }
+
+    if (vfs_spawn_sched_provider_pinned) {
+        if (pros_vfs_provider_mount_release(
+                &vfs_spawn_test_trust_provider) != 0)
+            return PROS_VFS_EBUSY;
+        vfs_spawn_sched_provider_pinned = 0u;
+    }
+    if (vfs_spawn_sched_provider_registered) {
+        if (pros_vfs_provider_unregister(
+                &vfs_spawn_test_trust_provider) != 0)
+            return PROS_VFS_EBUSY;
+        vfs_spawn_sched_provider_registered = 0u;
+    }
+
+    vfs_spawn_sched_device = (struct pros_block_device){0};
+    vfs_spawn_sched_mount = (struct pros_vfs_mount){0};
+    vfs_spawn_sched_root = (struct pros_vfs_vnode){0};
+    vfs_spawn_sched_file = (struct pros_vfs_vnode){0};
+    vfs_spawn_sched_root_data = (struct vfs_selftest_node){0};
+    vfs_spawn_sched_file_data = (struct vfs_selftest_node){0};
+    vfs_spawn_sched_parent = 0;
+    vfs_spawn_sched_parent_old_mount = 0;
+    vfs_spawn_sched_fixture_active = 0u;
+    return PROS_VFS_OK;
+}
+
+/*
+ * Prepare a trusted in-memory VFS file and invoke the production
+ * process_spawn_path_owned() adapter. The caller then obtains the owned child
+ * thread and schedules its real CPL3 IRET frame; cleanup is deferred until
+ * the child has exited and process_wait() has released its root-mount pin.
+ */
+int vfs_spawn_path_scheduler_test_prepare(
+    struct pros_process *parent, const uint8_t *image, uint64_t image_size,
+    const char *const *argv, uint32_t argc,
+    const char *const *envp, uint32_t envc, uint64_t *pid_out)
+{
+    const struct pros_vfs_provider *registered;
+    uint64_t cleanup_token = 0u;
+    uint64_t pid = 0u;
+    int rc;
+
+    if (pid_out)
+        *pid_out = 0u;
+    if (!parent || !image || image_size == 0u ||
+        image_size > UINT32_MAX || !pid_out ||
+        (argc != 0u && !argv) || (envc != 0u && !envp) ||
+        process_current() != parent || !parent->fs_identity_valid ||
+        vfs_spawn_sched_fixture_active || vfs_spawn_test_snapshot_active)
+        return PROS_VFS_EINVAL;
+
+    vfs_spawn_sched_fixture_active = 1u;
+    vfs_spawn_sched_parent = parent;
+    vfs_spawn_sched_parent_old_mount = parent->root_mount;
+    vfs_spawn_sched_device = (struct pros_block_device){0};
+    vfs_spawn_sched_mount = (struct pros_vfs_mount){0};
+    vfs_spawn_sched_root = (struct pros_vfs_vnode){0};
+    vfs_spawn_sched_file = (struct pros_vfs_vnode){0};
+    vfs_spawn_sched_root_data = (struct vfs_selftest_node){0};
+    vfs_spawn_sched_file_data = (struct vfs_selftest_node){0};
+
+    if (block_device_init(&vfs_spawn_sched_device, 512u, 1u,
+                          vfs_selftest_read, 0, 0) != PROS_BLOCK_OK) {
+        rc = PROS_VFS_EIO;
+        goto fail;
+    }
+    rc = vfs_mount_init(&vfs_spawn_sched_mount, PROS_FS_PROSENJIT,
+                        &vfs_spawn_sched_device, 0, 1u);
+    if (rc != PROS_VFS_OK)
+        goto fail;
+    vfs_spawn_sched_mount_initialized = 1u;
+
+    registered = pros_vfs_provider_find(vfs_spawn_test_trust_provider.name);
+    if (registered && registered != &vfs_spawn_test_trust_provider) {
+        rc = PROS_VFS_EBUSY;
+        goto fail;
+    }
+    if (!registered) {
+        if (pros_vfs_provider_register(&vfs_spawn_test_trust_provider) != 0) {
+            rc = PROS_VFS_EBUSY;
+            goto fail;
+        }
+        vfs_spawn_sched_provider_registered = 1u;
+    }
+    if (pros_vfs_provider_mount_acquire(
+            &vfs_spawn_test_trust_provider) != 0) {
+        rc = PROS_VFS_EBUSY;
+        goto fail;
+    }
+    vfs_spawn_sched_provider_pinned = 1u;
+    vfs_spawn_sched_mount.provider = &vfs_spawn_test_trust_provider;
+
+    vfs_spawn_sched_root_data = (struct vfs_selftest_node){
+        "root", PROS_VFS_NODE_DIRECTORY, 0, 0,
+        &vfs_spawn_sched_file, 0, 0u, 0u, 0755u
+    };
+    vfs_spawn_sched_file_data = (struct vfs_selftest_node){
+        "spawn-test.elf", PROS_VFS_NODE_FILE, image,
+        (uint32_t)image_size, 0, 0,
+        parent->fs_uid, parent->fs_gid, 0755u
+    };
+
+    if (vfs_vnode_init(&vfs_spawn_sched_root, &vfs_spawn_sched_mount,
+                       &vfs_spawn_sched_root, PROS_VFS_NODE_DIRECTORY,
+                       &vfs_selftest_vnode_ops, 0,
+                       &vfs_spawn_sched_root_data, 0u) != PROS_VFS_OK ||
+        vfs_selftest_vnode_init_child(
+            &vfs_spawn_sched_file, &vfs_spawn_sched_mount,
+            &vfs_spawn_sched_root, PROS_VFS_NODE_FILE,
+            &vfs_selftest_vnode_ops, &vfs_spawn_test_trusted_file_ops,
+            &vfs_spawn_sched_file_data, image_size) != PROS_VFS_OK ||
+        vfs_mount_set_root(&vfs_spawn_sched_mount,
+                           &vfs_spawn_sched_root) != PROS_VFS_OK) {
+        rc = PROS_VFS_EIO;
+        goto fail;
+    }
+    if (vfs_mount_activate(&vfs_spawn_sched_mount) != PROS_VFS_OK) {
+        rc = PROS_VFS_EIO;
+        goto fail;
+    }
+
+    if (process_set_root_mount(parent, &vfs_spawn_sched_mount) != 0) {
+        rc = PROS_VFS_EPERM;
+        goto fail;
+    }
+    rc = process_spawn_path_owned(parent, "/spawn-test.elf",
+                                  argv, argc, envp, envc,
+                                  &pid, &cleanup_token);
+    if (process_set_root_mount(parent,
+                               vfs_spawn_sched_parent_old_mount) != 0) {
+        rc = PROS_VFS_EIO;
+        goto fail;
+    }
+    if (rc != PROS_VFS_OK || pid == 0u || cleanup_token != 0u) {
+        if (cleanup_token != 0u)
+            (void)process_spawn_path_retry_cleanup(cleanup_token);
+        if (rc == PROS_VFS_OK)
+            rc = PROS_VFS_EIO;
+        goto fail;
+    }
+
+    *pid_out = pid;
+    return PROS_VFS_OK;
+
+fail:
+    if (parent->root_mount == &vfs_spawn_sched_mount)
+        (void)process_set_root_mount(parent,
+                                     vfs_spawn_sched_parent_old_mount);
+    if (cleanup_token != 0u)
+        (void)process_spawn_path_retry_cleanup(cleanup_token);
+    if (vfs_spawn_path_scheduler_test_cleanup() != PROS_VFS_OK)
+        return PROS_VFS_EBUSY;
+    return rc;
+}
+
 static int vfs_spawn_path_failure_selftest(
     struct pros_process *parent, struct pros_vfs_mount *mount,
     struct pros_vfs_vnode *file_vnode,
