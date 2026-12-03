@@ -1587,6 +1587,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     scheduler_init_frame.rflags = 0x202;
+    /* Restore the syscall-entry return RIP after the malformed-frame probes. */
+    scheduler_init_frame.rip = 0x1002;
 
     /*
      * Model a sender winning after waiter registration but before the
