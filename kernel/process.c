@@ -222,7 +222,8 @@ int process_spawn(struct pros_process *parent,
     if (process_pointer_registered(child) ||
         process_lookup(pid) != 0 ||
         (parent && (!process_pointer_registered(parent) ||
-                    !process_is_active(parent)))) {
+                    !process_is_active(parent) ||
+                    security_level > parent->security_level))) {
         process_irq_restore(irq_flags);
         return -2;
     }
@@ -233,6 +234,17 @@ int process_spawn(struct pros_process *parent,
     }
     child->parent = parent;
     child->parent_pid = parent ? parent->pid : 0u;
+    if (!child->fs_identity_valid) {
+        int abort_rc = process_spawn_abort(child, thread);
+        process_irq_restore(irq_flags);
+        return abort_rc == 0 ? -4 : -4000 + abort_rc;
+    }
+    /* A child starts with no inherited handles and cannot exceed its parent
+     * capability or syscall policy, even when a kernel caller requests it. */
+    if (parent) {
+        child->capability_policy &= parent->capability_policy;
+        child->syscall_policy &= parent->syscall_policy;
+    }
 
     int failure_code = -7;
     struct pros_elf_load_result loaded;
