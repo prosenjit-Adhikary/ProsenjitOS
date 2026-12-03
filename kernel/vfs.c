@@ -2887,6 +2887,21 @@ static const struct pros_vfs_file_ops vfs_spawn_test_no_size_ops = {
     .snapshot_lock = vfs_spawn_test_snapshot_lock
 };
 
+static int vfs_spawn_test_open_error(struct pros_vfs_file *file)
+{
+    return file ? PROS_VFS_EIO : PROS_VFS_EINVAL;
+}
+
+static const struct pros_vfs_file_ops vfs_spawn_test_open_error_ops = {
+    .read = vfs_spawn_test_read,
+    .open = vfs_spawn_test_open_error,
+    .close = vfs_spawn_test_close,
+    .snapshot_lock = vfs_spawn_test_snapshot_lock,
+    .get_size = vfs_spawn_test_get_size
+};
+
+static char vfs_spawn_test_overlong_path[PROS_VFS_PATH_MAX + 1u];
+
 static int vfs_spawn_test_get_security_metadata(
     struct pros_vfs_file *file,
     struct pros_file_security_metadata *metadata)
@@ -3190,9 +3205,11 @@ static int vfs_spawn_path_failure_selftest(
     struct pros_process *previous = process_current();
     const struct pros_vfs_file_ops *original_ops;
     uint16_t original_mode;
+    uint32_t original_size;
     uint32_t owned_before;
     uint32_t thread_slots_before;
     uint32_t mount_refs_before;
+    uint32_t reads_before;
     uint64_t pid = UINT64_MAX;
     uint64_t token = UINT64_MAX;
     int rc = 0;
@@ -3203,6 +3220,7 @@ static int vfs_spawn_path_failure_selftest(
         return -1;
     original_ops = file_vnode->file_ops;
     original_mode = file_node->mode;
+    original_size = file_node->size;
     vfs_spawn_test_read_calls = 0u;
     if (vfs_spawn_test_snapshot_active)
         return -1;
@@ -3253,7 +3271,106 @@ static int vfs_spawn_path_failure_selftest(
         goto out;
     }
 
+    /* A directory is not an executable file and must not be read. */
+    reads_before = vfs_spawn_test_read_calls;
+    if (process_spawn_path_owned(parent, "/etc", 0, 0u, 0, 0u,
+                                 &pid, &token) != PROS_VFS_EISDIR ||
+        pid != 0u || token != 0u ||
+        vfs_spawn_test_read_calls != reads_before ||
+        !vfs_spawn_test_failure_is_unpublished(
+            mount, pid, owned_before, thread_slots_before, mount_refs_before)) {
+        rc = -20;
+        goto out;
+    }
+
+    /* Read permission is independent of execute permission. */
+    file_node->mode = 0710u; /* group execute, but no group read */
+    reads_before = vfs_spawn_test_read_calls;
+    if (process_spawn_path_owned(parent, "/hello.txt", 0, 0u, 0, 0u,
+                                 &pid, &token) != PROS_VFS_EPERM ||
+        pid != 0u || token != 0u ||
+        vfs_spawn_test_read_calls != reads_before ||
+        !vfs_spawn_test_failure_is_unpublished(
+            mount, pid, owned_before, thread_slots_before, mount_refs_before)) {
+        rc = -21;
+        goto out;
+    }
+
     file_node->mode = 0750u; /* actor has group read+execute */
+
+    /* The provider open hook must unwind its own partial state on failure. */
+    file_vnode->file_ops = &vfs_spawn_test_open_error_ops;
+    reads_before = vfs_spawn_test_read_calls;
+    if (process_spawn_path_owned(parent, "/hello.txt", 0, 0u, 0, 0u,
+                                 &pid, &token) != PROS_VFS_EIO ||
+        pid != 0u || token != 0u ||
+        vfs_spawn_test_read_calls != reads_before ||
+        vfs_spawn_test_snapshot_active ||
+        !vfs_spawn_test_failure_is_unpublished(
+            mount, pid, owned_before, thread_slots_before, mount_refs_before)) {
+        rc = -22;
+        goto out;
+    }
+
+    file_vnode->file_ops = &vfs_spawn_test_file_ops;
+
+    /* A path at the VFS maximum length is rejected before provider I/O. */
+    for (uint32_t i = 0u; i < PROS_VFS_PATH_MAX; ++i)
+        vfs_spawn_test_overlong_path[i] = '/';
+    vfs_spawn_test_overlong_path[PROS_VFS_PATH_MAX] = '\0';
+    reads_before = vfs_spawn_test_read_calls;
+    if (process_spawn_path_owned(parent, vfs_spawn_test_overlong_path,
+                                 0, 0u, 0, 0u, &pid, &token) !=
+            PROS_VFS_EOVERFLOW ||
+        pid != 0u || token != 0u ||
+        vfs_spawn_test_read_calls != reads_before ||
+        !vfs_spawn_test_failure_is_unpublished(
+            mount, pid, owned_before, thread_slots_before, mount_refs_before)) {
+        rc = -23;
+        goto out;
+    }
+
+    /* Empty files fail before allocation or provider reads. */
+    file_node->size = 0u;
+    reads_before = vfs_spawn_test_read_calls;
+    if (process_spawn_path_owned(parent, "/hello.txt", 0, 0u, 0, 0u,
+                                 &pid, &token) != PROS_VFS_EOVERFLOW ||
+        pid != 0u || token != 0u ||
+        vfs_spawn_test_read_calls != reads_before ||
+        vfs_spawn_test_snapshot_active ||
+        !vfs_spawn_test_failure_is_unpublished(
+            mount, pid, owned_before, thread_slots_before, mount_refs_before)) {
+        rc = -24;
+        goto out;
+    }
+
+    /* A short ELF header is read exactly, then rejected by the ELF validator. */
+    file_node->size = 8u;
+    if (process_spawn_path_owned(parent, "/hello.txt", 0, 0u, 0, 0u,
+                                 &pid, &token) != PROS_VFS_ECORRUPT ||
+        pid != 0u || token != 0u ||
+        vfs_spawn_test_snapshot_active ||
+        !vfs_spawn_test_failure_is_unpublished(
+            mount, pid, owned_before, thread_slots_before, mount_refs_before)) {
+        rc = -25;
+        goto out;
+    }
+
+    /* The 8 MiB staging cap is checked against the provider's 64-bit size. */
+    file_node->size = (uint32_t)(PROS_PROCESS_EXEC_IMAGE_MAX + 1u);
+    reads_before = vfs_spawn_test_read_calls;
+    if (process_spawn_path_owned(parent, "/hello.txt", 0, 0u, 0, 0u,
+                                 &pid, &token) != PROS_VFS_EOVERFLOW ||
+        pid != 0u || token != 0u ||
+        vfs_spawn_test_read_calls != reads_before ||
+        vfs_spawn_test_snapshot_active ||
+        !vfs_spawn_test_failure_is_unpublished(
+            mount, pid, owned_before, thread_slots_before, mount_refs_before)) {
+        rc = -26;
+        goto out;
+    }
+    file_node->size = original_size;
+
     file_vnode->file_ops = &vfs_spawn_test_no_snapshot_ops;
     if (process_spawn_path_owned(parent, "/hello.txt", 0, 0u, 0, 0u,
                                  &pid, &token) != PROS_VFS_ENOTSUP ||
@@ -3366,6 +3483,7 @@ out:
         (void)process_spawn_path_retry_cleanup(token);
     file_vnode->file_ops = original_ops;
     file_node->mode = original_mode;
+    file_node->size = original_size;
     process_set_current(previous);
     if (mount_bound && process_set_root_mount(parent, 0) != 0 && rc == 0)
         rc = -14;
