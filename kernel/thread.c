@@ -394,15 +394,15 @@ int thread_build_initial_user_frame(struct pros_thread *thread,
     uint64_t irq_flags = thread_irq_save();
     int rc = -1;
     struct pros_process *process = thread->process;
+    int current_boot_handoff =
+        process && thread->state == PROS_THREAD_RUNNING &&
+        current_thread == thread && process_current() == process &&
+        cpu_get_kernel_stack() ==
+            (uint64_t)(uintptr_t)thread->kernel_stack_base +
+                thread->kernel_stack_size;
 
     if (!process || thread->owner_kind != PROS_THREAD_OWNER_PROCESS ||
-        (thread->state != PROS_THREAD_NEW &&
-         !(thread->state == PROS_THREAD_RUNNING &&
-           current_thread == thread &&
-           process_current() == process &&
-           cpu_get_kernel_stack() ==
-               (uint64_t)(uintptr_t)thread->kernel_stack_base +
-                   thread->kernel_stack_size)) ||
+        (thread->state != PROS_THREAD_NEW && !current_boot_handoff) ||
         thread->wait_channel || thread->blocked_syscall ||
         thread_is_queued(thread) || !thread_kernel_stack_valid(thread) ||
         process->quarantined ||
@@ -411,11 +411,23 @@ int thread_build_initial_user_frame(struct pros_thread *thread,
          process_state(process) != PROS_PROCESS_RUNNING) ||
         process->user_entry != entry ||
         process->user_stack_top != user_stack_top ||
-        (thread->interrupt_frame &&
-         (thread->interrupt_frame != &thread->user_interrupt_frame_storage ||
-          thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER)) ||
-        (!thread->interrupt_frame &&
-         thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE) ||
+        /*
+         * A NEW thread must not carry any previously published frame. The
+         * one-off current boot thread may still hold a stale KERNEL interrupt
+         * frame from bootstrap scheduler tests; this constructor deliberately
+         * replaces it with the first stable USER IRET frame before handoff.
+         */
+        (thread->state == PROS_THREAD_NEW &&
+         (thread->interrupt_frame ||
+          thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE)) ||
+        (current_boot_handoff &&
+         ((!thread->interrupt_frame &&
+           thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE) ||
+          (thread->interrupt_frame &&
+           thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL &&
+           !(thread->interrupt_frame ==
+                 &thread->user_interrupt_frame_storage &&
+             thread->interrupt_frame_kind == PROS_INTERRUPT_FRAME_USER)))) ||
         (user_stack_top & 0xFULL) != 0u ||
         user_stack_top < sizeof(uint64_t) ||
         address_space_validate_user_entry(&process->address_space, entry) != 0 ||
