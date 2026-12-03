@@ -4,6 +4,7 @@
 #include "thread.h"
 #include "security_monitor.h"
 #include "elf_loader.h"
+#include "serial.h"
 
 static uint64_t process_irq_save(void) {
     uint64_t flags;
@@ -63,8 +64,20 @@ int process_unregister(struct pros_process *process) {
         thread_process_has_live(process) || thread_process_is_current(process))
         return -1;
     if (thread_reap_process(process) != 0) return -1;
+    int init_registry_before = process_lookup(1) != 0;
+    uint64_t unlink_pid = process->pid;
+    uint64_t successor_pid = process->next ? process->next->pid : 0u;
     *link = process->next;
     process->next = 0;
+    if (process_lookup(1) == 0) {
+        serial_write("ProsenjitOS: process registry lost PID1 during unregister pid/before/successor = ");
+        serial_hex64(unlink_pid);
+        serial_write("/");
+        serial_hex64((uint64_t)init_registry_before);
+        serial_write("/");
+        serial_hex64(successor_pid);
+        serial_write("\\n");
+    }
     if (current_process == process) {
         current_process = 0;
         (void)paging_switch_kernel();
