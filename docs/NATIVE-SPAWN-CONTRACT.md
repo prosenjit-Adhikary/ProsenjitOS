@@ -109,3 +109,10 @@ Do not run broad smoke-test matrices for every documentation change. Run only th
 ## Explicit non-goals
 
 This contract does not implement a Windows PE/.exe runtime, MSI installation, dynamic linker, display server, input service, compositor, XFCE session, or general package manager. Those depend on the native launch contract and separate subsystem interfaces.
+
+
+## Latest CPL3 prerequisite synchronization — 2026-12-03
+
+- This spawn branch now includes the complete latest PR #718 head, including the current-boot handoff rule in `thread_build_initial_user_frame()`, the cancellation-wakeup test's preserved worker frame, and the matching CI source invariants.
+- The spawn transaction continues to use the canonical frame builder; no duplicate initial-frame constructor is added here.
+- Exact-head Security Architecture, build, ISO QEMU, and native BIOS QEMU validation are being rerun after this synchronization.
