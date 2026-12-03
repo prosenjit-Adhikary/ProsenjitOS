@@ -3464,6 +3464,31 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: native spawn failed-load rollback test passed\n");
+
+    /* Deterministically fail the first kernel-heap allocation while loading a
+     * valid ELF. The unpublished process must release every prior resource. */
+    static struct pros_process allocation_failed_spawn_probe;
+    static struct pros_thread allocation_failed_spawn_thread;
+    uint64_t spawn_heap_before = heap_used_bytes();
+    heap_test_fail_after(0u);
+    int allocation_failed_spawn_rc = process_spawn(
+        &init_process, &allocation_failed_spawn_probe,
+        &allocation_failed_spawn_thread, 0xD022u, 0xD022u,
+        PROS_SECURITY_LIMITED, boot_user_elf,
+        boot_elf_offset + user_text_size, elf_argv, 2u,
+        elf_envp, 1u);
+    int allocation_failure_observed = heap_test_fail_was_triggered();
+    heap_test_fail_clear();
+    if (allocation_failed_spawn_rc == 0 || !allocation_failure_observed ||
+        process_lookup(0xD022u) != 0 ||
+        allocation_failed_spawn_probe.address_space.root != 0 ||
+        allocation_failed_spawn_probe.object.refcount != 0u ||
+        allocation_failed_spawn_thread.kernel_stack_base != 0 ||
+        heap_used_bytes() != spawn_heap_before) {
+        serial_write("ProsenjitOS: ERROR native spawn first-allocation failure rollback test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: native spawn first-allocation failure rollback passed\\n");
     /* Malformed argv/envp vectors must fail before publication and roll back. */
     static struct pros_process oversized_argv_spawn_probe;
     static struct pros_thread oversized_argv_spawn_thread;
