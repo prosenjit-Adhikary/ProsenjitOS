@@ -144,14 +144,18 @@ static int process_release_resources(struct pros_process *process) {
         handle_table_can_close_all(&process->handles) != 0)
         return -1;
     if (handle_table_close_all(&process->handles) != 0) return -1;
-    if (address_space_destroy(&process->address_space) != 0)
-        return -1;
+    /*
+     * The process is already unpublished (spawn abort) or a zombie (wait).
+     * Drop its namespace ownership after preflight but before page-table
+     * destruction, so a failed CR3 precondition can be retried without a
+     * destroyed address space hiding a still-held mount reference.
+     */
     if (process->root_mount) {
         if (vfs_mount_release(process->root_mount) != PROS_VFS_OK)
             return -2;
         process->root_mount = 0;
     }
-    return 0;
+    return address_space_destroy(&process->address_space);
 }
 
 int process_init(struct pros_process *process,
