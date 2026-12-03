@@ -1932,11 +1932,24 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         init_thread.user_interrupt_frame_storage.rax != PROSENJIT_SYS_IPC_RECEIVE ||
         init_thread.user_interrupt_frame_storage.rip != 0x2000 ||
         thread_schedule() != 0 ||
-        thread_current() != &worker_thread ||
-        thread_schedule() != 0 ||
+        thread_current() != &worker_thread) {
+        serial_write("ProsenjitOS: ERROR IPC waiter cancellation wake publication failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    /*
+     * Cancellation wakes a CPL3 receiver whose continuation must retry the
+     * receive syscall. Cooperative scheduling intentionally skips USER frames;
+     * resume it only through the interrupt-frame scheduler and IRET path.
+     */
+    scheduler_worker_frame = (struct pros_interrupt_frame){ .cs = 0x08u };
+    struct pros_interrupt_frame *cancel_wake_frame =
+        thread_schedule_interrupt(&scheduler_worker_frame,
+                                  PROS_INTERRUPT_FRAME_KERNEL);
+    if (!cancel_wake_frame ||
+        cancel_wake_frame != &init_thread.user_interrupt_frame_storage ||
         thread_current() != &init_thread ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING) {
-        serial_write("ProsenjitOS: ERROR IPC waiter cancellation wake recovery regression failed\\n");
+        serial_write("ProsenjitOS: ERROR IPC waiter cancellation IRET recovery regression failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: IPC waiter cancellation and wake recovery regression passed\\n");
