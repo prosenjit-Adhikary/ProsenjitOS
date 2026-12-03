@@ -66,6 +66,7 @@ static struct pros_thread cpl3_spawn_child_thread;
 static struct pros_thread cpl3_spawn_reap_worker;
 static struct pros_process *cpl3_spawn_parent;
 static uint64_t cpl3_spawn_image_size;
+static volatile uint8_t cpl3_spawn_timer_preempt_observed;
 
 
 static volatile uint64_t scheduler_test_init_progress;
@@ -495,6 +496,8 @@ extern char stack_top[];
 extern void thread_start_trampoline(void);
 extern void user_test_entry(void);
 extern void user_spawn_lifecycle_test_entry(void);
+extern char user_spawn_preempt_spin_begin[];
+extern char user_spawn_preempt_spin_end[];
 
 struct gdtr_snapshot {
     uint16_t limit;
@@ -657,18 +660,55 @@ void exception_dispatch(uint64_t *frame) {
 
 static void cpl3_spawn_reap_worker_entry(void) {
     int32_t exit_code = -1;
-    if (!cpl3_spawn_parent ||
-        process_wait(cpl3_spawn_parent, 0xD101u, &exit_code) != 0 ||
-        exit_code != 37 ||
+    if (!cpl3_spawn_parent) {
+        serial_write("ProsenjitOS: ERROR CPL3 preemption test parent missing\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    /*
+     * process_wait() is intentionally nonblocking (-2 while the child is
+     * running). Keep this kernel worker runnable so a PIT interrupt from
+     * CPL3 must save the child's USER frame, run this worker, then later
+     * resume the child. Validate that the saved RIP is inside the deliberate
+     * ring-3 spin window before accepting timer preemption as proven.
+     */
+    uint64_t user_text_start = (uint64_t)(uintptr_t)__user_text_start;
+    uint64_t spin_begin = PROSENJIT_USER_CODE_VA +
+        ((uint64_t)(uintptr_t)user_spawn_preempt_spin_begin - user_text_start);
+    uint64_t spin_end = PROSENJIT_USER_CODE_VA +
+        ((uint64_t)(uintptr_t)user_spawn_preempt_spin_end - user_text_start);
+    for (;;) {
+        int wait_rc = process_wait(cpl3_spawn_parent, 0xD101u, &exit_code);
+        if (wait_rc == 0)
+            break;
+        if (wait_rc != -2) {
+            serial_write("ProsenjitOS: ERROR CPL3 child wait failed before exit\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+
+        struct pros_interrupt_frame *saved =
+            cpl3_spawn_child_thread.interrupt_frame;
+        if (cpl3_spawn_child_thread.state == PROS_THREAD_READY &&
+            cpl3_spawn_child_thread.interrupt_frame_kind ==
+                PROS_INTERRUPT_FRAME_USER &&
+            saved == &cpl3_spawn_child_thread.user_interrupt_frame_storage &&
+            saved->rip >= spin_begin && saved->rip < spin_end)
+            cpl3_spawn_timer_preempt_observed = 1u;
+
+        __asm__ volatile ("pause");
+    }
+
+    if (!cpl3_spawn_timer_preempt_observed || exit_code != 37 ||
         process_lookup(0xD101u) != 0 ||
         cpl3_spawn_child.object.refcount != 0u ||
         cpl3_spawn_child.address_space.root != 0 ||
         cpl3_spawn_child_thread.process != 0 ||
         cpl3_spawn_child_thread.interrupt_frame != 0 ||
         cpl3_spawn_child_thread.state != PROS_THREAD_DEAD) {
-        serial_write("ProsenjitOS: ERROR real CPL3 child exit/wait/reap verification failed\n");
+        serial_write("ProsenjitOS: ERROR CPL3 timer-preempt/resume/exit/reap verification failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    serial_write("ProsenjitOS: CPL3 timer preemption saved USER frame and resumed child through kernel worker\n");
     serial_write("ProsenjitOS: scheduler-launched CPL3 child executed GET_VERSION and exited with status 37\n");
     serial_write("ProsenjitOS: parent wait/reap released child thread, handles and address space\n");
     serial_write("ProsenjitOS: real CPL3 spawn/execute/exit/wait/reap lifecycle passed\n");
