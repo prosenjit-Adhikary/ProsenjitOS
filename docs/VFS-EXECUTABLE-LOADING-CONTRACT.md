@@ -1,6 +1,6 @@
 # VFS-Backed Native Executable Loading Contract
 
-Status: partial kernel-internal implementation exists in PR #736; PR #737/#738 add fail-closed executable-trust admission gates. PR #739 prevents caller-supplied signing keys from authorizing executables. No trusted-key provisioning/store exists yet. This is not a public spawn syscall. PR #740 adds an in-kernel VFS-to-path-spawn failure matrix; successful trusted-image path spawn remains pending.
+Status: partial kernel-internal implementation exists in PR #736; PR #737/#738 add fail-closed executable-trust admission gates. PR #739 prevents caller-supplied signing keys from authorizing executables. No trusted-key provisioning/store exists yet. This is not a public spawn syscall. PR #740 completes and validates the requested VFS-to-path-spawn failure-injection matrix, including image staging allocation failure and close retry. A successful trusted-image path-backed spawn remains a separate pending integration slice.
 
 Base implementation reviewed: PR #732 exact head `cf2095f79aebd9267fe50a19727d84c7e4e206a9`.
 
