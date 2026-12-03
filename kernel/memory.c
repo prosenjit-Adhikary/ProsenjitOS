@@ -167,6 +167,8 @@ static void mark_available(uint64_t base, uint64_t length) {
 }
 
 int physical_memory_init(uint64_t multiboot_info_address) {
+    pmm_test_fail_clear();
+    __atomic_store_n(&pmm_test_fail_triggered, 0u, __ATOMIC_RELEASE);
     for (uint64_t i = 0; i < BITMAP_WORDS; ++i) {
         page_bitmap[i] = 0;
         managed_bitmap[i] = 0;
@@ -244,6 +246,8 @@ int physical_memory_init(uint64_t multiboot_info_address) {
  */
 int physical_memory_init_from_boot_v1(const struct pros_boot_v1_view *view,
                                       uint64_t handoff_physical_address) {
+    pmm_test_fail_clear();
+    __atomic_store_n(&pmm_test_fail_triggered, 0u, __ATOMIC_RELEASE);
     if (!view || !view->header || !view->mmap ||
         view->header->mmap_count == 0u ||
         view->header->mmap_count > PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES ||
