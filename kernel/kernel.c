@@ -3092,12 +3092,15 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    /* A limited parent cannot create a privileged child; policy is narrowed. */
+    /* Parent execute authority gates spawn; child policies are attenuated. */
     static struct pros_process limited_spawn_parent;
     static struct pros_process limited_spawn_child;
     static struct pros_thread limited_spawn_thread;
+    static struct pros_ipc_channel spawn_inheritance_channel;
+    uint64_t parent_ipc_handle = PROSENJIT_HANDLE_INVALID;
     if (process_create(&init_process, &limited_spawn_parent, 0xD010u,
-                       PROS_SECURITY_LIMITED) != 0) {
+                       PROS_SECURITY_LIMITED) != 0 ||
+        ipc_channel_init(&spawn_inheritance_channel) != PROSENJIT_IPC_OK) {
         serial_write("ProsenjitOS: ERROR limited spawn parent setup failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
@@ -3105,13 +3108,35 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     limited_spawn_parent.syscall_policy =
         PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_GET_VERSION);
     if (process_spawn(&limited_spawn_parent, &limited_spawn_child,
-                     &limited_spawn_thread, 0xD011u, 0xD011u,
-                     PROS_SECURITY_SUPER, boot_user_elf,
-                     boot_elf_offset + user_text_size,
-                     elf_argv, 2u, elf_envp, 1u) == 0 ||
+                      &limited_spawn_thread, 0xD011u, 0xD011u,
+                      PROS_SECURITY_LIMITED, boot_user_elf,
+                      boot_elf_offset + user_text_size,
+                      elf_argv, 2u, elf_envp, 1u) == 0 ||
+        limited_spawn_child.object.refcount != 0u ||
+        limited_spawn_child.address_space.root != 0) {
+        serial_write("ProsenjitOS: ERROR spawn without EXECUTE capability was accepted\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: native spawn execute capability denial regression passed\\n");
+
+    limited_spawn_parent.capability_policy =
+        PROSENJIT_CAP_READ | PROSENJIT_CAP_EXECUTE;
+    if (process_spawn(&limited_spawn_parent, &limited_spawn_child,
+                      &limited_spawn_thread, 0xD011u, 0xD011u,
+                      PROS_SECURITY_SUPER, boot_user_elf,
+                      boot_elf_offset + user_text_size,
+                      elf_argv, 2u, elf_envp, 1u) == 0 ||
         limited_spawn_child.object.refcount != 0u ||
         limited_spawn_child.address_space.root != 0) {
         serial_write("ProsenjitOS: ERROR limited parent privilege escalation was accepted\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (process_grant_handle(&limited_spawn_parent,
+                             &spawn_inheritance_channel.object,
+                             PROSENJIT_CAP_READ, &parent_ipc_handle) != 0 ||
+        parent_ipc_handle == PROSENJIT_HANDLE_INVALID ||
+        spawn_inheritance_channel.object.refcount != 2u) {
+        serial_write("ProsenjitOS: ERROR spawn parent handle setup failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (process_spawn(&limited_spawn_parent, &limited_spawn_child,
@@ -3122,17 +3147,33 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         (limited_spawn_child.capability_policy &
          ~limited_spawn_parent.capability_policy) != 0u ||
         (limited_spawn_child.syscall_policy &
-         ~limited_spawn_parent.syscall_policy) != 0u ||
-        limited_spawn_child.handles.entries[1].object != 0) {
+         ~limited_spawn_parent.syscall_policy) != 0u) {
         serial_write("ProsenjitOS: ERROR native spawn least-privilege inheritance failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    int child_has_inherited_handles = 0;
+    for (size_t handle_index = 0;
+         handle_index < sizeof(limited_spawn_child.handles.entries) /
+                        sizeof(limited_spawn_child.handles.entries[0]);
+         ++handle_index) {
+        if (limited_spawn_child.handles.entries[handle_index].object)
+            child_has_inherited_handles = 1;
+    }
+    if (child_has_inherited_handles ||
+        process_handle_type(&limited_spawn_parent, parent_ipc_handle,
+                            &(uint16_t){0}) != 0) {
+        serial_write("ProsenjitOS: ERROR native spawn inherited parent handle\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: native spawn handle isolation regression passed\\n");
     if (process_exit(&limited_spawn_child, 0) != 0 ||
         process_wait(&limited_spawn_parent, 0xD011u, &waited_exit) != 0 ||
         waited_exit != 0 ||
         process_exit(&limited_spawn_parent, 0) != 0 ||
         process_wait(&init_process, 0xD010u, &waited_exit) != 0 ||
-        waited_exit != 0) {
+        waited_exit != 0 ||
+        spawn_inheritance_channel.object.refcount != 1u ||
+        object_release(&spawn_inheritance_channel.object) != 0) {
         serial_write("ProsenjitOS: ERROR native spawn least-privilege reap failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
