@@ -1639,7 +1639,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * A CPL3 continuation must be resumed only through the interrupt/IRET
      * scheduler. The cooperative context switch deliberately skips USER frames.
      */
-    scheduler_worker_frame = (struct pros_interrupt_frame){ .cs = 0x08u };
+    scheduler_worker_frame = (struct pros_interrupt_frame){
+        .rip = (uint64_t)(uintptr_t)thread_start_trampoline,
+        .cs = 0x08u,
+        .rflags = 0x202u
+    };
     struct pros_interrupt_frame *early_retry_frame =
         thread_schedule_interrupt(&scheduler_worker_frame,
                                   PROS_INTERRUPT_FRAME_KERNEL);
@@ -1763,7 +1767,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * The woken receiver owns a CPL3 IRET frame. Cooperative scheduling must
      * skip it; only the interrupt-frame scheduler may resume it safely.
      */
-    scheduler_worker_frame = (struct pros_interrupt_frame){ .cs = 0x08u };
+    scheduler_worker_frame = (struct pros_interrupt_frame){
+        .rip = (uint64_t)(uintptr_t)thread_start_trampoline,
+        .cs = 0x08u,
+        .rflags = 0x202u
+    };
     struct pros_interrupt_frame *reserved_waiter_frame =
         thread_schedule_interrupt(&scheduler_worker_frame,
                                   PROS_INTERRUPT_FRAME_KERNEL);
@@ -1941,7 +1949,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * receive syscall. Cooperative scheduling intentionally skips USER frames;
      * resume it only through the interrupt-frame scheduler and IRET path.
      */
-    scheduler_worker_frame = (struct pros_interrupt_frame){ .cs = 0x08u };
+    scheduler_worker_frame = (struct pros_interrupt_frame){
+        .rip = (uint64_t)(uintptr_t)thread_start_trampoline,
+        .cs = 0x08u,
+        .rflags = 0x202u
+    };
     struct pros_interrupt_frame *cancel_wake_frame =
         thread_schedule_interrupt(&scheduler_worker_frame,
                                   PROS_INTERRUPT_FRAME_KERNEL);
