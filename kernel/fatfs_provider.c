@@ -873,6 +873,19 @@ static int fatfs_file_get_size(struct pros_vfs_file *file,
     return PROS_VFS_OK;
 }
 
+/* FatFs has no authenticated executable trust database: report UNKNOWN. */
+static int fatfs_file_get_security_metadata(
+    struct pros_vfs_file *file,
+    struct pros_file_security_metadata *metadata_out)
+{
+    if (!file || !file->private_data || !metadata_out)
+        return PROS_VFS_EINVAL;
+    *metadata_out = (struct pros_file_security_metadata){
+        .reputation = PROS_FILE_REPUTATION_UNAVAILABLE
+    };
+    return PROS_VFS_OK;
+}
+
 static int fatfs_file_write64(struct pros_vfs_file *file, uint64_t offset,
                               uint32_t length, const void *buffer)
 {
@@ -1041,7 +1054,8 @@ static const struct pros_vfs_file_ops fatfs_file_ops = {
     .write64 = fatfs_file_write64,
     .truncate = fatfs_file_truncate,
     .snapshot_lock = fatfs_file_snapshot_lock,
-    .get_size = fatfs_file_get_size
+    .get_size = fatfs_file_get_size,
+    .get_security_metadata = fatfs_file_get_security_metadata
 };
 
 static struct fatfs_volume *fatfs_volume_allocate(void)
