@@ -47,6 +47,7 @@ static uint64_t process_next_owned_tid = 0x8000000000000000ULL;
 
 struct process_exec_stage_slot {
     struct pros_vfs_file file;
+    struct pros_vfs_mount *mount;
     uint8_t *image;
     uint64_t token;
     uint8_t state;
@@ -66,6 +67,10 @@ static void process_exec_stage_release(uint32_t index)
     if (slot->image) {
         kfree(slot->image);
         slot->image = 0;
+    }
+    if (slot->mount) {
+        (void)vfs_mount_release(slot->mount);
+        slot->mount = 0;
     }
     irq_flags = process_irq_save();
     slot->file = (struct pros_vfs_file){0};
@@ -131,9 +136,13 @@ int process_manager_init(void) {
     current_process = 0;
     next_pid = 1;
     process_next_owned_tid = 0x8000000000000000ULL;
+    for (uint32_t i = 0u; i < PROS_PROCESS_EXEC_STAGE_SLOT_COUNT; ++i)
+        if (process_exec_stage_slots[i].state != PROCESS_EXEC_STAGE_FREE)
+            return -1;
     process_exec_next_cleanup_token = 1u;
     for (uint32_t i = 0u; i < PROS_PROCESS_EXEC_STAGE_SLOT_COUNT; ++i) {
         process_exec_stage_slots[i].file = (struct pros_vfs_file){0};
+        process_exec_stage_slots[i].mount = 0;
         process_exec_stage_slots[i].image = 0;
         process_exec_stage_slots[i].token = 0u;
         process_exec_stage_slots[i].state = PROCESS_EXEC_STAGE_FREE;
@@ -728,6 +737,7 @@ int process_spawn_path_owned(struct pros_process *parent, const char *path,
 {
     uint64_t irq_flags;
     uint64_t image_size = 0u;
+    struct pros_vfs_mount *mount;
     uint32_t slot_index = PROS_PROCESS_EXEC_STAGE_SLOT_COUNT;
     uint32_t bytes_read = 0u;
     int rc;
@@ -741,11 +751,13 @@ int process_spawn_path_owned(struct pros_process *parent, const char *path,
         !cleanup_token_out || (argc != 0u && !argv) ||
         (envc != 0u && !envp))
         return PROS_VFS_EINVAL;
-    if (process_current() != parent || !process_is_active(parent) ||
-        !parent->root_mount || !parent->root_mount->active)
-        return PROS_VFS_EPERM;
-
     irq_flags = process_irq_save();
+    if (process_current() != parent || !process_is_active(parent) ||
+        !parent->root_mount || !parent->root_mount->active) {
+        process_irq_restore(irq_flags);
+        return PROS_VFS_EPERM;
+    }
+    mount = parent->root_mount;
     for (uint32_t i = 0u; i < PROS_PROCESS_EXEC_STAGE_SLOT_COUNT; ++i) {
         if (process_exec_stage_slots[i].state == PROCESS_EXEC_STAGE_FREE) {
             slot_index = i;
@@ -759,13 +771,18 @@ int process_spawn_path_owned(struct pros_process *parent, const char *path,
         return PROS_VFS_EBUSY;
     }
     slot = &process_exec_stage_slots[slot_index];
+    if (vfs_mount_retain(mount) != PROS_VFS_OK) {
+        process_irq_restore(irq_flags);
+        return PROS_VFS_ESTALE;
+    }
     slot->file = (struct pros_vfs_file){0};
+    slot->mount = mount;
     slot->image = 0;
     slot->token = process_exec_next_cleanup_token++;
     slot->state = PROCESS_EXEC_STAGE_ACTIVE;
     process_irq_restore(irq_flags);
 
-    rc = vfs_file_open(parent->root_mount, path, PROS_VFS_O_READ,
+    rc = vfs_file_open(slot->mount, path, PROS_VFS_O_READ,
                        &slot->file);
     if (rc != PROS_VFS_OK)
         return process_exec_stage_fail(slot_index, rc, cleanup_token_out);
@@ -822,8 +839,16 @@ int process_spawn_path_owned(struct pros_process *parent, const char *path,
         return rc;
     }
 
+    irq_flags = process_irq_save();
+    if (process_current() != parent || !process_is_active(parent) ||
+        parent->root_mount != slot->mount) {
+        process_irq_restore(irq_flags);
+        return process_exec_stage_fail(slot_index, PROS_VFS_ESTALE,
+                                       cleanup_token_out);
+    }
     rc = process_spawn_owned(parent, PROS_SECURITY_LIMITED, slot->image,
-                             image_size, argv, argc, envp, envc, pid_out);
+                             image_size, argv, argc, envp, pid_out);
+    process_irq_restore(irq_flags);
     process_exec_stage_release(slot_index);
     return rc;
 }
