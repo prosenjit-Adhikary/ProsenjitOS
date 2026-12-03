@@ -402,7 +402,7 @@ user_spawn_lifecycle_test_entry:
 
     ; Stay in ring 3 long enough for PIT preemption to save this exact
     ; user frame, run the kernel reaper worker, and later resume this loop.
-    mov ecx, 0x08000000
+    mov ecx, 0x00400000
 user_spawn_preempt_spin_begin:
 user_spawn_preempt_spin_loop:
     pause
