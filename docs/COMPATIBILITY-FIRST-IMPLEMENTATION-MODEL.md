@@ -237,32 +237,38 @@ This is the **only authoritative cross-platform compatibility sequence**. Later 
 
 ### Phase 1 — Native microkernel and process-execution foundation
 
-This is the first implementation milestone after Phase 0 documentation consolidation.
+This is the current implementation milestone. Phase 1 must be completed and merged to the default branch before Phase 2 implementation begins. Work may be split into dependent PRs, but the dependency chain must remain explicit and every branch must be reconciled against the current intended base before merge.
 
-1. Reuse and audit current PMM/VMM/address-space, process/thread, scheduler, ELF, usercopy, capability/object and IPC primitives. Do not rebuild working subsystems.
-2. Complete the native spawn transaction: non-runnable process construction, executable admission, ELF mapping, user stack/arguments, kernel stack, initial CPL3 interrupt-return frame, initial thread registration, policy/capability setup, and final publication/enqueue.
-3. Preserve the established interrupt-frame ABI and per-thread TSS RSP0 contract. A new user thread must enter through a validated CPL3 IRET frame; never call a user entry point as a kernel C function.
-4. Harden exit/wait/reap with a complete read-only preflight or explicitly retryable staged teardown before irreversible resource release. Cover handle-table, address-space, stack, TSS RSP0 and current-RSP invariants.
-5. Add deterministic fault injection for allocation, admission, mapping, stack, thread, queue, publication and teardown failures.
-6. Preserve existing boot-time CPL3 tests. Keep CPL3 timer preemption disabled and do not claim SMP until their independent prerequisites and tests pass.
+**Required implementation order**
 
-**Exit gate:** a scheduler-created native user process demonstrably enters CPL3, receives the documented initial stack/arguments, executes and exits; spawn rollback leaves no visible/runnable child or leaked resources; wait/reap failures are retry-safe; exact-head warnings-as-errors build, focused tests, QEMU boot/launch evidence and required security workflows pass. The native ELF feature limits must be documented (including unsupported dynamic ELF features).
+1. **Audit and reuse prerequisites.** Reuse current PMM/VMM/address-space, process/thread, scheduler, ELF, usercopy, capability/object and IPC primitives. Search main and every relevant open PR before changing them; do not recreate working subsystems.
+2. **Close lifecycle and IPC teardown prerequisites first.** Validate waiter registration/pinning/cancellation and channel lifetime; validate process-exit and wait/reap ordering; preflight every destructive boundary (thread stack/TSS/current-RSP, address-space/active-CR3, handle table/object references) before the first irreversible release. A rejected preflight must leave the ZOMBIE and all owned resources intact, or use an explicitly recorded retryable teardown state.
+3. **Construct the initial CPL3 frame.** Use one canonical constructor and the established interrupt-frame ABI. Validate executable user RIP, writable/aligned user RSP, selectors, RFLAGS, process ownership, kernel stack and TSS RSP0 invariants before publishing frame metadata. Never call a user entry point as a kernel C function.
+4. **Implement transactional native spawn.** Stage executable admission, ELF mapping, bounded argv/envp stack, kernel stack, initial thread, capability/syscall policy and VFS/object references while the child is non-runnable. Publish the process registry entry and enqueue the thread only at the final commit point. Roll back every acquired resource in reverse dependency order; failed rollback must be surfaced and quarantined, not hidden.
+5. **Prove the real lifecycle end to end.** A scheduler-created child must enter CPL3, execute a real user instruction/syscall, exit with a known status, be waited on by its direct parent, and be reaped with its thread, stack, address space, handles and references released exactly once.
+6. **Complete the negative/failure matrix.** Inject failures at executable admission, PID/TID allocation, every allocation, ELF mapping, argument/environment copy, stack/frame construction, thread registration, queue insertion, registry publication, user-copy-out, exit, wait preflight and each teardown boundary. Include malformed ELF/argv/envp, invalid pointers, arithmetic overflow, permission denial, PID exhaustion/collision, queue/resource exhaustion, duplicate wait/reap and retry-after-failure. Assert no visible/runnable partial child, no leaked resource, no double release and no lost exit status.
+7. **Keep explicit non-goals out of this gate.** Preserve existing boot-time CPL3 tests. CPL3 timer preemption, SMP, dynamic ELF linking, and general-purpose application/runtime support are separate milestones; do not enable or claim them as part of Phase 1.
+
+**Exit gate:** all preceding behaviors are demonstrated on the exact candidate head: scheduler-created CPL3 entry with the documented initial stack/arguments; successful execute/exit/wait/reap; complete spawn rollback; non-destructive or safely retryable wait/reap failures; malformed-input and resource-exhaustion coverage; warnings-as-errors build; focused tests; ISO and native-BIOS QEMU boot/launch evidence; and required security workflows. Record exact commit SHA and workflow run IDs. The supported native ELF subset and unsupported dynamic ELF features must be documented. A queued, skipped, cancelled, infrastructure-failed, or older-head workflow is not a pass.
 
 ### Phase 2 — Native object lifecycle and guest HANDLE/FD adapters
 
-1. Stabilize native typed-object lifetime, reference ownership, generation/stale-reference handling, capability checks, rights attenuation and revocation.
-2. Implement a per-process Windows HANDLE table with object types, granted access, inheritance, duplication, waitability, close and invalid-handle semantics.
-3. Implement a separate per-process Linux FD table with descriptor flags, close-on-exec, duplication, shared open-file-description semantics where required and errno behavior.
-4. Define process/thread exit, inheritance, cancellation, cross-process transfer and object teardown.
+**Entry condition:** Phase 1 has passed its complete exit gate and its implementation is merged into the default branch. Do not start Phase 2 by stacking new work on an unmerged Phase 1 candidate.
 
-**Exit gate:** Windows HANDLE values and Linux FDs remain distinct guest namespaces and never expose native pointers/capabilities; type confusion, stale values, rights escalation, cross-process access, exhaustion, double close and teardown tests pass.
+1. Stabilize the native typed-object lifetime contract: reference ownership, generation/stale-reference handling, type validation, capability checks, rights attenuation, revocation, close/duplicate/transfer and failure-safe teardown. Preserve the current single-CPU execution contract; this phase does not make object references or handle tables SMP-safe.
+2. Keep native ProsenjitOS handles separate from guest namespaces. Implement a per-process Windows HANDLE table with object types, granted access, inheritance, duplication, waitability, close and invalid-handle semantics. Never expose native pointers or capability values as guest HANDLEs.
+3. Implement a separate per-process Linux FD table with descriptor flags, close-on-exec, duplication, shared open-file-description semantics where required, and deterministic errno mapping. Never alias guest FD numbers to native handles.
+4. Define and test process/thread exit, inheritance, cancellation, cross-process transfer, generation reuse, object destruction and partial-failure behavior for both guest models.
+5. Publish versioned guest ABI contracts and a supported semantic matrix. Unsupported behavior must fail deterministically; success-only stubs do not count as implemented semantics.
+
+**Exit gate:** Windows HANDLE values and Linux FDs remain distinct guest namespaces and never expose native pointers/capabilities; type confusion, stale/reused values, rights escalation, cross-process access, inheritance leaks, exhaustion, double close, cancellation and teardown tests pass on the exact candidate head. SMP safety is not claimed; any future SMP enablement requires a separate per-CPU/atomic lifetime and synchronization design with its own tests.
 
 ### Phase 3 — Native VFS namespaces, IPC and shared-memory adapters
 
 1. Define Windows per-process drive/device namespace, UTF-16 path rules, case behavior, sharing/locking and reparse-point policy.
 2. Define Linux POSIX path and mount-namespace behavior independently.
 3. Resolve both guest namespaces through the one authorized native VFS/ProsenjitFS storage authority; do not globally rewrite guest paths.
-4. Stabilize IPC endpoint ownership, sender identity, blocking/wakeup, timeout, cancellation, back-pressure, endpoint revocation and process-death cleanup.
+4. **Extend, do not recreate, the Phase 1 IPC foundation:** add user-space endpoint ownership, sender identity, timeout, cancellation, back-pressure, endpoint revocation and process-death cleanup. Preserve the validated Phase 1 waiter, reservation, copy, wakeup and teardown invariants.
 5. Add capability-controlled shared-memory objects only after ownership, mapping permissions, synchronization, revocation and teardown are proven. Keep copy-based IPC as the correctness baseline; require benchmarks before claiming zero-copy benefits.
 
 **Exit gate:** path traversal, Unicode/case collisions, symlink/reparse, permissions, sharing, rename, namespace isolation, IPC races, buffer bounds, process death and shared-page revocation tests pass. Denied operations must not mutate persistent storage.
