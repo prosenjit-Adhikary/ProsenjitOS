@@ -323,34 +323,26 @@ user_test_entry:
     cmp rax, 0xFFFFFFFFFFFFFFF3 ; PROSENJIT_SYSCALL_EPERM
     jne .user_halt
 
-    ; Send a short message through the capability-mediated IPC syscall.
-    mov byte [r14 + 1], 'I'
-    mov byte [r14 + 2], 'P'
-    mov byte [r14 + 3], 'C'
-    mov rax, 5
-    mov rdi, r12
-    lea rsi, [r14 + 1]
-    mov rdx, 3
-    int 0x80
-    test rax, rax
-    jnz .user_halt
-
-    ; Receive it back and have the kernel write the message length to user memory.
+    ; The channel starts empty. This receive must block in CPL3 until
+    ; the separate kernel sender publishes WAKE, then resume through the
+    ; per-thread saved frame and real IRETQ path.
     mov rax, 6
     mov rdi, r12
     lea rsi, [r14 + 32]
     mov rdx, 64
     lea rcx, [r14 + 16]
     int 0x80
-    cmp rax, 3
+    cmp rax, 4
     jne .user_halt
-    cmp dword [r14 + 16], 3
+    cmp dword [r14 + 16], 4
     jne .user_halt
-    cmp byte [r14 + 32], 'I'
+    cmp byte [r14 + 32], 'W'
     jne .user_halt
-    cmp byte [r14 + 33], 'P'
+    cmp byte [r14 + 33], 'A'
     jne .user_halt
-    cmp byte [r14 + 34], 'C'
+    cmp byte [r14 + 34], 'K'
+    jne .user_halt
+    cmp byte [r14 + 35], 'E'
     jne .user_halt
 
     ; Close the duplicated READ-only capability.

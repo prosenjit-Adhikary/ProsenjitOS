@@ -402,9 +402,51 @@ int address_space_translate_user(const struct pros_address_space *space,
         (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_USER))
         return -1;
     *physical_address_out = (pte & PAGE_MASK) | (virtual_address & 0xFFFULL);
-    if (flags_out)
-        *flags_out = pte & (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX);
+    if (flags_out) {
+        /*
+         * x86 permissions are cumulative across all paging levels. Report
+         * effective access, not just the leaf PTE: USER requires every level,
+         * WRITE requires every level, and NX at any level disables execution.
+         */
+        uint64_t effective = PROSENJIT_PAGE_USER;
+        if ((pml4e & pdpte & pde & pte & PROSENJIT_PAGE_WRITABLE) != 0)
+            effective |= PROSENJIT_PAGE_WRITABLE;
+        if ((pml4e | pdpte | pde | pte) & PROSENJIT_PAGE_NX)
+            effective |= PROSENJIT_PAGE_NX;
+        *flags_out = effective;
+    }
     return 0;
+}
+
+int address_space_validate_user_entry(const struct pros_address_space *space,
+                                      uint64_t entry) {
+    uint64_t physical = 0;
+    uint64_t flags = 0;
+    if (!space || entry < USER_MIN_VA ||
+        entry >= 0x0000800000000000ULL ||
+        address_space_translate_user(space, entry, &physical, &flags) != 0)
+        return -1;
+    (void)physical;
+    return (flags & PROSENJIT_PAGE_NX) == 0 ? 0 : -1;
+}
+
+int address_space_validate_user_stack(const struct pros_address_space *space,
+                                      uint64_t stack_top) {
+    uint64_t physical = 0;
+    uint64_t flags = 0;
+    if (!space || stack_top < USER_MIN_VA + 1u ||
+        stack_top >= 0x0000800000000000ULL ||
+        (stack_top & 0xFULL) != 0 ||
+        address_space_translate_user(space, stack_top - 1u,
+                                     &physical, &flags) != 0)
+        return -1;
+    (void)physical;
+    if ((flags & (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+                  PROSENJIT_PAGE_NX)) !=
+        (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+         PROSENJIT_PAGE_NX))
+        return -1;
+    return address_space_validate_user_range(space, stack_top - 1u, 1u, 1);
 }
 
 int address_space_validate_user_range(const struct pros_address_space *space,
@@ -486,10 +528,36 @@ int address_space_selftest(void) {
     if (address_space_translate_user(&space, PROSENJIT_USER_TEST_VA,
                                      &translated, &flags) != 0 ||
         translated != physical ||
+        !(flags & PROSENJIT_PAGE_USER) ||
         !(flags & PROSENJIT_PAGE_WRITABLE) ||
         !(flags & PROSENJIT_PAGE_NX) ||
         address_space_validate_user_range(&space, PROSENJIT_USER_TEST_VA,
-                                          PROSENJIT_PAGE_SIZE, 1) != 0) {
+                                          PROSENJIT_PAGE_SIZE, 1) != 0 ||
+        address_space_validate_user_entry(&space, PROSENJIT_USER_TEST_VA) == 0 ||
+        address_space_validate_user_stack(&space,
+                                          PROSENJIT_USER_TEST_VA + 0x1000u) != 0 ||
+        address_space_validate_user_stack(&space,
+                                          PROSENJIT_USER_TEST_VA + 0x1001u) == 0) {
+        address_space_destroy(&space);
+        return -4;
+    }
+
+    uint64_t executable_physical = physical_page_alloc_user();
+    if (!executable_physical) {
+        address_space_destroy(&space);
+        return -4;
+    }
+    if (address_space_map_user_page_owned(&space,
+                                          PROSENJIT_USER_CODE_VA,
+                                          executable_physical, 0) != 0) {
+        physical_page_free(executable_physical);
+        address_space_destroy(&space);
+        return -4;
+    }
+    if (address_space_validate_user_entry(&space,
+                                          PROSENJIT_USER_CODE_VA) != 0 ||
+        address_space_validate_user_stack(&space,
+                                          PROSENJIT_USER_CODE_VA + 0x1000u) == 0) {
         address_space_destroy(&space);
         return -4;
     }

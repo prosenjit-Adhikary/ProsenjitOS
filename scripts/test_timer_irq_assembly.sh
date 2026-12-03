@@ -44,7 +44,16 @@ grep -Fq 'call thread_schedule_interrupt' <<<"$syscall_isr" || {
     exit 1
 }
 no_switch="$(line_of '.timer_no_switch:')"
-skip_words="$(line_of 'add rsp, 24')"
+skip_words="$(line_of 'add rsp, 16')"
+no_switch_block="$(sed -n '/^\.timer_no_switch:/,/^\.timer_restore_switched:/p' <<<"$isr")"
+grep -Fq 'add rsp, 16' <<<"$no_switch_block" || {
+    echo "timer no-switch restore must skip exactly vector+error (16 bytes)" >&2
+    exit 1
+}
+if grep -Fq 'add rsp, 24' <<<"$no_switch_block"; then
+    echo "timer no-switch restore must not discard saved RAX with vector/error" >&2
+    exit 1
+fi
 restore_switched="$(line_of '.timer_restore_switched:')"
 
 (( saved_stack < frame_arg && frame_arg < dispatch && dispatch < preempt ))
@@ -302,3 +311,61 @@ done
 
 echo "ProsenjitOS: typed CPL0/CPL3 frame ABI and IPC wakeup source invariants passed"
 echo "ProsenjitOS: NMI/double-fault/page-fault IST assignments passed"
+
+# First-run kernel threads must rebase from the synthetic IRET frame onto
+# their owned kernel stack before calling the C bootstrap.
+CONTEXT_ASM="$ROOT/kernel/context_switch.asm"
+trampoline="$(sed -n '/^thread_start_trampoline:/,/^section .note.GNU-stack/p' "$CONTEXT_ASM")"
+[[ -n "$trampoline" ]] || { echo "thread start trampoline not found" >&2; exit 1; }
+for invariant in 'mov rsp, [r12 + 328]' 'add rsp, [r12 + 336]' 'and rsp, -16' 'call thread_bootstrap'; do
+    grep -Fq "$invariant" <<<"$trampoline" || { echo "missing first-run stack invariant: $invariant" >&2; exit 1; }
+done
+grep -Fq 'frame->rflags = 0x002;' "$THREAD_C" || {
+    echo "first-run synthetic kernel frame must keep IF clear until stack setup" >&2
+    exit 1
+}
+bootstrap="$(sed -n '/^void thread_bootstrap(/,/^extern void thread_start_trampoline/p' "$THREAD_C")"
+grep -Fq '__asm__ volatile ("sti" ::: "memory");' <<<"$bootstrap" || {
+    echo "kernel thread bootstrap must enable IRQs after the owned stack is active" >&2
+    exit 1
+}
+for invariant in \
+    'offsetof(struct pros_thread, context.rsp) == 88' \
+    'offsetof(struct pros_thread, context.rip) == 96' \
+    'offsetof(struct pros_thread, kernel_stack_base) == 328' \
+    'offsetof(struct pros_thread, kernel_stack_size) == 336'; do
+    grep -Fq "$invariant" "$HEADER" || { echo "missing thread/NASM offset assertion: $invariant" >&2; exit 1; }
+done
+grep -Fq 'mov [rdi + 88], rsp' "$CONTEXT_ASM" && grep -Fq 'mov rsp, [rsi + 88]' "$CONTEXT_ASM" || { echo "context switch RSP offset does not match C layout" >&2; exit 1; }
+if grep -Fq 'mov [rdi + 80], rsp' "$CONTEXT_ASM" || grep -Fq 'mov rsp, [rsi + 80]' "$CONTEXT_ASM"; then echo "stale context-switch offset 80 remains" >&2; exit 1; fi
+echo "ProsenjitOS: first-run stack and cooperative context ABI invariants passed"
+reserved_waiter_block="$(sed -n '/A second receiver arriving while the head message is reserved/,/IPC waiter behind active reservation regression passed/p' "$KERNEL_C")"
+grep -Fq 'thread_schedule_interrupt(&scheduler_worker_frame,' <<<"$reserved_waiter_block" || {
+    echo "CPL3 reserved waiter is not resumed through the interrupt-frame scheduler" >&2
+    exit 1
+}
+echo "ProsenjitOS: CPL3 reserved waiter uses interrupt-frame scheduler invariant passed"
+worker_frame_rip_count="$(grep -Fc '.rip = (uint64_t)(uintptr_t)thread_start_trampoline,' "$KERNEL_C" || true)"
+[[ "$worker_frame_rip_count" -ge 2 ]] || {
+    echo "synthetic interrupt scheduler frames must preserve the worker bootstrap RIP" >&2
+    exit 1
+}
+echo "ProsenjitOS: synthetic worker interrupt-frame bootstrap RIP invariant passed"
+if grep -Fq 'scheduler_worker_frame = (struct pros_interrupt_frame){ .cs = 0x08u };' "$KERNEL_C"; then
+    echo "a synthetic worker frame still drops the bootstrap RIP" >&2
+    exit 1
+fi
+cancel_recovery_block="$(sed -n '/Cancellation wakes a CPL3 receiver/,/IPC waiter cancellation and wake recovery regression passed/p' "$KERNEL_C")"
+if ! grep -Fq 'thread_schedule_interrupt(&scheduler_cancel_worker_frame,' <<<"$cancel_recovery_block" &&
+   ! grep -Fq 'thread_schedule_interrupt(&scheduler_worker_frame,' <<<"$cancel_recovery_block"; then
+    echo "CPL3 cancellation wake recovery is not resumed through the interrupt-frame scheduler" >&2
+    exit 1
+fi
+if grep -Fq 'thread_schedule_interrupt(&scheduler_cancel_worker_frame,' <<<"$cancel_recovery_block"; then
+    grep -Fq 'worker_thread.interrupt_frame = saved_worker_interrupt_frame;' <<<"$cancel_recovery_block" || {
+        echo "synthetic cancellation handoff does not restore the worker's saved frame" >&2
+        exit 1
+    }
+fi
+echo "ProsenjitOS: CPL3 cancellation wake uses interrupt-frame scheduler invariant passed"
+

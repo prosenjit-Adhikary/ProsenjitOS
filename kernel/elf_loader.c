@@ -356,6 +356,10 @@ int pros_elf_selftest(void)
             loaded.mapped_pages < 2u ||
             process.user_entry != ELF_TEST_CODE_VA ||
             process.user_stack_top != loaded.stack_top ||
+            address_space_validate_user_entry(&process.address_space,
+                                              process.user_entry) != 0 ||
+            address_space_validate_user_stack(&process.address_space,
+                                              process.user_stack_top) != 0 ||
             address_space_translate_user(&process.address_space,
                                          ELF_TEST_CODE_VA, &physical,
                                          &flags) != 0 ||
