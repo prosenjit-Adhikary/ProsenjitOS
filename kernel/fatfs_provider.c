@@ -28,6 +28,8 @@ struct fatfs_volume {
     uint8_t pdrv;
     uint8_t allocated;
     uint8_t read_only;
+    uint32_t snapshot_readers;
+    uint32_t write_open_count;
     char drive[3];
 };
 
@@ -43,6 +45,8 @@ struct fatfs_open_file {
     struct fatfs_volume *volume;
     struct fatfs_open_file *next;
     uint8_t orphaned;
+    uint8_t writable;
+    uint8_t snapshot_locked;
 };
 
 static struct fatfs_volume fatfs_volumes[FATFS_VOLUME_MAX];
@@ -754,6 +758,8 @@ static int fatfs_file_open(struct pros_vfs_file *file)
     opened->node = node;
     opened->volume = node->volume;
     opened->orphaned = 0u;
+    opened->writable = 0u;
+    opened->snapshot_locked = 0u;
     rc = fatfs_enter();
     if (rc != PROS_VFS_OK) {
         kfree(opened);
@@ -769,6 +775,14 @@ static int fatfs_file_open(struct pros_vfs_file *file)
         else if ((info.fattrib & AM_RDO) != 0u)
             rc = PROS_VFS_EPERM;
     }
+    if (rc == PROS_VFS_OK &&
+        (file->flags & PROS_VFS_O_WRITE) != 0u &&
+        node->volume->snapshot_readers != 0u)
+        rc = PROS_VFS_EBUSY;
+    if (rc == PROS_VFS_OK &&
+        (file->flags & PROS_VFS_O_WRITE) != 0u &&
+        node->volume->write_open_count == UINT32_MAX)
+        rc = PROS_VFS_EOVERFLOW;
     if (rc == PROS_VFS_OK) {
         fatfs_mount_test_error_site = 5u;
         fr = f_open(&opened->file, fatfs_path_scratch, flags);
@@ -778,6 +792,10 @@ static int fatfs_file_open(struct pros_vfs_file *file)
             /* Publish the live FIL under the same gate used by sync/close. */
             opened->next = node->volume->open_files;
             node->volume->open_files = opened;
+            if ((file->flags & PROS_VFS_O_WRITE) != 0u) {
+                opened->writable = 1u;
+                ++node->volume->write_open_count;
+            }
         }
     }
     fatfs_leave();
@@ -932,6 +950,11 @@ static int fatfs_file_close(struct pros_vfs_file *file)
             cursor = &(*cursor)->next;
         if (*cursor == opened)
             *cursor = opened->next;
+        if (opened->writable && opened->volume->write_open_count != 0u)
+            --opened->volume->write_open_count;
+        if (opened->snapshot_locked &&
+            opened->volume->snapshot_readers != 0u)
+            --opened->volume->snapshot_readers;
         /*
          * A successful f_close invalidates the FIL even if our bookkeeping
          * invariant is damaged. Do not retain an invalid FIL or leave a VFS
@@ -946,12 +969,58 @@ static int fatfs_file_close(struct pros_vfs_file *file)
     return PROS_VFS_OK;
 }
 
+/*
+ * FatFs serializes provider calls with fatfs_api_busy. A volume-wide reader
+ * count is intentionally conservative: while an executable snapshot is
+ * pinned, no writable file handle may be opened on this volume.
+ */
+static int fatfs_file_snapshot_lock(struct pros_vfs_file *file,
+                                    uint8_t acquire)
+{
+    struct fatfs_open_file *opened;
+    struct fatfs_volume *volume;
+    int rc;
+    if (!file || !file->private_data || acquire > 1u)
+        return PROS_VFS_EINVAL;
+    opened = (struct fatfs_open_file *)file->private_data;
+    volume = opened->volume;
+    if (!volume)
+        return PROS_VFS_ESTALE;
+    rc = fatfs_enter();
+    if (rc != PROS_VFS_OK)
+        return rc;
+    if (acquire) {
+        if (opened->snapshot_locked)
+            rc = PROS_VFS_EBUSY;
+        else if (volume->write_open_count != 0u)
+            rc = PROS_VFS_EBUSY;
+        else if (volume->snapshot_readers == UINT32_MAX)
+            rc = PROS_VFS_EOVERFLOW;
+        else {
+            ++volume->snapshot_readers;
+            opened->snapshot_locked = 1u;
+            rc = PROS_VFS_OK;
+        }
+    } else if (!opened->snapshot_locked) {
+        rc = PROS_VFS_EINVAL;
+    } else if (volume->snapshot_readers == 0u) {
+        rc = PROS_VFS_EIO;
+    } else {
+        --volume->snapshot_readers;
+        opened->snapshot_locked = 0u;
+        rc = PROS_VFS_OK;
+    }
+    fatfs_leave();
+    return rc;
+}
+
 static const struct pros_vfs_file_ops fatfs_file_ops = {
     .close = fatfs_file_close,
     .open = fatfs_file_open,
     .read64 = fatfs_file_read64,
     .write64 = fatfs_file_write64,
-    .truncate = fatfs_file_truncate
+    .truncate = fatfs_file_truncate,
+    .snapshot_lock = fatfs_file_snapshot_lock
 };
 
 static struct fatfs_volume *fatfs_volume_allocate(void)
@@ -983,6 +1052,8 @@ static void fatfs_volume_release(struct fatfs_volume *volume)
     volume->device = 0;
     volume->open_files = 0;
     volume->read_only = 0u;
+    volume->snapshot_readers = 0u;
+    volume->write_open_count = 0u;
     __atomic_store_n(&volume->allocated, 0u, __ATOMIC_RELEASE);
 }
 
