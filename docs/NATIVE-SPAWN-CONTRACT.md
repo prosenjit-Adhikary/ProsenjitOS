@@ -2,6 +2,11 @@
 
 ## Status and scope
 
+### CPL3 timer-preemption validation added (2026-12-03)
+
+The timer IRQ path now submits both CPL0 and CPL3 frames to the validated interrupt scheduler. The spawned lifecycle test keeps its user task in a bounded CPL3 spin window; the kernel reaper worker remains runnable and records success only after observing that the child's saved USER IRET frame points inside that window. The worker then waits non-blockingly for process exit, allowing the timer scheduler to resume the user frame before the child exits. Both ISO and native BIOS QEMU workflows require the corresponding serial milestone. This is evidence for single-CPU CPL3 timer preemption/resume only when the exact-head boot jobs pass; it does not establish SMP safety or per-CPU scheduler synchronization.
+
+
 **Kernel-internal native ELF spawn prepare/publish is implemented on this feature branch (PR #726), but is not yet merged or runtime-verified.** `process_spawn()` takes a kernel-owned ELF image and bounded kernel-side argv/envp, loads the image, prepares a process-owned thread using `thread_build_initial_user_frame()`, enqueues the prepared thread with local interrupts disabled, and publishes the process registry entry last. `process_spawn_abort()` tears down unpublished children, discovers owned threads from the registry, and quarantines the child if rollback preflight rejects. The parent must hold `PROSENJIT_CAP_EXECUTE`; child security level cannot exceed the parent's, child capabilities/syscall policy are intersected with the parent's policy, and no handles are inherited.
 
 Boot regression source covers successful prepare/publish, CPL3 frame ownership/selectors, duplicate-TID and reused-thread rollback, invalid ELF and invalid initial-RSP rollback, registry-driven cleanup, queued-thread rollback, retryable quarantine rollback, filesystem-identity rejection, execute-capability denial, privilege-escalation rejection, handle-isolation/least-privilege inheritance, and exit/wait/reap. Exact-head ISO QEMU, native BIOS QEMU, and security workflow results are still required before this implementation can be called verified.
