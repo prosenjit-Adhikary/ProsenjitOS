@@ -1,6 +1,6 @@
 # VFS-Backed Native Executable Loading Contract
 
-Status: partial kernel-internal implementation exists in PR #736; PR #737/#738 add fail-closed executable-trust admission gates. PR #739 prevents caller-supplied signing keys from authorizing executables. No trusted-key provisioning/store exists yet. This is not a public spawn syscall. PR #740 completes the requested VFS-to-path-spawn failure-injection matrix. PR #742 adds ProsenjitFS stable-read snapshot locking and authoritative inode-size callbacks with provider-specific regression coverage; exact-head validation is pending. A successful trusted-image path-backed spawn remains blocked until a kernel-authenticated executable policy source exists.
+Status: partial kernel-internal implementation exists in PR #736; PR #737/#738 add fail-closed executable-trust admission gates. PR #739 prevents caller-supplied signing keys from authorizing executables. No trusted-key provisioning/store exists yet. This is not a public spawn syscall. PR #740 completes the requested VFS-to-path-spawn failure-injection matrix. PR #742 adds ProsenjitFS stable-read snapshot locking and authoritative inode-size callbacks with provider-specific regression coverage; exact head `28444c66acb8d4902b35ffa11f3e49967ef20b1a` passed Build/Boot and Security Architecture validation. A successful trusted-image path-backed spawn remains blocked until a kernel-authenticated executable policy source exists.
 
 Base implementation reviewed: PR #732 exact head `cf2095f79aebd9267fe50a19727d84c7e4e206a9`.
 
@@ -91,7 +91,7 @@ The public `PROCESS_WAIT` syscall is also separate. It must preflight the user e
 ## Implementation order
 
 1. [x] Complete the requested missing-path, permission, malformed-ELF, short-read, image-allocation-failure, close-retry and no-child-publication failure matrix (PR #740). Broader boundary and successful trusted-provider tests remain follow-up work.
-2. [PR #742] Add equivalent snapshot-lock and authoritative-size support to ProsenjitFS/native providers, with provider-specific tests; exact-head validation is required before marking this gate complete.
+2. [x] [PR #742] Add equivalent snapshot-lock and authoritative-size support to ProsenjitFS/native providers, with provider-specific tests; exact-head Build/Boot and Security Architecture checks passed.
 3. Reconcile the current 8 MiB staging limit with a future page-backed or otherwise bounded staging allocator before raising it toward the ELF loader's 32 MiB limit.
 4. Only after those tests, design and implement public `PROCESS_SPAWN` and `PROCESS_WAIT` syscall ABIs with complete user-pointer copy-in/copy-out validation.
 5. Run exact-head warnings-as-errors build, ISO QEMU, native BIOS QEMU, and Security Architecture workflows. Do not merge this stack.
