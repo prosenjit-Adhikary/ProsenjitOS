@@ -847,15 +847,21 @@ int process_spawn_path_owned(struct pros_process *parent, const char *path,
     }
 
     irq_flags = process_irq_save();
-    if (process_current() != parent || !process_is_active(parent) ||
-        parent->root_mount != slot->mount) {
+    if (!process_is_active(parent) || parent->root_mount != slot->mount) {
         process_irq_restore(irq_flags);
         return process_exec_stage_fail(slot_index, PROS_VFS_ESTALE,
                                        cleanup_token_out);
     }
+    process_irq_restore(irq_flags);
+
+    /*
+     * Do not hold the process IRQ guard across transactional spawn: it allocates
+     * and prepares address-space/thread state and must run with interrupts
+     * enabled. process_spawn_owned()/process_spawn() perform their own guarded
+     * descriptor reservation and parent/root-mount validation.
+     */
     rc = process_spawn_owned(parent, PROS_SECURITY_LIMITED, slot->image,
                              image_size, argv, argc, envp, envc, pid_out);
-    process_irq_restore(irq_flags);
     process_exec_stage_release(slot_index);
     return rc;
 }
