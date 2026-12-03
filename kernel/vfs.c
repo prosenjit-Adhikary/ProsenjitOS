@@ -4,6 +4,9 @@
 #include "prosenjitfs.h"
 #include "health.h"
 #include "process.h"
+#include "address_space.h"
+#include "memory.h"
+#include "security_file.h"
 #include "heap.h"
 #include "thread.h"
 
@@ -2884,6 +2887,280 @@ static const struct pros_vfs_file_ops vfs_spawn_test_no_size_ops = {
     .snapshot_lock = vfs_spawn_test_snapshot_lock
 };
 
+static int vfs_spawn_test_get_security_metadata(
+    struct pros_vfs_file *file,
+    struct pros_file_security_metadata *metadata)
+{
+    if (!file || !metadata || !file->snapshot_locked)
+        return PROS_VFS_EPERM;
+    *metadata = (struct pros_file_security_metadata){
+        .local_trusted = 1u,
+        .reputation = PROS_FILE_REPUTATION_UNAVAILABLE
+    };
+    return PROS_VFS_OK;
+}
+
+static const struct pros_vfs_file_ops vfs_spawn_test_trusted_file_ops = {
+    .read = vfs_spawn_test_read,
+    .close = vfs_spawn_test_close,
+    .snapshot_lock = vfs_spawn_test_snapshot_lock,
+    .get_size = vfs_spawn_test_get_size,
+    .get_security_metadata = vfs_spawn_test_get_security_metadata
+};
+
+/* The test-only provider never mounts media; it only exercises trust gating. */
+static int vfs_spawn_test_provider_probe(struct pros_block_device *device)
+{
+    (void)device;
+    return PROS_VFS_PROVIDER_NO_MATCH;
+}
+
+static int vfs_spawn_test_provider_mount(
+    struct pros_vfs_provider *provider, struct pros_vfs_mount *mount,
+    struct pros_block_device *device, struct pros_partition_device *view,
+    const struct pros_partition *partition, uint8_t read_only)
+{
+    (void)provider;
+    (void)mount;
+    (void)device;
+    (void)view;
+    (void)partition;
+    (void)read_only;
+    return PROS_VFS_EPERM;
+}
+
+static int vfs_spawn_test_provider_sync(struct pros_vfs_provider *provider,
+                                        struct pros_vfs_mount *mount)
+{
+    (void)provider;
+    (void)mount;
+    return PROS_VFS_OK;
+}
+
+static int vfs_spawn_test_provider_unmount(struct pros_vfs_provider *provider,
+                                           struct pros_vfs_mount *mount)
+{
+    (void)provider;
+    (void)mount;
+    return PROS_VFS_OK;
+}
+
+static const struct pros_vfs_provider_ops vfs_spawn_test_provider_ops = {
+    .probe = vfs_spawn_test_provider_probe,
+    .mount = vfs_spawn_test_provider_mount,
+    .sync = vfs_spawn_test_provider_sync,
+    .unmount = vfs_spawn_test_provider_unmount
+};
+
+static struct pros_vfs_provider vfs_spawn_test_trust_provider = {
+    .abi_version = PROSENJIT_VFS_PROVIDER_ABI_VERSION,
+    .flags = PROS_VFS_PROVIDER_EXEC_TRUST_AUTHORITY,
+    .name = "vfs-spawn-selftest",
+    .ops = &vfs_spawn_test_provider_ops
+};
+
+struct vfs_spawn_test_elf64_ehdr {
+    uint8_t ident[16];
+    uint16_t type, machine;
+    uint32_t version;
+    uint64_t entry, phoff, shoff;
+    uint32_t flags;
+    uint16_t ehsize, phentsize, phnum, shentsize, shnum, shstrndx;
+} __attribute__((packed));
+
+struct vfs_spawn_test_elf64_phdr {
+    uint32_t type, flags;
+    uint64_t offset, vaddr, paddr, filesz, memsz, align;
+} __attribute__((packed));
+
+#define VFS_SPAWN_TEST_ELF_DATA_OFFSET 4096u
+#define VFS_SPAWN_TEST_ELF_SIZE (VFS_SPAWN_TEST_ELF_DATA_OFFSET + 1u)
+
+static uint8_t vfs_spawn_test_elf_image[VFS_SPAWN_TEST_ELF_SIZE];
+
+static int vfs_spawn_test_build_elf(void)
+{
+    struct vfs_spawn_test_elf64_ehdr *eh =
+        (struct vfs_spawn_test_elf64_ehdr *)vfs_spawn_test_elf_image;
+    struct vfs_spawn_test_elf64_phdr *ph =
+        (struct vfs_spawn_test_elf64_phdr *)(
+            vfs_spawn_test_elf_image + sizeof(*eh));
+
+    for (uint32_t i = 0u; i < VFS_SPAWN_TEST_ELF_SIZE; ++i)
+        vfs_spawn_test_elf_image[i] = 0u;
+
+    eh->ident[0] = 0x7Fu;
+    eh->ident[1] = 'E';
+    eh->ident[2] = 'L';
+    eh->ident[3] = 'F';
+    eh->ident[4] = 2u; /* ELFCLASS64 */
+    eh->ident[5] = 1u; /* ELFDATA2LSB */
+    eh->ident[6] = 1u; /* EV_CURRENT */
+    eh->ident[7] = 0u; /* ELFOSABI_SYSV */
+    eh->type = 2u;     /* ET_EXEC */
+    eh->machine = 62u; /* EM_X86_64 */
+    eh->version = 1u;
+    eh->entry = PROSENJIT_USER_CODE_VA;
+    eh->phoff = sizeof(*eh);
+    eh->ehsize = sizeof(*eh);
+    eh->phentsize = sizeof(*ph);
+    eh->phnum = 1u;
+
+    ph->type = 1u; /* PT_LOAD */
+    ph->flags = 5u; /* PF_R | PF_X; never W+X */
+    ph->offset = VFS_SPAWN_TEST_ELF_DATA_OFFSET;
+    ph->vaddr = PROSENJIT_USER_CODE_VA;
+    ph->filesz = 1u;
+    ph->memsz = PROSENJIT_PAGE_SIZE;
+    ph->align = PROSENJIT_PAGE_SIZE;
+    vfs_spawn_test_elf_image[VFS_SPAWN_TEST_ELF_DATA_OFFSET] = 0xC3u;
+    return PROS_VFS_OK;
+}
+
+/*
+ * Positive path integration: only this static in-kernel fixture is trusted.
+ * The provider is registered with the explicit authority capability, and
+ * the metadata callback reports local trust only while a stable snapshot is
+ * held. No production filesystem receives or inherits this capability.
+ *
+ * This test proves VFS admission -> transactional process publication ->
+ * exit/wait/reap. Actual scheduler-driven CPL3 execution remains a separate
+ * boot regression and is not claimed by this direct lifecycle test.
+ */
+static int vfs_spawn_path_success_selftest(
+    struct pros_process *parent, struct pros_vfs_mount *mount,
+    struct pros_vfs_vnode *file_vnode, struct vfs_selftest_node *file_node)
+{
+    const struct pros_vfs_provider *registered;
+    struct pros_vfs_provider *original_provider;
+    const struct pros_vfs_file_ops *original_ops;
+    const uint8_t *original_data;
+    uint32_t original_size;
+    uint16_t original_mode;
+    uint32_t process_slots_before;
+    uint32_t thread_slots_before;
+    uint32_t mount_refs_before;
+    uint64_t pid = 0u;
+    uint64_t cleanup_token = 0u;
+    int32_t exit_code = INT32_MIN;
+    int rc = -1;
+    uint8_t registered_here = 0u;
+    uint8_t provider_pin = 0u;
+
+    if (!parent || !mount || !file_vnode || !file_node ||
+        process_current() != parent || !mount->active)
+        return -1;
+
+    original_provider = mount->provider;
+    original_ops = file_vnode->file_ops;
+    original_data = file_node->data;
+    original_size = file_node->size;
+    original_mode = file_node->mode;
+    if (original_provider)
+        return -2;
+
+    registered = pros_vfs_provider_find(vfs_spawn_test_trust_provider.name);
+    if (registered && registered != &vfs_spawn_test_trust_provider)
+        return -3;
+    if (!registered) {
+        if (pros_vfs_provider_register(&vfs_spawn_test_trust_provider) != 0)
+            return -4;
+        registered_here = 1u;
+    }
+    if (pros_vfs_provider_mount_acquire(&vfs_spawn_test_trust_provider) != 0) {
+        rc = -5;
+        goto out;
+    }
+    provider_pin = 1u;
+    mount->provider = &vfs_spawn_test_trust_provider;
+
+    if (vfs_spawn_test_build_elf() != PROS_VFS_OK) {
+        rc = -6;
+        goto out;
+    }
+    file_vnode->file_ops = &vfs_spawn_test_trusted_file_ops;
+    file_node->data = vfs_spawn_test_elf_image;
+    file_node->size = VFS_SPAWN_TEST_ELF_SIZE;
+    file_node->mode = 0750u; /* parent is a member of the file's group */
+
+    process_slots_before = process_owned_slots_in_use();
+    thread_slots_before = thread_test_stack_slots_in_use();
+    mount_refs_before = mount->lifetime_refs;
+
+    if (process_spawn_path_owned(parent, "/hello.txt", 0, 0u, 0, 0u,
+                                 &pid, &cleanup_token) != PROS_VFS_OK ||
+        pid == 0u || cleanup_token != 0u ||
+        vfs_spawn_test_snapshot_active) {
+        rc = -7;
+        goto out;
+    }
+
+    {
+        struct pros_process *child = process_lookup(pid);
+        if (!child || child->parent != parent ||
+            child->state != PROS_PROCESS_READY ||
+            child->root_mount != mount ||
+            child->user_entry != PROSENJIT_USER_CODE_VA ||
+            !child->address_space.root ||
+            process_owned_slots_in_use() != process_slots_before + 1u ||
+            thread_test_stack_slots_in_use() != thread_slots_before + 1u ||
+            mount->lifetime_refs != mount_refs_before + 1u) {
+            rc = -8;
+            goto out;
+        }
+    }
+
+    {
+        struct pros_process *child = process_lookup(pid);
+        if (!child || process_exit(child, 73) != 0) {
+            rc = -9;
+            goto out;
+        }
+    }
+    if (process_wait(parent, pid, &exit_code) != 0 ||
+        exit_code != 73 || process_lookup(pid) != 0 ||
+        process_owned_slots_in_use() != process_slots_before ||
+        thread_test_stack_slots_in_use() != thread_slots_before ||
+        mount->lifetime_refs != mount_refs_before) {
+        rc = -10;
+        goto out;
+    }
+    pid = 0u;
+    rc = PROS_VFS_OK;
+
+out:
+    if (cleanup_token != 0u) {
+        (void)process_spawn_path_retry_cleanup(cleanup_token);
+        cleanup_token = 0u;
+    }
+    if (pid != 0u) {
+        struct pros_process *child = process_lookup(pid);
+        if (child) {
+            if (child->state != PROS_PROCESS_ZOMBIE)
+                (void)process_exit(child, -73);
+            child = process_lookup(pid);
+            if (child && child->state == PROS_PROCESS_ZOMBIE) {
+                int32_t ignored_exit = 0;
+                (void)process_wait(parent, pid, &ignored_exit);
+            }
+        }
+    }
+    file_vnode->file_ops = original_ops;
+    file_node->data = original_data;
+    file_node->size = original_size;
+    file_node->mode = original_mode;
+    mount->provider = original_provider;
+    if (provider_pin &&
+        pros_vfs_provider_mount_release(&vfs_spawn_test_trust_provider) != 0 &&
+        rc == PROS_VFS_OK)
+        rc = -11;
+    if (registered_here &&
+        pros_vfs_provider_unregister(&vfs_spawn_test_trust_provider) != 0 &&
+        rc == PROS_VFS_OK)
+        rc = -12;
+    return rc;
+}
+
 /*
  * A rejected path spawn must leave no published child, owned process slot,
  * kernel thread stack, or extra root-mount lifetime reference.
@@ -3075,6 +3352,12 @@ static int vfs_spawn_path_failure_selftest(
         goto out;
     }
     token = 0u;
+
+    if (vfs_spawn_path_success_selftest(parent, mount, file_vnode,
+                                        file_node) != PROS_VFS_OK) {
+        rc = -19;
+        goto out;
+    }
 
 out:
     vfs_spawn_test_read_mode = VFS_SPAWN_TEST_READ_NORMAL;
