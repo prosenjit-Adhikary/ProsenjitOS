@@ -1,4 +1,5 @@
 #include "process.h"
+#include "ipc.h"
 #include <stddef.h>
 #include "heap.h"
 #include "../../include/abi/syscall.h"
@@ -1363,7 +1364,10 @@ int process_revoke_handle(struct pros_process *process, uint64_t handle) {
 
     uint32_t slot = (uint32_t)(handle & 0xFFULL);
     struct pros_object *object = process->handles.entries[slot].object;
-    rc = object_revoke_all(object);
+    if (object->type == PROS_OBJECT_IPC)
+        rc = ipc_channel_revoke((struct pros_ipc_channel *)object);
+    else
+        rc = object_revoke_all(object);
 out:
     process_irq_restore(irq_flags);
     return rc;
@@ -1456,7 +1460,7 @@ static int process_selftest_run(void)
     struct pros_vfs_mount replacement_mount = {0};
     struct pros_object handle_test_object;
     struct pros_object transfer_test_object;
-    struct pros_object revoke_test_object;
+    struct pros_ipc_channel revoke_test_channel;
     uint64_t revoke_source_handle = PROSENJIT_HANDLE_INVALID;
     uint64_t revoke_read_duplicate = PROSENJIT_HANDLE_INVALID;
     uint64_t revoke_admin_duplicate = PROSENJIT_HANDLE_INVALID;
@@ -1600,9 +1604,10 @@ static int process_selftest_run(void)
         return -38;
 
     /* ADMIN revocation invalidates every attenuated and transferred copy. */
-    object_init(&revoke_test_object, PROS_OBJECT_IPC);
+    if (ipc_channel_init(&revoke_test_channel) != PROSENJIT_IPC_OK)
+        return -39;
     if (process_grant_handle(
-            &parent, &revoke_test_object,
+            &parent, &revoke_test_channel.object,
             PROSENJIT_CAP_READ | PROSENJIT_CAP_DUPLICATE |
                 PROSENJIT_CAP_TRANSFER | PROSENJIT_CAP_ADMIN,
             &revoke_source_handle) != 0)
@@ -1645,10 +1650,10 @@ static int process_selftest_run(void)
         process_close_handle(&parent, revoke_admin_duplicate) != 0 ||
         process_close_handle(&child, revoke_copy) != 0 ||
         process_close_handle(&child, revoke_move) != 0 ||
-        revoke_test_object.refcount != 1u ||
-        object_release_owner(&revoke_test_object) != 0 ||
-        revoke_test_object.refcount != 0u ||
-        revoke_test_object.type != PROS_OBJECT_NONE)
+        revoke_test_channel.object.refcount != 1u ||
+        ipc_channel_destroy(&revoke_test_channel) != PROSENJIT_IPC_OK ||
+        revoke_test_channel.object.refcount != 0u ||
+        revoke_test_channel.object.type != PROS_OBJECT_NONE)
         return -41;
 
     if (child.parent != &parent || child.parent_pid != parent.pid)
