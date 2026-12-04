@@ -96,6 +96,29 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
         syscall_entry_stack_verified = 1;
         syscall_serial_write("ProsenjitOS: CPL3 syscall per-thread RSP0 and five-word frame validation passed\n");
     }
+    {
+        static uint32_t syscall_entry_diag_count;
+        if (syscall_entry_diag_count < 8u) {
+            struct pros_thread *owner = thread_current();
+            struct pros_process *owner_process = process_current();
+            syscall_serial_write("ProsenjitOS: syscall entry diag cs=");
+            syscall_serial_hex64(cpu_frame[1]);
+            syscall_serial_write(" tid=");
+            syscall_serial_hex64(owner ? owner->tid : 0u);
+            syscall_serial_write(" thread=");
+            syscall_serial_hex64((uint64_t)(uintptr_t)owner);
+            syscall_serial_write(" process_pid=");
+            syscall_serial_hex64(owner_process ? owner_process->pid : 0u);
+            syscall_serial_write(" rsp0=");
+            syscall_serial_hex64(cpu_get_kernel_stack());
+            syscall_serial_write(" thread_stack_top=");
+            syscall_serial_hex64(owner && owner->kernel_stack_base
+                ? (uint64_t)(uintptr_t)owner->kernel_stack_base + owner->kernel_stack_size
+                : 0u);
+            syscall_serial_write("\n");
+            ++syscall_entry_diag_count;
+        }
+    }
 
     struct pros_process *policy_process = process_current();
     uint64_t syscall_number = registers[0];
