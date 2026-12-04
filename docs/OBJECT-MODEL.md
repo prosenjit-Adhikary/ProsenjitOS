@@ -14,7 +14,8 @@ The authoritative phase order remains in `COMPATIBILITY-FIRST-IMPLEMENTATION-MOD
 - `object_init()` establishes the initial owner reference (count 1).
 - `object_retain()` rejects a dead object, invalid reserved state, and reference-count overflow.
 - `object_release()` rejects invalid/double release and changes the type to `PROS_OBJECT_NONE` when the count reaches zero.
-- The object layer does **not** allocate or free the containing storage and has no type-specific destructor callback. The subsystem that owns the backing object must keep its storage valid while references exist and must arrange final storage reclamation. A reference count alone is not a complete object manager.
+- `object_release_owner()` permits the owner to relinquish its initial reference only when it is the final reference (count exactly 1). It returns busy without changing state while any handle/reference remains. Process unregister uses this checked owner-release path.
+- The object layer does **not** allocate or free the containing storage and has no generic type-specific destructor callback. Owners must call the checked owner-release operation before freeing/reusing backing storage. New heap-backed object types still need an explicit finalizer/storage-owner design.
 - Reference-count and handle-table APIs use local interrupt exclusion so a UP timer interrupt cannot switch to another thread in the middle of a retain/release, lookup, close, duplicate, transfer, or close-all transaction. This is a uniprocessor serialization mechanism only; it is not an SMP lock and no cross-CPU race-freedom is claimed.
 - `object_init()` and `handle_table_init()` are initialization-only operations: callers must initialize unpublished storage and must not reinitialize a live object/table.
 
@@ -25,6 +26,14 @@ The authoritative phase order remains in `COMPATIBILITY-FIRST-IMPLEMENTATION-MOD
 - Each slot starts at generation 1. Successful close increments its generation. A slot at generation `UINT16_MAX` is permanently retired rather than wrapping and revalidating an old stale token.
 - Lookup checks canonical encoding, slot/generation, entry reserved state, object type/liveness, rights mask and requested object type. Invalid or stale values fail closed.
 - The per-process native handle table is not a guest ABI and is not a Windows HANDLE table or Linux FD table.
+
+### IPC channel owner lifecycle
+
+- An IPC channel is a typed object with one owner reference plus any handle references.
+- `ipc_channel_destroy()` takes the channel lock, revalidates the object under that lock, and refuses teardown while messages, waiters, or external handle references remain.
+- On success it drops the final owner reference and marks the object dead. The caller may reclaim the channel's storage only after the function returns success.
+- Send, receive, wait, waiter validation/cancellation, wake and count operations revalidate channel state after acquiring the channel lock. This closes the UP preemption window between an unlocked validity check and a later mutation.
+- Channel validity also checks message-length bounds and the waiter-array/count invariant.
 
 ### Rights and transfer
 
@@ -39,7 +48,7 @@ The authoritative phase order remains in `COMPATIBILITY-FIRST-IMPLEMENTATION-MOD
 
 ### Native typed-object and handle baseline
 
-The source includes typed objects, per-process handle tables, reference accounting, generation-tagged handles, type/rights checks, attenuating duplicate, copy/move transfer, and preflighted close-all. A boot-time `object_selftest()` now exercises:
+The source includes typed objects, per-process handle tables, reference accounting, generation-tagged handles, type/rights checks, attenuating duplicate, copy/move transfer, and preflighted close-all. Boot-time `object_selftest()` and `ipc_channel_selftest()`, plus the process-manager lifecycle test, exercise:
 
 - canonical-token rejection (including nonzero reserved upper bits) across check, close, duplicate, copy and move;
 - object type and rights denial;
@@ -51,6 +60,8 @@ The source includes typed objects, per-process handle tables, reference accounti
 - generation exhaustion/slot retirement;
 - table exhaustion and complete reference restoration;
 - dead-object retain/double-release rejection and explicit release of the self-test owner's final reference.
+- refusal to release an owner reference while a handle remains, followed by successful final owner release;
+- IPC channel destruction blocked by external handles, queued messages, waiters, and malformed queue/waiter state, then successful teardown and post-destroy operation rejection.
 
 The process-manager self-test additionally verifies canonical process handle-type lookup, double-close rejection, rights attenuation, copy-transfer, move-transfer, and balanced reference counts. Process-level handle operations hold local IRQ exclusion across policy checks and the native table operation, so a UP timer switch cannot split the wrapper's authority check from its mutation.
 
@@ -60,7 +71,7 @@ The test does not establish SMP race freedom, dynamic object allocation/destruct
 
 ### Remaining Phase 2 work
 
-1. Define typed-object owner/finalizer contracts and stable backing-storage lifetime for each object type; ensure final reference release cannot leave a dangling pointer or leak storage.
+1. Extend the checked owner-release/storage-lifetime contract to every future heap-backed object type; add type-specific finalizers only where a real allocator-owned object requires them.
 2. Define and test object/handle-table synchronization before any SMP or concurrent handle mutation is enabled.
 3. Define revocation semantics for capabilities already duplicated or transferred, including object death and authority reduction.
 4. Implement a separate per-process Windows HANDLE namespace with documented value layout, type/access mapping, inheritance, duplication, waitability, close and invalid-handle behavior.
