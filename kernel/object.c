@@ -68,6 +68,7 @@ void object_init_with_finalizer(struct pros_object *object, uint16_t type,
     object->type = type;
     object->reserved = 0u;
     object->refcount = 1u;
+    object->revoked_rights = 0u;
     object->finalizer = finalizer;
     object->finalizer_context = context;
 }
@@ -80,6 +81,7 @@ int object_retain(struct pros_object *object) {
     uint64_t irq_flags = object_irq_save();
     if (!object || !object_type_valid(object->type) ||
         object->reserved != 0u || object->refcount == 0u ||
+        (object->revoked_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
         object->refcount == UINT32_MAX) {
         object_irq_restore(irq_flags);
         return -1;
@@ -94,7 +96,8 @@ int object_release(struct pros_object *object) {
     void *context = 0;
     uint64_t irq_flags = object_irq_save();
     if (!object || !object_type_valid(object->type) ||
-        object->reserved != 0u || object->refcount == 0u) {
+        object->reserved != 0u || object->refcount == 0u ||
+        (object->revoked_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u) {
         object_irq_restore(irq_flags);
         return -1;
     }
@@ -117,6 +120,21 @@ int object_release(struct pros_object *object) {
     return 0;
 }
 
+int object_revoke_rights(struct pros_object *object, uint64_t rights) {
+    uint64_t irq_flags = object_irq_save();
+    if (!object || !object_type_valid(object->type) ||
+        object->reserved != 0u || object->refcount == 0u ||
+        (object->revoked_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+        rights == 0u || (rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u) {
+        object_irq_restore(irq_flags);
+        return -1;
+    }
+    /* Revocation is monotonic: once removed, authority cannot be restored. */
+    object->revoked_rights |= rights;
+    object_irq_restore(irq_flags);
+    return 0;
+}
+
 void handle_table_init(struct pros_handle_table *table) {
     if (!table) return;
 
@@ -134,7 +152,9 @@ uint64_t handle_alloc(struct pros_handle_table *table,
     uint64_t irq_flags = object_irq_save();
     if (!table || !object || !object_type_valid(object->type) ||
         object->reserved != 0u || object->refcount == 0u ||
-        rights == 0u || (rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u) {
+        (object->revoked_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+        rights == 0u || (rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+        (rights & object->revoked_rights) != 0u) {
         object_irq_restore(irq_flags);
         return PROSENJIT_HANDLE_INVALID;
     }
@@ -177,13 +197,15 @@ int handle_check(const struct pros_handle_table *table,
         entry->reserved != 0u || entry->rights == 0u ||
         (entry->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
         !object_type_valid(entry->object->type) ||
-        entry->object->reserved != 0u || entry->object->refcount == 0u)
+        entry->object->reserved != 0u || entry->object->refcount == 0u ||
+        (entry->object->revoked_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u)
         goto out;
 
     if (expected_type != PROS_OBJECT_NONE &&
         entry->object->type != expected_type)
         goto out;
-    if ((entry->rights & required_rights) != required_rights)
+    if ((required_rights & entry->object->revoked_rights) != 0u ||
+        (entry->rights & required_rights) != required_rights)
         goto out;
     rc = 0;
 out:
@@ -215,6 +237,7 @@ int handle_table_can_close_all(const struct pros_handle_table *table) {
         if (!object_type_valid(entry->object->type) ||
             entry->object->reserved != 0u ||
             entry->object->refcount == 0u ||
+            (entry->object->revoked_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
             entry->rights == 0u ||
             (entry->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u)
             goto out;
@@ -267,7 +290,8 @@ int handle_close(struct pros_handle_table *table, uint64_t handle) {
         entry->reserved != 0u || entry->rights == 0u ||
         (entry->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
         !object_type_valid(entry->object->type) ||
-        entry->object->reserved != 0u || entry->object->refcount == 0u) {
+        entry->object->reserved != 0u || entry->object->refcount == 0u ||
+        (entry->object->revoked_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u) {
         object_irq_restore(irq_flags);
         return -1;
     }
@@ -305,12 +329,15 @@ uint64_t handle_duplicate(struct pros_handle_table *table,
         source->reserved != 0u || source->rights == 0u ||
         (source->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
         !object_type_valid(source->object->type) ||
-        source->object->reserved != 0u || source->object->refcount == 0u)
+        source->object->reserved != 0u || source->object->refcount == 0u ||
+        (source->object->revoked_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u)
         goto out;
 
     /* Duplication can only attenuate authority; it can never add rights. */
     if ((source->rights & PROSENJIT_CAP_DUPLICATE) == 0u ||
-        (requested_rights & ~source->rights) != 0u)
+        (source->object->revoked_rights & PROSENJIT_CAP_DUPLICATE) != 0u ||
+        (requested_rights & ~source->rights) != 0u ||
+        (requested_rights & source->object->revoked_rights) != 0u)
         goto out;
 
     result = handle_alloc(table, source->object, requested_rights);
@@ -337,12 +364,15 @@ uint64_t handle_transfer_copy(struct pros_handle_table *source_table,
         source->reserved != 0u || source->rights == 0u ||
         (source->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
         !object_type_valid(source->object->type) ||
-        source->object->reserved != 0u || source->object->refcount == 0u)
+        source->object->reserved != 0u || source->object->refcount == 0u ||
+        (source->object->revoked_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u)
         goto out;
 
     /* Copy-transfer attenuates authority; the source remains valid. */
     if ((source->rights & PROSENJIT_CAP_TRANSFER) == 0u ||
-        (requested_rights & ~source->rights) != 0u)
+        (source->object->revoked_rights & PROSENJIT_CAP_TRANSFER) != 0u ||
+        (requested_rights & ~source->rights) != 0u ||
+        (requested_rights & source->object->revoked_rights) != 0u)
         goto out;
 
     result = handle_alloc(target_table, source->object, requested_rights);
@@ -370,7 +400,8 @@ uint64_t handle_transfer_move(struct pros_handle_table *source_table,
         source->reserved != 0u || source->rights == 0u ||
         (source->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
         !object_type_valid(source->object->type) ||
-        source->object->reserved != 0u || source->object->refcount == 0u)
+        source->object->reserved != 0u || source->object->refcount == 0u ||
+        (source->object->revoked_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u)
         goto out;
 
     /*
@@ -379,7 +410,9 @@ uint64_t handle_transfer_move(struct pros_handle_table *source_table,
      * handle first so a full target table never destroys the source handle.
      */
     if ((source->rights & PROSENJIT_CAP_TRANSFER) == 0u ||
-        (requested_rights & ~source->rights) != 0u)
+        (source->object->revoked_rights & PROSENJIT_CAP_TRANSFER) != 0u ||
+        (requested_rights & ~source->rights) != 0u ||
+        (requested_rights & source->object->revoked_rights) != 0u)
         goto out;
 
     result = handle_alloc(target_table, source->object, requested_rights);
