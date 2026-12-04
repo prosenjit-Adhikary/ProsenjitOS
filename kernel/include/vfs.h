@@ -178,6 +178,8 @@ struct pros_vfs_mount {
     uint32_t lifecycle_state;
     /* Fail-fast serialization for namespace-changing VFS transactions. */
     uint8_t namespace_busy;
+    /* Persistent owners (such as process root-mount bindings) pin this mount. */
+    uint32_t lifetime_refs;
 };
 
 int vfs_mount_init(struct pros_vfs_mount *, enum pros_filesystem_type,
@@ -189,6 +191,9 @@ int vfs_mount_partition(struct pros_vfs_mount *, enum pros_filesystem_type,
 int vfs_probe_filesystem(struct pros_block_device *, enum pros_filesystem_type *);
 int vfs_mount_set_root(struct pros_vfs_mount *, struct pros_vfs_vnode *);
 int vfs_mount_activate(struct pros_vfs_mount *);
+/* Persistent mount ownership, distinct from short-lived operation pins. */
+int vfs_mount_retain(struct pros_vfs_mount *);
+int vfs_mount_release(struct pros_vfs_mount *);
 int vfs_mount_deactivate(struct pros_vfs_mount *);
 int vfs_mount_deactivate_provider(struct pros_vfs_mount *,
                                   struct pros_vfs_provider *);
