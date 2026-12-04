@@ -21,6 +21,9 @@ struct pros_prosenjitfs {
     /* Serializes filesystem operations that must observe and publish one
      * authoritative inode state, notably O_APPEND. */
     volatile uint32_t io_lock;
+    /* Stable executable snapshots exclude all writers on this volume. */
+    uint32_t snapshot_readers;
+    uint32_t write_open_handles;
     /*
      * Volatile, current-mount proof that an allocated FREE inode was reserved
      * by alloc_inode() and has not yet been published or released. V1 caps

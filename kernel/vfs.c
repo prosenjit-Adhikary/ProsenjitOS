@@ -685,6 +685,7 @@ int vfs_file_init(struct pros_vfs_file *file,
     file->flags = flags;
     file->open = 1u;
     file->execute_required = 0u;
+    file->snapshot_locked = 0u;
     file->operation_busy = 0u;
     file->auth.uid = UINT32_MAX;
     file->auth.gid = UINT32_MAX;
@@ -913,6 +914,7 @@ static int vfs_file_close_impl(struct pros_vfs_file *file)
         return rc;
     file->open = 0u;
     file->execute_required = 0u;
+    file->snapshot_locked = 0u;
     if (file->vnode)
         vfs_vnode_put(file->vnode);
     file->vnode = 0;
@@ -999,8 +1001,130 @@ int vfs_file_close(struct pros_vfs_file *file)
     return rc;
 }
 
+/*
+ * Snapshot admission is provider-specific: only the filesystem can exclude
+ * every writer that could mutate the opened inode. The VFS enforces actor
+ * identity and records ownership only after the provider confirms the lock.
+ */
+int vfs_file_snapshot_lock(struct pros_vfs_file *file, uint8_t acquire)
+{
+    int rc;
+    if (acquire > 1u)
+        return PROS_VFS_EINVAL;
+    rc = vfs_file_operation_enter(file);
+    if (rc != PROS_VFS_OK)
+        return rc;
+
+    if (!file->open || !file->mount || !file->mount->active ||
+        !file->vnode || !file->ops || !file->ops->snapshot_lock ||
+        (file->flags & PROS_VFS_O_READ) == 0u ||
+        (file->flags & PROS_VFS_O_WRITE) != 0u) {
+        rc = PROS_VFS_ENOTSUP;
+    } else if ((acquire && file->snapshot_locked) ||
+               (!acquire && !file->snapshot_locked)) {
+        rc = acquire ? PROS_VFS_EBUSY : PROS_VFS_EINVAL;
+    } else {
+        /* Unlock must remain possible after permission revocation. */
+        rc = acquire ?
+             vfs_operation_authorize(file->vnode, &file->auth,
+                                     PROS_VFS_ACCESS_READ) :
+             vfs_operation_identity_validate(&file->auth);
+        if (rc == PROS_VFS_OK)
+            rc = file->ops->snapshot_lock(file, acquire);
+        if (rc > 0)
+            rc = PROS_VFS_EIO;
+        if (rc == PROS_VFS_OK)
+            file->snapshot_locked = acquire ? 1u : 0u;
+    }
+    vfs_file_operation_leave(file);
+    return rc;
+}
+
+/* File size is authoritative only while the provider snapshot is held. */
+int vfs_file_get_size(struct pros_vfs_file *file, uint64_t *size_out)
+{
+    int rc;
+    if (size_out)
+        *size_out = 0u;
+    if (!size_out)
+        return PROS_VFS_EINVAL;
+    rc = vfs_file_operation_enter(file);
+    if (rc != PROS_VFS_OK)
+        return rc;
+    if (!file->open || !file->mount || !file->mount->active ||
+        !file->vnode || !file->ops || !file->ops->get_size) {
+        rc = PROS_VFS_ENOTSUP;
+    } else if (!file->snapshot_locked ||
+               (file->flags & PROS_VFS_O_READ) == 0u ||
+               (file->flags & PROS_VFS_O_WRITE) != 0u) {
+        rc = PROS_VFS_EPERM;
+    } else {
+        rc = vfs_operation_authorize(file->vnode, &file->auth,
+                                     PROS_VFS_ACCESS_READ);
+        if (rc == PROS_VFS_OK)
+            rc = file->ops->get_size(file, size_out);
+        if (rc > 0)
+            rc = PROS_VFS_EIO;
+        if (rc != PROS_VFS_OK)
+            *size_out = 0u;
+    }
+    vfs_file_operation_leave(file);
+    return rc;
+}
+
+/*
+ * Providers may return only local policy/reputation evidence. ELF validity
+ * comes from the kernel ELF validator; signature validity comes from the
+ * separate signature authority and is forcibly cleared here.
+ */
+int vfs_file_get_security_metadata(
+    struct pros_vfs_file *file,
+    struct pros_file_security_metadata *metadata_out)
+{
+    int rc;
+    if (metadata_out)
+        *metadata_out = (struct pros_file_security_metadata){0};
+    if (!metadata_out)
+        return PROS_VFS_EINVAL;
+    rc = vfs_file_operation_enter(file);
+    if (rc != PROS_VFS_OK)
+        return rc;
+    if (!file->open || !file->mount || !file->mount->active ||
+        !file->vnode || !file->ops ||
+        !file->ops->get_security_metadata) {
+        rc = PROS_VFS_ENOTSUP;
+    } else if (!file->snapshot_locked ||
+               (file->flags & PROS_VFS_O_READ) == 0u ||
+               (file->flags & PROS_VFS_O_WRITE) != 0u) {
+        rc = PROS_VFS_EPERM;
+    } else {
+        rc = vfs_operation_authorize(file->vnode, &file->auth,
+                                     PROS_VFS_ACCESS_READ);
+        if (rc == PROS_VFS_OK)
+            rc = file->ops->get_security_metadata(file, metadata_out);
+        if (rc > 0)
+            rc = PROS_VFS_EIO;
+        if (rc == PROS_VFS_OK &&
+            (metadata_out->local_trusted > 1u ||
+             metadata_out->local_denied > 1u ||
+             metadata_out->provenance_known > 1u ||
+             (int)metadata_out->reputation <
+                 (int)PROS_FILE_REPUTATION_UNAVAILABLE ||
+             metadata_out->reputation > PROS_FILE_REPUTATION_MALICIOUS))
+            rc = PROS_VFS_ECORRUPT;
+        metadata_out->format_valid = 0u;
+        metadata_out->signature_valid = 0u;
+        metadata_out->signature_present = 0u;
+        if (rc != PROS_VFS_OK)
+            *metadata_out = (struct pros_file_security_metadata){0};
+    }
+    vfs_file_operation_leave(file);
+    return rc;
+}
+
 
 static uint64_t vfs_64bit_test_offset;
+static uint32_t vfs_64bit_snapshot_lock_count;
 
 static int vfs_64bit_test_read(struct pros_vfs_file *file, uint32_t offset,
                                uint32_t length, void *buffer)
@@ -1023,16 +1147,68 @@ static int vfs_64bit_test_read64(struct pros_vfs_file *file, uint64_t offset,
     return 1;
 }
 
+static int vfs_64bit_test_snapshot_lock(struct pros_vfs_file *file,
+                                        uint8_t acquire)
+{
+    if (!file || acquire > 1u)
+        return PROS_VFS_EINVAL;
+    if (acquire) {
+        if (vfs_64bit_snapshot_lock_count == UINT32_MAX)
+            return PROS_VFS_EOVERFLOW;
+        ++vfs_64bit_snapshot_lock_count;
+    } else {
+        if (vfs_64bit_snapshot_lock_count == 0u)
+            return PROS_VFS_EINVAL;
+        --vfs_64bit_snapshot_lock_count;
+    }
+    return PROS_VFS_OK;
+}
+
+static int vfs_64bit_test_get_size(struct pros_vfs_file *file,
+                                   uint64_t *size_out)
+{
+    if (!file || !size_out)
+        return PROS_VFS_EINVAL;
+    *size_out = 0x123456789ULL;
+    return PROS_VFS_OK;
+}
+
+static int vfs_64bit_test_get_security_metadata(
+    struct pros_vfs_file *file,
+    struct pros_file_security_metadata *metadata_out)
+{
+    if (!file || !metadata_out)
+        return PROS_VFS_EINVAL;
+    *metadata_out = (struct pros_file_security_metadata){
+        .format_valid = 1u,
+        .signature_valid = 1u,
+        .signature_present = 1u,
+        .local_trusted = 0u,
+        .reputation = PROS_FILE_REPUTATION_UNAVAILABLE
+    };
+    return PROS_VFS_OK;
+}
+
 static int vfs_64bit_test_close(struct pros_vfs_file *file)
 {
-    return file ? PROS_VFS_OK : PROS_VFS_EINVAL;
+    if (!file)
+        return PROS_VFS_EINVAL;
+    if (file->snapshot_locked) {
+        if (vfs_64bit_snapshot_lock_count == 0u)
+            return PROS_VFS_EIO;
+        --vfs_64bit_snapshot_lock_count;
+    }
+    return PROS_VFS_OK;
 }
 
 int vfs_file_64bit_selftest(void)
 {
     static const struct pros_vfs_file_ops wide_ops = {
         .close = vfs_64bit_test_close,
-        .read64 = vfs_64bit_test_read64
+        .read64 = vfs_64bit_test_read64,
+        .snapshot_lock = vfs_64bit_test_snapshot_lock,
+        .get_size = vfs_64bit_test_get_size,
+        .get_security_metadata = vfs_64bit_test_get_security_metadata
     };
     static const struct pros_vfs_file_ops legacy_ops = {
         .read = vfs_64bit_test_read,
@@ -1044,6 +1220,8 @@ int vfs_file_64bit_selftest(void)
     struct pros_vfs_file file;
     uint8_t byte = 0u;
     uint32_t count = 0u;
+    uint64_t reported_size = 0u;
+    struct pros_file_security_metadata metadata = {0};
     const uint64_t offset = 0x100000123ULL;
 
     mount.active = 1u;
@@ -1057,11 +1235,43 @@ int vfs_file_64bit_selftest(void)
     file.auth.gid = 0u;
     file.auth.valid = 1u;
     file.auth.privileged = 1u;
-    if (vfs_file_seek(&file, offset) != PROS_VFS_OK ||
+    vfs_64bit_snapshot_lock_count = 0u;
+    if (vfs_file_get_size(&file, &reported_size) != PROS_VFS_EPERM ||
+        reported_size != 0u ||
+        vfs_file_get_security_metadata(&file, &metadata) != PROS_VFS_EPERM ||
+        vfs_file_snapshot_lock(&file, 1u) != PROS_VFS_OK ||
+        vfs_64bit_snapshot_lock_count != 1u ||
+        vfs_file_snapshot_lock(&file, 1u) != PROS_VFS_EBUSY ||
+        vfs_file_get_size(&file, &reported_size) != PROS_VFS_OK ||
+        reported_size != 0x123456789ULL ||
+        vfs_file_get_security_metadata(&file, &metadata) != PROS_VFS_OK ||
+        metadata.format_valid != 0u || metadata.signature_valid != 0u ||
+        metadata.signature_present != 0u ||
+        vfs_file_snapshot_lock(&file, 0u) != PROS_VFS_OK ||
+        vfs_64bit_snapshot_lock_count != 0u ||
+        vfs_file_snapshot_lock(&file, 0u) != PROS_VFS_EINVAL ||
+        vfs_file_seek(&file, offset) != PROS_VFS_OK ||
         vfs_file_read(&file, &byte, 1u, &count) != PROS_VFS_OK ||
         count != 1u || byte != 0x5Au || vfs_64bit_test_offset != offset ||
         vfs_file_close(&file) != PROS_VFS_OK)
         return -2;
+
+    /* Successful provider close must release an outstanding snapshot. */
+    if (vfs_vnode_init(&vnode, &mount, 0, PROS_VFS_NODE_FILE,
+                       &vnode_ops, &wide_ops, 0, 1u) != PROS_VFS_OK ||
+        vfs_file_init(&file, &mount, &wide_ops, 0, PROS_VFS_O_READ) !=
+            PROS_VFS_OK)
+        return -5;
+    file.vnode = &vnode;
+    file.auth.uid = 0u;
+    file.auth.gid = 0u;
+    file.auth.valid = 1u;
+    file.auth.privileged = 1u;
+    if (vfs_file_snapshot_lock(&file, 1u) != PROS_VFS_OK ||
+        vfs_64bit_snapshot_lock_count != 1u ||
+        vfs_file_close(&file) != PROS_VFS_OK ||
+        vfs_64bit_snapshot_lock_count != 0u)
+        return -6;
 
     if (vfs_vnode_init(&vnode, &mount, 0, PROS_VFS_NODE_FILE,
                        &vnode_ops, &legacy_ops, 0, 1u) != PROS_VFS_OK ||
@@ -1069,7 +1279,10 @@ int vfs_file_64bit_selftest(void)
             PROS_VFS_OK)
         return -3;
     file.vnode = &vnode;
-    if (vfs_file_seek(&file, offset) != PROS_VFS_EOVERFLOW ||
+    if (vfs_file_snapshot_lock(&file, 1u) != PROS_VFS_ENOTSUP ||
+        vfs_file_get_size(&file, &reported_size) != PROS_VFS_ENOTSUP ||
+        vfs_file_get_security_metadata(&file, &metadata) != PROS_VFS_ENOTSUP ||
+        vfs_file_seek(&file, offset) != PROS_VFS_EOVERFLOW ||
         vfs_file_close(&file) != PROS_VFS_OK)
         return -4;
     return PROS_VFS_OK;
