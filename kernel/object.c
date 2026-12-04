@@ -1,4 +1,5 @@
 #include "object.h"
+#include "heap.h"
 
 #define HANDLE_SLOT_BITS 8u
 #define HANDLE_SLOT_MASK 0xFFULL
@@ -408,6 +409,7 @@ static void object_selftest_finalizer(struct pros_object *object,
     if (object && object->type == PROS_OBJECT_NONE &&
         object->refcount == 0u)
         ++state->observed_dead_state;
+    kfree(object);
 }
 
 /*
@@ -421,12 +423,13 @@ int object_selftest(void)
     static struct pros_handle_table capacity_table;
     static struct pros_object generation_object;
     static struct pros_handle_table generation_table;
-    static struct pros_object finalizable_object;
     static struct pros_handle_table finalizer_table;
     static struct object_selftest_finalizer_state finalizer_state;
+    struct pros_object *finalizable_object;
     struct pros_object object, final_object, move_test_object;
     static struct pros_handle_table source, target;
     uint64_t handle, duplicate, copied, moved, stale, move_test_handle;
+    uint64_t heap_before;
     uint32_t slot;
     uint16_t generation;
     uint32_t refcount_before;
@@ -450,22 +453,24 @@ int object_selftest(void)
     finalizer_state.calls = 0u;
     finalizer_state.observed_dead_state = 0u;
     handle_table_init(&finalizer_table);
-    object_init_with_finalizer(&finalizable_object, PROS_OBJECT_FILE,
+    heap_before = heap_used_bytes();
+    finalizable_object = (struct pros_object *)kmalloc(
+        sizeof(*finalizable_object));
+    if (!finalizable_object)
+        return -32;
+    object_init_with_finalizer(finalizable_object, PROS_OBJECT_FILE,
                                object_selftest_finalizer, &finalizer_state);
-    handle = handle_alloc(&finalizer_table, &finalizable_object,
+    handle = handle_alloc(&finalizer_table, finalizable_object,
                           PROSENJIT_CAP_READ);
     if (handle == PROSENJIT_HANDLE_INVALID ||
-        finalizable_object.refcount != 2u ||
-        object_release(&finalizable_object) != 0 ||
-        finalizable_object.refcount != 1u ||
+        finalizable_object->refcount != 2u ||
+        object_release(finalizable_object) != 0 ||
+        finalizable_object->refcount != 1u ||
         finalizer_state.calls != 0u ||
         handle_close(&finalizer_table, handle) != 0 ||
-        finalizable_object.refcount != 0u ||
-        finalizable_object.type != PROS_OBJECT_NONE ||
         finalizer_state.calls != 1u ||
         finalizer_state.observed_dead_state != 1u ||
-        object_release(&finalizable_object) == 0 ||
-        finalizer_state.calls != 1u)
+        heap_used_bytes() != heap_before)
         return -32;
 
     handle = handle_alloc(&source, &object,
