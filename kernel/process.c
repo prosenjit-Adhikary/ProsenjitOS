@@ -294,8 +294,8 @@ int process_unregister(struct pros_process *process) {
      */
     (void)pros_security_monitor_clear(process->pid);
 
-    /* Type/refcount were preflighted, so this final release cannot fail. */
-    int rc = object_release(&process->object);
+    /* Owner release refuses to invalidate process storage with live handles. */
+    int rc = object_release_owner(&process->object);
     if (rc == 0)
         process_owned_slot_release(process);
     process_irq_restore(irq_flags);
