@@ -126,12 +126,36 @@ static int kernel_test_admit_embedded_image(
     struct pros_file_admission_record *record) {
     const struct pros_file_security_metadata metadata = {
         .format_valid = 1u,
-        .local_trusted = 1u,
+        .local_trusted = 0u,
         .reputation = PROS_FILE_REPUTATION_CLEAN,
         .provenance_known = 1u
     };
-    return kernel_test_admit_image_with_metadata(
-        image, image_size, &metadata, record);
+    struct pros_file_admission_input input = {0};
+    uint8_t digest[PROS_FILE_SHA256_BYTES];
+    int rc;
+
+    if (!image || image_size == 0u || !record)
+        return -1;
+
+    /*
+     * This helper is only for immutable kernel-embedded boot fixtures.
+     * Derive the identity from the actual bytes, grant that exact digest
+     * through the kernel trust authority, evaluate, then revoke the
+     * temporary grant. Production executable admission must use an
+     * authenticated installer/manifest source, not this test helper.
+     */
+    pros_sha256(image, image_size, digest);
+    if (pros_executable_trust_grant_digest(digest) != 0)
+        return -2;
+
+    input.data = image;
+    input.length = image_size;
+    input.metadata = metadata;
+    rc = pros_file_admission_evaluate(&input, record);
+
+    if (pros_executable_trust_revoke_digest(digest) != 0)
+        return -3;
+    return rc;
 }
 static struct pros_thread cpl3_bootstrap_thread;
 static uint64_t cpl3_bootstrap_user_entry;

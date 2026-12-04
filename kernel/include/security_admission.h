@@ -23,6 +23,19 @@ struct pros_file_admission_record {
     struct pros_file_security_result security;
 };
 
+/*
+ * Kernel-internal, digest-bound local executable policy. These functions
+ * are not exposed as syscalls; callers must be trusted kernel policy code.
+ * Grants are volatile and must be re-established from an authenticated
+ * boot/install source after every boot.
+ */
+int pros_executable_trust_grant_digest(
+    const uint8_t digest[PROS_FILE_SHA256_BYTES]);
+int pros_executable_trust_revoke_digest(
+    const uint8_t digest[PROS_FILE_SHA256_BYTES]);
+int pros_executable_trust_digest_is_granted(
+    const uint8_t digest[PROS_FILE_SHA256_BYTES]);
+
 int pros_file_admission_evaluate(
     const struct pros_file_admission_input *input,
     struct pros_file_admission_record *record);
