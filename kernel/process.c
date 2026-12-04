@@ -561,7 +561,7 @@ int process_spawn_abort(struct pros_process *child,
 int process_set_root_mount(struct pros_process *process,
                            struct pros_vfs_mount *mount) {
     uint64_t irq_flags = process_irq_save();
-    if (!process_is_active(process)) {
+    if (!process_is_active(process) || process->quarantined) {
         process_irq_restore(irq_flags);
         return -1;
     }
