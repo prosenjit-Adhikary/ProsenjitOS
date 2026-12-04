@@ -183,33 +183,41 @@ int process_create(struct pros_process *parent,
 }
 
 int process_exit(struct pros_process *process, int32_t exit_code) {
+    /*
+     * Process registry, CR3 and thread/IPC waiter state form one UP
+     * termination transaction. IRQ exclusion is not an SMP lock.
+     */
+    uint64_t irq_flags = process_irq_save();
+    int rc = -1;
     if (!process_is_live(process) ||
         process->state == PROS_PROCESS_DEAD ||
         process->state == PROS_PROCESS_ZOMBIE ||
         process_has_children(process))
-        return -1;
+        goto out;
+
+    /* Validate every IPC waiter before changing CR3/current-process state. */
+    if (thread_process_termination_preflight(process) != 0)
+        goto out;
 
     if (current_process == process) {
-        /*
-         * Return to the kernel address space before terminating the current
-         * process. A failed CR3 transition leaves both process and thread
-         * state untouched, so the exit remains retryable.
-         */
         if (paging_switch_kernel() != 0)
-            return -1;
+            goto out;
         current_process = 0;
     }
 
     if (thread_terminate_process(process) != 0)
-        return -1;
+        goto out;
 
-    /* Publish the exit result only after the irreversible thread transition
-     * has succeeded, keeping failed exits observationally non-destructive. */
+    /* Publish exit only after the complete thread termination commit. */
     process->exit_code = exit_code;
     process->quarantined = 0u;
     process->quarantine_previous_state = 0u;
     process->state = PROS_PROCESS_ZOMBIE;
-    return 0;
+    rc = 0;
+
+out:
+    process_irq_restore(irq_flags);
+    return rc;
 }
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) {
     /*
