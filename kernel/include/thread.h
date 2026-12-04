@@ -97,8 +97,6 @@ int thread_reap_kernel(struct pros_thread *thread);
 uint32_t thread_state(const struct pros_thread *thread);
 int thread_enqueue(struct pros_thread *thread);
 struct pros_thread *thread_dequeue(void);
-/* Atomically unlink one READY thread and mark it DEAD (UP IRQ-safe). */
-int thread_retire_queued(struct pros_thread *thread);
 struct pros_thread *thread_current(void);
 int thread_schedule(void);
 int thread_schedule_preempt(void);
