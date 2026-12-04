@@ -3,6 +3,7 @@
 #include "paging.h"
 #include "thread.h"
 #include "security_monitor.h"
+#include "security_exec.h"
 #include "elf_loader.h"
 
 static uint64_t process_irq_save(void) {
@@ -258,11 +259,26 @@ int process_spawn(struct pros_process *parent,
                   struct pros_thread *thread,
                   uint64_t pid, uint64_t tid, uint32_t security_level,
                   const uint8_t *image, uint64_t image_size,
+                  const struct pros_file_admission_record *admission,
                   const char *const *argv, uint32_t argc,
                   const char *const *envp, uint32_t envc) {
     if (!child || !thread || !image || image_size == 0u ||
+        image_size > 0x02000000ULL || !admission ||
         pid == 0u || tid == 0u)
         return -1;
+
+    /*
+     * Bind the caller's VFS/security admission result to these exact bytes.
+     * The record is kernel-produced; recomputing the digest prevents a
+     * previously admitted image record from being reused for different data.
+     */
+    uint8_t image_digest[PROS_FILE_SHA256_BYTES];
+    uint8_t digest_difference = 0u;
+    pros_sha256(image, image_size, image_digest);
+    for (uint32_t i = 0u; i < PROS_FILE_SHA256_BYTES; ++i)
+        digest_difference |= (uint8_t)(image_digest[i] ^ admission->sha256[i]);
+    if (digest_difference != 0u)
+        return -24;
 
     uint64_t irq_flags = process_irq_save();
     if (process_pointer_registered(child) || process_lookup(pid) != 0) {
@@ -302,6 +318,19 @@ int process_spawn(struct pros_process *parent,
     if (parent) {
         child->capability_policy &= parent->capability_policy;
         child->syscall_policy &= parent->syscall_policy;
+    }
+
+    /*
+     * Executable admission is mandatory for every native spawn. The caller
+     * obtains this record from the VFS admission broker (or another explicit
+     * kernel trust source); this boundary verifies the bytes and enforces
+     * ALLOW/BLOCK/QUARANTINE before ELF mapping begins.
+     */
+    if (pros_security_exec_admit(child, admission, 0u, 0) !=
+        PROS_SECURITY_EXEC_ALLOW) {
+        int abort_rc = process_spawn_abort(child, thread);
+        process_irq_restore(irq_flags);
+        return abort_rc == 0 ? -8 : -4000 + abort_rc;
     }
 
     int failure_code = -7;
