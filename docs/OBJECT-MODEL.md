@@ -10,7 +10,7 @@ The authoritative phase order remains in `COMPATIBILITY-FIRST-IMPLEMENTATION-MOD
 
 ### Object identity and ownership
 
-- `struct pros_object` contains a 16-bit type, a reserved field that must remain zero, and a 32-bit reference count.
+- `struct pros_object` contains a 16-bit type, a 16-bit flags field (currently only `PROS_OBJECT_FLAG_REVOKED` is defined), and a 32-bit reference count. Unknown flag bits fail closed.
 - `object_init()` establishes the initial owner reference (count 1).
 - `object_retain()` rejects a dead object, invalid reserved state, and reference-count overflow.
 - `object_release()` rejects invalid/double release and changes the type to `PROS_OBJECT_NONE` when the count reaches zero.
