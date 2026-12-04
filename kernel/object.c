@@ -102,7 +102,9 @@ uint64_t handle_alloc(struct pros_handle_table *table,
 
     for (uint32_t i = 1; i < PROSENJIT_HANDLE_MAX; ++i) {
         struct pros_handle_entry *entry = &table->entries[i];
-        if (!entry->object && entry->generation != UINT16_MAX) {
+        if (!entry->object && entry->reserved == 0u &&
+            entry->rights == 0u && entry->generation != 0u &&
+            entry->generation != UINT16_MAX) {
             if (object_retain(object) != 0) {
                 object_irq_restore(irq_flags);
                 return PROSENJIT_HANDLE_INVALID;
@@ -489,6 +491,17 @@ int object_selftest(void)
     source.entries[slot].reserved = 0u;
     if (handle_table_close_all(&source) != 0 || object.refcount != 1u)
         return -15;
+
+    /* Corrupt empty slots are skipped, never used to mint a handle. */
+    handle_table_init(&source);
+    source.entries[1].reserved = 1u;
+    handle = handle_alloc(&source, &object, PROSENJIT_CAP_READ);
+    if (handle == PROSENJIT_HANDLE_INVALID ||
+        (handle & HANDLE_SLOT_MASK) != 2u ||
+        source.entries[1].reserved != 1u ||
+        handle_close(&source, handle) != 0)
+        return -23;
+    source.entries[1].reserved = 0u;
 
     /* Generation exhaustion retires a slot instead of wrapping into ABA. */
     handle_table_init(&generation_table);
