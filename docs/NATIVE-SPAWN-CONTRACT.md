@@ -26,14 +26,14 @@ The Phase 1 implementation requirements in `docs/COMPATIBILITY-FIRST-IMPLEMENTAT
 - native spawn construction, hash-bound executable admission, ELF mapping, argv/envp stack, owned kernel stack, initial CPL3 frame, initial thread registration, policy/capability setup, and final publication;
 - stable interrupt-frame ABI and per-thread TSS RSP0 contract, with CPL3 timer preemption still disabled;
 - exit/wait/reap preflight for handles, address space/CR3, thread stack ownership, TSS RSP0 and current RSP;
-- deterministic admission, partial PT_LOAD mapping, user/kernel stack allocation, thread/frame, queue and pre-publication rollback tests, plus teardown preflight rejection tests;
+- deterministic PMM and heap allocation failures, admission digest/deny, partial PT_LOAD mapping, user/kernel stack allocation, thread/frame, actual run-queue admission, actual process-register publication failure, and teardown preflight rejection tests;
 - documented ELF64 ET_EXEC limits, including rejected PT_DYNAMIC, PT_INTERP and PT_TLS.
 
 Exact tested head: `547a6f465da7b91c44e0d950d35584f50e523335`. Build/Boot run `47301457336` and Security Architecture run `47301457297` both passed. The build included warnings-as-errors, focused regressions, ISO QEMU and native BIOS QEMU. Both QEMU paths emitted the native CPL3 child exit/wait/reap success marker and all required new admission/rollback markers.
 
 This establishes the **hosted software/QEMU Phase 1 exit gate** on that exact head. It does not establish physical-hardware behavior. Any hardware-specific claim still requires a real-device test and recorded results.
 
-Additional test depth not separately injected yet: a failure inside the PMM/heap allocator implementation itself and an actual forced `process_register()` return failure. The current suite exercises user/kernel stack allocation failures and a failure immediately before registration after the thread has been enqueued; these remaining internal hooks are additional hardening, not a claim that the Phase 1 fault-injection categories are untested.
+The PMM hook permits the child page-table root allocation and then fails the next PT_LOAD physical-page allocation; the heap hook fails the owned-page metadata allocation during the same spawn path. The process-register hook forces the actual registry publication call to return failure after queue admission, proving that the already-enqueued thread is removed and its stack/resources are reclaimed.
 
 ## Future production launch-path work (outside this Phase 1 gate)
 
