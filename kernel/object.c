@@ -412,7 +412,7 @@ int object_selftest(void)
     uint16_t generation;
     uint32_t refcount_before;
 
-    object_init(&object, PROS_OBJECT_IPC);
+    object_init(&object, PROS_OBJECT_FILE);
     object_init(&final_object, PROS_OBJECT_FILE);
     handle_table_init(&source);
     handle_table_init(&target);
@@ -423,16 +423,16 @@ int object_selftest(void)
                           PROSENJIT_CAP_TRANSFER);
     if (handle == PROSENJIT_HANDLE_INVALID || object.refcount != 2u ||
         handle_check(&source, handle, PROSENJIT_CAP_READ,
-                     PROS_OBJECT_IPC) != 0 ||
+                     PROS_OBJECT_FILE) != 0 ||
         handle_check(&source, handle, PROSENJIT_CAP_WRITE,
-                     PROS_OBJECT_IPC) == 0 ||
+                     PROS_OBJECT_FILE) == 0 ||
         handle_check(&source, handle, PROSENJIT_CAP_READ,
                      PROS_OBJECT_FILE) == 0)
         return -1;
 
     /* No unused upper bits may alias a valid capability token. */
     if (handle_check(&source, handle | (1ULL << 32),
-                     PROSENJIT_CAP_READ, PROS_OBJECT_IPC) == 0 ||
+                     PROSENJIT_CAP_READ, PROS_OBJECT_FILE) == 0 ||
         handle_close(&source, handle | (1ULL << 32)) == 0 ||
         handle_duplicate(&source, handle | (1ULL << 32),
                          PROSENJIT_CAP_READ) != PROSENJIT_HANDLE_INVALID ||
@@ -446,9 +446,9 @@ int object_selftest(void)
     duplicate = handle_duplicate(&source, handle, PROSENJIT_CAP_READ);
     if (duplicate == PROSENJIT_HANDLE_INVALID || object.refcount != 3u ||
         handle_check(&source, duplicate, PROSENJIT_CAP_READ,
-                     PROS_OBJECT_IPC) != 0 ||
+                     PROS_OBJECT_FILE) != 0 ||
         handle_check(&source, duplicate, PROSENJIT_CAP_DUPLICATE,
-                     PROS_OBJECT_IPC) == 0 ||
+                     PROS_OBJECT_FILE) == 0 ||
         handle_duplicate(&source, duplicate, PROSENJIT_CAP_WRITE) !=
             PROSENJIT_HANDLE_INVALID)
         return -3;
@@ -457,9 +457,9 @@ int object_selftest(void)
                                   PROSENJIT_CAP_READ);
     if (copied == PROSENJIT_HANDLE_INVALID || object.refcount != 4u ||
         handle_check(&source, handle, PROSENJIT_CAP_TRANSFER,
-                     PROS_OBJECT_IPC) != 0 ||
+                     PROS_OBJECT_FILE) != 0 ||
         handle_check(&target, copied, PROSENJIT_CAP_READ,
-                     PROS_OBJECT_IPC) != 0)
+                     PROS_OBJECT_FILE) != 0)
         return -4;
 
     moved = handle_transfer_move(&source, &target, handle,
@@ -467,7 +467,7 @@ int object_selftest(void)
     if (moved == PROSENJIT_HANDLE_INVALID || object.refcount != 4u ||
         handle_check(&source, handle, 0u, PROS_OBJECT_NONE) == 0 ||
         handle_check(&target, moved, PROSENJIT_CAP_READ,
-                     PROS_OBJECT_IPC) != 0)
+                     PROS_OBJECT_FILE) != 0)
         return -5;
 
     refcount_before = object.refcount;
@@ -491,7 +491,7 @@ int object_selftest(void)
     if (handle == PROSENJIT_HANDLE_INVALID || handle == stale ||
         handle_check(&source, stale, 0u, PROS_OBJECT_NONE) == 0 ||
         handle_check(&source, handle, PROSENJIT_CAP_READ,
-                     PROS_OBJECT_IPC) != 0)
+                     PROS_OBJECT_FILE) != 0)
         return -8;
 
     if (handle_decode(handle, &slot, &generation) != 0)
@@ -524,7 +524,7 @@ int object_selftest(void)
     if (handle_table_close_all(&source) == 0 ||
         object.refcount != 3u ||
         handle_check(&source, handle, PROSENJIT_CAP_READ,
-                     PROS_OBJECT_IPC) != 0)
+                     PROS_OBJECT_FILE) != 0)
         return -14;
     source.entries[slot].reserved = 0u;
     if (handle_table_close_all(&source) != 0 || object.refcount != 1u)
@@ -601,7 +601,7 @@ int object_selftest(void)
     object.flags = 0u;
 
     /* Object-wide revocation invalidates all copies but preserves close. */
-    object_init(&revoke_object, PROS_OBJECT_IPC);
+    object_init(&revoke_object, PROS_OBJECT_FILE);
     handle_table_init(&revoke_source);
     handle_table_init(&revoke_target);
     revoke_handle = handle_alloc(
@@ -620,11 +620,11 @@ int object_selftest(void)
         object_revoke_all(&revoke_object) != 0 ||
         object_revoke_all(&revoke_object) == 0 ||
         handle_check(&revoke_source, revoke_handle, PROSENJIT_CAP_READ,
-                     PROS_OBJECT_IPC) == 0 ||
+                     PROS_OBJECT_FILE) == 0 ||
         handle_check(&revoke_source, revoke_duplicate, PROSENJIT_CAP_READ,
-                     PROS_OBJECT_IPC) == 0 ||
+                     PROS_OBJECT_FILE) == 0 ||
         handle_check(&revoke_target, revoke_copy, PROSENJIT_CAP_READ,
-                     PROS_OBJECT_IPC) == 0 ||
+                     PROS_OBJECT_FILE) == 0 ||
         object_retain(&revoke_object) == 0 ||
         handle_alloc(&revoke_target, &revoke_object,
                      PROSENJIT_CAP_READ) != PROSENJIT_HANDLE_INVALID ||
