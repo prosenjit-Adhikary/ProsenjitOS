@@ -350,11 +350,21 @@ int ipc_channel_selftest(void) {
         received[2] != message[2] || ipc_channel_count(&channel) != 0u)
         return -5;
 
+    channel.messages[0].length = PROSENJIT_IPC_MESSAGE_MAX + 1u;
+    if (ipc_channel_destroy(&channel) != PROSENJIT_IPC_EINVAL ||
+        channel.object.refcount != 1u)
+        return -6;
+    channel.messages[0].length = 0u;
+    channel.waiters[0] = &fake_waiter;
+    if (ipc_channel_destroy(&channel) != PROSENJIT_IPC_EINVAL ||
+        channel.object.refcount != 1u)
+        return -7;
+    channel.waiters[0] = 0;
     channel.waiter_count = 1u;
     channel.waiters[0] = &fake_waiter;
     if (ipc_channel_destroy(&channel) != PROSENJIT_IPC_EBUSY ||
         channel.object.refcount != 1u)
-        return -6;
+        return -8;
     channel.waiter_count = 0u;
     channel.waiters[0] = 0;
 
@@ -364,6 +374,6 @@ int ipc_channel_selftest(void) {
         ipc_channel_send(&channel, message, sizeof(message)) !=
             PROSENJIT_IPC_EINVAL ||
         ipc_channel_destroy(&channel) != PROSENJIT_IPC_EINVAL)
-        return -7;
+        return -9;
     return 0;
 }
