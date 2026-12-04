@@ -87,6 +87,28 @@ static int thread_kernel_stack_valid(const struct pros_thread *thread) {
         return 0;
 
     uint32_t slot = thread->kernel_stack_slot;
+
+    /*
+     * A stack slot and its physical pages have exactly one registry owner.
+     * Per-record mapping checks alone are insufficient: two corrupted
+     * records can otherwise both validate the same allocation, allowing the
+     * first reap to free resources still referenced by the second record.
+     */
+    for (const struct pros_thread *other = thread_registry; other;
+         other = other->registry_next) {
+        if (other == thread) continue;
+        if (other->kernel_stack_slot == slot ||
+            other->kernel_stack_base == thread->kernel_stack_base)
+            return 0;
+        for (uint32_t i = 0; i < PROS_THREAD_STACK_PAGE_COUNT; ++i) {
+            if (!thread->kernel_stack_pages[i]) return 0;
+            for (uint32_t j = 0; j < PROS_THREAD_STACK_PAGE_COUNT; ++j) {
+                if (other->kernel_stack_pages[j] &&
+                    other->kernel_stack_pages[j] == thread->kernel_stack_pages[i])
+                    return 0;
+            }
+        }
+    }
     if (!(thread_stack_slots[slot >> 6] & (1ULL << (slot & 63u))))
         return 0;
 
@@ -472,30 +494,66 @@ int thread_terminate_process(struct pros_process *process) {
 }
 
 int thread_reap_process(struct pros_process *process) {
-    if (!thread_process_reapable(process)) return -1;
+    uint64_t irq_flags = thread_irq_save();
+    if (!thread_process_reapable(process)) {
+        thread_irq_restore(irq_flags);
+        return -1;
+    }
     uint64_t rsp;
     __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
     uint64_t active_tss_stack = cpu_get_kernel_stack();
 
-    /* Preflight every matching record before changing the registry. */
+    /*
+     * Phase A: validate every matching record and every stack allocation
+     * before releasing any resource or changing registry links.
+     */
     for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next) {
         if (thread->process != process) continue;
         uint64_t stack_base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
         if (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
-            thread_is_queued(thread))
+            thread_is_queued(thread)) {
+            thread_irq_restore(irq_flags);
             return -1;
+        }
         if (thread->kernel_stack_base) {
-            if (stack_base > UINT64_MAX - thread->kernel_stack_size)
+            if (stack_base > UINT64_MAX - thread->kernel_stack_size) {
+                thread_irq_restore(irq_flags);
                 return -1;
+            }
             uint64_t stack_top = stack_base + thread->kernel_stack_size;
             if (active_tss_stack == stack_top ||
                 (rsp >= stack_base && rsp < stack_top) ||
-                !thread_kernel_stack_valid(thread))
+                !thread_kernel_stack_valid(thread)) {
+                thread_irq_restore(irq_flags);
                 return -1;
+            }
+        } else if (thread->kernel_stack_size ||
+                   thread->kernel_stack_slot != PROS_THREAD_STACK_SLOT_COUNT ||
+                   thread->kernel_stack_pages[0] ||
+                   thread->kernel_stack_pages[1] ||
+                   thread->kernel_stack_pages[2] ||
+                   thread->kernel_stack_pages[3]) {
+            thread_irq_restore(irq_flags);
+            return -1;
         }
     }
 
+    /*
+     * Phase B: release stacks while every registry record is still linked.
+     * IRQ exclusion plus the complete preflight makes the commit deterministic
+     * on this UP kernel; registry mutation is deferred until cleanup succeeds.
+     */
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next) {
+        if (thread->process == process && thread->kernel_stack_base &&
+            thread_kernel_stack_release(thread) != 0) {
+            thread_irq_restore(irq_flags);
+            return -1;
+        }
+    }
+
+    /* Phase C: all fallible validation/cleanup is complete; unlink records. */
     struct pros_thread **link = &thread_registry;
     while (*link) {
         struct pros_thread *thread = *link;
@@ -504,9 +562,6 @@ int thread_reap_process(struct pros_process *process) {
             continue;
         }
         *link = thread->registry_next;
-        if (thread->kernel_stack_base &&
-            thread_kernel_stack_release(thread) != 0)
-            return -1;
         thread->registry_next = 0;
         thread->process = 0;
         thread->interrupt_frame = 0;
@@ -514,6 +569,7 @@ int thread_reap_process(struct pros_process *process) {
         thread->wait_channel = 0;
         thread->blocked_syscall = 0;
     }
+    thread_irq_restore(irq_flags);
     return 0;
 }
 int thread_reap_kernel(struct pros_thread *thread) {
