@@ -4322,18 +4322,18 @@ int vfs_provider_unknown_trust_selftest(
     uint32_t thread_slots_before;
     uint32_t stage_slots_before;
     uint64_t mount_refs_before;
-    uint64_t saved_capability_policy;
     uint64_t pid = 0u;
     uint64_t cleanup_token = 0u;
     uint32_t written = 0u;
     int execute_rc;
     int rc;
     uint8_t root_changed = 0u;
+    uint32_t failure_stage = 0u;
 
     if (!mount || !mount->active || execute_permission_expected > 1u ||
         !parent || !parent->fs_identity_valid ||
         process_current() != parent)
-        return PROS_VFS_EPERM;
+        return -1001;
 
     /*
      * This is a kernel-owned boot regression, not a user request. Give the
@@ -4342,14 +4342,10 @@ int vfs_provider_unknown_trust_selftest(
      * Without this scoped test capability the limited init process is denied
      * before the provider's UNKNOWN metadata can be exercised.
      */
-    saved_capability_policy = parent->capability_policy;
-    parent->capability_policy |= PROSENJIT_CAP_EXECUTE;
-
     if (vfs_spawn_test_build_elf() != PROS_VFS_OK ||
         VFS_SPAWN_TEST_ELF_SIZE == 0u ||
         VFS_SPAWN_TEST_ELF_SIZE > UINT32_MAX) {
-        parent->capability_policy = saved_capability_policy;
-        return PROS_VFS_ECORRUPT;
+        return -1002;
     }
 
     process_slots_before = process_owned_slots_in_use();
@@ -4364,26 +4360,31 @@ int vfs_provider_unknown_trust_selftest(
     rc = vfs_kernel_file_open(mount, path,
                               PROS_VFS_O_WRITE | PROS_VFS_O_CREATE, &file);
     if (rc != PROS_VFS_OK)
+        failure_stage = 1u;
         goto cleanup;
     rc = vfs_file_write(&file, vfs_spawn_test_elf_image,
                         (uint32_t)VFS_SPAWN_TEST_ELF_SIZE, &written);
     if (rc != PROS_VFS_OK ||
         written != (uint32_t)VFS_SPAWN_TEST_ELF_SIZE) {
         rc = PROS_VFS_EIO;
+        failure_stage = 2u;
         goto cleanup;
     }
     rc = vfs_file_close(&file);
     if (rc != PROS_VFS_OK)
+        failure_stage = 3u;
         goto cleanup;
 
     if (execute_permission_expected) {
         rc = vfs_kernel_chmod(mount, path, 0755u);
         if (rc != PROS_VFS_OK)
-            goto cleanup;
+            failure_stage = 4u;
+        goto cleanup;
     }
 
     if (process_set_root_mount(parent, mount) != 0) {
         rc = PROS_VFS_EPERM;
+        failure_stage = 5u;
         goto cleanup;
     }
     root_changed = 1u;
@@ -4391,16 +4392,19 @@ int vfs_provider_unknown_trust_selftest(
     /* Confirm the provider reports UNKNOWN while the read snapshot is held. */
     rc = vfs_file_open(mount, path, PROS_VFS_O_READ, &file);
     if (rc != PROS_VFS_OK)
+        failure_stage = 6u;
         goto cleanup;
     execute_rc = vfs_vnode_authorize(file.vnode, &file.auth,
                                     PROS_VFS_ACCESS_EXECUTE);
     if ((execute_permission_expected && execute_rc != PROS_VFS_OK) ||
         (!execute_permission_expected && execute_rc != PROS_VFS_EPERM)) {
         rc = PROS_VFS_EPERM;
+        failure_stage = 7u;
         goto cleanup;
     }
     rc = vfs_file_snapshot_lock(&file, 1u);
     if (rc != PROS_VFS_OK)
+        failure_stage = 8u;
         goto cleanup;
     rc = vfs_file_get_security_metadata(&file, &metadata);
     if (rc != PROS_VFS_OK ||
@@ -4409,10 +4413,12 @@ int vfs_provider_unknown_trust_selftest(
         metadata.provenance_known != 0u ||
         metadata.reputation != PROS_FILE_REPUTATION_UNAVAILABLE) {
         rc = PROS_VFS_EPERM;
+        failure_stage = 9u;
         goto cleanup;
     }
     rc = vfs_file_close(&file);
     if (rc != PROS_VFS_OK)
+        failure_stage = 10u;
         goto cleanup;
 
     /*
@@ -4426,35 +4432,42 @@ int vfs_provider_unknown_trust_selftest(
         int retry_rc = process_spawn_path_retry_cleanup(cleanup_token);
         if (retry_rc != PROS_VFS_OK) {
             rc = retry_rc;
-            goto cleanup;
+            failure_stage = 11u;
+        goto cleanup;
         }
         cleanup_token = 0u;
     }
     if (rc != PROS_VFS_EPERM || pid != 0u) {
         rc = PROS_VFS_EIO;
+        failure_stage = 12u;
         goto cleanup;
     }
 
     /* A second snapshot proves the failed spawn closed its provider handle. */
     rc = vfs_file_open(mount, path, PROS_VFS_O_READ, &file);
     if (rc != PROS_VFS_OK)
+        failure_stage = 13u;
         goto cleanup;
     rc = vfs_file_snapshot_lock(&file, 1u);
     if (rc != PROS_VFS_OK)
+        failure_stage = 14u;
         goto cleanup;
     rc = vfs_file_close(&file);
     if (rc != PROS_VFS_OK)
+        failure_stage = 15u;
         goto cleanup;
 
     if (root_changed) {
         if (process_set_root_mount(parent, old_mount) != 0) {
             rc = PROS_VFS_EIO;
-            goto cleanup;
+            failure_stage = 16u;
+        goto cleanup;
         }
         root_changed = 0u;
     }
     if (vfs_kernel_unlink(mount, path) != PROS_VFS_OK) {
         rc = PROS_VFS_EIO;
+        failure_stage = 17u;
         goto cleanup;
     }
 
@@ -4466,8 +4479,7 @@ int vfs_provider_unknown_trust_selftest(
             __atomic_load_n(&mount->lifetime_refs, __ATOMIC_ACQUIRE) !=
                 mount_refs_before)
             result = PROS_VFS_EBUSY;
-        parent->capability_policy = saved_capability_policy;
-        return result;
+        return result == PROS_VFS_OK ? PROS_VFS_OK : -1017;
     }
 
 cleanup:
@@ -4481,8 +4493,8 @@ cleanup:
     if (cleanup_token != 0u)
         (void)process_spawn_path_retry_cleanup(cleanup_token);
     (void)vfs_kernel_unlink(mount, path);
-    parent->capability_policy = saved_capability_policy;
-    return rc == PROS_VFS_OK ? PROS_VFS_EIO : rc;
+    return failure_stage != 0u ? -(1000 + (int)failure_stage) :
+           (rc == PROS_VFS_OK ? PROS_VFS_EIO : rc);
 }
 
 int vfs_security_selftest(void)
