@@ -6,6 +6,7 @@
 
 #define PROSENJIT_HANDLE_INVALID 0ULL
 #define PROSENJIT_HANDLE_MAX 256u
+#define PROSENJIT_HANDLE_VALUE_MASK 0xFFFFFFULL
 
 #define PROS_OBJECT_NONE PROSENJIT_OBJECT_NONE
 #define PROS_OBJECT_PROCESS PROSENJIT_OBJECT_PROCESS
@@ -34,6 +35,7 @@ struct pros_handle_table {
 };
 
 void object_init(struct pros_object *object, uint16_t type);
+int object_selftest(void);
 int object_retain(struct pros_object *object);
 int object_release(struct pros_object *object);
 
