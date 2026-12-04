@@ -67,7 +67,7 @@ The process-manager self-test additionally verifies canonical process handle-typ
 
 Exact tested source head: `4883abb1ec09c571ab3a1df2859c6e5976d99d9a`. Build and boot-test #13174 (run `47353203069`) and Security Architecture #12662 (run `47353202894`) completed successfully on that exact head. The build job log contains the native object/handle lifecycle marker in both ISO QEMU and native BIOS QEMU paths; the existing process lifecycle marker also passed in both. QEMU's configured timeout exit (124) is expected after the required serial milestones and both boot-test steps concluded success.
 
-Exact tested source head for the owner-release/IPC teardown milestone: `b2c746bde2068a02878f6b672c6c11bfce87b15c`. Build and boot-test #13177 (run `47354921882`) and Security Architecture #12665 (run `47354922024`) completed successfully. Both ISO QEMU and native BIOS QEMU logs contain the native object/handle and IPC channel owner-lifecycle success markers. The configured QEMU timeout exit 124 occurs only after the required serial milestones; both boot-test steps concluded success.
+Exact tested source head for the owner-release/IPC teardown milestone: `679aefedb18b1a5a1e6f40d592f83b414d77fbcf`. Build and boot-test #13184 (run `47356022556`) and Security Architecture #12672 (run `47356022539`) completed successfully. Both ISO QEMU and native BIOS QEMU logs contain the native object/handle and IPC channel owner-lifecycle success markers. The configured QEMU timeout exit 124 occurs only after the required serial milestones; both boot-test steps concluded success.
 
 The test does not establish SMP race freedom, dynamic object allocation/destruction, process-bound revocation, or guest HANDLE/FD semantics.
 
