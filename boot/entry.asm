@@ -444,6 +444,34 @@ user_test_entry:
 .user_halt:
     jmp .user_halt
 
+; A separate finite native process used by the Phase 1 scheduler lifecycle test.
+; It validates the initial RDI argument and argc/argv stack, then exits by syscall.
+align 16
+global user_spawn_lifecycle_test_entry
+user_spawn_lifecycle_test_entry:
+    cmp rdi, 0x5A5A
+    jne .spawn_lifecycle_fail
+    cmp qword [rsp], 2
+    jne .spawn_lifecycle_fail
+    mov rax, [rsp + 8]
+    test rax, rax
+    jz .spawn_lifecycle_fail
+    mov rax, [rsp + 16]
+    test rax, rax
+    jz .spawn_lifecycle_fail
+
+    mov rax, 8                  ; PROSENJIT_SYS_PROCESS_EXIT
+    mov rdi, 37
+    int 0x80
+.spawn_lifecycle_halt:
+    jmp .spawn_lifecycle_halt
+
+.spawn_lifecycle_fail:
+    mov rax, 8
+    mov rdi, 99
+    int 0x80
+    jmp .spawn_lifecycle_halt
+
 section .data
 align 8
 gdt64:
