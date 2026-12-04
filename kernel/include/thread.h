@@ -80,6 +80,10 @@ int thread_init(struct pros_thread *thread, struct pros_process *process,
                 uint64_t tid, uint64_t entry);
 /* Create a supervisor-only thread with no process/address-space owner. */
 int thread_init_kernel(struct pros_thread *thread, uint64_t tid, uint64_t entry);
+int thread_build_initial_user_frame(struct pros_thread *thread,
+                                    uint64_t entry,
+                                    uint64_t user_stack_top,
+                                    uint64_t initial_arg0);
 /* Validate kernel-thread ownership, queue admission, and stack cleanup. */
 int thread_kernel_selftest(void);
 int thread_set_state(struct pros_thread *thread, uint32_t state);
