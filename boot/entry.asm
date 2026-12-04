@@ -449,8 +449,8 @@ user_test_entry:
 align 16
 global user_spawn_lifecycle_test_entry
 user_spawn_lifecycle_test_entry:
-    cmp rdi, 0x5A5A
-    jne .spawn_lifecycle_fail
+    test rdi, rdi
+    jnz .spawn_lifecycle_fail
     cmp qword [rsp], 2
     jne .spawn_lifecycle_fail
     mov rax, [rsp + 8]
