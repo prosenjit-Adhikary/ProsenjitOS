@@ -2284,6 +2284,58 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("\n");
     }
     serial_write("ProsenjitOS: ELF64 userspace image loaded, mapped, and stack-validated\n");
+    /*
+     * Exercise native spawn prepare/publish and rollback on the same ELF
+     * image, without scheduling the child yet. CPL3 execution is tested
+     * separately; this verifies publication and cleanup invariants.
+     */
+    {
+        static struct pros_process spawn_probe;
+        static struct pros_thread spawn_probe_thread;
+        static struct pros_process spawn_failure_probe;
+        static struct pros_thread spawn_failure_thread;
+        int32_t spawn_exit_code = -1;
+        if (process_spawn(&init_process, &spawn_probe, &spawn_probe_thread,
+                          0xD001u, 0xD001u, PROS_SECURITY_LIMITED,
+                          boot_user_elf, boot_elf_offset + user_text_size,
+                          elf_argv, 2u, elf_envp, 1u) != 0 ||
+            process_lookup(0xD001u) != &spawn_probe ||
+            process_state(&spawn_probe) != PROS_PROCESS_READY ||
+            thread_state(&spawn_probe_thread) != PROS_THREAD_READY ||
+            spawn_probe_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
+            spawn_probe_thread.interrupt_frame !=
+                &spawn_probe_thread.user_interrupt_frame_storage ||
+            spawn_probe_thread.interrupt_frame->rip != spawn_probe.user_entry ||
+            spawn_probe_thread.interrupt_frame->cs != 0x1Bu ||
+            spawn_probe_thread.interrupt_frame->user_ss != 0x23u ||
+            spawn_probe_thread.interrupt_frame->rflags != 0x202u ||
+            process_exit(&spawn_probe, 42) != 0 ||
+            process_wait(&init_process, 0xD001u, &spawn_exit_code) != 0 ||
+            spawn_exit_code != 42 ||
+            process_lookup(0xD001u) != 0 ||
+            spawn_probe.address_space.root != 0 ||
+            spawn_probe_thread.kernel_stack_base != 0) {
+            serial_write("ProsenjitOS: ERROR native spawn prepare/publish/reap regression failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+
+        static const uint8_t invalid_elf[] = { 0u };
+        if (process_spawn(&init_process, &spawn_failure_probe,
+                          &spawn_failure_thread, 0xD002u, 0xD002u,
+                          PROS_SECURITY_LIMITED, invalid_elf,
+                          sizeof(invalid_elf), elf_argv, 2u, elf_envp, 1u) == 0 ||
+            process_lookup(0xD002u) != 0 ||
+            spawn_failure_probe.object.refcount != 0u ||
+            spawn_failure_probe.address_space.root != 0u ||
+            spawn_failure_probe.state != PROS_PROCESS_DEAD ||
+            spawn_failure_thread.registry_next != 0 ||
+            spawn_failure_thread.kernel_stack_base != 0u) {
+            serial_write("ProsenjitOS: ERROR native spawn rollback visibility/resource regression failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: native spawn prepare/publish/rollback regression passed\n");
+
 
     for (uint64_t i = 0; i < PROSENJIT_PAGE_SIZE; ++i)
         ((uint8_t *)(uintptr_t)user_data_page)[i] = 0;
