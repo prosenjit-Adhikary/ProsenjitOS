@@ -860,21 +860,58 @@ struct pros_process *process_current(void) {
     return current_process;
 }
 
+static int process_selftest_mount_read(struct pros_block_device *device,
+                                       uint64_t lba, uint32_t count,
+                                       void *buffer) {
+    (void)device;
+    (void)lba;
+    (void)count;
+    (void)buffer;
+    return PROS_BLOCK_OK;
+}
+
 static int process_selftest_run(void)
 {
     struct pros_process parent;
     struct pros_process child;
+    struct pros_block_device mount_device = {0};
+    struct pros_vfs_mount test_mount = {0};
+    struct pros_vfs_mount replacement_mount = {0};
     int32_t exit_code = 0;
 
     if (process_manager_init() != 0)
         return -1;
     if (process_create(0, &parent, 1001u, PROS_SECURITY_SUPER) != 0)
         return -2;
+    if (block_device_init(&mount_device, 512u, 1u,
+                          process_selftest_mount_read, 0, 0) != PROS_BLOCK_OK ||
+        vfs_mount_init(&test_mount, PROS_FS_PROSENJIT,
+                       &mount_device, 0, 1u) != PROS_VFS_OK ||
+        vfs_mount_activate(&test_mount) != PROS_VFS_OK ||
+        process_set_root_mount(&parent, &test_mount) != 0 ||
+        parent.root_mount != &test_mount || test_mount.lifetime_refs != 1u ||
+        vfs_mount_deactivate(&test_mount) != PROS_VFS_EBUSY)
+        return -20;
+    if (vfs_mount_init(&replacement_mount, PROS_FS_PROSENJIT,
+                       &mount_device, 0, 1u) != PROS_VFS_OK ||
+        vfs_mount_activate(&replacement_mount) != PROS_VFS_OK ||
+        process_set_root_mount(&parent, &replacement_mount) != 0 ||
+        parent.root_mount != &replacement_mount ||
+        test_mount.lifetime_refs != 0u ||
+        replacement_mount.lifetime_refs != 1u ||
+        process_set_root_mount(&parent, &test_mount) != 0 ||
+        parent.root_mount != &test_mount ||
+        test_mount.lifetime_refs != 1u ||
+        replacement_mount.lifetime_refs != 0u ||
+        vfs_mount_deactivate(&replacement_mount) != PROS_VFS_OK)
+        return -22;
     if (parent.state != PROS_PROCESS_READY ||
         process_lookup(1001u) != &parent)
         return -3;
     if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) != 0)
         return -4;
+    if (child.root_mount != &test_mount || test_mount.lifetime_refs != 2u)
+        return -21;
     if (parent.uid != 0u || parent.gid != 0u ||
         child.uid != 1002u || child.gid != 1002u)
         return -30;
@@ -912,8 +949,8 @@ static int process_selftest_run(void)
         child.quarantine_previous_state != 0u)
         return -8;
     if (process_wait(&parent, child.pid, &exit_code) != 0 ||
-        exit_code != 42 ||
-        process_lookup(child.pid) != 0)
+        exit_code != 42 || process_lookup(child.pid) != 0 ||
+        child.root_mount != 0 || test_mount.lifetime_refs != 1u)
         return -9;
 
     parent.quarantined = 1u;
@@ -928,7 +965,9 @@ static int process_selftest_run(void)
         return -11;
     if (process_wait(&parent, parent.pid, &exit_code) == 0)
         return -12;
-    if (process_release_resources(&parent) != 0)
+    if (process_release_resources(&parent) != 0 ||
+        parent.root_mount != 0 || test_mount.lifetime_refs != 0u ||
+        vfs_mount_deactivate(&test_mount) != PROS_VFS_OK)
         return -13;
     parent.state = PROS_PROCESS_DEAD;
     if (process_unregister(&parent) != 0)
