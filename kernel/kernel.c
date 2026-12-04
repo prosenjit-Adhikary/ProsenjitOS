@@ -2855,6 +2855,30 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             }
         }
         serial_write("ProsenjitOS: native spawn run-queue admission failure rollback regression passed\n");
+        {
+            static struct pros_process publication_fail_process;
+            static struct pros_thread publication_fail_thread;
+            process_register_test_fail_once();
+            if (process_spawn(&init_process, &publication_fail_process,
+                              &publication_fail_thread, 0xD009u, 0xD009u,
+                              PROS_SECURITY_LIMITED, boot_user_elf,
+                              boot_elf_offset + user_text_size,
+                              &spawn_admission, elf_argv, 2u,
+                              elf_envp, 1u) == 0 ||
+                process_lookup(0xD009u) != 0 ||
+                publication_fail_process.object.refcount != 0u ||
+                publication_fail_process.address_space.root != 0 ||
+                publication_fail_process.state != PROS_PROCESS_DEAD ||
+                publication_fail_thread.registry_next != 0 ||
+                publication_fail_thread.process != 0 ||
+                publication_fail_thread.kernel_stack_base != 0 ||
+                publication_fail_thread.next != 0 ||
+                publication_fail_thread.prev != 0) {
+                serial_write("ProsenjitOS: ERROR native spawn process-register failure rollback regression failed\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+        }
+        serial_write("ProsenjitOS: native spawn process-register failure rollback regression passed\n");
         serial_write("ProsenjitOS: native spawn deterministic allocation-failure rollback regressions passed\n");
         serial_write("ProsenjitOS: native spawn deterministic stage-failure rollback regression passed\n");
         serial_write("ProsenjitOS: native spawn hash-bound executable admission regression passed\n");
