@@ -78,6 +78,22 @@ int object_release(struct pros_object *object) {
     return 0;
 }
 
+/*
+ * Owners may relinquish storage only when the owner reference is the final
+ * reference. A busy result leaves the object and its storage fully live.
+ */
+int object_release_owner(struct pros_object *object) {
+    uint64_t irq_flags = object_irq_save();
+    if (!object || object->type == PROS_OBJECT_NONE ||
+        object->reserved != 0u || object->refcount != 1u) {
+        object_irq_restore(irq_flags);
+        return -1;
+    }
+    int rc = object_release(object);
+    object_irq_restore(irq_flags);
+    return rc;
+}
+
 void handle_table_init(struct pros_handle_table *table) {
     if (!table) return;
 
@@ -533,8 +549,15 @@ int object_selftest(void)
             capacity_objects[i].type != PROS_OBJECT_FILE)
             return -19;
 
-    /* A released object cannot be retained or released a second time. */
-    if (object_release(&final_object) != 0 ||
+    /* Owners cannot destroy backing storage while a handle still exists. */
+    handle = handle_alloc(&source, &final_object, PROSENJIT_CAP_READ);
+    if (handle == PROSENJIT_HANDLE_INVALID ||
+        final_object.refcount != 2u ||
+        object_release_owner(&final_object) == 0 ||
+        final_object.refcount != 2u ||
+        handle_close(&source, handle) != 0 ||
+        final_object.refcount != 1u ||
+        object_release_owner(&final_object) != 0 ||
         final_object.refcount != 0u ||
         final_object.type != PROS_OBJECT_NONE ||
         object_retain(&final_object) == 0 ||
@@ -554,7 +577,7 @@ int object_selftest(void)
             PROSENJIT_HANDLE_INVALID)
         return -22;
     object.reserved = 0u;
-    if (object_release(&object) != 0 ||
+    if (object_release_owner(&object) != 0 ||
         object.refcount != 0u || object.type != PROS_OBJECT_NONE)
         return -24;
 
