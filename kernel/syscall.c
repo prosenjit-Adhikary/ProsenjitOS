@@ -100,7 +100,7 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
     }
     {
         static uint32_t syscall_entry_diag_count;
-        if (syscall_entry_diag_count < 8u) {
+        if (syscall_entry_diag_count < 32u) {
             struct pros_thread *owner = thread_current();
             struct pros_process *owner_process = process_current();
             syscall_serial_write("ProsenjitOS: syscall entry diag cs=");
@@ -109,6 +109,14 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
             syscall_serial_hex64(owner ? owner->tid : 0u);
             syscall_serial_write(" thread=");
             syscall_serial_hex64((uint64_t)(uintptr_t)owner);
+            syscall_serial_write(" owner_kind=");
+            syscall_serial_hex64(owner ? owner->owner_kind : 0u);
+            syscall_serial_write(" state=");
+            syscall_serial_hex64(owner ? owner->state : 0u);
+            syscall_serial_write(" user_rsp=");
+            syscall_serial_hex64(cpu_frame[3]);
+            syscall_serial_write(" user_ss=");
+            syscall_serial_hex64(cpu_frame[4]);
             syscall_serial_write(" process_pid=");
             syscall_serial_hex64(owner_process ? owner_process->pid : 0u);
             syscall_serial_write(" rsp0=");
