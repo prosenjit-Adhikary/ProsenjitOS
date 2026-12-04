@@ -23,14 +23,25 @@ static void ipc_unlock(struct pros_ipc_channel *channel, uint64_t irq_flags) {
 }
 
 static int ipc_channel_valid(const struct pros_ipc_channel *channel) {
-    return channel &&
-           channel->object.type == PROS_OBJECT_IPC &&
-           channel->object.reserved == 0u &&
-           channel->object.refcount != 0u &&
-           channel->head < PROSENJIT_IPC_CAPACITY &&
-           channel->tail < PROSENJIT_IPC_CAPACITY &&
-           channel->count <= PROSENJIT_IPC_CAPACITY &&
-           channel->waiter_count <= PROSENJIT_IPC_CAPACITY;
+    if (!channel || channel->object.type != PROS_OBJECT_IPC ||
+        channel->object.reserved != 0u || channel->object.refcount == 0u ||
+        channel->head >= PROSENJIT_IPC_CAPACITY ||
+        channel->tail >= PROSENJIT_IPC_CAPACITY ||
+        channel->count > PROSENJIT_IPC_CAPACITY ||
+        channel->waiter_count > PROSENJIT_IPC_CAPACITY)
+        return 0;
+
+    for (uint32_t i = 0u; i < PROSENJIT_IPC_CAPACITY; ++i) {
+        if (channel->messages[i].length > PROSENJIT_IPC_MESSAGE_MAX)
+            return 0;
+        if (i < channel->waiter_count) {
+            if (!channel->waiters[i])
+                return 0;
+        } else if (channel->waiters[i]) {
+            return 0;
+        }
+    }
+    return 1;
 }
 
 int ipc_channel_init(struct pros_ipc_channel *channel) {
