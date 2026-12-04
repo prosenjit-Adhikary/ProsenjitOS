@@ -1501,7 +1501,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: interrupt-frame scheduler save/restore test passed\n");
-    serial_write("ProsenjitOS: synthetic scheduler frame poison values cleared before live timer scheduling\n");
     serial_write("ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed\n");
 
     /* A failed CR3/address-space switch must not leave the still-executing
