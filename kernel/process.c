@@ -40,9 +40,28 @@ struct pros_process *process_lookup(uint64_t pid) {
     return 0;
 }
 
+static int process_registry_has_pid(uint64_t pid) {
+    if (pid == 0u) return 0;
+    for (const struct pros_process *entry = process_list; entry;
+         entry = entry->next)
+        if (entry->pid == pid) return 1;
+    return 0;
+}
+
+static int process_handle_table_empty(const struct pros_process *process) {
+    if (!process || handle_table_can_close_all(&process->handles) != 0)
+        return 0;
+    for (uint32_t i = 0; i < PROSENJIT_HANDLE_MAX; ++i) {
+        const struct pros_handle_entry *entry = &process->handles.entries[i];
+        if (entry->object || entry->rights != 0u)
+            return 0;
+    }
+    return 1;
+}
+
 int process_register(struct pros_process *process) {
     if (!process_is_live(process) || process->pid == 0 ||
-        process_lookup(process->pid) != 0) return -1;
+        process_registry_has_pid(process->pid)) return -1;
     process->next = process_list;
     process_list = process;
     if (process->pid >= next_pid) {
@@ -55,19 +74,43 @@ int process_register(struct pros_process *process) {
 }
 
 int process_unregister(struct pros_process *process) {
-    if (!process) return -1;
+    uint64_t irq_flags = process_irq_save();
+    if (!process) {
+        process_irq_restore(irq_flags);
+        return -1;
+    }
+
     struct pros_process **link = &process_list;
     while (*link && *link != process) link = &(*link)->next;
     if (!*link || process->state != PROS_PROCESS_DEAD ||
-        process->address_space.root != 0 || process->object.refcount != 1 ||
-        thread_process_has_live(process) || thread_process_is_current(process))
+        process->object.type != PROS_OBJECT_PROCESS ||
+        process->object.reserved != 0u || process->object.refcount != 1u ||
+        process->address_space.root != 0 ||
+        process->address_space.owned_pages != 0 ||
+        !process_handle_table_empty(process) ||
+        process_has_children(process) ||
+        thread_process_has_live(process) || thread_process_is_current(process)) {
+        process_irq_restore(irq_flags);
         return -1;
-    if (thread_reap_process(process) != 0) return -1;
+    }
+
+    /* All externally owned resources must already be gone before unlink. */
+    if (thread_reap_process(process) != 0) {
+        process_irq_restore(irq_flags);
+        return -1;
+    }
+
     *link = process->next;
     process->next = 0;
     if (current_process == process) {
+        if (paging_switch_kernel() != 0) {
+            /* The root is already empty; keep registry ownership if switch fails. */
+            process->next = *link;
+            *link = process;
+            process_irq_restore(irq_flags);
+            return -1;
+        }
         current_process = 0;
-        (void)paging_switch_kernel();
     }
 
     /*
@@ -77,9 +120,10 @@ int process_unregister(struct pros_process *process) {
      */
     (void)pros_security_monitor_clear(process->pid);
 
-    if (object_release(&process->object) != 0)
-        return -1;
-    return 0;
+    /* Type/refcount were preflighted, so this final release cannot fail. */
+    int rc = object_release(&process->object);
+    process_irq_restore(irq_flags);
+    return rc == 0 ? 0 : -1;
 }
 
 
@@ -441,7 +485,9 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
         rc = -2;
         goto out;
     }
-    if (child->object.refcount != 1u ||
+    if (child->object.type != PROS_OBJECT_PROCESS ||
+        child->object.reserved != 0u || child->object.refcount != 1u ||
+        process_has_children(child) ||
         !thread_process_reapable(child) ||
         !address_space_can_destroy(&child->address_space) ||
         handle_table_can_close_all(&child->handles) != 0) {
