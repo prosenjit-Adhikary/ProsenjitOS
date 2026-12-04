@@ -190,18 +190,11 @@ int thread_is_queued(const struct pros_thread *thread) {
 }
 
 /* Unlink a specific queued thread without disturbing other runnable entries. */
-int thread_remove_queued(struct pros_thread *thread) {
-    uint64_t irq_flags = thread_irq_save();
-    if (!thread) {
-        thread_irq_restore(irq_flags);
-        return -1;
-    }
+static int thread_remove_queued_locked(struct pros_thread *thread) {
+    if (!thread) return -1;
     struct pros_thread *it = runq_head;
     while (it && it != thread) it = it->next;
-    if (!it) {
-        thread_irq_restore(irq_flags);
-        return -1;
-    }
+    if (!it) return -1;
 
     if (it->prev) it->prev->next = it->next;
     else runq_head = it->next;
@@ -209,6 +202,24 @@ int thread_remove_queued(struct pros_thread *thread) {
     else runq_tail = it->prev;
     it->next = 0;
     it->prev = 0;
+    return 0;
+}
+
+static int thread_remove_queued(struct pros_thread *thread) {
+    uint64_t irq_flags = thread_irq_save();
+    int rc = thread_remove_queued_locked(thread);
+    thread_irq_restore(irq_flags);
+    return rc;
+}
+
+int thread_retire_queued(struct pros_thread *thread) {
+    uint64_t irq_flags = thread_irq_save();
+    if (!thread || thread->state != PROS_THREAD_READY ||
+        thread_remove_queued_locked(thread) != 0) {
+        thread_irq_restore(irq_flags);
+        return -1;
+    }
+    thread->state = PROS_THREAD_DEAD;
     thread_irq_restore(irq_flags);
     return 0;
 }
