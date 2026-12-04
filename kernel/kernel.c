@@ -538,6 +538,7 @@ void user_mode_test_complete(void) {
         serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    serial_write("ProsenjitOS: VFS path-spawn rejection/snapshot/read/close-retry matrix passed\n");
 
     if (thread_enqueue(&cpl3_spawn_reap_worker) != 0) {
         serial_write("ProsenjitOS: ERROR native CPL3 reap worker setup failed\n");
