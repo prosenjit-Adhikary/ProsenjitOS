@@ -2530,16 +2530,170 @@ static int pfs_file_truncate(struct pros_vfs_file *file, uint64_t size)
     return rc;
 }
 
+static int pfs_file_open(struct pros_vfs_file *file)
+{
+    struct pfs_vnode_data *data;
+    struct pros_prosenjitfs *fs;
+    int rc;
+
+    if (!file || !file->vnode || !file->vnode->private_data)
+        return PROS_VFS_EINVAL;
+    data = (struct pfs_vnode_data *)file->vnode->private_data;
+    fs = data->fs;
+    if (!fs)
+        return PROS_VFS_EINVAL;
+    if ((file->flags & PROS_VFS_O_WRITE) == 0u)
+        return PROS_VFS_OK;
+
+    rc = pfs_io_lock(fs);
+    if (rc != PROSENJITFS_OK)
+        return pfs_vfs_error(rc);
+    if (!fs->mount.active || !fs->mount.device ||
+        fs->read_only || fs->mount.read_only)
+        rc = PROSENJITFS_EPERM;
+    else if (__atomic_load_n(&fs->snapshot_readers, __ATOMIC_ACQUIRE) != 0u)
+        rc = PROSENJITFS_EBUSY;
+    else if (fs->write_open_handles == UINT32_MAX)
+        rc = PROSENJITFS_EOVERFLOW;
+    else {
+        ++fs->write_open_handles;
+        rc = PROSENJITFS_OK;
+    }
+    pfs_io_unlock(fs);
+    return pfs_vfs_error(rc);
+}
+
+static int pfs_file_snapshot_lock(struct pros_vfs_file *file, uint8_t acquire)
+{
+    struct pfs_vnode_data *data;
+    struct pros_prosenjitfs *fs;
+    int rc;
+
+    if (!file || !file->vnode || !file->vnode->private_data || acquire > 1u)
+        return PROS_VFS_EINVAL;
+    if (acquire &&
+        (((file->flags & PROS_VFS_O_READ) == 0u) ||
+         ((file->flags & PROS_VFS_O_WRITE) != 0u)))
+        return PROS_VFS_EPERM;
+    if (!acquire && !file->snapshot_locked)
+        return PROS_VFS_EINVAL;
+
+    data = (struct pfs_vnode_data *)file->vnode->private_data;
+    fs = data->fs;
+    if (!fs)
+        return PROS_VFS_EINVAL;
+    rc = pfs_io_lock(fs);
+    if (rc != PROSENJITFS_OK)
+        return pfs_vfs_error(rc);
+
+    if (acquire) {
+        if (!fs->mount.active || !fs->mount.device)
+            rc = PROSENJITFS_EPERM;
+        else if (fs->write_open_handles != 0u)
+            rc = PROSENJITFS_EBUSY;
+        else if (fs->snapshot_readers == UINT32_MAX)
+            rc = PROSENJITFS_EOVERFLOW;
+        else {
+            ++fs->snapshot_readers;
+            rc = PROSENJITFS_OK;
+        }
+    } else if (fs->snapshot_readers == 0u) {
+        rc = PROSENJITFS_ECORRUPT;
+    } else {
+        --fs->snapshot_readers;
+        rc = PROSENJITFS_OK;
+    }
+    pfs_io_unlock(fs);
+    return pfs_vfs_error(rc);
+}
+
+static int pfs_file_get_size(struct pros_vfs_file *file, uint64_t *size_out)
+{
+    struct pfs_vnode_data *data;
+    struct pros_prosenjitfs_inode inode;
+    struct pros_prosenjitfs *fs;
+    int rc;
+
+    if (size_out)
+        *size_out = 0u;
+    if (!file || !file->vnode || !file->vnode->private_data || !size_out ||
+        !file->snapshot_locked)
+        return PROS_VFS_EINVAL;
+    data = (struct pfs_vnode_data *)file->vnode->private_data;
+    fs = data->fs;
+    if (!fs)
+        return PROS_VFS_EINVAL;
+    rc = pfs_io_lock(fs);
+    if (rc != PROSENJITFS_OK)
+        return pfs_vfs_error(rc);
+    if (fs->snapshot_readers == 0u) {
+        rc = PROSENJITFS_ECORRUPT;
+    } else {
+        rc = pfs_vnode_validate_inode(data, &inode);
+        if (rc == PROSENJITFS_OK) {
+            file->vnode->size = inode.size;
+            *size_out = inode.size;
+        }
+    }
+    pfs_io_unlock(fs);
+    return pfs_vfs_error(rc);
+}
+
+/* ProsenjitFS has no authenticated executable trust database yet. */
+static int pfs_file_get_security_metadata(
+    struct pros_vfs_file *file,
+    struct pros_file_security_metadata *metadata_out)
+{
+    if (!file || !file->snapshot_locked || !metadata_out)
+        return PROS_VFS_EPERM;
+    *metadata_out = (struct pros_file_security_metadata){
+        .reputation = PROS_FILE_REPUTATION_UNAVAILABLE
+    };
+    return PROS_VFS_OK;
+}
+
 static int pfs_file_close(struct pros_vfs_file *file)
 {
-    return file && file->vnode ? PROS_VFS_OK : PROS_VFS_EINVAL;
+    struct pfs_vnode_data *data;
+    struct pros_prosenjitfs *fs;
+    int rc;
+
+    if (!file || !file->vnode || !file->vnode->private_data)
+        return PROS_VFS_EINVAL;
+    data = (struct pfs_vnode_data *)file->vnode->private_data;
+    fs = data->fs;
+    if (!fs)
+        return PROS_VFS_EINVAL;
+    if ((file->flags & PROS_VFS_O_WRITE) == 0u && !file->snapshot_locked)
+        return PROS_VFS_OK;
+
+    rc = pfs_io_lock(fs);
+    if (rc != PROSENJITFS_OK)
+        return pfs_vfs_error(rc);
+    if (((file->flags & PROS_VFS_O_WRITE) != 0u &&
+         fs->write_open_handles == 0u) ||
+        (file->snapshot_locked && fs->snapshot_readers == 0u)) {
+        rc = PROSENJITFS_ECORRUPT;
+    } else {
+        if ((file->flags & PROS_VFS_O_WRITE) != 0u)
+            --fs->write_open_handles;
+        if (file->snapshot_locked)
+            --fs->snapshot_readers;
+        rc = PROSENJITFS_OK;
+    }
+    pfs_io_unlock(fs);
+    return pfs_vfs_error(rc);
 }
 
 static const struct pros_vfs_file_ops pfs_file_ops = {
     .read = pfs_file_read,
     .write = pfs_file_write,
     .truncate = pfs_file_truncate,
-    .close = pfs_file_close
+    .close = pfs_file_close,
+    .open = pfs_file_open,
+    .snapshot_lock = pfs_file_snapshot_lock,
+    .get_size = pfs_file_get_size,
+    .get_security_metadata = pfs_file_get_security_metadata
 };
 
 static int pfs_make_vnode_from_inode(struct pros_prosenjitfs *fs, uint64_t inode_number,
