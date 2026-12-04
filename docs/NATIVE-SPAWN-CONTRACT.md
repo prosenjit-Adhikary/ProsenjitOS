@@ -93,6 +93,17 @@ The VFS now defines `PROS_VFS_O_EXEC` for ordinary process-context opens. It is 
 
 This primitive is not yet a complete path-based process launcher. The production launcher must call it using the requesting process identity, derive admission evidence only from trusted kernel/filesystem sources, retain the open file until bounded reading and admission finish, and pass the exact bytes plus digest-bound admission record into the existing transactional `process_spawn()`. The boot-only `vfs_kernel_file_open()` remains privileged and must not be used as a substitute for user/process executable permission checks.
 
+## Stable VFS executable-read snapshots
+
+The VFS now exposes provider-backed `vfs_file_snapshot_lock()`, `vfs_file_get_size()`, and `vfs_file_get_security_metadata()`. A snapshot is valid only for an open read-only handle whose provider implements the complete guarantee. Unsupported providers fail closed. The VFS records the snapshot only after provider acquisition succeeds, requires the same open actor to release it, and allows successful provider close to release it if the caller skips explicit unlock. A failed close preserves the handle and snapshot state for retry.
+
+- **FatFs FAT32/exFAT:** a volume-wide snapshot-reader count is serialized with writable opens. Snapshot acquisition fails if any writer handle already exists; new writable opens fail while a snapshot is active. Writer/snapshot counters are decremented only after a successful FatFs close, and counter/list invariants are checked before invalidating the FIL.
+- **ProsenjitFS:** snapshot readers and writable handles are counted under the filesystem I/O gate. All mutation entry points (file write/truncate, inode/allocator updates, metadata changes, namespace mutations, preallocation and unmount) use a mutation gate that rejects while snapshots exist. Reads and metadata queries remain serialized by the ordinary I/O gate.
+- **Trust boundary:** both providers currently return UNKNOWN/unavailable local security metadata. The VFS forcibly clears provider-supplied ELF-format and signature-validity fields. The kernel ELF validator and separate signature authority own those claims. Snapshot consistency does not grant executable trust; FatFs and ProsenjitFS remain quarantined unless the digest-bound kernel trust authority independently allows the exact image.
+- **Process ownership:** persistent mount lifetime references are separate from short-lived VFS operation pins. Process descriptors retain their root mount, children inherit it, and transactional abort/reap releases it before final process unregister.
+
+This is a stable-read primitive, not a completed launcher. The next integration step must stage a bounded image from the snapshot, validate ELF, retrieve provider metadata while the snapshot is held, call digest-bound admission on those exact bytes, close/release the snapshot with retry-safe cleanup, and only then invoke transactional process spawn. It does not add a public spawn/exec syscall or trust root.
+
 
 ## Digest-bound local executable trust authority
 
