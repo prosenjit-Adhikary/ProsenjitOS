@@ -344,6 +344,15 @@ jobs:
           grep -E "v=0[0-9a-f]|exception|check_exception" build/qemu-debug.log | tail -n 80 || true
           echo "===== QEMU exception diagnostics (tail) ====="
           tail -n 200 build/qemu-debug.log || true
+          echo "===== QEMU fault RIP symbol/disassembly ====="
+          fault_rip=$(sed -n 's/.*exception RIP = 0x\\([0-9a-fA-F]*\\).*/0x\\1/p' build/qemu-serial.log | tail -n 1)
+          if [[ -n "$fault_rip" && -f build/kernel.elf ]]; then
+            addr2line -f -C -e build/kernel.elf "$fault_rip" || true
+            fault_value=$((fault_rip))
+            disasm_start=$((fault_value > 96 ? fault_value - 96 : 0))
+            disasm_end=$((fault_value + 96))
+            objdump -d -C --start-address="$disasm_start" --stop-address="$disasm_end" build/kernel.elf || true
+          fi
 
           require_log() {
             local marker="$1"
