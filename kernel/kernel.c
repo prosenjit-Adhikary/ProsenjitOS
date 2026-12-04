@@ -2900,6 +2900,28 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             }
         }
         serial_write("ProsenjitOS: native spawn PMM allocation failure rollback regression passed\n");
+        {
+            static struct pros_process heap_fail_process;
+            static struct pros_thread heap_fail_thread;
+            heap_test_fail_after(0u);
+            int heap_spawn_rc = process_spawn(
+                &init_process, &heap_fail_process, &heap_fail_thread,
+                0xD011u, 0xD011u, PROS_SECURITY_LIMITED,
+                boot_user_elf, boot_elf_offset + user_text_size,
+                &spawn_admission, elf_argv, 2u, elf_envp, 1u);
+            int heap_failure_triggered = heap_test_fail_was_triggered();
+            heap_test_fail_clear();
+            if (heap_spawn_rc == 0 || !heap_failure_triggered ||
+                process_lookup(0xD011u) != 0 ||
+                heap_fail_process.object.refcount != 0u ||
+                heap_fail_process.address_space.root != 0 ||
+                heap_fail_process.state != PROS_PROCESS_DEAD ||
+                heap_fail_thread.kernel_stack_base != 0) {
+                serial_write("ProsenjitOS: ERROR native spawn heap allocation failure rollback regression failed\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+        }
+        serial_write("ProsenjitOS: native spawn heap allocation failure rollback regression passed\n");
         serial_write("ProsenjitOS: native spawn deterministic allocation-failure rollback regressions passed\n");
         serial_write("ProsenjitOS: native spawn deterministic stage-failure rollback regression passed\n");
         serial_write("ProsenjitOS: native spawn hash-bound executable admission regression passed\n");
