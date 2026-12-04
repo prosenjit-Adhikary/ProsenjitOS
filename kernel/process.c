@@ -1,4 +1,5 @@
 #include "process.h"
+#include "heap.h"
 #include "../../include/abi/syscall.h"
 #include "paging.h"
 #include "thread.h"
@@ -30,6 +31,129 @@ static uint64_t next_pid = 1;
 
 static enum pros_process_spawn_test_failpoint process_spawn_failpoint;
 static uint8_t process_test_fail_register;
+
+/*
+ * Bounded kernel-owned descriptor pairs. The pool is UP-only and is released
+ * only after successful rollback or final process unregister.
+ */
+#define PROS_PROCESS_OWNED_SLOT_COUNT 16u
+static struct pros_process process_owned_slots[PROS_PROCESS_OWNED_SLOT_COUNT];
+static struct pros_thread process_owned_threads[PROS_PROCESS_OWNED_SLOT_COUNT];
+static uint8_t process_owned_slot_used[PROS_PROCESS_OWNED_SLOT_COUNT];
+static uint64_t process_next_owned_tid = 0x8000000000000000ULL;
+
+#define PROS_PROCESS_EXEC_STAGE_SLOT_COUNT 2u
+#define PROCESS_EXEC_STAGE_FREE 0u
+#define PROCESS_EXEC_STAGE_ACTIVE 1u
+#define PROCESS_EXEC_STAGE_PENDING_CLOSE 2u
+#define PROCESS_EXEC_STAGE_RETRYING 3u
+#define PROCESS_EXEC_STAGE_PENDING_RELEASE 4u
+
+struct process_exec_stage_slot {
+    struct pros_vfs_file file;
+    struct pros_vfs_mount *mount;
+    uint8_t *image;
+    uint64_t token;
+    uint8_t state;
+};
+
+static struct process_exec_stage_slot
+    process_exec_stage_slots[PROS_PROCESS_EXEC_STAGE_SLOT_COUNT];
+static uint64_t process_exec_next_cleanup_token = 1u;
+
+static int process_owned_slot_index(const struct pros_process *process)
+{
+    if (!process)
+        return -1;
+    for (uint32_t i = 0u; i < PROS_PROCESS_OWNED_SLOT_COUNT; ++i)
+        if (&process_owned_slots[i] == process)
+            return (int)i;
+    return -1;
+}
+
+static void process_owned_slot_release(const struct pros_process *process)
+{
+    int index = process_owned_slot_index(process);
+    if (index >= 0)
+        process_owned_slot_used[(uint32_t)index] = 0u;
+}
+
+/*
+ * Called only after the file has been closed. On mount-release failure the
+ * slot retains its mount pointer/token so the caller can retry cleanup.
+ */
+static int process_exec_stage_release(uint32_t index)
+{
+    struct process_exec_stage_slot *slot;
+    uint64_t irq_flags;
+    int rc;
+    if (index >= PROS_PROCESS_EXEC_STAGE_SLOT_COUNT)
+        return PROS_VFS_EINVAL;
+    slot = &process_exec_stage_slots[index];
+    if (slot->file.open)
+        return PROS_VFS_EBUSY;
+    if (slot->image) {
+        kfree(slot->image);
+        slot->image = 0;
+    }
+    if (slot->mount) {
+        rc = vfs_mount_release(slot->mount);
+        if (rc != PROS_VFS_OK)
+            return rc;
+        slot->mount = 0;
+    }
+    irq_flags = process_irq_save();
+    slot->file = (struct pros_vfs_file){0};
+    slot->token = 0u;
+    slot->state = PROCESS_EXEC_STAGE_FREE;
+    process_irq_restore(irq_flags);
+    return PROS_VFS_OK;
+}
+
+static int process_exec_stage_close(struct process_exec_stage_slot *slot)
+{
+    if (!slot)
+        return PROS_VFS_EINVAL;
+    if (!slot->file.open)
+        return PROS_VFS_OK;
+    return vfs_file_close(&slot->file);
+}
+
+static int process_exec_stage_fail(uint32_t index, int primary_rc,
+                                   uint64_t *cleanup_token_out)
+{
+    struct process_exec_stage_slot *slot;
+    uint64_t irq_flags;
+    int close_rc, release_rc;
+    if (cleanup_token_out)
+        *cleanup_token_out = 0u;
+    if (index >= PROS_PROCESS_EXEC_STAGE_SLOT_COUNT)
+        return primary_rc;
+    slot = &process_exec_stage_slots[index];
+    close_rc = process_exec_stage_close(slot);
+    if (close_rc != PROS_VFS_OK) {
+        if (slot->image) {
+            kfree(slot->image);
+            slot->image = 0;
+        }
+        irq_flags = process_irq_save();
+        slot->state = PROCESS_EXEC_STAGE_PENDING_CLOSE;
+        if (cleanup_token_out)
+            *cleanup_token_out = slot->token;
+        process_irq_restore(irq_flags);
+        return close_rc;
+    }
+    release_rc = process_exec_stage_release(index);
+    if (release_rc != PROS_VFS_OK) {
+        irq_flags = process_irq_save();
+        slot->state = PROCESS_EXEC_STAGE_PENDING_RELEASE;
+        if (cleanup_token_out)
+            *cleanup_token_out = slot->token;
+        process_irq_restore(irq_flags);
+        return release_rc;
+    }
+    return primary_rc;
+}
 
 void process_register_test_fail_once(void) {
     process_test_fail_register = 1u;
