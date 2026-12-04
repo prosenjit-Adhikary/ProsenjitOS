@@ -365,6 +365,23 @@ int pros_driver_bundle_select_best(const struct pros_driver_id *hwid,
     return PROS_DRIVER_OK;
 }
 
+static int driver_bundle_selftest_admit(
+    const struct pros_file_admission_input *input,
+    struct pros_file_admission_record *record)
+{
+    uint8_t digest[PROS_FILE_SHA256_BYTES];
+    int rc;
+    if (!input || !record || (input->length != 0u && !input->data))
+        return -1;
+    pros_sha256(input->data, input->length, digest);
+    if (pros_executable_trust_grant_digest(digest) != 0)
+        return -2;
+    rc = pros_file_admission_evaluate(input, record);
+    if (pros_executable_trust_revoke_digest(digest) != 0)
+        return -3;
+    return rc;
+}
+
 int pros_driver_bundle_selftest(void) {
     uint8_t a[PROS_FILE_SHA256_BYTES],b[PROS_FILE_SHA256_BYTES];
     for(uint32_t i=0;i<PROS_FILE_SHA256_BYTES;++i){a[i]=(uint8_t)i;b[i]=(uint8_t)(i^0x55u);}
@@ -405,7 +422,7 @@ int pros_driver_bundle_selftest(void) {
         input.metadata.reputation = PROS_FILE_REPUTATION_CLEAN;
         input.metadata.provenance_known = 1u;
 
-        if (pros_file_admission_evaluate(&input, &record) != 0 ||
+        if (driver_bundle_selftest_admit(&input, &record) != 0 ||
             pros_driver_bundle_admit_package(
                 PROS_COMPAT_PACKAGE_INF, PROS_COMPAT_MODEL_WDM,
                 "offline-import.inf", &import_id, 1u, 0u,
@@ -455,7 +472,7 @@ int pros_driver_bundle_selftest(void) {
             input_v2.metadata.reputation = PROS_FILE_REPUTATION_CLEAN;
             input_v2.metadata.provenance_known = 1u;
 
-            if (pros_file_admission_evaluate(&input_v2, &record_v2) !=
+            if (driver_bundle_selftest_admit(&input_v2, &record_v2) !=
                     PROS_DRIVER_OK ||
                 pros_driver_bundle_admit_package(
                     PROS_COMPAT_PACKAGE_INF, PROS_COMPAT_MODEL_WDM,
@@ -523,7 +540,7 @@ int pros_driver_bundle_selftest(void) {
                 input_v3.metadata.reputation = PROS_FILE_REPUTATION_CLEAN;
                 input_v3.metadata.provenance_known = 1u;
 
-                if (pros_file_admission_evaluate(&input_v3, &record_v3) !=
+                if (driver_bundle_selftest_admit(&input_v3, &record_v3) !=
                         PROS_DRIVER_OK ||
                     pros_driver_bundle_admit_package(
                         PROS_COMPAT_PACKAGE_INF, PROS_COMPAT_MODEL_WDM,
@@ -563,7 +580,7 @@ int pros_driver_bundle_selftest(void) {
                         PROS_FILE_REPUTATION_CLEAN;
                     input_v4.metadata.provenance_known = 1u;
 
-                    if (pros_file_admission_evaluate(
+                    if (driver_bundle_selftest_admit(
                             &input_v4, &record_v4) != PROS_DRIVER_OK ||
                         pros_driver_bundle_admit_package(
                             PROS_COMPAT_PACKAGE_INF, PROS_COMPAT_MODEL_WDM,
