@@ -4377,7 +4377,23 @@ static int fatfs_mount_selftest(struct pros_vfs_provider *provider)
         goto cleanup;
     }
     snapshot_open = 1u;
-    if (vfs_file_snapshot_lock(&snapshot_file, 1u) != PROS_VFS_OK ||
+    rc = vfs_kernel_file_open(&mount, "/FATTEST.TXT", PROS_VFS_O_WRITE,
+                              &blocked_writer);
+    if (rc != PROS_VFS_OK) {
+        failure_stage = __LINE__;
+        goto cleanup;
+    }
+    blocked_writer_open = 1u;
+    if (vfs_file_snapshot_lock(&snapshot_file, 1u) != PROS_VFS_EBUSY ||
+        test_volume->snapshot_readers != 0u ||
+        test_volume->write_open_count != 1u ||
+        vfs_file_close(&blocked_writer) != PROS_VFS_OK) {
+        failure_stage = __LINE__;
+        goto cleanup;
+    }
+    blocked_writer_open = 0u;
+    if (test_volume->write_open_count != 0u ||
+        vfs_file_snapshot_lock(&snapshot_file, 1u) != PROS_VFS_OK ||
         test_volume->snapshot_readers != 1u ||
         vfs_file_get_size(&snapshot_file, &snapshot_size) != PROS_VFS_OK ||
         snapshot_size != 4u ||
