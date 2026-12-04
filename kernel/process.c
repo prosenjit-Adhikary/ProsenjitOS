@@ -28,6 +28,11 @@ static struct pros_process *process_list;
 static uint64_t next_pid = 1;
 
 static enum pros_process_spawn_test_failpoint process_spawn_failpoint;
+static uint8_t process_test_fail_register;
+
+void process_register_test_fail_once(void) {
+    process_test_fail_register = 1u;
+}
 
 void process_spawn_test_fail_once(
     enum pros_process_spawn_test_failpoint failpoint) {
@@ -77,6 +82,11 @@ static int process_handle_table_empty(const struct pros_process *process) {
 
 int process_register(struct pros_process *process) {
     uint64_t irq_flags = process_irq_save();
+    if (process_test_fail_register) {
+        process_test_fail_register = 0u;
+        process_irq_restore(irq_flags);
+        return -1;
+    }
     if (!process_is_live(process) || process->pid == 0 ||
         process_registry_has_pid(process->pid)) {
         process_irq_restore(irq_flags);
