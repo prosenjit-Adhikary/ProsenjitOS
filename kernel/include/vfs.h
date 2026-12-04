@@ -119,6 +119,12 @@ struct pros_vfs_file_ops {
     int (*open)(struct pros_vfs_file *);
     int (*read64)(struct pros_vfs_file *, uint64_t, uint32_t, void *);
     int (*write64)(struct pros_vfs_file *, uint64_t, uint32_t, const void *);
+    /* Provider guarantee that bytes/metadata remain stable until release. */
+    int (*snapshot_lock)(struct pros_vfs_file *, uint8_t acquire);
+    /* Authoritative file size and provider policy evidence, snapshot-only. */
+    int (*get_size)(struct pros_vfs_file *, uint64_t *);
+    int (*get_security_metadata)(struct pros_vfs_file *,
+                                 struct pros_file_security_metadata *);
 };
 
 struct pros_vfs_vnode {
@@ -157,6 +163,8 @@ struct pros_vfs_file {
     uint8_t open;
     /* Revalidate execute permission on every non-empty read when O_EXEC. */
     uint8_t execute_required;
+    /* Provider snapshot ownership; close must release it on success. */
+    uint8_t snapshot_locked;
     /* Non-blocking serialization for operations sharing this open handle. */
     uint8_t operation_busy;
     /* Trusted open-time identity. Operations also require the same current actor. */
@@ -265,6 +273,11 @@ int vfs_file_read(struct pros_vfs_file *, void *, uint32_t, uint32_t *);
 int vfs_file_write(struct pros_vfs_file *, const void *, uint32_t, uint32_t *);
 int vfs_file_truncate(struct pros_vfs_file *, uint64_t);
 int vfs_file_seek(struct pros_vfs_file *, uint64_t);
+/* Provider-backed stable read snapshot; unsupported providers fail closed. */
+int vfs_file_snapshot_lock(struct pros_vfs_file *, uint8_t acquire);
+int vfs_file_get_size(struct pros_vfs_file *, uint64_t *);
+int vfs_file_get_security_metadata(struct pros_vfs_file *,
+                                   struct pros_file_security_metadata *);
 int vfs_file_close(struct pros_vfs_file *);
 int vfs_file_64bit_selftest(void);
 
