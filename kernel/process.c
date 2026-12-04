@@ -799,9 +799,12 @@ int process_selftest(void)
     uint64_t saved_next_pid = next_pid;
 
     int rc = process_selftest_run();
+    int scheduler_rc = thread_manager_selftest_reset();
 
     process_list = saved_process_list;
     current_process = saved_current_process;
     next_pid = saved_next_pid;
+    if (rc == 0 && scheduler_rc != 0)
+        rc = -1;
     return rc;
 }
