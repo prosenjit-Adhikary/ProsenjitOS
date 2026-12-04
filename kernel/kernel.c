@@ -2435,10 +2435,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                           sizeof(invalid_elf), elf_argv, 2u, elf_envp, 1u) == 0 ||
             process_lookup(0xD002u) != 0 ||
             spawn_failure_probe.object.refcount != 0u ||
-            spawn_failure_probe.address_space.root != 0u ||
+            spawn_failure_probe.address_space.root != 0 ||
             spawn_failure_probe.state != PROS_PROCESS_DEAD ||
             spawn_failure_thread.registry_next != 0 ||
-            spawn_failure_thread.kernel_stack_base != 0u) {
+            spawn_failure_thread.kernel_stack_base != 0) {
             serial_write("ProsenjitOS: ERROR native spawn rollback visibility/resource regression failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
