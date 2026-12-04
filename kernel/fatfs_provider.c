@@ -4452,6 +4452,7 @@ static int fatfs_mount_selftest(struct pros_vfs_provider *provider)
             ((uint64_t)(extension_new_cluster - 2u) * test_volume->fs.csize);
     }
     fatfs_mount_test_media.fail_write_lba = extension_data_lba;
+    fatfs_mount_test_media.fail_write_lba_enabled = 1u;
     rc = vfs_file_write(&file, extension_payload, sizeof(extension_payload),
                         &transferred);
     fatfs_mount_test_media.fail_write_lba_enabled = 0u;
