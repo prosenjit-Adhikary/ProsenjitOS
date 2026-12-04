@@ -440,6 +440,29 @@ void user_mode_test_complete(void) {
         serial_write("ProsenjitOS: ERROR native CPL3 reap worker setup failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    {
+        uint64_t stack_base = (uint64_t)(uintptr_t)cpl3_spawn_reap_worker.kernel_stack_base;
+        uint64_t stack_top = stack_base + cpl3_spawn_reap_worker.kernel_stack_size;
+        serial_write("ProsenjitOS: scheduler context diag child_thread=");
+        serial_hex64((uint64_t)(uintptr_t)&cpl3_spawn_child_thread);
+        serial_write(" reap_worker=");
+        serial_hex64((uint64_t)(uintptr_t)&cpl3_spawn_reap_worker);
+        serial_write(" worker_context_rsp=");
+        serial_hex64(cpl3_spawn_reap_worker.context.rsp);
+        serial_write(" worker_stack_base=");
+        serial_hex64(stack_base);
+        serial_write(" worker_stack_top=");
+        serial_hex64(stack_top);
+        serial_write("\n");
+        if (!cpl3_spawn_reap_worker.kernel_stack_base ||
+            cpl3_spawn_reap_worker.kernel_stack_size != PROS_THREAD_KERNEL_STACK_SIZE ||
+            cpl3_spawn_reap_worker.context.rsp < stack_base + 144u ||
+            cpl3_spawn_reap_worker.context.rsp > stack_top - 56u ||
+            (cpl3_spawn_reap_worker.context.rsp & 7u) != 0u) {
+            serial_write("ProsenjitOS: ERROR native reap worker saved context outside owned stack\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
 
     serial_write("ProsenjitOS: native CPL3 child and kernel reap worker queued; CPL3 timer preemption remains disabled\n");
     /* Timer IRQs may preempt this CPL0 bootstrap wait and select the child.
