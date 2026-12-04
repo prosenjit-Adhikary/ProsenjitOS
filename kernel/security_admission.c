@@ -69,14 +69,14 @@ int pros_executable_trust_grant_digest(
         }
     }
     if (free_slot == PROS_EXECUTABLE_TRUST_MAX_ENTRIES) {
-        executable_trust_release();
+        executable_trust_release(irq_flags);
         return -2;
     }
     for (uint32_t i = 0u; i < PROS_FILE_SHA256_BYTES; ++i)
         executable_trust_entries[free_slot].digest[i] = digest[i];
     __atomic_store_n(&executable_trust_entries[free_slot].occupied, 1u,
                      __ATOMIC_RELEASE);
-    executable_trust_release();
+    executable_trust_release(irq_flags);
     return 0;
 }
 
@@ -94,11 +94,11 @@ int pros_executable_trust_revoke_digest(
                              __ATOMIC_RELEASE);
             for (uint32_t j = 0u; j < PROS_FILE_SHA256_BYTES; ++j)
                 executable_trust_entries[i].digest[j] = 0u;
-            executable_trust_release();
+            executable_trust_release(irq_flags);
             return 0;
         }
     }
-    executable_trust_release();
+    executable_trust_release(irq_flags);
     return -2;
 }
 
@@ -117,7 +117,7 @@ int pros_executable_trust_digest_is_granted(
             break;
         }
     }
-    executable_trust_release();
+    executable_trust_release(irq_flags);
     return found;
 }
 
