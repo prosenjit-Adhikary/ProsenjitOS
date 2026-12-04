@@ -823,6 +823,40 @@ uint32_t process_owned_slots_in_use(void)
 }
 
 /*
+ * Return the stable thread descriptor paired with a published owned PID.
+ * IRQ exclusion keeps slot publication/reap atomic on the current UP kernel.
+ * The pointer is borrowed: callers must not retain it past process teardown.
+ */
+struct pros_thread *process_owned_thread_lookup(uint64_t pid)
+{
+    struct pros_thread *found = 0;
+    uint64_t irq_flags;
+
+    if (pid == 0u)
+        return 0;
+
+    irq_flags = process_irq_save();
+    for (uint32_t i = 0u; i < PROS_PROCESS_OWNED_SLOT_COUNT; ++i) {
+        struct pros_process *child = &process_owned_slots[i];
+        struct pros_thread *thread = &process_owned_threads[i];
+
+        if (!process_owned_slot_used[i] || child->pid != pid ||
+            child->object.type != PROS_OBJECT_PROCESS ||
+            child->object.refcount == 0u || !process_is_active(child) ||
+            child->state == PROS_PROCESS_DEAD ||
+            thread->process != child ||
+            thread->owner_kind != PROS_THREAD_OWNER_PROCESS ||
+            thread->state == PROS_THREAD_DEAD)
+            continue;
+
+        found = thread;
+        break;
+    }
+    process_irq_restore(irq_flags);
+    return found;
+}
+
+/*
  * Resolve, authorize, snapshot and stage an ELF from the current parent's
  * retained root mount. Publication happens only after exact-byte admission
  * and successful provider close. Close/mount-release failures retain a
@@ -1095,8 +1129,12 @@ int process_owned_spawn_lifecycle_selftest(
         return -1;
 
     struct pros_process *child = process_lookup(pid);
+    struct pros_thread *owned_thread = process_owned_thread_lookup(pid);
     if (!child || child->parent != parent ||
-        child->state != PROS_PROCESS_READY ||
+        child->state != PROS_PROCESS_READY || !owned_thread ||
+        owned_thread->process != child ||
+        owned_thread->owner_kind != PROS_THREAD_OWNER_PROCESS ||
+        owned_thread->state != PROS_THREAD_READY ||
         process_owned_slots_in_use() != process_slots_before + 1u ||
         thread_test_stack_slots_in_use() != thread_slots_before + 1u)
         return -2;
@@ -1106,6 +1144,7 @@ int process_owned_spawn_lifecycle_selftest(
     int32_t exit_code = 0;
     if (process_wait(parent, pid, &exit_code) != 0 ||
         exit_code != 73 || process_lookup(pid) != 0 ||
+        process_owned_thread_lookup(pid) != 0 ||
         process_owned_slots_in_use() != process_slots_before ||
         thread_test_stack_slots_in_use() != thread_slots_before)
         return -4;
