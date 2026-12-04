@@ -25,7 +25,8 @@ static void ipc_unlock(struct pros_ipc_channel *channel, uint64_t irq_flags) {
 static int ipc_channel_valid(const struct pros_ipc_channel *channel) {
     return channel &&
            channel->object.type == PROS_OBJECT_IPC &&
-           channel->object.refcount != 0 &&
+           channel->object.reserved == 0u &&
+           channel->object.refcount != 0u &&
            channel->head < PROSENJIT_IPC_CAPACITY &&
            channel->tail < PROSENJIT_IPC_CAPACITY &&
            channel->count <= PROSENJIT_IPC_CAPACITY &&
@@ -47,13 +48,58 @@ int ipc_channel_init(struct pros_ipc_channel *channel) {
     return PROSENJIT_IPC_OK;
 }
 
+/*
+ * Destroy is an owner operation: the channel must be empty, have no waiters,
+ * and have no outstanding handle references. The caller retains the storage
+ * until this function returns successfully.
+ */
+int ipc_channel_destroy(struct pros_ipc_channel *channel) {
+    if (!channel)
+        return PROSENJIT_IPC_EINVAL;
+    uint64_t irq_flags = ipc_lock(channel);
+    if (!ipc_channel_valid(channel)) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
+    if (channel->count != 0u || channel->waiter_count != 0u ||
+        channel->head != channel->tail) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EBUSY;
+    }
+    for (uint32_t i = 0u; i < PROSENJIT_IPC_CAPACITY; ++i) {
+        if (channel->waiters[i] || channel->messages[i].length != 0u) {
+            ipc_unlock(channel, irq_flags);
+            return PROSENJIT_IPC_EBUSY;
+        }
+    }
+    if (object_release_owner(&channel->object) != 0) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EBUSY;
+    }
+
+    channel->head = 0u;
+    channel->tail = 0u;
+    channel->count = 0u;
+    channel->waiter_count = 0u;
+    for (uint32_t i = 0u; i < PROSENJIT_IPC_CAPACITY; ++i) {
+        channel->messages[i].length = 0u;
+        channel->waiters[i] = 0;
+    }
+    ipc_unlock(channel, irq_flags);
+    return PROSENJIT_IPC_OK;
+}
+
 int ipc_channel_send(struct pros_ipc_channel *channel,
                      const void *data, uint32_t length) {
-    if (!ipc_channel_valid(channel)) return PROSENJIT_IPC_EINVAL;
+    if (!channel) return PROSENJIT_IPC_EINVAL;
     if (length > PROSENJIT_IPC_MESSAGE_MAX) return PROSENJIT_IPC_EMSGSIZE;
-    if (length != 0 && !data) return PROSENJIT_IPC_EINVAL;
+    if (length != 0u && !data) return PROSENJIT_IPC_EINVAL;
 
     uint64_t irq_flags = ipc_lock(channel);
+    if (!ipc_channel_valid(channel)) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
     if (channel->count == PROSENJIT_IPC_CAPACITY) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EFULL;
@@ -88,11 +134,15 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
 int ipc_channel_receive(struct pros_ipc_channel *channel,
                         void *data, uint32_t capacity,
                         uint32_t *length_out) {
-    if (!ipc_channel_valid(channel) || !length_out)
+    if (!channel || !length_out)
         return PROSENJIT_IPC_EINVAL;
 
     uint64_t irq_flags = ipc_lock(channel);
-    if (channel->count == 0) {
+    if (!ipc_channel_valid(channel)) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
+    if (channel->count == 0u) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EEMPTY;
     }
@@ -119,7 +169,11 @@ int ipc_channel_receive(struct pros_ipc_channel *channel,
 }
 
 uint32_t ipc_channel_count(const struct pros_ipc_channel *channel) {
-    return ipc_channel_valid(channel) ? channel->count : 0;
+    if (!channel) return 0u;
+    uint64_t irq_flags = ipc_lock((struct pros_ipc_channel *)channel);
+    uint32_t count = ipc_channel_valid(channel) ? channel->count : 0u;
+    ipc_unlock((struct pros_ipc_channel *)channel, irq_flags);
+    return count;
 }
 
 uint32_t ipc_channel_capacity(const struct pros_ipc_channel *channel) {
@@ -127,9 +181,13 @@ uint32_t ipc_channel_capacity(const struct pros_ipc_channel *channel) {
 }
 
 int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *thread) {
-    if (!ipc_channel_valid(channel) || !thread || thread_current() != thread)
+    if (!channel || !thread)
         return PROSENJIT_IPC_EINVAL;
     uint64_t irq_flags = ipc_lock(channel);
+    if (!ipc_channel_valid(channel) || thread_current() != thread) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
     /*
      * A queued message takes precedence over waiter capacity: callers must
      * retry receive instead of blocking after a sender has already won.
@@ -164,7 +222,7 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
  */
 int ipc_channel_waiter_valid(struct pros_ipc_channel *channel,
                               struct pros_thread *thread) {
-    if (!ipc_channel_valid(channel) || !thread) return 0;
+    if (!channel || !thread) return 0;
     uint64_t irq_flags = ipc_lock(channel);
     uint32_t matches = 0u;
     int valid = ipc_channel_valid(channel);
@@ -194,8 +252,12 @@ int ipc_channel_waiter_valid(struct pros_ipc_channel *channel,
 
 int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
                                 struct pros_thread *thread) {
-    if (!ipc_channel_valid(channel) || !thread) return PROSENJIT_IPC_EINVAL;
+    if (!channel || !thread) return PROSENJIT_IPC_EINVAL;
     uint64_t irq_flags = ipc_lock(channel);
+    if (!ipc_channel_valid(channel)) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
     for (uint32_t i = 0; i < channel->waiter_count; ++i) {
         if (channel->waiters[i] != thread) continue;
         for (uint32_t j = i + 1; j < channel->waiter_count; ++j)
@@ -210,8 +272,12 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
 }
 
 int ipc_channel_wake_one(struct pros_ipc_channel *channel) {
-    if (!ipc_channel_valid(channel)) return PROSENJIT_IPC_EINVAL;
+    if (!channel) return PROSENJIT_IPC_EINVAL;
     uint64_t irq_flags = ipc_lock(channel);
+    if (!ipc_channel_valid(channel)) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
     /*
      * A waiter is resumed only when a message is available. This also lets
      * the scheduler retry a wakeup that arrived before its fresh interrupt
@@ -231,4 +297,62 @@ int ipc_channel_wake_one(struct pros_ipc_channel *channel) {
     }
     ipc_unlock(channel, irq_flags);
     return rc == 0 ? PROSENJIT_IPC_OK : PROSENJIT_IPC_EINVAL;
+}
+
+
+/*
+ * Regression for owner lifetime and post-destroy rejection. The storage is
+ * static because the channel is a refcounted object with an explicit owner.
+ */
+int ipc_channel_selftest(void) {
+    static struct pros_ipc_channel channel;
+    static struct pros_handle_table handles;
+    static struct pros_thread fake_waiter;
+    static const uint8_t message[] = { 0x51u, 0x52u, 0x53u };
+    uint8_t received[sizeof(message)] = {0};
+    uint32_t received_length = 0u;
+    uint64_t handle;
+
+    if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK)
+        return -1;
+    handle_table_init(&handles);
+    handle = handle_alloc(&handles, &channel.object,
+                          PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE);
+    if (handle == PROSENJIT_HANDLE_INVALID ||
+        channel.object.refcount != 2u ||
+        ipc_channel_destroy(&channel) != PROSENJIT_IPC_EBUSY ||
+        channel.object.refcount != 2u)
+        return -2;
+    if (handle_close(&handles, handle) != 0 ||
+        channel.object.refcount != 1u)
+        return -3;
+
+    if (ipc_channel_send(&channel, message, sizeof(message)) !=
+            PROSENJIT_IPC_OK ||
+        ipc_channel_count(&channel) != 1u ||
+        ipc_channel_destroy(&channel) != PROSENJIT_IPC_EBUSY)
+        return -4;
+    if (ipc_channel_receive(&channel, received, sizeof(received),
+                            &received_length) != PROSENJIT_IPC_OK ||
+        received_length != sizeof(message) ||
+        received[0] != message[0] || received[1] != message[1] ||
+        received[2] != message[2] || ipc_channel_count(&channel) != 0u)
+        return -5;
+
+    channel.waiter_count = 1u;
+    channel.waiters[0] = &fake_waiter;
+    if (ipc_channel_destroy(&channel) != PROSENJIT_IPC_EBUSY ||
+        channel.object.refcount != 1u)
+        return -6;
+    channel.waiter_count = 0u;
+    channel.waiters[0] = 0;
+
+    if (ipc_channel_destroy(&channel) != PROSENJIT_IPC_OK ||
+        channel.object.type != PROS_OBJECT_NONE ||
+        channel.object.refcount != 0u ||
+        ipc_channel_send(&channel, message, sizeof(message)) !=
+            PROSENJIT_IPC_EINVAL ||
+        ipc_channel_destroy(&channel) != PROSENJIT_IPC_EINVAL)
+        return -7;
+    return 0;
 }
