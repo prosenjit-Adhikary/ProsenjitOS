@@ -1465,7 +1465,7 @@ static int process_selftest_run(void)
         handle_test_object.refcount != 1u ||
         process_close_handle(&parent, handle_test_value) == 0)
         return -32;
-    if (object_release(&handle_test_object) != 0 ||
+    if (object_release_owner(&handle_test_object) != 0 ||
         handle_test_object.refcount != 0u ||
         handle_test_object.type != PROS_OBJECT_NONE)
         return -37;
@@ -1571,7 +1571,7 @@ static int process_selftest_run(void)
         process_close_handle(&child, handle_test_move) != 0 ||
         transfer_test_object.refcount != 1u)
         return -36;
-    if (object_release(&transfer_test_object) != 0 ||
+    if (object_release_owner(&transfer_test_object) != 0 ||
         transfer_test_object.refcount != 0u ||
         transfer_test_object.type != PROS_OBJECT_NONE)
         return -38;
