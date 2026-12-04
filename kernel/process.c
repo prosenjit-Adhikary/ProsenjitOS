@@ -1478,16 +1478,16 @@ static int process_selftest_run(void)
     if (process_create(0, &parent, 1001u, PROS_SECURITY_SUPER) != 0)
         return -2;
 
-    object_init(&handle_test_object, PROS_OBJECT_IPC);
+    object_init(&handle_test_object, PROS_OBJECT_FILE);
     if (process_grant_handle(&parent, &handle_test_object,
                              PROSENJIT_CAP_READ, &handle_test_value) != 0 ||
         process_handle_type(&parent, handle_test_value,
                             &handle_test_type) != 0 ||
-        handle_test_type != PROS_OBJECT_IPC ||
+        handle_test_type != PROS_OBJECT_FILE ||
         process_handle_type(&parent, handle_test_value | (1ULL << 32),
                             &handle_test_type) == 0 ||
         process_check_handle(&parent, handle_test_value,
-                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) != 0 ||
+                             PROSENJIT_CAP_READ, PROS_OBJECT_FILE) != 0 ||
         process_close_handle(&parent, handle_test_value) != 0 ||
         handle_test_object.refcount != 1u ||
         process_close_handle(&parent, handle_test_value) == 0)
@@ -1557,7 +1557,7 @@ static int process_selftest_run(void)
         child.fs_uid != 1002u || child.fs_gid != 1002u)
         return -31;
     /* Process wrappers preserve the native attenuation/transfer contract. */
-    object_init(&transfer_test_object, PROS_OBJECT_IPC);
+    object_init(&transfer_test_object, PROS_OBJECT_FILE);
     if (process_grant_handle(
             &parent, &transfer_test_object,
             PROSENJIT_CAP_READ | PROSENJIT_CAP_DUPLICATE |
@@ -1568,9 +1568,9 @@ static int process_selftest_run(void)
         &parent, handle_test_value, PROSENJIT_CAP_READ);
     if (handle_test_duplicate == PROSENJIT_HANDLE_INVALID ||
         process_check_handle(&parent, handle_test_duplicate,
-                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) != 0 ||
+                             PROSENJIT_CAP_READ, PROS_OBJECT_FILE) != 0 ||
         process_check_handle(&parent, handle_test_duplicate,
-                             PROSENJIT_CAP_DUPLICATE, PROS_OBJECT_IPC) == 0 ||
+                             PROSENJIT_CAP_DUPLICATE, PROS_OBJECT_FILE) == 0 ||
         process_duplicate_handle(&parent, handle_test_value,
                                  PROSENJIT_CAP_WRITE) !=
             PROSENJIT_HANDLE_INVALID)
@@ -1579,9 +1579,9 @@ static int process_selftest_run(void)
         &parent, &child, handle_test_value, PROSENJIT_CAP_READ);
     if (handle_test_copy == PROSENJIT_HANDLE_INVALID ||
         process_check_handle(&parent, handle_test_value,
-                             PROSENJIT_CAP_TRANSFER, PROS_OBJECT_IPC) != 0 ||
+                             PROSENJIT_CAP_TRANSFER, PROS_OBJECT_FILE) != 0 ||
         process_check_handle(&child, handle_test_copy,
-                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) != 0 ||
+                             PROSENJIT_CAP_READ, PROS_OBJECT_FILE) != 0 ||
         process_transfer_handle_copy(&parent, &child, handle_test_value,
                                      PROSENJIT_CAP_ADMIN) !=
             PROSENJIT_HANDLE_INVALID)
@@ -1592,7 +1592,7 @@ static int process_selftest_run(void)
         process_check_handle(&parent, handle_test_value, 0u,
                              PROS_OBJECT_NONE) == 0 ||
         process_check_handle(&child, handle_test_move,
-                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) != 0 ||
+                             PROSENJIT_CAP_READ, PROS_OBJECT_FILE) != 0 ||
         process_close_handle(&parent, handle_test_duplicate) != 0 ||
         process_close_handle(&child, handle_test_copy) != 0 ||
         process_close_handle(&child, handle_test_move) != 0 ||
@@ -1627,16 +1627,16 @@ static int process_selftest_run(void)
         revoke_move == PROSENJIT_HANDLE_INVALID ||
         process_revoke_handle(&parent, revoke_read_duplicate) == 0 ||
         process_check_handle(&parent, revoke_read_duplicate,
-                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) != 0 ||
+                             PROSENJIT_CAP_READ, PROS_OBJECT_FILE) != 0 ||
         process_revoke_handle(&parent, revoke_admin_duplicate) != 0 ||
         process_check_handle(&parent, revoke_read_duplicate,
-                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) == 0 ||
+                             PROSENJIT_CAP_READ, PROS_OBJECT_FILE) == 0 ||
         process_check_handle(&parent, revoke_admin_duplicate,
-                             PROSENJIT_CAP_ADMIN, PROS_OBJECT_IPC) == 0 ||
+                             PROSENJIT_CAP_ADMIN, PROS_OBJECT_FILE) == 0 ||
         process_check_handle(&child, revoke_copy,
-                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) == 0 ||
+                             PROSENJIT_CAP_READ, PROS_OBJECT_FILE) == 0 ||
         process_check_handle(&child, revoke_move,
-                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) == 0 ||
+                             PROSENJIT_CAP_READ, PROS_OBJECT_FILE) == 0 ||
         process_duplicate_handle(&parent, revoke_read_duplicate,
                                  PROSENJIT_CAP_READ) !=
             PROSENJIT_HANDLE_INVALID ||
