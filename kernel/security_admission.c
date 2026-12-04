@@ -189,6 +189,15 @@ int pros_file_admission_evaluate_signed(
         (public_key_length != 0u && !public_key) || !metadata)
         return -1;
 
+    /*
+     * Cryptographic validity is not signer authorization. Reject unknown
+     * public keys before running the signature verifier; callers cannot
+     * bootstrap trust merely by supplying a self-generated key/signature.
+     */
+    if (!pros_security_signing_key_is_trusted(public_key,
+                                               public_key_length))
+        return -3;
+
     if (pros_security_signature_verify(
             algorithm, data, length, signature, signature_length,
             public_key, public_key_length, &signature_result) != 0) {
@@ -323,25 +332,41 @@ int pros_file_admission_selftest(void) {
         if (pros_file_admission_evaluate_signed(
                 0, 0u, PROS_SIGNATURE_ALGORITHM_ED25519,
                 ed_sig, sizeof(ed_sig), ed_key, sizeof(ed_key),
-                &signed_metadata, &record) != 0)
-            return -307;
-        if (record.security.state != PROS_FILE_VERIFIED ||
-            record.security.action != PROS_FILE_ALLOW)
-            return -308;
+                &signed_metadata, &record) != -3)
+            return -315; /* A mathematically valid unknown signer is rejected. */
+        if (pros_security_signing_key_trust_add(ed_key, sizeof(ed_key)) != 0 ||
+            pros_security_signing_key_trust_add(ed_key, sizeof(ed_key)) != 0)
+            return -316;
         {
+            int valid_rc = pros_file_admission_evaluate_signed(
+                0, 0u, PROS_SIGNATURE_ALGORITHM_ED25519,
+                ed_sig, sizeof(ed_sig), ed_key, sizeof(ed_key),
+                &signed_metadata, &record);
+            int valid_state = record.security.state;
+            int valid_action = record.security.action;
             uint8_t bad_sig[64];
+            int bad_rc;
             for (uint32_t i = 0u; i < 64u; ++i)
                 bad_sig[i] = ed_sig[i];
             bad_sig[0] ^= 1u;
-            if (pros_file_admission_evaluate_signed(
-                    0, 0u, PROS_SIGNATURE_ALGORITHM_ED25519,
-                    bad_sig, sizeof(bad_sig), ed_key, sizeof(ed_key),
-                    &signed_metadata, &record) != 0)
-                return -309;
-            if (record.security.state == PROS_FILE_VERIFIED ||
+            bad_rc = pros_file_admission_evaluate_signed(
+                0, 0u, PROS_SIGNATURE_ALGORITHM_ED25519,
+                bad_sig, sizeof(bad_sig), ed_key, sizeof(ed_key),
+                &signed_metadata, &record);
+            if (pros_security_signing_key_trust_revoke(
+                    ed_key, sizeof(ed_key)) != 0)
+                return -317;
+            if (valid_rc != 0 || valid_state != PROS_FILE_VERIFIED ||
+                valid_action != PROS_FILE_ALLOW || bad_rc != 0 ||
+                record.security.state == PROS_FILE_VERIFIED ||
                 record.security.action == PROS_FILE_ALLOW)
-                return -310;
+                return -318;
         }
+        if (pros_file_admission_evaluate_signed(
+                0, 0u, PROS_SIGNATURE_ALGORITHM_ED25519,
+                ed_sig, sizeof(ed_sig), ed_key, sizeof(ed_key),
+                &signed_metadata, &record) != -3)
+            return -319; /* Revocation immediately removes signer authority. */
     }
 
     return 0;
