@@ -85,7 +85,7 @@ int pros_executable_trust_revoke_digest(
 {
     if (!digest)
         return -1;
-    executable_trust_acquire();
+    uint64_t irq_flags = executable_trust_acquire();
     for (uint32_t i = 0u; i < PROS_EXECUTABLE_TRUST_MAX_ENTRIES; ++i) {
         if (executable_trust_entries[i].occupied &&
             executable_digest_equal(executable_trust_entries[i].digest,
@@ -108,7 +108,7 @@ int pros_executable_trust_digest_is_granted(
     int found = 0;
     if (!digest)
         return 0;
-    executable_trust_acquire();
+    uint64_t irq_flags = executable_trust_acquire();
     for (uint32_t i = 0u; i < PROS_EXECUTABLE_TRUST_MAX_ENTRIES; ++i) {
         if (executable_trust_entries[i].occupied &&
             executable_digest_equal(executable_trust_entries[i].digest,
