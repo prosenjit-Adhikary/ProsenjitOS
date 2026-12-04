@@ -4374,9 +4374,10 @@ int vfs_provider_unknown_trust_selftest(
 
     if (execute_permission_expected) {
         rc = vfs_kernel_chmod(mount, path, 0755u);
-        if (rc != PROS_VFS_OK)
+        if (rc != PROS_VFS_OK) {
             failure_stage = 4u;
-        goto cleanup;
+            goto cleanup;
+        }
     }
 
     if (process_set_root_mount(parent, mount) != 0) {
@@ -4433,7 +4434,7 @@ int vfs_provider_unknown_trust_selftest(
         if (retry_rc != PROS_VFS_OK) {
             rc = retry_rc;
             failure_stage = 11u;
-        goto cleanup;
+            goto cleanup;
         }
         cleanup_token = 0u;
     }
@@ -4464,7 +4465,7 @@ int vfs_provider_unknown_trust_selftest(
         if (process_set_root_mount(parent, old_mount) != 0) {
             rc = PROS_VFS_EIO;
             failure_stage = 16u;
-        goto cleanup;
+            goto cleanup;
         }
         root_changed = 0u;
     }
