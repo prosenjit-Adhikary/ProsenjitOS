@@ -27,6 +27,21 @@ static int process_has_children(const struct pros_process *process);
 static struct pros_process *process_list;
 static uint64_t next_pid = 1;
 
+static enum pros_process_spawn_test_failpoint process_spawn_failpoint;
+
+void process_spawn_test_fail_once(
+    enum pros_process_spawn_test_failpoint failpoint) {
+    process_spawn_failpoint = failpoint;
+}
+
+static int process_spawn_test_should_fail(
+    enum pros_process_spawn_test_failpoint failpoint) {
+    if (process_spawn_failpoint != failpoint)
+        return 0;
+    process_spawn_failpoint = PROS_PROCESS_SPAWN_FAIL_NONE;
+    return 1;
+}
+
 int process_manager_init(void) {
     process_list = 0;
     current_process = 0;
@@ -306,7 +321,12 @@ int process_spawn(struct pros_process *parent,
         process_irq_restore(irq_flags);
         return -3;
     }
+    int failure_code = -7;
     child->parent = parent;
+    if (process_spawn_test_should_fail(PROS_PROCESS_SPAWN_FAIL_AFTER_INIT)) {
+        failure_code = -5001;
+        goto rollback_process;
+    }
     child->parent_pid = parent ? parent->pid : 0u;
     if (!child->fs_identity_valid) {
         int abort_rc = process_spawn_abort(child, thread);
@@ -333,7 +353,11 @@ int process_spawn(struct pros_process *parent,
         return abort_rc == 0 ? -8 : -4000 + abort_rc;
     }
 
-    int failure_code = -7;
+    if (process_spawn_test_should_fail(PROS_PROCESS_SPAWN_FAIL_AFTER_ADMISSION)) {
+        failure_code = -5002;
+        goto rollback_process;
+    }
+
     struct pros_elf_load_result loaded;
     int loader_rc = pros_elf_load_with_args(child, image, image_size,
                                              argv, argc, envp, envc,
@@ -342,14 +366,31 @@ int process_spawn(struct pros_process *parent,
         failure_code = -1000 + loader_rc;
         goto rollback_process;
     }
+    if (process_spawn_test_should_fail(PROS_PROCESS_SPAWN_FAIL_AFTER_ELF_LOAD)) {
+        failure_code = -5003;
+        goto rollback_process;
+    }
 
     child->user_entry = loaded.entry;
     child->user_stack_top = loaded.stack_top;
 
-    if (thread_init(thread, child, tid, loaded.entry) != 0 ||
-        thread_build_initial_user_frame(thread, loaded.entry,
-                                        loaded.stack_top, 0u) != 0) {
+    if (thread_init(thread, child, tid, loaded.entry) != 0) {
         failure_code = -2001;
+        goto rollback_process;
+    }
+    if (process_spawn_test_should_fail(
+            PROS_PROCESS_SPAWN_FAIL_AFTER_THREAD_INIT)) {
+        failure_code = -5004;
+        goto rollback_process;
+    }
+    if (thread_build_initial_user_frame(thread, loaded.entry,
+                                        loaded.stack_top, 0u) != 0) {
+        failure_code = -2002;
+        goto rollback_process;
+    }
+    if (process_spawn_test_should_fail(
+            PROS_PROCESS_SPAWN_FAIL_AFTER_USER_FRAME)) {
+        failure_code = -5005;
         goto rollback_process;
     }
 
@@ -359,8 +400,19 @@ int process_spawn(struct pros_process *parent,
      * queue admission and process registration have succeeded.
      */
     child->state = PROS_PROCESS_READY;
+    if (process_spawn_test_should_fail(
+            PROS_PROCESS_SPAWN_FAIL_BEFORE_ENQUEUE)) {
+        failure_code = -3003;
+        goto rollback_process;
+    }
     if (thread_enqueue(thread) != 0) {
         failure_code = -3001;
+        goto rollback_thread;
+    }
+
+    if (process_spawn_test_should_fail(
+            PROS_PROCESS_SPAWN_FAIL_AFTER_ENQUEUE)) {
+        failure_code = -5007;
         goto rollback_thread;
     }
 
