@@ -82,7 +82,7 @@ int object_retain(struct pros_object *object) {
 
 int object_release(struct pros_object *object) {
     uint64_t irq_flags = object_irq_save();
-    if (!object || object->type == PROS_OBJECT_NONE ||
+    if (!object || !object_type_valid(object->type) ||
         object->reserved != 0u || object->refcount == 0u) {
         object_irq_restore(irq_flags);
         return -1;
@@ -109,7 +109,7 @@ uint64_t handle_alloc(struct pros_handle_table *table,
                       struct pros_object *object,
                       uint64_t rights) {
     uint64_t irq_flags = object_irq_save();
-    if (!table || !object || object->type == PROS_OBJECT_NONE ||
+    if (!table || !object || !object_type_valid(object->type) ||
         object->reserved != 0u || object->refcount == 0u ||
         rights == 0u || (rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u) {
         object_irq_restore(irq_flags);
@@ -189,7 +189,7 @@ int handle_table_can_close_all(const struct pros_handle_table *table) {
                 goto out;
             continue;
         }
-        if (entry->object->type == PROS_OBJECT_NONE ||
+        if (!object_type_valid(entry->object->type) ||
             entry->object->reserved != 0u ||
             entry->object->refcount == 0u ||
             entry->rights == 0u ||
@@ -243,7 +243,7 @@ int handle_close(struct pros_handle_table *table, uint64_t handle) {
     if (!entry->object || entry->generation != generation ||
         entry->reserved != 0u || entry->rights == 0u ||
         (entry->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
-        entry->object->type == PROS_OBJECT_NONE ||
+        !object_type_valid(entry->object->type) ||
         entry->object->reserved != 0u || entry->object->refcount == 0u) {
         object_irq_restore(irq_flags);
         return -1;
@@ -281,7 +281,7 @@ uint64_t handle_duplicate(struct pros_handle_table *table,
     if (!source->object || source->generation != generation ||
         source->reserved != 0u || source->rights == 0u ||
         (source->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
-        source->object->type == PROS_OBJECT_NONE ||
+        !object_type_valid(source->object->type) ||
         source->object->reserved != 0u || source->object->refcount == 0u)
         goto out;
 
@@ -313,7 +313,7 @@ uint64_t handle_transfer_copy(struct pros_handle_table *source_table,
     if (!source->object || source->generation != generation ||
         source->reserved != 0u || source->rights == 0u ||
         (source->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
-        source->object->type == PROS_OBJECT_NONE ||
+        !object_type_valid(source->object->type) ||
         source->object->reserved != 0u || source->object->refcount == 0u)
         goto out;
 
@@ -346,7 +346,7 @@ uint64_t handle_transfer_move(struct pros_handle_table *source_table,
     if (!source->object || source->generation != generation ||
         source->reserved != 0u || source->rights == 0u ||
         (source->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
-        source->object->type == PROS_OBJECT_NONE ||
+        !object_type_valid(source->object->type) ||
         source->object->reserved != 0u || source->object->refcount == 0u)
         goto out;
 
