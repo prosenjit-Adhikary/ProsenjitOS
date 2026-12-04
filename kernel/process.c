@@ -1325,18 +1325,12 @@ int process_check_handle(const struct pros_process *process,
 int process_handle_type(const struct pros_process *process,
                         uint64_t handle,
                         uint16_t *type_out) {
-    if (!process_is_active(process) || !type_out || handle == PROSENJIT_HANDLE_INVALID)
+    if (!process_is_active(process) || !type_out ||
+        handle_check(&process->handles, handle, 0u, PROS_OBJECT_NONE) != 0)
         return -1;
 
     uint32_t slot = (uint32_t)(handle & 0xFFULL);
-    uint16_t generation = (uint16_t)(handle >> 8);
-    if (slot == 0 || slot >= PROSENJIT_HANDLE_MAX || generation == 0)
-        return -1;
-
     const struct pros_handle_entry *entry = &process->handles.entries[slot];
-    if (!entry->object || entry->generation != generation ||
-        entry->object->refcount == 0)
-        return -1;
 
     *type_out = entry->object->type;
     return 0;
@@ -1439,12 +1433,31 @@ static int process_selftest_run(void)
     struct pros_block_device mount_device = {0};
     struct pros_vfs_mount test_mount = {0};
     struct pros_vfs_mount replacement_mount = {0};
+    struct pros_object handle_test_object;
+    uint64_t handle_test_value = PROSENJIT_HANDLE_INVALID;
+    uint16_t handle_test_type = PROS_OBJECT_NONE;
     int32_t exit_code = 0;
 
     if (process_manager_init() != 0)
         return -1;
     if (process_create(0, &parent, 1001u, PROS_SECURITY_SUPER) != 0)
         return -2;
+
+    object_init(&handle_test_object, PROS_OBJECT_IPC);
+    if (process_grant_handle(&parent, &handle_test_object,
+                             PROSENJIT_CAP_READ, &handle_test_value) != 0 ||
+        process_handle_type(&parent, handle_test_value,
+                            &handle_test_type) != 0 ||
+        handle_test_type != PROS_OBJECT_IPC ||
+        process_handle_type(&parent, handle_test_value | (1ULL << 32),
+                            &handle_test_type) == 0 ||
+        process_check_handle(&parent, handle_test_value,
+                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) != 0 ||
+        process_close_handle(&parent, handle_test_value) != 0 ||
+        handle_test_object.refcount != 1u ||
+        process_close_handle(&parent, handle_test_value) == 0)
+        return -32;
+
     if (block_device_init(&mount_device, 512u, 1u,
                           process_selftest_mount_read, 0, 0) != PROS_BLOCK_OK ||
         vfs_mount_init(&test_mount, PROS_FS_PROSENJIT,
