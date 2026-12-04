@@ -24,9 +24,14 @@
 #define ELF_MAX_ALIGN 0x10000000ULL
 
 static uint8_t elf_test_fail_stack_allocation;
+static uint8_t elf_test_fail_after_first_image_page;
 
 void pros_elf_test_fail_stack_allocation_once(void) {
     elf_test_fail_stack_allocation = 1u;
+}
+
+void pros_elf_test_fail_after_first_image_page_once(void) {
+    elf_test_fail_after_first_image_page = 1u;
 }
 
 struct elf64_ehdr {
@@ -590,6 +595,11 @@ int pros_elf_load(struct pros_process *process, const uint8_t *image,
             return PROS_ELF_EINVAL;
         }
         ++mapped;
+        if (elf_test_fail_after_first_image_page) {
+            elf_test_fail_after_first_image_page = 0u;
+            rollback_user_pages(process, start, end);
+            return PROS_ELF_ENOMEM;
+        }
 
         for (uint16_t i = 0; i < eh->phnum; ++i) {
             const struct elf64_phdr *ph =
