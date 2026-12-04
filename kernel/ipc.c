@@ -80,15 +80,47 @@ int ipc_channel_destroy(struct pros_ipc_channel *channel) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
-    if (channel->count != 0u || channel->waiter_count != 0u ||
-        channel->head != channel->tail) {
+    int revoked =
+        (channel->object.flags & PROS_OBJECT_FLAG_REVOKED) != 0u;
+    if (!revoked && (channel->count != 0u ||
+                     channel->waiter_count != 0u ||
+                     channel->head != channel->tail)) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EBUSY;
     }
-    for (uint32_t i = 0u; i < PROSENJIT_IPC_CAPACITY; ++i) {
-        if (channel->waiters[i] || channel->messages[i].length != 0u) {
-            ipc_unlock(channel, irq_flags);
-            return PROSENJIT_IPC_EBUSY;
+
+    if (revoked) {
+        /*
+         * Revocation prevents normal receive/wake calls. Shutdown therefore
+         * wakes registered waiters and discards queued messages under lock.
+         * The owner must still quiesce the resumed raw-pointer callers before
+         * reclaiming the channel storage.
+         */
+        while (channel->waiter_count != 0u) {
+            struct pros_thread *thread = channel->waiters[0];
+            if (thread_wake(thread) != 0) {
+                ipc_unlock(channel, irq_flags);
+                return PROSENJIT_IPC_EBUSY;
+            }
+            for (uint32_t i = 1u; i < channel->waiter_count; ++i)
+                channel->waiters[i - 1u] = channel->waiters[i];
+            --channel->waiter_count;
+            channel->waiters[channel->waiter_count] = 0;
+        }
+        channel->head = 0u;
+        channel->tail = 0u;
+        channel->count = 0u;
+        for (uint32_t i = 0u; i < PROSENJIT_IPC_CAPACITY; ++i) {
+            channel->messages[i].length = 0u;
+            for (uint32_t j = 0u; j < PROSENJIT_IPC_MESSAGE_MAX; ++j)
+                channel->messages[i].data[j] = 0u;
+        }
+    } else {
+        for (uint32_t i = 0u; i < PROSENJIT_IPC_CAPACITY; ++i) {
+            if (channel->waiters[i] || channel->messages[i].length != 0u) {
+                ipc_unlock(channel, irq_flags);
+                return PROSENJIT_IPC_EBUSY;
+            }
         }
     }
     if (object_release_owner(&channel->object) != 0) {
@@ -392,10 +424,13 @@ int ipc_channel_selftest(void) {
         &handles, &channel.object,
         PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE);
     if (revoked_handle == PROSENJIT_HANDLE_INVALID ||
+        ipc_channel_send(&channel, message, sizeof(message)) !=
+            PROSENJIT_IPC_OK ||
         object_revoke_all(&channel.object) != 0 ||
         ipc_channel_send(&channel, message, sizeof(message)) !=
             PROSENJIT_IPC_EINVAL ||
         ipc_channel_destroy(&channel) != PROSENJIT_IPC_EBUSY ||
+        channel.count != 0u || channel.head != channel.tail ||
         handle_close(&handles, revoked_handle) != 0 ||
         ipc_channel_destroy(&channel) != PROSENJIT_IPC_OK ||
         channel.object.type != PROS_OBJECT_NONE ||
