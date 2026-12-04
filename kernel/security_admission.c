@@ -16,16 +16,27 @@ static struct pros_executable_trust_entry
     executable_trust_entries[PROS_EXECUTABLE_TRUST_MAX_ENTRIES];
 static uint8_t executable_trust_lock;
 
-static void executable_trust_acquire(void)
+static uint64_t executable_trust_acquire(void)
 {
-    while (__atomic_test_and_set(&executable_trust_lock, __ATOMIC_ACQUIRE)) {
-        /* Short bounded critical sections; no callbacks run under this lock. */
-    }
+    uint64_t irq_flags;
+    /*
+     * The kernel is currently UP. Disable local interrupts before taking the
+     * atomic lock so an interrupt handler cannot spin on a lock held by the
+     * interrupted context. The atomic flag remains the cross-CPU primitive
+     * for a future SMP implementation.
+     */
+    __asm__ volatile ("pushfq; popq %0; cli"
+                      : "=r"(irq_flags) :: "memory");
+    while (__atomic_test_and_set(&executable_trust_lock, __ATOMIC_ACQUIRE))
+        __asm__ volatile ("pause");
+    return irq_flags;
 }
 
-static void executable_trust_release(void)
+static void executable_trust_release(uint64_t irq_flags)
 {
     __atomic_clear(&executable_trust_lock, __ATOMIC_RELEASE);
+    if (irq_flags & (1ull << 9))
+        __asm__ volatile ("sti" ::: "memory");
 }
 
 static int executable_digest_equal(
@@ -45,12 +56,12 @@ int pros_executable_trust_grant_digest(
     if (!digest)
         return -1;
 
-    executable_trust_acquire();
+    uint64_t irq_flags = executable_trust_acquire();
     for (uint32_t i = 0u; i < PROS_EXECUTABLE_TRUST_MAX_ENTRIES; ++i) {
         if (executable_trust_entries[i].occupied) {
             if (executable_digest_equal(
                     executable_trust_entries[i].digest, digest)) {
-                executable_trust_release();
+                executable_trust_release(irq_flags);
                 return 0; /* Idempotent exact grant. */
             }
         } else if (free_slot == PROS_EXECUTABLE_TRUST_MAX_ENTRIES) {
