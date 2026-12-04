@@ -1094,9 +1094,14 @@ int thread_kernel_selftest(void) {
     alias_probe.process = probe.process;
     probe.state = PROS_THREAD_DEAD;
     alias_probe.state = PROS_THREAD_DEAD;
+    struct pros_thread *probe_registry_next = probe.registry_next;
+    struct pros_thread *alias_registry_next = alias_probe.registry_next;
     if (thread_kernel_stack_valid(&probe) ||
         thread_kernel_stack_valid(&alias_probe) ||
         thread_process_reapable(probe.process) ||
+        thread_reap_process(probe.process) != -1 ||
+        probe.registry_next != probe_registry_next ||
+        alias_probe.registry_next != alias_registry_next ||
         probe.kernel_stack_base == 0 || alias_probe.kernel_stack_base == 0) {
         probe.process = 0;
         alias_probe.process = 0;
