@@ -947,6 +947,9 @@ static int fatfs_file_close(struct pros_vfs_file *file)
     while (*cursor && *cursor != opened)
         cursor = &(*cursor)->next;
     if (!*cursor ||
+        opened->writable !=
+            ((file->flags & PROS_VFS_O_WRITE) != 0u ? 1u : 0u) ||
+        opened->snapshot_locked != file->snapshot_locked ||
         (opened->writable && opened->volume->write_open_count == 0u) ||
         (opened->snapshot_locked &&
          opened->volume->snapshot_readers == 0u)) {
@@ -988,7 +991,7 @@ static int fatfs_file_snapshot_lock(struct pros_vfs_file *file,
         return rc;
 
     if (acquire) {
-        if (opened->snapshot_locked)
+        if (opened->snapshot_locked || file->snapshot_locked)
             rc = PROS_VFS_EBUSY;
         else if (opened->writable ||
                  (file->flags & PROS_VFS_O_WRITE) != 0u ||
@@ -1003,7 +1006,7 @@ static int fatfs_file_snapshot_lock(struct pros_vfs_file *file,
             opened->snapshot_locked = 1u;
             rc = PROS_VFS_OK;
         }
-    } else if (!opened->snapshot_locked) {
+    } else if (!opened->snapshot_locked || !file->snapshot_locked) {
         rc = PROS_VFS_EINVAL;
     } else if (volume->snapshot_readers == 0u) {
         rc = PROS_VFS_EIO;
