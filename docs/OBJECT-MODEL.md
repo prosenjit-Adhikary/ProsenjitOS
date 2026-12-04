@@ -10,7 +10,8 @@ The authoritative phase order remains in `COMPATIBILITY-FIRST-IMPLEMENTATION-MOD
 
 ### Object identity and ownership
 
-- `struct pros_object` contains a 16-bit type, a reserved field that must remain zero, a 32-bit reference count, and an optional finalizer callback plus opaque owner context.
+- `struct pros_object` contains a 16-bit type, a reserved field that must remain zero, a 32-bit reference count, an optional finalizer callback plus opaque owner context, and a monotonic `revoked_rights` mask.
+- `object_revoke_rights()` is a kernel-internal object-wide operation: it only adds defined rights to the revoked mask, rejects invalid/unknown bits, and cannot restore authority. All existing handles—including duplicates and transferred handles—observe the same mask. `handle_check()` denies revoked requested rights, and allocation/duplication/transfer cannot mint revoked rights. Closing remains permitted even when every operational right has been revoked.
 - `object_init()` establishes the initial owner reference (count 1) only for a defined native object type (PROCESS, THREAD, MEMORY, FILE, DEVICE, SOCKET, or IPC); NONE and unknown/reserved type values are rejected without modifying the object.
 - `object_retain()` rejects a dead object, invalid reserved state, and reference-count overflow.
 - `object_release()` rejects invalid/double release and changes the type to `PROS_OBJECT_NONE` when the count reaches zero. It detaches the optional finalizer/context under local interrupt exclusion, restores the saved interrupt state, and invokes the finalizer synchronously exactly once.
@@ -32,6 +33,7 @@ The authoritative phase order remains in `COMPATIBILITY-FIRST-IMPLEMENTATION-MOD
 - Rights are independent capability bits: READ, WRITE, EXECUTE, DUPLICATE, TRANSFER and ADMIN.
 - A process grant must fit within the process capability policy.
 - Duplicate requires DUPLICATE on the source and may only retain a subset of the source rights.
+- Revocation is object-wide and monotonic in this milestone, not per-handle: revoking a right removes it from every capability to that object, including already-issued duplicates/transfers. It does not revoke unrelated object instances or provide per-capability descendant tracking.
 - Copy/move transfer requires TRANSFER and may only retain a subset of the source rights. Move allocates the target entry before consuming the source so target-table exhaustion cannot destroy the source handle.
 - Close-all performs a complete read-only table preflight before dropping any references.
 - Process teardown closes its handle table before final process unregister.
@@ -52,6 +54,8 @@ The source includes typed objects, per-process handle tables, reference accounti
 - generation exhaustion/slot retirement;
 - table exhaustion and complete reference restoration, including copy/move transfer failure preserving the source handle;
 - dead-object retain/double-release rejection, invalid object-type initialization rejection, and explicit release of the self-test owner's final reference;
+- finalizer callback detachment and exactly-once invocation after the final reference, including heap reclamation accounting;
+- monotonic object-wide revocation across a source handle, a duplicate, and a cross-table copied handle, including rejection of later duplication/transfer/allocation with revoked rights;
 - opt-in finalizer execution only after the last owner/handle reference, with exactly-once invocation, dead-state visibility, and actual reclamation of a heap-backed object allocation (the heap usage counter returns to its pre-allocation value).
 
 The process-manager self-test additionally verifies canonical process handle-type lookup, double-close rejection, rights attenuation, copy-transfer, move-transfer, and balanced reference counts. Process-level handle operations hold local IRQ exclusion across policy checks and the native table operation, so a UP timer switch cannot split the wrapper's authority check from its mutation.
@@ -64,7 +68,7 @@ The test does not establish SMP race freedom, dynamic object allocation/destruct
 
 1. Integrate and test the opt-in finalizer with each dynamically owned typed object (PROCESS, THREAD, ADDRESS_SPACE, FILE, DEVICE, SOCKET, IPC), including subsystem-specific teardown ordering and stable backing-storage lifetime. Static/embedded objects must continue to use no-op/no-finalizer ownership unless their storage owner explicitly defines another policy.
 2. Define and test object/handle-table synchronization before any SMP or concurrent handle mutation is enabled.
-3. Define revocation semantics for capabilities already duplicated or transferred, including object death and authority reduction.
+3. Extend revocation beyond the current object-wide monotonic rights mask if future subsystems require per-capability revocation, descendant tracking, or revocation across wrapper objects.
 4. Implement a separate per-process Windows HANDLE namespace with documented value layout, type/access mapping, inheritance, duplication, waitability, close and invalid-handle behavior.
 5. Implement a separate per-process Linux FD namespace with descriptor flags, close-on-exec, duplication, shared open-file-description semantics where required, and errno behavior.
 6. Define process/thread exit, cancellation, inheritance, cross-process transfer, waitability and object teardown end to end.
