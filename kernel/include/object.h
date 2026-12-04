@@ -25,6 +25,7 @@ struct pros_object {
     uint16_t type;
     uint16_t reserved;
     uint32_t refcount;
+    uint64_t revoked_rights;
     pros_object_finalizer_fn finalizer;
     void *finalizer_context;
 };
@@ -47,6 +48,7 @@ void object_init_with_finalizer(struct pros_object *object, uint16_t type,
 int object_selftest(void);
 int object_retain(struct pros_object *object);
 int object_release(struct pros_object *object);
+int object_revoke_rights(struct pros_object *object, uint64_t rights);
 
 void handle_table_init(struct pros_handle_table *table);
 uint64_t handle_alloc(struct pros_handle_table *table,
