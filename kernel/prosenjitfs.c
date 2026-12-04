@@ -6852,6 +6852,10 @@ int prosenjitfs_unmount(struct pros_prosenjitfs *fs)
         pfs_io_unlock(fs);
         return PROSENJITFS_EINVAL;
     }
+    if (fs->snapshot_readers != 0u || fs->write_open_handles != 0u) {
+        pfs_io_unlock(fs);
+        return PROSENJITFS_EBUSY;
+    }
     if (fs->mount.root &&
         __atomic_load_n(&fs->mount.root->refcount, __ATOMIC_ACQUIRE) > 1u) {
         pfs_io_unlock(fs);
