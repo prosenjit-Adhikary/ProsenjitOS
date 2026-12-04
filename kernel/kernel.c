@@ -1834,6 +1834,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: process lifecycle self-test passed\n");
+    if (process_spawn_path_contract_selftest() != 0) {
+        serial_write("ProsenjitOS: ERROR VFS path-spawn contract self-test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: VFS path-spawn contract self-test passed\\n");
     serial_write("ProsenjitOS: process root-mount inheritance/reap self-test passed\n");
     if (process_lookup(init_process.pid) != &init_process ||
         process_current() != &init_process ||
@@ -2653,6 +2658,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         if (kernel_test_admit_embedded_image(
                 boot_user_elf, boot_elf_offset + user_text_size,
                 &spawn_admission) != 0 ||
+            process_owned_spawn_selftest(
+                &init_process, boot_user_elf,
+                boot_elf_offset + user_text_size, &spawn_admission) != 0 ||
+            process_owned_spawn_lifecycle_selftest(
+                &init_process, boot_user_elf,
+                boot_elf_offset + user_text_size, &spawn_admission,
+                elf_argv, 2u, elf_envp, 1u) != 0 ||
             process_spawn(&init_process, &spawn_probe, &spawn_probe_thread,
                           0xD001u, 0xD001u, PROS_SECURITY_LIMITED,
                           boot_user_elf, boot_elf_offset + user_text_size,
