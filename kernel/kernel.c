@@ -2725,6 +2725,40 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 for (;;) __asm__ volatile ("cli; hlt");
             }
         }
+        /*
+         * Inject a one-shot failure after each prepared ownership boundary.
+         * Every attempt must roll back its address space, thread record,
+         * kernel stack and (when already queued) run-queue membership.
+         */
+        {
+            static struct pros_process fault_processes[8];
+            static struct pros_thread fault_threads[8];
+            for (uint32_t stage = 1u; stage <= 7u; ++stage) {
+                uint64_t fault_pid = 0xD100u + stage;
+                process_spawn_test_fail_once(
+                    (enum pros_process_spawn_test_failpoint)stage);
+                int spawn_rc = process_spawn(
+                    &init_process, &fault_processes[stage],
+                    &fault_threads[stage], fault_pid, fault_pid,
+                    PROS_SECURITY_LIMITED, boot_user_elf,
+                    boot_elf_offset + user_text_size, &spawn_admission,
+                    elf_argv, 2u, elf_envp, 1u);
+                if (spawn_rc == 0 || process_lookup(fault_pid) != 0 ||
+                    fault_processes[stage].object.refcount != 0u ||
+                    fault_processes[stage].address_space.root != 0 ||
+                    fault_processes[stage].state != PROS_PROCESS_DEAD ||
+                    fault_threads[stage].registry_next != 0 ||
+                    fault_threads[stage].process != 0 ||
+                    fault_threads[stage].kernel_stack_base != 0 ||
+                    fault_threads[stage].interrupt_frame != 0 ||
+                    fault_threads[stage].next != 0 ||
+                    fault_threads[stage].prev != 0) {
+                    serial_write("ProsenjitOS: ERROR native spawn stage-failure rollback regression failed\n");
+                    for (;;) __asm__ volatile ("cli; hlt");
+                }
+            }
+        }
+        serial_write("ProsenjitOS: native spawn deterministic stage-failure rollback regression passed\n");
         serial_write("ProsenjitOS: native spawn hash-bound executable admission regression passed\n");
     }
     serial_write("ProsenjitOS: native spawn prepare/publish/rollback regression passed\n");
