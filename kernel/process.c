@@ -140,8 +140,13 @@ static int process_is_active(const struct pros_process *process) {
 
 static int process_has_children(const struct pros_process *process) {
     if (!process) return 0;
+    /*
+     * A DEAD child remains a live registry object until final unregister.
+     * Its parent pointer must not outlive the parent storage, even if the
+     * child's PID is already hidden from ordinary process_lookup().
+     */
     for (struct pros_process *child = process_list; child; child = child->next)
-        if (child->parent == process && child->state != PROS_PROCESS_DEAD)
+        if (child->parent == process)
             return 1;
     return 0;
 }
@@ -206,7 +211,7 @@ int process_create(struct pros_process *parent,
                    uint32_t security_level) {
     if (!child || pid == 0) return -1;
     if (parent && !process_is_active(parent)) return -1;
-    if (process_lookup(pid) != 0) return -1;
+    if (process_registry_has_pid(pid)) return -1;
     if (process_init(child, pid, security_level) != 0) return -1;
 
     child->parent_pid = parent ? parent->pid : 0;
