@@ -3,6 +3,7 @@
 #include "paging.h"
 #include "thread.h"
 #include "security_monitor.h"
+#include "elf_loader.h"
 
 static uint64_t process_irq_save(void) {
     uint64_t flags;
