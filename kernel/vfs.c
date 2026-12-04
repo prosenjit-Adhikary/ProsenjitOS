@@ -1050,7 +1050,7 @@ int vfs_file_admit(const struct pros_vfs_mount *mount,
             return PROS_VFS_EPERM;
 
         pros_sha256(data, length, digest);
-        if (pros_executable_trust_grant_digest(digest) != 0)
+        if (pros_executable_trust_acquire_digest(digest) != 0)
             return PROS_VFS_EIO;
         temporary_trust = 1u;
     }
@@ -1066,7 +1066,7 @@ int vfs_file_admit(const struct pros_vfs_mount *mount,
     rc = pros_file_admission_evaluate(&input, record);
 
     if (temporary_trust &&
-        pros_executable_trust_revoke_digest(digest) != 0)
+        pros_executable_trust_release_digest(digest) != 0)
         return PROS_VFS_EIO;
     return rc;
 }
