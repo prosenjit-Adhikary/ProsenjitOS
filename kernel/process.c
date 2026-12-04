@@ -246,16 +246,31 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
     }
 
     int32_t child_exit_code = child->exit_code;
+
+    /*
+     * Reap thread stacks only after the complete process/thread preflight,
+     * but before releasing handles or page tables. If a later resource
+     * teardown rejects the operation, the zombie remains registered and a
+     * subsequent wait can safely retry with an already-empty thread set.
+     * thread_reap_process performs its own full preflight and UP commit.
+     */
+    if (thread_reap_process(child) != 0) {
+        rc = -4;
+        goto out;
+    }
     if (process_release_resources(child) != 0) {
         rc = -4;
         goto out;
     }
     child->state = PROS_PROCESS_DEAD;
+    /*
+     * The child was found in the process registry, refcount/current/live
+     * thread conditions were checked above, and thread records were already
+     * reaped. Under the same IRQ-excluded UP transaction, unregister now has
+     * no remaining fallible resource cleanup.
+     */
     if (process_unregister(child) != 0) {
-        /* Do not report success if the final registry commit fails. */
-        child->quarantined = 1u;
-        child->quarantine_previous_state = (uint8_t)(PROS_PROCESS_ZOMBIE + 1u);
-        child->state = PROS_PROCESS_BLOCKED;
+        /* Keep the terminal state truthful; never resurrect a resource-less process. */
         rc = -5;
         goto out;
     }
