@@ -9187,6 +9187,7 @@ static int pfs_selftest_vfs_snapshot_contract(struct pros_prosenjitfs *fs)
     if (prosenjitfs_read_inode(fs, inode_number, &inode) != PROSENJITFS_OK ||
         prosenjitfs_write_inode(fs, inode_number, &inode) !=
             PROSENJITFS_EBUSY ||
+        vfs_kernel_unlink(&fs->mount, path) != PROS_VFS_EBUSY ||
         vfs_kernel_file_open(&fs->mount, path, PROS_VFS_O_WRITE,
                              &blocked_writer) != PROS_VFS_EBUSY ||
         blocked_writer.open ||
