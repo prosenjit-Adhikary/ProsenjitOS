@@ -33,8 +33,17 @@ extern char stack_top[];
 
 /* Single-CPU allocator until scheduler/run-queue locking is implemented. */
 static uint64_t thread_stack_slots[(PROS_THREAD_STACK_SLOT_COUNT + 63u) / 64u];
+static uint8_t thread_test_fail_stack_allocation;
+
+void thread_test_fail_kernel_stack_allocation_once(void) {
+    thread_test_fail_stack_allocation = 1u;
+}
 
 static int thread_kernel_stack_allocate(struct pros_thread *thread) {
+    if (thread_test_fail_stack_allocation) {
+        thread_test_fail_stack_allocation = 0u;
+        return -1;
+    }
     uint32_t slot = PROS_THREAD_STACK_SLOT_COUNT;
     for (uint32_t i = 0; i < PROS_THREAD_STACK_SLOT_COUNT; ++i) {
         uint64_t mask = 1ULL << (i & 63u);
