@@ -1507,6 +1507,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: process lifecycle self-test passed\n");
+    if (process_lookup(init_process.pid) != &init_process ||
+        process_current() != &init_process ||
+        process_state(&init_process) != PROS_PROCESS_RUNNING) {
+        serial_write("ProsenjitOS: ERROR process self-test damaged live manager state\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: process self-test preserved live manager state\n");
     if (vfs_security_selftest() != 0) {
         serial_write("ProsenjitOS: ERROR VFS permission/security self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
