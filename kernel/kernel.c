@@ -1459,7 +1459,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      */
     if (thread_state(&init_thread) != PROS_THREAD_RUNNING ||
         thread_state(&worker_thread) != PROS_THREAD_READY ||
-        !thread_is_queued(&worker_thread)) {
+        thread_runnable_count() != 1u) {
         serial_write("ProsenjitOS: ERROR synthetic scheduler frame cleanup state invalid\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
@@ -1472,7 +1472,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     if (init_thread.interrupt_frame || worker_thread.interrupt_frame ||
         init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE ||
         worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE ||
-        !thread_is_queued(&worker_thread)) {
+        thread_runnable_count() != 1u) {
         serial_write("ProsenjitOS: ERROR synthetic scheduler frame cleanup failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
