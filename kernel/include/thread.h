@@ -92,6 +92,7 @@ int thread_build_initial_user_frame(struct pros_thread *thread,
                                     uint64_t initial_arg0);
 /* One-shot allocator failure hook used only by the kernel spawn regression. */
 void thread_test_fail_kernel_stack_allocation_once(void);
+void thread_test_fail_enqueue_once(void);
 /* Validate kernel-thread ownership, queue admission, and stack cleanup. */
 int thread_kernel_selftest(void);
 int thread_set_state(struct pros_thread *thread, uint32_t state);
