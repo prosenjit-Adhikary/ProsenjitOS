@@ -2879,6 +2879,27 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             }
         }
         serial_write("ProsenjitOS: native spawn process-register failure rollback regression passed\n");
+        {
+            static struct pros_process pmm_fail_process;
+            static struct pros_thread pmm_fail_thread;
+            /* Permit the child page-table root; fail the next PT_LOAD page. */
+            physical_memory_test_fail_allocation_after(1u);
+            if (process_spawn(&init_process, &pmm_fail_process,
+                              &pmm_fail_thread, 0xD010u, 0xD010u,
+                              PROS_SECURITY_LIMITED, boot_user_elf,
+                              boot_elf_offset + user_text_size,
+                              &spawn_admission, elf_argv, 2u,
+                              elf_envp, 1u) == 0 ||
+                process_lookup(0xD010u) != 0 ||
+                pmm_fail_process.object.refcount != 0u ||
+                pmm_fail_process.address_space.root != 0 ||
+                pmm_fail_process.state != PROS_PROCESS_DEAD ||
+                pmm_fail_thread.kernel_stack_base != 0) {
+                serial_write("ProsenjitOS: ERROR native spawn PMM allocation failure rollback regression failed\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+        }
+        serial_write("ProsenjitOS: native spawn PMM allocation failure rollback regression passed\n");
         serial_write("ProsenjitOS: native spawn deterministic allocation-failure rollback regressions passed\n");
         serial_write("ProsenjitOS: native spawn deterministic stage-failure rollback regression passed\n");
         serial_write("ProsenjitOS: native spawn hash-bound executable admission regression passed\n");
