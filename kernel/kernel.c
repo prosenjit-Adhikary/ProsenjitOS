@@ -95,6 +95,14 @@ struct boot_elf_phdr {
     uint64_t offset, vaddr, paddr, filesz, memsz, align;
 } __attribute__((packed));
 
+static uint8_t cpl3_spawn_elf[BOOT_ELF_IMAGE_CAP] __attribute__((aligned(16)));
+static uint64_t cpl3_spawn_elf_size;
+static struct pros_process *cpl3_spawn_parent;
+static struct pros_process cpl3_spawn_child;
+static struct pros_thread cpl3_spawn_child_thread;
+static struct pros_thread cpl3_spawn_reap_worker;
+static uint64_t cpl3_spawn_child_pid;
+
 static void scheduler_test_init_entry(void) {
     for (;;) {
         ++scheduler_test_init_progress;
@@ -345,10 +353,84 @@ void exception_dispatch(uint64_t *frame) {
     for (;;) __asm__ volatile ("cli; hlt");
 }
 
+static void cpl3_spawn_reap_worker_entry(void) {
+    int32_t exit_code = -1;
+    if (!cpl3_spawn_parent || !cpl3_spawn_child_pid ||
+        process_current() != 0) {
+        serial_write("ProsenjitOS: ERROR native spawn reap worker context invalid\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    int wait_rc;
+    do {
+        wait_rc = process_wait(cpl3_spawn_parent, cpl3_spawn_child_pid,
+                               &exit_code);
+        if (wait_rc == -2)
+            __asm__ volatile ("pause");
+    } while (wait_rc == -2);
+
+    if (wait_rc != 0 || exit_code != 37 ||
+        process_lookup(cpl3_spawn_child_pid) != 0 ||
+        cpl3_spawn_child.object.refcount != 0u ||
+        cpl3_spawn_child.address_space.root != 0 ||
+        cpl3_spawn_child_thread.state != PROS_THREAD_DEAD ||
+        cpl3_spawn_child_thread.process != 0 ||
+        cpl3_spawn_child_thread.kernel_stack_base != 0) {
+        serial_write("ProsenjitOS: ERROR scheduler-created CPL3 exit/wait/reap failed rc=");
+        serial_hex64((uint64_t)(int64_t)wait_rc);
+        serial_write(" exit=");
+        serial_hex64((uint64_t)(int64_t)exit_code);
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    serial_write("ProsenjitOS: scheduler-created native process entered CPL3 and validated argc/argv\n");
+    serial_write("ProsenjitOS: CPL3 process-exit syscall returned status 37\n");
+    serial_write("ProsenjitOS: Phase 1 native process exit/wait/reap lifecycle passed\n");
+    vga_write("ProsenjitOS: Phase 1 native CPL3 lifecycle passed", 0x0F);
+    for (;;) __asm__ volatile ("cli; hlt");
+}
+
 void user_mode_test_complete(void) {
     serial_write("ProsenjitOS: CPL3 user-mode and IPC syscall test passed\n");
     vga_write("ProsenjitOS: CPL3 user mode online", 0x0F);
-    for (;;) __asm__ volatile ("cli; hlt");
+
+    static const char *const spawn_argv[] = {
+        "/phase1-spawn", "scheduler-lifecycle"
+    };
+    static const char *const spawn_envp[] = { "PROS_PHASE1=1" };
+
+    if (!cpl3_spawn_parent || !cpl3_spawn_elf_size ||
+        process_current() != cpl3_spawn_parent ||
+        process_spawn(cpl3_spawn_parent, &cpl3_spawn_child,
+                      &cpl3_spawn_child_thread,
+                      cpl3_spawn_child_pid, cpl3_spawn_child_pid,
+                      PROS_SECURITY_LIMITED, cpl3_spawn_elf,
+                      cpl3_spawn_elf_size, spawn_argv, 2u,
+                      spawn_envp, 1u) != 0 ||
+        process_lookup(cpl3_spawn_child_pid) != &cpl3_spawn_child ||
+        cpl3_spawn_child.state != PROS_PROCESS_READY ||
+        cpl3_spawn_child_thread.state != PROS_THREAD_READY ||
+        cpl3_spawn_child_thread.interrupt_frame_kind !=
+            PROS_INTERRUPT_FRAME_USER ||
+        cpl3_spawn_child_thread.interrupt_frame !=
+            &cpl3_spawn_child_thread.user_interrupt_frame_storage) {
+        serial_write("ProsenjitOS: ERROR native CPL3 scheduler spawn setup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    if (thread_init_kernel(&cpl3_spawn_reap_worker,
+                          cpl3_spawn_child_pid + 1u,
+                          (uint64_t)(uintptr_t)cpl3_spawn_reap_worker_entry) != 0 ||
+        thread_enqueue(&cpl3_spawn_reap_worker) != 0) {
+        serial_write("ProsenjitOS: ERROR native CPL3 reap worker setup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    serial_write("ProsenjitOS: native CPL3 child and kernel reap worker queued; CPL3 timer preemption remains disabled\n");
+    /* Timer IRQs may preempt this CPL0 bootstrap wait and select the child.
+     * The ISR explicitly refuses to schedule from a CPL3 timer frame. */
+    for (;;) __asm__ volatile ("sti; hlt");
 }
 
 
