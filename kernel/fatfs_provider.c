@@ -28,6 +28,8 @@ struct fatfs_volume {
     uint8_t pdrv;
     uint8_t allocated;
     uint8_t read_only;
+    uint32_t snapshot_readers;
+    uint32_t write_open_count;
     char drive[3];
 };
 
@@ -43,6 +45,8 @@ struct fatfs_open_file {
     struct fatfs_volume *volume;
     struct fatfs_open_file *next;
     uint8_t orphaned;
+    uint8_t writable;
+    uint8_t snapshot_locked;
 };
 
 static struct fatfs_volume fatfs_volumes[FATFS_VOLUME_MAX];
@@ -754,6 +758,8 @@ static int fatfs_file_open(struct pros_vfs_file *file)
     opened->node = node;
     opened->volume = node->volume;
     opened->orphaned = 0u;
+    opened->writable = 0u;
+    opened->snapshot_locked = 0u;
     rc = fatfs_enter();
     if (rc != PROS_VFS_OK) {
         kfree(opened);
@@ -762,12 +768,18 @@ static int fatfs_file_open(struct pros_vfs_file *file)
     rc = fatfs_api_path(node->volume, node->path, fatfs_path_scratch,
                         sizeof(fatfs_path_scratch));
     if (rc == PROS_VFS_OK && (file->flags & PROS_VFS_O_WRITE) != 0u) {
-        fatfs_mount_test_error_site = 4u;
-        fr = f_stat(fatfs_path_scratch, &info);
-        if (fr != FR_OK)
-            rc = fatfs_result_to_vfs(fr);
-        else if ((info.fattrib & AM_RDO) != 0u)
-            rc = PROS_VFS_EPERM;
+        if (node->volume->snapshot_readers != 0u)
+            rc = PROS_VFS_EBUSY;
+        else if (node->volume->write_open_count == UINT32_MAX)
+            rc = PROS_VFS_EOVERFLOW;
+        else {
+            fatfs_mount_test_error_site = 4u;
+            fr = f_stat(fatfs_path_scratch, &info);
+            if (fr != FR_OK)
+                rc = fatfs_result_to_vfs(fr);
+            else if ((info.fattrib & AM_RDO) != 0u)
+                rc = PROS_VFS_EPERM;
+        }
     }
     if (rc == PROS_VFS_OK) {
         fatfs_mount_test_error_site = 5u;
@@ -778,6 +790,10 @@ static int fatfs_file_open(struct pros_vfs_file *file)
             /* Publish the live FIL under the same gate used by sync/close. */
             opened->next = node->volume->open_files;
             node->volume->open_files = opened;
+            if ((file->flags & PROS_VFS_O_WRITE) != 0u) {
+                opened->writable = 1u;
+                ++node->volume->write_open_count;
+            }
         }
     }
     fatfs_leave();
@@ -923,26 +939,116 @@ static int fatfs_file_close(struct pros_vfs_file *file)
     if (rc != PROS_VFS_OK)
         return rc;
     fatfs_mount_test_last_close_stage = 2u;
+    struct fatfs_open_file **cursor = &opened->volume->open_files;
+    while (*cursor && *cursor != opened)
+        cursor = &(*cursor)->next;
+    if (!*cursor ||
+        (opened->writable && opened->volume->write_open_count == 0u) ||
+        (opened->snapshot_locked &&
+         opened->volume->snapshot_readers == 0u)) {
+        fatfs_leave();
+        return PROS_VFS_EIO;
+    }
     fr = f_close(&opened->file);
     fatfs_mount_test_last_close_result = (uint8_t)fr;
     if (fr == FR_OK) {
-        struct fatfs_open_file **cursor =
-            &opened->volume->open_files;
-        while (*cursor && *cursor != opened)
-            cursor = &(*cursor)->next;
-        if (*cursor == opened)
-            *cursor = opened->next;
-        /*
-         * A successful f_close invalidates the FIL even if our bookkeeping
-         * invariant is damaged. Do not retain an invalid FIL or leave a VFS
-         * handle that can never be closed again.
-         */
+        *cursor = opened->next;
+        if (opened->writable)
+            --opened->volume->write_open_count;
+        if (opened->snapshot_locked)
+            --opened->volume->snapshot_readers;
     }
     fatfs_leave();
     if (fr != FR_OK)
         return fatfs_result_to_vfs(fr);
     kfree(opened);
     file->private_data = 0;
+    return PROS_VFS_OK;
+}
+
+static int fatfs_file_snapshot_lock(struct pros_vfs_file *file,
+                                    uint8_t acquire)
+{
+    struct fatfs_open_file *opened;
+    struct fatfs_volume *volume;
+    int rc;
+
+    if (!file || !file->private_data || acquire > 1u)
+        return PROS_VFS_EINVAL;
+    opened = (struct fatfs_open_file *)file->private_data;
+    volume = opened->volume;
+    if (!volume)
+        return PROS_VFS_ESTALE;
+    rc = fatfs_enter();
+    if (rc != PROS_VFS_OK)
+        return rc;
+
+    if (acquire) {
+        if (opened->snapshot_locked)
+            rc = PROS_VFS_EBUSY;
+        else if (opened->writable ||
+                 (file->flags & PROS_VFS_O_WRITE) != 0u ||
+                 (file->flags & PROS_VFS_O_READ) == 0u)
+            rc = PROS_VFS_EPERM;
+        else if (volume->write_open_count != 0u)
+            rc = PROS_VFS_EBUSY;
+        else if (volume->snapshot_readers == UINT32_MAX)
+            rc = PROS_VFS_EOVERFLOW;
+        else {
+            ++volume->snapshot_readers;
+            opened->snapshot_locked = 1u;
+            rc = PROS_VFS_OK;
+        }
+    } else if (!opened->snapshot_locked) {
+        rc = PROS_VFS_EINVAL;
+    } else if (volume->snapshot_readers == 0u) {
+        rc = PROS_VFS_EIO;
+    } else {
+        --volume->snapshot_readers;
+        opened->snapshot_locked = 0u;
+        rc = PROS_VFS_OK;
+    }
+    fatfs_leave();
+    return rc;
+}
+
+static int fatfs_file_get_size(struct pros_vfs_file *file,
+                               uint64_t *size_out)
+{
+    struct fatfs_open_file *opened;
+    int rc;
+    if (size_out)
+        *size_out = 0u;
+    if (!file || !file->private_data || !size_out ||
+        !file->snapshot_locked)
+        return PROS_VFS_EINVAL;
+    opened = (struct fatfs_open_file *)file->private_data;
+    if (!opened->volume || !opened->snapshot_locked)
+        return PROS_VFS_ESTALE;
+    rc = fatfs_enter();
+    if (rc != PROS_VFS_OK)
+        return rc;
+    if (opened->volume->snapshot_readers == 0u) {
+        rc = PROS_VFS_EIO;
+    } else {
+        *size_out = (uint64_t)f_size(&opened->file);
+        rc = PROS_VFS_OK;
+    }
+    fatfs_leave();
+    return rc;
+}
+
+/* FatFs has no authenticated local executable trust source in Phase 1. */
+static int fatfs_file_get_security_metadata(
+    struct pros_vfs_file *file,
+    struct pros_file_security_metadata *metadata_out)
+{
+    if (!file || !file->snapshot_locked || !file->private_data ||
+        !metadata_out)
+        return PROS_VFS_EPERM;
+    *metadata_out = (struct pros_file_security_metadata){
+        .reputation = PROS_FILE_REPUTATION_UNAVAILABLE
+    };
     return PROS_VFS_OK;
 }
 
@@ -969,6 +1075,8 @@ static struct fatfs_volume *fatfs_volume_allocate(void)
             fatfs_volumes[i].device = 0;
             fatfs_volumes[i].open_files = 0;
             fatfs_volumes[i].read_only = 0u;
+            fatfs_volumes[i].snapshot_readers = 0u;
+            fatfs_volumes[i].write_open_count = 0u;
             return &fatfs_volumes[i];
         }
     }
@@ -983,6 +1091,8 @@ static void fatfs_volume_release(struct fatfs_volume *volume)
     volume->device = 0;
     volume->open_files = 0;
     volume->read_only = 0u;
+    volume->snapshot_readers = 0u;
+    volume->write_open_count = 0u;
     __atomic_store_n(&volume->allocated, 0u, __ATOMIC_RELEASE);
 }
 
