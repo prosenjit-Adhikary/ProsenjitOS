@@ -4350,9 +4350,16 @@ static int fatfs_mount_selftest(struct pros_vfs_provider *provider)
     {
         int trust_rc = vfs_provider_unknown_trust_selftest(&mount, 0u);
         if (trust_rc != PROS_VFS_OK) {
-            failure_stage = trust_rc <= -1001 && trust_rc >= -1017
-                          ? 5000u + (uint32_t)(-trust_rc - 1000)
-                          : 5099u;
+            if (trust_rc <= -1001 && trust_rc >= -1017)
+                failure_stage = 5000u + (uint32_t)(-trust_rc - 1000);
+            else if (trust_rc == -2001)
+                failure_stage = 5201u;
+            else if (trust_rc == -2002)
+                failure_stage = 5202u;
+            else if (trust_rc == -2017)
+                failure_stage = 5217u;
+            else
+                failure_stage = 5099u;
             goto cleanup;
         }
     }
