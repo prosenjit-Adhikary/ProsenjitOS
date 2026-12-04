@@ -44,6 +44,7 @@ struct pros_vfs_file;
 struct pros_vfs_vnode;
 struct pros_vfs_dir;
 struct pros_vfs_provider;
+struct pros_process;
 
 enum pros_vfs_node_type {
     PROS_VFS_NODE_UNKNOWN = 0,
