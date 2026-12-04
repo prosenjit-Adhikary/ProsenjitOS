@@ -2644,8 +2644,14 @@ static int pfs_file_get_security_metadata(
     struct pros_vfs_file *file,
     struct pros_file_security_metadata *metadata_out)
 {
-    if (!file || !file->snapshot_locked || !metadata_out)
+    struct pfs_vnode_data *data;
+    if (!file || !file->snapshot_locked || !file->vnode ||
+        !file->vnode->private_data || !metadata_out)
         return PROS_VFS_EPERM;
+    data = (struct pfs_vnode_data *)file->vnode->private_data;
+    if (!data->fs ||
+        __atomic_load_n(&data->fs->snapshot_readers, __ATOMIC_ACQUIRE) == 0u)
+        return PROS_VFS_ESTALE;
     *metadata_out = (struct pros_file_security_metadata){
         .reputation = PROS_FILE_REPUTATION_UNAVAILABLE
     };
