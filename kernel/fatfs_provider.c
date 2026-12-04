@@ -1046,6 +1046,10 @@ static int fatfs_file_get_security_metadata(
     if (!file || !file->snapshot_locked || !file->private_data ||
         !metadata_out)
         return PROS_VFS_EPERM;
+    struct fatfs_open_file *opened =
+        (struct fatfs_open_file *)file->private_data;
+    if (!opened->snapshot_locked || !opened->volume)
+        return PROS_VFS_ESTALE;
     *metadata_out = (struct pros_file_security_metadata){
         .reputation = PROS_FILE_REPUTATION_UNAVAILABLE
     };
@@ -1057,7 +1061,10 @@ static const struct pros_vfs_file_ops fatfs_file_ops = {
     .open = fatfs_file_open,
     .read64 = fatfs_file_read64,
     .write64 = fatfs_file_write64,
-    .truncate = fatfs_file_truncate
+    .truncate = fatfs_file_truncate,
+    .snapshot_lock = fatfs_file_snapshot_lock,
+    .get_size = fatfs_file_get_size,
+    .get_security_metadata = fatfs_file_get_security_metadata
 };
 
 static struct fatfs_volume *fatfs_volume_allocate(void)
@@ -1255,7 +1262,8 @@ static int fatfs_unmount_callback(struct pros_vfs_provider *provider,
     if (rc != PROS_VFS_OK)
         return rc;
     if (volume->mount != mount || !volume->allocated ||
-        volume->open_files != 0) {
+        volume->open_files != 0 || volume->snapshot_readers != 0u ||
+        volume->write_open_count != 0u) {
         fatfs_leave();
         return PROS_VFS_EBUSY;
     }
