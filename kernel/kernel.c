@@ -193,6 +193,7 @@ extern uint64_t cpu_get_kernel_stack(void);
 extern char stack_top[];
 extern void thread_start_trampoline(void);
 extern void user_test_entry(void);
+extern void user_spawn_lifecycle_test_entry(void);
 
 struct gdtr_snapshot {
     uint16_t limit;
@@ -930,6 +931,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     process_set_current(&init_process);
+    cpl3_spawn_parent = &init_process;
     if (process_current() != &init_process) {
         serial_write("ProsenjitOS: ERROR parent address-space restore failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -2323,6 +2325,24 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
 
     for (uint64_t i = 0; i < user_text_size; ++i)
         boot_user_elf[boot_elf_offset + i] = ((const uint8_t *)(uintptr_t)user_text_start)[i];
+
+    /* Build a second ELF view whose entry is the finite process-exit test. */
+    uint64_t spawn_entry_address =
+        (uint64_t)(uintptr_t)user_spawn_lifecycle_test_entry;
+    if (spawn_entry_address < user_text_start ||
+        spawn_entry_address - user_text_start >= user_text_size ||
+        boot_elf_offset + user_text_size > sizeof(cpl3_spawn_elf)) {
+        serial_write("ProsenjitOS: ERROR native spawn ELF entry/layout invalid\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    cpl3_spawn_elf_size = boot_elf_offset + user_text_size;
+    for (uint64_t i = 0; i < cpl3_spawn_elf_size; ++i)
+        cpl3_spawn_elf[i] = boot_user_elf[i];
+    struct boot_elf_header *spawn_header =
+        (struct boot_elf_header *)(uintptr_t)cpl3_spawn_elf;
+    spawn_header->entry = PROSENJIT_USER_CODE_VA +
+                          (spawn_entry_address - user_text_start);
+    cpl3_spawn_child_pid = 0xD0C3u;
 
     struct pros_elf_load_result elf_result;
     const char *elf_argv[] = { "/init", "elf-runtime" };
