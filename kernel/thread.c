@@ -1036,14 +1036,13 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         return next->interrupt_frame;
     }
 
-    /* First interrupt-driven run: synthesize a CPL0 iret frame. */
+    /* First interrupt-driven run: synthesize a complete long-mode IRET frame. */
     /*
-     * A first-run kernel frame has only the 15-GPR prefix plus the
-     * three-qword CPL0 IRET tail. Do not reserve the CPL3-only RSP/SS words:
-     * IRETQ will not consume them for a ring-0 return.
+     * Long mode always restores SS:RSP with IRETQ, including a CPL0 return.
+     * Keep all five IRET words in every frame; a three-word kernel tail makes
+     * IRETQ read the guard page above this stack while loading RSP/SS.
      */
-    const size_t kernel_frame_size =
-        __builtin_offsetof(struct pros_interrupt_frame, user_rsp);
+    const size_t kernel_frame_size = sizeof(struct pros_interrupt_frame);
     /*
      * The cooperative context.rsp points at its saved callee-register frame,
      * not at an empty runtime stack. An interrupt-driven first run must place
@@ -1064,6 +1063,8 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     frame->rip = (uint64_t)(uintptr_t)thread_start_trampoline;
     frame->cs = 0x08;
     frame->rflags = 0x202;
+    frame->user_rsp = kernel_stack_top;
+    frame->user_ss = 0; /* Long-mode kernel SS is the permitted null selector. */
     next->interrupt_frame = frame;
     next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
     if (frame_kind == PROS_INTERRUPT_FRAME_USER)
