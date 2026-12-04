@@ -10,13 +10,14 @@ The authoritative phase order remains in `COMPATIBILITY-FIRST-IMPLEMENTATION-MOD
 
 ### Object identity and ownership
 
-- `struct pros_object` contains a 16-bit type, a reserved field that must remain zero, and a 32-bit reference count.
+- `struct pros_object` contains a 16-bit type, a reserved field that must remain zero, a 32-bit reference count, and an optional finalizer callback plus opaque owner context.
 - `object_init()` establishes the initial owner reference (count 1) only for a defined native object type (PROCESS, THREAD, MEMORY, FILE, DEVICE, SOCKET, or IPC); NONE and unknown/reserved type values are rejected without modifying the object.
 - `object_retain()` rejects a dead object, invalid reserved state, and reference-count overflow.
-- `object_release()` rejects invalid/double release and changes the type to `PROS_OBJECT_NONE` when the count reaches zero.
-- The object layer does **not** allocate or free the containing storage and has no type-specific destructor callback. The subsystem that owns the backing object must keep its storage valid while references exist and must arrange final storage reclamation. A reference count alone is not a complete object manager.
+- `object_release()` rejects invalid/double release and changes the type to `PROS_OBJECT_NONE` when the count reaches zero. It detaches the optional finalizer/context under local interrupt exclusion, restores the saved interrupt state, and invokes the finalizer synchronously exactly once.
+- `object_init()` creates an object without a finalizer. `object_init_with_finalizer()` opts into owner-provided final reclamation; the callback receives the now-dead object and opaque context and may reclaim the containing allocation. The object layer still does not allocate storage or provide type-specific destructors automatically: each owning subsystem must explicitly supply and test the correct callback.
+- Finalizers must be bounded, nonblocking, and must not re-enter object/handle APIs. A finalizer reached through a nested handle-table operation can run while the outer UP interrupt-exclusion region is still active; it must therefore be safe with local interrupts disabled. The callback may free the containing allocation, and no object field is accessed after callback invocation.
 - Reference-count and handle-table APIs use local interrupt exclusion so a UP timer interrupt cannot switch to another thread in the middle of a retain/release, lookup, close, duplicate, transfer, or close-all transaction. This is a uniprocessor serialization mechanism only; it is not an SMP lock and no cross-CPU race-freedom is claimed.
-- `object_init()` and `handle_table_init()` are initialization-only operations: callers must initialize unpublished storage and must not reinitialize a live object/table.
+- `object_init()`, `object_init_with_finalizer()`, and `handle_table_init()` are initialization-only operations: callers must initialize unpublished storage and must not reinitialize a live object/table.
 
 ### Native handle encoding
 
@@ -50,7 +51,8 @@ The source includes typed objects, per-process handle tables, reference accounti
 - close-all all-or-nothing preflight;
 - generation exhaustion/slot retirement;
 - table exhaustion and complete reference restoration, including copy/move transfer failure preserving the source handle;
-- dead-object retain/double-release rejection, invalid object-type initialization rejection, and explicit release of the self-test owner's final reference.
+- dead-object retain/double-release rejection, invalid object-type initialization rejection, and explicit release of the self-test owner's final reference;
+- opt-in finalizer execution only after the last owner/handle reference, with exactly-once invocation and dead-state visibility.
 
 The process-manager self-test additionally verifies canonical process handle-type lookup, double-close rejection, rights attenuation, copy-transfer, move-transfer, and balanced reference counts. Process-level handle operations hold local IRQ exclusion across policy checks and the native table operation, so a UP timer switch cannot split the wrapper's authority check from its mutation.
 
@@ -60,7 +62,7 @@ The test does not establish SMP race freedom, dynamic object allocation/destruct
 
 ### Remaining Phase 2 work
 
-1. Define typed-object owner/finalizer contracts and stable backing-storage lifetime for each object type; ensure final reference release cannot leave a dangling pointer or leak storage.
+1. Integrate and test the opt-in finalizer with each dynamically owned typed object (PROCESS, THREAD, ADDRESS_SPACE, FILE, DEVICE, SOCKET, IPC), including subsystem-specific teardown ordering and stable backing-storage lifetime. Static/embedded objects must continue to use no-op/no-finalizer ownership unless their storage owner explicitly defines another policy.
 2. Define and test object/handle-table synchronization before any SMP or concurrent handle mutation is enabled.
 3. Define revocation semantics for capabilities already duplicated or transferred, including object death and authority reduction.
 4. Implement a separate per-process Windows HANDLE namespace with documented value layout, type/access mapping, inheritance, duplication, waitability, close and invalid-handle behavior.
@@ -73,5 +75,5 @@ The test does not establish SMP race freedom, dynamic object allocation/destruct
 - Never expose a native object pointer or native capability token to guest applications.
 - Never make Windows HANDLE and Linux FD values interchangeable.
 - Do not claim revocation if already-issued duplicates/transfers can continue using the old authority.
-- Do not claim object destruction merely because `refcount` reaches zero; the current object layer marks the type dead but does not own storage reclamation.
+- Do not claim every object type is automatically reclaimed: only objects initialized with a correct owner-provided finalizer reclaim storage on their final reference; all other objects are merely marked dead.
 - Do not claim SMP safety from the current uniprocessor tests.
