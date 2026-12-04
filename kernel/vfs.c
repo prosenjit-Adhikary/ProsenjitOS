@@ -706,6 +706,14 @@ static int vfs_operation_authorize(
     return vfs_vnode_authorize(vnode, open_auth, requested);
 }
 
+static uint8_t vfs_file_read_access_required(
+    const struct pros_vfs_file *file)
+{
+    return (uint8_t)(PROS_VFS_ACCESS_READ |
+                     ((file && file->execute_required)
+                          ? PROS_VFS_ACCESS_EXECUTE : 0u));
+}
+
 static int vfs_file_read_impl(struct pros_vfs_file *file, void *buffer,
                   uint32_t length, uint32_t *bytes_read)
 {
@@ -736,10 +744,8 @@ static int vfs_file_read_impl(struct pros_vfs_file *file, void *buffer,
         return rc;
     }
 
-    rc = vfs_operation_authorize(
-        file->vnode, &file->auth,
-        (uint8_t)(PROS_VFS_ACCESS_READ |
-                  (file->execute_required ? PROS_VFS_ACCESS_EXECUTE : 0u)));
+    rc = vfs_operation_authorize(file->vnode, &file->auth,
+                                 vfs_file_read_access_required(file));
     if (rc != PROS_VFS_OK) {
         vfs_health_error(rc);
         return rc;
@@ -1990,6 +1996,12 @@ static int vfs_file_flags_validate(uint32_t flags)
 
 static int vfs_executable_open_flags_selftest(void)
 {
+    struct pros_vfs_file executable = { .execute_required = 1u };
+    struct pros_vfs_file ordinary = { .execute_required = 0u };
+    if (vfs_file_read_access_required(&executable) !=
+            (PROS_VFS_ACCESS_READ | PROS_VFS_ACCESS_EXECUTE) ||
+        vfs_file_read_access_required(&ordinary) != PROS_VFS_ACCESS_READ)
+        return -2;
     if (vfs_file_flags_validate(PROS_VFS_O_READ | PROS_VFS_O_EXEC) !=
             PROS_VFS_OK ||
         vfs_file_flags_validate(PROS_VFS_O_EXEC) != PROS_VFS_EINVAL ||
