@@ -4380,9 +4380,10 @@ static int fatfs_mount_selftest(struct pros_vfs_provider *provider)
     file_open = 0u;
 
     /* A stable read snapshot blocks every writable open on the volume. */
-    rc = vfs_kernel_file_open(&mount, "/FATTEST.TXT", PROS_VFS_O_READ,
+    rc = vfs_kernel_file_open(&mount, "/FATTEST.TXT",
+                              PROS_VFS_O_READ | PROS_VFS_O_EXEC,
                               &snapshot_file);
-    if (rc != PROS_VFS_OK) {
+    if (rc != PROS_VFS_OK || !snapshot_file.execute_required) {
         failure_stage = __LINE__;
         goto cleanup;
     }
