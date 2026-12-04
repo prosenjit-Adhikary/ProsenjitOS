@@ -4354,9 +4354,10 @@ int vfs_provider_unknown_trust_selftest(
     (void)vfs_kernel_unlink(mount, path);
     rc = vfs_kernel_file_open(mount, path,
                               PROS_VFS_O_WRITE | PROS_VFS_O_CREATE, &file);
-    if (rc != PROS_VFS_OK)
+    if (rc != PROS_VFS_OK) {
         failure_stage = 1u;
         goto cleanup;
+    }
     rc = vfs_file_write(&file, vfs_spawn_test_elf_image,
                         (uint32_t)VFS_SPAWN_TEST_ELF_SIZE, &written);
     if (rc != PROS_VFS_OK ||
@@ -4366,9 +4367,10 @@ int vfs_provider_unknown_trust_selftest(
         goto cleanup;
     }
     rc = vfs_file_close(&file);
-    if (rc != PROS_VFS_OK)
+    if (rc != PROS_VFS_OK) {
         failure_stage = 3u;
         goto cleanup;
+    }
 
     if (execute_permission_expected) {
         rc = vfs_kernel_chmod(mount, path, 0755u);
@@ -4386,9 +4388,10 @@ int vfs_provider_unknown_trust_selftest(
 
     /* Confirm the provider reports UNKNOWN while the read snapshot is held. */
     rc = vfs_file_open(mount, path, PROS_VFS_O_READ, &file);
-    if (rc != PROS_VFS_OK)
+    if (rc != PROS_VFS_OK) {
         failure_stage = 6u;
         goto cleanup;
+    }
     execute_rc = vfs_vnode_authorize(file.vnode, &file.auth,
                                     PROS_VFS_ACCESS_EXECUTE);
     if ((execute_permission_expected && execute_rc != PROS_VFS_OK) ||
@@ -4398,9 +4401,10 @@ int vfs_provider_unknown_trust_selftest(
         goto cleanup;
     }
     rc = vfs_file_snapshot_lock(&file, 1u);
-    if (rc != PROS_VFS_OK)
+    if (rc != PROS_VFS_OK) {
         failure_stage = 8u;
         goto cleanup;
+    }
     rc = vfs_file_get_security_metadata(&file, &metadata);
     if (rc != PROS_VFS_OK ||
         metadata.local_trusted != 0u || metadata.local_denied != 0u ||
@@ -4412,9 +4416,10 @@ int vfs_provider_unknown_trust_selftest(
         goto cleanup;
     }
     rc = vfs_file_close(&file);
-    if (rc != PROS_VFS_OK)
+    if (rc != PROS_VFS_OK) {
         failure_stage = 10u;
         goto cleanup;
+    }
 
     /*
      * The execute-capable ProsenjitFS case must reach admission and be
@@ -4440,17 +4445,20 @@ int vfs_provider_unknown_trust_selftest(
 
     /* A second snapshot proves the failed spawn closed its provider handle. */
     rc = vfs_file_open(mount, path, PROS_VFS_O_READ, &file);
-    if (rc != PROS_VFS_OK)
+    if (rc != PROS_VFS_OK) {
         failure_stage = 13u;
         goto cleanup;
+    }
     rc = vfs_file_snapshot_lock(&file, 1u);
-    if (rc != PROS_VFS_OK)
+    if (rc != PROS_VFS_OK) {
         failure_stage = 14u;
         goto cleanup;
+    }
     rc = vfs_file_close(&file);
-    if (rc != PROS_VFS_OK)
+    if (rc != PROS_VFS_OK) {
         failure_stage = 15u;
         goto cleanup;
+    }
 
     if (root_changed) {
         if (process_set_root_mount(parent, old_mount) != 0) {
