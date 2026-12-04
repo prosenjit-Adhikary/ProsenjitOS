@@ -1,5 +1,6 @@
 #include <stddef.h>
 #include "thread.h"
+#include "syscall.h"
 #include "ipc.h"
 #include "heap.h"
 #include "memory.h"
@@ -977,8 +978,11 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     current_thread = next;
     current_thread->state = PROS_THREAD_RUNNING;
 
-    if (next->interrupt_frame)
+    if (next->interrupt_frame) {
+        if (frame_kind == PROS_INTERRUPT_FRAME_USER)
+            syscall_debug_selected_frame(next->interrupt_frame);
         return next->interrupt_frame;
+    }
 
     /* First interrupt-driven run: synthesize a CPL0 iret frame. */
     /*
@@ -1010,6 +1014,8 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     frame->rflags = 0x202;
     next->interrupt_frame = frame;
     next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
+    if (frame_kind == PROS_INTERRUPT_FRAME_USER)
+        syscall_debug_selected_frame(frame);
     return frame;
 }
 
