@@ -1438,7 +1438,11 @@ static int process_selftest_run(void)
     struct pros_vfs_mount test_mount = {0};
     struct pros_vfs_mount replacement_mount = {0};
     struct pros_object handle_test_object;
+    struct pros_object transfer_test_object;
     uint64_t handle_test_value = PROSENJIT_HANDLE_INVALID;
+    uint64_t handle_test_duplicate = PROSENJIT_HANDLE_INVALID;
+    uint64_t handle_test_copy = PROSENJIT_HANDLE_INVALID;
+    uint64_t handle_test_move = PROSENJIT_HANDLE_INVALID;
     uint16_t handle_test_type = PROS_OBJECT_NONE;
     int32_t exit_code = 0;
 
@@ -1521,6 +1525,49 @@ static int process_selftest_run(void)
         parent.fs_gid != 1001u || !child.fs_identity_valid ||
         child.fs_uid != 1002u || child.fs_gid != 1002u)
         return -31;
+    /* Process wrappers preserve the native attenuation/transfer contract. */
+    object_init(&transfer_test_object, PROS_OBJECT_IPC);
+    if (process_grant_handle(
+            &parent, &transfer_test_object,
+            PROSENJIT_CAP_READ | PROSENJIT_CAP_DUPLICATE |
+                PROSENJIT_CAP_TRANSFER,
+            &handle_test_value) != 0)
+        return -33;
+    handle_test_duplicate = process_duplicate_handle(
+        &parent, handle_test_value, PROSENJIT_CAP_READ);
+    if (handle_test_duplicate == PROSENJIT_HANDLE_INVALID ||
+        process_check_handle(&parent, handle_test_duplicate,
+                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) != 0 ||
+        process_check_handle(&parent, handle_test_duplicate,
+                             PROSENJIT_CAP_DUPLICATE, PROS_OBJECT_IPC) == 0 ||
+        process_duplicate_handle(&parent, handle_test_value,
+                                 PROSENJIT_CAP_WRITE) !=
+            PROSENJIT_HANDLE_INVALID)
+        return -34;
+    handle_test_copy = process_transfer_handle_copy(
+        &parent, &child, handle_test_value, PROSENJIT_CAP_READ);
+    if (handle_test_copy == PROSENJIT_HANDLE_INVALID ||
+        process_check_handle(&parent, handle_test_value,
+                             PROSENJIT_CAP_TRANSFER, PROS_OBJECT_IPC) != 0 ||
+        process_check_handle(&child, handle_test_copy,
+                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) != 0 ||
+        process_transfer_handle_copy(&parent, &child, handle_test_value,
+                                     PROSENJIT_CAP_ADMIN) !=
+            PROSENJIT_HANDLE_INVALID)
+        return -35;
+    handle_test_move = process_transfer_handle_move(
+        &parent, &child, handle_test_value, PROSENJIT_CAP_READ);
+    if (handle_test_move == PROSENJIT_HANDLE_INVALID ||
+        process_check_handle(&parent, handle_test_value, 0u,
+                             PROS_OBJECT_NONE) == 0 ||
+        process_check_handle(&child, handle_test_move,
+                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) != 0 ||
+        process_close_handle(&parent, handle_test_duplicate) != 0 ||
+        process_close_handle(&child, handle_test_copy) != 0 ||
+        process_close_handle(&child, handle_test_move) != 0 ||
+        transfer_test_object.refcount != 1u)
+        return -36;
+
     if (child.parent != &parent || child.parent_pid != parent.pid)
         return -5;
     if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) == 0)
