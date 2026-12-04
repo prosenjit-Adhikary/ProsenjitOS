@@ -173,9 +173,25 @@ static int process_spawn_test_should_fail(
 }
 
 int process_manager_init(void) {
+    for (uint32_t i = 0u; i < PROS_PROCESS_EXEC_STAGE_SLOT_COUNT; ++i)
+        if (process_exec_stage_slots[i].state != PROCESS_EXEC_STAGE_FREE)
+            return -1;
+    for (uint32_t i = 0u; i < PROS_PROCESS_OWNED_SLOT_COUNT; ++i)
+        if (process_owned_slot_used[i])
+            return -1;
+
     process_list = 0;
     current_process = 0;
-    next_pid = 1;
+    next_pid = 1u;
+    process_next_owned_tid = 0x8000000000000000ULL;
+    process_exec_next_cleanup_token = 1u;
+    for (uint32_t i = 0u; i < PROS_PROCESS_EXEC_STAGE_SLOT_COUNT; ++i) {
+        process_exec_stage_slots[i].file = (struct pros_vfs_file){0};
+        process_exec_stage_slots[i].mount = 0;
+        process_exec_stage_slots[i].image = 0;
+        process_exec_stage_slots[i].token = 0u;
+        process_exec_stage_slots[i].state = PROCESS_EXEC_STAGE_FREE;
+    }
     return 0;
 }
 
@@ -279,6 +295,8 @@ int process_unregister(struct pros_process *process) {
 
     /* Type/refcount were preflighted, so this final release cannot fail. */
     int rc = object_release(&process->object);
+    if (rc == 0)
+        process_owned_slot_release(process);
     process_irq_restore(irq_flags);
     return rc == 0 ? 0 : -1;
 }
@@ -670,6 +688,7 @@ int process_spawn_abort(struct pros_process *child,
         process_irq_restore(irq_flags);
         return -5;
     }
+    process_owned_slot_release(child);
     process_irq_restore(irq_flags);
     return 0;
 }
