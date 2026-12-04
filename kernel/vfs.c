@@ -4322,6 +4322,7 @@ int vfs_provider_unknown_trust_selftest(
     uint32_t thread_slots_before;
     uint32_t stage_slots_before;
     uint64_t mount_refs_before;
+    uint64_t saved_capability_policy;
     uint64_t pid = 0u;
     uint64_t cleanup_token = 0u;
     uint32_t written = 0u;
@@ -4331,9 +4332,19 @@ int vfs_provider_unknown_trust_selftest(
 
     if (!mount || !mount->active || execute_permission_expected > 1u ||
         !parent || !parent->fs_identity_valid ||
-        (parent->capability_policy & PROSENJIT_CAP_EXECUTE) == 0u ||
         process_current() != parent)
         return PROS_VFS_EPERM;
+
+    /*
+     * This is a kernel-owned boot regression, not a user request. Give the
+     * existing test actor the execute capability needed to reach the
+     * filesystem trust gate, then restore its exact policy on every exit.
+     * Without this scoped test capability the limited init process is denied
+     * before the provider's UNKNOWN metadata can be exercised.
+     */
+    saved_capability_policy = parent->capability_policy;
+    parent->capability_policy |= PROSENJIT_CAP_EXECUTE;
+
     if (vfs_spawn_test_build_elf() != PROS_VFS_OK ||
         VFS_SPAWN_TEST_ELF_SIZE == 0u ||
         VFS_SPAWN_TEST_ELF_SIZE > UINT32_MAX)
@@ -4445,13 +4456,17 @@ int vfs_provider_unknown_trust_selftest(
         goto cleanup;
     }
 
-    if (process_owned_slots_in_use() != process_slots_before ||
-        thread_test_stack_slots_in_use() != thread_slots_before ||
-        process_exec_stage_slots_in_use() != stage_slots_before ||
-        __atomic_load_n(&mount->lifetime_refs, __ATOMIC_ACQUIRE) !=
-            mount_refs_before)
-        return PROS_VFS_EBUSY;
-    return PROS_VFS_OK;
+    {
+        int result = PROS_VFS_OK;
+        if (process_owned_slots_in_use() != process_slots_before ||
+            thread_test_stack_slots_in_use() != thread_slots_before ||
+            process_exec_stage_slots_in_use() != stage_slots_before ||
+            __atomic_load_n(&mount->lifetime_refs, __ATOMIC_ACQUIRE) !=
+                mount_refs_before)
+            result = PROS_VFS_EBUSY;
+        parent->capability_policy = saved_capability_policy;
+        return result;
+    }
 
 cleanup:
     if (file.open) {
@@ -4464,6 +4479,7 @@ cleanup:
     if (cleanup_token != 0u)
         (void)process_spawn_path_retry_cleanup(cleanup_token);
     (void)vfs_kernel_unlink(mount, path);
+    parent->capability_policy = saved_capability_policy;
     return rc == PROS_VFS_OK ? PROS_VFS_EIO : rc;
 }
 
