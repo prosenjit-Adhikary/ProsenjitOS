@@ -2712,6 +2712,15 @@ static int vfs_vnode_api_selftest(void)
         partition_view.first_lba != UINT64_MAX ||
         partition_view.parent != 0)
         return -1021;
+    partition_mount.namespace_busy = 0u;
+    partition_mount.lifetime_refs = 1u;
+    if (vfs_mount_partition(&partition_mount, PROS_FS_PROSENJIT,
+                            &partition_view, &device, &partition, 0, 0u) !=
+            PROS_VFS_EBUSY ||
+        partition_view.first_lba != UINT64_MAX ||
+        partition_view.parent != 0)
+        return -1022;
+    partition_mount.lifetime_refs = 0u;
 
     if (vfs_vnode_init(&root, &mount, &root, PROS_VFS_NODE_DIRECTORY,
                        &vfs_selftest_vnode_ops, 0, &root_data, 0) !=
@@ -2779,6 +2788,16 @@ static int vfs_vnode_api_selftest(void)
     vfs_vnode_put(&root);
     if (vfs_mount_activate(&mount) != PROS_VFS_OK)
         return -104;
+
+    /* Persistent ownership must survive its acquire operation and block unmount. */
+    if (vfs_mount_retain(&mount) != PROS_VFS_OK ||
+        __atomic_load_n(&mount.lifetime_refs, __ATOMIC_ACQUIRE) != 1u ||
+        vfs_mount_deactivate(&mount) != PROS_VFS_EBUSY ||
+        !mount.active || mount.root != &root ||
+        vfs_mount_release(&mount) != PROS_VFS_OK ||
+        vfs_mount_release(&mount) != PROS_VFS_EINVAL ||
+        __atomic_load_n(&mount.lifetime_refs, __ATOMIC_ACQUIRE) != 0u)
+        return -10400;
 
     /*
      * A path lookup pins the mount lifecycle word. Unmount must refuse to
