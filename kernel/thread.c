@@ -36,6 +36,15 @@ static uint64_t thread_stack_slots[(PROS_THREAD_STACK_SLOT_COUNT + 63u) / 64u];
 static uint8_t thread_test_fail_stack_allocation;
 static uint8_t thread_test_fail_enqueue;
 
+uint32_t thread_test_stack_slots_in_use(void) {
+    uint32_t count = 0u;
+    for (uint32_t i = 0u; i < PROS_THREAD_STACK_SLOT_COUNT; ++i) {
+        if (thread_stack_slots[i >> 6] & (1ULL << (i & 63u)))
+            ++count;
+    }
+    return count;
+}
+
 void thread_test_fail_kernel_stack_allocation_once(void) {
     thread_test_fail_stack_allocation = 1u;
 }
