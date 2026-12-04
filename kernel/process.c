@@ -1,4 +1,5 @@
 #include "process.h"
+#include <stddef.h>
 #include "heap.h"
 #include "../../include/abi/syscall.h"
 #include "paging.h"
