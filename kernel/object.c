@@ -3,18 +3,34 @@
 #define HANDLE_SLOT_BITS 8u
 #define HANDLE_SLOT_MASK 0xFFULL
 #define HANDLE_GENERATION_SHIFT HANDLE_SLOT_BITS
+#define HANDLE_GENERATION_MASK 0xFFFFULL
+#define HANDLE_VALUE_MASK PROSENJIT_HANDLE_VALUE_MASK
 
 static uint64_t make_handle(uint32_t slot, uint16_t generation) {
     return ((uint64_t)generation << HANDLE_GENERATION_SHIFT) |
            (uint64_t)slot;
 }
 
-static uint32_t handle_slot(uint64_t handle) {
-    return (uint32_t)(handle & HANDLE_SLOT_MASK);
-}
-
-static uint16_t handle_generation(uint64_t handle) {
-    return (uint16_t)(handle >> HANDLE_GENERATION_SHIFT);
+/*
+ * Handle values are canonical 24-bit tokens. Bits above the encoded slot and
+ * generation are reserved and must be zero; accepting them would create
+ * multiple integer representations for one authority-bearing handle.
+ */
+static int handle_decode(uint64_t handle, uint32_t *slot_out,
+                         uint16_t *generation_out) {
+    uint32_t slot;
+    uint16_t generation;
+    if (!slot_out || !generation_out || handle == PROSENJIT_HANDLE_INVALID ||
+        (handle & ~HANDLE_VALUE_MASK) != 0u)
+        return -1;
+    slot = (uint32_t)(handle & HANDLE_SLOT_MASK);
+    generation = (uint16_t)((handle >> HANDLE_GENERATION_SHIFT) &
+                            HANDLE_GENERATION_MASK);
+    if (slot == 0u || slot >= PROSENJIT_HANDLE_MAX || generation == 0u)
+        return -1;
+    *slot_out = slot;
+    *generation_out = generation;
+    return 0;
 }
 
 void object_init(struct pros_object *object, uint16_t type) {
@@ -25,14 +41,17 @@ void object_init(struct pros_object *object, uint16_t type) {
 }
 
 int object_retain(struct pros_object *object) {
-    if (!object || object->refcount == 0 || object->refcount == UINT32_MAX)
+    if (!object || object->type == PROS_OBJECT_NONE ||
+        object->reserved != 0u || object->refcount == 0u ||
+        object->refcount == UINT32_MAX)
         return -1;
     ++object->refcount;
     return 0;
 }
 
 int object_release(struct pros_object *object) {
-    if (!object || object->refcount == 0) return -1;
+    if (!object || object->type == PROS_OBJECT_NONE ||
+        object->reserved != 0u || object->refcount == 0u) return -1;
     --object->refcount;
     if (object->refcount == 0) object->type = PROS_OBJECT_NONE;
     return 0;
@@ -52,8 +71,9 @@ void handle_table_init(struct pros_handle_table *table) {
 uint64_t handle_alloc(struct pros_handle_table *table,
                       struct pros_object *object,
                       uint64_t rights) {
-    if (!table || !object || object->refcount == 0 ||
-        rights == 0 || (rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0)
+    if (!table || !object || object->type == PROS_OBJECT_NONE ||
+        object->reserved != 0u || object->refcount == 0u ||
+        rights == 0u || (rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u)
         return PROSENJIT_HANDLE_INVALID;
 
     for (uint32_t i = 1; i < PROSENJIT_HANDLE_MAX; ++i) {
@@ -73,16 +93,18 @@ int handle_check(const struct pros_handle_table *table,
                  uint64_t handle,
                  uint64_t required_rights,
                  uint16_t expected_type) {
-    if (!table || handle == PROSENJIT_HANDLE_INVALID) return -1;
-
-    uint32_t slot = handle_slot(handle);
-    uint16_t generation = handle_generation(handle);
-    if (slot == 0 || slot >= PROSENJIT_HANDLE_MAX || generation == 0)
+    uint32_t slot;
+    uint16_t generation;
+    if (!table || (required_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+        handle_decode(handle, &slot, &generation) != 0)
         return -1;
 
     const struct pros_handle_entry *entry = &table->entries[slot];
     if (!entry->object || entry->generation != generation ||
-        entry->object->refcount == 0)
+        entry->reserved != 0u || entry->rights == 0u ||
+        (entry->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+        entry->object->type == PROS_OBJECT_NONE ||
+        entry->object->reserved != 0u || entry->object->refcount == 0u)
         return -1;
 
     if (expected_type != PROS_OBJECT_NONE &&
@@ -143,15 +165,17 @@ int handle_table_close_all(struct pros_handle_table *table) {
 }
 
 int handle_close(struct pros_handle_table *table, uint64_t handle) {
-    if (!table || handle == PROSENJIT_HANDLE_INVALID) return -1;
-
-    uint32_t slot = handle_slot(handle);
-    uint16_t generation = handle_generation(handle);
-    if (slot == 0 || slot >= PROSENJIT_HANDLE_MAX || generation == 0)
+    uint32_t slot;
+    uint16_t generation;
+    if (!table || handle_decode(handle, &slot, &generation) != 0)
         return -1;
 
     struct pros_handle_entry *entry = &table->entries[slot];
-    if (!entry->object || entry->generation != generation)
+    if (!entry->object || entry->generation != generation ||
+        entry->reserved != 0u || entry->rights == 0u ||
+        (entry->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+        entry->object->type == PROS_OBJECT_NONE ||
+        entry->object->reserved != 0u || entry->object->refcount == 0u)
         return -1;
 
     struct pros_object *object = entry->object;
@@ -171,19 +195,19 @@ int handle_close(struct pros_handle_table *table, uint64_t handle) {
 uint64_t handle_duplicate(struct pros_handle_table *table,
                           uint64_t source_handle,
                           uint64_t requested_rights) {
-    if (!table || source_handle == PROSENJIT_HANDLE_INVALID ||
-        requested_rights == 0 ||
-        (requested_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0)
-        return PROSENJIT_HANDLE_INVALID;
-
-    uint32_t slot = handle_slot(source_handle);
-    uint16_t generation = handle_generation(source_handle);
-    if (slot == 0 || slot >= PROSENJIT_HANDLE_MAX || generation == 0)
+    uint32_t slot;
+    uint16_t generation;
+    if (!table || requested_rights == 0u ||
+        (requested_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+        handle_decode(source_handle, &slot, &generation) != 0)
         return PROSENJIT_HANDLE_INVALID;
 
     struct pros_handle_entry *source = &table->entries[slot];
     if (!source->object || source->generation != generation ||
-        source->object->refcount == 0)
+        source->reserved != 0u || source->rights == 0u ||
+        (source->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+        source->object->type == PROS_OBJECT_NONE ||
+        source->object->reserved != 0u || source->object->refcount == 0u)
         return PROSENJIT_HANDLE_INVALID;
 
     /* Duplication can only attenuate authority; it can never add rights. */
@@ -198,20 +222,19 @@ uint64_t handle_transfer_copy(struct pros_handle_table *source_table,
                               struct pros_handle_table *target_table,
                               uint64_t source_handle,
                               uint64_t requested_rights) {
-    if (!source_table || !target_table ||
-        source_handle == PROSENJIT_HANDLE_INVALID ||
-        requested_rights == 0 ||
-        (requested_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0)
-        return PROSENJIT_HANDLE_INVALID;
-
-    uint32_t slot = handle_slot(source_handle);
-    uint16_t generation = handle_generation(source_handle);
-    if (slot == 0 || slot >= PROSENJIT_HANDLE_MAX || generation == 0)
+    uint32_t slot;
+    uint16_t generation;
+    if (!source_table || !target_table || requested_rights == 0u ||
+        (requested_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+        handle_decode(source_handle, &slot, &generation) != 0)
         return PROSENJIT_HANDLE_INVALID;
 
     struct pros_handle_entry *source = &source_table->entries[slot];
     if (!source->object || source->generation != generation ||
-        source->object->refcount == 0)
+        source->reserved != 0u || source->rights == 0u ||
+        (source->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+        source->object->type == PROS_OBJECT_NONE ||
+        source->object->reserved != 0u || source->object->refcount == 0u)
         return PROSENJIT_HANDLE_INVALID;
 
     /* Copy-transfer attenuates authority; the source remains valid. */
@@ -226,21 +249,20 @@ uint64_t handle_transfer_move(struct pros_handle_table *source_table,
                               struct pros_handle_table *target_table,
                               uint64_t source_handle,
                               uint64_t requested_rights) {
-    if (!source_table || !target_table ||
-        source_table == target_table ||
-        source_handle == PROSENJIT_HANDLE_INVALID ||
-        requested_rights == 0 ||
-        (requested_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0)
-        return PROSENJIT_HANDLE_INVALID;
-
-    uint32_t slot = handle_slot(source_handle);
-    uint16_t generation = handle_generation(source_handle);
-    if (slot == 0 || slot >= PROSENJIT_HANDLE_MAX || generation == 0)
+    uint32_t slot;
+    uint16_t generation;
+    if (!source_table || !target_table || source_table == target_table ||
+        requested_rights == 0u ||
+        (requested_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+        handle_decode(source_handle, &slot, &generation) != 0)
         return PROSENJIT_HANDLE_INVALID;
 
     struct pros_handle_entry *source = &source_table->entries[slot];
     if (!source->object || source->generation != generation ||
-        source->object->refcount == 0)
+        source->reserved != 0u || source->rights == 0u ||
+        (source->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+        source->object->type == PROS_OBJECT_NONE ||
+        source->object->reserved != 0u || source->object->refcount == 0u)
         return PROSENJIT_HANDLE_INVALID;
 
     /*
@@ -263,4 +285,196 @@ uint64_t handle_transfer_move(struct pros_handle_table *source_table,
     }
 
     return target_handle;
+}
+
+
+/*
+ * Boot-time native object/handle regression. This is deliberately a kernel
+ * self-test, not a guest HANDLE/FD ABI. The current manager is UP-only; these
+ * tests validate deterministic ownership and stale-token semantics.
+ */
+int object_selftest(void)
+{
+    static struct pros_object capacity_objects[PROSENJIT_HANDLE_MAX];
+    static struct pros_handle_table capacity_table;
+    static struct pros_object generation_object;
+    static struct pros_handle_table generation_table;
+    struct pros_object object, final_object;
+    struct pros_handle_table source, target;
+    uint64_t handle, duplicate, copied, moved, stale;
+    uint32_t slot;
+    uint16_t generation;
+    uint32_t refcount_before;
+
+    object_init(&object, PROS_OBJECT_IPC);
+    object_init(&final_object, PROS_OBJECT_FILE);
+    handle_table_init(&source);
+    handle_table_init(&target);
+
+    handle = handle_alloc(&source, &object,
+                          PROSENJIT_CAP_READ |
+                          PROSENJIT_CAP_DUPLICATE |
+                          PROSENJIT_CAP_TRANSFER);
+    if (handle == PROSENJIT_HANDLE_INVALID || object.refcount != 2u ||
+        handle_check(&source, handle, PROSENJIT_CAP_READ,
+                     PROS_OBJECT_IPC) != 0 ||
+        handle_check(&source, handle, PROSENJIT_CAP_WRITE,
+                     PROS_OBJECT_IPC) == 0 ||
+        handle_check(&source, handle, PROSENJIT_CAP_READ,
+                     PROS_OBJECT_FILE) == 0)
+        return -1;
+
+    /* No unused upper bits may alias a valid capability token. */
+    if (handle_check(&source, handle | (1ULL << 32),
+                     PROSENJIT_CAP_READ, PROS_OBJECT_IPC) == 0 ||
+        handle_close(&source, handle | (1ULL << 32)) == 0 ||
+        handle_duplicate(&source, handle | (1ULL << 32),
+                         PROSENJIT_CAP_READ) != PROSENJIT_HANDLE_INVALID ||
+        handle_transfer_copy(&source, &target, handle | (1ULL << 32),
+                             PROSENJIT_CAP_READ) != PROSENJIT_HANDLE_INVALID ||
+        handle_transfer_move(&source, &target, handle | (1ULL << 32),
+                             PROSENJIT_CAP_READ) != PROSENJIT_HANDLE_INVALID ||
+        object.refcount != 2u)
+        return -2;
+
+    duplicate = handle_duplicate(&source, handle, PROSENJIT_CAP_READ);
+    if (duplicate == PROSENJIT_HANDLE_INVALID || object.refcount != 3u ||
+        handle_check(&source, duplicate, PROSENJIT_CAP_READ,
+                     PROS_OBJECT_IPC) != 0 ||
+        handle_check(&source, duplicate, PROSENJIT_CAP_DUPLICATE,
+                     PROS_OBJECT_IPC) == 0 ||
+        handle_duplicate(&source, duplicate, PROSENJIT_CAP_WRITE) !=
+            PROSENJIT_HANDLE_INVALID)
+        return -3;
+
+    copied = handle_transfer_copy(&source, &target, handle,
+                                  PROSENJIT_CAP_READ);
+    if (copied == PROSENJIT_HANDLE_INVALID || object.refcount != 4u ||
+        handle_check(&source, handle, PROSENJIT_CAP_TRANSFER,
+                     PROS_OBJECT_IPC) != 0 ||
+        handle_check(&target, copied, PROSENJIT_CAP_READ,
+                     PROS_OBJECT_IPC) != 0)
+        return -4;
+
+    moved = handle_transfer_move(&source, &target, handle,
+                                 PROSENJIT_CAP_READ);
+    if (moved == PROSENJIT_HANDLE_INVALID || object.refcount != 4u ||
+        handle_check(&source, handle, 0u, PROS_OBJECT_NONE) == 0 ||
+        handle_check(&target, moved, PROSENJIT_CAP_READ,
+                     PROS_OBJECT_IPC) != 0)
+        return -5;
+
+    refcount_before = object.refcount;
+    if (handle_close(&source, handle) == 0 ||
+        handle_close(&source, handle | (1ULL << 40)) == 0 ||
+        object.refcount != refcount_before ||
+        handle_close(&source, duplicate) != 0 ||
+        object.refcount != refcount_before - 1u ||
+        handle_close(&source, duplicate) == 0 ||
+        handle_close(&target, copied) != 0 ||
+        handle_close(&target, moved) != 0 ||
+        object.refcount != 1u)
+        return -6;
+
+    /* Reuse increments generation; the old token never names the new entry. */
+    stale = handle_alloc(&source, &object, PROSENJIT_CAP_READ);
+    if (stale == PROSENJIT_HANDLE_INVALID ||
+        handle_close(&source, stale) != 0)
+        return -7;
+    handle = handle_alloc(&source, &object, PROSENJIT_CAP_READ);
+    if (handle == PROSENJIT_HANDLE_INVALID || handle == stale ||
+        handle_check(&source, stale, 0u, PROS_OBJECT_NONE) == 0 ||
+        handle_check(&source, handle, PROSENJIT_CAP_READ,
+                     PROS_OBJECT_IPC) != 0)
+        return -8;
+
+    if (handle_decode(handle, &slot, &generation) != 0)
+        return -9;
+    refcount_before = object.refcount;
+    source.entries[slot].reserved = 1u;
+    if (handle_close(&source, handle) == 0 ||
+        source.entries[slot].object != &object ||
+        object.refcount != refcount_before)
+        return -10;
+    source.entries[slot].reserved = 0u;
+
+    /* A corrupt zero refcount must not cause close to discard the handle. */
+    object.refcount = 0u;
+    if (handle_close(&source, handle) == 0 ||
+        source.entries[slot].object != &object)
+        return -11;
+    object.refcount = refcount_before;
+    if (handle_close(&source, handle) != 0 || object.refcount != 1u)
+        return -12;
+
+    /* Close-all validates the entire table before releasing any reference. */
+    handle = handle_alloc(&source, &object, PROSENJIT_CAP_READ);
+    duplicate = handle_alloc(&source, &object, PROSENJIT_CAP_READ);
+    if (handle == PROSENJIT_HANDLE_INVALID ||
+        duplicate == PROSENJIT_HANDLE_INVALID || object.refcount != 3u ||
+        handle_decode(duplicate, &slot, &generation) != 0)
+        return -13;
+    source.entries[slot].reserved = 1u;
+    if (handle_table_close_all(&source) == 0 ||
+        object.refcount != 3u ||
+        handle_check(&source, handle, PROSENJIT_CAP_READ,
+                     PROS_OBJECT_IPC) != 0)
+        return -14;
+    source.entries[slot].reserved = 0u;
+    if (handle_table_close_all(&source) != 0 || object.refcount != 1u)
+        return -15;
+
+    /* Generation exhaustion retires a slot instead of wrapping into ABA. */
+    handle_table_init(&generation_table);
+    object_init(&generation_object, PROS_OBJECT_FILE);
+    generation_table.entries[1].generation = UINT16_MAX;
+    handle = handle_alloc(&generation_table, &generation_object,
+                          PROSENJIT_CAP_READ);
+    if (handle == PROSENJIT_HANDLE_INVALID ||
+        (handle & HANDLE_SLOT_MASK) != 2u ||
+        handle_close(&generation_table, handle) != 0 ||
+        generation_object.refcount != 1u)
+        return -16;
+
+    /* Full-table exhaustion is fail-closed and close-all releases every ref. */
+    handle_table_init(&capacity_table);
+    for (uint32_t i = 0u; i < PROSENJIT_HANDLE_MAX; ++i)
+        object_init(&capacity_objects[i], PROS_OBJECT_FILE);
+    for (uint32_t i = 1u; i < PROSENJIT_HANDLE_MAX; ++i) {
+        if (handle_alloc(&capacity_table, &capacity_objects[i],
+                         PROSENJIT_CAP_READ) == PROSENJIT_HANDLE_INVALID)
+            return -17;
+    }
+    if (handle_alloc(&capacity_table, &capacity_objects[0],
+                     PROSENJIT_CAP_READ) != PROSENJIT_HANDLE_INVALID ||
+        handle_table_close_all(&capacity_table) != 0)
+        return -18;
+    for (uint32_t i = 0u; i < PROSENJIT_HANDLE_MAX; ++i)
+        if (capacity_objects[i].refcount != 1u ||
+            capacity_objects[i].type != PROS_OBJECT_FILE)
+            return -19;
+
+    /* A released object cannot be retained or released a second time. */
+    if (object_release(&final_object) != 0 ||
+        final_object.refcount != 0u ||
+        final_object.type != PROS_OBJECT_NONE ||
+        object_retain(&final_object) == 0 ||
+        object_release(&final_object) == 0 ||
+        handle_alloc(&source, &final_object, PROSENJIT_CAP_READ) !=
+            PROSENJIT_HANDLE_INVALID)
+        return -20;
+
+    /* Refcount overflow and corrupted reserved state are fail-closed. */
+    object.refcount = UINT32_MAX;
+    if (object_retain(&object) == 0 || object.refcount != UINT32_MAX)
+        return -21;
+    object.refcount = 1u;
+    object.reserved = 1u;
+    if (object_retain(&object) == 0 ||
+        handle_alloc(&source, &object, PROSENJIT_CAP_READ) !=
+            PROSENJIT_HANDLE_INVALID)
+        return -22;
+    object.reserved = 0u;
+
+    return 0;
 }
