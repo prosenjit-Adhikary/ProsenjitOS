@@ -14,8 +14,10 @@ The authoritative phase order remains in `COMPATIBILITY-FIRST-IMPLEMENTATION-MOD
 - `object_init()` establishes the initial owner reference (count 1).
 - `object_retain()` rejects a dead object, invalid reserved state, and reference-count overflow.
 - `object_release()` rejects invalid/double release and changes the type to `PROS_OBJECT_NONE` when the count reaches zero.
-- `object_release_owner()` permits the owner to relinquish its initial reference only when it is the final reference (count exactly 1). It returns busy without changing state while any handle/reference remains. Process unregister uses this checked owner-release path.
-- The object layer does **not** allocate or free the containing storage and has no generic type-specific destructor callback. Owners must call the checked owner-release operation before freeing/reusing backing storage. New heap-backed object types still need an explicit finalizer/storage-owner design.
+- `object_release_owner()` permits the owner to relinquish its initial reference only when it is the final reference (count exactly 1). It returns busy without changing state while any handle/reference remains. Process unregister, spawn-abort cleanup, IPC teardown and test fixtures use this checked owner-release path.
+- `PROS_OBJECT_FLAG_REVOKED` is an irreversible object-instance-wide revocation flag. Once set, retain/new-handle/lookup/duplicate/transfer operations fail for every existing copy or transfer. Existing handles remain closable, close-all remains valid, and the owner may release storage after all references drain. A new object instance is required to issue fresh authority.
+- `process_revoke_handle()` requires both ADMIN in the caller's process policy and ADMIN on the invoking handle; it revokes every handle referring to that object, including copies/transfers in other process tables.
+- The object layer does **not** allocate or free the containing storage and has no generic type-specific destructor callback. Owners must quiesce raw-pointer users and call the checked owner-release operation before freeing/reusing backing storage. New heap-backed object types still need an explicit finalizer/storage-owner design.
 - Reference-count and handle-table APIs use local interrupt exclusion so a UP timer interrupt cannot switch to another thread in the middle of a retain/release, lookup, close, duplicate, transfer, or close-all transaction. This is a uniprocessor serialization mechanism only; it is not an SMP lock and no cross-CPU race-freedom is claimed.
 - `object_init()` and `handle_table_init()` are initialization-only operations: callers must initialize unpublished storage and must not reinitialize a live object/table.
 
@@ -30,6 +32,7 @@ The authoritative phase order remains in `COMPATIBILITY-FIRST-IMPLEMENTATION-MOD
 ### IPC channel owner lifecycle
 
 - An IPC channel is a typed object with one owner reference plus any handle references.
+- A revoked channel rejects all active IPC operations; its owner can still call destroy after messages/waiters are drained and all handle references are closed.
 - `ipc_channel_destroy()` takes the channel lock, revalidates the object under that lock, and refuses teardown while messages, waiters, or external handle references remain.
 - On success it drops the final owner reference and marks the object dead. The owner must also quiesce all raw-pointer callers (including callers that have not yet entered the channel lock); only then may it reclaim the channel's storage.
 - Send, receive, wait, waiter validation/cancellation, wake and count operations revalidate channel state after acquiring the channel lock. This closes the UP preemption window between an unlocked validity check and a later mutation.
@@ -62,6 +65,9 @@ The source includes typed objects, per-process handle tables, reference accounti
 - dead-object retain/double-release rejection and explicit release of the self-test owner's final reference.
 - refusal to release an owner reference while a handle remains, followed by successful final owner release;
 - IPC channel destruction blocked by external handles, queued messages, waiters, and malformed queue/waiter state, then successful teardown and post-destroy operation rejection.
+- object-wide revocation invalidating handles across duplicate/copy tables, refusing new retain/allocate/duplicate/transfer, while still allowing close-all and final owner release;
+- process ADMIN-gated revocation across copied and moved handles, including denial when the caller's handle lacks ADMIN;
+- revoked IPC channel operations denied while teardown remains possible after outstanding handle references drain.
 
 The process-manager self-test additionally verifies canonical process handle-type lookup, double-close rejection, rights attenuation, copy-transfer, move-transfer, and balanced reference counts. Process-level handle operations hold local IRQ exclusion across policy checks and the native table operation, so a UP timer switch cannot split the wrapper's authority check from its mutation.
 
@@ -75,7 +81,7 @@ The test does not establish SMP race freedom, dynamic object allocation/destruct
 
 1. Extend the checked owner-release/storage-lifetime contract to every future heap-backed object type; add type-specific finalizers only where a real allocator-owned object requires them.
 2. Define and test object/handle-table synchronization before any SMP or concurrent handle mutation is enabled.
-3. Define revocation semantics for capabilities already duplicated or transferred, including object death and authority reduction.
+3. Extend object-wide revocation with any future fine-grained per-right or selective-handle revocation semantics only when a concrete guest ABI requires them; current object-instance-wide revocation is irreversible and covers existing duplicates/transfers.
 4. Implement a separate per-process Windows HANDLE namespace with documented value layout, type/access mapping, inheritance, duplication, waitability, close and invalid-handle behavior.
 5. Implement a separate per-process Linux FD namespace with descriptor flags, close-on-exec, duplication, shared open-file-description semantics where required, and errno behavior.
 6. Define process/thread exit, cancellation, inheritance, cross-process transfer, waitability and object teardown end to end.
