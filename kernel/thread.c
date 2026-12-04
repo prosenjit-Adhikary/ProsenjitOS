@@ -295,7 +295,7 @@ int thread_manager_selftest_reset(void) {
         if (it->kernel_stack_base) {
             uint64_t base = (uint64_t)(uintptr_t)it->kernel_stack_base;
             if (base > UINT64_MAX - it->kernel_stack_size ||
-                rsp >= base && rsp < base + it->kernel_stack_size ||
+                (rsp >= base && rsp < base + it->kernel_stack_size) ||
                 !thread_kernel_stack_valid(it))
                 return -1;
         } else if (it->kernel_stack_size != 0 ||
