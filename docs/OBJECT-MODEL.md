@@ -46,11 +46,11 @@ The source includes typed objects, per-process handle tables, reference accounti
 - duplicate rights attenuation;
 - copy/move transfer and reference-count balance;
 - stale-generation rejection after slot reuse;
-- corrupted entry/refcount close rejection without losing the live handle;
+- corrupted entry/refcount/unknown-type rejection without losing the live handle;
 - close-all all-or-nothing preflight;
 - generation exhaustion/slot retirement;
 - table exhaustion and complete reference restoration, including copy/move transfer failure preserving the source handle;
-- dead-object retain/double-release rejection and explicit release of the self-test owner's final reference.
+- dead-object retain/double-release rejection, invalid object-type initialization rejection, and explicit release of the self-test owner's final reference.
 
 The process-manager self-test additionally verifies canonical process handle-type lookup, double-close rejection, rights attenuation, copy-transfer, move-transfer, and balanced reference counts. Process-level handle operations hold local IRQ exclusion across policy checks and the native table operation, so a UP timer switch cannot split the wrapper's authority check from its mutation.
 
