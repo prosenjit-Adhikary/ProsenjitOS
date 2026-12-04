@@ -168,11 +168,11 @@ int ipc_channel_receive(struct pros_ipc_channel *channel,
     return PROSENJIT_IPC_OK;
 }
 
-uint32_t ipc_channel_count(const struct pros_ipc_channel *channel) {
+uint32_t ipc_channel_count(struct pros_ipc_channel *channel) {
     if (!channel) return 0u;
-    uint64_t irq_flags = ipc_lock((struct pros_ipc_channel *)channel);
+    uint64_t irq_flags = ipc_lock(channel);
     uint32_t count = ipc_channel_valid(channel) ? channel->count : 0u;
-    ipc_unlock((struct pros_ipc_channel *)channel, irq_flags);
+    ipc_unlock(channel, irq_flags);
     return count;
 }
 
