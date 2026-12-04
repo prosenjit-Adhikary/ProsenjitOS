@@ -6,6 +6,22 @@
 #define HANDLE_GENERATION_MASK 0xFFFFULL
 #define HANDLE_VALUE_MASK PROSENJIT_HANDLE_VALUE_MASK
 
+static int object_type_valid(uint16_t type) {
+    switch (type) {
+    case PROS_OBJECT_PROCESS:
+    case PROS_OBJECT_THREAD:
+    case PROS_OBJECT_ADDRESS_SPACE:
+    case PROS_OBJECT_FILE:
+    case PROS_OBJECT_DEVICE:
+    case PROS_OBJECT_SOCKET:
+    case PROS_OBJECT_IPC:
+        return 1;
+    case PROS_OBJECT_NONE:
+    default:
+        return 0;
+    }
+}
+
 static uint64_t object_irq_save(void) {
     uint64_t flags;
     __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
@@ -45,7 +61,7 @@ static int handle_decode(uint64_t handle, uint32_t *slot_out,
 }
 
 void object_init(struct pros_object *object, uint16_t type) {
-    if (!object || type == PROS_OBJECT_NONE) return;
+    if (!object || !object_type_valid(type)) return;
     object->type = type;
     object->reserved = 0;
     object->refcount = 1;
@@ -53,7 +69,7 @@ void object_init(struct pros_object *object, uint16_t type) {
 
 int object_retain(struct pros_object *object) {
     uint64_t irq_flags = object_irq_save();
-    if (!object || object->type == PROS_OBJECT_NONE ||
+    if (!object || !object_type_valid(object->type) ||
         object->reserved != 0u || object->refcount == 0u ||
         object->refcount == UINT32_MAX) {
         object_irq_restore(irq_flags);
@@ -137,7 +153,7 @@ int handle_check(const struct pros_handle_table *table,
     if (!entry->object || entry->generation != generation ||
         entry->reserved != 0u || entry->rights == 0u ||
         (entry->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
-        entry->object->type == PROS_OBJECT_NONE ||
+        !object_type_valid(entry->object->type) ||
         entry->object->reserved != 0u || entry->object->refcount == 0u)
         goto out;
 
@@ -376,6 +392,12 @@ int object_selftest(void)
 
     object_init(&object, PROS_OBJECT_IPC);
     object_init(&final_object, PROS_OBJECT_FILE);
+    if (object.type != PROS_OBJECT_IPC || object.refcount != 1u)
+        return -27;
+    object_init(&object, UINT16_MAX);
+    if (object.type != PROS_OBJECT_IPC || object.refcount != 1u ||
+        object.reserved != 0u)
+        return -28;
     handle_table_init(&source);
     handle_table_init(&target);
 
