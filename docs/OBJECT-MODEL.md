@@ -1,0 +1,72 @@
+# Native Object and Capability Handle Model
+
+## Authority and scope
+
+This document records the native kernel object/reference/handle contract and owns the Phase 2 native-object lifecycle work. It does not define Windows HANDLE values or Linux file descriptors. Those are separate guest namespaces and must adapt to native kernel objects without exposing native pointers or capability tokens.
+
+The authoritative phase order remains in `COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md`.
+
+## Current native implementation
+
+### Object identity and ownership
+
+- `struct pros_object` contains a 16-bit type, a reserved field that must remain zero, and a 32-bit reference count.
+- `object_init()` establishes the initial owner reference (count 1).
+- `object_retain()` rejects a dead object, invalid reserved state, and reference-count overflow.
+- `object_release()` rejects invalid/double release and changes the type to `PROS_OBJECT_NONE` when the count reaches zero.
+- The object layer does **not** allocate or free the containing storage and has no type-specific destructor callback. The subsystem that owns the backing object must keep its storage valid while references exist and must arrange final storage reclamation. A reference count alone is not a complete object manager.
+- Object/handle-table mutation currently follows the kernel's uniprocessor execution model. No general SMP-safe object/handle-table locking contract is claimed.
+
+### Native handle encoding
+
+- A native handle is a canonical 24-bit integer: 8 low bits encode the slot and 16 following bits encode the generation. Bits 24–63 are reserved and must be zero.
+- Slot 0 and generation 0 are invalid. The current table has 256 entries, so at most 255 slots are usable.
+- Each slot starts at generation 1. Successful close increments its generation. A slot at generation `UINT16_MAX` is permanently retired rather than wrapping and revalidating an old stale token.
+- Lookup checks canonical encoding, slot/generation, entry reserved state, object type/liveness, rights mask and requested object type. Invalid or stale values fail closed.
+- The per-process native handle table is not a guest ABI and is not a Windows HANDLE table or Linux FD table.
+
+### Rights and transfer
+
+- Rights are independent capability bits: READ, WRITE, EXECUTE, DUPLICATE, TRANSFER and ADMIN.
+- A process grant must fit within the process capability policy.
+- Duplicate requires DUPLICATE on the source and may only retain a subset of the source rights.
+- Copy/move transfer requires TRANSFER and may only retain a subset of the source rights. Move allocates the target entry before consuming the source so target-table exhaustion cannot destroy the source handle.
+- Close-all performs a complete read-only table preflight before dropping any references.
+- Process teardown closes its handle table before final process unregister.
+
+## Phase 2 implementation status
+
+### Native typed-object and handle baseline
+
+The source includes typed objects, per-process handle tables, reference accounting, generation-tagged handles, type/rights checks, attenuating duplicate, copy/move transfer, and preflighted close-all. A boot-time `object_selftest()` now exercises:
+
+- canonical-token rejection (including nonzero reserved upper bits) across check, close, duplicate, copy and move;
+- object type and rights denial;
+- duplicate rights attenuation;
+- copy/move transfer and reference-count balance;
+- stale-generation rejection after slot reuse;
+- corrupted entry/refcount close rejection without losing the live handle;
+- close-all all-or-nothing preflight;
+- generation exhaustion/slot retirement;
+- table exhaustion and complete reference restoration;
+- dead-object retain/double-release rejection.
+
+The test does not establish SMP race freedom, dynamic object allocation/destruction, process-bound revocation, or guest HANDLE/FD semantics. Exact-head CI evidence must be recorded after the new regression passes on both ISO and native BIOS QEMU.
+
+### Remaining Phase 2 work
+
+1. Define typed-object owner/finalizer contracts and stable backing-storage lifetime for each object type; ensure final reference release cannot leave a dangling pointer or leak storage.
+2. Define and test object/handle-table synchronization before any SMP or concurrent handle mutation is enabled.
+3. Define revocation semantics for capabilities already duplicated or transferred, including object death and authority reduction.
+4. Implement a separate per-process Windows HANDLE namespace with documented value layout, type/access mapping, inheritance, duplication, waitability, close and invalid-handle behavior.
+5. Implement a separate per-process Linux FD namespace with descriptor flags, close-on-exec, duplication, shared open-file-description semantics where required, and errno behavior.
+6. Define process/thread exit, cancellation, inheritance, cross-process transfer, waitability and object teardown end to end.
+
+## Non-goals and safety rules
+
+- Never cast a guest HANDLE or FD into a kernel object pointer.
+- Never expose a native object pointer or native capability token to guest applications.
+- Never make Windows HANDLE and Linux FD values interchangeable.
+- Do not claim revocation if already-issued duplicates/transfers can continue using the old authority.
+- Do not claim object destruction merely because `refcount` reaches zero; the current object layer marks the type dead but does not own storage reclamation.
+- Do not claim SMP safety from the current uniprocessor tests.
