@@ -11,7 +11,7 @@ The authoritative phase order remains in `COMPATIBILITY-FIRST-IMPLEMENTATION-MOD
 ### Object identity and ownership
 
 - `struct pros_object` contains a 16-bit type, a reserved field that must remain zero, and a 32-bit reference count.
-- `object_init()` establishes the initial owner reference (count 1).
+- `object_init()` establishes the initial owner reference (count 1) only for a defined native object type (PROCESS, THREAD, MEMORY, FILE, DEVICE, SOCKET, or IPC); NONE and unknown/reserved type values are rejected without modifying the object.
 - `object_retain()` rejects a dead object, invalid reserved state, and reference-count overflow.
 - `object_release()` rejects invalid/double release and changes the type to `PROS_OBJECT_NONE` when the count reaches zero.
 - The object layer does **not** allocate or free the containing storage and has no type-specific destructor callback. The subsystem that owns the backing object must keep its storage valid while references exist and must arrange final storage reclamation. A reference count alone is not a complete object manager.
