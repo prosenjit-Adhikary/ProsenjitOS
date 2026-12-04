@@ -5,33 +5,138 @@
 #include "security_provider.h"
 #include "health.h"
 
-int pros_file_admission_evaluate(
-    const struct pros_file_admission_input *input,
-    struct pros_file_admission_record *record) {
-    struct pros_file_security_metadata metadata;
+#define PROS_EXECUTABLE_TRUST_MAX_ENTRIES 64u
 
-    if (!input || !record || (input->length != 0 && !input->data))
+struct pros_executable_trust_entry {
+    uint8_t digest[PROS_FILE_SHA256_BYTES];
+    uint8_t occupied;
+};
+
+static struct pros_executable_trust_entry
+    executable_trust_entries[PROS_EXECUTABLE_TRUST_MAX_ENTRIES];
+static uint8_t executable_trust_lock;
+
+static void executable_trust_acquire(void)
+{
+    while (__atomic_test_and_set(&executable_trust_lock, __ATOMIC_ACQUIRE)) {
+        /* Short bounded critical sections; no callbacks run under this lock. */
+    }
+}
+
+static void executable_trust_release(void)
+{
+    __atomic_clear(&executable_trust_lock, __ATOMIC_RELEASE);
+}
+
+static int executable_digest_equal(
+    const uint8_t a[PROS_FILE_SHA256_BYTES],
+    const uint8_t b[PROS_FILE_SHA256_BYTES])
+{
+    uint8_t difference = 0u;
+    for (uint32_t i = 0u; i < PROS_FILE_SHA256_BYTES; ++i)
+        difference |= (uint8_t)(a[i] ^ b[i]);
+    return difference == 0u;
+}
+
+int pros_executable_trust_grant_digest(
+    const uint8_t digest[PROS_FILE_SHA256_BYTES])
+{
+    uint32_t free_slot = PROS_EXECUTABLE_TRUST_MAX_ENTRIES;
+    if (!digest)
         return -1;
 
-    metadata = input->metadata;
+    executable_trust_acquire();
+    for (uint32_t i = 0u; i < PROS_EXECUTABLE_TRUST_MAX_ENTRIES; ++i) {
+        if (executable_trust_entries[i].occupied) {
+            if (executable_digest_equal(
+                    executable_trust_entries[i].digest, digest)) {
+                executable_trust_release();
+                return 0; /* Idempotent exact grant. */
+            }
+        } else if (free_slot == PROS_EXECUTABLE_TRUST_MAX_ENTRIES) {
+            free_slot = i;
+        }
+    }
+    if (free_slot == PROS_EXECUTABLE_TRUST_MAX_ENTRIES) {
+        executable_trust_release();
+        return -2;
+    }
+    for (uint32_t i = 0u; i < PROS_FILE_SHA256_BYTES; ++i)
+        executable_trust_entries[free_slot].digest[i] = digest[i];
+    __atomic_store_n(&executable_trust_entries[free_slot].occupied, 1u,
+                     __ATOMIC_RELEASE);
+    executable_trust_release();
+    return 0;
+}
+
+int pros_executable_trust_revoke_digest(
+    const uint8_t digest[PROS_FILE_SHA256_BYTES])
+{
+    if (!digest)
+        return -1;
+    executable_trust_acquire();
+    for (uint32_t i = 0u; i < PROS_EXECUTABLE_TRUST_MAX_ENTRIES; ++i) {
+        if (executable_trust_entries[i].occupied &&
+            executable_digest_equal(executable_trust_entries[i].digest,
+                                    digest)) {
+            __atomic_store_n(&executable_trust_entries[i].occupied, 0u,
+                             __ATOMIC_RELEASE);
+            for (uint32_t j = 0u; j < PROS_FILE_SHA256_BYTES; ++j)
+                executable_trust_entries[i].digest[j] = 0u;
+            executable_trust_release();
+            return 0;
+        }
+    }
+    executable_trust_release();
+    return -2;
+}
+
+int pros_executable_trust_digest_is_granted(
+    const uint8_t digest[PROS_FILE_SHA256_BYTES])
+{
+    int found = 0;
+    if (!digest)
+        return 0;
+    executable_trust_acquire();
+    for (uint32_t i = 0u; i < PROS_EXECUTABLE_TRUST_MAX_ENTRIES; ++i) {
+        if (executable_trust_entries[i].occupied &&
+            executable_digest_equal(executable_trust_entries[i].digest,
+                                    digest)) {
+            found = 1;
+            break;
+        }
+    }
+    executable_trust_release();
+    return found;
+}
+
+static int file_admission_evaluate_internal(
+    const uint8_t *data, uint64_t length,
+    const struct pros_file_security_metadata *input_metadata,
+    uint8_t signature_authorized,
+    struct pros_file_admission_record *record)
+{
+    struct pros_file_security_metadata metadata;
+
+    if (!input_metadata || !record || (length != 0u && !data))
+        return -1;
+
+    metadata = *input_metadata;
+    if (!signature_authorized) {
+        /* Generic callers cannot manufacture cryptographic evidence. */
+        metadata.signature_valid = 0u;
+        metadata.signature_present = 0u;
+    }
+
+    pros_sha256(data, length, record->sha256);
 
     /*
-     * Signature validity is authoritative cryptographic evidence and must
-     * never be accepted from this generic metadata-only admission path.
-     * The dedicated signature trust authority must establish it first.
-     * Local policy trust remains valid as a separate, explicitly named
-     * admission path.
+     * local_trusted is never accepted from caller metadata. The only local
+     * allow decision is an exact digest match in the kernel-owned trust table.
      */
-    metadata.signature_valid = 0;
-    metadata.signature_present = 0;
+    metadata.local_trusted =
+        pros_executable_trust_digest_is_granted(record->sha256) ? 1u : 0u;
 
-    pros_sha256(input->data, input->length, record->sha256);
-
-    /*
-     * The caller may provide trusted/local/repository evidence directly.
-     * When reputation is absent, ask the replaceable provider layer using
-     * the digest only. No provider receives the file bytes here.
-     */
     if (metadata.reputation == PROS_FILE_REPUTATION_UNAVAILABLE)
         metadata.reputation =
             pros_security_provider_reputation(record->sha256);
@@ -47,6 +152,16 @@ int pros_file_admission_evaluate(
     }
 }
 
+int pros_file_admission_evaluate(
+    const struct pros_file_admission_input *input,
+    struct pros_file_admission_record *record)
+{
+    if (!input)
+        return -1;
+    return file_admission_evaluate_internal(
+        input->data, input->length, &input->metadata, 0u, record);
+}
+
 int pros_file_admission_evaluate_signed(
     const uint8_t *data, uint64_t length,
     enum pros_signature_algorithm algorithm,
@@ -55,8 +170,8 @@ int pros_file_admission_evaluate_signed(
     const struct pros_file_security_metadata *metadata,
     struct pros_file_admission_record *record)
 {
-    struct pros_file_admission_input input;
     enum pros_signature_result signature_result;
+    struct pros_file_security_metadata verified_metadata;
 
     if (!record || (length != 0u && !data) ||
         (signature_length != 0u && !signature) ||
@@ -71,64 +186,23 @@ int pros_file_admission_evaluate_signed(
         return -2;
     }
 
-    /*
-     * Cryptographic failure is deliberately mapped to UNKNOWN/quarantine,
-     * not to MALICIOUS. Invalidity is evidence of failed verification, not
-     * proof of malware.
-     */
-    input.data = data;
-    input.length = length;
-    input.metadata = *metadata;
-    input.metadata.signature_present = 1u;
-    input.metadata.signature_valid =
+    verified_metadata = *metadata;
+    verified_metadata.signature_present = 1u;
+    verified_metadata.signature_valid =
         (signature_result == PROS_SIGNATURE_RESULT_VALID) ? 1u : 0u;
-
     if (signature_result != PROS_SIGNATURE_RESULT_VALID) {
-        input.metadata.signature_valid = 0u;
-        input.metadata.local_trusted = 0u;
-        input.metadata.local_denied = 0u;
-        input.metadata.reputation = PROS_FILE_REPUTATION_UNAVAILABLE;
-        input.metadata.provenance_known = 0u;
+        verified_metadata.local_trusted = 0u;
+        verified_metadata.local_denied = 0u;
+        verified_metadata.reputation = PROS_FILE_REPUTATION_UNAVAILABLE;
+        verified_metadata.provenance_known = 0u;
     }
 
     /*
-     * The generic evaluator will strip caller-provided signature metadata.
-     * That is intentional for its public contract, so signed evidence needs
-     * a private handoff. Verify again through the same trust authority and
-     * then use the lower-level policy evaluator with an explicit local trust
-     * marker only after cryptographic success.
+     * This private path carries verifier output directly to policy evaluation.
+     * It does not route verified signature flags through the generic API.
      */
-    if (signature_result != PROS_SIGNATURE_RESULT_VALID)
-        return pros_file_admission_evaluate(&input, record);
-
-    input.metadata.signature_present = 1u;
-    input.metadata.signature_valid = 1u;
-
-    /*
-     * The current policy engine treats cryptographic evidence as VERIFIED
-     * only when it is present. The signature result was established above
-     * by this function, so no caller-controlled boolean is being trusted.
-     */
-    {
-        struct pros_file_security_metadata trusted = input.metadata;
-        trusted.local_trusted = 1u;
-        trusted.local_denied = 0u;
-        trusted.provenance_known = 1u;
-
-        /*
-         * Keep the generic evaluator fail-closed for arbitrary callers.
-         * A dedicated verified-signature path records the cryptographic
-         * decision in the result directly through the same policy routine.
-         */
-        trusted.signature_valid = 0u;
-        trusted.signature_present = 0u;
-        return pros_file_admission_evaluate(
-            &(struct pros_file_admission_input){
-                .data = data,
-                .length = length,
-                .metadata = trusted
-            }, record);
-    }
+    return file_admission_evaluate_internal(
+        data, length, &verified_metadata, 1u, record);
 }
 
 int pros_file_admission_selftest(void) {
