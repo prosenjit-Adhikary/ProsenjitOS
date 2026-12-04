@@ -845,6 +845,56 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     process_set_current(&init_process);
     serial_write("ProsenjitOS: process state validation regression passed\n");
 
+    /*
+     * Final unregister must refuse to drop a process that still owns handles,
+     * and its PID must remain reserved until the registry node is removed.
+     */
+    {
+        struct pros_process unregister_guard;
+        struct pros_process duplicate_pid_guard;
+        struct pros_process pid_reuse_probe;
+        struct pros_object unregister_object;
+        uint64_t unregister_handle = PROSENJIT_HANDLE_INVALID;
+        uint32_t unregister_slot;
+
+        object_init(&unregister_object, PROS_OBJECT_FILE);
+        if (process_create(&init_process, &unregister_guard, 13,
+                           PROS_SECURITY_LIMITED) != 0 ||
+            process_grant_handle(&unregister_guard, &unregister_object,
+                                 PROSENJIT_CAP_READ, &unregister_handle) != 0 ||
+            process_exit(&unregister_guard, 24) != 0 ||
+            address_space_destroy(&unregister_guard.address_space) != 0) {
+            serial_write("ProsenjitOS: ERROR unregister resource-guard setup failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        unregister_guard.state = PROS_PROCESS_DEAD;
+        unregister_slot = (uint32_t)(unregister_handle & 0xFFu);
+        if (process_unregister(&unregister_guard) == 0 ||
+            unregister_guard.object.refcount != 1u ||
+            unregister_object.refcount != 2u ||
+            unregister_guard.handles.entries[unregister_slot].object !=
+                &unregister_object ||
+            process_create(&init_process, &duplicate_pid_guard, 13,
+                           PROS_SECURITY_LIMITED) == 0) {
+            serial_write("ProsenjitOS: ERROR unregister dropped owned handle or reused reserved PID\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        if (handle_close(&unregister_guard.handles, unregister_handle) != 0 ||
+            unregister_object.refcount != 1u ||
+            process_unregister(&unregister_guard) != 0 ||
+            unregister_guard.object.refcount != 0u ||
+            process_lookup(13) != 0 ||
+            process_create(&init_process, &pid_reuse_probe, 13,
+                           PROS_SECURITY_LIMITED) != 0 ||
+            process_exit(&pid_reuse_probe, 25) != 0 ||
+            process_wait(&init_process, 13, &waited_exit) != 0 ||
+            waited_exit != 25) {
+            serial_write("ProsenjitOS: ERROR final unregister/PID reuse recovery failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        serial_write("ProsenjitOS: process unregister resource/PID ownership guard passed\n");
+    }
+
     struct pros_object lifecycle_object;
     uint64_t lifecycle_handle = PROSENJIT_HANDLE_INVALID;
     uint64_t lifecycle_free_before = physical_memory_free_pages();
