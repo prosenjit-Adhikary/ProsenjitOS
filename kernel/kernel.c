@@ -1034,11 +1034,18 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         uint64_t dead_stack_top =
             (uint64_t)(uintptr_t)thread_lifecycle.kernel_stack_base +
             thread_lifecycle.kernel_stack_size;
+        waited_exit = 99;
         if (!thread_lifecycle.kernel_stack_base ||
             cpu_set_kernel_stack(dead_stack_top) != 0 ||
+            process_wait(&init_process, thread_lifecycle_process.pid,
+                         &waited_exit) != -3 ||
+            waited_exit != 99 ||
+            thread_lifecycle_process.state != PROS_PROCESS_ZOMBIE ||
+            thread_lifecycle_process.address_space.root == 0 ||
+            thread_lifecycle.kernel_stack_base == 0 ||
             thread_reap_process(&thread_lifecycle_process) == 0 ||
             cpu_set_kernel_stack(saved_rsp0) != 0) {
-            serial_write("ProsenjitOS: ERROR active TSS stack was not protected from reap\n");
+            serial_write("ProsenjitOS: ERROR active TSS stack was not protected from process wait/reap\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
