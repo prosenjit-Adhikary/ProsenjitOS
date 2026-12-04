@@ -953,6 +953,20 @@ static void pfs_io_unlock(struct pros_prosenjitfs *fs)
         __atomic_store_n(&fs->io_lock, 0u, __ATOMIC_RELEASE);
 }
 
+/* Mutation and snapshot admission share one gate, so neither can pass the
+ * other's counter check. The lock remains held on success for the caller. */
+static int pfs_mutation_lock(struct pros_prosenjitfs *fs)
+{
+    int rc = pfs_io_lock(fs);
+    if (rc != PROSENJITFS_OK)
+        return rc;
+    if (__atomic_load_n(&fs->snapshot_readers, __ATOMIC_ACQUIRE) != 0u) {
+        pfs_io_unlock(fs);
+        return PROSENJITFS_EBUSY;
+    }
+    return PROSENJITFS_OK;
+}
+
 static int pfs_vnode_validate_inode(struct pfs_vnode_data *data,
                                     struct pros_prosenjitfs_inode *inode)
 {
@@ -1029,7 +1043,7 @@ static int pfs_vnode_set_metadata(struct pros_vfs_vnode *vnode,
     if (!data->fs || data->fs->read_only || data->fs->mount.read_only)
         return PROS_VFS_EPERM;
 
-    rc = pfs_io_lock(data->fs);
+    rc = pfs_mutation_lock(data->fs);
     if (rc != PROSENJITFS_OK)
         return pfs_vfs_error(rc);
     rc = pfs_consistency_preflight(data->fs, 0u, 0u);
@@ -1940,7 +1954,7 @@ static int pfs_file_write(struct pros_vfs_file *file, uint32_t offset,
             fs = data->fs;
     }
     if (fs) {
-        rc = pfs_io_lock(fs);
+        rc = pfs_mutation_lock(fs);
         if (rc != PROSENJITFS_OK)
             return pfs_vfs_error(rc);
         rc = pfs_consistency_preflight(fs, 0u, 0u);
@@ -2501,7 +2515,7 @@ static int pfs_file_truncate(struct pros_vfs_file *file, uint64_t size)
     if (data)
         fs = data->fs;
     if (fs) {
-        rc = pfs_io_lock(fs);
+        rc = pfs_mutation_lock(fs);
         if (rc != PROSENJITFS_OK)
             return pfs_vfs_error(rc);
         rc = pfs_consistency_preflight(fs, 0u, 0u);
@@ -3724,7 +3738,7 @@ static int pfs_vnode_mkdir(struct pros_vfs_vnode *parent, const char *name,
     rc = pfs_authorize_namespace_mutation(parent, auth);
     if (rc != PROS_VFS_OK)
         return rc;
-    rc = pfs_io_lock(data->fs);
+    rc = pfs_mutation_lock(data->fs);
     if (rc != PROSENJITFS_OK)
         return pfs_vfs_error(rc);
     rc = pfs_consistency_preflight(data->fs, 0u, 0u);
@@ -3749,7 +3763,7 @@ static int pfs_vnode_rmdir(struct pros_vfs_vnode *parent, const char *name,
     rc = pfs_authorize_namespace_mutation(parent, auth);
     if (rc != PROS_VFS_OK)
         return rc;
-    rc = pfs_io_lock(data->fs);
+    rc = pfs_mutation_lock(data->fs);
     if (rc != PROSENJITFS_OK)
         return pfs_vfs_error(rc);
     rc = pfs_consistency_preflight(data->fs, 0u, 0u);
@@ -3774,7 +3788,7 @@ static int pfs_vnode_unlink(struct pros_vfs_vnode *parent, const char *name,
     rc = pfs_authorize_namespace_mutation(parent, auth);
     if (rc != PROS_VFS_OK)
         return rc;
-    rc = pfs_io_lock(data->fs);
+    rc = pfs_mutation_lock(data->fs);
     if (rc != PROSENJITFS_OK)
         return pfs_vfs_error(rc);
     rc = pfs_consistency_preflight(data->fs, 0u, 0u);
@@ -3800,7 +3814,7 @@ static int pfs_vnode_create(struct pros_vfs_vnode *parent, const char *name,
     rc = pfs_authorize_namespace_mutation(parent, auth);
     if (rc != PROS_VFS_OK)
         return rc;
-    rc = pfs_io_lock(data->fs);
+    rc = pfs_mutation_lock(data->fs);
     if (rc != PROSENJITFS_OK)
         return pfs_vfs_error(rc);
     rc = pfs_consistency_preflight(data->fs, 0u, 0u);
@@ -3835,7 +3849,7 @@ static int pfs_vnode_rename(struct pros_vfs_vnode *old_parent,
     rc = pfs_authorize_namespace_mutation(new_parent, auth);
     if (rc != PROS_VFS_OK)
         return rc;
-    rc = pfs_io_lock(old_data->fs);
+    rc = pfs_mutation_lock(old_data->fs);
     if (rc != PROSENJITFS_OK)
         return pfs_vfs_error(rc);
     rc = pfs_consistency_preflight(old_data->fs, 0u, 0u);
@@ -5738,7 +5752,7 @@ int prosenjitfs_preallocate_blocks(struct pros_prosenjitfs *fs,
 
     if (!fs)
         return PROSENJITFS_EINVAL;
-    rc = pfs_io_lock(fs);
+    rc = pfs_mutation_lock(fs);
     if (rc != PROSENJITFS_OK)
         return rc;
     rc = pfs_consistency_preflight(fs, 0u, 0u);
@@ -5859,7 +5873,7 @@ int prosenjitfs_alloc_blocks(struct pros_prosenjitfs *fs,
     *first_block = 0u;
     if (!fs)
         return PROSENJITFS_EINVAL;
-    rc = pfs_io_lock(fs);
+    rc = pfs_mutation_lock(fs);
     if (rc != PROSENJITFS_OK)
         return rc;
     if (!fs->mount.active || !fs->mount.device || fs->read_only ||
@@ -5915,7 +5929,7 @@ int prosenjitfs_free_blocks(struct pros_prosenjitfs *fs,
 
     if (!fs)
         return PROSENJITFS_EINVAL;
-    rc = pfs_io_lock(fs);
+    rc = pfs_mutation_lock(fs);
     if (rc != PROSENJITFS_OK)
         return rc;
     rc = pfs_prosenjitfs_free_blocks_unlocked(fs, first_block, count);
@@ -6149,7 +6163,7 @@ int prosenjitfs_alloc_inode(struct pros_prosenjitfs *fs,
     *inode_number = 0u;
     if (!fs)
         return PROSENJITFS_EINVAL;
-    rc = pfs_io_lock(fs);
+    rc = pfs_mutation_lock(fs);
     if (rc != PROSENJITFS_OK)
         return rc;
     if (!fs->mount.active || !fs->mount.device || fs->read_only ||
@@ -6183,7 +6197,7 @@ int prosenjitfs_free_inode(struct pros_prosenjitfs *fs,
 
     if (!fs)
         return PROSENJITFS_EINVAL;
-    rc = pfs_io_lock(fs);
+    rc = pfs_mutation_lock(fs);
     if (rc != PROSENJITFS_OK)
         return rc;
 
@@ -6512,7 +6526,7 @@ int prosenjitfs_write_inode(struct pros_prosenjitfs *fs,
 
     if (!fs || !inode)
         return PROSENJITFS_EINVAL;
-    rc = pfs_io_lock(fs);
+    rc = pfs_mutation_lock(fs);
     if (rc != PROSENJITFS_OK)
         return rc;
     if (!fs->mount.active || !fs->mount.device || fs->read_only ||
@@ -6677,7 +6691,7 @@ int prosenjitfs_unmount(struct pros_prosenjitfs *fs)
     if (!fs)
         return PROSENJITFS_EINVAL;
     /* Read mount lifecycle only after acquiring the filesystem I/O gate. */
-    rc = pfs_io_lock(fs);
+    rc = pfs_mutation_lock(fs);
     if (rc != PROSENJITFS_OK)
         return rc;
     if (!fs->mount.active || !fs->mount.device) {
