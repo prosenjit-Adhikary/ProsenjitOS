@@ -4333,19 +4333,14 @@ int vfs_provider_unknown_trust_selftest(
     if (!mount || !mount->active || execute_permission_expected > 1u ||
         !parent || !parent->fs_identity_valid ||
         process_current() != parent)
-        return -1001;
+        return -2001;
 
-    /*
-     * This is a kernel-owned boot regression, not a user request. Give the
-     * existing test actor the execute capability needed to reach the
-     * filesystem trust gate, then restore its exact policy on every exit.
-     * Without this scoped test capability the limited init process is denied
-     * before the provider's UNKNOWN metadata can be exercised.
-     */
+    /* This is a kernel-owned boot regression; it must not change the
+     * current process capability policy to reach a provider trust check. */
     if (vfs_spawn_test_build_elf() != PROS_VFS_OK ||
         VFS_SPAWN_TEST_ELF_SIZE == 0u ||
         VFS_SPAWN_TEST_ELF_SIZE > UINT32_MAX) {
-        return -1002;
+        return -2002;
     }
 
     process_slots_before = process_owned_slots_in_use();
@@ -4479,7 +4474,7 @@ int vfs_provider_unknown_trust_selftest(
             __atomic_load_n(&mount->lifetime_refs, __ATOMIC_ACQUIRE) !=
                 mount_refs_before)
             result = PROS_VFS_EBUSY;
-        return result == PROS_VFS_OK ? PROS_VFS_OK : -1017;
+        return result == PROS_VFS_OK ? PROS_VFS_OK : -2017;
     }
 
 cleanup:
