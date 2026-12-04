@@ -101,6 +101,10 @@ static struct pros_process *cpl3_spawn_parent;
 static struct pros_process cpl3_spawn_child;
 static struct pros_thread cpl3_spawn_child_thread;
 static struct pros_thread cpl3_spawn_reap_worker;
+static struct pros_thread cpl3_bootstrap_thread;
+static uint64_t cpl3_bootstrap_user_entry;
+static uint64_t cpl3_bootstrap_user_stack_top;
+static uint64_t cpl3_bootstrap_user_handle;
 static uint64_t cpl3_spawn_child_pid;
 
 static void scheduler_test_init_entry(void) {
@@ -351,6 +355,30 @@ void exception_dispatch(uint64_t *frame) {
         return;
     }
     vga_write("ProsenjitOS: CPU exception - system halted", 0x4F);
+    for (;;) __asm__ volatile ("cli; hlt");
+}
+
+static void cpl3_bootstrap_user_thread_entry(void) {
+    uint64_t rsp = 0u;
+    __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
+    uint64_t stack_base =
+        (uint64_t)(uintptr_t)cpl3_bootstrap_thread.kernel_stack_base;
+    uint64_t stack_size = cpl3_bootstrap_thread.kernel_stack_size;
+    if (thread_current() != &cpl3_bootstrap_thread ||
+        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+        process_current() != cpl3_spawn_parent ||
+        !cpl3_bootstrap_thread.kernel_stack_base ||
+        stack_size != PROS_THREAD_KERNEL_STACK_SIZE ||
+        stack_base > UINT64_MAX - stack_size ||
+        rsp < stack_base || rsp >= stack_base + stack_size ||
+        cpu_get_kernel_stack() != stack_base + stack_size) {
+        serial_write("ProsenjitOS: ERROR bootstrap CPL3 thread stack ownership validation failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    enter_user_mode(cpl3_bootstrap_user_entry,
+                    cpl3_bootstrap_user_stack_top,
+                    cpl3_bootstrap_user_handle);
     for (;;) __asm__ volatile ("cli; hlt");
 }
 
@@ -2625,6 +2653,32 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR final user process/address-space switch failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: entering CPL3 user-mode syscall test\n");
-    enter_user_mode(elf_result.entry, elf_result.stack_top, user_test_handle);
+    cpl3_bootstrap_user_entry = elf_result.entry;
+    cpl3_bootstrap_user_stack_top = elf_result.stack_top;
+    cpl3_bootstrap_user_handle = user_test_handle;
+
+    /*
+     * The isolated process self-test intentionally retired every temporary
+     * scheduler thread. Re-enter CPL3 only after publishing a fresh bootstrap
+     * process thread and switching the actual CPU execution stack to its
+     * owned kernel stack; setting TSS.RSP0 alone is not a context switch.
+     */
+    __asm__ volatile ("cli" ::: "memory");
+    if (thread_current() != 0 || thread_has_runnable() ||
+        thread_init(&cpl3_bootstrap_thread, &init_process, 0xD0C2u,
+                    (uint64_t)(uintptr_t)cpl3_bootstrap_user_thread_entry) != 0 ||
+        thread_enqueue(&cpl3_bootstrap_thread) != 0 ||
+        thread_schedule() != 0 ||
+        thread_current() != &cpl3_bootstrap_thread ||
+        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+        cpu_get_kernel_stack() !=
+            (uint64_t)(uintptr_t)cpl3_bootstrap_thread.kernel_stack_base +
+                cpl3_bootstrap_thread.kernel_stack_size) {
+        serial_write("ProsenjitOS: ERROR bootstrap CPL3 scheduler handoff setup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    serial_write("ProsenjitOS: entering CPL3 user-mode syscall test on owned thread stack\n");
+    thread_context_switch(0, &cpl3_bootstrap_thread);
+    for (;;) __asm__ volatile ("cli; hlt");
 }
