@@ -37,6 +37,7 @@
 #include "vfs_provider.h"
 #include "syscall.h"
 #include "security_hardening.h"
+#include "security_admission.h"
 #include "../include/abi/syscall.h"
 #include "../include/abi/boot.h"
 
@@ -101,6 +102,26 @@ static struct pros_process *cpl3_spawn_parent;
 static struct pros_process cpl3_spawn_child;
 static struct pros_thread cpl3_spawn_child_thread;
 static struct pros_thread cpl3_spawn_reap_worker;
+
+/*
+ * The only direct local-trust admission source in this file is a kernel-
+ * embedded ELF regression fixture. Production spawn callers must obtain
+ * admission from the VFS/security provider path and pass its bound record.
+ */
+static int kernel_test_admit_embedded_image(
+    const uint8_t *image, uint64_t image_size,
+    struct pros_file_admission_record *record) {
+    struct pros_file_admission_input input = {0};
+    if (!image || image_size == 0u || !record)
+        return -1;
+    input.data = image;
+    input.length = image_size;
+    input.metadata.format_valid = 1u;
+    input.metadata.local_trusted = 1u;
+    input.metadata.reputation = PROS_FILE_REPUTATION_CLEAN;
+    input.metadata.provenance_known = 1u;
+    return pros_file_admission_evaluate(&input, record);
+}
 static struct pros_thread cpl3_bootstrap_thread;
 static uint64_t cpl3_bootstrap_user_entry;
 static uint64_t cpl3_bootstrap_user_stack_top;
@@ -428,8 +449,11 @@ void user_mode_test_complete(void) {
         "/phase1-spawn", "scheduler-lifecycle"
     };
     static const char *const spawn_envp[] = { "PROS_PHASE1=1" };
+    struct pros_file_admission_record spawn_admission;
 
     if (!cpl3_spawn_parent || !cpl3_spawn_elf_size ||
+        kernel_test_admit_embedded_image(cpl3_spawn_elf, cpl3_spawn_elf_size,
+                                         &spawn_admission) != 0 ||
         process_current() != cpl3_spawn_parent ||
         thread_terminate_process(cpl3_spawn_parent) != 0) {
         serial_write("ProsenjitOS: ERROR bootstrap process thread termination before native spawn failed\n");
@@ -448,7 +472,8 @@ void user_mode_test_complete(void) {
                       &cpl3_spawn_child_thread,
                       cpl3_spawn_child_pid, cpl3_spawn_child_pid,
                       PROS_SECURITY_LIMITED, cpl3_spawn_elf,
-                      cpl3_spawn_elf_size, spawn_argv, 2u,
+                      cpl3_spawn_elf_size, &spawn_admission,
+                      spawn_argv, 2u,
                       spawn_envp, 1u) != 0 ||
         process_lookup(cpl3_spawn_child_pid) != &cpl3_spawn_child ||
         cpl3_spawn_child.state != PROS_PROCESS_READY ||
@@ -2586,11 +2611,15 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         static struct pros_thread spawn_probe_thread;
         static struct pros_process spawn_failure_probe;
         static struct pros_thread spawn_failure_thread;
+        struct pros_file_admission_record spawn_admission;
         int32_t spawn_exit_code = -1;
-        if (process_spawn(&init_process, &spawn_probe, &spawn_probe_thread,
+        if (kernel_test_admit_embedded_image(
+                boot_user_elf, boot_elf_offset + user_text_size,
+                &spawn_admission) != 0 ||
+            process_spawn(&init_process, &spawn_probe, &spawn_probe_thread,
                           0xD001u, 0xD001u, PROS_SECURITY_LIMITED,
                           boot_user_elf, boot_elf_offset + user_text_size,
-                          elf_argv, 2u, elf_envp, 1u) != 0 ||
+                          &spawn_admission, elf_argv, 2u, elf_envp, 1u) != 0 ||
             process_lookup(0xD001u) != &spawn_probe ||
             process_state(&spawn_probe) != PROS_PROCESS_READY ||
             thread_state(&spawn_probe_thread) != PROS_THREAD_READY ||
@@ -2612,10 +2641,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
 
         static const uint8_t invalid_elf[] = { 0u };
-        if (process_spawn(&init_process, &spawn_failure_probe,
+        struct pros_file_admission_record invalid_admission;
+        if (kernel_test_admit_embedded_image(
+                invalid_elf, sizeof(invalid_elf), &invalid_admission) != 0 ||
+            process_spawn(&init_process, &spawn_failure_probe,
                           &spawn_failure_thread, 0xD002u, 0xD002u,
                           PROS_SECURITY_LIMITED, invalid_elf,
-                          sizeof(invalid_elf), elf_argv, 2u, elf_envp, 1u) == 0 ||
+                          sizeof(invalid_elf), &invalid_admission,
+                          elf_argv, 2u, elf_envp, 1u) == 0 ||
             process_lookup(0xD002u) != 0 ||
             spawn_failure_probe.object.refcount != 0u ||
             spawn_failure_probe.address_space.root != 0 ||
