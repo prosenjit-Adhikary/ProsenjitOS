@@ -4186,7 +4186,7 @@ permission_actor_restore:
         }
         if (address_space_destroy(&actor.address_space) != 0 && actor_rc == 0)
             actor_rc = -129;
-        if (object_release(&actor.object) != 0 && actor_rc == 0)
+        if (object_release_owner(&actor.object) != 0 && actor_rc == 0)
             actor_rc = -130;
 permission_actor_out:
         if (actor_rc != 0)
