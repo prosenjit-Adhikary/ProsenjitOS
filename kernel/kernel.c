@@ -2758,6 +2758,55 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 }
             }
         }
+        /*
+         * Force the ELF user-stack page allocation to fail after PT_LOAD
+         * mappings exist. The loader must unmap/free every partial image page.
+         */
+        {
+            static struct pros_process elf_stack_fail_process;
+            static struct pros_thread elf_stack_fail_thread;
+            pros_elf_test_fail_stack_allocation_once();
+            if (process_spawn(&init_process, &elf_stack_fail_process,
+                              &elf_stack_fail_thread, 0xD005u, 0xD005u,
+                              PROS_SECURITY_LIMITED, boot_user_elf,
+                              boot_elf_offset + user_text_size,
+                              &spawn_admission, elf_argv, 2u,
+                              elf_envp, 1u) == 0 ||
+                process_lookup(0xD005u) != 0 ||
+                elf_stack_fail_process.object.refcount != 0u ||
+                elf_stack_fail_process.address_space.root != 0 ||
+                elf_stack_fail_process.state != PROS_PROCESS_DEAD ||
+                elf_stack_fail_thread.kernel_stack_base != 0) {
+                serial_write("ProsenjitOS: ERROR native spawn ELF stack-allocation rollback regression failed\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+        }
+
+        /*
+         * Force the initial thread's guarded kernel-stack allocation to fail
+         * after the ELF image and user stack have been mapped.
+         */
+        {
+            static struct pros_process kernel_stack_fail_process;
+            static struct pros_thread kernel_stack_fail_thread;
+            thread_test_fail_kernel_stack_allocation_once();
+            if (process_spawn(&init_process, &kernel_stack_fail_process,
+                              &kernel_stack_fail_thread, 0xD006u, 0xD006u,
+                              PROS_SECURITY_LIMITED, boot_user_elf,
+                              boot_elf_offset + user_text_size,
+                              &spawn_admission, elf_argv, 2u,
+                              elf_envp, 1u) == 0 ||
+                process_lookup(0xD006u) != 0 ||
+                kernel_stack_fail_process.object.refcount != 0u ||
+                kernel_stack_fail_process.address_space.root != 0 ||
+                kernel_stack_fail_process.state != PROS_PROCESS_DEAD ||
+                kernel_stack_fail_thread.registry_next != 0 ||
+                kernel_stack_fail_thread.kernel_stack_base != 0) {
+                serial_write("ProsenjitOS: ERROR native spawn kernel-stack allocation rollback regression failed\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+        }
+        serial_write("ProsenjitOS: native spawn deterministic allocation-failure rollback regressions passed\n");
         serial_write("ProsenjitOS: native spawn deterministic stage-failure rollback regression passed\n");
         serial_write("ProsenjitOS: native spawn hash-bound executable admission regression passed\n");
     }
