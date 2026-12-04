@@ -325,4 +325,8 @@ uint64_t vfs_health_io_error_count(void);
 uint64_t vfs_health_permission_error_count(void);
 uint64_t vfs_health_corruption_error_count(void);
 
+
+/* Provider regression: UNKNOWN metadata must never publish a child process. */
+int vfs_provider_unknown_trust_selftest(struct pros_vfs_mount *mount,
+                                        uint8_t execute_permission_expected);
 #endif

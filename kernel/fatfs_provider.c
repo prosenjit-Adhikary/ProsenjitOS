@@ -4228,6 +4228,10 @@ static int fatfs_mount_selftest(struct pros_vfs_provider *provider)
     struct pros_vfs_dirent entry;
     uint8_t readback[sizeof(payload)];
     uint8_t extension_payload[512], extension_readback[512];
+    uint32_t extension_tail_cluster = 0u, extension_new_cluster = 0u;
+    uint32_t extension_tail_offset = 0u, extension_new_offset = 0u;
+    uint64_t extension_fat_tail_lba = 0u, extension_fat_new_lba = 0u;
+    uint64_t extension_data_lba = 0u;
     uint32_t transferred = 0u;
     uint32_t flushes_before_open_sync = 0u;
     uint32_t flushes_before_close_sync = 0u;
@@ -4347,13 +4351,28 @@ static int fatfs_mount_selftest(struct pros_vfs_provider *provider)
     }
     file_open = 0u;
 
+    {
+        int trust_rc = vfs_provider_unknown_trust_selftest(&mount, 0u);
+        if (trust_rc != PROS_VFS_OK) {
+            if (trust_rc <= -1001 && trust_rc >= -1017)
+                failure_stage = 5000u + (uint32_t)(-trust_rc - 1000);
+            else if (trust_rc == -2001)
+                failure_stage = 5201u;
+            else if (trust_rc == -2002)
+                failure_stage = 5202u;
+            else if (trust_rc == -2017)
+                failure_stage = 5217u;
+            else
+                failure_stage = 5099u;
+            goto cleanup;
+        }
+    }
+
     /*
-     * Extend an existing one-cluster FAT32 file and fail the new cluster's
-     * data-sector write. The previous FAT tail must remain EOC, the new
-     * cluster must be free, and the original file bytes must remain readable.
-     *
-     * The fixture allocates cluster 3 to FATTEST.TXT, so this file receives
-     * cluster 4 and its attempted extension receives cluster 5 (LBA 1059).
+     * Extend an existing one-cluster FAT32 file and fail the next free
+     * cluster's data-sector write. Derive the cluster from the live FIL and
+     * FAT geometry: earlier trust regressions create and unlink a fixture,
+     * so hard-coded cluster numbers become stale as allocation hints advance.
      */
     for (uint32_t i = 0u; i < sizeof(extension_payload); ++i)
         extension_payload[i] = (uint8_t)((i * 19u) ^ (i >> 2) ^ 0xA7u);
@@ -4380,7 +4399,59 @@ static int fatfs_mount_selftest(struct pros_vfs_provider *provider)
         goto cleanup;
     }
     file_open = 1u;
-    fatfs_mount_test_media.fail_write_lba = 1059u; /* cluster 5 data */
+    {
+        struct fatfs_open_file *extension_open =
+            (struct fatfs_open_file *)file.private_data;
+        const uint8_t *tail_fat_sector = 0;
+        const uint8_t *new_fat_sector = 0;
+        uint32_t tail_entry, new_entry;
+        if (!extension_open || extension_open->volume != test_volume ||
+            extension_open->file.obj.sclust < 2u ||
+            extension_open->file.obj.sclust >= test_volume->fs.n_fatent) {
+            failure_stage = __LINE__;
+            goto cleanup;
+        }
+        extension_tail_cluster = extension_open->file.obj.sclust;
+        if (extension_tail_cluster + 1u >= test_volume->fs.n_fatent) {
+            failure_stage = __LINE__;
+            goto cleanup;
+        }
+        extension_new_cluster = extension_tail_cluster + 1u;
+        extension_tail_offset = extension_tail_cluster * 4u;
+        extension_new_offset = extension_new_cluster * 4u;
+        extension_fat_tail_lba = test_volume->fs.fatbase +
+                                 extension_tail_offset / 512u;
+        extension_fat_new_lba = test_volume->fs.fatbase +
+                                extension_new_offset / 512u;
+        for (uint32_t i = 0u; i < FATFS_MOUNT_TEST_CACHE; ++i) {
+            if (!fatfs_mount_test_media.cache[i].valid)
+                continue;
+            if (fatfs_mount_test_media.cache[i].lba == extension_fat_tail_lba)
+                tail_fat_sector = fatfs_mount_test_media.cache[i].data;
+            if (fatfs_mount_test_media.cache[i].lba == extension_fat_new_lba)
+                new_fat_sector = fatfs_mount_test_media.cache[i].data;
+        }
+        if (!tail_fat_sector || !new_fat_sector) {
+            failure_stage = __LINE__;
+            goto cleanup;
+        }
+        tail_entry = (uint32_t)tail_fat_sector[extension_tail_offset % 512u] |
+            ((uint32_t)tail_fat_sector[(extension_tail_offset % 512u) + 1u] << 8) |
+            ((uint32_t)tail_fat_sector[(extension_tail_offset % 512u) + 2u] << 16) |
+            ((uint32_t)tail_fat_sector[(extension_tail_offset % 512u) + 3u] << 24);
+        new_entry = (uint32_t)new_fat_sector[extension_new_offset % 512u] |
+            ((uint32_t)new_fat_sector[(extension_new_offset % 512u) + 1u] << 8) |
+            ((uint32_t)new_fat_sector[(extension_new_offset % 512u) + 2u] << 16) |
+            ((uint32_t)new_fat_sector[(extension_new_offset % 512u) + 3u] << 24);
+        if ((tail_entry & 0x0FFFFFFFu) < 0x0FFFFFF8u ||
+            (new_entry & 0x0FFFFFFFu) != 0u) {
+            failure_stage = __LINE__;
+            goto cleanup;
+        }
+        extension_data_lba = test_volume->fs.database +
+            ((uint64_t)(extension_new_cluster - 2u) * test_volume->fs.csize);
+    }
+    fatfs_mount_test_media.fail_write_lba = extension_data_lba;
     fatfs_mount_test_media.fail_write_lba_enabled = 1u;
     rc = vfs_file_write(&file, extension_payload, sizeof(extension_payload),
                         &transferred);
@@ -4390,33 +4461,33 @@ static int fatfs_mount_selftest(struct pros_vfs_provider *provider)
         goto cleanup;
     }
     {
-        const uint8_t *fat_sector = 0;
+        const uint8_t *tail_fat_sector = 0;
+        const uint8_t *new_fat_sector = 0;
+        uint32_t previous_entry, new_entry;
         for (uint32_t i = 0u; i < FATFS_MOUNT_TEST_CACHE; ++i) {
-            if (fatfs_mount_test_media.cache[i].valid &&
-                fatfs_mount_test_media.cache[i].lba == 32u) {
-                fat_sector = fatfs_mount_test_media.cache[i].data;
-                break;
-            }
+            if (!fatfs_mount_test_media.cache[i].valid)
+                continue;
+            if (fatfs_mount_test_media.cache[i].lba == extension_fat_tail_lba)
+                tail_fat_sector = fatfs_mount_test_media.cache[i].data;
+            if (fatfs_mount_test_media.cache[i].lba == extension_fat_new_lba)
+                new_fat_sector = fatfs_mount_test_media.cache[i].data;
         }
-        /*
-         * Require the persisted FAT-sector cache entry. Falling back to the
-         * fixture's original FAT bytes could hide a failed metadata flush.
-         */
-        if (!fat_sector) {
+        /* Never fall back to pristine fixture bytes for a persistence check. */
+        if (!tail_fat_sector || !new_fat_sector) {
             failure_stage = __LINE__;
             goto cleanup;
         }
-        uint32_t previous_entry =
-            (uint32_t)fat_sector[16] |
-            ((uint32_t)fat_sector[17] << 8) |
-            ((uint32_t)fat_sector[18] << 16) |
-            ((uint32_t)fat_sector[19] << 24);
-        uint32_t new_entry =
-            (uint32_t)fat_sector[20] |
-            ((uint32_t)fat_sector[21] << 8) |
-            ((uint32_t)fat_sector[22] << 16) |
-            ((uint32_t)fat_sector[23] << 24);
-        if ((previous_entry & 0x0FFFFFFFu) != 0x0FFFFFFFu ||
+        previous_entry =
+            (uint32_t)tail_fat_sector[extension_tail_offset % 512u] |
+            ((uint32_t)tail_fat_sector[(extension_tail_offset % 512u) + 1u] << 8) |
+            ((uint32_t)tail_fat_sector[(extension_tail_offset % 512u) + 2u] << 16) |
+            ((uint32_t)tail_fat_sector[(extension_tail_offset % 512u) + 3u] << 24);
+        new_entry =
+            (uint32_t)new_fat_sector[extension_new_offset % 512u] |
+            ((uint32_t)new_fat_sector[(extension_new_offset % 512u) + 1u] << 8) |
+            ((uint32_t)new_fat_sector[(extension_new_offset % 512u) + 2u] << 16) |
+            ((uint32_t)new_fat_sector[(extension_new_offset % 512u) + 3u] << 24);
+        if ((previous_entry & 0x0FFFFFFFu) < 0x0FFFFFF8u ||
             (new_entry & 0x0FFFFFFFu) != 0u) {
             failure_stage = __LINE__;
             goto cleanup;
