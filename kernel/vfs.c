@@ -2999,8 +2999,26 @@ static int vfs_vnode_api_selftest(void)
 
     /* vfs_mount_set_root() acquires the mount's ownership reference. */
     vfs_vnode_put(&root);
+
+    /* A persistent reference must never be carried across activation. */
+    __atomic_store_n(&mount.lifetime_refs, 1u, __ATOMIC_RELEASE);
+    if (vfs_mount_activate(&mount) != PROS_VFS_EBUSY || mount.active ||
+        vfs_mount_abort(&mount) != PROS_VFS_EINVAL) {
+        __atomic_store_n(&mount.lifetime_refs, 0u, __ATOMIC_RELEASE);
+        return -1039;
+    }
+    __atomic_store_n(&mount.lifetime_refs, 0u, __ATOMIC_RELEASE);
     if (vfs_mount_activate(&mount) != PROS_VFS_OK)
         return -104;
+
+    /* Retain must reject overflow without wrapping the persistent owner count. */
+    __atomic_store_n(&mount.lifetime_refs, UINT32_MAX, __ATOMIC_RELEASE);
+    if (vfs_mount_retain(&mount) != PROS_VFS_EOVERFLOW ||
+        __atomic_load_n(&mount.lifetime_refs, __ATOMIC_ACQUIRE) != UINT32_MAX) {
+        __atomic_store_n(&mount.lifetime_refs, 0u, __ATOMIC_RELEASE);
+        return -1038;
+    }
+    __atomic_store_n(&mount.lifetime_refs, 0u, __ATOMIC_RELEASE);
 
     /* Persistent ownership must survive its acquire operation and block unmount. */
     if (vfs_mount_retain(&mount) != PROS_VFS_OK ||
