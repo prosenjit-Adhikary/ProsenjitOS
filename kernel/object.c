@@ -47,14 +47,14 @@ static int handle_decode(uint64_t handle, uint32_t *slot_out,
 void object_init(struct pros_object *object, uint16_t type) {
     if (!object || type == PROS_OBJECT_NONE) return;
     object->type = type;
-    object->reserved = 0;
+    object->flags = 0u;
     object->refcount = 1;
 }
 
 int object_retain(struct pros_object *object) {
     uint64_t irq_flags = object_irq_save();
     if (!object || object->type == PROS_OBJECT_NONE ||
-        object->reserved != 0u || object->refcount == 0u ||
+        object->flags != 0u || object->refcount == 0u ||
         object->refcount == UINT32_MAX) {
         object_irq_restore(irq_flags);
         return -1;
@@ -67,7 +67,7 @@ int object_retain(struct pros_object *object) {
 int object_release(struct pros_object *object) {
     uint64_t irq_flags = object_irq_save();
     if (!object || object->type == PROS_OBJECT_NONE ||
-        object->reserved != 0u || object->refcount == 0u) {
+        (object->flags & ~PROS_OBJECT_FLAGS_ALL) != 0u || object->refcount == 0u) {
         object_irq_restore(irq_flags);
         return -1;
     }
@@ -85,13 +85,30 @@ int object_release(struct pros_object *object) {
 int object_release_owner(struct pros_object *object) {
     uint64_t irq_flags = object_irq_save();
     if (!object || object->type == PROS_OBJECT_NONE ||
-        object->reserved != 0u || object->refcount != 1u) {
+        (object->flags & ~PROS_OBJECT_FLAGS_ALL) != 0u || object->refcount != 1u) {
         object_irq_restore(irq_flags);
         return -1;
     }
     int rc = object_release(object);
     object_irq_restore(irq_flags);
     return rc;
+}
+
+/*
+ * Object-wide revocation is irreversible for this object instance. Existing
+ * handles remain closable (so references can drain) but cannot be used,
+ * duplicated, transferred, or newly allocated.
+ */
+int object_revoke_all(struct pros_object *object) {
+    uint64_t irq_flags = object_irq_save();
+    if (!object || object->type == PROS_OBJECT_NONE ||
+        object->flags != 0u || object->refcount == 0u) {
+        object_irq_restore(irq_flags);
+        return -1;
+    }
+    object->flags = PROS_OBJECT_FLAG_REVOKED;
+    object_irq_restore(irq_flags);
+    return 0;
 }
 
 void handle_table_init(struct pros_handle_table *table) {
@@ -110,7 +127,7 @@ uint64_t handle_alloc(struct pros_handle_table *table,
                       uint64_t rights) {
     uint64_t irq_flags = object_irq_save();
     if (!table || !object || object->type == PROS_OBJECT_NONE ||
-        object->reserved != 0u || object->refcount == 0u ||
+        object->flags != 0u || object->refcount == 0u ||
         rights == 0u || (rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u) {
         object_irq_restore(irq_flags);
         return PROSENJIT_HANDLE_INVALID;
@@ -154,7 +171,7 @@ int handle_check(const struct pros_handle_table *table,
         entry->reserved != 0u || entry->rights == 0u ||
         (entry->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
         entry->object->type == PROS_OBJECT_NONE ||
-        entry->object->reserved != 0u || entry->object->refcount == 0u)
+        entry->object->flags != 0u || entry->object->refcount == 0u)
         goto out;
 
     if (expected_type != PROS_OBJECT_NONE &&
@@ -190,7 +207,7 @@ int handle_table_can_close_all(const struct pros_handle_table *table) {
             continue;
         }
         if (entry->object->type == PROS_OBJECT_NONE ||
-            entry->object->reserved != 0u ||
+            (entry->object->flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
             entry->object->refcount == 0u ||
             entry->rights == 0u ||
             (entry->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u)
@@ -244,7 +261,7 @@ int handle_close(struct pros_handle_table *table, uint64_t handle) {
         entry->reserved != 0u || entry->rights == 0u ||
         (entry->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
         entry->object->type == PROS_OBJECT_NONE ||
-        entry->object->reserved != 0u || entry->object->refcount == 0u) {
+        (entry->object->flags & ~PROS_OBJECT_FLAGS_ALL) != 0u || entry->object->refcount == 0u) {
         object_irq_restore(irq_flags);
         return -1;
     }
@@ -282,7 +299,7 @@ uint64_t handle_duplicate(struct pros_handle_table *table,
         source->reserved != 0u || source->rights == 0u ||
         (source->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
         source->object->type == PROS_OBJECT_NONE ||
-        source->object->reserved != 0u || source->object->refcount == 0u)
+        source->object->flags != 0u || source->object->refcount == 0u)
         goto out;
 
     /* Duplication can only attenuate authority; it can never add rights. */
@@ -571,12 +588,12 @@ int object_selftest(void)
     if (object_retain(&object) == 0 || object.refcount != UINT32_MAX)
         return -21;
     object.refcount = 1u;
-    object.reserved = 1u;
+    object.flags = 0x8000u;
     if (object_retain(&object) == 0 ||
         handle_alloc(&source, &object, PROSENJIT_CAP_READ) !=
             PROSENJIT_HANDLE_INVALID)
         return -22;
-    object.reserved = 0u;
+    object.flags = 0u;
     if (object_release_owner(&object) != 0 ||
         object.refcount != 0u || object.type != PROS_OBJECT_NONE)
         return -24;
