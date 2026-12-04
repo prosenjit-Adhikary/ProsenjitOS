@@ -4,6 +4,17 @@
 #include "thread.h"
 #include "security_monitor.h"
 
+static uint64_t process_irq_save(void) {
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+    return flags;
+}
+
+static void process_irq_restore(uint64_t flags) {
+    __asm__ volatile ("pushq %0; popfq" :: "r"(flags) : "memory", "cc");
+}
+
+
 extern int paging_switch_kernel(void);
 
 static struct pros_process *current_process;
@@ -201,21 +212,51 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
     return 0;
 }
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) {
-    if (!process_is_active(parent) || !exit_code || pid == 0) return -1;
+    /*
+     * Registry, run queue, handle references, CR3 and TSS ownership form one
+     * UP lifecycle transaction. Exclude IRQ scheduling through final reap.
+     * This is not an SMP lock.
+     */
+    uint64_t irq_flags = process_irq_save();
+    int rc = -1;
+    if (!process_is_active(parent) || !exit_code || pid == 0)
+        goto out;
+
     struct pros_process *child = process_lookup(pid);
-    if (!child || child->parent != parent) return -1;
-    if (child->state != PROS_PROCESS_ZOMBIE) return -2;
-    if (child->object.refcount != 1 || !thread_process_reapable(child)) return -3;
+    if (!child || child->parent != parent)
+        goto out;
+    if (child->state != PROS_PROCESS_ZOMBIE) {
+        rc = -2;
+        goto out;
+    }
+    if (child->object.refcount != 1u ||
+        !thread_process_reapable(child) ||
+        !address_space_can_destroy(&child->address_space) ||
+        handle_table_can_close_all(&child->handles) != 0) {
+        rc = -3;
+        goto out;
+    }
+
     int32_t child_exit_code = child->exit_code;
-    if (process_release_resources(child) != 0) return -4;
+    if (process_release_resources(child) != 0) {
+        rc = -4;
+        goto out;
+    }
     child->state = PROS_PROCESS_DEAD;
     if (process_unregister(child) != 0) {
-        /* Keep a fully reaped process visible if final unlinking fails. */
-        child->state = PROS_PROCESS_ZOMBIE;
-        return -5;
+        /* Do not report success if the final registry commit fails. */
+        child->quarantined = 1u;
+        child->quarantine_previous_state = (uint8_t)(PROS_PROCESS_ZOMBIE + 1u);
+        child->state = PROS_PROCESS_BLOCKED;
+        rc = -5;
+        goto out;
     }
     *exit_code = child_exit_code;
-    return 0;
+    rc = 0;
+
+out:
+    process_irq_restore(irq_flags);
+    return rc;
 }
 
 int process_set_state(struct pros_process *process, uint32_t state) {
