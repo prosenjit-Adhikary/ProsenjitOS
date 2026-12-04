@@ -200,6 +200,28 @@ static int vfs_permission_policy_selftest(void)
                                   PROS_VFS_ACCESS_EXECUTE) != PROS_VFS_EPERM)
         return -1;
 
+    /*
+     * Executable opens require BOTH read and execute rights. A read-only
+     * file must not be executable, and an execute-only file cannot be loaded
+     * through the bounded VFS read path.
+     */
+    metadata.mode = 0500u;
+    if (vfs_check_metadata_access(
+            &credentials, &metadata,
+            PROS_VFS_ACCESS_READ | PROS_VFS_ACCESS_EXECUTE) != PROS_VFS_OK)
+        return -7;
+    metadata.mode = 0400u;
+    if (vfs_check_metadata_access(
+            &credentials, &metadata,
+            PROS_VFS_ACCESS_READ | PROS_VFS_ACCESS_EXECUTE) != PROS_VFS_EPERM)
+        return -8;
+    metadata.mode = 0100u;
+    if (vfs_check_metadata_access(
+            &credentials, &metadata,
+            PROS_VFS_ACCESS_READ | PROS_VFS_ACCESS_EXECUTE) != PROS_VFS_EPERM)
+        return -9;
+    metadata.mode = 0640u;
+
     credentials.uid = 1002u;
     credentials.gid = 20u;
     if (vfs_check_metadata_access(&credentials, &metadata,
