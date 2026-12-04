@@ -233,9 +233,26 @@ int pros_file_admission_selftest(void) {
         record.security.action != PROS_FILE_QUARANTINE)
         return -302;
 
+    /*
+     * A caller-controlled local_trusted bit cannot authorize this digest.
+     * Only an explicit kernel trust-table grant for the exact digest can.
+     */
+    input.metadata.local_trusted = 1u;
+    if (pros_file_admission_evaluate(&input, &record) != 0 ||
+        record.security.state != PROS_FILE_UNKNOWN ||
+        record.security.action != PROS_FILE_QUARANTINE)
+        return -311;
+    if (pros_executable_trust_grant_digest(record.sha256) != 0 ||
+        pros_file_admission_evaluate(&input, &record) != 0 ||
+        record.security.state != PROS_FILE_TRUSTED ||
+        record.security.action != PROS_FILE_ALLOW ||
+        pros_executable_trust_revoke_digest(record.sha256) != 0 ||
+        pros_executable_trust_digest_is_granted(record.sha256))
+        return -312;
+
     /* Caller-supplied signature metadata must not create VERIFIED trust. */
-    input.metadata.local_trusted = 0;
-    input.metadata.local_denied = 0;
+    input.metadata.local_trusted = 0u;
+    input.metadata.local_denied = 0u;
     input.metadata.signature_valid = 1;
     input.metadata.signature_present = 1;
     if (pros_file_admission_evaluate(&input, &record) != 0)
@@ -282,7 +299,7 @@ int pros_file_admission_selftest(void) {
                 ed_sig, sizeof(ed_sig), ed_key, sizeof(ed_key),
                 &signed_metadata, &record) != 0)
             return -307;
-        if (record.security.state != PROS_FILE_TRUSTED ||
+        if (record.security.state != PROS_FILE_VERIFIED ||
             record.security.action != PROS_FILE_ALLOW)
             return -308;
         {
