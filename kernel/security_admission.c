@@ -181,22 +181,13 @@ int pros_file_admission_evaluate_signed(
     const struct pros_file_security_metadata *metadata,
     struct pros_file_admission_record *record)
 {
+    struct pros_file_admission_input input;
     enum pros_signature_result signature_result;
-    struct pros_file_security_metadata verified_metadata;
 
     if (!record || (length != 0u && !data) ||
         (signature_length != 0u && !signature) ||
         (public_key_length != 0u && !public_key) || !metadata)
         return -1;
-
-    /*
-     * Cryptographic validity is not signer authorization. Reject unknown
-     * public keys before running the signature verifier; callers cannot
-     * bootstrap trust merely by supplying a self-generated key/signature.
-     */
-    if (!pros_security_signing_key_is_trusted(public_key,
-                                               public_key_length))
-        return -3;
 
     if (pros_security_signature_verify(
             algorithm, data, length, signature, signature_length,
@@ -206,23 +197,28 @@ int pros_file_admission_evaluate_signed(
         return -2;
     }
 
-    verified_metadata = *metadata;
-    verified_metadata.signature_present = 1u;
-    verified_metadata.signature_valid =
-        (signature_result == PROS_SIGNATURE_RESULT_VALID) ? 1u : 0u;
-    if (signature_result != PROS_SIGNATURE_RESULT_VALID) {
-        verified_metadata.local_trusted = 0u;
-        verified_metadata.local_denied = 0u;
-        verified_metadata.reputation = PROS_FILE_REPUTATION_UNAVAILABLE;
-        verified_metadata.provenance_known = 0u;
-    }
+    if (signature_result != PROS_SIGNATURE_RESULT_VALID)
+        (void)pros_health_record_security(
+            0x53454341u, PROS_SECURITY_HEALTH_SIGNATURE_FAILURE, 0u);
 
     /*
-     * This private path carries verifier output directly to policy evaluation.
-     * It does not route verified signature flags through the generic API.
+     * Do not forward signature flags, local trust, local deny, or reputation
+     * claims from this caller into the admission policy. A trusted-key
+     * provenance service is not implemented yet. A mathematically valid
+     * signature under an arbitrary caller-supplied key therefore remains
+     * UNKNOWN; invalid signatures are also quarantined, not called malware.
      */
-    return file_admission_evaluate_internal(
-        data, length, &verified_metadata, 1u, record);
+    input.data = data;
+    input.length = length;
+    input.metadata = *metadata;
+    input.metadata.signature_present = 0u;
+    input.metadata.signature_valid = 0u;
+    input.metadata.local_trusted = 0u;
+    input.metadata.local_denied = 0u;
+    input.metadata.reputation = PROS_FILE_REPUTATION_UNAVAILABLE;
+    input.metadata.provenance_known = 0u;
+
+    return pros_file_admission_evaluate(&input, record);
 }
 
 int pros_file_admission_selftest(void) {
@@ -324,50 +320,38 @@ int pros_file_admission_selftest(void) {
             .format_valid = 1u,
             .signature_valid = 0u,
             .signature_present = 0u,
-            .local_trusted = 0u,
+            .local_trusted = 1u,
             .local_denied = 0u,
-            .reputation = PROS_FILE_REPUTATION_UNAVAILABLE,
+            .reputation = PROS_FILE_REPUTATION_CLEAN,
             .provenance_known = 1u
         };
+
+        /* RFC 8032 test key is NOT a trust anchor. */
         if (pros_file_admission_evaluate_signed(
                 0, 0u, PROS_SIGNATURE_ALGORITHM_ED25519,
                 ed_sig, sizeof(ed_sig), ed_key, sizeof(ed_key),
-                &signed_metadata, &record) != -3)
-            return -315; /* A mathematically valid unknown signer is rejected. */
-        if (pros_security_signing_key_trust_add(ed_key, sizeof(ed_key)) != 0 ||
-            pros_security_signing_key_trust_add(ed_key, sizeof(ed_key)) != 0)
-            return -316;
+                &signed_metadata, &record) != 0)
+            return -307;
+        if (record.security.state != PROS_FILE_UNKNOWN ||
+            record.security.action != PROS_FILE_QUARANTINE ||
+            (record.security.evidence & PROS_FILE_EVIDENCE_LOCAL_TRUST) != 0u)
+            return -308;
+
         {
-            int valid_rc = pros_file_admission_evaluate_signed(
-                0, 0u, PROS_SIGNATURE_ALGORITHM_ED25519,
-                ed_sig, sizeof(ed_sig), ed_key, sizeof(ed_key),
-                &signed_metadata, &record);
-            int valid_state = record.security.state;
-            int valid_action = record.security.action;
             uint8_t bad_sig[64];
-            int bad_rc;
             for (uint32_t i = 0u; i < 64u; ++i)
                 bad_sig[i] = ed_sig[i];
             bad_sig[0] ^= 1u;
-            bad_rc = pros_file_admission_evaluate_signed(
-                0, 0u, PROS_SIGNATURE_ALGORITHM_ED25519,
-                bad_sig, sizeof(bad_sig), ed_key, sizeof(ed_key),
-                &signed_metadata, &record);
-            if (pros_security_signing_key_trust_revoke(
-                    ed_key, sizeof(ed_key)) != 0)
-                return -317;
-            if (valid_rc != 0 || valid_state != PROS_FILE_VERIFIED ||
-                valid_action != PROS_FILE_ALLOW || bad_rc != 0 ||
-                record.security.state == PROS_FILE_VERIFIED ||
-                record.security.action == PROS_FILE_ALLOW)
-                return -318;
+            if (pros_file_admission_evaluate_signed(
+                    0, 0u, PROS_SIGNATURE_ALGORITHM_ED25519,
+                    bad_sig, sizeof(bad_sig), ed_key, sizeof(ed_key),
+                    &signed_metadata, &record) != 0)
+                return -309;
+            if (record.security.state != PROS_FILE_UNKNOWN ||
+                record.security.action != PROS_FILE_QUARANTINE ||
+                (record.security.evidence & PROS_FILE_EVIDENCE_LOCAL_TRUST) != 0u)
+                return -310;
         }
-        if (pros_file_admission_evaluate_signed(
-                0, 0u, PROS_SIGNATURE_ALGORITHM_ED25519,
-                ed_sig, sizeof(ed_sig), ed_key, sizeof(ed_key),
-                &signed_metadata, &record) != -3)
-            return -319; /* Revocation immediately removes signer authority. */
     }
-
     return 0;
 }
