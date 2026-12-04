@@ -300,7 +300,7 @@ int object_selftest(void)
     static struct pros_object generation_object;
     static struct pros_handle_table generation_table;
     struct pros_object object, final_object;
-    struct pros_handle_table source, target;
+    static struct pros_handle_table source, target;
     uint64_t handle, duplicate, copied, moved, stale;
     uint32_t slot;
     uint16_t generation;
