@@ -1625,8 +1625,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * worker frame (RIP=0xBBBB...) in worker_thread. Retire that test-only
      * kernel thread before enabling timer-driven scheduling for real CPL3.
      */
-    if (thread_remove_queued(&worker_thread) != 0 ||
-        thread_set_state(&worker_thread, PROS_THREAD_DEAD) != 0 ||
+    if (thread_retire_queued(&worker_thread) != 0 ||
         thread_reap_kernel(&worker_thread) != 0) {
         serial_write("ProsenjitOS: ERROR stale scheduler test worker cleanup failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
