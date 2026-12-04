@@ -257,7 +257,7 @@ int process_unregister(struct pros_process *process) {
     while (*link && *link != process) link = &(*link)->next;
     if (!*link || process->state != PROS_PROCESS_DEAD ||
         process->object.type != PROS_OBJECT_PROCESS ||
-        process->object.reserved != 0u || process->object.refcount != 1u ||
+        (process->object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u || process->object.refcount != 1u ||
         process->address_space.root != 0 ||
         process->address_space.owned_pages != 0 ||
         !process_handle_table_empty(process) ||
@@ -1207,7 +1207,7 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
         goto out;
     }
     if (child->object.type != PROS_OBJECT_PROCESS ||
-        child->object.reserved != 0u || child->object.refcount != 1u ||
+        (child->object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u || child->object.refcount != 1u ||
         process_has_children(child) ||
         !thread_process_reapable(child) ||
         !address_space_can_destroy(&child->address_space) ||
