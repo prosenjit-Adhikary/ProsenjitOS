@@ -73,6 +73,10 @@ struct pros_thread {
     uint32_t kernel_stack_slot;
 };
 
+_Static_assert(__builtin_offsetof(struct pros_thread, context) +
+                   __builtin_offsetof(struct pros_cpu_context, rsp) == 88,
+               "thread_context_switch saved RSP offset changed");
+
 #define PROS_THREAD_KERNEL_STACK_SIZE 16384u
 
 int thread_manager_init(void);
