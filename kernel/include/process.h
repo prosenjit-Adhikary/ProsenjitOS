@@ -20,6 +20,7 @@ enum pros_security_level {
 };
 
 struct pros_thread;
+struct pros_vfs_mount;
 struct pros_file_admission_record;
 
 enum pros_process_spawn_test_failpoint {
@@ -45,6 +46,8 @@ struct pros_process {
     uint32_t fs_uid;
     uint32_t fs_gid;
     uint8_t fs_identity_valid;
+    /* Retained root mount inherited by children until final resource release. */
+    struct pros_vfs_mount *root_mount;
     uint8_t fs_identity_reserved[3];
     uint32_t state;
     int32_t exit_code;
@@ -70,6 +73,7 @@ int process_register(struct pros_process *process);
 int process_unregister(struct pros_process *process);
 int process_exit(struct pros_process *process, int32_t exit_code);
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code);
+int process_set_root_mount(struct pros_process *, struct pros_vfs_mount *);
 
 int process_create(struct pros_process *parent,
                    struct pros_process *child,
