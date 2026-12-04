@@ -87,6 +87,7 @@ int process_spawn_abort(struct pros_process *child, struct pros_thread *thread);
 /* One-shot kernel self-test hook; never exposed through the user ABI. */
 void process_spawn_test_fail_once(
     enum pros_process_spawn_test_failpoint failpoint);
+void process_register_test_fail_once(void);
 int process_set_state(struct pros_process *process, uint32_t state);
 uint32_t process_state(const struct pros_process *process);
 uint64_t process_allowed_capabilities(const struct pros_process *process);
