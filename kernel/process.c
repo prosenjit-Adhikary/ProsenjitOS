@@ -5,6 +5,7 @@
 #include "security_monitor.h"
 #include "security_exec.h"
 #include "elf_loader.h"
+#include "vfs.h"
 
 static uint64_t process_irq_save(void) {
     uint64_t flags;
@@ -119,6 +120,7 @@ int process_unregister(struct pros_process *process) {
         process->address_space.root != 0 ||
         process->address_space.owned_pages != 0 ||
         !process_handle_table_empty(process) ||
+        process->root_mount != 0 ||
         process_has_children(process) ||
         thread_process_has_live(process) || thread_process_is_current(process)) {
         process_irq_restore(irq_flags);
@@ -185,6 +187,13 @@ static int process_has_children(const struct pros_process *process) {
 static int process_release_resources(struct pros_process *process) {
     if (!process) return -1;
     if (handle_table_close_all(&process->handles) != 0) return -1;
+    /* Drop namespace ownership before page-table teardown; a failed later
+     * address-space destroy can be retried without double-releasing the mount. */
+    if (process->root_mount) {
+        if (vfs_mount_release(process->root_mount) != PROS_VFS_OK)
+            return -2;
+        process->root_mount = 0;
+    }
     return address_space_destroy(&process->address_space);
 }
 
@@ -220,6 +229,7 @@ int process_init(struct pros_process *process,
     process->fs_identity_reserved[0] = 0u;
     process->fs_identity_reserved[1] = 0u;
     process->fs_identity_reserved[2] = 0u;
+    process->root_mount = 0;
     process->state = PROS_PROCESS_NEW;
     process->exit_code = 0;
     process->quarantined = 0;
@@ -244,13 +254,18 @@ int process_create(struct pros_process *parent,
     if (parent && !process_is_active(parent)) return -1;
     if (process_registry_has_pid(pid)) return -1;
     if (process_init(child, pid, security_level) != 0) return -1;
+    if (parent && parent->root_mount &&
+        process_set_root_mount(child, parent->root_mount) != 0) {
+        int abort_rc = process_spawn_abort(child, 0);
+        return abort_rc == 0 ? -1 : -2;
+    }
 
     child->parent_pid = parent ? parent->pid : 0;
     child->parent = parent;
     child->state = PROS_PROCESS_READY;
     if (process_register(child) != 0) {
-        (void)process_release_resources(child);
-        return -1;
+        int abort_rc = process_spawn_abort(child, 0);
+        return abort_rc == 0 ? -1 : -2;
     }
 
     /*
@@ -333,6 +348,12 @@ int process_spawn(struct pros_process *parent,
     }
     int failure_code = -7;
     child->parent = parent;
+    if (parent && parent->root_mount &&
+        process_set_root_mount(child, parent->root_mount) != 0) {
+        int abort_rc = process_spawn_abort(child, thread);
+        process_irq_restore(irq_flags);
+        return abort_rc == 0 ? -24 : -4000 + abort_rc;
+    }
     if (process_spawn_test_should_fail(PROS_PROCESS_SPAWN_FAIL_AFTER_INIT)) {
         failure_code = -5001;
         goto rollback_process;
@@ -498,7 +519,7 @@ int process_spawn_abort(struct pros_process *child,
         return -3;
     }
 
-    if (child->address_space.root &&
+    if ((child->address_space.root || child->root_mount) &&
         process_release_resources(child) != 0) {
         child->quarantined = 1u;
         child->quarantine_previous_state =
@@ -530,6 +551,38 @@ int process_spawn_abort(struct pros_process *child,
 }
 
 
+
+/* Replace a process namespace binding without losing the old mount on failure. */
+int process_set_root_mount(struct pros_process *process,
+                           struct pros_vfs_mount *mount) {
+    uint64_t irq_flags = process_irq_save();
+    if (!process_is_active(process) || process->quarantined) {
+        process_irq_restore(irq_flags);
+        return -1;
+    }
+    if (process->root_mount == mount) {
+        process_irq_restore(irq_flags);
+        return 0;
+    }
+    if (mount && vfs_mount_retain(mount) != PROS_VFS_OK) {
+        process_irq_restore(irq_flags);
+        return -2;
+    }
+    struct pros_vfs_mount *previous = process->root_mount;
+    if (previous && vfs_mount_release(previous) != PROS_VFS_OK) {
+        /* The just-acquired reference is still ours; release it on rollback. */
+        if (mount && vfs_mount_release(mount) != PROS_VFS_OK) {
+            process->quarantined = 1u;
+            process->quarantine_previous_state = (uint8_t)(process->state + 1u);
+            process->state = PROS_PROCESS_BLOCKED;
+        }
+        process_irq_restore(irq_flags);
+        return -3;
+    }
+    process->root_mount = mount;
+    process_irq_restore(irq_flags);
+    return 0;
+}
 
 int process_exit(struct pros_process *process, int32_t exit_code) {
     /*
@@ -802,21 +855,81 @@ struct pros_process *process_current(void) {
     return current_process;
 }
 
+static int process_selftest_mount_read(struct pros_block_device *device,
+                                       uint64_t lba, uint32_t count,
+                                       void *buffer) {
+    (void)device;
+    (void)lba;
+    (void)count;
+    (void)buffer;
+    return PROS_BLOCK_OK;
+}
+
 static int process_selftest_run(void)
 {
     struct pros_process parent;
     struct pros_process child;
+    struct pros_block_device mount_device = {0};
+    struct pros_vfs_mount test_mount = {0};
+    struct pros_vfs_mount replacement_mount = {0};
     int32_t exit_code = 0;
 
     if (process_manager_init() != 0)
         return -1;
     if (process_create(0, &parent, 1001u, PROS_SECURITY_SUPER) != 0)
         return -2;
+    if (block_device_init(&mount_device, 512u, 1u,
+                          process_selftest_mount_read, 0, 0) != PROS_BLOCK_OK ||
+        vfs_mount_init(&test_mount, PROS_FS_PROSENJIT,
+                       &mount_device, 0, 1u) != PROS_VFS_OK ||
+        vfs_mount_activate(&test_mount) != PROS_VFS_OK ||
+        process_set_root_mount(&parent, &test_mount) != 0 ||
+        parent.root_mount != &test_mount || test_mount.lifetime_refs != 1u ||
+        vfs_mount_deactivate(&test_mount) != PROS_VFS_EBUSY)
+        return -20;
+    if (vfs_mount_init(&replacement_mount, PROS_FS_PROSENJIT,
+                       &mount_device, 0, 1u) != PROS_VFS_OK ||
+        vfs_mount_activate(&replacement_mount) != PROS_VFS_OK ||
+        process_set_root_mount(&parent, &replacement_mount) != 0 ||
+        parent.root_mount != &replacement_mount ||
+        test_mount.lifetime_refs != 0u ||
+        replacement_mount.lifetime_refs != 1u ||
+        process_set_root_mount(&parent, &test_mount) != 0 ||
+        parent.root_mount != &test_mount ||
+        test_mount.lifetime_refs != 1u ||
+        replacement_mount.lifetime_refs != 0u ||
+        vfs_mount_deactivate(&replacement_mount) != PROS_VFS_OK)
+        return -22;
+    /*
+     * A failure immediately after process initialization occurs after root
+     * mount inheritance. Abort must release the child's reference exactly
+     * once while preserving the parent's binding.
+     */
+    {
+        static struct pros_process spawn_child;
+        static struct pros_thread spawn_thread;
+        static const uint8_t spawn_image[] = {0x7fu, 0x45u, 0x4cu, 0x46u};
+        struct pros_file_admission_record spawn_record = {0};
+        pros_sha256(spawn_image, sizeof(spawn_image), spawn_record.sha256);
+        process_spawn_test_fail_once(PROS_PROCESS_SPAWN_FAIL_AFTER_INIT);
+        if (process_spawn(&parent, &spawn_child, &spawn_thread,
+                          1003u, 1003u, PROS_SECURITY_LIMITED,
+                          spawn_image, sizeof(spawn_image), &spawn_record,
+                          0, 0u, 0, 0u) == 0 ||
+            process_lookup(1003u) != 0 ||
+            spawn_child.object.refcount != 0u ||
+            spawn_child.root_mount != 0 ||
+            spawn_child.address_space.root != 0 ||
+            test_mount.lifetime_refs != 1u)
+            return -23;
+    }
     if (parent.state != PROS_PROCESS_READY ||
         process_lookup(1001u) != &parent)
         return -3;
     if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) != 0)
         return -4;
+    if (child.root_mount != &test_mount || test_mount.lifetime_refs != 2u)
+        return -21;
     if (parent.uid != 0u || parent.gid != 0u ||
         child.uid != 1002u || child.gid != 1002u)
         return -30;
@@ -854,8 +967,8 @@ static int process_selftest_run(void)
         child.quarantine_previous_state != 0u)
         return -8;
     if (process_wait(&parent, child.pid, &exit_code) != 0 ||
-        exit_code != 42 ||
-        process_lookup(child.pid) != 0)
+        exit_code != 42 || process_lookup(child.pid) != 0 ||
+        child.root_mount != 0 || test_mount.lifetime_refs != 1u)
         return -9;
 
     parent.quarantined = 1u;
@@ -870,7 +983,9 @@ static int process_selftest_run(void)
         return -11;
     if (process_wait(&parent, parent.pid, &exit_code) == 0)
         return -12;
-    if (process_release_resources(&parent) != 0)
+    if (process_release_resources(&parent) != 0 ||
+        parent.root_mount != 0 || test_mount.lifetime_refs != 0u ||
+        vfs_mount_deactivate(&test_mount) != PROS_VFS_OK)
         return -13;
     parent.state = PROS_PROCESS_DEAD;
     if (process_unregister(&parent) != 0)
