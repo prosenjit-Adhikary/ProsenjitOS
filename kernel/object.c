@@ -72,8 +72,10 @@ int object_release(struct pros_object *object) {
         return -1;
     }
     --object->refcount;
-    if (object->refcount == 0u)
+    if (object->refcount == 0u) {
         object->type = PROS_OBJECT_NONE;
+        object->flags = 0u;
+    }
     object_irq_restore(irq_flags);
     return 0;
 }
@@ -331,7 +333,7 @@ uint64_t handle_transfer_copy(struct pros_handle_table *source_table,
         source->reserved != 0u || source->rights == 0u ||
         (source->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
         source->object->type == PROS_OBJECT_NONE ||
-        source->object->reserved != 0u || source->object->refcount == 0u)
+        source->object->flags != 0u || source->object->refcount == 0u)
         goto out;
 
     /* Copy-transfer attenuates authority; the source remains valid. */
@@ -364,7 +366,7 @@ uint64_t handle_transfer_move(struct pros_handle_table *source_table,
         source->reserved != 0u || source->rights == 0u ||
         (source->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
         source->object->type == PROS_OBJECT_NONE ||
-        source->object->reserved != 0u || source->object->refcount == 0u)
+        source->object->flags != 0u || source->object->refcount == 0u)
         goto out;
 
     /*
