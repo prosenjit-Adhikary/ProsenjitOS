@@ -345,7 +345,7 @@ jobs:
           echo "===== QEMU exception diagnostics (tail) ====="
           tail -n 200 build/qemu-debug.log || true
           echo "===== QEMU fault RIP symbol/disassembly ====="
-          fault_rip=$(sed -n 's/.*exception RIP = 0x\\([0-9a-fA-F]*\\).*/0x\\1/p' build/qemu-serial.log | tail -n 1)
+          fault_rip=$(sed -n 's/.*exception RIP = 0x\([0-9a-fA-F]*\).*/0x\1/p' build/qemu-serial.log | tail -n 1)
           if [[ -n "$fault_rip" && -f build/prosenjit.elf ]]; then
             echo "Faulting RIP: $fault_rip"
             addr2line -f -C -e build/prosenjit.elf "$fault_rip" || true
