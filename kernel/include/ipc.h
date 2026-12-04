@@ -14,6 +14,7 @@ struct pros_thread;
 #define PROSENJIT_IPC_EEMPTY -3
 #define PROSENJIT_IPC_EMSGSIZE -4
 #define PROSENJIT_IPC_EALREADY -5
+#define PROSENJIT_IPC_EBUSY -6
 
 struct pros_ipc_message {
     uint32_t length;
@@ -32,6 +33,8 @@ struct pros_ipc_channel {
 };
 
 int ipc_channel_init(struct pros_ipc_channel *channel);
+int ipc_channel_destroy(struct pros_ipc_channel *channel);
+int ipc_channel_selftest(void);
 int ipc_channel_send(struct pros_ipc_channel *channel, const void *data, uint32_t length);
 int ipc_channel_receive(struct pros_ipc_channel *channel, void *data, uint32_t capacity, uint32_t *length_out);
 uint32_t ipc_channel_count(const struct pros_ipc_channel *channel);
