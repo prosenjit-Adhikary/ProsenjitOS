@@ -1099,20 +1099,34 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     serial_write("ProsenjitOS: blocked/quarantined process scheduler regression passed\n");
 
-    /* Process exit must terminate its threads and remove them from the run queue. */
+    /* Process exit must terminate every owned thread before transactional reap. */
     struct pros_process thread_lifecycle_process;
     struct pros_thread thread_lifecycle;
+    struct pros_thread thread_lifecycle_alias;
+    void *alias_original_stack_base;
+    uint64_t alias_original_stack_size;
+    uint64_t alias_original_stack_pages[4];
+    uint32_t alias_original_stack_slot;
     if (process_create(&init_process, &thread_lifecycle_process, 10, PROS_SECURITY_LIMITED) != 0 ||
         thread_init(&thread_lifecycle, &thread_lifecycle_process, 10,
+                    (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
+        thread_init(&thread_lifecycle_alias, &thread_lifecycle_process, 1010,
                     (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
         thread_set_state(&thread_lifecycle, PROS_THREAD_READY) != 0 ||
         thread_enqueue(&thread_lifecycle) != 0 ||
         process_exit(&thread_lifecycle_process, 21) != 0 ||
         thread_state(&thread_lifecycle) != PROS_THREAD_DEAD ||
+        thread_state(&thread_lifecycle_alias) != PROS_THREAD_DEAD ||
         thread_has_runnable() != 1) {
         serial_write("ProsenjitOS: ERROR process-thread teardown regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    alias_original_stack_base = thread_lifecycle_alias.kernel_stack_base;
+    alias_original_stack_size = thread_lifecycle_alias.kernel_stack_size;
+    alias_original_stack_slot = thread_lifecycle_alias.kernel_stack_slot;
+    for (uint32_t i = 0; i < 4u; ++i)
+        alias_original_stack_pages[i] = thread_lifecycle_alias.kernel_stack_pages[i];
+
     {
         uint64_t saved_rsp0 = cpu_get_kernel_stack();
         uint64_t dead_stack_top =
@@ -1133,14 +1147,54 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
+
+    /*
+     * Simulate corrupted duplicate stack ownership across two dead records.
+     * The process-wide preflight must reject before either registry node or
+     * physical stack allocation is changed; after restoring the second
+     * record's original allocation, the same zombie must be reapable.
+     */
+    thread_lifecycle_alias.kernel_stack_base = thread_lifecycle.kernel_stack_base;
+    thread_lifecycle_alias.kernel_stack_size = thread_lifecycle.kernel_stack_size;
+    thread_lifecycle_alias.kernel_stack_slot = thread_lifecycle.kernel_stack_slot;
+    for (uint32_t i = 0; i < 4u; ++i)
+        thread_lifecycle_alias.kernel_stack_pages[i] = thread_lifecycle.kernel_stack_pages[i];
+    struct pros_thread *lifecycle_registry_next = thread_lifecycle.registry_next;
+    struct pros_thread *alias_registry_next = thread_lifecycle_alias.registry_next;
+    waited_exit = 99;
+    if (process_wait(&init_process, thread_lifecycle_process.pid,
+                     &waited_exit) != -3 ||
+        waited_exit != 99 ||
+        thread_lifecycle_process.state != PROS_PROCESS_ZOMBIE ||
+        thread_lifecycle_process.address_space.root == 0 ||
+        thread_lifecycle.kernel_stack_base == 0 ||
+        thread_lifecycle_alias.kernel_stack_base != thread_lifecycle.kernel_stack_base ||
+        thread_lifecycle.registry_next != lifecycle_registry_next ||
+        thread_lifecycle_alias.registry_next != alias_registry_next ||
+        thread_reap_process(&thread_lifecycle_process) == 0) {
+        serial_write("ProsenjitOS: ERROR duplicate kernel-stack ownership mutated process reap\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    thread_lifecycle_alias.kernel_stack_base = alias_original_stack_base;
+    thread_lifecycle_alias.kernel_stack_size = alias_original_stack_size;
+    thread_lifecycle_alias.kernel_stack_slot = alias_original_stack_slot;
+    for (uint32_t i = 0; i < 4u; ++i)
+        thread_lifecycle_alias.kernel_stack_pages[i] = alias_original_stack_pages[i];
+
     if (process_wait(&init_process, thread_lifecycle_process.pid, &waited_exit) != 0 ||
         waited_exit != 21 || thread_lifecycle_process.address_space.root != 0 ||
         thread_lifecycle.kernel_stack_base != 0 ||
-        thread_lifecycle.kernel_stack_size != 0) {
+        thread_lifecycle.kernel_stack_size != 0 ||
+        thread_lifecycle_alias.kernel_stack_base != 0 ||
+        thread_lifecycle_alias.kernel_stack_size != 0 ||
+        thread_lifecycle.registry_next != 0 ||
+        thread_lifecycle_alias.registry_next != 0) {
         serial_write("ProsenjitOS: ERROR process-thread teardown regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: process-thread stack reap regression passed\n");
+    serial_write("ProsenjitOS: duplicate stack ownership reap preflight regression passed\n");
     serial_write("ProsenjitOS: TSS active-stack reap guard passed\n");
 
     /*
