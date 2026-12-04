@@ -60,11 +60,19 @@ static int handle_decode(uint64_t handle, uint32_t *slot_out,
     return 0;
 }
 
-void object_init(struct pros_object *object, uint16_t type) {
+void object_init_with_finalizer(struct pros_object *object, uint16_t type,
+                                pros_object_finalizer_fn finalizer,
+                                void *context) {
     if (!object || !object_type_valid(type)) return;
     object->type = type;
-    object->reserved = 0;
-    object->refcount = 1;
+    object->reserved = 0u;
+    object->refcount = 1u;
+    object->finalizer = finalizer;
+    object->finalizer_context = context;
+}
+
+void object_init(struct pros_object *object, uint16_t type) {
+    object_init_with_finalizer(object, type, 0, 0);
 }
 
 int object_retain(struct pros_object *object) {
@@ -81,6 +89,8 @@ int object_retain(struct pros_object *object) {
 }
 
 int object_release(struct pros_object *object) {
+    pros_object_finalizer_fn finalizer = 0;
+    void *context = 0;
     uint64_t irq_flags = object_irq_save();
     if (!object || !object_type_valid(object->type) ||
         object->reserved != 0u || object->refcount == 0u) {
@@ -88,9 +98,21 @@ int object_release(struct pros_object *object) {
         return -1;
     }
     --object->refcount;
-    if (object->refcount == 0u)
+    if (object->refcount == 0u) {
+        /*
+         * Publish the dead state and detach the callback before leaving the
+         * critical section. The finalizer may free the containing allocation,
+         * so this function must not dereference object after invoking it.
+         */
         object->type = PROS_OBJECT_NONE;
+        finalizer = object->finalizer;
+        context = object->finalizer_context;
+        object->finalizer = 0;
+        object->finalizer_context = 0;
+    }
     object_irq_restore(irq_flags);
+    if (finalizer)
+        finalizer(object, context);
     return 0;
 }
 
@@ -372,6 +394,22 @@ out:
 }
 
 
+struct object_selftest_finalizer_state {
+    uint32_t calls;
+    uint32_t observed_dead_state;
+};
+
+static void object_selftest_finalizer(struct pros_object *object,
+                                      void *context) {
+    struct object_selftest_finalizer_state *state =
+        (struct object_selftest_finalizer_state *)context;
+    if (!state) return;
+    ++state->calls;
+    if (object && object->type == PROS_OBJECT_NONE &&
+        object->refcount == 0u)
+        ++state->observed_dead_state;
+}
+
 /*
  * Boot-time native object/handle regression. This is deliberately a kernel
  * self-test, not a guest HANDLE/FD ABI. The current manager is UP-only; these
@@ -383,6 +421,9 @@ int object_selftest(void)
     static struct pros_handle_table capacity_table;
     static struct pros_object generation_object;
     static struct pros_handle_table generation_table;
+    static struct pros_object finalizable_object;
+    static struct pros_handle_table finalizer_table;
+    static struct object_selftest_finalizer_state finalizer_state;
     struct pros_object object, final_object, move_test_object;
     static struct pros_handle_table source, target;
     uint64_t handle, duplicate, copied, moved, stale, move_test_handle;
@@ -400,6 +441,32 @@ int object_selftest(void)
         return -28;
     handle_table_init(&source);
     handle_table_init(&target);
+
+    /*
+     * The owner reference and a handle reference share the object lifetime.
+     * Releasing the owner alone must not finalize; closing the final handle
+     * must mark dead and invoke the detached finalizer exactly once.
+     */
+    finalizer_state.calls = 0u;
+    finalizer_state.observed_dead_state = 0u;
+    handle_table_init(&finalizer_table);
+    object_init_with_finalizer(&finalizable_object, PROS_OBJECT_FILE,
+                               object_selftest_finalizer, &finalizer_state);
+    handle = handle_alloc(&finalizer_table, &finalizable_object,
+                          PROSENJIT_CAP_READ);
+    if (handle == PROSENJIT_HANDLE_INVALID ||
+        finalizable_object.refcount != 2u ||
+        object_release(&finalizable_object) != 0 ||
+        finalizable_object.refcount != 1u ||
+        finalizer_state.calls != 0u ||
+        handle_close(&finalizer_table, handle) != 0 ||
+        finalizable_object.refcount != 0u ||
+        finalizable_object.type != PROS_OBJECT_NONE ||
+        finalizer_state.calls != 1u ||
+        finalizer_state.observed_dead_state != 1u ||
+        object_release(&finalizable_object) == 0 ||
+        finalizer_state.calls != 1u)
+        return -32;
 
     handle = handle_alloc(&source, &object,
                           PROSENJIT_CAP_READ |
