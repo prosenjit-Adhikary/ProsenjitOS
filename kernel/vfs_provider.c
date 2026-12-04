@@ -560,6 +560,12 @@ int pros_vfs_provider_selftest(void)
     if (pros_vfs_provider_register(&invalid) != PROS_VFS_PROVIDER_EINVAL)
         return -7;
 
+    invalid.flags = PROS_VFS_PROVIDER_EXEC_TRUST_AUTHORITY |
+                    PROS_VFS_PROVIDER_USERSPACE;
+    invalid.ops = &ops;
+    if (pros_vfs_provider_register(&invalid) != PROS_VFS_PROVIDER_EINVAL)
+        return -13;
+
     invalid.flags = 0u;
     invalid.ops = 0;
     if (pros_vfs_provider_register(&invalid) != PROS_VFS_PROVIDER_EINVAL)
