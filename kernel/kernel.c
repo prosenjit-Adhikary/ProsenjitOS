@@ -1570,6 +1570,18 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     serial_write("ProsenjitOS: scheduler address-space failure rollback test passed\n");
     serial_write("ProsenjitOS: TSS RSP0 rollback after failed CR3 switch passed\n");
+    /*
+     * The interrupt-frame self-test deliberately leaves a synthetic saved
+     * worker frame (RIP=0xBBBB...) in worker_thread. Retire that test-only
+     * kernel thread before enabling timer-driven scheduling for real CPL3.
+     */
+    if (thread_dequeue() != &worker_thread ||
+        thread_set_state(&worker_thread, PROS_THREAD_DEAD) != 0 ||
+        thread_reap_kernel(&worker_thread) != 0) {
+        serial_write("ProsenjitOS: ERROR stale scheduler test worker cleanup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: synthetic scheduler test worker retired before native CPL3 launch\n");
     serial_write("ProsenjitOS: initial limited process and capability context online\n");
     {
         int security_init_status = security_manager_init();
