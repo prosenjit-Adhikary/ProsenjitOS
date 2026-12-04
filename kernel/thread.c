@@ -5,6 +5,17 @@
 #include "memory.h"
 #include "paging.h"
 
+static uint64_t thread_irq_save(void) {
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+    return flags;
+}
+
+static void thread_irq_restore(uint64_t flags) {
+    __asm__ volatile ("pushq %0; popfq" :: "r"(flags) : "memory", "cc");
+}
+
+
 static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
 static struct pros_thread *current_thread;
@@ -378,14 +389,43 @@ int thread_process_reapable(const struct pros_process *process) {
     return 1;
 }
 
+int thread_process_termination_preflight(struct pros_process *process) {
+    if (!process) return -1;
+    uint64_t irq_flags = thread_irq_save();
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next) {
+        if (thread->process != process) continue;
+        if (thread->state == PROS_THREAD_DEAD) {
+            if (thread->wait_channel) {
+                thread_irq_restore(irq_flags);
+                return -1;
+            }
+            continue;
+        }
+        if (thread->wait_channel &&
+            !ipc_channel_waiter_valid(
+                (struct pros_ipc_channel *)thread->wait_channel, thread)) {
+            thread_irq_restore(irq_flags);
+            return -1;
+        }
+    }
+    thread_irq_restore(irq_flags);
+    return 0;
+}
+
 int thread_terminate_process(struct pros_process *process) {
     if (!process) return -1;
 
+    /* Keep the waiter preflight and termination commit atomic on this UP kernel. */
+    uint64_t irq_flags = thread_irq_save();
+    if (thread_process_termination_preflight(process) != 0) {
+        thread_irq_restore(irq_flags);
+        return -1;
+    }
+
     int terminated_current = 0;
 
-    /* Remove process-owned threads from the run queue before clearing their
-     * next/prev links. These fields are the run-queue links, so clearing them
-     * first can truncate traversal of unrelated runnable threads. */
+    /* Unlink process-owned threads before clearing their queue links. */
     struct pros_thread *prev = 0;
     struct pros_thread *it = runq_head;
     while (it) {
@@ -401,14 +441,20 @@ int thread_terminate_process(struct pros_process *process) {
         it = next;
     }
 
-    for (struct pros_thread *thread = thread_registry; thread; thread = thread->registry_next) {
-        if (thread->process != process || thread->state == PROS_THREAD_DEAD) continue;
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next) {
+        if (thread->process != process || thread->state == PROS_THREAD_DEAD)
+            continue;
         if (thread == current_thread)
             terminated_current = 1;
-        if (thread->wait_channel) {
-            (void)ipc_channel_cancel_waiter((struct pros_ipc_channel *)thread->wait_channel, thread);
-            thread->wait_channel = 0;
+        if (thread->wait_channel &&
+            ipc_channel_cancel_waiter(
+                (struct pros_ipc_channel *)thread->wait_channel,
+                thread) != PROSENJIT_IPC_OK) {
+            thread_irq_restore(irq_flags);
+            return -1;
         }
+        thread->wait_channel = 0;
         thread->blocked_syscall = 0;
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
@@ -417,13 +463,11 @@ int thread_terminate_process(struct pros_process *process) {
         thread->state = PROS_THREAD_DEAD;
     }
 
-    /* No dead process thread may remain visible as the current thread. */
     if (terminated_current) {
         current_thread = 0;
-        /* The dead thread may be reaped after this transition. */
         (void)thread_activate_bootstrap_stack();
     }
-
+    thread_irq_restore(irq_flags);
     return 0;
 }
 
