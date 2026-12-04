@@ -4234,16 +4234,22 @@ static int fatfs_mount_selftest(struct pros_vfs_provider *provider)
     struct pros_vfs_provider *detected = 0;
     struct fatfs_volume *test_volume = 0;
     struct pros_vfs_file file;
+    struct pros_vfs_file snapshot_file = {0};
+    struct pros_vfs_file blocked_writer = {0};
     struct pros_vfs_dir dir;
     struct pros_vfs_dirent entry;
     uint8_t readback[sizeof(payload)];
+    uint8_t snapshot_readback[4];
     uint8_t extension_payload[512], extension_readback[512];
+    uint64_t snapshot_size = 0u;
+    struct pros_file_security_metadata snapshot_metadata = {0};
     uint32_t transferred = 0u;
     uint32_t flushes_before_open_sync = 0u;
     uint32_t flushes_before_close_sync = 0u;
     int rc;
     int failure_stage = 0;
     uint8_t file_open = 0u, dir_open = 0u, mounted = 0u;
+    uint8_t snapshot_open = 0u, blocked_writer_open = 0u;
 
     fatfs_mount_test_init_media();
     if (block_device_init(&device, 512u, FATFS_MOUNT_TEST_SECTORS,
@@ -4356,6 +4362,52 @@ static int fatfs_mount_selftest(struct pros_vfs_provider *provider)
         goto cleanup;
     }
     file_open = 0u;
+
+    /* A stable read snapshot blocks every writable open on the volume. */
+    rc = vfs_kernel_file_open(&mount, "/FATTEST.TXT", PROS_VFS_O_READ,
+                              &snapshot_file);
+    if (rc != PROS_VFS_OK) {
+        failure_stage = __LINE__;
+        goto cleanup;
+    }
+    snapshot_open = 1u;
+    if (vfs_file_snapshot_lock(&snapshot_file, 1u) != PROS_VFS_OK ||
+        test_volume->snapshot_readers != 1u ||
+        vfs_file_get_size(&snapshot_file, &snapshot_size) != PROS_VFS_OK ||
+        snapshot_size != 4u ||
+        vfs_file_get_security_metadata(&snapshot_file,
+                                       &snapshot_metadata) != PROS_VFS_OK ||
+        snapshot_metadata.local_trusted != 0u ||
+        snapshot_metadata.local_denied != 0u ||
+        snapshot_metadata.reputation != PROS_FILE_REPUTATION_UNAVAILABLE ||
+        vfs_file_read(&snapshot_file, snapshot_readback,
+                      sizeof(snapshot_readback), &transferred) != PROS_VFS_OK ||
+        transferred != sizeof(snapshot_readback) ||
+        memcmp(snapshot_readback, payload, sizeof(snapshot_readback)) != 0) {
+        failure_stage = __LINE__;
+        goto cleanup;
+    }
+    rc = vfs_kernel_file_open(&mount, "/FATTEST.TXT", PROS_VFS_O_WRITE,
+                              &blocked_writer);
+    if (rc == PROS_VFS_OK)
+        blocked_writer_open = 1u;
+    if (rc != PROS_VFS_EBUSY || blocked_writer_open ||
+        test_volume->write_open_count != 0u ||
+        vfs_file_snapshot_lock(&snapshot_file, 0u) != PROS_VFS_OK ||
+        test_volume->snapshot_readers != 0u ||
+        vfs_file_close(&snapshot_file) != PROS_VFS_OK) {
+        failure_stage = __LINE__;
+        goto cleanup;
+    }
+    snapshot_open = 0u;
+    if (vfs_kernel_file_open(&mount, "/FATTEST.TXT", PROS_VFS_O_WRITE,
+                             &file) != PROS_VFS_OK ||
+        test_volume->write_open_count != 1u ||
+        vfs_file_close(&file) != PROS_VFS_OK ||
+        test_volume->write_open_count != 0u) {
+        failure_stage = __LINE__;
+        goto cleanup;
+    }
 
     /*
      * Extend an existing one-cluster FAT32 file and fail the new cluster's
@@ -5030,6 +5082,10 @@ static int fatfs_mount_selftest(struct pros_vfs_provider *provider)
     return PROS_VFS_OK;
 
 cleanup:
+    if (blocked_writer_open)
+        (void)vfs_file_close(&blocked_writer);
+    if (snapshot_open)
+        (void)vfs_file_close(&snapshot_file);
     if (file_open)
         (void)vfs_file_close(&file);
     if (dir_open)
