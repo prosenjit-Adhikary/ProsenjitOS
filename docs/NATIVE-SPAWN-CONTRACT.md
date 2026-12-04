@@ -100,16 +100,6 @@ The kernel admission broker now ignores caller-supplied `metadata.local_trusted`
 
 The current table is a bounded, volatile in-memory policy registry (64 digest entries), not a persistent trust database. Its grant/revoke functions are kernel-internal interfaces and are not exposed as user syscalls. No boot/install trust source is wired to populate it yet; until an authenticated manifest, package-verification flow, or explicit trusted administrative policy is implemented, an otherwise unsigned local executable remains quarantined. A future VFS launcher must derive the grant from that trusted source, retain the opened file, hash the exact bounded read, and use the resulting digest-bound admission record. Never grant trust based on a path string, filename, mutable metadata flag, or caller-provided digest without independently hashing the content.
 
-
-## Trusted signer-key authorization
-
-Ed25519 verification establishes mathematical signature validity only; it does not establish that the signer is authorized. Signed admission now requires the exact 32-byte Ed25519 public key to exist in a kernel-owned trusted-signer registry before signature verification. Unknown keys are rejected before cryptographic admission. The bounded registry supports idempotent add, exact-key lookup, and revoke; it is volatile and kernel-internal, with no user syscall. Self-tests cover valid-but-unknown key rejection, authorized signature acceptance, invalid signature rejection, and revocation. No production signer key is pinned yet and no authenticated boot/install trust source populates this registry, so signed production executables remain fail-closed until that source is implemented. The RFC test vector key is used only by a self-test that temporarily adds and then revokes it.
-
-
-## Signed executable admission remains fail-closed
-
-The Ed25519 verifier establishes mathematical signature validity only. It does not establish signer authorization or key provenance. Signed admission therefore strips caller-supplied signature, local-trust, local-deny, reputation, and provenance claims and remains UNKNOWN/quarantined for every caller-supplied key, including mathematically valid signatures. The RFC 8032 key is a test vector, not a production trust anchor. No signer key registry or production trust anchor is installed by this change. Signed executable authorization must remain disabled until an authenticated boot/install trust source, signer identity/provenance validation, and an immutable trust-policy freeze boundary are implemented. The generic cryptographic verifier remains available for verification tests and future trusted policy code.
-
 ## Required lifecycle semantics
 
 - Parent exit policy must be explicit: reject exit while live children exist, or implement reparenting before permitting exit. Do not leave dangling parent pointers.
