@@ -182,6 +182,209 @@ int process_create(struct pros_process *parent,
     return 0;
 }
 
+/* Caller holds process IRQ exclusion when using this registry membership test. */
+static int process_pointer_registered(const struct pros_process *process) {
+    for (struct pros_process *it = process_list; it; it = it->next)
+        if (it == process)
+            return 1;
+    return 0;
+}
+
+/*
+ * General native ELF spawn transaction:
+ *   NEW process -> load ELF/argv/envp -> prepare stable CPL3 thread frame
+ *   -> enqueue thread -> publish process registry entry.
+ *
+ * The final publication is protected by the current UP interrupt exclusion.
+ * This is not an SMP lock; the API must be upgraded before SMP is enabled.
+ */
+int process_spawn(struct pros_process *parent,
+                  struct pros_process *child,
+                  struct pros_thread *thread,
+                  uint64_t pid, uint64_t tid, uint32_t security_level,
+                  const uint8_t *image, uint64_t image_size,
+                  const char *const *argv, uint32_t argc,
+                  const char *const *envp, uint32_t envc) {
+    if (!child || !thread || !image || image_size == 0u ||
+        pid == 0u || tid == 0u)
+        return -1;
+
+    uint64_t irq_flags = process_irq_save();
+    if (process_pointer_registered(child) || process_lookup(pid) != 0) {
+        process_irq_restore(irq_flags);
+        return -2;
+    }
+    if (parent && !process_pointer_registered(parent)) {
+        process_irq_restore(irq_flags);
+        return -20;
+    }
+    if (parent && !process_is_active(parent)) {
+        process_irq_restore(irq_flags);
+        return -21;
+    }
+    if (parent && security_level > parent->security_level) {
+        process_irq_restore(irq_flags);
+        return -22;
+    }
+    if (parent && !(parent->capability_policy & PROSENJIT_CAP_EXECUTE)) {
+        process_irq_restore(irq_flags);
+        return -23;
+    }
+
+    if (process_init(child, pid, security_level) != 0) {
+        process_irq_restore(irq_flags);
+        return -3;
+    }
+    child->parent = parent;
+    child->parent_pid = parent ? parent->pid : 0u;
+    if (!child->fs_identity_valid) {
+        int abort_rc = process_spawn_abort(child, thread);
+        process_irq_restore(irq_flags);
+        return abort_rc == 0 ? -4 : -4000 + abort_rc;
+    }
+    /* A child starts with no inherited handles and cannot exceed its parent
+     * capability or syscall policy, even when a kernel caller requests it. */
+    if (parent) {
+        child->capability_policy &= parent->capability_policy;
+        child->syscall_policy &= parent->syscall_policy;
+    }
+
+    int failure_code = -7;
+    struct pros_elf_load_result loaded;
+    int loader_rc = pros_elf_load_with_args(child, image, image_size,
+                                             argv, argc, envp, envc,
+                                             &loaded);
+    if (loader_rc != PROS_ELF_OK) {
+        failure_code = -1000 + loader_rc;
+        goto rollback_process;
+    }
+
+    child->user_entry = loaded.entry;
+    child->user_stack_top = loaded.stack_top;
+
+    if (thread_init(thread, child, tid, loaded.entry) != 0 ||
+        thread_build_initial_user_frame(thread, loaded.entry,
+                                        loaded.stack_top, 0u) != 0) {
+        failure_code = -2001;
+        goto rollback_process;
+    }
+
+    /*
+     * READY is an internal prepared state here. Interrupts remain disabled,
+     * so neither lookup nor scheduling can observe the child until both
+     * queue admission and process registration have succeeded.
+     */
+    child->state = PROS_PROCESS_READY;
+    if (thread_enqueue(thread) != 0) {
+        failure_code = -3001;
+        goto rollback_thread;
+    }
+
+    if (process_register(child) != 0) {
+        failure_code = -3002;
+        goto rollback_thread;
+    }
+
+    (void)pros_security_monitor_clear(child->pid);
+    process_irq_restore(irq_flags);
+    return 0;
+
+rollback_thread:
+rollback_process:
+    {
+        int abort_rc = process_spawn_abort(child, thread);
+        process_irq_restore(irq_flags);
+        return abort_rc == 0 ? failure_code : -4000 + abort_rc;
+    }
+}
+
+int process_spawn_abort(struct pros_process *child,
+                        struct pros_thread *thread) {
+    if (!child)
+        return -1;
+    (void)thread; /* Registry membership, not this hint, owns rollback. */
+    uint64_t irq_flags = process_irq_save();
+    if (process_pointer_registered(child)) {
+        process_irq_restore(irq_flags);
+        return -2;
+    }
+    /*
+     * The process object must have exactly its creator reference before any
+     * destructive cleanup. Otherwise teardown could destroy the address space
+     * and handles, then discover an outstanding external reference too late.
+     */
+    if (child->object.type != PROS_OBJECT_PROCESS ||
+        child->object.refcount != 1u) {
+        if (child->object.type == PROS_OBJECT_PROCESS &&
+            child->object.refcount != 0u) {
+            child->quarantined = 1u;
+            child->quarantine_previous_state =
+                (uint8_t)(child->state + 1u);
+            child->state = PROS_PROCESS_BLOCKED;
+        }
+        process_irq_restore(irq_flags);
+        return -5;
+    }
+
+    /*
+     * Abort is retryable: if a preflight rejects, quarantine the unpublished
+     * process so a queued thread cannot execute. A later call may retry after
+     * the integrity problem has been repaired.
+     */
+    /* The supplied thread pointer is only a hint; the registry below is
+     * authoritative. Never touch or reject an unrelated caller-owned thread. */
+
+    /*
+     * Never trust the caller's thread pointer as the complete ownership set.
+     * The registry is authoritative: terminate every live child thread, then
+     * preflight/reap every matching record even when the supplied pointer is
+     * NULL or the caller passed a thread that was already detached.
+     */
+    if ((thread_process_has_live(child) &&
+         thread_terminate_process(child) != 0) ||
+        !thread_process_reapable(child) ||
+        thread_reap_process(child) != 0) {
+        child->quarantined = 1u;
+        child->quarantine_previous_state =
+            (uint8_t)(child->state + 1u);
+        child->state = PROS_PROCESS_BLOCKED;
+        process_irq_restore(irq_flags);
+        return -3;
+    }
+
+    if (child->address_space.root &&
+        process_release_resources(child) != 0) {
+        child->quarantined = 1u;
+        child->quarantine_previous_state =
+            (uint8_t)(child->state + 1u);
+        child->state = PROS_PROCESS_BLOCKED;
+        process_irq_restore(irq_flags);
+        return -4;
+    }
+
+    child->quarantined = 0u;
+    child->quarantine_previous_state = 0u;
+    child->parent = 0;
+    child->parent_pid = 0u;
+    child->next = 0;
+    child->user_entry = 0u;
+    child->user_stack_top = 0u;
+    child->state = PROS_PROCESS_DEAD;
+    if (object_release(&child->object) != 0) {
+        /* Keep the descriptor quarantined if the final reference cannot drop. */
+        child->quarantined = 1u;
+        child->quarantine_previous_state =
+            (uint8_t)(child->state + 1u);
+        child->state = PROS_PROCESS_BLOCKED;
+        process_irq_restore(irq_flags);
+        return -5;
+    }
+    process_irq_restore(irq_flags);
+    return 0;
+}
+
+
+
 int process_exit(struct pros_process *process, int32_t exit_code) {
     /*
      * Process registry, CR3 and thread/IPC waiter state form one UP
