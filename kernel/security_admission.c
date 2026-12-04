@@ -357,6 +357,28 @@ int pros_file_admission_selftest(void) {
         pros_executable_trust_digest_is_granted(trusted_digest))
         return -314;
 
+    /*
+     * Temporary trust holds are refcounted: overlapping admissions of the
+     * same content cannot revoke one another's authority prematurely.
+     */
+    if (pros_executable_trust_acquire_digest(trusted_digest) != 0 ||
+        pros_executable_trust_acquire_digest(trusted_digest) != 0 ||
+        !pros_executable_trust_digest_is_granted(trusted_digest) ||
+        pros_executable_trust_release_digest(trusted_digest) != 0 ||
+        !pros_executable_trust_digest_is_granted(trusted_digest) ||
+        pros_executable_trust_release_digest(trusted_digest) != 0 ||
+        pros_executable_trust_digest_is_granted(trusted_digest))
+        return -315;
+
+    /* A temporary hold must not revoke a separate permanent grant. */
+    if (pros_executable_trust_grant_digest(trusted_digest) != 0 ||
+        pros_executable_trust_acquire_digest(trusted_digest) != 0 ||
+        pros_executable_trust_revoke_digest(trusted_digest) != 0 ||
+        !pros_executable_trust_digest_is_granted(trusted_digest) ||
+        pros_executable_trust_release_digest(trusted_digest) != 0 ||
+        pros_executable_trust_digest_is_granted(trusted_digest))
+        return -316;
+
     /* Caller-supplied signature metadata must not create VERIFIED trust. */
     input.metadata.local_trusted = 0u;
     input.metadata.local_denied = 0u;
