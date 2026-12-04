@@ -4401,10 +4401,21 @@ static int fatfs_mount_selftest(struct pros_vfs_provider *provider)
     }
     snapshot_open = 0u;
     if (vfs_kernel_file_open(&mount, "/FATTEST.TXT", PROS_VFS_O_WRITE,
-                             &file) != PROS_VFS_OK ||
-        test_volume->write_open_count != 1u ||
-        vfs_file_close(&file) != PROS_VFS_OK ||
-        test_volume->write_open_count != 0u) {
+                             &file) != PROS_VFS_OK) {
+        failure_stage = __LINE__;
+        goto cleanup;
+    }
+    file_open = 1u;
+    if (test_volume->write_open_count != 1u) {
+        failure_stage = __LINE__;
+        goto cleanup;
+    }
+    if (vfs_file_close(&file) != PROS_VFS_OK) {
+        failure_stage = __LINE__;
+        goto cleanup;
+    }
+    file_open = 0u;
+    if (test_volume->write_open_count != 0u) {
         failure_stage = __LINE__;
         goto cleanup;
     }
