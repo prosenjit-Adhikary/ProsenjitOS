@@ -1500,6 +1500,19 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR interrupt-frame save/restore regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    /*
+     * These two frames are synthetic test fixtures, not resumable execution
+     * contexts. The process-owned test worker remains registered/runnable,
+     * so clear the fixture pointers and let the scheduler synthesize its
+     * original thread_init() bootstrap frame if it is selected later.
+     */
+    init_thread.interrupt_frame = 0;
+    init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    worker_thread.interrupt_frame = 0;
+    worker_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    scheduler_init_frame = (struct pros_interrupt_frame){0};
+    scheduler_worker_frame = (struct pros_interrupt_frame){0};
+    serial_write("ProsenjitOS: synthetic scheduler frame poison values cleared before live timer scheduling\n");
     serial_write("ProsenjitOS: interrupt-frame scheduler save/restore test passed\n");
     serial_write("ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed\n");
 
@@ -1620,17 +1633,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     serial_write("ProsenjitOS: scheduler address-space failure rollback test passed\n");
     serial_write("ProsenjitOS: TSS RSP0 rollback after failed CR3 switch passed\n");
-    /*
-     * The interrupt-frame self-test deliberately leaves a synthetic saved
-     * worker frame (RIP=0xBBBB...) in worker_thread. Retire that test-only
-     * kernel thread before enabling timer-driven scheduling for real CPL3.
-     */
-    if (thread_retire_queued(&worker_thread) != 0 ||
-        thread_reap_kernel(&worker_thread) != 0) {
-        serial_write("ProsenjitOS: ERROR stale scheduler test worker cleanup failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-    serial_write("ProsenjitOS: synthetic scheduler test worker retired before native CPL3 launch\n");
     serial_write("ProsenjitOS: initial limited process and capability context online\n");
     {
         int security_init_status = security_manager_init();
