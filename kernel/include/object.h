@@ -8,6 +8,9 @@
 #define PROSENJIT_HANDLE_MAX 256u
 #define PROSENJIT_HANDLE_VALUE_MASK 0xFFFFFFULL
 
+#define PROS_OBJECT_FLAG_REVOKED 0x0001u
+#define PROS_OBJECT_FLAGS_ALL PROS_OBJECT_FLAG_REVOKED
+
 #define PROS_OBJECT_NONE PROSENJIT_OBJECT_NONE
 #define PROS_OBJECT_PROCESS PROSENJIT_OBJECT_PROCESS
 #define PROS_OBJECT_THREAD PROSENJIT_OBJECT_THREAD
@@ -19,7 +22,7 @@
 
 struct pros_object {
     uint16_t type;
-    uint16_t reserved;
+    uint16_t flags;
     uint32_t refcount;
 };
 
@@ -39,6 +42,7 @@ int object_selftest(void);
 int object_retain(struct pros_object *object);
 int object_release(struct pros_object *object);
 int object_release_owner(struct pros_object *object);
+int object_revoke_all(struct pros_object *object);
 
 void handle_table_init(struct pros_handle_table *table);
 uint64_t handle_alloc(struct pros_handle_table *table,
