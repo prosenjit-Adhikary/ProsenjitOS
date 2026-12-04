@@ -33,6 +33,10 @@ struct pros_ipc_channel {
 };
 
 int ipc_channel_init(struct pros_ipc_channel *channel);
+/*
+ * Owner must first quiesce all raw-pointer callers. Success means the channel
+ * has no queued messages, waiters or handle refs and its storage may be freed.
+ */
 int ipc_channel_destroy(struct pros_ipc_channel *channel);
 int ipc_channel_selftest(void);
 int ipc_channel_send(struct pros_ipc_channel *channel, const void *data, uint32_t length);
