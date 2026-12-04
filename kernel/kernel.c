@@ -790,10 +790,36 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         process_grant_handle(&lifecycle_parent, &lifecycle_object,
                              PROSENJIT_CAP_READ, &lifecycle_handle) != 0 ||
         lifecycle_object.refcount != 2 ||
-        process_exit(&lifecycle_parent, 13) != 0 ||
-        process_wait(&init_process, lifecycle_parent.pid, &waited_exit) != 0 ||
-        waited_exit != 13 ||
-        lifecycle_object.refcount != 1 ||
+        process_exit(&lifecycle_parent, 13) != 0) {
+        serial_write("ProsenjitOS: ERROR process resource cleanup setup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    /* A malformed handle slot must reject wait before any resource is released. */
+    waited_exit = 99;
+    lifecycle_parent.handles.entries[1].reserved = 1u;
+    if (process_wait(&init_process, lifecycle_parent.pid, &waited_exit) != -3 ||
+        waited_exit != 99 || lifecycle_object.refcount != 2u ||
+        lifecycle_parent.address_space.root == 0 ||
+        lifecycle_parent.state != PROS_PROCESS_ZOMBIE) {
+        serial_write("ProsenjitOS: ERROR handle-table reap preflight was not retry-safe\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    lifecycle_parent.handles.entries[1].reserved = 0u;
+
+    /* A zombie address space still loaded in CR3 must also remain untouched. */
+    if (address_space_switch(&lifecycle_parent.address_space) != 0 ||
+        process_wait(&init_process, lifecycle_parent.pid, &waited_exit) != -3 ||
+        waited_exit != 99 || lifecycle_object.refcount != 2u ||
+        lifecycle_parent.address_space.root == 0 ||
+        lifecycle_parent.state != PROS_PROCESS_ZOMBIE ||
+        address_space_switch(&init_process.address_space) != 0) {
+        serial_write("ProsenjitOS: ERROR address-space reap preflight was not retry-safe\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    if (process_wait(&init_process, lifecycle_parent.pid, &waited_exit) != 0 ||
+        waited_exit != 13 || lifecycle_object.refcount != 1 ||
         lifecycle_parent.address_space.root != 0) {
         serial_write("ProsenjitOS: ERROR process resource cleanup regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
