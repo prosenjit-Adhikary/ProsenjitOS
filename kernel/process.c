@@ -60,8 +60,12 @@ static int process_handle_table_empty(const struct pros_process *process) {
 }
 
 int process_register(struct pros_process *process) {
+    uint64_t irq_flags = process_irq_save();
     if (!process_is_live(process) || process->pid == 0 ||
-        process_registry_has_pid(process->pid)) return -1;
+        process_registry_has_pid(process->pid)) {
+        process_irq_restore(irq_flags);
+        return -1;
+    }
     process->next = process_list;
     process_list = process;
     if (process->pid >= next_pid) {
@@ -70,6 +74,7 @@ int process_register(struct pros_process *process) {
         else
             next_pid = process->pid + 1;
     }
+    process_irq_restore(irq_flags);
     return 0;
 }
 
