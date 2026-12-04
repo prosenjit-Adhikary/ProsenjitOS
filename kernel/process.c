@@ -655,7 +655,7 @@ struct pros_process *process_current(void) {
     return current_process;
 }
 
-int process_selftest(void)
+static int process_selftest_run(void)
 {
     struct pros_process parent;
     struct pros_process child;
@@ -729,4 +729,23 @@ int process_selftest(void)
     if (process_unregister(&parent) != 0)
         return -14;
     return 0;
+}
+
+
+/*
+ * Isolated process lifecycle tests must not erase the live boot process
+ * registry or current-process context while kernel startup is in progress.
+ */
+int process_selftest(void)
+{
+    struct pros_process *saved_process_list = process_list;
+    struct pros_process *saved_current_process = current_process;
+    uint64_t saved_next_pid = next_pid;
+
+    int rc = process_selftest_run();
+
+    process_list = saved_process_list;
+    current_process = saved_current_process;
+    next_pid = saved_next_pid;
+    return rc;
 }
