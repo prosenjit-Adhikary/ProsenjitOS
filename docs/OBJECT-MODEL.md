@@ -31,7 +31,7 @@ The authoritative phase order remains in `COMPATIBILITY-FIRST-IMPLEMENTATION-MOD
 
 - An IPC channel is a typed object with one owner reference plus any handle references.
 - `ipc_channel_destroy()` takes the channel lock, revalidates the object under that lock, and refuses teardown while messages, waiters, or external handle references remain.
-- On success it drops the final owner reference and marks the object dead. The caller may reclaim the channel's storage only after the function returns success.
+- On success it drops the final owner reference and marks the object dead. The owner must also quiesce all raw-pointer callers (including callers that have not yet entered the channel lock); only then may it reclaim the channel's storage.
 - Send, receive, wait, waiter validation/cancellation, wake and count operations revalidate channel state after acquiring the channel lock. This closes the UP preemption window between an unlocked validity check and a later mutation.
 - Channel validity also checks message-length bounds and the waiter-array/count invariant.
 
