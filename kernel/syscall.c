@@ -423,6 +423,25 @@ ipc_receive_retry: ;
             return;
         }
 
+        case PROSENJIT_SYS_PROCESS_EXIT: {
+            struct pros_process *process = process_current();
+            struct pros_thread *current = thread_current();
+            if ((cpu_frame[1] & 3ULL) != 3ULL ||
+                !process || !current || current->process != process ||
+                current->state != PROS_THREAD_RUNNING) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+
+            /* The syscall entry assembly performs the scheduler handoff. */
+            if (process_exit(process, (int32_t)registers[5]) != 0) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            registers[0] = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
+            return;
+        }
+
         case PROSENJIT_SYS_USER_TEST_COMPLETE: {
             struct pros_process *process = process_current();
             if ((cpu_frame[1] & 3ULL) != 3ULL) {
