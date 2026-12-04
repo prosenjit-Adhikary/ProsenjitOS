@@ -2575,6 +2575,8 @@ static int pfs_file_snapshot_lock(struct pros_vfs_file *file, uint8_t acquire)
         (((file->flags & PROS_VFS_O_READ) == 0u) ||
          ((file->flags & PROS_VFS_O_WRITE) != 0u)))
         return PROS_VFS_EPERM;
+    if (acquire && file->snapshot_locked)
+        return PROS_VFS_EBUSY;
     if (!acquire && !file->snapshot_locked)
         return PROS_VFS_EINVAL;
 
