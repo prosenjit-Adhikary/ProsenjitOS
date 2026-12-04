@@ -403,7 +403,20 @@ void user_mode_test_complete(void) {
 
     if (!cpl3_spawn_parent || !cpl3_spawn_elf_size ||
         process_current() != cpl3_spawn_parent ||
-        process_spawn(cpl3_spawn_parent, &cpl3_spawn_child,
+        thread_terminate_process(cpl3_spawn_parent) != 0) {
+        serial_write("ProsenjitOS: ERROR bootstrap process thread termination before native spawn failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    process_set_current(0);
+    if (process_current() != 0 ||
+        thread_reap_process(cpl3_spawn_parent) != 0 ||
+        process_lookup(cpl3_spawn_parent->pid) != cpl3_spawn_parent) {
+        serial_write("ProsenjitOS: ERROR bootstrap process thread reap before native spawn failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: bootstrap process threads retired; clean scheduler handoff ready\n");
+
+    if (process_spawn(cpl3_spawn_parent, &cpl3_spawn_child,
                       &cpl3_spawn_child_thread,
                       cpl3_spawn_child_pid, cpl3_spawn_child_pid,
                       PROS_SECURITY_LIMITED, cpl3_spawn_elf,
