@@ -1303,101 +1303,105 @@ int process_grant_handle(struct pros_process *process,
                          struct pros_object *object,
                          uint64_t rights,
                          uint64_t *handle_out) {
-    if (!process_is_active(process) || !object || !handle_out || rights == 0 ||
-        (rights & ~process->capability_policy) != 0) return -1;
+    uint64_t irq_flags = process_irq_save();
+    int rc = -1;
+    if (handle_out)
+        *handle_out = PROSENJIT_HANDLE_INVALID;
+    if (!process_is_active(process) || !object || !handle_out || rights == 0u ||
+        (rights & ~process->capability_policy) != 0u)
+        goto out;
     uint64_t handle = handle_alloc(&process->handles, object, rights);
-    if (handle == PROSENJIT_HANDLE_INVALID) return -1;
+    if (handle == PROSENJIT_HANDLE_INVALID)
+        goto out;
     *handle_out = handle;
-    return 0;
+    rc = 0;
+out:
+    process_irq_restore(irq_flags);
+    return rc;
 }
-
 
 int process_check_handle(const struct pros_process *process,
                          uint64_t handle,
                          uint64_t required_rights,
                          uint16_t expected_type) {
-    if (!process_is_active(process) ||
-        (required_rights & ~process->capability_policy) != 0) return -1;
-    return handle_check(&process->handles, handle, required_rights,
-                        expected_type);
+    uint64_t irq_flags = process_irq_save();
+    int rc = -1;
+    if (process_is_active(process) &&
+        (required_rights & ~process->capability_policy) == 0u)
+        rc = handle_check(&process->handles, handle, required_rights,
+                          expected_type);
+    process_irq_restore(irq_flags);
+    return rc;
 }
 
 int process_handle_type(const struct pros_process *process,
                         uint64_t handle,
                         uint16_t *type_out) {
+    uint64_t irq_flags = process_irq_save();
+    int rc = -1;
     if (!process_is_active(process) || !type_out ||
         handle_check(&process->handles, handle, 0u, PROS_OBJECT_NONE) != 0)
-        return -1;
+        goto out;
 
     uint32_t slot = (uint32_t)(handle & 0xFFULL);
     const struct pros_handle_entry *entry = &process->handles.entries[slot];
-
     *type_out = entry->object->type;
-    return 0;
+    rc = 0;
+out:
+    process_irq_restore(irq_flags);
+    return rc;
 }
 
 int process_close_handle(struct pros_process *process, uint64_t handle) {
-    if (!process_is_active(process)) return -1;
-    return handle_close(&process->handles, handle);
+    uint64_t irq_flags = process_irq_save();
+    int rc = -1;
+    if (process_is_active(process))
+        rc = handle_close(&process->handles, handle);
+    process_irq_restore(irq_flags);
+    return rc;
 }
 
 uint64_t process_duplicate_handle(struct pros_process *process,
                                   uint64_t source_handle,
                                   uint64_t requested_rights) {
-    if (!process_is_active(process) || requested_rights == 0 ||
-        (requested_rights & ~process->capability_policy) != 0)
-        return PROSENJIT_HANDLE_INVALID;
-    return handle_duplicate(&process->handles, source_handle, requested_rights);
+    uint64_t irq_flags = process_irq_save();
+    uint64_t result = PROSENJIT_HANDLE_INVALID;
+    if (process_is_active(process) && requested_rights != 0u &&
+        (requested_rights & ~process->capability_policy) == 0u)
+        result = handle_duplicate(&process->handles, source_handle,
+                                  requested_rights);
+    process_irq_restore(irq_flags);
+    return result;
 }
 
 uint64_t process_transfer_handle_copy(struct pros_process *source,
                                       struct pros_process *target,
                                       uint64_t source_handle,
                                       uint64_t requested_rights) {
-    if (!process_is_active(source) || !process_is_active(target) ||
-        source == target || requested_rights == 0 ||
-        (requested_rights & ~target->capability_policy) != 0)
-        return PROSENJIT_HANDLE_INVALID;
-
-    /*
-     * Transfer is an explicit authority: the source handle must carry
-     * TRANSFER, while the new handle may only retain rights already held
-     * by that source handle. The source handle itself remains valid.
-     */
-    if (handle_check(&source->handles, source_handle,
-                     PROSENJIT_CAP_TRANSFER, PROS_OBJECT_NONE) != 0)
-        return PROSENJIT_HANDLE_INVALID;
-
-    uint32_t slot = (uint32_t)(source_handle & 0xFFULL);
-    uint16_t generation = (uint16_t)(source_handle >> 8);
-    if (slot == 0 || slot >= PROSENJIT_HANDLE_MAX || generation == 0)
-        return PROSENJIT_HANDLE_INVALID;
-
-    struct pros_handle_entry *entry = &source->handles.entries[slot];
-    if (!entry->object || entry->generation != generation ||
-        (requested_rights & ~entry->rights) != 0)
-        return PROSENJIT_HANDLE_INVALID;
-
-    return handle_alloc(&target->handles, entry->object, requested_rights);
+    uint64_t irq_flags = process_irq_save();
+    uint64_t result = PROSENJIT_HANDLE_INVALID;
+    if (process_is_active(source) && process_is_active(target) &&
+        source != target && requested_rights != 0u &&
+        (requested_rights & ~target->capability_policy) == 0u)
+        result = handle_transfer_copy(&source->handles, &target->handles,
+                                      source_handle, requested_rights);
+    process_irq_restore(irq_flags);
+    return result;
 }
-
 
 uint64_t process_transfer_handle_move(struct pros_process *source,
                                       struct pros_process *target,
                                       uint64_t source_handle,
                                       uint64_t requested_rights) {
-    if (!process_is_active(source) || !process_is_active(target) ||
-        source == target || requested_rights == 0 ||
-        (requested_rights & ~target->capability_policy) != 0)
-        return PROSENJIT_HANDLE_INVALID;
-
-    /*
-     * The object layer performs the source capability check, attenuates
-     * rights, allocates the target handle first, and consumes the source
-     * only after the target handle exists.
-     */
-    return handle_transfer_move(&source->handles, &target->handles,
-                                source_handle, requested_rights);
+    uint64_t irq_flags = process_irq_save();
+    uint64_t result = PROSENJIT_HANDLE_INVALID;
+    if (process_is_active(source) && process_is_active(target) &&
+        source != target && requested_rights != 0u &&
+        (requested_rights & ~target->capability_policy) == 0u)
+        result = handle_transfer_move(&source->handles, &target->handles,
+                                      source_handle, requested_rights);
+    process_irq_restore(irq_flags);
+    return result;
 }
 
 void process_set_current(struct pros_process *process) {
