@@ -346,12 +346,14 @@ jobs:
           tail -n 200 build/qemu-debug.log || true
           echo "===== QEMU fault RIP symbol/disassembly ====="
           fault_rip=$(sed -n 's/.*exception RIP = 0x\\([0-9a-fA-F]*\\).*/0x\\1/p' build/qemu-serial.log | tail -n 1)
-          if [[ -n "$fault_rip" && -f build/kernel.elf ]]; then
-            addr2line -f -C -e build/kernel.elf "$fault_rip" || true
+          if [[ -n "$fault_rip" && -f build/prosenjit.elf ]]; then
+            echo "Faulting RIP: $fault_rip"
+            addr2line -f -C -e build/prosenjit.elf "$fault_rip" || true
+            nm -n build/prosenjit.elf | awk -v rip="$fault_rip" 'BEGIN { target=strtonum(rip) } $1 ~ /^[0-9a-fA-F]+$/ { value=strtonum("0x"$1); if (value <= target) { name=$3; address=$1 } } END { if (name != "") printf "Nearest symbol: %s at 0x%s\\n", name, address }' 2>/dev/null || true
             fault_value=$((fault_rip))
             disasm_start=$((fault_value > 96 ? fault_value - 96 : 0))
             disasm_end=$((fault_value + 96))
-            objdump -d -C --start-address="$disasm_start" --stop-address="$disasm_end" build/kernel.elf || true
+            objdump -d -C --start-address="$disasm_start" --stop-address="$disasm_end" build/prosenjit.elf || true
           fi
 
           require_log() {
