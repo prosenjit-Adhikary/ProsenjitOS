@@ -108,19 +108,30 @@ static struct pros_thread cpl3_spawn_reap_worker;
  * embedded ELF regression fixture. Production spawn callers must obtain
  * admission from the VFS/security provider path and pass its bound record.
  */
-static int kernel_test_admit_embedded_image(
+static int kernel_test_admit_image_with_metadata(
     const uint8_t *image, uint64_t image_size,
+    const struct pros_file_security_metadata *metadata,
     struct pros_file_admission_record *record) {
     struct pros_file_admission_input input = {0};
-    if (!image || image_size == 0u || !record)
+    if (!image || image_size == 0u || !metadata || !record)
         return -1;
     input.data = image;
     input.length = image_size;
-    input.metadata.format_valid = 1u;
-    input.metadata.local_trusted = 1u;
-    input.metadata.reputation = PROS_FILE_REPUTATION_CLEAN;
-    input.metadata.provenance_known = 1u;
+    input.metadata = *metadata;
     return pros_file_admission_evaluate(&input, record);
+}
+
+static int kernel_test_admit_embedded_image(
+    const uint8_t *image, uint64_t image_size,
+    struct pros_file_admission_record *record) {
+    const struct pros_file_security_metadata metadata = {
+        .format_valid = 1u,
+        .local_trusted = 1u,
+        .reputation = PROS_FILE_REPUTATION_CLEAN,
+        .provenance_known = 1u
+    };
+    return kernel_test_admit_image_with_metadata(
+        image, image_size, &metadata, record);
 }
 static struct pros_thread cpl3_bootstrap_thread;
 static uint64_t cpl3_bootstrap_user_entry;
@@ -2658,6 +2669,63 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("ProsenjitOS: ERROR native spawn rollback visibility/resource regression failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
+
+        /*
+         * A valid admission record is bound to the exact image digest.
+         * Reusing it for altered bytes must fail before process construction.
+         */
+        {
+            static struct pros_process digest_probe;
+            static struct pros_thread digest_probe_thread;
+            struct pros_file_admission_record mismatched = spawn_admission;
+            mismatched.sha256[0] ^= 0x80u;
+            if (process_spawn(&init_process, &digest_probe,
+                              &digest_probe_thread, 0xD003u, 0xD003u,
+                              PROS_SECURITY_LIMITED, boot_user_elf,
+                              boot_elf_offset + user_text_size, &mismatched,
+                              elf_argv, 2u, elf_envp, 1u) == 0 ||
+                process_lookup(0xD003u) != 0 ||
+                digest_probe.object.refcount != 0u ||
+                digest_probe.address_space.root != 0 ||
+                digest_probe_thread.kernel_stack_base != 0) {
+                serial_write("ProsenjitOS: ERROR native spawn admission digest-binding regression failed\\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+        }
+
+        /*
+         * Explicit local deny evidence must be enforced before ELF mapping
+         * and must leave no published process or owned resources.
+         */
+        {
+            static struct pros_process blocked_probe;
+            static struct pros_thread blocked_probe_thread;
+            const struct pros_file_security_metadata denied_metadata = {
+                .format_valid = 1u,
+                .local_denied = 1u,
+                .reputation = PROS_FILE_REPUTATION_CLEAN,
+                .provenance_known = 1u
+            };
+            struct pros_file_admission_record denied_admission;
+            if (kernel_test_admit_image_with_metadata(
+                    boot_user_elf, boot_elf_offset + user_text_size,
+                    &denied_metadata, &denied_admission) != 0 ||
+                denied_admission.security.action != PROS_FILE_BLOCK ||
+                process_spawn(&init_process, &blocked_probe,
+                              &blocked_probe_thread, 0xD004u, 0xD004u,
+                              PROS_SECURITY_LIMITED, boot_user_elf,
+                              boot_elf_offset + user_text_size,
+                              &denied_admission, elf_argv, 2u, elf_envp, 1u) == 0 ||
+                process_lookup(0xD004u) != 0 ||
+                blocked_probe.object.refcount != 0u ||
+                blocked_probe.address_space.root != 0 ||
+                blocked_probe.state != PROS_PROCESS_DEAD ||
+                blocked_probe_thread.kernel_stack_base != 0) {
+                serial_write("ProsenjitOS: ERROR native spawn blocked-admission rollback regression failed\\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+        }
+        serial_write("ProsenjitOS: native spawn hash-bound executable admission regression passed\\n");
     }
     serial_write("ProsenjitOS: native spawn prepare/publish/rollback regression passed\n");
 
