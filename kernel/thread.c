@@ -185,7 +185,7 @@ static void thread_restore_kernel_stack(const struct pros_thread *thread) {
 }
 
 /* Queue membership and thread state must change as one scheduler operation. */
-static int thread_is_queued(const struct pros_thread *thread) {
+int thread_is_queued(const struct pros_thread *thread) {
     return thread && (thread == runq_head || thread->next || thread->prev);
 }
 
