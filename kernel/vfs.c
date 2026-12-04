@@ -685,6 +685,7 @@ int vfs_file_init(struct pros_vfs_file *file,
     file->flags = flags;
     file->open = 1u;
     file->execute_required = 0u;
+    file->snapshot_locked = 0u;
     file->operation_busy = 0u;
     file->auth.uid = UINT32_MAX;
     file->auth.gid = UINT32_MAX;
@@ -913,6 +914,7 @@ static int vfs_file_close_impl(struct pros_vfs_file *file)
         return rc;
     file->open = 0u;
     file->execute_required = 0u;
+    file->snapshot_locked = 0u;
     if (file->vnode)
         vfs_vnode_put(file->vnode);
     file->vnode = 0;
@@ -995,6 +997,127 @@ int vfs_file_close(struct pros_vfs_file *file)
     if (rc != PROS_VFS_OK)
         return rc;
     rc = vfs_file_close_impl(file);
+    vfs_file_operation_leave(file);
+    return rc;
+}
+
+/*
+ * Snapshot admission is provider-specific: only the filesystem can exclude
+ * every writer that could mutate the opened inode. The VFS enforces actor
+ * identity and records ownership only after the provider confirms the lock.
+ */
+int vfs_file_snapshot_lock(struct pros_vfs_file *file, uint8_t acquire)
+{
+    int rc;
+    if (acquire > 1u)
+        return PROS_VFS_EINVAL;
+    rc = vfs_file_operation_enter(file);
+    if (rc != PROS_VFS_OK)
+        return rc;
+
+    if (!file->open || !file->mount || !file->mount->active ||
+        !file->vnode || !file->ops || !file->ops->snapshot_lock ||
+        (file->flags & PROS_VFS_O_READ) == 0u ||
+        (file->flags & PROS_VFS_O_WRITE) != 0u) {
+        rc = PROS_VFS_ENOTSUP;
+    } else if ((acquire && file->snapshot_locked) ||
+               (!acquire && !file->snapshot_locked)) {
+        rc = acquire ? PROS_VFS_EBUSY : PROS_VFS_EINVAL;
+    } else {
+        /* Unlock must remain possible after permission revocation. */
+        rc = acquire ?
+             vfs_operation_authorize(file->vnode, &file->auth,
+                                     PROS_VFS_ACCESS_READ) :
+             vfs_operation_identity_validate(&file->auth);
+        if (rc == PROS_VFS_OK)
+            rc = file->ops->snapshot_lock(file, acquire);
+        if (rc > 0)
+            rc = PROS_VFS_EIO;
+        if (rc == PROS_VFS_OK)
+            file->snapshot_locked = acquire ? 1u : 0u;
+    }
+    vfs_file_operation_leave(file);
+    return rc;
+}
+
+/* File size is authoritative only while the provider snapshot is held. */
+int vfs_file_get_size(struct pros_vfs_file *file, uint64_t *size_out)
+{
+    int rc;
+    if (size_out)
+        *size_out = 0u;
+    if (!size_out)
+        return PROS_VFS_EINVAL;
+    rc = vfs_file_operation_enter(file);
+    if (rc != PROS_VFS_OK)
+        return rc;
+    if (!file->open || !file->mount || !file->mount->active ||
+        !file->vnode || !file->ops || !file->ops->get_size) {
+        rc = PROS_VFS_ENOTSUP;
+    } else if (!file->snapshot_locked ||
+               (file->flags & PROS_VFS_O_READ) == 0u ||
+               (file->flags & PROS_VFS_O_WRITE) != 0u) {
+        rc = PROS_VFS_EPERM;
+    } else {
+        rc = vfs_operation_authorize(file->vnode, &file->auth,
+                                     PROS_VFS_ACCESS_READ);
+        if (rc == PROS_VFS_OK)
+            rc = file->ops->get_size(file, size_out);
+        if (rc > 0)
+            rc = PROS_VFS_EIO;
+        if (rc != PROS_VFS_OK)
+            *size_out = 0u;
+    }
+    vfs_file_operation_leave(file);
+    return rc;
+}
+
+/*
+ * Providers may return only local policy/reputation evidence. ELF validity
+ * comes from the kernel ELF validator; signature validity comes from the
+ * separate signature authority and is forcibly cleared here.
+ */
+int vfs_file_get_security_metadata(
+    struct pros_vfs_file *file,
+    struct pros_file_security_metadata *metadata_out)
+{
+    int rc;
+    if (metadata_out)
+        *metadata_out = (struct pros_file_security_metadata){0};
+    if (!metadata_out)
+        return PROS_VFS_EINVAL;
+    rc = vfs_file_operation_enter(file);
+    if (rc != PROS_VFS_OK)
+        return rc;
+    if (!file->open || !file->mount || !file->mount->active ||
+        !file->vnode || !file->ops ||
+        !file->ops->get_security_metadata) {
+        rc = PROS_VFS_ENOTSUP;
+    } else if (!file->snapshot_locked ||
+               (file->flags & PROS_VFS_O_READ) == 0u ||
+               (file->flags & PROS_VFS_O_WRITE) != 0u) {
+        rc = PROS_VFS_EPERM;
+    } else {
+        rc = vfs_operation_authorize(file->vnode, &file->auth,
+                                     PROS_VFS_ACCESS_READ);
+        if (rc == PROS_VFS_OK)
+            rc = file->ops->get_security_metadata(file, metadata_out);
+        if (rc > 0)
+            rc = PROS_VFS_EIO;
+        if (rc == PROS_VFS_OK &&
+            (metadata_out->local_trusted > 1u ||
+             metadata_out->local_denied > 1u ||
+             metadata_out->provenance_known > 1u ||
+             (int)metadata_out->reputation <
+                 (int)PROS_FILE_REPUTATION_UNAVAILABLE ||
+             metadata_out->reputation > PROS_FILE_REPUTATION_MALICIOUS))
+            rc = PROS_VFS_ECORRUPT;
+        metadata_out->format_valid = 0u;
+        metadata_out->signature_valid = 0u;
+        metadata_out->signature_present = 0u;
+        if (rc != PROS_VFS_OK)
+            *metadata_out = (struct pros_file_security_metadata){0};
+    }
     vfs_file_operation_leave(file);
     return rc;
 }
