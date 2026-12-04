@@ -4,6 +4,8 @@
 #include "prosenjit.h"
 #include "process.h"
 #include "thread.h"
+
+extern uint64_t cpu_get_kernel_stack(void);
 #include "intent.h"
 #include "ipc.h"
 #include "usercopy.h"
