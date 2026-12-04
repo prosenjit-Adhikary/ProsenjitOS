@@ -86,6 +86,42 @@ static int syscall_validate_entry_stack(const volatile uint64_t *cpu_frame) {
     return 0;
 }
 
+struct pros_interrupt_frame *syscall_schedule_debug(
+    struct pros_interrupt_frame *current_frame, uint32_t frame_kind) {
+    struct pros_interrupt_frame *next_frame =
+        thread_schedule_interrupt(current_frame, frame_kind);
+    static uint32_t schedule_diag_count;
+    if (schedule_diag_count < 16u) {
+        struct pros_thread *owner = thread_current();
+        struct pros_process *owner_process = process_current();
+        syscall_serial_write("ProsenjitOS: syscall schedule diag next_frame=");
+        syscall_serial_hex64((uint64_t)(uintptr_t)next_frame);
+        syscall_serial_write(" next_cs=");
+        syscall_serial_hex64(next_frame ? next_frame->cs : 0u);
+        syscall_serial_write(" next_rip=");
+        syscall_serial_hex64(next_frame ? next_frame->rip : 0u);
+        syscall_serial_write(" current_thread=");
+        syscall_serial_hex64((uint64_t)(uintptr_t)owner);
+        syscall_serial_write(" tid=");
+        syscall_serial_hex64(owner ? owner->tid : 0u);
+        syscall_serial_write(" owner_kind=");
+        syscall_serial_hex64(owner ? owner->owner_kind : 0u);
+        syscall_serial_write(" state=");
+        syscall_serial_hex64(owner ? owner->state : 0u);
+        syscall_serial_write(" process_pid=");
+        syscall_serial_hex64(owner_process ? owner_process->pid : 0u);
+        syscall_serial_write(" rsp0=");
+        syscall_serial_hex64(cpu_get_kernel_stack());
+        syscall_serial_write(" stack_top=");
+        syscall_serial_hex64(owner && owner->kernel_stack_base
+            ? (uint64_t)(uintptr_t)owner->kernel_stack_base + owner->kernel_stack_size
+            : 0u);
+        syscall_serial_write("\n");
+        ++schedule_diag_count;
+    }
+    return next_frame;
+}
+
 void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame) {
     if (!registers || !cpu_frame) return;
 
