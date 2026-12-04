@@ -256,21 +256,16 @@ int process_create(struct pros_process *parent,
     if (process_init(child, pid, security_level) != 0) return -1;
     if (parent && parent->root_mount &&
         process_set_root_mount(child, parent->root_mount) != 0) {
-        (void)process_release_resources(child);
-        child->state = PROS_PROCESS_DEAD;
-        (void)object_release(&child->object);
-        return -1;
+        int abort_rc = process_spawn_abort(child, 0);
+        return abort_rc == 0 ? -1 : -2;
     }
 
     child->parent_pid = parent ? parent->pid : 0;
     child->parent = parent;
     child->state = PROS_PROCESS_READY;
     if (process_register(child) != 0) {
-        if (process_release_resources(child) != 0)
-            return -2;
-        child->state = PROS_PROCESS_DEAD;
-        (void)object_release(&child->object);
-        return -1;
+        int abort_rc = process_spawn_abort(child, 0);
+        return abort_rc == 0 ? -1 : -2;
     }
 
     /*
