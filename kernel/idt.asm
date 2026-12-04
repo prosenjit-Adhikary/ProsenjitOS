@@ -183,9 +183,10 @@ isr32:
     jmp .timer_restore_switched
 
 .timer_no_switch:
-    ; The current IRQ frame still contains vector/error below RAX..R15.
-    ; Restore the GPRs first, then skip those two words before IRET.
-    add rsp, 24
+    ; The current IRQ frame is vector, error, RAX..R15, RIP, CS, RFLAGS.
+    ; Skip only vector/error; skipping 24 bytes would also discard RAX and
+    ; make IRETQ consume CS as RIP, corrupting the return frame.
+    add rsp, 16
     pop rax
     pop rbx
     pop rcx
