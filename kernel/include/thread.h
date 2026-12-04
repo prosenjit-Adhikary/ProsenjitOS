@@ -76,6 +76,8 @@ struct pros_thread {
 #define PROS_THREAD_KERNEL_STACK_SIZE 16384u
 
 int thread_manager_init(void);
+/* Tear down every temporary scheduler object after process_selftest(). */
+int thread_manager_selftest_reset(void);
 int thread_init(struct pros_thread *thread, struct pros_process *process,
                 uint64_t tid, uint64_t entry);
 /* Create a supervisor-only thread with no process/address-space owner. */
