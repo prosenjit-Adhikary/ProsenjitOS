@@ -9,6 +9,8 @@
 
 struct pros_executable_trust_entry {
     uint8_t digest[PROS_FILE_SHA256_BYTES];
+    uint32_t transient_refs;
+    uint8_t permanent;
     uint8_t occupied;
 };
 
@@ -61,8 +63,9 @@ int pros_executable_trust_grant_digest(
         if (executable_trust_entries[i].occupied) {
             if (executable_digest_equal(
                     executable_trust_entries[i].digest, digest)) {
+                executable_trust_entries[i].permanent = 1u;
                 executable_trust_release(irq_flags);
-                return 0; /* Idempotent exact grant. */
+                return 0; /* Idempotent permanent exact grant. */
             }
         } else if (free_slot == PROS_EXECUTABLE_TRUST_MAX_ENTRIES) {
             free_slot = i;
@@ -74,6 +77,8 @@ int pros_executable_trust_grant_digest(
     }
     for (uint32_t i = 0u; i < PROS_FILE_SHA256_BYTES; ++i)
         executable_trust_entries[free_slot].digest[i] = digest[i];
+    executable_trust_entries[free_slot].transient_refs = 0u;
+    executable_trust_entries[free_slot].permanent = 1u;
     __atomic_store_n(&executable_trust_entries[free_slot].occupied, 1u,
                      __ATOMIC_RELEASE);
     executable_trust_release(irq_flags);
@@ -90,16 +95,87 @@ int pros_executable_trust_revoke_digest(
         if (executable_trust_entries[i].occupied &&
             executable_digest_equal(executable_trust_entries[i].digest,
                                     digest)) {
-            __atomic_store_n(&executable_trust_entries[i].occupied, 0u,
-                             __ATOMIC_RELEASE);
-            for (uint32_t j = 0u; j < PROS_FILE_SHA256_BYTES; ++j)
-                executable_trust_entries[i].digest[j] = 0u;
+            executable_trust_entries[i].permanent = 0u;
+            if (executable_trust_entries[i].transient_refs == 0u) {
+                __atomic_store_n(&executable_trust_entries[i].occupied, 0u,
+                                 __ATOMIC_RELEASE);
+                for (uint32_t j = 0u; j < PROS_FILE_SHA256_BYTES; ++j)
+                    executable_trust_entries[i].digest[j] = 0u;
+            }
             executable_trust_release(irq_flags);
             return 0;
         }
     }
     executable_trust_release(irq_flags);
     return -2;
+}
+ 
+int pros_executable_trust_acquire_digest(
+    const uint8_t digest[PROS_FILE_SHA256_BYTES])
+{
+    uint32_t free_slot = PROS_EXECUTABLE_TRUST_MAX_ENTRIES;
+    if (!digest)
+        return -1;
+
+    uint64_t irq_flags = executable_trust_acquire();
+    for (uint32_t i = 0u; i < PROS_EXECUTABLE_TRUST_MAX_ENTRIES; ++i) {
+        if (executable_trust_entries[i].occupied) {
+            if (executable_digest_equal(
+                    executable_trust_entries[i].digest, digest)) {
+                if (executable_trust_entries[i].transient_refs == UINT32_MAX) {
+                    executable_trust_release(irq_flags);
+                    return -2;
+                }
+                ++executable_trust_entries[i].transient_refs;
+                executable_trust_release(irq_flags);
+                return 0;
+            }
+        } else if (free_slot == PROS_EXECUTABLE_TRUST_MAX_ENTRIES) {
+            free_slot = i;
+        }
+    }
+    if (free_slot == PROS_EXECUTABLE_TRUST_MAX_ENTRIES) {
+        executable_trust_release(irq_flags);
+        return -3;
+    }
+    for (uint32_t i = 0u; i < PROS_FILE_SHA256_BYTES; ++i)
+        executable_trust_entries[free_slot].digest[i] = digest[i];
+    executable_trust_entries[free_slot].transient_refs = 1u;
+    executable_trust_entries[free_slot].permanent = 0u;
+    __atomic_store_n(&executable_trust_entries[free_slot].occupied, 1u,
+                     __ATOMIC_RELEASE);
+    executable_trust_release(irq_flags);
+    return 0;
+}
+
+int pros_executable_trust_release_digest(
+    const uint8_t digest[PROS_FILE_SHA256_BYTES])
+{
+    if (!digest)
+        return -1;
+    uint64_t irq_flags = executable_trust_acquire();
+    for (uint32_t i = 0u; i < PROS_EXECUTABLE_TRUST_MAX_ENTRIES; ++i) {
+        if (executable_trust_entries[i].occupied &&
+            executable_digest_equal(executable_trust_entries[i].digest,
+                                    digest)) {
+            if (executable_trust_entries[i].transient_refs == 0u) {
+                executable_trust_release(irq_flags);
+                return -2;
+            }
+            --executable_trust_entries[i].transient_refs;
+            if (executable_trust_entries[i].transient_refs == 0u &&
+                !executable_trust_entries[i].permanent) {
+                __atomic_store_n(&executable_trust_entries[i].occupied, 0u,
+                                 __ATOMIC_RELEASE);
+                for (uint32_t j = 0u; j < PROS_FILE_SHA256_BYTES; ++j)
+                    executable_trust_entries[i].digest[j] = 0u;
+            }
+            executable_trust_release(irq_flags);
+            return 0;
+        }
+    }
+    executable_trust_release(irq_flags);
+    return -3;
 }
 
 int pros_executable_trust_digest_is_granted(
@@ -280,6 +356,28 @@ int pros_file_admission_selftest(void) {
     if (pros_executable_trust_revoke_digest(trusted_digest) != 0 ||
         pros_executable_trust_digest_is_granted(trusted_digest))
         return -314;
+
+    /*
+     * Temporary trust holds are refcounted: overlapping admissions of the
+     * same content cannot revoke one another's authority prematurely.
+     */
+    if (pros_executable_trust_acquire_digest(trusted_digest) != 0 ||
+        pros_executable_trust_acquire_digest(trusted_digest) != 0 ||
+        !pros_executable_trust_digest_is_granted(trusted_digest) ||
+        pros_executable_trust_release_digest(trusted_digest) != 0 ||
+        !pros_executable_trust_digest_is_granted(trusted_digest) ||
+        pros_executable_trust_release_digest(trusted_digest) != 0 ||
+        pros_executable_trust_digest_is_granted(trusted_digest))
+        return -315;
+
+    /* A temporary hold must not revoke a separate permanent grant. */
+    if (pros_executable_trust_grant_digest(trusted_digest) != 0 ||
+        pros_executable_trust_acquire_digest(trusted_digest) != 0 ||
+        pros_executable_trust_revoke_digest(trusted_digest) != 0 ||
+        !pros_executable_trust_digest_is_granted(trusted_digest) ||
+        pros_executable_trust_release_digest(trusted_digest) != 0 ||
+        pros_executable_trust_digest_is_granted(trusted_digest))
+        return -316;
 
     /* Caller-supplied signature metadata must not create VERIFIED trust. */
     input.metadata.local_trusted = 0u;

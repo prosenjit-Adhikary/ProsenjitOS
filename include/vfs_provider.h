@@ -16,7 +16,9 @@
 enum pros_vfs_provider_flags {
     PROS_VFS_PROVIDER_READ_ONLY = 1u << 0,
     PROS_VFS_PROVIDER_PARTITION_AWARE = 1u << 1,
-    PROS_VFS_PROVIDER_USERSPACE = 1u << 2
+    PROS_VFS_PROVIDER_USERSPACE = 1u << 2,
+    /* Kernel provider may report authenticated local executable policy. */
+    PROS_VFS_PROVIDER_EXEC_TRUST_AUTHORITY = 1u << 3
 };
 
 struct pros_vfs_provider;

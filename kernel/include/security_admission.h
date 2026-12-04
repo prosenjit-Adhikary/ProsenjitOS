@@ -33,6 +33,11 @@ int pros_executable_trust_grant_digest(
     const uint8_t digest[PROS_FILE_SHA256_BYTES]);
 int pros_executable_trust_revoke_digest(
     const uint8_t digest[PROS_FILE_SHA256_BYTES]);
+/* Refcounted temporary admission hold; safe for concurrent identical images. */
+int pros_executable_trust_acquire_digest(
+    const uint8_t digest[PROS_FILE_SHA256_BYTES]);
+int pros_executable_trust_release_digest(
+    const uint8_t digest[PROS_FILE_SHA256_BYTES]);
 int pros_executable_trust_digest_is_granted(
     const uint8_t digest[PROS_FILE_SHA256_BYTES]);
 

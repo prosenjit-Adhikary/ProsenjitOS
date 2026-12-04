@@ -100,6 +100,11 @@ The kernel admission broker now ignores caller-supplied `metadata.local_trusted`
 
 The current table is a bounded, volatile in-memory policy registry (64 digest entries), not a persistent trust database. Its grant/revoke functions are kernel-internal interfaces and are not exposed as user syscalls. No boot/install trust source is wired to populate it yet; until an authenticated manifest, package-verification flow, or explicit trusted administrative policy is implemented, an otherwise unsigned local executable remains quarantined. A future VFS launcher must derive the grant from that trusted source, retain the opened file, hash the exact bounded read, and use the resulting digest-bound admission record. Never grant trust based on a path string, filename, mutable metadata flag, or caller-provided digest without independently hashing the content.
 
+
+## VFS provider executable-trust capability
+
+A VFS provider's local executable-trust metadata is accepted only when its registered kernel provider carries `PROS_VFS_PROVIDER_EXEC_TRUST_AUTHORITY`; the capability is rejected when combined with `PROS_VFS_PROVIDER_USERSPACE`. The VFS admission bridge hashes the exact image bytes, acquires a refcounted temporary digest-trust hold, evaluates admission, and releases the hold. Overlapping admissions of identical content cannot revoke one another's temporary authority, and a temporary hold cannot revoke a separate permanent grant. The provider capability is only an authorization gate: it does not itself provision a trust database or make FatFs/ProsenjitFS trusted. Production providers remain fail-closed until they obtain local policy evidence from an authenticated kernel trust source.
+
 ## Required lifecycle semantics
 
 - Parent exit policy must be explicit: reject exit while live children exist, or implement reparenting before permitting exit. Do not leave dangling parent pointers.
