@@ -4347,8 +4347,10 @@ int vfs_provider_unknown_trust_selftest(
 
     if (vfs_spawn_test_build_elf() != PROS_VFS_OK ||
         VFS_SPAWN_TEST_ELF_SIZE == 0u ||
-        VFS_SPAWN_TEST_ELF_SIZE > UINT32_MAX)
+        VFS_SPAWN_TEST_ELF_SIZE > UINT32_MAX) {
+        parent->capability_policy = saved_capability_policy;
         return PROS_VFS_ECORRUPT;
+    }
 
     process_slots_before = process_owned_slots_in_use();
     thread_slots_before = thread_test_stack_slots_in_use();
