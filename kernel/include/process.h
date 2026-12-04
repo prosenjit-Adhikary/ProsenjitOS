@@ -101,6 +101,8 @@ int process_spawn_owned(struct pros_process *parent, uint32_t security_level,
                         uint64_t *pid_out);
 int process_spawn_owned_retry_abort(uint64_t pid);
 uint32_t process_owned_slots_in_use(void);
+/* Read-only lookup of a published kernel-owned process/thread pair. */
+struct pros_thread *process_owned_thread_lookup(uint64_t pid);
 
 /*
  * Snapshot a bounded executable image from the parent's retained root mount.
