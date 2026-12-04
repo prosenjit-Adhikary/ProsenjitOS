@@ -1493,7 +1493,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: IPC wait-queue block/wakeup test passed\n");
-    serial_write("ProsenjitOS: IPC early-wakeup stale-frame retry regression passed\\n");
+    serial_write("ProsenjitOS: IPC early-wakeup stale-frame retry regression passed\n");
 
     /*
      * Regression: if a message is already queued when a receiver tries to
@@ -1524,7 +1524,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                             sizeof(drained_message), &drained_length) != PROSENJIT_IPC_OK ||
         drained_length != sizeof(wait_message) ||
         ipc_channel_count(&ipc_wait_test) != 0) {
-        serial_write("ProsenjitOS: ERROR IPC cancellation test message drain failed\\n");
+        serial_write("ProsenjitOS: ERROR IPC cancellation test message drain failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     init_thread.user_interrupt_frame_storage.rax = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
@@ -1544,7 +1544,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
         init_thread.wait_channel != &ipc_wait_test ||
         ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EEMPTY) {
-        serial_write("ProsenjitOS: ERROR IPC waiter cancellation registration regression failed\\n");
+        serial_write("ProsenjitOS: ERROR IPC waiter cancellation registration regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (thread_wake(&init_thread) != 0 ||
@@ -1558,10 +1558,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         thread_schedule() != 0 ||
         thread_current() != &init_thread ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING) {
-        serial_write("ProsenjitOS: ERROR IPC waiter cancellation wake recovery regression failed\\n");
+        serial_write("ProsenjitOS: ERROR IPC waiter cancellation wake recovery regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: IPC waiter cancellation and wake recovery regression passed\\n");
+    serial_write("ProsenjitOS: IPC waiter cancellation and wake recovery regression passed\n");
 
     /* Regression guard for interrupt-driven scheduler frame save/restore. */
     scheduler_init_frame.rax = 0x1111111111111111ULL;
@@ -2437,7 +2437,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                             &resources->device_slot.msc);
                         serial_write("ProsenjitOS: ERROR xHCI MSC controller owner rebinding failed; block publication revoked; detach rc = ");
                         serial_hex64((uint64_t)(int64_t)detach_rc);
-                        serial_write("; DMA owner retained\\n");
+                        serial_write("; DMA owner retained\n");
                     }
                     ++xhci_attached_count;
                     if (rc == PROS_USB_XHCI_OK) {
@@ -2688,7 +2688,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 digest_probe.object.refcount != 0u ||
                 digest_probe.address_space.root != 0 ||
                 digest_probe_thread.kernel_stack_base != 0) {
-                serial_write("ProsenjitOS: ERROR native spawn admission digest-binding regression failed\\n");
+                serial_write("ProsenjitOS: ERROR native spawn admission digest-binding regression failed\n");
                 for (;;) __asm__ volatile ("cli; hlt");
             }
         }
@@ -2721,11 +2721,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 blocked_probe.address_space.root != 0 ||
                 blocked_probe.state != PROS_PROCESS_DEAD ||
                 blocked_probe_thread.kernel_stack_base != 0) {
-                serial_write("ProsenjitOS: ERROR native spawn blocked-admission rollback regression failed\\n");
+                serial_write("ProsenjitOS: ERROR native spawn blocked-admission rollback regression failed\n");
                 for (;;) __asm__ volatile ("cli; hlt");
             }
         }
-        serial_write("ProsenjitOS: native spawn hash-bound executable admission regression passed\\n");
+        serial_write("ProsenjitOS: native spawn hash-bound executable admission regression passed\n");
     }
     serial_write("ProsenjitOS: native spawn prepare/publish/rollback regression passed\n");
 
