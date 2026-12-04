@@ -744,7 +744,8 @@ static int fatfs_file_open(struct pros_vfs_file *file)
                          PROS_VFS_O_APPEND)) != 0u)
         return PROS_VFS_EINVAL;
     node = (struct fatfs_node_data *)file->vnode->private_data;
-    if (!node || !node->volume)
+    if (!node || !node->volume || !node->volume->allocated ||
+        node->volume->mount != file->mount)
         return PROS_VFS_ESTALE;
     if (node->volume->read_only && (file->flags & PROS_VFS_O_WRITE) != 0u)
         return PROS_VFS_EPERM;
@@ -933,6 +934,9 @@ static int fatfs_file_close(struct pros_vfs_file *file)
     if (!file || !file->private_data)
         return PROS_VFS_EINVAL;
     opened = (struct fatfs_open_file *)file->private_data;
+    if (!opened->volume || !opened->volume->allocated ||
+        opened->volume->mount != file->mount)
+        return PROS_VFS_ESTALE;
     fatfs_mount_test_last_close_stage = 1u;
     fatfs_mount_test_last_close_result = 0xFFu;
     rc = fatfs_enter();
@@ -977,7 +981,7 @@ static int fatfs_file_snapshot_lock(struct pros_vfs_file *file,
         return PROS_VFS_EINVAL;
     opened = (struct fatfs_open_file *)file->private_data;
     volume = opened->volume;
-    if (!volume)
+    if (!volume || !volume->allocated || volume->mount != file->mount)
         return PROS_VFS_ESTALE;
     rc = fatfs_enter();
     if (rc != PROS_VFS_OK)
@@ -1023,7 +1027,8 @@ static int fatfs_file_get_size(struct pros_vfs_file *file,
         !file->snapshot_locked)
         return PROS_VFS_EINVAL;
     opened = (struct fatfs_open_file *)file->private_data;
-    if (!opened->volume || !opened->snapshot_locked)
+    if (!opened->volume || !opened->volume->allocated ||
+        opened->volume->mount != file->mount || !opened->snapshot_locked)
         return PROS_VFS_ESTALE;
     rc = fatfs_enter();
     if (rc != PROS_VFS_OK)
@@ -1048,7 +1053,8 @@ static int fatfs_file_get_security_metadata(
         return PROS_VFS_EPERM;
     struct fatfs_open_file *opened =
         (struct fatfs_open_file *)file->private_data;
-    if (!opened->snapshot_locked || !opened->volume)
+    if (!opened->snapshot_locked || !opened->volume ||
+        !opened->volume->allocated || opened->volume->mount != file->mount)
         return PROS_VFS_ESTALE;
     *metadata_out = (struct pros_file_security_metadata){
         .reputation = PROS_FILE_REPUTATION_UNAVAILABLE
