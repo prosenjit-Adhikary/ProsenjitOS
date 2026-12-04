@@ -443,15 +443,7 @@ void user_mode_test_complete(void) {
     {
         uint64_t stack_base = (uint64_t)(uintptr_t)cpl3_spawn_reap_worker.kernel_stack_base;
         uint64_t stack_top = stack_base + cpl3_spawn_reap_worker.kernel_stack_size;
-        serial_write("ProsenjitOS: scheduler context diag init_thread=");
-        serial_hex64((uint64_t)(uintptr_t)&init_thread);
-        serial_write(" init_rsp=");
-        serial_hex64(init_thread.context.rsp);
-        serial_write(" worker_thread=");
-        serial_hex64((uint64_t)(uintptr_t)&worker_thread);
-        serial_write(" worker_rsp=");
-        serial_hex64(worker_thread.context.rsp);
-        serial_write(" child_thread=");
+        serial_write("ProsenjitOS: scheduler context diag child_thread=");
         serial_hex64((uint64_t)(uintptr_t)&cpl3_spawn_child_thread);
         serial_write(" child_rsp=");
         serial_hex64(cpl3_spawn_child_thread.context.rsp);
