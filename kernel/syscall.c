@@ -86,10 +86,7 @@ static int syscall_validate_entry_stack(const volatile uint64_t *cpu_frame) {
     return 0;
 }
 
-struct pros_interrupt_frame *syscall_schedule_debug(
-    struct pros_interrupt_frame *current_frame, uint32_t frame_kind) {
-    struct pros_interrupt_frame *next_frame =
-        thread_schedule_interrupt(current_frame, frame_kind);
+void syscall_debug_selected_frame(struct pros_interrupt_frame *next_frame) {
     static uint32_t schedule_diag_count;
     if (schedule_diag_count < 16u) {
         struct pros_thread *owner = thread_current();
@@ -119,7 +116,6 @@ struct pros_interrupt_frame *syscall_schedule_debug(
         syscall_serial_write("\n");
         ++schedule_diag_count;
     }
-    return next_frame;
 }
 
 void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame) {
