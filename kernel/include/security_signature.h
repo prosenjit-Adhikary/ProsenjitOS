@@ -17,17 +17,6 @@ enum pros_signature_result {
 };
 
 /*
- * Kernel-internal trusted signer-key policy. Keys are volatile until an
- * authenticated boot/install trust source populates this registry.
- */
-int pros_security_signing_key_trust_add(const uint8_t *public_key,
-                                        uint64_t public_key_length);
-int pros_security_signing_key_trust_revoke(const uint8_t *public_key,
-                                            uint64_t public_key_length);
-int pros_security_signing_key_is_trusted(const uint8_t *public_key,
-                                         uint64_t public_key_length);
-
-/*
  * Verification is deliberately a separate trust-authority boundary.
  * Callers provide bytes/signature/key material; they cannot set a "valid"
  * result directly. Ed25519 verification is implemented by the freestanding
