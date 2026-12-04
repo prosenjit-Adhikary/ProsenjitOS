@@ -905,6 +905,29 @@ static int process_selftest_run(void)
         replacement_mount.lifetime_refs != 0u ||
         vfs_mount_deactivate(&replacement_mount) != PROS_VFS_OK)
         return -22;
+    /*
+     * A failure immediately after process initialization occurs after root
+     * mount inheritance. Abort must release the child's reference exactly
+     * once while preserving the parent's binding.
+     */
+    {
+        static struct pros_process spawn_child;
+        static struct pros_thread spawn_thread;
+        static const uint8_t spawn_image[] = {0x7fu, 0x45u, 0x4cu, 0x46u};
+        struct pros_file_admission_record spawn_record = {0};
+        pros_sha256(spawn_image, sizeof(spawn_image), spawn_record.sha256);
+        process_spawn_test_fail_once(PROS_PROCESS_SPAWN_FAIL_AFTER_INIT);
+        if (process_spawn(&parent, &spawn_child, &spawn_thread,
+                          1003u, 1003u, PROS_SECURITY_LIMITED,
+                          spawn_image, sizeof(spawn_image), &spawn_record,
+                          0, 0u, 0, 0u) == 0 ||
+            process_lookup(1003u) != 0 ||
+            spawn_child.object.refcount != 0u ||
+            spawn_child.root_mount != 0 ||
+            spawn_child.address_space.root != 0 ||
+            test_mount.lifetime_refs != 1u)
+            return -23;
+    }
     if (parent.state != PROS_PROCESS_READY ||
         process_lookup(1001u) != &parent)
         return -3;
