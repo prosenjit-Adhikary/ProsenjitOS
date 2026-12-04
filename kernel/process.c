@@ -199,7 +199,7 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
     if (thread_process_termination_preflight(process) != 0)
         goto out;
 
-    if (current_process == process) {
+    if (current_process == process || thread_process_is_current(process)) {
         if (paging_switch_kernel() != 0)
             goto out;
         current_process = 0;
