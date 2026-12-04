@@ -68,6 +68,51 @@ int ipc_channel_init(struct pros_ipc_channel *channel) {
 }
 
 /*
+ * Caller holds the channel lock and has already validated the channel.
+ * Waking a waiter resumes it with a revoked channel; the caller must quiesce
+ * those raw-pointer users before reclaiming the channel storage.
+ */
+static int ipc_channel_drain_revoked_locked(struct pros_ipc_channel *channel) {
+    while (channel->waiter_count != 0u) {
+        struct pros_thread *thread = channel->waiters[0];
+        if (thread_wake(thread) != 0)
+            return PROSENJIT_IPC_EBUSY;
+        for (uint32_t i = 1u; i < channel->waiter_count; ++i)
+            channel->waiters[i - 1u] = channel->waiters[i];
+        --channel->waiter_count;
+        channel->waiters[channel->waiter_count] = 0;
+    }
+
+    channel->head = 0u;
+    channel->tail = 0u;
+    channel->count = 0u;
+    for (uint32_t i = 0u; i < PROSENJIT_IPC_CAPACITY; ++i) {
+        channel->messages[i].length = 0u;
+        for (uint32_t j = 0u; j < PROSENJIT_IPC_MESSAGE_MAX; ++j)
+            channel->messages[i].data[j] = 0u;
+    }
+    return PROSENJIT_IPC_OK;
+}
+
+int ipc_channel_revoke(struct pros_ipc_channel *channel) {
+    if (!channel)
+        return PROSENJIT_IPC_EINVAL;
+    uint64_t irq_flags = ipc_lock(channel);
+    if (!ipc_channel_state_valid(channel, 1)) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
+    if (channel->object.flags == 0u &&
+        object_revoke_all(&channel->object) != 0) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
+    int rc = ipc_channel_drain_revoked_locked(channel);
+    ipc_unlock(channel, irq_flags);
+    return rc;
+}
+
+/*
  * Destroy is an owner operation: the channel must be empty, have no waiters,
  * and have no outstanding handle references. The caller retains the storage
  * until this function returns successfully.
@@ -90,30 +135,9 @@ int ipc_channel_destroy(struct pros_ipc_channel *channel) {
     }
 
     if (revoked) {
-        /*
-         * Revocation prevents normal receive/wake calls. Shutdown therefore
-         * wakes registered waiters and discards queued messages under lock.
-         * The owner must still quiesce the resumed raw-pointer callers before
-         * reclaiming the channel storage.
-         */
-        while (channel->waiter_count != 0u) {
-            struct pros_thread *thread = channel->waiters[0];
-            if (thread_wake(thread) != 0) {
-                ipc_unlock(channel, irq_flags);
-                return PROSENJIT_IPC_EBUSY;
-            }
-            for (uint32_t i = 1u; i < channel->waiter_count; ++i)
-                channel->waiters[i - 1u] = channel->waiters[i];
-            --channel->waiter_count;
-            channel->waiters[channel->waiter_count] = 0;
-        }
-        channel->head = 0u;
-        channel->tail = 0u;
-        channel->count = 0u;
-        for (uint32_t i = 0u; i < PROSENJIT_IPC_CAPACITY; ++i) {
-            channel->messages[i].length = 0u;
-            for (uint32_t j = 0u; j < PROSENJIT_IPC_MESSAGE_MAX; ++j)
-                channel->messages[i].data[j] = 0u;
+        if (ipc_channel_drain_revoked_locked(channel) != PROSENJIT_IPC_OK) {
+            ipc_unlock(channel, irq_flags);
+            return PROSENJIT_IPC_EBUSY;
         }
     } else {
         for (uint32_t i = 0u; i < PROSENJIT_IPC_CAPACITY; ++i) {
@@ -426,7 +450,7 @@ int ipc_channel_selftest(void) {
     if (revoked_handle == PROSENJIT_HANDLE_INVALID ||
         ipc_channel_send(&channel, message, sizeof(message)) !=
             PROSENJIT_IPC_OK ||
-        object_revoke_all(&channel.object) != 0 ||
+        ipc_channel_revoke(&channel) != PROSENJIT_IPC_OK ||
         ipc_channel_send(&channel, message, sizeof(message)) !=
             PROSENJIT_IPC_EINVAL ||
         ipc_channel_destroy(&channel) != PROSENJIT_IPC_EBUSY ||
