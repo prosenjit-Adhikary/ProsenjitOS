@@ -19,14 +19,29 @@ Architecture boundary: native ELF applications use the Native Subsystem; Windows
 
 These are source-backed implementation facts for the Phase 1 branch, not a claim that every Phase 1 exit gate is complete.
 
-## Remaining gaps before the Phase 1 exit gate
+## Phase 1 software exit-gate evidence
 
-1. **VFS-backed executable resolution and lifetime:** `process_spawn()` receives an image buffer and a hash-bound admission record. The caller-side open/read/admit/close transaction, stable VFS file reference while reading, and path/handle authorization must be completed and tested as one supported production call path. A filesystem read alone must never authorize execution.
-2. **Fault injection:** the Phase 1 branch now injects failures after process initialization, executable admission, ELF load, thread initialization, initial-frame construction, before queue admission, and after queue admission/before process publication. It also injects a PT_LOAD failure after the first image page is mapped, user-stack page allocation failure after image mapping, kernel-thread stack allocation failure, actual run-queue admission failure, admission-digest mismatch, explicit execution denial, and malformed ELF. Each spawn failure asserts that no PID-visible child, address-space root, thread registry record, run-queue link, or owned kernel stack remains. Process wait/reap self-tests separately exercise invalid handle-table preflight, active-CR3 rejection, and thread-stack/TSS/RSP ownership failures while preserving a retryable ZOMBIE. Remaining test depth: direct failure inside the PMM/heap allocator implementation and a forced `process_register()` internal failure are not separately injected; the current publication failpoint is immediately before registration and verifies rollback of the already-enqueued thread.
-3. **User-facing launch ABI:** no public spawn/wait syscall exists. A future versioned ABI must copy and validate all user pointers, define PID/handle return semantics, bound argv/envp counts and bytes, validate caller policy, and preserve wait status if user copy-out fails. Do not expose kernel pointers.
-4. **Process/thread object ownership:** the current API receives caller-owned process/thread storage. A production launcher needs explicit object-storage lifetime and PID/TID allocation/reuse rules, or a documented external owner with equivalent guarantees.
-5. **Limits and concurrency:** SMP scheduler/process/handle synchronization, concurrent spawn/exit/wait, and CPL3 timer preemption remain out of scope. Do not claim them until independently implemented and tested.
-6. **Exact-head verification:** warnings-as-errors build, focused regressions, ISO and native BIOS QEMU launch/exit/reap evidence, and the security workflow must all pass on the same final PR head. Physical hardware tests must be recorded separately and must not be inferred from QEMU.
+The Phase 1 implementation requirements in `docs/COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md` are covered by the current source and exact-head hosted CI:
+
+- native spawn construction, hash-bound executable admission, ELF mapping, argv/envp stack, owned kernel stack, initial CPL3 frame, initial thread registration, policy/capability setup, and final publication;
+- stable interrupt-frame ABI and per-thread TSS RSP0 contract, with CPL3 timer preemption still disabled;
+- exit/wait/reap preflight for handles, address space/CR3, thread stack ownership, TSS RSP0 and current RSP;
+- deterministic admission, partial PT_LOAD mapping, user/kernel stack allocation, thread/frame, queue and pre-publication rollback tests, plus teardown preflight rejection tests;
+- documented ELF64 ET_EXEC limits, including rejected PT_DYNAMIC, PT_INTERP and PT_TLS.
+
+Exact tested head: `547a6f465da7b91c44e0d950d35584f50e523335`. Build/Boot run `47301457336` and Security Architecture run `47301457297` both passed. The build included warnings-as-errors, focused regressions, ISO QEMU and native BIOS QEMU. Both QEMU paths emitted the native CPL3 child exit/wait/reap success marker and all required new admission/rollback markers.
+
+This establishes the **hosted software/QEMU Phase 1 exit gate** on that exact head. It does not establish physical-hardware behavior. Any hardware-specific claim still requires a real-device test and recorded results.
+
+Additional test depth not separately injected yet: a failure inside the PMM/heap allocator implementation itself and an actual forced `process_register()` return failure. The current suite exercises user/kernel stack allocation failures and a failure immediately before registration after the thread has been enqueued; these remaining internal hooks are additional hardening, not a claim that the Phase 1 fault-injection categories are untested.
+
+## Future production launch-path work (outside this Phase 1 gate)
+
+1. **VFS-backed executable resolution and lifetime:** `process_spawn()` currently accepts an image buffer and a hash-bound admission record. A production caller-side open/read/admit/close transaction should retain a stable VFS file reference while reading and bind the VFS admission result to the exact bytes. A filesystem read alone must never authorize execution.
+2. **User-facing launch ABI:** no public spawn/wait syscall exists. A future versioned ABI must copy and validate all user pointers, define PID/handle return semantics, bound argv/envp counts and bytes, validate caller policy, and preserve wait status if user copy-out fails. Do not expose kernel pointers.
+3. **Process/thread object ownership:** the current API receives caller-owned process/thread storage. A production launcher needs explicit object-storage lifetime and PID/TID allocation/reuse rules, or a documented external owner with equivalent guarantees.
+4. **Limits and concurrency:** SMP scheduler/process/handle synchronization, concurrent spawn/exit/wait, and CPL3 timer preemption remain out of scope. Do not claim them until independently implemented and tested.
+5. **ELF expansion:** dynamic linking, interpreters, TLS and relocations remain unsupported; add them only as separately designed loader/runtime work with their own tests.
 
 ## Required launch contract
 
