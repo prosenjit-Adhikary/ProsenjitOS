@@ -1238,6 +1238,7 @@ int vfs_file_64bit_selftest(void)
     vfs_64bit_snapshot_lock_count = 0u;
     if (vfs_file_get_size(&file, &reported_size) != PROS_VFS_EPERM ||
         reported_size != 0u ||
+        vfs_file_get_security_metadata(&file, &metadata) != PROS_VFS_EPERM ||
         vfs_file_snapshot_lock(&file, 1u) != PROS_VFS_OK ||
         vfs_64bit_snapshot_lock_count != 1u ||
         vfs_file_snapshot_lock(&file, 1u) != PROS_VFS_EBUSY ||
@@ -1254,6 +1255,23 @@ int vfs_file_64bit_selftest(void)
         count != 1u || byte != 0x5Au || vfs_64bit_test_offset != offset ||
         vfs_file_close(&file) != PROS_VFS_OK)
         return -2;
+
+    /* Successful provider close must release an outstanding snapshot. */
+    if (vfs_vnode_init(&vnode, &mount, 0, PROS_VFS_NODE_FILE,
+                       &vnode_ops, &wide_ops, 0, 1u) != PROS_VFS_OK ||
+        vfs_file_init(&file, &mount, &wide_ops, 0, PROS_VFS_O_READ) !=
+            PROS_VFS_OK)
+        return -5;
+    file.vnode = &vnode;
+    file.auth.uid = 0u;
+    file.auth.gid = 0u;
+    file.auth.valid = 1u;
+    file.auth.privileged = 1u;
+    if (vfs_file_snapshot_lock(&file, 1u) != PROS_VFS_OK ||
+        vfs_64bit_snapshot_lock_count != 1u ||
+        vfs_file_close(&file) != PROS_VFS_OK ||
+        vfs_64bit_snapshot_lock_count != 0u)
+        return -6;
 
     if (vfs_vnode_init(&vnode, &mount, 0, PROS_VFS_NODE_FILE,
                        &vnode_ops, &legacy_ops, 0, 1u) != PROS_VFS_OK ||
