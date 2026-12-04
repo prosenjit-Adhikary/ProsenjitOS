@@ -156,6 +156,9 @@ for invariant in \
     'offsetof(struct pros_interrupt_frame, rip) == 120' \
     'offsetof(struct pros_interrupt_frame, user_rsp) == 144' \
     'sizeof(struct pros_interrupt_frame) == 160' \
+    'const size_t kernel_frame_size = sizeof(struct pros_interrupt_frame);' \
+    'frame->user_rsp = kernel_stack_top;' \
+    'frame->user_ss = 0;' \
     'struct pros_interrupt_frame user_interrupt_frame_storage'; do
     grep -Fq "$invariant" "$HEADER" || {
         echo "missing interrupt-frame ABI declaration: $invariant" >&2
