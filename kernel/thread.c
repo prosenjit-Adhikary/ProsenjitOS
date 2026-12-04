@@ -988,8 +988,17 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
      */
     const size_t kernel_frame_size =
         __builtin_offsetof(struct pros_interrupt_frame, user_rsp);
+    /*
+     * The cooperative context.rsp points at its saved callee-register frame,
+     * not at an empty runtime stack. An interrupt-driven first run must place
+     * the IRET frame at the top of the owned kernel stack so IRET leaves RSP
+     * at stack_top with the normal SysV call alignment.
+     */
+    uint64_t kernel_stack_top =
+        (uint64_t)(uintptr_t)next->kernel_stack_base +
+        next->kernel_stack_size;
     struct pros_interrupt_frame *frame =
-        (struct pros_interrupt_frame *)(uintptr_t)(next->context.rsp -
+        (struct pros_interrupt_frame *)(uintptr_t)(kernel_stack_top -
                                                    kernel_frame_size);
     frame->rax = frame->rbx = frame->rcx = frame->rdx = 0;
     frame->rsi = frame->rdi = frame->rbp = 0;
