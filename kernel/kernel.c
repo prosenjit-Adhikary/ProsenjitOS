@@ -1834,7 +1834,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: process lifecycle self-test passed\n");
-    serial_write("ProsenjitOS: process root-mount inheritance/reap self-test passed\\n");
+    serial_write("ProsenjitOS: process root-mount inheritance/reap self-test passed\n");
     if (process_lookup(init_process.pid) != &init_process ||
         process_current() != &init_process ||
         process_state(&init_process) != PROS_PROCESS_RUNNING) {
