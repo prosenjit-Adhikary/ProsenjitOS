@@ -554,6 +554,9 @@ int object_selftest(void)
             PROSENJIT_HANDLE_INVALID)
         return -22;
     object.reserved = 0u;
+    if (object_release(&object) != 0 ||
+        object.refcount != 0u || object.type != PROS_OBJECT_NONE)
+        return -24;
 
     return 0;
 }
