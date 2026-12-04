@@ -114,9 +114,9 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
             syscall_serial_write(" state=");
             syscall_serial_hex64(owner ? owner->state : 0u);
             syscall_serial_write(" user_rsp=");
-            syscall_serial_hex64(cpu_frame[3]);
+            syscall_serial_hex64((cpu_frame[1] & 3u) ? cpu_frame[3] : 0u);
             syscall_serial_write(" user_ss=");
-            syscall_serial_hex64(cpu_frame[4]);
+            syscall_serial_hex64((cpu_frame[1] & 3u) ? cpu_frame[4] : 0u);
             syscall_serial_write(" process_pid=");
             syscall_serial_hex64(owner_process ? owner_process->pid : 0u);
             syscall_serial_write(" rsp0=");
