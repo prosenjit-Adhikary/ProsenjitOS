@@ -504,6 +504,16 @@ void user_mode_test_complete(void) {
     }
     serial_write("ProsenjitOS: bootstrap process threads retired; clean scheduler handoff ready\n");
 
+    /*
+     * Allocate the reaper stack before the VFS fixture records resource
+     * baselines; cleanup runs while this worker is still alive.
+     */
+    if (thread_init_kernel(&cpl3_spawn_reap_worker, 0xD102u,
+            (uint64_t)(uintptr_t)cpl3_spawn_reap_worker_entry) != 0) {
+        serial_write("ProsenjitOS: ERROR native CPL3 reap worker allocation failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
     int spawn_rc = vfs_spawn_path_scheduler_test_prepare(
         cpl3_spawn_parent, cpl3_spawn_elf, cpl3_spawn_elf_size,
         spawn_argv, 2u, spawn_envp, 1u, &cpl3_spawn_child_pid);
@@ -529,10 +539,7 @@ void user_mode_test_complete(void) {
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
-    if (thread_init_kernel(&cpl3_spawn_reap_worker,
-                          0xD102u,
-                          (uint64_t)(uintptr_t)cpl3_spawn_reap_worker_entry) != 0 ||
-        thread_enqueue(&cpl3_spawn_reap_worker) != 0) {
+    if (thread_enqueue(&cpl3_spawn_reap_worker) != 0) {
         serial_write("ProsenjitOS: ERROR native CPL3 reap worker setup failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
