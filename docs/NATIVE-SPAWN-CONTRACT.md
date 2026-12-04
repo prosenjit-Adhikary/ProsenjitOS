@@ -93,6 +93,13 @@ The VFS now defines `PROS_VFS_O_EXEC` for ordinary process-context opens. It is 
 
 This primitive is not yet a complete path-based process launcher. The production launcher must call it using the requesting process identity, derive admission evidence only from trusted kernel/filesystem sources, retain the open file until bounded reading and admission finish, and pass the exact bytes plus digest-bound admission record into the existing transactional `process_spawn()`. The boot-only `vfs_kernel_file_open()` remains privileged and must not be used as a substitute for user/process executable permission checks.
 
+
+## Digest-bound local executable trust authority
+
+The kernel admission broker now ignores caller-supplied `metadata.local_trusted`. Local trust is granted only when the SHA-256 digest of the exact bytes being admitted matches an entry in the kernel-owned executable-trust table. The table supports idempotent grant, exact-digest lookup, and revocation; admission hashes the bytes on every call, so replacing or modifying the file produces a different identity and does not inherit the old grant. Generic metadata callers also cannot manufacture signature-valid evidence; the signed-admission path carries verifier output directly into policy evaluation.
+
+The current table is a bounded, volatile in-memory policy registry (64 digest entries), not a persistent trust database. Its grant/revoke functions are kernel-internal interfaces and are not exposed as user syscalls. No boot/install trust source is wired to populate it yet; until an authenticated manifest, package-verification flow, or explicit trusted administrative policy is implemented, an otherwise unsigned local executable remains quarantined. A future VFS launcher must derive the grant from that trusted source, retain the opened file, hash the exact bounded read, and use the resulting digest-bound admission record. Never grant trust based on a path string, filename, mutable metadata flag, or caller-provided digest without independently hashing the content.
+
 ## Required lifecycle semantics
 
 - Parent exit policy must be explicit: reject exit while live children exist, or implement reparenting before permitting exit. Do not leave dangling parent pointers.
