@@ -602,6 +602,21 @@ int object_selftest(void)
             PROSENJIT_HANDLE_INVALID)
         return -22;
     object.reserved = 0u;
+
+    /* Unknown type corruption must not authorize or consume a live handle. */
+    handle = handle_alloc(&source, &object, PROSENJIT_CAP_READ);
+    if (handle == PROSENJIT_HANDLE_INVALID)
+        return -29;
+    object.type = UINT16_MAX;
+    if (handle_check(&source, handle, PROSENJIT_CAP_READ,
+                     PROS_OBJECT_NONE) == 0 ||
+        handle_close(&source, handle) == 0 ||
+        object.refcount != 2u)
+        return -30;
+    object.type = PROS_OBJECT_IPC;
+    if (handle_close(&source, handle) != 0 || object.refcount != 1u)
+        return -31;
+
     if (object_release(&object) != 0 ||
         object.refcount != 0u || object.type != PROS_OBJECT_NONE)
         return -24;
