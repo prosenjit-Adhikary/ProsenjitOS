@@ -6,6 +6,7 @@ global isr_common
 global isr128
 global isr32
 extern exception_dispatch
+extern syscall_schedule_debug
 extern syscall_dispatch
 extern timer_dispatch
 extern timer_should_preempt
@@ -52,7 +53,7 @@ isr128:
     jz .syscall_frame_kind_ready
     mov esi, 2
 .syscall_frame_kind_ready:
-    call thread_schedule_interrupt
+    call syscall_schedule_debug
     mov rsp, rbx
     test rax, rax
     jz .syscall_return
