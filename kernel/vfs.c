@@ -1972,19 +1972,46 @@ int vfs_kernel_chown(struct pros_vfs_mount *mount, const char *path,
     return rc;
 }
 
+static int vfs_file_flags_validate(uint32_t flags)
+{
+    if ((flags & ~(PROS_VFS_O_READ | PROS_VFS_O_WRITE |
+                   PROS_VFS_O_DIRECTORY | PROS_VFS_O_CREATE |
+                   PROS_VFS_O_APPEND | PROS_VFS_O_EXEC)) != 0u ||
+        (flags & (PROS_VFS_O_READ | PROS_VFS_O_WRITE)) == 0u ||
+        (flags & PROS_VFS_O_DIRECTORY) != 0u)
+        return PROS_VFS_EINVAL;
+    if ((flags & PROS_VFS_O_EXEC) != 0u &&
+        ((flags & PROS_VFS_O_READ) == 0u ||
+         (flags & (PROS_VFS_O_WRITE | PROS_VFS_O_CREATE |
+                   PROS_VFS_O_APPEND)) != 0u))
+        return PROS_VFS_EINVAL;
+    return PROS_VFS_OK;
+}
+
+static int vfs_executable_open_flags_selftest(void)
+{
+    if (vfs_file_flags_validate(PROS_VFS_O_READ | PROS_VFS_O_EXEC) !=
+            PROS_VFS_OK ||
+        vfs_file_flags_validate(PROS_VFS_O_EXEC) != PROS_VFS_EINVAL ||
+        vfs_file_flags_validate(PROS_VFS_O_READ | PROS_VFS_O_EXEC |
+                                PROS_VFS_O_WRITE) != PROS_VFS_EINVAL ||
+        vfs_file_flags_validate(PROS_VFS_O_READ | PROS_VFS_O_EXEC |
+                                PROS_VFS_O_CREATE) != PROS_VFS_EINVAL ||
+        vfs_file_flags_validate(PROS_VFS_O_READ | PROS_VFS_O_EXEC |
+                                PROS_VFS_O_APPEND) != PROS_VFS_EINVAL ||
+        vfs_file_flags_validate(PROS_VFS_O_READ | (1u << 31)) !=
+            PROS_VFS_EINVAL)
+        return -1;
+    return PROS_VFS_OK;
+}
+
 static int vfs_file_open_ctx(struct pros_vfs_mount *mount, const char *path,
                              uint32_t flags, struct pros_vfs_file *file,
                              const struct pros_vfs_credentials *auth)
 {
     struct pros_vfs_vnode *vnode = 0;
     int rc;
-    if (!file || (flags & ~(PROS_VFS_O_READ | PROS_VFS_O_WRITE |
-                            PROS_VFS_O_DIRECTORY | PROS_VFS_O_CREATE |
-                            PROS_VFS_O_APPEND | PROS_VFS_O_EXEC)) != 0u ||
-        (flags & (PROS_VFS_O_READ | PROS_VFS_O_WRITE)) == 0u ||
-        (flags & PROS_VFS_O_DIRECTORY) != 0u ||
-        ((flags & PROS_VFS_O_EXEC) != 0u &&
-         (flags & PROS_VFS_O_READ) == 0u))
+    if (!file || vfs_file_flags_validate(flags) != PROS_VFS_OK)
         return PROS_VFS_EINVAL;
     if (vfs_auth_context_validate(auth) != PROS_VFS_OK)
         return PROS_VFS_EPERM;
@@ -3190,6 +3217,8 @@ uint64_t vfs_health_dir_read_count(void) { return health_dir_read_count; }
 
 int vfs_security_selftest(void)
 {
+    if (vfs_executable_open_flags_selftest() != 0)
+        return -38;
     if (vfs_permission_policy_selftest() != 0)
         return -39;
     if (vfs_probe_selftest() != 0)
