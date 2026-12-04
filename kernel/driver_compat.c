@@ -1000,6 +1000,23 @@ int pros_driver_compat_get_id(uint32_t package_id, uint32_t index,
     return PROS_DRIVER_OK;
 }
 
+static int compat_selftest_admission_evaluate(
+    const struct pros_file_admission_input *input,
+    struct pros_file_admission_record *record)
+{
+    uint8_t digest[PROS_FILE_SHA256_BYTES];
+    int rc;
+    if (!input || !record || (input->length != 0u && !input->data))
+        return -1;
+    pros_sha256(input->data, input->length, digest);
+    if (pros_executable_trust_grant_digest(digest) != 0)
+        return -2;
+    rc = pros_file_admission_evaluate(input, record);
+    if (pros_executable_trust_revoke_digest(digest) != 0)
+        return -3;
+    return rc;
+}
+
 static int compat_selftest_admit(uint32_t package_id,
                                   const uint8_t *data, uint64_t length)
 {
@@ -1018,7 +1035,7 @@ static int compat_selftest_admit(uint32_t package_id,
 
     if (pros_driver_compat_hash_content(package_id, data, length)
             != PROS_DRIVER_OK ||
-        pros_file_admission_evaluate(&input, &record) != 0 ||
+        compat_selftest_admission_evaluate(&input, &record) != 0 ||
         pros_driver_compat_bind_admission(package_id, &record)
             != PROS_DRIVER_OK)
         return PROS_DRIVER_EIO;
@@ -1119,7 +1136,7 @@ int pros_driver_compat_selftest(void)
             bad_input.metadata.local_denied = 0u;
             bad_input.metadata.reputation = PROS_FILE_REPUTATION_CLEAN;
             bad_input.metadata.provenance_known = 1u;
-            if (pros_file_admission_evaluate(&bad_input, &bad_record) != 0 ||
+            if (compat_selftest_admission_evaluate(&bad_input, &bad_record) != 0 ||
                 pros_driver_compat_bind_admission(package_id, &bad_record)
                     != PROS_DRIVER_EPERM)
                 return PROS_DRIVER_EIO;
@@ -1144,7 +1161,7 @@ int pros_driver_compat_selftest(void)
         admission_input.metadata.local_denied = 0u;
         admission_input.metadata.reputation = PROS_FILE_REPUTATION_CLEAN;
         admission_input.metadata.provenance_known = 1u;
-        if (pros_file_admission_evaluate(&admission_input, &admission_record) != 0 ||
+        if (compat_selftest_admission_evaluate(&admission_input, &admission_record) != 0 ||
             pros_driver_compat_bind_admission(package_id, &admission_record)
                 != PROS_DRIVER_OK)
             return PROS_DRIVER_EIO;
@@ -1190,7 +1207,7 @@ int pros_driver_compat_selftest(void)
         refreshed_input.metadata.reputation = PROS_FILE_REPUTATION_CLEAN;
         refreshed_input.metadata.provenance_known = 1u;
 
-        if (pros_file_admission_evaluate(
+        if (compat_selftest_admission_evaluate(
                 &refreshed_input, &refreshed_record) != 0 ||
             pros_driver_compat_bind_admission(
                 package_id, &refreshed_record) != PROS_DRIVER_OK ||
