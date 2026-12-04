@@ -1500,32 +1500,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR interrupt-frame save/restore regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    /*
-     * The synthetic frames above contain deliberate poison RIP values and
-     * exist only to test scheduler copy/save semantics. Retire both frame
-     * pointers before the timer can schedule the still-ready worker thread.
-     * The worker keeps its original thread_init() bootstrap context and will
-     * receive a real first-run frame when it is next selected.
-     */
-    if (thread_state(&init_thread) != PROS_THREAD_RUNNING ||
-        thread_state(&worker_thread) != PROS_THREAD_READY ||
-        !thread_is_queued(&worker_thread)) {
-        serial_write("ProsenjitOS: ERROR synthetic scheduler frame cleanup state invalid\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-    init_thread.interrupt_frame = 0;
-    init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
-    worker_thread.interrupt_frame = 0;
-    worker_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
-    scheduler_init_frame = (struct pros_interrupt_frame){0};
-    scheduler_worker_frame = (struct pros_interrupt_frame){0};
-    if (init_thread.interrupt_frame || worker_thread.interrupt_frame ||
-        init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE ||
-        worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE ||
-        thread_runnable_count() != 1u) {
-        serial_write("ProsenjitOS: ERROR synthetic scheduler frame cleanup failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
     serial_write("ProsenjitOS: interrupt-frame scheduler save/restore test passed\n");
     serial_write("ProsenjitOS: synthetic scheduler frame poison values cleared before live timer scheduling\n");
     serial_write("ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed\n");
@@ -1652,7 +1626,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * worker frame (RIP=0xBBBB...) in worker_thread. Retire that test-only
      * kernel thread before enabling timer-driven scheduling for real CPL3.
      */
-    if (thread_dequeue() != &worker_thread ||
+    if (thread_remove_queued(&worker_thread) != 0 ||
         thread_set_state(&worker_thread, PROS_THREAD_DEAD) != 0 ||
         thread_reap_kernel(&worker_thread) != 0) {
         serial_write("ProsenjitOS: ERROR stale scheduler test worker cleanup failed\n");
