@@ -281,6 +281,58 @@ int thread_manager_init(void) {
     return 0;
 }
 
+/*
+ * process_selftest() constructs temporary scheduler threads on its own
+ * stack. They must never escape into the live timer scheduler: first move
+ * TSS RSP0 back to the bootstrap stack, prove the current C stack is not
+ * inside any owned thread stack, then release every uniquely-owned stack
+ * and clear all scheduler registries/queues.
+ */
+int thread_manager_selftest_reset(void) {
+    uint64_t rsp;
+    __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
+    for (struct pros_thread *it = thread_registry; it; it = it->registry_next) {
+        if (it->kernel_stack_base) {
+            uint64_t base = (uint64_t)(uintptr_t)it->kernel_stack_base;
+            if (base > UINT64_MAX - it->kernel_stack_size ||
+                rsp >= base && rsp < base + it->kernel_stack_size ||
+                !thread_kernel_stack_valid(it))
+                return -1;
+        } else if (it->kernel_stack_size != 0 ||
+                   it->kernel_stack_slot != PROS_THREAD_STACK_SLOT_COUNT) {
+            return -1;
+        }
+    }
+
+    if (thread_activate_bootstrap_stack() != 0)
+        return -1;
+
+    struct pros_thread *it = thread_registry;
+    while (it) {
+        struct pros_thread *next = it->registry_next;
+        if (it->kernel_stack_base && thread_kernel_stack_release(it) != 0)
+            return -1;
+        it->next = 0;
+        it->prev = 0;
+        it->registry_next = 0;
+        it->interrupt_frame = 0;
+        it->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+        it->wait_channel = 0;
+        it->blocked_syscall = 0;
+        it->process = 0;
+        it->state = PROS_THREAD_DEAD;
+        it = next;
+    }
+
+    runq_head = 0;
+    runq_tail = 0;
+    current_thread = 0;
+    thread_registry = 0;
+    for (uint32_t i = 0; i < (PROS_THREAD_STACK_SLOT_COUNT + 63u) / 64u; ++i)
+        thread_stack_slots[i] = 0u;
+    return 0;
+}
+
 static int thread_initialize(struct pros_thread *thread,
                               struct pros_process *process,
                               uint32_t owner_kind,
