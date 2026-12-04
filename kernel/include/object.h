@@ -38,6 +38,7 @@ void object_init(struct pros_object *object, uint16_t type);
 int object_selftest(void);
 int object_retain(struct pros_object *object);
 int object_release(struct pros_object *object);
+int object_release_owner(struct pros_object *object);
 
 void handle_table_init(struct pros_handle_table *table);
 uint64_t handle_alloc(struct pros_handle_table *table,
