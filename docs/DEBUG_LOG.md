@@ -2191,3 +2191,17 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Updated `docs/NATIVE-SPAWN-CONTRACT.md` to remove stale statements that VFS executable resolution was still future work and to record the current exact-head evidence and remaining trust/ABI/concurrency/hardware boundaries.
 - Remaining limits are deliberate: no public spawn/wait syscall; no authenticated persistent trust provisioning; FatFs/ProsenjitFS UNKNOWN executable trust remains fail-closed; CPL3 timer preemption and SMP lifecycle synchronization remain disabled/out of scope; physical-hardware testing is still required for hardware-specific claims.
 - PR #758 remains Draft/Open/Unmerged. No merge was performed.
+
+
+## 2026-12-04 — Phase 2 native object/handle baseline hardening
+
+- Added canonical 24-bit handle decoding (8-bit slot + 16-bit generation). All unused upper bits must be zero; check, close, duplicate, copy-transfer and move-transfer reject noncanonical tokens.
+- Handle lookup/close/duplication/transfer now validate entry reserved fields, rights masks, object liveness/type and reference-count state. Allocation skips corrupted empty slots and never uses zero-generation, reserved, or rights-dirty entries. Generation exhaustion retires a slot instead of wrapping.
+- Reference-count and handle-table APIs use local interrupt exclusion; process-level grant/check/type/close/duplicate/copy/move wrappers keep the policy check and table operation inside the same UP critical section. This protects against UP timer-driven thread switches only; it is not an SMP lock.
+- Added boot-time `object_selftest()` for canonical-token rejection, type/rights denial, attenuation, copy/move transfer, reference balance, stale-generation rejection, corrupt entry/refcount handling, close-all preflight, generation retirement, corrupt-slot skipping, table exhaustion, dead-object rejection and overflow. Added process-level tests for canonical handle type lookup, double close, attenuation and cross-process copy/move transfer.
+- Kept the self-test's large handle tables in static storage rather than consuming multiple kilobytes of the boot/kernel stack.
+- Explicitly released the self-test owner references after closing every handle, so stack-backed test objects reach the DEAD state before their storage leaves scope.
+- Added `docs/OBJECT-MODEL.md` as the Phase 2 native object/handle contract and linked it from the authoritative compatibility master spec and process lifecycle contract. It explicitly records the current limitations: no object-storage finalizer, no process-bound revocation contract, no SMP synchronization, no Windows HANDLE ABI and no Linux FD ABI.
+- Exact tested source head: `4883abb1ec09c571ab3a1df2859c6e5976d99d9a`. Build and boot-test #13174 (run `47353203069`) and Security Architecture #12662 (run `47353202894`) both completed successfully. The Build job logs show the new object/handle lifecycle marker in both ISO QEMU and native BIOS QEMU; process lifecycle also passed in both. QEMU's configured timeout exit 124 occurred after the required serial milestones and both boot-test steps concluded success.
+- Phase 2 remains in progress. Dynamic object storage ownership/finalization, capability revocation after copies/transfers, SMP-safe synchronization, and the separate Windows HANDLE/Linux FD namespaces are not implemented by this milestone.
+- PR #759 remains Draft/Open/Unmerged and is stacked on Phase 1 PR #758. No PR was merged.

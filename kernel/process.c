@@ -1303,107 +1303,105 @@ int process_grant_handle(struct pros_process *process,
                          struct pros_object *object,
                          uint64_t rights,
                          uint64_t *handle_out) {
-    if (!process_is_active(process) || !object || !handle_out || rights == 0 ||
-        (rights & ~process->capability_policy) != 0) return -1;
+    uint64_t irq_flags = process_irq_save();
+    int rc = -1;
+    if (handle_out)
+        *handle_out = PROSENJIT_HANDLE_INVALID;
+    if (!process_is_active(process) || !object || !handle_out || rights == 0u ||
+        (rights & ~process->capability_policy) != 0u)
+        goto out;
     uint64_t handle = handle_alloc(&process->handles, object, rights);
-    if (handle == PROSENJIT_HANDLE_INVALID) return -1;
+    if (handle == PROSENJIT_HANDLE_INVALID)
+        goto out;
     *handle_out = handle;
-    return 0;
+    rc = 0;
+out:
+    process_irq_restore(irq_flags);
+    return rc;
 }
-
 
 int process_check_handle(const struct pros_process *process,
                          uint64_t handle,
                          uint64_t required_rights,
                          uint16_t expected_type) {
-    if (!process_is_active(process) ||
-        (required_rights & ~process->capability_policy) != 0) return -1;
-    return handle_check(&process->handles, handle, required_rights,
-                        expected_type);
+    uint64_t irq_flags = process_irq_save();
+    int rc = -1;
+    if (process_is_active(process) &&
+        (required_rights & ~process->capability_policy) == 0u)
+        rc = handle_check(&process->handles, handle, required_rights,
+                          expected_type);
+    process_irq_restore(irq_flags);
+    return rc;
 }
 
 int process_handle_type(const struct pros_process *process,
                         uint64_t handle,
                         uint16_t *type_out) {
-    if (!process_is_active(process) || !type_out || handle == PROSENJIT_HANDLE_INVALID)
-        return -1;
+    uint64_t irq_flags = process_irq_save();
+    int rc = -1;
+    if (!process_is_active(process) || !type_out ||
+        handle_check(&process->handles, handle, 0u, PROS_OBJECT_NONE) != 0)
+        goto out;
 
     uint32_t slot = (uint32_t)(handle & 0xFFULL);
-    uint16_t generation = (uint16_t)(handle >> 8);
-    if (slot == 0 || slot >= PROSENJIT_HANDLE_MAX || generation == 0)
-        return -1;
-
     const struct pros_handle_entry *entry = &process->handles.entries[slot];
-    if (!entry->object || entry->generation != generation ||
-        entry->object->refcount == 0)
-        return -1;
-
     *type_out = entry->object->type;
-    return 0;
+    rc = 0;
+out:
+    process_irq_restore(irq_flags);
+    return rc;
 }
 
 int process_close_handle(struct pros_process *process, uint64_t handle) {
-    if (!process_is_active(process)) return -1;
-    return handle_close(&process->handles, handle);
+    uint64_t irq_flags = process_irq_save();
+    int rc = -1;
+    if (process_is_active(process))
+        rc = handle_close(&process->handles, handle);
+    process_irq_restore(irq_flags);
+    return rc;
 }
 
 uint64_t process_duplicate_handle(struct pros_process *process,
                                   uint64_t source_handle,
                                   uint64_t requested_rights) {
-    if (!process_is_active(process) || requested_rights == 0 ||
-        (requested_rights & ~process->capability_policy) != 0)
-        return PROSENJIT_HANDLE_INVALID;
-    return handle_duplicate(&process->handles, source_handle, requested_rights);
+    uint64_t irq_flags = process_irq_save();
+    uint64_t result = PROSENJIT_HANDLE_INVALID;
+    if (process_is_active(process) && requested_rights != 0u &&
+        (requested_rights & ~process->capability_policy) == 0u)
+        result = handle_duplicate(&process->handles, source_handle,
+                                  requested_rights);
+    process_irq_restore(irq_flags);
+    return result;
 }
 
 uint64_t process_transfer_handle_copy(struct pros_process *source,
                                       struct pros_process *target,
                                       uint64_t source_handle,
                                       uint64_t requested_rights) {
-    if (!process_is_active(source) || !process_is_active(target) ||
-        source == target || requested_rights == 0 ||
-        (requested_rights & ~target->capability_policy) != 0)
-        return PROSENJIT_HANDLE_INVALID;
-
-    /*
-     * Transfer is an explicit authority: the source handle must carry
-     * TRANSFER, while the new handle may only retain rights already held
-     * by that source handle. The source handle itself remains valid.
-     */
-    if (handle_check(&source->handles, source_handle,
-                     PROSENJIT_CAP_TRANSFER, PROS_OBJECT_NONE) != 0)
-        return PROSENJIT_HANDLE_INVALID;
-
-    uint32_t slot = (uint32_t)(source_handle & 0xFFULL);
-    uint16_t generation = (uint16_t)(source_handle >> 8);
-    if (slot == 0 || slot >= PROSENJIT_HANDLE_MAX || generation == 0)
-        return PROSENJIT_HANDLE_INVALID;
-
-    struct pros_handle_entry *entry = &source->handles.entries[slot];
-    if (!entry->object || entry->generation != generation ||
-        (requested_rights & ~entry->rights) != 0)
-        return PROSENJIT_HANDLE_INVALID;
-
-    return handle_alloc(&target->handles, entry->object, requested_rights);
+    uint64_t irq_flags = process_irq_save();
+    uint64_t result = PROSENJIT_HANDLE_INVALID;
+    if (process_is_active(source) && process_is_active(target) &&
+        source != target && requested_rights != 0u &&
+        (requested_rights & ~target->capability_policy) == 0u)
+        result = handle_transfer_copy(&source->handles, &target->handles,
+                                      source_handle, requested_rights);
+    process_irq_restore(irq_flags);
+    return result;
 }
-
 
 uint64_t process_transfer_handle_move(struct pros_process *source,
                                       struct pros_process *target,
                                       uint64_t source_handle,
                                       uint64_t requested_rights) {
-    if (!process_is_active(source) || !process_is_active(target) ||
-        source == target || requested_rights == 0 ||
-        (requested_rights & ~target->capability_policy) != 0)
-        return PROSENJIT_HANDLE_INVALID;
-
-    /*
-     * The object layer performs the source capability check, attenuates
-     * rights, allocates the target handle first, and consumes the source
-     * only after the target handle exists.
-     */
-    return handle_transfer_move(&source->handles, &target->handles,
-                                source_handle, requested_rights);
+    uint64_t irq_flags = process_irq_save();
+    uint64_t result = PROSENJIT_HANDLE_INVALID;
+    if (process_is_active(source) && process_is_active(target) &&
+        source != target && requested_rights != 0u &&
+        (requested_rights & ~target->capability_policy) == 0u)
+        result = handle_transfer_move(&source->handles, &target->handles,
+                                      source_handle, requested_rights);
+    process_irq_restore(irq_flags);
+    return result;
 }
 
 void process_set_current(struct pros_process *process) {
@@ -1439,12 +1437,39 @@ static int process_selftest_run(void)
     struct pros_block_device mount_device = {0};
     struct pros_vfs_mount test_mount = {0};
     struct pros_vfs_mount replacement_mount = {0};
+    struct pros_object handle_test_object;
+    struct pros_object transfer_test_object;
+    uint64_t handle_test_value = PROSENJIT_HANDLE_INVALID;
+    uint64_t handle_test_duplicate = PROSENJIT_HANDLE_INVALID;
+    uint64_t handle_test_copy = PROSENJIT_HANDLE_INVALID;
+    uint64_t handle_test_move = PROSENJIT_HANDLE_INVALID;
+    uint16_t handle_test_type = PROS_OBJECT_NONE;
     int32_t exit_code = 0;
 
     if (process_manager_init() != 0)
         return -1;
     if (process_create(0, &parent, 1001u, PROS_SECURITY_SUPER) != 0)
         return -2;
+
+    object_init(&handle_test_object, PROS_OBJECT_IPC);
+    if (process_grant_handle(&parent, &handle_test_object,
+                             PROSENJIT_CAP_READ, &handle_test_value) != 0 ||
+        process_handle_type(&parent, handle_test_value,
+                            &handle_test_type) != 0 ||
+        handle_test_type != PROS_OBJECT_IPC ||
+        process_handle_type(&parent, handle_test_value | (1ULL << 32),
+                            &handle_test_type) == 0 ||
+        process_check_handle(&parent, handle_test_value,
+                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) != 0 ||
+        process_close_handle(&parent, handle_test_value) != 0 ||
+        handle_test_object.refcount != 1u ||
+        process_close_handle(&parent, handle_test_value) == 0)
+        return -32;
+    if (object_release(&handle_test_object) != 0 ||
+        handle_test_object.refcount != 0u ||
+        handle_test_object.type != PROS_OBJECT_NONE)
+        return -37;
+
     if (block_device_init(&mount_device, 512u, 1u,
                           process_selftest_mount_read, 0, 0) != PROS_BLOCK_OK ||
         vfs_mount_init(&test_mount, PROS_FS_PROSENJIT,
@@ -1504,6 +1529,53 @@ static int process_selftest_run(void)
         parent.fs_gid != 1001u || !child.fs_identity_valid ||
         child.fs_uid != 1002u || child.fs_gid != 1002u)
         return -31;
+    /* Process wrappers preserve the native attenuation/transfer contract. */
+    object_init(&transfer_test_object, PROS_OBJECT_IPC);
+    if (process_grant_handle(
+            &parent, &transfer_test_object,
+            PROSENJIT_CAP_READ | PROSENJIT_CAP_DUPLICATE |
+                PROSENJIT_CAP_TRANSFER,
+            &handle_test_value) != 0)
+        return -33;
+    handle_test_duplicate = process_duplicate_handle(
+        &parent, handle_test_value, PROSENJIT_CAP_READ);
+    if (handle_test_duplicate == PROSENJIT_HANDLE_INVALID ||
+        process_check_handle(&parent, handle_test_duplicate,
+                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) != 0 ||
+        process_check_handle(&parent, handle_test_duplicate,
+                             PROSENJIT_CAP_DUPLICATE, PROS_OBJECT_IPC) == 0 ||
+        process_duplicate_handle(&parent, handle_test_value,
+                                 PROSENJIT_CAP_WRITE) !=
+            PROSENJIT_HANDLE_INVALID)
+        return -34;
+    handle_test_copy = process_transfer_handle_copy(
+        &parent, &child, handle_test_value, PROSENJIT_CAP_READ);
+    if (handle_test_copy == PROSENJIT_HANDLE_INVALID ||
+        process_check_handle(&parent, handle_test_value,
+                             PROSENJIT_CAP_TRANSFER, PROS_OBJECT_IPC) != 0 ||
+        process_check_handle(&child, handle_test_copy,
+                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) != 0 ||
+        process_transfer_handle_copy(&parent, &child, handle_test_value,
+                                     PROSENJIT_CAP_ADMIN) !=
+            PROSENJIT_HANDLE_INVALID)
+        return -35;
+    handle_test_move = process_transfer_handle_move(
+        &parent, &child, handle_test_value, PROSENJIT_CAP_READ);
+    if (handle_test_move == PROSENJIT_HANDLE_INVALID ||
+        process_check_handle(&parent, handle_test_value, 0u,
+                             PROS_OBJECT_NONE) == 0 ||
+        process_check_handle(&child, handle_test_move,
+                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) != 0 ||
+        process_close_handle(&parent, handle_test_duplicate) != 0 ||
+        process_close_handle(&child, handle_test_copy) != 0 ||
+        process_close_handle(&child, handle_test_move) != 0 ||
+        transfer_test_object.refcount != 1u)
+        return -36;
+    if (object_release(&transfer_test_object) != 0 ||
+        transfer_test_object.refcount != 0u ||
+        transfer_test_object.type != PROS_OBJECT_NONE)
+        return -38;
+
     if (child.parent != &parent || child.parent_pid != parent.pid)
         return -5;
     if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) == 0)

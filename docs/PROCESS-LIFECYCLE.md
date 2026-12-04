@@ -37,7 +37,7 @@ This keeps exit status observable while preventing the PID registry from exposin
 
 ## Capability and syscall policy
 
-Each process owns an independent handle table, capability policy, and syscall policy. Handle operations require an active process. A limited-security process starts without administrative capability, while a super-security process receives the full capability policy.
+Each process owns an independent native handle table, capability policy, and syscall policy. Handle operations require an active process. A limited-security process starts without administrative capability, while a super-security process receives the full capability policy. Native handle encoding, generation/stale-token behavior, rights attenuation, transfer, current UP-only limitations and remaining object-storage lifetime work are specified in [OBJECT-MODEL.md](OBJECT-MODEL.md). The current native spawn path starts children with an empty handle table; it does not implement general handle inheritance.
 
 Syscall-policy changes are restricted to the super-security control path, and policies are validated against the supported syscall mask before installation.
 
