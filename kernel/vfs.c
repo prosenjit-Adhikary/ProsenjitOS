@@ -3265,7 +3265,7 @@ int vfs_spawn_path_scheduler_test_prepare(
             goto fixture_restore;
         }
 
-        vfs_spawn_sched_file_data.mode = 0710u;
+        vfs_spawn_sched_file_data.mode = 0010u;
         pid = UINT64_MAX;
         cleanup_token = UINT64_MAX;
         if (process_spawn_path_owned(parent, "/spawn-test.elf", 0, 0u, 0, 0u,
