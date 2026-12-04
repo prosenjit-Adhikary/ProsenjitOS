@@ -341,11 +341,39 @@ int thread_process_has_live(const struct pros_process *process) {
 int thread_process_reapable(const struct pros_process *process) {
     if (!process || thread_process_is_current(process) ||
         thread_process_has_live(process)) return 0;
+
+    /*
+     * Read-only preflight before process handles/address space are released.
+     * A late TSS/RSP/stack failure must leave the zombie retryable.
+     */
+    uint64_t rsp;
+    __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
+    uint64_t active_tss_stack = cpu_get_kernel_stack();
+
     for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next) {
-        if (thread->process == process &&
-            (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
-             thread_is_queued(thread))) return 0;
+        if (thread->process != process) continue;
+        if (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
+            thread_is_queued(thread)) return 0;
+
+        if (thread->kernel_stack_base) {
+            uint64_t stack_base =
+                (uint64_t)(uintptr_t)thread->kernel_stack_base;
+            if (stack_base > UINT64_MAX - thread->kernel_stack_size)
+                return 0;
+            uint64_t stack_top = stack_base + thread->kernel_stack_size;
+            if (active_tss_stack == stack_top ||
+                (rsp >= stack_base && rsp < stack_top) ||
+                !thread_kernel_stack_valid(thread))
+                return 0;
+        } else if (thread->kernel_stack_size ||
+                   thread->kernel_stack_slot != PROS_THREAD_STACK_SLOT_COUNT ||
+                   thread->kernel_stack_pages[0] ||
+                   thread->kernel_stack_pages[1] ||
+                   thread->kernel_stack_pages[2] ||
+                   thread->kernel_stack_pages[3]) {
+            return 0;
+        }
     }
     return 1;
 }
