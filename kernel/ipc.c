@@ -22,9 +22,13 @@ static void ipc_unlock(struct pros_ipc_channel *channel, uint64_t irq_flags) {
         __asm__ volatile ("sti" ::: "memory");
 }
 
-static int ipc_channel_valid(const struct pros_ipc_channel *channel) {
+static int ipc_channel_state_valid(const struct pros_ipc_channel *channel,
+                                    int allow_revoked) {
     if (!channel || channel->object.type != PROS_OBJECT_IPC ||
-        channel->object.reserved != 0u || channel->object.refcount == 0u ||
+        (allow_revoked
+             ? (channel->object.flags & ~PROS_OBJECT_FLAG_REVOKED) != 0u
+             : channel->object.flags != 0u) ||
+        channel->object.refcount == 0u ||
         channel->head >= PROSENJIT_IPC_CAPACITY ||
         channel->tail >= PROSENJIT_IPC_CAPACITY ||
         channel->count > PROSENJIT_IPC_CAPACITY ||
@@ -42,6 +46,10 @@ static int ipc_channel_valid(const struct pros_ipc_channel *channel) {
         }
     }
     return 1;
+}
+
+static int ipc_channel_valid(const struct pros_ipc_channel *channel) {
+    return ipc_channel_state_valid(channel, 0);
 }
 
 int ipc_channel_init(struct pros_ipc_channel *channel) {
@@ -68,7 +76,7 @@ int ipc_channel_destroy(struct pros_ipc_channel *channel) {
     if (!channel)
         return PROSENJIT_IPC_EINVAL;
     uint64_t irq_flags = ipc_lock(channel);
-    if (!ipc_channel_valid(channel)) {
+    if (!ipc_channel_state_valid(channel, 1)) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
@@ -375,5 +383,23 @@ int ipc_channel_selftest(void) {
             PROSENJIT_IPC_EINVAL ||
         ipc_channel_destroy(&channel) != PROSENJIT_IPC_EINVAL)
         return -9;
+
+    /* A revoked channel rejects use but remains safely destroyable. */
+    if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK)
+        return -10;
+    handle_table_init(&handles);
+    uint64_t revoked_handle = handle_alloc(
+        &handles, &channel.object,
+        PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE);
+    if (revoked_handle == PROSENJIT_HANDLE_INVALID ||
+        object_revoke_all(&channel.object) != 0 ||
+        ipc_channel_send(&channel, message, sizeof(message)) !=
+            PROSENJIT_IPC_EINVAL ||
+        ipc_channel_destroy(&channel) != PROSENJIT_IPC_EBUSY ||
+        handle_close(&handles, revoked_handle) != 0 ||
+        ipc_channel_destroy(&channel) != PROSENJIT_IPC_OK ||
+        channel.object.type != PROS_OBJECT_NONE ||
+        channel.object.refcount != 0u)
+        return -11;
     return 0;
 }
