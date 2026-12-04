@@ -221,6 +221,7 @@ int pros_file_admission_selftest(void) {
         }
     };
     struct pros_file_admission_record record;
+    uint8_t trusted_digest[PROS_FILE_SHA256_BYTES];
 
     /*
      * The provider layer has its own isolated selftest and restores its
@@ -242,13 +243,27 @@ int pros_file_admission_selftest(void) {
         record.security.state != PROS_FILE_UNKNOWN ||
         record.security.action != PROS_FILE_QUARANTINE)
         return -311;
-    if (pros_executable_trust_grant_digest(record.sha256) != 0 ||
+    for (uint32_t i = 0u; i < PROS_FILE_SHA256_BYTES; ++i)
+        trusted_digest[i] = record.sha256[i];
+    if (pros_executable_trust_grant_digest(trusted_digest) != 0 ||
+        pros_executable_trust_grant_digest(trusted_digest) != 0 ||
         pros_file_admission_evaluate(&input, &record) != 0 ||
         record.security.state != PROS_FILE_TRUSTED ||
-        record.security.action != PROS_FILE_ALLOW ||
-        pros_executable_trust_revoke_digest(record.sha256) != 0 ||
-        pros_executable_trust_digest_is_granted(record.sha256))
+        record.security.action != PROS_FILE_ALLOW)
         return -312;
+    {
+        static const uint8_t changed_data[] = { 'a', 'b', 'd' };
+        struct pros_file_admission_input changed = input;
+        struct pros_file_admission_record changed_record;
+        changed.data = changed_data;
+        if (pros_file_admission_evaluate(&changed, &changed_record) != 0 ||
+            changed_record.security.state != PROS_FILE_UNKNOWN ||
+            changed_record.security.action != PROS_FILE_QUARANTINE)
+            return -313;
+    }
+    if (pros_executable_trust_revoke_digest(trusted_digest) != 0 ||
+        pros_executable_trust_digest_is_granted(trusted_digest))
+        return -314;
 
     /* Caller-supplied signature metadata must not create VERIFIED trust. */
     input.metadata.local_trusted = 0u;
