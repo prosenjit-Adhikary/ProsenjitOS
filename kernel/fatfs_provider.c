@@ -741,7 +741,13 @@ static int fatfs_file_open(struct pros_vfs_file *file)
     if ((file->flags & (PROS_VFS_O_READ | PROS_VFS_O_WRITE)) == 0u ||
         (file->flags & ~(PROS_VFS_O_READ | PROS_VFS_O_WRITE |
                          PROS_VFS_O_DIRECTORY | PROS_VFS_O_CREATE |
-                         PROS_VFS_O_APPEND)) != 0u)
+                         PROS_VFS_O_APPEND | PROS_VFS_O_EXEC)) != 0u)
+        return PROS_VFS_EINVAL;
+    /* O_EXEC is a VFS-enforced read/execute policy bit, not a FatFs mode. */
+    if ((file->flags & PROS_VFS_O_EXEC) != 0u &&
+        ((file->flags & PROS_VFS_O_READ) == 0u ||
+         (file->flags & (PROS_VFS_O_WRITE | PROS_VFS_O_CREATE |
+                         PROS_VFS_O_APPEND)) != 0u))
         return PROS_VFS_EINVAL;
     node = (struct fatfs_node_data *)file->vnode->private_data;
     if (!node || !node->volume || !node->volume->allocated ||
