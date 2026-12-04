@@ -1456,6 +1456,12 @@ static int process_selftest_run(void)
     struct pros_vfs_mount replacement_mount = {0};
     struct pros_object handle_test_object;
     struct pros_object transfer_test_object;
+    struct pros_object revoke_test_object;
+    uint64_t revoke_source_handle = PROSENJIT_HANDLE_INVALID;
+    uint64_t revoke_read_duplicate = PROSENJIT_HANDLE_INVALID;
+    uint64_t revoke_admin_duplicate = PROSENJIT_HANDLE_INVALID;
+    uint64_t revoke_copy = PROSENJIT_HANDLE_INVALID;
+    uint64_t revoke_move = PROSENJIT_HANDLE_INVALID;
     uint64_t handle_test_value = PROSENJIT_HANDLE_INVALID;
     uint64_t handle_test_duplicate = PROSENJIT_HANDLE_INVALID;
     uint64_t handle_test_copy = PROSENJIT_HANDLE_INVALID;
@@ -1592,6 +1598,58 @@ static int process_selftest_run(void)
         transfer_test_object.refcount != 0u ||
         transfer_test_object.type != PROS_OBJECT_NONE)
         return -38;
+
+    /* ADMIN revocation invalidates every attenuated and transferred copy. */
+    object_init(&revoke_test_object, PROS_OBJECT_IPC);
+    if (process_grant_handle(
+            &parent, &revoke_test_object,
+            PROSENJIT_CAP_READ | PROSENJIT_CAP_DUPLICATE |
+                PROSENJIT_CAP_TRANSFER | PROSENJIT_CAP_ADMIN,
+            &revoke_source_handle) != 0)
+        return -39;
+    revoke_read_duplicate = process_duplicate_handle(
+        &parent, revoke_source_handle, PROSENJIT_CAP_READ);
+    revoke_admin_duplicate = process_duplicate_handle(
+        &parent, revoke_source_handle,
+        PROSENJIT_CAP_READ | PROSENJIT_CAP_ADMIN);
+    revoke_copy = process_transfer_handle_copy(
+        &parent, &child, revoke_source_handle, PROSENJIT_CAP_READ);
+    revoke_move = process_transfer_handle_move(
+        &parent, &child, revoke_source_handle, PROSENJIT_CAP_READ);
+    if (revoke_read_duplicate == PROSENJIT_HANDLE_INVALID ||
+        revoke_admin_duplicate == PROSENJIT_HANDLE_INVALID ||
+        revoke_copy == PROSENJIT_HANDLE_INVALID ||
+        revoke_move == PROSENJIT_HANDLE_INVALID ||
+        process_revoke_handle(&parent, revoke_read_duplicate) == 0 ||
+        process_check_handle(&parent, revoke_read_duplicate,
+                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) != 0 ||
+        process_revoke_handle(&parent, revoke_admin_duplicate) != 0 ||
+        process_check_handle(&parent, revoke_read_duplicate,
+                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) == 0 ||
+        process_check_handle(&parent, revoke_admin_duplicate,
+                             PROSENJIT_CAP_ADMIN, PROS_OBJECT_IPC) == 0 ||
+        process_check_handle(&child, revoke_copy,
+                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) == 0 ||
+        process_check_handle(&child, revoke_move,
+                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) == 0 ||
+        process_duplicate_handle(&parent, revoke_read_duplicate,
+                                 PROSENJIT_CAP_READ) !=
+            PROSENJIT_HANDLE_INVALID ||
+        process_transfer_handle_copy(&parent, &child,
+                                     revoke_read_duplicate,
+                                     PROSENJIT_CAP_READ) !=
+            PROSENJIT_HANDLE_INVALID ||
+        process_revoke_handle(&parent, revoke_admin_duplicate) == 0)
+        return -40;
+    if (process_close_handle(&parent, revoke_read_duplicate) != 0 ||
+        process_close_handle(&parent, revoke_admin_duplicate) != 0 ||
+        process_close_handle(&child, revoke_copy) != 0 ||
+        process_close_handle(&child, revoke_move) != 0 ||
+        revoke_test_object.refcount != 1u ||
+        object_release_owner(&revoke_test_object) != 0 ||
+        revoke_test_object.refcount != 0u ||
+        revoke_test_object.type != PROS_OBJECT_NONE)
+        return -41;
 
     if (child.parent != &parent || child.parent_pid != parent.pid)
         return -5;
