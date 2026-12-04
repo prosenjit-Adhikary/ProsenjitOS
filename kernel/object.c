@@ -402,9 +402,12 @@ int object_selftest(void)
     static struct pros_handle_table capacity_table;
     static struct pros_object generation_object;
     static struct pros_handle_table generation_table;
+    static struct pros_object revoke_object;
+    static struct pros_handle_table revoke_source, revoke_target;
     struct pros_object object, final_object;
     static struct pros_handle_table source, target;
     uint64_t handle, duplicate, copied, moved, stale;
+    uint64_t revoke_handle, revoke_duplicate, revoke_copy;
     uint32_t slot;
     uint16_t generation;
     uint32_t refcount_before;
@@ -596,6 +599,50 @@ int object_selftest(void)
             PROSENJIT_HANDLE_INVALID)
         return -22;
     object.flags = 0u;
+
+    /* Object-wide revocation invalidates all copies but preserves close. */
+    object_init(&revoke_object, PROS_OBJECT_IPC);
+    handle_table_init(&revoke_source);
+    handle_table_init(&revoke_target);
+    revoke_handle = handle_alloc(
+        &revoke_source, &revoke_object,
+        PROSENJIT_CAP_READ | PROSENJIT_CAP_DUPLICATE |
+            PROSENJIT_CAP_TRANSFER);
+    if (revoke_handle == PROSENJIT_HANDLE_INVALID)
+        return -25;
+    revoke_duplicate = handle_duplicate(&revoke_source, revoke_handle,
+                                        PROSENJIT_CAP_READ);
+    revoke_copy = handle_transfer_copy(&revoke_source, &revoke_target,
+                                       revoke_handle, PROSENJIT_CAP_READ);
+    if (revoke_duplicate == PROSENJIT_HANDLE_INVALID ||
+        revoke_copy == PROSENJIT_HANDLE_INVALID ||
+        revoke_object.refcount != 4u ||
+        object_revoke_all(&revoke_object) != 0 ||
+        object_revoke_all(&revoke_object) == 0 ||
+        handle_check(&revoke_source, revoke_handle, PROSENJIT_CAP_READ,
+                     PROS_OBJECT_IPC) == 0 ||
+        handle_check(&revoke_source, revoke_duplicate, PROSENJIT_CAP_READ,
+                     PROS_OBJECT_IPC) == 0 ||
+        handle_check(&revoke_target, revoke_copy, PROSENJIT_CAP_READ,
+                     PROS_OBJECT_IPC) == 0 ||
+        object_retain(&revoke_object) == 0 ||
+        handle_alloc(&revoke_target, &revoke_object,
+                     PROSENJIT_CAP_READ) != PROSENJIT_HANDLE_INVALID ||
+        handle_duplicate(&revoke_source, revoke_handle,
+                         PROSENJIT_CAP_READ) != PROSENJIT_HANDLE_INVALID ||
+        handle_transfer_copy(&revoke_source, &revoke_target, revoke_handle,
+                             PROSENJIT_CAP_READ) != PROSENJIT_HANDLE_INVALID ||
+        handle_transfer_move(&revoke_source, &revoke_target, revoke_handle,
+                             PROSENJIT_CAP_READ) != PROSENJIT_HANDLE_INVALID)
+        return -26;
+    if (handle_table_close_all(&revoke_source) != 0 ||
+        handle_table_close_all(&revoke_target) != 0 ||
+        revoke_object.refcount != 1u ||
+        object_release_owner(&revoke_object) != 0 ||
+        revoke_object.refcount != 0u ||
+        revoke_object.type != PROS_OBJECT_NONE)
+        return -27;
+
     if (object_release_owner(&object) != 0 ||
         object.refcount != 0u || object.type != PROS_OBJECT_NONE)
         return -24;
