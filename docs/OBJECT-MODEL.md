@@ -15,7 +15,8 @@ The authoritative phase order remains in `COMPATIBILITY-FIRST-IMPLEMENTATION-MOD
 - `object_retain()` rejects a dead object, invalid reserved state, and reference-count overflow.
 - `object_release()` rejects invalid/double release and changes the type to `PROS_OBJECT_NONE` when the count reaches zero.
 - The object layer does **not** allocate or free the containing storage and has no type-specific destructor callback. The subsystem that owns the backing object must keep its storage valid while references exist and must arrange final storage reclamation. A reference count alone is not a complete object manager.
-- Object/handle-table mutation currently follows the kernel's uniprocessor execution model. No general SMP-safe object/handle-table locking contract is claimed.
+- Reference-count and handle-table APIs use local interrupt exclusion so a UP timer interrupt cannot switch to another thread in the middle of a retain/release, lookup, close, duplicate, transfer, or close-all transaction. This is a uniprocessor serialization mechanism only; it is not an SMP lock and no cross-CPU race-freedom is claimed.
+- `object_init()` and `handle_table_init()` are initialization-only operations: callers must initialize unpublished storage and must not reinitialize a live object/table.
 
 ### Native handle encoding
 
