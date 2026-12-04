@@ -998,6 +998,57 @@ int thread_kernel_selftest(void) {
         probe.state != PROS_THREAD_NEW ||
         !thread_kernel_stack_valid(&probe))
         return -3;
+
+    /*
+     * Regression: two registry records must never validate the same kernel
+     * stack allocation. A rejected process reap must leave both records and
+     * the original stack allocation untouched.
+     */
+    static struct pros_thread alias_probe;
+    if (alias_probe.registry_next || alias_probe.kernel_stack_base ||
+        thread_init_kernel(&alias_probe, UINT64_MAX - 2u,
+                           (uint64_t)(uintptr_t)thread_kernel_selftest_entry) != 0)
+        return -3;
+    void *alias_stack_base = alias_probe.kernel_stack_base;
+    uint64_t alias_stack_size = alias_probe.kernel_stack_size;
+    uint64_t alias_stack_pages[4];
+    for (uint32_t i = 0; i < 4u; ++i)
+        alias_stack_pages[i] = alias_probe.kernel_stack_pages[i];
+    uint32_t alias_stack_slot = alias_probe.kernel_stack_slot;
+
+    alias_probe.kernel_stack_base = probe.kernel_stack_base;
+    alias_probe.kernel_stack_size = probe.kernel_stack_size;
+    alias_probe.kernel_stack_slot = probe.kernel_stack_slot;
+    for (uint32_t i = 0; i < 4u; ++i)
+        alias_probe.kernel_stack_pages[i] = probe.kernel_stack_pages[i];
+    probe.process = (struct pros_process *)(uintptr_t)1u;
+    alias_probe.process = probe.process;
+    probe.state = PROS_THREAD_DEAD;
+    alias_probe.state = PROS_THREAD_DEAD;
+    if (thread_kernel_stack_valid(&probe) ||
+        thread_kernel_stack_valid(&alias_probe) ||
+        thread_process_reapable(probe.process) ||
+        probe.kernel_stack_base == 0 || alias_probe.kernel_stack_base == 0) {
+        probe.process = 0;
+        alias_probe.process = 0;
+        return -3;
+    }
+
+    probe.process = 0;
+    alias_probe.process = 0;
+    probe.state = PROS_THREAD_NEW;
+    alias_probe.kernel_stack_base = alias_stack_base;
+    alias_probe.kernel_stack_size = alias_stack_size;
+    alias_probe.kernel_stack_slot = alias_stack_slot;
+    for (uint32_t i = 0; i < 4u; ++i)
+        alias_probe.kernel_stack_pages[i] = alias_stack_pages[i];
+    alias_probe.state = PROS_THREAD_DEAD;
+    if (!thread_kernel_stack_valid(&probe) ||
+        !thread_kernel_stack_valid(&alias_probe) ||
+        thread_reap_kernel(&alias_probe) != 0 ||
+        alias_probe.kernel_stack_base || alias_probe.registry_next)
+        return -3;
+
     /* Reject owner/process mismatches before they can enter the run queue. */
     struct pros_process *saved_process = process_current();
     if (!saved_process) return -4;
