@@ -680,7 +680,7 @@ int process_spawn_abort(struct pros_process *child,
     child->user_entry = 0u;
     child->user_stack_top = 0u;
     child->state = PROS_PROCESS_DEAD;
-    if (object_release(&child->object) != 0) {
+    if (object_release_owner(&child->object) != 0) {
         /* Keep the descriptor quarantined if the final reference cannot drop. */
         child->quarantined = 1u;
         child->quarantine_previous_state =
