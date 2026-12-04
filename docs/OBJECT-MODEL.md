@@ -52,11 +52,11 @@ The source includes typed objects, per-process handle tables, reference accounti
 - generation exhaustion/slot retirement;
 - table exhaustion and complete reference restoration, including copy/move transfer failure preserving the source handle;
 - dead-object retain/double-release rejection, invalid object-type initialization rejection, and explicit release of the self-test owner's final reference;
-- opt-in finalizer execution only after the last owner/handle reference, with exactly-once invocation and dead-state visibility.
+- opt-in finalizer execution only after the last owner/handle reference, with exactly-once invocation, dead-state visibility, and actual reclamation of a heap-backed object allocation (the heap usage counter returns to its pre-allocation value).
 
 The process-manager self-test additionally verifies canonical process handle-type lookup, double-close rejection, rights attenuation, copy-transfer, move-transfer, and balanced reference counts. Process-level handle operations hold local IRQ exclusion across policy checks and the native table operation, so a UP timer switch cannot split the wrapper's authority check from its mutation.
 
-Exact tested source head: `4883abb1ec09c571ab3a1df2859c6e5976d99d9a`. Build and boot-test #13174 (run `47353203069`) and Security Architecture #12662 (run `47353202894`) completed successfully on that exact head. The build job log contains the native object/handle lifecycle marker in both ISO QEMU and native BIOS QEMU paths; the existing process lifecycle marker also passed in both. QEMU's configured timeout exit (124) is expected after the required serial milestones and both boot-test steps concluded success.
+Exact tested source head for the current object-finalizer implementation: `96858c7004db9e95a1075de373c7663880032c04`. Build and boot-test run `47385351007` and Security Architecture run `47385350973` completed successfully on that exact head. The build job log contains the native object/handle lifecycle marker in both ISO QEMU and native BIOS QEMU paths; the process lifecycle marker also passed in both. QEMU's configured timeout exit (124) is expected after the required serial milestones and both boot-test steps concluded success.
 
 The test does not establish SMP race freedom, dynamic object allocation/destruction, process-bound revocation, or guest HANDLE/FD semantics.
 
