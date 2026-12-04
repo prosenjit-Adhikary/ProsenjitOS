@@ -32,7 +32,7 @@ The authoritative phase order remains in `COMPATIBILITY-FIRST-IMPLEMENTATION-MOD
 ### IPC channel owner lifecycle
 
 - An IPC channel is a typed object with one owner reference plus any handle references.
-- A revoked channel rejects all active IPC operations; its owner can still call destroy after messages/waiters are drained and all handle references are closed.
+- A revoked channel rejects all active IPC operations. Its destroy path wakes registered waiters and discards queued messages under the channel lock; it still returns busy until external handle references are closed. The owner must quiesce resumed raw-pointer callers before reclaiming storage.
 - `ipc_channel_destroy()` takes the channel lock, revalidates the object under that lock, and refuses teardown while messages, waiters, or external handle references remain.
 - On success it drops the final owner reference and marks the object dead. The owner must also quiesce all raw-pointer callers (including callers that have not yet entered the channel lock); only then may it reclaim the channel's storage.
 - Send, receive, wait, waiter validation/cancellation, wake and count operations revalidate channel state after acquiring the channel lock. This closes the UP preemption window between an unlocked validity check and a later mutation.
@@ -67,7 +67,7 @@ The source includes typed objects, per-process handle tables, reference accounti
 - IPC channel destruction blocked by external handles, queued messages, waiters, and malformed queue/waiter state, then successful teardown and post-destroy operation rejection.
 - object-wide revocation invalidating handles across duplicate/copy tables, refusing new retain/allocate/duplicate/transfer, while still allowing close-all and final owner release;
 - process ADMIN-gated revocation across copied and moved handles, including denial when the caller's handle lacks ADMIN;
-- revoked IPC channel operations denied while teardown remains possible after outstanding handle references drain.
+- revoked IPC channel operations denied while teardown flushes queued messages, wakes registered waiters, waits for outstanding handle references to close, and then permits owner release.
 
 The process-manager self-test additionally verifies canonical process handle-type lookup, double-close rejection, rights attenuation, copy-transfer, move-transfer, and balanced reference counts. Process-level handle operations hold local IRQ exclusion across policy checks and the native table operation, so a UP timer switch cannot split the wrapper's authority check from its mutation.
 
