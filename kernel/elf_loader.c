@@ -312,7 +312,7 @@ int pros_elf_selftest(void)
                                               PROSENJIT_PAGE_NX) != 0) {
             if (existing) physical_page_free(existing);
             (void)address_space_destroy(&process.address_space);
-            (void)object_release(&process.object);
+            (void)object_release_owner(&process.object);
             return -11;
         }
         ph[0].flags = PF_R | PF_X;
@@ -330,11 +330,11 @@ int pros_elf_selftest(void)
                                          &flags) != 0 ||
             translated != existing) {
             (void)address_space_destroy(&process.address_space);
-            (void)object_release(&process.object);
+            (void)object_release_owner(&process.object);
             return -12;
         }
         if (address_space_destroy(&process.address_space) != 0 ||
-            object_release(&process.object) != 0)
+            object_release_owner(&process.object) != 0)
             return -13;
     }
 
@@ -360,7 +360,7 @@ int pros_elf_selftest(void)
                                      argv, 2u, envp, 1u, &loaded);
         if (rc != PROS_ELF_OK) {
             (void)address_space_destroy(&process.address_space);
-            (void)object_release(&process.object);
+            (void)object_release_owner(&process.object);
             return -11;
         }
         if (loaded.entry != ELF_TEST_CODE_VA ||
@@ -386,11 +386,11 @@ int pros_elf_selftest(void)
             ((uint64_t *)(uintptr_t)(physical & ~(ELF_PAGE - 1ULL)))[
                 (process.user_stack_top - PROSENJIT_USER_STACK_VA) / sizeof(uint64_t)] != 2u) {
             (void)address_space_destroy(&process.address_space);
-            (void)object_release(&process.object);
+            (void)object_release_owner(&process.object);
             return -12;
         }
         if (address_space_destroy(&process.address_space) != 0 ||
-            object_release(&process.object) != 0)
+            object_release_owner(&process.object) != 0)
             return -13;
     }
 

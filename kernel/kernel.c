@@ -1850,6 +1850,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: native object/handle lifecycle self-test passed\n");
+    if (ipc_channel_selftest() != 0) {
+        serial_write("ProsenjitOS: ERROR IPC channel owner-lifecycle self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: IPC channel owner-lifecycle self-test passed\n");
     if (process_selftest() != 0) {
         serial_write("ProsenjitOS: ERROR process lifecycle self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");

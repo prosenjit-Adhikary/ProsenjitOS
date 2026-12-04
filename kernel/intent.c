@@ -284,7 +284,7 @@ int security_quarantine_selftest(void) {
         return -10;
 
     if (address_space_destroy(&process.address_space) != 0 ||
-        object_release(&process.object) != 0)
+        object_release_owner(&process.object) != 0)
         return -13;
     return 0;
 }
@@ -470,7 +470,7 @@ cleanup:
     (void)pros_security_monitor_clear(pid);
     if (address_space_destroy(&process.address_space) != 0 && result == 0)
         result = -7;
-    if (object_release(&process.object) != 0 && result == 0)
+    if (object_release_owner(&process.object) != 0 && result == 0)
         result = -8;
     if (result != 0)
         return result;
@@ -532,7 +532,7 @@ policy_cleanup:
         if (address_space_destroy(&policy_process.address_space) != 0 &&
             result == 0)
             result = -14;
-        if (object_release(&policy_process.object) != 0 && result == 0)
+        if (object_release_owner(&policy_process.object) != 0 && result == 0)
             result = -15;
     }
     return result;
