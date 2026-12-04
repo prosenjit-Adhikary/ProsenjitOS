@@ -367,9 +367,9 @@ int object_selftest(void)
     static struct pros_handle_table capacity_table;
     static struct pros_object generation_object;
     static struct pros_handle_table generation_table;
-    struct pros_object object, final_object;
+    struct pros_object object, final_object, move_test_object;
     static struct pros_handle_table source, target;
-    uint64_t handle, duplicate, copied, moved, stale;
+    uint64_t handle, duplicate, copied, moved, stale, move_test_handle;
     uint32_t slot;
     uint16_t generation;
     uint32_t refcount_before;
@@ -532,6 +532,32 @@ int object_selftest(void)
         if (capacity_objects[i].refcount != 1u ||
             capacity_objects[i].type != PROS_OBJECT_FILE)
             return -19;
+
+    /*
+     * A full destination must not consume a source capability. Exercise both
+     * copy and move failure while the source remains independently usable.
+     */
+    for (uint32_t i = 1u; i < PROSENJIT_HANDLE_MAX; ++i)
+        if (handle_alloc(&capacity_table, &capacity_objects[i],
+                         PROSENJIT_CAP_READ) == PROSENJIT_HANDLE_INVALID)
+            return -25;
+    handle_table_init(&source);
+    object_init(&move_test_object, PROS_OBJECT_IPC);
+    move_test_handle = handle_alloc(&source, &move_test_object,
+                                    PROSENJIT_CAP_READ |
+                                    PROSENJIT_CAP_TRANSFER);
+    if (move_test_handle == PROSENJIT_HANDLE_INVALID ||
+        handle_transfer_copy(&source, &capacity_table, move_test_handle,
+                             PROSENJIT_CAP_READ) != PROSENJIT_HANDLE_INVALID ||
+        handle_transfer_move(&source, &capacity_table, move_test_handle,
+                             PROSENJIT_CAP_READ) != PROSENJIT_HANDLE_INVALID ||
+        handle_check(&source, move_test_handle, PROSENJIT_CAP_TRANSFER,
+                     PROS_OBJECT_IPC) != 0 ||
+        move_test_object.refcount != 2u ||
+        handle_close(&source, move_test_handle) != 0 ||
+        move_test_object.refcount != 1u ||
+        handle_table_close_all(&capacity_table) != 0)
+        return -26;
 
     /* A released object cannot be retained or released a second time. */
     if (object_release(&final_object) != 0 ||
