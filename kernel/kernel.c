@@ -2759,6 +2759,31 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             }
         }
         /*
+         * Fail immediately after the first PT_LOAD page is mapped. This
+         * exercises partial image-map rollback before user-stack creation.
+         */
+        {
+            static struct pros_process image_map_fail_process;
+            static struct pros_thread image_map_fail_thread;
+            pros_elf_test_fail_after_first_image_page_once();
+            if (process_spawn(&init_process, &image_map_fail_process,
+                              &image_map_fail_thread, 0xD007u, 0xD007u,
+                              PROS_SECURITY_LIMITED, boot_user_elf,
+                              boot_elf_offset + user_text_size,
+                              &spawn_admission, elf_argv, 2u,
+                              elf_envp, 1u) == 0 ||
+                process_lookup(0xD007u) != 0 ||
+                image_map_fail_process.object.refcount != 0u ||
+                image_map_fail_process.address_space.root != 0 ||
+                image_map_fail_process.state != PROS_PROCESS_DEAD ||
+                image_map_fail_thread.kernel_stack_base != 0) {
+                serial_write("ProsenjitOS: ERROR native spawn PT_LOAD partial-mapping rollback regression failed\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+        }
+        serial_write("ProsenjitOS: native spawn PT_LOAD partial-mapping rollback regression passed\n");
+
+        /*
          * Force the ELF user-stack page allocation to fail after PT_LOAD
          * mappings exist. The loader must unmap/free every partial image page.
          */
