@@ -1363,12 +1363,18 @@ int thread_kernel_selftest(void) {
     probe.owner_kind = PROS_THREAD_OWNER_PROCESS;
     probe.process = termination_probe_process;
     probe.state = PROS_THREAD_READY;
+    termination_frame = (struct pros_interrupt_frame){0};
+    termination_frame.cs = 0x08u;
     probe.interrupt_frame = &termination_frame;
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
     if (thread_process_termination_preflight(termination_probe_process) == 0)
         return -6;
 
     /* A valid saved USER continuation remains eligible for termination. */
+    termination_frame.cs = 0x1Bu;
+    termination_frame.user_ss = 0x23u;
+    termination_frame.user_rsp = 0x70000000u;
+    termination_frame.rflags = 0x202u;
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
     if (thread_process_termination_preflight(termination_probe_process) != 0)
         return -6;
