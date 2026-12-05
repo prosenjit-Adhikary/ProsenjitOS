@@ -1621,6 +1621,8 @@ int object_selftest(void)
     static struct pros_win_handle_table win_source, win_target;
     static struct pros_win_handle_table win_transfer_source, win_transfer_target;
     static struct pros_linux_fd_table fd_source, fd_target;
+    static struct pros_object dup2_cloexec_object;
+    static struct pros_linux_fd_table dup2_cloexec_table;
     uint64_t handle, duplicate, copied, moved, stale;
     uint64_t revoke_handle, revoke_duplicate, revoke_copy;
     uint32_t slot;
@@ -1796,6 +1798,35 @@ int object_selftest(void)
         guest_object.refcount != 0u ||
         guest_object.type != PROS_OBJECT_NONE)
         return -32;
+
+    /*
+     * Linux dup2 semantics: oldfd == newfd is a successful no-op, while
+     * replacing a CLOEXEC target clears CLOEXEC on the new descriptor.
+     */
+    object_init(&dup2_cloexec_object, PROS_OBJECT_FILE);
+    pros_linux_fd_table_init(&dup2_cloexec_table);
+    int32_t cloexec_fd = pros_linux_fd_install(
+        &dup2_cloexec_table, &dup2_cloexec_object,
+        PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE,
+        PROS_LINUX_FD_CLOEXEC, 0);
+    int32_t plain_fd = pros_linux_fd_dup(&dup2_cloexec_table,
+                                         cloexec_fd, 0);
+    if (cloexec_fd != 0 || plain_fd != 1 ||
+        pros_linux_fd_dup2(&dup2_cloexec_table,
+                           cloexec_fd, cloexec_fd) != cloexec_fd ||
+        pros_linux_fd_dup2(&dup2_cloexec_table,
+                           plain_fd, cloexec_fd) != cloexec_fd ||
+        pros_linux_fd_acquire(&dup2_cloexec_table, cloexec_fd,
+            PROS_OBJECT_FILE, &acquired_object,
+            &acquired_rights, &access) != 0 ||
+        acquired_object != &dup2_cloexec_object || access != 0u ||
+        object_release(acquired_object) != 0 ||
+        object_release(&dup2_cloexec_object) != 0 ||
+        pros_linux_fd_table_close_all(&dup2_cloexec_table) != 0 ||
+        pros_linux_fd_table_empty(&dup2_cloexec_table) != 0 ||
+        dup2_cloexec_object.refcount != 0u ||
+        dup2_cloexec_object.type != PROS_OBJECT_NONE)
+        return -33;
 
     handle = handle_alloc(&source, &object,
                           PROSENJIT_CAP_READ |
