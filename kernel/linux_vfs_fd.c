@@ -364,20 +364,47 @@ static int description_test_read64(struct pros_vfs_file *file,
     return 1;
 }
 
+static const struct pros_vfs_file_ops description_test_file_ops = {
+    .close = description_test_close,
+    .read64 = description_test_read64
+};
+static const struct pros_vfs_vnode_ops description_test_vnode_ops = {0};
+
+static int description_test_open_file(
+    struct pros_vfs_mount *mount, struct pros_vfs_vnode *vnode,
+    struct pros_vfs_file *file)
+{
+    if (vfs_vnode_init(vnode, mount, 0, PROS_VFS_NODE_FILE,
+                       &description_test_vnode_ops,
+                       &description_test_file_ops, 0, 1u) != PROS_VFS_OK ||
+        vfs_file_init(file, mount, &description_test_file_ops, 0,
+                      PROS_VFS_O_READ | PROS_VFS_O_WRITE) != PROS_VFS_OK)
+        return PROS_VFS_EIO;
+    file->vnode = vnode;
+    file->auth.uid = 0u;
+    file->auth.gid = 0u;
+    file->auth.valid = 1u;
+    file->auth.privileged = 1u;
+    return PROS_VFS_OK;
+}
+
 int pros_linux_vfs_description_selftest(void)
 {
-    static const struct pros_vfs_file_ops file_ops = {
-        .close = description_test_close,
-        .read64 = description_test_read64
-    };
-    static const struct pros_vfs_vnode_ops vnode_ops = {0};
     struct pros_vfs_mount mount = {0};
-    struct pros_vfs_vnode vnode;
-    struct pros_vfs_file file = {0};
+    struct pros_vfs_vnode vnode_parent, vnode_source, vnode_target;
+    struct pros_vfs_file file_parent = {0}, file_source = {0}, file_target = {0};
     struct pros_linux_vfs_description *description = 0;
-    uint8_t byte = 0u;
+    struct pros_linux_vfs_description *acquired = 0;
+    struct pros_linux_vfs_description *source_description = 0;
+    struct pros_linux_vfs_description *target_description = 0;
+    struct pros_linux_fd_table parent_table, child_table, dup2_table;
+    uint64_t rights = 0u;
+    uint32_t descriptor_flags = 0u;
     uint32_t bytes_read = 0u;
+    uint8_t byte = 0u;
+    int32_t parent_fd, duplicate_fd, source_fd, target_fd;
     const uint64_t offset = 0x100000123ULL;
+    const uint64_t rw_rights = PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE;
 
     mount.active = 1u;
     description_test_close_calls = 0u;
@@ -385,61 +412,130 @@ int pros_linux_vfs_description_selftest(void)
     description_test_last_offset = 0u;
     description_test_callback_if_seen = 0u;
 
-    if (vfs_vnode_init(&vnode, &mount, 0, PROS_VFS_NODE_FILE,
-                       &vnode_ops, &file_ops, 0, 1u) != PROS_VFS_OK ||
-        vfs_file_init(&file, &mount, &file_ops, 0, PROS_VFS_O_READ) !=
-            PROS_VFS_OK)
+    pros_linux_fd_table_init(&parent_table);
+    pros_linux_fd_table_init(&child_table);
+    pros_linux_fd_table_init(&dup2_table);
+
+    if (description_test_open_file(&mount, &vnode_parent, &file_parent) !=
+            PROS_VFS_OK ||
+        pros_linux_vfs_description_create(&file_parent, &description) !=
+            PROS_VFS_OK ||
+        file_parent.open || !description)
         return -1;
-    file.vnode = &vnode;
-    file.auth.uid = 0u;
-    file.auth.gid = 0u;
-    file.auth.valid = 1u;
-    file.auth.privileged = 1u;
 
-    if (pros_linux_vfs_description_create(&file, &description) !=
-            PROS_VFS_OK ||
-        file.open || !description ||
-        pros_linux_vfs_description_retain_descriptor(description) !=
-            PROS_VFS_OK ||
-        pros_linux_vfs_description_retain_descriptor(description) !=
-            PROS_VFS_OK)
+    parent_fd = pros_linux_fd_install(
+        &parent_table, &description->object, rw_rights,
+        PROS_LINUX_FD_CLOEXEC, 0);
+    if (parent_fd != 0)
         return -2;
+    duplicate_fd = pros_linux_fd_dup(&parent_table, parent_fd, 0);
+    if (duplicate_fd != 1)
+        return -3;
 
-    /* Both descriptor references address the same embedded VFS cursor. */
+    if (pros_linux_fd_acquire_vfs(&parent_table, parent_fd, &acquired,
+                                  &rights, &descriptor_flags) != 0 ||
+        acquired != description || rights != rw_rights ||
+        descriptor_flags != PROS_LINUX_FD_CLOEXEC ||
+        pros_linux_vfs_description_operation_end(acquired) != PROS_VFS_OK)
+        return -4;
+    acquired = 0;
+    if (pros_linux_fd_acquire_vfs(&parent_table, duplicate_fd, &acquired,
+                                  &rights, &descriptor_flags) != 0 ||
+        acquired != description || descriptor_flags != 0u ||
+        pros_linux_vfs_description_operation_end(acquired) != PROS_VFS_OK)
+        return -5;
+
+    if (pros_linux_fd_table_inherit(&parent_table, &child_table) != 0 ||
+        pros_linux_fd_acquire_vfs(&child_table, duplicate_fd, &acquired,
+                                  &rights, &descriptor_flags) != 0 ||
+        acquired != description ||
+        pros_linux_vfs_description_operation_end(acquired) != PROS_VFS_OK)
+        return -6;
+
+    /* Parent, duplicate, and child descriptors share one 64-bit file cursor. */
     if (pros_linux_vfs_description_seek(description, offset) != PROS_VFS_OK ||
         pros_linux_vfs_description_read(description, &byte, 1u,
                                         &bytes_read) != PROS_VFS_OK ||
         bytes_read != 1u || byte != 0xA5u ||
         description_test_last_offset != offset ||
         !description_test_callback_if_seen)
-        return -3;
+        return -7;
 
-    if (pros_linux_vfs_description_operation_begin(description) !=
-            PROS_VFS_OK ||
-        pros_linux_vfs_description_release_descriptor(description) !=
-            PROS_VFS_OK ||
-        pros_linux_vfs_description_release_descriptor(description) !=
-            PROS_VFS_EBUSY ||
-        description_test_close_calls != 0u ||
-        pros_linux_vfs_description_operation_end(description) !=
-            PROS_VFS_OK)
-        return -4;
+    if (pros_linux_fd_close_on_exec(&parent_table) != 1 ||
+        pros_linux_fd_acquire_vfs(&parent_table, parent_fd, &acquired,
+                                  &rights, &descriptor_flags) == 0 ||
+        pros_linux_fd_acquire_vfs(&parent_table, duplicate_fd, &acquired,
+                                  &rights, &descriptor_flags) != 0 ||
+        descriptor_flags != 0u ||
+        pros_linux_vfs_description_operation_end(acquired) != PROS_VFS_OK ||
+        description_test_close_calls != 0u)
+        return -8;
+
+    if (pros_linux_fd_close(&parent_table, duplicate_fd) != 0 ||
+        pros_linux_fd_close(&child_table, duplicate_fd) != 0 ||
+        pros_linux_fd_acquire_vfs(&child_table, parent_fd, &acquired,
+                                  &rights, &descriptor_flags) != 0 ||
+        pros_linux_fd_close(&child_table, parent_fd) == 0 ||
+        pros_linux_vfs_description_operation_end(acquired) != PROS_VFS_OK)
+        return -9;
 
     description_test_fail_close = 1u;
-    if (pros_linux_vfs_description_release_descriptor(description) !=
-            PROS_VFS_EIO ||
+    if (pros_linux_fd_close(&child_table, parent_fd) == 0 ||
         description_test_close_calls != 1u ||
         !description_test_callback_if_seen ||
         !description->file.open ||
         description->descriptor_refs != 1u ||
-        description->state != PROS_LINUX_VFS_DESC_LIVE)
-        return -5;
-
-    if (pros_linux_vfs_description_release_descriptor(description) !=
-            PROS_VFS_OK ||
+        description->state != PROS_LINUX_VFS_DESC_LIVE ||
+        pros_linux_fd_acquire_vfs(&child_table, parent_fd, &acquired,
+                                  &rights, &descriptor_flags) != 0 ||
+        pros_linux_vfs_description_operation_end(acquired) != PROS_VFS_OK)
+        return -10;
+    if (pros_linux_fd_close(&child_table, parent_fd) != 0 ||
         description_test_close_calls != 2u ||
-        !description_test_callback_if_seen)
-        return -6;
+        pros_linux_fd_table_empty(&parent_table) != 0 ||
+        pros_linux_fd_table_empty(&child_table) != 0)
+        return -11;
+
+    /* dup2 must preserve both entries if the target provider close fails. */
+    if (description_test_open_file(&mount, &vnode_source, &file_source) !=
+            PROS_VFS_OK ||
+        description_test_open_file(&mount, &vnode_target, &file_target) !=
+            PROS_VFS_OK ||
+        pros_linux_vfs_description_create(&file_source,
+                                          &source_description) != PROS_VFS_OK ||
+        pros_linux_vfs_description_create(&file_target,
+                                          &target_description) != PROS_VFS_OK)
+        return -12;
+    source_fd = pros_linux_fd_install(&dup2_table, &source_description->object,
+                                      rw_rights, 0u, 0);
+    target_fd = pros_linux_fd_install(&dup2_table, &target_description->object,
+                                      rw_rights, 0u, 0);
+    if (source_fd != 0 || target_fd != 1)
+        return -13;
+
+    description_test_fail_close = 1u;
+    if (pros_linux_fd_dup2(&dup2_table, source_fd, target_fd) !=
+            PROS_LINUX_FD_INVALID ||
+        pros_linux_fd_acquire_vfs(&dup2_table, source_fd, &acquired,
+                                  &rights, &descriptor_flags) != 0 ||
+        acquired != source_description ||
+        pros_linux_vfs_description_operation_end(acquired) != PROS_VFS_OK ||
+        pros_linux_fd_acquire_vfs(&dup2_table, target_fd, &acquired,
+                                  &rights, &descriptor_flags) != 0 ||
+        acquired != target_description ||
+        pros_linux_vfs_description_operation_end(acquired) != PROS_VFS_OK)
+        return -14;
+
+    if (pros_linux_fd_dup2(&dup2_table, source_fd, target_fd) != target_fd ||
+        pros_linux_fd_acquire_vfs(&dup2_table, target_fd, &acquired,
+                                  &rights, &descriptor_flags) != 0 ||
+        acquired != source_description ||
+        pros_linux_vfs_description_operation_end(acquired) != PROS_VFS_OK)
+        return -15;
+    if (pros_linux_fd_close(&dup2_table, source_fd) != 0 ||
+        pros_linux_fd_close(&dup2_table, target_fd) != 0 ||
+        pros_linux_fd_table_empty(&dup2_table) != 0)
+        return -16;
 
     return PROS_VFS_OK;
 }
