@@ -1913,6 +1913,30 @@ int object_selftest(void)
         return -54;
     corrupt_entry->open_description->subtype = PROS_OBJECT_SUBTYPE_GENERIC;
 
+    corrupt_entry->open_description->flags |= 0x80000000u;
+    if (pros_linux_fd_acquire(&fd_corruption_table, corrupt_fd,
+            PROS_OBJECT_FILE, &corrupt_acquired, &corrupt_rights,
+            &corrupt_flags) == 0 || corrupt_acquired != 0 ||
+        pros_linux_fd_dup(&fd_corruption_table, corrupt_fd, 0) !=
+            PROS_LINUX_FD_INVALID ||
+        pros_linux_fd_close(&fd_corruption_table, corrupt_fd) == 0 ||
+        pros_linux_fd_table_can_close_all(&fd_corruption_table) == 0 ||
+        fd_corruption_object.refcount != 2u)
+        return -56;
+    corrupt_entry->open_description->flags = 0u;
+
+    corrupt_entry->open_description->reserved = 1u;
+    if (pros_linux_fd_acquire(&fd_corruption_table, corrupt_fd,
+            PROS_OBJECT_FILE, &corrupt_acquired, &corrupt_rights,
+            &corrupt_flags) == 0 || corrupt_acquired != 0 ||
+        pros_linux_fd_dup(&fd_corruption_table, corrupt_fd, 0) !=
+            PROS_LINUX_FD_INVALID ||
+        pros_linux_fd_close(&fd_corruption_table, corrupt_fd) == 0 ||
+        pros_linux_fd_table_can_close_all(&fd_corruption_table) == 0 ||
+        fd_corruption_object.refcount != 2u)
+        return -57;
+    corrupt_entry->open_description->reserved = 0u;
+
     corrupt_entry->descriptor_flags = 0x80000000u;
     if (pros_linux_fd_acquire(&fd_corruption_table, corrupt_fd,
             PROS_OBJECT_FILE, &corrupt_acquired, &corrupt_rights,
