@@ -461,15 +461,25 @@ user_spawn_lifecycle_test_entry:
     jz .spawn_lifecycle_fail_no_stack
 
     ; Exercise the inherited VFS root mount and Linux FD syscalls from CPL3.
+    ; A missing path must fail without leaking the reserved descriptor slot.
+    sub rsp, 16
+    mov rax, 15                 ; PROSENJIT_SYS_FD_OPEN
+    lea rdi, [rel .spawn_missing_fixture_path]
+    mov rsi, 1                  ; PROSENJIT_FD_OPEN_READ
+    int 0x80
+    test rax, rax
+    jns .spawn_lifecycle_fail
+
     ; Open the executable fixture read-only, duplicate its descriptor, and
     ; prove both descriptors share one open-file-description cursor.
-    sub rsp, 16
     mov rax, 15                 ; PROSENJIT_SYS_FD_OPEN
     lea rdi, [rel .spawn_fixture_path]
     mov rsi, 1                  ; PROSENJIT_FD_OPEN_READ
     int 0x80
     test rax, rax
     js .spawn_lifecycle_fail
+    test rax, rax
+    jnz .spawn_lifecycle_fail   ; failed open must leave fd 0 available
     mov r12, rax                ; original FD
 
     mov rax, 10                 ; PROSENJIT_SYS_FD_DUP
@@ -630,6 +640,8 @@ user_spawn_lifecycle_test_entry:
     int 0x80
     jmp .spawn_lifecycle_halt
 
+.spawn_missing_fixture_path:
+    db "/missing-fd-fixture.elf", 0
 .spawn_fixture_path:
     db "/spawn-test.elf", 0
 .spawn_write_fixture_path:
