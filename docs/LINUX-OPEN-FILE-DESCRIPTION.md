@@ -318,3 +318,30 @@ Exact-head validation for commit `86a89b7d5087d10356a8f40a5c85fa135e64ee5d`:
 - Physical hardware validation: pending
 
 Remaining tests: dedicated guest syscall VFS open/read/write/seek and usercopy/provider-failure tests; broader FD-table exhaustion/allocation/concurrent-preemption failure injection; AP/per-CPU/TLB/scheduler/address-space synchronization; multi-CPU stress; native BIOS validation when selected; and physical hardware validation. Phase 2 is not declared complete.
+
+## Transactional syscall read and provider callback window
+
+The latest runtime changes close a cursor-consistency gap at the syscall boundary:
+
+- Added `vfs_file_read_commit()`. It holds the VFS file operation gate while reading into a kernel buffer and invoking a commit callback. If the callback rejects the bytes, the original 64-bit file position is restored and the reported byte count is cleared.
+- Added `pros_linux_vfs_description_read_commit()` as the typed-description wrapper. The description operation pin remains held for the complete VFS operation.
+- `FD_READ` now performs `copy_to_user()` inside that commit callback. A guest-memory copy fault therefore does not publish an advanced shared cursor to another duplicated/inherited descriptor.
+- VFS read, write, and seek provider calls use the process callback-context guard and a bounded interruptible callback window. The caller's original IF state is restored afterward; no unconditional `sti` is introduced into generic VFS code.
+- The VFS 64-bit self-test injects a rejecting commit callback and verifies that the callback is invoked once, the reported byte count is zero, and the original file position is preserved before a subsequent normal read.
+
+This is a transactional cursor/usercopy improvement. It does not replace the outstanding syscall-level guest fixture: the current path-spawn CPL3 fixture executes process lifecycle tests, but does not yet issue the complete FD_OPEN/FD_WRITE/FD_SEEK/FD_READ sequence from guest mode. Provider/usercopy failure injection at the syscall boundary and broader FD-table failure/preemption tests remain required.
+
+### Exact-head validation update
+
+For PR head `fd077263ac2a07b27f9abe7e94751d1f1546ac8f`:
+
+- Security architecture checks: PASS
+- Warnings-as-errors kernel build: PASS
+- Timer IRQ assembly invariants: PASS
+- exFAT formatter verification: PASS
+- ISO QEMU boot-test: PASS
+- Native BIOS QEMU boot-test: PASS
+- ProsenjitFS diagnostic step: SKIPPED by workflow selection (not a failure and not a PASS)
+- Physical hardware validation: pending
+
+The PR remains Draft and Unmerged. The result above is CI evidence for this exact commit, not a claim of physical-device validation, SMP readiness, or Phase 2 completion.
