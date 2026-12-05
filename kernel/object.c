@@ -69,6 +69,8 @@ static int object_release_unlocked(
         }
         object->type = PROS_OBJECT_NONE;
         object->flags = 0u;
+        object->subtype = PROS_OBJECT_SUBTYPE_GENERIC;
+        object->reserved = 0u;
         object->finalizer = 0;
         object->finalizer_context = 0;
     }
@@ -107,6 +109,8 @@ void object_init(struct pros_object *object, uint16_t type) {
     uint64_t irq_flags = object_irq_save();
     object->type = type;
     object->flags = 0u;
+    object->subtype = PROS_OBJECT_SUBTYPE_GENERIC;
+    object->reserved = 0u;
     object->refcount = 1;
     object->finalizer = 0;
     object->finalizer_context = 0;
