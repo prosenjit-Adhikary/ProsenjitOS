@@ -365,9 +365,9 @@ The typed-description lifecycle self-test in `kernel/linux_vfs_fd.c` additionall
 - Closing the full table restores the source description's descriptor reference count to its original value.
 - Existing dup/inheritance shared-description, descriptor-local CLOEXEC, operation-pin, close-failure/retry, and transactional dup2 checks continue to pass.
 
-A subsequent inheritance-failure injection also sets the second source description's descriptor-reference counter to its overflow boundary. Child-table inheritance retains the first description, fails on the second, and must roll back the first retain and leave the child table empty. The exact-head boot log confirms the Linux VFS open-file-description self-test still passes.
+A subsequent inheritance-failure injection also sets the second source description's descriptor-reference counter to its overflow boundary. Child-table inheritance retains the first description, fails on the second, and must roll back the first retain and leave the child table empty. A heap one-shot failure injection now forces description allocation to fail; the API must return ENOSPC, leave the caller's VFS file open and owned, and allow a later successful create/close. The exact-head boot log confirms the Linux VFS open-file-description self-test passes with these rollback checks.
 
-Exact-head validation for commit `3899a86a4617836d84086bbfbd166293f998b32e`:
+Exact-head validation for commit `71224985e9312fc4f14a319077b98c698e44fb32`:
 
 - Security architecture checks: PASS
 - Warnings-as-errors kernel build: PASS
