@@ -466,9 +466,11 @@ static int description_test_open_file(
 int pros_linux_vfs_description_selftest(void)
 {
     struct pros_vfs_mount mount = {0};
-    struct pros_vfs_vnode vnode_parent, vnode_source, vnode_target;
+    struct pros_vfs_vnode vnode_parent, vnode_source, vnode_target, vnode_alloc;
     struct pros_vfs_file file_parent = {0}, file_source = {0}, file_target = {0};
+    struct pros_vfs_file file_alloc = {0};
     struct pros_linux_vfs_description *description = 0;
+    struct pros_linux_vfs_description *alloc_description = 0;
     struct pros_linux_vfs_description *acquired = 0;
     struct pros_linux_vfs_description *source_description = 0;
     struct pros_linux_vfs_description *target_description = 0;
@@ -610,6 +612,30 @@ int pros_linux_vfs_description_selftest(void)
                            PROS_VFS_O_READ, 0u, 0) != PROS_LINUX_FD_INVALID ||
         pros_linux_fd_table_empty(&parent_table) != 0)
         return -17;
+
+    /* Description allocation failure must leave the caller's VFS file owned. */
+    if (description_test_open_file(&mount, &vnode_alloc, &file_alloc) !=
+        PROS_VFS_OK)
+        return -23;
+    heap_test_fail_after(0u);
+    int alloc_rc = pros_linux_vfs_description_create(
+        &file_alloc, &alloc_description);
+    int alloc_failed = heap_test_fail_was_triggered();
+    heap_test_fail_clear();
+    if (alloc_rc != PROS_VFS_ENOSPC || !alloc_failed ||
+        alloc_description != 0 || !file_alloc.open)
+        return -24;
+    if (pros_linux_vfs_description_create(&file_alloc, &alloc_description) !=
+            PROS_VFS_OK ||
+        !alloc_description || file_alloc.open)
+        return -25;
+    if (pros_linux_fd_install(&parent_table, &alloc_description->object,
+                              rw_rights, 0u, 0) != 0 ||
+        pros_linux_fd_close(&parent_table, 0) != 0 ||
+        pros_linux_fd_table_empty(&parent_table) != 0)
+        return -26;
+    description_test_close_calls = 0u;
+    description_test_callback_if_seen = 0u;
 
     /* A descriptor-reference overflow must also release its reservation. */
     {
