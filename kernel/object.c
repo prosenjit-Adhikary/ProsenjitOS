@@ -1026,7 +1026,7 @@ int pros_win_handle_table_empty(const struct pros_win_handle_table *table) {
 static int linux_fd_object_type_valid(const struct pros_object *object)
 {
     if (!object || object->type == PROS_OBJECT_NONE ||
-        object->reserved != 0u ||
+        object->reserved != 0u || object->refcount == 0u ||
         (object->flags & ~PROS_OBJECT_FLAGS_ALL) != 0u)
         return 0;
     if (object->subtype == PROS_OBJECT_SUBTYPE_GENERIC)
@@ -1912,6 +1912,18 @@ int object_selftest(void)
         fd_corruption_object.refcount != 2u)
         return -49;
     corrupt_entry->open_description = &fd_corruption_object;
+
+    /* A live-looking entry may not refer to an object with zero references. */
+    fd_corruption_object.refcount = 0u;
+    if (pros_linux_fd_acquire(&fd_corruption_table, corrupt_fd,
+            PROS_OBJECT_FILE, &corrupt_acquired, &corrupt_rights,
+            &corrupt_flags) == 0 || corrupt_acquired != 0 ||
+        pros_linux_fd_dup(&fd_corruption_table, corrupt_fd, 0) !=
+            PROS_LINUX_FD_INVALID ||
+        pros_linux_fd_close(&fd_corruption_table, corrupt_fd) == 0 ||
+        pros_linux_fd_table_can_close_all(&fd_corruption_table) == 0)
+        return -51;
+    fd_corruption_object.refcount = 2u;
 
     if (pros_linux_fd_close(&fd_corruption_table, corrupt_fd) != 0 ||
         pros_linux_fd_table_empty(&fd_corruption_table) != 0 ||
