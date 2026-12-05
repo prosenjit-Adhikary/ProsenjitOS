@@ -2969,6 +2969,8 @@ static int vfs_spawn_test_get_size(struct pros_vfs_file *file,
     return PROS_VFS_OK;
 }
 
+#define VFS_SPAWN_TEST_WRITE_CAPACITY 64u
+
 static int vfs_spawn_test_close(struct pros_vfs_file *file);
 
 static int vfs_spawn_test_write(struct pros_vfs_file *file, uint32_t offset,
@@ -2979,8 +2981,8 @@ static int vfs_spawn_test_write(struct pros_vfs_file *file, uint32_t offset,
     if (!file || !file->private_data || (length != 0u && !buffer))
         return PROS_VFS_EINVAL;
     node = (struct vfs_selftest_node *)file->private_data;
-    if (offset > sizeof(vfs_spawn_sched_write_data) ||
-        length > sizeof(vfs_spawn_sched_write_data) - offset ||
+    if (offset > VFS_SPAWN_TEST_WRITE_CAPACITY ||
+        length > VFS_SPAWN_TEST_WRITE_CAPACITY - offset ||
         offset > node->size)
         return PROS_VFS_EOVERFLOW;
     data = (uint8_t *)(uintptr_t)node->data;
@@ -3117,7 +3119,7 @@ static struct pros_vfs_vnode vfs_spawn_sched_write_file;
 static struct vfs_selftest_node vfs_spawn_sched_root_data;
 static struct vfs_selftest_node vfs_spawn_sched_file_data;
 static struct vfs_selftest_node vfs_spawn_sched_write_file_data;
-static uint8_t vfs_spawn_sched_write_data[64];
+static uint8_t vfs_spawn_sched_write_data[VFS_SPAWN_TEST_WRITE_CAPACITY];
 static struct pros_process *vfs_spawn_sched_parent;
 static struct pros_vfs_mount *vfs_spawn_sched_parent_old_mount;
 static uint8_t vfs_spawn_sched_mount_initialized;
@@ -3247,7 +3249,7 @@ int vfs_spawn_path_scheduler_test_prepare(
     vfs_spawn_sched_root_data = (struct vfs_selftest_node){0};
     vfs_spawn_sched_file_data = (struct vfs_selftest_node){0};
     vfs_spawn_sched_write_file_data = (struct vfs_selftest_node){0};
-    for (uint32_t i = 0u; i < sizeof(vfs_spawn_sched_write_data); ++i)
+    for (uint32_t i = 0u; i < VFS_SPAWN_TEST_WRITE_CAPACITY; ++i)
         vfs_spawn_sched_write_data[i] = 0u;
 
     if (block_device_init(&vfs_spawn_sched_device, 512u, 1u,
