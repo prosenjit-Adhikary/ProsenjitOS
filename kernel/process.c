@@ -262,8 +262,7 @@ int process_unregister(struct pros_process *process) {
         process->address_space.root != 0 ||
         process->address_space.owned_pages != 0 ||
         !process_handle_table_empty(process) ||
-        pros_win_handle_table_empty(&process->windows_handles) != 0 ||
-        pros_linux_fd_table_empty(&process->linux_fds) != 0 ||
+        process->windows_handles != 0 || process->linux_fds != 0 ||
         process->root_mount != 0 ||
         process_has_children(process) ||
         thread_process_has_live(process) || thread_process_is_current(process)) {
@@ -332,10 +331,15 @@ static int process_has_children(const struct pros_process *process) {
 
 static int process_release_resources(struct pros_process *process) {
     if (!process) return -1;
-    if (handle_table_close_all(&process->handles) != 0 ||
-        pros_win_handle_table_close_all(&process->windows_handles) != 0 ||
-        pros_linux_fd_table_close_all(&process->linux_fds) != 0)
+    if (!process->windows_handles || !process->linux_fds ||
+        handle_table_close_all(&process->handles) != 0 ||
+        pros_win_handle_table_close_all(process->windows_handles) != 0 ||
+        pros_linux_fd_table_close_all(process->linux_fds) != 0)
         return -1;
+    kfree(process->windows_handles);
+    process->windows_handles = 0;
+    kfree(process->linux_fds);
+    process->linux_fds = 0;
     /* Drop namespace ownership before page-table teardown; a failed later
      * address-space destroy can be retried without double-releasing the mount. */
     if (process->root_mount) {
@@ -379,6 +383,8 @@ int process_init(struct pros_process *process,
     process->fs_identity_reserved[1] = 0u;
     process->fs_identity_reserved[2] = 0u;
     process->root_mount = 0;
+    process->windows_handles = 0;
+    process->linux_fds = 0;
     process->state = PROS_PROCESS_NEW;
     process->exit_code = 0;
     process->quarantined = 0;
@@ -392,8 +398,22 @@ int process_init(struct pros_process *process,
         : (PROSENJIT_CAP_RIGHTS_ALL & ~PROSENJIT_CAP_ADMIN);
     process->syscall_policy = PROSENJIT_SYSCALL_POLICY_ALL;
     handle_table_init(&process->handles);
-    pros_win_handle_table_init(&process->windows_handles);
-    pros_linux_fd_table_init(&process->linux_fds);
+    process->windows_handles = (struct pros_win_handle_table *)
+        kmalloc(sizeof(*process->windows_handles));
+    if (!process->windows_handles) {
+        (void)address_space_destroy(&process->address_space);
+        return -1;
+    }
+    process->linux_fds = (struct pros_linux_fd_table *)
+        kmalloc(sizeof(*process->linux_fds));
+    if (!process->linux_fds) {
+        kfree(process->windows_handles);
+        process->windows_handles = 0;
+        (void)address_space_destroy(&process->address_space);
+        return -1;
+    }
+    pros_win_handle_table_init(process->windows_handles);
+    pros_linux_fd_table_init(process->linux_fds);
     return 0;
 }
 
@@ -434,15 +454,17 @@ int process_inherit_guest_namespaces(struct pros_process *parent,
     uint64_t irq_flags = process_irq_save();
     int rc = -1;
     if (!process_is_active(parent) || !process_is_live(child) ||
+        !parent->windows_handles || !parent->linux_fds ||
+        !child->windows_handles || !child->linux_fds ||
         parent == child || child->state == PROS_PROCESS_ZOMBIE ||
         child->state == PROS_PROCESS_DEAD)
         goto out;
-    if (pros_win_handle_table_inherit(&parent->windows_handles,
-                                      &child->windows_handles) != 0)
+    if (pros_win_handle_table_inherit(parent->windows_handles,
+                                      child->windows_handles) != 0)
         goto out;
-    if (pros_linux_fd_table_inherit(&parent->linux_fds,
-                                    &child->linux_fds) != 0) {
-        (void)pros_win_handle_table_close_all(&child->windows_handles);
+    if (pros_linux_fd_table_inherit(parent->linux_fds,
+                                    child->linux_fds) != 0) {
+        (void)pros_win_handle_table_close_all(child->windows_handles);
         goto out;
     }
     rc = 0;
@@ -1242,8 +1264,9 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
         !thread_process_reapable(child) ||
         !address_space_can_destroy(&child->address_space) ||
         handle_table_can_close_all(&child->handles) != 0 ||
-        pros_win_handle_table_can_close_all(&child->windows_handles) != 0 ||
-        pros_linux_fd_table_can_close_all(&child->linux_fds) != 0) {
+        !child->windows_handles || !child->linux_fds ||
+        pros_win_handle_table_can_close_all(child->windows_handles) != 0 ||
+        pros_linux_fd_table_can_close_all(child->linux_fds) != 0) {
         rc = -3;
         goto out;
     }
