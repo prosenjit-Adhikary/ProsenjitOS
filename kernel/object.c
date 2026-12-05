@@ -1913,7 +1913,7 @@ int object_selftest(void)
         return -54;
     corrupt_entry->open_description->subtype = PROS_OBJECT_SUBTYPE_GENERIC;
 
-    corrupt_entry->open_description->flags |= 0x80000000u;
+    corrupt_entry->open_description->flags |= 0x8000u;
     if (pros_linux_fd_acquire(&fd_corruption_table, corrupt_fd,
             PROS_OBJECT_FILE, &corrupt_acquired, &corrupt_rights,
             &corrupt_flags) == 0 || corrupt_acquired != 0 ||
