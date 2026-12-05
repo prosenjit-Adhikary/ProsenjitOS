@@ -141,7 +141,7 @@ int pros_linux_fd_acquire(struct pros_linux_fd_table *table, int32_t fd,
                           uint32_t *descriptor_flags_out);
 struct pros_linux_vfs_description;
 int pros_linux_fd_acquire_vfs(
-    struct pros_linux_fd_table *table, int32_t fd,
+    struct pros_linux_fd_table *table, int32_t fd, uint64_t required_rights,
     struct pros_linux_vfs_description **description_out,
     uint64_t *native_rights_out, uint32_t *descriptor_flags_out);
 int32_t pros_linux_fd_dup(struct pros_linux_fd_table *table, int32_t old_fd,
