@@ -463,7 +463,8 @@ int thread_build_initial_user_frame(struct pros_thread *thread,
 
     if (!process || thread->owner_kind != PROS_THREAD_OWNER_PROCESS ||
         (thread->state != PROS_THREAD_NEW && !current_boot_handoff) ||
-        thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_channel || thread->blocked_syscall ||
+        thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_channel ||
+        thread->blocked_syscall ||
         thread_is_queued(thread) || !thread_kernel_stack_valid(thread) ||
         process->quarantined ||
         (process_state(process) != PROS_PROCESS_NEW &&
@@ -537,7 +538,8 @@ int thread_process_reapable(const struct pros_process *process) {
     for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next) {
         if (thread->process != process) continue;
-        if (thread->state != PROS_THREAD_DEAD || thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_channel ||
+        if (thread->state != PROS_THREAD_DEAD ||
+            thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_channel ||
             thread_is_queued(thread)) return 0;
 
         if (thread->kernel_stack_base) {
@@ -1347,7 +1349,8 @@ int thread_kernel_selftest(void) {
         probe.blocked_syscall != 0x55u ||
         wake_frame.rax != 0xDEADBEEFu ||
         wake_frame.rip != 0x1002u ||
-        probe.wait_channel != &probe)
+        probe.wait_channel != &probe ||
+        probe.wait_kind != PROS_THREAD_WAIT_IPC)
         return -6;
     probe.next = 0;
     if (thread_wake(&probe) != 0 ||
@@ -1356,6 +1359,7 @@ int thread_kernel_selftest(void) {
         wake_frame.rax != 0x55u ||
         wake_frame.rip != 0x1000u ||
         probe.wait_channel != 0 ||
+        probe.wait_kind != PROS_THREAD_WAIT_NONE ||
         !thread_is_queued(&probe) ||
         thread_remove_queued(&probe) != 0)
         return -6;
