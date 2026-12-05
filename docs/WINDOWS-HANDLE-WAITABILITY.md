@@ -177,18 +177,15 @@ The following scheduler and lifetime constraints were confirmed in the current
 runtime source. They are implementation blockers, not merely future SMP
 optimizations.
 
-- `thread_schedule_interrupt()` retries an early wake only by interpreting
-  `thread->wait_channel` as `struct pros_ipc_channel *` and calling
-  `ipc_channel_wake_one()`. A Windows wait registration cannot safely reuse
-  that field without replacing this IPC-specific retry with a typed wait
-  operation. Otherwise an interrupt arriving before the fresh USER frame is
-  published can leave the waiter permanently blocked or cause an invalid cast.
-- `thread_process_termination_preflight()` validates every non-null
-  `wait_channel` through `ipc_channel_waiter_valid()`, and
-  `thread_terminate_process()` cancels it through
-  `ipc_channel_cancel_waiter()`. A generic wait must add a typed cancellation
-  dispatch and make termination preflight prove exactly-one registration
-  before any process/thread state is mutated.
+- `thread_schedule_interrupt()` now checks the adjacent `wait_kind` and
+  retries only registrations tagged `PROS_THREAD_WAIT_IPC`. The EVENT tag is
+  reserved but has no scheduler backend yet. A generic retry hook must dispatch
+  to a real registration owner only after the fresh USER frame is published.
+- `thread_process_termination_preflight()` now rejects mismatched
+  wait-kind/pointer pairs and validates IPC registrations through
+  `ipc_channel_waiter_valid()`. `thread_terminate_process()` performs the
+  matching IPC-only cancellation after preflight. A generic wait still needs
+  its own typed cancellation backend and exactly-one registration proof.
 - `thread_wake()` performs the saved USER frame repair before run-queue
   publication. Its failure leaves the thread BLOCKED. A signaler must retain
   the registration on this failure and the post-frame-publication retry must
@@ -212,10 +209,11 @@ optimizations.
 
 ### Required implementation order after this audit
 
-1. Replace the untyped `wait_channel` contract with a tagged wait-kind and
-   typed wait-registration owner; preserve IPC behavior and cancellation.
-2. Add a scheduler retry hook that dispatches to the registration's wait
-   subsystem only after a fresh USER frame is published.
+1. Replace the opaque wait-channel pointer with a typed registration owner
+   and subsystem operations; the current wait-kind tag is only the first
+   fail-closed discriminator, not the completed owner contract.
+2. Add EVENT registration, cancellation, and scheduler retry dispatch only
+   after a fresh USER frame is published.
 3. Give thread objects a retained lifetime independent of scheduler registry
    linkage; publish process/thread signaled state only after terminal-state
    commit.
