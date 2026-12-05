@@ -1043,7 +1043,8 @@ static int linux_fd_entry_valid(const struct pros_linux_fd_entry *entry)
     if (!entry || entry->reserved[0] != 0u ||
         entry->reserved[1] != 0u || entry->reserved[2] != 0u)
         return 0;
-    if (entry->state == PROS_LINUX_FD_ENTRY_EMPTY)
+    if (entry->state == PROS_LINUX_FD_ENTRY_EMPTY ||
+        entry->state == PROS_LINUX_FD_ENTRY_RESERVED)
         return !entry->open_description && entry->native_rights == 0u &&
                entry->descriptor_flags == 0u;
     if (entry->state != PROS_LINUX_FD_ENTRY_OPEN &&
@@ -1115,32 +1116,53 @@ int32_t pros_linux_fd_install(struct pros_linux_fd_table *table,
                               uint32_t descriptor_flags,
                               int32_t minimum_fd)
 {
-    int32_t result = PROS_LINUX_FD_INVALID;
+    int32_t reserved_fd = PROS_LINUX_FD_INVALID;
     if (!table || !linux_fd_object_type_valid(open_description) ||
         native_rights == 0u ||
         (native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
         (descriptor_flags & ~PROS_LINUX_FD_FLAGS_ALL) != 0u ||
-        minimum_fd < 0 || minimum_fd >= (int32_t)PROS_LINUX_FD_MAX ||
-        linux_fd_retain_descriptor(open_description) != 0)
-        return result;
+        minimum_fd < 0 || minimum_fd >= (int32_t)PROS_LINUX_FD_MAX)
+        return PROS_LINUX_FD_INVALID;
 
+    /* Reserve a table slot before retaining a possibly fallible VFS object. */
     uint64_t flags = guest_namespace_lock_acquire();
     for (int32_t i = minimum_fd; i < (int32_t)PROS_LINUX_FD_MAX; ++i) {
         struct pros_linux_fd_entry *entry = &table->entries[i];
         if (linux_fd_entry_valid(entry) &&
             entry->state == PROS_LINUX_FD_ENTRY_EMPTY) {
-            linux_fd_entry_publish(entry, open_description, native_rights,
-                                   descriptor_flags);
-            result = i;
+            entry->state = PROS_LINUX_FD_ENTRY_RESERVED;
+            reserved_fd = i;
             break;
         }
     }
     guest_namespace_lock_release(flags);
-    if (result == PROS_LINUX_FD_INVALID)
-        (void)linux_fd_release_descriptor(open_description);
-    return result;
-}
+    if (reserved_fd == PROS_LINUX_FD_INVALID)
+        return reserved_fd;
 
+    if (linux_fd_retain_descriptor(open_description) != 0) {
+        flags = guest_namespace_lock_acquire();
+        struct pros_linux_fd_entry *entry = &table->entries[reserved_fd];
+        if (entry->state == PROS_LINUX_FD_ENTRY_RESERVED)
+            linux_fd_entry_clear(entry);
+        guest_namespace_lock_release(flags);
+        return PROS_LINUX_FD_INVALID;
+    }
+
+    flags = guest_namespace_lock_acquire();
+    struct pros_linux_fd_entry *entry = &table->entries[reserved_fd];
+    if (entry->state != PROS_LINUX_FD_ENTRY_RESERVED ||
+        entry->open_description || entry->native_rights != 0u ||
+        entry->descriptor_flags != 0u) {
+        guest_namespace_lock_release(flags);
+        /* A reserved slot is not externally mutable; this is corruption. */
+        (void)linux_fd_release_descriptor(open_description);
+        return PROS_LINUX_FD_INVALID;
+    }
+    linux_fd_entry_publish(entry, open_description, native_rights,
+                           descriptor_flags);
+    guest_namespace_lock_release(flags);
+    return reserved_fd;
+}
 int pros_linux_fd_acquire(struct pros_linux_fd_table *table, int32_t fd,
                           uint16_t expected_type,
                           struct pros_object **object_out,
@@ -1420,7 +1442,8 @@ int pros_linux_fd_table_can_close_all(
     for (uint32_t i = 0; i < PROS_LINUX_FD_MAX; ++i) {
         const struct pros_linux_fd_entry *entry = &table->entries[i];
         if (!linux_fd_entry_valid(entry) ||
-            entry->state == PROS_LINUX_FD_ENTRY_CLOSING) {
+            entry->state == PROS_LINUX_FD_ENTRY_CLOSING ||
+            entry->state == PROS_LINUX_FD_ENTRY_RESERVED) {
             rc = -1;
             break;
         }
