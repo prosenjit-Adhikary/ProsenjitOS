@@ -1587,6 +1587,11 @@ static int process_selftest_run(void)
     uint64_t handle_test_copy = PROSENJIT_HANDLE_INVALID;
     uint64_t handle_test_move = PROSENJIT_HANDLE_INVALID;
     uint16_t handle_test_type = PROS_OBJECT_NONE;
+    struct pros_object guest_fd_test_object;
+    struct pros_object *guest_fd_acquired = 0;
+    uint64_t guest_fd_rights = 0u;
+    uint32_t guest_fd_flags = 0u;
+    int32_t guest_fd_test_fd = PROS_LINUX_FD_INVALID;
     int32_t exit_code = 0;
 
     if (process_manager_init() != 0)
@@ -1661,10 +1666,26 @@ static int process_selftest_run(void)
     if (parent.state != PROS_PROCESS_READY ||
         process_lookup(1001u) != &parent)
         return -3;
-    if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) != 0)
+    object_init(&guest_fd_test_object, PROS_OBJECT_FILE);
+    guest_fd_test_fd = pros_linux_fd_install(
+        parent.linux_fds, &guest_fd_test_object,
+        PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE, 0u, 3);
+    if (guest_fd_test_fd != 3 ||
+        process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) != 0)
         return -4;
     if (child.root_mount != &test_mount || test_mount.lifetime_refs != 2u)
         return -21;
+    if (pros_linux_fd_acquire(child.linux_fds, guest_fd_test_fd,
+            PROS_OBJECT_FILE, &guest_fd_acquired, &guest_fd_rights,
+            &guest_fd_flags) != 0 ||
+        guest_fd_acquired != &guest_fd_test_object ||
+        guest_fd_rights != (PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE) ||
+        guest_fd_flags != 0u ||
+        object_release(guest_fd_acquired) != 0 ||
+        pros_linux_fd_close(child.linux_fds, guest_fd_test_fd) != 0 ||
+        pros_linux_fd_close(parent.linux_fds, guest_fd_test_fd) != 0 ||
+        object_release_owner(&guest_fd_test_object) != 0)
+        return -38;
     if (parent.uid != 0u || parent.gid != 0u ||
         child.uid != 1002u || child.gid != 1002u)
         return -30;
