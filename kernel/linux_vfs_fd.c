@@ -432,21 +432,21 @@ int pros_linux_vfs_description_selftest(void)
     if (duplicate_fd != 1)
         return -3;
 
-    if (pros_linux_fd_acquire_vfs(&parent_table, parent_fd, &acquired,
+    if (pros_linux_fd_acquire_vfs(&parent_table, parent_fd, rw_rights, &acquired,
                                   &rights, &descriptor_flags) != 0 ||
         acquired != description || rights != rw_rights ||
         descriptor_flags != PROS_LINUX_FD_CLOEXEC ||
         pros_linux_vfs_description_operation_end(acquired) != PROS_VFS_OK)
         return -4;
     acquired = 0;
-    if (pros_linux_fd_acquire_vfs(&parent_table, duplicate_fd, &acquired,
+    if (pros_linux_fd_acquire_vfs(&parent_table, duplicate_fd, rw_rights, &acquired,
                                   &rights, &descriptor_flags) != 0 ||
         acquired != description || descriptor_flags != 0u ||
         pros_linux_vfs_description_operation_end(acquired) != PROS_VFS_OK)
         return -5;
 
     if (pros_linux_fd_table_inherit(&parent_table, &child_table) != 0 ||
-        pros_linux_fd_acquire_vfs(&child_table, duplicate_fd, &acquired,
+        pros_linux_fd_acquire_vfs(&child_table, duplicate_fd, rw_rights, &acquired,
                                   &rights, &descriptor_flags) != 0 ||
         acquired != description ||
         pros_linux_vfs_description_operation_end(acquired) != PROS_VFS_OK)
@@ -462,9 +462,9 @@ int pros_linux_vfs_description_selftest(void)
         return -7;
 
     if (pros_linux_fd_close_on_exec(&parent_table) != 1 ||
-        pros_linux_fd_acquire_vfs(&parent_table, parent_fd, &acquired,
+        pros_linux_fd_acquire_vfs(&parent_table, parent_fd, rw_rights, &acquired,
                                   &rights, &descriptor_flags) == 0 ||
-        pros_linux_fd_acquire_vfs(&parent_table, duplicate_fd, &acquired,
+        pros_linux_fd_acquire_vfs(&parent_table, duplicate_fd, rw_rights, &acquired,
                                   &rights, &descriptor_flags) != 0 ||
         descriptor_flags != 0u ||
         pros_linux_vfs_description_operation_end(acquired) != PROS_VFS_OK ||
@@ -473,7 +473,7 @@ int pros_linux_vfs_description_selftest(void)
 
     if (pros_linux_fd_close(&parent_table, duplicate_fd) != 0 ||
         pros_linux_fd_close(&child_table, duplicate_fd) != 0 ||
-        pros_linux_fd_acquire_vfs(&child_table, parent_fd, &acquired,
+        pros_linux_fd_acquire_vfs(&child_table, parent_fd, rw_rights, &acquired,
                                   &rights, &descriptor_flags) != 0 ||
         pros_linux_fd_close(&child_table, parent_fd) == 0 ||
         pros_linux_vfs_description_operation_end(acquired) != PROS_VFS_OK)
@@ -486,7 +486,7 @@ int pros_linux_vfs_description_selftest(void)
         !description->file.open ||
         description->descriptor_refs != 1u ||
         description->state != PROS_LINUX_VFS_DESC_LIVE ||
-        pros_linux_fd_acquire_vfs(&child_table, parent_fd, &acquired,
+        pros_linux_fd_acquire_vfs(&child_table, parent_fd, rw_rights, &acquired,
                                   &rights, &descriptor_flags) != 0 ||
         pros_linux_vfs_description_operation_end(acquired) != PROS_VFS_OK)
         return -10;
@@ -516,18 +516,18 @@ int pros_linux_vfs_description_selftest(void)
     description_test_fail_close = 1u;
     if (pros_linux_fd_dup2(&dup2_table, source_fd, target_fd) !=
             PROS_LINUX_FD_INVALID ||
-        pros_linux_fd_acquire_vfs(&dup2_table, source_fd, &acquired,
+        pros_linux_fd_acquire_vfs(&dup2_table, source_fd, rw_rights, &acquired,
                                   &rights, &descriptor_flags) != 0 ||
         acquired != source_description ||
         pros_linux_vfs_description_operation_end(acquired) != PROS_VFS_OK ||
-        pros_linux_fd_acquire_vfs(&dup2_table, target_fd, &acquired,
+        pros_linux_fd_acquire_vfs(&dup2_table, target_fd, rw_rights, &acquired,
                                   &rights, &descriptor_flags) != 0 ||
         acquired != target_description ||
         pros_linux_vfs_description_operation_end(acquired) != PROS_VFS_OK)
         return -14;
 
     if (pros_linux_fd_dup2(&dup2_table, source_fd, target_fd) != target_fd ||
-        pros_linux_fd_acquire_vfs(&dup2_table, target_fd, &acquired,
+        pros_linux_fd_acquire_vfs(&dup2_table, target_fd, rw_rights, &acquired,
                                   &rights, &descriptor_flags) != 0 ||
         acquired != source_description ||
         pros_linux_vfs_description_operation_end(acquired) != PROS_VFS_OK)
