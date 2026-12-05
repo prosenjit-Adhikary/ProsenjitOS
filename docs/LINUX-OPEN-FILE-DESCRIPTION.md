@@ -283,3 +283,38 @@ Exact-head validation for commit `fdc3c7590927f97aea77edd73a99ad1c41ea08a5`:
 - Physical hardware validation: pending
 
 This is the current integration checkpoint, not Phase 2 completion. Physical hardware and SMP validation remain outstanding; no merge is performed.
+
+
+## Guest syscall and path-open integration update
+
+The Linux FD/VFS integration now extends through the guest ABI:
+
+- Added stable syscall numbers for FD_OPEN, FD_CLOSE, FD_DUP, FD_DUP2, FD_READ, FD_WRITE, and FD_SEEK, and included them in the per-process syscall-policy mask.
+- FD_OPEN copies a bounded NUL-terminated path from user memory one byte at a time through `copy_from_user`, maps only supported read/write/create/append/CLOEXEC flags, and opens relative to the process's retained root mount using kernel-derived VFS credentials.
+- The FD table slot is reserved before VFS path lookup/open. The typed description allocation and first descriptor reference are established before invoking the provider, so a successful open can be published into its reserved slot without a post-open table-exhaustion rollback.
+- FD_READ/FD_WRITE validate the complete user buffer range, use a bounded 64 KiB kernel staging buffer, and transfer bytes only through `copy_from_user`/`copy_to_user`. The description is pinned across the operation; descriptor rights are checked before provider I/O.
+- FD_SEEK uses an absolute 64-bit position and requires a live VFS-backed descriptor but no read/write data right. FD_CLOSE/FD_DUP/FD_DUP2 preserve the FD-table lifecycle rules already covered by the typed-description integration tests.
+- Syscall self-tests now check FD-number conversion bounds and ensure every new FD syscall is denied when its per-process policy bit is clear.
+
+### Process teardown preemption hardening
+
+The process lifecycle is UP-only, but interruptible provider callbacks can permit timer preemption and another thread on the same CPU to run. IRQ exclusion alone is therefore not enough to serialize the unlocked cleanup interval.
+
+- Added a per-process `teardown_busy` token. Both process exit and parent wait claim it under process IRQ exclusion before running provider close with interrupts enabled.
+- A second wait/exit/unregister attempt cannot enter while the token is held. On provider-close failure the token is released and the zombie/FD table remains retryable.
+- Reap keeps the token through thread/resource cleanup. It is cleared only immediately before final unregister.
+- `process_release_resources()` refuses to run a nonempty Linux FD table from a process IRQ critical section. Parent wait verifies both guest tables are empty before calling it under the lifecycle transaction.
+- Empty Windows/Linux FD tables are retained until address-space destruction succeeds, so a later teardown failure does not leave a zombie with null namespace-table pointers that cannot be retried.
+
+This token is an UP preemption/serialization mechanism only. It is not a multi-CPU process reference or an SMP registry lock.
+
+Exact-head validation for commit `86a89b7d5087d10356a8f40a5c85fa135e64ee5d`:
+- Security architecture checks: PASS
+- Warnings-as-errors kernel build: PASS
+- PMM host reservation test: PASS
+- exFAT formatter verification: PASS
+- ISO QEMU boot-test: PASS
+- Native BIOS QEMU: SKIPPED by changed-path policy (not a PASS)
+- Physical hardware validation: pending
+
+Remaining tests: dedicated guest syscall VFS open/read/write/seek and usercopy/provider-failure tests; broader FD-table exhaustion/allocation/concurrent-preemption failure injection; AP/per-CPU/TLB/scheduler/address-space synchronization; multi-CPU stress; native BIOS validation when selected; and physical hardware validation. Phase 2 is not declared complete.
