@@ -1330,9 +1330,24 @@ int process_owned_spawn_lifecycle_selftest(
      * This is a deterministic lifecycle test; syscall ABI dispatch itself is
      * covered separately by syscall_selftest().
      */
+    owned_thread->user_interrupt_frame_storage.cs = 0x08u;
     owned_thread->interrupt_frame =
         &owned_thread->user_interrupt_frame_storage;
     owned_thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
+
+    /* Frame/tag mismatches and malformed privilege selectors fail closed. */
+    owned_thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    if (thread_process_termination_preflight(child) == 0)
+        return -3;
+    owned_thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    if (thread_process_termination_preflight(child) == 0)
+        return -3;
+    owned_thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
+    owned_thread->user_interrupt_frame_storage.cs = 0x1Bu;
+    if (thread_process_termination_preflight(child) == 0)
+        return -3;
+    owned_thread->user_interrupt_frame_storage.cs = 0x08u;
+
     if (process_exit(child, 73) == 0 ||
         process_state(child) != PROS_PROCESS_READY ||
         process_lookup(pid) != child ||
