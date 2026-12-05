@@ -836,10 +836,13 @@ int syscall_selftest(struct pros_process *process) {
          * privilege gate; the CPL3 retry path requires a real scheduled guest
          * continuation and is covered by a separate integration gate.
          */
+        process->syscall_policy = saved_policy |
+            (1ULL << (PROSENJIT_SYS_PROCESS_EXIT - 1u));
         regs[0] = PROSENJIT_SYS_PROCESS_EXIT;
         regs[5] = 73u;
         frame[1] = 0u;
         syscall_dispatch(regs, frame);
+        process->syscall_policy = saved_policy;
         if (regs[0] != PROSENJIT_SYSCALL_EPERM ||
             process_state(process) == PROS_PROCESS_ZOMBIE)
             return -7;
