@@ -45,6 +45,37 @@ You may not, directly or indirectly:
 No person may create a paid edition while withholding the corresponding
 free version of the ProsenjitOS-original code covered by this Licence.
 
+4. PAID SERVICES REQUIRE PRIOR WRITTEN PERMISSION
+
+Without the prior written permission of the ProsenjitOS copyright holder,
+you may not offer, advertise, provide, operate, or charge for a paid
+service that uses, incorporates, bundles, deploys, hosts, supports,
+maintains, customizes, develops, integrates, or otherwise materially
+relies on ProsenjitOS Components or Modified Software.
+
+This restriction includes, without limitation, paid installation,
+deployment, configuration, customization, development, integration,
+migration, maintenance, repair, technical support, troubleshooting,
+training, consulting, hosting, managed operation, enterprise support,
+service contracts, subscriptions, and any other paid service whose
+subject or material part is ProsenjitOS or Modified Software.
+
+Prior written permission must be obtained from the ProsenjitOS copyright
+holder before offering or providing such a paid service. Permission may
+be granted in writing and may be subject to conditions. Silence or
+failure to respond does not constitute permission.
+
+Permission to provide a paid service does not grant permission to sell
+the Software or Modified Software, charge for code access or downloads,
+restrict access to the free version, or withhold corresponding source
+code. All free-of-charge requirements in this Licence continue to apply
+even when a paid service is authorized.
+
+This section does not claim control over independent services that do
+not use, provide, modify, deploy, support, or materially rely on
+ProsenjitOS Components or Modified Software. Third-party components and
+services remain subject to their own applicable licences and terms.
+
 3. PERMITTED ACTIVITIES
 
 Subject to this Licence, you are permitted to:
@@ -59,7 +90,7 @@ Subject to this Licence, you are permitted to:
 You do not need to ask for separate permission for these activities,
 provided that you comply with every condition of this Licence.
 
-4. CONDITIONS FOR MODIFICATIONS AND REDISTRIBUTION
+5. CONDITIONS FOR MODIFICATIONS AND REDISTRIBUTION
 
 If you modify, enhance, or redistribute any ProsenjitOS Components:
 
@@ -80,7 +111,7 @@ You may publish your own fork and use your own project name, provided
 that the ProsenjitOS copyright and licence notices remain intact and
 the fork remains free under these terms.
 
-5. NO PROPRIETARY OR CLOSED-SOURCE DERIVATIVES
+6. NO PROPRIETARY OR CLOSED-SOURCE DERIVATIVES
 
 You may not convert ProsenjitOS Components into proprietary or
 closed-source software, distribute them under a more restrictive
@@ -92,7 +123,7 @@ Licence by distributing only binaries, splitting the Software into
 packages, using a hosted service, or imposing another payment or access
 condition.
 
-6. COPYRIGHT AND TRADEMARKS
+7. COPYRIGHT AND TRADEMARKS
 
 This Licence does not transfer ownership of the Software. The
 ProsenjitOS copyright holder retains all copyright in the original
@@ -103,7 +134,7 @@ or trademarks in a way that suggests endorsement or official status.
 A truthful statement that a project is based on or derived from
 ProsenjitOS is permitted.
 
-7. THIRD-PARTY COMPONENTS
+8. THIRD-PARTY COMPONENTS
 
 This Licence applies only to ProsenjitOS-original materials owned by
 the ProsenjitOS copyright holder and expressly distributed under it.
@@ -119,14 +150,14 @@ third-party licence governs that third-party component only. Do not
 relicense third-party material under this Licence unless its licence
 expressly permits it.
 
-8. TERMINATION
+9. TERMINATION
 
 Any rights granted under this Licence terminate automatically if you
 violate its terms. If the violation is corrected, the copyright holder
 may reinstate your rights in writing. Termination does not remove
 rights already granted to recipients who remain in compliance.
 
-9. NO WARRANTY
+10. NO WARRANTY
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
 EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
@@ -136,7 +167,7 @@ BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM,
 OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-10. ENFORCEMENT
+11. ENFORCEMENT
 
 Use, copying, modification, or distribution outside the permissions
 and conditions of this Licence is unauthorized. Such conduct may
@@ -144,7 +175,7 @@ constitute copyright infringement, breach of licence, or another
 violation under applicable law. The legal consequences and available
 remedies depend on the applicable jurisdiction.
 
-11. ACCEPTANCE
+12. ACCEPTANCE
 
 By using, copying, modifying, or distributing the Software, you agree
 to comply with this Licence.
