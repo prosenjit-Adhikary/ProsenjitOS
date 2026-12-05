@@ -1963,6 +1963,19 @@ int object_selftest(void)
         return -51;
     fd_corruption_object.refcount = 2u;
 
+    /* Reference saturation must not publish a duplicate or leak a slot. */
+    fd_corruption_object.refcount = UINT32_MAX;
+    if (pros_linux_fd_dup(&fd_corruption_table, corrupt_fd, 0) !=
+            PROS_LINUX_FD_INVALID ||
+        pros_linux_fd_table_empty(&fd_corruption_target) != 0 ||
+        pros_linux_fd_install(&fd_corruption_target,
+            &fd_corruption_object, PROSENJIT_CAP_READ, 0u, 0) !=
+            PROS_LINUX_FD_INVALID ||
+        pros_linux_fd_table_empty(&fd_corruption_target) != 0 ||
+        fd_corruption_object.refcount != UINT32_MAX)
+        return -55;
+    fd_corruption_object.refcount = 2u;
+
     if (pros_linux_fd_close(&fd_corruption_table, corrupt_fd) != 0 ||
         pros_linux_fd_table_empty(&fd_corruption_table) != 0 ||
         fd_corruption_object.refcount != 1u ||
