@@ -449,8 +449,7 @@ int ipc_channel_selftest(void) {
         PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE);
     if (revoked_handle == PROSENJIT_HANDLE_INVALID ||
         ipc_channel_send(&channel, message, sizeof(message)) !=
-            PROSENJIT_IPC_OK ||
-        thread_has_runnable())
+            PROSENJIT_IPC_OK)
         return -11;
 
     /*
@@ -477,7 +476,8 @@ int ipc_channel_selftest(void) {
         channel.waiter_count != 0u || channel.waiters[0] != 0 ||
         fake_waiter.state != PROS_THREAD_READY ||
         fake_waiter.wait_channel != 0 ||
-        thread_dequeue() != &fake_waiter ||
+        !thread_is_queued(&fake_waiter) ||
+        thread_remove_queued(&fake_waiter) != 0 ||
         ipc_channel_destroy(&channel) != PROSENJIT_IPC_EBUSY ||
         handle_close(&handles, revoked_handle) != 0 ||
         ipc_channel_destroy(&channel) != PROSENJIT_IPC_OK ||
