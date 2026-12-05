@@ -91,9 +91,9 @@ The QEMU tests exercise the lock-protected operations and catch recursive-lock r
 1. Adopt the generic finalizer in each heap-backed object type that owns reclaimable resources; audit callback ordering and raw-pointer quiescence before freeing each type's storage.
 2. Add true multi-CPU contention/stress tests for the object/handle spinlock when AP startup and SMP scheduling are available; audit direct object-field readers and all lock-order paths before enabling concurrent process teardown.
 3. Extend object-wide revocation with any future fine-grained per-right or selective-handle revocation semantics only when a concrete guest ABI requires them; current object-instance-wide revocation is irreversible and covers existing duplicates/transfers.
-4. Implement a separate per-process Windows HANDLE namespace with documented value layout, type/access mapping, inheritance, duplication, waitability, close and invalid-handle behavior.
-5. Implement a separate per-process Linux FD namespace with descriptor flags, close-on-exec, duplication, shared open-file-description semantics where required, and errno behavior.
-6. Define process/thread exit, cancellation, inheritance, cross-process transfer, waitability and object teardown end to end.
+4. Complete Windows HANDLE semantics beyond the current kernel table primitives: waitable object types and wait operations, process-handle authorization, guest-facing DuplicateHandle behavior, deterministic Win32 LastError mapping, and syscall/usercopy integration.
+5. Complete Linux FD semantics beyond the current descriptor table primitives: a concrete VFS-backed open-file-description object, shared file-position/read/write/seek behavior across dup/inheritance, retry-safe final close, POSIX errno mapping, and syscall/usercopy integration.
+6. Integrate process/thread exit, cancellation, inheritance, cross-process transfer, waitability and object teardown end to end, including concurrent/failure-path ownership tests.
 
 ## Non-goals and safety rules
 
