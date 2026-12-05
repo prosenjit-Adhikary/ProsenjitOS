@@ -546,6 +546,19 @@ user_spawn_lifecycle_test_entry:
     jne .spawn_lifecycle_fail
 
     mov dword [rsp], 0x5A595857 ; "WXYZ"
+
+    ; The first valid-buffer write is rejected by the injected provider error.
+    ; The retry must still write at offset zero, proving failure did not move
+    ; the shared open-file-description cursor.
+    mov rax, 13                 ; PROSENJIT_SYS_FD_WRITE
+    mov rdi, r14
+    mov rsi, rsp
+    mov edx, 4
+    int 0x80
+    mov rbx, 0xFFFFFFFFFFFFFFFB ; PROSENJIT_SYSCALL_EIO
+    cmp rax, rbx
+    jne .spawn_lifecycle_fail
+
     mov rax, 13                 ; PROSENJIT_SYS_FD_WRITE
     mov rdi, r14
     mov rsi, rsp
