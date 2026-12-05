@@ -455,6 +455,15 @@ int process_create(struct pros_process *parent,
         int abort_rc = process_spawn_abort(child, 0);
         return abort_rc == 0 ? -1 : -2;
     }
+    /*
+     * The lightweight process_create() path follows the same inheritance
+     * contract as ELF spawn. Do this before registry publication so a partial
+     * namespace copy is always reclaimed by the existing abort transaction.
+     */
+    if (parent && process_inherit_guest_namespaces(parent, child) != 0) {
+        int abort_rc = process_spawn_abort(child, 0);
+        return abort_rc == 0 ? -3 : -2;
+    }
 
     child->parent_pid = parent ? parent->pid : 0;
     child->parent = parent;
