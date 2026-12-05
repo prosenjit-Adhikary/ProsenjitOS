@@ -2239,3 +2239,13 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Generic callback infrastructure does not automatically free memory and has not yet been adopted by every object type. Each type must quiesce raw-pointer callers and register its own safe reclamation callback.
 - Validation: source is committed; exact-head Build/Boot is pending. The preceding source build run was cancelled by a newer commit while dependency installation was still in progress, so it is not evidence of success. Security Architecture checks for the new documentation/source head are queued.
 - PR #761 remains Draft/Open/Unmerged.
+
+
+## 2026-12-05 — Generic object finalizer exact-head validation
+
+- Exact source head: `cc795099f06212b4076400eed41747194472600e`.
+- Build and boot-test #13222 (run `47470259637`) completed successfully: dependency verification, architecture/documentation contracts, CI/QEMU timeout tests, desktop/DML tests, Security Control Center, timer IRQ checks, warnings-as-errors kernel/boot artifact build, ProsenjitFS block-init diagnostic, exFAT formatter, ISO QEMU boot and native BIOS QEMU boot all passed.
+- Both ISO and native BIOS serial logs contain `native object/handle lifecycle`, `IPC channel owner-lifecycle`, `revoked IPC channel teardown`, `process lifecycle` and `process capability revocation` success markers. These markers include the new object finalizer regression because it runs inside `object_selftest()` before the native object/handle lifecycle success line. Both QEMU sessions then ended with the configured timeout exit 124 after all required milestones; both workflow boot steps concluded success.
+- Security Architecture #12710 (run `47470259635`) completed successfully on the same exact source head.
+- Scope boundary: generic finalizer infrastructure is tested, but individual heap-backed object types still need safe callback adoption where appropriate. Multi-CPU contention, process-registry/thread-teardown SMP safety, Windows HANDLE and Linux FD namespaces remain outstanding.
+- PR #761 remains Draft/Open/Unmerged; no merge performed.
