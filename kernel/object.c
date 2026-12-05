@@ -33,6 +33,11 @@ struct object_finalize_event {
     void *context;
 };
 
+/*
+ * Finalizers may release backing storage or acquire unrelated subsystem
+ * locks. Never invoke them while object_handle_lock is held: each caller
+ * detaches the callback under the lock and dispatches it only after unlock.
+ */
 static void object_finalize_dispatch(
     const struct object_finalize_event *event) {
     if (event && event->callback)
