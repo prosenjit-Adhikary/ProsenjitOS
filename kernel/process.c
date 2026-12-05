@@ -262,7 +262,10 @@ int process_unregister(struct pros_process *process) {
         process->address_space.root != 0 ||
         process->address_space.owned_pages != 0 ||
         !process_handle_table_empty(process) ||
-        process->windows_handles != 0 || process->linux_fds != 0 ||
+        (process->windows_handles &&
+         pros_win_handle_table_empty(process->windows_handles) != 0) ||
+        (process->linux_fds &&
+         pros_linux_fd_table_empty(process->linux_fds) != 0) ||
         process->root_mount != 0 ||
         process_has_children(process) ||
         thread_process_has_live(process) || thread_process_is_current(process)) {
@@ -295,6 +298,17 @@ int process_unregister(struct pros_process *process) {
      * so no historical score/action can leak into a later lifetime.
      */
     (void)pros_security_monitor_clear(process->pid);
+
+    /* Empty guest namespaces may be reclaimed here even when a caller
+     * performed the address-space teardown directly before unregister. */
+    if (process->windows_handles) {
+        kfree(process->windows_handles);
+        process->windows_handles = 0;
+    }
+    if (process->linux_fds) {
+        kfree(process->linux_fds);
+        process->linux_fds = 0;
+    }
 
     /* Owner release refuses to invalidate process storage with live handles. */
     int rc = object_release_owner(&process->object);
