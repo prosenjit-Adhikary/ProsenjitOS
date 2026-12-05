@@ -389,7 +389,14 @@ static int process_release_resources(struct pros_process *process) {
             return -2;
         process->root_mount = 0;
     }
-    /* Tables remain allocated across a retryable mount-release failure. */
+    /*
+     * Keep empty namespace tables allocated until address-space destruction
+     * succeeds. If page-table teardown fails, a later wait must still have a
+     * valid zombie/table owner from which to resume cleanup.
+     */
+    int rc = address_space_destroy(&process->address_space);
+    if (rc != 0)
+        return rc;
     if (process->windows_handles) {
         kfree(process->windows_handles);
         process->windows_handles = 0;
@@ -398,7 +405,7 @@ static int process_release_resources(struct pros_process *process) {
         kfree(process->linux_fds);
         process->linux_fds = 0;
     }
-    return address_space_destroy(&process->address_space);
+    return 0;
 }
 
 int process_init(struct pros_process *process,
