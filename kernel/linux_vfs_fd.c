@@ -463,6 +463,45 @@ static int description_test_open_file(
     return PROS_VFS_OK;
 }
 
+
+/*
+ * Cross-layer process teardown fixture. The vnode is static because its
+ * lifetime must cover process_exit()'s failed close and process_wait() retry.
+ */
+static struct pros_vfs_vnode process_teardown_test_vnode;
+
+int pros_linux_vfs_process_teardown_test_install(
+    struct pros_linux_fd_table *table, struct pros_vfs_mount *mount)
+{
+    struct pros_vfs_file file = {0};
+    struct pros_linux_vfs_description *description = 0;
+    int32_t fd;
+    if (!table || !mount || !mount->active)
+        return PROS_LINUX_FD_INVALID;
+    description_test_close_calls = 0u;
+    description_test_callback_if_seen = 0u;
+    description_test_fail_close = 1u;
+    if (description_test_open_file(mount, &process_teardown_test_vnode,
+                                   &file) != PROS_VFS_OK)
+        return PROS_LINUX_FD_INVALID;
+    if (pros_linux_vfs_description_create(&file, &description) !=
+        PROS_VFS_OK)
+        return PROS_LINUX_FD_INVALID;
+    fd = pros_linux_fd_install(table, &description->object,
+        PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE, 0u, 0);
+    if (fd == PROS_LINUX_FD_INVALID) {
+        (void)object_release_owner(&description->object);
+        return PROS_LINUX_FD_INVALID;
+    }
+    return fd;
+}
+
+uint32_t pros_linux_vfs_process_teardown_test_close_calls(void)
+{
+    return description_test_close_calls;
+}
+
+
 int pros_linux_vfs_description_selftest(void)
 {
     struct pros_vfs_mount mount = {0};
