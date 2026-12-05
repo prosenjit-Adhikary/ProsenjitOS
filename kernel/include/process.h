@@ -60,6 +60,8 @@ struct pros_process {
     uint64_t user_entry;
     uint64_t user_stack_top;
     struct pros_handle_table handles;
+    struct pros_win_handle_table windows_handles;
+    struct pros_linux_fd_table linux_fds;
     struct pros_process *parent;
     struct pros_process *next;
 };
