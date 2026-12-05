@@ -1542,8 +1542,14 @@ int pros_linux_fd_table_inherit(struct pros_linux_fd_table *source,
     for (uint32_t i = 0; i < PROS_LINUX_FD_MAX; ++i) {
         struct pros_linux_fd_entry *src = &source->entries[i];
         struct pros_linux_fd_entry *dst = &target->entries[i];
+        /*
+         * Inheritance snapshots only stable OPEN/EMPTY slots. RESERVED is
+         * owned by an in-flight open/install and must not be interpreted as
+         * an inheritable descriptor (it has no object reference yet).
+         */
         if (!linux_fd_entry_valid(src) ||
-            src->state == PROS_LINUX_FD_ENTRY_CLOSING ||
+            (src->state != PROS_LINUX_FD_ENTRY_EMPTY &&
+             src->state != PROS_LINUX_FD_ENTRY_OPEN) ||
             !linux_fd_entry_valid(dst) ||
             dst->state != PROS_LINUX_FD_ENTRY_EMPTY) {
             guest_namespace_lock_release(flags);
@@ -1766,6 +1772,12 @@ int object_selftest(void)
     object_init(&guest_object, PROS_OBJECT_FILE);
     pros_linux_fd_table_init(&fd_source);
     pros_linux_fd_table_init(&fd_target);
+    /* An in-flight RESERVED slot must abort inheritance without mutation. */
+    fd_source.entries[0].state = PROS_LINUX_FD_ENTRY_RESERVED;
+    if (pros_linux_fd_table_inherit(&fd_source, &fd_target) == 0 ||
+        pros_linux_fd_table_empty(&fd_target) != 0)
+        return -34;
+    pros_linux_fd_table_init(&fd_source);
     int32_t fd0 = pros_linux_fd_install(
         &fd_source, &guest_object,
         PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE,
