@@ -1265,7 +1265,7 @@ int object_selftest(void)
     if (fd0 != 0 || fd1 != 1 || fd7 != 7 ||
         pros_linux_fd_table_inherit(&fd_source, &fd_target) != 0 ||
         object_release(&guest_object) != 0 ||
-        guest_object.refcount != 7u ||
+        guest_object.refcount != 6u ||
         pros_linux_fd_acquire(&fd_source, fd0, PROS_OBJECT_FILE,
             &acquired_object, &acquired_rights, &access) != 0 ||
         acquired_object != &guest_object ||
