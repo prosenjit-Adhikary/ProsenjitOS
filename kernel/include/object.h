@@ -87,6 +87,7 @@ struct pros_win_handle_table {
 #define PROS_LINUX_FD_ENTRY_EMPTY 0u
 #define PROS_LINUX_FD_ENTRY_OPEN 1u
 #define PROS_LINUX_FD_ENTRY_CLOSING 2u
+#define PROS_LINUX_FD_ENTRY_RESERVED 3u
 
 struct pros_linux_fd_entry {
     struct pros_object *open_description;
