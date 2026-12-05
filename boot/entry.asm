@@ -450,12 +450,12 @@ align 16
 global user_spawn_lifecycle_test_entry
 user_spawn_lifecycle_test_entry:
     test rdi, rdi
-    jnz .spawn_lifecycle_fail
+    jnz .spawn_lifecycle_fail_no_stack
     cmp qword [rsp], 2
-    jne .spawn_lifecycle_fail
+    jne .spawn_lifecycle_fail_no_stack
     mov rax, [rsp + 8]
     test rax, rax
-    jz .spawn_lifecycle_fail
+    jz .spawn_lifecycle_fail_no_stack
     mov rax, [rsp + 16]
     test rax, rax
     jz .spawn_lifecycle_fail
@@ -529,6 +529,12 @@ user_spawn_lifecycle_test_entry:
     mov rdi, 37
     int 0x80
 .spawn_lifecycle_halt:
+    jmp .spawn_lifecycle_halt
+
+.spawn_lifecycle_fail_no_stack:
+    mov rax, 8
+    mov rdi, 99
+    int 0x80
     jmp .spawn_lifecycle_halt
 
 .spawn_lifecycle_fail:
