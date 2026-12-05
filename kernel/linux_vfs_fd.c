@@ -588,6 +588,34 @@ int pros_linux_vfs_description_selftest(void)
     if (source_fd != 0 || target_fd != 1)
         return -13;
 
+    /*
+     * A failed path open must release its reserved slot. This mount has no
+     * root vnode, so the provider lookup fails deterministically before any
+     * descriptor is published.
+     */
+    if (pros_linux_fd_open(&parent_table, &mount, "/open-rollback",
+                           PROS_VFS_O_READ, 0u, 0) != PROS_LINUX_FD_INVALID ||
+        pros_linux_fd_table_empty(&parent_table) != 0)
+        return -17;
+
+    /* Fill every descriptor slot, then prove dup/install fail without leaks. */
+    for (uint32_t i = 0u; i < PROS_LINUX_FD_MAX; ++i) {
+        int32_t fd = pros_linux_fd_install(
+            &parent_table, &source_description->object, rw_rights, 0u, 0);
+        if (fd != (int32_t)i)
+            return -18;
+    }
+    if (pros_linux_fd_install(&parent_table, &source_description->object,
+                              rw_rights, 0u, 0) != PROS_LINUX_FD_INVALID ||
+        pros_linux_fd_dup(&parent_table, 0, 0) != PROS_LINUX_FD_INVALID ||
+        source_description->descriptor_refs != PROS_LINUX_FD_MAX + 1u ||
+        pros_linux_fd_table_can_close_all(&parent_table) != 0)
+        return -19;
+    if (pros_linux_fd_table_close_all(&parent_table) != 0 ||
+        pros_linux_fd_table_empty(&parent_table) != 0 ||
+        source_description->descriptor_refs != 1u)
+        return -20;
+
     description_test_fail_close = 1u;
     if (pros_linux_fd_dup2(&dup2_table, source_fd, target_fd) !=
             PROS_LINUX_FD_INVALID ||
