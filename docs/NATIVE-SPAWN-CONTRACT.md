@@ -17,7 +17,7 @@ Architecture boundary: native ELF applications use the Native Subsystem; Windows
 - The ELF loader accepts bounded ELF64 x86-64 `ET_EXEC` images with validated `PT_LOAD` segments and rejects `PT_DYNAMIC`, `PT_INTERP`, and `PT_TLS`. Dynamic linking, interpreters, TLS, relocations and a general dynamic linker are not supported or claimed.
 - CPL3 timer preemption remains disabled. The tested child launch is selected by the scheduler while the bootstrap kernel is in CPL0; IRQ0 preemption is not used to preempt a CPL3 user thread. The lifecycle synchronization model is UP-only, not SMP-safe.
 
-These are source-backed implementation facts for the Phase 1 branch, not a claim that every Phase 1 exit gate is complete.
+These are source-backed implementation facts for the Phase 1 branch. The hosted software/QEMU exit gate is verified on the exact head and run IDs recorded below; physical-hardware validation remains outstanding and is not claimed.
 
 ## Phase 1 software exit-gate evidence
 
@@ -29,7 +29,7 @@ The Phase 1 implementation requirements in `docs/COMPATIBILITY-FIRST-IMPLEMENTAT
 - deterministic PMM and heap allocation failures, admission digest/deny, partial PT_LOAD mapping, user/kernel stack allocation, thread/frame, actual run-queue admission, actual process-register publication failure, and teardown preflight rejection tests;
 - documented ELF64 ET_EXEC limits, including rejected PT_DYNAMIC, PT_INTERP and PT_TLS.
 
-Exact tested head: `547a6f465da7b91c44e0d950d35584f50e523335`. Build/Boot run `47301457336` and Security Architecture run `47301457297` both passed. The build included warnings-as-errors, focused regressions, ISO QEMU and native BIOS QEMU. Both QEMU paths emitted the native CPL3 child exit/wait/reap success marker and all required new admission/rollback markers.
+Exact tested head: `869170c4d6619ca5b67db434fd69bd2bbb95fafa`. Build/Boot run `47302797085` and Security Architecture run `47302797112` both passed on this exact commit. The Build/Boot job completed warnings-as-errors, focused regressions, ISO QEMU boot, and native BIOS QEMU boot; the Security Architecture job completed its architecture-contract validation. Both QEMU paths emitted the native CPL3 child exit/wait/reap success marker and the required admission/rollback markers.
 
 This establishes the **hosted software/QEMU Phase 1 exit gate** on that exact head. It does not establish physical-hardware behavior. Any hardware-specific claim still requires a real-device test and recorded results.
 
