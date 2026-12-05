@@ -1,6 +1,6 @@
 # Linux VFS Open-File-Description Design
 
-Status: design contract for Phase 2; implementation and runtime validation are pending.
+Status: Phase 2 runtime integration is in progress. Guest FD read/write, syscall fault handling, provider-write retry, descriptor-table exhaustion, and rollback tests are implemented; Phase 2 is not complete.
 
 ## Scope
 
@@ -345,3 +345,37 @@ For PR head `fd077263ac2a07b27f9abe7e94751d1f1546ac8f`:
 - Physical hardware validation: pending
 
 The PR remains Draft and Unmerged. The result above is CI evidence for this exact commit, not a claim of physical-device validation, SMP readiness, or Phase 2 completion.
+
+
+## Latest exact-head progress: guest FD I/O and failure-path coverage
+
+PR #766 now carries the guest-facing Linux FD/VFS path through a CPL3 fixture. The writable test file is a separate bounded in-memory VFS vnode; the executable fixture remains read-only. The guest test performs:
+
+- FD_OPEN on the read-only executable, FD_DUP, FD_SEEK, and reads through both descriptors to verify the duplicated descriptor shares the same cursor.
+- FD_OPEN on the writable fixture with READ|WRITE, writes the four-byte marker `WXYZ`, seeks to offset zero, and reads it back.
+- An invalid FD_WRITE source range and invalid FD_READ destination range; both must return EFAULT. The valid read after the rejected read confirms the shared cursor was not consumed.
+- A deterministic one-shot provider write failure returning EIO. A retry must succeed at offset zero, proving the failed provider operation did not advance the file cursor.
+- The child exits with status 37 only after every guest assertion succeeds. The exact-head QEMU log records CPL3 entry and exit status 37.
+
+The typed-description lifecycle self-test in `kernel/linux_vfs_fd.c` additionally covers:
+
+- A failed path open returning its reserved FD slot to EMPTY.
+- Descriptor-reference overflow during install returning the reserved slot without leaking a reference.
+- Filling all 256 FD slots; further install and dup fail closed.
+- Closing the full table restores the source description's descriptor reference count to its original value.
+- Existing dup/inheritance shared-description, descriptor-local CLOEXEC, operation-pin, close-failure/retry, and transactional dup2 checks continue to pass.
+
+Exact-head validation for commit `f07a21ea216f5edb4bd2713408e5a97da744d6ea`:
+
+- Security architecture checks: PASS
+- Warnings-as-errors kernel build: PASS
+- Timer IRQ assembly invariants: PASS
+- exFAT formatter verification: PASS
+- ISO QEMU boot-test: PASS
+- Native BIOS QEMU boot-test: PASS
+- Linux VFS open-file-description lifecycle self-test: PASS in boot log
+- CPL3 path-spawn fixture: PASS; child exit status 37
+- ProsenjitFS diagnostic workflow step: SKIPPED by changed-path policy (not a failure and not a PASS)
+- Physical hardware validation: pending
+
+The PR remains Draft/Open/Unmerged. SMP readiness is not claimed: AP startup, per-CPU state, scheduler/process/address-space synchronization, remote TLB shootdowns, and multi-CPU stress testing remain separate architectural gates. Physical hardware validation also remains pending. Phase 2 is not declared complete.
