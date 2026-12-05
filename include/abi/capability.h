@@ -25,6 +25,7 @@ enum pros_object_type {
     PROSENJIT_OBJECT_DEVICE = 5,
     PROSENJIT_OBJECT_SOCKET = 6,
     PROSENJIT_OBJECT_IPC = 7,
+    PROSENJIT_OBJECT_EVENT = 8,
 };
 
 #endif
