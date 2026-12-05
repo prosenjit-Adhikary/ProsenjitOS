@@ -58,6 +58,9 @@ static int object_release_unlocked(
         event->context = 0;
     }
     if (!object || object->type == PROS_OBJECT_NONE ||
+        object->reserved != 0u ||
+        (object->subtype != PROS_OBJECT_SUBTYPE_GENERIC &&
+         object->subtype != PROS_OBJECT_SUBTYPE_LINUX_VFS_DESCRIPTION) ||
         (object->flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
         object->refcount == 0u)
         return -1;
@@ -121,6 +124,9 @@ void object_init(struct pros_object *object, uint16_t type) {
 int object_retain(struct pros_object *object) {
     uint64_t irq_flags = object_irq_save();
     if (!object || object->type == PROS_OBJECT_NONE ||
+        object->reserved != 0u ||
+        (object->subtype != PROS_OBJECT_SUBTYPE_GENERIC &&
+         object->subtype != PROS_OBJECT_SUBTYPE_LINUX_VFS_DESCRIPTION) ||
         object->flags != 0u || object->refcount == 0u ||
         object->refcount == UINT32_MAX) {
         object_irq_restore(irq_flags);
@@ -141,8 +147,10 @@ int object_set_finalizer(struct pros_object *object,
     if (!object || !finalizer)
         return -1;
     uint64_t irq_flags = object_irq_save();
-    if (object->type == PROS_OBJECT_NONE || object->flags != 0u ||
-        object->refcount != 1u || object->finalizer != 0 ||
+    if (object->type == PROS_OBJECT_NONE || object->reserved != 0u ||
+        (object->subtype != PROS_OBJECT_SUBTYPE_GENERIC &&
+         object->subtype != PROS_OBJECT_SUBTYPE_LINUX_VFS_DESCRIPTION) ||
+        object->flags != 0u || object->refcount != 1u || object->finalizer != 0 ||
         object->finalizer_context != 0) {
         object_irq_restore(irq_flags);
         return -1;
@@ -170,6 +178,9 @@ int object_release_owner(struct pros_object *object) {
     struct object_finalize_event event = {0, 0, 0};
     uint64_t irq_flags = object_irq_save();
     if (!object || object->type == PROS_OBJECT_NONE ||
+        object->reserved != 0u ||
+        (object->subtype != PROS_OBJECT_SUBTYPE_GENERIC &&
+         object->subtype != PROS_OBJECT_SUBTYPE_LINUX_VFS_DESCRIPTION) ||
         (object->flags & ~PROS_OBJECT_FLAGS_ALL) != 0u || object->refcount != 1u) {
         object_irq_restore(irq_flags);
         return -1;
@@ -214,7 +225,8 @@ static uint64_t handle_alloc_unlocked(struct pros_handle_table *table,
                                       struct pros_object *object,
                                       uint64_t rights) {
     if (!table || !object || object->type == PROS_OBJECT_NONE ||
-        object->flags != 0u || object->refcount == 0u ||
+        object->subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
+        object->reserved != 0u || object->flags != 0u || object->refcount == 0u ||
         object->refcount == UINT32_MAX || rights == 0u ||
         (rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u)
         return PROSENJIT_HANDLE_INVALID;
@@ -237,7 +249,8 @@ uint64_t handle_alloc(struct pros_handle_table *table,
                       uint64_t rights) {
     uint64_t irq_flags = object_irq_save();
     if (!table || !object || object->type == PROS_OBJECT_NONE ||
-        object->flags != 0u || object->refcount == 0u ||
+        object->subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
+        object->reserved != 0u || object->flags != 0u || object->refcount == 0u ||
         rights == 0u || (rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u) {
         object_irq_restore(irq_flags);
         return PROSENJIT_HANDLE_INVALID;
@@ -588,6 +601,8 @@ static uint32_t guest_access_native_requirements(uint32_t access) {
 static int guest_access_object_valid(const struct pros_object *object,
                                      uint32_t access) {
     if (!object || object->type == PROS_OBJECT_NONE ||
+        object->subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
+        object->reserved != 0u ||
         (object->flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
         (object->flags & PROS_OBJECT_FLAG_REVOKED) != 0u)
         return 0;
