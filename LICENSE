@@ -1,21 +1,152 @@
-MIT License
+ProsenjitOS FREE SOFTWARE LICENCE
+Version 1.0
 
 Copyright (c) 2026 Prosenjit Adhikary
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+IMPORTANT: THIS LICENCE REQUIRES PROSENJITOS AND ALL DERIVATIVE
+VERSIONS OF PROSENJITOS-ORIGINAL CODE TO REMAIN AVAILABLE FREE OF
+CHARGE. SELLING THE CODE OR CHARGING FOR ACCESS TO IT IS NOT PERMITTED.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+1. DEFINITIONS
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+"Software" means the ProsenjitOS source code, object code, binaries,
+documentation, and other materials in this repository that are owned
+by the ProsenjitOS copyright holder and distributed under this Licence.
+
+"Modified Software" means the Software or any part of it that has been
+changed, adapted, translated, enhanced, or otherwise derived from it.
+
+"ProsenjitOS Components" means only those parts of the Software that
+are identified as being distributed under this Licence. Third-party
+components remain subject to their own licences, as described in
+Section 7.
+
+2. FREE-OF-CHARGE REQUIREMENT
+
+The Software and every copy or version of Modified Software must remain
+available to every recipient free of charge.
+
+You may not, directly or indirectly:
+
+(a) sell, rent, lease, or otherwise commercially license the Software
+    or Modified Software for a fee;
+(b) charge a purchase price, access fee, download fee, subscription,
+    membership fee, activation fee, or licence fee for obtaining,
+    accessing, using, copying, or distributing the Software or
+    Modified Software;
+(c) put the Software or Modified Software behind a paid access
+    restriction or make payment a condition of receiving it;
+(d) distribute the Software or Modified Software as a paid software
+    product, paid package, or paid download; or
+(e) impose any payment or other restriction that prevents recipients
+    from obtaining and exercising the rights granted by this Licence
+    free of charge.
+
+No person may create a paid edition while withholding the corresponding
+free version of the ProsenjitOS-original code covered by this Licence.
+
+3. PERMITTED ACTIVITIES
+
+Subject to this Licence, you are permitted to:
+
+(a) use and run the Software for any purpose;
+(b) study the source code;
+(c) copy and share the Software free of charge;
+(d) modify, edit, adapt, translate, port, enhance, and improve it;
+(e) create and share forks and derivative versions free of charge; and
+(f) distribute source code and compiled binaries free of charge.
+
+You do not need to ask for separate permission for these activities,
+provided that you comply with every condition of this Licence.
+
+4. CONDITIONS FOR MODIFICATIONS AND REDISTRIBUTION
+
+If you modify, enhance, or redistribute any ProsenjitOS Components:
+
+(a) the complete corresponding source code for those components and
+    modifications must remain available free of charge;
+(b) you must distribute those components and modifications under this
+    same ProsenjitOS Free Software Licence, Version 1.0, or a later
+    version officially published by the ProsenjitOS copyright holder;
+(c) you must not add terms that restrict a recipient's rights under
+    this Licence;
+(d) you must preserve existing copyright, attribution, and licence
+    notices;
+(e) you must clearly identify your modifications and their date; and
+(f) you must not claim that your modified version is the official
+    ProsenjitOS release unless authorized by the copyright holder.
+
+You may publish your own fork and use your own project name, provided
+that the ProsenjitOS copyright and licence notices remain intact and
+the fork remains free under these terms.
+
+5. NO PROPRIETARY OR CLOSED-SOURCE DERIVATIVES
+
+You may not convert ProsenjitOS Components into proprietary or
+closed-source software, distribute them under a more restrictive
+licence, or prevent recipients from accessing, modifying, and sharing
+their corresponding source code free of charge.
+
+You may not remove, disable, or circumvent the requirements in this
+Licence by distributing only binaries, splitting the Software into
+packages, using a hosted service, or imposing another payment or access
+condition.
+
+6. COPYRIGHT AND TRADEMARKS
+
+This Licence does not transfer ownership of the Software. The
+ProsenjitOS copyright holder retains all copyright in the original
+ProsenjitOS Components.
+
+This Licence does not grant permission to use ProsenjitOS names, logos,
+or trademarks in a way that suggests endorsement or official status.
+A truthful statement that a project is based on or derived from
+ProsenjitOS is permitted.
+
+7. THIRD-PARTY COMPONENTS
+
+This Licence applies only to ProsenjitOS-original materials owned by
+the ProsenjitOS copyright holder and expressly distributed under it.
+
+Third-party code, libraries, tools, firmware, assets, and other
+components remain governed by their own applicable licences. Nothing
+in this Licence removes or overrides third-party copyright notices,
+licence terms, attribution requirements, source-offer obligations,
+or other conditions.
+
+Where a third-party licence conflicts with this Licence, the applicable
+third-party licence governs that third-party component only. Do not
+relicense third-party material under this Licence unless its licence
+expressly permits it.
+
+8. TERMINATION
+
+Any rights granted under this Licence terminate automatically if you
+violate its terms. If the violation is corrected, the copyright holder
+may reinstate your rights in writing. Termination does not remove
+rights already granted to recipients who remain in compliance.
+
+9. NO WARRANTY
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM,
+OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+10. ENFORCEMENT
+
+Use, copying, modification, or distribution outside the permissions
+and conditions of this Licence is unauthorized. Such conduct may
+constitute copyright infringement, breach of licence, or another
+violation under applicable law. The legal consequences and available
+remedies depend on the applicable jurisdiction.
+
+11. ACCEPTANCE
+
+By using, copying, modifying, or distributing the Software, you agree
+to comply with this Licence.
+
+END OF LICENCE
