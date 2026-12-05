@@ -9,6 +9,7 @@
 #include "security_exec.h"
 #include "elf_loader.h"
 #include "vfs.h"
+#include "linux_vfs_fd.h"
 
 static uint64_t process_irq_depth;
 
@@ -2033,18 +2034,23 @@ static int process_selftest_run(void)
     if (pros_win_handle_install(child.windows_handles, &exit_guest_object,
             PROS_WIN_ACCESS_READ, PROSENJIT_CAP_READ, 1u) ==
             PROS_WIN_HANDLE_INVALID ||
-        pros_linux_fd_install(child.linux_fds, &exit_guest_object,
-            PROSENJIT_CAP_READ, PROS_LINUX_FD_CLOEXEC, 0) != 0)
+        pros_linux_vfs_process_teardown_test_install(
+            child.linux_fds, &test_mount) != 0)
         return -8;
 
-    /* Security quarantine metadata and guest namespaces clear at exit. */
+    /*
+     * Windows namespace cleanup succeeds first. The child's final VFS FD
+     * provider close then fails once: exit must preserve a retryable zombie
+     * and its Linux FD table rather than freeing either resource.
+     */
     child.quarantined = 1u;
     child.quarantine_previous_state = (uint8_t)PROS_PROCESS_READY + 1u;
-    if (process_exit(&child, 42) != 0 ||
+    if (process_exit(&child, 42) == 0 ||
         process_state(&child) != PROS_PROCESS_ZOMBIE ||
         child.quarantined || child.quarantine_previous_state != 0u ||
         pros_win_handle_table_empty(child.windows_handles) != 0 ||
-        pros_linux_fd_table_empty(child.linux_fds) != 0 ||
+        pros_linux_fd_table_empty(child.linux_fds) == 0 ||
+        pros_linux_vfs_process_teardown_test_close_calls() != 1u ||
         exit_guest_object.refcount != 1u ||
         object_release_owner(&exit_guest_object) != 0)
         return -8;
@@ -2055,7 +2061,9 @@ static int process_selftest_run(void)
     child.teardown_busy = 0u;
     if (process_wait(&parent, child.pid, &exit_code) != 0 ||
         exit_code != 42 || process_lookup(child.pid) != 0 ||
-        child.root_mount != 0 || test_mount.lifetime_refs != 1u)
+        child.root_mount != 0 || test_mount.lifetime_refs != 1u ||
+        child.windows_handles != 0 || child.linux_fds != 0 ||
+        pros_linux_vfs_process_teardown_test_close_calls() != 2u)
         return -9;
 
     parent.quarantined = 1u;
