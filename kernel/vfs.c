@@ -2978,6 +2978,10 @@ static int vfs_spawn_test_rw_read(struct pros_vfs_file *file,
                                  uint32_t offset, uint32_t length,
                                  void *buffer)
 {
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0" : "=r"(flags) :: "memory");
+    if ((flags & (1ULL << 9)) == 0u)
+        return PROS_VFS_EIO;
     if (vfs_spawn_test_rw_read_failures != 0u) {
         --vfs_spawn_test_rw_read_failures;
         return PROS_VFS_EIO;
@@ -2992,6 +2996,10 @@ static int vfs_spawn_test_write(struct pros_vfs_file *file, uint32_t offset,
 {
     struct vfs_selftest_node *node;
     uint8_t *data;
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0" : "=r"(flags) :: "memory");
+    if ((flags & (1ULL << 9)) == 0u)
+        return PROS_VFS_EIO;
     if (!file || !file->private_data || (length != 0u && !buffer))
         return PROS_VFS_EINVAL;
     node = (struct vfs_selftest_node *)file->private_data;
