@@ -157,3 +157,19 @@ The prerequisite is not limited to the general heap:
 This establishes a broader prerequisite: do not claim SMP-safe dynamically allocated VFS descriptions until the allocator/PMM/paging mutation paths have a reviewed synchronization and lock-order contract. The existing source is currently UP-oriented in these paths. The Phase 2 FD work must not silently imply that SMP stress tests can validate an architecture whose shared memory allocators and page-table mutations are not yet SMP-safe.
 
 For the first description lifecycle implementation, keep the API and tests separable from allocation policy. Storage selection (heap after allocator hardening versus bounded static pool) is an explicit design gate, not an implementation detail.
+
+
+## Fifth source-audit finding: SMP is not an enabled execution mode
+
+The exact PR-head source audit checked the paging, PMM, heap, and CPU-startup paths:
+
+- The inspected tree contains no AP startup path or secondary-CPU initialization entry point; searches for lapic_start_ap, smp_init, and equivalent startup symbols found no implementation. The current boot path therefore provides no evidence that more than the boot CPU executes kernel code.
+- kernel/usb_dma.c contains a private atomic spinlock for its DMA allocation registry. It is local to that subsystem and does not protect heap, PMM, or page-table metadata; it is not a reusable kernel-wide lock contract.
+- kernel/heap.c has no lock around the allocator list/frontier/accounting.
+- kernel/memory.c has no lock around PMM bitmaps, free-page accounting, allocation hint, or user-page bitmap.
+- kernel/paging.c has no lock around page-table creation/publication, mapping, unmapping, or the MMIO virtual allocation cursor.
+- Existing local cli/IRQ-exclusion regions elsewhere in the kernel cannot provide inter-CPU mutual exclusion. Conversely, a spinlock that leaves local interrupts enabled can deadlock on a same-CPU interrupt re-entering the protected allocator.
+
+This changes the implementation boundary: Phase 2 must not add a misleading claim of SMP safety or attempt SMP stress tests as if AP execution were already supported. First define the actual supported concurrency contract for the current UP kernel (including interrupt-context allocation policy and IRQ-save lock semantics), then introduce a reusable lock primitive and a reviewed global lock order for heap -> PMM/page-table growth interactions. Keep callbacks and potentially blocking provider operations outside these locks. SMP support remains a separate architectural milestone requiring AP startup, per-CPU state, TLB shootdown/IPI rules, scheduler/process synchronization, and multi-CPU tests.
+
+This audit does not establish that allocator code is safe under arbitrary interrupt re-entry; it establishes that no SMP startup path was found and that existing allocator metadata has no synchronization. No runtime code was changed by this audit.
