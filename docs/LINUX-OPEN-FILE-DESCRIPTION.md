@@ -79,3 +79,17 @@ The final close transaction is:
 For a non-final descriptor close, detach only that FD entry and decrement the descriptor-reference count; do not call VFS close. dup2 must reserve/close a final target description before publishing the replacement, or fail without changing the target. CLOEXEC and process-exit must iterate through this same close transaction rather than bulk-clearing entries first.
 
 This is a correctness prerequisite, not a claim that the mechanism has been implemented. The current generic Linux FD API remains suitable for native shared-object tests but is not yet a safe backing layer for fallible VFS final-close semantics.
+
+## Second source-audit findings: teardown lock context
+
+The implementation audit also confirms that the existing generic FD table is not a suitable place to call a fallible VFS close callback directly:
+
+- The FD implementation lives in `kernel/object.c`. Install, acquire, dup, dup2, close, CLOEXEC, close-all, and inheritance all manipulate generic `pros_object` references.
+- `pros_linux_fd_close()` detaches the descriptor before calling `object_release()`; bulk CLOEXEC and close-all detach all selected entries before releasing references. This is acceptable for the existing generic-object contract, but cannot preserve a final VFS descriptor when provider close fails.
+- `process_exit()` in `kernel/process.c` holds the process IRQ-exclusion region from preflight through `pros_linux_fd_table_close_all()`. A VFS/provider close must not be introduced into that path unchanged: it would execute under process IRQ exclusion, contrary to the VFS callback/locking contract.
+- `process_inherit_guest_namespaces()` likewise wraps FD inheritance in process IRQ exclusion. The typed-description retain path must have a documented lock order and must not introduce callbacks there.
+- `pros_vfs_file.operation_busy` is a fail-fast serialization gate, not a storage-lifetime pin. The VFS header explicitly disclaims close-vs-free SMP safety. A description-level operation pin must protect the containing allocation before entering any VFS API; the VFS gate alone is insufficient.
+
+Therefore the integration needs a process-teardown redesign as well as a typed description. In particular, process exit must first stop guest execution and reserve a stable teardown state, then release process IRQ exclusion before invoking retryable descriptor close operations. The process/table storage must remain owned across a failed close so a later exit/reap retry can resume safely. Do not merely move the close call outside the critical section without adding a state/serialization protocol: concurrent process lifecycle operations must not race the unlocked teardown.
+
+No runtime code was changed by this audit. The current PR remains a design checkpoint until the typed lifecycle and process teardown protocol are implemented and tested.
