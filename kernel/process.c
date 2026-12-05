@@ -1628,7 +1628,7 @@ static int process_selftest_run(void)
         revoke_move == PROSENJIT_HANDLE_INVALID ||
         process_revoke_handle(&parent, revoke_read_duplicate) == 0 ||
         process_check_handle(&parent, revoke_read_duplicate,
-                             PROSENJIT_CAP_READ, PROS_OBJECT_FILE) != 0)
+                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) != 0)
         return -40;
     /* A forged ADMIN table entry still cannot bypass a limited process policy. */
     revoke_child_admin_probe = handle_alloc(
@@ -1637,17 +1637,17 @@ static int process_selftest_run(void)
     if (revoke_child_admin_probe == PROSENJIT_HANDLE_INVALID ||
         process_revoke_handle(&child, revoke_child_admin_probe) == 0 ||
         process_check_handle(&parent, revoke_read_duplicate,
-                             PROSENJIT_CAP_READ, PROS_OBJECT_FILE) != 0 ||
+                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) != 0 ||
         process_close_handle(&child, revoke_child_admin_probe) != 0 ||
         process_revoke_handle(&parent, revoke_admin_duplicate) != 0 ||
         process_check_handle(&parent, revoke_read_duplicate,
-                             PROSENJIT_CAP_READ, PROS_OBJECT_FILE) == 0 ||
+                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) == 0 ||
         process_check_handle(&parent, revoke_admin_duplicate,
-                             PROSENJIT_CAP_ADMIN, PROS_OBJECT_FILE) == 0 ||
+                             PROSENJIT_CAP_ADMIN, PROS_OBJECT_IPC) == 0 ||
         process_check_handle(&child, revoke_copy,
-                             PROSENJIT_CAP_READ, PROS_OBJECT_FILE) == 0 ||
+                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) == 0 ||
         process_check_handle(&child, revoke_move,
-                             PROSENJIT_CAP_READ, PROS_OBJECT_FILE) == 0 ||
+                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) == 0 ||
         process_duplicate_handle(&parent, revoke_read_duplicate,
                                  PROSENJIT_CAP_READ) !=
             PROSENJIT_HANDLE_INVALID ||
