@@ -695,6 +695,7 @@ int pros_linux_vfs_description_selftest(void)
         source_description->state != PROS_LINUX_VFS_DESC_LIVE ||
         description_test_close_calls != 1u ||
         !description_test_callback_if_seen ||
+        description_test_reentrant_close_rc != PROS_VFS_EBUSY ||
         pros_linux_fd_acquire_vfs(&dup2_table, source_fd, rw_rights,
             &acquired, &rights, &descriptor_flags) != 0 ||
         acquired != source_description ||
