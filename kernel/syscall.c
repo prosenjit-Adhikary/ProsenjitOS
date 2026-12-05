@@ -131,6 +131,32 @@ static int syscall_fd_number(uint64_t raw, int32_t *fd_out)
 }
 
 /*
+ * Commit read bytes to guest memory before publishing the shared file cursor.
+ * The VFS keeps its operation gate held during this callback and rolls the
+ * cursor back if usercopy reports a fault.
+ */
+struct syscall_fd_copyout_context {
+    struct pros_process *process;
+    uint64_t user_destination;
+    uint8_t failed;
+};
+
+static int syscall_fd_copyout_commit(void *opaque, const void *buffer,
+                                     uint32_t length)
+{
+    struct syscall_fd_copyout_context *context =
+        (struct syscall_fd_copyout_context *)opaque;
+    if (!context || !context->process || !buffer || length == 0u ||
+        copy_to_user(&context->process->address_space,
+                     context->user_destination, buffer, length) != 0) {
+        if (context)
+            context->failed = 1u;
+        return -1;
+    }
+    return 0;
+}
+
+/*
  * FD read/write syscall staging. User memory is copied only through the
  * validated usercopy layer; provider callbacks receive kernel buffers.
  * The first FD acquire pins the description across usercopy and VFS I/O.
@@ -179,20 +205,22 @@ static uint64_t syscall_fd_read_write(struct pros_process *process,
                 (uint32_t)length, &transferred);
         }
     } else if (length != 0u) {
-        rc = pros_linux_vfs_description_read(description, buffer,
-            (uint32_t)length, &transferred);
+        struct syscall_fd_copyout_context copyout = {
+            .process = process,
+            .user_destination = user_buffer,
+            .failed = 0u
+        };
+        rc = pros_linux_vfs_description_read_commit(description, buffer,
+            (uint32_t)length, &transferred,
+            syscall_fd_copyout_commit, &copyout);
+        if (copyout.failed)
+            usercopy_failed = 1u;
     }
     int pin_rc = pros_linux_vfs_description_operation_end(description);
     if (rc == PROS_VFS_OK && pin_rc != PROS_VFS_OK)
         rc = PROS_VFS_EIO;
     if (rc == PROS_VFS_OK && transferred > length)
         rc = PROS_VFS_EIO;
-    if (rc == PROS_VFS_OK && !write_operation && transferred != 0u &&
-        copy_to_user(&process->address_space, user_buffer,
-                     buffer, transferred) != 0) {
-        usercopy_failed = 1u;
-        rc = PROS_VFS_EIO;
-    }
     kfree(buffer);
     if (rc != PROS_VFS_OK)
         return usercopy_failed ? PROSENJIT_SYSCALL_EFAULT :
