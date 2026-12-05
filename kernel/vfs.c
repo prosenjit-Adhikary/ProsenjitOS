@@ -2971,6 +2971,8 @@ static int vfs_spawn_test_get_size(struct pros_vfs_file *file,
 
 #define VFS_SPAWN_TEST_WRITE_CAPACITY 64u
 
+static uint32_t vfs_spawn_test_write_failures;
+
 static int vfs_spawn_test_close(struct pros_vfs_file *file);
 
 static int vfs_spawn_test_write(struct pros_vfs_file *file, uint32_t offset,
@@ -2981,6 +2983,10 @@ static int vfs_spawn_test_write(struct pros_vfs_file *file, uint32_t offset,
     if (!file || !file->private_data || (length != 0u && !buffer))
         return PROS_VFS_EINVAL;
     node = (struct vfs_selftest_node *)file->private_data;
+    if (vfs_spawn_test_write_failures != 0u) {
+        --vfs_spawn_test_write_failures;
+        return PROS_VFS_EIO;
+    }
     if (offset > VFS_SPAWN_TEST_WRITE_CAPACITY ||
         length > VFS_SPAWN_TEST_WRITE_CAPACITY - offset ||
         offset > node->size)
@@ -3212,6 +3218,7 @@ int vfs_spawn_path_scheduler_test_cleanup(void)
     vfs_spawn_sched_parent_old_mount = 0;
     vfs_spawn_sched_process_slots_before = 0u;
     vfs_spawn_sched_thread_slots_before = 0u;
+    vfs_spawn_test_write_failures = 0u;
     vfs_spawn_sched_fixture_active = 0u;
     return PROS_VFS_OK;
 }
@@ -3251,6 +3258,7 @@ int vfs_spawn_path_scheduler_test_prepare(
     vfs_spawn_sched_write_file_data = (struct vfs_selftest_node){0};
     for (uint32_t i = 0u; i < VFS_SPAWN_TEST_WRITE_CAPACITY; ++i)
         vfs_spawn_sched_write_data[i] = 0u;
+    vfs_spawn_test_write_failures = 1u;
 
     if (block_device_init(&vfs_spawn_sched_device, 512u, 1u,
                           vfs_selftest_read, 0, 0) != PROS_BLOCK_OK) {
