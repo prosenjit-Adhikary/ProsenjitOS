@@ -1553,6 +1553,7 @@ static int process_selftest_run(void)
     struct pros_vfs_mount replacement_mount = {0};
     struct pros_object handle_test_object;
     struct pros_object transfer_test_object;
+    struct pros_object exit_guest_object;
     struct pros_ipc_channel revoke_test_channel;
     uint64_t revoke_source_handle = PROSENJIT_HANDLE_INVALID;
     uint64_t revoke_read_duplicate = PROSENJIT_HANDLE_INVALID;
@@ -1781,13 +1782,25 @@ static int process_selftest_run(void)
     if (process_exit(&parent, 7) == 0)
         return -7;
 
-    /* Security quarantine metadata must be cleared when a process exits. */
+    /* Guest HANDLEs and FDs are closed at exit, before parent reap. */
+    object_init(&exit_guest_object, PROS_OBJECT_FILE);
+    if (pros_win_handle_install(child.windows_handles, &exit_guest_object,
+            PROS_WIN_ACCESS_READ, PROSENJIT_CAP_READ, 1u) ==
+            PROS_WIN_HANDLE_INVALID ||
+        pros_linux_fd_install(child.linux_fds, &exit_guest_object,
+            PROSENJIT_CAP_READ, PROS_LINUX_FD_CLOEXEC, 0) != 0)
+        return -8;
+
+    /* Security quarantine metadata and guest namespaces clear at exit. */
     child.quarantined = 1u;
     child.quarantine_previous_state = (uint8_t)PROS_PROCESS_READY + 1u;
     if (process_exit(&child, 42) != 0 ||
         process_state(&child) != PROS_PROCESS_ZOMBIE ||
-        child.quarantined ||
-        child.quarantine_previous_state != 0u)
+        child.quarantined || child.quarantine_previous_state != 0u ||
+        pros_win_handle_table_empty(child.windows_handles) != 0 ||
+        pros_linux_fd_table_empty(child.linux_fds) != 0 ||
+        exit_guest_object.refcount != 1u ||
+        object_release_owner(&exit_guest_object) != 0)
         return -8;
     if (process_wait(&parent, child.pid, &exit_code) != 0 ||
         exit_code != 42 || process_lookup(child.pid) != 0 ||
