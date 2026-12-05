@@ -2969,6 +2969,8 @@ static int vfs_spawn_test_get_size(struct pros_vfs_file *file,
     return PROS_VFS_OK;
 }
 
+static int vfs_spawn_test_close(struct pros_vfs_file *file);
+
 static int vfs_spawn_test_write(struct pros_vfs_file *file, uint32_t offset,
                                 uint32_t length, const void *buffer)
 {
