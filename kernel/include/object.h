@@ -99,6 +99,11 @@ int pros_win_handle_acquire(struct pros_win_handle_table *table,
 uint64_t pros_win_handle_duplicate(struct pros_win_handle_table *table,
                                    uint64_t source, uint32_t access,
                                    uint8_t inheritable);
+/* Cross-process duplicate; requires TRANSFER on the source handle. */
+uint64_t pros_win_handle_transfer(struct pros_win_handle_table *source_table,
+                                  struct pros_win_handle_table *target_table,
+                                  uint64_t source, uint32_t access,
+                                  uint8_t inheritable, uint8_t close_source);
 int pros_win_handle_close(struct pros_win_handle_table *table,
                           uint64_t handle);
 int pros_win_handle_table_can_close_all(
