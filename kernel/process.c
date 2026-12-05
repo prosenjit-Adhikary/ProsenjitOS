@@ -604,6 +604,18 @@ int process_spawn(struct pros_process *parent,
         return abort_rc == 0 ? -8 : -4000 + abort_rc;
     }
 
+    /*
+     * Native process creation inherits guest namespaces as part of the same
+     * unpublished spawn transaction. Windows copies only inheritable HANDLEs;
+     * Linux copies all open descriptors while preserving shared open-file
+     * description identity. Any partial failure is rolled back by
+     * process_spawn_abort() before the child can be scheduled or published.
+     */
+    if (parent && process_inherit_guest_namespaces(parent, child) != 0) {
+        failure_code = -5008;
+        goto rollback_process;
+    }
+
     if (process_spawn_test_should_fail(PROS_PROCESS_SPAWN_FAIL_AFTER_ADMISSION)) {
         failure_code = -5002;
         goto rollback_process;
