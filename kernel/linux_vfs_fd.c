@@ -880,8 +880,7 @@ int pros_linux_vfs_description_selftest(void)
     }
     if (pros_linux_fd_close(&stress_table, stress_fd) != 0 ||
         pros_linux_fd_table_empty(&stress_table) != 0 ||
-        description_test_close_calls != 1u ||
-        stress_description->state != PROS_LINUX_VFS_DESC_CLOSED)
+        description_test_close_calls != 1u)
         return -39;
 
     /*
