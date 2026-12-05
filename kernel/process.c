@@ -429,6 +429,28 @@ int process_create(struct pros_process *parent,
     return 0;
 }
 
+int process_inherit_guest_namespaces(struct pros_process *parent,
+                                     struct pros_process *child) {
+    uint64_t irq_flags = process_irq_save();
+    int rc = -1;
+    if (!process_is_active(parent) || !process_is_live(child) ||
+        parent == child || child->state == PROS_PROCESS_ZOMBIE ||
+        child->state == PROS_PROCESS_DEAD)
+        goto out;
+    if (pros_win_handle_table_inherit(&parent->windows_handles,
+                                      &child->windows_handles) != 0)
+        goto out;
+    if (pros_linux_fd_table_inherit(&parent->linux_fds,
+                                    &child->linux_fds) != 0) {
+        (void)pros_win_handle_table_close_all(&child->windows_handles);
+        goto out;
+    }
+    rc = 0;
+out:
+    process_irq_restore(irq_flags);
+    return rc;
+}
+
 /* Caller holds process IRQ exclusion when using this registry membership test. */
 static int process_pointer_registered(const struct pros_process *process) {
     for (struct pros_process *it = process_list; it; it = it->next)
