@@ -2228,3 +2228,14 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Exact tested source head: `686c729fa8cdcde051f50b98cd4c9d5ac3b18df9`. Build and boot-test #13215 (run `47467893844`) and Security Architecture #12703 (run `47467893819`) both completed successfully. Kernel/boot-artifact build, ProsenjitFS block-init diagnostic, exFAT formatter check, ISO QEMU and native BIOS QEMU all passed. Both QEMU logs contain native object/handle lifecycle, object-wide revocation, IPC owner lifecycle, revoked IPC teardown, process lifecycle and process capability revocation success markers. QEMU timeout exit 124 occurred only after the required milestones and was accepted by the workflow.
 - Scope boundary: the object/handle API is now serialized by a cross-CPU atomic lock, but the current QEMU runs do not test simultaneous execution on multiple CPUs. AP startup/SMP scheduler and multi-CPU contention tests remain outstanding. Process registry, `process_exit()`/`process_wait()` and thread teardown remain UP-only. Generic object finalizers and separate Windows HANDLE/Linux FD namespaces remain unimplemented.
 - PR #761 remains Draft/Open/Unmerged. No merge performed.
+
+
+## 2026-12-05 — Generic object finalizer contract
+
+- Added optional finalizer and opaque context to `struct pros_object`, plus `object_set_finalizer()` for one-time registration while the object is live, unrevoked and has exactly its unpublished owner reference.
+- Final reference release detaches the callback/context and marks the object dead under the global object/handle spinlock. Callback execution is deliberately deferred until after unlocking; callbacks may therefore release storage or acquire unrelated subsystem locks without recursive object-lock deadlock.
+- Routed direct release, owner release, handle close, close-all and move-transfer cleanup through the finalizer-event path. Close-all collects at most one event per handle slot and dispatches only after its atomic table-drain transaction commits.
+- Added `object_selftest()` coverage for duplicate finalizer registration rejection, no early finalization while handle references remain, and exactly-once callback invocation after close-all drains the final references.
+- Generic callback infrastructure does not automatically free memory and has not yet been adopted by every object type. Each type must quiesce raw-pointer callers and register its own safe reclamation callback.
+- Validation: source is committed; exact-head Build/Boot is pending. The preceding source build run was cancelled by a newer commit while dependency installation was still in progress, so it is not evidence of success. Security Architecture checks for the new documentation/source head are queued.
+- PR #761 remains Draft/Open/Unmerged.
