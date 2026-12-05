@@ -550,7 +550,6 @@ static void object_finalizer_test_callback(struct pros_object *object,
     uint32_t *value = (uint32_t *)context;
     if (object && object->type == PROS_OBJECT_NONE && value)
         ++*value;
-    ++object_finalizer_test_count;
 }
 
 /*
