@@ -668,6 +668,11 @@ int pros_win_handle_acquire(struct pros_win_handle_table *table,
         entry->reserved[0] == 0u && entry->reserved[1] == 0u &&
         entry->reserved[2] == 0u && entry->access != 0u &&
         (entry->access & ~PROS_WIN_ACCESS_ALL) == 0u &&
+        entry->inheritable <= 1u && entry->native_rights != 0u &&
+        (entry->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) == 0u &&
+        (((uint64_t)guest_access_native_requirements(entry->access) &
+          entry->native_rights) ==
+         (uint64_t)guest_access_native_requirements(entry->access)) &&
         (entry->access & required_access) == required_access &&
         (expected_type == PROS_OBJECT_NONE ||
          entry->object->type == expected_type) &&
@@ -694,7 +699,13 @@ uint64_t pros_win_handle_duplicate(struct pros_win_handle_table *table,
     struct pros_win_handle_entry *src = &table->entries[slot];
     if (src->object && src->generation == generation &&
         src->reserved[0] == 0u && src->reserved[1] == 0u &&
-        src->reserved[2] == 0u &&
+        src->reserved[2] == 0u && src->inheritable <= 1u &&
+        src->access != 0u && (src->access & ~PROS_WIN_ACCESS_ALL) == 0u &&
+        src->native_rights != 0u &&
+        (src->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) == 0u &&
+        (((uint64_t)guest_access_native_requirements(src->access) &
+          src->native_rights) ==
+         (uint64_t)guest_access_native_requirements(src->access)) &&
         (src->native_rights & PROSENJIT_CAP_DUPLICATE) != 0u &&
         (access & ~src->access) == 0u &&
         object_retain(src->object) == 0) {
@@ -729,7 +740,10 @@ int pros_win_handle_close(struct pros_win_handle_table *table,
     struct pros_win_handle_entry *entry = &table->entries[slot];
     if (!entry->object || entry->generation != generation ||
         entry->reserved[0] != 0u || entry->reserved[1] != 0u ||
-        entry->reserved[2] != 0u || entry->access == 0u) {
+        entry->reserved[2] != 0u || entry->access == 0u ||
+        (entry->access & ~PROS_WIN_ACCESS_ALL) != 0u ||
+        entry->inheritable > 1u || entry->native_rights == 0u ||
+        (entry->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u) {
         guest_namespace_lock_release(flags);
         return -1;
     }
@@ -762,7 +776,9 @@ int pros_win_handle_table_can_close_all(
             rc = -1;
             break;
         }
-        if (i == 0u && entry->object) {
+        if (i == 0u && (entry->object || entry->access != 0u ||
+                         entry->native_rights != 0u ||
+                         entry->inheritable != 0u)) {
             rc = -1;
             break;
         }
@@ -779,7 +795,7 @@ int pros_win_handle_table_close_all(struct pros_win_handle_table *table) {
     for (uint32_t i = 0; i < PROS_WIN_HANDLE_MAX; ++i) {
         struct pros_win_handle_entry *entry = &table->entries[i];
         if (entry->reserved[0] || entry->reserved[1] || entry->reserved[2] ||
-            entry->generation == 0u ||
+            entry->generation == 0u || entry->inheritable > 1u ||
             (entry->object && (entry->access == 0u ||
              (entry->access & ~PROS_WIN_ACCESS_ALL) != 0u ||
              entry->native_rights == 0u ||
@@ -816,18 +832,27 @@ int pros_win_handle_table_inherit(struct pros_win_handle_table *source,
     int rc = -1;
     if (!source || !target || source == target) return -1;
     uint64_t flags = guest_namespace_lock_acquire();
-    for (uint32_t i = 0; i < PROS_WIN_HANDLE_MAX; ++i)
-        if (target->entries[i].object) {
-            guest_namespace_lock_release(flags);
-            return -1;
-        }
+    for (uint32_t i = 0; i < PROS_WIN_HANDLE_MAX; ++i) {
+        const struct pros_win_handle_entry *dst = &target->entries[i];
+        const struct pros_win_handle_entry *src = &source->entries[i];
+        if (dst->object || dst->access != 0u || dst->native_rights != 0u ||
+            dst->inheritable != 0u || dst->generation == 0u ||
+            dst->reserved[0] || dst->reserved[1] || dst->reserved[2] ||
+            src->generation == 0u || src->inheritable > 1u ||
+            src->reserved[0] || src->reserved[1] || src->reserved[2] ||
+            (src->object && (src->access == 0u ||
+             (src->access & ~PROS_WIN_ACCESS_ALL) != 0u ||
+             src->native_rights == 0u ||
+             (src->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u)) ||
+            (!src->object && (src->access != 0u ||
+             src->native_rights != 0u || src->inheritable != 0u)))
+            goto rollback;
+    }
     for (uint32_t i = 1; i < PROS_WIN_HANDLE_MAX; ++i) {
         struct pros_win_handle_entry *src = &source->entries[i];
         if (!src->object || !src->inheritable)
             continue;
-        if (src->reserved[0] || src->reserved[1] || src->reserved[2] ||
-            src->generation == 0u || src->access == 0u ||
-            object_retain(src->object) != 0)
+        if (object_retain(src->object) != 0)
             goto rollback;
         target->entries[i] = *src;
         retained[count++] = src->object;
@@ -854,8 +879,16 @@ int pros_win_handle_table_empty(const struct pros_win_handle_table *table) {
     if (!table) return -1;
     uint64_t flags = guest_namespace_lock_acquire();
     int rc = 0;
-    for (uint32_t i = 1; i < PROS_WIN_HANDLE_MAX; ++i)
-        if (table->entries[i].object) { rc = -1; break; }
+    for (uint32_t i = 0; i < PROS_WIN_HANDLE_MAX; ++i) {
+        const struct pros_win_handle_entry *entry = &table->entries[i];
+        if (entry->object || entry->access != 0u ||
+            entry->native_rights != 0u || entry->inheritable != 0u ||
+            entry->reserved[0] || entry->reserved[1] || entry->reserved[2] ||
+            entry->generation == 0u) {
+            rc = -1;
+            break;
+        }
+    }
     guest_namespace_lock_release(flags);
     return rc;
 }
@@ -929,6 +962,7 @@ int pros_linux_fd_acquire(struct pros_linux_fd_table *table, int32_t fd,
         entry->native_rights != 0u &&
         (entry->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) == 0u &&
         (entry->descriptor_flags & ~PROS_LINUX_FD_FLAGS_ALL) == 0u &&
+        linux_fd_object_type_valid(entry->open_description) &&
         object_retain(entry->open_description) == 0) {
         *object_out = entry->open_description;
         *native_rights_out = entry->native_rights;
@@ -948,6 +982,9 @@ int32_t pros_linux_fd_dup(struct pros_linux_fd_table *table, int32_t old_fd,
     uint64_t flags = guest_namespace_lock_acquire();
     struct pros_linux_fd_entry *src = &table->entries[old_fd];
     if (src->open_description && src->native_rights != 0u &&
+        (src->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) == 0u &&
+        (src->descriptor_flags & ~PROS_LINUX_FD_FLAGS_ALL) == 0u &&
+        linux_fd_object_type_valid(src->open_description) &&
         object_retain(src->open_description) == 0) {
         for (int32_t i = minimum_fd; i < (int32_t)PROS_LINUX_FD_MAX; ++i) {
             struct pros_linux_fd_entry *dst = &table->entries[i];
@@ -975,7 +1012,10 @@ int32_t pros_linux_fd_dup2(struct pros_linux_fd_table *table, int32_t old_fd,
         return PROS_LINUX_FD_INVALID;
     uint64_t flags = guest_namespace_lock_acquire();
     struct pros_linux_fd_entry *src = &table->entries[old_fd];
-    if (!src->open_description || src->native_rights == 0u) {
+    if (!src->open_description || src->native_rights == 0u ||
+        (src->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+        (src->descriptor_flags & ~PROS_LINUX_FD_FLAGS_ALL) != 0u ||
+        !linux_fd_object_type_valid(src->open_description)) {
         guest_namespace_lock_release(flags);
         return PROS_LINUX_FD_INVALID;
     }
@@ -988,6 +1028,17 @@ int32_t pros_linux_fd_dup2(struct pros_linux_fd_table *table, int32_t old_fd,
         return PROS_LINUX_FD_INVALID;
     }
     struct pros_linux_fd_entry *dst = &table->entries[new_fd];
+    if ((dst->open_description &&
+         (dst->native_rights == 0u ||
+          (dst->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+          (dst->descriptor_flags & ~PROS_LINUX_FD_FLAGS_ALL) != 0u ||
+          !linux_fd_object_type_valid(dst->open_description))) ||
+        (!dst->open_description &&
+         (dst->native_rights != 0u || dst->descriptor_flags != 0u))) {
+        (void)object_release(src->open_description);
+        guest_namespace_lock_release(flags);
+        return PROS_LINUX_FD_INVALID;
+    }
     replaced = dst->open_description;
     dst->open_description = src->open_description;
     dst->native_rights = src->native_rights;
@@ -1005,7 +1056,9 @@ int pros_linux_fd_close(struct pros_linux_fd_table *table, int32_t fd) {
     uint64_t flags = guest_namespace_lock_acquire();
     struct pros_linux_fd_entry *entry = &table->entries[fd];
     if (!entry->open_description || entry->native_rights == 0u ||
-        (entry->descriptor_flags & ~PROS_LINUX_FD_FLAGS_ALL) != 0u) {
+        (entry->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+        (entry->descriptor_flags & ~PROS_LINUX_FD_FLAGS_ALL) != 0u ||
+        !linux_fd_object_type_valid(entry->open_description)) {
         guest_namespace_lock_release(flags);
         return -1;
     }
@@ -1024,7 +1077,13 @@ int pros_linux_fd_close_on_exec(struct pros_linux_fd_table *table) {
     uint64_t flags = guest_namespace_lock_acquire();
     for (uint32_t i = 0; i < PROS_LINUX_FD_MAX; ++i) {
         struct pros_linux_fd_entry *entry = &table->entries[i];
-        if (entry->descriptor_flags & ~PROS_LINUX_FD_FLAGS_ALL) {
+        if ((entry->descriptor_flags & ~PROS_LINUX_FD_FLAGS_ALL) ||
+            (!entry->open_description &&
+             (entry->native_rights != 0u || entry->descriptor_flags != 0u)) ||
+            (entry->open_description &&
+             (entry->native_rights == 0u ||
+              (entry->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+              !linux_fd_object_type_valid(entry->open_description)))) {
             guest_namespace_lock_release(flags);
             return -1;
         }
@@ -1106,11 +1165,20 @@ int pros_linux_fd_table_inherit(struct pros_linux_fd_table *source,
     uint32_t count = 0u;
     if (!source || !target || source == target) return -1;
     uint64_t flags = guest_namespace_lock_acquire();
-    for (uint32_t i = 0; i < PROS_LINUX_FD_MAX; ++i)
-        if (target->entries[i].open_description) {
-            guest_namespace_lock_release(flags);
-            return -1;
-        }
+    for (uint32_t i = 0; i < PROS_LINUX_FD_MAX; ++i) {
+        const struct pros_linux_fd_entry *src = &source->entries[i];
+        const struct pros_linux_fd_entry *dst = &target->entries[i];
+        if (dst->open_description || dst->native_rights != 0u ||
+            dst->descriptor_flags != 0u ||
+            (src->open_description &&
+             (src->native_rights == 0u ||
+              (src->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+              (src->descriptor_flags & ~PROS_LINUX_FD_FLAGS_ALL) != 0u ||
+              !linux_fd_object_type_valid(src->open_description))) ||
+            (!src->open_description &&
+             (src->native_rights != 0u || src->descriptor_flags != 0u)))
+            goto rollback;
+    }
     for (uint32_t i = 0; i < PROS_LINUX_FD_MAX; ++i) {
         struct pros_linux_fd_entry *src = &source->entries[i];
         if (!src->open_description) continue;
@@ -1140,8 +1208,14 @@ int pros_linux_fd_table_empty(const struct pros_linux_fd_table *table) {
     if (!table) return -1;
     uint64_t flags = guest_namespace_lock_acquire();
     int rc = 0;
-    for (uint32_t i = 0; i < PROS_LINUX_FD_MAX; ++i)
-        if (table->entries[i].open_description) { rc = -1; break; }
+    for (uint32_t i = 0; i < PROS_LINUX_FD_MAX; ++i) {
+        const struct pros_linux_fd_entry *entry = &table->entries[i];
+        if (entry->open_description || entry->native_rights != 0u ||
+            entry->descriptor_flags != 0u) {
+            rc = -1;
+            break;
+        }
+    }
     guest_namespace_lock_release(flags);
     return rc;
 }
