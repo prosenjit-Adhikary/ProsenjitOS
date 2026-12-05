@@ -51,3 +51,31 @@ The boot-time regression must cover:
 - Allocation failure, FD-table exhaustion, reference overflow, malformed entry state, and process exit retry paths do not leak or double-release references.
 
 Run the warnings-as-errors build, Security Architecture checks, ISO QEMU and native BIOS QEMU on the exact PR head. Physical hardware validation is a separate pending gate.
+
+
+## Implementation boundary discovered by source audit
+
+The generic object reference count currently conflates two different ownership classes:
+
+- Descriptor references held by FD-table entries (including duplicates and inherited entries).
+- Temporary references returned by pros_linux_fd_acquire() while an operation uses the object.
+
+That distinction matters. If the final descriptor is closed while a temporary operation reference exists, the descriptor reference is not the object's final generic reference. A close hook tied only to object->refcount == 1 would therefore run too late, potentially from the temporary operation's release path, after the guest descriptor has already been removed. The existing void finalizer cannot report or retry a provider-close failure.
+
+Consequently, do not bolt a fallible VFS close callback onto the generic finalizer or infer "last descriptor" from the generic object refcount. The typed description needs separate, synchronized counters/state for:
+
+- Published descriptor references (dup and inheritance change this count).
+- In-flight operation pins (read/write/seek acquire and release these).
+- Final-close ownership/state (blocks new descriptor references and new operation pins once closing is admitted).
+
+The final close transaction is:
+
+1. Under the FD namespace lock, validate the entry and reserve final-close admission only if this is the last descriptor reference. Keep the entry installed while close is pending.
+2. Prevent new dup, inheritance, and operation acquisition from the closing description. Existing operation pins must drain; if the current kernel cannot wait safely, return a retryable busy result without freeing anything.
+3. Release all namespace/object locks and invoke vfs_file_close() with interrupts enabled.
+4. On provider failure, restore the description to live state and leave the FD entry intact.
+5. On provider success, reacquire the namespace lock, verify the reserved entry/transaction identity, detach it, and release the description's VFS/mount ownership exactly once.
+
+For a non-final descriptor close, detach only that FD entry and decrement the descriptor-reference count; do not call VFS close. dup2 must reserve/close a final target description before publishing the replacement, or fail without changing the target. CLOEXEC and process-exit must iterate through this same close transaction rather than bulk-clearing entries first.
+
+This is a correctness prerequisite, not a claim that the mechanism has been implemented. The current generic Linux FD API remains suitable for native shared-object tests but is not yet a safe backing layer for fallible VFS final-close semantics.
