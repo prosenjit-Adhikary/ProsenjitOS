@@ -1241,8 +1241,11 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
         process_has_children(process))
         goto out;
 
-    /* Validate every IPC waiter before changing CR3/current-process state. */
-    if (thread_process_termination_preflight(process) != 0)
+    /* Validate every guest namespace and IPC waiter before termination. */
+    if (!process->windows_handles || !process->linux_fds ||
+        pros_win_handle_table_can_close_all(process->windows_handles) != 0 ||
+        pros_linux_fd_table_can_close_all(process->linux_fds) != 0 ||
+        thread_process_termination_preflight(process) != 0)
         goto out;
 
     if (current_process == process || thread_process_is_current(process)) {
@@ -1254,11 +1257,21 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
     if (thread_terminate_process(process) != 0)
         goto out;
 
-    /* Publish exit only after the complete thread termination commit. */
+    /* Publish terminal state only after threads can no longer use guest FDs. */
     process->exit_code = exit_code;
     process->quarantined = 0u;
     process->quarantine_previous_state = 0u;
     process->state = PROS_PROCESS_ZOMBIE;
+    /*
+     * Guest HANDLE/FD closure belongs to process exit, not parent wait/reap.
+     * If an unexpected reference-integrity failure blocks close-all, preserve
+     * the truthful zombie state; wait/reap will retry resource cleanup.
+     */
+    if (pros_win_handle_table_close_all(process->windows_handles) != 0 ||
+        pros_linux_fd_table_close_all(process->linux_fds) != 0) {
+        rc = -2;
+        goto out;
+    }
     rc = 0;
 
 out:
