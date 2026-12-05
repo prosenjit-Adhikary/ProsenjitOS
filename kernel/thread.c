@@ -789,7 +789,7 @@ int thread_reap_kernel(struct pros_thread *thread) {
     thread->interrupt_frame = 0;
     thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     thread->wait_kind = PROS_THREAD_WAIT_NONE;
-        thread->wait_channel = 0;
+    thread->wait_channel = 0;
     thread->blocked_syscall = 0;
     return 0;
 }
