@@ -586,6 +586,22 @@ int pros_linux_vfs_description_selftest(void)
         PROS_LINUX_FD_CLOEXEC, 0);
     if (parent_fd != 0)
         return -2;
+
+    /*
+     * Operation-pin underflow/overflow must fail without changing the
+     * description's object lifetime reference or publishing a pin.
+     */
+    uint32_t object_refs_before = description->object.refcount;
+    if (pros_linux_vfs_description_operation_end(description) != PROS_VFS_EIO)
+        return -32;
+    description->operation_pins = UINT32_MAX;
+    if (pros_linux_vfs_description_operation_begin(description) !=
+            PROS_VFS_EOVERFLOW ||
+        description->operation_pins != UINT32_MAX ||
+        description->object.refcount != object_refs_before)
+        return -33;
+    description->operation_pins = 0u;
+
     duplicate_fd = pros_linux_fd_dup(&parent_table, parent_fd, 0);
     if (duplicate_fd != 1)
         return -3;
@@ -596,6 +612,21 @@ int pros_linux_vfs_description_selftest(void)
         descriptor_flags != PROS_LINUX_FD_CLOEXEC ||
         pros_linux_vfs_description_operation_end(acquired) != PROS_VFS_OK)
         return -4;
+    acquired = description;
+    rights = UINT64_MAX;
+    descriptor_flags = UINT32_MAX;
+    if (pros_linux_fd_acquire_vfs(&parent_table, parent_fd, 1ULL << 63,
+            &acquired, &rights, &descriptor_flags) == 0 ||
+        acquired != 0 || rights != 0u || descriptor_flags != 0u)
+        return -34;
+    acquired = description;
+    rights = UINT64_MAX;
+    descriptor_flags = UINT32_MAX;
+    if (pros_linux_fd_acquire_vfs(&parent_table, parent_fd,
+            PROSENJIT_CAP_DUPLICATE, &acquired, &rights,
+            &descriptor_flags) == 0 ||
+        acquired != 0 || rights != 0u || descriptor_flags != 0u)
+        return -35;
     acquired = 0;
     if (pros_linux_fd_acquire_vfs(&parent_table, duplicate_fd, rw_rights, &acquired,
                                   &rights, &descriptor_flags) != 0 ||
