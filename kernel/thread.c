@@ -1343,6 +1343,12 @@ int thread_kernel_selftest(void) {
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
     if (thread_process_termination_preflight(termination_probe_process) == 0)
         return -6;
+
+    /* A valid saved USER continuation remains eligible for termination. */
+    probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    if (thread_process_termination_preflight(termination_probe_process) != 0)
+        return -6;
+
     probe.interrupt_frame = 0;
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     probe.process = 0;
