@@ -458,7 +458,7 @@ user_spawn_lifecycle_test_entry:
     jz .spawn_lifecycle_fail_no_stack
     mov rax, [rsp + 16]
     test rax, rax
-    jz .spawn_lifecycle_fail
+    jz .spawn_lifecycle_fail_no_stack
 
     ; Exercise the inherited VFS root mount and Linux FD syscalls from CPL3.
     ; Open the executable fixture read-only, duplicate its descriptor, and
