@@ -1619,6 +1619,7 @@ static int process_selftest_run(void)
     struct pros_object guest_transfer_object;
     uint64_t guest_source_handle = PROS_WIN_HANDLE_INVALID;
     uint64_t guest_target_process_handle = PROS_WIN_HANDLE_INVALID;
+    uint64_t guest_target_denied_handle = PROS_WIN_HANDLE_INVALID;
     uint64_t guest_copy_handle = PROS_WIN_HANDLE_INVALID;
     uint64_t guest_move_handle = PROS_WIN_HANDLE_INVALID;
     struct pros_object *guest_transfer_acquired = 0;
@@ -1804,8 +1805,16 @@ static int process_selftest_run(void)
     guest_target_process_handle = pros_win_handle_install(
         parent.windows_handles, &child.object,
         PROS_WIN_ACCESS_DUP_HANDLE, PROSENJIT_CAP_TRANSFER, 0u);
+    guest_target_denied_handle = pros_win_handle_install(
+        parent.windows_handles, &child.object,
+        PROS_WIN_ACCESS_READ, PROSENJIT_CAP_READ, 0u);
     if (guest_source_handle == PROS_WIN_HANDLE_INVALID ||
-        guest_target_process_handle == PROS_WIN_HANDLE_INVALID)
+        guest_target_process_handle == PROS_WIN_HANDLE_INVALID ||
+        guest_target_denied_handle == PROS_WIN_HANDLE_INVALID)
+        return -42;
+    if (process_duplicate_guest_handle(
+            &parent, guest_target_denied_handle, guest_source_handle,
+            PROS_WIN_ACCESS_READ, 0u, 0u) != PROS_WIN_HANDLE_INVALID)
         return -42;
     guest_copy_handle = process_duplicate_guest_handle(
         &parent, guest_target_process_handle, guest_source_handle,
@@ -1839,6 +1848,8 @@ static int process_selftest_run(void)
         pros_win_handle_close(child.windows_handles, guest_move_handle) != 0 ||
         pros_win_handle_close(parent.windows_handles,
                               guest_target_process_handle) != 0 ||
+        pros_win_handle_close(parent.windows_handles,
+                              guest_target_denied_handle) != 0 ||
         guest_transfer_object.refcount != 1u ||
         object_release_owner(&guest_transfer_object) != 0)
         return -42;
