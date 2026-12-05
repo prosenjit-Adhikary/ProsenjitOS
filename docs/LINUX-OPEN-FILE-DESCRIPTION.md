@@ -131,3 +131,16 @@ The first runtime patch should be limited to the typed description object and it
 - No generic object finalizer is used to perform the fallible provider close.
 
 Only after those tests pass should FD-table entries gain a typed-description discriminator and route dup/inherit/close through this lifecycle. Process exit/reap integration is a later patch with its own teardown-state tests. This sequencing avoids simultaneously changing the object namespace, VFS provider lifetime, and process registry in one unreviewable change.
+
+## Fourth source-audit finding: heap allocation is not SMP-safe
+
+A further prerequisite was found before implementing the planned heap-owned description:
+
+- `kernel/heap.c` mutates `heap_head`, `heap_end`, `heap_used`, and the doubly linked block list in `kmalloc()`/`kfree()` without a heap lock or atomic ownership protocol.
+- The allocation-failure test seam is atomic, but that does not serialize allocator metadata or make allocation/free SMP-safe.
+- `kmalloc()` may call `heap_grow()`, which allocates physical pages and calls `paging_map_page()`. Adding a naive IRQ-disabling spin lock around the allocator without auditing paging/physical allocator lock order and interrupt-context callers could introduce lock inversion or deadlock.
+- Consequently, a dynamically allocated typed description cannot honestly be advertised as SMP-safe while using this allocator. The description's own atomic reference counters would not repair allocator races.
+
+Implementation decision: do not add heap-allocated VFS descriptions or claim SMP safety yet. Before choosing storage, audit every allocator caller/context and the physical allocator/paging lock order. Then either (a) make the heap allocator SMP-safe with a reviewed lock-order/IRQ contract and tests, or (b) introduce a bounded, explicitly capacity-limited static description pool whose slot reservation/release is atomic and whose capacity exhaustion fails cleanly. A static pool is not an excuse to hide a fixed resource limit: its capacity and exhaustion behavior must be part of the kernel contract.
+
+This is a newly identified prerequisite, not a completed fix. No allocator or runtime code was changed in this audit.
