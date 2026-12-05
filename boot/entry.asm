@@ -534,6 +534,9 @@ user_spawn_lifecycle_test_entry:
     test rax, rax
     jnz .spawn_lifecycle_fail
     add rsp, 16
+    ; Re-establish the 16-byte scratch area for the writable fixture. The
+    ; common failure path below always unwinds exactly one reserved area.
+    sub rsp, 16
 
     ; Open a separate writable fixture and verify the full guest write path.
     ; The backing buffer is bounded in the kernel fixture to 64 bytes.
