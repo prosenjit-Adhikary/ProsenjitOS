@@ -4,19 +4,21 @@
 
 This document records the native kernel object/reference/handle contract and owns the Phase 2 native-object lifecycle work. It does not define Windows HANDLE values or Linux file descriptors. Those are separate guest namespaces and must adapt to native kernel objects without exposing native pointers or capability tokens.
 
-The authoritative phase order remains in `COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md`.
+The authoritative phase order remains in `COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md`. This document also records the initial kernel-side Windows HANDLE and Linux FD table primitives; it does not claim full Win32/POSIX file or wait semantics.
 
 ## Current native implementation
 
 ### Object identity and ownership
 
-- `struct pros_object` contains a 16-bit type, a reserved field that must remain zero, and a 32-bit reference count.
+- `struct pros_object` contains a 16-bit type, a 16-bit flags field (currently only `PROS_OBJECT_FLAG_REVOKED` is defined), and a 32-bit reference count. Unknown flag bits fail closed.
 - `object_init()` establishes the initial owner reference (count 1).
 - `object_retain()` rejects a dead object, invalid reserved state, and reference-count overflow.
 - `object_release()` rejects invalid/double release and changes the type to `PROS_OBJECT_NONE` when the count reaches zero.
-- `object_release_owner()` permits the owner to relinquish its initial reference only when it is the final reference (count exactly 1). It returns busy without changing state while any handle/reference remains. Process unregister uses this checked owner-release path.
-- The object layer does **not** allocate or free the containing storage and has no generic type-specific destructor callback. Owners must call the checked owner-release operation before freeing/reusing backing storage. New heap-backed object types still need an explicit finalizer/storage-owner design.
-- Reference-count and handle-table APIs use local interrupt exclusion so a UP timer interrupt cannot switch to another thread in the middle of a retain/release, lookup, close, duplicate, transfer, or close-all transaction. This is a uniprocessor serialization mechanism only; it is not an SMP lock and no cross-CPU race-freedom is claimed.
+- `object_release_owner()` permits the owner to relinquish its initial reference only when it is the final reference (count exactly 1). It returns busy without changing state while any handle/reference remains. Process unregister, spawn-abort cleanup, IPC teardown and test fixtures use this checked owner-release path.
+- `PROS_OBJECT_FLAG_REVOKED` is an irreversible object-instance-wide revocation flag. Once set, retain/new-handle/lookup/duplicate/transfer operations fail for every existing copy or transfer. Existing handles remain closable, close-all remains valid, and the owner may release storage after all references drain. A new object instance is required to issue fresh authority.
+- `process_revoke_handle()` requires both ADMIN in the caller's process policy and ADMIN on the invoking handle; it revokes every handle referring to that object, including copies/transfers in other process tables. For IPC objects it dispatches through `ipc_channel_revoke()` so registered waiters are woken and queued messages are discarded under the channel lock.
+- The object layer does not allocate or free containing storage. `object_set_finalizer()` installs one type-specific callback exactly once while the object is live, unrevoked and still has only its unpublished owner reference. When the final reference drops, the object is marked dead and its callback/context are detached under the object lock; the callback runs exactly once after the lock is released, so it may safely acquire other kernel locks or free owner-managed storage. Callers must quiesce raw-pointer users before final release. The callback owns type-specific resource cleanup/reclamation; it must not assume the object remains live or attempt to resurrect it.
+- Reference-count and handle-table APIs serialize through one global atomic spinlock while preserving/restoring the caller's interrupt-enable state. This provides cross-CPU mutual exclusion for object/refcount/handle-table mutations and lookups. Internal `_unlocked` helpers are called only while that lock is held; callers must not re-enter public object/handle APIs from those helpers. The lock is not NMI-safe. `object_init()` and `handle_table_init()` also acquire the lock but remain initialization-only: callers must initialize unpublished storage and must not reinitialize a live object/table. This lock does not make the process registry, scheduler, `process_exit()`/`process_wait()`, or thread teardown SMP-safe; those paths still explicitly rely on UP-only IRQ exclusion.
 - `object_init()` and `handle_table_init()` are initialization-only operations: callers must initialize unpublished storage and must not reinitialize a live object/table.
 
 ### Native handle encoding
@@ -27,9 +29,19 @@ The authoritative phase order remains in `COMPATIBILITY-FIRST-IMPLEMENTATION-MOD
 - Lookup checks canonical encoding, slot/generation, entry reserved state, object type/liveness, rights mask and requested object type. Invalid or stale values fail closed.
 - The per-process native handle table is not a guest ABI and is not a Windows HANDLE table or Linux FD table.
 
+### Separate guest HANDLE and FD namespaces
+
+- Every initialized process owns separately allocated Windows HANDLE and Linux FD tables. They are distinct from the native capability handle table and contain only kernel-side object references; guest values never encode native pointers or native capability tokens.
+- Windows HANDLE values are 64-bit opaque tokens with a 32-bit generation and a bounded slot index. Slot 0, stale generations, reserved token bits, malformed access masks and rights escalation fail closed. The initial table API supports install, acquire, attenuating duplicate, inheritable-handle copy to a child table, close and close-all.
+- Windows access masks are mapped to native READ/WRITE/EXECUTE/ADMIN rights at installation and cannot exceed those native rights. The current adapter does not yet implement waitable-object operations, cross-process DuplicateHandle semantics, Win32 LastError mapping or syscall-facing usercopy.
+- Linux FDs are independent small integer slots. Each descriptor holds a reference to a shared native object representing the open-file-description authority. dup shares that object and clears FD_CLOEXEC on the new descriptor; dup2 atomically replaces a target descriptor; FD_CLOEXEC is per descriptor; fork-style inheritance copies the descriptor references and flags. The table does not yet provide a concrete VFS open-file-description wrapper, shared file-position operations, POSIX errno mapping or syscall-facing usercopy.
+- process_inherit_guest_namespaces() explicitly copies inheritable Windows HANDLEs and all Linux descriptors into an initialized child process. It is an explicit kernel API; no guest CreateProcess/fork syscall currently invokes it automatically.
+- Process exit preflights and drains both guest tables after all process threads are terminated and before returning the zombie state. Parent wait/reap later revalidates empty tables, frees their heap-backed table storage, releases the root mount and destroys the address space. Retryable wait/reap accepts already-freed table pointers.
+- Both tables use a shared atomic namespace lock. Object references are retained while a table entry is pinned and released after dropping the namespace lock, so finalizer callbacks cannot recursively deadlock on the namespace lock.
 ### IPC channel owner lifecycle
 
 - An IPC channel is a typed object with one owner reference plus any handle references.
+- A revoked channel rejects all active IPC operations. `ipc_channel_revoke()` wakes registered waiters and discards queued messages under the channel lock; it can be retried by the owner if a waiter cannot be woken. Destroy also completes this drain and returns busy until external handle references are closed. The owner must quiesce resumed raw-pointer callers before reclaiming storage.
 - `ipc_channel_destroy()` takes the channel lock, revalidates the object under that lock, and refuses teardown while messages, waiters, or external handle references remain.
 - On success it drops the final owner reference and marks the object dead. The owner must also quiesce all raw-pointer callers (including callers that have not yet entered the channel lock); only then may it reclaim the channel's storage.
 - Send, receive, wait, waiter validation/cancellation, wake and count operations revalidate channel state after acquiring the channel lock. This closes the UP preemption window between an unlocked validity check and a later mutation.
@@ -62,6 +74,9 @@ The source includes typed objects, per-process handle tables, reference accounti
 - dead-object retain/double-release rejection and explicit release of the self-test owner's final reference.
 - refusal to release an owner reference while a handle remains, followed by successful final owner release;
 - IPC channel destruction blocked by external handles, queued messages, waiters, and malformed queue/waiter state, then successful teardown and post-destroy operation rejection.
+- object-wide revocation invalidating handles across duplicate/copy tables, refusing new retain/allocate/duplicate/transfer, while still allowing close-all and final owner release;
+- process ADMIN-gated revocation across copied and moved handles, including denial when the caller's handle lacks ADMIN;
+- revoked IPC channel operations denied while teardown flushes queued messages, wakes a registered blocked kernel waiter (verified by its READY state and scheduler dequeue), waits for outstanding handle references to close, and then permits owner release.
 
 The process-manager self-test additionally verifies canonical process handle-type lookup, double-close rejection, rights attenuation, copy-transfer, move-transfer, and balanced reference counts. Process-level handle operations hold local IRQ exclusion across policy checks and the native table operation, so a UP timer switch cannot split the wrapper's authority check from its mutation.
 
@@ -69,13 +84,13 @@ Exact tested source head: `4883abb1ec09c571ab3a1df2859c6e5976d99d9a`. Build and 
 
 Exact tested source head for the owner-release/IPC teardown milestone: `66e5b9837b3aed7671c4b8f1cfd2fa00a6d8f5c5`. Build and boot-test #13188 (run `47357111881`) and Security Architecture #12676 (run `47357111830`) completed successfully. Both ISO QEMU and native BIOS QEMU logs contain the native object/handle and IPC channel owner-lifecycle success markers. The configured QEMU timeout exit 124 occurs only after the required serial milestones; both boot-test steps concluded success.
 
-The test does not establish SMP race freedom, dynamic object allocation/destruction, process-bound revocation, or guest HANDLE/FD semantics.
+The QEMU tests exercise the lock-protected operations and catch recursive-lock regressions (including move-transfer), but the current runner does not exercise two concurrently executing kernel CPUs. Multi-CPU contention testing remains blocked on AP startup/SMP scheduler support. The object layer now provides an exactly-once finalizer callback, but per-type callback adoption, process-registry/thread-teardown SMP safety, and guest HANDLE/FD semantics remain separate work.
 
 ### Remaining Phase 2 work
 
-1. Extend the checked owner-release/storage-lifetime contract to every future heap-backed object type; add type-specific finalizers only where a real allocator-owned object requires them.
-2. Define and test object/handle-table synchronization before any SMP or concurrent handle mutation is enabled.
-3. Define revocation semantics for capabilities already duplicated or transferred, including object death and authority reduction.
+1. Adopt the generic finalizer in each heap-backed object type that owns reclaimable resources; audit callback ordering and raw-pointer quiescence before freeing each type's storage.
+2. Add true multi-CPU contention/stress tests for the object/handle spinlock when AP startup and SMP scheduling are available; audit direct object-field readers and all lock-order paths before enabling concurrent process teardown.
+3. Extend object-wide revocation with any future fine-grained per-right or selective-handle revocation semantics only when a concrete guest ABI requires them; current object-instance-wide revocation is irreversible and covers existing duplicates/transfers.
 4. Implement a separate per-process Windows HANDLE namespace with documented value layout, type/access mapping, inheritance, duplication, waitability, close and invalid-handle behavior.
 5. Implement a separate per-process Linux FD namespace with descriptor flags, close-on-exec, duplication, shared open-file-description semantics where required, and errno behavior.
 6. Define process/thread exit, cancellation, inheritance, cross-process transfer, waitability and object teardown end to end.
@@ -88,3 +103,10 @@ The test does not establish SMP race freedom, dynamic object allocation/destruct
 - Do not claim revocation if already-issued duplicates/transfers can continue using the old authority.
 - Do not claim object destruction merely because `refcount` reaches zero; the current object layer marks the type dead but does not own storage reclamation.
 - Do not claim SMP safety from the current uniprocessor tests.
+
+
+Exact tested source head for the object/handle SMP serialization milestone: `686c729fa8cdcde051f50b98cd4c9d5ac3b18df9`. The implementation uses a global atomic spinlock across object and handle-table APIs, with non-recursive internal helpers for owner release, allocation, close, close-all, duplicate, copy-transfer and move-transfer. The lock also covers object/table initialization, which remains restricted to unpublished storage. Build and boot-test #13215 (run `47467893844`) and Security Architecture #12703 (run `47467893819`) completed successfully on this exact head. The ISO QEMU and native BIOS QEMU logs both contain the native object/handle lifecycle, object-wide capability revocation, IPC channel owner-lifecycle, revoked IPC teardown, process lifecycle and process capability revocation success markers. QEMU timeout exit 124 occurred after all required serial milestones and was accepted by both boot-test steps. This is not a true concurrent-SMP stress test: AP startup/SMP scheduling and process registry/thread teardown synchronization remain outstanding.
+
+## Generic object finalizer milestone
+
+`struct pros_object` now carries an optional finalizer and opaque context. `object_set_finalizer()` installs it only once, while the object is live, unrevoked and has exactly its unpublished owner reference. The final reference-release path detaches the callback/context and marks the object dead while holding the object/handle spinlock, then invokes the callback after releasing the lock. The same exactly-once path is used by direct release, owner release, handle close, close-all and move-transfer rollback. `object_selftest()` covers duplicate registration rejection, deferred finalization while handle references remain, and exactly-once callback dispatch after close-all drains the final references. The callback mechanism does not itself allocate or free memory; each object type must register an appropriate callback and guarantee raw-pointer callers are quiesced before final release.
