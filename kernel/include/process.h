@@ -140,6 +140,8 @@ int process_owned_spawn_lifecycle_selftest(
 void process_spawn_test_fail_once(
     enum pros_process_spawn_test_failpoint failpoint);
 void process_register_test_fail_once(void);
+/* True only when no process-registry/lifecycle IRQ critical section is held. */
+int process_vfs_callback_context_safe(void);
 int process_set_state(struct pros_process *process, uint32_t state);
 uint32_t process_state(const struct pros_process *process);
 uint64_t process_allowed_capabilities(const struct pros_process *process);
