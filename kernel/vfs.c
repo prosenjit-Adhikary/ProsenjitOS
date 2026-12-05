@@ -1232,6 +1232,17 @@ static int vfs_64bit_test_close(struct pros_vfs_file *file)
     return PROS_VFS_OK;
 }
 
+static int vfs_64bit_test_reject_commit(void *context,
+                                        const void *buffer,
+                                        uint32_t length)
+{
+    uint32_t *calls = (uint32_t *)context;
+    if (!calls || !buffer || length == 0u)
+        return -1;
+    ++*calls;
+    return -1;
+}
+
 int vfs_file_64bit_selftest(void)
 {
     static const struct pros_vfs_file_ops wide_ops = {
@@ -1251,6 +1262,7 @@ int vfs_file_64bit_selftest(void)
     struct pros_vfs_file file;
     uint8_t byte = 0u;
     uint32_t count = 0u;
+    uint32_t commit_calls = 0u;
     uint64_t reported_size = 0u;
     struct pros_file_security_metadata metadata = {0};
     const uint64_t offset = 0x100000123ULL;
@@ -1282,6 +1294,10 @@ int vfs_file_64bit_selftest(void)
         vfs_64bit_snapshot_lock_count != 0u ||
         vfs_file_snapshot_lock(&file, 0u) != PROS_VFS_EINVAL ||
         vfs_file_seek(&file, offset) != PROS_VFS_OK ||
+        vfs_file_read_commit(&file, &byte, 1u, &count,
+            vfs_64bit_test_reject_commit, &commit_calls) != PROS_VFS_EIO ||
+        commit_calls != 1u || count != 0u || file.position != offset ||
+        vfs_64bit_test_offset != offset ||
         vfs_file_read(&file, &byte, 1u, &count) != PROS_VFS_OK ||
         count != 1u || byte != 0x5Au || vfs_64bit_test_offset != offset ||
         vfs_file_close(&file) != PROS_VFS_OK)
