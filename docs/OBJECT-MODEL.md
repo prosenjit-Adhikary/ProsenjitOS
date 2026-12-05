@@ -76,7 +76,7 @@ The source includes typed objects, per-process handle tables, reference accounti
 - IPC channel destruction blocked by external handles, queued messages, waiters, and malformed queue/waiter state, then successful teardown and post-destroy operation rejection.
 - object-wide revocation invalidating handles across duplicate/copy tables, refusing new retain/allocate/duplicate/transfer, while still allowing close-all and final owner release;
 - process ADMIN-gated revocation across copied and moved handles, including denial when the caller's handle lacks ADMIN;
-- revoked IPC channel operations denied while teardown flushes queued messages, wakes registered waiters, waits for outstanding handle references to close, and then permits owner release.
+- revoked IPC channel operations denied while teardown flushes queued messages, wakes a registered blocked kernel waiter (verified by its READY state and scheduler dequeue), waits for outstanding handle references to close, and then permits owner release.
 
 The process-manager self-test additionally verifies canonical process handle-type lookup, double-close rejection, rights attenuation, copy-transfer, move-transfer, and balanced reference counts. Process-level handle operations hold local IRQ exclusion across policy checks and the native table operation, so a UP timer switch cannot split the wrapper's authority check from its mutation.
 
