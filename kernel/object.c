@@ -1205,7 +1205,6 @@ int pros_linux_fd_acquire_vfs(
     if (descriptor_flags_out) *descriptor_flags_out = 0u;
     if (!table || fd < 0 || fd >= (int32_t)PROS_LINUX_FD_MAX ||
         !description_out || !native_rights_out || !descriptor_flags_out ||
-        required_rights == 0u ||
         (required_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u)
         return -1;
 
