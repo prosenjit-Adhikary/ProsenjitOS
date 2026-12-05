@@ -829,6 +829,21 @@ int syscall_selftest(struct pros_process *process) {
         }
 
         process->syscall_policy = saved_policy;
+
+        /*
+         * A synthetic CPL0 caller must never terminate a process through the
+         * guest PROCESS_EXIT syscall. This intentionally tests only the
+         * privilege gate; the CPL3 retry path requires a real scheduled guest
+         * continuation and is covered by a separate integration gate.
+         */
+        regs[0] = PROSENJIT_SYS_PROCESS_EXIT;
+        regs[5] = 73u;
+        frame[1] = 0u;
+        syscall_dispatch(regs, frame);
+        if (regs[0] != PROSENJIT_SYSCALL_EPERM ||
+            process_state(process) == PROS_PROCESS_ZOMBIE)
+            return -7;
+
         regs[0] = 0xFFFFFFFFULL;
         syscall_dispatch(regs, frame);
         if (regs[0] != PROSENJIT_SYSCALL_ENOSYS)
