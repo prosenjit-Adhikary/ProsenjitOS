@@ -97,6 +97,8 @@ struct pros_linux_fd_entry {
     uint8_t reserved[3];
 };
 
+struct pros_vfs_mount;
+
 struct pros_linux_fd_table {
     struct pros_linux_fd_entry entries[PROS_LINUX_FD_MAX];
 };
@@ -129,6 +131,10 @@ int pros_win_handle_table_inherit(struct pros_win_handle_table *source,
 int pros_win_handle_table_empty(const struct pros_win_handle_table *table);
 
 void pros_linux_fd_table_init(struct pros_linux_fd_table *table);
+int32_t pros_linux_fd_open(struct pros_linux_fd_table *table,
+                           struct pros_vfs_mount *mount, const char *path,
+                           uint32_t open_flags, uint32_t descriptor_flags,
+                           int32_t minimum_fd);
 int32_t pros_linux_fd_install(struct pros_linux_fd_table *table,
                               struct pros_object *open_description,
                               uint64_t native_rights,
