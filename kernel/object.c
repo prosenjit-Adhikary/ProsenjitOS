@@ -845,8 +845,10 @@ int pros_win_handle_table_inherit(struct pros_win_handle_table *source,
              src->native_rights == 0u ||
              (src->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u)) ||
             (!src->object && (src->access != 0u ||
-             src->native_rights != 0u || src->inheritable != 0u)))
-            goto rollback;
+             src->native_rights != 0u || src->inheritable != 0u))) {
+            guest_namespace_lock_release(flags);
+            return -1;
+        }
     }
     for (uint32_t i = 1; i < PROS_WIN_HANDLE_MAX; ++i) {
         struct pros_win_handle_entry *src = &source->entries[i];
@@ -1176,8 +1178,10 @@ int pros_linux_fd_table_inherit(struct pros_linux_fd_table *source,
               (src->descriptor_flags & ~PROS_LINUX_FD_FLAGS_ALL) != 0u ||
               !linux_fd_object_type_valid(src->open_description))) ||
             (!src->open_description &&
-             (src->native_rights != 0u || src->descriptor_flags != 0u)))
-            goto rollback;
+             (src->native_rights != 0u || src->descriptor_flags != 0u))) {
+            guest_namespace_lock_release(flags);
+            return -1;
+        }
     }
     for (uint32_t i = 0; i < PROS_LINUX_FD_MAX; ++i) {
         struct pros_linux_fd_entry *src = &source->entries[i];
