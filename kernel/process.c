@@ -1323,8 +1323,28 @@ int process_owned_spawn_lifecycle_selftest(
         thread_test_stack_slots_in_use() != thread_slots_before + 1u)
         return -2;
 
-    if (process_exit(child, 73) != 0)
+    /*
+     * Exercise the process-level exit retry contract with a real owned child:
+     * a saved CPL0 continuation must reject termination without publishing a
+     * zombie, while a later USER continuation permits the guest's retry.
+     * This is a deterministic lifecycle test; syscall ABI dispatch itself is
+     * covered separately by syscall_selftest().
+     */
+    owned_thread->interrupt_frame =
+        &owned_thread->user_interrupt_frame_storage;
+    owned_thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
+    if (process_exit(child, 73) == 0 ||
+        process_state(child) != PROS_PROCESS_READY ||
+        process_lookup(pid) != child ||
+        owned_thread->state == PROS_THREAD_DEAD ||
+        !child->windows_handles || !child->linux_fds)
         return -3;
+
+    owned_thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    if (process_exit(child, 73) != 0 ||
+        process_state(child) != PROS_PROCESS_ZOMBIE)
+        return -3;
+
     int32_t exit_code = 0;
     if (process_wait(parent, pid, &exit_code) != 0 ||
         exit_code != 73 || process_lookup(pid) != 0 ||
