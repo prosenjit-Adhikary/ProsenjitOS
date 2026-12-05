@@ -668,6 +668,8 @@ int pros_linux_vfs_description_selftest(void)
      * or rolls back. Inject one provider failure to prove rollback restores
      * the original descriptor to a usable LIVE description.
      */
+    description_test_close_calls = 0u;
+    description_test_callback_if_seen = 0u;
     description_test_fail_close = 1u;
     if (pros_linux_vfs_description_close_begin(source_description) !=
             PROS_LINUX_VFS_CLOSE_FINAL ||
