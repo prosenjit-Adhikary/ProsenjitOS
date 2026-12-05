@@ -20,10 +20,16 @@
 #define PROS_OBJECT_SOCKET PROSENJIT_OBJECT_SOCKET
 #define PROS_OBJECT_IPC PROSENJIT_OBJECT_IPC
 
+struct pros_object;
+typedef void (*pros_object_finalizer_fn)(struct pros_object *object,
+                                         void *context);
+
 struct pros_object {
     uint16_t type;
     uint16_t flags;
     uint32_t refcount;
+    pros_object_finalizer_fn finalizer;
+    void *finalizer_context;
 };
 
 struct pros_handle_entry {
@@ -40,6 +46,10 @@ struct pros_handle_table {
 void object_init(struct pros_object *object, uint16_t type);
 int object_selftest(void);
 int object_retain(struct pros_object *object);
+/* Install once before publication; callback runs after the final ref drops. */
+int object_set_finalizer(struct pros_object *object,
+                         pros_object_finalizer_fn finalizer,
+                         void *context);
 int object_release(struct pros_object *object);
 int object_release_owner(struct pros_object *object);
 int object_revoke_all(struct pros_object *object);
