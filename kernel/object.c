@@ -863,6 +863,7 @@ int pros_win_handle_table_can_close_all(
              (entry->access & ~PROS_WIN_ACCESS_ALL) != 0u ||
              entry->native_rights == 0u ||
              (entry->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+             !guest_access_object_valid(entry->object, entry->access) ||
              (((uint64_t)guest_access_native_requirements(entry->access) &
                entry->native_rights) !=
               (uint64_t)guest_access_native_requirements(entry->access)))) ||
@@ -895,6 +896,7 @@ int pros_win_handle_table_close_all(struct pros_win_handle_table *table) {
              (entry->access & ~PROS_WIN_ACCESS_ALL) != 0u ||
              entry->native_rights == 0u ||
              (entry->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+             !guest_access_object_valid(entry->object, entry->access) ||
              (((uint64_t)guest_access_native_requirements(entry->access) &
                entry->native_rights) !=
               (uint64_t)guest_access_native_requirements(entry->access)))) ||
@@ -943,6 +945,7 @@ int pros_win_handle_table_inherit(struct pros_win_handle_table *source,
              (src->access & ~PROS_WIN_ACCESS_ALL) != 0u ||
              src->native_rights == 0u ||
              (src->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+             !guest_access_object_valid(src->object, src->access) ||
              (((uint64_t)guest_access_native_requirements(src->access) &
                src->native_rights) !=
               (uint64_t)guest_access_native_requirements(src->access)))) ||
