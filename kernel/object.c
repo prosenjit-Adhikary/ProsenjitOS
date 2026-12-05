@@ -1436,27 +1436,36 @@ int object_selftest(void)
         pros_win_handle_acquire(&win_transfer_source, transfer_source,
             PROS_WIN_ACCESS_WRITE, PROS_OBJECT_FILE,
             &acquired_object, &acquired_rights) != 0 ||
-        object_release(acquired_object) != 0 ||
-        pros_win_handle_acquire(&win_transfer_target, transfer_copy,
+        object_release(acquired_object) != 0)
+        return -42;
+    if (pros_win_handle_acquire(&win_transfer_target, transfer_copy,
             PROS_WIN_ACCESS_READ, PROS_OBJECT_FILE,
             &acquired_object, &acquired_rights) != 0 ||
         acquired_object != &transfer_object ||
         acquired_rights != PROSENJIT_CAP_READ ||
-        pros_win_handle_acquire(&win_transfer_target, transfer_copy,
-            PROS_WIN_ACCESS_WRITE, PROS_OBJECT_FILE,
-            &acquired_object, &acquired_rights) == 0)
+        object_release(acquired_object) != 0)
         return -42;
+    if (pros_win_handle_acquire(&win_transfer_target, transfer_copy,
+            PROS_WIN_ACCESS_WRITE, PROS_OBJECT_FILE,
+            &acquired_object, &acquired_rights) == 0) {
+        (void)object_release(acquired_object);
+        return -42;
+    }
     if (acquired_object != 0)
         return -42;
 
     uint64_t transfer_move = pros_win_handle_transfer(
         &win_transfer_source, &win_transfer_target, transfer_source,
         PROS_WIN_ACCESS_WRITE, 0u, 1u);
-    if (transfer_move == PROS_WIN_HANDLE_INVALID ||
-        pros_win_handle_acquire(&win_transfer_source, transfer_source,
+    if (transfer_move == PROS_WIN_HANDLE_INVALID)
+        return -43;
+    if (pros_win_handle_acquire(&win_transfer_source, transfer_source,
             PROS_WIN_ACCESS_READ, PROS_OBJECT_FILE,
-            &acquired_object, &acquired_rights) == 0 ||
-        pros_win_handle_acquire(&win_transfer_target, transfer_move,
+            &acquired_object, &acquired_rights) == 0) {
+        (void)object_release(acquired_object);
+        return -43;
+    }
+    if (pros_win_handle_acquire(&win_transfer_target, transfer_move,
             PROS_WIN_ACCESS_WRITE, PROS_OBJECT_FILE,
             &acquired_object, &acquired_rights) != 0 ||
         acquired_object != &transfer_object ||
