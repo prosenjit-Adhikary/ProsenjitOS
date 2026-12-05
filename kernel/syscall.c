@@ -570,6 +570,57 @@ ipc_receive_retry: ;
             return;
         }
 
+        case PROSENJIT_SYS_FD_OPEN: {
+            struct pros_process *process = process_current();
+            char path[PROS_VFS_PATH_MAX];
+            uint64_t user_path = registers[5];
+            uint64_t user_flags = registers[4];
+            uint32_t vfs_flags = 0u;
+            uint32_t descriptor_flags = 0u;
+            if (!process || !process->linux_fds || !process->root_mount ||
+                (user_flags & ~((uint64_t)PROSENJIT_FD_OPEN_FLAGS_ALL)) != 0u ||
+                (user_flags & (PROSENJIT_FD_OPEN_READ |
+                               PROSENJIT_FD_OPEN_WRITE)) == 0u ||
+                ((user_flags & PROSENJIT_FD_OPEN_CREATE) != 0u &&
+                 (user_flags & PROSENJIT_FD_OPEN_WRITE) == 0u) ||
+                ((user_flags & PROSENJIT_FD_OPEN_APPEND) != 0u &&
+                 (user_flags & PROSENJIT_FD_OPEN_WRITE) == 0u)) {
+                registers[0] = PROSENJIT_SYSCALL_EINVAL;
+                return;
+            }
+            if ((user_flags & PROSENJIT_FD_OPEN_READ) != 0u)
+                vfs_flags |= PROS_VFS_O_READ;
+            if ((user_flags & PROSENJIT_FD_OPEN_WRITE) != 0u)
+                vfs_flags |= PROS_VFS_O_WRITE;
+            if ((user_flags & PROSENJIT_FD_OPEN_CREATE) != 0u)
+                vfs_flags |= PROS_VFS_O_CREATE;
+            if ((user_flags & PROSENJIT_FD_OPEN_APPEND) != 0u)
+                vfs_flags |= PROS_VFS_O_APPEND;
+            if ((user_flags & PROSENJIT_FD_OPEN_CLOEXEC) != 0u)
+                descriptor_flags |= PROS_LINUX_FD_CLOEXEC;
+
+            uint32_t path_length = 0u;
+            for (; path_length < PROS_VFS_PATH_MAX; ++path_length) {
+                if (user_path > UINT64_MAX - path_length ||
+                    copy_from_user(&process->address_space,
+                        &path[path_length], user_path + path_length, 1u) != 0) {
+                    registers[0] = PROSENJIT_SYSCALL_EFAULT;
+                    return;
+                }
+                if (path[path_length] == '\0')
+                    break;
+            }
+            if (path_length == 0u || path_length >= PROS_VFS_PATH_MAX) {
+                registers[0] = PROSENJIT_SYSCALL_EINVAL;
+                return;
+            }
+            int32_t fd = pros_linux_fd_open(process->linux_fds,
+                process->root_mount, path, vfs_flags, descriptor_flags, 0);
+            registers[0] = fd < 0 ? PROSENJIT_SYSCALL_EIO :
+                                    (uint64_t)(uint32_t)fd;
+            return;
+        }
+
         case PROSENJIT_SYS_FD_CLOSE: {
             struct pros_process *process = process_current();
             int32_t fd;
