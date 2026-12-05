@@ -598,6 +598,18 @@ int pros_linux_vfs_description_selftest(void)
         pros_linux_fd_table_empty(&parent_table) != 0)
         return -17;
 
+    /* A descriptor-reference overflow must also release its reservation. */
+    {
+        uint32_t saved_refs = source_description->descriptor_refs;
+        source_description->descriptor_refs = UINT32_MAX;
+        int32_t failed_install = pros_linux_fd_install(
+            &parent_table, &source_description->object, rw_rights, 0u, 0);
+        source_description->descriptor_refs = saved_refs;
+        if (failed_install != PROS_LINUX_FD_INVALID ||
+            pros_linux_fd_table_empty(&parent_table) != 0)
+            return -21;
+    }
+
     /* Fill every descriptor slot, then prove dup/install fail without leaks. */
     for (uint32_t i = 0u; i < PROS_LINUX_FD_MAX; ++i) {
         int32_t fd = pros_linux_fd_install(
