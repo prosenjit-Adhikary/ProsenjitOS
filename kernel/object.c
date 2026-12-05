@@ -744,6 +744,33 @@ int pros_win_handle_close(struct pros_win_handle_table *table,
     return object_release(object);
 }
 
+int pros_win_handle_table_can_close_all(
+    const struct pros_win_handle_table *table) {
+    if (!table) return -1;
+    uint64_t flags = guest_namespace_lock_acquire();
+    int rc = 0;
+    for (uint32_t i = 0; i < PROS_WIN_HANDLE_MAX; ++i) {
+        const struct pros_win_handle_entry *entry = &table->entries[i];
+        if (entry->reserved[0] || entry->reserved[1] || entry->reserved[2] ||
+            entry->generation == 0u || entry->inheritable > 1u ||
+            (entry->object && (entry->access == 0u ||
+             (entry->access & ~PROS_WIN_ACCESS_ALL) != 0u ||
+             entry->native_rights == 0u ||
+             (entry->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u)) ||
+            (!entry->object && (entry->access != 0u ||
+             entry->native_rights != 0u || entry->inheritable != 0u))) {
+            rc = -1;
+            break;
+        }
+        if (i == 0u && entry->object) {
+            rc = -1;
+            break;
+        }
+    }
+    guest_namespace_lock_release(flags);
+    return rc;
+}
+
 int pros_win_handle_table_close_all(struct pros_win_handle_table *table) {
     struct pros_object *objects[PROS_WIN_HANDLE_MAX];
     uint32_t count = 0u;
@@ -1017,6 +1044,27 @@ int pros_linux_fd_close_on_exec(struct pros_linux_fd_table *table) {
         if (object_release(objects[i]) != 0)
             return -1;
     return (int)count;
+}
+
+int pros_linux_fd_table_can_close_all(
+    const struct pros_linux_fd_table *table) {
+    if (!table) return -1;
+    uint64_t flags = guest_namespace_lock_acquire();
+    int rc = 0;
+    for (uint32_t i = 0; i < PROS_LINUX_FD_MAX; ++i) {
+        const struct pros_linux_fd_entry *entry = &table->entries[i];
+        if ((entry->descriptor_flags & ~PROS_LINUX_FD_FLAGS_ALL) != 0u ||
+            (!entry->open_description &&
+             (entry->native_rights != 0u || entry->descriptor_flags != 0u)) ||
+            (entry->open_description &&
+             (entry->native_rights == 0u ||
+              (entry->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u))) {
+            rc = -1;
+            break;
+        }
+    }
+    guest_namespace_lock_release(flags);
+    return rc;
 }
 
 int pros_linux_fd_table_close_all(struct pros_linux_fd_table *table) {
