@@ -961,6 +961,36 @@ int vfs_file_read(struct pros_vfs_file *file, void *buffer,
     return rc;
 }
 
+/*
+ * Keep the shared cursor gate held until the consumer has accepted the bytes.
+ * This lets syscall usercopy failure roll back the cursor before another
+ * duplicate descriptor can observe or advance it.
+ */
+int vfs_file_read_commit(struct pros_vfs_file *file, void *buffer,
+                         uint32_t length, uint32_t *bytes_read,
+                         pros_vfs_read_commit_fn commit, void *context)
+{
+    uint64_t original_position;
+    int rc;
+    if (bytes_read)
+        *bytes_read = 0u;
+    if (!file || !bytes_read || !commit)
+        return PROS_VFS_EINVAL;
+    rc = vfs_file_operation_enter(file);
+    if (rc != PROS_VFS_OK)
+        return rc;
+    original_position = file->position;
+    rc = vfs_file_read_impl(file, buffer, length, bytes_read);
+    if (rc == PROS_VFS_OK && *bytes_read != 0u &&
+        commit(context, buffer, *bytes_read) != 0) {
+        file->position = original_position;
+        *bytes_read = 0u;
+        rc = PROS_VFS_EIO;
+    }
+    vfs_file_operation_leave(file);
+    return rc;
+}
+
 int vfs_file_write(struct pros_vfs_file *file, const void *buffer,
                    uint32_t length, uint32_t *bytes_written)
 {
