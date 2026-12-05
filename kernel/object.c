@@ -807,7 +807,8 @@ int pros_win_handle_table_close_all(struct pros_win_handle_table *table) {
                entry->native_rights) !=
               (uint64_t)guest_access_native_requirements(entry->access)))) ||
             (!entry->object && (entry->access != 0u ||
-             entry->native_rights != 0u || entry->inheritable != 0u))) {
+             entry->native_rights != 0u || entry->inheritable != 0u)) ||
+            (i == 0u && entry->object)) {
             guest_namespace_lock_release(flags);
             return -1;
         }
@@ -854,7 +855,8 @@ int pros_win_handle_table_inherit(struct pros_win_handle_table *source,
                src->native_rights) !=
               (uint64_t)guest_access_native_requirements(src->access)))) ||
             (!src->object && (src->access != 0u ||
-             src->native_rights != 0u || src->inheritable != 0u))) {
+             src->native_rights != 0u || src->inheritable != 0u)) ||
+            (i == 0u && src->object)) {
             guest_namespace_lock_release(flags);
             return -1;
         }
