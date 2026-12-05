@@ -208,3 +208,14 @@ The callback execution-context audit found another prerequisite for VFS-backed F
 Do not unconditionally execute `sti` inside a generic close helper: callers may still own a higher-level process/lifecycle critical section whose invariants depend on IF remaining clear. The final-close transaction needs an explicit interruptible execution contract (or a dedicated kernel cleanup worker) that proves no process/namespace critical section remains held, while retaining the description and FD entry across preemption and provider-close failure. Until that contract exists, a typed final close attempted from an IF-clear context must fail retryably without detaching the descriptor or releasing the VFS file.
 
 This is a newly verified execution-context blocker. No syscall entry, process lifecycle, or VFS callback code was changed by this audit.
+
+
+## Seventh source-audit finding: per-address-space and thread-stack metadata remain outside this lock layer
+
+The allocator lock implementation protects the shared heap, PMM, and kernel-root paging APIs. It does not serialize every page-table or stack-allocation data structure in the kernel:
+
+- `kernel/address_space.c` directly mutates each process address-space page-table hierarchy in `address_space_map_user_page()` and `address_space_unmap_user_page()`, and walks/frees that hierarchy in destroy/translation/range-validation paths. No per-address-space or global address-space lock is present in the inspected implementation.
+- The owned-page linked list (`space->owned_pages`) is also mutated without a lock. A future lock must account for `address_space_map_user_page_owned()` allocating its tracking node from the heap and `address_space_destroy()` freeing tracking nodes; simply holding one address-space lock across those heap operations could invert the heap/address-space lock order.
+- `kernel/thread.c` explicitly labels its stack-slot bitmap as a single-CPU allocator pending scheduler/run-queue locking. Slot reservation/release, stack registry traversal, and test counters are not protected by the new heap/PMM/paging locks.
+
+These paths are not advertised as SMP-safe by this change. They remain separate synchronization work before AP startup or concurrent process/address-space mutation is enabled. The current Phase 2 typed-description work may use the hardened heap for storage, but it must not infer that process address-space page tables or thread-stack registry state are thereby protected.
