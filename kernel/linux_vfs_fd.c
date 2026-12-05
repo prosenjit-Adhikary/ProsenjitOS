@@ -481,6 +481,7 @@ int pros_linux_vfs_process_teardown_test_install(
     description_test_close_calls = 0u;
     description_test_callback_if_seen = 0u;
     description_test_fail_close = 1u;
+    process_teardown_test_vnode = (struct pros_vfs_vnode){0};
     if (description_test_open_file(mount, &process_teardown_test_vnode,
                                    &file) != PROS_VFS_OK)
         return PROS_LINUX_FD_INVALID;
