@@ -145,3 +145,63 @@ Before the waitability milestone can leave Draft, tests must cover:
    BIOS QEMU. Keep SMP and physical hardware validation as separate gates.
 
 This document is not evidence that any of these runtime steps have shipped.
+
+
+## 9. Exact-source integration audit (2026-12-06)
+
+The following scheduler and lifetime constraints were confirmed in the current
+runtime source. They are implementation blockers, not merely future SMP
+optimizations.
+
+- `thread_schedule_interrupt()` retries an early wake only by interpreting
+  `thread->wait_channel` as `struct pros_ipc_channel *` and calling
+  `ipc_channel_wake_one()`. A Windows wait registration cannot safely reuse
+  that field without replacing this IPC-specific retry with a typed wait
+  operation. Otherwise an interrupt arriving before the fresh USER frame is
+  published can leave the waiter permanently blocked or cause an invalid cast.
+- `thread_process_termination_preflight()` validates every non-null
+  `wait_channel` through `ipc_channel_waiter_valid()`, and
+  `thread_terminate_process()` cancels it through
+  `ipc_channel_cancel_waiter()`. A generic wait must add a typed cancellation
+  dispatch and make termination preflight prove exactly-one registration
+  before any process/thread state is mutated.
+- `thread_wake()` performs the saved USER frame repair before run-queue
+  publication. Its failure leaves the thread BLOCKED. A signaler must retain
+  the registration on this failure and the post-frame-publication retry must
+  retry the same wait completion, not consume an auto-reset event twice.
+- `struct pros_process` embeds a refcounted `pros_object`, but process state
+  and exit code are separate fields. Process signaling must be published at
+  the exact committed ZOMBIE transition, and the process object must remain
+  valid while a HANDLE retains it after registry reap.
+- The current `struct pros_thread` is scheduler-owned storage with no embedded
+  refcounted `pros_object` or independently retained lifetime. The thread
+  registry can unlink thread records during process reap. A thread HANDLE
+  cannot point at a raw `pros_thread *` until thread-object ownership and
+  reap deferral are implemented.
+- The current syscall ABI has no wait syscall number, no guest
+  `SYNCHRONIZE`/event-modification access mapping, and no Win32 wait-result /
+  LastError contract. These must be added together with usercopy validation,
+  not as a kernel-only wait shortcut.
+- The scheduler and process/thread registries are currently UP-oriented.
+  Local IRQ exclusion is not inter-CPU mutual exclusion. The first milestone
+  may be explicitly UP-only, but no SMP-safety claim is permitted.
+
+### Required implementation order after this audit
+
+1. Replace the untyped `wait_channel` contract with a tagged wait-kind and
+   typed wait-registration owner; preserve IPC behavior and cancellation.
+2. Add a scheduler retry hook that dispatches to the registration's wait
+   subsystem only after a fresh USER frame is published.
+3. Give thread objects a retained lifetime independent of scheduler registry
+   linkage; publish process/thread signaled state only after terminal-state
+   commit.
+4. Implement one completion state machine for signal, timeout, cancellation,
+   and revocation, with reference release after detachment.
+5. Add atomic wait-any/wait-all coordination and auto-reset consumption rules.
+6. Add syscall/usercopy ABI, rights checks, Win32 result mapping, and CPL3
+   guest tests.
+7. Only after source cross-check and hardening are complete, launch the full
+   CI matrix together.
+
+Until these steps land, PR #767 remains a contract plus nonblocking event
+state primitive, not a Windows HANDLE waitability implementation.
