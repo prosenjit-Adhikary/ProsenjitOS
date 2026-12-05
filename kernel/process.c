@@ -1793,6 +1793,10 @@ static int process_selftest_run(void)
      * PID or caller-supplied process pointer. Copy attenuates; move consumes.
      */
     object_init(&guest_transfer_object, PROS_OBJECT_FILE);
+    if (pros_win_handle_install(parent.windows_handles,
+            &guest_transfer_object, PROS_WIN_ACCESS_DUP_HANDLE,
+            PROSENJIT_CAP_TRANSFER, 0u) != PROS_WIN_HANDLE_INVALID)
+        return -42;
     guest_source_handle = pros_win_handle_install(
         parent.windows_handles, &guest_transfer_object,
         PROS_WIN_ACCESS_READ,
