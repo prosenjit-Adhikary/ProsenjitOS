@@ -211,32 +211,6 @@ int pros_linux_vfs_description_operation_end(
     return rc;
 }
 
-static int linux_vfs_description_read_impl(
-    struct pros_linux_vfs_description *description,
-    void *buffer, uint32_t length, uint32_t *bytes_read)
-{
-    uint64_t saved_flags;
-    int rc = linux_vfs_callback_begin(&saved_flags);
-    if (rc != PROS_VFS_OK)
-        return rc;
-    rc = vfs_file_read(&description->file, buffer, length, bytes_read);
-    linux_vfs_callback_end(saved_flags);
-    return rc;
-}
-
-static int linux_vfs_description_write_impl(
-    struct pros_linux_vfs_description *description,
-    const void *buffer, uint32_t length, uint32_t *bytes_written)
-{
-    uint64_t saved_flags;
-    int rc = linux_vfs_callback_begin(&saved_flags);
-    if (rc != PROS_VFS_OK)
-        return rc;
-    rc = vfs_file_write(&description->file, buffer, length, bytes_written);
-    linux_vfs_callback_end(saved_flags);
-    return rc;
-}
-
 int pros_linux_vfs_description_read_commit(
     struct pros_linux_vfs_description *description,
     void *buffer, uint32_t length, uint32_t *bytes_read,
