@@ -1630,6 +1630,8 @@ int object_selftest(void)
     static struct pros_linux_fd_table fd_source, fd_target;
     static struct pros_object dup2_cloexec_object;
     static struct pros_linux_fd_table dup2_cloexec_table;
+    static struct pros_linux_fd_table fd_corruption_table;
+    static struct pros_object fd_corruption_object;
     uint64_t handle, duplicate, copied, moved, stale;
     uint64_t revoke_handle, revoke_duplicate, revoke_copy;
     uint32_t slot;
@@ -1840,6 +1842,83 @@ int object_selftest(void)
         dup2_cloexec_object.refcount != 0u ||
         dup2_cloexec_object.type != PROS_OBJECT_NONE)
         return -33;
+
+    /*
+     * Corrupted Linux FD metadata must fail closed. Exercise each entry
+     * invariant independently and verify failed operations do not consume
+     * the descriptor's object reference or publish partially initialized
+     * acquire outputs.
+     */
+    object_init(&fd_corruption_object, PROS_OBJECT_FILE);
+    pros_linux_fd_table_init(&fd_corruption_table);
+    int32_t corrupt_fd = pros_linux_fd_install(
+        &fd_corruption_table, &fd_corruption_object,
+        PROSENJIT_CAP_READ, 0u, 0);
+    if (corrupt_fd != 0 || fd_corruption_object.refcount != 2u)
+        return -44;
+    struct pros_linux_fd_entry *corrupt_entry =
+        &fd_corruption_table.entries[corrupt_fd];
+    struct pros_object *corrupt_acquired = 0;
+    uint64_t corrupt_rights = UINT64_MAX;
+    uint32_t corrupt_flags = UINT32_MAX;
+
+    corrupt_entry->native_rights |= (1ULL << 63);
+    if (pros_linux_fd_acquire(&fd_corruption_table, corrupt_fd,
+            PROS_OBJECT_FILE, &corrupt_acquired, &corrupt_rights,
+            &corrupt_flags) == 0 || corrupt_acquired != 0 ||
+        corrupt_rights != 0u || corrupt_flags != 0u ||
+        pros_linux_fd_dup(&fd_corruption_table, corrupt_fd, 0) !=
+            PROS_LINUX_FD_INVALID ||
+        pros_linux_fd_close(&fd_corruption_table, corrupt_fd) == 0 ||
+        pros_linux_fd_table_can_close_all(&fd_corruption_table) == 0 ||
+        fd_corruption_object.refcount != 2u)
+        return -45;
+    corrupt_entry->native_rights = PROSENJIT_CAP_READ;
+
+    corrupt_entry->descriptor_flags = 0x80000000u;
+    if (pros_linux_fd_acquire(&fd_corruption_table, corrupt_fd,
+            PROS_OBJECT_FILE, &corrupt_acquired, &corrupt_rights,
+            &corrupt_flags) == 0 || corrupt_acquired != 0 ||
+        corrupt_rights != 0u || corrupt_flags != 0u ||
+        pros_linux_fd_close(&fd_corruption_table, corrupt_fd) == 0 ||
+        fd_corruption_object.refcount != 2u)
+        return -46;
+    corrupt_entry->descriptor_flags = 0u;
+
+    corrupt_entry->reserved[0] = 1u;
+    if (pros_linux_fd_acquire(&fd_corruption_table, corrupt_fd,
+            PROS_OBJECT_FILE, &corrupt_acquired, &corrupt_rights,
+            &corrupt_flags) == 0 ||
+        pros_linux_fd_close(&fd_corruption_table, corrupt_fd) == 0 ||
+        fd_corruption_object.refcount != 2u)
+        return -47;
+    corrupt_entry->reserved[0] = 0u;
+
+    corrupt_entry->state = 0xFFu;
+    if (pros_linux_fd_acquire(&fd_corruption_table, corrupt_fd,
+            PROS_OBJECT_FILE, &corrupt_acquired, &corrupt_rights,
+            &corrupt_flags) == 0 ||
+        pros_linux_fd_close(&fd_corruption_table, corrupt_fd) == 0 ||
+        pros_linux_fd_table_can_close_all(&fd_corruption_table) == 0 ||
+        fd_corruption_object.refcount != 2u)
+        return -48;
+    corrupt_entry->state = PROS_LINUX_FD_ENTRY_OPEN;
+
+    corrupt_entry->open_description = 0;
+    if (pros_linux_fd_acquire(&fd_corruption_table, corrupt_fd,
+            PROS_OBJECT_FILE, &corrupt_acquired, &corrupt_rights,
+            &corrupt_flags) == 0 ||
+        pros_linux_fd_close(&fd_corruption_table, corrupt_fd) == 0 ||
+        fd_corruption_object.refcount != 2u)
+        return -49;
+    corrupt_entry->open_description = &fd_corruption_object;
+
+    if (pros_linux_fd_close(&fd_corruption_table, corrupt_fd) != 0 ||
+        pros_linux_fd_table_empty(&fd_corruption_table) != 0 ||
+        fd_corruption_object.refcount != 1u ||
+        object_release_owner(&fd_corruption_object) != 0 ||
+        fd_corruption_object.type != PROS_OBJECT_NONE)
+        return -50;
 
     handle = handle_alloc(&source, &object,
                           PROSENJIT_CAP_READ |
