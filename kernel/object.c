@@ -466,7 +466,7 @@ uint64_t handle_transfer_move(struct pros_handle_table *source_table,
         (requested_rights & ~source->rights) != 0u)
         goto out;
 
-    result = handle_alloc(target_table, source->object, requested_rights);
+    result = handle_alloc_unlocked(target_table, source->object, requested_rights);
     if (result == PROSENJIT_HANDLE_INVALID)
         goto out;
     if (handle_close_unlocked(source_table, source_handle) != 0) {
