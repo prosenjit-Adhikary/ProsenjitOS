@@ -546,15 +546,19 @@ int pros_linux_vfs_description_selftest(void)
 {
     struct pros_vfs_mount mount = {0};
     struct pros_vfs_vnode vnode_parent, vnode_source, vnode_target, vnode_alloc;
+    struct pros_vfs_vnode stress_vnode;
     struct pros_vfs_file file_parent = {0}, file_source = {0}, file_target = {0};
     struct pros_vfs_file file_alloc = {0};
+    struct pros_vfs_file stress_file = {0};
     struct pros_linux_vfs_description *description = 0;
     struct pros_linux_vfs_description *alloc_description = 0;
     struct pros_linux_vfs_description *acquired = 0;
     struct pros_linux_vfs_description *source_description = 0;
     struct pros_linux_vfs_description *target_description = 0;
+    struct pros_linux_vfs_description *stress_description = 0;
     struct pros_linux_fd_table parent_table, child_table, dup2_table;
     struct pros_linux_fd_table fixture_full_table;
+    struct pros_linux_fd_table stress_table;
     struct pros_object fixture_full_objects[PROS_LINUX_FD_MAX];
     uint64_t rights = 0u;
     uint32_t descriptor_flags = 0u;
@@ -845,6 +849,40 @@ int pros_linux_vfs_description_selftest(void)
         pros_linux_fd_close(&dup2_table, target_fd) != 0 ||
         pros_linux_fd_table_empty(&dup2_table) != 0)
         return -16;
+
+    /*
+     * Bounded repeated dup/acquire/release/close cycles stress descriptor
+     * references and operation pins without relying on timing or SMP.
+     */
+    pros_linux_fd_table_init(&stress_table);
+    if (description_test_open_file(&mount, &stress_vnode, &stress_file) !=
+            PROS_VFS_OK ||
+        pros_linux_vfs_description_create(&stress_file,
+                                          &stress_description) != PROS_VFS_OK)
+        return -36;
+    int32_t stress_fd = pros_linux_fd_install(
+        &stress_table, &stress_description->object, rw_rights, 0u, 0);
+    if (stress_fd != 0)
+        return -37;
+    description_test_close_calls = 0u;
+    for (uint32_t i = 0u; i < 128u; ++i) {
+        int32_t stress_dup = pros_linux_fd_dup(&stress_table, stress_fd, 0);
+        if (stress_dup != 1 ||
+            pros_linux_fd_acquire_vfs(&stress_table, stress_dup, rw_rights,
+                &acquired, &rights, &descriptor_flags) != 0 ||
+            acquired != stress_description ||
+            pros_linux_vfs_description_operation_end(acquired) != PROS_VFS_OK ||
+            pros_linux_fd_close(&stress_table, stress_dup) != 0 ||
+            stress_description->descriptor_refs != 1u ||
+            stress_description->operation_pins != 0u ||
+            stress_description->object.refcount != 2u)
+            return -38;
+    }
+    if (pros_linux_fd_close(&stress_table, stress_fd) != 0 ||
+        pros_linux_fd_table_empty(&stress_table) != 0 ||
+        description_test_close_calls != 1u ||
+        stress_description->state != PROS_LINUX_VFS_DESC_CLOSED)
+        return -39;
 
     /*
      * A full FD table forces the process teardown fixture's install rollback.
