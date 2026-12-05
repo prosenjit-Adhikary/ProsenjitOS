@@ -32,6 +32,72 @@ static void linux_vfs_callback_end(uint64_t saved_flags)
         __asm__ volatile ("cli" ::: "memory");
 }
 
+int pros_linux_vfs_description_open(
+    struct pros_vfs_mount *mount, const char *path, uint32_t open_flags,
+    struct pros_linux_vfs_description **description_out)
+{
+    struct pros_linux_vfs_description *description;
+    uint64_t saved_flags;
+    uint64_t irq;
+    int rc;
+    if (description_out)
+        *description_out = 0;
+    if (!mount || !path || !description_out ||
+        (open_flags & ~(PROS_VFS_O_READ | PROS_VFS_O_WRITE |
+                        PROS_VFS_O_CREATE | PROS_VFS_O_APPEND)) != 0u ||
+        (open_flags & (PROS_VFS_O_READ | PROS_VFS_O_WRITE)) == 0u ||
+        ((open_flags & PROS_VFS_O_CREATE) != 0u &&
+         (open_flags & PROS_VFS_O_WRITE) == 0u) ||
+        ((open_flags & PROS_VFS_O_APPEND) != 0u &&
+         (open_flags & PROS_VFS_O_WRITE) == 0u))
+        return PROS_VFS_EINVAL;
+
+    description = (struct pros_linux_vfs_description *)
+        kmalloc(sizeof(*description));
+    if (!description)
+        return PROS_VFS_ENOSPC;
+    for (uint64_t i = 0u; i < sizeof(*description); ++i)
+        ((uint8_t *)description)[i] = 0u;
+    object_init(&description->object, PROS_OBJECT_FILE);
+    description->object.subtype =
+        PROS_OBJECT_SUBTYPE_LINUX_VFS_DESCRIPTION;
+    if (object_set_finalizer(&description->object,
+                             linux_vfs_description_finalizer, 0) != 0) {
+        kfree(description);
+        return PROS_VFS_EIO;
+    }
+
+    rc = linux_vfs_callback_begin(&saved_flags);
+    if (rc == PROS_VFS_OK) {
+        rc = vfs_file_open(mount, path, open_flags, &description->file);
+        linux_vfs_callback_end(saved_flags);
+    }
+    if (rc != PROS_VFS_OK) {
+        (void)object_release_owner(&description->object);
+        return rc;
+    }
+
+    /* The owner and the first published FD each own one object reference. */
+    irq = pros_spin_lock_irqsave(&description->lock);
+    rc = object_retain(&description->object);
+    if (rc == 0)
+        description->descriptor_refs = 1u;
+    pros_spin_unlock_irqrestore(&description->lock, irq);
+    if (rc != 0) {
+        /* A fresh, unpublished object cannot normally overflow its refcount. */
+        uint64_t callback_flags;
+        if (linux_vfs_callback_begin(&callback_flags) == PROS_VFS_OK) {
+            (void)vfs_file_close(&description->file);
+            linux_vfs_callback_end(callback_flags);
+        }
+        (void)object_release_owner(&description->object);
+        return PROS_VFS_EIO;
+    }
+    description->state = PROS_LINUX_VFS_DESC_LIVE;
+    *description_out = description;
+    return PROS_VFS_OK;
+}
+
 int pros_linux_vfs_description_create(
     struct pros_vfs_file *opened_file,
     struct pros_linux_vfs_description **description_out)
