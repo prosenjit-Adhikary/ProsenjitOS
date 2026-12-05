@@ -135,6 +135,7 @@ static uint64_t syscall_fd_read_write(struct pros_process *process,
     uint64_t native_rights = 0u;
     uint32_t descriptor_flags = 0u;
     uint32_t transferred = 0u;
+    uint8_t usercopy_failed = 0u;
     uint8_t *buffer;
     uint64_t required = write_operation ? PROSENJIT_CAP_WRITE :
                                           PROSENJIT_CAP_READ;
@@ -147,7 +148,7 @@ static uint64_t syscall_fd_read_write(struct pros_process *process,
             user_buffer, length, write_operation ? 0 : 1) != 0)
         return PROSENJIT_SYSCALL_EFAULT;
 
-    buffer = (uint8_t *)kmalloc(length ? (size_t)length : 1u);
+    buffer = (uint8_t *)kmalloc(length ? length : 1u);
     if (!buffer)
         return PROSENJIT_SYSCALL_ENOMEM;
     if (pros_linux_fd_acquire_vfs(process->linux_fds, fd, required,
@@ -163,7 +164,8 @@ static uint64_t syscall_fd_read_write(struct pros_process *process,
         if (length != 0u &&
             copy_from_user(&process->address_space, buffer,
                            user_buffer, length) != 0) {
-            rc = PROS_VFS_EINVAL;
+            usercopy_failed = 1u;
+            rc = PROS_VFS_EIO;
         } else {
             rc = pros_linux_vfs_description_write(description, buffer,
                 (uint32_t)length, &transferred);
@@ -179,14 +181,14 @@ static uint64_t syscall_fd_read_write(struct pros_process *process,
         rc = PROS_VFS_EIO;
     if (rc == PROS_VFS_OK && !write_operation && transferred != 0u &&
         copy_to_user(&process->address_space, user_buffer,
-                     buffer, transferred) != 0)
-        rc = PROS_VFS_EINVAL;
+                     buffer, transferred) != 0) {
+        usercopy_failed = 1u;
+        rc = PROS_VFS_EIO;
+    }
     kfree(buffer);
     if (rc != PROS_VFS_OK)
-        return (rc == PROS_VFS_EINVAL) ?
-            (write_operation ? PROSENJIT_SYSCALL_EFAULT :
-                               PROSENJIT_SYSCALL_EIO) :
-            PROSENJIT_SYSCALL_EIO;
+        return usercopy_failed ? PROSENJIT_SYSCALL_EFAULT :
+                                 PROSENJIT_SYSCALL_EIO;
     return transferred;
 }
 
