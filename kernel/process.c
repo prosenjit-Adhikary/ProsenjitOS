@@ -330,22 +330,29 @@ static int process_has_children(const struct pros_process *process) {
 }
 
 static int process_release_resources(struct pros_process *process) {
-    if (!process) return -1;
-    if (!process->windows_handles || !process->linux_fds ||
-        handle_table_close_all(&process->handles) != 0 ||
-        pros_win_handle_table_close_all(process->windows_handles) != 0 ||
+    if (!process || handle_table_close_all(&process->handles) != 0)
+        return -1;
+    if (process->windows_handles &&
+        pros_win_handle_table_close_all(process->windows_handles) != 0)
+        return -1;
+    if (process->linux_fds &&
         pros_linux_fd_table_close_all(process->linux_fds) != 0)
         return -1;
-    kfree(process->windows_handles);
-    process->windows_handles = 0;
-    kfree(process->linux_fds);
-    process->linux_fds = 0;
     /* Drop namespace ownership before page-table teardown; a failed later
      * address-space destroy can be retried without double-releasing the mount. */
     if (process->root_mount) {
         if (vfs_mount_release(process->root_mount) != PROS_VFS_OK)
             return -2;
         process->root_mount = 0;
+    }
+    /* Tables remain allocated across a retryable mount-release failure. */
+    if (process->windows_handles) {
+        kfree(process->windows_handles);
+        process->windows_handles = 0;
+    }
+    if (process->linux_fds) {
+        kfree(process->linux_fds);
+        process->linux_fds = 0;
     }
     return address_space_destroy(&process->address_space);
 }
@@ -1268,9 +1275,10 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
         !thread_process_reapable(child) ||
         !address_space_can_destroy(&child->address_space) ||
         handle_table_can_close_all(&child->handles) != 0 ||
-        !child->windows_handles || !child->linux_fds ||
-        pros_win_handle_table_can_close_all(child->windows_handles) != 0 ||
-        pros_linux_fd_table_can_close_all(child->linux_fds) != 0) {
+        (child->windows_handles &&
+         pros_win_handle_table_can_close_all(child->windows_handles) != 0) ||
+        (child->linux_fds &&
+         pros_linux_fd_table_can_close_all(child->linux_fds) != 0)) {
         rc = -3;
         goto out;
     }
