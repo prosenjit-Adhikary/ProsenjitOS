@@ -2244,8 +2244,8 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 ## 2026-12-05 — Generic object finalizer exact-head validation
 
 - Exact source head: `cc795099f06212b4076400eed41747194472600e`.
-- Build and boot-test #13222 (run `47470259637`) completed successfully: dependency verification, architecture/documentation contracts, CI/QEMU timeout tests, desktop/DML tests, Security Control Center, timer IRQ checks, warnings-as-errors kernel/boot artifact build, ProsenjitFS block-init diagnostic, exFAT formatter, ISO QEMU boot and native BIOS QEMU boot all passed.
+- Build and boot-test #13223 (run `47470259637`) completed successfully: dependency verification, architecture/documentation contracts, CI/QEMU timeout tests, desktop/DML tests, Security Control Center, timer IRQ checks, warnings-as-errors kernel/boot artifact build, ProsenjitFS block-init diagnostic, exFAT formatter, ISO QEMU boot and native BIOS QEMU boot all passed.
 - Both ISO and native BIOS serial logs contain `native object/handle lifecycle`, `IPC channel owner-lifecycle`, `revoked IPC channel teardown`, `process lifecycle` and `process capability revocation` success markers. These markers include the new object finalizer regression because it runs inside `object_selftest()` before the native object/handle lifecycle success line. Both QEMU sessions then ended with the configured timeout exit 124 after all required milestones; both workflow boot steps concluded success.
-- Security Architecture #12710 (run `47470259635`) completed successfully on the same exact source head.
+- Security Architecture #12711 (run `47470259635`) completed successfully on the same exact source head.
 - Scope boundary: generic finalizer infrastructure is tested, but individual heap-backed object types still need safe callback adoption where appropriate. Multi-CPU contention, process-registry/thread-teardown SMP safety, Windows HANDLE and Linux FD namespaces remain outstanding.
 - PR #761 remains Draft/Open/Unmerged; no merge performed.
