@@ -27,6 +27,9 @@ static void object_irq_restore(uint64_t flags) {
  * Keeping nested operations inside one critical section avoids recursive
  * spin-lock acquisition during duplicate, transfer, close-all and teardown.
  */
+static int handle_close_unlocked(struct pros_handle_table *table,
+                                 uint64_t handle);
+
 static int object_release_unlocked(struct pros_object *object) {
     if (!object || object->type == PROS_OBJECT_NONE ||
         (object->flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
@@ -69,9 +72,11 @@ static int handle_decode(uint64_t handle, uint32_t *slot_out,
 
 void object_init(struct pros_object *object, uint16_t type) {
     if (!object || type == PROS_OBJECT_NONE) return;
+    uint64_t irq_flags = object_irq_save();
     object->type = type;
     object->flags = 0u;
     object->refcount = 1;
+    object_irq_restore(irq_flags);
 }
 
 int object_retain(struct pros_object *object) {
@@ -138,6 +143,7 @@ int object_revoke_all(struct pros_object *object) {
 
 void handle_table_init(struct pros_handle_table *table) {
     if (!table) return;
+    uint64_t irq_flags = object_irq_save();
 
     for (uint32_t i = 0; i < PROSENJIT_HANDLE_MAX; ++i) {
         table->entries[i].object = 0;
@@ -145,6 +151,7 @@ void handle_table_init(struct pros_handle_table *table) {
         table->entries[i].reserved = 0;
         table->entries[i].rights = 0;
     }
+    object_irq_restore(irq_flags);
 }
 
 static uint64_t handle_alloc_unlocked(struct pros_handle_table *table,
@@ -474,8 +481,8 @@ out:
 
 /*
  * Boot-time native object/handle regression. This is deliberately a kernel
- * self-test, not a guest HANDLE/FD ABI. The current manager is UP-only; these
- * tests validate deterministic ownership and stale-token semantics.
+ * self-test, not a guest HANDLE/FD ABI. These tests validate deterministic
+ * ownership, revocation and stale-token semantics under serialized access.
  */
 int object_selftest(void)
 {
