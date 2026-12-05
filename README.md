@@ -562,4 +562,4 @@ Where an existing open-source component is useful, it may be integrated only und
 
 ## License
 
-MIT
+ProsenjitOS uses the **ProsenjitOS Free Software Licence, Version 1.0** (see [LICENSE](LICENSE)). ProsenjitOS-original code must remain free of charge: selling the code, charging for access/download/use, paid subscriptions, and paid or closed-source derivative editions are prohibited. Everyone may use, study, modify, enhance, fork, and redistribute the code, provided that the original and modified ProsenjitOS components and their corresponding source remain available free of charge under the same licence. Third-party components remain subject to their own licences; this project licence does not override them.
