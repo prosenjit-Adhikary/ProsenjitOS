@@ -509,7 +509,7 @@ out:
 
 static int process_pointer_registered(const struct pros_process *process);
 
-int process_duplicate_guest_handle(
+uint64_t process_duplicate_guest_handle(
     struct pros_process *caller, uint64_t target_process_handle,
     uint64_t source_handle, uint32_t desired_access,
     uint8_t inheritable, uint8_t close_source) {
