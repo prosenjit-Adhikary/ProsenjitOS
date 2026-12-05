@@ -766,8 +766,9 @@ uint64_t pros_win_handle_transfer(struct pros_win_handle_table *source_table,
     uint32_t target_slot = 0u;
     for (uint32_t i = 1u; i < PROS_WIN_HANDLE_MAX; ++i) {
         struct pros_win_handle_entry *dst = &target_table->entries[i];
-        if (!dst->object && dst->generation != 0u &&
-            dst->generation != UINT32_MAX &&
+        if (!dst->object && dst->native_rights == 0u &&
+            dst->access == 0u && dst->inheritable == 0u &&
+            dst->generation != 0u && dst->generation != UINT32_MAX &&
             dst->reserved[0] == 0u && dst->reserved[1] == 0u &&
             dst->reserved[2] == 0u) {
             target_slot = i;
@@ -1443,8 +1444,9 @@ int object_selftest(void)
         acquired_rights != PROSENJIT_CAP_READ ||
         pros_win_handle_acquire(&win_transfer_target, transfer_copy,
             PROS_WIN_ACCESS_WRITE, PROS_OBJECT_FILE,
-            &acquired_object, &acquired_rights) == 0 ||
-        object_release(acquired_object) == 0)
+            &acquired_object, &acquired_rights) == 0)
+        return -42;
+    if (acquired_object != 0)
         return -42;
 
     uint64_t transfer_move = pros_win_handle_transfer(
