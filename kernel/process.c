@@ -2045,8 +2045,10 @@ static int process_selftest_run(void)
      */
     child.quarantined = 1u;
     child.quarantine_previous_state = (uint8_t)PROS_PROCESS_READY + 1u;
-    if (process_exit(&child, 42) == 0 ||
+    if (process_exit(&child, 42) != -2 ||
         process_state(&child) != PROS_PROCESS_ZOMBIE ||
+        process_lookup(child.pid) != &child ||
+        !child.windows_handles || !child.linux_fds ||
         child.quarantined || child.quarantine_previous_state != 0u ||
         pros_win_handle_table_empty(child.windows_handles) != 0 ||
         pros_linux_fd_table_empty(child.linux_fds) == 0 ||
