@@ -672,6 +672,14 @@ int pros_linux_vfs_description_selftest(void)
     if (source_fd != 0 || target_fd != 1)
         return -13;
 
+    /* dup2 must reject an in-flight RESERVED destination without dereference. */
+    dup2_table.entries[2].state = PROS_LINUX_FD_ENTRY_RESERVED;
+    if (pros_linux_fd_dup2(&dup2_table, source_fd, 2) !=
+            PROS_LINUX_FD_INVALID ||
+        dup2_table.entries[2].state != PROS_LINUX_FD_ENTRY_RESERVED)
+        return -31;
+    dup2_table.entries[2].state = PROS_LINUX_FD_ENTRY_EMPTY;
+
     /*
      * A description admitted for final close must reject new descriptor
      * references and operation pins until the provider close either commits
