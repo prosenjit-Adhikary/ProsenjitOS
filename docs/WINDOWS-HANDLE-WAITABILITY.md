@@ -147,7 +147,31 @@ Before the waitability milestone can leave Draft, tests must cover:
 This document is not evidence that any of these runtime steps have shipped.
 
 
-## 9. Exact-source integration audit (2026-12-06)
+## 9. Typed scheduler wait-owner hardening (2026-12-06)
+
+The first scheduler hardening slice is now present on the PR branch:
+
+- `struct pros_thread` carries an explicit `wait_kind` beside the
+  opaque wait-channel pointer. The current values distinguish NONE, IPC, and
+  the reserved EVENT backend.
+- The existing `thread_block()` path tags registrations as IPC, preserving the
+  current IPC caller contract.
+- The post-USER-frame early-wake retry only dispatches an IPC registration
+  when its tag is IPC; an EVENT tag is never cast to an IPC channel.
+- Process termination preflight rejects a non-null owner with an unsupported
+  tag, a null owner with a non-NONE tag, and any IPC registration that does
+  not pass the existing exactly-one IPC waiter validation.
+- Termination and invalid-frame cleanup clear the tag together with the
+  pointer. A regression check supplies an EVENT-tagged opaque owner and
+  verifies that IPC teardown rejects it without dereferencing it as an IPC
+  channel.
+
+This is only type-safety groundwork. It does not add an EVENT waiter queue,
+generic completion/cancellation dispatch, retained thread objects, process
+signaling, wait syscalls, wait-any/wait-all, or timeout handling. The source
+audit below remains binding for the unfinished implementation.
+
+## 10. Exact-source integration audit (2026-12-06)
 
 The following scheduler and lifetime constraints were confirmed in the current
 runtime source. They are implementation blockers, not merely future SMP
