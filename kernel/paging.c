@@ -228,6 +228,7 @@ int paging_map_mmio_region(uint64_t physical_address, uint64_t length,
     pros_spin_unlock_irqrestore(&paging_lock, irq);
 
     while (mapped < pages) {
+        uint64_t map_irq = pros_spin_lock_irqsave(&paging_lock);
         int rc = paging_map_page_internal(
             virtual_base + mapped * PROSENJIT_PAGE_SIZE,
             aligned_physical + mapped * PROSENJIT_PAGE_SIZE,
@@ -235,6 +236,7 @@ int paging_map_mmio_region(uint64_t physical_address, uint64_t length,
                 PROSENJIT_PAGE_WRITE_THROUGH |
                 PROSENJIT_PAGE_CACHE_DISABLE,
             1);
+        pros_spin_unlock_irqrestore(&paging_lock, map_irq);
         if (rc != 0) {
             while (mapped != 0u) {
                 --mapped;
