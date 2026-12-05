@@ -24,6 +24,8 @@ struct pros_linux_vfs_description {
     uint32_t descriptor_refs;
     uint32_t operation_pins;
     uint32_t state;
+    /* Serializes the unlocked provider-close callback across re-entry. */
+    uint32_t close_attempt;
 };
 
 int pros_linux_vfs_description_open(
