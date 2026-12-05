@@ -24,6 +24,9 @@ struct pros_elf_load_result {
 
 int pros_elf_validate(const uint8_t *image, uint64_t size);
 int pros_elf_selftest(void);
+/* One-shot user-stack page allocation failure hook for spawn rollback tests. */
+void pros_elf_test_fail_stack_allocation_once(void);
+void pros_elf_test_fail_after_first_image_page_once(void);
 int pros_elf_load_with_args(struct pros_process *process,
                              const uint8_t *image,
                              uint64_t size,
