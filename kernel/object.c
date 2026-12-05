@@ -576,6 +576,7 @@ static uint32_t guest_access_native_requirements(uint32_t access) {
     if (access & PROS_WIN_ACCESS_WRITE) rights |= PROSENJIT_CAP_WRITE;
     if (access & PROS_WIN_ACCESS_EXECUTE) rights |= PROSENJIT_CAP_EXECUTE;
     if (access & PROS_WIN_ACCESS_ADMIN) rights |= PROSENJIT_CAP_ADMIN;
+    if (access & PROS_WIN_ACCESS_DUP_HANDLE) rights |= PROSENJIT_CAP_TRANSFER;
     return rights;
 }
 
