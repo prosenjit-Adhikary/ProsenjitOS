@@ -507,6 +507,8 @@ out:
     return rc;
 }
 
+static int process_pointer_registered(const struct pros_process *process);
+
 int process_duplicate_guest_handle(
     struct pros_process *caller, uint64_t target_process_handle,
     uint64_t source_handle, uint32_t desired_access,
@@ -516,7 +518,8 @@ int process_duplicate_guest_handle(
     struct pros_object *target_object = 0;
     uint64_t target_native_rights = 0u;
 
-    if (!process_is_active(caller) || !caller->windows_handles ||
+    if (!process_is_active(caller) || !process_pointer_registered(caller) ||
+        !caller->windows_handles ||
         desired_access == 0u || (desired_access & ~PROS_WIN_ACCESS_ALL) != 0u ||
         inheritable > 1u || close_source > 1u)
         goto out;
@@ -534,7 +537,8 @@ int process_duplicate_guest_handle(
 
     struct pros_process *target = (struct pros_process *)target_object;
     if ((target_native_rights & PROSENJIT_CAP_TRANSFER) != 0u &&
-        process_is_active(target) && target != caller &&
+        process_pointer_registered(target) && process_is_active(target) &&
+        target != caller &&
         target->windows_handles) {
         result = pros_win_handle_transfer(
             caller->windows_handles, target->windows_handles,
