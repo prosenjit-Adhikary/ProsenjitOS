@@ -545,6 +545,8 @@ int pros_linux_vfs_description_selftest(void)
     struct pros_linux_vfs_description *source_description = 0;
     struct pros_linux_vfs_description *target_description = 0;
     struct pros_linux_fd_table parent_table, child_table, dup2_table;
+    struct pros_linux_fd_table fixture_full_table;
+    struct pros_object fixture_full_objects[PROS_LINUX_FD_MAX];
     uint64_t rights = 0u;
     uint32_t descriptor_flags = 0u;
     uint32_t bytes_read = 0u;
@@ -760,6 +762,29 @@ int pros_linux_vfs_description_selftest(void)
         pros_linux_fd_close(&dup2_table, target_fd) != 0 ||
         pros_linux_fd_table_empty(&dup2_table) != 0)
         return -16;
+
+    /*
+     * A full FD table forces the process teardown fixture's install rollback.
+     * The newly opened provider file must still be closed exactly once.
+     */
+    pros_linux_fd_table_init(&fixture_full_table);
+    for (uint32_t i = 0u; i < PROS_LINUX_FD_MAX; ++i) {
+        object_init(&fixture_full_objects[i], PROS_OBJECT_FILE);
+        if (pros_linux_fd_install(&fixture_full_table,
+                &fixture_full_objects[i], PROSENJIT_CAP_READ, 0u, 0) !=
+                (int32_t)i)
+            return -27;
+    }
+    if (pros_linux_vfs_process_teardown_test_install(
+            &fixture_full_table, &mount) != PROS_LINUX_FD_INVALID ||
+        pros_linux_vfs_process_teardown_test_close_calls() != 1u ||
+        pros_linux_fd_table_close_all(&fixture_full_table) != 0 ||
+        pros_linux_fd_table_empty(&fixture_full_table) != 0)
+        return -28;
+    for (uint32_t i = 0u; i < PROS_LINUX_FD_MAX; ++i) {
+        if (object_release_owner(&fixture_full_objects[i]) != 0)
+            return -29;
+    }
 
     return PROS_VFS_OK;
 }
