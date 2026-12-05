@@ -51,6 +51,7 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" \
 # fixture verifies that only usable pages are exposed and all firmware-owned
 # ranges stay unavailable; unused kernel code is discarded at link time.
 gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+    -DPROS_SPINLOCK_HOST_TEST \
     -I"$ROOT/include" -I"$ROOT/kernel/include" \
     "$ROOT/kernel/boot_protocol.c" "$ROOT/kernel/memory.c" \
     "$ROOT/tests/boot_v1_pmm_test.c" \
