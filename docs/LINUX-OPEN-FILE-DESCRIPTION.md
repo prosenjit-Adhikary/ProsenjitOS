@@ -144,3 +144,16 @@ A further prerequisite was found before implementing the planned heap-owned desc
 Implementation decision: do not add heap-allocated VFS descriptions or claim SMP safety yet. Before choosing storage, audit every allocator caller/context and the physical allocator/paging lock order. Then either (a) make the heap allocator SMP-safe with a reviewed lock-order/IRQ contract and tests, or (b) introduce a bounded, explicitly capacity-limited static description pool whose slot reservation/release is atomic and whose capacity exhaustion fails cleanly. A static pool is not an excuse to hide a fixed resource limit: its capacity and exhaustion behavior must be part of the kernel contract.
 
 This is a newly identified prerequisite, not a completed fix. No allocator or runtime code was changed in this audit.
+
+### Allocator dependency widened by exact call-graph audit
+
+The prerequisite is not limited to the general heap:
+
+- `physical_page_alloc()`/`physical_page_free()` mutate the PMM bitmap, free-page count, allocation hint, and user bitmap without a lock/atomic reservation protocol.
+- `paging_map_page()` and its page-table creation path also mutate shared page-table structures without an SMP serialization primitive in the inspected implementation.
+- `heap_grow()` nests PMM allocation and paging map; therefore independently adding a heap lock, PMM lock, and paging lock without a global lock order would be unsafe.
+- Current in-tree heap allocation call sites include init image loading, address-space ownership bookkeeping, and FAT provider vnode/data allocation. The allocator is a shared kernel primitive, not a private FD subsystem detail.
+
+This establishes a broader prerequisite: do not claim SMP-safe dynamically allocated VFS descriptions until the allocator/PMM/paging mutation paths have a reviewed synchronization and lock-order contract. The existing source is currently UP-oriented in these paths. The Phase 2 FD work must not silently imply that SMP stress tests can validate an architecture whose shared memory allocators and page-table mutations are not yet SMP-safe.
+
+For the first description lifecycle implementation, keep the API and tests separable from allocation policy. Storage selection (heap after allocator hardening versus bounded static pool) is an explicit design gate, not an implementation detail.
