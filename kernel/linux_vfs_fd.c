@@ -61,6 +61,8 @@ int pros_linux_vfs_description_create(
     for (uint64_t i = 0u; i < sizeof(*description); ++i)
         ((uint8_t *)description)[i] = 0u;
     object_init(&description->object, PROS_OBJECT_FILE);
+    description->object.subtype =
+        PROS_OBJECT_SUBTYPE_LINUX_VFS_DESCRIPTION;
     if (object_set_finalizer(&description->object,
                              linux_vfs_description_finalizer, 0) != 0) {
         kfree(description);
