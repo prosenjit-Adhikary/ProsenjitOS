@@ -427,7 +427,7 @@ int object_selftest(void)
         handle_check(&source, handle, PROSENJIT_CAP_WRITE,
                      PROS_OBJECT_FILE) == 0 ||
         handle_check(&source, handle, PROSENJIT_CAP_READ,
-                     PROS_OBJECT_FILE) == 0)
+                     PROS_OBJECT_DEVICE) == 0)
         return -1;
 
     /* No unused upper bits may alias a valid capability token. */
