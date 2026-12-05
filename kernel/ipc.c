@@ -440,7 +440,7 @@ int ipc_channel_selftest(void) {
         ipc_channel_destroy(&channel) != PROSENJIT_IPC_EINVAL)
         return -9;
 
-    /* A revoked channel rejects use but remains safely destroyable. */
+    /* A revoked channel rejects use, wakes waiters, and remains destroyable. */
     if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK)
         return -10;
     handle_table_init(&handles);
@@ -450,15 +450,43 @@ int ipc_channel_selftest(void) {
     if (revoked_handle == PROSENJIT_HANDLE_INVALID ||
         ipc_channel_send(&channel, message, sizeof(message)) !=
             PROSENJIT_IPC_OK ||
-        ipc_channel_revoke(&channel) != PROSENJIT_IPC_OK ||
+        thread_has_runnable())
+        return -11;
+
+    /*
+     * Use a blocked kernel waiter so the wake path is exercised without
+     * depending on a user process or a synthetic user interrupt frame.
+     * The test owns the otherwise-empty run queue and drains its one entry.
+     */
+    fake_waiter.process = 0;
+    fake_waiter.owner_kind = PROS_THREAD_OWNER_KERNEL;
+    fake_waiter.state = PROS_THREAD_BLOCKED;
+    fake_waiter.blocked_syscall = 0u;
+    fake_waiter.interrupt_frame = 0;
+    fake_waiter.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    fake_waiter.wait_channel = &channel;
+    fake_waiter.next = 0;
+    fake_waiter.prev = 0;
+    channel.waiters[0] = &fake_waiter;
+    channel.waiter_count = 1u;
+
+    if (ipc_channel_revoke(&channel) != PROSENJIT_IPC_OK ||
         ipc_channel_send(&channel, message, sizeof(message)) !=
             PROSENJIT_IPC_EINVAL ||
-        ipc_channel_destroy(&channel) != PROSENJIT_IPC_EBUSY ||
         channel.count != 0u || channel.head != channel.tail ||
+        channel.waiter_count != 0u || channel.waiters[0] != 0 ||
+        fake_waiter.state != PROS_THREAD_READY ||
+        fake_waiter.wait_channel != 0 ||
+        thread_dequeue() != &fake_waiter ||
+        ipc_channel_destroy(&channel) != PROSENJIT_IPC_EBUSY ||
         handle_close(&handles, revoked_handle) != 0 ||
         ipc_channel_destroy(&channel) != PROSENJIT_IPC_OK ||
         channel.object.type != PROS_OBJECT_NONE ||
         channel.object.refcount != 0u)
-        return -11;
+        return -12;
+
+    fake_waiter.state = PROS_THREAD_DEAD;
+    fake_waiter.owner_kind = PROS_THREAD_OWNER_PROCESS;
+    fake_waiter.wait_channel = 0;
     return 0;
 }
