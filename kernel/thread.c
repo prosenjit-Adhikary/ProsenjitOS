@@ -570,14 +570,34 @@ int thread_process_termination_preflight(struct pros_process *process) {
             continue;
         }
         /*
-         * A saved CPL0 frame means this process thread was preempted while
-         * executing kernel code (including a syscall/provider callback).
-         * Killing it would discard its continuation and strand operation
-         * pins or other kernel resources it must release on return. Defer
-         * termination until the thread reaches a USER continuation.
+         * The saved-frame pointer and tag are one integrity unit. Reject
+         * impossible combinations and malformed selectors before teardown:
+         * otherwise a corrupted tag could make a live CPL0 continuation look
+         * like a safe USER/NONE continuation and discard kernel resources.
          */
-        if (thread->interrupt_frame &&
-            thread->interrupt_frame_kind == PROS_INTERRUPT_FRAME_KERNEL) {
+        if (!thread->interrupt_frame) {
+            if (thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE) {
+                thread_irq_restore(irq_flags);
+                return -1;
+            }
+        } else if (thread->interrupt_frame_kind ==
+                       PROS_INTERRUPT_FRAME_KERNEL) {
+            if (!thread_interrupt_frame_valid(thread->interrupt_frame,
+                    PROS_INTERRUPT_FRAME_KERNEL)) {
+                thread_irq_restore(irq_flags);
+                return -1;
+            }
+            /* A valid saved CPL0 continuation must run to completion. */
+            thread_irq_restore(irq_flags);
+            return -1;
+        } else if (thread->interrupt_frame_kind ==
+                       PROS_INTERRUPT_FRAME_USER) {
+            if (!thread_interrupt_frame_valid(thread->interrupt_frame,
+                    PROS_INTERRUPT_FRAME_USER)) {
+                thread_irq_restore(irq_flags);
+                return -1;
+            }
+        } else {
             thread_irq_restore(irq_flags);
             return -1;
         }
