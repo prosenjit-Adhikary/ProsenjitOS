@@ -173,3 +173,25 @@ The exact PR-head source audit checked the paging, PMM, heap, and CPU-startup pa
 This changes the implementation boundary: Phase 2 must not add a misleading claim of SMP safety or attempt SMP stress tests as if AP execution were already supported. First define the actual supported concurrency contract for the current UP kernel (including interrupt-context allocation policy and IRQ-save lock semantics), then introduce a reusable lock primitive and a reviewed global lock order for heap -> PMM/page-table growth interactions. Keep callbacks and potentially blocking provider operations outside these locks. SMP support remains a separate architectural milestone requiring AP startup, per-CPU state, TLB shootdown/IPI rules, scheduler/process synchronization, and multi-CPU tests.
 
 This audit does not establish that allocator code is safe under arbitrary interrupt re-entry; it establishes that no SMP startup path was found and that existing allocator metadata has no synchronization. No runtime code was changed by this audit.
+
+
+## First allocator synchronization implementation
+
+Runtime synchronization has now been introduced on the Phase 2 branch:
+
+- `kernel/include/spinlock.h` defines an atomic IRQ-save spinlock. It saves the caller's interrupt-enable state, disables local interrupts before taking the lock, uses acquire/release atomics, and restores the original flags on unlock. Nested distinct locks preserve an already-disabled IF state.
+- `kernel/memory.c` serializes runtime PMM allocation/free, contiguous allocation/free, user-page classification, managed-page queries, counters, high-allocation enablement, and the allocation-failure test seam. User-page allocation now marks the page as user-mappable in the same critical section as page allocation.
+- `kernel/heap.c` serializes heap list/frontier/accounting mutations and the heap-used query. Heap growth is performed while the heap lock is held; PMM allocation completes and releases its lock before the page-table mapping call.
+- `kernel/paging.c` serializes runtime map/unmap and page-table query/translation operations. MMIO virtual ranges are reserved under the paging lock before page mapping begins, so concurrent requests cannot receive overlapping ranges. Failed reservations may leave unused holes; the cursor is intentionally never rolled back.
+
+### Lock order and boundaries
+
+The nested lock order is **heap -> paging -> PMM**. Paging may allocate/free page-table pages while holding the paging lock, so it may acquire PMM. Heap growth may call PMM and paging, but it releases the PMM lock before entering paging. PMM code must not call heap or paging while holding the PMM lock. No filesystem/provider callback is invoked by these locks.
+
+The boot-only initialization routines `physical_memory_init()`, `physical_memory_init_from_boot_v1()`, `paging_init()`, and `paging_set_physical_limit()` still require exclusive boot-time execution before runtime allocation/mapping begins. They are not general concurrent reinitialization APIs.
+
+The current source scan found allocator calls in boot/self-test, init image loading, address-space and thread-stack lifecycle, ELF loading, and FAT provider paths; it found no direct allocator call in the hardware interrupt-handler paths inspected. Allocator use from hard IRQ context remains unsupported policy and must not be introduced without a separate bounded/nonblocking design.
+
+### Validation limits
+
+These locks serialize metadata and prevent same-CPU interrupt re-entry while a lock is held. Their atomic operations are suitable as a building block for future multi-CPU mutual exclusion, but this does **not** make ProsenjitOS SMP-ready or prove page-table correctness on multiple CPUs. AP startup, per-CPU state, remote TLB shootdowns, scheduler/process synchronization, lock contention tests on multiple CPUs, and physical hardware validation remain separate gates. No SMP stress-test pass is claimed.
