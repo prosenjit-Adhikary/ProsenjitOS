@@ -569,6 +569,18 @@ int thread_process_termination_preflight(struct pros_process *process) {
             }
             continue;
         }
+        /*
+         * A saved CPL0 frame means this process thread was preempted while
+         * executing kernel code (including a syscall/provider callback).
+         * Killing it would discard its continuation and strand operation
+         * pins or other kernel resources it must release on return. Defer
+         * termination until the thread reaches a USER continuation.
+         */
+        if (thread->interrupt_frame &&
+            thread->interrupt_frame_kind == PROS_INTERRUPT_FRAME_KERNEL) {
+            thread_irq_restore(irq_flags);
+            return -1;
+        }
         if (thread->wait_channel &&
             !ipc_channel_waiter_valid(
                 (struct pros_ipc_channel *)thread->wait_channel, thread)) {
@@ -1316,6 +1328,26 @@ int thread_kernel_selftest(void) {
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     probe.wait_channel = 0;
     probe.blocked_syscall = 0;
+
+    /*
+     * A process must not discard a thread's saved CPL0 continuation: that
+     * thread may still own VFS operation pins or other kernel resources.
+     */
+    static struct pros_interrupt_frame termination_frame;
+    struct pros_process *termination_probe_process =
+        (struct pros_process *)(uintptr_t)1u;
+    probe.owner_kind = PROS_THREAD_OWNER_PROCESS;
+    probe.process = termination_probe_process;
+    probe.state = PROS_THREAD_READY;
+    probe.interrupt_frame = &termination_frame;
+    probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
+    if (thread_process_termination_preflight(termination_probe_process) == 0)
+        return -6;
+    probe.interrupt_frame = 0;
+    probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    probe.process = 0;
+    probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
+    probe.state = PROS_THREAD_BLOCKED;
 
     /*
      * Kernel workers must execute with the kernel page tables, not retain the
