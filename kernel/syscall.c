@@ -759,6 +759,12 @@ int syscall_selftest(struct pros_process *process) {
     volatile uint64_t regs[6] = { 0, 0, 0, 0, 0, 0 };
     volatile uint64_t frame[7] = { 0, 0, 0, 0, 0, 0, 0 };
     uint64_t saved_policy = process ? process->syscall_policy : 0;
+    int32_t checked_fd = -1;
+
+    if (syscall_fd_number(0u, &checked_fd) != 0 || checked_fd != 0 ||
+        syscall_fd_number(PROS_LINUX_FD_MAX, &checked_fd) == 0 ||
+        syscall_fd_number(UINT64_MAX, &checked_fd) == 0)
+        return -5;
 
     syscall_dispatch(regs, frame);
     if (regs[0] != PROSENJIT_SYSCALL_ENOSYS)
@@ -776,6 +782,15 @@ int syscall_selftest(struct pros_process *process) {
         if (regs[0] != PROSENJIT_SYSCALL_EPERM) {
             process->syscall_policy = saved_policy;
             return -3;
+        }
+        for (uint64_t number = PROSENJIT_SYS_FD_CLOSE;
+             number <= PROSENJIT_SYS_FD_OPEN; ++number) {
+            regs[0] = number;
+            syscall_dispatch(regs, frame);
+            if (regs[0] != PROSENJIT_SYSCALL_EPERM) {
+                process->syscall_policy = saved_policy;
+                return -6;
+            }
         }
 
         process->syscall_policy = saved_policy;
