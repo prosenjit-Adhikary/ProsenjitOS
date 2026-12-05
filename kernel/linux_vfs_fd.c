@@ -340,10 +340,12 @@ int pros_linux_vfs_description_close_finish(
     irq = pros_spin_lock_irqsave(&description->lock);
     if (description->state != PROS_LINUX_VFS_DESC_CLOSING ||
         description->descriptor_refs != 1u ||
-        description->operation_pins != 0u) {
+        description->operation_pins != 0u ||
+        description->close_attempt != 0u) {
         pros_spin_unlock_irqrestore(&description->lock, irq);
         return PROS_VFS_EBUSY;
     }
+    description->close_attempt = 1u;
     pros_spin_unlock_irqrestore(&description->lock, irq);
 
     rc = linux_vfs_callback_begin(&saved_flags);
@@ -353,6 +355,7 @@ int pros_linux_vfs_description_close_finish(
     }
 
     irq = pros_spin_lock_irqsave(&description->lock);
+    description->close_attempt = 0u;
     if (description->state == PROS_LINUX_VFS_DESC_CLOSING)
         description->state = rc == PROS_VFS_OK ?
             PROS_LINUX_VFS_DESC_CLOSED : PROS_LINUX_VFS_DESC_LIVE;
@@ -406,6 +409,8 @@ static uint32_t description_test_close_calls;
 static uint8_t description_test_fail_close;
 static uint64_t description_test_last_offset;
 static uint8_t description_test_callback_if_seen;
+static struct pros_linux_vfs_description *description_test_reentrant_close;
+static int description_test_reentrant_close_rc;
 
 /* Roll back an opened fixture file if ownership transfer cannot complete. */
 static int process_teardown_test_close_unowned_file(
@@ -444,6 +449,10 @@ static int description_test_close(struct pros_vfs_file *file)
     ++description_test_close_calls;
     if (!file || !description_test_callback_if_seen)
         return PROS_VFS_EIO;
+    if (description_test_reentrant_close)
+        description_test_reentrant_close_rc =
+            pros_linux_vfs_description_close_finish(
+                description_test_reentrant_close);
     if (description_test_fail_close) {
         description_test_fail_close = 0u;
         return PROS_VFS_EIO;
@@ -632,6 +641,7 @@ int pros_linux_vfs_description_selftest(void)
     if (pros_linux_fd_close(&child_table, parent_fd) == 0 ||
         description_test_close_calls != 1u ||
         !description_test_callback_if_seen ||
+        description_test_reentrant_close_rc != PROS_VFS_EBUSY ||
         !description->file.open ||
         description->descriptor_refs != 1u ||
         description->state != PROS_LINUX_VFS_DESC_LIVE ||
@@ -670,6 +680,8 @@ int pros_linux_vfs_description_selftest(void)
      */
     description_test_close_calls = 0u;
     description_test_callback_if_seen = 0u;
+    description_test_reentrant_close = source_description;
+    description_test_reentrant_close_rc = PROS_VFS_OK;
     description_test_fail_close = 1u;
     if (pros_linux_vfs_description_close_begin(source_description) !=
             PROS_LINUX_VFS_CLOSE_FINAL ||
@@ -688,6 +700,7 @@ int pros_linux_vfs_description_selftest(void)
         acquired != source_description ||
         pros_linux_vfs_description_operation_end(acquired) != PROS_VFS_OK)
         return -30;
+    description_test_reentrant_close = 0;
 
     /* Partial child inheritance must roll back every earlier retained FD. */
     {
