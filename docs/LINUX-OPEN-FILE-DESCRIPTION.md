@@ -195,3 +195,16 @@ The current source scan found allocator calls in boot/self-test, init image load
 ### Validation limits
 
 These locks serialize metadata and prevent same-CPU interrupt re-entry while a lock is held. Their atomic operations are suitable as a building block for future multi-CPU mutual exclusion, but this does **not** make ProsenjitOS SMP-ready or prove page-table correctness on multiple CPUs. AP startup, per-CPU state, remote TLB shootdowns, scheduler/process synchronization, lock contention tests on multiple CPUs, and physical hardware validation remain separate gates. No SMP stress-test pass is claimed.
+
+
+## Sixth source-audit finding: syscall entry currently keeps IF clear
+
+The callback execution-context audit found another prerequisite for VFS-backed FD close:
+
+- `kernel/idt.asm:isr128` executes `cli` before calling `syscall_dispatch()`. The inspected syscall dispatcher does not establish an interrupt-enabled callback window; therefore its normal C dispatch path runs with IF clear.
+- The process lifecycle has separate IRQ-excluded regions around exit/reap and resource cleanup. Moving a VFS close callback into those paths unchanged would also keep IF clear.
+- The VFS file operation gate is deliberately fail-fast and does not itself enable interrupts. Calling `vfs_file_close()` after releasing the FD namespace lock is therefore not sufficient proof that the provider callback runs in a safe context.
+
+Do not unconditionally execute `sti` inside a generic close helper: callers may still own a higher-level process/lifecycle critical section whose invariants depend on IF remaining clear. The final-close transaction needs an explicit interruptible execution contract (or a dedicated kernel cleanup worker) that proves no process/namespace critical section remains held, while retaining the description and FD entry across preemption and provider-close failure. Until that contract exists, a typed final close attempted from an IF-clear context must fail retryably without detaching the descriptor or releasing the VFS file.
+
+This is a newly verified execution-context blocker. No syscall entry, process lifecycle, or VFS callback code was changed by this audit.
