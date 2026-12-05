@@ -2972,6 +2972,18 @@ static int vfs_spawn_test_get_size(struct pros_vfs_file *file,
 #define VFS_SPAWN_TEST_WRITE_CAPACITY 64u
 
 static uint32_t vfs_spawn_test_write_failures;
+static uint32_t vfs_spawn_test_rw_read_failures;
+
+static int vfs_spawn_test_rw_read(struct pros_vfs_file *file,
+                                 uint32_t offset, uint32_t length,
+                                 void *buffer)
+{
+    if (vfs_spawn_test_rw_read_failures != 0u) {
+        --vfs_spawn_test_rw_read_failures;
+        return PROS_VFS_EIO;
+    }
+    return vfs_spawn_test_read(file, offset, length, buffer);
+}
 
 static int vfs_spawn_test_close(struct pros_vfs_file *file);
 
@@ -3001,7 +3013,7 @@ static int vfs_spawn_test_write(struct pros_vfs_file *file, uint32_t offset,
 }
 
 static const struct pros_vfs_file_ops vfs_spawn_test_rw_file_ops = {
-    .read = vfs_spawn_test_read,
+    .read = vfs_spawn_test_rw_read,
     .write = vfs_spawn_test_write,
     .close = vfs_spawn_test_close,
     .get_size = vfs_spawn_test_get_size
@@ -3219,6 +3231,7 @@ int vfs_spawn_path_scheduler_test_cleanup(void)
     vfs_spawn_sched_process_slots_before = 0u;
     vfs_spawn_sched_thread_slots_before = 0u;
     vfs_spawn_test_write_failures = 0u;
+    vfs_spawn_test_rw_read_failures = 0u;
     vfs_spawn_sched_fixture_active = 0u;
     return PROS_VFS_OK;
 }
@@ -3259,6 +3272,7 @@ int vfs_spawn_path_scheduler_test_prepare(
     for (uint32_t i = 0u; i < VFS_SPAWN_TEST_WRITE_CAPACITY; ++i)
         vfs_spawn_sched_write_data[i] = 0u;
     vfs_spawn_test_write_failures = 1u;
+    vfs_spawn_test_rw_read_failures = 1u;
 
     if (block_device_init(&vfs_spawn_sched_device, 512u, 1u,
                           vfs_selftest_read, 0, 0) != PROS_BLOCK_OK) {
