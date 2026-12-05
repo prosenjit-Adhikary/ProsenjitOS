@@ -546,19 +546,21 @@ int pros_linux_vfs_description_selftest(void)
 {
     struct pros_vfs_mount mount = {0};
     struct pros_vfs_vnode vnode_parent, vnode_source, vnode_target, vnode_alloc;
-    struct pros_vfs_vnode stress_vnode;
+    struct pros_vfs_vnode stress_vnode, partial_vnode;
     struct pros_vfs_file file_parent = {0}, file_source = {0}, file_target = {0};
     struct pros_vfs_file file_alloc = {0};
-    struct pros_vfs_file stress_file = {0};
+    struct pros_vfs_file stress_file = {0}, partial_file = {0};
     struct pros_linux_vfs_description *description = 0;
     struct pros_linux_vfs_description *alloc_description = 0;
     struct pros_linux_vfs_description *acquired = 0;
     struct pros_linux_vfs_description *source_description = 0;
     struct pros_linux_vfs_description *target_description = 0;
     struct pros_linux_vfs_description *stress_description = 0;
+    struct pros_linux_vfs_description *partial_description = 0;
     struct pros_linux_fd_table parent_table, child_table, dup2_table;
     struct pros_linux_fd_table fixture_full_table;
-    struct pros_linux_fd_table stress_table;
+    struct pros_linux_fd_table stress_table, partial_table;
+    struct pros_object partial_generic_object;
     struct pros_object fixture_full_objects[PROS_LINUX_FD_MAX];
     uint64_t rights = 0u;
     uint32_t descriptor_flags = 0u;
@@ -882,6 +884,40 @@ int pros_linux_vfs_description_selftest(void)
         pros_linux_fd_table_empty(&stress_table) != 0 ||
         description_test_close_calls != 1u)
         return -39;
+
+    /*
+     * A close-all pass may make progress before a later provider close fails.
+     * The already-closed generic FD must stay empty, the failed VFS FD must
+     * remain usable, and a retry must finish teardown without double release.
+     */
+    pros_linux_fd_table_init(&partial_table);
+    object_init(&partial_generic_object, PROS_OBJECT_FILE);
+    if (description_test_open_file(&mount, &partial_vnode, &partial_file) !=
+            PROS_VFS_OK ||
+        pros_linux_vfs_description_create(&partial_file,
+                                          &partial_description) != PROS_VFS_OK ||
+        pros_linux_fd_install(&partial_table, &partial_generic_object,
+            PROSENJIT_CAP_READ, 0u, 0) != 0 ||
+        pros_linux_fd_install(&partial_table, &partial_description->object,
+            rw_rights, 0u, 0) != 1)
+        return -40;
+    description_test_close_calls = 0u;
+    description_test_fail_close = 1u;
+    if (pros_linux_fd_table_close_all(&partial_table) == 0 ||
+        partial_table.entries[0].state != PROS_LINUX_FD_ENTRY_EMPTY ||
+        partial_table.entries[1].state != PROS_LINUX_FD_ENTRY_OPEN ||
+        pros_linux_fd_acquire_vfs(&partial_table, 1, rw_rights,
+            &acquired, &rights, &descriptor_flags) != 0 ||
+        pros_linux_vfs_description_operation_end(acquired) != PROS_VFS_OK ||
+        description_test_close_calls != 1u ||
+        partial_generic_object.refcount != 1u)
+        return -41;
+    if (pros_linux_fd_table_close_all(&partial_table) != 0 ||
+        pros_linux_fd_table_empty(&partial_table) != 0 ||
+        description_test_close_calls != 2u ||
+        partial_generic_object.refcount != 1u ||
+        object_release_owner(&partial_generic_object) != 0)
+        return -42;
 
     /*
      * A full FD table forces the process teardown fixture's install rollback.
