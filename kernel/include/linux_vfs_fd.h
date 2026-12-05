@@ -62,4 +62,10 @@ int pros_linux_vfs_description_seek(
     struct pros_linux_vfs_description *description, uint64_t position);
 int pros_linux_vfs_description_selftest(void);
 
+struct pros_linux_fd_table;
+/* Process lifecycle self-test fixture: installs one VFS FD whose first close fails. */
+int pros_linux_vfs_process_teardown_test_install(
+    struct pros_linux_fd_table *table, struct pros_vfs_mount *mount);
+uint32_t pros_linux_vfs_process_teardown_test_close_calls(void);
+
 #endif
