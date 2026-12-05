@@ -4,7 +4,7 @@
 
 This document records the native kernel object/reference/handle contract and owns the Phase 2 native-object lifecycle work. It does not define Windows HANDLE values or Linux file descriptors. Those are separate guest namespaces and must adapt to native kernel objects without exposing native pointers or capability tokens.
 
-The authoritative phase order remains in `COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md`.
+The authoritative phase order remains in `COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md`. This document also records the initial kernel-side Windows HANDLE and Linux FD table primitives; it does not claim full Win32/POSIX file or wait semantics.
 
 ## Current native implementation
 
@@ -29,6 +29,15 @@ The authoritative phase order remains in `COMPATIBILITY-FIRST-IMPLEMENTATION-MOD
 - Lookup checks canonical encoding, slot/generation, entry reserved state, object type/liveness, rights mask and requested object type. Invalid or stale values fail closed.
 - The per-process native handle table is not a guest ABI and is not a Windows HANDLE table or Linux FD table.
 
+### Separate guest HANDLE and FD namespaces
+
+- Every initialized process owns separately allocated Windows HANDLE and Linux FD tables. They are distinct from the native capability handle table and contain only kernel-side object references; guest values never encode native pointers or native capability tokens.
+- Windows HANDLE values are 64-bit opaque tokens with a 32-bit generation and a bounded slot index. Slot 0, stale generations, reserved token bits, malformed access masks and rights escalation fail closed. The initial table API supports install, acquire, attenuating duplicate, inheritable-handle copy to a child table, close and close-all.
+- Windows access masks are mapped to native READ/WRITE/EXECUTE/ADMIN rights at installation and cannot exceed those native rights. The current adapter does not yet implement waitable-object operations, cross-process DuplicateHandle semantics, Win32 LastError mapping or syscall-facing usercopy.
+- Linux FDs are independent small integer slots. Each descriptor holds a reference to a shared native object representing the open-file-description authority. dup shares that object and clears FD_CLOEXEC on the new descriptor; dup2 atomically replaces a target descriptor; FD_CLOEXEC is per descriptor; fork-style inheritance copies the descriptor references and flags. The table does not yet provide a concrete VFS open-file-description wrapper, shared file-position operations, POSIX errno mapping or syscall-facing usercopy.
+- process_inherit_guest_namespaces() explicitly copies inheritable Windows HANDLEs and all Linux descriptors into an initialized child process. It is an explicit kernel API; no guest CreateProcess/fork syscall currently invokes it automatically.
+- Process resource cleanup drains both tables before releasing the root mount/address space and reclaims their heap-backed table storage. Process exit currently publishes a zombie; guest table closure is completed during wait/reap cleanup, not yet at the exact process-exit transition.
+- Both tables use a shared atomic namespace lock. Object references are retained while a table entry is pinned and released after dropping the namespace lock, so finalizer callbacks cannot recursively deadlock on the namespace lock.
 ### IPC channel owner lifecycle
 
 - An IPC channel is a typed object with one owner reference plus any handle references.
