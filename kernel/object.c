@@ -208,6 +208,89 @@ int object_revoke_all(struct pros_object *object) {
     return 0;
 }
 
+static int object_event_valid_locked(const struct pros_event_object *event) {
+    if (!event || event->object.type != PROS_OBJECT_EVENT ||
+        event->object.subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
+        event->object.reserved != 0u || event->object.refcount == 0u ||
+        (event->object.flags & ~PROS_OBJECT_FLAG_REVOKED) != 0u ||
+        event->manual_reset > 1u || event->signaled > 1u)
+        return 0;
+    for (uint32_t i = 0u; i < sizeof(event->reserved); ++i) {
+        if (event->reserved[i] != 0u)
+            return 0;
+    }
+    return 1;
+}
+
+int object_event_init(struct pros_event_object *event, int manual_reset,
+                      int initially_signaled) {
+    if (!event || (manual_reset != 0 && manual_reset != 1) ||
+        (initially_signaled != 0 && initially_signaled != 1))
+        return -1;
+    object_init(&event->object, PROS_OBJECT_EVENT);
+    uint64_t irq_flags = object_irq_save();
+    event->manual_reset = (uint8_t)manual_reset;
+    event->signaled = (uint8_t)initially_signaled;
+    for (uint32_t i = 0u; i < sizeof(event->reserved); ++i)
+        event->reserved[i] = 0u;
+    object_irq_restore(irq_flags);
+    return 0;
+}
+
+int object_event_set(struct pros_event_object *event) {
+    uint64_t irq_flags = object_irq_save();
+    if (!object_event_valid_locked(event) ||
+        (event->object.flags & PROS_OBJECT_FLAG_REVOKED) != 0u) {
+        object_irq_restore(irq_flags);
+        return -1;
+    }
+    /* A Boolean state prevents repeated auto-reset sets from accumulating. */
+    event->signaled = 1u;
+    object_irq_restore(irq_flags);
+    return 0;
+}
+
+int object_event_reset(struct pros_event_object *event) {
+    uint64_t irq_flags = object_irq_save();
+    if (!object_event_valid_locked(event) ||
+        (event->object.flags & PROS_OBJECT_FLAG_REVOKED) != 0u) {
+        object_irq_restore(irq_flags);
+        return -1;
+    }
+    event->signaled = 0u;
+    object_irq_restore(irq_flags);
+    return 0;
+}
+
+int object_event_try_acquire(struct pros_event_object *event) {
+    uint64_t irq_flags = object_irq_save();
+    if (!object_event_valid_locked(event) ||
+        (event->object.flags & PROS_OBJECT_FLAG_REVOKED) != 0u) {
+        object_irq_restore(irq_flags);
+        return -1;
+    }
+    if (!event->signaled) {
+        object_irq_restore(irq_flags);
+        return 0;
+    }
+    if (!event->manual_reset)
+        event->signaled = 0u;
+    object_irq_restore(irq_flags);
+    return 1;
+}
+
+int object_event_is_signaled(struct pros_event_object *event) {
+    uint64_t irq_flags = object_irq_save();
+    if (!object_event_valid_locked(event) ||
+        (event->object.flags & PROS_OBJECT_FLAG_REVOKED) != 0u) {
+        object_irq_restore(irq_flags);
+        return -1;
+    }
+    int signaled = event->signaled ? 1 : 0;
+    object_irq_restore(irq_flags);
+    return signaled;
+}
+
 void handle_table_init(struct pros_handle_table *table) {
     if (!table) return;
     uint64_t irq_flags = object_irq_save();
@@ -2236,6 +2319,40 @@ int object_selftest(void)
     if (object_release_owner(&object) != 0 ||
         object.refcount != 0u || object.type != PROS_OBJECT_NONE)
         return -24;
+
+
+    /* Manual-reset events stay signaled until explicitly reset. */
+    {
+        static struct pros_event_object manual_event;
+        if (object_event_init(&manual_event, 1, 0) != 0 ||
+            object_event_try_acquire(&manual_event) != 0 ||
+            object_event_set(&manual_event) != 0 ||
+            object_event_try_acquire(&manual_event) != 1 ||
+            object_event_try_acquire(&manual_event) != 1 ||
+            object_event_is_signaled(&manual_event) != 1 ||
+            object_event_reset(&manual_event) != 0 ||
+            object_event_try_acquire(&manual_event) != 0 ||
+            object_release_owner(&manual_event.object) != 0)
+            return -29;
+    }
+
+    /* Auto-reset events retain at most one signal and consume it once. */
+    {
+        static struct pros_event_object auto_event;
+        if (object_event_init(&auto_event, 0, 0) != 0 ||
+            object_event_set(&auto_event) != 0 ||
+            object_event_set(&auto_event) != 0 ||
+            object_event_is_signaled(&auto_event) != 1 ||
+            object_event_try_acquire(&auto_event) != 1 ||
+            object_event_try_acquire(&auto_event) != 0 ||
+            object_event_set(&auto_event) != 0 ||
+            object_revoke_all(&auto_event.object) != 0 ||
+            object_event_try_acquire(&auto_event) != -1 ||
+            object_event_set(&auto_event) == 0 ||
+            object_event_reset(&auto_event) == 0 ||
+            object_release_owner(&auto_event.object) != 0)
+            return -30;
+    }
 
     return 0;
 }
