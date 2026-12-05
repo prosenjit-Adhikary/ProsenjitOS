@@ -31,6 +31,14 @@ int pros_linux_vfs_description_create(
     struct pros_linux_vfs_description **description_out);
 int pros_linux_vfs_description_retain_descriptor(
     struct pros_linux_vfs_description *description);
+#define PROS_LINUX_VFS_CLOSE_NONFINAL 1
+#define PROS_LINUX_VFS_CLOSE_FINAL 2
+int pros_linux_vfs_description_close_begin(
+    struct pros_linux_vfs_description *description);
+int pros_linux_vfs_description_close_finish(
+    struct pros_linux_vfs_description *description);
+int pros_linux_vfs_description_close_commit(
+    struct pros_linux_vfs_description *description);
 int pros_linux_vfs_description_release_descriptor(
     struct pros_linux_vfs_description *description);
 int pros_linux_vfs_description_operation_begin(
