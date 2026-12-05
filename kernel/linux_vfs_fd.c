@@ -662,6 +662,30 @@ int pros_linux_vfs_description_selftest(void)
     if (source_fd != 0 || target_fd != 1)
         return -13;
 
+    /*
+     * A description admitted for final close must reject new descriptor
+     * references and operation pins until the provider close either commits
+     * or rolls back. Inject one provider failure to prove rollback restores
+     * the original descriptor to a usable LIVE description.
+     */
+    description_test_fail_close = 1u;
+    if (pros_linux_vfs_description_close_begin(source_description) !=
+            PROS_LINUX_VFS_CLOSE_FINAL ||
+        source_description->state != PROS_LINUX_VFS_DESC_CLOSING ||
+        pros_linux_fd_dup(&dup2_table, source_fd, 2) !=
+            PROS_LINUX_FD_INVALID ||
+        pros_linux_fd_acquire_vfs(&dup2_table, source_fd, rw_rights,
+            &acquired, &rights, &descriptor_flags) == 0 ||
+        pros_linux_vfs_description_close_finish(source_description) !=
+            PROS_VFS_EIO ||
+        source_description->state != PROS_LINUX_VFS_DESC_LIVE ||
+        description_test_close_calls != 1u ||
+        pros_linux_fd_acquire_vfs(&dup2_table, source_fd, rw_rights,
+            &acquired, &rights, &descriptor_flags) != 0 ||
+        acquired != source_description ||
+        pros_linux_vfs_description_operation_end(acquired) != PROS_VFS_OK)
+        return -30;
+
     /* Partial child inheritance must roll back every earlier retained FD. */
     {
         uint32_t saved_refs = target_description->descriptor_refs;
