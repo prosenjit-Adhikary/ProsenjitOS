@@ -26,7 +26,9 @@ static int linux_vfs_callback_begin(uint64_t *saved_flags)
 
 static void linux_vfs_callback_end(uint64_t saved_flags)
 {
-    if ((saved_flags & (1ULL << 9)) == 0u)
+    if (saved_flags & (1ULL << 9))
+        __asm__ volatile ("sti" ::: "memory");
+    else
         __asm__ volatile ("cli" ::: "memory");
 }
 
@@ -38,8 +40,17 @@ int pros_linux_vfs_description_create(
     if (description_out)
         *description_out = 0;
     if (!opened_file || !description_out || !opened_file->open ||
-        !opened_file->mount || !opened_file->vnode || !opened_file->ops ||
-        !opened_file->ops->close)
+        !opened_file->mount || !opened_file->mount->active ||
+        !opened_file->vnode || !opened_file->vnode->initialized ||
+        opened_file->vnode->type != PROS_VFS_NODE_FILE ||
+        opened_file->vnode->mount != opened_file->mount ||
+        opened_file->vnode->file_ops != opened_file->ops ||
+        !opened_file->ops || !opened_file->ops->close ||
+        opened_file->operation_busy != 0u ||
+        (opened_file->flags & ~(PROS_VFS_O_READ | PROS_VFS_O_WRITE |
+                                PROS_VFS_O_CREATE | PROS_VFS_O_APPEND |
+                                PROS_VFS_O_EXEC)) != 0u ||
+        vfs_auth_context_validate(&opened_file->auth) != PROS_VFS_OK)
         return PROS_VFS_EINVAL;
 
     description = (struct pros_linux_vfs_description *)
