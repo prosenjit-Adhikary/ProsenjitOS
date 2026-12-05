@@ -251,3 +251,35 @@ A deterministic boot self-test now verifies duplicate descriptor references, sha
 This is the typed description/lifecycle layer only. The existing `pros_linux_fd_entry` APIs have not yet been taught to identify this subtype or route install/dup/dup2/inherit/acquire/close/CLOEXEC through its descriptor/operation APIs. In particular, FD close must reserve the table entry while the provider callback runs and detach it only after successful close; freeing the description before the FD entry is detached would leave a stale kernel pointer. dup2 needs the same two-phase target reservation. Process exit/reap must also retry these closes outside process IRQ exclusion while pinning process/table storage. Do not claim Linux FD/VFS integration complete yet.
 
 Exact-head validation for commit `eb6669d74b050851303c355e190ee430979ba2ba`: Security architecture checks PASS; warnings-as-errors kernel build PASS; PMM host test PASS; exFAT formatter PASS; ISO QEMU boot-test PASS. Native BIOS QEMU was skipped by changed-path policy. Physical hardware validation remains pending.
+
+
+## Linux FD table and process teardown integration update
+
+The typed description is now connected to the Linux FD-table API in `kernel/object.c`:
+
+- FD installation reserves an EMPTY table slot before retaining the typed description, then publishes only after the retain succeeds. The RESERVED state is not acquirable or duplicable.
+- `pros_linux_fd_acquire_vfs()` validates descriptor-local native rights and OPEN state, then obtains a description operation pin before releasing the namespace lock. The guest receives only an integer FD; no kernel pointer or native object token is exposed.
+- dup and inheritance retain the same typed description; dup clears CLOEXEC on the new entry, while inheritance copies descriptor-local flags. All descriptors therefore share the embedded VFS cursor.
+- Close keeps a final typed FD entry installed in CLOSING while the provider close runs. A provider failure restores both description and entry to LIVE/OPEN. Successful close detaches the entry and commits the final description release.
+- dup2 reserves source and target entries during a fallible final target close. A failed provider close restores both entries without changing the source or target mapping. A successful close publishes the replacement and commits the old description release.
+- CLOEXEC and close-all iterate through the same retryable close operation instead of clearing typed entries in bulk.
+
+Process teardown was updated in `kernel/process.c`:
+
+- `process_exit()` commits the stopped process as ZOMBIE under process IRQ exclusion, then releases that exclusion before closing Windows HANDLEs and Linux FDs. If a VFS provider close fails or is busy, the zombie and its FD table remain available; another `process_exit()` call can retry.
+- `process_wait()` validates the zombie under IRQ exclusion, drops the exclusion for retryable guest namespace closure, then reacquires it and revalidates the parent/child registry relationship and zombie state before thread/resource reap.
+- The resource-release phase sees already-closed guest namespaces; a failed provider close never causes the FD table or process storage to be freed.
+- This lifecycle interval relies on the current UP-only execution model and stable registered-zombie ownership. It is **not** an SMP process-lifetime protocol. AP startup, per-CPU state, scheduler/process synchronization, address-space locking, TLB shootdowns, and multi-CPU stress remain separate gates.
+
+The FD integration self-test covers duplicate/inherited shared descriptions, descriptor-local CLOEXEC, 64-bit shared offset, operation-pin close rejection, provider callback IF, provider-close failure/retry preserving the final FD, and dup2 failure atomicity followed by successful replacement.
+
+Exact-head validation for commit `fdc3c7590927f97aea77edd73a99ad1c41ea08a5`:
+- Security architecture checks: PASS
+- Warnings-as-errors kernel build: PASS
+- PMM host reservation test: PASS
+- exFAT formatter verification: PASS
+- ISO QEMU boot-test: PASS
+- Native BIOS QEMU: SKIPPED by changed-path policy (not a PASS)
+- Physical hardware validation: pending
+
+This is the current integration checkpoint, not Phase 2 completion. Physical hardware and SMP validation remain outstanding; no merge is performed.
