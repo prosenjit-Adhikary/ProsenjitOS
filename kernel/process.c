@@ -1316,59 +1316,72 @@ int process_owned_spawn_lifecycle_selftest(
 
 int process_exit(struct pros_process *process, int32_t exit_code) {
     /*
-     * Process registry, CR3 and thread/IPC waiter state form one UP
-     * termination transaction. IRQ exclusion is not an SMP lock.
+     * Registry, CR3 and thread/IPC waiter transitions are committed under
+     * UP IRQ exclusion. Fallible VFS provider closes must run after leaving
+     * this region: their callback contract requires interrupts enabled.
      */
     uint64_t irq_flags = process_irq_save();
+    int retry_zombie = 0;
     int rc = -1;
     if (!process_is_live(process) ||
         process->state == PROS_PROCESS_DEAD ||
-        process->state == PROS_PROCESS_ZOMBIE ||
         process_has_children(process))
         goto out;
 
-    /* Validate every guest namespace and IPC waiter before termination. */
-    if (!process->windows_handles || !process->linux_fds ||
-        pros_win_handle_table_can_close_all(process->windows_handles) != 0 ||
-        pros_linux_fd_table_can_close_all(process->linux_fds) != 0 ||
-        thread_process_termination_preflight(process) != 0)
-        goto out;
-
-    if (current_process == process || thread_process_is_current(process)) {
-        if (paging_switch_kernel() != 0)
+    if (process->state == PROS_PROCESS_ZOMBIE) {
+        /* A prior provider close may have failed; preserve the zombie and retry. */
+        if (!process->windows_handles || !process->linux_fds ||
+            pros_win_handle_table_can_close_all(process->windows_handles) != 0 ||
+            pros_linux_fd_table_can_close_all(process->linux_fds) != 0)
             goto out;
-        current_process = 0;
-    }
+        retry_zombie = 1;
+    } else {
+        /* Validate every guest namespace and IPC waiter before termination. */
+        if (!process->windows_handles || !process->linux_fds ||
+            pros_win_handle_table_can_close_all(process->windows_handles) != 0 ||
+            pros_linux_fd_table_can_close_all(process->linux_fds) != 0 ||
+            thread_process_termination_preflight(process) != 0)
+            goto out;
 
-    if (thread_terminate_process(process) != 0)
-        goto out;
+        if (current_process == process || thread_process_is_current(process)) {
+            if (paging_switch_kernel() != 0)
+                goto out;
+            current_process = 0;
+        }
 
-    /* Publish terminal state only after threads can no longer use guest FDs. */
-    process->exit_code = exit_code;
-    process->quarantined = 0u;
-    process->quarantine_previous_state = 0u;
-    process->state = PROS_PROCESS_ZOMBIE;
-    /*
-     * Guest HANDLE/FD closure belongs to process exit, not parent wait/reap.
-     * If an unexpected reference-integrity failure blocks close-all, preserve
-     * the truthful zombie state; wait/reap will retry resource cleanup.
-     */
-    if (pros_win_handle_table_close_all(process->windows_handles) != 0 ||
-        pros_linux_fd_table_close_all(process->linux_fds) != 0) {
-        rc = -2;
-        goto out;
+        if (thread_terminate_process(process) != 0)
+            goto out;
+
+        /* Threads are stopped before the terminal state becomes observable. */
+        process->exit_code = exit_code;
+        process->quarantined = 0u;
+        process->quarantine_previous_state = 0u;
+        process->state = PROS_PROCESS_ZOMBIE;
     }
-    rc = 0;
+    rc = 1;
 
 out:
     process_irq_restore(irq_flags);
-    return rc;
+    if (rc != 1)
+        return rc;
+
+    /*
+     * Never invoke provider close while process_irq_depth is nonzero.
+     * A failed close leaves the FD installed and the zombie retryable;
+     * process_exit() or process_wait() may retry the cleanup later.
+     */
+    if (pros_win_handle_table_close_all(process->windows_handles) != 0 ||
+        pros_linux_fd_table_close_all(process->linux_fds) != 0)
+        return -2;
+    (void)retry_zombie;
+    return 0;
 }
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) {
     /*
-     * Registry, run queue, handle references, CR3 and TSS ownership form one
-     * UP lifecycle transaction. Exclude IRQ scheduling through final reap.
-     * This is not an SMP lock.
+     * First pin the zombie's registry identity under UP IRQ exclusion, then
+     * run retryable provider closes outside that region. The current kernel
+     * has no AP execution; an SMP process-lifetime protocol is still required
+     * before this unlocked interval can be used with multiple CPUs.
      */
     uint64_t irq_flags = process_irq_save();
     int rc = -1;
@@ -1382,29 +1395,40 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
         rc = -2;
         goto out;
     }
+    if (!child->windows_handles || !child->linux_fds ||
+        pros_win_handle_table_can_close_all(child->windows_handles) != 0 ||
+        pros_linux_fd_table_can_close_all(child->linux_fds) != 0) {
+        rc = -3;
+        goto out;
+    }
+
+    process_irq_restore(irq_flags);
+    irq_flags = 0u;
+
+    /* A failed provider close leaves its descriptor installed for retry. */
+    if (pros_win_handle_table_close_all(child->windows_handles) != 0 ||
+        pros_linux_fd_table_close_all(child->linux_fds) != 0)
+        return -4;
+
+    irq_flags = process_irq_save();
+    if (!process_is_active(parent) || process_lookup(pid) != child ||
+        child->parent != parent || child->state != PROS_PROCESS_ZOMBIE) {
+        rc = -1;
+        goto out;
+    }
     if (child->object.type != PROS_OBJECT_PROCESS ||
         (child->object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u || child->object.refcount != 1u ||
         process_has_children(child) ||
         !thread_process_reapable(child) ||
         !address_space_can_destroy(&child->address_space) ||
         handle_table_can_close_all(&child->handles) != 0 ||
-        (child->windows_handles &&
-         pros_win_handle_table_can_close_all(child->windows_handles) != 0) ||
-        (child->linux_fds &&
-         pros_linux_fd_table_can_close_all(child->linux_fds) != 0)) {
+        pros_win_handle_table_can_close_all(child->windows_handles) != 0 ||
+        pros_linux_fd_table_can_close_all(child->linux_fds) != 0) {
         rc = -3;
         goto out;
     }
 
     int32_t child_exit_code = child->exit_code;
-
-    /*
-     * Reap thread stacks only after the complete process/thread preflight,
-     * but before releasing handles or page tables. If a later resource
-     * teardown rejects the operation, the zombie remains registered and a
-     * subsequent wait can safely retry with an already-empty thread set.
-     * thread_reap_process performs its own full preflight and UP commit.
-     */
     if (thread_reap_process(child) != 0) {
         rc = -4;
         goto out;
@@ -1414,14 +1438,7 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
         goto out;
     }
     child->state = PROS_PROCESS_DEAD;
-    /*
-     * The child was found in the process registry, refcount/current/live
-     * thread conditions were checked above, and thread records were already
-     * reaped. Under the same IRQ-excluded UP transaction, unregister now has
-     * no remaining fallible resource cleanup.
-     */
     if (process_unregister(child) != 0) {
-        /* Keep the terminal state truthful; never resurrect a resource-less process. */
         rc = -5;
         goto out;
     }
