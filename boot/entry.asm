@@ -584,6 +584,17 @@ user_spawn_lifecycle_test_entry:
     cmp rax, rbx
     jne .spawn_lifecycle_fail
 
+    ; The first valid destination read hits the injected provider error.
+    ; A retry must still read from offset zero.
+    mov rax, 12                 ; PROSENJIT_SYS_FD_READ
+    mov rdi, r14
+    lea rsi, [rsp + 8]
+    mov edx, 4
+    int 0x80
+    mov rbx, 0xFFFFFFFFFFFFFFFB ; PROSENJIT_SYSCALL_EIO
+    cmp rax, rbx
+    jne .spawn_lifecycle_fail
+
     mov rax, 12                 ; PROSENJIT_SYS_FD_READ
     mov rdi, r14
     lea rsi, [rsp + 8]
