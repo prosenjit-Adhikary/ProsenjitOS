@@ -1340,7 +1340,8 @@ int32_t pros_linux_fd_dup2(struct pros_linux_fd_table *table, int32_t old_fd,
     if (!linux_fd_entry_valid(src) ||
         src->state != PROS_LINUX_FD_ENTRY_OPEN ||
         !linux_fd_entry_valid(dst) ||
-        dst->state == PROS_LINUX_FD_ENTRY_CLOSING) {
+        (dst->state != PROS_LINUX_FD_ENTRY_EMPTY &&
+         dst->state != PROS_LINUX_FD_ENTRY_OPEN)) {
         guest_namespace_lock_release(flags);
         return PROS_LINUX_FD_INVALID;
     }
