@@ -26,6 +26,9 @@ struct pros_linux_vfs_description {
     uint32_t state;
 };
 
+int pros_linux_vfs_description_open(
+    struct pros_vfs_mount *mount, const char *path, uint32_t open_flags,
+    struct pros_linux_vfs_description **description_out);
 int pros_linux_vfs_description_create(
     struct pros_vfs_file *opened_file,
     struct pros_linux_vfs_description **description_out);
