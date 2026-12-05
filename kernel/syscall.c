@@ -4,6 +4,8 @@
 #include "prosenjit.h"
 #include "process.h"
 #include "thread.h"
+#include "heap.h"
+#include "linux_vfs_fd.h"
 
 extern uint64_t cpu_get_kernel_stack(void);
 #include "intent.h"
@@ -116,6 +118,76 @@ void syscall_debug_selected_frame(struct pros_interrupt_frame *next_frame) {
         syscall_serial_write("\n");
         ++schedule_diag_count;
     }
+}
+
+#define PROSENJIT_SYSCALL_FD_IO_MAX (64u * 1024u)
+
+/*
+ * FD read/write syscall staging. User memory is copied only through the
+ * validated usercopy layer; provider callbacks receive kernel buffers.
+ * The first FD acquire pins the description across usercopy and VFS I/O.
+ */
+static uint64_t syscall_fd_read_write(struct pros_process *process,
+                                      int32_t fd, uint64_t user_buffer,
+                                      uint64_t length, int write_operation)
+{
+    struct pros_linux_vfs_description *description = 0;
+    uint64_t native_rights = 0u;
+    uint32_t descriptor_flags = 0u;
+    uint32_t transferred = 0u;
+    uint8_t *buffer;
+    uint64_t required = write_operation ? PROSENJIT_CAP_WRITE :
+                                          PROSENJIT_CAP_READ;
+    if (!process || !process->linux_fds)
+        return PROSENJIT_SYSCALL_EBADF;
+    if (length > PROSENJIT_SYSCALL_FD_IO_MAX)
+        return PROSENJIT_SYSCALL_EINVAL;
+    if (length != 0u &&
+        address_space_validate_user_range(&process->address_space,
+            user_buffer, length, write_operation ? 0 : 1) != 0)
+        return PROSENJIT_SYSCALL_EFAULT;
+
+    buffer = (uint8_t *)kmalloc(length ? (size_t)length : 1u);
+    if (!buffer)
+        return PROSENJIT_SYSCALL_ENOMEM;
+    if (pros_linux_fd_acquire_vfs(process->linux_fds, fd, required,
+            &description, &native_rights, &descriptor_flags) != 0) {
+        kfree(buffer);
+        return PROSENJIT_SYSCALL_EBADF;
+    }
+    (void)native_rights;
+    (void)descriptor_flags;
+
+    int rc = PROS_VFS_OK;
+    if (write_operation) {
+        if (length != 0u &&
+            copy_from_user(&process->address_space, buffer,
+                           user_buffer, length) != 0) {
+            rc = PROS_VFS_EINVAL;
+        } else {
+            rc = pros_linux_vfs_description_write(description, buffer,
+                (uint32_t)length, &transferred);
+        }
+    } else if (length != 0u) {
+        rc = pros_linux_vfs_description_read(description, buffer,
+            (uint32_t)length, &transferred);
+    }
+    int pin_rc = pros_linux_vfs_description_operation_end(description);
+    if (rc == PROS_VFS_OK && pin_rc != PROS_VFS_OK)
+        rc = PROS_VFS_EIO;
+    if (rc == PROS_VFS_OK && transferred > length)
+        rc = PROS_VFS_EIO;
+    if (rc == PROS_VFS_OK && !write_operation && transferred != 0u &&
+        copy_to_user(&process->address_space, user_buffer,
+                     buffer, transferred) != 0)
+        rc = PROS_VFS_EINVAL;
+    kfree(buffer);
+    if (rc != PROS_VFS_OK)
+        return (rc == PROS_VFS_EINVAL) ?
+            (write_operation ? PROSENJIT_SYSCALL_EFAULT :
+                               PROSENJIT_SYSCALL_EIO) :
+            PROSENJIT_SYSCALL_EIO;
+    return transferred;
 }
 
 void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame) {
@@ -485,6 +557,72 @@ ipc_receive_retry: ;
                 return;
             }
             registers[0] = received;
+            return;
+        }
+
+        case PROSENJIT_SYS_FD_CLOSE: {
+            struct pros_process *process = process_current();
+            if (!process || !process->linux_fds ||
+                pros_linux_fd_close(process->linux_fds,
+                                    (int32_t)registers[5]) != 0) {
+                registers[0] = PROSENJIT_SYSCALL_EBADF;
+                return;
+            }
+            registers[0] = PROSENJIT_SYSCALL_OK;
+            return;
+        }
+
+        case PROSENJIT_SYS_FD_DUP: {
+            struct pros_process *process = process_current();
+            if (!process || !process->linux_fds) {
+                registers[0] = PROSENJIT_SYSCALL_EBADF;
+                return;
+            }
+            int32_t fd = pros_linux_fd_dup(process->linux_fds,
+                (int32_t)registers[5], 0);
+            registers[0] = fd < 0 ? PROSENJIT_SYSCALL_EBADF :
+                                    (uint64_t)(uint32_t)fd;
+            return;
+        }
+
+        case PROSENJIT_SYS_FD_DUP2: {
+            struct pros_process *process = process_current();
+            if (!process || !process->linux_fds) {
+                registers[0] = PROSENJIT_SYSCALL_EBADF;
+                return;
+            }
+            int32_t fd = pros_linux_fd_dup2(process->linux_fds,
+                (int32_t)registers[5], (int32_t)registers[4]);
+            registers[0] = fd < 0 ? PROSENJIT_SYSCALL_EBADF :
+                                    (uint64_t)(uint32_t)fd;
+            return;
+        }
+
+        case PROSENJIT_SYS_FD_READ:
+        case PROSENJIT_SYS_FD_WRITE: {
+            struct pros_process *process = process_current();
+            registers[0] = syscall_fd_read_write(process,
+                (int32_t)registers[5], registers[4], registers[3],
+                registers[0] == PROSENJIT_SYS_FD_WRITE);
+            return;
+        }
+
+        case PROSENJIT_SYS_FD_SEEK: {
+            struct pros_process *process = process_current();
+            struct pros_linux_vfs_description *description = 0;
+            uint64_t native_rights = 0u;
+            uint32_t descriptor_flags = 0u;
+            if (!process || !process->linux_fds ||
+                pros_linux_fd_acquire_vfs(process->linux_fds,
+                    (int32_t)registers[5], 0u, &description,
+                    &native_rights, &descriptor_flags) != 0) {
+                registers[0] = PROSENJIT_SYSCALL_EBADF;
+                return;
+            }
+            int rc = pros_linux_vfs_description_seek(description, registers[4]);
+            int pin_rc = pros_linux_vfs_description_operation_end(description);
+            registers[0] = (rc == PROS_VFS_OK && pin_rc == PROS_VFS_OK) ?
+                PROSENJIT_SYSCALL_OK : PROSENJIT_SYSCALL_EIO;
             return;
         }
 
