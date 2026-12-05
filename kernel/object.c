@@ -1195,7 +1195,7 @@ int pros_linux_fd_acquire(struct pros_linux_fd_table *table, int32_t fd,
 }
 
 int pros_linux_fd_acquire_vfs(
-    struct pros_linux_fd_table *table, int32_t fd,
+    struct pros_linux_fd_table *table, int32_t fd, uint64_t required_rights,
     struct pros_linux_vfs_description **description_out,
     uint64_t *native_rights_out, uint32_t *descriptor_flags_out)
 {
@@ -1204,13 +1204,16 @@ int pros_linux_fd_acquire_vfs(
     if (native_rights_out) *native_rights_out = 0u;
     if (descriptor_flags_out) *descriptor_flags_out = 0u;
     if (!table || fd < 0 || fd >= (int32_t)PROS_LINUX_FD_MAX ||
-        !description_out || !native_rights_out || !descriptor_flags_out)
+        !description_out || !native_rights_out || !descriptor_flags_out ||
+        required_rights == 0u ||
+        (required_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u)
         return -1;
 
     uint64_t flags = guest_namespace_lock_acquire();
     struct pros_linux_fd_entry *entry = &table->entries[fd];
     if (linux_fd_entry_valid(entry) &&
         entry->state == PROS_LINUX_FD_ENTRY_OPEN &&
+        (entry->native_rights & required_rights) == required_rights &&
         entry->open_description->subtype ==
             PROS_OBJECT_SUBTYPE_LINUX_VFS_DESCRIPTION &&
         pros_linux_vfs_description_operation_begin(
