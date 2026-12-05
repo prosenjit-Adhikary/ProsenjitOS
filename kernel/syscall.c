@@ -122,6 +122,14 @@ void syscall_debug_selected_frame(struct pros_interrupt_frame *next_frame) {
 
 #define PROSENJIT_SYSCALL_FD_IO_MAX (64u * 1024u)
 
+static int syscall_fd_number(uint64_t raw, int32_t *fd_out)
+{
+    if (!fd_out || raw >= PROS_LINUX_FD_MAX)
+        return -1;
+    *fd_out = (int32_t)raw;
+    return 0;
+}
+
 /*
  * FD read/write syscall staging. User memory is copied only through the
  * validated usercopy layer; provider callbacks receive kernel buffers.
@@ -564,9 +572,10 @@ ipc_receive_retry: ;
 
         case PROSENJIT_SYS_FD_CLOSE: {
             struct pros_process *process = process_current();
+            int32_t fd;
             if (!process || !process->linux_fds ||
-                pros_linux_fd_close(process->linux_fds,
-                                    (int32_t)registers[5]) != 0) {
+                syscall_fd_number(registers[5], &fd) != 0 ||
+                pros_linux_fd_close(process->linux_fds, fd) != 0) {
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
@@ -576,12 +585,13 @@ ipc_receive_retry: ;
 
         case PROSENJIT_SYS_FD_DUP: {
             struct pros_process *process = process_current();
-            if (!process || !process->linux_fds) {
+            int32_t old_fd;
+            if (!process || !process->linux_fds ||
+                syscall_fd_number(registers[5], &old_fd) != 0) {
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
-            int32_t fd = pros_linux_fd_dup(process->linux_fds,
-                (int32_t)registers[5], 0);
+            int32_t fd = pros_linux_fd_dup(process->linux_fds, old_fd, 0);
             registers[0] = fd < 0 ? PROSENJIT_SYSCALL_EBADF :
                                     (uint64_t)(uint32_t)fd;
             return;
@@ -589,12 +599,15 @@ ipc_receive_retry: ;
 
         case PROSENJIT_SYS_FD_DUP2: {
             struct pros_process *process = process_current();
-            if (!process || !process->linux_fds) {
+            int32_t old_fd, new_fd;
+            if (!process || !process->linux_fds ||
+                syscall_fd_number(registers[5], &old_fd) != 0 ||
+                syscall_fd_number(registers[4], &new_fd) != 0) {
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
             int32_t fd = pros_linux_fd_dup2(process->linux_fds,
-                (int32_t)registers[5], (int32_t)registers[4]);
+                old_fd, new_fd);
             registers[0] = fd < 0 ? PROSENJIT_SYSCALL_EBADF :
                                     (uint64_t)(uint32_t)fd;
             return;
@@ -603,8 +616,13 @@ ipc_receive_retry: ;
         case PROSENJIT_SYS_FD_READ:
         case PROSENJIT_SYS_FD_WRITE: {
             struct pros_process *process = process_current();
+            int32_t fd;
+            if (syscall_fd_number(registers[5], &fd) != 0) {
+                registers[0] = PROSENJIT_SYSCALL_EBADF;
+                return;
+            }
             registers[0] = syscall_fd_read_write(process,
-                (int32_t)registers[5], registers[4], registers[3],
+                fd, registers[4], registers[3],
                 registers[0] == PROSENJIT_SYS_FD_WRITE);
             return;
         }
@@ -614,9 +632,11 @@ ipc_receive_retry: ;
             struct pros_linux_vfs_description *description = 0;
             uint64_t native_rights = 0u;
             uint32_t descriptor_flags = 0u;
+            int32_t fd;
             if (!process || !process->linux_fds ||
+                syscall_fd_number(registers[5], &fd) != 0 ||
                 pros_linux_fd_acquire_vfs(process->linux_fds,
-                    (int32_t)registers[5], 0u, &description,
+                    fd, 0u, &description,
                     &native_rights, &descriptor_flags) != 0) {
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
