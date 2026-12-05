@@ -276,7 +276,8 @@ int process_unregister(struct pros_process *process) {
 
     struct pros_process **link = &process_list;
     while (*link && *link != process) link = &(*link)->next;
-    if (!*link || process->state != PROS_PROCESS_DEAD ||
+    if (!*link || process->teardown_busy ||
+        process->state != PROS_PROCESS_DEAD ||
         process->object.type != PROS_OBJECT_PROCESS ||
         (process->object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u || process->object.refcount != 1u ||
         process->address_space.root != 0 ||
@@ -439,6 +440,9 @@ int process_init(struct pros_process *process,
     process->exit_code = 0;
     process->quarantined = 0;
     process->quarantine_previous_state = 0;
+    process->teardown_busy = 0u;
+    for (uint32_t i = 0u; i < sizeof(process->lifecycle_reserved); ++i)
+        process->lifecycle_reserved[i] = 0u;
     process->user_entry = 0;
     process->user_stack_top = 0;
     process->parent = 0;
@@ -1332,7 +1336,7 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
     uint64_t irq_flags = process_irq_save();
     int retry_zombie = 0;
     int rc = -1;
-    if (!process_is_live(process) ||
+    if (!process_is_live(process) || process->teardown_busy ||
         process->state == PROS_PROCESS_DEAD ||
         process_has_children(process))
         goto out;
@@ -1394,14 +1398,20 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
      */
     uint64_t irq_flags = process_irq_save();
     int rc = -1;
+    int teardown_claimed = 0;
+    struct pros_process *child = 0;
     if (!process_is_active(parent) || !exit_code || pid == 0)
         goto out;
 
-    struct pros_process *child = process_lookup(pid);
+    child = process_lookup(pid);
     if (!child || child->parent != parent)
         goto out;
     if (child->state != PROS_PROCESS_ZOMBIE) {
         rc = -2;
+        goto out;
+    }
+    if (child->teardown_busy) {
+        rc = -4;
         goto out;
     }
     if (!child->windows_handles || !child->linux_fds ||
@@ -1411,17 +1421,31 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
         goto out;
     }
 
+    /*
+     * Reserve this zombie's teardown across the interruptible provider-close
+     * window. Timer preemption can run another parent thread even on UP, so
+     * IRQ exclusion alone is not a sufficient reaper-serialization protocol.
+     */
+    child->teardown_busy = 1u;
+    teardown_claimed = 1;
     process_irq_restore(irq_flags);
     irq_flags = 0u;
 
     /* A failed provider close leaves its descriptor installed for retry. */
     if (pros_win_handle_table_close_all(child->windows_handles) != 0 ||
-        pros_linux_fd_table_close_all(child->linux_fds) != 0)
-        return -4;
+        pros_linux_fd_table_close_all(child->linux_fds) != 0) {
+        irq_flags = process_irq_save();
+        if (child->teardown_busy)
+            child->teardown_busy = 0u;
+        teardown_claimed = 0;
+        rc = -4;
+        goto out;
+    }
 
     irq_flags = process_irq_save();
     if (!process_is_active(parent) || process_lookup(pid) != child ||
-        child->parent != parent || child->state != PROS_PROCESS_ZOMBIE) {
+        child->parent != parent || child->state != PROS_PROCESS_ZOMBIE ||
+        !child->teardown_busy) {
         rc = -1;
         goto out;
     }
@@ -1449,6 +1473,8 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
         goto out;
     }
     child->state = PROS_PROCESS_DEAD;
+    child->teardown_busy = 0u;
+    teardown_claimed = 0;
     if (process_unregister(child) != 0) {
         rc = -5;
         goto out;
@@ -1457,6 +1483,8 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
     rc = 0;
 
 out:
+    if (teardown_claimed && child && child->teardown_busy)
+        child->teardown_busy = 0u;
     process_irq_restore(irq_flags);
     return rc;
 }
