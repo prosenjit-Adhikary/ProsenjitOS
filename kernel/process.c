@@ -1339,6 +1339,15 @@ int process_owned_spawn_lifecycle_selftest(
     owned_thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     if (thread_process_termination_preflight(child) == 0)
         return -3;
+    owned_thread->interrupt_frame = 0;
+    owned_thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
+    if (thread_process_termination_preflight(child) == 0)
+        return -3;
+    owned_thread->interrupt_frame =
+        &owned_thread->user_interrupt_frame_storage;
+    owned_thread->interrupt_frame_kind = 0xFFFFFFFFu;
+    if (thread_process_termination_preflight(child) == 0)
+        return -3;
     owned_thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
     if (thread_process_termination_preflight(child) == 0)
         return -3;
@@ -1355,6 +1364,10 @@ int process_owned_spawn_lifecycle_selftest(
         !child->windows_handles || !child->linux_fds)
         return -3;
 
+    owned_thread->user_interrupt_frame_storage.cs = 0x1Bu;
+    owned_thread->user_interrupt_frame_storage.user_ss = 0x23u;
+    owned_thread->user_interrupt_frame_storage.user_rsp = 0x1000u;
+    owned_thread->user_interrupt_frame_storage.rflags = 0x202u;
     owned_thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
     if (process_exit(child, 73) != 0 ||
         process_state(child) != PROS_PROCESS_ZOMBIE)
