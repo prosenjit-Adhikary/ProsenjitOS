@@ -126,6 +126,10 @@ int object_retain(struct pros_object *object) {
     return 0;
 }
 
+/*
+ * Finalizer registration is one-shot and must happen before publication:
+ * the sole reference must still be the initializing owner's reference.
+ */
 int object_set_finalizer(struct pros_object *object,
                          pros_object_finalizer_fn finalizer,
                          void *context) {
