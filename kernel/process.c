@@ -2045,6 +2045,11 @@ static int process_selftest_run(void)
         exit_guest_object.refcount != 1u ||
         object_release_owner(&exit_guest_object) != 0)
         return -8;
+    /* A second waiter must not enter while the first owns unlocked cleanup. */
+    child.teardown_busy = 1u;
+    if (process_wait(&parent, child.pid, &exit_code) != -4)
+        return -44;
+    child.teardown_busy = 0u;
     if (process_wait(&parent, child.pid, &exit_code) != 0 ||
         exit_code != 42 || process_lookup(child.pid) != 0 ||
         child.root_mount != 0 || test_mount.lifetime_refs != 1u)
