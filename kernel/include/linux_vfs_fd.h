@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include "object.h"
+#include "spinlock.h"
 #include "vfs.h"
 
 enum pros_linux_vfs_description_state {
