@@ -79,6 +79,11 @@ int process_set_root_mount(struct pros_process *, struct pros_vfs_mount *);
 /* Explicitly inherit only inheritable Windows HANDLEs and all Linux FDs. */
 int process_inherit_guest_namespaces(struct pros_process *parent,
                                      struct pros_process *child);
+/* Kernel-side DuplicateHandle authorization via a process HANDLE. */
+uint64_t process_duplicate_guest_handle(
+    struct pros_process *caller, uint64_t target_process_handle,
+    uint64_t source_handle, uint32_t desired_access,
+    uint8_t inheritable, uint8_t close_source);
 
 int process_create(struct pros_process *parent,
                    struct pros_process *child,

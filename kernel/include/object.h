@@ -56,9 +56,12 @@ struct pros_handle_table {
 #define PROS_WIN_ACCESS_READ    0x0001u
 #define PROS_WIN_ACCESS_WRITE   0x0002u
 #define PROS_WIN_ACCESS_EXECUTE 0x0004u
-#define PROS_WIN_ACCESS_ADMIN   0x0008u
+#define PROS_WIN_ACCESS_ADMIN      0x0008u
+/* Process-object-only right authorizing cross-process HANDLE transfer. */
+#define PROS_WIN_ACCESS_DUP_HANDLE 0x0010u
 #define PROS_WIN_ACCESS_ALL (PROS_WIN_ACCESS_READ | PROS_WIN_ACCESS_WRITE | \
-                             PROS_WIN_ACCESS_EXECUTE | PROS_WIN_ACCESS_ADMIN)
+                             PROS_WIN_ACCESS_EXECUTE | PROS_WIN_ACCESS_ADMIN | \
+                             PROS_WIN_ACCESS_DUP_HANDLE)
 
 #define PROS_LINUX_FD_CLOEXEC 0x0001u
 #define PROS_LINUX_FD_FLAGS_ALL PROS_LINUX_FD_CLOEXEC

@@ -576,7 +576,21 @@ static uint32_t guest_access_native_requirements(uint32_t access) {
     if (access & PROS_WIN_ACCESS_WRITE) rights |= PROSENJIT_CAP_WRITE;
     if (access & PROS_WIN_ACCESS_EXECUTE) rights |= PROSENJIT_CAP_EXECUTE;
     if (access & PROS_WIN_ACCESS_ADMIN) rights |= PROSENJIT_CAP_ADMIN;
+    if (access & PROS_WIN_ACCESS_DUP_HANDLE) rights |= PROSENJIT_CAP_TRANSFER;
     return rights;
+}
+
+static int guest_access_object_valid(const struct pros_object *object,
+                                     uint32_t access) {
+    if (!object || object->type == PROS_OBJECT_NONE ||
+        (object->flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
+        (object->flags & PROS_OBJECT_FLAG_REVOKED) != 0u)
+        return 0;
+    /* PROCESS_DUP_HANDLE is not a generic file/device/socket permission. */
+    if ((access & PROS_WIN_ACCESS_DUP_HANDLE) != 0u &&
+        object->type != PROS_OBJECT_PROCESS)
+        return 0;
+    return 1;
 }
 
 static uint64_t guest_win_handle_encode(uint32_t slot, uint32_t generation) {
@@ -619,6 +633,7 @@ uint64_t pros_win_handle_install(struct pros_win_handle_table *table,
     uint64_t result = PROS_WIN_HANDLE_INVALID;
     if (!table || !object || access == 0u ||
         (access & ~PROS_WIN_ACCESS_ALL) != 0u || inheritable > 1u ||
+        !guest_access_object_valid(object, access) ||
         native_rights == 0u ||
         (native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u)
         return PROS_WIN_HANDLE_INVALID;
@@ -670,6 +685,7 @@ int pros_win_handle_acquire(struct pros_win_handle_table *table,
         (entry->access & ~PROS_WIN_ACCESS_ALL) == 0u &&
         entry->inheritable <= 1u && entry->native_rights != 0u &&
         (entry->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) == 0u &&
+        guest_access_object_valid(entry->object, entry->access) &&
         (((uint64_t)guest_access_native_requirements(entry->access) &
           entry->native_rights) ==
          (uint64_t)guest_access_native_requirements(entry->access)) &&
@@ -703,6 +719,7 @@ uint64_t pros_win_handle_duplicate(struct pros_win_handle_table *table,
         src->access != 0u && (src->access & ~PROS_WIN_ACCESS_ALL) == 0u &&
         src->native_rights != 0u &&
         (src->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) == 0u &&
+        guest_access_object_valid(src->object, src->access) &&
         (((uint64_t)guest_access_native_requirements(src->access) &
           src->native_rights) ==
          (uint64_t)guest_access_native_requirements(src->access)) &&
@@ -716,7 +733,9 @@ uint64_t pros_win_handle_duplicate(struct pros_win_handle_table *table,
                 dst->reserved[0] == 0u && dst->reserved[1] == 0u &&
                 dst->reserved[2] == 0u) {
                 dst->object = src->object;
-                dst->native_rights = src->native_rights;
+                /* Attenuate native authority to the requested guest access. */
+                dst->native_rights =
+                    guest_access_native_requirements(access);
                 dst->access = access;
                 dst->inheritable = inheritable;
                 result = guest_win_handle_encode(i, dst->generation);
@@ -753,6 +772,7 @@ uint64_t pros_win_handle_transfer(struct pros_win_handle_table *source_table,
         src->access == 0u || (src->access & ~PROS_WIN_ACCESS_ALL) != 0u ||
         src->native_rights == 0u ||
         (src->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+        !guest_access_object_valid(src->object, src->access) ||
         (((uint64_t)guest_access_native_requirements(src->access) &
           src->native_rights) !=
          (uint64_t)guest_access_native_requirements(src->access)) ||
@@ -845,6 +865,7 @@ int pros_win_handle_table_can_close_all(
              (entry->access & ~PROS_WIN_ACCESS_ALL) != 0u ||
              entry->native_rights == 0u ||
              (entry->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+             !guest_access_object_valid(entry->object, entry->access) ||
              (((uint64_t)guest_access_native_requirements(entry->access) &
                entry->native_rights) !=
               (uint64_t)guest_access_native_requirements(entry->access)))) ||
@@ -877,6 +898,7 @@ int pros_win_handle_table_close_all(struct pros_win_handle_table *table) {
              (entry->access & ~PROS_WIN_ACCESS_ALL) != 0u ||
              entry->native_rights == 0u ||
              (entry->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+             !guest_access_object_valid(entry->object, entry->access) ||
              (((uint64_t)guest_access_native_requirements(entry->access) &
                entry->native_rights) !=
               (uint64_t)guest_access_native_requirements(entry->access)))) ||
@@ -925,6 +947,7 @@ int pros_win_handle_table_inherit(struct pros_win_handle_table *source,
              (src->access & ~PROS_WIN_ACCESS_ALL) != 0u ||
              src->native_rights == 0u ||
              (src->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+             !guest_access_object_valid(src->object, src->access) ||
              (((uint64_t)guest_access_native_requirements(src->access) &
                src->native_rights) !=
               (uint64_t)guest_access_native_requirements(src->access)))) ||
@@ -1393,7 +1416,7 @@ int object_selftest(void)
             PROS_WIN_ACCESS_READ, PROS_OBJECT_FILE,
             &acquired_object, &acquired_rights) != 0 ||
         acquired_object != &guest_object ||
-        (acquired_rights & PROSENJIT_CAP_READ) == 0u ||
+        acquired_rights != PROSENJIT_CAP_READ ||
         object_release(acquired_object) != 0 ||
         pros_win_handle_acquire(&win_source, win_duplicate,
             PROS_WIN_ACCESS_WRITE, PROS_OBJECT_FILE,
