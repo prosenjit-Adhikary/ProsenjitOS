@@ -4,13 +4,6 @@
 
 extern char __kernel_start[];
 extern char __kernel_end[];
-uint64_t paging_translate(uint64_t virtual_address) {
-    uint64_t irq = pros_spin_lock_irqsave(&paging_lock);
-    uint64_t result = paging_translate_unlocked(virtual_address);
-    pros_spin_unlock_irqrestore(&paging_lock, irq);
-    return result;
-}
-
 extern char __kernel_text_start[];
 extern char __kernel_text_end[];
 extern char __kernel_rodata_start[];
@@ -312,6 +305,13 @@ static uint64_t paging_translate_unlocked(uint64_t virtual_address) {
     entry = pt[PT_INDEX(virtual_address)];
     if (!(entry & PROSENJIT_PAGE_PRESENT)) return 0;
     return (entry & PAGE_MASK) | (virtual_address & 0xFFFULL);
+}
+
+uint64_t paging_translate(uint64_t virtual_address) {
+    uint64_t irq = pros_spin_lock_irqsave(&paging_lock);
+    uint64_t result = paging_translate_unlocked(virtual_address);
+    pros_spin_unlock_irqrestore(&paging_lock, irq);
+    return result;
 }
 
 extern char __kernel_text_start[];
