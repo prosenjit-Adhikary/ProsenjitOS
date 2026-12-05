@@ -1110,6 +1110,68 @@ void pros_linux_fd_table_init(struct pros_linux_fd_table *table)
     guest_namespace_lock_release(flags);
 }
 
+int32_t pros_linux_fd_open(struct pros_linux_fd_table *table,
+                           struct pros_vfs_mount *mount, const char *path,
+                           uint32_t open_flags, uint32_t descriptor_flags,
+                           int32_t minimum_fd)
+{
+    int32_t reserved_fd = PROS_LINUX_FD_INVALID;
+    uint64_t native_rights = 0u;
+    if (!table || !mount || !path ||
+        (open_flags & ~(PROS_VFS_O_READ | PROS_VFS_O_WRITE |
+                        PROS_VFS_O_CREATE | PROS_VFS_O_APPEND)) != 0u ||
+        (open_flags & (PROS_VFS_O_READ | PROS_VFS_O_WRITE)) == 0u ||
+        (descriptor_flags & ~PROS_LINUX_FD_FLAGS_ALL) != 0u ||
+        minimum_fd < 0 || minimum_fd >= (int32_t)PROS_LINUX_FD_MAX)
+        return PROS_LINUX_FD_INVALID;
+    if ((open_flags & PROS_VFS_O_READ) != 0u)
+        native_rights |= PROSENJIT_CAP_READ;
+    if ((open_flags & PROS_VFS_O_WRITE) != 0u)
+        native_rights |= PROSENJIT_CAP_WRITE;
+
+    /* Reserve the descriptor before lookup/open so a successful provider
+     * open can always be published without a later FD-table exhaustion. */
+    uint64_t flags = guest_namespace_lock_acquire();
+    for (int32_t i = minimum_fd; i < (int32_t)PROS_LINUX_FD_MAX; ++i) {
+        struct pros_linux_fd_entry *entry = &table->entries[i];
+        if (linux_fd_entry_valid(entry) &&
+            entry->state == PROS_LINUX_FD_ENTRY_EMPTY) {
+            entry->state = PROS_LINUX_FD_ENTRY_RESERVED;
+            reserved_fd = i;
+            break;
+        }
+    }
+    guest_namespace_lock_release(flags);
+    if (reserved_fd == PROS_LINUX_FD_INVALID)
+        return reserved_fd;
+
+    struct pros_linux_vfs_description *description = 0;
+    int rc = pros_linux_vfs_description_open(mount, path, open_flags,
+                                              &description);
+    if (rc != PROS_VFS_OK || !description) {
+        flags = guest_namespace_lock_acquire();
+        struct pros_linux_fd_entry *entry = &table->entries[reserved_fd];
+        if (entry->state == PROS_LINUX_FD_ENTRY_RESERVED)
+            linux_fd_entry_clear(entry);
+        guest_namespace_lock_release(flags);
+        return PROS_LINUX_FD_INVALID;
+    }
+
+    flags = guest_namespace_lock_acquire();
+    struct pros_linux_fd_entry *entry = &table->entries[reserved_fd];
+    if (entry->state != PROS_LINUX_FD_ENTRY_RESERVED ||
+        entry->open_description || entry->native_rights != 0u ||
+        entry->descriptor_flags != 0u) {
+        guest_namespace_lock_release(flags);
+        (void)pros_linux_vfs_description_release_descriptor(description);
+        return PROS_LINUX_FD_INVALID;
+    }
+    linux_fd_entry_publish(entry, &description->object, native_rights,
+                           descriptor_flags);
+    guest_namespace_lock_release(flags);
+    return reserved_fd;
+}
+
 int32_t pros_linux_fd_install(struct pros_linux_fd_table *table,
                               struct pros_object *open_description,
                               uint64_t native_rights,
