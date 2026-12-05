@@ -1,6 +1,6 @@
 # Windows HANDLE waitability contract
 
-Status: architecture contract only; no waitable-object runtime or guest syscall is claimed by this document.
+Status: architecture contract plus an initial event-state primitive. The kernel now has typed EVENT objects with manual-reset/auto-reset state, set/reset/query, and nonblocking try-acquire semantics. Blocking waits, scheduler waiter registration, process/thread signaling, wait-any/wait-all, timeouts, and guest syscalls are not implemented by that primitive.
 
 This contract defines the next Windows HANDLE milestone on top of the existing
 object lifetime, process-owned HANDLE namespace, attenuating cross-process
