@@ -407,6 +407,34 @@ static uint8_t description_test_fail_close;
 static uint64_t description_test_last_offset;
 static uint8_t description_test_callback_if_seen;
 
+/* Roll back an opened fixture file if ownership transfer cannot complete. */
+static int process_teardown_test_close_unowned_file(
+    struct pros_vfs_file *file)
+{
+    uint64_t saved_flags;
+    int rc;
+    if (!file || !file->open)
+        return PROS_VFS_OK;
+    description_test_fail_close = 0u;
+    rc = linux_vfs_callback_begin(&saved_flags);
+    if (rc != PROS_VFS_OK)
+        return rc;
+    rc = vfs_file_close(file);
+    linux_vfs_callback_end(saved_flags);
+    return rc;
+}
+
+static int process_teardown_test_discard_description(
+    struct pros_linux_vfs_description *description)
+{
+    if (!description ||
+        pros_linux_vfs_description_retain_descriptor(description) !=
+            PROS_VFS_OK)
+        return PROS_VFS_EIO;
+    description_test_fail_close = 0u;
+    return pros_linux_vfs_description_release_descriptor(description);
+}
+
 static int description_test_close(struct pros_vfs_file *file)
 {
     uint64_t flags;
@@ -486,12 +514,14 @@ int pros_linux_vfs_process_teardown_test_install(
                                    &file) != PROS_VFS_OK)
         return PROS_LINUX_FD_INVALID;
     if (pros_linux_vfs_description_create(&file, &description) !=
-        PROS_VFS_OK)
+        PROS_VFS_OK) {
+        (void)process_teardown_test_close_unowned_file(&file);
         return PROS_LINUX_FD_INVALID;
+    }
     fd = pros_linux_fd_install(table, &description->object,
         PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE, 0u, 0);
     if (fd == PROS_LINUX_FD_INVALID) {
-        (void)object_release_owner(&description->object);
+        (void)process_teardown_test_discard_description(description);
         return PROS_LINUX_FD_INVALID;
     }
     return fd;
