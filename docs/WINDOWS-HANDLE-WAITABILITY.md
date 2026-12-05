@@ -190,10 +190,14 @@ optimizations.
   publication. Its failure leaves the thread BLOCKED. A signaler must retain
   the registration on this failure and the post-frame-publication retry must
   retry the same wait completion, not consume an auto-reset event twice.
-- `struct pros_process` embeds a refcounted `pros_object`, but process state
-  and exit code are separate fields. Process signaling must be published at
-  the exact committed ZOMBIE transition, and the process object must remain
-  valid while a HANDLE retains it after registry reap.
+- `struct pros_process` embeds a refcounted `pros_object`, but
+  `process_unregister()` currently requires `object.refcount == 1`. Therefore
+  an external retained process HANDLE prevents unregister/reap today; simply
+  relaxing that check would risk freeing the containing process storage while
+  a HANDLE still points into it. A separate retained process-object control
+  block or deferred slot reclamation is required. Process signaling must be
+  published at the exact committed ZOMBIE transition, and object lifetime
+  must remain valid after registry unlink.
 - The current `struct pros_thread` is scheduler-owned storage with no embedded
   refcounted `pros_object` or independently retained lifetime. The thread
   registry can unlink thread records during process reap. A thread HANDLE
