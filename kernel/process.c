@@ -262,6 +262,8 @@ int process_unregister(struct pros_process *process) {
         process->address_space.root != 0 ||
         process->address_space.owned_pages != 0 ||
         !process_handle_table_empty(process) ||
+        pros_win_handle_table_empty(&process->windows_handles) != 0 ||
+        pros_linux_fd_table_empty(&process->linux_fds) != 0 ||
         process->root_mount != 0 ||
         process_has_children(process) ||
         thread_process_has_live(process) || thread_process_is_current(process)) {
@@ -330,7 +332,10 @@ static int process_has_children(const struct pros_process *process) {
 
 static int process_release_resources(struct pros_process *process) {
     if (!process) return -1;
-    if (handle_table_close_all(&process->handles) != 0) return -1;
+    if (handle_table_close_all(&process->handles) != 0 ||
+        pros_win_handle_table_close_all(&process->windows_handles) != 0 ||
+        pros_linux_fd_table_close_all(&process->linux_fds) != 0)
+        return -1;
     /* Drop namespace ownership before page-table teardown; a failed later
      * address-space destroy can be retried without double-releasing the mount. */
     if (process->root_mount) {
@@ -387,6 +392,8 @@ int process_init(struct pros_process *process,
         : (PROSENJIT_CAP_RIGHTS_ALL & ~PROSENJIT_CAP_ADMIN);
     process->syscall_policy = PROSENJIT_SYSCALL_POLICY_ALL;
     handle_table_init(&process->handles);
+    pros_win_handle_table_init(&process->windows_handles);
+    pros_linux_fd_table_init(&process->linux_fds);
     return 0;
 }
 
@@ -1212,7 +1219,9 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
         process_has_children(child) ||
         !thread_process_reapable(child) ||
         !address_space_can_destroy(&child->address_space) ||
-        handle_table_can_close_all(&child->handles) != 0) {
+        handle_table_can_close_all(&child->handles) != 0 ||
+        pros_win_handle_table_can_close_all(&child->windows_handles) != 0 ||
+        pros_linux_fd_table_can_close_all(&child->linux_fds) != 0) {
         rc = -3;
         goto out;
     }
