@@ -637,6 +637,8 @@ int pros_linux_vfs_description_selftest(void)
         pros_linux_vfs_description_operation_end(acquired) != PROS_VFS_OK)
         return -9;
 
+    description_test_reentrant_close = description;
+    description_test_reentrant_close_rc = PROS_VFS_OK;
     description_test_fail_close = 1u;
     if (pros_linux_fd_close(&child_table, parent_fd) == 0 ||
         description_test_close_calls != 1u ||
@@ -649,6 +651,7 @@ int pros_linux_vfs_description_selftest(void)
                                   &rights, &descriptor_flags) != 0 ||
         pros_linux_vfs_description_operation_end(acquired) != PROS_VFS_OK)
         return -10;
+    description_test_reentrant_close = 0;
     if (pros_linux_fd_close(&child_table, parent_fd) != 0 ||
         description_test_close_calls != 2u ||
         pros_linux_fd_table_empty(&parent_table) != 0 ||
