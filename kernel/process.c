@@ -1341,7 +1341,6 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
      * this region: their callback contract requires interrupts enabled.
      */
     uint64_t irq_flags = process_irq_save();
-    int retry_zombie = 0;
     int rc = -1;
     if (!process_is_live(process) || process->teardown_busy ||
         process->state == PROS_PROCESS_DEAD ||
@@ -1354,7 +1353,6 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
             pros_win_handle_table_can_close_all(process->windows_handles) != 0 ||
             pros_linux_fd_table_can_close_all(process->linux_fds) != 0)
             goto out;
-        retry_zombie = 1;
     } else {
         /* Validate every guest namespace and IPC waiter before termination. */
         if (!process->windows_handles || !process->linux_fds ||
@@ -1378,6 +1376,12 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
         process->quarantine_previous_state = 0u;
         process->state = PROS_PROCESS_ZOMBIE;
     }
+
+    /*
+     * Claim cleanup before enabling interrupts. A parent waiter that runs
+     * during provider callback preemption must not close the same FD table.
+     */
+    process->teardown_busy = 1u;
     rc = 1;
 
 out:
@@ -1385,16 +1389,15 @@ out:
     if (rc != 1)
         return rc;
 
-    /*
-     * Never invoke provider close while process_irq_depth is nonzero.
-     * A failed close leaves the FD installed and the zombie retryable;
-     * process_exit() or process_wait() may retry the cleanup later.
-     */
+    int close_rc = 0;
     if (pros_win_handle_table_close_all(process->windows_handles) != 0 ||
         pros_linux_fd_table_close_all(process->linux_fds) != 0)
-        return -2;
-    (void)retry_zombie;
-    return 0;
+        close_rc = -2;
+
+    irq_flags = process_irq_save();
+    process->teardown_busy = 0u;
+    process_irq_restore(irq_flags);
+    return close_rc;
 }
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) {
     /*
