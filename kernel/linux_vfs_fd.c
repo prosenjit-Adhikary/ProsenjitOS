@@ -237,18 +237,48 @@ static int linux_vfs_description_write_impl(
     return rc;
 }
 
+int pros_linux_vfs_description_read_commit(
+    struct pros_linux_vfs_description *description,
+    void *buffer, uint32_t length, uint32_t *bytes_read,
+    pros_vfs_read_commit_fn commit, void *context)
+{
+    uint64_t saved_flags;
+    int rc;
+    if (bytes_read)
+        *bytes_read = 0u;
+    if (!commit)
+        return PROS_VFS_EINVAL;
+    rc = pros_linux_vfs_description_operation_begin(description);
+    if (rc != PROS_VFS_OK)
+        return rc;
+    rc = linux_vfs_callback_begin(&saved_flags);
+    if (rc == PROS_VFS_OK) {
+        rc = vfs_file_read_commit(&description->file, buffer, length,
+                                  bytes_read, commit, context);
+        linux_vfs_callback_end(saved_flags);
+    }
+    if (pros_linux_vfs_description_operation_end(description) != PROS_VFS_OK &&
+        rc == PROS_VFS_OK)
+        rc = PROS_VFS_EIO;
+    return rc;
+}
+
 int pros_linux_vfs_description_read(
     struct pros_linux_vfs_description *description,
     void *buffer, uint32_t length, uint32_t *bytes_read)
 {
+    uint64_t saved_flags;
     int rc;
     if (bytes_read)
         *bytes_read = 0u;
     rc = pros_linux_vfs_description_operation_begin(description);
     if (rc != PROS_VFS_OK)
         return rc;
-    rc = linux_vfs_description_read_impl(description, buffer, length,
-                                         bytes_read);
+    rc = linux_vfs_callback_begin(&saved_flags);
+    if (rc == PROS_VFS_OK) {
+        rc = vfs_file_read(&description->file, buffer, length, bytes_read);
+        linux_vfs_callback_end(saved_flags);
+    }
     if (pros_linux_vfs_description_operation_end(description) != PROS_VFS_OK &&
         rc == PROS_VFS_OK)
         rc = PROS_VFS_EIO;
@@ -265,8 +295,13 @@ int pros_linux_vfs_description_write(
     rc = pros_linux_vfs_description_operation_begin(description);
     if (rc != PROS_VFS_OK)
         return rc;
-    rc = linux_vfs_description_write_impl(description, buffer, length,
-                                          bytes_written);
+    uint64_t saved_flags;
+    rc = linux_vfs_callback_begin(&saved_flags);
+    if (rc == PROS_VFS_OK) {
+        rc = vfs_file_write(&description->file, buffer, length,
+                            bytes_written);
+        linux_vfs_callback_end(saved_flags);
+    }
     if (pros_linux_vfs_description_operation_end(description) != PROS_VFS_OK &&
         rc == PROS_VFS_OK)
         rc = PROS_VFS_EIO;
@@ -279,7 +314,12 @@ int pros_linux_vfs_description_seek(
     int rc = pros_linux_vfs_description_operation_begin(description);
     if (rc != PROS_VFS_OK)
         return rc;
-    rc = vfs_file_seek(&description->file, position);
+    uint64_t saved_flags;
+    rc = linux_vfs_callback_begin(&saved_flags);
+    if (rc == PROS_VFS_OK) {
+        rc = vfs_file_seek(&description->file, position);
+        linux_vfs_callback_end(saved_flags);
+    }
     if (pros_linux_vfs_description_operation_end(description) != PROS_VFS_OK &&
         rc == PROS_VFS_OK)
         rc = PROS_VFS_EIO;
