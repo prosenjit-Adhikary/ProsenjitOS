@@ -382,3 +382,14 @@ Exact-head validation for commit `32bee065e72363f0a8a775211d9bb2519b1ccef7`:
 - Physical hardware validation: pending
 
 The PR remains Draft/Open/Unmerged. SMP readiness is not claimed: AP startup, per-CPU state, scheduler/process/address-space synchronization, remote TLB shootdowns, and multi-CPU stress testing remain separate architectural gates. Physical hardware validation also remains pending. Phase 2 is not declared complete.
+
+
+## Follow-up exact-head teardown audit — process-level failure injection remains open
+
+A source cross-check of the current PR head confirms the CPL3 fixture now exercises guest FD_OPEN/FD_DUP/FD_SEEK/FD_READ and FD_OPEN/FD_WRITE/FD_SEEK/FD_READ, including invalid user ranges and deterministic provider read/write EIO retries. The typed-description lifecycle test separately covers final provider-close failure and retry, FD-table exhaustion, reference overflow, allocation failure, and inheritance rollback.
+
+One important coverage gap remains: these are separate layers. The current `process_selftest_run()` exercises process exit/reap using generic guest HANDLE/FD objects, while `pros_linux_vfs_description_selftest()` exercises provider-close failure/retry without routing that failure through `process_exit()` or `process_wait()`. Therefore the combined contract — process becomes a retryable zombie, failed final VFS close leaves its FD table and process storage intact, a later exit/wait retry closes it, and only then does reap release the table/mount exactly once — is not yet demonstrated by one end-to-end test.
+
+The source audit of `process_exit()` and `process_wait()` found the intended UP serialization pattern: set `teardown_busy` under process IRQ exclusion, run close-all after releasing that exclusion, and retain the zombie/table on failure. This is a source-level observation, not a passing failure-injection test. Add a deterministic VFS provider-close failpoint to a process-owned test fixture and exercise both the first failed cleanup and successful retry before declaring process teardown retry coverage complete. Also test failure after Windows namespace cleanup but before Linux namespace cleanup, to prove the partially completed close-all sequence is idempotent. Do not claim SMP safety: process registry/table lifetime still lacks an AP/per-CPU synchronization protocol.
+
+Exact-head CI observed during this audit: Security architecture workflow PASS and Build/boot-test workflow PASS for PR head `e74c2c6717ab1057f26d556734a0dc6dd138e280`. These CI results do not substitute for the missing combined process-level failure-injection test. PR remains Draft/Open/Unmerged; physical hardware validation remains pending.
