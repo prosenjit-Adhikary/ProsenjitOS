@@ -525,6 +525,47 @@ user_spawn_lifecycle_test_entry:
     jnz .spawn_lifecycle_fail
     add rsp, 16
 
+    ; Open a separate writable fixture and verify the full guest write path.
+    ; The backing buffer is bounded in the kernel fixture to 64 bytes.
+    mov rax, 15                 ; PROSENJIT_SYS_FD_OPEN
+    lea rdi, [rel .spawn_write_fixture_path]
+    mov rsi, 3                  ; READ | WRITE
+    int 0x80
+    test rax, rax
+    js .spawn_lifecycle_fail
+    mov r14, rax
+    mov dword [rsp], 0x5A595857 ; "WXYZ"
+    mov rax, 13                 ; PROSENJIT_SYS_FD_WRITE
+    mov rdi, r14
+    mov rsi, rsp
+    mov edx, 4
+    int 0x80
+    cmp rax, 4
+    jne .spawn_lifecycle_fail
+
+    mov rax, 14                 ; PROSENJIT_SYS_FD_SEEK
+    mov rdi, r14
+    xor esi, esi
+    int 0x80
+    test rax, rax
+    jnz .spawn_lifecycle_fail
+
+    mov rax, 12                 ; PROSENJIT_SYS_FD_READ
+    mov rdi, r14
+    lea rsi, [rsp + 8]
+    mov edx, 4
+    int 0x80
+    cmp rax, 4
+    jne .spawn_lifecycle_fail
+    cmp dword [rsp + 8], 0x5A595857
+    jne .spawn_lifecycle_fail
+
+    mov rax, 9                  ; PROSENJIT_SYS_FD_CLOSE
+    mov rdi, r14
+    int 0x80
+    test rax, rax
+    jnz .spawn_lifecycle_fail
+
     mov rax, 8                  ; PROSENJIT_SYS_PROCESS_EXIT
     mov rdi, 37
     int 0x80
@@ -546,6 +587,8 @@ user_spawn_lifecycle_test_entry:
 
 .spawn_fixture_path:
     db "/spawn-test.elf", 0
+.spawn_write_fixture_path:
+    db "/fd-write.bin", 0
 
 section .data
 align 8
