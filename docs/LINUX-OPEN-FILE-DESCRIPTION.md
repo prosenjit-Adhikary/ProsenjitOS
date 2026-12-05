@@ -232,3 +232,22 @@ The process lifecycle now tracks nesting depth for its IRQ-excluded registry/tea
 This helper does not itself enable interrupts, pin a process, run a callback, or make the process lifecycle SMP-safe. The future typed final-close path must still establish a process/table lifetime pin, check this guard, open a bounded interruptible callback window while no lifecycle critical section is held, restore the caller's IF state, and preserve the descriptor on provider-close failure.
 
 Validation on the exact head containing this groundwork: Security architecture checks PASS; warnings-as-errors build PASS; PMM host reservation test PASS; ISO QEMU boot-test PASS. Native BIOS QEMU was skipped by the changed-path policy for this process-only change. Physical hardware validation remains pending.
+
+
+## Typed open-file-description lifecycle: first runtime implementation
+
+The first isolated runtime module now exists in `kernel/linux_vfs_fd.c` with its contract in `kernel/include/linux_vfs_fd.h`:
+
+- A typed description owns exactly one moved-in `pros_vfs_file`; creation validates the active mount, initialized file vnode, matching provider operations, idle VFS operation gate, and trusted open credentials before transferring ownership.
+- The description tracks descriptor references separately from in-flight operation pins. Both counters are protected by its IRQ-save lock; generic object references are retained/dropped in the same critical transaction so the owner cannot be freed between a pin-count update and its object reference update.
+- Read, write, and seek use the same embedded VFS file, preserving one shared 64-bit position. Read/write provider callbacks execute only after the process callback-context guard succeeds and with the caller's original IF state restored afterward.
+- Non-final descriptor release only drops one descriptor reference. Final release is rejected while operation pins exist; otherwise it reserves CLOSING, invokes `vfs_file_close()` outside the description lock in an interruptible callback window, restores LIVE on provider failure, and releases descriptor/owner references only after provider close succeeds.
+- The generic object finalizer only frees the description allocation; it never performs a fallible provider close.
+
+A deterministic boot self-test now verifies duplicate descriptor references, shared offset behavior, callback IF enabled, close rejection while an operation pin is held, provider-close failure preserving the open file and final descriptor, and successful retry. The module is built and linked by `scripts/build.sh`.
+
+### Integration boundary still pending
+
+This is the typed description/lifecycle layer only. The existing `pros_linux_fd_entry` APIs have not yet been taught to identify this subtype or route install/dup/dup2/inherit/acquire/close/CLOEXEC through its descriptor/operation APIs. In particular, FD close must reserve the table entry while the provider callback runs and detach it only after successful close; freeing the description before the FD entry is detached would leave a stale kernel pointer. dup2 needs the same two-phase target reservation. Process exit/reap must also retry these closes outside process IRQ exclusion while pinning process/table storage. Do not claim Linux FD/VFS integration complete yet.
+
+Exact-head validation for commit `eb6669d74b050851303c355e190ee430979ba2ba`: Security architecture checks PASS; warnings-as-errors kernel build PASS; PMM host test PASS; exFAT formatter PASS; ISO QEMU boot-test PASS. Native BIOS QEMU was skipped by changed-path policy. Physical hardware validation remains pending.
