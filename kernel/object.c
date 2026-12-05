@@ -1168,14 +1168,17 @@ int object_selftest(void)
     static struct pros_handle_table generation_table;
     static struct pros_object revoke_object;
     static struct pros_handle_table revoke_source, revoke_target;
-    struct pros_object object, final_object, finalizer_object;
+    struct pros_object object, final_object, finalizer_object, guest_object;
     static struct pros_handle_table finalizer_table;
     static struct pros_handle_table source, target;
+    static struct pros_win_handle_table win_source, win_target;
+    static struct pros_linux_fd_table fd_source, fd_target;
     uint64_t handle, duplicate, copied, moved, stale;
     uint64_t revoke_handle, revoke_duplicate, revoke_copy;
     uint32_t slot;
     uint16_t generation;
     uint32_t refcount_before;
+    uint32_t access = 0u;
 
     object_init(&object, PROS_OBJECT_FILE);
     object_init(&final_object, PROS_OBJECT_FILE);
@@ -1202,6 +1205,89 @@ int object_selftest(void)
         finalizer_object.type != PROS_OBJECT_NONE ||
         object_finalizer_test_count != 1u)
         return -29;
+
+    /* Windows HANDLE tokens are a distinct generation-tagged namespace. */
+    object_init(&guest_object, PROS_OBJECT_FILE);
+    pros_win_handle_table_init(&win_source);
+    pros_win_handle_table_init(&win_target);
+    uint64_t win_handle = pros_win_handle_install(
+        &win_source, &guest_object,
+        PROS_WIN_ACCESS_READ | PROS_WIN_ACCESS_WRITE,
+        PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE |
+            PROSENJIT_CAP_DUPLICATE, 1u);
+    uint64_t win_duplicate = pros_win_handle_duplicate(
+        &win_source, win_handle, PROS_WIN_ACCESS_READ, 0u);
+    struct pros_object *acquired_object = 0;
+    uint64_t acquired_rights = 0u;
+    if (win_handle == PROS_WIN_HANDLE_INVALID ||
+        win_handle <= UINT32_MAX ||
+        win_duplicate == PROS_WIN_HANDLE_INVALID ||
+        pros_win_handle_acquire(&win_source, win_duplicate,
+            PROS_WIN_ACCESS_READ, PROS_OBJECT_FILE,
+            &acquired_object, &acquired_rights) != 0 ||
+        acquired_object != &guest_object ||
+        (acquired_rights & PROSENJIT_CAP_READ) == 0u ||
+        object_release(acquired_object) != 0 ||
+        pros_win_handle_acquire(&win_source, win_duplicate,
+            PROS_WIN_ACCESS_WRITE, PROS_OBJECT_FILE,
+            &acquired_object, &acquired_rights) == 0 ||
+        pros_win_handle_table_inherit(&win_source, &win_target) != 0 ||
+        pros_win_handle_acquire(&win_target, win_handle,
+            PROS_WIN_ACCESS_WRITE, PROS_OBJECT_FILE,
+            &acquired_object, &acquired_rights) != 0 ||
+        object_release(acquired_object) != 0 ||
+        pros_win_handle_acquire(&win_target, win_duplicate,
+            PROS_WIN_ACCESS_READ, PROS_OBJECT_FILE,
+            &acquired_object, &acquired_rights) == 0)
+        return -30;
+    if (pros_win_handle_close(&win_source, win_handle) != 0 ||
+        pros_win_handle_acquire(&win_source, win_handle,
+            PROS_WIN_ACCESS_READ, PROS_OBJECT_FILE,
+            &acquired_object, &acquired_rights) == 0 ||
+        pros_win_handle_close(&win_source, win_duplicate) != 0 ||
+        pros_win_handle_table_close_all(&win_target) != 0 ||
+        pros_win_handle_table_empty(&win_source) != 0 ||
+        pros_win_handle_table_empty(&win_target) != 0 ||
+        guest_object.refcount != 1u ||
+        object_release_owner(&guest_object) != 0)
+        return -31;
+
+    /* Linux dup shares one open-description object; CLOEXEC is per descriptor. */
+    object_init(&guest_object, PROS_OBJECT_FILE);
+    pros_linux_fd_table_init(&fd_source);
+    pros_linux_fd_table_init(&fd_target);
+    int32_t fd0 = pros_linux_fd_install(
+        &fd_source, &guest_object,
+        PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE,
+        PROS_LINUX_FD_CLOEXEC, 0);
+    int32_t fd1 = pros_linux_fd_dup(&fd_source, fd0, 0);
+    int32_t fd7 = pros_linux_fd_dup2(&fd_source, fd0, 7);
+    if (fd0 != 0 || fd1 != 1 || fd7 != 7 ||
+        pros_linux_fd_table_inherit(&fd_source, &fd_target) != 0 ||
+        object_release(&guest_object) != 0 ||
+        guest_object.refcount != 7u ||
+        pros_linux_fd_acquire(&fd_source, fd0, PROS_OBJECT_FILE,
+            &acquired_object, &acquired_rights, &access) != 0 ||
+        acquired_object != &guest_object ||
+        (access & PROS_LINUX_FD_CLOEXEC) == 0u ||
+        object_release(acquired_object) != 0 ||
+        pros_linux_fd_acquire(&fd_source, fd1, PROS_OBJECT_FILE,
+            &acquired_object, &acquired_rights, &access) != 0 ||
+        acquired_object != &guest_object || access != 0u ||
+        object_release(acquired_object) != 0 ||
+        pros_linux_fd_close_on_exec(&fd_source) != 1 ||
+        pros_linux_fd_acquire(&fd_source, fd0, PROS_OBJECT_NONE,
+            &acquired_object, &acquired_rights, &access) == 0 ||
+        pros_linux_fd_acquire(&fd_target, fd0, PROS_OBJECT_FILE,
+            &acquired_object, &acquired_rights, &access) != 0 ||
+        object_release(acquired_object) != 0 ||
+        pros_linux_fd_table_close_all(&fd_source) != 0 ||
+        pros_linux_fd_table_close_all(&fd_target) != 0 ||
+        pros_linux_fd_table_empty(&fd_source) != 0 ||
+        pros_linux_fd_table_empty(&fd_target) != 0 ||
+        guest_object.refcount != 0u ||
+        guest_object.type != PROS_OBJECT_NONE)
+        return -32;
 
     handle = handle_alloc(&source, &object,
                           PROSENJIT_CAP_READ |
