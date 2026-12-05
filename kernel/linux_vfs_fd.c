@@ -588,6 +588,19 @@ int pros_linux_vfs_description_selftest(void)
     if (source_fd != 0 || target_fd != 1)
         return -13;
 
+    /* Partial child inheritance must roll back every earlier retained FD. */
+    {
+        uint32_t saved_refs = target_description->descriptor_refs;
+        target_description->descriptor_refs = UINT32_MAX;
+        int inherit_rc = pros_linux_fd_table_inherit(&dup2_table, &child_table);
+        target_description->descriptor_refs = saved_refs;
+        if (inherit_rc == 0 ||
+            pros_linux_fd_table_empty(&child_table) != 0 ||
+            source_description->descriptor_refs != 1u ||
+            target_description->descriptor_refs != 1u)
+            return -22;
+    }
+
     /*
      * A failed path open must release its reserved slot. This mount has no
      * root vnode, so the provider lookup fails deterministically before any
