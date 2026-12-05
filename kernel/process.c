@@ -402,6 +402,8 @@ int process_init(struct pros_process *process,
         kmalloc(sizeof(*process->windows_handles));
     if (!process->windows_handles) {
         (void)address_space_destroy(&process->address_space);
+        (void)object_release_owner(&process->object);
+        process->state = PROS_PROCESS_DEAD;
         return -1;
     }
     process->linux_fds = (struct pros_linux_fd_table *)
@@ -410,6 +412,8 @@ int process_init(struct pros_process *process,
         kfree(process->windows_handles);
         process->windows_handles = 0;
         (void)address_space_destroy(&process->address_space);
+        (void)object_release_owner(&process->object);
+        process->state = PROS_PROCESS_DEAD;
         return -1;
     }
     pros_win_handle_table_init(process->windows_handles);
