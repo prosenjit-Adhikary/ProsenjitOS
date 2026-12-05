@@ -6,15 +6,38 @@
 #define HANDLE_GENERATION_MASK 0xFFFFULL
 #define HANDLE_VALUE_MASK PROSENJIT_HANDLE_VALUE_MASK
 
+static volatile uint8_t object_handle_lock;
+
 static uint64_t object_irq_save(void) {
     uint64_t flags;
     __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+    while (__atomic_test_and_set(&object_handle_lock, __ATOMIC_ACQUIRE))
+        __asm__ volatile ("pause");
     return flags;
 }
 
 static void object_irq_restore(uint64_t flags) {
+    __atomic_clear(&object_handle_lock, __ATOMIC_RELEASE);
     if (flags & (1ULL << 9))
         __asm__ volatile ("sti" ::: "memory");
+}
+
+/*
+ * Internal helpers below are called only while object_handle_lock is held.
+ * Keeping nested operations inside one critical section avoids recursive
+ * spin-lock acquisition during duplicate, transfer, close-all and teardown.
+ */
+static int object_release_unlocked(struct pros_object *object) {
+    if (!object || object->type == PROS_OBJECT_NONE ||
+        (object->flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
+        object->refcount == 0u)
+        return -1;
+    --object->refcount;
+    if (object->refcount == 0u) {
+        object->type = PROS_OBJECT_NONE;
+        object->flags = 0u;
+    }
+    return 0;
 }
 
 static uint64_t make_handle(uint32_t slot, uint16_t generation) {
@@ -91,7 +114,7 @@ int object_release_owner(struct pros_object *object) {
         object_irq_restore(irq_flags);
         return -1;
     }
-    int rc = object_release(object);
+    int rc = object_release_unlocked(object);
     object_irq_restore(irq_flags);
     return rc;
 }
@@ -124,6 +147,28 @@ void handle_table_init(struct pros_handle_table *table) {
     }
 }
 
+static uint64_t handle_alloc_unlocked(struct pros_handle_table *table,
+                                      struct pros_object *object,
+                                      uint64_t rights) {
+    if (!table || !object || object->type == PROS_OBJECT_NONE ||
+        object->flags != 0u || object->refcount == 0u ||
+        object->refcount == UINT32_MAX || rights == 0u ||
+        (rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u)
+        return PROSENJIT_HANDLE_INVALID;
+    for (uint32_t i = 1; i < PROSENJIT_HANDLE_MAX; ++i) {
+        struct pros_handle_entry *entry = &table->entries[i];
+        if (!entry->object && entry->reserved == 0u &&
+            entry->rights == 0u && entry->generation != 0u &&
+            entry->generation != UINT16_MAX) {
+            ++object->refcount;
+            entry->object = object;
+            entry->rights = rights;
+            return make_handle(i, entry->generation);
+        }
+    }
+    return PROSENJIT_HANDLE_INVALID;
+}
+
 uint64_t handle_alloc(struct pros_handle_table *table,
                       struct pros_object *object,
                       uint64_t rights) {
@@ -140,10 +185,11 @@ uint64_t handle_alloc(struct pros_handle_table *table,
         if (!entry->object && entry->reserved == 0u &&
             entry->rights == 0u && entry->generation != 0u &&
             entry->generation != UINT16_MAX) {
-            if (object_retain(object) != 0) {
+            if (object->refcount == UINT32_MAX) {
                 object_irq_restore(irq_flags);
                 return PROSENJIT_HANDLE_INVALID;
             }
+            ++object->refcount;
             entry->object = object;
             entry->rights = rights;
             uint64_t handle = make_handle(i, entry->generation);
@@ -185,6 +231,39 @@ int handle_check(const struct pros_handle_table *table,
 out:
     object_irq_restore(irq_flags);
     return rc;
+}
+
+static int handle_table_can_close_all_unlocked(
+    const struct pros_handle_table *table) {
+    if (!table)
+        return -1;
+    for (uint32_t i = 0; i < PROSENJIT_HANDLE_MAX; ++i) {
+        const struct pros_handle_entry *entry = &table->entries[i];
+        if (entry->reserved != 0u || entry->generation == 0u)
+            return -1;
+        if (i == 0u) {
+            if (entry->object || entry->rights != 0u)
+                return -1;
+            continue;
+        }
+        if (!entry->object) {
+            if (entry->rights != 0u)
+                return -1;
+            continue;
+        }
+        if (entry->object->type == PROS_OBJECT_NONE ||
+            (entry->object->flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
+            entry->object->refcount == 0u || entry->rights == 0u ||
+            (entry->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u)
+            return -1;
+        uint32_t table_refs = 0u;
+        for (uint32_t j = 1; j < PROSENJIT_HANDLE_MAX; ++j)
+            if (table->entries[j].object == entry->object)
+                ++table_refs;
+        if (entry->object->refcount < table_refs)
+            return -1;
+    }
+    return 0;
 }
 
 int handle_table_can_close_all(const struct pros_handle_table *table) {
@@ -230,16 +309,16 @@ out:
 
 int handle_table_close_all(struct pros_handle_table *table) {
     uint64_t irq_flags = object_irq_save();
-    if (handle_table_can_close_all(table) != 0) {
+    if (handle_table_can_close_all_unlocked(table) != 0) {
         object_irq_restore(irq_flags);
         return -1;
     }
 
-    /* Keep preflight and commit atomic against UP timer-driven scheduling. */
+    /* The global SMP spin lock keeps preflight and commit indivisible. */
     for (uint32_t i = 1; i < PROSENJIT_HANDLE_MAX; ++i) {
         if (table->entries[i].object) {
             uint64_t handle = make_handle(i, table->entries[i].generation);
-            if (handle_close(table, handle) != 0) {
+            if (handle_close_unlocked(table, handle) != 0) {
                 object_irq_restore(irq_flags);
                 return -1;
             }
@@ -249,14 +328,12 @@ int handle_table_close_all(struct pros_handle_table *table) {
     return 0;
 }
 
-int handle_close(struct pros_handle_table *table, uint64_t handle) {
-    uint64_t irq_flags = object_irq_save();
+static int handle_close_unlocked(struct pros_handle_table *table,
+                                 uint64_t handle) {
     uint32_t slot;
     uint16_t generation;
-    if (!table || handle_decode(handle, &slot, &generation) != 0) {
-        object_irq_restore(irq_flags);
+    if (!table || handle_decode(handle, &slot, &generation) != 0)
         return -1;
-    }
 
     struct pros_handle_entry *entry = &table->entries[slot];
     if (!entry->object || entry->generation != generation ||
@@ -264,7 +341,6 @@ int handle_close(struct pros_handle_table *table, uint64_t handle) {
         (entry->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
         entry->object->type == PROS_OBJECT_NONE ||
         (entry->object->flags & ~PROS_OBJECT_FLAGS_ALL) != 0u || entry->object->refcount == 0u) {
-        object_irq_restore(irq_flags);
         return -1;
     }
 
@@ -279,7 +355,12 @@ int handle_close(struct pros_handle_table *table, uint64_t handle) {
     if (entry->generation != UINT16_MAX)
         ++entry->generation;
 
-    int rc = object_release(object);
+    return object_release_unlocked(object);
+}
+
+int handle_close(struct pros_handle_table *table, uint64_t handle) {
+    uint64_t irq_flags = object_irq_save();
+    int rc = handle_close_unlocked(table, handle);
     object_irq_restore(irq_flags);
     return rc;
 }
@@ -309,7 +390,7 @@ uint64_t handle_duplicate(struct pros_handle_table *table,
         (requested_rights & ~source->rights) != 0u)
         goto out;
 
-    result = handle_alloc(table, source->object, requested_rights);
+    result = handle_alloc_unlocked(table, source->object, requested_rights);
 out:
     object_irq_restore(irq_flags);
     return result;
@@ -341,7 +422,7 @@ uint64_t handle_transfer_copy(struct pros_handle_table *source_table,
         (requested_rights & ~source->rights) != 0u)
         goto out;
 
-    result = handle_alloc(target_table, source->object, requested_rights);
+    result = handle_alloc_unlocked(target_table, source->object, requested_rights);
 out:
     object_irq_restore(irq_flags);
     return result;
@@ -381,8 +462,8 @@ uint64_t handle_transfer_move(struct pros_handle_table *source_table,
     result = handle_alloc(target_table, source->object, requested_rights);
     if (result == PROSENJIT_HANDLE_INVALID)
         goto out;
-    if (handle_close(source_table, source_handle) != 0) {
-        (void)handle_close(target_table, result);
+    if (handle_close_unlocked(source_table, source_handle) != 0) {
+        (void)handle_close_unlocked(target_table, result);
         result = PROSENJIT_HANDLE_INVALID;
     }
 out:
