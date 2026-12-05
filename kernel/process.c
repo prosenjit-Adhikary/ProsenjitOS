@@ -507,6 +507,47 @@ out:
     return rc;
 }
 
+int process_duplicate_guest_handle(
+    struct pros_process *caller, uint64_t target_process_handle,
+    uint64_t source_handle, uint32_t desired_access,
+    uint8_t inheritable, uint8_t close_source) {
+    uint64_t irq_flags = process_irq_save();
+    uint64_t result = PROS_WIN_HANDLE_INVALID;
+    struct pros_object *target_object = 0;
+    uint64_t target_native_rights = 0u;
+
+    if (!process_is_active(caller) || !caller->windows_handles ||
+        desired_access == 0u || (desired_access & ~PROS_WIN_ACCESS_ALL) != 0u ||
+        inheritable > 1u || close_source > 1u)
+        goto out;
+
+    /*
+     * The target must be named by a live process object HANDLE carrying the
+     * dedicated DUP_HANDLE access right. A PID or raw process pointer supplied
+     * by the guest is never accepted as authority.
+     */
+    if (pros_win_handle_acquire(caller->windows_handles,
+            target_process_handle, PROS_WIN_ACCESS_DUP_HANDLE,
+            PROS_OBJECT_PROCESS, &target_object,
+            &target_native_rights) != 0)
+        goto out;
+
+    struct pros_process *target = (struct pros_process *)target_object;
+    if ((target_native_rights & PROSENJIT_CAP_TRANSFER) != 0u &&
+        process_is_active(target) && target != caller &&
+        target->windows_handles) {
+        result = pros_win_handle_transfer(
+            caller->windows_handles, target->windows_handles,
+            source_handle, desired_access, inheritable, close_source);
+    }
+
+    if (object_release(target_object) != 0)
+        result = PROS_WIN_HANDLE_INVALID;
+out:
+    process_irq_restore(irq_flags);
+    return result;
+}
+
 /* Caller holds process IRQ exclusion when using this registry membership test. */
 static int process_pointer_registered(const struct pros_process *process) {
     for (struct pros_process *it = process_list; it; it = it->next)
@@ -1575,6 +1616,13 @@ static int process_selftest_run(void)
     struct pros_object handle_test_object;
     struct pros_object transfer_test_object;
     struct pros_object exit_guest_object;
+    struct pros_object guest_transfer_object;
+    uint64_t guest_source_handle = PROS_WIN_HANDLE_INVALID;
+    uint64_t guest_target_process_handle = PROS_WIN_HANDLE_INVALID;
+    uint64_t guest_copy_handle = PROS_WIN_HANDLE_INVALID;
+    uint64_t guest_move_handle = PROS_WIN_HANDLE_INVALID;
+    struct pros_object *guest_transfer_acquired = 0;
+    uint64_t guest_transfer_rights = 0u;
     struct pros_ipc_channel revoke_test_channel;
     uint64_t revoke_source_handle = PROSENJIT_HANDLE_INVALID;
     uint64_t revoke_read_duplicate = PROSENJIT_HANDLE_INVALID;
@@ -1739,6 +1787,57 @@ static int process_selftest_run(void)
         transfer_test_object.refcount != 0u ||
         transfer_test_object.type != PROS_OBJECT_NONE)
         return -38;
+
+    /*
+     * Guest DuplicateHandle authority is mediated by a process HANDLE, not a
+     * PID or caller-supplied process pointer. Copy attenuates; move consumes.
+     */
+    object_init(&guest_transfer_object, PROS_OBJECT_FILE);
+    guest_source_handle = pros_win_handle_install(
+        parent.windows_handles, &guest_transfer_object,
+        PROS_WIN_ACCESS_READ,
+        PROSENJIT_CAP_READ | PROSENJIT_CAP_TRANSFER, 0u);
+    guest_target_process_handle = pros_win_handle_install(
+        parent.windows_handles, &child.object,
+        PROS_WIN_ACCESS_DUP_HANDLE, PROSENJIT_CAP_TRANSFER, 0u);
+    if (guest_source_handle == PROS_WIN_HANDLE_INVALID ||
+        guest_target_process_handle == PROS_WIN_HANDLE_INVALID)
+        return -42;
+    guest_copy_handle = process_duplicate_guest_handle(
+        &parent, guest_target_process_handle, guest_source_handle,
+        PROS_WIN_ACCESS_READ, 1u, 0u);
+    if (guest_copy_handle == PROS_WIN_HANDLE_INVALID ||
+        pros_win_handle_acquire(child.windows_handles, guest_copy_handle,
+            PROS_WIN_ACCESS_READ, PROS_OBJECT_FILE,
+            &guest_transfer_acquired, &guest_transfer_rights) != 0 ||
+        guest_transfer_acquired != &guest_transfer_object ||
+        guest_transfer_rights != PROSENJIT_CAP_READ ||
+        object_release(guest_transfer_acquired) != 0)
+        return -42;
+    guest_transfer_acquired = 0;
+    if (process_duplicate_guest_handle(
+            &parent, guest_target_process_handle, guest_source_handle,
+            PROS_WIN_ACCESS_WRITE, 0u, 0u) != PROS_WIN_HANDLE_INVALID)
+        return -42;
+    guest_move_handle = process_duplicate_guest_handle(
+        &parent, guest_target_process_handle, guest_source_handle,
+        PROS_WIN_ACCESS_READ, 0u, 1u);
+    if (guest_move_handle == PROS_WIN_HANDLE_INVALID ||
+        pros_win_handle_acquire(parent.windows_handles, guest_source_handle,
+            PROS_WIN_ACCESS_READ, PROS_OBJECT_FILE,
+            &guest_transfer_acquired, &guest_transfer_rights) == 0) {
+        if (guest_transfer_acquired)
+            (void)object_release(guest_transfer_acquired);
+        return -42;
+    }
+    guest_transfer_acquired = 0;
+    if (pros_win_handle_close(child.windows_handles, guest_copy_handle) != 0 ||
+        pros_win_handle_close(child.windows_handles, guest_move_handle) != 0 ||
+        pros_win_handle_close(parent.windows_handles,
+                              guest_target_process_handle) != 0 ||
+        guest_transfer_object.refcount != 1u ||
+        object_release_owner(&guest_transfer_object) != 0)
+        return -42;
 
     /* ADMIN revocation invalidates every attenuated and transferred copy. */
     if (ipc_channel_init(&revoke_test_channel) != PROSENJIT_IPC_OK)
