@@ -500,7 +500,10 @@ int physical_page_free_contiguous(uint64_t physical_address,
 uint64_t physical_page_alloc_user(void) {
     uint64_t irq = pros_spin_lock_irqsave(&pmm_lock);
     uint64_t physical = physical_page_alloc_unlocked();
-    if (!physical) return 0;
+    if (!physical) {
+        pros_spin_unlock_irqrestore(&pmm_lock, irq);
+        return 0;
+    }
     uint64_t page = physical / PROSENJIT_PAGE_SIZE;
     user_bitmap[page >> 6] |= 1ULL << (page & 63ULL);
     pros_spin_unlock_irqrestore(&pmm_lock, irq);
