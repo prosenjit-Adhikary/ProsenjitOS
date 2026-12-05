@@ -366,6 +366,15 @@ static int process_has_children(const struct pros_process *process) {
 static int process_release_resources(struct pros_process *process) {
     if (!process || handle_table_close_all(&process->handles) != 0)
         return -1;
+    /*
+     * Typed VFS final-close callbacks require an interruptible context.
+     * Never let this general cleanup helper enter them from a process
+     * registry/lifecycle IRQ critical section.
+     */
+    if (process->linux_fds &&
+        pros_linux_fd_table_empty(process->linux_fds) != 0 &&
+        !process_vfs_callback_context_safe())
+        return -1;
     if (process->windows_handles &&
         pros_win_handle_table_close_all(process->windows_handles) != 0)
         return -1;
@@ -1423,7 +1432,9 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
         !address_space_can_destroy(&child->address_space) ||
         handle_table_can_close_all(&child->handles) != 0 ||
         pros_win_handle_table_can_close_all(child->windows_handles) != 0 ||
-        pros_linux_fd_table_can_close_all(child->linux_fds) != 0) {
+        pros_linux_fd_table_can_close_all(child->linux_fds) != 0 ||
+        pros_win_handle_table_empty(child->windows_handles) != 0 ||
+        pros_linux_fd_table_empty(child->linux_fds) != 0) {
         rc = -3;
         goto out;
     }
