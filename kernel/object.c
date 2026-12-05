@@ -733,7 +733,9 @@ uint64_t pros_win_handle_duplicate(struct pros_win_handle_table *table,
                 dst->reserved[0] == 0u && dst->reserved[1] == 0u &&
                 dst->reserved[2] == 0u) {
                 dst->object = src->object;
-                dst->native_rights = src->native_rights;
+                /* Attenuate native authority to the requested guest access. */
+                dst->native_rights =
+                    guest_access_native_requirements(access);
                 dst->access = access;
                 dst->inheritable = inheritable;
                 result = guest_win_handle_encode(i, dst->generation);
@@ -1414,7 +1416,7 @@ int object_selftest(void)
             PROS_WIN_ACCESS_READ, PROS_OBJECT_FILE,
             &acquired_object, &acquired_rights) != 0 ||
         acquired_object != &guest_object ||
-        (acquired_rights & PROSENJIT_CAP_READ) == 0u ||
+        acquired_rights != PROSENJIT_CAP_READ ||
         object_release(acquired_object) != 0 ||
         pros_win_handle_acquire(&win_source, win_duplicate,
             PROS_WIN_ACCESS_WRITE, PROS_OBJECT_FILE,
