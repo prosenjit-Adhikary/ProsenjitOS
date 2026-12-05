@@ -10,14 +10,34 @@
 #include "elf_loader.h"
 #include "vfs.h"
 
+static uint64_t process_irq_depth;
+
 static uint64_t process_irq_save(void) {
     uint64_t flags;
     __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+    if (process_irq_depth != UINT64_MAX)
+        ++process_irq_depth;
     return flags;
 }
 
 static void process_irq_restore(uint64_t flags) {
+    if (process_irq_depth != 0u)
+        --process_irq_depth;
     __asm__ volatile ("pushq %0; popfq" :: "r"(flags) : "memory", "cc");
+}
+
+/*
+ * Provider callbacks may temporarily enable interrupts only when no
+ * process-registry/lifecycle IRQ critical section is active on this CPU.
+ * This check preserves the caller's IF state and is intentionally UP-only.
+ */
+int process_vfs_callback_context_safe(void) {
+    uint64_t flags;
+    int safe;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+    safe = process_irq_depth == 0u;
+    __asm__ volatile ("pushq %0; popfq" :: "r"(flags) : "memory", "cc");
+    return safe;
 }
 
 
@@ -1996,6 +2016,12 @@ static int process_selftest_run(void)
  */
 int process_selftest(void)
 {
+    uint64_t irq_flags = process_irq_save();
+    int nested_context_rejected = !process_vfs_callback_context_safe();
+    process_irq_restore(irq_flags);
+    if (!nested_context_rejected || !process_vfs_callback_context_safe())
+        return -900;
+
     struct pros_process *saved_process_list = process_list;
     struct pros_process *saved_current_process = current_process;
     uint64_t saved_next_pid = next_pid;
