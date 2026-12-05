@@ -534,6 +534,17 @@ user_spawn_lifecycle_test_entry:
     test rax, rax
     js .spawn_lifecycle_fail
     mov r14, rax
+
+    ; An invalid source range must fail before the provider is called.
+    xor esi, esi
+    mov rax, 13                 ; PROSENJIT_SYS_FD_WRITE
+    mov rdi, r14
+    mov edx, 4
+    int 0x80
+    mov rbx, 0xFFFFFFFFFFFFFFF2 ; PROSENJIT_SYSCALL_EFAULT
+    cmp rax, rbx
+    jne .spawn_lifecycle_fail
+
     mov dword [rsp], 0x5A595857 ; "WXYZ"
     mov rax, 13                 ; PROSENJIT_SYS_FD_WRITE
     mov rdi, r14
@@ -549,6 +560,16 @@ user_spawn_lifecycle_test_entry:
     int 0x80
     test rax, rax
     jnz .spawn_lifecycle_fail
+
+    ; An invalid destination must not consume the shared file cursor.
+    mov rax, 12                 ; PROSENJIT_SYS_FD_READ
+    mov rdi, r14
+    xor esi, esi
+    mov edx, 4
+    int 0x80
+    mov rbx, 0xFFFFFFFFFFFFFFF2 ; PROSENJIT_SYSCALL_EFAULT
+    cmp rax, rbx
+    jne .spawn_lifecycle_fail
 
     mov rax, 12                 ; PROSENJIT_SYS_FD_READ
     mov rdi, r14
