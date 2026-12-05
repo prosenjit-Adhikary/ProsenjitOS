@@ -93,3 +93,41 @@ The implementation audit also confirms that the existing generic FD table is not
 Therefore the integration needs a process-teardown redesign as well as a typed description. In particular, process exit must first stop guest execution and reserve a stable teardown state, then release process IRQ exclusion before invoking retryable descriptor close operations. The process/table storage must remain owned across a failed close so a later exit/reap retry can resume safely. Do not merely move the close call outside the critical section without adding a state/serialization protocol: concurrent process lifecycle operations must not race the unlocked teardown.
 
 No runtime code was changed by this audit. The current PR remains a design checkpoint until the typed lifecycle and process teardown protocol are implemented and tested.
+
+## Third source-audit findings: reap and allocation ownership
+
+The process lifecycle audit extends the teardown constraint beyond `process_exit()`:
+
+- `process_wait()` holds process IRQ exclusion while it validates the zombie, reaps threads, calls `process_release_resources()`, destroys the address space, and unregisters the child. `process_release_resources()` calls `pros_linux_fd_table_close_all()` and frees the FD table.
+- A retryable VFS close therefore cannot simply be moved from `process_exit()` into the current `process_wait()` resource-release helper. The provider callback would still execute inside the IRQ-excluded reap transaction.
+- The existing process teardown already supports retry after resource-release failure: the child remains a registered zombie and a later wait can retry. The typed FD close path should preserve this property, but the retry must occur outside IRQ exclusion while the process registry and child storage remain pinned.
+- `process_inherit_guest_namespaces()` also holds process IRQ exclusion around descriptor inheritance. A typed description retain must be a bounded, non-callback operation compatible with that lock context, or inheritance must be moved to a separately serialized transaction.
+- The kernel heap exposes `kmalloc()`/`kfree()`, so a description can own stable storage independent of an FD table slot. Allocation failure and unpublished-open rollback still need explicit ownership rules; a failed provider close during rollback must keep the description reachable from a kernel-owned cleanup record.
+
+### Required process teardown state machine
+
+The process-level protocol must distinguish at least:
+
+- LIVE: guest execution and namespace operations are permitted.
+- EXITING: new guest namespace operations/inheritance are rejected; threads are being stopped.
+- ZOMBIE_CLEANUP_PENDING: guest threads are stopped; descriptor close may be retried; process, FD table, and descriptions remain allocated.
+- REAPING: one serialized waiter owns resource teardown; competing waiters fail/retry without touching the same resources.
+- DEAD: all descriptor/provider ownership and address-space resources are released; unregister is now safe.
+
+The process registry transition and ownership of the teardown token are committed under the process IRQ-exclusion region. Provider closes, heap frees, and other potentially fallible callbacks run only after leaving that region. Before returning from a failed cleanup attempt, the process returns to a retryable zombie-cleanup state without freeing its FD table or process storage. The final DEAD/unregister commit is performed only after all fallible resource cleanup succeeds and the process teardown token is still owned.
+
+This is a design requirement, not an implemented state machine. Do not add these states as enum values until all process-state readers, transitions, tests, and rollback paths are updated together.
+
+### Concrete implementation boundary
+
+The first runtime patch should be limited to the typed description object and its unit/boot self-tests, without routing process exit through it yet. It should establish and test:
+
+- A stable heap-owned description with one `pros_vfs_file`.
+- Separate descriptor-reference and operation-pin counters, protected by a single documented synchronization primitive.
+- LIVE/CLOSING/CLOSE_FAILED/CLOSED transitions and overflow/underflow rejection.
+- Operation admission that pins the description before dereferencing the embedded VFS file.
+- A non-final descriptor release that never calls provider close.
+- Final close that returns retryable busy while operation pins exist, invokes `vfs_file_close()` with interrupts enabled and no namespace lock held, preserves the description on provider failure, and frees it only after successful close and zero pins.
+- No generic object finalizer is used to perform the fallible provider close.
+
+Only after those tests pass should FD-table entries gain a typed-description discriminator and route dup/inherit/close through this lifecycle. Process exit/reap integration is a later patch with its own teardown-state tests. This sequencing avoids simultaneously changing the object namespace, VFS provider lifetime, and process registry in one unreviewable change.
