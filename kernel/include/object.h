@@ -24,9 +24,14 @@ struct pros_object;
 typedef void (*pros_object_finalizer_fn)(struct pros_object *object,
                                          void *context);
 
+#define PROS_OBJECT_SUBTYPE_GENERIC 0u
+#define PROS_OBJECT_SUBTYPE_LINUX_VFS_DESCRIPTION 1u
+
 struct pros_object {
     uint16_t type;
     uint16_t flags;
+    uint16_t subtype;
+    uint16_t reserved;
     uint32_t refcount;
     pros_object_finalizer_fn finalizer;
     void *finalizer_context;
@@ -79,11 +84,20 @@ struct pros_win_handle_table {
     struct pros_win_handle_entry entries[PROS_WIN_HANDLE_MAX];
 };
 
+#define PROS_LINUX_FD_ENTRY_EMPTY 0u
+#define PROS_LINUX_FD_ENTRY_OPEN 1u
+#define PROS_LINUX_FD_ENTRY_CLOSING 2u
+#define PROS_LINUX_FD_ENTRY_RESERVED 3u
+
 struct pros_linux_fd_entry {
     struct pros_object *open_description;
     uint64_t native_rights;
     uint32_t descriptor_flags;
+    uint8_t state;
+    uint8_t reserved[3];
 };
+
+struct pros_vfs_mount;
 
 struct pros_linux_fd_table {
     struct pros_linux_fd_entry entries[PROS_LINUX_FD_MAX];
@@ -117,6 +131,10 @@ int pros_win_handle_table_inherit(struct pros_win_handle_table *source,
 int pros_win_handle_table_empty(const struct pros_win_handle_table *table);
 
 void pros_linux_fd_table_init(struct pros_linux_fd_table *table);
+int32_t pros_linux_fd_open(struct pros_linux_fd_table *table,
+                           struct pros_vfs_mount *mount, const char *path,
+                           uint32_t open_flags, uint32_t descriptor_flags,
+                           int32_t minimum_fd);
 int32_t pros_linux_fd_install(struct pros_linux_fd_table *table,
                               struct pros_object *open_description,
                               uint64_t native_rights,
@@ -127,6 +145,11 @@ int pros_linux_fd_acquire(struct pros_linux_fd_table *table, int32_t fd,
                           struct pros_object **object_out,
                           uint64_t *native_rights_out,
                           uint32_t *descriptor_flags_out);
+struct pros_linux_vfs_description;
+int pros_linux_fd_acquire_vfs(
+    struct pros_linux_fd_table *table, int32_t fd, uint64_t required_rights,
+    struct pros_linux_vfs_description **description_out,
+    uint64_t *native_rights_out, uint32_t *descriptor_flags_out);
 int32_t pros_linux_fd_dup(struct pros_linux_fd_table *table, int32_t old_fd,
                           int32_t minimum_fd);
 int32_t pros_linux_fd_dup2(struct pros_linux_fd_table *table, int32_t old_fd,

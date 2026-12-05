@@ -22,6 +22,10 @@ static struct pros_thread *runq_tail;
 static struct pros_thread *current_thread;
 static struct pros_thread *thread_registry;
 
+static int thread_interrupt_frame_valid(
+    const struct pros_interrupt_frame *frame,
+    enum pros_interrupt_frame_kind frame_kind);
+
 extern int cpu_set_kernel_stack(uint64_t stack_top);
 extern uint64_t cpu_get_kernel_stack(void);
 extern char stack_top[];
@@ -568,6 +572,38 @@ int thread_process_termination_preflight(struct pros_process *process) {
                 return -1;
             }
             continue;
+        }
+        /*
+         * The saved-frame pointer and tag are one integrity unit. Reject
+         * impossible combinations and malformed selectors before teardown:
+         * otherwise a corrupted tag could make a live CPL0 continuation look
+         * like a safe USER/NONE continuation and discard kernel resources.
+         */
+        if (!thread->interrupt_frame) {
+            if (thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE) {
+                thread_irq_restore(irq_flags);
+                return -1;
+            }
+        } else if (thread->interrupt_frame_kind ==
+                       PROS_INTERRUPT_FRAME_KERNEL) {
+            if (!thread_interrupt_frame_valid(thread->interrupt_frame,
+                    PROS_INTERRUPT_FRAME_KERNEL)) {
+                thread_irq_restore(irq_flags);
+                return -1;
+            }
+            /* A valid saved CPL0 continuation must run to completion. */
+            thread_irq_restore(irq_flags);
+            return -1;
+        } else if (thread->interrupt_frame_kind ==
+                       PROS_INTERRUPT_FRAME_USER) {
+            if (!thread_interrupt_frame_valid(thread->interrupt_frame,
+                    PROS_INTERRUPT_FRAME_USER)) {
+                thread_irq_restore(irq_flags);
+                return -1;
+            }
+        } else {
+            thread_irq_restore(irq_flags);
+            return -1;
         }
         if (thread->wait_channel &&
             !ipc_channel_waiter_valid(
@@ -1316,6 +1352,38 @@ int thread_kernel_selftest(void) {
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     probe.wait_channel = 0;
     probe.blocked_syscall = 0;
+
+    /*
+     * A process must not discard a thread's saved CPL0 continuation: that
+     * thread may still own VFS operation pins or other kernel resources.
+     */
+    static struct pros_interrupt_frame termination_frame;
+    struct pros_process *termination_probe_process =
+        (struct pros_process *)(uintptr_t)1u;
+    probe.owner_kind = PROS_THREAD_OWNER_PROCESS;
+    probe.process = termination_probe_process;
+    probe.state = PROS_THREAD_READY;
+    termination_frame = (struct pros_interrupt_frame){0};
+    termination_frame.cs = 0x08u;
+    probe.interrupt_frame = &termination_frame;
+    probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
+    if (thread_process_termination_preflight(termination_probe_process) == 0)
+        return -6;
+
+    /* A valid saved USER continuation remains eligible for termination. */
+    termination_frame.cs = 0x1Bu;
+    termination_frame.user_ss = 0x23u;
+    termination_frame.user_rsp = 0x70000000u;
+    termination_frame.rflags = 0x202u;
+    probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    if (thread_process_termination_preflight(termination_probe_process) != 0)
+        return -6;
+
+    probe.interrupt_frame = 0;
+    probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    probe.process = 0;
+    probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
+    probe.state = PROS_THREAD_BLOCKED;
 
     /*
      * Kernel workers must execute with the kernel page tables, not retain the

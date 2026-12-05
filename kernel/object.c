@@ -1,4 +1,5 @@
 #include "object.h"
+#include "linux_vfs_fd.h"
 
 #define HANDLE_SLOT_BITS 8u
 #define HANDLE_SLOT_MASK 0xFFULL
@@ -57,6 +58,9 @@ static int object_release_unlocked(
         event->context = 0;
     }
     if (!object || object->type == PROS_OBJECT_NONE ||
+        object->reserved != 0u ||
+        (object->subtype != PROS_OBJECT_SUBTYPE_GENERIC &&
+         object->subtype != PROS_OBJECT_SUBTYPE_LINUX_VFS_DESCRIPTION) ||
         (object->flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
         object->refcount == 0u)
         return -1;
@@ -69,6 +73,8 @@ static int object_release_unlocked(
         }
         object->type = PROS_OBJECT_NONE;
         object->flags = 0u;
+        object->subtype = PROS_OBJECT_SUBTYPE_GENERIC;
+        object->reserved = 0u;
         object->finalizer = 0;
         object->finalizer_context = 0;
     }
@@ -107,6 +113,8 @@ void object_init(struct pros_object *object, uint16_t type) {
     uint64_t irq_flags = object_irq_save();
     object->type = type;
     object->flags = 0u;
+    object->subtype = PROS_OBJECT_SUBTYPE_GENERIC;
+    object->reserved = 0u;
     object->refcount = 1;
     object->finalizer = 0;
     object->finalizer_context = 0;
@@ -116,6 +124,9 @@ void object_init(struct pros_object *object, uint16_t type) {
 int object_retain(struct pros_object *object) {
     uint64_t irq_flags = object_irq_save();
     if (!object || object->type == PROS_OBJECT_NONE ||
+        object->reserved != 0u ||
+        (object->subtype != PROS_OBJECT_SUBTYPE_GENERIC &&
+         object->subtype != PROS_OBJECT_SUBTYPE_LINUX_VFS_DESCRIPTION) ||
         object->flags != 0u || object->refcount == 0u ||
         object->refcount == UINT32_MAX) {
         object_irq_restore(irq_flags);
@@ -136,8 +147,10 @@ int object_set_finalizer(struct pros_object *object,
     if (!object || !finalizer)
         return -1;
     uint64_t irq_flags = object_irq_save();
-    if (object->type == PROS_OBJECT_NONE || object->flags != 0u ||
-        object->refcount != 1u || object->finalizer != 0 ||
+    if (object->type == PROS_OBJECT_NONE || object->reserved != 0u ||
+        (object->subtype != PROS_OBJECT_SUBTYPE_GENERIC &&
+         object->subtype != PROS_OBJECT_SUBTYPE_LINUX_VFS_DESCRIPTION) ||
+        object->flags != 0u || object->refcount != 1u || object->finalizer != 0 ||
         object->finalizer_context != 0) {
         object_irq_restore(irq_flags);
         return -1;
@@ -165,6 +178,9 @@ int object_release_owner(struct pros_object *object) {
     struct object_finalize_event event = {0, 0, 0};
     uint64_t irq_flags = object_irq_save();
     if (!object || object->type == PROS_OBJECT_NONE ||
+        object->reserved != 0u ||
+        (object->subtype != PROS_OBJECT_SUBTYPE_GENERIC &&
+         object->subtype != PROS_OBJECT_SUBTYPE_LINUX_VFS_DESCRIPTION) ||
         (object->flags & ~PROS_OBJECT_FLAGS_ALL) != 0u || object->refcount != 1u) {
         object_irq_restore(irq_flags);
         return -1;
@@ -209,7 +225,8 @@ static uint64_t handle_alloc_unlocked(struct pros_handle_table *table,
                                       struct pros_object *object,
                                       uint64_t rights) {
     if (!table || !object || object->type == PROS_OBJECT_NONE ||
-        object->flags != 0u || object->refcount == 0u ||
+        object->subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
+        object->reserved != 0u || object->flags != 0u || object->refcount == 0u ||
         object->refcount == UINT32_MAX || rights == 0u ||
         (rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u)
         return PROSENJIT_HANDLE_INVALID;
@@ -232,7 +249,8 @@ uint64_t handle_alloc(struct pros_handle_table *table,
                       uint64_t rights) {
     uint64_t irq_flags = object_irq_save();
     if (!table || !object || object->type == PROS_OBJECT_NONE ||
-        object->flags != 0u || object->refcount == 0u ||
+        object->subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
+        object->reserved != 0u || object->flags != 0u || object->refcount == 0u ||
         rights == 0u || (rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u) {
         object_irq_restore(irq_flags);
         return PROSENJIT_HANDLE_INVALID;
@@ -583,6 +601,8 @@ static uint32_t guest_access_native_requirements(uint32_t access) {
 static int guest_access_object_valid(const struct pros_object *object,
                                      uint32_t access) {
     if (!object || object->type == PROS_OBJECT_NONE ||
+        object->subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
+        object->reserved != 0u ||
         (object->flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
         (object->flags & PROS_OBJECT_FLAG_REVOKED) != 0u)
         return 0;
@@ -1003,60 +1023,214 @@ int pros_win_handle_table_empty(const struct pros_win_handle_table *table) {
     return rc;
 }
 
-void pros_linux_fd_table_init(struct pros_linux_fd_table *table) {
+static int linux_fd_object_type_valid(const struct pros_object *object)
+{
+    if (!object || object->type == PROS_OBJECT_NONE ||
+        object->reserved != 0u || object->refcount == 0u ||
+        (object->flags & ~PROS_OBJECT_FLAGS_ALL) != 0u)
+        return 0;
+    if (object->subtype == PROS_OBJECT_SUBTYPE_GENERIC)
+        return object->type == PROS_OBJECT_FILE ||
+               object->type == PROS_OBJECT_DEVICE ||
+               object->type == PROS_OBJECT_SOCKET ||
+               object->type == PROS_OBJECT_IPC;
+    return object->subtype == PROS_OBJECT_SUBTYPE_LINUX_VFS_DESCRIPTION &&
+           object->type == PROS_OBJECT_FILE;
+}
+
+static int linux_fd_entry_valid(const struct pros_linux_fd_entry *entry)
+{
+    if (!entry || entry->reserved[0] != 0u ||
+        entry->reserved[1] != 0u || entry->reserved[2] != 0u)
+        return 0;
+    if (entry->state == PROS_LINUX_FD_ENTRY_EMPTY ||
+        entry->state == PROS_LINUX_FD_ENTRY_RESERVED)
+        return !entry->open_description && entry->native_rights == 0u &&
+               entry->descriptor_flags == 0u;
+    if (entry->state != PROS_LINUX_FD_ENTRY_OPEN &&
+        entry->state != PROS_LINUX_FD_ENTRY_CLOSING)
+        return 0;
+    return entry->open_description &&
+           entry->native_rights != 0u &&
+           (entry->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) == 0u &&
+           (entry->descriptor_flags & ~PROS_LINUX_FD_FLAGS_ALL) == 0u &&
+           linux_fd_object_type_valid(entry->open_description);
+}
+
+static int linux_fd_retain_descriptor(struct pros_object *object)
+{
+    if (!linux_fd_object_type_valid(object))
+        return -1;
+    if (object->subtype == PROS_OBJECT_SUBTYPE_LINUX_VFS_DESCRIPTION)
+        return pros_linux_vfs_description_retain_descriptor(
+            (struct pros_linux_vfs_description *)object);
+    return object_retain(object);
+}
+
+static int linux_fd_release_descriptor(struct pros_object *object)
+{
+    if (!linux_fd_object_type_valid(object))
+        return -1;
+    if (object->subtype == PROS_OBJECT_SUBTYPE_LINUX_VFS_DESCRIPTION)
+        return pros_linux_vfs_description_release_descriptor(
+            (struct pros_linux_vfs_description *)object);
+    return object_release(object);
+}
+
+static void linux_fd_entry_clear(struct pros_linux_fd_entry *entry)
+{
+    entry->open_description = 0;
+    entry->native_rights = 0u;
+    entry->descriptor_flags = 0u;
+    entry->state = PROS_LINUX_FD_ENTRY_EMPTY;
+    entry->reserved[0] = 0u;
+    entry->reserved[1] = 0u;
+    entry->reserved[2] = 0u;
+}
+
+static void linux_fd_entry_publish(struct pros_linux_fd_entry *entry,
+                                   struct pros_object *object,
+                                   uint64_t rights, uint32_t descriptor_flags)
+{
+    entry->open_description = object;
+    entry->native_rights = rights;
+    entry->descriptor_flags = descriptor_flags;
+    entry->state = PROS_LINUX_FD_ENTRY_OPEN;
+    entry->reserved[0] = 0u;
+    entry->reserved[1] = 0u;
+    entry->reserved[2] = 0u;
+}
+
+void pros_linux_fd_table_init(struct pros_linux_fd_table *table)
+{
     if (!table) return;
     uint64_t flags = guest_namespace_lock_acquire();
-    for (uint32_t i = 0; i < PROS_LINUX_FD_MAX; ++i) {
-        table->entries[i].open_description = 0;
-        table->entries[i].native_rights = 0u;
-        table->entries[i].descriptor_flags = 0u;
-    }
+    for (uint32_t i = 0; i < PROS_LINUX_FD_MAX; ++i)
+        linux_fd_entry_clear(&table->entries[i]);
     guest_namespace_lock_release(flags);
 }
 
-static int linux_fd_object_type_valid(const struct pros_object *object) {
-    return object && (object->type == PROS_OBJECT_FILE ||
-                      object->type == PROS_OBJECT_DEVICE ||
-                      object->type == PROS_OBJECT_SOCKET ||
-                      object->type == PROS_OBJECT_IPC);
+int32_t pros_linux_fd_open(struct pros_linux_fd_table *table,
+                           struct pros_vfs_mount *mount, const char *path,
+                           uint32_t open_flags, uint32_t descriptor_flags,
+                           int32_t minimum_fd)
+{
+    int32_t reserved_fd = PROS_LINUX_FD_INVALID;
+    uint64_t native_rights = 0u;
+    if (!table || !mount || !path ||
+        (open_flags & ~(PROS_VFS_O_READ | PROS_VFS_O_WRITE |
+                        PROS_VFS_O_CREATE | PROS_VFS_O_APPEND)) != 0u ||
+        (open_flags & (PROS_VFS_O_READ | PROS_VFS_O_WRITE)) == 0u ||
+        (descriptor_flags & ~PROS_LINUX_FD_FLAGS_ALL) != 0u ||
+        minimum_fd < 0 || minimum_fd >= (int32_t)PROS_LINUX_FD_MAX)
+        return PROS_LINUX_FD_INVALID;
+    if ((open_flags & PROS_VFS_O_READ) != 0u)
+        native_rights |= PROSENJIT_CAP_READ;
+    if ((open_flags & PROS_VFS_O_WRITE) != 0u)
+        native_rights |= PROSENJIT_CAP_WRITE;
+
+    /* Reserve the descriptor before lookup/open so a successful provider
+     * open can always be published without a later FD-table exhaustion. */
+    uint64_t flags = guest_namespace_lock_acquire();
+    for (int32_t i = minimum_fd; i < (int32_t)PROS_LINUX_FD_MAX; ++i) {
+        struct pros_linux_fd_entry *entry = &table->entries[i];
+        if (linux_fd_entry_valid(entry) &&
+            entry->state == PROS_LINUX_FD_ENTRY_EMPTY) {
+            entry->state = PROS_LINUX_FD_ENTRY_RESERVED;
+            reserved_fd = i;
+            break;
+        }
+    }
+    guest_namespace_lock_release(flags);
+    if (reserved_fd == PROS_LINUX_FD_INVALID)
+        return reserved_fd;
+
+    struct pros_linux_vfs_description *description = 0;
+    int rc = pros_linux_vfs_description_open(mount, path, open_flags,
+                                              &description);
+    if (rc != PROS_VFS_OK || !description) {
+        flags = guest_namespace_lock_acquire();
+        struct pros_linux_fd_entry *entry = &table->entries[reserved_fd];
+        if (entry->state == PROS_LINUX_FD_ENTRY_RESERVED)
+            linux_fd_entry_clear(entry);
+        guest_namespace_lock_release(flags);
+        return PROS_LINUX_FD_INVALID;
+    }
+
+    flags = guest_namespace_lock_acquire();
+    struct pros_linux_fd_entry *entry = &table->entries[reserved_fd];
+    if (entry->state != PROS_LINUX_FD_ENTRY_RESERVED ||
+        entry->open_description || entry->native_rights != 0u ||
+        entry->descriptor_flags != 0u) {
+        guest_namespace_lock_release(flags);
+        (void)pros_linux_vfs_description_release_descriptor(description);
+        return PROS_LINUX_FD_INVALID;
+    }
+    linux_fd_entry_publish(entry, &description->object, native_rights,
+                           descriptor_flags);
+    guest_namespace_lock_release(flags);
+    return reserved_fd;
 }
 
 int32_t pros_linux_fd_install(struct pros_linux_fd_table *table,
                               struct pros_object *open_description,
                               uint64_t native_rights,
                               uint32_t descriptor_flags,
-                              int32_t minimum_fd) {
-    int32_t result = PROS_LINUX_FD_INVALID;
+                              int32_t minimum_fd)
+{
+    int32_t reserved_fd = PROS_LINUX_FD_INVALID;
     if (!table || !linux_fd_object_type_valid(open_description) ||
         native_rights == 0u ||
         (native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
         (descriptor_flags & ~PROS_LINUX_FD_FLAGS_ALL) != 0u ||
-        minimum_fd < 0 || minimum_fd >= (int32_t)PROS_LINUX_FD_MAX ||
-        object_retain(open_description) != 0)
-        return result;
+        minimum_fd < 0 || minimum_fd >= (int32_t)PROS_LINUX_FD_MAX)
+        return PROS_LINUX_FD_INVALID;
+
+    /* Reserve a table slot before retaining a possibly fallible VFS object. */
     uint64_t flags = guest_namespace_lock_acquire();
     for (int32_t i = minimum_fd; i < (int32_t)PROS_LINUX_FD_MAX; ++i) {
         struct pros_linux_fd_entry *entry = &table->entries[i];
-        if (!entry->open_description && entry->native_rights == 0u &&
-            entry->descriptor_flags == 0u) {
-            entry->open_description = open_description;
-            entry->native_rights = native_rights;
-            entry->descriptor_flags = descriptor_flags;
-            result = i;
+        if (linux_fd_entry_valid(entry) &&
+            entry->state == PROS_LINUX_FD_ENTRY_EMPTY) {
+            entry->state = PROS_LINUX_FD_ENTRY_RESERVED;
+            reserved_fd = i;
             break;
         }
     }
     guest_namespace_lock_release(flags);
-    if (result == PROS_LINUX_FD_INVALID)
-        (void)object_release(open_description);
-    return result;
-}
+    if (reserved_fd == PROS_LINUX_FD_INVALID)
+        return reserved_fd;
 
+    if (linux_fd_retain_descriptor(open_description) != 0) {
+        flags = guest_namespace_lock_acquire();
+        struct pros_linux_fd_entry *entry = &table->entries[reserved_fd];
+        if (entry->state == PROS_LINUX_FD_ENTRY_RESERVED)
+            linux_fd_entry_clear(entry);
+        guest_namespace_lock_release(flags);
+        return PROS_LINUX_FD_INVALID;
+    }
+
+    flags = guest_namespace_lock_acquire();
+    struct pros_linux_fd_entry *entry = &table->entries[reserved_fd];
+    if (entry->state != PROS_LINUX_FD_ENTRY_RESERVED ||
+        entry->open_description || entry->native_rights != 0u ||
+        entry->descriptor_flags != 0u) {
+        guest_namespace_lock_release(flags);
+        /* A reserved slot is not externally mutable; this is corruption. */
+        (void)linux_fd_release_descriptor(open_description);
+        return PROS_LINUX_FD_INVALID;
+    }
+    linux_fd_entry_publish(entry, open_description, native_rights,
+                           descriptor_flags);
+    guest_namespace_lock_release(flags);
+    return reserved_fd;
+}
 int pros_linux_fd_acquire(struct pros_linux_fd_table *table, int32_t fd,
                           uint16_t expected_type,
                           struct pros_object **object_out,
                           uint64_t *native_rights_out,
-                          uint32_t *descriptor_flags_out) {
+                          uint32_t *descriptor_flags_out)
+{
     int rc = -1;
     if (object_out) *object_out = 0;
     if (native_rights_out) *native_rights_out = 0u;
@@ -1064,15 +1238,14 @@ int pros_linux_fd_acquire(struct pros_linux_fd_table *table, int32_t fd,
     if (!table || fd < 0 || fd >= (int32_t)PROS_LINUX_FD_MAX ||
         !object_out || !native_rights_out || !descriptor_flags_out)
         return -1;
+
     uint64_t flags = guest_namespace_lock_acquire();
     struct pros_linux_fd_entry *entry = &table->entries[fd];
-    if (entry->open_description &&
+    if (linux_fd_entry_valid(entry) &&
+        entry->state == PROS_LINUX_FD_ENTRY_OPEN &&
+        entry->open_description->subtype == PROS_OBJECT_SUBTYPE_GENERIC &&
         (expected_type == PROS_OBJECT_NONE ||
          entry->open_description->type == expected_type) &&
-        entry->native_rights != 0u &&
-        (entry->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) == 0u &&
-        (entry->descriptor_flags & ~PROS_LINUX_FD_FLAGS_ALL) == 0u &&
-        linux_fd_object_type_valid(entry->open_description) &&
         object_retain(entry->open_description) == 0) {
         *object_out = entry->open_description;
         *native_rights_out = entry->native_rights;
@@ -1083,49 +1256,92 @@ int pros_linux_fd_acquire(struct pros_linux_fd_table *table, int32_t fd,
     return rc;
 }
 
+int pros_linux_fd_acquire_vfs(
+    struct pros_linux_fd_table *table, int32_t fd, uint64_t required_rights,
+    struct pros_linux_vfs_description **description_out,
+    uint64_t *native_rights_out, uint32_t *descriptor_flags_out)
+{
+    int rc = -1;
+    if (description_out) *description_out = 0;
+    if (native_rights_out) *native_rights_out = 0u;
+    if (descriptor_flags_out) *descriptor_flags_out = 0u;
+    if (!table || fd < 0 || fd >= (int32_t)PROS_LINUX_FD_MAX ||
+        !description_out || !native_rights_out || !descriptor_flags_out ||
+        (required_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u)
+        return -1;
+
+    uint64_t flags = guest_namespace_lock_acquire();
+    struct pros_linux_fd_entry *entry = &table->entries[fd];
+    if (linux_fd_entry_valid(entry) &&
+        entry->state == PROS_LINUX_FD_ENTRY_OPEN &&
+        (entry->native_rights & required_rights) == required_rights &&
+        entry->open_description->subtype ==
+            PROS_OBJECT_SUBTYPE_LINUX_VFS_DESCRIPTION &&
+        pros_linux_vfs_description_operation_begin(
+            (struct pros_linux_vfs_description *)entry->open_description) ==
+            PROS_VFS_OK) {
+        *description_out =
+            (struct pros_linux_vfs_description *)entry->open_description;
+        *native_rights_out = entry->native_rights;
+        *descriptor_flags_out = entry->descriptor_flags;
+        rc = 0;
+    }
+    guest_namespace_lock_release(flags);
+    return rc;
+}
+
 int32_t pros_linux_fd_dup(struct pros_linux_fd_table *table, int32_t old_fd,
-                          int32_t minimum_fd) {
+                          int32_t minimum_fd)
+{
     int32_t result = PROS_LINUX_FD_INVALID;
     if (!table || old_fd < 0 || old_fd >= (int32_t)PROS_LINUX_FD_MAX ||
         minimum_fd < 0 || minimum_fd >= (int32_t)PROS_LINUX_FD_MAX)
         return result;
+
     uint64_t flags = guest_namespace_lock_acquire();
     struct pros_linux_fd_entry *src = &table->entries[old_fd];
-    if (src->open_description && src->native_rights != 0u &&
-        (src->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) == 0u &&
-        (src->descriptor_flags & ~PROS_LINUX_FD_FLAGS_ALL) == 0u &&
-        linux_fd_object_type_valid(src->open_description) &&
-        object_retain(src->open_description) == 0) {
-        for (int32_t i = minimum_fd; i < (int32_t)PROS_LINUX_FD_MAX; ++i) {
-            struct pros_linux_fd_entry *dst = &table->entries[i];
-            if (!dst->open_description && dst->native_rights == 0u &&
-                dst->descriptor_flags == 0u) {
-                dst->open_description = src->open_description;
-                dst->native_rights = src->native_rights;
-                dst->descriptor_flags = 0u; /* POSIX dup clears FD_CLOEXEC. */
-                result = i;
-                break;
-            }
-        }
-        if (result == PROS_LINUX_FD_INVALID)
-            (void)object_release(src->open_description);
+    if (!linux_fd_entry_valid(src) ||
+        src->state != PROS_LINUX_FD_ENTRY_OPEN ||
+        linux_fd_retain_descriptor(src->open_description) != 0) {
+        guest_namespace_lock_release(flags);
+        return result;
     }
+    for (int32_t i = minimum_fd; i < (int32_t)PROS_LINUX_FD_MAX; ++i) {
+        struct pros_linux_fd_entry *dst = &table->entries[i];
+        if (linux_fd_entry_valid(dst) &&
+            dst->state == PROS_LINUX_FD_ENTRY_EMPTY) {
+            linux_fd_entry_publish(dst, src->open_description,
+                                   src->native_rights, 0u);
+            result = i;
+            break;
+        }
+    }
+    if (result == PROS_LINUX_FD_INVALID)
+        (void)linux_fd_release_descriptor(src->open_description);
     guest_namespace_lock_release(flags);
     return result;
 }
 
 int32_t pros_linux_fd_dup2(struct pros_linux_fd_table *table, int32_t old_fd,
-                           int32_t new_fd) {
-    struct pros_object *replaced = 0;
+                           int32_t new_fd)
+{
+    struct pros_object *source;
+    struct pros_object *target = 0;
+    uint64_t source_rights;
+    uint32_t source_flags;
+    int target_close_phase = 0;
     if (!table || old_fd < 0 || old_fd >= (int32_t)PROS_LINUX_FD_MAX ||
         new_fd < 0 || new_fd >= (int32_t)PROS_LINUX_FD_MAX)
         return PROS_LINUX_FD_INVALID;
+
     uint64_t flags = guest_namespace_lock_acquire();
     struct pros_linux_fd_entry *src = &table->entries[old_fd];
-    if (!src->open_description || src->native_rights == 0u ||
-        (src->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
-        (src->descriptor_flags & ~PROS_LINUX_FD_FLAGS_ALL) != 0u ||
-        !linux_fd_object_type_valid(src->open_description)) {
+    struct pros_linux_fd_entry *dst = &table->entries[new_fd];
+    if (!linux_fd_entry_valid(src) ||
+        src->state != PROS_LINUX_FD_ENTRY_OPEN ||
+        !linux_fd_entry_valid(dst) ||
+        (dst->state != PROS_LINUX_FD_ENTRY_EMPTY &&
+         dst->state != PROS_LINUX_FD_ENTRY_OPEN)) {
         guest_namespace_lock_release(flags);
         return PROS_LINUX_FD_INVALID;
     }
@@ -1133,102 +1349,166 @@ int32_t pros_linux_fd_dup2(struct pros_linux_fd_table *table, int32_t old_fd,
         guest_namespace_lock_release(flags);
         return new_fd;
     }
-    if (object_retain(src->open_description) != 0) {
+
+    source = src->open_description;
+    source_rights = src->native_rights;
+    source_flags = src->descriptor_flags;
+    if (linux_fd_retain_descriptor(source) != 0) {
         guest_namespace_lock_release(flags);
         return PROS_LINUX_FD_INVALID;
     }
-    struct pros_linux_fd_entry *dst = &table->entries[new_fd];
-    if ((dst->open_description &&
-         (dst->native_rights == 0u ||
-          (dst->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
-          (dst->descriptor_flags & ~PROS_LINUX_FD_FLAGS_ALL) != 0u ||
-          !linux_fd_object_type_valid(dst->open_description))) ||
-        (!dst->open_description &&
-         (dst->native_rights != 0u || dst->descriptor_flags != 0u))) {
-        (void)object_release(src->open_description);
+
+    if (dst->state == PROS_LINUX_FD_ENTRY_EMPTY) {
+        linux_fd_entry_publish(dst, source, source_rights, 0u);
         guest_namespace_lock_release(flags);
-        return PROS_LINUX_FD_INVALID;
+        return new_fd;
     }
-    replaced = dst->open_description;
-    dst->open_description = src->open_description;
-    dst->native_rights = src->native_rights;
-    dst->descriptor_flags = 0u;
+
+    target = dst->open_description;
+    if (target->subtype == PROS_OBJECT_SUBTYPE_LINUX_VFS_DESCRIPTION) {
+        target_close_phase = pros_linux_vfs_description_close_begin(
+            (struct pros_linux_vfs_description *)target);
+        if (target_close_phase == PROS_LINUX_VFS_CLOSE_NONFINAL) {
+            linux_fd_entry_publish(dst, source, source_rights, 0u);
+            guest_namespace_lock_release(flags);
+            return new_fd;
+        }
+        if (target_close_phase != PROS_LINUX_VFS_CLOSE_FINAL) {
+            (void)linux_fd_release_descriptor(source);
+            guest_namespace_lock_release(flags);
+            return PROS_LINUX_FD_INVALID;
+        }
+
+        /* Reserve both entries while the fallible target provider close runs. */
+        src->state = PROS_LINUX_FD_ENTRY_CLOSING;
+        dst->state = PROS_LINUX_FD_ENTRY_CLOSING;
+        guest_namespace_lock_release(flags);
+
+        int close_rc = pros_linux_vfs_description_close_finish(
+            (struct pros_linux_vfs_description *)target);
+        flags = guest_namespace_lock_acquire();
+        if (close_rc != PROS_VFS_OK) {
+            if (src->open_description == source &&
+                src->state == PROS_LINUX_FD_ENTRY_CLOSING)
+                src->state = PROS_LINUX_FD_ENTRY_OPEN;
+            if (dst->open_description == target &&
+                dst->state == PROS_LINUX_FD_ENTRY_CLOSING)
+                dst->state = PROS_LINUX_FD_ENTRY_OPEN;
+            (void)linux_fd_release_descriptor(source);
+            guest_namespace_lock_release(flags);
+            return PROS_LINUX_FD_INVALID;
+        }
+        if (src->open_description != source ||
+            src->state != PROS_LINUX_FD_ENTRY_CLOSING ||
+            dst->open_description != target ||
+            dst->state != PROS_LINUX_FD_ENTRY_CLOSING) {
+            guest_namespace_lock_release(flags);
+            return PROS_LINUX_FD_INVALID;
+        }
+        linux_fd_entry_publish(dst, source, source_rights, 0u);
+        src->state = PROS_LINUX_FD_ENTRY_OPEN;
+        guest_namespace_lock_release(flags);
+        if (pros_linux_vfs_description_close_commit(
+                (struct pros_linux_vfs_description *)target) != PROS_VFS_OK)
+            return PROS_LINUX_FD_INVALID;
+        return new_fd;
+    }
+
+    linux_fd_entry_publish(dst, source, source_rights, 0u);
     guest_namespace_lock_release(flags);
-    if (replaced)
-        (void)object_release(replaced);
+    (void)source_flags;
+    (void)object_release(target);
     return new_fd;
 }
 
-int pros_linux_fd_close(struct pros_linux_fd_table *table, int32_t fd) {
+int pros_linux_fd_close(struct pros_linux_fd_table *table, int32_t fd)
+{
     struct pros_object *object;
     if (!table || fd < 0 || fd >= (int32_t)PROS_LINUX_FD_MAX)
         return -1;
+
     uint64_t flags = guest_namespace_lock_acquire();
     struct pros_linux_fd_entry *entry = &table->entries[fd];
-    if (!entry->open_description || entry->native_rights == 0u ||
-        (entry->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
-        (entry->descriptor_flags & ~PROS_LINUX_FD_FLAGS_ALL) != 0u ||
-        !linux_fd_object_type_valid(entry->open_description)) {
+    if (!linux_fd_entry_valid(entry) ||
+        entry->state != PROS_LINUX_FD_ENTRY_OPEN) {
         guest_namespace_lock_release(flags);
         return -1;
     }
     object = entry->open_description;
-    entry->open_description = 0;
-    entry->native_rights = 0u;
-    entry->descriptor_flags = 0u;
+    if (object->subtype == PROS_OBJECT_SUBTYPE_LINUX_VFS_DESCRIPTION) {
+        int phase = pros_linux_vfs_description_close_begin(
+            (struct pros_linux_vfs_description *)object);
+        if (phase == PROS_LINUX_VFS_CLOSE_NONFINAL) {
+            linux_fd_entry_clear(entry);
+            guest_namespace_lock_release(flags);
+            return 0;
+        }
+        if (phase != PROS_LINUX_VFS_CLOSE_FINAL) {
+            guest_namespace_lock_release(flags);
+            return -1;
+        }
+        entry->state = PROS_LINUX_FD_ENTRY_CLOSING;
+        guest_namespace_lock_release(flags);
+
+        int rc = pros_linux_vfs_description_close_finish(
+            (struct pros_linux_vfs_description *)object);
+        flags = guest_namespace_lock_acquire();
+        if (rc != PROS_VFS_OK) {
+            if (entry->open_description == object &&
+                entry->state == PROS_LINUX_FD_ENTRY_CLOSING)
+                entry->state = PROS_LINUX_FD_ENTRY_OPEN;
+            guest_namespace_lock_release(flags);
+            return -1;
+        }
+        if (entry->open_description != object ||
+            entry->state != PROS_LINUX_FD_ENTRY_CLOSING) {
+            guest_namespace_lock_release(flags);
+            return -1;
+        }
+        linux_fd_entry_clear(entry);
+        guest_namespace_lock_release(flags);
+        return pros_linux_vfs_description_close_commit(
+            (struct pros_linux_vfs_description *)object) == PROS_VFS_OK ?
+            0 : -1;
+    }
+
+    linux_fd_entry_clear(entry);
     guest_namespace_lock_release(flags);
     return object_release(object);
 }
 
-int pros_linux_fd_close_on_exec(struct pros_linux_fd_table *table) {
-    struct pros_object *objects[PROS_LINUX_FD_MAX];
+int pros_linux_fd_close_on_exec(struct pros_linux_fd_table *table)
+{
     uint32_t count = 0u;
-    if (!table) return -1;
-    uint64_t flags = guest_namespace_lock_acquire();
-    for (uint32_t i = 0; i < PROS_LINUX_FD_MAX; ++i) {
+    if (pros_linux_fd_table_can_close_all(table) != 0)
+        return -1;
+    for (uint32_t i = 0u; i < PROS_LINUX_FD_MAX; ++i) {
+        uint64_t flags = guest_namespace_lock_acquire();
         struct pros_linux_fd_entry *entry = &table->entries[i];
-        if ((entry->descriptor_flags & ~PROS_LINUX_FD_FLAGS_ALL) ||
-            (!entry->open_description &&
-             (entry->native_rights != 0u || entry->descriptor_flags != 0u)) ||
-            (entry->open_description &&
-             (entry->native_rights == 0u ||
-              (entry->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
-              !linux_fd_object_type_valid(entry->open_description)))) {
-            guest_namespace_lock_release(flags);
-            return -1;
+        int should_close = linux_fd_entry_valid(entry) &&
+            entry->state == PROS_LINUX_FD_ENTRY_OPEN &&
+            (entry->descriptor_flags & PROS_LINUX_FD_CLOEXEC) != 0u;
+        guest_namespace_lock_release(flags);
+        if (should_close) {
+            if (pros_linux_fd_close(table, (int32_t)i) != 0)
+                return -1;
+            ++count;
         }
     }
-    for (uint32_t i = 0; i < PROS_LINUX_FD_MAX; ++i) {
-        struct pros_linux_fd_entry *entry = &table->entries[i];
-        if (entry->open_description &&
-            (entry->descriptor_flags & PROS_LINUX_FD_CLOEXEC)) {
-            objects[count++] = entry->open_description;
-            entry->open_description = 0;
-            entry->native_rights = 0u;
-            entry->descriptor_flags = 0u;
-        }
-    }
-    guest_namespace_lock_release(flags);
-    for (uint32_t i = 0; i < count; ++i)
-        if (object_release(objects[i]) != 0)
-            return -1;
     return (int)count;
 }
 
 int pros_linux_fd_table_can_close_all(
-    const struct pros_linux_fd_table *table) {
+    const struct pros_linux_fd_table *table)
+{
     if (!table) return -1;
     uint64_t flags = guest_namespace_lock_acquire();
     int rc = 0;
     for (uint32_t i = 0; i < PROS_LINUX_FD_MAX; ++i) {
         const struct pros_linux_fd_entry *entry = &table->entries[i];
-        if ((entry->descriptor_flags & ~PROS_LINUX_FD_FLAGS_ALL) != 0u ||
-            (!entry->open_description &&
-             (entry->native_rights != 0u || entry->descriptor_flags != 0u)) ||
-            (entry->open_description &&
-             (entry->native_rights == 0u ||
-              (entry->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
-              !linux_fd_object_type_valid(entry->open_description)))) {
+        if (!linux_fd_entry_valid(entry) ||
+            entry->state == PROS_LINUX_FD_ENTRY_CLOSING ||
+            entry->state == PROS_LINUX_FD_ENTRY_RESERVED) {
             rc = -1;
             break;
         }
@@ -1237,95 +1517,80 @@ int pros_linux_fd_table_can_close_all(
     return rc;
 }
 
-int pros_linux_fd_table_close_all(struct pros_linux_fd_table *table) {
-    struct pros_object *objects[PROS_LINUX_FD_MAX];
-    uint32_t count = 0u;
-    if (!table) return -1;
-    uint64_t flags = guest_namespace_lock_acquire();
+int pros_linux_fd_table_close_all(struct pros_linux_fd_table *table)
+{
+    if (pros_linux_fd_table_can_close_all(table) != 0)
+        return -1;
     for (uint32_t i = 0; i < PROS_LINUX_FD_MAX; ++i) {
+        uint64_t flags = guest_namespace_lock_acquire();
         struct pros_linux_fd_entry *entry = &table->entries[i];
-        if ((entry->descriptor_flags & ~PROS_LINUX_FD_FLAGS_ALL) != 0u ||
-            (!entry->open_description &&
-             (entry->native_rights != 0u || entry->descriptor_flags != 0u)) ||
-            (entry->open_description &&
-             (entry->native_rights == 0u ||
-              (entry->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
-              !linux_fd_object_type_valid(entry->open_description)))) {
-            guest_namespace_lock_release(flags);
+        int occupied = linux_fd_entry_valid(entry) &&
+                       entry->state == PROS_LINUX_FD_ENTRY_OPEN;
+        guest_namespace_lock_release(flags);
+        if (occupied && pros_linux_fd_close(table, (int32_t)i) != 0)
             return -1;
-        }
     }
-    for (uint32_t i = 0; i < PROS_LINUX_FD_MAX; ++i) {
-        struct pros_linux_fd_entry *entry = &table->entries[i];
-        if (entry->open_description) {
-            objects[count++] = entry->open_description;
-            entry->open_description = 0;
-            entry->native_rights = 0u;
-            entry->descriptor_flags = 0u;
-        }
-    }
-    guest_namespace_lock_release(flags);
-    for (uint32_t i = 0; i < count; ++i)
-        if (object_release(objects[i]) != 0)
-            return -1;
     return 0;
 }
 
 int pros_linux_fd_table_inherit(struct pros_linux_fd_table *source,
-                                struct pros_linux_fd_table *target) {
-    struct pros_object *retained[PROS_LINUX_FD_MAX];
-    uint32_t count = 0u;
-    if (!source || !target || source == target) return -1;
+                                struct pros_linux_fd_table *target)
+{
+    uint32_t retained = 0u;
+    if (!source || !target || source == target)
+        return -1;
     uint64_t flags = guest_namespace_lock_acquire();
     for (uint32_t i = 0; i < PROS_LINUX_FD_MAX; ++i) {
-        const struct pros_linux_fd_entry *src = &source->entries[i];
-        const struct pros_linux_fd_entry *dst = &target->entries[i];
-        if (dst->open_description || dst->native_rights != 0u ||
-            dst->descriptor_flags != 0u ||
-            (src->open_description &&
-             (src->native_rights == 0u ||
-              (src->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
-              (src->descriptor_flags & ~PROS_LINUX_FD_FLAGS_ALL) != 0u ||
-              !linux_fd_object_type_valid(src->open_description))) ||
-            (!src->open_description &&
-             (src->native_rights != 0u || src->descriptor_flags != 0u))) {
+        struct pros_linux_fd_entry *src = &source->entries[i];
+        struct pros_linux_fd_entry *dst = &target->entries[i];
+        /*
+         * Inheritance snapshots only stable OPEN/EMPTY slots. RESERVED is
+         * owned by an in-flight open/install and must not be interpreted as
+         * an inheritable descriptor (it has no object reference yet).
+         */
+        if (!linux_fd_entry_valid(src) ||
+            (src->state != PROS_LINUX_FD_ENTRY_EMPTY &&
+             src->state != PROS_LINUX_FD_ENTRY_OPEN) ||
+            !linux_fd_entry_valid(dst) ||
+            dst->state != PROS_LINUX_FD_ENTRY_EMPTY) {
             guest_namespace_lock_release(flags);
             return -1;
         }
     }
     for (uint32_t i = 0; i < PROS_LINUX_FD_MAX; ++i) {
         struct pros_linux_fd_entry *src = &source->entries[i];
-        if (!src->open_description) continue;
-        if (src->native_rights == 0u ||
-            (src->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
-            (src->descriptor_flags & ~PROS_LINUX_FD_FLAGS_ALL) != 0u ||
-            object_retain(src->open_description) != 0)
+        if (src->state == PROS_LINUX_FD_ENTRY_EMPTY)
+            continue;
+        if (linux_fd_retain_descriptor(src->open_description) != 0)
             goto rollback;
         target->entries[i] = *src;
-        retained[count++] = src->open_description;
+        target->entries[i].state = PROS_LINUX_FD_ENTRY_OPEN;
+        ++retained;
     }
     guest_namespace_lock_release(flags);
     return 0;
+
 rollback:
     for (uint32_t i = 0; i < PROS_LINUX_FD_MAX; ++i) {
-        target->entries[i].open_description = 0;
-        target->entries[i].native_rights = 0u;
-        target->entries[i].descriptor_flags = 0u;
+        struct pros_linux_fd_entry *dst = &target->entries[i];
+        if (dst->state == PROS_LINUX_FD_ENTRY_OPEN)
+            (void)linux_fd_release_descriptor(dst->open_description);
+        linux_fd_entry_clear(dst);
     }
     guest_namespace_lock_release(flags);
-    for (uint32_t i = 0; i < count; ++i)
-        (void)object_release(retained[i]);
+    (void)retained;
     return -1;
 }
 
-int pros_linux_fd_table_empty(const struct pros_linux_fd_table *table) {
+int pros_linux_fd_table_empty(const struct pros_linux_fd_table *table)
+{
     if (!table) return -1;
     uint64_t flags = guest_namespace_lock_acquire();
     int rc = 0;
     for (uint32_t i = 0; i < PROS_LINUX_FD_MAX; ++i) {
         const struct pros_linux_fd_entry *entry = &table->entries[i];
-        if (entry->open_description || entry->native_rights != 0u ||
-            entry->descriptor_flags != 0u) {
+        if (!linux_fd_entry_valid(entry) ||
+            entry->state != PROS_LINUX_FD_ENTRY_EMPTY) {
             rc = -1;
             break;
         }
@@ -1363,6 +1628,11 @@ int object_selftest(void)
     static struct pros_win_handle_table win_source, win_target;
     static struct pros_win_handle_table win_transfer_source, win_transfer_target;
     static struct pros_linux_fd_table fd_source, fd_target;
+    static struct pros_object dup2_cloexec_object;
+    static struct pros_linux_fd_table dup2_cloexec_table;
+    static struct pros_linux_fd_table fd_corruption_table;
+    static struct pros_linux_fd_table fd_corruption_target;
+    static struct pros_object fd_corruption_object;
     uint64_t handle, duplicate, copied, moved, stale;
     uint64_t revoke_handle, revoke_duplicate, revoke_copy;
     uint32_t slot;
@@ -1506,6 +1776,12 @@ int object_selftest(void)
     object_init(&guest_object, PROS_OBJECT_FILE);
     pros_linux_fd_table_init(&fd_source);
     pros_linux_fd_table_init(&fd_target);
+    /* An in-flight RESERVED slot must abort inheritance without mutation. */
+    fd_source.entries[0].state = PROS_LINUX_FD_ENTRY_RESERVED;
+    if (pros_linux_fd_table_inherit(&fd_source, &fd_target) == 0 ||
+        pros_linux_fd_table_empty(&fd_target) != 0)
+        return -34;
+    pros_linux_fd_table_init(&fd_source);
     int32_t fd0 = pros_linux_fd_install(
         &fd_source, &guest_object,
         PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE,
@@ -1538,6 +1814,198 @@ int object_selftest(void)
         guest_object.refcount != 0u ||
         guest_object.type != PROS_OBJECT_NONE)
         return -32;
+
+    /*
+     * Linux dup2 semantics: oldfd == newfd is a successful no-op, while
+     * replacing a CLOEXEC target clears CLOEXEC on the new descriptor.
+     */
+    object_init(&dup2_cloexec_object, PROS_OBJECT_FILE);
+    pros_linux_fd_table_init(&dup2_cloexec_table);
+    int32_t cloexec_fd = pros_linux_fd_install(
+        &dup2_cloexec_table, &dup2_cloexec_object,
+        PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE,
+        PROS_LINUX_FD_CLOEXEC, 0);
+    int32_t plain_fd = pros_linux_fd_dup(&dup2_cloexec_table,
+                                         cloexec_fd, 0);
+    if (cloexec_fd != 0 || plain_fd != 1 ||
+        pros_linux_fd_dup2(&dup2_cloexec_table,
+                           cloexec_fd, cloexec_fd) != cloexec_fd ||
+        pros_linux_fd_dup2(&dup2_cloexec_table,
+                           plain_fd, cloexec_fd) != cloexec_fd ||
+        pros_linux_fd_acquire(&dup2_cloexec_table, cloexec_fd,
+            PROS_OBJECT_FILE, &acquired_object,
+            &acquired_rights, &access) != 0 ||
+        acquired_object != &dup2_cloexec_object || access != 0u ||
+        object_release(acquired_object) != 0 ||
+        object_release(&dup2_cloexec_object) != 0 ||
+        pros_linux_fd_table_close_all(&dup2_cloexec_table) != 0 ||
+        pros_linux_fd_table_empty(&dup2_cloexec_table) != 0 ||
+        dup2_cloexec_object.refcount != 0u ||
+        dup2_cloexec_object.type != PROS_OBJECT_NONE)
+        return -33;
+
+    /*
+     * Corrupted Linux FD metadata must fail closed. Exercise each entry
+     * invariant independently and verify failed operations do not consume
+     * the descriptor's object reference or publish partially initialized
+     * acquire outputs.
+     */
+    object_init(&fd_corruption_object, PROS_OBJECT_FILE);
+    pros_linux_fd_table_init(&fd_corruption_table);
+    int32_t corrupt_fd = pros_linux_fd_install(
+        &fd_corruption_table, &fd_corruption_object,
+        PROSENJIT_CAP_READ, 0u, 0);
+    if (corrupt_fd != 0 || fd_corruption_object.refcount != 2u)
+        return -44;
+    struct pros_linux_fd_entry *corrupt_entry =
+        &fd_corruption_table.entries[corrupt_fd];
+    struct pros_object *corrupt_acquired = 0;
+    uint64_t corrupt_rights = UINT64_MAX;
+    uint32_t corrupt_flags = UINT32_MAX;
+
+    corrupt_entry->native_rights |= (1ULL << 63);
+    if (pros_linux_fd_acquire(&fd_corruption_table, corrupt_fd,
+            PROS_OBJECT_FILE, &corrupt_acquired, &corrupt_rights,
+            &corrupt_flags) == 0 || corrupt_acquired != 0 ||
+        corrupt_rights != 0u || corrupt_flags != 0u ||
+        pros_linux_fd_dup(&fd_corruption_table, corrupt_fd, 0) !=
+            PROS_LINUX_FD_INVALID ||
+        pros_linux_fd_close(&fd_corruption_table, corrupt_fd) == 0 ||
+        pros_linux_fd_table_can_close_all(&fd_corruption_table) == 0 ||
+        fd_corruption_object.refcount != 2u)
+        return -45;
+    corrupt_entry->native_rights = 0u;
+    pros_linux_fd_table_init(&fd_corruption_target);
+    if (pros_linux_fd_acquire(&fd_corruption_table, corrupt_fd,
+            PROS_OBJECT_FILE, &corrupt_acquired, &corrupt_rights,
+            &corrupt_flags) == 0 ||
+        pros_linux_fd_dup(&fd_corruption_table, corrupt_fd, 0) !=
+            PROS_LINUX_FD_INVALID ||
+        pros_linux_fd_table_inherit(&fd_corruption_table,
+                                    &fd_corruption_target) == 0 ||
+        pros_linux_fd_table_empty(&fd_corruption_target) != 0 ||
+        pros_linux_fd_close(&fd_corruption_table, corrupt_fd) == 0 ||
+        fd_corruption_object.refcount != 2u)
+        return -52;
+    corrupt_entry->native_rights = PROSENJIT_CAP_READ;
+
+    corrupt_entry->open_description->type = PROS_OBJECT_PROCESS;
+    if (pros_linux_fd_acquire(&fd_corruption_table, corrupt_fd,
+            PROS_OBJECT_FILE, &corrupt_acquired, &corrupt_rights,
+            &corrupt_flags) == 0 ||
+        pros_linux_fd_dup(&fd_corruption_table, corrupt_fd, 0) !=
+            PROS_LINUX_FD_INVALID ||
+        pros_linux_fd_table_can_close_all(&fd_corruption_table) == 0 ||
+        pros_linux_fd_close(&fd_corruption_table, corrupt_fd) == 0 ||
+        fd_corruption_object.refcount != 2u)
+        return -53;
+    corrupt_entry->open_description->type = PROS_OBJECT_FILE;
+
+    corrupt_entry->open_description->subtype = 0xFFu;
+    if (pros_linux_fd_acquire(&fd_corruption_table, corrupt_fd,
+            PROS_OBJECT_FILE, &corrupt_acquired, &corrupt_rights,
+            &corrupt_flags) == 0 ||
+        pros_linux_fd_dup(&fd_corruption_table, corrupt_fd, 0) !=
+            PROS_LINUX_FD_INVALID ||
+        pros_linux_fd_table_can_close_all(&fd_corruption_table) == 0 ||
+        pros_linux_fd_close(&fd_corruption_table, corrupt_fd) == 0 ||
+        fd_corruption_object.refcount != 2u)
+        return -54;
+    corrupt_entry->open_description->subtype = PROS_OBJECT_SUBTYPE_GENERIC;
+
+    corrupt_entry->open_description->flags |= 0x8000u;
+    if (pros_linux_fd_acquire(&fd_corruption_table, corrupt_fd,
+            PROS_OBJECT_FILE, &corrupt_acquired, &corrupt_rights,
+            &corrupt_flags) == 0 || corrupt_acquired != 0 ||
+        pros_linux_fd_dup(&fd_corruption_table, corrupt_fd, 0) !=
+            PROS_LINUX_FD_INVALID ||
+        pros_linux_fd_close(&fd_corruption_table, corrupt_fd) == 0 ||
+        pros_linux_fd_table_can_close_all(&fd_corruption_table) == 0 ||
+        fd_corruption_object.refcount != 2u)
+        return -56;
+    corrupt_entry->open_description->flags = 0u;
+
+    corrupt_entry->open_description->reserved = 1u;
+    if (pros_linux_fd_acquire(&fd_corruption_table, corrupt_fd,
+            PROS_OBJECT_FILE, &corrupt_acquired, &corrupt_rights,
+            &corrupt_flags) == 0 || corrupt_acquired != 0 ||
+        pros_linux_fd_dup(&fd_corruption_table, corrupt_fd, 0) !=
+            PROS_LINUX_FD_INVALID ||
+        pros_linux_fd_close(&fd_corruption_table, corrupt_fd) == 0 ||
+        pros_linux_fd_table_can_close_all(&fd_corruption_table) == 0 ||
+        fd_corruption_object.refcount != 2u)
+        return -57;
+    corrupt_entry->open_description->reserved = 0u;
+
+    corrupt_entry->descriptor_flags = 0x80000000u;
+    if (pros_linux_fd_acquire(&fd_corruption_table, corrupt_fd,
+            PROS_OBJECT_FILE, &corrupt_acquired, &corrupt_rights,
+            &corrupt_flags) == 0 || corrupt_acquired != 0 ||
+        corrupt_rights != 0u || corrupt_flags != 0u ||
+        pros_linux_fd_close(&fd_corruption_table, corrupt_fd) == 0 ||
+        fd_corruption_object.refcount != 2u)
+        return -46;
+    corrupt_entry->descriptor_flags = 0u;
+
+    corrupt_entry->reserved[0] = 1u;
+    if (pros_linux_fd_acquire(&fd_corruption_table, corrupt_fd,
+            PROS_OBJECT_FILE, &corrupt_acquired, &corrupt_rights,
+            &corrupt_flags) == 0 ||
+        pros_linux_fd_close(&fd_corruption_table, corrupt_fd) == 0 ||
+        fd_corruption_object.refcount != 2u)
+        return -47;
+    corrupt_entry->reserved[0] = 0u;
+
+    corrupt_entry->state = 0xFFu;
+    if (pros_linux_fd_acquire(&fd_corruption_table, corrupt_fd,
+            PROS_OBJECT_FILE, &corrupt_acquired, &corrupt_rights,
+            &corrupt_flags) == 0 ||
+        pros_linux_fd_close(&fd_corruption_table, corrupt_fd) == 0 ||
+        pros_linux_fd_table_can_close_all(&fd_corruption_table) == 0 ||
+        fd_corruption_object.refcount != 2u)
+        return -48;
+    corrupt_entry->state = PROS_LINUX_FD_ENTRY_OPEN;
+
+    corrupt_entry->open_description = 0;
+    if (pros_linux_fd_acquire(&fd_corruption_table, corrupt_fd,
+            PROS_OBJECT_FILE, &corrupt_acquired, &corrupt_rights,
+            &corrupt_flags) == 0 ||
+        pros_linux_fd_close(&fd_corruption_table, corrupt_fd) == 0 ||
+        fd_corruption_object.refcount != 2u)
+        return -49;
+    corrupt_entry->open_description = &fd_corruption_object;
+
+    /* A live-looking entry may not refer to an object with zero references. */
+    fd_corruption_object.refcount = 0u;
+    if (pros_linux_fd_acquire(&fd_corruption_table, corrupt_fd,
+            PROS_OBJECT_FILE, &corrupt_acquired, &corrupt_rights,
+            &corrupt_flags) == 0 || corrupt_acquired != 0 ||
+        pros_linux_fd_dup(&fd_corruption_table, corrupt_fd, 0) !=
+            PROS_LINUX_FD_INVALID ||
+        pros_linux_fd_close(&fd_corruption_table, corrupt_fd) == 0 ||
+        pros_linux_fd_table_can_close_all(&fd_corruption_table) == 0)
+        return -51;
+    fd_corruption_object.refcount = 2u;
+
+    /* Reference saturation must not publish a duplicate or leak a slot. */
+    fd_corruption_object.refcount = UINT32_MAX;
+    if (pros_linux_fd_dup(&fd_corruption_table, corrupt_fd, 0) !=
+            PROS_LINUX_FD_INVALID ||
+        pros_linux_fd_table_empty(&fd_corruption_target) != 0 ||
+        pros_linux_fd_install(&fd_corruption_target,
+            &fd_corruption_object, PROSENJIT_CAP_READ, 0u, 0) !=
+            PROS_LINUX_FD_INVALID ||
+        pros_linux_fd_table_empty(&fd_corruption_target) != 0 ||
+        fd_corruption_object.refcount != UINT32_MAX)
+        return -55;
+    fd_corruption_object.refcount = 2u;
+
+    if (pros_linux_fd_close(&fd_corruption_table, corrupt_fd) != 0 ||
+        pros_linux_fd_table_empty(&fd_corruption_table) != 0 ||
+        fd_corruption_object.refcount != 1u ||
+        object_release_owner(&fd_corruption_object) != 0 ||
+        fd_corruption_object.type != PROS_OBJECT_NONE)
+        return -50;
 
     handle = handle_alloc(&source, &object,
                           PROSENJIT_CAP_READ |
