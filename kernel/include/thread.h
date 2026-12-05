@@ -23,6 +23,18 @@ enum pros_interrupt_frame_kind {
     PROS_INTERRUPT_FRAME_USER = 2,
 };
 
+/*
+ * A wait-channel pointer is never self-describing. Keep its owner type beside
+ * it so scheduler retry and teardown cannot reinterpret an event registration
+ * as an IPC channel (or vice versa). IPC is the only registered wait backend
+ * until the generic wait-queue implementation lands.
+ */
+enum pros_thread_wait_kind {
+    PROS_THREAD_WAIT_NONE = 0,
+    PROS_THREAD_WAIT_IPC = 1,
+    PROS_THREAD_WAIT_EVENT = 2,
+};
+
 struct pros_cpu_context {
     uint64_t r15, r14, r13, r12;
     uint64_t rbx, rbp;
@@ -61,6 +73,7 @@ struct pros_thread {
     /* Stable per-thread backing for a saved CPL3 IRET frame. */
     struct pros_interrupt_frame user_interrupt_frame_storage;
     uint32_t interrupt_frame_kind;
+    uint32_t wait_kind;
     void *wait_channel;
     uint64_t blocked_syscall;
     struct pros_thread *next;
