@@ -770,7 +770,10 @@ int pros_win_handle_table_can_close_all(
             (entry->object && (entry->access == 0u ||
              (entry->access & ~PROS_WIN_ACCESS_ALL) != 0u ||
              entry->native_rights == 0u ||
-             (entry->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u)) ||
+             (entry->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+             (((uint64_t)guest_access_native_requirements(entry->access) &
+               entry->native_rights) !=
+              (uint64_t)guest_access_native_requirements(entry->access)))) ||
             (!entry->object && (entry->access != 0u ||
              entry->native_rights != 0u || entry->inheritable != 0u))) {
             rc = -1;
@@ -799,7 +802,10 @@ int pros_win_handle_table_close_all(struct pros_win_handle_table *table) {
             (entry->object && (entry->access == 0u ||
              (entry->access & ~PROS_WIN_ACCESS_ALL) != 0u ||
              entry->native_rights == 0u ||
-             (entry->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u)) ||
+             (entry->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+             (((uint64_t)guest_access_native_requirements(entry->access) &
+               entry->native_rights) !=
+              (uint64_t)guest_access_native_requirements(entry->access)))) ||
             (!entry->object && (entry->access != 0u ||
              entry->native_rights != 0u || entry->inheritable != 0u))) {
             guest_namespace_lock_release(flags);
@@ -843,7 +849,10 @@ int pros_win_handle_table_inherit(struct pros_win_handle_table *source,
             (src->object && (src->access == 0u ||
              (src->access & ~PROS_WIN_ACCESS_ALL) != 0u ||
              src->native_rights == 0u ||
-             (src->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u)) ||
+             (src->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+             (((uint64_t)guest_access_native_requirements(src->access) &
+               src->native_rights) !=
+              (uint64_t)guest_access_native_requirements(src->access)))) ||
             (!src->object && (src->access != 0u ||
              src->native_rights != 0u || src->inheritable != 0u))) {
             guest_namespace_lock_release(flags);
@@ -1119,7 +1128,8 @@ int pros_linux_fd_table_can_close_all(
              (entry->native_rights != 0u || entry->descriptor_flags != 0u)) ||
             (entry->open_description &&
              (entry->native_rights == 0u ||
-              (entry->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u))) {
+              (entry->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+              !linux_fd_object_type_valid(entry->open_description)))) {
             rc = -1;
             break;
         }
@@ -1140,7 +1150,8 @@ int pros_linux_fd_table_close_all(struct pros_linux_fd_table *table) {
              (entry->native_rights != 0u || entry->descriptor_flags != 0u)) ||
             (entry->open_description &&
              (entry->native_rights == 0u ||
-              (entry->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u))) {
+              (entry->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+              !linux_fd_object_type_valid(entry->open_description)))) {
             guest_namespace_lock_release(flags);
             return -1;
         }
