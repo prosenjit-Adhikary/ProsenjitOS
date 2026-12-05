@@ -365,9 +365,9 @@ The typed-description lifecycle self-test in `kernel/linux_vfs_fd.c` additionall
 - Closing the full table restores the source description's descriptor reference count to its original value.
 - Existing dup/inheritance shared-description, descriptor-local CLOEXEC, operation-pin, close-failure/retry, and transactional dup2 checks continue to pass.
 
-A subsequent inheritance-failure injection also sets the second source description's descriptor-reference counter to its overflow boundary. Child-table inheritance retains the first description, fails on the second, and must roll back the first retain and leave the child table empty. A heap one-shot failure injection now forces description allocation to fail; the API must return ENOSPC, leave the caller's VFS file open and owned, and allow a later successful create/close. The exact-head boot log confirms the Linux VFS open-file-description self-test passes with these rollback checks.
+A subsequent inheritance-failure injection also sets the second source description's descriptor-reference counter to its overflow boundary. Child-table inheritance retains the first description, fails on the second, and must roll back the first retain and leave the child table empty. A heap one-shot failure injection now forces description allocation to fail; the API must return ENOSPC, leave the caller's VFS file open and owned, and allow a later successful create/close. The guest writable fixture also injects provider write and read failures: each syscall must return EIO, and retry must operate at the unchanged shared cursor. Both guest read/write provider callbacks assert IF is enabled, verifying the bounded interruptible callback window. The exact-head boot log confirms the Linux VFS open-file-description self-test and CPL3 guest fixture pass.
 
-Exact-head validation for commit `71224985e9312fc4f14a319077b98c698e44fb32`:
+Exact-head validation for commit `1d4689bb33bd4ed54dfd68c078504cc71026f5b4`:
 
 - Security architecture checks: PASS
 - Warnings-as-errors kernel build: PASS
