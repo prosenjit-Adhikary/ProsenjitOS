@@ -709,8 +709,15 @@ ipc_receive_retry: ;
                 return;
             }
 
-            /* The syscall entry assembly performs the scheduler handoff. */
-            if (process_exit(process, (int32_t)registers[5]) != 0) {
+            /*
+             * Once process_exit publishes ZOMBIE, the current thread has
+             * already been terminated. A provider-close failure leaves
+             * cleanup retryable for the parent; it must not return to the
+             * terminated guest thread as an ordinary syscall error.
+             */
+            int exit_rc = process_exit(process, (int32_t)registers[5]);
+            if (exit_rc != 0 &&
+                process_state(process) != PROS_PROCESS_ZOMBIE) {
                 registers[0] = PROSENJIT_SYSCALL_EPERM;
                 return;
             }
