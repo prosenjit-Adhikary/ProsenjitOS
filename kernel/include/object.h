@@ -19,6 +19,7 @@
 #define PROS_OBJECT_DEVICE PROSENJIT_OBJECT_DEVICE
 #define PROS_OBJECT_SOCKET PROSENJIT_OBJECT_SOCKET
 #define PROS_OBJECT_IPC PROSENJIT_OBJECT_IPC
+#define PROS_OBJECT_EVENT PROSENJIT_OBJECT_EVENT
 
 struct pros_object;
 typedef void (*pros_object_finalizer_fn)(struct pros_object *object,
@@ -35,6 +36,14 @@ struct pros_object {
     uint32_t refcount;
     pros_object_finalizer_fn finalizer;
     void *finalizer_context;
+};
+
+/* Event objects provide manual-reset or auto-reset signal state. */
+struct pros_event_object {
+    struct pros_object object;
+    uint8_t manual_reset;
+    uint8_t signaled;
+    uint8_t reserved[6];
 };
 
 struct pros_handle_entry {
@@ -173,6 +182,14 @@ int object_set_finalizer(struct pros_object *object,
 int object_release(struct pros_object *object);
 int object_release_owner(struct pros_object *object);
 int object_revoke_all(struct pros_object *object);
+/* Event state primitives are nonblocking; scheduler wait queues are a later gate. */
+int object_event_init(struct pros_event_object *event, int manual_reset,
+                      int initially_signaled);
+int object_event_set(struct pros_event_object *event);
+int object_event_reset(struct pros_event_object *event);
+/* Returns 1 when acquired, 0 when unsignaled, and -1 for invalid/revoked. */
+int object_event_try_acquire(struct pros_event_object *event);
+int object_event_is_signaled(struct pros_event_object *event);
 
 void handle_table_init(struct pros_handle_table *table);
 uint64_t handle_alloc(struct pros_handle_table *table,
