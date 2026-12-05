@@ -45,7 +45,7 @@ int pros_linux_vfs_description_create(
     description = (struct pros_linux_vfs_description *)
         kmalloc(sizeof(*description));
     if (!description)
-        return PROS_VFS_ENOMEM;
+        return PROS_VFS_ENOSPC;
 
     for (uint64_t i = 0u; i < sizeof(*description); ++i)
         ((uint8_t *)description)[i] = 0u;
@@ -70,7 +70,7 @@ int pros_linux_vfs_description_retain_descriptor(
     struct pros_linux_vfs_description *description)
 {
     uint64_t irq;
-    int rc = PROS_VFS_ESTATE;
+    int rc = PROS_VFS_EIO;
     if (!description)
         return PROS_VFS_EINVAL;
     irq = pros_spin_lock_irqsave(&description->lock);
@@ -92,7 +92,7 @@ int pros_linux_vfs_description_operation_begin(
     struct pros_linux_vfs_description *description)
 {
     uint64_t irq;
-    int rc = PROS_VFS_ESTATE;
+    int rc = PROS_VFS_EIO;
     if (!description)
         return PROS_VFS_EINVAL;
     irq = pros_spin_lock_irqsave(&description->lock);
@@ -122,7 +122,7 @@ int pros_linux_vfs_description_operation_end(
     if (description->operation_pins == 0u ||
         description->state == PROS_LINUX_VFS_DESC_CLOSED) {
         pros_spin_unlock_irqrestore(&description->lock, irq);
-        return PROS_VFS_ESTATE;
+        return PROS_VFS_EIO;
     }
     /*
      * Drop the generic lifetime reference before publishing pin-count zero.
@@ -130,7 +130,7 @@ int pros_linux_vfs_description_operation_end(
      * owner reference, and race this delayed object_release().
      */
     rc = object_release(&description->object) == 0 ?
-         PROS_VFS_OK : PROS_VFS_ESTATE;
+         PROS_VFS_OK : PROS_VFS_EIO;
     if (rc == PROS_VFS_OK)
         --description->operation_pins;
     pros_spin_unlock_irqrestore(&description->lock, irq);
@@ -177,7 +177,7 @@ int pros_linux_vfs_description_read(
                                          bytes_read);
     if (pros_linux_vfs_description_operation_end(description) != PROS_VFS_OK &&
         rc == PROS_VFS_OK)
-        rc = PROS_VFS_ESTATE;
+        rc = PROS_VFS_EIO;
     return rc;
 }
 
@@ -195,7 +195,7 @@ int pros_linux_vfs_description_write(
                                           bytes_written);
     if (pros_linux_vfs_description_operation_end(description) != PROS_VFS_OK &&
         rc == PROS_VFS_OK)
-        rc = PROS_VFS_ESTATE;
+        rc = PROS_VFS_EIO;
     return rc;
 }
 
@@ -208,7 +208,7 @@ int pros_linux_vfs_description_seek(
     rc = vfs_file_seek(&description->file, position);
     if (pros_linux_vfs_description_operation_end(description) != PROS_VFS_OK &&
         rc == PROS_VFS_OK)
-        rc = PROS_VFS_ESTATE;
+        rc = PROS_VFS_EIO;
     return rc;
 }
 
@@ -225,11 +225,11 @@ int pros_linux_vfs_description_release_descriptor(
     if (description->state != PROS_LINUX_VFS_DESC_LIVE ||
         description->descriptor_refs == 0u) {
         pros_spin_unlock_irqrestore(&description->lock, irq);
-        return PROS_VFS_ESTATE;
+        return PROS_VFS_EIO;
     }
     if (description->descriptor_refs > 1u) {
         rc = object_release(&description->object) == 0 ?
-             PROS_VFS_OK : PROS_VFS_ESTATE;
+             PROS_VFS_OK : PROS_VFS_EIO;
         if (rc == PROS_VFS_OK)
             --description->descriptor_refs;
         pros_spin_unlock_irqrestore(&description->lock, irq);
@@ -266,18 +266,18 @@ int pros_linux_vfs_description_release_descriptor(
         description->descriptor_refs != 1u ||
         description->operation_pins != 0u) {
         pros_spin_unlock_irqrestore(&description->lock, irq);
-        return PROS_VFS_ESTATE;
+        return PROS_VFS_EIO;
     }
     description->state = PROS_LINUX_VFS_DESC_CLOSED;
     description->descriptor_refs = 0u;
     rc = object_release(&description->object) == 0 ?
-         PROS_VFS_OK : PROS_VFS_ESTATE;
+         PROS_VFS_OK : PROS_VFS_EIO;
     pros_spin_unlock_irqrestore(&description->lock, irq);
     if (rc != PROS_VFS_OK)
         return rc;
 
     return object_release_owner(&description->object) == 0 ?
-           PROS_VFS_OK : PROS_VFS_ESTATE;
+           PROS_VFS_OK : PROS_VFS_EIO;
 }
 
 /* Deterministic provider used only by the typed-description lifecycle test. */
