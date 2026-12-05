@@ -101,6 +101,8 @@ uint64_t pros_win_handle_duplicate(struct pros_win_handle_table *table,
                                    uint8_t inheritable);
 int pros_win_handle_close(struct pros_win_handle_table *table,
                           uint64_t handle);
+int pros_win_handle_table_can_close_all(
+    const struct pros_win_handle_table *table);
 int pros_win_handle_table_close_all(struct pros_win_handle_table *table);
 int pros_win_handle_table_inherit(struct pros_win_handle_table *source,
                                   struct pros_win_handle_table *target);
@@ -123,6 +125,8 @@ int32_t pros_linux_fd_dup2(struct pros_linux_fd_table *table, int32_t old_fd,
                            int32_t new_fd);
 int pros_linux_fd_close(struct pros_linux_fd_table *table, int32_t fd);
 int pros_linux_fd_close_on_exec(struct pros_linux_fd_table *table);
+int pros_linux_fd_table_can_close_all(
+    const struct pros_linux_fd_table *table);
 int pros_linux_fd_table_close_all(struct pros_linux_fd_table *table);
 int pros_linux_fd_table_inherit(struct pros_linux_fd_table *source,
                                 struct pros_linux_fd_table *target);
