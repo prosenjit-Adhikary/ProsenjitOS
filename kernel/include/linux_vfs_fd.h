@@ -51,6 +51,10 @@ int pros_linux_vfs_description_operation_end(
 int pros_linux_vfs_description_read(
     struct pros_linux_vfs_description *description,
     void *buffer, uint32_t length, uint32_t *bytes_read);
+int pros_linux_vfs_description_read_commit(
+    struct pros_linux_vfs_description *description,
+    void *buffer, uint32_t length, uint32_t *bytes_read,
+    pros_vfs_read_commit_fn commit, void *context);
 int pros_linux_vfs_description_write(
     struct pros_linux_vfs_description *description,
     const void *buffer, uint32_t length, uint32_t *bytes_written);
