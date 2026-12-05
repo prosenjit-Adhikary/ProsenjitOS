@@ -219,3 +219,16 @@ The allocator lock implementation protects the shared heap, PMM, and kernel-root
 - `kernel/thread.c` explicitly labels its stack-slot bitmap as a single-CPU allocator pending scheduler/run-queue locking. Slot reservation/release, stack registry traversal, and test counters are not protected by the new heap/PMM/paging locks.
 
 These paths are not advertised as SMP-safe by this change. They remain separate synchronization work before AP startup or concurrent process/address-space mutation is enabled. The current Phase 2 typed-description work may use the hardened heap for storage, but it must not infer that process address-space page tables or thread-stack registry state are thereby protected.
+
+
+## Callback-context groundwork implementation
+
+The process lifecycle now tracks nesting depth for its IRQ-excluded registry/teardown critical sections:
+
+- `process_irq_save()` increments the UP-only depth after disabling interrupts; `process_irq_restore()` decrements it before restoring the saved flags.
+- `process_vfs_callback_context_safe()` briefly preserves/disables/restores the caller's IF state and reports whether the process critical-section depth is zero.
+- `process_selftest()` verifies the helper rejects a nested process critical section and returns to safe after the matching restore.
+
+This helper does not itself enable interrupts, pin a process, run a callback, or make the process lifecycle SMP-safe. The future typed final-close path must still establish a process/table lifetime pin, check this guard, open a bounded interruptible callback window while no lifecycle critical section is held, restore the caller's IF state, and preserve the descriptor on provider-close failure.
+
+Validation on the exact head containing this groundwork: Security architecture checks PASS; warnings-as-errors build PASS; PMM host reservation test PASS; ISO QEMU boot-test PASS. Native BIOS QEMU was skipped by the changed-path policy for this process-only change. Physical hardware validation remains pending.
