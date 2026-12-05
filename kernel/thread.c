@@ -1391,6 +1391,18 @@ int thread_kernel_selftest(void) {
     termination_frame.user_rsp = 0x70000000u;
     termination_frame.rflags = 0x202u;
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+
+    /*
+     * A typed EVENT registration must fail closed in the IPC-only teardown
+     * path. In particular, the opaque owner pointer must never be cast to an
+     * IPC channel merely because it is non-NULL.
+     */
+    probe.wait_kind = PROS_THREAD_WAIT_EVENT;
+    probe.wait_channel = &probe;
+    if (thread_process_termination_preflight(termination_probe_process) == 0)
+        return -6;
+    probe.wait_kind = PROS_THREAD_WAIT_NONE;
+    probe.wait_channel = 0;
     if (thread_process_termination_preflight(termination_probe_process) != 0)
         return -6;
 
