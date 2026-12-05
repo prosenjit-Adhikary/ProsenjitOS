@@ -223,28 +223,25 @@ int pros_linux_vfs_description_seek(
     return rc;
 }
 
-int pros_linux_vfs_description_release_descriptor(
+int pros_linux_vfs_description_close_begin(
     struct pros_linux_vfs_description *description)
 {
     uint64_t irq;
-    uint64_t saved_flags;
-    int rc;
     if (!description)
         return PROS_VFS_EINVAL;
-
     irq = pros_spin_lock_irqsave(&description->lock);
     if (description->state != PROS_LINUX_VFS_DESC_LIVE ||
         description->descriptor_refs == 0u) {
         pros_spin_unlock_irqrestore(&description->lock, irq);
-        return PROS_VFS_EIO;
+        return PROS_VFS_EBUSY;
     }
     if (description->descriptor_refs > 1u) {
-        rc = object_release(&description->object) == 0 ?
-             PROS_VFS_OK : PROS_VFS_EIO;
+        int rc = object_release(&description->object) == 0 ?
+                 PROS_VFS_OK : PROS_VFS_EIO;
         if (rc == PROS_VFS_OK)
             --description->descriptor_refs;
         pros_spin_unlock_irqrestore(&description->lock, irq);
-        return rc;
+        return rc == PROS_VFS_OK ? PROS_LINUX_VFS_CLOSE_NONFINAL : rc;
     }
     if (description->operation_pins != 0u) {
         pros_spin_unlock_irqrestore(&description->lock, irq);
@@ -252,43 +249,79 @@ int pros_linux_vfs_description_release_descriptor(
     }
     description->state = PROS_LINUX_VFS_DESC_CLOSING;
     pros_spin_unlock_irqrestore(&description->lock, irq);
+    return PROS_LINUX_VFS_CLOSE_FINAL;
+}
 
-    rc = linux_vfs_callback_begin(&saved_flags);
-    if (rc != PROS_VFS_OK) {
-        irq = pros_spin_lock_irqsave(&description->lock);
-        if (description->state == PROS_LINUX_VFS_DESC_CLOSING)
-            description->state = PROS_LINUX_VFS_DESC_LIVE;
-        pros_spin_unlock_irqrestore(&description->lock, irq);
-        return rc;
-    }
-
-    rc = vfs_file_close(&description->file);
-    linux_vfs_callback_end(saved_flags);
-    if (rc != PROS_VFS_OK) {
-        irq = pros_spin_lock_irqsave(&description->lock);
-        if (description->state == PROS_LINUX_VFS_DESC_CLOSING)
-            description->state = PROS_LINUX_VFS_DESC_LIVE;
-        pros_spin_unlock_irqrestore(&description->lock, irq);
-        return rc;
-    }
-
+int pros_linux_vfs_description_close_finish(
+    struct pros_linux_vfs_description *description)
+{
+    uint64_t irq;
+    uint64_t saved_flags;
+    int rc;
+    if (!description)
+        return PROS_VFS_EINVAL;
     irq = pros_spin_lock_irqsave(&description->lock);
     if (description->state != PROS_LINUX_VFS_DESC_CLOSING ||
         description->descriptor_refs != 1u ||
         description->operation_pins != 0u) {
         pros_spin_unlock_irqrestore(&description->lock, irq);
-        return PROS_VFS_EIO;
+        return PROS_VFS_EBUSY;
     }
-    description->state = PROS_LINUX_VFS_DESC_CLOSED;
-    description->descriptor_refs = 0u;
+    pros_spin_unlock_irqrestore(&description->lock, irq);
+
+    rc = linux_vfs_callback_begin(&saved_flags);
+    if (rc == PROS_VFS_OK) {
+        rc = vfs_file_close(&description->file);
+        linux_vfs_callback_end(saved_flags);
+    }
+
+    irq = pros_spin_lock_irqsave(&description->lock);
+    if (description->state == PROS_LINUX_VFS_DESC_CLOSING)
+        description->state = rc == PROS_VFS_OK ?
+            PROS_LINUX_VFS_DESC_CLOSED : PROS_LINUX_VFS_DESC_LIVE;
+    else if (rc == PROS_VFS_OK)
+        rc = PROS_VFS_EIO;
+    pros_spin_unlock_irqrestore(&description->lock, irq);
+    return rc;
+}
+
+int pros_linux_vfs_description_close_commit(
+    struct pros_linux_vfs_description *description)
+{
+    uint64_t irq;
+    int rc;
+    if (!description)
+        return PROS_VFS_EINVAL;
+    irq = pros_spin_lock_irqsave(&description->lock);
+    if (description->state != PROS_LINUX_VFS_DESC_CLOSED ||
+        description->descriptor_refs != 1u ||
+        description->operation_pins != 0u) {
+        pros_spin_unlock_irqrestore(&description->lock, irq);
+        return PROS_VFS_EBUSY;
+    }
     rc = object_release(&description->object) == 0 ?
          PROS_VFS_OK : PROS_VFS_EIO;
+    if (rc == PROS_VFS_OK)
+        description->descriptor_refs = 0u;
     pros_spin_unlock_irqrestore(&description->lock, irq);
     if (rc != PROS_VFS_OK)
         return rc;
-
     return object_release_owner(&description->object) == 0 ?
            PROS_VFS_OK : PROS_VFS_EIO;
+}
+
+int pros_linux_vfs_description_release_descriptor(
+    struct pros_linux_vfs_description *description)
+{
+    int rc = pros_linux_vfs_description_close_begin(description);
+    if (rc == PROS_LINUX_VFS_CLOSE_NONFINAL)
+        return PROS_VFS_OK;
+    if (rc != PROS_LINUX_VFS_CLOSE_FINAL)
+        return rc;
+    rc = pros_linux_vfs_description_close_finish(description);
+    if (rc != PROS_VFS_OK)
+        return rc;
+    return pros_linux_vfs_description_close_commit(description);
 }
 
 /* Deterministic provider used only by the typed-description lifecycle test. */
