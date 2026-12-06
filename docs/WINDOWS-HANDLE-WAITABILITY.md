@@ -151,16 +151,17 @@ This document is not evidence that any of these runtime steps have shipped.
 
 The first scheduler hardening slice is now present on the PR branch:
 
-- `struct pros_thread` carries an explicit `wait_kind` beside the
-  opaque wait-channel pointer. The current values distinguish NONE, IPC, and
-  the reserved EVENT backend.
-- The existing `thread_block()` path tags registrations as IPC, preserving the
-  current IPC caller contract.
-- The post-USER-frame early-wake retry only dispatches an IPC registration
-  when its tag is IPC; an EVENT tag is never cast to an IPC channel.
-- Process termination preflight rejects a non-null owner with an unsupported
-  tag, a null owner with a non-NONE tag, and any IPC registration that does
-  not pass the existing exactly-one IPC waiter validation.
+- `struct pros_thread` carries an explicit `wait_kind`, opaque owner
+  context, and a typed wait-operations table. The current values distinguish
+  NONE, IPC, and the reserved EVENT backend.
+- The existing `thread_block()` path installs the IPC operations table for
+  validate/retry/cancel, preserving the current IPC caller contract.
+- Scheduler early-wake retry and invalid-frame cancellation dispatch through
+  the registered operations table only after verifying the exact IPC owner
+  table; an EVENT tag is never cast to an IPC channel.
+- Process termination preflight rejects owner/kind/operations mismatches and
+  invokes the IPC validator only for the exact registered IPC operations
+  table.
 - Termination and invalid-frame cleanup clear the tag together with the
   pointer. A regression check supplies an EVENT-tagged opaque owner and
   verifies that IPC teardown rejects it without dereferencing it as an IPC
@@ -177,10 +178,11 @@ The following scheduler and lifetime constraints were confirmed in the current
 runtime source. They are implementation blockers, not merely future SMP
 optimizations.
 
-- `thread_schedule_interrupt()` now checks the adjacent `wait_kind` and
-  retries only registrations tagged `PROS_THREAD_WAIT_IPC`. The EVENT tag is
-  reserved but has no scheduler backend yet. A generic retry hook must dispatch
-  to a real registration owner only after the fresh USER frame is published.
+- `thread_schedule_interrupt()` now dispatches retry through the
+  thread's typed wait-operations table only after the fresh USER frame is
+  published. The current table is the IPC backend and is checked by exact
+  identity; EVENT remains reserved and has no registered operations table or
+  scheduler backend yet.
 - `thread_process_termination_preflight()` now rejects mismatched
   wait-kind/pointer pairs and validates IPC registrations through
   `ipc_channel_waiter_valid()`. `thread_terminate_process()` performs the
