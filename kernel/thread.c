@@ -426,7 +426,8 @@ int thread_manager_selftest_reset(void) {
             it->waitable_object.refcount != 1u ||
             it->wait_registration_pins != 0u ||
             it->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
-            it->wait_pin_owner != 0)
+            it->wait_pin_owner != 0 ||
+            !pros_wait_registration_idle(&it->wait_registration))
             return -1;
         if (it->process &&
             (it->waitable_object.finalizer != thread_process_anchor_finalizer ||
@@ -563,6 +564,8 @@ static int thread_initialize(struct pros_thread *thread,
     thread->wait_registration_pins = 0u;
     thread->wait_pin_kind = PROS_THREAD_WAIT_NONE;
     thread->wait_pin_owner = 0;
+    if (pros_wait_registration_reset(&thread->wait_registration) != 0)
+        return -1;
     (void)pros_wait_completion_init(&thread->wait_completion, 1u);
     thread->blocked_syscall = 0;
     thread->context.r15 = 0;
@@ -935,6 +938,8 @@ int thread_reap_process(struct pros_process *process) {
             thread->wait_registration_pins != 0u ||
             thread->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
             thread->wait_pin_owner != 0 ||
+        !pros_wait_registration_idle(&thread->wait_registration) ||
+            !pros_wait_registration_idle(&thread->wait_registration) ||
             thread->waitable_object.type != PROS_OBJECT_THREAD ||
             thread->waitable_object.subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
             thread->waitable_object.reserved != 0u ||
@@ -1489,6 +1494,14 @@ static int thread_wait_registration_pin(struct pros_thread *thread,
         thread_irq_restore(flags);
         return -1;
     }
+    if (pros_wait_registration_begin(&thread->wait_registration, thread,
+                                     thread->wait_generation + 1u) != 0 ||
+        pros_wait_registration_attach(&thread->wait_registration, wait_kind,
+                                      owner) != 0) {
+        (void)pros_wait_registration_reset(&thread->wait_registration);
+        thread_irq_restore(flags);
+        return -1;
+    }
     thread->wait_registration_pins = 1u;
     thread->wait_pin_kind = wait_kind;
     thread->wait_pin_owner = owner;
@@ -1505,6 +1518,12 @@ int thread_wait_registration_unpin(struct pros_thread *thread,
     if (thread->wait_registration_pins != 1u ||
         thread->wait_pin_kind != wait_kind ||
         thread->wait_pin_owner != wait_owner) {
+        thread_irq_restore(flags);
+        return -1;
+    }
+    if (pros_wait_registration_detach(&thread->wait_registration,
+                                      wait_kind, wait_owner) != 0 ||
+        pros_wait_registration_retire(&thread->wait_registration) != 0) {
         thread_irq_restore(flags);
         return -1;
     }
