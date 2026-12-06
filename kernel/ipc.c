@@ -52,6 +52,16 @@ static int ipc_channel_valid(const struct pros_ipc_channel *channel) {
     return ipc_channel_state_valid(channel, 0);
 }
 
+static int ipc_waiter_tuple_valid(const struct pros_ipc_channel *channel,
+                                  const struct pros_thread *thread) {
+    return channel && thread && thread->state == PROS_THREAD_BLOCKED &&
+           thread->wait_kind == PROS_THREAD_WAIT_IPC &&
+           thread->wait_channel == channel &&
+           thread_ipc_wait_ops_match(thread) && thread->wait_ops &&
+           thread->wait_ops->validate && thread->wait_ops->retry &&
+           thread->wait_ops->cancel;
+}
+
 int ipc_channel_init(struct pros_ipc_channel *channel) {
     if (!channel) return PROSENJIT_IPC_EINVAL;
     object_init(&channel->object, PROS_OBJECT_IPC);
@@ -75,7 +85,8 @@ int ipc_channel_init(struct pros_ipc_channel *channel) {
 static int ipc_channel_drain_revoked_locked(struct pros_ipc_channel *channel) {
     while (channel->waiter_count != 0u) {
         struct pros_thread *thread = channel->waiters[0];
-        if (thread_wake_from_wait_owner(thread, PROS_THREAD_WAIT_IPC, channel) != 0)
+        if (!ipc_waiter_tuple_valid(channel, thread) ||
+            thread_wake_from_wait_owner(thread, PROS_THREAD_WAIT_IPC, channel) != 0)
             return PROSENJIT_IPC_EBUSY;
         for (uint32_t i = 1u; i < channel->waiter_count; ++i)
             channel->waiters[i - 1u] = channel->waiters[i];
@@ -195,7 +206,8 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
      */
     if (channel->waiter_count != 0) {
         struct pros_thread *thread = channel->waiters[0];
-        if (thread_wake_from_wait_owner(thread, PROS_THREAD_WAIT_IPC, channel) == 0) {
+        if (ipc_waiter_tuple_valid(channel, thread) &&
+            thread_wake_from_wait_owner(thread, PROS_THREAD_WAIT_IPC, channel) == 0) {
             for (uint32_t i = 1; i < channel->waiter_count; ++i)
                 channel->waiters[i - 1] = channel->waiters[i];
             --channel->waiter_count;
@@ -340,6 +352,10 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
     }
     for (uint32_t i = 0; i < channel->waiter_count; ++i) {
         if (channel->waiters[i] != thread) continue;
+        if (!ipc_waiter_tuple_valid(channel, thread)) {
+            ipc_unlock(channel, irq_flags);
+            return PROSENJIT_IPC_EINVAL;
+        }
         /*
          * Retire the typed owner while still holding the channel lock. If
          * this fails, leave queue membership untouched so teardown/wake can
@@ -378,6 +394,10 @@ int ipc_channel_wake_one(struct pros_ipc_channel *channel) {
         return PROSENJIT_IPC_EEMPTY;
     }
     struct pros_thread *thread = channel->waiters[0];
+    if (!ipc_waiter_tuple_valid(channel, thread)) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
     int rc = thread_wake_from_wait_owner(thread, PROS_THREAD_WAIT_IPC, channel);
     if (rc == 0) {
         for (uint32_t i = 1; i < channel->waiter_count; ++i)
