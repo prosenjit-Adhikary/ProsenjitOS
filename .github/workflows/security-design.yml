@@ -89,3 +89,11 @@ jobs:
           grep -Fqi -- "Malware containment tests" docs/ROADMAP.md
 
           echo "Security architecture contract validated."
+
+      - name: Stress exactly-once wait completion races
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n scripts/test_wait_completion_races.sh
+          bash scripts/test_wait_completion_races.sh
+
