@@ -247,3 +247,14 @@ The IPC waiter array has now been migrated from raw `struct pros_thread *` entri
 - Timeout/deadline links are not implemented. Timer IRQ still only advances ticks; no deferred timeout worker exists. CPL3 timer preemption remains disabled, and SMP/physical hardware gates remain separate.
 
 Next: replace the one-owner thread metadata and callback contract with registration-level winner arbitration and independent per-link detach, then add the deferred timeout worker and transactional wait-any/wait-all.
+
+
+### IPC link migration exact-code validation
+
+- Code commit: `524162c38d36c1fcd2c508d31529df1a63492cd8`.
+- Security Architecture run [47689685969](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47689685969): SUCCESS.
+- Build/Boot run [47689685921](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47689685921): SUCCESS, including warnings-as-errors kernel build, ProsenjitFS diagnostics, exFAT formatter, ISO QEMU, and Native BIOS QEMU.
+- The first IPC-link candidate exposed two stale synthetic assignments in `kernel/kernel.c`; the build correctly rejected the incompatible thread-pointer assignments. The fixture now stores and checks the exact registration-owned IPC link. No production validation was weakened.
+- The final tested code commit includes the IPC stale-generation self-test and the process-exit IPC fixture migration. The subsequent documentation-only update does not change kernel sources.
+- Hosted QEMU validation is not physical hardware validation. SMP remains unproven, and CPL3 timer preemption is still gated off.
+
