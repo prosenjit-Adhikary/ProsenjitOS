@@ -1675,8 +1675,8 @@ int thread_kernel_selftest(void) {
                              &thread_wait_selftest_ops) == 0 ||
         thread_register_wait(&probe, PROS_THREAD_WAIT_EVENT, &probe,
                              &thread_wait_selftest_ops) != 0 ||
-        !thread_wait_registration_valid(&probe) ||
-        thread_wake(&probe) != 0 ||
+        thread_wake_from_wait_owner(&probe, PROS_THREAD_WAIT_EVENT,
+                                    &probe) != 0 ||
         probe.state != PROS_THREAD_READY ||
         probe.wait_kind != PROS_THREAD_WAIT_NONE ||
         probe.wait_channel || probe.wait_ops ||
@@ -1708,7 +1708,8 @@ int thread_kernel_selftest(void) {
     wake_frame.user_ss = 0x23u;
     wake_frame.rax = 0xDEADBEEFu;
     probe.next = &probe; /* Force thread_enqueue() to reject this attempt. */
-    if (thread_wake(&probe) == 0 ||
+    if (thread_wake_from_wait_owner(&probe, PROS_THREAD_WAIT_EVENT,
+                                     &probe) == 0 ||
         probe.state != PROS_THREAD_BLOCKED ||
         probe.blocked_syscall != 0x55u ||
         wake_frame.rax != 0xDEADBEEFu ||
@@ -1718,7 +1719,8 @@ int thread_kernel_selftest(void) {
         probe.wait_ops != &thread_wait_selftest_ops)
         return -6;
     probe.next = 0;
-    if (thread_wake(&probe) != 0 ||
+    if (thread_wake_from_wait_owner(&probe, PROS_THREAD_WAIT_EVENT,
+                                    &probe) != 0 ||
         probe.state != PROS_THREAD_READY ||
         probe.blocked_syscall != 0 ||
         wake_frame.rax != 0x55u ||
@@ -1771,7 +1773,7 @@ int thread_kernel_selftest(void) {
     probe.wait_kind = PROS_THREAD_WAIT_EVENT;
     probe.wait_channel = &probe;
     probe.wait_ops = &thread_wait_selftest_ops;
-    if (thread_process_termination_preflight(termination_probe_process) != 0)
+    if (thread_process_termination_preflight(termination_probe_process) == 0)
         return -6;
     probe.wait_kind = PROS_THREAD_WAIT_NONE;
     probe.wait_channel = 0;
