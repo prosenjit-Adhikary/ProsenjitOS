@@ -1129,8 +1129,8 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         /*
          * Never IRET through a frame whose kind/selectors disagree. Returning
          * it unchanged would turn a failed validation into an unsafe resume.
-         * Detach the thread, cancel any IPC waiter, and park on the bootstrap
-         * privilege stack until another eligible thread can be scheduled.
+         * Detach the thread's typed wait owner when possible, then park on
+         * the bootstrap privilege stack until another eligible thread can be scheduled.
          */
         if (prev) {
             int wait_cleanup_ok = 1;
