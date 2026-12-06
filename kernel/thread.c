@@ -319,6 +319,16 @@ int thread_manager_selftest_reset(void) {
     uint64_t rsp;
     __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
     for (struct pros_thread *it = thread_registry; it; it = it->registry_next) {
+        if (it->waitable_object.type != PROS_OBJECT_THREAD ||
+            it->waitable_object.subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
+            it->waitable_object.reserved != 0u ||
+            it->waitable_object.flags != 0u ||
+            it->waitable_object.refcount != 1u)
+            return -1;
+        if (it->process &&
+            (it->waitable_object.finalizer != thread_process_anchor_finalizer ||
+             it->waitable_object.finalizer_context != &it->process->object))
+            return -1;
         if (it->kernel_stack_base) {
             uint64_t base = (uint64_t)(uintptr_t)it->kernel_stack_base;
             if (base > UINT64_MAX - it->kernel_stack_size ||
@@ -338,6 +348,8 @@ int thread_manager_selftest_reset(void) {
     while (it) {
         struct pros_thread *next = it->registry_next;
         if (it->kernel_stack_base && thread_kernel_stack_release(it) != 0)
+            return -1;
+        if (object_release_owner(&it->waitable_object) != 0)
             return -1;
         it->next = 0;
         it->prev = 0;
@@ -359,6 +371,14 @@ int thread_manager_selftest_reset(void) {
     for (uint32_t i = 0; i < (PROS_THREAD_STACK_SLOT_COUNT + 63u) / 64u; ++i)
         thread_stack_slots[i] = 0u;
     return 0;
+}
+
+static void thread_process_anchor_finalizer(struct pros_object *object,
+                                             void *context)
+{
+    (void)object;
+    if (context)
+        (void)object_release((struct pros_object *)context);
 }
 
 static int thread_initialize(struct pros_thread *thread,
@@ -387,6 +407,18 @@ static int thread_initialize(struct pros_thread *thread,
     if (thread_kernel_stack_allocate(thread) != 0) return -1;
     uint64_t stack_top = (uint64_t)(uintptr_t)thread->kernel_stack_base +
                          thread->kernel_stack_size;
+
+    object_init(&thread->waitable_object, PROS_OBJECT_THREAD);
+    if (process &&
+        (object_retain(&process->object) != 0 ||
+         object_set_finalizer(&thread->waitable_object,
+                              thread_process_anchor_finalizer,
+                              &process->object) != 0)) {
+        if (thread->waitable_object.refcount != 0u)
+            (void)object_release_owner(&thread->waitable_object);
+        (void)thread_kernel_stack_release(thread);
+        return -1;
+    }
 
     thread->tid = tid;
     thread->process = process;
@@ -701,7 +733,14 @@ int thread_reap_process(struct pros_process *process) {
         uint64_t stack_base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
         if (thread->state != PROS_THREAD_DEAD ||
             thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_channel ||
-            thread_is_queued(thread)) {
+            thread_is_queued(thread) ||
+            thread->waitable_object.type != PROS_OBJECT_THREAD ||
+            thread->waitable_object.subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
+            thread->waitable_object.reserved != 0u ||
+            (thread->waitable_object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
+            thread->waitable_object.refcount == 0u ||
+            thread->waitable_object.finalizer != thread_process_anchor_finalizer ||
+            thread->waitable_object.finalizer_context != &process->object) {
             thread_irq_restore(irq_flags);
             return -1;
         }
@@ -750,6 +789,15 @@ int thread_reap_process(struct pros_process *process) {
             link = &thread->registry_next;
             continue;
         }
+        /*
+         * Drop scheduler ownership only after the full reap preflight. A
+         * retained thread HANDLE keeps this descriptor alive, and its final
+         * release drops the process-object anchor that pins the pool slot.
+         */
+        if (object_release(&thread->waitable_object) != 0) {
+            thread_irq_restore(irq_flags);
+            return -1;
+        }
         *link = thread->registry_next;
         thread->registry_next = 0;
         thread->process = 0;
@@ -782,8 +830,16 @@ int thread_reap_kernel(struct pros_thread *thread) {
 
     struct pros_thread **link = &thread_registry;
     while (*link && *link != thread) link = &(*link)->registry_next;
-    if (!*link) return -1;
+    if (!*link || thread->waitable_object.type != PROS_OBJECT_THREAD ||
+        thread->waitable_object.subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
+        thread->waitable_object.reserved != 0u ||
+        thread->waitable_object.flags != 0u ||
+        thread->waitable_object.refcount != 1u ||
+        thread->waitable_object.finalizer != 0 ||
+        thread->waitable_object.finalizer_context != 0)
+        return -1;
     if (thread_kernel_stack_release(thread) != 0) return -1;
+    if (object_release_owner(&thread->waitable_object) != 0) return -1;
     *link = thread->registry_next;
     thread->registry_next = 0;
     thread->interrupt_frame = 0;
@@ -808,6 +864,29 @@ int thread_set_state(struct pros_thread *thread, uint32_t state) {
 
 uint32_t thread_state(const struct pros_thread *thread) {
     return thread ? thread->state : PROS_THREAD_DEAD;
+}
+
+/*
+ * A retained thread HANDLE remains backed by its descriptor after scheduler
+ * unlink. The process-object anchor in the thread finalizer pins owned pool
+ * storage until the last thread HANDLE closes.
+ */
+int thread_object_is_signaled(const struct pros_thread *thread)
+{
+    uint64_t irq_flags = thread_irq_save();
+    int result = -1;
+
+    if (thread && thread->waitable_object.type == PROS_OBJECT_THREAD &&
+        thread->waitable_object.subtype == PROS_OBJECT_SUBTYPE_GENERIC &&
+        thread->waitable_object.reserved == 0u &&
+        thread->waitable_object.refcount != 0u &&
+        (thread->waitable_object.flags & ~PROS_OBJECT_FLAGS_ALL) == 0u &&
+        (thread->waitable_object.flags & PROS_OBJECT_FLAG_REVOKED) == 0u &&
+        thread->state <= PROS_THREAD_DEAD)
+        result = thread->state == PROS_THREAD_DEAD ? 1 : 0;
+
+    thread_irq_restore(irq_flags);
+    return result;
 }
 
 int thread_enqueue(struct pros_thread *thread) {
