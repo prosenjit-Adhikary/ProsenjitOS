@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include "process.h"
 
+struct pros_ipc_channel;
+
 enum pros_thread_owner_kind {
     PROS_THREAD_OWNER_PROCESS = 0,
     PROS_THREAD_OWNER_KERNEL = 1,
