@@ -1367,7 +1367,8 @@ int process_owned_spawn_lifecycle_selftest(
     struct pros_process *child = process_lookup(pid);
     struct pros_thread *owned_thread = process_owned_thread_lookup(pid);
     if (!child || child->parent != parent ||
-        child->state != PROS_PROCESS_READY || !owned_thread ||
+        child->state != PROS_PROCESS_READY ||
+        process_object_is_signaled(child) != 0 || !owned_thread ||
         owned_thread->process != child ||
         owned_thread->owner_kind != PROS_THREAD_OWNER_PROCESS ||
         owned_thread->state != PROS_THREAD_READY ||
@@ -1432,7 +1433,8 @@ int process_owned_spawn_lifecycle_selftest(
     owned_thread->user_interrupt_frame_storage.rflags = 0x202u;
     owned_thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
     if (process_exit(child, 73) != 0 ||
-        process_state(child) != PROS_PROCESS_ZOMBIE)
+        process_state(child) != PROS_PROCESS_ZOMBIE ||
+        process_object_is_signaled(child) != 1)
         return -3;
 
     int32_t exit_code = 0;
@@ -1443,6 +1445,7 @@ int process_owned_spawn_lifecycle_selftest(
         thread_test_stack_slots_in_use() != thread_slots_before ||
         child->object.type != PROS_OBJECT_PROCESS ||
         child->object.refcount != 1u ||
+        process_object_is_signaled(child) != 1 ||
         handle_check(&parent->handles, retained_process_handle,
                      PROSENJIT_CAP_READ, PROS_OBJECT_PROCESS) != 0)
         return -4;
@@ -1634,6 +1637,32 @@ int process_set_state(struct pros_process *process, uint32_t state) {
 
 uint32_t process_state(const struct pros_process *process) {
     return process_is_live(process) ? process->state : PROS_PROCESS_DEAD;
+}
+
+/*
+ * Nonblocking process-object wait state. Callers must already hold a retained
+ * object reference; registry membership is deliberately not required because
+ * a process HANDLE remains valid after process_wait() unlinks the descriptor.
+ * Returns 1 for committed exit, 0 while active, and -1 for invalid/revoked.
+ */
+int process_object_is_signaled(const struct pros_process *process)
+{
+    uint64_t irq_flags = process_irq_save();
+    int result = -1;
+
+    if (process && process->object.type == PROS_OBJECT_PROCESS &&
+        process->object.subtype == PROS_OBJECT_SUBTYPE_GENERIC &&
+        process->object.reserved == 0u &&
+        process->object.refcount != 0u &&
+        (process->object.flags & ~PROS_OBJECT_FLAGS_ALL) == 0u &&
+        (process->object.flags & PROS_OBJECT_FLAG_REVOKED) == 0u &&
+        process->state <= PROS_PROCESS_DEAD) {
+        result = (process->state == PROS_PROCESS_ZOMBIE ||
+                  process->state == PROS_PROCESS_DEAD) ? 1 : 0;
+    }
+
+    process_irq_restore(irq_flags);
+    return result;
 }
 
 uint64_t process_allowed_capabilities(const struct pros_process *process) {
