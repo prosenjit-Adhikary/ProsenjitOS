@@ -1308,6 +1308,19 @@ int thread_block(void *wait_channel) {
     return 0;
 }
 
+int thread_register_ipc_wait(struct pros_thread *thread,
+                             struct pros_ipc_channel *channel)
+{
+    if (!thread || !channel || thread->state != PROS_THREAD_BLOCKED ||
+        thread->wait_kind != PROS_THREAD_WAIT_NONE ||
+        thread->wait_channel || thread->wait_ops)
+        return -1;
+    thread->wait_kind = PROS_THREAD_WAIT_IPC;
+    thread->wait_channel = channel;
+    thread->wait_ops = &thread_ipc_wait_ops;
+    return 0;
+}
+
 int thread_wake(struct pros_thread *thread) {
     if (!thread || thread->state != PROS_THREAD_BLOCKED ||
         !thread_process_runnable(thread) ||
