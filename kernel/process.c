@@ -1382,8 +1382,13 @@ int process_owned_spawn_lifecycle_selftest(
      */
     uint64_t retained_process_handle =
         handle_alloc(&parent->handles, &child->object, PROSENJIT_CAP_READ);
+    uint64_t retained_thread_handle =
+        handle_alloc(&parent->handles, &owned_thread->waitable_object,
+                     PROSENJIT_CAP_READ);
     if (retained_process_handle == PROSENJIT_HANDLE_INVALID ||
-        child->object.refcount != 2u)
+        retained_thread_handle == PROSENJIT_HANDLE_INVALID ||
+        child->object.refcount != 3u ||
+        owned_thread->waitable_object.refcount != 2u)
         return -5;
 
     /*
@@ -1444,17 +1449,30 @@ int process_owned_spawn_lifecycle_selftest(
         process_owned_slots_in_use() != process_slots_before + 1u ||
         thread_test_stack_slots_in_use() != thread_slots_before ||
         child->object.type != PROS_OBJECT_PROCESS ||
-        child->object.refcount != 1u ||
+        child->object.refcount != 2u ||
         process_object_is_signaled(child) != 1 ||
+        owned_thread->waitable_object.type != PROS_OBJECT_THREAD ||
+        owned_thread->waitable_object.refcount != 1u ||
+        thread_object_is_signaled(owned_thread) != 1 ||
         handle_check(&parent->handles, retained_process_handle,
-                     PROSENJIT_CAP_READ, PROS_OBJECT_PROCESS) != 0)
+                     PROSENJIT_CAP_READ, PROS_OBJECT_PROCESS) != 0 ||
+        handle_check(&parent->handles, retained_thread_handle,
+                     PROSENJIT_CAP_READ, PROS_OBJECT_THREAD) != 0)
         return -4;
 
+    /* Process HANDLE close alone cannot free storage pinned by a thread HANDLE. */
     if (handle_close(&parent->handles, retained_process_handle) != 0 ||
+        child->object.type != PROS_OBJECT_PROCESS ||
+        child->object.refcount != 1u ||
+        process_owned_slots_in_use() != process_slots_before + 1u)
+        return -6;
+
+    if (handle_close(&parent->handles, retained_thread_handle) != 0 ||
+        owned_thread->waitable_object.type != PROS_OBJECT_NONE ||
         child->object.type != PROS_OBJECT_NONE ||
         child->object.refcount != 0u ||
         process_owned_slots_in_use() != process_slots_before)
-        return -6;
+        return -7;
     return 0;
 }
 
