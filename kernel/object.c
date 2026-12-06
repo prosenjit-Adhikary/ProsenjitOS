@@ -331,7 +331,16 @@ static int event_waiter_cancel(struct pros_thread *thread, void *owner) {
         object_irq_restore(irq_flags);
         return -1;
     }
+    int pending_auto = !event->manual_reset &&
+                       event->wake_pending[index] != 0u &&
+                       (event->object.flags & PROS_OBJECT_FLAG_REVOKED) == 0u;
     int rc = event_waiter_detach_locked(event, index, &finalize);
+    if (rc == 0 && pending_auto) {
+        if (event->waiter_count != 0u)
+            event->wake_pending[0] = 1u;
+        else
+            event->signaled = 1u;
+    }
     object_irq_restore(irq_flags);
     object_finalize_dispatch(&finalize);
     return rc;
