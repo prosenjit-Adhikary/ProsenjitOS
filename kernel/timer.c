@@ -110,7 +110,17 @@ int timer_selftest(void) {
         converted == 0u ||
         timer_ms_to_ticks_ceil(1000u, &converted) != 0 ||
         converted != timer_hz ||
-        timer_ms_to_ticks_ceil(UINT64_MAX, &converted) == 0 ||
+        /*
+         * UINT64_MAX milliseconds fit at <=1000 Hz (exactly UINT64_MAX
+         * ticks at 1000 Hz); above 1000 Hz the result must overflow.
+         */
+        (timer_hz > 1000u
+             ? timer_ms_to_ticks_ceil(UINT64_MAX, &converted) == 0
+             : (timer_ms_to_ticks_ceil(UINT64_MAX, &converted) != 0 ||
+                converted !=
+                    (UINT64_MAX / 1000ULL) * (uint64_t)timer_hz +
+                    (((UINT64_MAX % 1000ULL) * (uint64_t)timer_hz +
+                      999ULL) / 1000ULL))) ||
         timer_ms_to_ticks_ceil(1u, 0) == 0 ||
         timer_uptime_ms() < timer_ticks_to_ms(first, timer_hz))
         return -1;
