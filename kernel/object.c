@@ -2762,6 +2762,22 @@ int object_selftest(void)
             return -53;
         }
         cancel_guard_waiter.wait_ops = saved_ops;
+
+        /* A non-NULL but incomplete operations table must also fail closed. */
+        struct pros_thread_wait_ops malformed_ops = *saved_ops;
+        malformed_ops.retry = 0;
+        cancel_guard_waiter.wait_ops = &malformed_ops;
+        if (object_event_set(&cancel_guard_event) == 0 ||
+            event_waiter_cancel(&cancel_guard_waiter,
+                                &cancel_guard_event) == 0 ||
+            cancel_guard_event.waiter_count != 1u ||
+            cancel_guard_event.waiters[0] != &cancel_guard_waiter ||
+            cancel_guard_event.object.refcount != 2u) {
+            cancel_guard_waiter.wait_ops = saved_ops;
+            return -53;
+        }
+        cancel_guard_waiter.wait_ops = saved_ops;
+
         if (event_waiter_cancel(&cancel_guard_waiter,
                                 &cancel_guard_event) != 0 ||
             cancel_guard_event.waiter_count != 0u ||
