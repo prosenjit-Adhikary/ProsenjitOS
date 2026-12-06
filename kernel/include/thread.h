@@ -144,6 +144,9 @@ int thread_block(void *wait_channel);
 int thread_register_ipc_wait(struct pros_thread *thread,
                              struct pros_ipc_channel *channel);
 int thread_wake(struct pros_thread *thread);
+/* Trusted wait backend only: caller holds owner lock and proved queue membership. */
+int thread_wake_from_wait_owner(struct pros_thread *thread,
+                                uint32_t wait_kind, void *owner);
 int thread_has_runnable(void);
 
 /* Read-only scheduler population counters for observability. */
