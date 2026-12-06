@@ -326,6 +326,30 @@ static int event_waiter_retry(struct pros_thread *thread, void *owner) {
     return rc;
 }
 
+/*
+ * Process teardown must not cancel an auto-reset waiter after its signal has
+ * been assigned but before the wake has been published. Cancellation would
+ * hand that signal to the next waiter, which may belong to the same process
+ * being torn down and would invalidate the all-thread preflight. Let the
+ * normal owner retry publish/detach this waiter first.
+ */
+static int event_waiter_preflight_cancel(struct pros_thread *thread,
+                                         void *owner) {
+    struct pros_event_object *event = (struct pros_event_object *)owner;
+    uint64_t irq_flags = object_irq_save();
+    uint32_t index = 0u;
+    if (!object_event_valid_locked(event) || !thread ||
+        event_waiter_find_locked(event, thread, &index) != 0) {
+        object_irq_restore(irq_flags);
+        return -1;
+    }
+    int assigned_auto_signal = !event->manual_reset &&
+        event->wake_pending[index] != 0u &&
+        (event->object.flags & PROS_OBJECT_FLAG_REVOKED) == 0u;
+    object_irq_restore(irq_flags);
+    return assigned_auto_signal ? -1 : 0;
+}
+
 static int event_waiter_cancel(struct pros_thread *thread, void *owner) {
     struct pros_event_object *event = (struct pros_event_object *)owner;
     struct object_finalize_event finalize = {0, 0, 0};
@@ -366,6 +390,7 @@ static int event_waiter_cancel(struct pros_thread *thread, void *owner) {
 
 static const struct pros_thread_wait_ops event_waiter_ops = {
     .validate = event_waiter_validate,
+    .preflight_cancel = event_waiter_preflight_cancel,
     .retry = event_waiter_retry,
     .cancel = event_waiter_cancel,
 };
