@@ -1992,8 +1992,12 @@ int thread_kernel_selftest(void) {
                              &thread_wait_selftest_ops) == 0 ||
         thread_register_wait(&probe, PROS_THREAD_WAIT_EVENT, &probe,
                              &thread_wait_selftest_ops) != 0 ||
+        probe.wait_registration_pins != 1u ||
         thread_wake_from_wait_owner(&probe, PROS_THREAD_WAIT_EVENT,
                                     &probe) != 0 ||
+        thread_wait_registration_unpin(&probe, PROS_THREAD_WAIT_EVENT,
+                                       &probe) != 0 ||
+        probe.wait_registration_pins != 0u ||
         probe.state != PROS_THREAD_READY ||
         probe.wait_kind != PROS_THREAD_WAIT_NONE ||
         probe.wait_channel || probe.wait_ops ||
@@ -2012,6 +2016,9 @@ int thread_kernel_selftest(void) {
         probe.wait_generation <= prior_wait_generation ||
         thread_retire_wait_from_owner(&probe, PROS_THREAD_WAIT_EVENT,
                                       &probe) != 0 ||
+        thread_wait_registration_unpin(&probe, PROS_THREAD_WAIT_EVENT,
+                                       &probe) != 0 ||
+        probe.wait_registration_pins != 0u ||
         probe.state != PROS_THREAD_BLOCKED ||
         probe.wait_kind != PROS_THREAD_WAIT_NONE ||
         probe.wait_channel || probe.wait_ops ||
@@ -2076,6 +2083,9 @@ int thread_kernel_selftest(void) {
         probe.wait_channel != 0 ||
         probe.wait_kind != PROS_THREAD_WAIT_NONE ||
         probe.wait_ops != 0 ||
+        thread_wait_registration_unpin(&probe, PROS_THREAD_WAIT_EVENT,
+                                       &probe) != 0 ||
+        probe.wait_registration_pins != 0u ||
         !thread_is_queued(&probe) ||
         thread_remove_queued(&probe) != 0)
         return -6;
