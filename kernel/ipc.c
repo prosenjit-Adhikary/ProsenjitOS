@@ -44,7 +44,13 @@ static int ipc_channel_state_valid(const struct pros_ipc_channel *channel,
                 (link && link->registration) ? link->registration->thread : 0;
             if (!thread ||
                 !pros_wait_registration_link_valid(link, thread,
-                    thread->wait_generation, PROS_THREAD_WAIT_IPC, channel))
+                    thread->wait_generation, PROS_THREAD_WAIT_IPC, channel) ||
+                thread->state != PROS_THREAD_BLOCKED ||
+                thread->wait_kind != PROS_THREAD_WAIT_IPC ||
+                thread->wait_channel != channel ||
+                !thread_ipc_wait_ops_match(thread) || !thread->wait_ops ||
+                !thread->wait_ops->validate || !thread->wait_ops->retry ||
+                !thread->wait_ops->cancel)
                 return 0;
         } else if (channel->waiters[i]) {
             return 0;
@@ -87,7 +93,7 @@ int ipc_channel_init(struct pros_ipc_channel *channel) {
 /*
  * Caller holds the channel lock and has already validated the channel.
  * Waking a waiter resumes it with a revoked channel; the caller must quiesce
- * those raw-pointer users before reclaiming the channel storage.
+ * those registration-link users before reclaiming the channel storage.
  */
 static int ipc_channel_drain_revoked_locked(struct pros_ipc_channel *channel) {
     while (channel->waiter_count != 0u) {
@@ -544,7 +550,7 @@ int ipc_channel_selftest(void) {
     channel.waiters[0] = 0;
     channel.waiter_count = 1u;
     channel.waiters[0] = &invalid_waiter_link;
-    if (ipc_channel_destroy(&channel) != PROSENJIT_IPC_EBUSY ||
+    if (ipc_channel_destroy(&channel) != PROSENJIT_IPC_EINVAL ||
         channel.object.refcount != 1u)
         return -8;
     channel.waiter_count = 0u;
@@ -600,7 +606,8 @@ int ipc_channel_selftest(void) {
         ipc_selftest_waiter_link(&fake_waiter, &channel);
     channel.waiter_count = 1u;
 
-    if (ipc_channel_revoke(&channel) != PROSENJIT_IPC_OK ||
+    if (ipc_channel_destroy(&channel) != PROSENJIT_IPC_EBUSY ||
+        ipc_channel_revoke(&channel) != PROSENJIT_IPC_OK ||
         ipc_channel_send(&channel, message, sizeof(message)) !=
             PROSENJIT_IPC_EINVAL ||
         channel.count != 0u || channel.head != channel.tail ||
