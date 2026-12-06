@@ -209,17 +209,20 @@ optimizations.
   scheduler threads, or provide a guest syscall.
 - `struct pros_thread` now embeds a refcounted THREAD object at the end
   of the structure, preserving the assembly-sensitive context offsets.
-  Process-owned thread initialization retains its parent process object and
-  installs a one-shot thread-object finalizer that releases that anchor.
+  Process-owned thread initialization retains its parent process object,
+  increments an explicit per-process anchor count, and installs a one-shot
+  thread-object finalizer that decrements the count and releases that anchor.
   During process reap, scheduler ownership of each thread object is dropped
   only after the complete reap preflight. A retained thread HANDLE therefore
   keeps the thread descriptor alive, and its parent-object anchor keeps the
   owned process slot alive even after both scheduler and process registries
-  unlink. The lifecycle regression retains both process and thread handles,
-  verifies both remain signaled after reap, closes the process handle first,
-  and proves the thread handle alone still pins the slot until its final close.
-  Kernel-owned threads are required to have no external refs at kernel reap.
-  This establishes retained storage for process-owned thread descriptors;
+  unlink. Non-pool process records and kernel-owned threads fail closed if
+  external thread-object refs would outlive their caller-owned storage.
+  The lifecycle regression retains both process and thread handles, verifies
+  active-unsignaled and exit-signaled transitions, closes the process handle
+  first, and proves the thread handle alone still pins the slot until its final
+  close. Kernel-owned threads are required to have no external refs at kernel
+  reap. This establishes retained storage for process-owned thread descriptors;
   generic wait registration, Win32 namespace installation, and syscall
   exposure are still absent.
 - The current syscall ABI has no wait syscall number, no guest
