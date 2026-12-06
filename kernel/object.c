@@ -233,18 +233,21 @@ static int object_event_valid_locked(const struct pros_event_object *event) {
             return 0;
     }
     for (uint32_t i = 0u; i < event->waiter_count; ++i) {
-        struct pros_thread *waiter = event->waiters[i];
-        if (!waiter || waiter->state != PROS_THREAD_BLOCKED ||
+        struct pros_wait_registration_link *link = event->waiters[i];
+        struct pros_thread *waiter =
+            (link && link->registration) ? link->registration->thread : 0;
+        if (!link || !waiter ||
+            !pros_wait_registration_link_valid(link, waiter,
+                waiter->wait_generation, PROS_THREAD_WAIT_EVENT, event) ||
+            waiter->state != PROS_THREAD_BLOCKED ||
             waiter->wait_kind != PROS_THREAD_WAIT_EVENT ||
             waiter->wait_channel != event ||
-            !pros_wait_registration_has_link(&waiter->wait_registration,
-                waiter, waiter->wait_generation, PROS_THREAD_WAIT_EVENT, event) ||
             waiter->wait_ops != &event_waiter_ops ||
             !waiter->wait_ops->validate || !waiter->wait_ops->retry ||
             !waiter->wait_ops->cancel || event->wake_pending[i] > 1u)
             return 0;
         for (uint32_t j = i + 1u; j < event->waiter_count; ++j) {
-            if (event->waiters[j] == waiter)
+            if (event->waiters[j] == link)
                 return 0;
         }
     }
@@ -262,7 +265,9 @@ static int event_waiter_find_locked(const struct pros_event_object *event,
     uint32_t matches = 0u;
     uint32_t found = 0u;
     for (uint32_t i = 0u; i < event->waiter_count; ++i) {
-        if (event->waiters[i] == thread) {
+        struct pros_wait_registration_link *link = event->waiters[i];
+        if (link && link->registration &&
+            link->registration->thread == thread) {
             ++matches;
             found = i;
         }
@@ -279,8 +284,12 @@ static int event_waiter_detach_locked(struct pros_event_object *event,
                                       struct object_finalize_event *finalize) {
     if (!event || index >= event->waiter_count || !finalize)
         return -1;
-    struct pros_thread *thread = event->waiters[index];
-    if (!thread)
+    struct pros_wait_registration_link *link = event->waiters[index];
+    struct pros_thread *thread =
+        (link && link->registration) ? link->registration->thread : 0;
+    if (!thread ||
+        !pros_wait_registration_link_valid(link, thread,
+            thread->wait_generation, PROS_THREAD_WAIT_EVENT, event))
         return -1;
     for (uint32_t i = index + 1u; i < event->waiter_count; ++i) {
         event->waiters[i - 1u] = event->waiters[i];
@@ -420,7 +429,13 @@ static int event_wake_waiters_locked(struct pros_event_object *event,
     int revoked = (event->object.flags & PROS_OBJECT_FLAG_REVOKED) != 0u;
     uint32_t i = 0u;
     while (i < event->waiter_count) {
-        struct pros_thread *thread = event->waiters[i];
+        struct pros_wait_registration_link *link = event->waiters[i];
+        struct pros_thread *thread =
+            (link && link->registration) ? link->registration->thread : 0;
+        if (!thread ||
+            !pros_wait_registration_link_valid(link, thread,
+                thread->wait_generation, PROS_THREAD_WAIT_EVENT, event))
+            return -1;
         if (!force_wake && !revoked && !event->wake_pending[i]) {
             ++i;
             continue;
@@ -496,7 +511,18 @@ int object_event_wait_block(struct pros_event_object *event) {
         object_irq_restore(irq_flags);
         return -1;
     }
-    event->waiters[event->waiter_count] = thread;
+    event->waiters[event->waiter_count] =
+        pros_wait_registration_find_link(&thread->wait_registration,
+                                         PROS_THREAD_WAIT_EVENT, event);
+    if (!event->waiters[event->waiter_count]) {
+        /*
+         * thread_block_with_ops() publishes the primary link before BLOCKED.
+         * A missing link here indicates internal registration corruption;
+         * do not publish an untracked waiter into the object queue.
+         */
+        object_irq_restore(irq_flags);
+        return -1;
+    }
     event->wake_pending[event->waiter_count] = 0u;
     ++event->waiter_count;
     object_irq_restore(irq_flags);
@@ -2001,7 +2027,18 @@ static int object_event_selftest_register_waiter(
         object_irq_restore(irq_flags);
         return -1;
     }
-    event->waiters[event->waiter_count] = thread;
+    event->waiters[event->waiter_count] =
+        pros_wait_registration_find_link(&thread->wait_registration,
+                                         PROS_THREAD_WAIT_EVENT, event);
+    if (!event->waiters[event->waiter_count]) {
+        /*
+         * thread_block_with_ops() publishes the primary link before BLOCKED.
+         * A missing link here indicates internal registration corruption;
+         * do not publish an untracked waiter into the object queue.
+         */
+        object_irq_restore(irq_flags);
+        return -1;
+    }
     event->wake_pending[event->waiter_count] = 0u;
     ++event->waiter_count;
     object_irq_restore(irq_flags);
