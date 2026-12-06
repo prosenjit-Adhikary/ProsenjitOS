@@ -678,6 +678,9 @@ static uint32_t guest_access_native_requirements(uint32_t access) {
     if (access & PROS_WIN_ACCESS_EXECUTE) rights |= PROSENJIT_CAP_EXECUTE;
     if (access & PROS_WIN_ACCESS_ADMIN) rights |= PROSENJIT_CAP_ADMIN;
     if (access & PROS_WIN_ACCESS_DUP_HANDLE) rights |= PROSENJIT_CAP_TRANSFER;
+    /* Wait-state inspection is read-only; event mutation is write authority. */
+    if (access & PROS_WIN_ACCESS_SYNCHRONIZE) rights |= PROSENJIT_CAP_READ;
+    if (access & PROS_WIN_ACCESS_EVENT_MODIFY_STATE) rights |= PROSENJIT_CAP_WRITE;
     return rights;
 }
 
@@ -692,6 +695,14 @@ static int guest_access_object_valid(const struct pros_object *object,
     /* PROCESS_DUP_HANDLE is not a generic file/device/socket permission. */
     if ((access & PROS_WIN_ACCESS_DUP_HANDLE) != 0u &&
         object->type != PROS_OBJECT_PROCESS)
+        return 0;
+    if ((access & PROS_WIN_ACCESS_SYNCHRONIZE) != 0u &&
+        object->type != PROS_OBJECT_PROCESS &&
+        object->type != PROS_OBJECT_THREAD &&
+        object->type != PROS_OBJECT_EVENT)
+        return 0;
+    if ((access & PROS_WIN_ACCESS_EVENT_MODIFY_STATE) != 0u &&
+        object->type != PROS_OBJECT_EVENT)
         return 0;
     return 1;
 }
