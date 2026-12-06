@@ -165,8 +165,12 @@ static inline int pros_wait_set_signal(struct pros_wait_set *set,
         (set->mode != PROS_WAIT_SET_ANY && set->mode != PROS_WAIT_SET_ALL) ||
         object_index >= set->object_count || set->reserved != 0u)
         return -1;
-    if (pros_wait_completion_read(&set->completion, 0, 0) != 0)
+    int completion_state =
+        pros_wait_completion_read(&set->completion, 0, 0);
+    if (completion_state == 1)
         return 0;
+    if (completion_state != 0)
+        return -1;
 
     bit = 1u << object_index;
     mask = set->object_count == 32u ? UINT32_MAX :
