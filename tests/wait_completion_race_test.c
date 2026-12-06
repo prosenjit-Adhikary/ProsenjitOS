@@ -131,7 +131,7 @@ failed:
     fputs("wait-set race: aggregation invariant failed\\n", stderr);
 cleanup:
     /* A partial thread-creation failure cannot safely release barrier waiters. */
-    if (created == CONTENDERS) {
+    if (created == WAIT_SET_ACTORS) {
         for (uint32_t i = 0; i < created; ++i)
             pthread_join(threads[i], 0);
     }
