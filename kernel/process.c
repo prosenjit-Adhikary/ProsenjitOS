@@ -313,6 +313,9 @@ int process_unregister(struct pros_process *process) {
         process->object.reserved != 0u ||
         (process->object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
         process->object.refcount == 0u ||
+        process->owned_storage > 1u ||
+        (owned_slot < 0 && process->owned_storage != 0u) ||
+        (owned_slot >= 0 && process->owned_storage != 1u) ||
         (owned_slot < 0 &&
          (process->thread_object_anchors == UINT32_MAX ||
           process->object.refcount !=
