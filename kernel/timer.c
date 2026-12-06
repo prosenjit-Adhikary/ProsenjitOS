@@ -149,7 +149,7 @@ int timer_selftest(void) {
         timer_deadline_from_ticks(UINT64_MAX, 1u, &converted) == 0 ||
         timer_deadline_from_ticks(0u, 1u, 0) == 0 ||
         timer_deadline_after_ms(0u, &converted) != 0 ||
-        converted < timer_ticks() ||
+        converted > timer_ticks() ||
         timer_uptime_ms() < timer_ticks_to_ms(first, timer_hz))
         return -1;
     return 0;
