@@ -102,6 +102,34 @@ static void process_owned_slot_release(const struct pros_process *process)
 }
 
 /*
+ * Owned process storage outlives registry/reap while external HANDLE refs
+ * remain. The last object reference, not process_unregister(), releases the
+ * bounded slot. The callback runs outside object_handle_lock and is UP-only.
+ */
+static void process_owned_process_finalizer(struct pros_object *object,
+                                            void *context)
+{
+    uintptr_t encoded = (uintptr_t)context;
+    uint64_t irq_flags;
+    uint32_t index;
+    struct pros_process *process;
+
+    if (!object || encoded == 0u ||
+        encoded > PROS_PROCESS_OWNED_SLOT_COUNT)
+        return;
+    index = (uint32_t)encoded - 1u;
+    process = &process_owned_slots[index];
+    if (&process->object != object)
+        return;
+
+    irq_flags = process_irq_save();
+    if (process_owned_slot_used[index] &&
+        process->state == PROS_PROCESS_DEAD)
+        process_owned_slot_release(process);
+    process_irq_restore(irq_flags);
+}
+
+/*
  * Called only after the file has been closed. On mount-release failure the
  * slot retains its mount pointer/token so the caller can retry cleanup.
  */
@@ -280,7 +308,8 @@ int process_unregister(struct pros_process *process) {
     if (!*link || process->teardown_busy ||
         process->state != PROS_PROCESS_DEAD ||
         process->object.type != PROS_OBJECT_PROCESS ||
-        (process->object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u || process->object.refcount != 1u ||
+        (process->object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
+        process->object.refcount == 0u ||
         process->address_space.root != 0 ||
         process->address_space.owned_pages != 0 ||
         !process_handle_table_empty(process) ||
@@ -332,10 +361,12 @@ int process_unregister(struct pros_process *process) {
         process->linux_fds = 0;
     }
 
-    /* Owner release refuses to invalidate process storage with live handles. */
-    int rc = object_release_owner(&process->object);
-    if (rc == 0)
-        process_owned_slot_release(process);
+    /*
+     * Drop the registry/owner reference after unlink. A retained process
+     * HANDLE keeps an owned pool descriptor alive; its final close invokes
+     * process_owned_process_finalizer() and only then recycles the slot.
+     */
+    int rc = object_release(&process->object);
     process_irq_restore(irq_flags);
     return rc == 0 ? 0 : -1;
 }
@@ -418,6 +449,19 @@ int process_init(struct pros_process *process,
     if (address_space_create(&process->address_space) != 0) return -1;
 
     object_init(&process->object, PROS_OBJECT_PROCESS);
+    /*
+     * Only fixed-pool process descriptors need deferred storage reclamation.
+     * Stack/externally-owned process records retain their existing owner rule.
+     */
+    int owned_index = process_owned_slot_index(process);
+    if (owned_index >= 0 &&
+        object_set_finalizer(&process->object,
+                             process_owned_process_finalizer,
+                             (void *)(uintptr_t)((uint32_t)owned_index + 1u)) != 0) {
+        (void)address_space_destroy(&process->address_space);
+        (void)object_release_owner(&process->object);
+        return -1;
+    }
     process->pid = pid;
     process->parent_pid = 0;
     process->security_level = security_level;
@@ -865,7 +909,7 @@ int process_spawn_abort(struct pros_process *child,
     child->user_stack_top = 0u;
     child->state = PROS_PROCESS_DEAD;
     if (object_release_owner(&child->object) != 0) {
-        /* Keep the descriptor quarantined if the final reference cannot drop. */
+        /* Rollback is unpublished; any unexpected extra ref fails closed. */
         child->quarantined = 1u;
         child->quarantine_previous_state =
             (uint8_t)(child->state + 1u);
@@ -873,7 +917,7 @@ int process_spawn_abort(struct pros_process *child,
         process_irq_restore(irq_flags);
         return -5;
     }
-    process_owned_slot_release(child);
+    /* The owned-process finalizer releases the slot after its final ref. */
     process_irq_restore(irq_flags);
     return 0;
 }
