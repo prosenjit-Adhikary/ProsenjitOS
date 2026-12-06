@@ -67,6 +67,7 @@ _Static_assert(sizeof(struct pros_interrupt_frame) == 160,
 struct pros_thread;
 struct pros_thread_wait_ops {
     int (*validate)(struct pros_thread *thread, void *owner);
+    int (*preflight_cancel)(struct pros_thread *thread, void *owner);
     int (*retry)(struct pros_thread *thread, void *owner);
     int (*cancel)(struct pros_thread *thread, void *owner);
 };
