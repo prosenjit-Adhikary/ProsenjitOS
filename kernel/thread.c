@@ -1876,8 +1876,16 @@ int thread_kernel_selftest(void) {
                                           &registration_owner_tokens[i]) != 0)
             return -1;
     }
+    struct pros_wait_registration_link *registration_link =
+        pros_wait_registration_find_link(&registration_probe, 1u,
+                                         &registration_owner_tokens[0]);
     if (registration_probe.link_count != PROS_WAIT_REGISTRATION_MAX_LINKS ||
         registration_probe.references != PROS_WAIT_REGISTRATION_MAX_LINKS + 1u ||
+        !registration_link ||
+        !pros_wait_registration_link_valid(registration_link, &probe, 201u,
+            1u, &registration_owner_tokens[0]) ||
+        pros_wait_registration_link_valid(registration_link, &probe, 202u,
+            1u, &registration_owner_tokens[0]) ||
         pros_wait_registration_attach(&registration_probe, 1u,
             &registration_owner_tokens[PROS_WAIT_REGISTRATION_MAX_LINKS]) == 0 ||
         pros_wait_registration_detach(&registration_probe, 2u,
