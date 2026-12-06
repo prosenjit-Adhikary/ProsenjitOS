@@ -2755,6 +2755,8 @@ int object_selftest(void)
             auto_wait_event.waiter_count != 2u ||
             auto_wait_event.wake_pending[0] != 1u ||
             auto_wait_event.signaled != 0u ||
+            event_waiter_preflight_cancel(&auto_waiter_a,
+                                          &auto_wait_event) == 0 ||
             event_waiter_cancel(&auto_waiter_a, &auto_wait_event) == 0 ||
             auto_wait_event.waiter_count != 2u ||
             auto_wait_event.waiters[0] != &auto_waiter_a ||
@@ -2769,6 +2771,8 @@ int object_selftest(void)
             auto_wait_event.signaled != 0u ||
             !thread_is_queued(&auto_waiter_a) ||
             thread_remove_queued(&auto_waiter_a) != 0 ||
+            event_waiter_preflight_cancel(&auto_waiter_b,
+                                          &auto_wait_event) != 0 ||
             event_waiter_cancel(&auto_waiter_b, &auto_wait_event) != 0 ||
             auto_wait_event.waiter_count != 0u ||
             object_release_owner(&auto_wait_event.object) != 0)
