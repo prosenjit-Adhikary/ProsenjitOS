@@ -87,6 +87,12 @@ Any failure before publication must leave no externally visible child and no run
 
 Do not call final process unregister while the address-space root exists, a thread is live/current, or object references remain. Do not publish a PID/exit result before the corresponding lifecycle transition succeeds. A rollback error must be surfaced and diagnosed; it must not be hidden by returning generic success.
 
+## Current VFS executable-open primitive
+
+The VFS now defines `PROS_VFS_O_EXEC` for ordinary process-context opens. It is valid only with read access and cannot be combined with write, create, or append. The VFS checks both READ and EXECUTE against the same retained vnode at open time, and revalidates both permissions before every non-empty read. Path traversal already requires EXECUTE/search permission on each directory. This closes the gap where a file could be read as an executable without checking its execute bit.
+
+This primitive is not yet a complete path-based process launcher. The production launcher must call it using the requesting process identity, derive admission evidence only from trusted kernel/filesystem sources, retain the open file until bounded reading and admission finish, and pass the exact bytes plus digest-bound admission record into the existing transactional `process_spawn()`. The boot-only `vfs_kernel_file_open()` remains privileged and must not be used as a substitute for user/process executable permission checks.
+
 ## Required lifecycle semantics
 
 - Parent exit policy must be explicit: reject exit while live children exist, or implement reparenting before permitting exit. Do not leave dangling parent pointers.

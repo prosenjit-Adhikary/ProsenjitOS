@@ -30,6 +30,8 @@
 #define PROS_VFS_O_DIRECTORY (1u << 2)
 #define PROS_VFS_O_CREATE    (1u << 3)
 #define PROS_VFS_O_APPEND    (1u << 4)
+/* Require both read and execute permission on an executable file handle. */
+#define PROS_VFS_O_EXEC      (1u << 5)
 
 enum pros_filesystem_type {
     PROS_FS_UNKNOWN = 0,
@@ -153,6 +155,8 @@ struct pros_vfs_file {
     uint64_t position;
     uint32_t flags;
     uint8_t open;
+    /* Revalidate execute permission on every non-empty read when O_EXEC. */
+    uint8_t execute_required;
     /* Non-blocking serialization for operations sharing this open handle. */
     uint8_t operation_busy;
     /* Trusted open-time identity. Operations also require the same current actor. */
