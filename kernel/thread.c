@@ -423,7 +423,10 @@ int thread_manager_selftest_reset(void) {
             it->waitable_object.subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
             it->waitable_object.reserved != 0u ||
             it->waitable_object.flags != 0u ||
-            it->waitable_object.refcount != 1u)
+            it->waitable_object.refcount != 1u ||
+            it->wait_registration_pins != 0u ||
+            it->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
+            it->wait_pin_owner != 0)
             return -1;
         if (it->process &&
             (it->waitable_object.finalizer != thread_process_anchor_finalizer ||
@@ -557,6 +560,9 @@ static int thread_initialize(struct pros_thread *thread,
     thread->wait_channel = 0;
     thread->wait_ops = 0;
     thread->wait_generation = 0u;
+    thread->wait_registration_pins = 0u;
+    thread->wait_pin_kind = PROS_THREAD_WAIT_NONE;
+    thread->wait_pin_owner = 0;
     (void)pros_wait_completion_init(&thread->wait_completion, 1u);
     thread->blocked_syscall = 0;
     thread->context.r15 = 0;
@@ -858,6 +864,12 @@ int thread_terminate_process(struct pros_process *process) {
             thread_irq_restore(irq_flags);
             return -1;
         }
+        if (thread->wait_registration_pins != 0u ||
+            thread->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
+            thread->wait_pin_owner != 0) {
+            thread_irq_restore(irq_flags);
+            return -1;
+        }
     }
 
     /* All owner registrations are detached; commit scheduler removal now. */
@@ -920,6 +932,9 @@ int thread_reap_process(struct pros_process *process) {
         if (thread->state != PROS_THREAD_DEAD ||
             thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_channel ||
             thread->wait_ops || thread_is_queued(thread) ||
+            thread->wait_registration_pins != 0u ||
+            thread->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
+            thread->wait_pin_owner != 0 ||
             thread->waitable_object.type != PROS_OBJECT_THREAD ||
             thread->waitable_object.subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
             thread->waitable_object.reserved != 0u ||
@@ -1005,6 +1020,9 @@ int thread_reap_kernel(struct pros_thread *thread) {
         thread->state != PROS_THREAD_DEAD ||
         thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_channel ||
         thread->wait_ops || thread_is_queued(thread) ||
+        thread->wait_registration_pins != 0u ||
+        thread->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
+        thread->wait_pin_owner != 0 ||
         !thread_kernel_stack_valid(thread))
         return -1;
 
@@ -1454,6 +1472,50 @@ static int thread_wait_completion_begin(struct pros_thread *thread)
 }
 
 /*
+ * A queue link stores a raw thread pointer. Pin its descriptor until the
+ * owner backend has removed that link. The UP IRQ-exclusion contract keeps
+ * this small ownership tuple stable; it is not an SMP locking primitive.
+ */
+static int thread_wait_registration_pin(struct pros_thread *thread,
+                                         uint32_t wait_kind, void *owner)
+{
+    if (!thread || !owner || wait_kind == PROS_THREAD_WAIT_NONE)
+        return -1;
+    uint64_t flags = thread_irq_save();
+    if (thread->state == PROS_THREAD_DEAD ||
+        thread->wait_registration_pins != 0u ||
+        thread->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
+        thread->wait_pin_owner != 0) {
+        thread_irq_restore(flags);
+        return -1;
+    }
+    thread->wait_registration_pins = 1u;
+    thread->wait_pin_kind = wait_kind;
+    thread->wait_pin_owner = owner;
+    thread_irq_restore(flags);
+    return 0;
+}
+
+int thread_wait_registration_unpin(struct pros_thread *thread,
+                                   uint32_t wait_kind, void *wait_owner)
+{
+    if (!thread || !wait_owner || wait_kind == PROS_THREAD_WAIT_NONE)
+        return -1;
+    uint64_t flags = thread_irq_save();
+    if (thread->wait_registration_pins != 1u ||
+        thread->wait_pin_kind != wait_kind ||
+        thread->wait_pin_owner != wait_owner) {
+        thread_irq_restore(flags);
+        return -1;
+    }
+    thread->wait_registration_pins = 0u;
+    thread->wait_pin_kind = PROS_THREAD_WAIT_NONE;
+    thread->wait_pin_owner = 0;
+    thread_irq_restore(flags);
+    return 0;
+}
+
+/*
  * The caller must hold the wait owner's condition/queue lock across the
  * condition check, this registration, and publication in its waiter queue.
  * Do not call validate here: owner callbacks may acquire that same lock.
@@ -1467,9 +1529,17 @@ int thread_block_with_ops(uint32_t wait_kind, void *wait_owner,
         !thread_wait_ops_complete(wait_ops) ||
         current_thread->state != PROS_THREAD_RUNNING ||
         current_thread->wait_kind != PROS_THREAD_WAIT_NONE ||
-        current_thread->wait_channel || current_thread->wait_ops ||
-        thread_wait_completion_begin(current_thread) != 0)
+        current_thread->wait_channel || current_thread->wait_ops)
         return -1;
+
+    if (thread_wait_registration_pin(current_thread, wait_kind,
+                                     wait_owner) != 0)
+        return -1;
+    if (thread_wait_completion_begin(current_thread) != 0) {
+        (void)thread_wait_registration_unpin(current_thread, wait_kind,
+                                             wait_owner);
+        return -1;
+    }
 
     current_thread->wait_kind = wait_kind;
     current_thread->wait_channel = wait_owner;
@@ -1494,9 +1564,15 @@ int thread_register_wait(struct pros_thread *thread, uint32_t wait_kind,
         !thread_wait_ops_complete(wait_ops) ||
         thread->state != PROS_THREAD_BLOCKED ||
         thread->wait_kind != PROS_THREAD_WAIT_NONE ||
-        thread->wait_channel || thread->wait_ops ||
-        thread_wait_completion_begin(thread) != 0)
+        thread->wait_channel || thread->wait_ops)
         return -1;
+
+    if (thread_wait_registration_pin(thread, wait_kind, wait_owner) != 0)
+        return -1;
+    if (thread_wait_completion_begin(thread) != 0) {
+        (void)thread_wait_registration_unpin(thread, wait_kind, wait_owner);
+        return -1;
+    }
 
     thread->wait_kind = wait_kind;
     thread->wait_channel = wait_owner;
