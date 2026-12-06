@@ -131,6 +131,38 @@ static void process_owned_process_finalizer(struct pros_object *object,
 }
 
 /*
+ * Validate the owner reference plus the per-thread parent-object anchors.
+ * Only fixed-pool process storage may carry additional external HANDLE refs
+ * across registry unlink; caller-owned records require exactly owner+anchors.
+ */
+static int process_object_reap_refs_valid(const struct pros_process *process)
+{
+    int owned_slot;
+    if (!process || process->object.type != PROS_OBJECT_PROCESS ||
+        process->object.subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
+        process->object.reserved != 0u ||
+        (process->object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
+        process->object.refcount == 0u ||
+        process->owned_storage > 1u)
+        return 0;
+
+    owned_slot = process_owned_slot_index(process);
+    if (owned_slot < 0)
+        return process->owned_storage == 0u &&
+               process->thread_object_anchors != UINT32_MAX &&
+               process->object.refcount ==
+                   1u + process->thread_object_anchors &&
+               process->object.finalizer == 0 &&
+               process->object.finalizer_context == 0;
+
+    return process->owned_storage == 1u &&
+           process->thread_object_anchors < process->object.refcount &&
+           process->object.finalizer == process_owned_process_finalizer &&
+           process->object.finalizer_context ==
+               (void *)(uintptr_t)((uint32_t)owned_slot + 1u);
+}
+
+/*
  * Called only after the file has been closed. On mount-release failure the
  * slot retains its mount pointer/token so the caller can retry cleanup.
  */
@@ -309,6 +341,7 @@ int process_unregister(struct pros_process *process) {
     while (*link && *link != process) link = &(*link)->next;
     if (!*link || process->teardown_busy ||
         process->state != PROS_PROCESS_DEAD ||
+        !process_object_reap_refs_valid(process) ||
         process->object.type != PROS_OBJECT_PROCESS ||
         process->object.subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
         process->object.reserved != 0u ||
@@ -1644,8 +1677,7 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
         rc = -1;
         goto out;
     }
-    if (child->object.type != PROS_OBJECT_PROCESS ||
-        (child->object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u || child->object.refcount != 1u ||
+    if (!process_object_reap_refs_valid(child) ||
         process_has_children(child) ||
         !thread_process_reapable(child) ||
         !address_space_can_destroy(&child->address_space) ||
