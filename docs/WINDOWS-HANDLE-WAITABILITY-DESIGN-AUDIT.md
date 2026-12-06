@@ -111,3 +111,16 @@ No timeout queue, shared terminal-state API, deferred worker, wait-any/all, or g
 - Build and boot-test run [47666423298](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47666423298): SUCCESS. Warnings-as-errors kernel build, timer IRQ assembly invariants, exFAT formatter, and ISO QEMU boot-test passed.
 - Security Architecture run [47666423189](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47666423189): SUCCESS.
 - Native BIOS QEMU step: SKIPPED by changed-path policy, not passed. SMP and physical hardware validation remain outstanding.
+
+
+## Shared single-winner completion primitive (2026-12-06)
+
+Added `kernel/include/wait_completion.h` and integrated deterministic self-tests into `thread_kernel_selftest()`.
+
+- The record separates arbitration state from terminal outcome and winning wait index.
+- State publication is `PENDING -> CLAIMING -> DONE`. A compare/exchange reserves exactly one winner; the winner writes outcome/index and release-publishes DONE. Readers acquire-load DONE before consuming the immutable result.
+- Signal, timeout, cancellation, termination, and revocation are represented as distinct terminal outcomes. A later contender cannot overwrite the first result.
+- Invalid generation and invalid terminal outcomes fail closed. A fresh generation may only be initialized after the previous registration is unreachable and all its links/references have been retired.
+- The self-test verifies pending visibility, invalid outcome rejection, a signal winner with index 3, losing timeout/cancellation contenders, immutable result readback, and rejection of generation zero.
+
+**Important boundary:** this is only the shared arbitration primitive. It does not yet allocate/own a registration per blocked thread, retain thread/object references, attach EVENT/IPC queue links, detach timeout links, or retry scheduler enqueue. The existing EVENT and IPC paths still use their current backend-local waiter metadata. No timeout or wait-any/all behavior is claimed. The initial kernel remains UP-only; the atomic primitive alone does not make scheduler/object queues SMP-safe.
