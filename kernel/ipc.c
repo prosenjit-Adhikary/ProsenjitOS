@@ -463,9 +463,13 @@ int ipc_channel_selftest(void) {
     fake_waiter.blocked_syscall = 0u;
     fake_waiter.interrupt_frame = 0;
     fake_waiter.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
-    fake_waiter.wait_channel = &channel;
+    fake_waiter.wait_channel = 0;
+    fake_waiter.wait_kind = PROS_THREAD_WAIT_NONE;
+    fake_waiter.wait_ops = 0;
     fake_waiter.next = 0;
     fake_waiter.prev = 0;
+    if (thread_register_ipc_wait(&fake_waiter, &channel) != 0)
+        return -11;
     channel.waiters[0] = &fake_waiter;
     channel.waiter_count = 1u;
 
@@ -476,6 +480,8 @@ int ipc_channel_selftest(void) {
         channel.waiter_count != 0u || channel.waiters[0] != 0 ||
         fake_waiter.state != PROS_THREAD_READY ||
         fake_waiter.wait_channel != 0 ||
+        fake_waiter.wait_kind != PROS_THREAD_WAIT_NONE ||
+        fake_waiter.wait_ops != 0 ||
         !thread_is_queued(&fake_waiter) ||
         thread_remove_queued(&fake_waiter) != 0 ||
         ipc_channel_destroy(&channel) != PROSENJIT_IPC_EBUSY ||
