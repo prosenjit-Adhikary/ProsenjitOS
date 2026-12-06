@@ -615,6 +615,22 @@ int ipc_channel_selftest(void) {
     }
     fake_waiter.wait_ops = saved_wait_ops;
 
+    /* A complete but foreign backend must not wake or retire this IPC wait. */
+    struct pros_thread_wait_ops foreign_ops = *saved_wait_ops;
+    fake_waiter.wait_ops = &foreign_ops;
+    if (ipc_channel_waiter_valid(&channel, &fake_waiter) ||
+        ipc_channel_cancel_waiter(&channel, &fake_waiter) !=
+            PROSENJIT_IPC_EINVAL ||
+        fake_waiter.state != PROS_THREAD_BLOCKED ||
+        fake_waiter.wait_kind != PROS_THREAD_WAIT_IPC ||
+        fake_waiter.wait_channel != &channel ||
+        channel.waiter_count != 1u ||
+        channel.waiters[0] != &fake_waiter) {
+        fake_waiter.wait_ops = saved_wait_ops;
+        return -15;
+    }
+    fake_waiter.wait_ops = saved_wait_ops;
+
     if (ipc_channel_cancel_waiter(&channel, &fake_waiter) !=
             PROSENJIT_IPC_OK ||
         fake_waiter.state != PROS_THREAD_BLOCKED ||
