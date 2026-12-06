@@ -1614,6 +1614,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR IPC waiter cancellation registration regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    /*
+     * ipc_channel_cancel_waiter() detaches only the channel queue entry.
+     * The scheduler still owns the blocked-thread transition, so retire the
+     * typed wait-owner metadata before using the generic wake path.
+     */
+    init_thread.wait_kind = PROS_THREAD_WAIT_NONE;
+    init_thread.wait_channel = 0;
+    init_thread.wait_ops = 0;
     if (thread_wake(&init_thread) != 0 ||
         thread_state(&init_thread) != PROS_THREAD_READY ||
         init_thread.wait_channel != 0 ||
