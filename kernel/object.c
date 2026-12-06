@@ -316,8 +316,9 @@ static int event_waiter_retry(struct pros_thread *thread, void *owner) {
         object_irq_restore(irq_flags);
         return 0;
     }
-    int rc = thread_wake_from_wait_owner(thread, PROS_THREAD_WAIT_EVENT,
-                                         event);
+    int rc = thread_wake_from_wait_owner_outcome(
+        thread, PROS_THREAD_WAIT_EVENT, event,
+        revoked ? PROS_WAIT_OUTCOME_REVOKED : PROS_WAIT_OUTCOME_SIGNALED);
     if (rc == 0)
         (void)event_waiter_detach_locked(event, index, &finalize);
     object_irq_restore(irq_flags);
@@ -388,8 +389,10 @@ static int event_wake_waiters_locked(struct pros_event_object *event,
             ++i;
             continue;
         }
-        int rc = thread_wake_from_wait_owner(thread,
-                                              PROS_THREAD_WAIT_EVENT, event);
+        int rc = thread_wake_from_wait_owner_outcome(
+            thread, PROS_THREAD_WAIT_EVENT, event,
+            revoked ? PROS_WAIT_OUTCOME_REVOKED :
+                      PROS_WAIT_OUTCOME_SIGNALED);
         if (rc != 0) {
             ++i;
             if (!event->manual_reset)
