@@ -180,6 +180,11 @@ int thread_wake_from_wait_owner(struct pros_thread *thread,
 int thread_wake_from_wait_owner_outcome(struct pros_thread *thread,
                                         uint32_t wait_kind, void *owner,
                                         uint32_t outcome);
+/* Multi-object wait backend: publish the winning wait-any object index. */
+int thread_wake_from_wait_owner_result(struct pros_thread *thread,
+                                       uint32_t wait_kind, void *owner,
+                                       uint32_t outcome,
+                                       uint32_t winner_index);
 int thread_has_runnable(void);
 
 /* Read-only scheduler population counters for observability. */
