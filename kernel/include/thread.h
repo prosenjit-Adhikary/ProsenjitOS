@@ -84,6 +84,8 @@ struct pros_thread {
     uint64_t kernel_stack_size;
     uint64_t kernel_stack_pages[4];
     uint32_t kernel_stack_slot;
+    /* Refcounted waitable identity; appended to preserve assembly offsets. */
+    struct pros_object waitable_object;
 };
 
 _Static_assert(__builtin_offsetof(struct pros_thread, context) +
@@ -119,6 +121,8 @@ int thread_terminate_process(struct pros_process *process);
 int thread_reap_process(struct pros_process *process);
 int thread_reap_kernel(struct pros_thread *thread);
 uint32_t thread_state(const struct pros_thread *thread);
+/* Caller must hold a retained thread-object reference; 1 dead, 0 active, -1 invalid/revoked. */
+int thread_object_is_signaled(const struct pros_thread *thread);
 int thread_is_queued(const struct pros_thread *thread);
 int thread_remove_queued(struct pros_thread *thread);
 int thread_enqueue(struct pros_thread *thread);
