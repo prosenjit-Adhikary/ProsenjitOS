@@ -23,6 +23,7 @@
 
 struct pros_object;
 struct pros_thread;
+struct pros_wait_registration_link;
 typedef void (*pros_object_finalizer_fn)(struct pros_object *object,
                                          void *context);
 
@@ -48,7 +49,7 @@ struct pros_event_object {
     uint8_t signaled;
     uint8_t reserved[2];
     uint32_t waiter_count;
-    struct pros_thread *waiters[PROS_EVENT_WAITERS_MAX];
+    struct pros_wait_registration_link *waiters[PROS_EVENT_WAITERS_MAX];
     uint8_t wake_pending[PROS_EVENT_WAITERS_MAX];
 };
 
