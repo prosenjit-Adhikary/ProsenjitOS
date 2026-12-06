@@ -141,8 +141,8 @@ int timer_selftest(void) {
     converted = 0xA55AA55AA55AA55AULL;
     if (timer_win32_timeout_deadline(UINT32_MAX, &converted) != 1 ||
         converted != 0xA55AA55AA55AA55AULL ||
-        timer_win32_timeout_deadline(UINT32_MAX, 0) == 0 ||
-        timer_win32_timeout_deadline(0u, 0) == 0)
+        timer_win32_timeout_deadline(UINT32_MAX, 0) != -1 ||
+        timer_win32_timeout_deadline(0u, 0) != -1)
         return -1;
 
     /*
