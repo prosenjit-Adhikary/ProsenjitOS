@@ -217,3 +217,18 @@ The per-thread single-owner pin is now backed by a common registration record in
 - PR #767 remains Draft/Open/Unmerged. No physical hardware or SMP validation is claimed.
 
 Remaining: migrate EVENT and IPC queue entries to registration-owned link nodes for genuine multi-object waits; make detach independently callable for each of multiple links; add object reference operations to each link record or backend contract; deferred timeout worker/deadline queue; atomic WaitAny/WaitAll consumption; guest wait syscall/usercopy; Win32 result/LastError mapping; CPL3 and SMP validation.
+
+
+## EVENT queue migration to registration-owned link nodes (2026-12-07)
+
+A first production queue migration slice now changes the EVENT waiter array from raw `struct pros_thread *` entries to pointers to the corresponding `struct pros_wait_registration_link` embedded in that thread's registration record.
+
+- Each link now records its owning registration pointer and generation in addition to owner/kind/linked state. Attach initializes this identity; detach clears it.
+- Added exact link lookup and validation helpers. Validation checks the active registration, thread identity, generation, kind, owner, reference/link accounting, and that the node is physically one of the registration's bounded link slots.
+- EVENT queue validation, lookup, wake, detach, initialization, and the synthetic registration fixture now use registration-owned link nodes and derive the thread through the registration record.
+- The registration self-test now checks valid link identity and rejects a stale generation.
+- This is an incremental migration only: EVENT still supports one active owner per thread because scheduler metadata and completion callbacks are still single-owner. IPC still stores raw thread pointers. No multi-object wait, independent multi-link detach, timeout queue, or WaitAny/WaitAll behavior is enabled by this change.
+- Exact-head CI is running; no pass is claimed until both workflows complete on the final commit.
+- The current scheduler remains UP-oriented. CPL3 timer preemption is still gated off, so this queue migration does not establish finite-timeout behavior for CPL3 callers.
+
+Next gate: migrate IPC queue entries to the same registration-owned nodes, then replace the one-owner scheduler tuple with a registration-level completion/detach contract before enabling multi-object waits.
