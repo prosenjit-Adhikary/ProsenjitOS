@@ -735,14 +735,24 @@ int ipc_channel_selftest(void) {
         completion_outcome != PROS_WAIT_OUTCOME_SIGNALED)
         return -23;
     if (ipc_channel_cancel_waiter(&channel, &fake_waiter) !=
-            PROSENJIT_IPC_OK ||
+            PROSENJIT_IPC_EINVAL ||
         fake_waiter.state != PROS_THREAD_BLOCKED ||
+        fake_waiter.wait_kind != PROS_THREAD_WAIT_IPC ||
+        fake_waiter.wait_channel != &channel || !fake_waiter.wait_ops ||
+        channel.waiter_count != 1u || channel.waiters[0] != &fake_waiter ||
+        pros_wait_completion_read(&fake_waiter.wait_completion,
+                                  &completion_outcome, 0) != 1 ||
+        completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+        ipc_channel_wake_one(&channel) != PROSENJIT_IPC_OK ||
+        fake_waiter.state != PROS_THREAD_READY ||
         fake_waiter.wait_kind != PROS_THREAD_WAIT_NONE ||
         fake_waiter.wait_channel != 0 || fake_waiter.wait_ops != 0 ||
         channel.waiter_count != 0u || channel.waiters[0] != 0 ||
         pros_wait_completion_read(&fake_waiter.wait_completion,
                                   &completion_outcome, 0) != 1 ||
         completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+        !thread_is_queued(&fake_waiter) ||
+        thread_remove_queued(&fake_waiter) != 0 ||
         ipc_channel_receive(&channel, received, sizeof(received),
                             &received_length) != PROSENJIT_IPC_OK ||
         received_length != sizeof(message) ||
