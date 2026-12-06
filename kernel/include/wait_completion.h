@@ -236,6 +236,24 @@ struct pros_wait_registration {
     struct pros_wait_registration_link links[PROS_WAIT_REGISTRATION_MAX_LINKS];
 };
 
+static inline void pros_wait_registration_init_empty(
+    struct pros_wait_registration *registration)
+{
+    if (!registration)
+        return;
+    registration->thread = 0;
+    registration->generation = 0u;
+    registration->references = 0u;
+    registration->state = PROS_WAIT_REGISTRATION_EMPTY;
+    registration->link_count = 0u;
+    registration->reserved = 0u;
+    for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
+        registration->links[i].owner = 0;
+        registration->links[i].kind = 0u;
+        registration->links[i].linked = 0u;
+    }
+}
+
 static inline int pros_wait_registration_reset(
     struct pros_wait_registration *registration)
 {
@@ -320,6 +338,19 @@ static inline int pros_wait_registration_detach(
         return 0;
     }
     return -1;
+}
+
+static inline int pros_wait_registration_abort(
+    struct pros_wait_registration *registration)
+{
+    if (!registration || registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+        registration->references != 1u || registration->link_count != 0u ||
+        !registration->thread)
+        return -1;
+    registration->references = 0u;
+    registration->state = PROS_WAIT_REGISTRATION_RETIRED;
+    registration->thread = 0;
+    return 0;
 }
 
 static inline int pros_wait_registration_retire(
