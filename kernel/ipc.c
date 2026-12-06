@@ -95,7 +95,8 @@ static int ipc_channel_drain_revoked_locked(struct pros_ipc_channel *channel) {
         --channel->waiter_count;
         channel->waiters[channel->waiter_count] = 0;
         if (thread_wait_registration_unpin(thread, PROS_THREAD_WAIT_IPC,
-                                           channel) != 0)
+                                           channel) != 0 ||
+            object_release(&channel->object) != 0)
             return PROSENJIT_IPC_EBUSY;
     }
 
@@ -220,7 +221,8 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
             --channel->waiter_count;
             channel->waiters[channel->waiter_count] = 0;
             if (thread_wait_registration_unpin(thread, PROS_THREAD_WAIT_IPC,
-                                               channel) != 0) {
+                                               channel) != 0 ||
+                object_release(&channel->object) != 0) {
                 ipc_unlock(channel, irq_flags);
                 return PROSENJIT_IPC_EINVAL;
             }
@@ -305,7 +307,12 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
             return PROSENJIT_IPC_EINVAL;
         }
     }
+    if (object_retain(&channel->object) != 0) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
     if (thread_block(channel) != 0) {
+        (void)object_release(&channel->object);
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
@@ -383,8 +390,10 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
         channel->waiters[channel->waiter_count] = 0;
         int unpin_rc = thread_wait_registration_unpin(
             thread, PROS_THREAD_WAIT_IPC, channel);
+        int release_rc = unpin_rc == 0 ? object_release(&channel->object) : -1;
         ipc_unlock(channel, irq_flags);
-        return unpin_rc == 0 ? PROSENJIT_IPC_OK : PROSENJIT_IPC_EINVAL;
+        return unpin_rc == 0 && release_rc == 0 ?
+            PROSENJIT_IPC_OK : PROSENJIT_IPC_EINVAL;
     }
     ipc_unlock(channel, irq_flags);
     return PROSENJIT_IPC_EEMPTY;
@@ -420,7 +429,8 @@ int ipc_channel_wake_one(struct pros_ipc_channel *channel) {
         --channel->waiter_count;
         channel->waiters[channel->waiter_count] = 0;
         if (thread_wait_registration_unpin(thread, PROS_THREAD_WAIT_IPC,
-                                           channel) != 0)
+                                           channel) != 0 ||
+            object_release(&channel->object) != 0)
             rc = -1;
     }
     ipc_unlock(channel, irq_flags);
