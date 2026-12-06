@@ -237,6 +237,8 @@ static int object_event_valid_locked(const struct pros_event_object *event) {
         if (!waiter || waiter->state != PROS_THREAD_BLOCKED ||
             waiter->wait_kind != PROS_THREAD_WAIT_EVENT ||
             waiter->wait_channel != event ||
+            !pros_wait_registration_has_link(&waiter->wait_registration,
+                waiter, waiter->wait_generation, PROS_THREAD_WAIT_EVENT, event) ||
             waiter->wait_ops != &event_waiter_ops ||
             !waiter->wait_ops->validate || !waiter->wait_ops->retry ||
             !waiter->wait_ops->cancel || event->wake_pending[i] > 1u)
@@ -301,6 +303,9 @@ static int event_waiter_validate(struct pros_thread *thread, void *owner) {
                 thread->state == PROS_THREAD_BLOCKED &&
                 thread->wait_kind == PROS_THREAD_WAIT_EVENT &&
                 thread->wait_channel == event &&
+                pros_wait_registration_has_link(&thread->wait_registration,
+                    thread, thread->wait_generation,
+                    PROS_THREAD_WAIT_EVENT, event) &&
                 event_waiter_find_locked(event, thread, &index) == 0;
     (void)index;
     object_irq_restore(irq_flags);
