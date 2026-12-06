@@ -258,3 +258,20 @@ Next: replace the one-owner thread metadata and callback contract with registrat
 - The final tested code commit includes the IPC stale-generation self-test and the process-exit IPC fixture migration. The subsequent documentation-only update does not change kernel sources.
 - Hosted QEMU validation is not physical hardware validation. SMP remains unproven, and CPL3 timer preemption is still gated off.
 
+
+## Scheduler wake-result index propagation (2026-12-07)
+
+The scheduler wake publication path now has an explicit result API that can carry a wait-any winning object index into the per-thread completion record.
+
+- Added `thread_wake_from_wait_owner_result()`; the existing outcome-only API remains source-compatible and supplies `PROS_WAIT_WINNER_NONE`.
+- The scheduler claims the supplied index together with the terminal outcome. If run-queue publication fails, the claimed outcome and index remain immutable; a retry proposing another result cannot overwrite them.
+- The result API rejects out-of-range indexes and rejects non-SIGNALED outcomes paired with a concrete winning index.
+- Scheduler self-test injects enqueue failure with winner index 3, rejects index 32, then retries with REVOKED/no-index and verifies the original SIGNALED/index-3 result is preserved.
+- This is scheduler result plumbing only. It does not enable multi-object queue registration, WaitAny, or WaitAll; the current wait backends still have a single owner.
+
+### Exact-code validation
+
+- Code commit: `ac73630c15f2dd1bf7800f71691510219a1f3e78`.
+- Security Architecture run [47690239777](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47690239777): SUCCESS.
+- Build/Boot run [47690239796](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47690239796): SUCCESS, including warnings-as-errors kernel build, ProsenjitFS, exFAT, ISO QEMU, and Native BIOS QEMU.
+- SMP and physical hardware remain untested; CPL3 timer preemption remains gated off.
