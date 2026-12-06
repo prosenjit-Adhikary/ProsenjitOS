@@ -1545,6 +1545,22 @@ int thread_kernel_selftest(void) {
         return -3;
 
     /*
+     * Generic teardown/scheduler validation must not dispatch a complete but
+     * foreign callback table merely because its wait_kind looks plausible.
+     */
+    probe.wait_kind = PROS_THREAD_WAIT_IPC;
+    probe.wait_channel = &probe;
+    probe.wait_ops = &thread_wait_selftest_ops;
+    if (thread_wait_registration_valid(&probe))
+        return -4;
+    probe.wait_kind = PROS_THREAD_WAIT_EVENT;
+    if (thread_wait_registration_valid(&probe))
+        return -5;
+    probe.wait_kind = PROS_THREAD_WAIT_NONE;
+    probe.wait_channel = 0;
+    probe.wait_ops = 0;
+
+    /*
      * Regression: two registry records must never validate the same kernel
      * stack allocation. A rejected process reap must leave both records and
      * the original stack allocation untouched.
