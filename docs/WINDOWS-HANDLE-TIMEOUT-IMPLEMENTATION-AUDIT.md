@@ -272,3 +272,22 @@ are still represented by owner-specific thread queues and a typed owner tuple;
 there is no independent refcounted registration, deadline queue, deferred
 worker, multi-object wait-set or wait-any/all support. Timer IRQ remains
 allocation-free and does not perform waiter completion.
+
+
+### Win32 DWORD timeout decoding (2026-12-06)
+
+- Added `timer_win32_timeout_deadline()` as the ABI-boundary conversion primitive:
+  - `UINT32_MAX` (Win32 `INFINITE`) returns 1 and leaves the output untouched;
+  - finite values, including zero, return 0 with a checked absolute PIT-tick deadline;
+  - a null output or unrepresentable finite deadline returns -1.
+- The implementation delegates finite values to the existing ceil-rounded,
+  overflow-checked millisecond-to-tick and deadline-addition path.
+- Added timer self-test coverage for INFINITE output preservation, zero-time
+  immediate deadline, finite one-millisecond deadline, and invalid output.
+- This does not implement a wait registration, deadline queue, deferred
+  worker, timeout arbitration, or a Win32 wait syscall. INFINITE must be
+  represented by absence of timeout-queue membership in the future coordinator.
+- Commits: `9eb916752aea121bd4383eea8c9901c414ad3506`,
+  `262f40e4aead44a8046941b8654bfd1a54f53912`,
+  `e115b172eb835939822054751b4af2c37382b02b`.
+- Exact-head CI must be checked against the final commit, not earlier runs.
