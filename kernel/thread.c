@@ -409,15 +409,20 @@ static int thread_initialize(struct pros_thread *thread,
                          thread->kernel_stack_size;
 
     object_init(&thread->waitable_object, PROS_OBJECT_THREAD);
-    if (process &&
-        (object_retain(&process->object) != 0 ||
-         object_set_finalizer(&thread->waitable_object,
-                              thread_process_anchor_finalizer,
-                              &process->object) != 0)) {
-        if (thread->waitable_object.refcount != 0u)
+    if (process) {
+        if (object_retain(&process->object) != 0) {
             (void)object_release_owner(&thread->waitable_object);
-        (void)thread_kernel_stack_release(thread);
-        return -1;
+            (void)thread_kernel_stack_release(thread);
+            return -1;
+        }
+        if (object_set_finalizer(&thread->waitable_object,
+                                 thread_process_anchor_finalizer,
+                                 &process->object) != 0) {
+            (void)object_release(&process->object);
+            (void)object_release_owner(&thread->waitable_object);
+            (void)thread_kernel_stack_release(thread);
+            return -1;
+        }
     }
 
     thread->tid = tid;
