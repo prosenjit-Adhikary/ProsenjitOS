@@ -25,6 +25,30 @@ static struct pros_thread *thread_registry;
 static void thread_process_anchor_finalizer(struct pros_object *object,
                                              void *context);
 
+static int thread_ipc_wait_validate(struct pros_thread *thread, void *owner)
+{
+    return ipc_channel_waiter_valid((struct pros_ipc_channel *)owner,
+                                    thread) ? 0 : -1;
+}
+
+static int thread_ipc_wait_retry(struct pros_thread *thread, void *owner)
+{
+    (void)thread;
+    return ipc_channel_wake_one((struct pros_ipc_channel *)owner);
+}
+
+static int thread_ipc_wait_cancel(struct pros_thread *thread, void *owner)
+{
+    return ipc_channel_cancel_waiter((struct pros_ipc_channel *)owner,
+                                     thread);
+}
+
+static const struct pros_thread_wait_ops thread_ipc_wait_ops = {
+    .validate = thread_ipc_wait_validate,
+    .retry = thread_ipc_wait_retry,
+    .cancel = thread_ipc_wait_cancel,
+};
+
 static int thread_interrupt_frame_valid(
     const struct pros_interrupt_frame *frame,
     enum pros_interrupt_frame_kind frame_kind);
@@ -361,6 +385,7 @@ int thread_manager_selftest_reset(void) {
         it->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
         it->wait_kind = PROS_THREAD_WAIT_NONE;
         it->wait_channel = 0;
+        it->wait_ops = 0;
         it->blocked_syscall = 0;
         it->process = 0;
         it->state = PROS_THREAD_DEAD;
@@ -457,6 +482,7 @@ static int thread_initialize(struct pros_thread *thread,
         ((uint64_t *)&thread->user_interrupt_frame_storage)[i] = 0;
     thread->wait_kind = PROS_THREAD_WAIT_NONE;
     thread->wait_channel = 0;
+    thread->wait_ops = 0;
     thread->blocked_syscall = 0;
     thread->context.r15 = 0;
     thread->context.r14 = 0;
@@ -521,6 +547,8 @@ int thread_build_initial_user_frame(struct pros_thread *thread,
     if (!process || thread->owner_kind != PROS_THREAD_OWNER_PROCESS ||
         (thread->state != PROS_THREAD_NEW && !current_boot_handoff) ||
         thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_channel ||
+        thread->wait_ops ||
+            thread->wait_ops ||
         thread->blocked_syscall ||
         thread_is_queued(thread) || !thread_kernel_stack_valid(thread) ||
         process->quarantined ||
@@ -628,7 +656,8 @@ int thread_process_termination_preflight(struct pros_process *process) {
          thread = thread->registry_next) {
         if (thread->process != process) continue;
         if (thread->state == PROS_THREAD_DEAD) {
-            if (thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_channel) {
+            if (thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_channel ||
+                thread->wait_ops) {
                 thread_irq_restore(irq_flags);
                 return -1;
             }
@@ -666,10 +695,13 @@ int thread_process_termination_preflight(struct pros_process *process) {
             thread_irq_restore(irq_flags);
             return -1;
         }
-        if ((thread->wait_channel && thread->wait_kind != PROS_THREAD_WAIT_IPC) ||
-            (!thread->wait_channel && thread->wait_kind != PROS_THREAD_WAIT_NONE) ||
-            (thread->wait_channel && !ipc_channel_waiter_valid(
-                (struct pros_ipc_channel *)thread->wait_channel, thread))) {
+        if ((thread->wait_channel &&
+             (thread->wait_kind != PROS_THREAD_WAIT_IPC ||
+              thread->wait_ops != &thread_ipc_wait_ops ||
+              !thread->wait_ops->validate ||
+              thread->wait_ops->validate(thread, thread->wait_channel) != 0)) ||
+            (!thread->wait_channel &&
+             (thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_ops))) {
             thread_irq_restore(irq_flags);
             return -1;
         }
@@ -712,16 +744,20 @@ int thread_terminate_process(struct pros_process *process) {
             continue;
         if (thread == current_thread)
             terminated_current = 1;
-        if ((thread->wait_channel && thread->wait_kind != PROS_THREAD_WAIT_IPC) ||
-            (!thread->wait_channel && thread->wait_kind != PROS_THREAD_WAIT_NONE) ||
-            (thread->wait_channel && ipc_channel_cancel_waiter(
-                (struct pros_ipc_channel *)thread->wait_channel,
-                thread) != PROSENJIT_IPC_OK)) {
+        if ((thread->wait_channel &&
+             (thread->wait_kind != PROS_THREAD_WAIT_IPC ||
+              thread->wait_ops != &thread_ipc_wait_ops ||
+              !thread->wait_ops->cancel ||
+              thread->wait_ops->cancel(thread, thread->wait_channel) !=
+                  PROSENJIT_IPC_OK)) ||
+            (!thread->wait_channel &&
+             (thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_ops))) {
             thread_irq_restore(irq_flags);
             return -1;
         }
         thread->wait_kind = PROS_THREAD_WAIT_NONE;
         thread->wait_channel = 0;
+        thread->wait_ops = 0;
         thread->blocked_syscall = 0;
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
@@ -1055,12 +1091,12 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
          * privilege stack until another eligible thread can be scheduled.
          */
         if (prev) {
-            if (prev->wait_channel && prev->wait_kind == PROS_THREAD_WAIT_IPC) {
-                (void)ipc_channel_cancel_waiter(
-                    (struct pros_ipc_channel *)prev->wait_channel, prev);
-            }
+            if (prev->wait_channel && prev->wait_ops &&
+                prev->wait_ops->cancel)
+                (void)prev->wait_ops->cancel(prev, prev->wait_channel);
             prev->wait_kind = PROS_THREAD_WAIT_NONE;
             prev->wait_channel = 0;
+            prev->wait_ops = 0;
             prev->blocked_syscall = 0;
             prev->interrupt_frame = 0;
             prev->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
@@ -1096,10 +1132,9 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         if (prev->state == PROS_THREAD_BLOCKED &&
             prev->blocked_syscall != 0 &&
             prev->wait_channel != 0 &&
-            prev->wait_kind == PROS_THREAD_WAIT_IPC &&
+            prev->wait_ops != 0 && prev->wait_ops->retry != 0 &&
             frame_kind == PROS_INTERRUPT_FRAME_USER) {
-            (void)ipc_channel_wake_one(
-                (struct pros_ipc_channel *)prev->wait_channel);
+            (void)prev->wait_ops->retry(prev, prev->wait_channel);
         }
     }
     struct pros_thread *next;
@@ -1260,6 +1295,7 @@ int thread_block(void *wait_channel) {
         return -1;
     current_thread->wait_kind = PROS_THREAD_WAIT_IPC;
     current_thread->wait_channel = wait_channel;
+    current_thread->wait_ops = &thread_ipc_wait_ops;
     current_thread->state = PROS_THREAD_BLOCKED;
     return 0;
 }
@@ -1304,6 +1340,7 @@ int thread_wake(struct pros_thread *thread) {
         thread->blocked_syscall = 0;
     thread->wait_kind = PROS_THREAD_WAIT_NONE;
     thread->wait_channel = 0;
+    thread->wait_ops = 0;
     return 0;
 }
 
@@ -1441,6 +1478,7 @@ int thread_kernel_selftest(void) {
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
     probe.wait_kind = PROS_THREAD_WAIT_IPC;
     probe.wait_channel = &probe;
+    probe.wait_ops = &thread_ipc_wait_ops;
     probe.blocked_syscall = 0x55u;
     wake_frame = (struct pros_interrupt_frame){0};
     wake_frame.rip = 0x1002u;
@@ -1456,7 +1494,8 @@ int thread_kernel_selftest(void) {
         wake_frame.rax != 0xDEADBEEFu ||
         wake_frame.rip != 0x1002u ||
         probe.wait_channel != &probe ||
-        probe.wait_kind != PROS_THREAD_WAIT_IPC)
+        probe.wait_kind != PROS_THREAD_WAIT_IPC ||
+        probe.wait_ops != &thread_ipc_wait_ops)
         return -6;
     probe.next = 0;
     if (thread_wake(&probe) != 0 ||
@@ -1466,6 +1505,7 @@ int thread_kernel_selftest(void) {
         wake_frame.rip != 0x1000u ||
         probe.wait_channel != 0 ||
         probe.wait_kind != PROS_THREAD_WAIT_NONE ||
+        probe.wait_ops != 0 ||
         !thread_is_queued(&probe) ||
         thread_remove_queued(&probe) != 0)
         return -6;
@@ -1476,6 +1516,7 @@ int thread_kernel_selftest(void) {
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     probe.wait_kind = PROS_THREAD_WAIT_NONE;
     probe.wait_channel = 0;
+    probe.wait_ops = 0;
     probe.blocked_syscall = 0;
 
     /*
