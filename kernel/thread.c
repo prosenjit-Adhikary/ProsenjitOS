@@ -763,6 +763,19 @@ int thread_process_termination_preflight(struct pros_process *process) {
             thread_irq_restore(irq_flags);
             return -1;
         }
+        /*
+         * The commit phase below must cancel every active owner registration
+         * after it has already unlinked this process from the run queue.
+         * Reject a wait whose terminal result has already been claimed: its
+         * owner cancellation is required to fail closed so a pending wake can
+         * be retried, and discovering that only after run-queue mutation would
+         * leave process termination partially committed. IRQ exclusion makes
+         * this UP preflight stable until the cancellation pass.
+         */
+        if (pros_wait_completion_read(&thread->wait_completion, 0, 0) != 0) {
+            thread_irq_restore(irq_flags);
+            return -1;
+        }
     }
     thread_irq_restore(irq_flags);
     return 0;
