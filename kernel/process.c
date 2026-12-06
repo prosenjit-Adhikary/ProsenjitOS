@@ -1368,6 +1368,16 @@ int process_owned_spawn_lifecycle_selftest(
         return -2;
 
     /*
+     * Retain a process HANDLE across registry unlink/reap. The process slot
+     * must remain allocated until this external reference is closed.
+     */
+    uint64_t retained_process_handle =
+        handle_alloc(&parent->handles, &child->object, PROSENJIT_CAP_READ);
+    if (retained_process_handle == PROSENJIT_HANDLE_INVALID ||
+        child->object.refcount != 2u)
+        return -5;
+
+    /*
      * Exercise the process-level exit retry contract with a real owned child:
      * a saved CPL0 continuation must reject termination without publishing a
      * zombie, while a later USER continuation permits the guest's retry.
@@ -1421,9 +1431,19 @@ int process_owned_spawn_lifecycle_selftest(
     if (process_wait(parent, pid, &exit_code) != 0 ||
         exit_code != 73 || process_lookup(pid) != 0 ||
         process_owned_thread_lookup(pid) != 0 ||
-        process_owned_slots_in_use() != process_slots_before ||
-        thread_test_stack_slots_in_use() != thread_slots_before)
+        process_owned_slots_in_use() != process_slots_before + 1u ||
+        thread_test_stack_slots_in_use() != thread_slots_before ||
+        child->object.type != PROS_OBJECT_PROCESS ||
+        child->object.refcount != 1u ||
+        handle_check(&parent->handles, retained_process_handle,
+                     PROSENJIT_CAP_READ, PROS_OBJECT_PROCESS) != 0)
         return -4;
+
+    if (handle_close(&parent->handles, retained_process_handle) != 0 ||
+        child->object.type != PROS_OBJECT_NONE ||
+        child->object.refcount != 0u ||
+        process_owned_slots_in_use() != process_slots_before)
+        return -6;
     return 0;
 }
 
