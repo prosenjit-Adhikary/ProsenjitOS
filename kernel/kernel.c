@@ -1302,38 +1302,38 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     uint32_t alias_original_stack_slot;
     if (process_create(&init_process, &thread_lifecycle_process, 10,
                        PROS_SECURITY_LIMITED) != 0) {
-        serial_write("ProsenjitOS: ERROR process-thread teardown: process_create\\n");
+        serial_write("ProsenjitOS: ERROR process-thread teardown: process_create\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (thread_init(&thread_lifecycle, &thread_lifecycle_process, 10,
                     (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0) {
-        serial_write("ProsenjitOS: ERROR process-thread teardown: first thread_init\\n");
+        serial_write("ProsenjitOS: ERROR process-thread teardown: first thread_init\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (thread_init(&thread_lifecycle_alias, &thread_lifecycle_process, 1010,
                     (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0) {
-        serial_write("ProsenjitOS: ERROR process-thread teardown: alias thread_init\\n");
+        serial_write("ProsenjitOS: ERROR process-thread teardown: alias thread_init\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (thread_set_state(&thread_lifecycle, PROS_THREAD_READY) != 0) {
-        serial_write("ProsenjitOS: ERROR process-thread teardown: thread_set_state\\n");
+        serial_write("ProsenjitOS: ERROR process-thread teardown: thread_set_state\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (thread_enqueue(&thread_lifecycle) != 0) {
-        serial_write("ProsenjitOS: ERROR process-thread teardown: thread_enqueue\\n");
+        serial_write("ProsenjitOS: ERROR process-thread teardown: thread_enqueue\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (process_exit(&thread_lifecycle_process, 21) != 0) {
-        serial_write("ProsenjitOS: ERROR process-thread teardown: process_exit\\n");
+        serial_write("ProsenjitOS: ERROR process-thread teardown: process_exit\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (thread_state(&thread_lifecycle) != PROS_THREAD_DEAD ||
         thread_state(&thread_lifecycle_alias) != PROS_THREAD_DEAD) {
-        serial_write("ProsenjitOS: ERROR process-thread teardown: threads not DEAD\\n");
+        serial_write("ProsenjitOS: ERROR process-thread teardown: threads not DEAD\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (thread_has_runnable() != 1) {
-        serial_write("ProsenjitOS: ERROR process-thread teardown: run queue state\\n");
+        serial_write("ProsenjitOS: ERROR process-thread teardown: run queue state\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     alias_original_stack_base = thread_lifecycle_alias.kernel_stack_base;
@@ -1431,7 +1431,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
         if (thread_register_ipc_wait(&ipc_exit_thread,
                                      &ipc_exit_channel) != 0) {
-            serial_write("ProsenjitOS: ERROR IPC waiter typed registration failed\\n");
+            serial_write("ProsenjitOS: ERROR IPC waiter typed registration failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
         ipc_exit_thread.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
@@ -2732,12 +2732,23 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 &spawn_admission) != 0 ||
             process_owned_spawn_selftest(
                 &init_process, boot_user_elf,
-                boot_elf_offset + user_text_size, &spawn_admission) != 0 ||
-            process_owned_spawn_lifecycle_selftest(
-                &init_process, boot_user_elf,
-                boot_elf_offset + user_text_size, &spawn_admission,
-                elf_argv, 2u, elf_envp, 1u) != 0 ||
-            process_spawn(&init_process, &spawn_probe, &spawn_probe_thread,
+                boot_elf_offset + user_text_size, &spawn_admission) != 0) {
+            serial_write("ProsenjitOS: ERROR native spawn admission fixture failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        int owned_lifecycle_rc = process_owned_spawn_lifecycle_selftest(
+            &init_process, boot_user_elf,
+            boot_elf_offset + user_text_size, &spawn_admission,
+            elf_argv, 2u, elf_envp, 1u);
+        if (owned_lifecycle_rc != 0) {
+            serial_write("ProsenjitOS: ERROR retained process/thread Windows HANDLE lifecycle rc=");
+            serial_hex64((uint64_t)(int64_t)owned_lifecycle_rc);
+            serial_write("\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        serial_write("ProsenjitOS: retained process/thread Windows HANDLE lifecycle regression passed\n");
+
+        if (process_spawn(&init_process, &spawn_probe, &spawn_probe_thread,
                           0xD001u, 0xD001u, PROS_SECURITY_LIMITED,
                           boot_user_elf, boot_elf_offset + user_text_size,
                           &spawn_admission, elf_argv, 2u, elf_envp, 1u) != 0 ||
