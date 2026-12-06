@@ -173,3 +173,25 @@ A focused source audit of the exact branch head found a lifetime asymmetry that 
 6. Move this ownership into the shared wait-registration record rather than creating separate EVENT and IPC pin counters. The record must own the thread pin and every wait-object pin until all queue memberships are detached.
 
 **Gate:** timeout queue, wait-any/all, and deferred timeout processing must not be added until this lifetime pin and common registration ownership are implemented and tested. This is a source-audit finding; no code-level thread pin is claimed by this section.
+
+
+## Waiter thread-lifetime pin implementation (2026-12-06)
+
+The earlier raw-pointer lifetime audit has now been addressed for the current single-owner EVENT and IPC wait paths.
+
+- `pros_thread` now carries a bounded one-registration pin tuple: `wait_registration_pins`, `wait_pin_kind`, and `wait_pin_owner`.
+- `thread_block_with_ops()` and `thread_register_wait()` acquire the pin before publishing the typed wait metadata. If completion-generation initialization fails, the pin is rolled back before returning.
+- EVENT detachment releases the pin only after removing the waiter from the EVENT array. IPC cancellation, wake, send, and revoke paths release it only after removing the waiter from the channel array.
+- Process termination verifies that each owner cancellation has detached and unpinned its waiter before publishing `DEAD`. Process-thread reap and kernel-thread reap fail closed while a pin or owner tuple remains.
+- The pin is a lifetime guard for the current one-owner registration, not a standalone allocated registration record and not an SMP reference-counting proof. Future wait-any/all and timeout links must move to a shared registration object that retains all participating objects and the thread until every link is detached.
+- The synthetic scheduler self-test explicitly unpins after simulating owner-link detach; it does not bypass the production pin checks.
+
+### Exact-head validation
+
+- Commit: `a7a7e4ab719822d5243a32459670464502f42013`.
+- The first pin candidate `84fad739116c6e88fa4fcec7f30b23b046f59b1b` compiled but failed ISO QEMU because the synthetic scheduler self-test did not model owner detach/unpin. The test was corrected to release the synthetic pin after wake/cancel detach; no production validation was weakened.
+- Build/boot-test run [47678335095](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47678335095): SUCCESS. Warnings-as-errors kernel build, ProsenjitFS/exFAT checks, ISO QEMU, and native BIOS QEMU passed. The QEMU processes reached their configured timeout after all required boot milestones; timeout exit 124 is accepted by the workflow.
+- Security Architecture run [47678335147](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47678335147): SUCCESS.
+- No physical hardware or SMP validation is claimed. PR #767 remains Draft/Open/Unmerged.
+
+Remaining gates: shared registration record with multi-object link/reference ownership, deferred timeout worker and deadline queue, atomic wait-any/wait-all semantics, guest wait syscall/usercopy, Win32 result/LastError mapping, CPL3 end-to-end wait tests, and SMP-safe scheduler/registry locking.
