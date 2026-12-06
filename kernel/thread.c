@@ -49,6 +49,25 @@ static const struct pros_thread_wait_ops thread_ipc_wait_ops = {
     .cancel = thread_ipc_wait_cancel,
 };
 
+/*
+ * Wait-owner callbacks are installed only by trusted kernel subsystems.
+ * Validate the complete typed registration before dispatching a callback;
+ * never infer the owner structure from the opaque wait_channel pointer.
+ */
+static int thread_wait_registration_valid(const struct pros_thread *thread)
+{
+    if (!thread) return 0;
+    if (!thread->wait_channel)
+        return thread->wait_kind == PROS_THREAD_WAIT_NONE &&
+               thread->wait_ops == 0;
+    if (thread->wait_kind == PROS_THREAD_WAIT_NONE || !thread->wait_ops ||
+        !thread->wait_ops->validate || !thread->wait_ops->retry ||
+        !thread->wait_ops->cancel)
+        return 0;
+    return thread->wait_ops->validate((struct pros_thread *)thread,
+                                      thread->wait_channel) == 0;
+}
+
 static int thread_interrupt_frame_valid(
     const struct pros_interrupt_frame *frame,
     enum pros_interrupt_frame_kind frame_kind);
@@ -1093,9 +1112,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
          * privilege stack until another eligible thread can be scheduled.
          */
         if (prev) {
-            if (prev->wait_channel &&
-                prev->wait_kind == PROS_THREAD_WAIT_IPC &&
-                prev->wait_ops == &thread_ipc_wait_ops &&
+            if (prev->wait_channel && prev->wait_ops &&
                 prev->wait_ops->cancel)
                 (void)prev->wait_ops->cancel(prev, prev->wait_channel);
             prev->wait_kind = PROS_THREAD_WAIT_NONE;
@@ -1136,9 +1153,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         if (prev->state == PROS_THREAD_BLOCKED &&
             prev->blocked_syscall != 0 &&
             prev->wait_channel != 0 &&
-            prev->wait_kind == PROS_THREAD_WAIT_IPC &&
-            prev->wait_ops == &thread_ipc_wait_ops &&
-            prev->wait_ops->retry != 0 &&
+            thread_wait_registration_valid(prev) &&
             frame_kind == PROS_INTERRUPT_FRAME_USER) {
             (void)prev->wait_ops->retry(prev, prev->wait_channel);
         }
@@ -1324,11 +1339,7 @@ int thread_register_ipc_wait(struct pros_thread *thread,
 int thread_wake(struct pros_thread *thread) {
     if (!thread || thread->state != PROS_THREAD_BLOCKED ||
         !thread_process_runnable(thread) ||
-        (thread->wait_channel &&
-         (thread->wait_kind != PROS_THREAD_WAIT_IPC ||
-          thread->wait_ops != &thread_ipc_wait_ops)) ||
-        (!thread->wait_channel &&
-         (thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_ops)))
+        !thread_wait_registration_valid(thread))
         return -1;
 
     if (thread->blocked_syscall != 0 &&
