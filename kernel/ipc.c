@@ -605,6 +605,10 @@ int ipc_channel_selftest(void) {
     channel.waiters[0] =
         ipc_selftest_waiter_link(&fake_waiter, &channel);
     channel.waiter_count = 1u;
+    if (!channel.waiters[0] ||
+        !pros_wait_registration_link_valid(channel.waiters[0], &fake_waiter,
+            fake_waiter.wait_generation, PROS_THREAD_WAIT_IPC, &channel))
+        return -11;
 
     if (ipc_channel_destroy(&channel) != PROSENJIT_IPC_EBUSY ||
         ipc_channel_revoke(&channel) != PROSENJIT_IPC_OK ||
