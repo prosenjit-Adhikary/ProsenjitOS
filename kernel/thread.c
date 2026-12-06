@@ -548,7 +548,6 @@ int thread_build_initial_user_frame(struct pros_thread *thread,
         (thread->state != PROS_THREAD_NEW && !current_boot_handoff) ||
         thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_channel ||
         thread->wait_ops ||
-            thread->wait_ops ||
         thread->blocked_syscall ||
         thread_is_queued(thread) || !thread_kernel_stack_valid(thread) ||
         process->quarantined ||
@@ -625,7 +624,7 @@ int thread_process_reapable(const struct pros_process *process) {
         if (thread->process != process) continue;
         if (thread->state != PROS_THREAD_DEAD ||
             thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_channel ||
-            thread_is_queued(thread)) return 0;
+            thread->wait_ops || thread_is_queued(thread)) return 0;
 
         if (thread->kernel_stack_base) {
             uint64_t stack_base =
@@ -794,7 +793,7 @@ int thread_reap_process(struct pros_process *process) {
         uint64_t stack_base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
         if (thread->state != PROS_THREAD_DEAD ||
             thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_channel ||
-            thread_is_queued(thread) ||
+            thread->wait_ops || thread_is_queued(thread) ||
             thread->waitable_object.type != PROS_OBJECT_THREAD ||
             thread->waitable_object.subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
             thread->waitable_object.reserved != 0u ||
@@ -868,6 +867,7 @@ int thread_reap_process(struct pros_process *process) {
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
         thread->wait_kind = PROS_THREAD_WAIT_NONE;
         thread->wait_channel = 0;
+        thread->wait_ops = 0;
         thread->blocked_syscall = 0;
     }
     thread_irq_restore(irq_flags);
@@ -878,7 +878,8 @@ int thread_reap_kernel(struct pros_thread *thread) {
         thread->process || thread == current_thread ||
         thread->state != PROS_THREAD_DEAD ||
         thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_channel ||
-        thread_is_queued(thread) || !thread_kernel_stack_valid(thread))
+        thread->wait_ops || thread_is_queued(thread) ||
+        !thread_kernel_stack_valid(thread))
         return -1;
 
     uint64_t rsp;
@@ -909,6 +910,7 @@ int thread_reap_kernel(struct pros_thread *thread) {
     thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     thread->wait_kind = PROS_THREAD_WAIT_NONE;
     thread->wait_channel = 0;
+    thread->wait_ops = 0;
     thread->blocked_syscall = 0;
     return 0;
 }
@@ -1091,7 +1093,9 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
          * privilege stack until another eligible thread can be scheduled.
          */
         if (prev) {
-            if (prev->wait_channel && prev->wait_ops &&
+            if (prev->wait_channel &&
+                prev->wait_kind == PROS_THREAD_WAIT_IPC &&
+                prev->wait_ops == &thread_ipc_wait_ops &&
                 prev->wait_ops->cancel)
                 (void)prev->wait_ops->cancel(prev, prev->wait_channel);
             prev->wait_kind = PROS_THREAD_WAIT_NONE;
@@ -1132,7 +1136,9 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         if (prev->state == PROS_THREAD_BLOCKED &&
             prev->blocked_syscall != 0 &&
             prev->wait_channel != 0 &&
-            prev->wait_ops != 0 && prev->wait_ops->retry != 0 &&
+            prev->wait_kind == PROS_THREAD_WAIT_IPC &&
+            prev->wait_ops == &thread_ipc_wait_ops &&
+            prev->wait_ops->retry != 0 &&
             frame_kind == PROS_INTERRUPT_FRAME_USER) {
             (void)prev->wait_ops->retry(prev, prev->wait_channel);
         }
