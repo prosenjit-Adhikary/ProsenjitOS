@@ -218,10 +218,11 @@ optimizations.
   owned process slot alive even after both scheduler and process registries
   unlink. Non-pool process records and kernel-owned threads fail closed if
   external thread-object refs would outlive their caller-owned storage.
-  The lifecycle regression retains both process and thread handles, verifies
-  active-unsignaled and exit-signaled transitions, closes the process handle
-  first, and proves the thread handle alone still pins the slot until its final
-  close. Kernel-owned threads are required to have no external refs at kernel
+  The lifecycle regression installs both objects into the parent's
+  actual Windows HANDLE namespace, acquires them with type/access validation,
+  verifies active-unsignaled and exit-signaled transitions, closes the process
+  HANDLE first, and proves the thread HANDLE alone still pins the slot until
+  its final close. Kernel-owned threads are required to have no external refs at kernel
   reap. This establishes retained storage for process-owned thread descriptors;
   generic wait registration, Win32 namespace installation, and syscall
   exposure are still absent.
