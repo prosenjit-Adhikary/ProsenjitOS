@@ -1357,11 +1357,28 @@ int thread_register_ipc_wait(struct pros_thread *thread,
     return 0;
 }
 
-int thread_wake(struct pros_thread *thread) {
+static int thread_wake_commit(struct pros_thread *thread,
+                               uint32_t expected_kind, void *expected_owner,
+                               int owner_lock_held)
+{
     if (!thread || thread->state != PROS_THREAD_BLOCKED ||
-        !thread_process_runnable(thread) ||
-        !thread_wait_registration_valid(thread))
+        !thread_process_runnable(thread))
         return -1;
+
+    if (owner_lock_held) {
+        /*
+         * The trusted backend already holds its queue lock and has proved
+         * exact membership. Re-entering its validate callback here would
+         * recursively acquire that same lock and deadlock.
+         */
+        if (!expected_owner || thread->wait_kind != expected_kind ||
+            thread->wait_channel != expected_owner || !thread->wait_ops ||
+            !thread->wait_ops->validate || !thread->wait_ops->retry ||
+            !thread->wait_ops->cancel)
+            return -1;
+    } else if (!thread_wait_registration_valid(thread)) {
+        return -1;
+    }
 
     if (thread->blocked_syscall != 0 &&
         (thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
@@ -1400,6 +1417,19 @@ int thread_wake(struct pros_thread *thread) {
     thread->wait_channel = 0;
     thread->wait_ops = 0;
     return 0;
+}
+
+int thread_wake(struct pros_thread *thread)
+{
+    return thread_wake_commit(thread, PROS_THREAD_WAIT_NONE, 0, 0);
+}
+
+int thread_wake_from_wait_owner(struct pros_thread *thread,
+                                uint32_t wait_kind, void *owner)
+{
+    if (wait_kind == PROS_THREAD_WAIT_NONE || !owner)
+        return -1;
+    return thread_wake_commit(thread, wait_kind, owner, 1);
 }
 
 static void thread_kernel_selftest_entry(void) { }
