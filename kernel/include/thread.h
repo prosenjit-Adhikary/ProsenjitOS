@@ -104,6 +104,8 @@ struct pros_thread {
     uint32_t wait_registration_pins;
     uint32_t wait_pin_kind;
     void *wait_pin_owner;
+    /* Shared lifetime owner for all queue/deadline links in this wait. */
+    struct pros_wait_registration wait_registration;
 };
 
 _Static_assert(__builtin_offsetof(struct pros_thread, context) +
