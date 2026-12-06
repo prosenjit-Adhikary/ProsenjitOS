@@ -61,6 +61,13 @@ _Static_assert(__builtin_offsetof(struct pros_interrupt_frame, user_rsp) == 144,
 _Static_assert(sizeof(struct pros_interrupt_frame) == 160,
                "long-mode interrupt frame must be 20 qwords");
 
+struct pros_thread;
+struct pros_thread_wait_ops {
+    int (*validate)(struct pros_thread *thread, void *owner);
+    int (*retry)(struct pros_thread *thread, void *owner);
+    int (*cancel)(struct pros_thread *thread, void *owner);
+};
+
 struct pros_thread {
     uint64_t tid;
     struct pros_process *process;
@@ -75,6 +82,7 @@ struct pros_thread {
     uint32_t interrupt_frame_kind;
     uint32_t wait_kind;
     void *wait_channel;
+    const struct pros_thread_wait_ops *wait_ops;
     uint64_t blocked_syscall;
     struct pros_thread *next;
     struct pros_thread *prev;
