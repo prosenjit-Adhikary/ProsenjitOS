@@ -1477,20 +1477,27 @@ int process_owned_spawn_lifecycle_selftest(
     if (pros_win_handle_acquire(parent->windows_handles,
                                 retained_process_handle,
                                 PROS_WIN_ACCESS_READ, PROS_OBJECT_PROCESS,
-                                &acquired_object, &acquired_rights) != 0 ||
-        acquired_object != &child->object ||
-        acquired_rights != PROSENJIT_CAP_READ ||
-        object_release(acquired_object) != 0)
+                                &acquired_object, &acquired_rights) != 0)
         return -8;
+    int process_handle_match =
+        acquired_object == &child->object &&
+        acquired_rights == PROSENJIT_CAP_READ;
+    int process_acquire_release_rc = object_release(acquired_object);
+    if (!process_handle_match || process_acquire_release_rc != 0)
+        return -8;
+
     acquired_object = 0;
     acquired_rights = 0u;
     if (pros_win_handle_acquire(parent->windows_handles,
                                 retained_thread_handle,
                                 PROS_WIN_ACCESS_READ, PROS_OBJECT_THREAD,
-                                &acquired_object, &acquired_rights) != 0 ||
-        acquired_object != &owned_thread->waitable_object ||
-        acquired_rights != PROSENJIT_CAP_READ ||
-        object_release(acquired_object) != 0)
+                                &acquired_object, &acquired_rights) != 0)
+        return -9;
+    int thread_handle_match =
+        acquired_object == &owned_thread->waitable_object &&
+        acquired_rights == PROSENJIT_CAP_READ;
+    int thread_acquire_release_rc = object_release(acquired_object);
+    if (!thread_handle_match || thread_acquire_release_rc != 0)
         return -9;
 
     /* Process HANDLE close alone cannot free storage pinned by a thread HANDLE. */
