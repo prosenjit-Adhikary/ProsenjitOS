@@ -516,8 +516,8 @@ int object_event_wait_block(struct pros_event_object *event) {
                                          PROS_THREAD_WAIT_EVENT, event);
     if (!event->waiters[event->waiter_count]) {
         /*
-         * thread_block_with_ops() publishes the primary link before BLOCKED.
-         * A missing link here indicates internal registration corruption;
+         * thread_register_wait() publishes the primary link before queue
+         * publication. A missing link indicates registration corruption;
          * do not publish an untracked waiter into the object queue.
          */
         object_irq_restore(irq_flags);
@@ -2032,8 +2032,8 @@ static int object_event_selftest_register_waiter(
                                          PROS_THREAD_WAIT_EVENT, event);
     if (!event->waiters[event->waiter_count]) {
         /*
-         * thread_block_with_ops() publishes the primary link before BLOCKED.
-         * A missing link here indicates internal registration corruption;
+         * thread_register_wait() publishes the primary link before queue
+         * publication. A missing link indicates registration corruption;
          * do not publish an untracked waiter into the object queue.
          */
         object_irq_restore(irq_flags);
