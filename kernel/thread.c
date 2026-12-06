@@ -708,6 +708,31 @@ int thread_process_reapable(const struct pros_process *process) {
     return 1;
 }
 
+/*
+ * A process teardown may cancel a pending wait or finish detaching a wait
+ * whose cancellation already won. A signal/timeout/revoke winner must first
+ * be retried by its owner; CLAIMING and corrupt states are never safe to
+ * detach. This is stable under the current UP IRQ-exclusion contract.
+ */
+static int thread_wait_termination_completion_valid(
+    const struct pros_thread *thread)
+{
+    if (!thread || thread->wait_kind == PROS_THREAD_WAIT_NONE)
+        return thread && !thread->wait_channel && !thread->wait_ops;
+
+    uint32_t state = __atomic_load_n(&thread->wait_completion.state,
+                                     __ATOMIC_ACQUIRE);
+    if (state == PROS_WAIT_COMPLETION_PENDING)
+        return 1;
+    if (state != PROS_WAIT_COMPLETION_DONE)
+        return 0;
+
+    uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+    return pros_wait_completion_read(&thread->wait_completion,
+                                     &outcome, 0) == 1 &&
+           outcome == PROS_WAIT_OUTCOME_CANCELLED;
+}
+
 int thread_process_termination_preflight(struct pros_process *process) {
     if (!process) return -1;
     uint64_t irq_flags = thread_irq_save();
@@ -772,8 +797,7 @@ int thread_process_termination_preflight(struct pros_process *process) {
          * leave process termination partially committed. IRQ exclusion makes
          * this UP preflight stable until the cancellation pass.
          */
-        if (thread->wait_kind != PROS_THREAD_WAIT_NONE &&
-            pros_wait_completion_read(&thread->wait_completion, 0, 0) != 0) {
+        if (!thread_wait_termination_completion_valid(thread)) {
             thread_irq_restore(irq_flags);
             return -1;
         }
@@ -794,7 +818,31 @@ int thread_terminate_process(struct pros_process *process) {
 
     int terminated_current = 0;
 
-    /* Unlink process-owned threads before clearing their queue links. */
+    /*
+     * Detach every typed owner before mutating the run queue or thread state.
+     * Preflight has proved each completion cancellable; IRQ exclusion keeps
+     * that proof stable on this UP kernel.
+     */
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next) {
+        if (thread->process != process || thread->state == PROS_THREAD_DEAD)
+            continue;
+        if (thread == current_thread)
+            terminated_current = 1;
+        if (thread->wait_channel &&
+            (!thread_wait_registration_valid(thread) ||
+             thread->wait_ops->cancel(thread, thread->wait_channel) != 0)) {
+            thread_irq_restore(irq_flags);
+            return -1;
+        }
+        if (!thread->wait_channel &&
+            (thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_ops)) {
+            thread_irq_restore(irq_flags);
+            return -1;
+        }
+    }
+
+    /* All owner registrations are detached; commit scheduler removal now. */
     struct pros_thread *prev = 0;
     struct pros_thread *it = runq_head;
     while (it) {
@@ -814,19 +862,6 @@ int thread_terminate_process(struct pros_process *process) {
          thread = thread->registry_next) {
         if (thread->process != process || thread->state == PROS_THREAD_DEAD)
             continue;
-        if (thread == current_thread)
-            terminated_current = 1;
-        if (thread->wait_channel &&
-            (!thread_wait_registration_valid(thread) ||
-             thread->wait_ops->cancel(thread, thread->wait_channel) != 0)) {
-            thread_irq_restore(irq_flags);
-            return -1;
-        }
-        if (!thread->wait_channel &&
-            (thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_ops)) {
-            thread_irq_restore(irq_flags);
-            return -1;
-        }
         thread->wait_kind = PROS_THREAD_WAIT_NONE;
         thread->wait_channel = 0;
         thread->wait_ops = 0;
@@ -1932,6 +1967,37 @@ int thread_kernel_selftest(void) {
     termination_frame.user_rsp = 0x70000000u;
     termination_frame.rflags = 0x202u;
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+
+    /* Only PENDING or an already-won CANCELLED result may enter teardown. */
+    probe.wait_kind = PROS_THREAD_WAIT_EVENT;
+    probe.wait_channel = &probe;
+    probe.wait_ops = &thread_wait_selftest_ops;
+    probe.wait_generation = 40u;
+    if (pros_wait_completion_init(&probe.wait_completion,
+                                  ++probe.wait_generation) != 0 ||
+        !thread_wait_termination_completion_valid(&probe) ||
+        pros_wait_completion_claim(&probe.wait_completion,
+                                   PROS_WAIT_OUTCOME_SIGNALED,
+                                   PROS_WAIT_WINNER_NONE) != 1 ||
+        thread_wait_termination_completion_valid(&probe))
+        return -6;
+    if (pros_wait_completion_init(&probe.wait_completion,
+                                  ++probe.wait_generation) != 0 ||
+        pros_wait_completion_claim(&probe.wait_completion,
+                                   PROS_WAIT_OUTCOME_CANCELLED,
+                                   PROS_WAIT_WINNER_NONE) != 1 ||
+        !thread_wait_termination_completion_valid(&probe))
+        return -6;
+    if (pros_wait_completion_init(&probe.wait_completion,
+                                  ++probe.wait_generation) != 0)
+        return -6;
+    __atomic_store_n(&probe.wait_completion.state,
+                     PROS_WAIT_COMPLETION_CLAIMING, __ATOMIC_RELEASE);
+    if (thread_wait_termination_completion_valid(&probe))
+        return -6;
+    if (pros_wait_completion_init(&probe.wait_completion,
+                                  ++probe.wait_generation) != 0)
+        return -6;
 
     /*
      * A synthetic callback table must not pass generic teardown validation
