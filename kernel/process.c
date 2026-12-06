@@ -1374,6 +1374,7 @@ int process_owned_spawn_lifecycle_selftest(
     if (!child || child->parent != parent ||
         child->state != PROS_PROCESS_READY ||
         process_object_is_signaled(child) != 0 || !owned_thread ||
+        thread_object_is_signaled(owned_thread) != 0 ||
         owned_thread->process != child ||
         owned_thread->owner_kind != PROS_THREAD_OWNER_PROCESS ||
         owned_thread->state != PROS_THREAD_READY ||
@@ -1445,7 +1446,8 @@ int process_owned_spawn_lifecycle_selftest(
     owned_thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
     if (process_exit(child, 73) != 0 ||
         process_state(child) != PROS_PROCESS_ZOMBIE ||
-        process_object_is_signaled(child) != 1)
+        process_object_is_signaled(child) != 1 ||
+        thread_object_is_signaled(owned_thread) != 1)
         return -3;
 
     int32_t exit_code = 0;
