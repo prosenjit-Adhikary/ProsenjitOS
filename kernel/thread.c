@@ -1489,7 +1489,7 @@ int thread_retire_wait_from_owner(struct pros_thread *thread,
     if (!thread || !owner || wait_kind == PROS_THREAD_WAIT_NONE ||
         thread->state != PROS_THREAD_BLOCKED ||
         thread->wait_kind != wait_kind || thread->wait_channel != owner ||
-        !thread->wait_ops)
+        !thread_wait_ops_complete(thread->wait_ops))
         return -1;
     thread->wait_kind = PROS_THREAD_WAIT_NONE;
     thread->wait_channel = 0;
