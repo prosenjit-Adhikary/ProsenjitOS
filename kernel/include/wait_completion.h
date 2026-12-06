@@ -393,7 +393,9 @@ static inline int pros_wait_registration_has_link(
     for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
         const struct pros_wait_registration_link *link =
             &registration->links[i];
-        if (link->linked && link->kind == kind && link->owner == owner)
+        if (link->linked && link->registration == registration &&
+            link->generation == generation && link->kind == kind &&
+            link->owner == owner)
             return 1;
     }
     return 0;
