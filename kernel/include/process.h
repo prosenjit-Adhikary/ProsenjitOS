@@ -147,6 +147,8 @@ void process_register_test_fail_once(void);
 int process_vfs_callback_context_safe(void);
 int process_set_state(struct pros_process *process, uint32_t state);
 uint32_t process_state(const struct pros_process *process);
+/* Caller must hold a retained process-object reference; 1 signaled, 0 active, -1 invalid/revoked. */
+int process_object_is_signaled(const struct pros_process *process);
 uint64_t process_allowed_capabilities(const struct pros_process *process);
 uint64_t process_allowed_syscalls(const struct pros_process *process);
 int process_set_syscall_policy(struct pros_process *process, uint64_t policy);
