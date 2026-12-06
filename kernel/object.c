@@ -369,6 +369,11 @@ static const struct pros_thread_wait_ops event_waiter_ops = {
     .cancel = event_waiter_cancel,
 };
 
+int thread_event_wait_ops_match(const struct pros_thread *thread)
+{
+    return thread && thread->wait_ops == &event_waiter_ops;
+}
+
 /* Caller holds object_handle_lock. Failed enqueue leaves the waiter linked. */
 static int event_wake_waiters_locked(struct pros_event_object *event,
                                      int force_wake,
