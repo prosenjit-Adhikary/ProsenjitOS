@@ -1816,20 +1816,31 @@ int thread_kernel_selftest(void) {
     wake_frame.user_ss = 0x23u;
     wake_frame.rax = 0xDEADBEEFu;
     probe.next = &probe; /* Force thread_enqueue() to reject this attempt. */
-    if (thread_wake_from_wait_owner(&probe, PROS_THREAD_WAIT_EVENT,
-                                     &probe) == 0 ||
+    if (thread_wake_from_wait_owner_outcome(
+            &probe, PROS_THREAD_WAIT_EVENT, &probe,
+            PROS_WAIT_OUTCOME_SIGNALED) == 0 ||
         probe.state != PROS_THREAD_BLOCKED ||
         probe.blocked_syscall != 0x55u ||
         wake_frame.rax != 0xDEADBEEFu ||
         wake_frame.rip != 0x1002u ||
         probe.wait_channel != &probe ||
         probe.wait_kind != PROS_THREAD_WAIT_EVENT ||
-        probe.wait_ops != &thread_wait_selftest_ops)
+        probe.wait_ops != &thread_wait_selftest_ops ||
+        pros_wait_completion_read(&probe.wait_completion,
+                                  &completion_outcome,
+                                  &completion_winner) != 1 ||
+        completion_outcome != PROS_WAIT_OUTCOME_SIGNALED)
         return -6;
     probe.next = 0;
-    if (thread_wake_from_wait_owner(&probe, PROS_THREAD_WAIT_EVENT,
-                                    &probe) != 0 ||
+    /* A later revoke must republish, not replace, the first signal winner. */
+    if (thread_wake_from_wait_owner_outcome(
+            &probe, PROS_THREAD_WAIT_EVENT, &probe,
+            PROS_WAIT_OUTCOME_REVOKED) != 0 ||
         probe.state != PROS_THREAD_READY ||
+        pros_wait_completion_read(&probe.wait_completion,
+                                  &completion_outcome,
+                                  &completion_winner) != 1 ||
+        completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
         probe.blocked_syscall != 0 ||
         wake_frame.rax != 0x55u ||
         wake_frame.rip != 0x1000u ||
