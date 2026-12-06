@@ -57,6 +57,26 @@ int timer_ms_to_ticks_ceil(uint64_t milliseconds, uint64_t *ticks_out) {
     return 0;
 }
 
+/*
+ * Pure checked deadline arithmetic kept separate so overflow at the uint64_t
+ * clock boundary can be tested without changing the live monotonic counter.
+ */
+static int timer_deadline_from_ticks(uint64_t now, uint64_t delta,
+                                     uint64_t *deadline_out) {
+    if (!deadline_out || now > UINT64_MAX - delta)
+        return -1;
+    *deadline_out = now + delta;
+    return 0;
+}
+
+int timer_deadline_after_ms(uint64_t milliseconds, uint64_t *deadline_out) {
+    uint64_t delta;
+    if (!deadline_out ||
+        timer_ms_to_ticks_ceil(milliseconds, &delta) != 0)
+        return -1;
+    return timer_deadline_from_ticks(timer_ticks(), delta, deadline_out);
+}
+
 static inline void timer_out8(uint16_t port, uint8_t value) {
     __asm__ volatile ("outb %0, %1" : : "a"(value), "Nd"(port));
 }
@@ -122,6 +142,14 @@ int timer_selftest(void) {
                     (((UINT64_MAX % 1000ULL) * (uint64_t)timer_hz +
                       999ULL) / 1000ULL))) ||
         timer_ms_to_ticks_ceil(1u, 0) == 0 ||
+        timer_deadline_from_ticks(7u, 0u, &converted) != 0 ||
+        converted != 7u ||
+        timer_deadline_from_ticks(UINT64_MAX - 1u, 1u, &converted) != 0 ||
+        converted != UINT64_MAX ||
+        timer_deadline_from_ticks(UINT64_MAX, 1u, &converted) == 0 ||
+        timer_deadline_from_ticks(0u, 1u, 0) == 0 ||
+        timer_deadline_after_ms(0u, &converted) != 0 ||
+        converted < timer_ticks() ||
         timer_uptime_ms() < timer_ticks_to_ms(first, timer_hz))
         return -1;
     return 0;
