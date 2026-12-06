@@ -192,7 +192,7 @@ int object_set_finalizer(struct pros_object *object,
 int object_release(struct pros_object *object);
 int object_release_owner(struct pros_object *object);
 int object_revoke_all(struct pros_object *object);
-/* Event state primitives are nonblocking; scheduler wait queues are a later gate. */
+/* EVENT state plus a bounded single-object scheduler waiter queue. */
 int object_event_init(struct pros_event_object *event, int manual_reset,
                       int initially_signaled);
 int object_event_set(struct pros_event_object *event);
