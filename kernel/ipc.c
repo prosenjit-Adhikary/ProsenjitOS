@@ -316,8 +316,7 @@ int ipc_channel_waiter_valid(struct pros_ipc_channel *channel,
     if (valid) {
         for (uint32_t i = 0u; i < channel->waiter_count; ++i) {
             struct pros_thread *waiter = channel->waiters[i];
-            if (!waiter || waiter->wait_channel != channel ||
-                waiter->state != PROS_THREAD_BLOCKED) {
+            if (!ipc_waiter_tuple_valid(channel, waiter)) {
                 valid = 0;
                 break;
             }
