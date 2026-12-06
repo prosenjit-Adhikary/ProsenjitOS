@@ -3,7 +3,7 @@
 Date: 2026-12-06  
 Repository: ProsenjitOS  
 PR: #767  
-Audited branch head: `f6b8d2601c1d76e5ed3448b0d34b2d611351ea40`
+Audited branch head: `7fb5e6fba6aa63dec7b085d2944bc7b8ebdb4e7b`
 
 ## Scope
 
@@ -15,7 +15,7 @@ Audit the current timeout integration boundary before changing scheduler, EVENT 
 
 - `kernel/timer.c` exposes `timer_ticks()`, `timer_frequency_hz()`, and `timer_uptime_ms()`.
 - `timer_dispatch()` only increments `ticks` and `irq_count`; it does not inspect deadlines, expire waiters, or schedule deferred timeout work.
-- `timer_uptime_ms()` computes `ticks * 1000 / timer_hz`. Multiplication can overflow at extreme uptime; timeout arithmetic should use a monotonic unit with checked/saturating conversion and subtraction-based expiry comparisons.
+- `timer_uptime_ms()` now uses quotient/remainder conversion and saturates at `UINT64_MAX`, avoiding the overflowing intermediate `ticks * 1000`. `timer_selftest()` checks zero, one-second, sub-second rounding at the actual PIT frequency, and saturation with a low-frequency boundary fixture. This change is committed but still requires exact-head CI on the latest branch head.
 - PIT tick granularity is not a high-resolution clock. Finite timeout semantics must document rounding and avoid claiming sub-tick precision.
 
 ### Interrupt and scheduler path
@@ -63,3 +63,99 @@ Audit the current timeout integration boundary before changing scheduler, EVENT 
 - No timeout implementation is claimed.
 - No CI was run, in accordance with the requested single final exact-head CI plan.
 - Native BIOS and physical hardware validation remain separate pending gates.
+
+
+## Post-EVENT source audit and timeout design gate (2026-12-06)
+
+### Current branch facts
+
+- The production EVENT backend is now present: `object_event_wait_block()`
+checks signal state, retains the event object, installs a typed EVENT wait
+registration, and publishes the waiter under `object_handle_lock`.
+- Manual-reset and auto-reset signaling, bounded waiter membership,
+`wake_pending`, owner-locked wake/retry, cancellation handoff, and revocation
+wake/detach are implemented and covered by boot-time regression fixtures.
+- `object_handle_lock` is a global atomic spinlock acquired with local IRQ
+exclusion. It serializes object refs, handle tables, event state, waiter
+membership, and revocation. It is not safe for an IRQ handler to spin on this
+lock on another CPU; the timer IRQ must not acquire it.
+- `timer_dispatch()` still only increments the monotonic tick and IRQ count.
+There is no deadline queue, timeout scan flag, or deferred timeout worker.
+`timer_should_preempt()` currently requests preemption only every tenth tick.
+- `kernel/idt.asm:isr32` still explicitly skips scheduler entry for CPL3-origin
+timer frames. A CPU-bound guest thread can therefore delay any design that
+depends on timer-driven scheduling until a syscall or other kernel entry.
+- There is no dedicated idle/deferred-work thread. The existing interrupt
+scheduler can select runnable threads, but that does not itself provide a
+safe thread-context executor for timeout finalization.
+- The event waiter queue is single-object only. It stores thread pointers and
+does not yet have a shared wait-set record, a winning result/index, a terminal
+completion state, or multi-object links.
+
+### Required coordinator contract before timeout implementation
+
+Use one wait-registration object as the lifetime and completion authority.
+The registration must pin the waiting thread and every referenced waitable
+object until all object-queue links and timeout-queue membership are detached.
+Its state must be explicit and monotonic:
+
+`PENDING -> SIGNALED | TIMED_OUT | CANCELLED | TERMINATED | REVOKED`
+
+Only one transition out of PENDING may commit. The winner stores the final
+Win32-compatible outcome and, for wait-any, the original handle-array index.
+All losing paths become no-ops; they must not consume another auto-reset
+signal or release a reference twice.
+
+The event state and wait completion must share one serialization point.
+Signal must not mark an auto-reset event consumed unless the signal completion
+wins. Timeout must not consume any event state. Wait-all must test every object
+and consume all auto-reset events in one commit; partial success consumes none.
+
+### Timer and deferred-work constraints
+
+- Use absolute monotonic PIT ticks for deadline ordering. Do not build a
+deadline from `timer_uptime_ms()` and then compare rounded milliseconds.
+- Convert finite millisecond intervals to ticks with checked quotient/remainder
+arithmetic and round up to the next PIT tick. Treat Win32 `INFINITE` as a
+separate no-deadline state. Reject or saturate overflow deterministically.
+- `timer_dispatch()` must remain bounded and allocation-free. It must not
+walk object wait queues, acquire `object_handle_lock`, invoke owner callbacks,
+run finalizers, release object references, perform usercopy, or block.
+- Establish a deferred-work execution path before adding timeout completion.
+The IRQ path may publish only a bounded pending indication. A safe kernel
+worker/scheduler context must scan due registrations, arbitrate completion,
+detach links, wake threads, and release references outside IRQ context.
+- The design must prove how the deferred worker is made runnable even when
+there is no ordinary runnable thread, and how a CPU-bound CPL3 thread is
+preempted often enough for finite timeout semantics to hold.
+- A failed run-queue enqueue must preserve the committed timeout/signal result
+and retain the registration for retry. It must not re-arm the deadline or
+consume a second signal.
+- The first timeout implementation remains explicitly UP-only unless the
+scheduler/run queue, timer handoff, wait coordinator, and process/thread
+registries all have real cross-CPU synchronization and stress evidence.
+
+### Updated implementation order
+
+1. Define the shared registration structure, ownership/reference rules, terminal
+state machine, lock order, and wait-result representation.
+2. Refactor the current single-object EVENT queue to store/complete that
+registration without regressing manual-reset, auto-reset, enqueue-retry,
+cancellation, and revocation behavior.
+3. Add a safe deferred-work worker and CPL3 timer-preemption proof; keep IRQ0
+free of object callbacks and reference finalizers.
+4. Add a bounded timeout queue with cancellation-safe unlink and due-work
+retry; use absolute PIT ticks and checked millisecond-to-tick conversion.
+5. Add deterministic signal-vs-timeout, timeout-vs-cancel, revoke-vs-timeout,
+equal-deadline, queue-saturation, reference-balance, and worker-starvation tests.
+6. Add atomic wait-any and wait-all over the same registration coordinator.
+7. Add the guest wait syscall, bounded usercopy, access checks, Win32 results
+and LastError mapping, then CPL3 end-to-end stress.
+8. Run the final exact-head CI only after implementation and hardening are
+complete. Native BIOS and physical hardware remain separate gates.
+
+### Verification boundary
+
+The source audit and timer conversion edit are not timeout implementation.
+The latest exact-head CI has not yet been run on `7fb5e6fba6aa63dec7b085d2944bc7b8ebdb4e7b`.
+Native BIOS and physical hardware validation remain separate.
