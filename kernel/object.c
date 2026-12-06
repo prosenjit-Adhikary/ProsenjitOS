@@ -235,7 +235,8 @@ static int object_event_valid_locked(const struct pros_event_object *event) {
         if (!waiter || waiter->state != PROS_THREAD_BLOCKED ||
             waiter->wait_kind != PROS_THREAD_WAIT_EVENT ||
             waiter->wait_channel != event || !waiter->wait_ops ||
-            event->wake_pending[i] > 1u)
+            !waiter->wait_ops->validate || !waiter->wait_ops->retry ||
+            !waiter->wait_ops->cancel || event->wake_pending[i] > 1u)
             return 0;
         for (uint32_t j = i + 1u; j < event->waiter_count; ++j) {
             if (event->waiters[j] == waiter)
