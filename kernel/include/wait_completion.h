@@ -111,4 +111,92 @@ static inline int pros_wait_completion_read(
     return 1;
 }
 
+
+#define PROS_WAIT_SET_MAX_OBJECTS 32u
+
+enum pros_wait_set_mode {
+    PROS_WAIT_SET_ANY = 1u,
+    PROS_WAIT_SET_ALL = 2u,
+};
+
+/*
+ * Result aggregation only. Object references and per-owner queue links remain
+ * the coordinator's responsibility and must outlive this record until every
+ * registration has been detached. Different owner locks may report signals
+ * concurrently, so the bitmap uses atomic fetch-or.
+ */
+struct pros_wait_set {
+    struct pros_wait_completion completion;
+    volatile uint32_t signaled_mask;
+    uint32_t object_count;
+    uint32_t mode;
+    uint32_t reserved;
+};
+
+static inline int pros_wait_set_init(struct pros_wait_set *set,
+                                     uint64_t generation,
+                                     uint32_t object_count,
+                                     uint32_t mode)
+{
+    if (!set || generation == 0u || object_count == 0u ||
+        object_count > PROS_WAIT_SET_MAX_OBJECTS ||
+        (mode != PROS_WAIT_SET_ANY && mode != PROS_WAIT_SET_ALL))
+        return -1;
+    set->signaled_mask = 0u;
+    set->object_count = object_count;
+    set->mode = mode;
+    set->reserved = 0u;
+    return pros_wait_completion_init(&set->completion, generation);
+}
+
+/*
+ * Report one object becoming signaled. Returns 1 when this report completes
+ * the wait, 0 when it is not yet complete or another outcome already won,
+ * and -1 for malformed input/state. Repeated reports are idempotent.
+ */
+static inline int pros_wait_set_signal(struct pros_wait_set *set,
+                                       uint32_t object_index)
+{
+    uint32_t bit;
+    uint32_t mask;
+    uint32_t previous;
+    if (!set || set->object_count == 0u ||
+        set->object_count > PROS_WAIT_SET_MAX_OBJECTS ||
+        (set->mode != PROS_WAIT_SET_ANY && set->mode != PROS_WAIT_SET_ALL) ||
+        object_index >= set->object_count || set->reserved != 0u)
+        return -1;
+    if (pros_wait_completion_read(&set->completion, 0, 0) != 0)
+        return 0;
+
+    bit = 1u << object_index;
+    mask = set->object_count == 32u ? UINT32_MAX :
+           ((1u << set->object_count) - 1u);
+    previous = __atomic_fetch_or(&set->signaled_mask, bit, __ATOMIC_ACQ_REL);
+    if ((previous & bit) != 0u)
+        return 0;
+
+    if (set->mode == PROS_WAIT_SET_ANY)
+        return pros_wait_completion_claim(&set->completion,
+            PROS_WAIT_OUTCOME_SIGNALED, object_index);
+
+    uint32_t observed = previous | bit;
+    if ((observed & mask) != mask)
+        return 0;
+    return pros_wait_completion_claim(&set->completion,
+        PROS_WAIT_OUTCOME_SIGNALED, PROS_WAIT_WINNER_NONE);
+}
+
+static inline int pros_wait_set_finish(struct pros_wait_set *set,
+                                       uint32_t outcome)
+{
+    if (!set || set->object_count == 0u ||
+        set->object_count > PROS_WAIT_SET_MAX_OBJECTS ||
+        (set->mode != PROS_WAIT_SET_ANY && set->mode != PROS_WAIT_SET_ALL) ||
+        outcome < PROS_WAIT_OUTCOME_TIMED_OUT ||
+        outcome > PROS_WAIT_OUTCOME_REVOKED)
+        return -1;
+    return pros_wait_completion_claim(&set->completion, outcome,
+                                      PROS_WAIT_WINNER_NONE);
+}
+
 #endif
