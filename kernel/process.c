@@ -309,6 +309,8 @@ int process_unregister(struct pros_process *process) {
     if (!*link || process->teardown_busy ||
         process->state != PROS_PROCESS_DEAD ||
         process->object.type != PROS_OBJECT_PROCESS ||
+        process->object.subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
+        process->object.reserved != 0u ||
         (process->object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
         process->object.refcount == 0u ||
         (owned_slot < 0 && process->object.refcount != 1u) ||
