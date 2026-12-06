@@ -127,6 +127,9 @@ uint64_t timer_uptime_ms(void) {
 int timer_selftest(void) {
     uint64_t first;
     uint64_t second;
+    uint64_t deadline_before;
+    uint64_t deadline_after;
+    uint64_t one_ms_ticks;
     if (timer_hz == 0u || timer_divisor == 0u)
         return -1;
     first = timer_ticks();
@@ -137,7 +140,33 @@ int timer_selftest(void) {
     /* INFINITE is a sentinel; conversion must not mutate the deadline slot. */
     converted = 0xA55AA55AA55AA55AULL;
     if (timer_win32_timeout_deadline(UINT32_MAX, &converted) != 1 ||
-        converted != 0xA55AA55AA55AA55AULL)
+        converted != 0xA55AA55AA55AA55AULL ||
+        timer_win32_timeout_deadline(UINT32_MAX, 0) == 0 ||
+        timer_win32_timeout_deadline(0u, 0) == 0)
+        return -1;
+
+    /*
+     * PIT IRQs may advance between the call and the assertion. Bound the
+     * returned absolute deadline by sampled ticks instead of assuming the
+     * clock cannot move while this self-test is executing.
+     */
+    deadline_before = timer_ticks();
+    if (timer_win32_timeout_deadline(0u, &converted) != 0)
+        return -1;
+    deadline_after = timer_ticks();
+    if (converted < deadline_before || converted > deadline_after)
+        return -1;
+
+    if (timer_ms_to_ticks_ceil(1u, &one_ms_ticks) != 0 ||
+        deadline_before > UINT64_MAX - one_ms_ticks)
+        return -1;
+    deadline_before = timer_ticks();
+    if (timer_win32_timeout_deadline(1u, &converted) != 0)
+        return -1;
+    deadline_after = timer_ticks();
+    if (deadline_after > UINT64_MAX - one_ms_ticks ||
+        converted < deadline_before + one_ms_ticks ||
+        converted > deadline_after + one_ms_ticks)
         return -1;
     if (timer_ticks_to_ms(0u, timer_hz) != 0u ||
         timer_ticks_to_ms(timer_hz, timer_hz) != 1000u ||
@@ -169,12 +198,6 @@ int timer_selftest(void) {
         timer_deadline_from_ticks(0u, 1u, 0) == 0 ||
         timer_deadline_after_ms(0u, &converted) != 0 ||
         converted > timer_ticks() ||
-        timer_win32_timeout_deadline(UINT32_MAX, &converted) != 1 ||
-        timer_win32_timeout_deadline(0u, &converted) != 0 ||
-        converted > timer_ticks() ||
-        timer_win32_timeout_deadline(1u, &converted) != 0 ||
-        converted < timer_ticks() ||
-        timer_win32_timeout_deadline(1u, 0) == 0 ||
         timer_uptime_ms() < timer_ticks_to_ms(first, timer_hz))
         return -1;
     return 0;
