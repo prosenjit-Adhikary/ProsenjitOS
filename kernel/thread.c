@@ -1858,6 +1858,43 @@ int thread_kernel_selftest(void) {
         wait_set_winner != PROS_WAIT_WINNER_NONE)
         return -1;
 
+    /* Shared registration owns one base reference plus every published link. */
+    static struct pros_wait_registration registration_probe;
+    static uint32_t registration_owner_tokens[PROS_WAIT_REGISTRATION_MAX_LINKS + 1u];
+    pros_wait_registration_init_empty(&registration_probe);
+    if (pros_wait_registration_begin(&registration_probe, &probe, 201u) != 0 ||
+        registration_probe.references != 1u ||
+        pros_wait_registration_attach(&registration_probe, 1u,
+                                      &registration_owner_tokens[0]) != 0 ||
+        pros_wait_registration_attach(&registration_probe, 1u,
+                                      &registration_owner_tokens[0]) == 0)
+        return -1;
+    for (uint32_t i = 1u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
+        if (pros_wait_registration_attach(&registration_probe, 1u,
+                                          &registration_owner_tokens[i]) != 0)
+            return -1;
+    }
+    if (registration_probe.link_count != PROS_WAIT_REGISTRATION_MAX_LINKS ||
+        registration_probe.references != PROS_WAIT_REGISTRATION_MAX_LINKS + 1u ||
+        pros_wait_registration_attach(&registration_probe, 1u,
+            &registration_owner_tokens[PROS_WAIT_REGISTRATION_MAX_LINKS]) == 0 ||
+        pros_wait_registration_detach(&registration_probe, 2u,
+                                      &registration_owner_tokens[0]) == 0)
+        return -1;
+    for (uint32_t i = PROS_WAIT_REGISTRATION_MAX_LINKS; i != 0u; --i) {
+        if (pros_wait_registration_detach(&registration_probe, 1u,
+                                          &registration_owner_tokens[i - 1u]) != 0)
+            return -1;
+    }
+    if (registration_probe.link_count != 0u || registration_probe.references != 1u ||
+        pros_wait_registration_retire(&registration_probe) != 0 ||
+        !pros_wait_registration_idle(&registration_probe) ||
+        pros_wait_registration_attach(&registration_probe, 1u,
+                                     &registration_owner_tokens[0]) == 0 ||
+        pros_wait_registration_reset(&registration_probe) != 0 ||
+        !pros_wait_registration_idle(&registration_probe))
+        return -1;
+
     if (pros_wait_set_init(&wait_timeout_probe, 103u, 32u,
                            PROS_WAIT_SET_ALL) != 0 ||
         pros_wait_set_signal(&wait_timeout_probe, 31u) != 0 ||
