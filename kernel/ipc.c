@@ -426,6 +426,7 @@ int ipc_channel_selftest(void) {
     static const uint8_t message[] = { 0x51u, 0x52u, 0x53u };
     uint8_t received[sizeof(message)] = {0};
     uint32_t received_length = 0u;
+    uint32_t completion_outcome = PROS_WAIT_OUTCOME_NONE;
     uint64_t handle;
 
     if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK)
@@ -522,6 +523,9 @@ int ipc_channel_selftest(void) {
         fake_waiter.wait_channel != 0 ||
         fake_waiter.wait_kind != PROS_THREAD_WAIT_NONE ||
         fake_waiter.wait_ops != 0 ||
+        pros_wait_completion_read(&fake_waiter.wait_completion,
+                                  &completion_outcome, 0) != 1 ||
+        completion_outcome != PROS_WAIT_OUTCOME_REVOKED ||
         !thread_is_queued(&fake_waiter) ||
         thread_remove_queued(&fake_waiter) != 0 ||
         ipc_channel_destroy(&channel) != PROSENJIT_IPC_EBUSY ||
@@ -642,6 +646,9 @@ int ipc_channel_selftest(void) {
         fake_waiter.wait_kind != PROS_THREAD_WAIT_NONE ||
         fake_waiter.wait_channel != 0 ||
         fake_waiter.wait_ops != 0 ||
+        pros_wait_completion_read(&fake_waiter.wait_completion,
+                                  &completion_outcome, 0) != 1 ||
+        completion_outcome != PROS_WAIT_OUTCOME_CANCELLED ||
         channel.waiter_count != 0u || channel.waiters[0] != 0 ||
         ipc_channel_cancel_waiter(&channel, &fake_waiter) !=
             PROSENJIT_IPC_EEMPTY ||
@@ -688,6 +695,9 @@ int ipc_channel_selftest(void) {
         fake_waiter.state != PROS_THREAD_READY ||
         fake_waiter.wait_kind != PROS_THREAD_WAIT_NONE ||
         fake_waiter.wait_channel != 0 || fake_waiter.wait_ops != 0 ||
+        pros_wait_completion_read(&fake_waiter.wait_completion,
+                                  &completion_outcome, 0) != 1 ||
+        completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
         !thread_is_queued(&fake_waiter) ||
         thread_remove_queued(&fake_waiter) != 0 ||
         ipc_channel_receive(&channel, received, sizeof(received),
@@ -697,6 +707,47 @@ int ipc_channel_selftest(void) {
         received[2] != message[2] ||
         ipc_channel_destroy(&channel) != PROSENJIT_IPC_OK)
         return -20;
+
+    /*
+     * If signal commits but run-queue publication fails, a subsequent
+     * cancellation may detach the waiter but must not replace the immutable
+     * SIGNALED completion with CANCELLED.
+     */
+    if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK)
+        return -21;
+    fake_waiter.state = PROS_THREAD_BLOCKED;
+    fake_waiter.wait_kind = PROS_THREAD_WAIT_NONE;
+    fake_waiter.wait_channel = 0;
+    fake_waiter.wait_ops = 0;
+    fake_waiter.next = 0;
+    fake_waiter.prev = 0;
+    if (thread_register_ipc_wait(&fake_waiter, &channel) != 0)
+        return -22;
+    channel.waiters[0] = &fake_waiter;
+    channel.waiter_count = 1u;
+    thread_test_fail_enqueue_once();
+    if (ipc_channel_send(&channel, message, sizeof(message)) !=
+            PROSENJIT_IPC_OK ||
+        fake_waiter.state != PROS_THREAD_BLOCKED ||
+        channel.waiter_count != 1u ||
+        pros_wait_completion_read(&fake_waiter.wait_completion,
+                                  &completion_outcome, 0) != 1 ||
+        completion_outcome != PROS_WAIT_OUTCOME_SIGNALED)
+        return -23;
+    if (ipc_channel_cancel_waiter(&channel, &fake_waiter) !=
+            PROSENJIT_IPC_OK ||
+        fake_waiter.state != PROS_THREAD_BLOCKED ||
+        fake_waiter.wait_kind != PROS_THREAD_WAIT_NONE ||
+        fake_waiter.wait_channel != 0 || fake_waiter.wait_ops != 0 ||
+        channel.waiter_count != 0u || channel.waiters[0] != 0 ||
+        pros_wait_completion_read(&fake_waiter.wait_completion,
+                                  &completion_outcome, 0) != 1 ||
+        completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+        ipc_channel_receive(&channel, received, sizeof(received),
+                            &received_length) != PROSENJIT_IPC_OK ||
+        received_length != sizeof(message) ||
+        ipc_channel_destroy(&channel) != PROSENJIT_IPC_OK)
+        return -24;
 
     fake_waiter.state = PROS_THREAD_DEAD;
     fake_waiter.owner_kind = PROS_THREAD_OWNER_PROCESS;
