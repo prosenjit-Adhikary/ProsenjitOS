@@ -381,8 +381,8 @@ static void thread_process_anchor_finalizer(struct pros_object *object,
 {
     struct pros_process *process = (struct pros_process *)context;
     uint64_t irq_flags;
-    (void)object;
-    if (!process)
+    if (!process || !object || object->type != PROS_OBJECT_NONE ||
+        object->refcount != 0u)
         return;
 
     irq_flags = thread_irq_save();
