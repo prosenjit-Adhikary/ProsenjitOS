@@ -504,5 +504,38 @@ int ipc_channel_selftest(void) {
     fake_waiter.state = PROS_THREAD_DEAD;
     fake_waiter.owner_kind = PROS_THREAD_OWNER_PROCESS;
     fake_waiter.wait_channel = 0;
+
+    /*
+     * Explicit cancellation must retire typed metadata while preserving the
+     * BLOCKED scheduler state. A second cancellation must not find a stale
+     * owner-queue entry or clear an unrelated registration.
+     */
+    if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK)
+        return -13;
+    fake_waiter.state = PROS_THREAD_BLOCKED;
+    fake_waiter.wait_kind = PROS_THREAD_WAIT_NONE;
+    fake_waiter.wait_channel = 0;
+    fake_waiter.wait_ops = 0;
+    fake_waiter.blocked_syscall = 0u;
+    fake_waiter.next = 0;
+    fake_waiter.prev = 0;
+    if (thread_register_ipc_wait(&fake_waiter, &channel) != 0)
+        return -14;
+    channel.waiters[0] = &fake_waiter;
+    channel.waiter_count = 1u;
+    if (ipc_channel_cancel_waiter(&channel, &fake_waiter) !=
+            PROSENJIT_IPC_OK ||
+        fake_waiter.state != PROS_THREAD_BLOCKED ||
+        fake_waiter.wait_kind != PROS_THREAD_WAIT_NONE ||
+        fake_waiter.wait_channel != 0 ||
+        fake_waiter.wait_ops != 0 ||
+        channel.waiter_count != 0u || channel.waiters[0] != 0 ||
+        ipc_channel_cancel_waiter(&channel, &fake_waiter) !=
+            PROSENJIT_IPC_EEMPTY ||
+        ipc_channel_destroy(&channel) != PROSENJIT_IPC_OK)
+        return -15;
+
+    fake_waiter.state = PROS_THREAD_DEAD;
+    fake_waiter.owner_kind = PROS_THREAD_OWNER_PROCESS;
     return 0;
 }
