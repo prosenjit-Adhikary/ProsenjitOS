@@ -2853,5 +2853,63 @@ int object_selftest(void)
             return -55;
     }
 
+
+    /*
+     * Bounded EVENT queue hardening: duplicate registration and capacity
+     * exhaustion must not leak the strong reference acquired for a waiter.
+     */
+    {
+        static struct pros_event_object capacity_event;
+        static struct pros_thread capacity_waiters[PROS_EVENT_WAITERS_MAX + 1u];
+        for (uint32_t i = 0u; i < PROS_EVENT_WAITERS_MAX + 1u; ++i) {
+            capacity_waiters[i] = (struct pros_thread){0};
+            capacity_waiters[i].owner_kind = PROS_THREAD_OWNER_KERNEL;
+            capacity_waiters[i].state = PROS_THREAD_BLOCKED;
+        }
+        if (object_event_init(&capacity_event, 1, 0) != 0 ||
+            object_event_selftest_register_waiter(&capacity_event,
+                                                    &capacity_waiters[0]) != 0 ||
+            capacity_event.waiter_count != 1u ||
+            capacity_event.object.refcount != 2u)
+            return -56;
+
+        /* Re-registering the same thread is rejected without retaining a ref. */
+        if (object_event_selftest_register_waiter(&capacity_event,
+                                                   &capacity_waiters[0]) == 0 ||
+            capacity_event.waiter_count != 1u ||
+            capacity_event.object.refcount != 2u ||
+            capacity_event.waiters[0] != &capacity_waiters[0])
+            return -57;
+
+        for (uint32_t i = 1u; i < PROS_EVENT_WAITERS_MAX; ++i) {
+            if (object_event_selftest_register_waiter(
+                    &capacity_event, &capacity_waiters[i]) != 0)
+                return -58;
+        }
+        if (capacity_event.waiter_count != PROS_EVENT_WAITERS_MAX ||
+            capacity_event.object.refcount != PROS_EVENT_WAITERS_MAX + 1u ||
+            object_event_selftest_register_waiter(
+                &capacity_event,
+                &capacity_waiters[PROS_EVENT_WAITERS_MAX]) == 0 ||
+            capacity_event.waiter_count != PROS_EVENT_WAITERS_MAX ||
+            capacity_event.object.refcount != PROS_EVENT_WAITERS_MAX + 1u)
+            return -59;
+
+        for (uint32_t i = 0u; i < PROS_EVENT_WAITERS_MAX; ++i) {
+            if (event_waiter_cancel(&capacity_waiters[i],
+                                    &capacity_event) != 0 ||
+                capacity_event.waiter_count !=
+                    PROS_EVENT_WAITERS_MAX - i - 1u ||
+                capacity_event.object.refcount !=
+                    PROS_EVENT_WAITERS_MAX - i)
+                return -60;
+            capacity_waiters[i].state = PROS_THREAD_DEAD;
+        }
+        if (object_release_owner(&capacity_event.object) != 0 ||
+            capacity_event.object.refcount != 0u ||
+            capacity_event.object.type != PROS_OBJECT_NONE)
+            return -61;
+    }
+
     return 0;
 }
