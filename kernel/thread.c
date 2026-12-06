@@ -1415,6 +1415,11 @@ int thread_register_ipc_wait(struct pros_thread *thread,
                                 &thread_ipc_wait_ops);
 }
 
+int thread_ipc_wait_ops_match(const struct pros_thread *thread)
+{
+    return thread && thread->wait_ops == &thread_ipc_wait_ops;
+}
+
 static int thread_wake_commit(struct pros_thread *thread,
                                uint32_t expected_kind, void *expected_owner,
                                int owner_lock_held)
