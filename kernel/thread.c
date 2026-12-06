@@ -1802,6 +1802,27 @@ int thread_kernel_selftest(void) {
         return -5;
 
     /*
+     * Cancellation claims its own terminal result and retires owner metadata
+     * without making the blocked thread runnable. A subsequent wait receives
+     * a strictly newer completion generation.
+     */
+    uint64_t prior_wait_generation = probe.wait_generation;
+    probe.state = PROS_THREAD_BLOCKED;
+    if (thread_register_wait(&probe, PROS_THREAD_WAIT_EVENT, &probe,
+                             &thread_wait_selftest_ops) != 0 ||
+        probe.wait_generation <= prior_wait_generation ||
+        thread_retire_wait_from_owner(&probe, PROS_THREAD_WAIT_EVENT,
+                                      &probe) != 0 ||
+        probe.state != PROS_THREAD_BLOCKED ||
+        probe.wait_kind != PROS_THREAD_WAIT_NONE ||
+        probe.wait_channel || probe.wait_ops ||
+        pros_wait_completion_read(&probe.wait_completion,
+                                  &completion_outcome,
+                                  &completion_winner) != 1 ||
+        completion_outcome != PROS_WAIT_OUTCOME_CANCELLED)
+        return -6;
+
+    /*
      * A blocked user syscall must be repaired before queue publication, and
      * an enqueue rejection must restore the original continuation exactly.
      */
