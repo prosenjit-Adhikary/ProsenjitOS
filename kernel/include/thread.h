@@ -140,6 +140,17 @@ struct pros_thread *thread_dequeue(void);
 struct pros_thread *thread_current(void);
 int thread_schedule(void);
 int thread_schedule_preempt(void);
+/*
+ * Trusted wait backends call these while holding the lock that protects
+ * their condition and waiter queue. Registration itself does not call owner
+ * callbacks (which could recursively acquire that lock).
+ */
+int thread_block_with_ops(uint32_t wait_kind, void *wait_owner,
+                          const struct pros_thread_wait_ops *wait_ops);
+int thread_register_wait(struct pros_thread *thread, uint32_t wait_kind,
+                         void *wait_owner,
+                         const struct pros_thread_wait_ops *wait_ops);
+/* Compatibility wrappers for the existing IPC backend. */
 int thread_block(void *wait_channel);
 int thread_register_ipc_wait(struct pros_thread *thread,
                              struct pros_ipc_channel *channel);
