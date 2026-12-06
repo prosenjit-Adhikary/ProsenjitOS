@@ -190,14 +190,19 @@ optimizations.
   publication. Its failure leaves the thread BLOCKED. A signaler must retain
   the registration on this failure and the post-frame-publication retry must
   retry the same wait completion, not consume an auto-reset event twice.
-- `struct pros_process` embeds a refcounted `pros_object`, but
-  `process_unregister()` currently requires `object.refcount == 1`. Therefore
-  an external retained process HANDLE prevents unregister/reap today; simply
-  relaxing that check would risk freeing the containing process storage while
-  a HANDLE still points into it. A separate retained process-object control
-  block or deferred slot reclamation is required. Process signaling must be
-  published at the exact committed ZOMBIE transition, and object lifetime
-  must remain valid after registry unlink.
+- `struct pros_process` embeds a refcounted `pros_object`. The owned
+  process pool now installs a one-shot object finalizer before publication.
+  `process_unregister()` drops the registry/owner reference even when an
+  external HANDLE still retains the object; the fixed pool slot is recycled
+  only after the final HANDLE reference closes. The owned-spawn lifecycle
+  regression retains a native process handle across `process_wait()`, checks
+  that the descriptor remains valid and the slot remains occupied after
+  registry unlink, then closes the handle and verifies finalization returns the
+  slot to baseline. Non-pool/stack process records still require sole-owner
+  refcount at unregister and cannot use deferred storage reclamation.
+  This closes the owned-process storage lifetime blocker for process HANDLEs,
+  but does not yet publish process signaled state at the committed ZOMBIE
+  transition or add wait operations.
 - The current `struct pros_thread` is scheduler-owned storage with no embedded
   refcounted `pros_object` or independently retained lifetime. The thread
   registry can unlink thread records during process reap. A thread HANDLE
@@ -219,8 +224,9 @@ optimizations.
 2. Add EVENT registration, cancellation, and scheduler retry dispatch only
    after a fresh USER frame is published.
 3. Give thread objects a retained lifetime independent of scheduler registry
-   linkage; publish process/thread signaled state only after terminal-state
-   commit.
+   linkage. The owned process descriptor now has deferred final-reference
+   reclamation, but thread HANDLE storage is still scheduler-owned. Publish
+   process/thread signaled state only after terminal-state commit.
 4. Implement one completion state machine for signal, timeout, cancellation,
    and revocation, with reference release after detachment.
 5. Add atomic wait-any/wait-all coordination and auto-reset consumption rules.
