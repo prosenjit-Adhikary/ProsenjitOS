@@ -2733,6 +2733,45 @@ int object_selftest(void)
         auto_waiter_a.state = PROS_THREAD_DEAD;
     }
 
+    /*
+     * EVENT cancellation must fail closed if the typed registration tuple is
+     * damaged: preserve the waiter link and its retained object reference.
+     */
+    {
+        static struct pros_event_object cancel_guard_event;
+        static struct pros_thread cancel_guard_waiter;
+        cancel_guard_waiter = (struct pros_thread){0};
+        cancel_guard_waiter.owner_kind = PROS_THREAD_OWNER_KERNEL;
+        cancel_guard_waiter.state = PROS_THREAD_BLOCKED;
+        if (object_event_init(&cancel_guard_event, 1, 0) != 0 ||
+            object_event_selftest_register_waiter(&cancel_guard_event,
+                                                   &cancel_guard_waiter) != 0)
+            return -53;
+        const struct pros_thread_wait_ops *saved_ops =
+            cancel_guard_waiter.wait_ops;
+        cancel_guard_waiter.wait_ops = 0;
+        if (event_waiter_cancel(&cancel_guard_waiter,
+                                &cancel_guard_event) == 0 ||
+            cancel_guard_event.waiter_count != 1u ||
+            cancel_guard_event.waiters[0] != &cancel_guard_waiter ||
+            cancel_guard_event.object.refcount != 2u ||
+            cancel_guard_waiter.wait_kind != PROS_THREAD_WAIT_EVENT ||
+            cancel_guard_waiter.wait_channel != &cancel_guard_event) {
+            cancel_guard_waiter.wait_ops = saved_ops;
+            return -53;
+        }
+        cancel_guard_waiter.wait_ops = saved_ops;
+        if (event_waiter_cancel(&cancel_guard_waiter,
+                                &cancel_guard_event) != 0 ||
+            cancel_guard_event.waiter_count != 0u ||
+            cancel_guard_event.object.refcount != 1u ||
+            cancel_guard_waiter.wait_kind != PROS_THREAD_WAIT_NONE ||
+            cancel_guard_waiter.wait_channel || cancel_guard_waiter.wait_ops ||
+            object_release_owner(&cancel_guard_event.object) != 0)
+            return -54;
+        cancel_guard_waiter.state = PROS_THREAD_DEAD;
+    }
+
     {
         static struct pros_event_object manual_wait_event;
         static struct pros_thread manual_waiter;
