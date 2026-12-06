@@ -8,56 +8,60 @@
 
 #define ROUNDS 10000u
 #define CONTENDERS 5u
+#define WAIT_SET_OBJECTS 3u
+#define WAIT_SET_ACTORS (WAIT_SET_OBJECTS + 1u)
 
 static struct pros_wait_completion completion;
-static pthread_barrier_t gate;
-static int results[CONTENDERS];
+static pthread_barrier_t completion_gate;
+static int completion_results[CONTENDERS];
 
-struct contender {
+struct completion_contender {
     uint32_t id;
     uint32_t outcome;
 };
 
-static void *race_claim(void *opaque)
+static int barrier_wait_ok(pthread_barrier_t *barrier)
 {
-    const struct contender *arg = opaque;
+    int rc = pthread_barrier_wait(barrier);
+    return rc == 0 || rc == PTHREAD_BARRIER_SERIAL_THREAD;
+}
+
+static void *race_completion_claim(void *opaque)
+{
+    const struct completion_contender *arg = opaque;
     for (uint32_t round = 0; round < ROUNDS; ++round) {
-        int barrier_rc = pthread_barrier_wait(&gate);
-        if (barrier_rc != 0 && barrier_rc != PTHREAD_BARRIER_SERIAL_THREAD)
+        if (!barrier_wait_ok(&completion_gate))
             return (void *)(uintptr_t)1u;
-        results[arg->id] = pros_wait_completion_claim(
+        completion_results[arg->id] = pros_wait_completion_claim(
             &completion, arg->outcome, arg->id);
-        barrier_rc = pthread_barrier_wait(&gate);
-        if (barrier_rc != 0 && barrier_rc != PTHREAD_BARRIER_SERIAL_THREAD)
+        if (!barrier_wait_ok(&completion_gate))
             return (void *)(uintptr_t)1u;
     }
     return 0;
 }
 
-
-#define WAIT_SET_CONTENDERS 3u
-#define WAIT_SET_ACTORS (WAIT_SET_CONTENDERS + 1u)
-
 static struct pros_wait_set wait_set;
 static pthread_barrier_t wait_set_gate;
 static int wait_set_results[WAIT_SET_ACTORS];
 
-struct wait_set_contender { uint32_t index; };
+struct wait_set_contender {
+    uint32_t index;
+};
 
-static void *race_wait_set_signal(void *opaque)
+static void *race_wait_set_terminal(void *opaque)
 {
     const struct wait_set_contender *arg = opaque;
     for (uint32_t round = 0; round < ROUNDS; ++round) {
-        int rc = pthread_barrier_wait(&wait_set_gate);
-        if (rc != 0 && rc != PTHREAD_BARRIER_SERIAL_THREAD)
+        if (!barrier_wait_ok(&wait_set_gate))
             return (void *)(uintptr_t)1u;
-        wait_set_results[arg->index] =
-            arg->index < WAIT_SET_CONTENDERS
-                ? pros_wait_set_signal(&wait_set, arg->index)
-                : pros_wait_set_finish(&wait_set,
-                                       PROS_WAIT_OUTCOME_TIMED_OUT);
-        rc = pthread_barrier_wait(&wait_set_gate);
-        if (rc != 0 && rc != PTHREAD_BARRIER_SERIAL_THREAD)
+        if (arg->index < WAIT_SET_OBJECTS) {
+            wait_set_results[arg->index] =
+                pros_wait_set_signal(&wait_set, arg->index);
+        } else {
+            wait_set_results[arg->index] =
+                pros_wait_set_finish(&wait_set, PROS_WAIT_OUTCOME_TIMED_OUT);
+        }
+        if (!barrier_wait_ok(&wait_set_gate))
             return (void *)(uintptr_t)1u;
     }
     return 0;
@@ -67,74 +71,153 @@ static int wait_set_race_test(void)
 {
     pthread_t threads[WAIT_SET_ACTORS];
     struct wait_set_contender args[WAIT_SET_ACTORS];
-    uint32_t created = 0u;
-    if (pthread_barrier_init(&wait_set_gate, 0,
-                             WAIT_SET_ACTORS + 1u) != 0)
+
+    if (pthread_barrier_init(&wait_set_gate, 0, WAIT_SET_ACTORS + 1u) != 0)
         return -1;
+
     for (uint32_t i = 0; i < WAIT_SET_ACTORS; ++i) {
         args[i].index = i;
-        if (pthread_create(&threads[i], 0, race_wait_set_signal,
-                           &args[i]) != 0)
-            goto cleanup;
-        ++created;
+        if (pthread_create(&threads[i], 0, race_wait_set_terminal,
+                           &args[i]) != 0) {
+            fputs("wait-set race: thread creation failed\n", stderr);
+            exit(1);
+        }
     }
+
     for (uint32_t round = 0; round < ROUNDS; ++round) {
-        uint32_t winners = 0u;
-        uint32_t winner_index = PROS_WAIT_WINNER_NONE;
         uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+        uint32_t winner_index = PROS_WAIT_WINNER_NONE;
+        uint32_t winners = 0u;
         uint32_t mode = (round & 1u) ? PROS_WAIT_SET_ANY : PROS_WAIT_SET_ALL;
+
         memset(wait_set_results, 0, sizeof(wait_set_results));
         if (pros_wait_set_init(&wait_set, (uint64_t)round + 100u,
-                              WAIT_SET_CONTENDERS, mode) != 0)
-            goto failed;
-        int rc = pthread_barrier_wait(&wait_set_gate);
-        if (rc != 0 && rc != PTHREAD_BARRIER_SERIAL_THREAD)
-            goto failed;
-        rc = pthread_barrier_wait(&wait_set_gate);
-        if (rc != 0 && rc != PTHREAD_BARRIER_SERIAL_THREAD)
-            goto failed;
+                               WAIT_SET_OBJECTS, mode) != 0 ||
+            !barrier_wait_ok(&wait_set_gate) ||
+            !barrier_wait_ok(&wait_set_gate)) {
+            fputs("wait-set race: setup/barrier failure\n", stderr);
+            exit(1);
+        }
+
         for (uint32_t i = 0; i < WAIT_SET_ACTORS; ++i) {
-            if (wait_set_results[i] == 1) {
+            if (wait_set_results[i] == 1)
                 ++winners;
-                winner_index = i;
-            } else if (wait_set_results[i] != 0) {
-                goto failed;
+            else if (wait_set_results[i] != 0) {
+                fputs("wait-set race: invalid contender result\n", stderr);
+                exit(1);
             }
         }
+
         if (winners != 1u ||
-            pros_wait_completion_read(&wait_set.completion,
-                &outcome, &winner_index) != 1)
-            goto failed;
+            pros_wait_completion_read(&wait_set.completion, &outcome,
+                                      &winner_index) != 1) {
+            fputs("wait-set race: single-winner invariant failed\n", stderr);
+            exit(1);
+        }
+
         if (outcome == PROS_WAIT_OUTCOME_TIMED_OUT) {
-            if (winner_index != PROS_WAIT_WINNER_NONE)
-                goto failed;
+            if (winner_index != PROS_WAIT_WINNER_NONE) {
+                fputs("wait-set race: timeout winner index invalid\n", stderr);
+                exit(1);
+            }
         } else if (outcome == PROS_WAIT_OUTCOME_SIGNALED) {
+            uint32_t mask = __atomic_load_n(&wait_set.signaled_mask,
+                                            __ATOMIC_ACQUIRE);
             if (mode == PROS_WAIT_SET_ALL) {
                 if (winner_index != PROS_WAIT_WINNER_NONE ||
-                    __atomic_load_n(&wait_set.signaled_mask, __ATOMIC_ACQUIRE) !=
-                        ((1u << WAIT_SET_CONTENDERS) - 1u))
-                    goto failed;
-            } else if (winner_index >= WAIT_SET_CONTENDERS ||
-                       (wait_set.signaled_mask & (1u << winner_index)) == 0u) {
-                goto failed;
+                    mask != ((1u << WAIT_SET_OBJECTS) - 1u)) {
+                    fputs("wait-set race: WaitAll completion invalid\n", stderr);
+                    exit(1);
+                }
+            } else if (winner_index >= WAIT_SET_OBJECTS ||
+                       (mask & (1u << winner_index)) == 0u) {
+                fputs("wait-set race: WaitAny winner invalid\n", stderr);
+                exit(1);
             }
         } else {
-            goto failed;
+            fputs("wait-set race: unexpected terminal outcome\n", stderr);
+            exit(1);
         }
     }
-    for (uint32_t i = 0; i < created; ++i)
-        if (pthread_join(threads[i], 0) != 0)
-            goto failed;
+
+    for (uint32_t i = 0; i < WAIT_SET_ACTORS; ++i) {
+        if (pthread_join(threads[i], 0) != 0) {
+            fputs("wait-set race: thread join failed\n", stderr);
+            return -1;
+        }
+    }
     pthread_barrier_destroy(&wait_set_gate);
     return 0;
-failed:
-    fputs("wait-set race: aggregation invariant failed\\n", stderr);
-cleanup:
-    /* A partial thread-creation failure cannot safely release barrier waiters. */
-    if (created == WAIT_SET_ACTORS) {
-        for (uint32_t i = 0; i < created; ++i)
-            pthread_join(threads[i], 0);
+}
+
+int main(void)
+{
+    pthread_t threads[CONTENDERS];
+    struct completion_contender args[CONTENDERS];
+
+    if (pthread_barrier_init(&completion_gate, 0, CONTENDERS + 1u) != 0) {
+        fputs("wait-completion race: barrier init failed\n", stderr);
+        return 1;
     }
-    pthread_barrier_destroy(&gate);
-    return 1;
+
+    for (uint32_t i = 0; i < CONTENDERS; ++i) {
+        args[i].id = i;
+        args[i].outcome = i + 1u;
+        if (pthread_create(&threads[i], 0, race_completion_claim,
+                           &args[i]) != 0) {
+            fputs("wait-completion race: thread creation failed\n", stderr);
+            exit(1);
+        }
+    }
+
+    for (uint32_t round = 0; round < ROUNDS; ++round) {
+        uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+        uint32_t winner_index = PROS_WAIT_WINNER_NONE;
+        uint32_t winner_count = 0u;
+        uint32_t winner_id = UINT32_MAX;
+
+        memset(completion_results, 0, sizeof(completion_results));
+        if (pros_wait_completion_init(&completion, (uint64_t)round + 1u) != 0 ||
+            !barrier_wait_ok(&completion_gate) ||
+            !barrier_wait_ok(&completion_gate)) {
+            fputs("wait-completion race: setup/barrier failure\n", stderr);
+            exit(1);
+        }
+
+        for (uint32_t i = 0; i < CONTENDERS; ++i) {
+            if (completion_results[i] == 1) {
+                ++winner_count;
+                winner_id = i;
+            } else if (completion_results[i] != 0) {
+                fputs("wait-completion race: invalid contender result\n", stderr);
+                exit(1);
+            }
+        }
+
+        if (winner_count != 1u ||
+            pros_wait_completion_read(&completion, &outcome,
+                                      &winner_index) != 1 ||
+            winner_index != winner_id || outcome != winner_id + 1u) {
+            fputs("wait-completion race: exactly-one-winner invariant failed\n",
+                  stderr);
+            exit(1);
+        }
+    }
+
+    for (uint32_t i = 0; i < CONTENDERS; ++i) {
+        if (pthread_join(threads[i], 0) != 0) {
+            fputs("wait-completion race: thread join failed\n", stderr);
+            return 1;
+        }
+    }
+    pthread_barrier_destroy(&completion_gate);
+
+    if (wait_set_race_test() != 0)
+        return 1;
+
+    printf("wait-completion race: %u rounds, %u competing terminal sources: PASS\n",
+           ROUNDS, CONTENDERS);
+    printf("wait-set race: %u rounds of concurrent WaitAny/WaitAll signal-timeout arbitration: PASS\n",
+           ROUNDS);
+    return 0;
 }
