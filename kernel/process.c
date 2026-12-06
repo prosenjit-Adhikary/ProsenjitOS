@@ -313,7 +313,10 @@ int process_unregister(struct pros_process *process) {
         process->object.reserved != 0u ||
         (process->object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
         process->object.refcount == 0u ||
-        (owned_slot < 0 && process->object.refcount != 1u) ||
+        (owned_slot < 0 &&
+         (process->thread_object_anchors == UINT32_MAX ||
+          process->object.refcount !=
+              1u + process->thread_object_anchors)) ||
         (owned_slot >= 0 &&
          (process->object.finalizer != process_owned_process_finalizer ||
           process->object.finalizer_context !=
@@ -501,6 +504,7 @@ int process_init(struct pros_process *process,
     process->quarantined = 0;
     process->quarantine_previous_state = 0;
     process->teardown_busy = 0u;
+    process->thread_object_anchors = 0u;
     for (uint32_t i = 0u; i < sizeof(process->lifecycle_reserved); ++i)
         process->lifecycle_reserved[i] = 0u;
     process->user_entry = 0;
