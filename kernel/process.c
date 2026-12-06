@@ -465,6 +465,7 @@ int process_init(struct pros_process *process,
      * Stack/externally-owned process records retain their existing owner rule.
      */
     int owned_index = process_owned_slot_index(process);
+    process->owned_storage = owned_index >= 0 ? 1u : 0u;
     if (owned_index >= 0 &&
         object_set_finalizer(&process->object,
                              process_owned_process_finalizer,
@@ -505,6 +506,8 @@ int process_init(struct pros_process *process,
     process->quarantine_previous_state = 0;
     process->teardown_busy = 0u;
     process->thread_object_anchors = 0u;
+    for (uint32_t i = 0u; i < sizeof(process->lifecycle_reserved); ++i)
+        process->lifecycle_reserved[i] = 0u;
     for (uint32_t i = 0u; i < sizeof(process->lifecycle_reserved); ++i)
         process->lifecycle_reserved[i] = 0u;
     process->user_entry = 0;
