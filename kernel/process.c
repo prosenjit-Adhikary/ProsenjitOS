@@ -119,7 +119,8 @@ static void process_owned_process_finalizer(struct pros_object *object,
         return;
     index = (uint32_t)encoded - 1u;
     process = &process_owned_slots[index];
-    if (&process->object != object)
+    if (&process->object != object ||
+        object->type != PROS_OBJECT_NONE || object->refcount != 0u)
         return;
 
     irq_flags = process_irq_save();
