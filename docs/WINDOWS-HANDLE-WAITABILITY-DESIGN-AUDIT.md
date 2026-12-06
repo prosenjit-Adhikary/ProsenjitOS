@@ -124,3 +124,16 @@ Added `kernel/include/wait_completion.h` and integrated deterministic self-tests
 - The self-test verifies pending visibility, invalid outcome rejection, a signal winner with index 3, losing timeout/cancellation contenders, immutable result readback, and rejection of generation zero.
 
 **Important boundary:** this is only the shared arbitration primitive. It does not yet allocate/own a registration per blocked thread, retain thread/object references, attach EVENT/IPC queue links, detach timeout links, or retry scheduler enqueue. The existing EVENT and IPC paths still use their current backend-local waiter metadata. No timeout or wait-any/all behavior is claimed. The initial kernel remains UP-only; the atomic primitive alone does not make scheduler/object queues SMP-safe.
+
+
+## Terminal-outcome matrix regression (2026-12-06)
+
+Expanded `thread_kernel_selftest()` to exercise each terminal outcome as the first winner in turn: SIGNALED, TIMED_OUT, CANCELLED, TERMINATED, and REVOKED. For every winner, all four competing outcomes are then attempted and must lose; readback must preserve both the original outcome and its winning index. This complements the focused signal/timeout/cancel regression and catches outcome-enum-specific validation mistakes.
+
+### Migration blocker confirmed by current source
+
+The current scheduler wake commit intentionally rolls the thread state and user continuation back when run-queue enqueue fails. EVENT keeps the assigned auto-reset signal in `wake_pending` and may hand it to the next waiter only after cancellation; IPC leaves the message queued and retries the first waiter. These are distinct backend condition semantics.
+
+A shared completion claim cannot simply be inserted before `thread_enqueue()`: if enqueue fails, the registration must retain a terminal result and pins, while a later retry must republish that exact result without allowing another completion source to win. Likewise, EVENT revocation currently shares the generic force-wake path, so it needs an explicit REVOKED reason rather than being mislabeled SIGNALED. Cancellation/termination must claim their own reason before queue detachment.
+
+For that reason, this commit strengthens the state primitive's complete terminal-outcome matrix but deliberately does not splice it into `thread_wake_commit()` yet. The next production integration slice must introduce a distinct "claim completion" and "retry publication of already-claimed completion" contract, and pass an explicit outcome from each owner path. This is a correctness gate, not a deferred optional refinement.
