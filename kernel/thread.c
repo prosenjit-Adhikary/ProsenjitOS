@@ -564,8 +564,7 @@ static int thread_initialize(struct pros_thread *thread,
     thread->wait_registration_pins = 0u;
     thread->wait_pin_kind = PROS_THREAD_WAIT_NONE;
     thread->wait_pin_owner = 0;
-    if (pros_wait_registration_reset(&thread->wait_registration) != 0)
-        return -1;
+    pros_wait_registration_init_empty(&thread->wait_registration);
     (void)pros_wait_completion_init(&thread->wait_completion, 1u);
     thread->blocked_syscall = 0;
     thread->context.r15 = 0;
@@ -1484,7 +1483,8 @@ static int thread_wait_completion_begin(struct pros_thread *thread)
 static int thread_wait_registration_pin(struct pros_thread *thread,
                                          uint32_t wait_kind, void *owner)
 {
-    if (!thread || !owner || wait_kind == PROS_THREAD_WAIT_NONE)
+    if (!thread || !owner || wait_kind == PROS_THREAD_WAIT_NONE ||
+        !pros_wait_registration_idle(&thread->wait_registration))
         return -1;
     uint64_t flags = thread_irq_save();
     if (thread->state == PROS_THREAD_DEAD ||
@@ -1495,10 +1495,13 @@ static int thread_wait_registration_pin(struct pros_thread *thread,
         return -1;
     }
     if (pros_wait_registration_begin(&thread->wait_registration, thread,
-                                     thread->wait_generation + 1u) != 0 ||
-        pros_wait_registration_attach(&thread->wait_registration, wait_kind,
+                                     thread->wait_generation + 1u) != 0) {
+        thread_irq_restore(flags);
+        return -1;
+    }
+    if (pros_wait_registration_attach(&thread->wait_registration, wait_kind,
                                       owner) != 0) {
-        (void)pros_wait_registration_reset(&thread->wait_registration);
+        (void)pros_wait_registration_abort(&thread->wait_registration);
         thread_irq_restore(flags);
         return -1;
     }
