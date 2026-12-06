@@ -331,6 +331,17 @@ static int event_waiter_cancel(struct pros_thread *thread, void *owner) {
         object_irq_restore(irq_flags);
         return -1;
     }
+    /*
+     * Cancellation is a terminal owner transition: retire the typed thread
+     * registration while the EVENT lock still protects exact queue membership.
+     * The detach below is non-failing after object_event_valid_locked() and
+     * the retained waiter reference have been established.
+     */
+    if (thread_retire_wait_from_owner(thread, PROS_THREAD_WAIT_EVENT,
+                                      event) != 0) {
+        object_irq_restore(irq_flags);
+        return -1;
+    }
     int pending_auto = !event->manual_reset &&
                        event->wake_pending[index] != 0u &&
                        (event->object.flags & PROS_OBJECT_FLAG_REVOKED) == 0u;
@@ -2709,17 +2720,17 @@ int object_selftest(void)
             auto_wait_event.signaled != 0u ||
             event_waiter_cancel(&auto_waiter_a, &auto_wait_event) != 0)
             return -51;
-        auto_waiter_a.wait_kind = PROS_THREAD_WAIT_NONE;
-        auto_waiter_a.wait_channel = 0;
-        auto_waiter_a.wait_ops = 0;
-        auto_waiter_a.state = PROS_THREAD_DEAD;
         if (auto_wait_event.waiter_count != 0u ||
+            auto_waiter_a.state != PROS_THREAD_BLOCKED ||
+            auto_waiter_a.wait_kind != PROS_THREAD_WAIT_NONE ||
+            auto_waiter_a.wait_channel || auto_waiter_a.wait_ops ||
             auto_waiter_b.state != PROS_THREAD_READY ||
             auto_wait_event.signaled != 0u ||
             !thread_is_queued(&auto_waiter_b) ||
             thread_remove_queued(&auto_waiter_b) != 0 ||
             object_release_owner(&auto_wait_event.object) != 0)
             return -52;
+        auto_waiter_a.state = PROS_THREAD_DEAD;
     }
 
     {
