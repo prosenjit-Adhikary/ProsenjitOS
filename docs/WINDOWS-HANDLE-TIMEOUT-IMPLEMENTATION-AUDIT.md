@@ -159,3 +159,16 @@ complete. Native BIOS and physical hardware remain separate gates.
 The source audit and timer conversion edit are not timeout implementation.
 The latest exact-head CI was run on descendant candidate `17066df7a9cb929b5120a14b57cd155734764d2c`: Build/boot-test run `47650460925` and Security Architecture run `47650460889` both completed successfully. The ISO QEMU step passed; native BIOS QEMU was skipped by changed-path policy.
 Native BIOS and physical hardware validation remain separate.
+
+
+## IPC cancellation regression follow-up (2026-12-06)
+
+The latest boot regression exposed a distinct cancellation-contract gap that must not be hidden by the test-only recovery sequence:
+
+- `ipc_channel_cancel_waiter()` removes the thread from the channel waiter array but leaves `wait_kind`, `wait_channel`, and `wait_ops` attached to the blocked thread.
+- The generic `thread_wake()` path validates an attached typed owner through its backend. Since the IPC queue entry has already been detached, that validation correctly rejects the stale registration.
+- The current boot fixture explicitly clears those three fields before calling `thread_wake()`. This makes the regression fixture pass, but it is not a production cancellation API and must not be treated as proof that cancellation and wake are safely composed.
+- A production fix must make detach and registration retirement one owner-serialized operation, or introduce a scheduler-owned cancellation/completion operation with an explicit terminal result. It must preserve retry behavior if run-queue enqueue fails and must not permit a concurrent signal/revoke/timeout path to act on a detached registration.
+- Do not simply clear the fields in callers or relax `thread_wait_registration_valid()`; either approach can bypass owner lifetime and race protection.
+
+**Status:** documented blocker; production IPC cancellation/registration retirement remains to be implemented and covered by a focused regression. The passing CI confirms the current boot fixture, not this broader production contract.
