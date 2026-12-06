@@ -29,7 +29,7 @@ The generic typed scheduler wait-registration API and the first production EVENT
 
 ## Remaining implementation gates
 
-1. Validate the production EVENT queue and scheduler wake path with the final exact-head build/QEMU suite; no CI has yet been run for these new commits.
+1. Production EVENT queue and scheduler wake path validated by exact-head ISO QEMU and Security Architecture CI on `ecbaf8c9a9ea33b1877f33c234099d90ecdf456d`; see the exact-head evidence below. Native BIOS QEMU was skipped by changed-path policy.
 2. Add monotonic timeout queue integration and prove exactly-once races between timeout, signal, cancellation, termination, and revocation.
 3. Implement atomic wait-any and wait-all; wait-all must not partially consume auto-reset events.
 4. Add guest syscall ABI, bounded usercopy, handle rights enforcement, Win32 wait result and LastError mapping.
@@ -44,3 +44,14 @@ The generic typed scheduler wait-registration API and the first production EVENT
 - Revocation: all registered waiters are made eligible for wake so their retry can observe the revoked object; registrations retain object lifetime until detached.
 - Enqueue failure: waiter membership and pending completion remain recoverable; no auto-reset signal is consumed twice.
 
+
+
+## Exact-head verification (2026-12-06)
+
+- Candidate branch head: `ecbaf8c9a9ea33b1877f33c234099d90ecdf456d`.
+- Build/boot-test [run 47649024773](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47649024773): SUCCESS. Kernel build, timer IRQ assembly invariants, exFAT formatter, and ISO QEMU boot-test passed. The serial log contains the IPC cancellation/wake recovery and interrupt-frame/TSS RSP0 scheduler milestones, along with the production EVENT and retained process/thread HANDLE lifecycle tests.
+- Security architecture [run 47649024754](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47649024754): SUCCESS.
+- Native BIOS QEMU step: SKIPPED by changed-path policy, not passed. Physical hardware and SMP stress remain untested.
+- The preceding exact-head build run on `df685776cb776d3e3a2d21bf0926410dda87a43d` failed because the IPC cancellation regression fixture retained stale typed wait metadata after direct queue detach. Commit `ecbaf8c9a9ea33b1877f33c234099d90ecdf456d` corrected the fixture to clear scheduler-owned metadata before generic wake; the rerun passed without weakening validation.
+
+Timeout queue, exactly-once signal/timeout/cancellation/revocation arbitration, wait-any/wait-all, guest wait syscall/usercopy, Win32 result/LastError mapping, and CPL3 end-to-end waits remain open implementation gates.
