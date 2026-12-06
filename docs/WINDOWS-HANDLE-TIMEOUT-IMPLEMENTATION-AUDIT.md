@@ -35,7 +35,7 @@ Audit the current timeout integration boundary before changing scheduler, EVENT 
 
 ## Blocking issues before timeout code can be safely merged
 
-1. **Single completion authority:** define a wait registration/completion object with a terminal state and one commit operation. Signal, timeout, cancellation, termination, and revocation must all compete through this same authority.
+1. **Single completion authority:** extend the existing per-thread completion record into the wait-registration lifecycle so timeout, signal, cancellation, termination, and revocation all compete through one authority; ensure multi-object wait sets share one record.
 2. **Queue ownership and lock order:** do not add an independent timer lock that nests unpredictably with `object_handle_lock` or scheduler state. Define one owner for registration, deadline membership, completion, and detach. On the current UP kernel, local IRQ exclusion is not an SMP lock.
 3. **Timer-to-scheduler handoff:** IRQ0 may mark deadlines due and enqueue bounded deferred work only. Scheduler wake, waiter-owner callbacks, object release/finalizers, and any operation that can take unrelated locks must execute in a safe non-IRQ context.
 4. **Lifetime:** timeout entries must retain the wait registration/thread until removal is complete. Cancellation must unlink the deadline before storage can be reclaimed; stale timer pointers are forbidden.
