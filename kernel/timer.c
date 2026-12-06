@@ -134,6 +134,11 @@ int timer_selftest(void) {
     if (second < first)
         return -1;
     uint64_t converted = UINT64_MAX;
+    /* INFINITE is a sentinel; conversion must not mutate the deadline slot. */
+    converted = 0xA55AA55AA55AA55AULL;
+    if (timer_win32_timeout_deadline(UINT32_MAX, &converted) != 1 ||
+        converted != 0xA55AA55AA55AA55AULL)
+        return -1;
     if (timer_ticks_to_ms(0u, timer_hz) != 0u ||
         timer_ticks_to_ms(timer_hz, timer_hz) != 1000u ||
         timer_ticks_to_ms((uint64_t)timer_hz - 1u, timer_hz) !=
