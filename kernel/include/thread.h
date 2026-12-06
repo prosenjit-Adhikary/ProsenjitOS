@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include "process.h"
+#include "wait_completion.h"
 
 struct pros_ipc_channel;
 
@@ -85,6 +86,8 @@ struct pros_thread {
     uint32_t wait_kind;
     void *wait_channel;
     const struct pros_thread_wait_ops *wait_ops;
+    uint64_t wait_generation;
+    struct pros_wait_completion wait_completion;
     uint64_t blocked_syscall;
     struct pros_thread *next;
     struct pros_thread *prev;
@@ -164,6 +167,9 @@ int thread_wake(struct pros_thread *thread);
 /* Trusted wait backend only: caller holds owner lock and proved queue membership. */
 int thread_wake_from_wait_owner(struct pros_thread *thread,
                                 uint32_t wait_kind, void *owner);
+int thread_wake_from_wait_owner_outcome(struct pros_thread *thread,
+                                        uint32_t wait_kind, void *owner,
+                                        uint32_t outcome);
 int thread_has_runnable(void);
 
 /* Read-only scheduler population counters for observability. */
