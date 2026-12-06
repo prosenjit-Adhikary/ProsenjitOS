@@ -549,6 +549,16 @@ int ipc_channel_selftest(void) {
     if (!ipc_channel_waiter_valid(&channel, &fake_waiter))
         return -14;
 
+    /* A non-NULL but incomplete operations table is not a valid waiter. */
+    struct pros_thread_wait_ops malformed_ops = *saved_ops_for_valid;
+    malformed_ops.retry = 0;
+    fake_waiter.wait_ops = &malformed_ops;
+    if (ipc_channel_waiter_valid(&channel, &fake_waiter)) {
+        fake_waiter.wait_ops = saved_ops_for_valid;
+        return -14;
+    }
+    fake_waiter.wait_ops = saved_ops_for_valid;
+
     /*
      * Corrupt only the typed metadata to prove cancellation fails closed:
      * it must not detach the queue entry when the owner tuple is incomplete.
