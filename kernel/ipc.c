@@ -556,5 +556,55 @@ int ipc_channel_selftest(void) {
 
     fake_waiter.state = PROS_THREAD_DEAD;
     fake_waiter.owner_kind = PROS_THREAD_OWNER_PROCESS;
+
+    /*
+     * A published IPC message must survive a failed scheduler enqueue.
+     * The waiter remains registered and BLOCKED; a later retry publishes
+     * the same wake and only then detaches the owner queue entry.
+     */
+    if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK)
+        return -17;
+    fake_waiter.process = 0;
+    fake_waiter.owner_kind = PROS_THREAD_OWNER_KERNEL;
+    fake_waiter.state = PROS_THREAD_BLOCKED;
+    fake_waiter.wait_kind = PROS_THREAD_WAIT_NONE;
+    fake_waiter.wait_channel = 0;
+    fake_waiter.wait_ops = 0;
+    fake_waiter.blocked_syscall = 0u;
+    fake_waiter.next = 0;
+    fake_waiter.prev = 0;
+    if (thread_register_ipc_wait(&fake_waiter, &channel) != 0)
+        return -18;
+    channel.waiters[0] = &fake_waiter;
+    channel.waiter_count = 1u;
+    thread_test_fail_enqueue_once();
+    if (ipc_channel_send(&channel, message, sizeof(message)) !=
+            PROSENJIT_IPC_OK ||
+        channel.count != 1u || channel.waiter_count != 1u ||
+        channel.waiters[0] != &fake_waiter ||
+        fake_waiter.state != PROS_THREAD_BLOCKED ||
+        fake_waiter.wait_kind != PROS_THREAD_WAIT_IPC ||
+        fake_waiter.wait_channel != &channel ||
+        fake_waiter.wait_ops == 0 ||
+        thread_is_queued(&fake_waiter))
+        return -19;
+    if (ipc_channel_wake_one(&channel) != PROSENJIT_IPC_OK ||
+        channel.count != 1u || channel.waiter_count != 0u ||
+        channel.waiters[0] != 0 ||
+        fake_waiter.state != PROS_THREAD_READY ||
+        fake_waiter.wait_kind != PROS_THREAD_WAIT_NONE ||
+        fake_waiter.wait_channel != 0 || fake_waiter.wait_ops != 0 ||
+        !thread_is_queued(&fake_waiter) ||
+        thread_remove_queued(&fake_waiter) != 0 ||
+        ipc_channel_receive(&channel, received, sizeof(received),
+                            &received_length) != PROSENJIT_IPC_OK ||
+        received_length != sizeof(message) ||
+        received[0] != message[0] || received[1] != message[1] ||
+        received[2] != message[2] ||
+        ipc_channel_destroy(&channel) != PROSENJIT_IPC_OK)
+        return -20;
+
+    fake_waiter.state = PROS_THREAD_DEAD;
+    fake_waiter.owner_kind = PROS_THREAD_OWNER_PROCESS;
     return 0;
 }
