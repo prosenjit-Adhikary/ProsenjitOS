@@ -172,3 +172,15 @@ The latest boot regression exposed a distinct cancellation-contract gap that mus
 - Do not simply clear the fields in callers or relax `thread_wait_registration_valid()`; either approach can bypass owner lifetime and race protection.
 
 **Status:** documented blocker; production IPC cancellation/registration retirement remains to be implemented and covered by a focused regression. The passing CI confirms the current boot fixture, not this broader production contract.
+
+
+## IPC cancellation production fix (2026-12-06)
+
+The production cancellation gap identified above has now been addressed in source:
+
+- Added `thread_retire_wait_from_owner()`, a trusted-backend helper that requires the owner lock to be held and verifies the thread is still blocked, the typed owner kind and pointer match, and the registered wait-ops table is complete before clearing the three registration fields.
+- `ipc_channel_cancel_waiter()` now performs registration retirement while still holding the IPC channel lock and before removing the waiter-array entry. If the typed registration does not match, it leaves the queue entry intact and fails closed.
+- The boot regression no longer manually edits `wait_kind`, `wait_channel`, or `wait_ops`. It asserts cancellation has retired all three fields, confirms a repeated cancel returns EEMPTY, and then verifies the generic scheduler wake resumes the blocked syscall continuation.
+- The scheduler still owns the BLOCKED-to-READY transition; cancellation only detaches the IPC owner registration. This preserves the intended split while making detach and typed-owner retirement atomic with respect to IPC send/revoke/cancel operations.
+
+**Validation boundary:** source edits are committed on the PR branch. Exact-head Build/boot-test and Security architecture CI are pending for the current branch head. The prior CI pass does not validate this new production fix. This change does not implement timeout deadlines, a deferred worker, shared wait completion, wait-any/wait-all, CPL3 timeout progress, or SMP safety.
