@@ -5,6 +5,7 @@
 #include "heap.h"
 #include "memory.h"
 #include "paging.h"
+#include "wait_completion.h"
 
 static uint64_t thread_irq_save(void) {
     uint64_t flags;
@@ -1535,6 +1536,28 @@ static void thread_kernel_selftest_entry(void) { }
 
 int thread_kernel_selftest(void) {
     static struct pros_thread probe;
+    static struct pros_wait_completion completion_probe;
+    uint32_t completion_outcome = PROS_WAIT_OUTCOME_NONE;
+    uint32_t completion_winner = PROS_WAIT_WINNER_NONE;
+
+    /* A terminal result has one winner and remains immutable afterwards. */
+    if (pros_wait_completion_init(&completion_probe, 1u) != 0 ||
+        pros_wait_completion_read(&completion_probe, 0, 0) != 0 ||
+        pros_wait_completion_claim(&completion_probe,
+                                   PROS_WAIT_OUTCOME_NONE, 0u) != -1 ||
+        pros_wait_completion_claim(&completion_probe,
+                                   PROS_WAIT_OUTCOME_SIGNALED, 3u) != 1 ||
+        pros_wait_completion_claim(&completion_probe,
+                                   PROS_WAIT_OUTCOME_TIMED_OUT, 0u) != 0 ||
+        pros_wait_completion_claim(&completion_probe,
+                                   PROS_WAIT_OUTCOME_CANCELLED, 0u) != 0 ||
+        pros_wait_completion_read(&completion_probe, &completion_outcome,
+                                  &completion_winner) != 1 ||
+        completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+        completion_winner != 3u ||
+        pros_wait_completion_init(&completion_probe, 0u) == 0)
+        return -1;
+
     if (probe.registry_next || probe.kernel_stack_base) return -1;
     if (thread_init_kernel(&probe, UINT64_MAX,
                            (uint64_t)(uintptr_t)thread_kernel_selftest_entry) != 0)
