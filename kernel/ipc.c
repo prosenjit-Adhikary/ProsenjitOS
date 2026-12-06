@@ -52,6 +52,16 @@ static int ipc_channel_valid(const struct pros_ipc_channel *channel) {
     return ipc_channel_state_valid(channel, 0);
 }
 
+static int ipc_waiter_tuple_valid(const struct pros_ipc_channel *channel,
+                                  const struct pros_thread *thread) {
+    return channel && thread && thread->state == PROS_THREAD_BLOCKED &&
+           thread->wait_kind == PROS_THREAD_WAIT_IPC &&
+           thread->wait_channel == channel &&
+           thread_ipc_wait_ops_match(thread) && thread->wait_ops &&
+           thread->wait_ops->validate && thread->wait_ops->retry &&
+           thread->wait_ops->cancel;
+}
+
 int ipc_channel_init(struct pros_ipc_channel *channel) {
     if (!channel) return PROSENJIT_IPC_EINVAL;
     object_init(&channel->object, PROS_OBJECT_IPC);
@@ -75,12 +85,18 @@ int ipc_channel_init(struct pros_ipc_channel *channel) {
 static int ipc_channel_drain_revoked_locked(struct pros_ipc_channel *channel) {
     while (channel->waiter_count != 0u) {
         struct pros_thread *thread = channel->waiters[0];
-        if (thread_wake(thread) != 0)
+        if (!ipc_waiter_tuple_valid(channel, thread) ||
+            thread_wake_from_wait_owner_outcome(
+                thread, PROS_THREAD_WAIT_IPC, channel,
+                PROS_WAIT_OUTCOME_REVOKED) != 0)
             return PROSENJIT_IPC_EBUSY;
         for (uint32_t i = 1u; i < channel->waiter_count; ++i)
             channel->waiters[i - 1u] = channel->waiters[i];
         --channel->waiter_count;
         channel->waiters[channel->waiter_count] = 0;
+        if (thread_wait_registration_unpin(thread, PROS_THREAD_WAIT_IPC,
+                                           channel) != 0)
+            return PROSENJIT_IPC_EBUSY;
     }
 
     channel->head = 0u;
@@ -195,11 +211,19 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
      */
     if (channel->waiter_count != 0) {
         struct pros_thread *thread = channel->waiters[0];
-        if (thread_wake(thread) == 0) {
+        if (ipc_waiter_tuple_valid(channel, thread) &&
+            thread_wake_from_wait_owner_outcome(
+                thread, PROS_THREAD_WAIT_IPC, channel,
+                PROS_WAIT_OUTCOME_SIGNALED) == 0) {
             for (uint32_t i = 1; i < channel->waiter_count; ++i)
                 channel->waiters[i - 1] = channel->waiters[i];
             --channel->waiter_count;
             channel->waiters[channel->waiter_count] = 0;
+            if (thread_wait_registration_unpin(thread, PROS_THREAD_WAIT_IPC,
+                                               channel) != 0) {
+                ipc_unlock(channel, irq_flags);
+                return PROSENJIT_IPC_EINVAL;
+            }
         }
     }
     ipc_unlock(channel, irq_flags);
@@ -304,8 +328,7 @@ int ipc_channel_waiter_valid(struct pros_ipc_channel *channel,
     if (valid) {
         for (uint32_t i = 0u; i < channel->waiter_count; ++i) {
             struct pros_thread *waiter = channel->waiters[i];
-            if (!waiter || waiter->wait_channel != channel ||
-                waiter->state != PROS_THREAD_BLOCKED) {
+            if (!ipc_waiter_tuple_valid(channel, waiter)) {
                 valid = 0;
                 break;
             }
@@ -319,8 +342,13 @@ int ipc_channel_waiter_valid(struct pros_ipc_channel *channel,
             if (waiter == thread) ++matches;
         }
     }
-    valid = valid && matches == 1u && thread->wait_channel == channel &&
-            thread->state == PROS_THREAD_BLOCKED;
+    valid = valid && matches == 1u &&
+            thread->state == PROS_THREAD_BLOCKED &&
+            thread->wait_kind == PROS_THREAD_WAIT_IPC &&
+            thread->wait_channel == channel &&
+            thread_ipc_wait_ops_match(thread) && thread->wait_ops &&
+            thread->wait_ops->validate && thread->wait_ops->retry &&
+            thread->wait_ops->cancel;
     ipc_unlock(channel, irq_flags);
     return valid;
 }
@@ -335,12 +363,28 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
     }
     for (uint32_t i = 0; i < channel->waiter_count; ++i) {
         if (channel->waiters[i] != thread) continue;
+        if (!ipc_waiter_tuple_valid(channel, thread)) {
+            ipc_unlock(channel, irq_flags);
+            return PROSENJIT_IPC_EINVAL;
+        }
+        /*
+         * Retire the typed owner while still holding the channel lock. If
+         * this fails, leave queue membership untouched so teardown/wake can
+         * diagnose the inconsistent registration instead of hiding it.
+         */
+        if (thread_retire_wait_from_owner(thread, PROS_THREAD_WAIT_IPC,
+                                          channel) != 0) {
+            ipc_unlock(channel, irq_flags);
+            return PROSENJIT_IPC_EINVAL;
+        }
         for (uint32_t j = i + 1; j < channel->waiter_count; ++j)
             channel->waiters[j - 1] = channel->waiters[j];
         --channel->waiter_count;
         channel->waiters[channel->waiter_count] = 0;
+        int unpin_rc = thread_wait_registration_unpin(
+            thread, PROS_THREAD_WAIT_IPC, channel);
         ipc_unlock(channel, irq_flags);
-        return PROSENJIT_IPC_OK;
+        return unpin_rc == 0 ? PROSENJIT_IPC_OK : PROSENJIT_IPC_EINVAL;
     }
     ipc_unlock(channel, irq_flags);
     return PROSENJIT_IPC_EEMPTY;
@@ -363,12 +407,21 @@ int ipc_channel_wake_one(struct pros_ipc_channel *channel) {
         return PROSENJIT_IPC_EEMPTY;
     }
     struct pros_thread *thread = channel->waiters[0];
-    int rc = thread_wake(thread);
+    if (!ipc_waiter_tuple_valid(channel, thread)) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
+    int rc = thread_wake_from_wait_owner_outcome(
+        thread, PROS_THREAD_WAIT_IPC, channel,
+        PROS_WAIT_OUTCOME_SIGNALED);
     if (rc == 0) {
         for (uint32_t i = 1; i < channel->waiter_count; ++i)
             channel->waiters[i - 1] = channel->waiters[i];
         --channel->waiter_count;
         channel->waiters[channel->waiter_count] = 0;
+        if (thread_wait_registration_unpin(thread, PROS_THREAD_WAIT_IPC,
+                                           channel) != 0)
+            rc = -1;
     }
     ipc_unlock(channel, irq_flags);
     return rc == 0 ? PROSENJIT_IPC_OK : PROSENJIT_IPC_EINVAL;
@@ -386,6 +439,7 @@ int ipc_channel_selftest(void) {
     static const uint8_t message[] = { 0x51u, 0x52u, 0x53u };
     uint8_t received[sizeof(message)] = {0};
     uint32_t received_length = 0u;
+    uint32_t completion_outcome = PROS_WAIT_OUTCOME_NONE;
     uint64_t handle;
 
     if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK)
@@ -463,9 +517,13 @@ int ipc_channel_selftest(void) {
     fake_waiter.blocked_syscall = 0u;
     fake_waiter.interrupt_frame = 0;
     fake_waiter.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
-    fake_waiter.wait_channel = &channel;
+    fake_waiter.wait_channel = 0;
+    fake_waiter.wait_kind = PROS_THREAD_WAIT_NONE;
+    fake_waiter.wait_ops = 0;
     fake_waiter.next = 0;
     fake_waiter.prev = 0;
+    if (thread_register_ipc_wait(&fake_waiter, &channel) != 0)
+        return -11;
     channel.waiters[0] = &fake_waiter;
     channel.waiter_count = 1u;
 
@@ -476,6 +534,11 @@ int ipc_channel_selftest(void) {
         channel.waiter_count != 0u || channel.waiters[0] != 0 ||
         fake_waiter.state != PROS_THREAD_READY ||
         fake_waiter.wait_channel != 0 ||
+        fake_waiter.wait_kind != PROS_THREAD_WAIT_NONE ||
+        fake_waiter.wait_ops != 0 ||
+        pros_wait_completion_read(&fake_waiter.wait_completion,
+                                  &completion_outcome, 0) != 1 ||
+        completion_outcome != PROS_WAIT_OUTCOME_REVOKED ||
         !thread_is_queued(&fake_waiter) ||
         thread_remove_queued(&fake_waiter) != 0 ||
         ipc_channel_destroy(&channel) != PROSENJIT_IPC_EBUSY ||
@@ -488,5 +551,228 @@ int ipc_channel_selftest(void) {
     fake_waiter.state = PROS_THREAD_DEAD;
     fake_waiter.owner_kind = PROS_THREAD_OWNER_PROCESS;
     fake_waiter.wait_channel = 0;
+
+    /*
+     * Explicit cancellation must retire typed metadata while preserving the
+     * BLOCKED scheduler state. A second cancellation must not find a stale
+     * owner-queue entry or clear an unrelated registration.
+     */
+    if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK)
+        return -13;
+    fake_waiter.state = PROS_THREAD_BLOCKED;
+    fake_waiter.wait_kind = PROS_THREAD_WAIT_NONE;
+    fake_waiter.wait_channel = 0;
+    fake_waiter.wait_ops = 0;
+    fake_waiter.blocked_syscall = 0u;
+    fake_waiter.next = 0;
+    fake_waiter.prev = 0;
+    if (thread_register_ipc_wait(&fake_waiter, &channel) != 0)
+        return -14;
+    channel.waiters[0] = &fake_waiter;
+    channel.waiter_count = 1u;
+
+    /* The termination preflight helper must validate the complete IPC tuple. */
+    if (!ipc_channel_waiter_valid(&channel, &fake_waiter))
+        return -14;
+    uint32_t saved_wait_kind = fake_waiter.wait_kind;
+    const struct pros_thread_wait_ops *saved_ops_for_valid =
+        fake_waiter.wait_ops;
+    fake_waiter.wait_kind = PROS_THREAD_WAIT_EVENT;
+    if (ipc_channel_waiter_valid(&channel, &fake_waiter)) {
+        fake_waiter.wait_kind = saved_wait_kind;
+        return -14;
+    }
+    fake_waiter.wait_kind = saved_wait_kind;
+    fake_waiter.wait_ops = 0;
+    if (ipc_channel_waiter_valid(&channel, &fake_waiter)) {
+        fake_waiter.wait_ops = saved_ops_for_valid;
+        return -14;
+    }
+    fake_waiter.wait_ops = saved_ops_for_valid;
+    if (!ipc_channel_waiter_valid(&channel, &fake_waiter))
+        return -14;
+
+    /* A non-NULL but incomplete operations table is not a valid waiter. */
+    struct pros_thread_wait_ops malformed_ops = *saved_ops_for_valid;
+    malformed_ops.retry = 0;
+    fake_waiter.wait_ops = &malformed_ops;
+    if (ipc_channel_waiter_valid(&channel, &fake_waiter)) {
+        fake_waiter.wait_ops = saved_ops_for_valid;
+        return -14;
+    }
+    fake_waiter.wait_ops = saved_ops_for_valid;
+
+    /*
+     * Corrupt only the typed metadata to prove cancellation fails closed:
+     * it must not detach the queue entry when the owner tuple is incomplete.
+     */
+    const struct pros_thread_wait_ops *saved_wait_ops = fake_waiter.wait_ops;
+    fake_waiter.wait_ops = 0;
+    if (ipc_channel_cancel_waiter(&channel, &fake_waiter) !=
+            PROSENJIT_IPC_EINVAL ||
+        fake_waiter.state != PROS_THREAD_BLOCKED ||
+        fake_waiter.wait_kind != PROS_THREAD_WAIT_IPC ||
+        fake_waiter.wait_channel != &channel ||
+        fake_waiter.wait_ops != 0 ||
+        channel.waiter_count != 1u || channel.waiters[0] != &fake_waiter) {
+        fake_waiter.wait_ops = saved_wait_ops;
+        return -15;
+    }
+    fake_waiter.wait_ops = saved_wait_ops;
+
+    /* Incomplete callbacks must not retire or detach a live IPC waiter. */
+    struct pros_thread_wait_ops malformed_cancel_ops = *saved_wait_ops;
+    malformed_cancel_ops.cancel = 0;
+    fake_waiter.wait_ops = &malformed_cancel_ops;
+    if (ipc_channel_cancel_waiter(&channel, &fake_waiter) !=
+            PROSENJIT_IPC_EINVAL ||
+        fake_waiter.state != PROS_THREAD_BLOCKED ||
+        fake_waiter.wait_kind != PROS_THREAD_WAIT_IPC ||
+        fake_waiter.wait_channel != &channel ||
+        fake_waiter.wait_ops != &malformed_cancel_ops ||
+        channel.waiter_count != 1u ||
+        channel.waiters[0] != &fake_waiter) {
+        fake_waiter.wait_ops = saved_wait_ops;
+        return -15;
+    }
+    fake_waiter.wait_ops = saved_wait_ops;
+
+    /* A complete but foreign backend must not wake or retire this IPC wait. */
+    struct pros_thread_wait_ops foreign_ops = *saved_wait_ops;
+    fake_waiter.wait_ops = &foreign_ops;
+    if (ipc_channel_waiter_valid(&channel, &fake_waiter) ||
+        ipc_channel_cancel_waiter(&channel, &fake_waiter) !=
+            PROSENJIT_IPC_EINVAL ||
+        fake_waiter.state != PROS_THREAD_BLOCKED ||
+        fake_waiter.wait_kind != PROS_THREAD_WAIT_IPC ||
+        fake_waiter.wait_channel != &channel ||
+        channel.waiter_count != 1u ||
+        channel.waiters[0] != &fake_waiter) {
+        fake_waiter.wait_ops = saved_wait_ops;
+        return -15;
+    }
+    fake_waiter.wait_ops = saved_wait_ops;
+
+    if (ipc_channel_cancel_waiter(&channel, &fake_waiter) !=
+            PROSENJIT_IPC_OK ||
+        fake_waiter.state != PROS_THREAD_BLOCKED ||
+        fake_waiter.wait_kind != PROS_THREAD_WAIT_NONE ||
+        fake_waiter.wait_channel != 0 ||
+        fake_waiter.wait_ops != 0 ||
+        pros_wait_completion_read(&fake_waiter.wait_completion,
+                                  &completion_outcome, 0) != 1 ||
+        completion_outcome != PROS_WAIT_OUTCOME_CANCELLED ||
+        channel.waiter_count != 0u || channel.waiters[0] != 0 ||
+        ipc_channel_cancel_waiter(&channel, &fake_waiter) !=
+            PROSENJIT_IPC_EEMPTY ||
+        ipc_channel_destroy(&channel) != PROSENJIT_IPC_OK)
+        return -16;
+
+    fake_waiter.state = PROS_THREAD_DEAD;
+    fake_waiter.owner_kind = PROS_THREAD_OWNER_PROCESS;
+
+    /*
+     * A published IPC message must survive a failed scheduler enqueue.
+     * The waiter remains registered and BLOCKED; a later retry publishes
+     * the same wake and only then detaches the owner queue entry.
+     */
+    if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK)
+        return -17;
+    fake_waiter.process = 0;
+    fake_waiter.owner_kind = PROS_THREAD_OWNER_KERNEL;
+    fake_waiter.state = PROS_THREAD_BLOCKED;
+    fake_waiter.wait_kind = PROS_THREAD_WAIT_NONE;
+    fake_waiter.wait_channel = 0;
+    fake_waiter.wait_ops = 0;
+    fake_waiter.blocked_syscall = 0u;
+    fake_waiter.next = 0;
+    fake_waiter.prev = 0;
+    if (thread_register_ipc_wait(&fake_waiter, &channel) != 0)
+        return -18;
+    channel.waiters[0] = &fake_waiter;
+    channel.waiter_count = 1u;
+    thread_test_fail_enqueue_once();
+    if (ipc_channel_send(&channel, message, sizeof(message)) !=
+            PROSENJIT_IPC_OK ||
+        channel.count != 1u || channel.waiter_count != 1u ||
+        channel.waiters[0] != &fake_waiter ||
+        fake_waiter.state != PROS_THREAD_BLOCKED ||
+        fake_waiter.wait_kind != PROS_THREAD_WAIT_IPC ||
+        fake_waiter.wait_channel != &channel ||
+        fake_waiter.wait_ops == 0 ||
+        thread_is_queued(&fake_waiter))
+        return -19;
+    if (ipc_channel_wake_one(&channel) != PROSENJIT_IPC_OK ||
+        channel.count != 1u || channel.waiter_count != 0u ||
+        channel.waiters[0] != 0 ||
+        fake_waiter.state != PROS_THREAD_READY ||
+        fake_waiter.wait_kind != PROS_THREAD_WAIT_NONE ||
+        fake_waiter.wait_channel != 0 || fake_waiter.wait_ops != 0 ||
+        pros_wait_completion_read(&fake_waiter.wait_completion,
+                                  &completion_outcome, 0) != 1 ||
+        completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+        !thread_is_queued(&fake_waiter) ||
+        thread_remove_queued(&fake_waiter) != 0 ||
+        ipc_channel_receive(&channel, received, sizeof(received),
+                            &received_length) != PROSENJIT_IPC_OK ||
+        received_length != sizeof(message) ||
+        received[0] != message[0] || received[1] != message[1] ||
+        received[2] != message[2] ||
+        ipc_channel_destroy(&channel) != PROSENJIT_IPC_OK)
+        return -20;
+
+    /*
+     * If signal commits but run-queue publication fails, a subsequent
+     * cancellation may detach the waiter but must not replace the immutable
+     * SIGNALED completion with CANCELLED.
+     */
+    if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK)
+        return -21;
+    fake_waiter.state = PROS_THREAD_BLOCKED;
+    fake_waiter.wait_kind = PROS_THREAD_WAIT_NONE;
+    fake_waiter.wait_channel = 0;
+    fake_waiter.wait_ops = 0;
+    fake_waiter.next = 0;
+    fake_waiter.prev = 0;
+    if (thread_register_ipc_wait(&fake_waiter, &channel) != 0)
+        return -22;
+    channel.waiters[0] = &fake_waiter;
+    channel.waiter_count = 1u;
+    thread_test_fail_enqueue_once();
+    if (ipc_channel_send(&channel, message, sizeof(message)) !=
+            PROSENJIT_IPC_OK ||
+        fake_waiter.state != PROS_THREAD_BLOCKED ||
+        channel.waiter_count != 1u ||
+        pros_wait_completion_read(&fake_waiter.wait_completion,
+                                  &completion_outcome, 0) != 1 ||
+        completion_outcome != PROS_WAIT_OUTCOME_SIGNALED)
+        return -23;
+    if (ipc_channel_cancel_waiter(&channel, &fake_waiter) !=
+            PROSENJIT_IPC_EINVAL ||
+        fake_waiter.state != PROS_THREAD_BLOCKED ||
+        fake_waiter.wait_kind != PROS_THREAD_WAIT_IPC ||
+        fake_waiter.wait_channel != &channel || !fake_waiter.wait_ops ||
+        channel.waiter_count != 1u || channel.waiters[0] != &fake_waiter ||
+        pros_wait_completion_read(&fake_waiter.wait_completion,
+                                  &completion_outcome, 0) != 1 ||
+        completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+        ipc_channel_wake_one(&channel) != PROSENJIT_IPC_OK ||
+        fake_waiter.state != PROS_THREAD_READY ||
+        fake_waiter.wait_kind != PROS_THREAD_WAIT_NONE ||
+        fake_waiter.wait_channel != 0 || fake_waiter.wait_ops != 0 ||
+        channel.waiter_count != 0u || channel.waiters[0] != 0 ||
+        pros_wait_completion_read(&fake_waiter.wait_completion,
+                                  &completion_outcome, 0) != 1 ||
+        completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+        !thread_is_queued(&fake_waiter) ||
+        thread_remove_queued(&fake_waiter) != 0 ||
+        ipc_channel_receive(&channel, received, sizeof(received),
+                            &received_length) != PROSENJIT_IPC_OK ||
+        received_length != sizeof(message) ||
+        ipc_channel_destroy(&channel) != PROSENJIT_IPC_OK)
+        return -24;
+
+    fake_waiter.state = PROS_THREAD_DEAD;
+    fake_waiter.owner_kind = PROS_THREAD_OWNER_PROCESS;
     return 0;
 }

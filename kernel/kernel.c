@@ -1156,9 +1156,15 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
 
     struct pros_thread init_thread;
     struct pros_thread worker_thread;
-    if (thread_manager_init() != 0 ||
-        thread_kernel_selftest() != 0 ||
-        thread_init(&init_thread, &init_process, 1,
+    if (thread_manager_init() != 0) {
+        serial_write("ProsenjitOS: ERROR thread manager initialization failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_kernel_selftest() != 0) {
+        serial_write("ProsenjitOS: ERROR thread kernel self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_init(&init_thread, &init_process, 1,
                     (uint64_t)(uintptr_t)scheduler_test_init_entry) != 0 ||
         thread_init(&worker_thread, &init_process, 2,
                     (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
@@ -1300,18 +1306,40 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     uint64_t alias_original_stack_size;
     uint64_t alias_original_stack_pages[4];
     uint32_t alias_original_stack_slot;
-    if (process_create(&init_process, &thread_lifecycle_process, 10, PROS_SECURITY_LIMITED) != 0 ||
-        thread_init(&thread_lifecycle, &thread_lifecycle_process, 10,
-                    (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
-        thread_init(&thread_lifecycle_alias, &thread_lifecycle_process, 1010,
-                    (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
-        thread_set_state(&thread_lifecycle, PROS_THREAD_READY) != 0 ||
-        thread_enqueue(&thread_lifecycle) != 0 ||
-        process_exit(&thread_lifecycle_process, 21) != 0 ||
-        thread_state(&thread_lifecycle) != PROS_THREAD_DEAD ||
-        thread_state(&thread_lifecycle_alias) != PROS_THREAD_DEAD ||
-        thread_has_runnable() != 1) {
-        serial_write("ProsenjitOS: ERROR process-thread teardown regression failed\n");
+    if (process_create(&init_process, &thread_lifecycle_process, 10,
+                       PROS_SECURITY_LIMITED) != 0) {
+        serial_write("ProsenjitOS: ERROR process-thread teardown: process_create\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_init(&thread_lifecycle, &thread_lifecycle_process, 10,
+                    (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0) {
+        serial_write("ProsenjitOS: ERROR process-thread teardown: first thread_init\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_init(&thread_lifecycle_alias, &thread_lifecycle_process, 1010,
+                    (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0) {
+        serial_write("ProsenjitOS: ERROR process-thread teardown: alias thread_init\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_set_state(&thread_lifecycle, PROS_THREAD_READY) != 0) {
+        serial_write("ProsenjitOS: ERROR process-thread teardown: thread_set_state\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_enqueue(&thread_lifecycle) != 0) {
+        serial_write("ProsenjitOS: ERROR process-thread teardown: thread_enqueue\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (process_exit(&thread_lifecycle_process, 21) != 0) {
+        serial_write("ProsenjitOS: ERROR process-thread teardown: process_exit\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_state(&thread_lifecycle) != PROS_THREAD_DEAD ||
+        thread_state(&thread_lifecycle_alias) != PROS_THREAD_DEAD) {
+        serial_write("ProsenjitOS: ERROR process-thread teardown: threads not DEAD\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_has_runnable() != 1) {
+        serial_write("ProsenjitOS: ERROR process-thread teardown: run queue state\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     alias_original_stack_base = thread_lifecycle_alias.kernel_stack_base;
@@ -1407,7 +1435,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("ProsenjitOS: ERROR IPC waiter process-exit setup failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
-        ipc_exit_thread.wait_channel = &ipc_exit_channel;
+        if (thread_register_ipc_wait(&ipc_exit_thread,
+                                     &ipc_exit_channel) != 0) {
+            serial_write("ProsenjitOS: ERROR IPC waiter typed registration failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
         ipc_exit_thread.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
         ipc_exit_channel.waiters[0] = &ipc_exit_thread;
         ipc_exit_channel.waiter_count = 1u;
@@ -1555,9 +1587,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: IPC queued-message waiter race regression passed\n");
 
     /*
-     * Cancellation removes only the channel registration. The scheduler still
-     * owns the blocked thread transition, so an explicit wake must remain
-     * possible and must clear the wait metadata exactly once.
+     * Cancellation atomically detaches the channel waiter and retires its
+     * typed owner metadata. The scheduler still owns the blocked-thread
+     * transition, so a generic wake must now safely resume the continuation.
      */
     uint8_t drained_message[sizeof(wait_message)];
     uint32_t drained_length = 0;
@@ -1583,7 +1615,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_OK ||
         ipc_wait_test.waiter_count != 0 ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
-        init_thread.wait_channel != &ipc_wait_test ||
+        init_thread.wait_kind != PROS_THREAD_WAIT_NONE ||
+        init_thread.wait_channel != 0 || init_thread.wait_ops != 0 ||
         ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EEMPTY) {
         serial_write("ProsenjitOS: ERROR IPC waiter cancellation registration regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -1871,7 +1904,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: process lifecycle and VFS provider-close retry self-test passed\n");
     serial_write("ProsenjitOS: process capability revocation self-test passed\n");
     if (process_spawn_path_contract_selftest() != 0) {
-        serial_write("ProsenjitOS: ERROR VFS path-spawn contract self-test failed\\n");
+        serial_write("ProsenjitOS: ERROR VFS path-spawn contract self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: VFS path-spawn contract self-test passed\\n");
@@ -2706,12 +2739,23 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 &spawn_admission) != 0 ||
             process_owned_spawn_selftest(
                 &init_process, boot_user_elf,
-                boot_elf_offset + user_text_size, &spawn_admission) != 0 ||
-            process_owned_spawn_lifecycle_selftest(
-                &init_process, boot_user_elf,
-                boot_elf_offset + user_text_size, &spawn_admission,
-                elf_argv, 2u, elf_envp, 1u) != 0 ||
-            process_spawn(&init_process, &spawn_probe, &spawn_probe_thread,
+                boot_elf_offset + user_text_size, &spawn_admission) != 0) {
+            serial_write("ProsenjitOS: ERROR native spawn admission fixture failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        int owned_lifecycle_rc = process_owned_spawn_lifecycle_selftest(
+            &init_process, boot_user_elf,
+            boot_elf_offset + user_text_size, &spawn_admission,
+            elf_argv, 2u, elf_envp, 1u);
+        if (owned_lifecycle_rc != 0) {
+            serial_write("ProsenjitOS: ERROR retained process/thread Windows HANDLE lifecycle rc=");
+            serial_hex64((uint64_t)(int64_t)owned_lifecycle_rc);
+            serial_write("\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        serial_write("ProsenjitOS: retained process/thread Windows HANDLE lifecycle regression passed\n");
+
+        if (process_spawn(&init_process, &spawn_probe, &spawn_probe_thread,
                           0xD001u, 0xD001u, PROS_SECURITY_LIMITED,
                           boot_user_elf, boot_elf_offset + user_text_size,
                           &spawn_admission, elf_argv, 2u, elf_envp, 1u) != 0 ||

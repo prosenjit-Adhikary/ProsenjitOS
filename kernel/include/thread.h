@@ -3,6 +3,9 @@
 
 #include <stdint.h>
 #include "process.h"
+#include "wait_completion.h"
+
+struct pros_ipc_channel;
 
 enum pros_thread_owner_kind {
     PROS_THREAD_OWNER_PROCESS = 0,
@@ -21,6 +24,18 @@ enum pros_interrupt_frame_kind {
     PROS_INTERRUPT_FRAME_NONE = 0,
     PROS_INTERRUPT_FRAME_KERNEL = 1,
     PROS_INTERRUPT_FRAME_USER = 2,
+};
+
+/*
+ * A wait-channel pointer is never self-describing. Keep its owner type beside
+ * it so scheduler retry and teardown cannot reinterpret an EVENT registration
+ * as an IPC channel (or vice versa). IPC and EVENT are typed production
+ * backends; their owner callbacks validate queue membership and lifetime.
+ */
+enum pros_thread_wait_kind {
+    PROS_THREAD_WAIT_NONE = 0,
+    PROS_THREAD_WAIT_IPC = 1,
+    PROS_THREAD_WAIT_EVENT = 2,
 };
 
 struct pros_cpu_context {
@@ -49,6 +64,14 @@ _Static_assert(__builtin_offsetof(struct pros_interrupt_frame, user_rsp) == 144,
 _Static_assert(sizeof(struct pros_interrupt_frame) == 160,
                "long-mode interrupt frame must be 20 qwords");
 
+struct pros_thread;
+struct pros_thread_wait_ops {
+    int (*validate)(struct pros_thread *thread, void *owner);
+    int (*preflight_cancel)(struct pros_thread *thread, void *owner);
+    int (*retry)(struct pros_thread *thread, void *owner);
+    int (*cancel)(struct pros_thread *thread, void *owner);
+};
+
 struct pros_thread {
     uint64_t tid;
     struct pros_process *process;
@@ -61,7 +84,11 @@ struct pros_thread {
     /* Stable per-thread backing for a saved CPL3 IRET frame. */
     struct pros_interrupt_frame user_interrupt_frame_storage;
     uint32_t interrupt_frame_kind;
+    uint32_t wait_kind;
     void *wait_channel;
+    const struct pros_thread_wait_ops *wait_ops;
+    uint64_t wait_generation;
+    struct pros_wait_completion wait_completion;
     uint64_t blocked_syscall;
     struct pros_thread *next;
     struct pros_thread *prev;
@@ -71,6 +98,12 @@ struct pros_thread {
     uint64_t kernel_stack_size;
     uint64_t kernel_stack_pages[4];
     uint32_t kernel_stack_slot;
+    /* Refcounted waitable identity; appended to preserve assembly offsets. */
+    struct pros_object waitable_object;
+    /* One owner-queue lifetime pin for the active wait registration. */
+    uint32_t wait_registration_pins;
+    uint32_t wait_pin_kind;
+    void *wait_pin_owner;
 };
 
 _Static_assert(__builtin_offsetof(struct pros_thread, context) +
@@ -106,6 +139,8 @@ int thread_terminate_process(struct pros_process *process);
 int thread_reap_process(struct pros_process *process);
 int thread_reap_kernel(struct pros_thread *thread);
 uint32_t thread_state(const struct pros_thread *thread);
+/* Caller must hold a retained thread-object reference; 1 dead, 0 active, -1 invalid/revoked. */
+int thread_object_is_signaled(const struct pros_thread *thread);
 int thread_is_queued(const struct pros_thread *thread);
 int thread_remove_queued(struct pros_thread *thread);
 int thread_enqueue(struct pros_thread *thread);
@@ -113,8 +148,36 @@ struct pros_thread *thread_dequeue(void);
 struct pros_thread *thread_current(void);
 int thread_schedule(void);
 int thread_schedule_preempt(void);
+/*
+ * Trusted wait backends call these while holding the lock that protects
+ * their condition and waiter queue. Registration itself does not call owner
+ * callbacks (which could recursively acquire that lock).
+ */
+int thread_block_with_ops(uint32_t wait_kind, void *wait_owner,
+                          const struct pros_thread_wait_ops *wait_ops);
+int thread_register_wait(struct pros_thread *thread, uint32_t wait_kind,
+                         void *wait_owner,
+                         const struct pros_thread_wait_ops *wait_ops);
+/* Compatibility wrappers for the existing IPC backend. */
 int thread_block(void *wait_channel);
+int thread_register_ipc_wait(struct pros_thread *thread,
+                             struct pros_ipc_channel *channel);
+/* Exact typed-backend identity check; does not acquire the owner lock. */
+int thread_ipc_wait_ops_match(const struct pros_thread *thread);
+int thread_event_wait_ops_match(const struct pros_thread *thread);
+/* Owner lock held: retire a matching blocked registration as part of queue detach. */
+int thread_retire_wait_from_owner(struct pros_thread *thread,
+                                  uint32_t wait_kind, void *owner);
+/* Owner backend calls after removing the waiter link under its queue lock. */
+int thread_wait_registration_unpin(struct pros_thread *thread,
+                                   uint32_t wait_kind, void *wait_owner);
 int thread_wake(struct pros_thread *thread);
+/* Trusted wait backend only: caller holds owner lock and proved queue membership. */
+int thread_wake_from_wait_owner(struct pros_thread *thread,
+                                uint32_t wait_kind, void *owner);
+int thread_wake_from_wait_owner_outcome(struct pros_thread *thread,
+                                        uint32_t wait_kind, void *owner,
+                                        uint32_t outcome);
 int thread_has_runnable(void);
 
 /* Read-only scheduler population counters for observability. */

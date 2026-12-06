@@ -45,11 +45,15 @@ there is no runnable successor.
 ## Concurrency protection
 
 Channel queue indices, message count, and receiver wait-list mutations are protected
-by a small atomic lock. The current send and explicit wake paths call `thread_wake()`
-while holding the channel lock; this means scheduler/run-queue mutation occurs inside
-the channel critical section. Lock ordering and the saved interrupt-frame publication
-protocol are not proven safe for SMP. Treat this as a single-CPU foundation, not as
-an SMP-safe IPC implementation.
+by a small atomic lock. The send, revoke, and explicit wake paths use the typed
+owner-locked wake API with explicit SIGNALED/REVOKED outcomes only after the
+channel lock proves exact waiter membership; the waiter is removed only after
+successful scheduler enqueue. A per-thread completion record preserves the first
+terminal outcome across enqueue retries. This keeps the owner queue and typed
+wait registration consistent on the UP kernel. Scheduler/run-queue and process/thread registry
+locking are not yet proven safe for SMP. Treat this as a single-CPU foundation,
+not as an SMP-safe IPC implementation.
+
 User-buffer copying still depends on the existing address-range validation and does not
 yet provide a fault-safe copy-from/to-user primitive.
 

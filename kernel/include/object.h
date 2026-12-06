@@ -19,8 +19,10 @@
 #define PROS_OBJECT_DEVICE PROSENJIT_OBJECT_DEVICE
 #define PROS_OBJECT_SOCKET PROSENJIT_OBJECT_SOCKET
 #define PROS_OBJECT_IPC PROSENJIT_OBJECT_IPC
+#define PROS_OBJECT_EVENT PROSENJIT_OBJECT_EVENT
 
 struct pros_object;
+struct pros_thread;
 typedef void (*pros_object_finalizer_fn)(struct pros_object *object,
                                          void *context);
 
@@ -35,6 +37,19 @@ struct pros_object {
     uint32_t refcount;
     pros_object_finalizer_fn finalizer;
     void *finalizer_context;
+};
+
+#define PROS_EVENT_WAITERS_MAX 32u
+
+/* Event objects provide signal state and a bounded scheduler waiter queue. */
+struct pros_event_object {
+    struct pros_object object;
+    uint8_t manual_reset;
+    uint8_t signaled;
+    uint8_t reserved[2];
+    uint32_t waiter_count;
+    struct pros_thread *waiters[PROS_EVENT_WAITERS_MAX];
+    uint8_t wake_pending[PROS_EVENT_WAITERS_MAX];
 };
 
 struct pros_handle_entry {
@@ -64,9 +79,13 @@ struct pros_handle_table {
 #define PROS_WIN_ACCESS_ADMIN      0x0008u
 /* Process-object-only right authorizing cross-process HANDLE transfer. */
 #define PROS_WIN_ACCESS_DUP_HANDLE 0x0010u
+#define PROS_WIN_ACCESS_SYNCHRONIZE 0x0020u
+#define PROS_WIN_ACCESS_EVENT_MODIFY_STATE 0x0040u
 #define PROS_WIN_ACCESS_ALL (PROS_WIN_ACCESS_READ | PROS_WIN_ACCESS_WRITE | \
                              PROS_WIN_ACCESS_EXECUTE | PROS_WIN_ACCESS_ADMIN | \
-                             PROS_WIN_ACCESS_DUP_HANDLE)
+                             PROS_WIN_ACCESS_DUP_HANDLE | \
+                             PROS_WIN_ACCESS_SYNCHRONIZE | \
+                             PROS_WIN_ACCESS_EVENT_MODIFY_STATE)
 
 #define PROS_LINUX_FD_CLOEXEC 0x0001u
 #define PROS_LINUX_FD_FLAGS_ALL PROS_LINUX_FD_CLOEXEC
@@ -173,6 +192,16 @@ int object_set_finalizer(struct pros_object *object,
 int object_release(struct pros_object *object);
 int object_release_owner(struct pros_object *object);
 int object_revoke_all(struct pros_object *object);
+/* EVENT state plus a bounded single-object scheduler waiter queue. */
+int object_event_init(struct pros_event_object *event, int manual_reset,
+                      int initially_signaled);
+int object_event_set(struct pros_event_object *event);
+/* Returns 1 if acquired immediately, 0 if the current thread was blocked. */
+int object_event_wait_block(struct pros_event_object *event);
+int object_event_reset(struct pros_event_object *event);
+/* Returns 1 when acquired, 0 when unsignaled, and -1 for invalid/revoked. */
+int object_event_try_acquire(struct pros_event_object *event);
+int object_event_is_signaled(struct pros_event_object *event);
 
 void handle_table_init(struct pros_handle_table *table);
 uint64_t handle_alloc(struct pros_handle_table *table,

@@ -256,7 +256,15 @@ grep -Fq 'channel->waiter_count == 0 || channel->count == 0' "$IPC_C" || {
     exit 1
 }
 grep -Fq 'ipc_channel_wake_one(' "$THREAD_C" || {
-    echo "scheduler does not retry an early IPC wake after frame publication" >&2
+    echo "typed IPC wait retry backend is missing" >&2
+    exit 1
+}
+grep -Fq 'static const struct pros_thread_wait_ops thread_ipc_wait_ops' "$THREAD_C" || {
+    echo "scheduler IPC wait-owner operations table is missing" >&2
+    exit 1
+}
+grep -Fq '.retry = thread_ipc_wait_retry' "$THREAD_C" || {
+    echo "scheduler IPC wait retry operation is not registered" >&2
     exit 1
 }
 grep -Fq 'if (prev && prev->state == PROS_THREAD_RUNNING)' "$THREAD_C" || {
@@ -264,9 +272,9 @@ grep -Fq 'if (prev && prev->state == PROS_THREAD_RUNNING)' "$THREAD_C" || {
     exit 1
 }
 frame_store="$(grep -nF 'prev->interrupt_frame = thread_capture_interrupt_frame(' "$THREAD_C" | head -n1 | cut -d: -f1)"
-pending_wake="$(grep -nF 'ipc_channel_wake_one(' "$THREAD_C" | head -n1 | cut -d: -f1)"
+pending_wake="$(grep -nF 'prev->wait_ops->retry(prev, prev->wait_channel)' "$THREAD_C" | head -n1 | cut -d: -f1)"
 [[ -n "$frame_store" && -n "$pending_wake" ]] && (( frame_store < pending_wake )) || {
-    echo "scheduler retries IPC wake before publishing the fresh interrupt frame" >&2
+    echo "scheduler dispatches the typed IPC retry before publishing the fresh interrupt frame" >&2
     exit 1
 }
 

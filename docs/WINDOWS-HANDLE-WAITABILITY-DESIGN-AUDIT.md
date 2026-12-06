@@ -1,0 +1,175 @@
+# Windows HANDLE Waitability — Scheduler/Locking Design Audit
+
+Date: 2026-12-06  
+Scope: PR #767, branch `phase2/windows-waitability-contract-20261205`
+
+## Current implementation status
+
+The generic typed scheduler wait-registration API and the first production EVENT waiter backend are now present on this branch. This is an incremental kernel implementation, **not** completion of Windows HANDLE waitability. The guest syscall/Win32 wait ABI, timeout scheduling, wait-any/all, and CPL3 end-to-end behavior remain absent.
+
+## Implemented on the branch
+
+- `thread_block_with_ops()` and `thread_register_wait()` accept trusted typed wait-owner operations; existing IPC entry points remain compatibility wrappers.
+- `object_event_wait_block()` checks signal state, retains the event object, installs an EVENT wait registration, and publishes the waiter while holding the same global object lock.
+- Event objects have a bounded waiter array. Event state, waiter membership, object references, and revocation are serialized by the existing object lock; no second per-event lock is introduced.
+- `object_event_set()` wakes all eligible manual-reset waiters or at most one auto-reset waiter. Auto-reset signals are assigned to a waiter, not accumulated.
+- A per-waiter `wake_pending` bit preserves an already-committed wake if run-queue enqueue fails or a manual-reset event is reset before retry.
+- Cancellation, termination, and revocation detach waiter registrations and release the registration-held object reference. A pending auto-reset signal is handed to the next waiter if its selected waiter is cancelled before wake completion.
+- Event callbacks use the trusted owner-locked wake primitive while the object lock is held. Finalizer dispatch remains outside the object lock.
+- Deterministic source-level self-tests were added for auto-reset cancellation handoff, enqueue-failure retry after reset, and revocation wake/detach.
+
+## Locking and lifetime contract
+
+1. The global object lock protects event state, event waiter membership, object reference counts, and revocation. The event backend must not acquire a second event queue lock.
+2. The blocking registration path retains the event object and publishes the typed waiter before releasing that lock. This closes the condition-check/register lost-wakeup window.
+3. The trusted owner-locked wake path is used only after the event queue proves exact membership. Ordinary `thread_wake()` continues to validate through the registered owner callback.
+4. Cancellation removes exactly one waiter and releases exactly one registration reference. Wake completion removes the queue entry only after successful scheduler enqueue; a failed enqueue leaves the waiter and pending completion state intact.
+5. Finalizers are dispatched only after releasing the object lock.
+6. This implementation remains **UP-only**. Local interrupt exclusion plus the existing global object spinlock does not establish complete SMP safety for scheduler/run-queue or process/thread registries.
+
+## Remaining implementation gates
+
+1. Production EVENT queue and scheduler wake path validated by exact-head ISO QEMU and Security Architecture CI on `ecbaf8c9a9ea33b1877f33c234099d90ecdf456d`; see the exact-head evidence below. Native BIOS QEMU was skipped by changed-path policy.
+2. Add monotonic timeout queue integration and prove exactly-once races between timeout, signal, cancellation, termination, and revocation.
+3. Implement atomic wait-any and wait-all; wait-all must not partially consume auto-reset events.
+4. Add guest syscall ABI, bounded usercopy, handle rights enforcement, Win32 wait result and LastError mapping.
+5. Add CPL3 end-to-end tests and repeated stress for wake/enqueue failures, waiter cancellation, object close/revocation, and multiple waiters.
+6. Redesign or explicitly gate scheduler/run-queue and registries for SMP.
+7. Run the single final CI pass requested for PR #767 only after the implementation/hardening gates above are complete. Native BIOS QEMU and physical hardware validation remain separate checks.
+
+## Event semantics enforced by implementation intent
+
+- Manual-reset: one set marks all current waiters wake-pending and remains signaled until reset. A reset does not revoke wakeups already assigned to existing waiters.
+- Auto-reset: one set assigns at most one signal to one waiter; if no waiter exists, one Boolean signal remains pending for a future wait. Repeated sets do not accumulate permits.
+- Revocation: all registered waiters are made eligible for wake so their retry can observe the revoked object; registrations retain object lifetime until detached.
+- Enqueue failure: waiter membership and pending completion remain recoverable; no auto-reset signal is consumed twice.
+
+
+
+## Exact-head verification (2026-12-06)
+
+- Candidate branch head: `ecbaf8c9a9ea33b1877f33c234099d90ecdf456d`.
+- Build/boot-test [run 47649024773](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47649024773): SUCCESS. Kernel build, timer IRQ assembly invariants, exFAT formatter, and ISO QEMU boot-test passed. The serial log contains the IPC cancellation/wake recovery and interrupt-frame/TSS RSP0 scheduler milestones, along with the production EVENT and retained process/thread HANDLE lifecycle tests.
+- Security architecture [run 47649024754](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47649024754): SUCCESS.
+- Native BIOS QEMU step: SKIPPED by changed-path policy, not passed. Physical hardware and SMP stress remain untested.
+- The preceding exact-head build run on `df685776cb776d3e3a2d21bf0926410dda87a43d` failed because the IPC cancellation regression fixture retained stale typed wait metadata after direct queue detach. Commit `ecbaf8c9a9ea33b1877f33c234099d90ecdf456d` corrected the fixture to clear scheduler-owned metadata before generic wake; the rerun passed without weakening validation.
+
+Timeout queue, exactly-once signal/timeout/cancellation/revocation arbitration, wait-any/wait-all, guest wait syscall/usercopy, Win32 result/LastError mapping, and CPL3 end-to-end waits remain open implementation gates.
+
+
+## Shared completion-state design gate (source audit, 2026-12-06)
+
+A second source pass compared the current EVENT and IPC paths before introducing timeout or multi-object waits. The following distinction is important:
+
+- The current EVENT path records a backend-local `wake_pending` bit. On successful scheduler enqueue, `event_wake_waiters_locked()` detaches the waiter and releases its event-registration reference.
+- The current IPC path keeps a raw `struct pros_thread *` in its bounded waiter array until the wake/cancel path detaches it. IPC message availability is the retry condition.
+- The scheduler registration tuple (`wait_kind`, `wait_channel`, `wait_ops`) identifies an owner backend, but it does not contain a shared terminal outcome, a winning wait index, a deadline link, or an independently reference-counted registration record.
+- The timer currently advances monotonic ticks and requests periodic preemption. It does not scan deadlines or dispatch timeout work.
+
+Therefore, adding a timeout callback directly to either backend would create two independent completion authorities. That is rejected. The shared completion record must become the single authority before timeout is connected.
+
+### Required shared record and state machine
+
+Use one kernel-owned registration record per blocked wait, with explicit state:
+
+`IDLE -> PENDING -> SIGNALED | TIMED_OUT | CANCELLED | TERMINATED | REVOKED`
+
+The record must carry at least:
+
+- a stable registration identity/generation and owning thread;
+- an immutable terminal outcome once a contender wins;
+- the winning input index for wait-any (a sentinel for single-object waits);
+- an absolute monotonic deadline plus timeout-queue linkage when finite;
+- bounded wait-object references and owner-queue linkage metadata;
+- explicit ownership flags/counts so every retained reference is released exactly once.
+
+The thread and all referenced waitable objects must remain alive while any owner queue or timeout queue can still reach the registration. In particular, the current EVENT-held object reference is not by itself a registration-lifetime proof: the shared record must also pin its thread descriptor, and all links must be detached before either pin is dropped.
+
+### Arbitration and lock contract
+
+1. Only a `PENDING` registration may transition to a terminal state. The transition is the linearization point; later contenders observe the immutable winner and must not consume another signal or publish a second completion.
+2. Signal, timeout, explicit cancellation, process/thread termination, and object revocation must call the same claim operation. Backend-specific code may decide whether its condition is satisfied, but may not invent a separate terminal state.
+3. A successful claim is not the same as successful run-queue enqueue. If enqueue fails, preserve the already-claimed result and all lifetime pins; retry must publish that same result, not re-arbitrate or consume another auto-reset signal.
+4. Queue detach is a separate phase. A registration is reclaimable only after every object-owner link and timeout link has been removed and the scheduler no longer needs the record.
+5. The initial implementation is UP-only and must document one lock order covering registration state, object state/queues, timeout queue, and scheduler publication. IRQ exclusion alone is not an SMP proof.
+6. Timer IRQ may only mark bounded due-work state. It must not walk waiter queues, acquire object locks, allocate, usercopy, invoke finalizers, or release references. A deferred worker must perform timeout claims and detachment.
+7. Wait-all must inspect and reserve/consume all participating objects atomically or consume none. Sequentially calling the current single-event acquire function is invalid because a later failure would leave earlier auto-reset events consumed.
+
+### Safe implementation order
+
+- Introduce and unit-test the shared registration record, state transition/immutable-result helper, reference ownership accounting, and queue-link bookkeeping without changing EVENT/IPC behavior yet.
+- Migrate EVENT to claim through that record; preserve manual-reset broadcast and auto-reset handoff semantics, including enqueue-failure retry.
+- Migrate IPC to the same claim/cancel/detach protocol; remove backend-local completion state only after both migrations pass.
+- Add the deferred timeout worker and bounded deadline queue, then deterministic signal/timeout/cancel/terminate/revoke race tests.
+- Add wait-any, then transactional wait-all; only afterward expose the guest wait syscall and Win32 result/LastError mapping.
+
+No timeout queue, shared terminal-state API, deferred worker, wait-any/all, or guest wait ABI is claimed by this audit. This section records the implementation contract discovered by source inspection; it is not a code-completion claim.
+
+## Latest exact-head verification (2026-12-06)
+
+- Exact PR #767 head checked: `c3bfc0694c3bf85715b39367c865b5188ead328a`.
+- Build and boot-test run [47666423298](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47666423298): SUCCESS. Warnings-as-errors kernel build, timer IRQ assembly invariants, exFAT formatter, and ISO QEMU boot-test passed.
+- Security Architecture run [47666423189](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47666423189): SUCCESS.
+- Native BIOS QEMU step: SKIPPED by changed-path policy, not passed. SMP and physical hardware validation remain outstanding.
+
+
+## Shared single-winner completion primitive (2026-12-06)
+
+Added `kernel/include/wait_completion.h` and integrated deterministic self-tests into `thread_kernel_selftest()`.
+
+- The record separates arbitration state from terminal outcome and winning wait index.
+- State publication is `PENDING -> CLAIMING -> DONE`. A compare/exchange reserves exactly one winner; the winner writes outcome/index and release-publishes DONE. Readers acquire-load DONE before consuming the immutable result.
+- Signal, timeout, cancellation, termination, and revocation are represented as distinct terminal outcomes. A later contender cannot overwrite the first result.
+- Invalid generation and invalid terminal outcomes fail closed. A fresh generation may only be initialized after the previous registration is unreachable and all its links/references have been retired.
+- The self-test verifies pending visibility, invalid outcome rejection, a signal winner with index 3, losing timeout/cancellation contenders, immutable result readback, and rejection of generation zero.
+
+**Important boundary:** this is only the shared arbitration primitive. It does not yet allocate/own a registration per blocked thread, retain thread/object references, attach EVENT/IPC queue links, detach timeout links, or retry scheduler enqueue. The existing EVENT and IPC paths still use their current backend-local waiter metadata. No timeout or wait-any/all behavior is claimed. The initial kernel remains UP-only; the atomic primitive alone does not make scheduler/object queues SMP-safe.
+
+
+## Terminal-outcome matrix regression (2026-12-06)
+
+Expanded `thread_kernel_selftest()` to exercise each terminal outcome as the first winner in turn: SIGNALED, TIMED_OUT, CANCELLED, TERMINATED, and REVOKED. For every winner, all four competing outcomes are then attempted and must lose; readback must preserve both the original outcome and its winning index. This complements the focused signal/timeout/cancel regression and catches outcome-enum-specific validation mistakes.
+
+### Migration blocker confirmed by current source
+
+The current scheduler wake commit intentionally rolls the thread state and user continuation back when run-queue enqueue fails. EVENT keeps the assigned auto-reset signal in `wake_pending` and may hand it to the next waiter only after cancellation; IPC leaves the message queued and retries the first waiter. These are distinct backend condition semantics.
+
+A shared completion claim cannot simply be inserted before `thread_enqueue()`: if enqueue fails, the registration must retain a terminal result and pins, while a later retry must republish that exact result without allowing another completion source to win. Likewise, EVENT revocation currently shares the generic force-wake path, so it needs an explicit REVOKED reason rather than being mislabeled SIGNALED. Cancellation/termination must claim their own reason before queue detachment.
+
+For that reason, this commit strengthens the state primitive's complete terminal-outcome matrix but deliberately does not splice it into `thread_wake_commit()` yet. The next production integration slice must introduce a distinct "claim completion" and "retry publication of already-claimed completion" contract, and pass an explicit outcome from each owner path. This is a correctness gate, not a deferred optional refinement.
+
+
+## Per-thread completion publication contract (2026-12-06)
+
+The first production integration slice now embeds a completion record and monotonically increasing generation in each thread wait registration. Both `thread_block_with_ops()` and the trusted pre-blocked registration helper initialize a fresh generation before publishing owner metadata.
+
+Wake publication is now two-stage:
+
+1. The owner supplies a terminal reason (`SIGNALED`, `REVOKED`, etc.); after continuation validation, the thread claims that reason once.
+2. Scheduler enqueue publishes the READY transition. If enqueue fails, the thread and user continuation roll back to BLOCKED/original-frame state, but the completion record remains DONE. A later retry reads and republishes the original winner even if the retrying owner now proposes a different reason.
+
+EVENT signal/revocation and IPC message-delivery/channel-revocation paths now pass explicit terminal reasons. Owner cancellation claims CANCELLED if no earlier source has won; it never overwrites an already-published result. The kernel self-test injects enqueue failure, checks that SIGNALED remains the winner, then retries with REVOKED and verifies the original SIGNALED result is preserved.
+
+This slice does not yet introduce deadline linkage, timeout queue ownership, reference-counted wait registrations, wait-any/all, or SMP-safe queue locking. The existing EVENT/IPC owner locks and lifetime rules remain authoritative; the completion record is embedded in the thread and does not replace their queue/resource ownership.
+
+
+## Waiter thread-lifetime audit (2026-12-06)
+
+A focused source audit of the exact branch head found a lifetime asymmetry that must be closed before adding a deadline queue or multi-object registrations:
+
+- object_event_wait_block() increments the EVENT object's reference count before publishing the waiter. The EVENT queue therefore pins the event object while it contains the waiter.
+- The EVENT queue stores a raw struct pros_thread *; it does not acquire an independent reference to thread->waitable_object or another explicit thread-registration pin.
+- The IPC waiter array also stores raw struct pros_thread * entries. The IPC registration path does not retain the thread waitable object.
+- thread_reap() / thread-object owner release can therefore not be treated as safe merely because an owner queue still has a raw waiter pointer. Existing cancellation and termination paths attempt to detach first, but the lifetime invariant is implicit rather than enforced by a registration-owned pin.
+- The per-thread wait_completion is embedded in thread storage. It is not independently allocated/refcounted and cannot by itself keep that storage alive after scheduler ownership is released.
+
+### Required correction before timeout integration
+
+1. Introduce one registration-owned thread pin acquired before publishing any EVENT/IPC queue link. It must be released exactly once, and only after all owner links and timeout links are detached.
+2. Make failed registration rollback release the pin and any object pins without publishing a partial queue entry.
+3. Make thread reap/owner release fail closed while a registration pin remains. A raw pointer in an owner queue must never be the only lifetime guarantee.
+4. Keep pin acquire/release under a documented lock order. Do not call object_retain() or object_release() recursively while already holding the global object lock; use a non-recursive internal primitive only where its lock preconditions are proven, or stage release after unlock.
+5. Add deterministic tests for waiter pin acquisition, failed registration rollback, cancellation, wake enqueue failure/retry, termination, revocation, and final thread-object release.
+6. Move this ownership into the shared wait-registration record rather than creating separate EVENT and IPC pin counters. The record must own the thread pin and every wait-object pin until all queue memberships are detached.
+
+**Gate:** timeout queue, wait-any/all, and deferred timeout processing must not be added until this lifetime pin and common registration ownership are implemented and tested. This is a source-audit finding; no code-level thread pin is claimed by this section.
