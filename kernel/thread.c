@@ -1527,26 +1527,6 @@ static int thread_wake_commit(struct pros_thread *thread,
     }
     if (blocked_syscall != 0)
         thread->blocked_syscall = 0;
-    int completion_state = pros_wait_completion_read(
-        &thread->wait_completion, 0, 0);
-    if (completion_state == 0) {
-        int claim = pros_wait_completion_claim(
-            &thread->wait_completion, PROS_WAIT_OUTCOME_CANCELLED,
-            PROS_WAIT_WINNER_NONE);
-        if (claim == 1) {
-            /* Cancellation is now the immutable terminal result. */
-        } else if (claim == 0) {
-            /* Another source may be between CLAIMING and DONE. Do not detach
-             * owner metadata until its result has been fully published. */
-            if (pros_wait_completion_read(&thread->wait_completion,
-                                          0, 0) != 1)
-                return -1;
-        } else {
-            return -1;
-        }
-    } else if (completion_state != 1) {
-        return -1;
-    }
     thread->wait_kind = PROS_THREAD_WAIT_NONE;
     thread->wait_channel = 0;
     thread->wait_ops = 0;
