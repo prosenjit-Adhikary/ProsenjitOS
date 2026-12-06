@@ -1621,7 +1621,8 @@ int thread_ipc_wait_ops_match(const struct pros_thread *thread)
 
 static int thread_wake_commit(struct pros_thread *thread,
                                uint32_t expected_kind, void *expected_owner,
-                               int owner_lock_held, uint32_t outcome)
+                               int owner_lock_held, uint32_t outcome,
+                               uint32_t winner_index)
 {
     if (!thread || thread->state != PROS_THREAD_BLOCKED ||
         !thread_process_runnable(thread))
@@ -1660,7 +1661,7 @@ static int thread_wake_commit(struct pros_thread *thread,
         if (completion_state == 0) {
             if (pros_wait_completion_claim(&thread->wait_completion,
                                            outcome,
-                                           PROS_WAIT_WINNER_NONE) != 1)
+                                           winner_index) != 1)
                 return -1;
         } else if (completion_state != 1) {
             return -1;
@@ -1749,18 +1750,32 @@ int thread_retire_wait_from_owner(struct pros_thread *thread,
 int thread_wake(struct pros_thread *thread)
 {
     return thread_wake_commit(thread, PROS_THREAD_WAIT_NONE, 0, 0,
-                              PROS_WAIT_OUTCOME_SIGNALED);
+                              PROS_WAIT_OUTCOME_SIGNALED,
+                              PROS_WAIT_WINNER_NONE);
+}
+
+int thread_wake_from_wait_owner_result(struct pros_thread *thread,
+                                       uint32_t wait_kind, void *owner,
+                                       uint32_t outcome,
+                                       uint32_t winner_index)
+{
+    if (wait_kind == PROS_THREAD_WAIT_NONE || !owner ||
+        outcome < PROS_WAIT_OUTCOME_SIGNALED ||
+        outcome > PROS_WAIT_OUTCOME_REVOKED ||
+        (winner_index != PROS_WAIT_WINNER_NONE &&
+         (winner_index >= PROS_WAIT_SET_MAX_OBJECTS ||
+          outcome != PROS_WAIT_OUTCOME_SIGNALED)))
+        return -1;
+    return thread_wake_commit(thread, wait_kind, owner, 1, outcome,
+                              winner_index);
 }
 
 int thread_wake_from_wait_owner_outcome(struct pros_thread *thread,
                                         uint32_t wait_kind, void *owner,
                                         uint32_t outcome)
 {
-    if (wait_kind == PROS_THREAD_WAIT_NONE || !owner ||
-        outcome < PROS_WAIT_OUTCOME_SIGNALED ||
-        outcome > PROS_WAIT_OUTCOME_REVOKED)
-        return -1;
-    return thread_wake_commit(thread, wait_kind, owner, 1, outcome);
+    return thread_wake_from_wait_owner_result(
+        thread, wait_kind, owner, outcome, PROS_WAIT_WINNER_NONE);
 }
 
 int thread_wake_from_wait_owner(struct pros_thread *thread,
