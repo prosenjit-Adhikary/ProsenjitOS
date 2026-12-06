@@ -366,6 +366,27 @@ static inline int pros_wait_registration_retire(
     return 0;
 }
 
+static inline int pros_wait_registration_has_link(
+    const struct pros_wait_registration *registration,
+    const struct pros_thread *thread, uint64_t generation,
+    uint32_t kind, const void *owner)
+{
+    if (!registration || !thread || !owner || kind == 0u ||
+        registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+        registration->thread != thread || registration->generation == 0u ||
+        registration->generation != generation ||
+        registration->references != registration->link_count + 1u ||
+        registration->link_count == 0u)
+        return 0;
+    for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
+        const struct pros_wait_registration_link *link =
+            &registration->links[i];
+        if (link->linked && link->kind == kind && link->owner == owner)
+            return 1;
+    }
+    return 0;
+}
+
 static inline int pros_wait_registration_idle(
     const struct pros_wait_registration *registration)
 {
