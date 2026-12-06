@@ -1,0 +1,114 @@
+#ifndef PROSENJIT_WAIT_COMPLETION_H
+#define PROSENJIT_WAIT_COMPLETION_H
+
+#include <stdint.h>
+
+/*
+ * Shared single-winner completion primitive.
+ *
+ * This is deliberately only the arbitration record: it does not own a thread,
+ * object reference, queue link, or deadline. The caller must keep all such
+ * resources alive until every owner/timeout link is detached. Initial
+ * integration is UP-only; the atomic state transition also prevents a second
+ * winner if independent completion sources race in a later SMP design.
+ */
+#define PROS_WAIT_WINNER_NONE UINT32_MAX
+
+enum pros_wait_completion_state {
+    PROS_WAIT_COMPLETION_INVALID = 0u,
+    PROS_WAIT_COMPLETION_PENDING = 1u,
+    PROS_WAIT_COMPLETION_CLAIMING = 2u,
+    PROS_WAIT_COMPLETION_DONE = 3u,
+};
+
+enum pros_wait_outcome {
+    PROS_WAIT_OUTCOME_NONE = 0u,
+    PROS_WAIT_OUTCOME_SIGNALED = 1u,
+    PROS_WAIT_OUTCOME_TIMED_OUT = 2u,
+    PROS_WAIT_OUTCOME_CANCELLED = 3u,
+    PROS_WAIT_OUTCOME_TERMINATED = 4u,
+    PROS_WAIT_OUTCOME_REVOKED = 5u,
+};
+
+struct pros_wait_completion {
+    volatile uint32_t state;
+    uint32_t outcome;
+    uint32_t winner_index;
+    uint32_t reserved;
+    uint64_t generation;
+};
+
+/*
+ * Initialize a fresh, unreachable record. Reinitialization is legal only
+ * after all users and queue links from the previous generation are gone.
+ */
+static inline int pros_wait_completion_init(
+    struct pros_wait_completion *completion, uint64_t generation)
+{
+    if (!completion || generation == 0u)
+        return -1;
+    completion->outcome = PROS_WAIT_OUTCOME_NONE;
+    completion->winner_index = PROS_WAIT_WINNER_NONE;
+    completion->reserved = 0u;
+    completion->generation = generation;
+    __atomic_store_n(&completion->state, PROS_WAIT_COMPLETION_PENDING,
+                     __ATOMIC_RELEASE);
+    return 0;
+}
+
+/*
+ * Returns 1 to the unique winner, 0 if another source already won, and -1
+ * for invalid input/state. CLAIMING reserves the record before result fields
+ * are written; DONE is release-published only after both fields are stable.
+ */
+static inline int pros_wait_completion_claim(
+    struct pros_wait_completion *completion, uint32_t outcome,
+    uint32_t winner_index)
+{
+    uint32_t expected = PROS_WAIT_COMPLETION_PENDING;
+    if (!completion || completion->generation == 0u ||
+        outcome < PROS_WAIT_OUTCOME_SIGNALED ||
+        outcome > PROS_WAIT_OUTCOME_REVOKED)
+        return -1;
+
+    if (!__atomic_compare_exchange_n(&completion->state, &expected,
+                                     PROS_WAIT_COMPLETION_CLAIMING, 0,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        return expected == PROS_WAIT_COMPLETION_DONE ||
+                       expected == PROS_WAIT_COMPLETION_CLAIMING
+                   ? 0 : -1;
+
+    completion->outcome = outcome;
+    completion->winner_index = winner_index;
+    __atomic_store_n(&completion->state, PROS_WAIT_COMPLETION_DONE,
+                     __ATOMIC_RELEASE);
+    return 1;
+}
+
+/*
+ * Returns 1 for a fully published terminal result, 0 while pending/claiming,
+ * and -1 for invalid/corrupt state. Output pointers are optional.
+ */
+static inline int pros_wait_completion_read(
+    const struct pros_wait_completion *completion, uint32_t *outcome_out,
+    uint32_t *winner_index_out)
+{
+    uint32_t state;
+    if (!completion || completion->generation == 0u)
+        return -1;
+    state = __atomic_load_n(&completion->state, __ATOMIC_ACQUIRE);
+    if (state == PROS_WAIT_COMPLETION_PENDING ||
+        state == PROS_WAIT_COMPLETION_CLAIMING)
+        return 0;
+    if (state != PROS_WAIT_COMPLETION_DONE ||
+        completion->outcome < PROS_WAIT_OUTCOME_SIGNALED ||
+        completion->outcome > PROS_WAIT_OUTCOME_REVOKED)
+        return -1;
+    if (outcome_out)
+        *outcome_out = completion->outcome;
+    if (winner_index_out)
+        *winner_index_out = completion->winner_index;
+    return 1;
+}
+
+#endif
