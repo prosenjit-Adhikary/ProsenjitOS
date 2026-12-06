@@ -1300,18 +1300,40 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     uint64_t alias_original_stack_size;
     uint64_t alias_original_stack_pages[4];
     uint32_t alias_original_stack_slot;
-    if (process_create(&init_process, &thread_lifecycle_process, 10, PROS_SECURITY_LIMITED) != 0 ||
-        thread_init(&thread_lifecycle, &thread_lifecycle_process, 10,
-                    (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
-        thread_init(&thread_lifecycle_alias, &thread_lifecycle_process, 1010,
-                    (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
-        thread_set_state(&thread_lifecycle, PROS_THREAD_READY) != 0 ||
-        thread_enqueue(&thread_lifecycle) != 0 ||
-        process_exit(&thread_lifecycle_process, 21) != 0 ||
-        thread_state(&thread_lifecycle) != PROS_THREAD_DEAD ||
-        thread_state(&thread_lifecycle_alias) != PROS_THREAD_DEAD ||
-        thread_has_runnable() != 1) {
-        serial_write("ProsenjitOS: ERROR process-thread teardown regression failed\n");
+    if (process_create(&init_process, &thread_lifecycle_process, 10,
+                       PROS_SECURITY_LIMITED) != 0) {
+        serial_write("ProsenjitOS: ERROR process-thread teardown: process_create\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_init(&thread_lifecycle, &thread_lifecycle_process, 10,
+                    (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0) {
+        serial_write("ProsenjitOS: ERROR process-thread teardown: first thread_init\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_init(&thread_lifecycle_alias, &thread_lifecycle_process, 1010,
+                    (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0) {
+        serial_write("ProsenjitOS: ERROR process-thread teardown: alias thread_init\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_set_state(&thread_lifecycle, PROS_THREAD_READY) != 0) {
+        serial_write("ProsenjitOS: ERROR process-thread teardown: thread_set_state\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_enqueue(&thread_lifecycle) != 0) {
+        serial_write("ProsenjitOS: ERROR process-thread teardown: thread_enqueue\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (process_exit(&thread_lifecycle_process, 21) != 0) {
+        serial_write("ProsenjitOS: ERROR process-thread teardown: process_exit\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_state(&thread_lifecycle) != PROS_THREAD_DEAD ||
+        thread_state(&thread_lifecycle_alias) != PROS_THREAD_DEAD) {
+        serial_write("ProsenjitOS: ERROR process-thread teardown: threads not DEAD\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_has_runnable() != 1) {
+        serial_write("ProsenjitOS: ERROR process-thread teardown: run queue state\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     alias_original_stack_base = thread_lifecycle_alias.kernel_stack_base;
