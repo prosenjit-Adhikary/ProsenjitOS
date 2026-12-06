@@ -1297,7 +1297,9 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
 
 int thread_block(void *wait_channel) {
     if (!current_thread || !wait_channel ||
-        current_thread->state != PROS_THREAD_RUNNING)
+        current_thread->state != PROS_THREAD_RUNNING ||
+        current_thread->wait_kind != PROS_THREAD_WAIT_NONE ||
+        current_thread->wait_channel || current_thread->wait_ops)
         return -1;
     current_thread->wait_kind = PROS_THREAD_WAIT_IPC;
     current_thread->wait_channel = wait_channel;
@@ -1308,7 +1310,12 @@ int thread_block(void *wait_channel) {
 
 int thread_wake(struct pros_thread *thread) {
     if (!thread || thread->state != PROS_THREAD_BLOCKED ||
-        !thread_process_runnable(thread))
+        !thread_process_runnable(thread) ||
+        (thread->wait_channel &&
+         (thread->wait_kind != PROS_THREAD_WAIT_IPC ||
+          thread->wait_ops != &thread_ipc_wait_ops)) ||
+        (!thread->wait_channel &&
+         (thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_ops)))
         return -1;
 
     if (thread->blocked_syscall != 0 &&
