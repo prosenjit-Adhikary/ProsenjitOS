@@ -218,6 +218,8 @@ int object_revoke_all(struct pros_object *object) {
     return 0;
 }
 
+static const struct pros_thread_wait_ops event_waiter_ops;
+
 static int object_event_valid_locked(const struct pros_event_object *event) {
     if (!event || event->object.type != PROS_OBJECT_EVENT ||
         event->object.subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
@@ -234,7 +236,8 @@ static int object_event_valid_locked(const struct pros_event_object *event) {
         struct pros_thread *waiter = event->waiters[i];
         if (!waiter || waiter->state != PROS_THREAD_BLOCKED ||
             waiter->wait_kind != PROS_THREAD_WAIT_EVENT ||
-            waiter->wait_channel != event || !waiter->wait_ops ||
+            waiter->wait_channel != event ||
+            waiter->wait_ops != &event_waiter_ops ||
             !waiter->wait_ops->validate || !waiter->wait_ops->retry ||
             !waiter->wait_ops->cancel || event->wake_pending[i] > 1u)
             return 0;
