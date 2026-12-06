@@ -322,7 +322,8 @@ int ipc_channel_waiter_valid(struct pros_ipc_channel *channel,
     valid = valid && matches == 1u &&
             thread->state == PROS_THREAD_BLOCKED &&
             thread->wait_kind == PROS_THREAD_WAIT_IPC &&
-            thread->wait_channel == channel && thread->wait_ops &&
+            thread->wait_channel == channel &&
+            thread_ipc_wait_ops_match(thread) && thread->wait_ops &&
             thread->wait_ops->validate && thread->wait_ops->retry &&
             thread->wait_ops->cancel;
     ipc_unlock(channel, irq_flags);
