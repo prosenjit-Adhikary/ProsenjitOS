@@ -1,6 +1,6 @@
 # Windows HANDLE waitability contract
 
-Status: architecture contract plus typed scheduler wait-owner integration, a production single-object EVENT waiter queue, manual-reset/auto-reset signal and wake semantics, retained process/thread object lifetimes, and process/thread signal-state queries. Blocking single-object kernel wait registration and scheduler wake/retry are implemented on the PR branch. Wait-any/wait-all, timeout/completion arbitration, guest wait syscalls, Win32 result/LastError mapping, and CPL3 end-to-end waits remain unimplemented.
+Status: architecture contract plus typed scheduler wait-owner integration, a production single-object EVENT waiter queue, manual-reset/auto-reset signal and wake semantics, retained process/thread object lifetimes, process/thread signal-state queries, and a generation-tagged per-thread exactly-once completion record. EVENT/IPC signal, revoke, and cancellation paths now preserve the first terminal result across scheduler enqueue retries. Wait-any/wait-all, timeout queue/deferred expiry, guest wait syscalls, Win32 result/LastError mapping, and CPL3 end-to-end waits remain unimplemented.
 
 This contract defines the next Windows HANDLE milestone on top of the existing
 object lifetime, process-owned HANDLE namespace, attenuating cross-process
