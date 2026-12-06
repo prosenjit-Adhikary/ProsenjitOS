@@ -201,5 +201,5 @@ cleanup:
         return 1;
     printf("wait-set race: %u rounds alternating concurrent WaitAny/WaitAll signals: PASS\\n",
            ROUNDS);
-    return 1;
+    return 0;
 }
