@@ -523,6 +523,25 @@ int ipc_channel_selftest(void) {
         return -14;
     channel.waiters[0] = &fake_waiter;
     channel.waiter_count = 1u;
+
+    /*
+     * Corrupt only the typed metadata to prove cancellation fails closed:
+     * it must not detach the queue entry when the owner tuple is incomplete.
+     */
+    const struct pros_thread_wait_ops *saved_wait_ops = fake_waiter.wait_ops;
+    fake_waiter.wait_ops = 0;
+    if (ipc_channel_cancel_waiter(&channel, &fake_waiter) !=
+            PROSENJIT_IPC_EINVAL ||
+        fake_waiter.state != PROS_THREAD_BLOCKED ||
+        fake_waiter.wait_kind != PROS_THREAD_WAIT_IPC ||
+        fake_waiter.wait_channel != &channel ||
+        fake_waiter.wait_ops != 0 ||
+        channel.waiter_count != 1u || channel.waiters[0] != &fake_waiter) {
+        fake_waiter.wait_ops = saved_wait_ops;
+        return -15;
+    }
+    fake_waiter.wait_ops = saved_wait_ops;
+
     if (ipc_channel_cancel_waiter(&channel, &fake_waiter) !=
             PROSENJIT_IPC_OK ||
         fake_waiter.state != PROS_THREAD_BLOCKED ||
@@ -533,7 +552,7 @@ int ipc_channel_selftest(void) {
         ipc_channel_cancel_waiter(&channel, &fake_waiter) !=
             PROSENJIT_IPC_EEMPTY ||
         ipc_channel_destroy(&channel) != PROSENJIT_IPC_OK)
-        return -15;
+        return -16;
 
     fake_waiter.state = PROS_THREAD_DEAD;
     fake_waiter.owner_kind = PROS_THREAD_OWNER_PROCESS;
