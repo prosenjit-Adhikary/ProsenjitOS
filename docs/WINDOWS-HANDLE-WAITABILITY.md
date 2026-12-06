@@ -159,20 +159,23 @@ The first scheduler hardening slice is now present on the PR branch:
   NONE, IPC, and the reserved EVENT backend.
 - The existing `thread_block()` path installs the IPC operations table for
   validate/retry/cancel, preserving the current IPC caller contract.
-- Scheduler early-wake retry and invalid-frame cancellation dispatch through
-  the registered operations table only after verifying the exact IPC owner
-  table; an EVENT tag is never cast to an IPC channel.
-- Process termination preflight rejects owner/kind/operations mismatches and
-  invokes the IPC validator only for the exact registered IPC operations
-  table.
+- Scheduler early-wake retry now validates the complete typed wait-operations
+  contract and dispatches through its callbacks without interpreting the
+  opaque owner pointer. Invalid-frame cleanup invokes the registered
+  cancellation callback. The only production backend remains IPC.
+- Process termination preflight still accepts only the exact IPC registration
+  and rejects EVENT/unknown owner kinds until their cancellation and lifetime
+  rules are implemented.
 - Termination and invalid-frame cleanup clear the tag together with the
   pointer. A regression check supplies an EVENT-tagged opaque owner and
   verifies that IPC teardown rejects it without dereferencing it as an IPC
   channel.
 
-This is only type-safety groundwork. It does not add an EVENT waiter queue,
-generic completion/cancellation dispatch, wait syscalls, wait-any/wait-all,
-or timeout handling. Retained process/thread objects and nonblocking signal
+The scheduler now has generic typed callback dispatch and a self-test proving
+an EVENT-kind owner can be woken through that contract without an IPC cast.
+This is scheduler groundwork only: no production EVENT registration, waiter
+queue, exactly-once completion state machine, wait syscall, wait-any/wait-all,
+or timeout handling exists. Retained process/thread objects and nonblocking signal
 queries are separate runtime slices documented in the source audit below.
 
 ## 10. Exact-source integration audit (2026-12-06)
@@ -181,20 +184,21 @@ The following scheduler and lifetime constraints were confirmed in the current
 runtime source. They are implementation blockers, not merely future SMP
 optimizations.
 
-- `thread_schedule_interrupt()` now dispatches retry through the
-  thread's typed wait-operations table only after the fresh USER frame is
-  published. The current table is the IPC backend and is checked by exact
-  identity; EVENT remains reserved and has no registered operations table or
-  scheduler backend yet.
+- `thread_schedule_interrupt()` validates the complete registered wait
+  operations contract and dispatches retry only after the fresh USER frame is
+  published. The IPC backend is the only production registration today; an
+  EVENT-kind self-test exercises generic callback dispatch and wake cleanup,
+  but there is no production EVENT operations table or waiter queue yet.
 - `thread_process_termination_preflight()` now rejects mismatched
   wait-kind/pointer pairs and validates IPC registrations through
   `ipc_channel_waiter_valid()`. `thread_terminate_process()` performs the
   matching IPC-only cancellation after preflight. A generic wait still needs
   its own typed cancellation backend and exactly-one registration proof.
-- `thread_wake()` performs the saved USER frame repair before run-queue
-  publication. Its failure leaves the thread BLOCKED. A signaler must retain
-  the registration on this failure and the post-frame-publication retry must
-  retry the same wait completion, not consume an auto-reset event twice.
+- `thread_wake()` validates a typed owner registration through its operations
+  table and performs saved USER frame repair before run-queue publication.
+  Its failure leaves the thread BLOCKED. A signaler must retain the
+  registration on this failure and the post-frame-publication retry must retry
+  the same wait completion, not consume an auto-reset event twice.
 - `struct pros_process` embeds a refcounted `pros_object`. The owned
   process pool now installs a one-shot object finalizer before publication.
   `process_unregister()` drops the registry/owner reference even when an
