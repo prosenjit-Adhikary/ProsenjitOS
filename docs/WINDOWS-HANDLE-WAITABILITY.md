@@ -134,18 +134,24 @@ Before the waitability milestone can leave Draft, tests must cover:
 
 ## 8. Implementation sequence and completion gates
 
-1. Add typed waitable state and object lifetime ownership; self-test state
-   transitions without blocking.
-2. Add a single-object wait queue and blocked-syscall completion path.
-3. Add process/thread signaled publication on exit, with retained object
-   lifetime across registry reap.
-4. Add manual-reset and auto-reset events.
-5. Add wait-any and then wait-all with an atomic wait-set coordinator.
-6. Add timeout, cancellation, revocation, and deterministic Win32 error
-   mapping.
-7. Add syscall/usercopy integration and a CPL3 guest fixture.
-8. Run warnings-as-errors, architecture/security checks, ISO QEMU and native
-   BIOS QEMU. Keep SMP and physical hardware validation as separate gates.
+1. **Implemented on this PR branch:** typed waitable state, retained
+   process/thread object lifetime, and process/thread signaled-state queries.
+2. **Implemented on this PR branch:** a production single-object EVENT waiter
+   queue, typed scheduler wake/retry, and blocked-thread continuation repair.
+3. **Implemented on this PR branch:** process/thread signaled publication on
+   terminal state, with retained object lifetime across registry reap.
+4. **Implemented on this PR branch:** manual-reset and auto-reset event state,
+   wake-one/wake-all, cancellation handoff, enqueue retry, and revocation
+   detach.
+5. **Remaining:** wait-any and wait-all with an atomic wait-set coordinator.
+6. **Remaining:** one shared completion state machine, timeout/deferred timer
+   integration, cancellation/revocation arbitration, and deterministic
+   Win32 error mapping.
+7. **Remaining:** syscall/usercopy integration and a CPL3 guest fixture.
+8. **Verification:** exact-head ISO QEMU and Security Architecture checks
+   passed on the recorded candidate. Native BIOS QEMU was skipped by the
+   changed-path policy; SMP and physical hardware validation remain separate
+   gates.
 
 This document is not evidence that any of these runtime steps have shipped.
 
