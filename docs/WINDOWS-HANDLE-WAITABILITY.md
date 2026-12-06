@@ -1,6 +1,6 @@
 # Windows HANDLE waitability contract
 
-Status: architecture contract plus nonblocking event state, retained process/thread object lifetimes, and process/thread signal-state queries. The kernel now has typed EVENT objects with manual-reset/auto-reset state, set/reset/query, and nonblocking try-acquire semantics. Owned process/thread descriptors survive registry reap while HANDLE references remain. Blocking waits, scheduler waiter registration/wakeup, wait-any/wait-all, timeouts, and guest syscalls are not implemented.
+Status: architecture contract plus typed scheduler wait-owner integration, a production single-object EVENT waiter queue, manual-reset/auto-reset signal and wake semantics, retained process/thread object lifetimes, and process/thread signal-state queries. Blocking single-object kernel wait registration and scheduler wake/retry are implemented on the PR branch. Wait-any/wait-all, timeout/completion arbitration, guest wait syscalls, Win32 result/LastError mapping, and CPL3 end-to-end waits remain unimplemented.
 
 This contract defines the next Windows HANDLE milestone on top of the existing
 object lifetime, process-owned HANDLE namespace, attenuating cross-process
@@ -266,3 +266,41 @@ optimizations.
 
 Until these steps land, PR #767 remains a contract plus nonblocking event
 state primitive, not a Windows HANDLE waitability implementation.
+
+
+## 11. Production EVENT waiter backend and exact-head verification (2026-12-06)
+
+This section supersedes the earlier Section 9/10 statements that the EVENT
+backend was only a test fixture or that no production EVENT waiter queue existed.
+
+- `object_event_wait_block()` now performs the event signaled check, retains
+the event object, installs the typed EVENT wait registration, and publishes
+the waiter while holding the object lock. This prevents a set/register lost
+wake window.
+- The production EVENT queue supports manual-reset wake-all and auto-reset
+wake-one semantics. Its `wake_pending` state preserves a committed wake when
+run-queue enqueue fails; retry does not consume a second auto-reset signal.
+- Event cancellation, termination, and revocation detach the waiter and
+release the registration-held event reference. Auto-reset cancellation hands
+a pending signal to the next eligible waiter.
+- The exact-head CI exposed an IPC cancellation regression in the boot-time
+scheduler fixture: direct channel cancellation detached the queue entry, but
+the fixture did not clear the scheduler-owned typed wait metadata before
+calling generic `thread_wake()`. The production teardown paths already clear
+the typed tuple after successful detach. The fixture now models that contract
+explicitly; no validation was weakened.
+- Fix commit: `ecbaf8c9a9ea33b1877f33c234099d90ecdf456d`.
+- Build/boot-test run [47649024773](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47649024773): SUCCESS. ISO QEMU serial output confirms both
+`IPC waiter cancellation and wake recovery regression passed` and
+`TSS RSP0 follows interrupt-frame scheduler switches passed`, plus the EVENT,
+process/thread HANDLE lifecycle and filesystem regression markers.
+- Security architecture run [47649024754](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47649024754): SUCCESS.
+- Native BIOS QEMU was SKIPPED by this workflow's changed-path policy; this
+run is not evidence of native BIOS boot validation. Physical hardware and SMP
+stress are also not validated.
+
+Still not implemented: one shared exactly-once completion coordinator for
+signal/timeout/cancellation/termination/revocation, timeout queue integration,
+wait-any/wait-all, guest wait syscall and bounded usercopy, Win32 result and
+LastError mapping, and CPL3 end-to-end wait tests. The current scheduler and
+process/thread registry integration remains UP-only.
