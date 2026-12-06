@@ -405,10 +405,15 @@ int object_event_init(struct pros_event_object *event, int manual_reset,
 }
 
 int object_event_wait_block(struct pros_event_object *event) {
-    struct pros_thread *thread = thread_current();
-    if (!thread)
-        return -1;
+    struct pros_thread *thread;
     uint64_t irq_flags = object_irq_save();
+    /* Disable preemption before sampling current_thread and keep it stable
+     * through condition check, reference retain, and BLOCKED publication. */
+    thread = thread_current();
+    if (!thread) {
+        object_irq_restore(irq_flags);
+        return -1;
+    }
     if (!object_event_valid_locked(event) ||
         (event->object.flags & PROS_OBJECT_FLAG_REVOKED) != 0u) {
         object_irq_restore(irq_flags);
