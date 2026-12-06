@@ -218,3 +218,22 @@ Required invariants before implementation is considered complete:
 - Only then expose the Windows guest wait syscall and its Win32 result/LastError mapping.
 
 **Current status:** this section is a design gate, not an implementation claim. No shared registration state machine, timeout queue, deferred worker, wait-any/wait-all, or guest wait syscall has been added by this documentation change.
+
+
+## Checked finite-timeout duration conversion (2026-12-06)
+
+- Added `timer_ms_to_ticks_ceil(milliseconds, ticks_out)` as a bounded,
+  overflow-checked conversion from finite millisecond durations to the
+  monotonic PIT tick domain.
+- Conversion uses quotient/remainder arithmetic, rounds non-zero fractional
+  ticks upward (so a timeout cannot expire early), rejects an uninitialized
+  timer and null output, and rejects multiplication/addition overflow.
+- Timer self-tests cover zero duration, a one-millisecond duration, exact
+  one-second conversion, null output, and a maximum-duration overflow case.
+- This is only a time-unit conversion primitive. It does **not** create
+  deadlines, add a timeout queue, arbitrate signal/timeout races, or provide
+  deferred worker progress. Deadline addition must still be checked by the
+  future wait coordinator.
+- Source commits: `7751b339eee19369bb03ea76c01240eae910fcf0` (header) and
+  `b1603cb0d877bf47eb6fa2bf49f30d9599d48181` (implementation/self-test).
+- Exact-head build/QEMU and security CI have not yet been run for these commits.
