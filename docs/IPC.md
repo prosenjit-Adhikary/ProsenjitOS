@@ -46,10 +46,11 @@ there is no runnable successor.
 
 Channel queue indices, message count, and receiver wait-list mutations are protected
 by a small atomic lock. The send, revoke, and explicit wake paths use the typed
-owner-locked `thread_wake_from_wait_owner()` primitive only after the channel
-lock proves exact waiter membership; the waiter is removed only after successful
-scheduler enqueue. This keeps the owner queue and typed wait registration
-consistent on the UP kernel. Scheduler/run-queue and process/thread registry
+owner-locked wake API with explicit SIGNALED/REVOKED outcomes only after the
+channel lock proves exact waiter membership; the waiter is removed only after
+successful scheduler enqueue. A per-thread completion record preserves the first
+terminal outcome across enqueue retries. This keeps the owner queue and typed
+wait registration consistent on the UP kernel. Scheduler/run-queue and process/thread registry
 locking are not yet proven safe for SMP. Treat this as a single-CPU foundation,
 not as an SMP-safe IPC implementation.
 
