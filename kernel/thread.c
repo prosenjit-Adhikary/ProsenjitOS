@@ -1693,9 +1693,8 @@ int thread_kernel_selftest(void) {
     probe.state = PROS_THREAD_BLOCKED;
     probe.interrupt_frame = &wake_frame;
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
-    /* Use the valid EVENT self-test owner here; a fake IPC channel pointer
-     * would violate the IPC backend's owner-validation contract before the
-     * enqueue rollback path can be exercised. */
+    /* Exercise the trusted owner wake path with the synthetic test backend.
+     * Generic lifecycle validation deliberately rejects this foreign table. */
     probe.wait_kind = PROS_THREAD_WAIT_EVENT;
     probe.wait_channel = &probe;
     probe.wait_ops = &thread_wait_selftest_ops;
@@ -1766,9 +1765,9 @@ int thread_kernel_selftest(void) {
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
 
     /*
-     * A typed EVENT registration is validated and delegated to its own
-     * trusted owner operations during teardown; it is never reinterpreted
-     * as an IPC channel.
+     * A synthetic callback table must not pass generic teardown validation
+     * merely by claiming EVENT. Production EVENT queue tests exercise the
+     * trusted backend's positive teardown path.
      */
     probe.wait_kind = PROS_THREAD_WAIT_EVENT;
     probe.wait_channel = &probe;
