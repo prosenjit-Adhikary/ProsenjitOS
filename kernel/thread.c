@@ -1331,30 +1331,72 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     return frame;
 }
 
-int thread_block(void *wait_channel) {
-    if (!current_thread || !wait_channel ||
+static int thread_wait_ops_complete(
+    const struct pros_thread_wait_ops *wait_ops)
+{
+    return wait_ops && wait_ops->validate && wait_ops->retry &&
+           wait_ops->cancel;
+}
+
+/*
+ * The caller must hold the wait owner's condition/queue lock across the
+ * condition check, this registration, and publication in its waiter queue.
+ * Do not call validate here: owner callbacks may acquire that same lock.
+ */
+int thread_block_with_ops(uint32_t wait_kind, void *wait_owner,
+                          const struct pros_thread_wait_ops *wait_ops)
+{
+    if (!current_thread || !wait_owner ||
+        (wait_kind != PROS_THREAD_WAIT_IPC &&
+         wait_kind != PROS_THREAD_WAIT_EVENT) ||
+        !thread_wait_ops_complete(wait_ops) ||
         current_thread->state != PROS_THREAD_RUNNING ||
         current_thread->wait_kind != PROS_THREAD_WAIT_NONE ||
         current_thread->wait_channel || current_thread->wait_ops)
         return -1;
-    current_thread->wait_kind = PROS_THREAD_WAIT_IPC;
-    current_thread->wait_channel = wait_channel;
-    current_thread->wait_ops = &thread_ipc_wait_ops;
+
+    current_thread->wait_kind = wait_kind;
+    current_thread->wait_channel = wait_owner;
+    current_thread->wait_ops = wait_ops;
     current_thread->state = PROS_THREAD_BLOCKED;
     return 0;
+}
+
+/*
+ * Attach a trusted owner to a thread that has already entered BLOCKED state.
+ * Used by controlled kernel setup/tests; production backends should prefer
+ * thread_block_with_ops() so state transition and queue publication share
+ * the owner's critical section.
+ */
+int thread_register_wait(struct pros_thread *thread, uint32_t wait_kind,
+                         void *wait_owner,
+                         const struct pros_thread_wait_ops *wait_ops)
+{
+    if (!thread || !wait_owner ||
+        (wait_kind != PROS_THREAD_WAIT_IPC &&
+         wait_kind != PROS_THREAD_WAIT_EVENT) ||
+        !thread_wait_ops_complete(wait_ops) ||
+        thread->state != PROS_THREAD_BLOCKED ||
+        thread->wait_kind != PROS_THREAD_WAIT_NONE ||
+        thread->wait_channel || thread->wait_ops)
+        return -1;
+
+    thread->wait_kind = wait_kind;
+    thread->wait_channel = wait_owner;
+    thread->wait_ops = wait_ops;
+    return 0;
+}
+
+int thread_block(void *wait_channel) {
+    return thread_block_with_ops(PROS_THREAD_WAIT_IPC, wait_channel,
+                                 &thread_ipc_wait_ops);
 }
 
 int thread_register_ipc_wait(struct pros_thread *thread,
                              struct pros_ipc_channel *channel)
 {
-    if (!thread || !channel || thread->state != PROS_THREAD_BLOCKED ||
-        thread->wait_kind != PROS_THREAD_WAIT_NONE ||
-        thread->wait_channel || thread->wait_ops)
-        return -1;
-    thread->wait_kind = PROS_THREAD_WAIT_IPC;
-    thread->wait_channel = channel;
-    thread->wait_ops = &thread_ipc_wait_ops;
-    return 0;
+    return thread_register_wait(thread, PROS_THREAD_WAIT_IPC, channel,
+                                &thread_ipc_wait_ops);
 }
 
 static int thread_wake_commit(struct pros_thread *thread,
@@ -1556,10 +1598,11 @@ int thread_kernel_selftest(void) {
 
     /* A subsystem-owned EVENT-kind registration uses the same typed wake contract. */
     probe.state = PROS_THREAD_BLOCKED;
-    probe.wait_kind = PROS_THREAD_WAIT_EVENT;
-    probe.wait_channel = &probe;
-    probe.wait_ops = &thread_wait_selftest_ops;
-    if (!thread_wait_registration_valid(&probe) ||
+    if (thread_register_wait(&probe, PROS_THREAD_WAIT_NONE, &probe,
+                             &thread_wait_selftest_ops) == 0 ||
+        thread_register_wait(&probe, PROS_THREAD_WAIT_EVENT, &probe,
+                             &thread_wait_selftest_ops) != 0 ||
+        !thread_wait_registration_valid(&probe) ||
         thread_wake(&probe) != 0 ||
         probe.state != PROS_THREAD_READY ||
         probe.wait_kind != PROS_THREAD_WAIT_NONE ||
