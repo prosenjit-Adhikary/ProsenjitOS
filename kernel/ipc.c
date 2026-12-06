@@ -335,6 +335,16 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
     }
     for (uint32_t i = 0; i < channel->waiter_count; ++i) {
         if (channel->waiters[i] != thread) continue;
+        /*
+         * Retire the typed owner while still holding the channel lock. If
+         * this fails, leave queue membership untouched so teardown/wake can
+         * diagnose the inconsistent registration instead of hiding it.
+         */
+        if (thread_retire_wait_from_owner(thread, PROS_THREAD_WAIT_IPC,
+                                          channel) != 0) {
+            ipc_unlock(channel, irq_flags);
+            return PROSENJIT_IPC_EINVAL;
+        }
         for (uint32_t j = i + 1; j < channel->waiter_count; ++j)
             channel->waiters[j - 1] = channel->waiters[j];
         --channel->waiter_count;
