@@ -1476,6 +1476,13 @@ static int thread_wake_commit(struct pros_thread *thread,
         return -1;
     }
 
+    if (thread->blocked_syscall != 0 &&
+        (thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
+         !thread_interrupt_frame_valid(
+             thread->interrupt_frame, PROS_INTERRUPT_FRAME_USER) ||
+         thread->interrupt_frame->rip < 2u))
+        return -1;
+
     /*
      * A registered wait claims its terminal reason exactly once. If scheduler
      * publication failed previously, retain and republish the already-won
@@ -1493,13 +1500,6 @@ static int thread_wake_commit(struct pros_thread *thread,
             return -1;
         }
     }
-
-    if (thread->blocked_syscall != 0 &&
-        (thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
-         !thread_interrupt_frame_valid(
-             thread->interrupt_frame, PROS_INTERRUPT_FRAME_USER) ||
-         thread->interrupt_frame->rip < 2u))
-        return -1;
 
     /*
      * Publish the completed syscall continuation before exposing this thread
