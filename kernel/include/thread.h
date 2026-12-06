@@ -156,6 +156,7 @@ int thread_register_ipc_wait(struct pros_thread *thread,
                              struct pros_ipc_channel *channel);
 /* Exact typed-backend identity check; does not acquire the owner lock. */
 int thread_ipc_wait_ops_match(const struct pros_thread *thread);
+int thread_event_wait_ops_match(const struct pros_thread *thread);
 /* Owner lock held: retire a matching blocked registration as part of queue detach. */
 int thread_retire_wait_from_owner(struct pros_thread *thread,
                                   uint32_t wait_kind, void *owner);
