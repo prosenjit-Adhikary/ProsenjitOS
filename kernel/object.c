@@ -1,5 +1,6 @@
 #include "object.h"
 #include "linux_vfs_fd.h"
+#include "thread.h"
 
 #define HANDLE_SLOT_BITS 8u
 #define HANDLE_SLOT_MASK 0xFFULL
@@ -191,12 +192,17 @@ int object_release_owner(struct pros_object *object) {
     return rc;
 }
 
+static int event_wake_waiters_locked(struct pros_event_object *event,
+                                      int force_wake,
+                                      struct object_finalize_event *finalize);
+
 /*
  * Object-wide revocation is irreversible for this object instance. Existing
  * handles remain closable (so references can drain) but cannot be used,
  * duplicated, transferred, or newly allocated.
  */
 int object_revoke_all(struct pros_object *object) {
+    struct object_finalize_event finalize = {0, 0, 0};
     uint64_t irq_flags = object_irq_save();
     if (!object || object->type == PROS_OBJECT_NONE ||
         object->flags != 0u || object->refcount == 0u) {
@@ -204,7 +210,11 @@ int object_revoke_all(struct pros_object *object) {
         return -1;
     }
     object->flags = PROS_OBJECT_FLAG_REVOKED;
+    if (object->type == PROS_OBJECT_EVENT)
+        (void)event_wake_waiters_locked((struct pros_event_object *)object,
+                                        1, &finalize);
     object_irq_restore(irq_flags);
+    object_finalize_dispatch(&finalize);
     return 0;
 }
 
@@ -213,13 +223,153 @@ static int object_event_valid_locked(const struct pros_event_object *event) {
         event->object.subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
         event->object.reserved != 0u || event->object.refcount == 0u ||
         (event->object.flags & ~PROS_OBJECT_FLAG_REVOKED) != 0u ||
-        event->manual_reset > 1u || event->signaled > 1u)
+        event->manual_reset > 1u || event->signaled > 1u ||
+        event->waiter_count > PROS_EVENT_WAITERS_MAX)
         return 0;
     for (uint32_t i = 0u; i < sizeof(event->reserved); ++i) {
         if (event->reserved[i] != 0u)
             return 0;
     }
+    for (uint32_t i = 0u; i < event->waiter_count; ++i) {
+        struct pros_thread *waiter = event->waiters[i];
+        if (!waiter || waiter->state != PROS_THREAD_BLOCKED ||
+            waiter->wait_kind != PROS_THREAD_WAIT_EVENT ||
+            waiter->wait_channel != event || !waiter->wait_ops)
+            return 0;
+        for (uint32_t j = i + 1u; j < event->waiter_count; ++j) {
+            if (event->waiters[j] == waiter)
+                return 0;
+        }
+    }
+    for (uint32_t i = event->waiter_count;
+         i < PROS_EVENT_WAITERS_MAX; ++i) {
+        if (event->waiters[i] != 0)
+            return 0;
+    }
     return 1;
+}
+
+static int event_waiter_find_locked(const struct pros_event_object *event,
+                                    const struct pros_thread *thread,
+                                    uint32_t *index_out) {
+    uint32_t matches = 0u;
+    uint32_t found = 0u;
+    for (uint32_t i = 0u; i < event->waiter_count; ++i) {
+        if (event->waiters[i] == thread) {
+            ++matches;
+            found = i;
+        }
+    }
+    if (matches != 1u)
+        return -1;
+    if (index_out)
+        *index_out = found;
+    return 0;
+}
+
+static int event_waiter_detach_locked(struct pros_event_object *event,
+                                      uint32_t index,
+                                      struct object_finalize_event *finalize) {
+    if (!event || index >= event->waiter_count || !finalize)
+        return -1;
+    for (uint32_t i = index + 1u; i < event->waiter_count; ++i)
+        event->waiters[i - 1u] = event->waiters[i];
+    --event->waiter_count;
+    event->waiters[event->waiter_count] = 0;
+    return object_release_unlocked(&event->object, finalize);
+}
+
+static int event_waiter_validate(struct pros_thread *thread, void *owner) {
+    struct pros_event_object *event = (struct pros_event_object *)owner;
+    uint64_t irq_flags = object_irq_save();
+    uint32_t index = 0u;
+    int valid = object_event_valid_locked(event) && thread &&
+                thread->state == PROS_THREAD_BLOCKED &&
+                thread->wait_kind == PROS_THREAD_WAIT_EVENT &&
+                thread->wait_channel == event &&
+                event_waiter_find_locked(event, thread, &index) == 0;
+    (void)index;
+    object_irq_restore(irq_flags);
+    return valid ? 0 : -1;
+}
+
+static int event_waiter_retry(struct pros_thread *thread, void *owner) {
+    struct pros_event_object *event = (struct pros_event_object *)owner;
+    struct object_finalize_event finalize = {0, 0, 0};
+    uint64_t irq_flags = object_irq_save();
+    uint32_t index = 0u;
+    if (!object_event_valid_locked(event) || !thread ||
+        event_waiter_find_locked(event, thread, &index) != 0) {
+        object_irq_restore(irq_flags);
+        return -1;
+    }
+    int revoked = (event->object.flags & PROS_OBJECT_FLAG_REVOKED) != 0u;
+    if (!revoked && !event->signaled) {
+        object_irq_restore(irq_flags);
+        return 0;
+    }
+    int rc = thread_wake_from_wait_owner(thread, PROS_THREAD_WAIT_EVENT,
+                                         event);
+    if (rc == 0) {
+        if (!revoked && !event->manual_reset)
+            event->signaled = 0u;
+        (void)event_waiter_detach_locked(event, index, &finalize);
+    }
+    object_irq_restore(irq_flags);
+    object_finalize_dispatch(&finalize);
+    return rc;
+}
+
+static int event_waiter_cancel(struct pros_thread *thread, void *owner) {
+    struct pros_event_object *event = (struct pros_event_object *)owner;
+    struct object_finalize_event finalize = {0, 0, 0};
+    uint64_t irq_flags = object_irq_save();
+    uint32_t index = 0u;
+    if (!object_event_valid_locked(event) || !thread ||
+        event_waiter_find_locked(event, thread, &index) != 0) {
+        object_irq_restore(irq_flags);
+        return -1;
+    }
+    int rc = event_waiter_detach_locked(event, index, &finalize);
+    object_irq_restore(irq_flags);
+    object_finalize_dispatch(&finalize);
+    return rc;
+}
+
+static const struct pros_thread_wait_ops event_waiter_ops = {
+    .validate = event_waiter_validate,
+    .retry = event_waiter_retry,
+    .cancel = event_waiter_cancel,
+};
+
+/* Caller holds object_handle_lock. Failed enqueue leaves the waiter linked. */
+static int event_wake_waiters_locked(struct pros_event_object *event,
+                                     int force_wake,
+                                     struct object_finalize_event *finalize) {
+    if (!event || !finalize || !object_event_valid_locked(event))
+        return -1;
+    int revoked = (event->object.flags & PROS_OBJECT_FLAG_REVOKED) != 0u;
+    uint32_t i = 0u;
+    while (i < event->waiter_count) {
+        struct pros_thread *thread = event->waiters[i];
+        if (!force_wake && !revoked && !event->signaled)
+            break;
+        int rc = thread_wake_from_wait_owner(thread,
+                                              PROS_THREAD_WAIT_EVENT, event);
+        if (rc != 0) {
+            ++i;
+            if (!event->manual_reset)
+                break;
+            continue;
+        }
+        if (!revoked && !event->manual_reset)
+            event->signaled = 0u;
+        if (event_waiter_detach_locked(event, i, finalize) != 0)
+            return -1;
+        if (!event->manual_reset && !revoked)
+            break;
+    }
+    return 0;
 }
 
 int object_event_init(struct pros_event_object *event, int manual_reset,
@@ -233,21 +383,57 @@ int object_event_init(struct pros_event_object *event, int manual_reset,
     event->signaled = (uint8_t)initially_signaled;
     for (uint32_t i = 0u; i < sizeof(event->reserved); ++i)
         event->reserved[i] = 0u;
+    event->waiter_count = 0u;
+    for (uint32_t i = 0u; i < PROS_EVENT_WAITERS_MAX; ++i)
+        event->waiters[i] = 0;
+    object_irq_restore(irq_flags);
+    return 0;
+}
+
+int object_event_wait_block(struct pros_event_object *event) {
+    struct pros_thread *thread = thread_current();
+    if (!thread)
+        return -1;
+    uint64_t irq_flags = object_irq_save();
+    if (!object_event_valid_locked(event) ||
+        (event->object.flags & PROS_OBJECT_FLAG_REVOKED) != 0u ||
+        event->waiter_count >= PROS_EVENT_WAITERS_MAX ||
+        event->object.refcount == UINT32_MAX) {
+        object_irq_restore(irq_flags);
+        return -1;
+    }
+    if (event->signaled) {
+        if (!event->manual_reset)
+            event->signaled = 0u;
+        object_irq_restore(irq_flags);
+        return 1;
+    }
+    ++event->object.refcount; /* Registration owns a strong event reference. */
+    if (thread_block_with_ops(PROS_THREAD_WAIT_EVENT, event,
+                              &event_waiter_ops) != 0) {
+        --event->object.refcount;
+        object_irq_restore(irq_flags);
+        return -1;
+    }
+    event->waiters[event->waiter_count++] = thread;
     object_irq_restore(irq_flags);
     return 0;
 }
 
 int object_event_set(struct pros_event_object *event) {
+    struct object_finalize_event finalize = {0, 0, 0};
     uint64_t irq_flags = object_irq_save();
     if (!object_event_valid_locked(event) ||
         (event->object.flags & PROS_OBJECT_FLAG_REVOKED) != 0u) {
         object_irq_restore(irq_flags);
         return -1;
     }
-    /* A Boolean state prevents repeated auto-reset sets from accumulating. */
+    /* Boolean state prevents repeated auto-reset sets from accumulating. */
     event->signaled = 1u;
+    int rc = event_wake_waiters_locked(event, 0, &finalize);
     object_irq_restore(irq_flags);
-    return 0;
+    object_finalize_dispatch(&finalize);
+    return rc;
 }
 
 int object_event_reset(struct pros_event_object *event) {
