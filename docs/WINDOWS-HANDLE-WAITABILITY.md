@@ -163,20 +163,21 @@ The first scheduler hardening slice is now present on the PR branch:
   contract and dispatches through its callbacks without interpreting the
   opaque owner pointer. Invalid-frame cleanup invokes the registered
   cancellation callback. The only production backend remains IPC.
-- Process termination preflight still accepts only the exact IPC registration
-  and rejects EVENT/unknown owner kinds until their cancellation and lifetime
-  rules are implemented.
-- Termination and invalid-frame cleanup clear the tag together with the
-  pointer. A regression check supplies an EVENT-tagged opaque owner and
-  verifies that IPC teardown rejects it without dereferencing it as an IPC
-  channel.
+- Process termination preflight now validates the complete typed wait
+  registration through its registered owner operations table. It no longer
+  hardcodes the IPC operations-table identity.
+- Termination delegates waiter detachment to the registered cancellation
+  callback and clears the tag/pointer/ops tuple only after successful detach.
+  The IPC backend remains unchanged; the EVENT self-test owner proves generic
+  validation and teardown preflight without interpreting its opaque pointer
+  as an IPC channel.
+- Invalid-frame cleanup and scheduler early-wake retry use the same typed
+  callback contract.
 
-The scheduler now has generic typed callback dispatch and a self-test proving
-an EVENT-kind owner can be woken through that contract without an IPC cast.
-This is scheduler groundwork only: no production EVENT registration, waiter
-queue, exactly-once completion state machine, wait syscall, wait-any/wait-all,
-or timeout handling exists. Retained process/thread objects and nonblocking signal
-queries are separate runtime slices documented in the source audit below.
+This remains scheduler groundwork only: no production EVENT registration,
+waiter queue, exactly-once completion state machine, wait syscall,
+wait-any/wait-all, or timeout handling exists. Retained process/thread objects
+and nonblocking signal queries are separate runtime slices documented below.
 
 ## 10. Exact-source integration audit (2026-12-06)
 
@@ -189,11 +190,12 @@ optimizations.
   published. The IPC backend is the only production registration today; an
   EVENT-kind self-test exercises generic callback dispatch and wake cleanup,
   but there is no production EVENT operations table or waiter queue yet.
-- `thread_process_termination_preflight()` now rejects mismatched
-  wait-kind/pointer pairs and validates IPC registrations through
-  `ipc_channel_waiter_valid()`. `thread_terminate_process()` performs the
-  matching IPC-only cancellation after preflight. A generic wait still needs
-  its own typed cancellation backend and exactly-one registration proof.
+- `thread_process_termination_preflight()` now validates the complete
+  typed wait-kind/pointer/ops tuple by calling the registered owner validator.
+  `thread_terminate_process()` delegates detachment to that same owner's
+  cancellation callback after preflight. The IPC implementation continues to
+  validate exact channel waiter membership; future EVENT operations must
+  provide equivalent queue-membership and lifetime guarantees.
 - `thread_wake()` validates a typed owner registration through its operations
   table and performs saved USER frame repair before run-queue publication.
   Its failure leaves the thread BLOCKED. A signaler must retain the
