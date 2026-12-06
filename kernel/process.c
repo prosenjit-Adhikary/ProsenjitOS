@@ -1392,12 +1392,12 @@ int process_owned_spawn_lifecycle_selftest(
      */
     uint64_t retained_process_handle =
         pros_win_handle_install(parent->windows_handles, &child->object,
-                                PROS_WIN_ACCESS_READ,
+                                PROS_WIN_ACCESS_SYNCHRONIZE,
                                 PROSENJIT_CAP_READ, 0u);
     uint64_t retained_thread_handle =
         pros_win_handle_install(parent->windows_handles,
                                 &owned_thread->waitable_object,
-                                PROS_WIN_ACCESS_READ,
+                                PROS_WIN_ACCESS_SYNCHRONIZE,
                                 PROSENJIT_CAP_READ, 0u);
     if (retained_process_handle == PROSENJIT_HANDLE_INVALID ||
         retained_thread_handle == PROSENJIT_HANDLE_INVALID ||
@@ -1477,7 +1477,7 @@ int process_owned_spawn_lifecycle_selftest(
     uint64_t acquired_rights = 0u;
     if (pros_win_handle_acquire(parent->windows_handles,
                                 retained_process_handle,
-                                PROS_WIN_ACCESS_READ, PROS_OBJECT_PROCESS,
+                                PROS_WIN_ACCESS_SYNCHRONIZE, PROS_OBJECT_PROCESS,
                                 &acquired_object, &acquired_rights) != 0)
         return -8;
     int process_handle_match =
@@ -1491,7 +1491,7 @@ int process_owned_spawn_lifecycle_selftest(
     acquired_rights = 0u;
     if (pros_win_handle_acquire(parent->windows_handles,
                                 retained_thread_handle,
-                                PROS_WIN_ACCESS_READ, PROS_OBJECT_THREAD,
+                                PROS_WIN_ACCESS_SYNCHRONIZE, PROS_OBJECT_THREAD,
                                 &acquired_object, &acquired_rights) != 0)
         return -9;
     int thread_handle_match =
