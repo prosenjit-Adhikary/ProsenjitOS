@@ -9,6 +9,24 @@ static volatile uint64_t irq_count;
 static volatile uint64_t preempt_count;
 static uint32_t timer_hz;
 static uint32_t timer_divisor;
+
+/*
+ * Convert a monotonic tick count without overflowing the intermediate
+ * ticks*1000 multiplication. Saturation preserves monotonicity at the
+ * uint64_t millisecond boundary.
+ */
+static uint64_t timer_ticks_to_ms(uint64_t value, uint32_t hz) {
+    if (hz == 0u) return 0u;
+    uint64_t seconds = value / hz;
+    uint64_t remainder = value % hz;
+    if (seconds > UINT64_MAX / 1000ULL)
+        return UINT64_MAX;
+    uint64_t whole_ms = seconds * 1000ULL;
+    uint64_t fractional_ms = (remainder * 1000ULL) / hz;
+    if (whole_ms > UINT64_MAX - fractional_ms)
+        return UINT64_MAX;
+    return whole_ms + fractional_ms;
+}
 static inline void timer_out8(uint16_t port, uint8_t value) {
     __asm__ volatile ("outb %0, %1" : : "a"(value), "Nd"(port));
 }
@@ -39,9 +57,7 @@ uint32_t timer_frequency_hz(void) {
 }
 
 uint64_t timer_uptime_ms(void) {
-    uint64_t hz = timer_hz;
-    if (hz == 0u) return 0u;
-    return (timer_ticks() * 1000ULL) / hz;
+    return timer_ticks_to_ms(timer_ticks(), timer_hz);
 }
 
 int timer_selftest(void) {
@@ -53,7 +69,11 @@ int timer_selftest(void) {
     second = timer_ticks();
     if (second < first)
         return -1;
-    if (timer_uptime_ms() == UINT64_MAX && second != UINT64_MAX)
+    if (timer_ticks_to_ms(0u, timer_hz) != 0u ||
+        timer_ticks_to_ms(timer_hz, timer_hz) != 1000u ||
+        timer_ticks_to_ms((uint64_t)timer_hz - 1u, timer_hz) != 999u ||
+        timer_ticks_to_ms(UINT64_MAX, timer_hz) != UINT64_MAX ||
+        timer_uptime_ms() < timer_ticks_to_ms(first, timer_hz))
         return -1;
     return 0;
 }
