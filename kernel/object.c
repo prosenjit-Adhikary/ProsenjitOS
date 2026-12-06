@@ -1822,7 +1822,8 @@ int object_selftest(void)
     uint64_t wait_event_handle = pros_win_handle_install(
         &wait_rights_table, &wait_rights_event.object,
         PROS_WIN_ACCESS_SYNCHRONIZE | PROS_WIN_ACCESS_EVENT_MODIFY_STATE,
-        PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE, 0u);
+        PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE |
+            PROSENJIT_CAP_DUPLICATE, 0u);
     uint64_t wait_process_handle = pros_win_handle_install(
         &wait_rights_table, &wait_rights_process,
         PROS_WIN_ACCESS_SYNCHRONIZE, PROSENJIT_CAP_READ, 0u);
@@ -1853,7 +1854,8 @@ int object_selftest(void)
             PROS_WIN_ACCESS_EVENT_MODIFY_STATE, PROS_OBJECT_EVENT,
             &acquired_object, &acquired_rights) != 0 ||
         acquired_object != &wait_rights_event.object ||
-        acquired_rights != (PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE) ||
+        acquired_rights != (PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE |
+                             PROSENJIT_CAP_DUPLICATE) ||
         object_release(acquired_object) != 0)
         return -45;
     acquired_object = 0;
