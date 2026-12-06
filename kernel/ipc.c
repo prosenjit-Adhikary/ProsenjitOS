@@ -484,6 +484,13 @@ int ipc_channel_wake_one(struct pros_ipc_channel *channel) {
 }
 
 
+static struct pros_wait_registration_link *ipc_selftest_waiter_link(
+    struct pros_thread *thread, struct pros_ipc_channel *channel)
+{
+    return thread ? pros_wait_registration_find_link(
+        &thread->wait_registration, PROS_THREAD_WAIT_IPC, channel) : 0;
+}
+
 /*
  * Regression for owner lifetime and post-destroy rejection. The storage is
  * static because the channel is a refcounted object with an explicit owner.
@@ -492,6 +499,7 @@ int ipc_channel_selftest(void) {
     static struct pros_ipc_channel channel;
     static struct pros_handle_table handles;
     static struct pros_thread fake_waiter;
+    static struct pros_wait_registration_link invalid_waiter_link;
     static const uint8_t message[] = { 0x51u, 0x52u, 0x53u };
     uint8_t received[sizeof(message)] = {0};
     uint32_t received_length = 0u;
@@ -529,13 +537,13 @@ int ipc_channel_selftest(void) {
         channel.object.refcount != 1u)
         return -6;
     channel.messages[0].length = 0u;
-    channel.waiters[0] = &fake_waiter;
+    channel.waiters[0] = &invalid_waiter_link;
     if (ipc_channel_destroy(&channel) != PROSENJIT_IPC_EINVAL ||
         channel.object.refcount != 1u)
         return -7;
     channel.waiters[0] = 0;
     channel.waiter_count = 1u;
-    channel.waiters[0] = &fake_waiter;
+    channel.waiters[0] = &invalid_waiter_link;
     if (ipc_channel_destroy(&channel) != PROSENJIT_IPC_EBUSY ||
         channel.object.refcount != 1u)
         return -8;
@@ -588,7 +596,8 @@ int ipc_channel_selftest(void) {
         fake_waiter.wait_registration.references != 2u ||
         fake_waiter.wait_registration.link_count != 1u)
         return -11;
-    channel.waiters[0] = &fake_waiter;
+    channel.waiters[0] =
+        ipc_selftest_waiter_link(&fake_waiter, &channel);
     channel.waiter_count = 1u;
 
     if (ipc_channel_revoke(&channel) != PROSENJIT_IPC_OK ||
@@ -642,7 +651,8 @@ int ipc_channel_selftest(void) {
         fake_waiter.wait_registration.references != 2u ||
         fake_waiter.wait_registration.link_count != 1u)
         return -14;
-    channel.waiters[0] = &fake_waiter;
+    channel.waiters[0] =
+        ipc_selftest_waiter_link(&fake_waiter, &channel);
     channel.waiter_count = 1u;
 
     /* The termination preflight helper must validate the complete IPC tuple. */
@@ -688,7 +698,7 @@ int ipc_channel_selftest(void) {
         fake_waiter.wait_kind != PROS_THREAD_WAIT_IPC ||
         fake_waiter.wait_channel != &channel ||
         fake_waiter.wait_ops != 0 ||
-        channel.waiter_count != 1u || channel.waiters[0] != &fake_waiter) {
+        channel.waiter_count != 1u || channel.waiters[0] != ipc_selftest_waiter_link(&fake_waiter, &channel)) {
         fake_waiter.wait_ops = saved_wait_ops;
         return -15;
     }
@@ -705,7 +715,7 @@ int ipc_channel_selftest(void) {
         fake_waiter.wait_channel != &channel ||
         fake_waiter.wait_ops != &malformed_cancel_ops ||
         channel.waiter_count != 1u ||
-        channel.waiters[0] != &fake_waiter) {
+        channel.waiters[0] != ipc_selftest_waiter_link(&fake_waiter, &channel)) {
         fake_waiter.wait_ops = saved_wait_ops;
         return -15;
     }
@@ -721,7 +731,7 @@ int ipc_channel_selftest(void) {
         fake_waiter.wait_kind != PROS_THREAD_WAIT_IPC ||
         fake_waiter.wait_channel != &channel ||
         channel.waiter_count != 1u ||
-        channel.waiters[0] != &fake_waiter) {
+        channel.waiters[0] != ipc_selftest_waiter_link(&fake_waiter, &channel)) {
         fake_waiter.wait_ops = saved_wait_ops;
         return -15;
     }
@@ -769,13 +779,14 @@ int ipc_channel_selftest(void) {
         (void)object_release(&channel.object);
         return -18;
     }
-    channel.waiters[0] = &fake_waiter;
+    channel.waiters[0] =
+        ipc_selftest_waiter_link(&fake_waiter, &channel);
     channel.waiter_count = 1u;
     thread_test_fail_enqueue_once();
     if (ipc_channel_send(&channel, message, sizeof(message)) !=
             PROSENJIT_IPC_OK ||
         channel.count != 1u || channel.waiter_count != 1u ||
-        channel.waiters[0] != &fake_waiter ||
+        channel.waiters[0] != ipc_selftest_waiter_link(&fake_waiter, &channel) ||
         fake_waiter.state != PROS_THREAD_BLOCKED ||
         fake_waiter.wait_kind != PROS_THREAD_WAIT_IPC ||
         fake_waiter.wait_channel != &channel ||
@@ -822,7 +833,8 @@ int ipc_channel_selftest(void) {
         (void)object_release(&channel.object);
         return -22;
     }
-    channel.waiters[0] = &fake_waiter;
+    channel.waiters[0] =
+        ipc_selftest_waiter_link(&fake_waiter, &channel);
     channel.waiter_count = 1u;
     thread_test_fail_enqueue_once();
     if (ipc_channel_send(&channel, message, sizeof(message)) !=
@@ -840,7 +852,7 @@ int ipc_channel_selftest(void) {
         fake_waiter.state != PROS_THREAD_BLOCKED ||
         fake_waiter.wait_kind != PROS_THREAD_WAIT_IPC ||
         fake_waiter.wait_channel != &channel || !fake_waiter.wait_ops ||
-        channel.waiter_count != 1u || channel.waiters[0] != &fake_waiter ||
+        channel.waiter_count != 1u || channel.waiters[0] != ipc_selftest_waiter_link(&fake_waiter, &channel) ||
         pros_wait_completion_read(&fake_waiter.wait_completion,
                                   &completion_outcome, 0) != 1 ||
         completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
