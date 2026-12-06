@@ -735,13 +735,12 @@ int thread_process_termination_preflight(struct pros_process *process) {
             thread_irq_restore(irq_flags);
             return -1;
         }
-        if ((thread->wait_channel &&
-             (thread->wait_kind != PROS_THREAD_WAIT_IPC ||
-              thread->wait_ops != &thread_ipc_wait_ops ||
-              !thread->wait_ops->validate ||
-              thread->wait_ops->validate(thread, thread->wait_channel) != 0)) ||
-            (!thread->wait_channel &&
-             (thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_ops))) {
+        /*
+         * Teardown is backend-neutral: validate the complete typed owner
+         * registration through its trusted operations table. The callback
+         * owns its own queue membership and lifetime checks.
+         */
+        if (!thread_wait_registration_valid(thread)) {
             thread_irq_restore(irq_flags);
             return -1;
         }
@@ -784,14 +783,14 @@ int thread_terminate_process(struct pros_process *process) {
             continue;
         if (thread == current_thread)
             terminated_current = 1;
-        if ((thread->wait_channel &&
-             (thread->wait_kind != PROS_THREAD_WAIT_IPC ||
-              thread->wait_ops != &thread_ipc_wait_ops ||
-              !thread->wait_ops->cancel ||
-              thread->wait_ops->cancel(thread, thread->wait_channel) !=
-                  PROSENJIT_IPC_OK)) ||
-            (!thread->wait_channel &&
-             (thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_ops))) {
+        if (thread->wait_channel &&
+            (!thread_wait_registration_valid(thread) ||
+             thread->wait_ops->cancel(thread, thread->wait_channel) != 0)) {
+            thread_irq_restore(irq_flags);
+            return -1;
+        }
+        if (!thread->wait_channel &&
+            (thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_ops)) {
             thread_irq_restore(irq_flags);
             return -1;
         }
@@ -1619,16 +1618,18 @@ int thread_kernel_selftest(void) {
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
 
     /*
-     * A typed EVENT registration must fail closed in the IPC-only teardown
-     * path. In particular, the opaque owner pointer must never be cast to an
-     * IPC channel merely because it is non-NULL.
+     * A typed EVENT registration is validated and delegated to its own
+     * trusted owner operations during teardown; it is never reinterpreted
+     * as an IPC channel.
      */
     probe.wait_kind = PROS_THREAD_WAIT_EVENT;
     probe.wait_channel = &probe;
-    if (thread_process_termination_preflight(termination_probe_process) == 0)
+    probe.wait_ops = &thread_wait_selftest_ops;
+    if (thread_process_termination_preflight(termination_probe_process) != 0)
         return -6;
     probe.wait_kind = PROS_THREAD_WAIT_NONE;
     probe.wait_channel = 0;
+    probe.wait_ops = 0;
     if (thread_process_termination_preflight(termination_probe_process) != 0)
         return -6;
 
