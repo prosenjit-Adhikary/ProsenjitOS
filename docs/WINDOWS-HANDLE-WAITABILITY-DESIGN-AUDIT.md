@@ -195,3 +195,25 @@ The earlier raw-pointer lifetime audit has now been addressed for the current si
 - No physical hardware or SMP validation is claimed. PR #767 remains Draft/Open/Unmerged.
 
 Remaining gates: shared registration record with multi-object link/reference ownership, deferred timeout worker and deadline queue, atomic wait-any/wait-all semantics, guest wait syscall/usercopy, Win32 result/LastError mapping, CPL3 end-to-end wait tests, and SMP-safe scheduler/registry locking.
+
+
+## Shared wait-registration lifetime record (2026-12-06)
+
+The per-thread single-owner pin is now backed by a common registration record intended to become the owner of all EVENT/IPC/deadline links for one blocked wait.
+
+- `struct pros_wait_registration` stores the blocked thread, generation, base-plus-link reference count, state, and up to `PROS_WAIT_REGISTRATION_MAX_LINKS` (32) typed owner links.
+- `begin` creates the base thread reference; `attach` takes one reference per published link and rejects duplicate `(kind, owner)` links; `detach` drops only the exact link reference; `retire` succeeds only after every link is detached and only the base reference remains.
+- Thread registration now creates this record before publishing EVENT/IPC typed metadata. The backend's tuple validation and cancellation path verify the exact thread/generation/kind/owner link. Thread reap/reset gates require the registration record to be idle.
+- IPC wait paths retain the channel object before publishing the waiter and release that reference only after the waiter has been removed from the IPC queue. Failed block registration rolls the channel reference back. EVENT continues to retain/release its event object in its existing non-recursive object-lock path.
+- The registration record tracks link references, but opaque owner-object references are still acquired/released by each backend. Link-table mutations are serialized by the owner/registration lock contract; this is not yet SMP proof.
+- Self-tests cover 32 links, duplicate attach, overflow, mismatched detach, exact reference accounting, retirement, IPC object-reference retention across failed enqueue/retry, cancellation and revocation.
+
+### Exact-head validation
+
+- Code commit before documentation: `faaeaa75953894d604a49a59bfff312570f32b63`.
+- Security Architecture run [47680348632](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47680348632): SUCCESS.
+- Build/boot run [47680348656](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47680348656): SUCCESS, including warnings-as-errors kernel build, ProsenjitFS/exFAT checks, ISO QEMU and native BIOS QEMU. Both QEMU tests reached required milestones before their configured timeout exit 124.
+- An intermediate candidate failed IPC self-test at return `-11`: the synthetic test called the trusted pre-registered waiter helper without retaining its IPC channel. The test now models the production ownership precondition by taking that channel reference before publishing the waiter; production `ipc_channel_wait()` already performs this retain/rollback transaction. The final test asserts the reference is held through failed enqueue and released after detach/retry.
+- PR #767 remains Draft/Open/Unmerged. No physical hardware or SMP validation is claimed.
+
+Remaining: migrate EVENT and IPC queue entries to registration-owned link nodes for genuine multi-object waits; make detach independently callable for each of multiple links; add object reference operations to each link record or backend contract; deferred timeout worker/deadline queue; atomic WaitAny/WaitAll consumption; guest wait syscall/usercopy; Win32 result/LastError mapping; CPL3 and SMP validation.
