@@ -232,3 +232,18 @@ A first production queue migration slice now changes the EVENT waiter array from
 - The current scheduler remains UP-oriented. CPL3 timer preemption is still gated off, so this queue migration does not establish finite-timeout behavior for CPL3 callers.
 
 Next gate: migrate IPC queue entries to the same registration-owned nodes, then replace the one-owner scheduler tuple with a registration-level completion/detach contract before enabling multi-object waits.
+
+
+## IPC queue migration to registration-owned link nodes (2026-12-07)
+
+The IPC waiter array has now been migrated from raw `struct pros_thread *` entries to pointers to the matching registration-owned link nodes, following the EVENT queue migration.
+
+- IPC queue-state validation now resolves each thread through its link and checks registration identity, generation, IPC kind, owner channel, blocked state, and the complete typed wait-operations tuple.
+- Send, revoke-drain, wake-one, waiter validation, cancellation, duplicate detection, and queue compaction now operate on registration-owned link nodes and resolve the associated thread through the registration record.
+- The IPC wait path obtains its exact link after `thread_block()` has created the typed registration. The channel reference remains acquired before waiter publication and released only after queue detach/unpin.
+- IPC self-tests now distinguish malformed/unowned link entries from valid active registrations, assert the exact generation-bound link, and exercise busy-destroy behavior with a valid waiter.
+- EVENT and IPC production queues now both store registration-owned link nodes. This is still a single-owner migration: each blocked thread's scheduler metadata and callback table still identify one owner, and detach/unpin still retires the registration as a whole. The 32-link capacity is not yet enabled for actual simultaneous object waits.
+- Exact-head CI for this IPC migration is pending; no pass is claimed until the build, Security Architecture, ISO QEMU, and Native BIOS QEMU workflows finish on the final code commit.
+- Timeout/deadline links are not implemented. Timer IRQ still only advances ticks; no deferred timeout worker exists. CPL3 timer preemption remains disabled, and SMP/physical hardware gates remain separate.
+
+Next: replace the one-owner thread metadata and callback contract with registration-level winner arbitration and independent per-link detach, then add the deferred timeout worker and transactional wait-any/wait-all.
