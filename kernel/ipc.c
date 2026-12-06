@@ -680,6 +680,8 @@ int ipc_channel_selftest(void) {
         pros_wait_completion_read(&fake_waiter.wait_completion,
                                   &completion_outcome, 0) != 1 ||
         completion_outcome != PROS_WAIT_OUTCOME_CANCELLED ||
+        channel.object.refcount != 1u ||
+        !pros_wait_registration_idle(&fake_waiter.wait_registration) ||
         channel.waiter_count != 0u || channel.waiters[0] != 0 ||
         ipc_channel_cancel_waiter(&channel, &fake_waiter) !=
             PROSENJIT_IPC_EEMPTY ||
@@ -724,6 +726,8 @@ int ipc_channel_selftest(void) {
         channel.count != 1u || channel.waiter_count != 0u ||
         channel.waiters[0] != 0 ||
         fake_waiter.state != PROS_THREAD_READY ||
+        channel.object.refcount != 1u ||
+        !pros_wait_registration_idle(&fake_waiter.wait_registration) ||
         fake_waiter.wait_kind != PROS_THREAD_WAIT_NONE ||
         fake_waiter.wait_channel != 0 || fake_waiter.wait_ops != 0 ||
         pros_wait_completion_read(&fake_waiter.wait_completion,
@@ -760,6 +764,8 @@ int ipc_channel_selftest(void) {
     if (ipc_channel_send(&channel, message, sizeof(message)) !=
             PROSENJIT_IPC_OK ||
         fake_waiter.state != PROS_THREAD_BLOCKED ||
+        channel.object.refcount != 2u ||
+        fake_waiter.wait_registration.references != 2u ||
         channel.waiter_count != 1u ||
         pros_wait_completion_read(&fake_waiter.wait_completion,
                                   &completion_outcome, 0) != 1 ||
