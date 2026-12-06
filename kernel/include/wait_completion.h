@@ -203,4 +203,147 @@ static inline int pros_wait_set_finish(struct pros_wait_set *set,
                                       PROS_WAIT_WINNER_NONE);
 }
 
+
+#define PROS_WAIT_REGISTRATION_MAX_LINKS PROS_WAIT_SET_MAX_OBJECTS
+
+enum pros_wait_registration_state {
+    PROS_WAIT_REGISTRATION_EMPTY = 0u,
+    PROS_WAIT_REGISTRATION_ACTIVE = 1u,
+    PROS_WAIT_REGISTRATION_RETIRED = 2u,
+};
+
+struct pros_wait_registration_link {
+    void *owner;
+    uint32_t kind;
+    uint32_t linked;
+};
+
+/*
+ * Common lifetime record for a thread wait. The base reference belongs to
+ * the blocked thread; every published owner/deadline link takes one reference
+ * and must drop it only after detaching from its protected queue. Callers
+ * serialize link-table mutations with the relevant registration/owner locks.
+ * This record does not itself retain an opaque owner object: each backend must
+ * acquire its object reference before attach and release it after detach.
+ */
+struct pros_wait_registration {
+    struct pros_thread *thread;
+    uint64_t generation;
+    volatile uint32_t references;
+    uint32_t state;
+    uint32_t link_count;
+    uint32_t reserved;
+    struct pros_wait_registration_link links[PROS_WAIT_REGISTRATION_MAX_LINKS];
+};
+
+static inline int pros_wait_registration_reset(
+    struct pros_wait_registration *registration)
+{
+    if (!registration)
+        return -1;
+    if (registration->state == PROS_WAIT_REGISTRATION_ACTIVE ||
+        registration->references != 0u || registration->link_count != 0u)
+        return -1;
+    registration->thread = 0;
+    registration->generation = 0u;
+    registration->references = 0u;
+    registration->state = PROS_WAIT_REGISTRATION_EMPTY;
+    registration->link_count = 0u;
+    registration->reserved = 0u;
+    for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
+        registration->links[i].owner = 0;
+        registration->links[i].kind = 0u;
+        registration->links[i].linked = 0u;
+    }
+    return 0;
+}
+
+static inline int pros_wait_registration_begin(
+    struct pros_wait_registration *registration, struct pros_thread *thread,
+    uint64_t generation)
+{
+    if (!registration || !thread || generation == 0u ||
+        registration->state == PROS_WAIT_REGISTRATION_ACTIVE ||
+        registration->references != 0u || registration->link_count != 0u)
+        return -1;
+    registration->thread = thread;
+    registration->generation = generation;
+    registration->references = 1u; /* blocked-thread/base ownership */
+    registration->state = PROS_WAIT_REGISTRATION_ACTIVE;
+    registration->reserved = 0u;
+    return 0;
+}
+
+static inline int pros_wait_registration_attach(
+    struct pros_wait_registration *registration, uint32_t kind, void *owner)
+{
+    if (!registration || registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+        registration->generation == 0u || !registration->thread ||
+        kind == 0u || !owner || registration->references == UINT32_MAX ||
+        registration->link_count >= PROS_WAIT_REGISTRATION_MAX_LINKS)
+        return -1;
+    for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
+        if (registration->links[i].linked &&
+            registration->links[i].kind == kind &&
+            registration->links[i].owner == owner)
+            return -1;
+    }
+    for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
+        if (!registration->links[i].linked) {
+            registration->links[i].owner = owner;
+            registration->links[i].kind = kind;
+            registration->links[i].linked = 1u;
+            ++registration->link_count;
+            ++registration->references;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static inline int pros_wait_registration_detach(
+    struct pros_wait_registration *registration, uint32_t kind, void *owner)
+{
+    if (!registration || registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+        !owner || kind == 0u || registration->references < 2u ||
+        registration->link_count == 0u)
+        return -1;
+    for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
+        struct pros_wait_registration_link *link = &registration->links[i];
+        if (!link->linked || link->kind != kind || link->owner != owner)
+            continue;
+        link->owner = 0;
+        link->kind = 0u;
+        link->linked = 0u;
+        --registration->link_count;
+        --registration->references;
+        return 0;
+    }
+    return -1;
+}
+
+static inline int pros_wait_registration_retire(
+    struct pros_wait_registration *registration)
+{
+    if (!registration || registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+        registration->link_count != 0u || registration->references != 1u ||
+        registration->generation == 0u || !registration->thread)
+        return -1;
+    registration->references = 0u;
+    registration->state = PROS_WAIT_REGISTRATION_RETIRED;
+    registration->thread = 0;
+    return 0;
+}
+
+static inline int pros_wait_registration_idle(
+    const struct pros_wait_registration *registration)
+{
+    if (!registration)
+        return 0;
+    return (registration->state == PROS_WAIT_REGISTRATION_EMPTY ||
+            registration->state == PROS_WAIT_REGISTRATION_RETIRED) &&
+           registration->references == 0u && registration->link_count == 0u &&
+           registration->thread == 0;
+}
+
 #endif
