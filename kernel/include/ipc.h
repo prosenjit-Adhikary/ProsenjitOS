@@ -27,7 +27,7 @@ struct pros_ipc_channel {
     uint32_t tail;
     uint32_t count;
     struct pros_ipc_message messages[PROSENJIT_IPC_CAPACITY];
-    struct pros_thread *waiters[PROSENJIT_IPC_CAPACITY];
+    struct pros_wait_registration_link *waiters[PROSENJIT_IPC_CAPACITY];
     uint32_t waiter_count;
     volatile uint8_t lock;
 };
