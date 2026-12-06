@@ -897,12 +897,13 @@ int process_spawn_abort(struct pros_process *child,
         return -2;
     }
     /*
-     * The process object must have exactly its creator reference before any
-     * destructive cleanup. Otherwise teardown could destroy the address space
-     * and handles, then discover an outstanding external reference too late.
+     * Before destructive cleanup, allow only the creator reference plus the
+     * internal parent-object anchors held by this process's thread objects.
+     * An additional external HANDLE is impossible before publication and
+     * therefore remains a fail-closed rollback condition.
      */
-    if (child->object.type != PROS_OBJECT_PROCESS ||
-        child->object.refcount != 1u) {
+    if (!process_object_reap_refs_valid(child) ||
+        child->object.refcount != 1u + child->thread_object_anchors) {
         if (child->object.type == PROS_OBJECT_PROCESS &&
             child->object.refcount != 0u) {
             child->quarantined = 1u;
