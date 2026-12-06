@@ -87,9 +87,14 @@ depends on timer-driven scheduling until a syscall or other kernel entry.
 - There is no dedicated idle/deferred-work thread. The existing interrupt
 scheduler can select runnable threads, but that does not itself provide a
 safe thread-context executor for timeout finalization.
-- The event waiter queue is single-object only. It stores thread pointers and
-does not yet have a shared wait-set record, a winning result/index, a terminal
-completion state, or multi-object links.
+- The event waiter queue is still single-object and stores thread pointers. Each
+  thread now embeds a generation-tagged exactly-once terminal completion record
+  (SIGNALED/TIMED_OUT/CANCELLED/TERMINATED/REVOKED) with an immutable winner
+  index. EVENT and IPC owner wake paths publish explicit SIGNALED/REVOKED
+  outcomes, and enqueue retry preserves the first result. This is not yet a
+  reference-counted shared wait-registration/wait-set coordinator: there are
+  no multi-object links, no registration-owned object/thread pins, and no
+  deadline membership.
 
 ### Required coordinator contract before timeout implementation
 
@@ -251,3 +256,19 @@ Required invariants before implementation is considered complete:
 - Exact-head Build/Boot run `47666234518` is queued/in progress; Security
   Architecture run `47666234595` passed. No exact-head build/QEMU pass is
   claimed until the build job completes.
+
+
+## Per-thread completion integration update (2026-12-06)
+
+The thread now owns a generation-tagged completion record for each typed wait.
+A new registration initializes a fresh generation before queue publication.
+Owner wake paths claim a terminal reason once; a failed run-queue enqueue
+retains the result and a later retry republishes the same winner. EVENT and IPC
+supply explicit signal/revocation reasons. Owner-serialized cancellation
+retirement commits CANCELLED unless a prior terminal result already won.
+
+This does not satisfy the full timeout coordinator gate above: wait registrations
+are still represented by owner-specific thread queues and a typed owner tuple;
+there is no independent refcounted registration, deadline queue, deferred
+worker, multi-object wait-set or wait-any/all support. Timer IRQ remains
+allocation-free and does not perform waiter completion.
