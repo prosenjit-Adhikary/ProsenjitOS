@@ -772,7 +772,8 @@ int thread_process_termination_preflight(struct pros_process *process) {
          * leave process termination partially committed. IRQ exclusion makes
          * this UP preflight stable until the cancellation pass.
          */
-        if (pros_wait_completion_read(&thread->wait_completion, 0, 0) != 0) {
+        if (thread->wait_kind != PROS_THREAD_WAIT_NONE &&
+            pros_wait_completion_read(&thread->wait_completion, 0, 0) != 0) {
             thread_irq_restore(irq_flags);
             return -1;
         }
