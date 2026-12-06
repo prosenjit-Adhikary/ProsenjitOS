@@ -1393,6 +1393,7 @@ int process_owned_spawn_lifecycle_selftest(
     if (retained_process_handle == PROSENJIT_HANDLE_INVALID ||
         retained_thread_handle == PROSENJIT_HANDLE_INVALID ||
         child->object.refcount != 3u ||
+        child->thread_object_anchors != 1u ||
         owned_thread->waitable_object.refcount != 2u)
         return -5;
 
@@ -1455,6 +1456,7 @@ int process_owned_spawn_lifecycle_selftest(
         thread_test_stack_slots_in_use() != thread_slots_before ||
         child->object.type != PROS_OBJECT_PROCESS ||
         child->object.refcount != 2u ||
+        child->thread_object_anchors != 1u ||
         process_object_is_signaled(child) != 1 ||
         owned_thread->waitable_object.type != PROS_OBJECT_THREAD ||
         owned_thread->waitable_object.refcount != 1u ||
@@ -1469,6 +1471,7 @@ int process_owned_spawn_lifecycle_selftest(
     if (handle_close(&parent->handles, retained_process_handle) != 0 ||
         child->object.type != PROS_OBJECT_PROCESS ||
         child->object.refcount != 1u ||
+        child->thread_object_anchors != 1u ||
         process_owned_slots_in_use() != process_slots_before + 1u)
         return -6;
 
@@ -1476,6 +1479,7 @@ int process_owned_spawn_lifecycle_selftest(
         owned_thread->waitable_object.type != PROS_OBJECT_NONE ||
         child->object.type != PROS_OBJECT_NONE ||
         child->object.refcount != 0u ||
+        child->thread_object_anchors != 0u ||
         process_owned_slots_in_use() != process_slots_before)
         return -7;
     return 0;
