@@ -49,6 +49,28 @@ static const struct pros_thread_wait_ops thread_ipc_wait_ops = {
     .cancel = thread_ipc_wait_cancel,
 };
 
+static int thread_wait_selftest_validate(struct pros_thread *thread,
+                                         void *owner)
+{
+    return thread && owner == thread ? 0 : -1;
+}
+
+static int thread_wait_selftest_retry(struct pros_thread *thread, void *owner)
+{
+    return thread_wait_selftest_validate(thread, owner);
+}
+
+static int thread_wait_selftest_cancel(struct pros_thread *thread, void *owner)
+{
+    return thread_wait_selftest_validate(thread, owner);
+}
+
+static const struct pros_thread_wait_ops thread_wait_selftest_ops = {
+    .validate = thread_wait_selftest_validate,
+    .retry = thread_wait_selftest_retry,
+    .cancel = thread_wait_selftest_cancel,
+};
+
 /*
  * Wait-owner callbacks are installed only by trusted kernel subsystems.
  * Validate the complete typed registration before dispatching a callback;
@@ -1500,6 +1522,19 @@ int thread_kernel_selftest(void) {
     if (thread_wake(&probe) != 0 ||
         probe.state != PROS_THREAD_READY ||
         !thread_is_queued(&probe) ||
+        thread_remove_queued(&probe) != 0)
+        return -5;
+
+    /* A subsystem-owned EVENT-kind registration uses the same typed wake contract. */
+    probe.state = PROS_THREAD_BLOCKED;
+    probe.wait_kind = PROS_THREAD_WAIT_EVENT;
+    probe.wait_channel = &probe;
+    probe.wait_ops = &thread_wait_selftest_ops;
+    if (!thread_wait_registration_valid(&probe) ||
+        thread_wake(&probe) != 0 ||
+        probe.state != PROS_THREAD_READY ||
+        probe.wait_kind != PROS_THREAD_WAIT_NONE ||
+        probe.wait_channel || probe.wait_ops ||
         thread_remove_queued(&probe) != 0)
         return -5;
 
