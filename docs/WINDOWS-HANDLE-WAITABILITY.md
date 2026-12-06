@@ -85,11 +85,14 @@ silently approximated as events.
 
 ## 5. Access control and revocation
 
-- Add a guest `SYNCHRONIZE` access right for process, thread, and event
-  HANDLEs. It is a guest access bit, not a native pointer or native capability.
-- `DuplicateHandle` may only preserve or reduce granted access; it must not
-  amplify SYNCHRONIZE or event mutation rights.
-- Event mutation rights (set/reset) are distinct from SYNCHRONIZE.
+- Guest `SYNCHRONIZE` and `EVENT_MODIFY_STATE` access bits are now
+  defined and mapped to the minimum native READ/WRITE capabilities. Type
+  validation restricts SYNCHRONIZE to process/thread/event objects and event
+  mutation to EVENT objects only.
+- `DuplicateHandle` continues to preserve or reduce granted access; the new
+  object self-test verifies a synchronize-only duplicate cannot regain event
+  mutation rights.
+- Event mutation rights (set/reset) remain distinct from SYNCHRONIZE.
 - Object-wide revocation makes new waits fail closed and must safely complete
   already-registered waits with a documented failure result before references
   are released.
@@ -251,8 +254,9 @@ optimizations.
 4. Implement one completion state machine for signal, timeout, cancellation,
    and revocation, with reference release after detachment.
 5. Add atomic wait-any/wait-all coordination and auto-reset consumption rules.
-6. Add syscall/usercopy ABI, rights checks, Win32 result mapping, and CPL3
-   guest tests.
+6. Add wait syscall/usercopy ABI, Win32 result mapping, and CPL3 guest
+   tests. The SYNCHRONIZE/event-modification HANDLE access bits and type gates
+   are already present, but are not yet consumed by a wait syscall.
 7. Only after source cross-check and hardening are complete, launch the full
    CI matrix together.
 
