@@ -137,3 +137,17 @@ The current scheduler wake commit intentionally rolls the thread state and user 
 A shared completion claim cannot simply be inserted before `thread_enqueue()`: if enqueue fails, the registration must retain a terminal result and pins, while a later retry must republish that exact result without allowing another completion source to win. Likewise, EVENT revocation currently shares the generic force-wake path, so it needs an explicit REVOKED reason rather than being mislabeled SIGNALED. Cancellation/termination must claim their own reason before queue detachment.
 
 For that reason, this commit strengthens the state primitive's complete terminal-outcome matrix but deliberately does not splice it into `thread_wake_commit()` yet. The next production integration slice must introduce a distinct "claim completion" and "retry publication of already-claimed completion" contract, and pass an explicit outcome from each owner path. This is a correctness gate, not a deferred optional refinement.
+
+
+## Per-thread completion publication contract (2026-12-06)
+
+The first production integration slice now embeds a completion record and monotonically increasing generation in each thread wait registration. Both `thread_block_with_ops()` and the trusted pre-blocked registration helper initialize a fresh generation before publishing owner metadata.
+
+Wake publication is now two-stage:
+
+1. The owner supplies a terminal reason (`SIGNALED`, `REVOKED`, etc.); after continuation validation, the thread claims that reason once.
+2. Scheduler enqueue publishes the READY transition. If enqueue fails, the thread and user continuation roll back to BLOCKED/original-frame state, but the completion record remains DONE. A later retry reads and republishes the original winner even if the retrying owner now proposes a different reason.
+
+EVENT signal/revocation and IPC message-delivery/channel-revocation paths now pass explicit terminal reasons. Owner cancellation claims CANCELLED if no earlier source has won; it never overwrites an already-published result. The kernel self-test injects enqueue failure, checks that SIGNALED remains the winner, then retries with REVOKED and verifies the original SIGNALED result is preserved.
+
+This slice does not yet introduce deadline linkage, timeout queue ownership, reference-counted wait registrations, wait-any/all, or SMP-safe queue locking. The existing EVENT/IPC owner locks and lifetime rules remain authoritative; the completion record is embedded in the thread and does not replace their queue/resource ownership.
