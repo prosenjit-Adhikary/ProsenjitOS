@@ -39,7 +39,12 @@ static int ipc_channel_state_valid(const struct pros_ipc_channel *channel,
         if (channel->messages[i].length > PROSENJIT_IPC_MESSAGE_MAX)
             return 0;
         if (i < channel->waiter_count) {
-            if (!channel->waiters[i])
+            struct pros_wait_registration_link *link = channel->waiters[i];
+            struct pros_thread *thread =
+                (link && link->registration) ? link->registration->thread : 0;
+            if (!thread ||
+                !pros_wait_registration_link_valid(link, thread,
+                    thread->wait_generation, PROS_THREAD_WAIT_IPC, channel))
                 return 0;
         } else if (channel->waiters[i]) {
             return 0;
@@ -86,8 +91,13 @@ int ipc_channel_init(struct pros_ipc_channel *channel) {
  */
 static int ipc_channel_drain_revoked_locked(struct pros_ipc_channel *channel) {
     while (channel->waiter_count != 0u) {
-        struct pros_thread *thread = channel->waiters[0];
+        struct pros_wait_registration_link *link = channel->waiters[0];
+        struct pros_thread *thread =
+            (link && link->registration) ? link->registration->thread : 0;
         if (!ipc_waiter_tuple_valid(channel, thread) ||
+            !pros_wait_registration_link_valid(link, thread,
+                thread ? thread->wait_generation : 0u,
+                PROS_THREAD_WAIT_IPC, channel) ||
             thread_wake_from_wait_owner_outcome(
                 thread, PROS_THREAD_WAIT_IPC, channel,
                 PROS_WAIT_OUTCOME_REVOKED) != 0)
@@ -213,8 +223,13 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
      * wake path does not touch IPC state, so it is safe to run here.
      */
     if (channel->waiter_count != 0) {
-        struct pros_thread *thread = channel->waiters[0];
+        struct pros_wait_registration_link *link = channel->waiters[0];
+        struct pros_thread *thread =
+            (link && link->registration) ? link->registration->thread : 0;
         if (ipc_waiter_tuple_valid(channel, thread) &&
+            pros_wait_registration_link_valid(link, thread,
+                thread ? thread->wait_generation : 0u,
+                PROS_THREAD_WAIT_IPC, channel) &&
             thread_wake_from_wait_owner_outcome(
                 thread, PROS_THREAD_WAIT_IPC, channel,
                 PROS_WAIT_OUTCOME_SIGNALED) == 0) {
@@ -304,7 +319,9 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
         return PROSENJIT_IPC_EINVAL;
     }
     for (uint32_t i = 0; i < channel->waiter_count; ++i) {
-        if (channel->waiters[i] == thread) {
+        struct pros_wait_registration_link *link = channel->waiters[i];
+        if (link && link->registration &&
+            link->registration->thread == thread) {
             ipc_unlock(channel, irq_flags);
             return PROSENJIT_IPC_EINVAL;
         }
@@ -318,7 +335,19 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
-    channel->waiters[channel->waiter_count++] = thread;
+    channel->waiters[channel->waiter_count] =
+        pros_wait_registration_find_link(&thread->wait_registration,
+                                         PROS_THREAD_WAIT_IPC, channel);
+    if (!channel->waiters[channel->waiter_count]) {
+        /*
+         * thread_block() has already attached the typed IPC link. A missing
+         * node is an internal registration invariant failure; fail closed
+         * without publishing a raw thread pointer into the channel queue.
+         */
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
+    ++channel->waiter_count;
     ipc_unlock(channel, irq_flags);
     return PROSENJIT_IPC_OK;
 }
@@ -336,13 +365,20 @@ int ipc_channel_waiter_valid(struct pros_ipc_channel *channel,
     int valid = ipc_channel_valid(channel);
     if (valid) {
         for (uint32_t i = 0u; i < channel->waiter_count; ++i) {
-            struct pros_thread *waiter = channel->waiters[i];
-            if (!ipc_waiter_tuple_valid(channel, waiter)) {
+            struct pros_wait_registration_link *link = channel->waiters[i];
+            struct pros_thread *waiter =
+                (link && link->registration) ? link->registration->thread : 0;
+            if (!ipc_waiter_tuple_valid(channel, waiter) ||
+                !pros_wait_registration_link_valid(link, waiter,
+                    waiter ? waiter->wait_generation : 0u,
+                    PROS_THREAD_WAIT_IPC, channel)) {
                 valid = 0;
                 break;
             }
             for (uint32_t j = i + 1u; j < channel->waiter_count; ++j) {
-                if (channel->waiters[j] == waiter) {
+                if (channel->waiters[j] &&
+                    channel->waiters[j]->registration &&
+                    channel->waiters[j]->registration->thread == waiter) {
                     valid = 0;
                     break;
                 }
@@ -371,7 +407,10 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
         return PROSENJIT_IPC_EINVAL;
     }
     for (uint32_t i = 0; i < channel->waiter_count; ++i) {
-        if (channel->waiters[i] != thread) continue;
+        struct pros_wait_registration_link *link = channel->waiters[i];
+        if (!link || !link->registration ||
+            link->registration->thread != thread)
+            continue;
         if (!ipc_waiter_tuple_valid(channel, thread)) {
             ipc_unlock(channel, irq_flags);
             return PROSENJIT_IPC_EINVAL;
@@ -417,8 +456,13 @@ int ipc_channel_wake_one(struct pros_ipc_channel *channel) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EEMPTY;
     }
-    struct pros_thread *thread = channel->waiters[0];
-    if (!ipc_waiter_tuple_valid(channel, thread)) {
+    struct pros_wait_registration_link *link = channel->waiters[0];
+    struct pros_thread *thread =
+        (link && link->registration) ? link->registration->thread : 0;
+    if (!ipc_waiter_tuple_valid(channel, thread) ||
+        !pros_wait_registration_link_valid(link, thread,
+            thread ? thread->wait_generation : 0u,
+            PROS_THREAD_WAIT_IPC, channel)) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
