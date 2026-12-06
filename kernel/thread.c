@@ -1726,6 +1726,56 @@ int thread_kernel_selftest(void) {
             return -1;
     }
 
+    /*
+     * Wait-set aggregation contract: ANY publishes the winning object index;
+     * ALL completes only after every distinct object reports signal. Timeout
+     * and cancellation share the same single-winner completion record.
+     */
+    static struct pros_wait_set wait_any_probe;
+    static struct pros_wait_set wait_all_probe;
+    static struct pros_wait_set wait_timeout_probe;
+    uint32_t wait_set_outcome = PROS_WAIT_OUTCOME_NONE;
+    uint32_t wait_set_winner = PROS_WAIT_WINNER_NONE;
+    if (pros_wait_set_init(&wait_any_probe, 101u, 3u,
+                           PROS_WAIT_SET_ANY) != 0 ||
+        pros_wait_set_signal(&wait_any_probe, 2u) != 1 ||
+        pros_wait_set_signal(&wait_any_probe, 0u) != 0 ||
+        pros_wait_completion_read(&wait_any_probe.completion,
+            &wait_set_outcome, &wait_set_winner) != 1 ||
+        wait_set_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+        wait_set_winner != 2u ||
+        pros_wait_set_signal(&wait_any_probe, 3u) != -1)
+        return -1;
+
+    if (pros_wait_set_init(&wait_all_probe, 102u, 3u,
+                           PROS_WAIT_SET_ALL) != 0 ||
+        pros_wait_set_signal(&wait_all_probe, 1u) != 0 ||
+        pros_wait_set_signal(&wait_all_probe, 1u) != 0 ||
+        pros_wait_set_signal(&wait_all_probe, 0u) != 0 ||
+        pros_wait_completion_read(&wait_all_probe.completion, 0, 0) != 0 ||
+        pros_wait_set_signal(&wait_all_probe, 2u) != 1 ||
+        pros_wait_completion_read(&wait_all_probe.completion,
+            &wait_set_outcome, &wait_set_winner) != 1 ||
+        wait_set_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+        wait_set_winner != PROS_WAIT_WINNER_NONE)
+        return -1;
+
+    if (pros_wait_set_init(&wait_timeout_probe, 103u, 32u,
+                           PROS_WAIT_SET_ALL) != 0 ||
+        pros_wait_set_signal(&wait_timeout_probe, 31u) != 0 ||
+        pros_wait_set_finish(&wait_timeout_probe,
+                             PROS_WAIT_OUTCOME_TIMED_OUT) != 1 ||
+        pros_wait_set_signal(&wait_timeout_probe, 0u) != 0 ||
+        pros_wait_completion_read(&wait_timeout_probe.completion,
+            &wait_set_outcome, &wait_set_winner) != 1 ||
+        wait_set_outcome != PROS_WAIT_OUTCOME_TIMED_OUT ||
+        wait_set_winner != PROS_WAIT_WINNER_NONE ||
+        pros_wait_set_init(&wait_timeout_probe, 104u, 33u,
+                           PROS_WAIT_SET_ANY) == 0 ||
+        pros_wait_set_init(&wait_timeout_probe, 105u, 1u, 0u) == 0)
+        return -1;
+
+
     if (probe.registry_next || probe.kernel_stack_base) return -1;
     if (thread_init_kernel(&probe, UINT64_MAX,
                            (uint64_t)(uintptr_t)thread_kernel_selftest_entry) != 0)
