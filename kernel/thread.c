@@ -32,6 +32,12 @@ static int thread_ipc_wait_validate(struct pros_thread *thread, void *owner)
                                     thread) ? 0 : -1;
 }
 
+static int thread_ipc_wait_preflight_cancel(
+    struct pros_thread *thread, void *owner)
+{
+    return thread_ipc_wait_validate(thread, owner);
+}
+
 static int thread_ipc_wait_retry(struct pros_thread *thread, void *owner)
 {
     (void)thread;
@@ -46,6 +52,7 @@ static int thread_ipc_wait_cancel(struct pros_thread *thread, void *owner)
 
 static const struct pros_thread_wait_ops thread_ipc_wait_ops = {
     .validate = thread_ipc_wait_validate,
+    .preflight_cancel = thread_ipc_wait_preflight_cancel,
     .retry = thread_ipc_wait_retry,
     .cancel = thread_ipc_wait_cancel,
 };
@@ -54,6 +61,12 @@ static int thread_wait_selftest_validate(struct pros_thread *thread,
                                          void *owner)
 {
     return thread && owner == thread ? 0 : -1;
+}
+
+static int thread_wait_selftest_preflight_cancel(
+    struct pros_thread *thread, void *owner)
+{
+    return thread_wait_selftest_validate(thread, owner);
 }
 
 static int thread_wait_selftest_retry(struct pros_thread *thread, void *owner)
@@ -68,6 +81,7 @@ static int thread_wait_selftest_cancel(struct pros_thread *thread, void *owner)
 
 static const struct pros_thread_wait_ops thread_wait_selftest_ops = {
     .validate = thread_wait_selftest_validate,
+    .preflight_cancel = thread_wait_selftest_preflight_cancel,
     .retry = thread_wait_selftest_retry,
     .cancel = thread_wait_selftest_cancel,
 };
@@ -784,7 +798,10 @@ int thread_process_termination_preflight(struct pros_process *process) {
          * registration through its trusted operations table. The callback
          * owns its own queue membership and lifetime checks.
          */
-        if (!thread_wait_registration_valid(thread)) {
+        if (!thread_wait_registration_valid(thread) ||
+            (thread->wait_channel &&
+             thread->wait_ops->preflight_cancel(thread,
+                                                thread->wait_channel) != 0)) {
             thread_irq_restore(irq_flags);
             return -1;
         }
@@ -1418,7 +1435,8 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
 static int thread_wait_ops_complete(
     const struct pros_thread_wait_ops *wait_ops)
 {
-    return wait_ops && wait_ops->validate && wait_ops->retry &&
+    return wait_ops && wait_ops->validate &&
+           wait_ops->preflight_cancel && wait_ops->retry &&
            wait_ops->cancel;
 }
 
