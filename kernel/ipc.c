@@ -94,6 +94,9 @@ static int ipc_channel_drain_revoked_locked(struct pros_ipc_channel *channel) {
             channel->waiters[i - 1u] = channel->waiters[i];
         --channel->waiter_count;
         channel->waiters[channel->waiter_count] = 0;
+        if (thread_wait_registration_unpin(thread, PROS_THREAD_WAIT_IPC,
+                                           channel) != 0)
+            return PROSENJIT_IPC_EBUSY;
     }
 
     channel->head = 0u;
@@ -216,6 +219,11 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
                 channel->waiters[i - 1] = channel->waiters[i];
             --channel->waiter_count;
             channel->waiters[channel->waiter_count] = 0;
+            if (thread_wait_registration_unpin(thread, PROS_THREAD_WAIT_IPC,
+                                               channel) != 0) {
+                ipc_unlock(channel, irq_flags);
+                return PROSENJIT_IPC_EINVAL;
+            }
         }
     }
     ipc_unlock(channel, irq_flags);
@@ -373,8 +381,10 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
             channel->waiters[j - 1] = channel->waiters[j];
         --channel->waiter_count;
         channel->waiters[channel->waiter_count] = 0;
+        int unpin_rc = thread_wait_registration_unpin(
+            thread, PROS_THREAD_WAIT_IPC, channel);
         ipc_unlock(channel, irq_flags);
-        return PROSENJIT_IPC_OK;
+        return unpin_rc == 0 ? PROSENJIT_IPC_OK : PROSENJIT_IPC_EINVAL;
     }
     ipc_unlock(channel, irq_flags);
     return PROSENJIT_IPC_EEMPTY;
@@ -409,6 +419,9 @@ int ipc_channel_wake_one(struct pros_ipc_channel *channel) {
             channel->waiters[i - 1] = channel->waiters[i];
         --channel->waiter_count;
         channel->waiters[channel->waiter_count] = 0;
+        if (thread_wait_registration_unpin(thread, PROS_THREAD_WAIT_IPC,
+                                           channel) != 0)
+            rc = -1;
     }
     ipc_unlock(channel, irq_flags);
     return rc == 0 ? PROSENJIT_IPC_OK : PROSENJIT_IPC_EINVAL;
