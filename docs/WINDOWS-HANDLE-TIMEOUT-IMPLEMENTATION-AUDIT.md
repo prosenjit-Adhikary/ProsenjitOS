@@ -27,7 +27,7 @@ Audit the current timeout integration boundary before changing scheduler, EVENT 
 
 ### Waiter and EVENT ownership
 
-- `struct pros_thread` currently has `wait_kind`, `wait_channel`, `wait_ops`, and `blocked_syscall`, but no timeout deadline, completion outcome, or timeout-queue membership fields.
+- `struct pros_thread` now embeds a generation-tagged exactly-once completion record alongside `wait_kind`, `wait_channel`, and `wait_ops`; it still has no timeout deadline or timeout-queue membership fields.
 - The production EVENT backend in `kernel/object.c` uses the global `object_handle_lock` (with local IRQ exclusion) to serialize event state, waiter membership, object references, wake-pending state, and detach.
 - EVENT registration retains the event object before publishing the blocked thread and queue entry.
 - EVENT cancellation detaches the waiter and releases the registration-held event reference. Auto-reset pending-signal handoff is handled in the same critical section.
