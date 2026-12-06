@@ -1429,7 +1429,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("ProsenjitOS: ERROR IPC waiter process-exit setup failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
-        ipc_exit_thread.wait_channel = &ipc_exit_channel;
+        if (thread_register_ipc_wait(&ipc_exit_thread,
+                                     &ipc_exit_channel) != 0) {
+            serial_write("ProsenjitOS: ERROR IPC waiter typed registration failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
         ipc_exit_thread.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
         ipc_exit_channel.waiters[0] = &ipc_exit_thread;
         ipc_exit_channel.waiter_count = 1u;
