@@ -98,8 +98,9 @@ static int thread_wait_registration_valid(const struct pros_thread *thread)
         return thread->wait_kind == PROS_THREAD_WAIT_NONE &&
                thread->wait_ops == 0;
     if (thread->wait_kind == PROS_THREAD_WAIT_NONE || !thread->wait_ops ||
-        !thread->wait_ops->validate || !thread->wait_ops->retry ||
-        !thread->wait_ops->cancel)
+        !thread->wait_ops->validate ||
+        !thread->wait_ops->preflight_cancel ||
+        !thread->wait_ops->retry || !thread->wait_ops->cancel)
         return 0;
 
     /*
