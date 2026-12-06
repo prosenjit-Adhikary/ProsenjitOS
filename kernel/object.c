@@ -234,7 +234,8 @@ static int object_event_valid_locked(const struct pros_event_object *event) {
         struct pros_thread *waiter = event->waiters[i];
         if (!waiter || waiter->state != PROS_THREAD_BLOCKED ||
             waiter->wait_kind != PROS_THREAD_WAIT_EVENT ||
-            waiter->wait_channel != event || !waiter->wait_ops)
+            waiter->wait_channel != event || !waiter->wait_ops ||
+            event->wake_pending[i] > 1u)
             return 0;
         for (uint32_t j = i + 1u; j < event->waiter_count; ++j) {
             if (event->waiters[j] == waiter)
@@ -243,7 +244,7 @@ static int object_event_valid_locked(const struct pros_event_object *event) {
     }
     for (uint32_t i = event->waiter_count;
          i < PROS_EVENT_WAITERS_MAX; ++i) {
-        if (event->waiters[i] != 0)
+        if (event->waiters[i] != 0 || event->wake_pending[i] != 0u)
             return 0;
     }
     return 1;
@@ -272,10 +273,13 @@ static int event_waiter_detach_locked(struct pros_event_object *event,
                                       struct object_finalize_event *finalize) {
     if (!event || index >= event->waiter_count || !finalize)
         return -1;
-    for (uint32_t i = index + 1u; i < event->waiter_count; ++i)
+    for (uint32_t i = index + 1u; i < event->waiter_count; ++i) {
         event->waiters[i - 1u] = event->waiters[i];
+        event->wake_pending[i - 1u] = event->wake_pending[i];
+    }
     --event->waiter_count;
     event->waiters[event->waiter_count] = 0;
+    event->wake_pending[event->waiter_count] = 0u;
     return object_release_unlocked(&event->object, finalize);
 }
 
@@ -304,17 +308,14 @@ static int event_waiter_retry(struct pros_thread *thread, void *owner) {
         return -1;
     }
     int revoked = (event->object.flags & PROS_OBJECT_FLAG_REVOKED) != 0u;
-    if (!revoked && !event->signaled) {
+    if (!revoked && !event->wake_pending[index]) {
         object_irq_restore(irq_flags);
         return 0;
     }
     int rc = thread_wake_from_wait_owner(thread, PROS_THREAD_WAIT_EVENT,
                                          event);
-    if (rc == 0) {
-        if (!revoked && !event->manual_reset)
-            event->signaled = 0u;
+    if (rc == 0)
         (void)event_waiter_detach_locked(event, index, &finalize);
-    }
     object_irq_restore(irq_flags);
     object_finalize_dispatch(&finalize);
     return rc;
@@ -354,6 +355,10 @@ static int event_wake_waiters_locked(struct pros_event_object *event,
         struct pros_thread *thread = event->waiters[i];
         if (!force_wake && !revoked && !event->signaled)
             break;
+        if (!force_wake && !revoked && !event->wake_pending[i]) {
+            ++i;
+            continue;
+        }
         int rc = thread_wake_from_wait_owner(thread,
                                               PROS_THREAD_WAIT_EVENT, event);
         if (rc != 0) {
@@ -362,8 +367,6 @@ static int event_wake_waiters_locked(struct pros_event_object *event,
                 break;
             continue;
         }
-        if (!revoked && !event->manual_reset)
-            event->signaled = 0u;
         if (event_waiter_detach_locked(event, i, finalize) != 0)
             return -1;
         if (!event->manual_reset && !revoked)
@@ -384,8 +387,10 @@ int object_event_init(struct pros_event_object *event, int manual_reset,
     for (uint32_t i = 0u; i < sizeof(event->reserved); ++i)
         event->reserved[i] = 0u;
     event->waiter_count = 0u;
-    for (uint32_t i = 0u; i < PROS_EVENT_WAITERS_MAX; ++i)
+    for (uint32_t i = 0u; i < PROS_EVENT_WAITERS_MAX; ++i) {
         event->waiters[i] = 0;
+        event->wake_pending[i] = 0u;
+    }
     object_irq_restore(irq_flags);
     return 0;
 }
@@ -397,8 +402,7 @@ int object_event_wait_block(struct pros_event_object *event) {
     uint64_t irq_flags = object_irq_save();
     if (!object_event_valid_locked(event) ||
         (event->object.flags & PROS_OBJECT_FLAG_REVOKED) != 0u ||
-        event->waiter_count >= PROS_EVENT_WAITERS_MAX ||
-        event->object.refcount == UINT32_MAX) {
+        0) {
         object_irq_restore(irq_flags);
         return -1;
     }
@@ -408,6 +412,11 @@ int object_event_wait_block(struct pros_event_object *event) {
         object_irq_restore(irq_flags);
         return 1;
     }
+    if (event->waiter_count >= PROS_EVENT_WAITERS_MAX ||
+        event->object.refcount == UINT32_MAX) {
+        object_irq_restore(irq_flags);
+        return -1;
+    }
     ++event->object.refcount; /* Registration owns a strong event reference. */
     if (thread_block_with_ops(PROS_THREAD_WAIT_EVENT, event,
                               &event_waiter_ops) != 0) {
@@ -415,7 +424,9 @@ int object_event_wait_block(struct pros_event_object *event) {
         object_irq_restore(irq_flags);
         return -1;
     }
-    event->waiters[event->waiter_count++] = thread;
+    event->waiters[event->waiter_count] = thread;
+    event->wake_pending[event->waiter_count] = 0u;
+    ++event->waiter_count;
     object_irq_restore(irq_flags);
     return 0;
 }
@@ -430,6 +441,13 @@ int object_event_set(struct pros_event_object *event) {
     }
     /* Boolean state prevents repeated auto-reset sets from accumulating. */
     event->signaled = 1u;
+    if (!event->manual_reset && event->waiter_count != 0u) {
+        event->wake_pending[0] = 1u;
+        event->signaled = 0u; /* Signal has been assigned to this waiter. */
+    } else if (event->manual_reset) {
+        for (uint32_t i = 0u; i < event->waiter_count; ++i)
+            event->wake_pending[i] = 1u;
+    }
     int rc = event_wake_waiters_locked(event, 0, &finalize);
     object_irq_restore(irq_flags);
     object_finalize_dispatch(&finalize);
