@@ -291,3 +291,28 @@ allocation-free and does not perform waiter completion.
   `262f40e4aead44a8046941b8654bfd1a54f53912`,
   `e115b172eb835939822054751b4af2c37382b02b`.
 - Exact-head CI must be checked against the final commit, not earlier runs.
+
+
+### WaitAny / WaitAll result aggregation primitive (2026-12-06)
+
+- Added a bounded 32-object result aggregator to
+  `kernel/include/wait_completion.h`.
+- WaitAny records the object index that wins the shared completion CAS.
+- WaitAll uses an atomic 32-bit signal bitmap, ignores duplicate reports, and
+  publishes success only after every configured index has reported signaled.
+- Timeout/cancel/terminate/revoke outcomes use the same single-winner record.
+- Added kernel self-test coverage for WaitAny winner identity, WaitAll partial
+  and duplicate reports, the 32nd bit, timeout winning before later signals,
+  and invalid object-count/mode/index inputs.
+- This is deliberately **not** the shared registration coordinator. It does
+  not retain object/thread references, attach/detach owner queue links, lock
+  multiple event objects, reserve auto-reset events, or schedule a blocked
+  thread. No Win32 wait syscall is wired to it yet. Those lifecycle operations
+  must be implemented before exposing WaitAny/WaitAll to user mode.
+- The aggregator's signal bitmap is atomic, but the overall kernel wait path
+  remains UP-only until scheduler/object lock and lifetime rules are audited
+  for SMP.
+- Commits: `6fceffecf4d964c831f845b67fd6b53a80b065a4`,
+  `ed6e01acf133c9ddb957be945e403b9a380a22e4`,
+  `b7054869033ebb741367228d75a9126bc741fcca`.
+- Exact-head CI must be checked on the final commit.
