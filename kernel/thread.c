@@ -764,6 +764,8 @@ int thread_reap_process(struct pros_process *process) {
             thread->waitable_object.reserved != 0u ||
             (thread->waitable_object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
             thread->waitable_object.refcount == 0u ||
+            (!process->owned_storage &&
+             thread->waitable_object.refcount != 1u) ||
             thread->waitable_object.finalizer != thread_process_anchor_finalizer ||
             thread->waitable_object.finalizer_context != &process->object) {
             thread_irq_restore(irq_flags);
