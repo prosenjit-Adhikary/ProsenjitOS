@@ -267,7 +267,9 @@ static int event_waiter_find_locked(const struct pros_event_object *event,
     for (uint32_t i = 0u; i < event->waiter_count; ++i) {
         struct pros_wait_registration_link *link = event->waiters[i];
         if (link && link->registration &&
-            link->registration->thread == thread) {
+            link->registration->thread == thread &&
+            pros_wait_registration_link_valid(link, thread,
+                thread->wait_generation, PROS_THREAD_WAIT_EVENT, event)) {
             ++matches;
             found = i;
         }
@@ -2807,13 +2809,13 @@ int object_selftest(void)
                                           &auto_wait_event) == 0 ||
             event_waiter_cancel(&auto_waiter_a, &auto_wait_event) == 0 ||
             auto_wait_event.waiter_count != 2u ||
-            auto_wait_event.waiters[0] != &auto_waiter_a ||
+            auto_wait_event.waiters[0] != pros_wait_registration_find_link(&auto_waiter_a.wait_registration, PROS_THREAD_WAIT_EVENT, &auto_wait_event) ||
             auto_waiter_a.state != PROS_THREAD_BLOCKED)
             return -51;
         /* The already-committed auto-reset signal must retry the same waiter. */
         if (event_waiter_retry(&auto_waiter_a, &auto_wait_event) != 0 ||
             auto_wait_event.waiter_count != 1u ||
-            auto_wait_event.waiters[0] != &auto_waiter_b ||
+            auto_wait_event.waiters[0] != pros_wait_registration_find_link(&auto_waiter_b.wait_registration, PROS_THREAD_WAIT_EVENT, &auto_wait_event) ||
             auto_waiter_a.state != PROS_THREAD_READY ||
             auto_waiter_b.state != PROS_THREAD_BLOCKED ||
             auto_wait_event.signaled != 0u ||
@@ -2849,7 +2851,7 @@ int object_selftest(void)
         if (event_waiter_cancel(&cancel_guard_waiter,
                                 &cancel_guard_event) == 0 ||
             cancel_guard_event.waiter_count != 1u ||
-            cancel_guard_event.waiters[0] != &cancel_guard_waiter ||
+            cancel_guard_event.waiters[0] != pros_wait_registration_find_link(&cancel_guard_waiter.wait_registration, PROS_THREAD_WAIT_EVENT, &cancel_guard_event) ||
             cancel_guard_event.object.refcount != 2u ||
             cancel_guard_waiter.wait_kind != PROS_THREAD_WAIT_EVENT ||
             cancel_guard_waiter.wait_channel != &cancel_guard_event) {
@@ -2866,7 +2868,7 @@ int object_selftest(void)
             event_waiter_cancel(&cancel_guard_waiter,
                                 &cancel_guard_event) == 0 ||
             cancel_guard_event.waiter_count != 1u ||
-            cancel_guard_event.waiters[0] != &cancel_guard_waiter ||
+            cancel_guard_event.waiters[0] != pros_wait_registration_find_link(&cancel_guard_waiter.wait_registration, PROS_THREAD_WAIT_EVENT, &cancel_guard_event) ||
             cancel_guard_event.object.refcount != 2u) {
             cancel_guard_waiter.wait_ops = saved_ops;
             return -53;
@@ -2880,7 +2882,7 @@ int object_selftest(void)
             event_waiter_cancel(&cancel_guard_waiter,
                                 &cancel_guard_event) == 0 ||
             cancel_guard_event.waiter_count != 1u ||
-            cancel_guard_event.waiters[0] != &cancel_guard_waiter ||
+            cancel_guard_event.waiters[0] != pros_wait_registration_find_link(&cancel_guard_waiter.wait_registration, PROS_THREAD_WAIT_EVENT, &cancel_guard_event) ||
             cancel_guard_event.object.refcount != 2u) {
             cancel_guard_waiter.wait_ops = saved_ops;
             return -53;
@@ -2965,7 +2967,7 @@ int object_selftest(void)
                                                    &capacity_waiters[0]) == 0 ||
             capacity_event.waiter_count != 1u ||
             capacity_event.object.refcount != 2u ||
-            capacity_event.waiters[0] != &capacity_waiters[0])
+            capacity_event.waiters[0] != pros_wait_registration_find_link(&capacity_waiters[0].wait_registration, PROS_THREAD_WAIT_EVENT, &capacity_event))
             return -57;
 
         for (uint32_t i = 1u; i < PROS_EVENT_WAITERS_MAX; ++i) {
