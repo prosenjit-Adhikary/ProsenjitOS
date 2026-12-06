@@ -1548,9 +1548,12 @@ int thread_kernel_selftest(void) {
     probe.state = PROS_THREAD_BLOCKED;
     probe.interrupt_frame = &wake_frame;
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
-    probe.wait_kind = PROS_THREAD_WAIT_IPC;
+    /* Use the valid EVENT self-test owner here; a fake IPC channel pointer
+     * would violate the IPC backend's owner-validation contract before the
+     * enqueue rollback path can be exercised. */
+    probe.wait_kind = PROS_THREAD_WAIT_EVENT;
     probe.wait_channel = &probe;
-    probe.wait_ops = &thread_ipc_wait_ops;
+    probe.wait_ops = &thread_wait_selftest_ops;
     probe.blocked_syscall = 0x55u;
     wake_frame = (struct pros_interrupt_frame){0};
     wake_frame.rip = 0x1002u;
@@ -1566,8 +1569,8 @@ int thread_kernel_selftest(void) {
         wake_frame.rax != 0xDEADBEEFu ||
         wake_frame.rip != 0x1002u ||
         probe.wait_channel != &probe ||
-        probe.wait_kind != PROS_THREAD_WAIT_IPC ||
-        probe.wait_ops != &thread_ipc_wait_ops)
+        probe.wait_kind != PROS_THREAD_WAIT_EVENT ||
+        probe.wait_ops != &thread_wait_selftest_ops)
         return -6;
     probe.next = 0;
     if (thread_wake(&probe) != 0 ||
