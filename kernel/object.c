@@ -1919,6 +1919,31 @@ static void object_finalizer_test_callback(struct pros_object *object,
  * self-test, not a guest HANDLE/FD ABI. These tests validate deterministic
  * ownership, revocation and stale-token semantics under serialized access.
  */
+static int object_event_selftest_register_waiter(
+    struct pros_event_object *event, struct pros_thread *thread)
+{
+    uint64_t irq_flags = object_irq_save();
+    if (!object_event_valid_locked(event) || !thread ||
+        event->waiter_count >= PROS_EVENT_WAITERS_MAX ||
+        event->object.refcount == UINT32_MAX ||
+        thread->state != PROS_THREAD_BLOCKED) {
+        object_irq_restore(irq_flags);
+        return -1;
+    }
+    ++event->object.refcount;
+    if (thread_register_wait(thread, PROS_THREAD_WAIT_EVENT, event,
+                             &event_waiter_ops) != 0) {
+        --event->object.refcount;
+        object_irq_restore(irq_flags);
+        return -1;
+    }
+    event->waiters[event->waiter_count] = thread;
+    event->wake_pending[event->waiter_count] = 0u;
+    ++event->waiter_count;
+    object_irq_restore(irq_flags);
+    return 0;
+}
+
 int object_selftest(void)
 {
     static struct pros_object capacity_objects[PROSENJIT_HANDLE_MAX];
@@ -2650,6 +2675,88 @@ int object_selftest(void)
             object_event_reset(&auto_event) == 0 ||
             object_release_owner(&auto_event.object) != 0)
             return -30;
+    }
+
+    /*
+     * Scheduler-backed event waiter regressions use kernel-owned synthetic
+     * threads so wake, enqueue rollback, reset-after-set, cancellation handoff
+     * and revocation are exercised without a guest syscall dependency.
+     */
+    {
+        static struct pros_event_object auto_wait_event;
+        static struct pros_thread auto_waiter_a, auto_waiter_b;
+        auto_waiter_a = (struct pros_thread){0};
+        auto_waiter_b = (struct pros_thread){0};
+        auto_waiter_a.owner_kind = PROS_THREAD_OWNER_KERNEL;
+        auto_waiter_b.owner_kind = PROS_THREAD_OWNER_KERNEL;
+        auto_waiter_a.state = PROS_THREAD_BLOCKED;
+        auto_waiter_b.state = PROS_THREAD_BLOCKED;
+        if (object_event_init(&auto_wait_event, 0, 0) != 0 ||
+            object_event_selftest_register_waiter(&auto_wait_event,
+                                                   &auto_waiter_a) != 0 ||
+            object_event_selftest_register_waiter(&auto_wait_event,
+                                                   &auto_waiter_b) != 0)
+            return -50;
+        thread_test_fail_enqueue_once();
+        if (object_event_set(&auto_wait_event) != 0 ||
+            auto_wait_event.waiter_count != 2u ||
+            auto_wait_event.wake_pending[0] != 1u ||
+            auto_wait_event.signaled != 0u ||
+            event_waiter_cancel(&auto_waiter_a, &auto_wait_event) != 0)
+            return -51;
+        auto_waiter_a.wait_kind = PROS_THREAD_WAIT_NONE;
+        auto_waiter_a.wait_channel = 0;
+        auto_waiter_a.wait_ops = 0;
+        auto_waiter_a.state = PROS_THREAD_DEAD;
+        if (auto_wait_event.waiter_count != 0u ||
+            auto_waiter_b.state != PROS_THREAD_READY ||
+            auto_wait_event.signaled != 0u ||
+            !thread_is_queued(&auto_waiter_b) ||
+            thread_remove_queued(&auto_waiter_b) != 0 ||
+            object_release_owner(&auto_wait_event.object) != 0)
+            return -52;
+    }
+
+    {
+        static struct pros_event_object manual_wait_event;
+        static struct pros_thread manual_waiter;
+        manual_waiter = (struct pros_thread){0};
+        manual_waiter.owner_kind = PROS_THREAD_OWNER_KERNEL;
+        manual_waiter.state = PROS_THREAD_BLOCKED;
+        if (object_event_init(&manual_wait_event, 1, 0) != 0 ||
+            object_event_selftest_register_waiter(&manual_wait_event,
+                                                   &manual_waiter) != 0)
+            return -53;
+        thread_test_fail_enqueue_once();
+        if (object_event_set(&manual_wait_event) != 0 ||
+            manual_wait_event.wake_pending[0] != 1u ||
+            object_event_reset(&manual_wait_event) != 0 ||
+            manual_wait_event.signaled != 0u ||
+            event_waiter_retry(&manual_waiter, &manual_wait_event) != 0 ||
+            manual_wait_event.waiter_count != 0u ||
+            manual_waiter.state != PROS_THREAD_READY ||
+            !thread_is_queued(&manual_waiter) ||
+            thread_remove_queued(&manual_waiter) != 0 ||
+            object_release_owner(&manual_wait_event.object) != 0)
+            return -54;
+    }
+
+    {
+        static struct pros_event_object revoked_wait_event;
+        static struct pros_thread revoked_waiter;
+        revoked_waiter = (struct pros_thread){0};
+        revoked_waiter.owner_kind = PROS_THREAD_OWNER_KERNEL;
+        revoked_waiter.state = PROS_THREAD_BLOCKED;
+        if (object_event_init(&revoked_wait_event, 1, 0) != 0 ||
+            object_event_selftest_register_waiter(&revoked_wait_event,
+                                                   &revoked_waiter) != 0 ||
+            object_revoke_all(&revoked_wait_event.object) != 0 ||
+            revoked_wait_event.waiter_count != 0u ||
+            revoked_waiter.state != PROS_THREAD_READY ||
+            !thread_is_queued(&revoked_waiter) ||
+            thread_remove_queued(&revoked_waiter) != 0 ||
+            object_release_owner(&revoked_wait_event.object) != 0)
+            return -55;
     }
 
     return 0;
