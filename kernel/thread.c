@@ -1537,10 +1537,15 @@ static void thread_kernel_selftest_entry(void) { }
 int thread_kernel_selftest(void) {
     static struct pros_thread probe;
     static struct pros_wait_completion completion_probe;
+    static struct pros_wait_completion completion_matrix[
+        PROS_WAIT_OUTCOME_REVOKED];
     uint32_t completion_outcome = PROS_WAIT_OUTCOME_NONE;
     uint32_t completion_winner = PROS_WAIT_WINNER_NONE;
 
-    /* A terminal result has one winner and remains immutable afterwards. */
+    /*
+     * Every terminal reason must be able to win exactly once. Exercise every
+     * possible winner and prove all later reasons leave its result untouched.
+     */
     if (pros_wait_completion_init(&completion_probe, 1u) != 0 ||
         pros_wait_completion_read(&completion_probe, 0, 0) != 0 ||
         pros_wait_completion_claim(&completion_probe,
@@ -1557,6 +1562,31 @@ int thread_kernel_selftest(void) {
         completion_winner != 3u ||
         pros_wait_completion_init(&completion_probe, 0u) == 0)
         return -1;
+
+    for (uint32_t winner = PROS_WAIT_OUTCOME_SIGNALED;
+         winner <= PROS_WAIT_OUTCOME_REVOKED; ++winner) {
+        if (pros_wait_completion_init(&completion_matrix[winner - 1u],
+                                      (uint64_t)winner + 1u) != 0 ||
+            pros_wait_completion_claim(&completion_matrix[winner - 1u],
+                                       winner, winner + 10u) != 1)
+            return -1;
+        for (uint32_t contender = PROS_WAIT_OUTCOME_SIGNALED;
+             contender <= PROS_WAIT_OUTCOME_REVOKED; ++contender) {
+            if (contender != winner &&
+                pros_wait_completion_claim(
+                    &completion_matrix[winner - 1u], contender,
+                    contender + 20u) != 0)
+                return -1;
+        }
+        completion_outcome = PROS_WAIT_OUTCOME_NONE;
+        completion_winner = PROS_WAIT_WINNER_NONE;
+        if (pros_wait_completion_read(&completion_matrix[winner - 1u],
+                                      &completion_outcome,
+                                      &completion_winner) != 1 ||
+            completion_outcome != winner ||
+            completion_winner != winner + 10u)
+            return -1;
+    }
 
     if (probe.registry_next || probe.kernel_stack_base) return -1;
     if (thread_init_kernel(&probe, UINT64_MAX,
