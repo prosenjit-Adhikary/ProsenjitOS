@@ -237,3 +237,18 @@ Required invariants before implementation is considered complete:
 - Source commits: `7751b339eee19369bb03ea76c01240eae910fcf0` (header) and
   `b1603cb0d877bf47eb6fa2bf49f30d9599d48181` (implementation/self-test).
 - Exact-head build/QEMU and security CI have not yet been run for these commits.
+
+
+### Maximum-duration conversion self-test correction (2026-12-06)
+
+- Cross-check found the first conversion self-test incorrectly assumed
+  `UINT64_MAX` milliseconds must overflow for every PIT frequency. The
+  kernel currently initializes the PIT at 100 Hz, where that duration is
+  representable in a 64-bit tick count.
+- Corrected the self-test: at frequencies up to and including 1000 Hz it
+  verifies the exact quotient/remainder result; above 1000 Hz it requires
+  overflow rejection. The conversion implementation itself was unchanged.
+- Fix commit: `5b72ba6c6b4696a52544ed35b6f0092325b42012`.
+- Exact-head Build/Boot run `47666234518` is queued/in progress; Security
+  Architecture run `47666234595` passed. No exact-head build/QEMU pass is
+  claimed until the build job completes.
