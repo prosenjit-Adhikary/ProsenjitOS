@@ -212,7 +212,11 @@ enum pros_wait_registration_state {
     PROS_WAIT_REGISTRATION_RETIRED = 2u,
 };
 
+struct pros_wait_registration;
+
 struct pros_wait_registration_link {
+    struct pros_wait_registration *registration;
+    uint64_t generation;
     void *owner;
     uint32_t kind;
     uint32_t linked;
@@ -248,6 +252,8 @@ static inline void pros_wait_registration_init_empty(
     registration->link_count = 0u;
     registration->reserved = 0u;
     for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
+        registration->links[i].registration = 0;
+        registration->links[i].generation = 0u;
         registration->links[i].owner = 0;
         registration->links[i].kind = 0u;
         registration->links[i].linked = 0u;
@@ -269,6 +275,8 @@ static inline int pros_wait_registration_reset(
     registration->link_count = 0u;
     registration->reserved = 0u;
     for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
+        registration->links[i].registration = 0;
+        registration->links[i].generation = 0u;
         registration->links[i].owner = 0;
         registration->links[i].kind = 0u;
         registration->links[i].linked = 0u;
@@ -308,6 +316,8 @@ static inline int pros_wait_registration_attach(
     }
     for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
         if (!registration->links[i].linked) {
+            registration->links[i].registration = registration;
+            registration->links[i].generation = registration->generation;
             registration->links[i].owner = owner;
             registration->links[i].kind = kind;
             registration->links[i].linked = 1u;
@@ -330,6 +340,8 @@ static inline int pros_wait_registration_detach(
         struct pros_wait_registration_link *link = &registration->links[i];
         if (!link->linked || link->kind != kind || link->owner != owner)
             continue;
+        link->registration = 0;
+        link->generation = 0u;
         link->owner = 0;
         link->kind = 0u;
         link->linked = 0u;
@@ -382,6 +394,48 @@ static inline int pros_wait_registration_has_link(
         const struct pros_wait_registration_link *link =
             &registration->links[i];
         if (link->linked && link->kind == kind && link->owner == owner)
+            return 1;
+    }
+    return 0;
+}
+
+static inline struct pros_wait_registration_link *
+pros_wait_registration_find_link(struct pros_wait_registration *registration,
+                                 uint32_t kind, const void *owner)
+{
+    if (!registration || registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+        kind == 0u || !owner)
+        return 0;
+    for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
+        struct pros_wait_registration_link *link = &registration->links[i];
+        if (link->linked && link->registration == registration &&
+            link->generation == registration->generation &&
+            link->kind == kind && link->owner == owner)
+            return link;
+    }
+    return 0;
+}
+
+static inline int pros_wait_registration_link_valid(
+    const struct pros_wait_registration_link *link,
+    const struct pros_thread *thread, uint64_t generation,
+    uint32_t kind, const void *owner)
+{
+    const struct pros_wait_registration *registration;
+    if (!link || !thread || !owner || kind == 0u ||
+        !link->linked || link->kind != kind || link->owner != owner ||
+        link->generation == 0u || link->generation != generation)
+        return 0;
+    registration = link->registration;
+    if (!registration ||
+        registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+        registration->thread != thread ||
+        registration->generation != generation ||
+        registration->references != registration->link_count + 1u ||
+        registration->link_count == 0u)
+        return 0;
+    for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
+        if (&registration->links[i] == link)
             return 1;
     }
     return 0;
