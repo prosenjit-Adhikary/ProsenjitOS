@@ -34,6 +34,99 @@ static void *race_claim(void *opaque)
     return 0;
 }
 
+
+#define WAIT_SET_CONTENDERS 3u
+
+static struct pros_wait_set wait_set;
+static pthread_barrier_t wait_set_gate;
+static int wait_set_results[WAIT_SET_CONTENDERS];
+
+struct wait_set_contender { uint32_t index; };
+
+static void *race_wait_set_signal(void *opaque)
+{
+    const struct wait_set_contender *arg = opaque;
+    for (uint32_t round = 0; round < ROUNDS; ++round) {
+        int rc = pthread_barrier_wait(&wait_set_gate);
+        if (rc != 0 && rc != PTHREAD_BARRIER_SERIAL_THREAD)
+            return (void *)(uintptr_t)1u;
+        wait_set_results[arg->index] =
+            pros_wait_set_signal(&wait_set, arg->index);
+        rc = pthread_barrier_wait(&wait_set_gate);
+        if (rc != 0 && rc != PTHREAD_BARRIER_SERIAL_THREAD)
+            return (void *)(uintptr_t)1u;
+    }
+    return 0;
+}
+
+static int wait_set_race_test(void)
+{
+    pthread_t threads[WAIT_SET_CONTENDERS];
+    struct wait_set_contender args[WAIT_SET_CONTENDERS];
+    uint32_t created = 0u;
+    if (pthread_barrier_init(&wait_set_gate, 0,
+                             WAIT_SET_CONTENDERS + 1u) != 0)
+        return -1;
+    for (uint32_t i = 0; i < WAIT_SET_CONTENDERS; ++i) {
+        args[i].index = i;
+        if (pthread_create(&threads[i], 0, race_wait_set_signal,
+                           &args[i]) != 0)
+            goto cleanup;
+        ++created;
+    }
+    for (uint32_t round = 0; round < ROUNDS; ++round) {
+        uint32_t winners = 0u;
+        uint32_t winner_index = PROS_WAIT_WINNER_NONE;
+        uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+        uint32_t mode = (round & 1u) ? PROS_WAIT_SET_ANY : PROS_WAIT_SET_ALL;
+        memset(wait_set_results, 0, sizeof(wait_set_results));
+        if (pros_wait_set_init(&wait_set, (uint64_t)round + 100u,
+                              WAIT_SET_CONTENDERS, mode) != 0)
+            goto failed;
+        int rc = pthread_barrier_wait(&wait_set_gate);
+        if (rc != 0 && rc != PTHREAD_BARRIER_SERIAL_THREAD)
+            goto failed;
+        rc = pthread_barrier_wait(&wait_set_gate);
+        if (rc != 0 && rc != PTHREAD_BARRIER_SERIAL_THREAD)
+            goto failed;
+        for (uint32_t i = 0; i < WAIT_SET_CONTENDERS; ++i) {
+            if (wait_set_results[i] == 1) {
+                ++winners;
+                winner_index = i;
+            } else if (wait_set_results[i] != 0) {
+                goto failed;
+            }
+        }
+        if (winners != 1u ||
+            pros_wait_completion_read(&wait_set.completion,
+                &outcome, &winner_index) != 1 ||
+            outcome != PROS_WAIT_OUTCOME_SIGNALED)
+            goto failed;
+        if (mode == PROS_WAIT_SET_ALL) {
+            if (winner_index != PROS_WAIT_WINNER_NONE ||
+                __atomic_load_n(&wait_set.signaled_mask, __ATOMIC_ACQUIRE) !=
+                    ((1u << WAIT_SET_CONTENDERS) - 1u))
+                goto failed;
+        } else if (winner_index >= WAIT_SET_CONTENDERS ||
+                   (wait_set.signaled_mask & (1u << winner_index)) == 0u) {
+            goto failed;
+        }
+    }
+    for (uint32_t i = 0; i < created; ++i)
+        if (pthread_join(threads[i], 0) != 0)
+            goto failed;
+    pthread_barrier_destroy(&wait_set_gate);
+    return 0;
+failed:
+    fputs("wait-set race: aggregation invariant failed\\n", stderr);
+cleanup:
+    if (created == WAIT_SET_CONTENDERS)
+        for (uint32_t i = 0; i < created; ++i)
+            pthread_join(threads[i], 0);
+    pthread_barrier_destroy(&wait_set_gate);
+    return -1;
+}
+
 int main(void)
 {
     pthread_t threads[CONTENDERS];
@@ -104,5 +197,9 @@ cleanup:
             pthread_join(threads[i], 0);
     }
     pthread_barrier_destroy(&gate);
+    if (wait_set_race_test() != 0)
+        return 1;
+    printf("wait-set race: %u rounds alternating concurrent WaitAny/WaitAll signals: PASS\\n",
+           ROUNDS);
     return 1;
 }
