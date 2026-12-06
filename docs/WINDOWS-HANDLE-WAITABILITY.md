@@ -171,9 +171,9 @@ The first scheduler hardening slice is now present on the PR branch:
   channel.
 
 This is only type-safety groundwork. It does not add an EVENT waiter queue,
-generic completion/cancellation dispatch, retained thread objects, process
-signaling, wait syscalls, wait-any/wait-all, or timeout handling. The source
-audit below remains binding for the unfinished implementation.
+generic completion/cancellation dispatch, wait syscalls, wait-any/wait-all,
+or timeout handling. Retained process/thread objects and nonblocking signal
+queries are separate runtime slices documented in the source audit below.
 
 ## 10. Exact-source integration audit (2026-12-06)
 
@@ -200,7 +200,7 @@ optimizations.
   `process_unregister()` drops the registry/owner reference even when an
   external HANDLE still retains the object; the fixed pool slot is recycled
   only after the final HANDLE reference closes. The owned-spawn lifecycle
-  regression retains a native process handle across `process_wait()`, checks
+  regression retains a Windows process HANDLE across `process_wait()`, checks
   that the descriptor remains valid and the slot remains occupied after
   registry unlink, then closes the handle and verifies finalization returns the
   slot to baseline. Non-pool/stack process records still require sole-owner
@@ -229,36 +229,34 @@ optimizations.
   HANDLE first, and proves the thread HANDLE alone still pins the slot until
   its final close. Kernel-owned threads are required to have no external refs at kernel
   reap. This establishes retained storage for process-owned thread descriptors;
-  generic wait registration, Win32 namespace installation, and syscall
-  exposure are still absent.
-- The current syscall ABI has no wait syscall number, no guest
-  `SYNCHRONIZE`/event-modification access mapping, and no Win32 wait-result /
-  LastError contract. These must be added together with usercopy validation,
-  not as a kernel-only wait shortcut.
+  generic wait registration and guest syscall exposure are still absent.
+- The current syscall ABI has no wait syscall number and no Win32 wait-result /
+  LastError contract. Guest `SYNCHRONIZE` and `EVENT_MODIFY_STATE` access bits
+  now exist with type restrictions and minimum native READ/WRITE mappings,
+  but they are not consumed by a wait syscall. Add the syscall and bounded
+  usercopy validation together, not as a kernel-only wait shortcut.
 - The scheduler and process/thread registries are currently UP-oriented.
   Local IRQ exclusion is not inter-CPU mutual exclusion. The first milestone
   may be explicitly UP-only, but no SMP-safety claim is permitted.
 
 ### Required implementation order after this audit
 
-1. Replace the opaque wait-channel pointer with a typed registration owner
-   and subsystem operations; the current wait-kind tag is only the first
-   fail-closed discriminator, not the completed owner contract.
-2. Add EVENT registration, cancellation, and scheduler retry dispatch only
-   after a fresh USER frame is published.
-3. Complete the retained thread-object integration with Win32 HANDLE
-   namespace installation and guest rights mapping. Process-owned thread
-   storage now survives scheduler unlink while a thread object reference is
-   retained; publish/consume it through the guest ABI only after wait
-   registration and cancellation semantics are implemented.
-4. Implement one completion state machine for signal, timeout, cancellation,
-   and revocation, with reference release after detachment.
-5. Add atomic wait-any/wait-all coordination and auto-reset consumption rules.
-6. Add wait syscall/usercopy ABI, Win32 result mapping, and CPL3 guest
-   tests. The SYNCHRONIZE/event-modification HANDLE access bits and type gates
-   are already present, but are not yet consumed by a wait syscall.
-7. Only after source cross-check and hardening are complete, launch the full
-   CI matrix together.
+1. Extend the typed wait-owner operations contract with a real EVENT backend,
+   registration ownership, and retained references to the waiting thread and
+   all wait objects.
+2. Add EVENT waiter registration, lost-wakeup-safe set/reset coordination,
+   and scheduler retry/wakeup only after a fresh USER frame is published.
+3. Implement one exactly-once completion state machine for signal, timeout,
+   cancellation, process/thread termination, and revocation; detach waiters
+   before releasing object/thread references.
+4. Add atomic wait-any/wait-all coordination and auto-reset consumption rules.
+5. Add the wait syscall, bounded usercopy, Win32 wait-result/LastError mapping,
+   and CPL3 end-to-end fixtures. SYNCHRONIZE and EVENT_MODIFY_STATE rights are
+   already defined and type-checked, but are not yet consumed by a wait syscall.
+6. Add repeated signal/wait/close stress, then cross-check and harden the full
+   lifecycle.
+7. Only after implementation and hardening are complete, launch the full CI
+   matrix together.
 
 Until these steps land, PR #767 remains a contract plus nonblocking event
 state primitive, not a Windows HANDLE waitability implementation.
