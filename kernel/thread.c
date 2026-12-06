@@ -2138,6 +2138,9 @@ int thread_kernel_selftest(void) {
     probe.next = &probe; /* Force thread_enqueue() to reject this attempt. */
     if (thread_wake_from_wait_owner_result(
             &probe, PROS_THREAD_WAIT_EVENT, &probe,
+            PROS_WAIT_OUTCOME_SIGNALED, PROS_WAIT_SET_MAX_OBJECTS) != -1 ||
+        thread_wake_from_wait_owner_result(
+            &probe, PROS_THREAD_WAIT_EVENT, &probe,
             PROS_WAIT_OUTCOME_SIGNALED, 3u) == 0 ||
         probe.state != PROS_THREAD_BLOCKED ||
         probe.blocked_syscall != 0x55u ||
