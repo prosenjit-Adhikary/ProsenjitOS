@@ -100,6 +100,10 @@ struct pros_thread {
     uint32_t kernel_stack_slot;
     /* Refcounted waitable identity; appended to preserve assembly offsets. */
     struct pros_object waitable_object;
+    /* One owner-queue lifetime pin for the active wait registration. */
+    uint32_t wait_registration_pins;
+    uint32_t wait_pin_kind;
+    void *wait_pin_owner;
 };
 
 _Static_assert(__builtin_offsetof(struct pros_thread, context) +
@@ -164,6 +168,9 @@ int thread_event_wait_ops_match(const struct pros_thread *thread);
 /* Owner lock held: retire a matching blocked registration as part of queue detach. */
 int thread_retire_wait_from_owner(struct pros_thread *thread,
                                   uint32_t wait_kind, void *owner);
+/* Owner backend calls after removing the waiter link under its queue lock. */
+int thread_wait_registration_unpin(struct pros_thread *thread,
+                                   uint32_t wait_kind, void *wait_owner);
 int thread_wake(struct pros_thread *thread);
 /* Trusted wait backend only: caller holds owner lock and proved queue membership. */
 int thread_wake_from_wait_owner(struct pros_thread *thread,
