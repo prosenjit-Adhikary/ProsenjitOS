@@ -532,7 +532,10 @@ int ipc_channel_selftest(void) {
     fake_waiter.wait_ops = 0;
     fake_waiter.next = 0;
     fake_waiter.prev = 0;
-    if (thread_register_ipc_wait(&fake_waiter, &channel) != 0)
+    if (thread_register_ipc_wait(&fake_waiter, &channel) != 0 ||
+        channel.object.refcount != 3u ||
+        fake_waiter.wait_registration.references != 2u ||
+        fake_waiter.wait_registration.link_count != 1u)
         return -11;
     channel.waiters[0] = &fake_waiter;
     channel.waiter_count = 1u;
@@ -549,6 +552,8 @@ int ipc_channel_selftest(void) {
         pros_wait_completion_read(&fake_waiter.wait_completion,
                                   &completion_outcome, 0) != 1 ||
         completion_outcome != PROS_WAIT_OUTCOME_REVOKED ||
+        channel.object.refcount != 2u ||
+        !pros_wait_registration_idle(&fake_waiter.wait_registration) ||
         !thread_is_queued(&fake_waiter) ||
         thread_remove_queued(&fake_waiter) != 0 ||
         ipc_channel_destroy(&channel) != PROSENJIT_IPC_EBUSY ||
@@ -576,7 +581,10 @@ int ipc_channel_selftest(void) {
     fake_waiter.blocked_syscall = 0u;
     fake_waiter.next = 0;
     fake_waiter.prev = 0;
-    if (thread_register_ipc_wait(&fake_waiter, &channel) != 0)
+    if (thread_register_ipc_wait(&fake_waiter, &channel) != 0 ||
+        channel.object.refcount != 2u ||
+        fake_waiter.wait_registration.references != 2u ||
+        fake_waiter.wait_registration.link_count != 1u)
         return -14;
     channel.waiters[0] = &fake_waiter;
     channel.waiter_count = 1u;
