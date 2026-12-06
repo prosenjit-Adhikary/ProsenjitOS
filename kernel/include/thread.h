@@ -154,6 +154,9 @@ int thread_register_wait(struct pros_thread *thread, uint32_t wait_kind,
 int thread_block(void *wait_channel);
 int thread_register_ipc_wait(struct pros_thread *thread,
                              struct pros_ipc_channel *channel);
+/* Owner lock held: atomically retire a matching blocked registration after queue detach. */
+int thread_retire_wait_from_owner(struct pros_thread *thread,
+                                  uint32_t wait_kind, void *owner);
 int thread_wake(struct pros_thread *thread);
 /* Trusted wait backend only: caller holds owner lock and proved queue membership. */
 int thread_wake_from_wait_owner(struct pros_thread *thread,
