@@ -207,11 +207,21 @@ optimizations.
   post-exit-signaled, and still-signaled-after-reap behavior. This is a
   state-query primitive only: it does not register or block waiters, wake
   scheduler threads, or provide a guest syscall.
-- The current `struct pros_thread` is scheduler-owned storage with no embedded
-  refcounted `pros_object` or independently retained lifetime. The thread
-  registry can unlink thread records during process reap. A thread HANDLE
-  cannot point at a raw `pros_thread *` until thread-object ownership and
-  reap deferral are implemented.
+- `struct pros_thread` now embeds a refcounted THREAD object at the end
+  of the structure, preserving the assembly-sensitive context offsets.
+  Process-owned thread initialization retains its parent process object and
+  installs a one-shot thread-object finalizer that releases that anchor.
+  During process reap, scheduler ownership of each thread object is dropped
+  only after the complete reap preflight. A retained thread HANDLE therefore
+  keeps the thread descriptor alive, and its parent-object anchor keeps the
+  owned process slot alive even after both scheduler and process registries
+  unlink. The lifecycle regression retains both process and thread handles,
+  verifies both remain signaled after reap, closes the process handle first,
+  and proves the thread handle alone still pins the slot until its final close.
+  Kernel-owned threads are required to have no external refs at kernel reap.
+  This establishes retained storage for process-owned thread descriptors;
+  generic wait registration, Win32 namespace installation, and syscall
+  exposure are still absent.
 - The current syscall ABI has no wait syscall number, no guest
   `SYNCHRONIZE`/event-modification access mapping, and no Win32 wait-result /
   LastError contract. These must be added together with usercopy validation,
@@ -227,10 +237,11 @@ optimizations.
    fail-closed discriminator, not the completed owner contract.
 2. Add EVENT registration, cancellation, and scheduler retry dispatch only
    after a fresh USER frame is published.
-3. Give thread objects a retained lifetime independent of scheduler registry
-   linkage. The owned process descriptor now has deferred final-reference
-   reclamation, but thread HANDLE storage is still scheduler-owned. Publish
-   process/thread signaled state only after terminal-state commit.
+3. Complete the retained thread-object integration with Win32 HANDLE
+   namespace installation and guest rights mapping. Process-owned thread
+   storage now survives scheduler unlink while a thread object reference is
+   retained; publish/consume it through the guest ABI only after wait
+   registration and cancellation semantics are implemented.
 4. Implement one completion state machine for signal, timeout, cancellation,
    and revocation, with reference release after detachment.
 5. Add atomic wait-any/wait-all coordination and auto-reset consumption rules.
