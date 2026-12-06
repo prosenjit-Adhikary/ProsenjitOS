@@ -2136,9 +2136,9 @@ int thread_kernel_selftest(void) {
     wake_frame.user_ss = 0x23u;
     wake_frame.rax = 0xDEADBEEFu;
     probe.next = &probe; /* Force thread_enqueue() to reject this attempt. */
-    if (thread_wake_from_wait_owner_outcome(
+    if (thread_wake_from_wait_owner_result(
             &probe, PROS_THREAD_WAIT_EVENT, &probe,
-            PROS_WAIT_OUTCOME_SIGNALED) == 0 ||
+            PROS_WAIT_OUTCOME_SIGNALED, 3u) == 0 ||
         probe.state != PROS_THREAD_BLOCKED ||
         probe.blocked_syscall != 0x55u ||
         wake_frame.rax != 0xDEADBEEFu ||
@@ -2149,18 +2149,23 @@ int thread_kernel_selftest(void) {
         pros_wait_completion_read(&probe.wait_completion,
                                   &completion_outcome,
                                   &completion_winner) != 1 ||
-        completion_outcome != PROS_WAIT_OUTCOME_SIGNALED)
+        completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+        completion_winner != 3u)
         return -6;
     probe.next = 0;
-    /* A later revoke must republish, not replace, the first signal winner. */
-    if (thread_wake_from_wait_owner_outcome(
+    /* A later revoke must preserve both the first outcome and its object index. */
+    if (thread_wake_from_wait_owner_result(
             &probe, PROS_THREAD_WAIT_EVENT, &probe,
-            PROS_WAIT_OUTCOME_REVOKED) != 0 ||
+            PROS_WAIT_OUTCOME_REVOKED, 5u) != -1 ||
+        thread_wake_from_wait_owner_result(
+            &probe, PROS_THREAD_WAIT_EVENT, &probe,
+            PROS_WAIT_OUTCOME_REVOKED, PROS_WAIT_WINNER_NONE) != 0 ||
         probe.state != PROS_THREAD_READY ||
         pros_wait_completion_read(&probe.wait_completion,
                                   &completion_outcome,
                                   &completion_winner) != 1 ||
         completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+        completion_winner != 3u ||
         probe.blocked_syscall != 0 ||
         wake_frame.rax != 0x55u ||
         wake_frame.rip != 0x1000u ||
