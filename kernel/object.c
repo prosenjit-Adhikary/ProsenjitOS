@@ -1723,7 +1723,7 @@ int object_selftest(void)
     static struct pros_win_handle_table win_transfer_source, win_transfer_target;
     static struct pros_win_handle_table wait_rights_table;
     static struct pros_event_object wait_rights_event;
-    static struct pros_object wait_rights_process;
+    static struct pros_object wait_rights_process, wait_rights_file;
     static struct pros_linux_fd_table fd_source, fd_target;
     static struct pros_object dup2_cloexec_object;
     static struct pros_linux_fd_table dup2_cloexec_table;
@@ -1815,6 +1815,7 @@ int object_selftest(void)
      * amplify either right.
      */
     object_init(&wait_rights_process, PROS_OBJECT_PROCESS);
+    object_init(&wait_rights_file, PROS_OBJECT_FILE);
     if (object_event_init(&wait_rights_event, 1, 0) != 0)
         return -44;
     pros_win_handle_table_init(&wait_rights_table);
@@ -1831,7 +1832,7 @@ int object_selftest(void)
     if (wait_event_handle == PROS_WIN_HANDLE_INVALID ||
         wait_process_handle == PROS_WIN_HANDLE_INVALID ||
         wait_sync_duplicate == PROS_WIN_HANDLE_INVALID ||
-        pros_win_handle_install(&wait_rights_table, &guest_object,
+        pros_win_handle_install(&wait_rights_table, &wait_rights_file,
             PROS_WIN_ACCESS_SYNCHRONIZE, PROSENJIT_CAP_READ, 0u) !=
                 PROS_WIN_HANDLE_INVALID ||
         pros_win_handle_install(&wait_rights_table, &wait_rights_process,
@@ -1858,6 +1859,15 @@ int object_selftest(void)
     acquired_object = 0;
     acquired_rights = 0u;
     if (pros_win_handle_acquire(&wait_rights_table, wait_sync_duplicate,
+            PROS_WIN_ACCESS_SYNCHRONIZE, PROS_OBJECT_EVENT,
+            &acquired_object, &acquired_rights) != 0 ||
+        acquired_object != &wait_rights_event.object ||
+        acquired_rights != PROSENJIT_CAP_READ ||
+        object_release(acquired_object) != 0)
+        return -46;
+    acquired_object = 0;
+    acquired_rights = 0u;
+    if (pros_win_handle_acquire(&wait_rights_table, wait_sync_duplicate,
             PROS_WIN_ACCESS_EVENT_MODIFY_STATE, PROS_OBJECT_EVENT,
             &acquired_object, &acquired_rights) == 0 ||
         acquired_object != 0 ||
@@ -1865,7 +1875,8 @@ int object_selftest(void)
         wait_rights_event.object.refcount != 1u ||
         wait_rights_process.refcount != 1u ||
         object_release_owner(&wait_rights_event.object) != 0 ||
-        object_release_owner(&wait_rights_process) != 0)
+        object_release_owner(&wait_rights_process) != 0 ||
+        object_release_owner(&wait_rights_file) != 0)
         return -46;
 
     /* Cross-process Windows handle copy/move attenuates native authority. */
