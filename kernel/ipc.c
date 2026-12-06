@@ -319,8 +319,12 @@ int ipc_channel_waiter_valid(struct pros_ipc_channel *channel,
             if (waiter == thread) ++matches;
         }
     }
-    valid = valid && matches == 1u && thread->wait_channel == channel &&
-            thread->state == PROS_THREAD_BLOCKED;
+    valid = valid && matches == 1u &&
+            thread->state == PROS_THREAD_BLOCKED &&
+            thread->wait_kind == PROS_THREAD_WAIT_IPC &&
+            thread->wait_channel == channel && thread->wait_ops &&
+            thread->wait_ops->validate && thread->wait_ops->retry &&
+            thread->wait_ops->cancel;
     ipc_unlock(channel, irq_flags);
     return valid;
 }
@@ -523,6 +527,27 @@ int ipc_channel_selftest(void) {
         return -14;
     channel.waiters[0] = &fake_waiter;
     channel.waiter_count = 1u;
+
+    /* The termination preflight helper must validate the complete IPC tuple. */
+    if (!ipc_channel_waiter_valid(&channel, &fake_waiter))
+        return -14;
+    uint32_t saved_wait_kind = fake_waiter.wait_kind;
+    const struct pros_thread_wait_ops *saved_ops_for_valid =
+        fake_waiter.wait_ops;
+    fake_waiter.wait_kind = PROS_THREAD_WAIT_EVENT;
+    if (ipc_channel_waiter_valid(&channel, &fake_waiter)) {
+        fake_waiter.wait_kind = saved_wait_kind;
+        return -14;
+    }
+    fake_waiter.wait_kind = saved_wait_kind;
+    fake_waiter.wait_ops = 0;
+    if (ipc_channel_waiter_valid(&channel, &fake_waiter)) {
+        fake_waiter.wait_ops = saved_ops_for_valid;
+        return -14;
+    }
+    fake_waiter.wait_ops = saved_ops_for_valid;
+    if (!ipc_channel_waiter_valid(&channel, &fake_waiter))
+        return -14;
 
     /*
      * Corrupt only the typed metadata to prove cancellation fails closed:
