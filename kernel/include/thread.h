@@ -139,6 +139,8 @@ struct pros_thread *thread_current(void);
 int thread_schedule(void);
 int thread_schedule_preempt(void);
 int thread_block(void *wait_channel);
+int thread_register_ipc_wait(struct pros_thread *thread,
+                             struct pros_ipc_channel *channel);
 int thread_wake(struct pros_thread *thread);
 int thread_has_runnable(void);
 
