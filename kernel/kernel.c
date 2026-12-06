@@ -1157,11 +1157,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     struct pros_thread init_thread;
     struct pros_thread worker_thread;
     if (thread_manager_init() != 0) {
-        serial_write("ProsenjitOS: ERROR thread manager initialization failed\\n");
+        serial_write("ProsenjitOS: ERROR thread manager initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (thread_kernel_selftest() != 0) {
-        serial_write("ProsenjitOS: ERROR thread kernel self-test failed\\n");
+        serial_write("ProsenjitOS: ERROR thread kernel self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (thread_init(&init_thread, &init_process, 1,
@@ -1904,7 +1904,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: process lifecycle and VFS provider-close retry self-test passed\n");
     serial_write("ProsenjitOS: process capability revocation self-test passed\n");
     if (process_spawn_path_contract_selftest() != 0) {
-        serial_write("ProsenjitOS: ERROR VFS path-spawn contract self-test failed\\n");
+        serial_write("ProsenjitOS: ERROR VFS path-spawn contract self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: VFS path-spawn contract self-test passed\\n");
