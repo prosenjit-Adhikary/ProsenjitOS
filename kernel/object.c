@@ -353,8 +353,6 @@ static int event_wake_waiters_locked(struct pros_event_object *event,
     uint32_t i = 0u;
     while (i < event->waiter_count) {
         struct pros_thread *thread = event->waiters[i];
-        if (!force_wake && !revoked && !event->signaled)
-            break;
         if (!force_wake && !revoked && !event->wake_pending[i]) {
             ++i;
             continue;
@@ -401,8 +399,7 @@ int object_event_wait_block(struct pros_event_object *event) {
         return -1;
     uint64_t irq_flags = object_irq_save();
     if (!object_event_valid_locked(event) ||
-        (event->object.flags & PROS_OBJECT_FLAG_REVOKED) != 0u ||
-        0) {
+        (event->object.flags & PROS_OBJECT_FLAG_REVOKED) != 0u) {
         object_irq_restore(irq_flags);
         return -1;
     }
