@@ -1133,16 +1133,32 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
          * privilege stack until another eligible thread can be scheduled.
          */
         if (prev) {
-            if (prev->wait_channel && prev->wait_ops &&
-                prev->wait_ops->cancel)
-                (void)prev->wait_ops->cancel(prev, prev->wait_channel);
-            prev->wait_kind = PROS_THREAD_WAIT_NONE;
-            prev->wait_channel = 0;
-            prev->wait_ops = 0;
-            prev->blocked_syscall = 0;
-            prev->interrupt_frame = 0;
-            prev->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
-            prev->state = PROS_THREAD_DEAD;
+            int wait_cleanup_ok = 1;
+            if (prev->wait_channel) {
+                if (!thread_wait_registration_valid(prev) ||
+                    prev->wait_ops->cancel(prev, prev->wait_channel) != 0)
+                    wait_cleanup_ok = 0;
+            } else if (prev->wait_kind != PROS_THREAD_WAIT_NONE ||
+                       prev->wait_ops) {
+                wait_cleanup_ok = 0;
+            }
+
+            /*
+             * A failed owner detach must not be converted into a DEAD thread:
+             * the owner queue may still contain this thread and hold a strong
+             * reference. Keep the registration intact and quarantine the
+             * blocked thread rather than orphaning the queue entry/reference.
+             * Process teardown will fail closed until the owner can detach it.
+             */
+            if (wait_cleanup_ok) {
+                prev->wait_kind = PROS_THREAD_WAIT_NONE;
+                prev->wait_channel = 0;
+                prev->wait_ops = 0;
+                prev->blocked_syscall = 0;
+                prev->interrupt_frame = 0;
+                prev->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+                prev->state = PROS_THREAD_DEAD;
+            }
         }
         current_thread = 0;
         (void)thread_activate_bootstrap_stack();
