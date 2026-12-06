@@ -7,6 +7,8 @@ uint64_t timer_ticks(void);
 uint32_t timer_frequency_hz(void);
 /* Monotonic uptime derived from timer_ticks(), rounded down and saturated on overflow. */
 uint64_t timer_uptime_ms(void);
+/* Convert a finite millisecond duration to PIT ticks, rounding up. */
+int timer_ms_to_ticks_ceil(uint64_t milliseconds, uint64_t *ticks_out);
 /* Validate the monotonic time source contract after timer initialization. */
 int timer_selftest(void);
 void timer_dispatch(uint64_t *frame);
