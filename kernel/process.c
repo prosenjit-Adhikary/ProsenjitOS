@@ -303,6 +303,7 @@ int process_unregister(struct pros_process *process) {
         return -1;
     }
 
+    int owned_slot = process_owned_slot_index(process);
     struct pros_process **link = &process_list;
     while (*link && *link != process) link = &(*link)->next;
     if (!*link || process->teardown_busy ||
@@ -310,6 +311,11 @@ int process_unregister(struct pros_process *process) {
         process->object.type != PROS_OBJECT_PROCESS ||
         (process->object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
         process->object.refcount == 0u ||
+        (owned_slot < 0 && process->object.refcount != 1u) ||
+        (owned_slot >= 0 &&
+         (process->object.finalizer != process_owned_process_finalizer ||
+          process->object.finalizer_context !=
+              (void *)(uintptr_t)((uint32_t)owned_slot + 1u))) ||
         process->address_space.root != 0 ||
         process->address_space.owned_pages != 0 ||
         !process_handle_table_empty(process) ||
