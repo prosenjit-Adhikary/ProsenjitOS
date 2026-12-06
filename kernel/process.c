@@ -1387,10 +1387,14 @@ int process_owned_spawn_lifecycle_selftest(
      * must remain allocated until this external reference is closed.
      */
     uint64_t retained_process_handle =
-        handle_alloc(&parent->handles, &child->object, PROSENJIT_CAP_READ);
+        pros_win_handle_install(parent->windows_handles, &child->object,
+                                PROS_WIN_ACCESS_READ,
+                                PROSENJIT_CAP_READ, 0u);
     uint64_t retained_thread_handle =
-        handle_alloc(&parent->handles, &owned_thread->waitable_object,
-                     PROSENJIT_CAP_READ);
+        pros_win_handle_install(parent->windows_handles,
+                                &owned_thread->waitable_object,
+                                PROS_WIN_ACCESS_READ,
+                                PROSENJIT_CAP_READ, 0u);
     if (retained_process_handle == PROSENJIT_HANDLE_INVALID ||
         retained_thread_handle == PROSENJIT_HANDLE_INVALID ||
         child->object.refcount != 3u ||
@@ -1462,22 +1466,39 @@ int process_owned_spawn_lifecycle_selftest(
         process_object_is_signaled(child) != 1 ||
         owned_thread->waitable_object.type != PROS_OBJECT_THREAD ||
         owned_thread->waitable_object.refcount != 1u ||
-        thread_object_is_signaled(owned_thread) != 1 ||
-        handle_check(&parent->handles, retained_process_handle,
-                     PROSENJIT_CAP_READ, PROS_OBJECT_PROCESS) != 0 ||
-        handle_check(&parent->handles, retained_thread_handle,
-                     PROSENJIT_CAP_READ, PROS_OBJECT_THREAD) != 0)
+        thread_object_is_signaled(owned_thread) != 1)
         return -4;
 
+    struct pros_object *acquired_object = 0;
+    uint64_t acquired_rights = 0u;
+    if (pros_win_handle_acquire(parent->windows_handles,
+                                retained_process_handle,
+                                PROS_WIN_ACCESS_READ, PROS_OBJECT_PROCESS,
+                                &acquired_object, &acquired_rights) != 0 ||
+        acquired_object != &child->object ||
+        acquired_rights != PROSENJIT_CAP_READ ||
+        object_release(acquired_object) != 0)
+        return -8;
+    acquired_object = 0;
+    acquired_rights = 0u;
+    if (pros_win_handle_acquire(parent->windows_handles,
+                                retained_thread_handle,
+                                PROS_WIN_ACCESS_READ, PROS_OBJECT_THREAD,
+                                &acquired_object, &acquired_rights) != 0 ||
+        acquired_object != &owned_thread->waitable_object ||
+        acquired_rights != PROSENJIT_CAP_READ ||
+        object_release(acquired_object) != 0)
+        return -9;
+
     /* Process HANDLE close alone cannot free storage pinned by a thread HANDLE. */
-    if (handle_close(&parent->handles, retained_process_handle) != 0 ||
+    if (pros_win_handle_close(parent->windows_handles, retained_process_handle) != 0 ||
         child->object.type != PROS_OBJECT_PROCESS ||
         child->object.refcount != 1u ||
         child->thread_object_anchors != 1u ||
         process_owned_slots_in_use() != process_slots_before + 1u)
         return -6;
 
-    if (handle_close(&parent->handles, retained_thread_handle) != 0 ||
+    if (pros_win_handle_close(parent->windows_handles, retained_thread_handle) != 0 ||
         owned_thread->waitable_object.type != PROS_OBJECT_NONE ||
         child->object.type != PROS_OBJECT_NONE ||
         child->object.refcount != 0u ||
