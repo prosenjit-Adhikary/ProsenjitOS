@@ -379,9 +379,17 @@ int thread_manager_selftest_reset(void) {
 static void thread_process_anchor_finalizer(struct pros_object *object,
                                              void *context)
 {
+    struct pros_process *process = (struct pros_process *)context;
+    uint64_t irq_flags;
     (void)object;
-    if (context)
-        (void)object_release((struct pros_object *)context);
+    if (!process)
+        return;
+
+    irq_flags = thread_irq_save();
+    if (process->thread_object_anchors != 0u)
+        --process->thread_object_anchors;
+    thread_irq_restore(irq_flags);
+    (void)object_release(&process->object);
 }
 
 static int thread_initialize(struct pros_thread *thread,
@@ -413,14 +421,23 @@ static int thread_initialize(struct pros_thread *thread,
 
     object_init(&thread->waitable_object, PROS_OBJECT_THREAD);
     if (process) {
-        if (object_retain(&process->object) != 0) {
+        uint64_t anchor_flags = thread_irq_save();
+        if (process->thread_object_anchors == UINT32_MAX ||
+            object_retain(&process->object) != 0) {
+            thread_irq_restore(anchor_flags);
             (void)object_release_owner(&thread->waitable_object);
             (void)thread_kernel_stack_release(thread);
             return -1;
         }
+        ++process->thread_object_anchors;
+        thread_irq_restore(anchor_flags);
+
         if (object_set_finalizer(&thread->waitable_object,
                                  thread_process_anchor_finalizer,
-                                 &process->object) != 0) {
+                                 process) != 0) {
+            anchor_flags = thread_irq_save();
+            --process->thread_object_anchors;
+            thread_irq_restore(anchor_flags);
             (void)object_release(&process->object);
             (void)object_release_owner(&thread->waitable_object);
             (void)thread_kernel_stack_release(thread);
