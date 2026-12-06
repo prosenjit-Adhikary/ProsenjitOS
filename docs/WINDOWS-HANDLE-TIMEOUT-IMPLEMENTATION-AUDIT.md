@@ -184,3 +184,37 @@ The production cancellation gap identified above has now been addressed in sourc
 - The scheduler still owns the BLOCKED-to-READY transition; cancellation only detaches the IPC owner registration. This preserves the intended split while making detach and typed-owner retirement atomic with respect to IPC send/revoke/cancel operations.
 
 **Validation boundary:** source edits are committed on the PR branch. Exact-head Build/boot-test and Security architecture CI are pending for the current branch head. The prior CI pass does not validate this new production fix. This change does not implement timeout deadlines, a deferred worker, shared wait completion, wait-any/wait-all, CPL3 timeout progress, or SMP safety.
+
+
+## Shared wait-registration design gate (2026-12-06)
+
+The current source audit confirms that IPC and EVENT still use separate owner queues containing raw `pros_thread *` entries. The thread carries one typed owner tuple (`wait_kind`, `wait_channel`, `wait_ops`); EVENT separately retains its object while queued, while IPC's waiter lifetime is bounded by its owner/channel teardown contract. This is not yet a shared registration suitable for wait-any/wait-all or deadlines.
+
+The shared coordinator must be a per-wait registration with an explicit, single-winner terminal transition:
+
+```
+IDLE -> PENDING
+PENDING -> SIGNALED | TIMED_OUT | CANCELLED | TERMINATED | REVOKED
+```
+
+Required invariants before implementation is considered complete:
+
+1. One registration owns the blocked thread reference and every referenced waitable object until all owner-queue links and timeout-queue links are detached.
+2. All completion sources arbitrate through one serialization point. No event/IPC owner may independently publish a second completion after the registration has left PENDING.
+3. A committed terminal result is immutable. If run-queue enqueue fails, the registration retains that same result and a retry only republishes the already-committed wake; it must not consume another auto-reset signal or release any reference twice.
+4. Wait-any stores the winning input index in the registration. Wait-all checks every object and consumes auto-reset state atomically or consumes none.
+5. Cancellation, process termination, object revocation and timeout all detach every registered owner link before the registration can be reclaimed.
+6. The timer IRQ only records bounded due-work state. It must not walk wait queues, take object locks, allocate, usercopy, run finalizers, or release references.
+7. Until a deferred worker is proven to make progress while all ordinary threads are blocked and while CPL3 code is CPU-bound, timeout delivery is not considered live.
+8. The first implementation remains explicitly UP-only. The current global object lock disables local IRQs but is not an SMP lock; per-channel IPC locking and scheduler/run-queue mutation also lack a complete SMP protocol.
+
+### Implementation order after the IPC cancellation fix
+
+- Introduce the registration state/result/index and reference ownership, initially for one object only.
+- Migrate EVENT to use it while preserving manual-reset, auto-reset, wake-pending and enqueue-retry behavior.
+- Migrate IPC to the same completion and cancellation protocol; remove legacy single-owner fields only after all call sites and teardown paths are converted.
+- Add deferred worker liveness and a bounded absolute-tick timeout queue.
+- Add deterministic winner/race/refcount/queue-saturation tests, then wait-any and wait-all.
+- Only then expose the Windows guest wait syscall and its Win32 result/LastError mapping.
+
+**Current status:** this section is a design gate, not an implementation claim. No shared registration state machine, timeout queue, deferred worker, wait-any/wait-all, or guest wait syscall has been added by this documentation change.
