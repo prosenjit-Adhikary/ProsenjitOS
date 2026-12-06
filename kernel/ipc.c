@@ -610,7 +610,14 @@ int ipc_channel_selftest(void) {
             fake_waiter.wait_generation, PROS_THREAD_WAIT_IPC, &channel))
         return -11;
 
-    if (ipc_channel_destroy(&channel) != PROSENJIT_IPC_EBUSY ||
+    if (ipc_channel_destroy(&channel) != PROSENJIT_IPC_EBUSY)
+        return -11;
+    uint64_t saved_link_generation = channel.waiters[0]->generation;
+    channel.waiters[0]->generation = saved_link_generation + 1u;
+    if (ipc_channel_waiter_valid(&channel, &fake_waiter))
+        return -11;
+    channel.waiters[0]->generation = saved_link_generation;
+    if (!ipc_channel_waiter_valid(&channel, &fake_waiter) ||
         ipc_channel_revoke(&channel) != PROSENJIT_IPC_OK ||
         ipc_channel_send(&channel, message, sizeof(message)) !=
             PROSENJIT_IPC_EINVAL ||
