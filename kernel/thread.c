@@ -86,6 +86,22 @@ static int thread_wait_registration_valid(const struct pros_thread *thread)
         !thread->wait_ops->validate || !thread->wait_ops->retry ||
         !thread->wait_ops->cancel)
         return 0;
+
+    /*
+     * The generic lifecycle paths (termination, invalid-frame cleanup and
+     * scheduler retry) must dispatch only to the backend registered for the
+     * declared wait kind. A complete foreign callback table is not authority.
+     */
+    if (thread->wait_kind == PROS_THREAD_WAIT_IPC &&
+        !thread_ipc_wait_ops_match(thread))
+        return 0;
+    if (thread->wait_kind == PROS_THREAD_WAIT_EVENT &&
+        !thread_event_wait_ops_match(thread))
+        return 0;
+    if (thread->wait_kind != PROS_THREAD_WAIT_IPC &&
+        thread->wait_kind != PROS_THREAD_WAIT_EVENT)
+        return 0;
+
     return thread->wait_ops->validate((struct pros_thread *)thread,
                                       thread->wait_channel) == 0;
 }
