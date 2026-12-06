@@ -22,6 +22,9 @@ static struct pros_thread *runq_tail;
 static struct pros_thread *current_thread;
 static struct pros_thread *thread_registry;
 
+static void thread_process_anchor_finalizer(struct pros_object *object,
+                                             void *context);
+
 static int thread_interrupt_frame_valid(
     const struct pros_interrupt_frame *frame,
     enum pros_interrupt_frame_kind frame_kind);
