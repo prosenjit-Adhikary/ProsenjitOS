@@ -49,6 +49,7 @@ struct pros_event_object {
     uint8_t reserved[2];
     uint32_t waiter_count;
     struct pros_thread *waiters[PROS_EVENT_WAITERS_MAX];
+    uint8_t wake_pending[PROS_EVENT_WAITERS_MAX];
 };
 
 struct pros_handle_entry {
