@@ -508,8 +508,6 @@ int process_init(struct pros_process *process,
     process->thread_object_anchors = 0u;
     for (uint32_t i = 0u; i < sizeof(process->lifecycle_reserved); ++i)
         process->lifecycle_reserved[i] = 0u;
-    for (uint32_t i = 0u; i < sizeof(process->lifecycle_reserved); ++i)
-        process->lifecycle_reserved[i] = 0u;
     process->user_entry = 0;
     process->user_stack_top = 0;
     process->parent = 0;
