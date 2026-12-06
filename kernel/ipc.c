@@ -75,7 +75,7 @@ int ipc_channel_init(struct pros_ipc_channel *channel) {
 static int ipc_channel_drain_revoked_locked(struct pros_ipc_channel *channel) {
     while (channel->waiter_count != 0u) {
         struct pros_thread *thread = channel->waiters[0];
-        if (thread_wake(thread) != 0)
+        if (thread_wake_from_wait_owner(thread, PROS_THREAD_WAIT_IPC, channel) != 0)
             return PROSENJIT_IPC_EBUSY;
         for (uint32_t i = 1u; i < channel->waiter_count; ++i)
             channel->waiters[i - 1u] = channel->waiters[i];
@@ -195,7 +195,7 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
      */
     if (channel->waiter_count != 0) {
         struct pros_thread *thread = channel->waiters[0];
-        if (thread_wake(thread) == 0) {
+        if (thread_wake_from_wait_owner(thread, PROS_THREAD_WAIT_IPC, channel) == 0) {
             for (uint32_t i = 1; i < channel->waiter_count; ++i)
                 channel->waiters[i - 1] = channel->waiters[i];
             --channel->waiter_count;
@@ -363,7 +363,7 @@ int ipc_channel_wake_one(struct pros_ipc_channel *channel) {
         return PROSENJIT_IPC_EEMPTY;
     }
     struct pros_thread *thread = channel->waiters[0];
-    int rc = thread_wake(thread);
+    int rc = thread_wake_from_wait_owner(thread, PROS_THREAD_WAIT_IPC, channel);
     if (rc == 0) {
         for (uint32_t i = 1; i < channel->waiter_count; ++i)
             channel->waiters[i - 1] = channel->waiters[i];
