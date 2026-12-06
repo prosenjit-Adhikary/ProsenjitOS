@@ -200,9 +200,13 @@ optimizations.
   registry unlink, then closes the handle and verifies finalization returns the
   slot to baseline. Non-pool/stack process records still require sole-owner
   refcount at unregister and cannot use deferred storage reclamation.
-  This closes the owned-process storage lifetime blocker for process HANDLEs,
-  but does not yet publish process signaled state at the committed ZOMBIE
-  transition or add wait operations.
+  The kernel also exposes `process_object_is_signaled()`, a nonblocking
+  query that reports signaled only for committed ZOMBIE/DEAD states and remains
+  usable after registry unlink while the caller holds a retained object
+  reference. The owned-spawn regression verifies active-unsignaled,
+  post-exit-signaled, and still-signaled-after-reap behavior. This is a
+  state-query primitive only: it does not register or block waiters, wake
+  scheduler threads, or provide a guest syscall.
 - The current `struct pros_thread` is scheduler-owned storage with no embedded
   refcounted `pros_object` or independently retained lifetime. The thread
   registry can unlink thread records during process reap. A thread HANDLE
