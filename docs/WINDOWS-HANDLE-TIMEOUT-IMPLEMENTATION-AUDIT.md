@@ -31,8 +31,7 @@ Audit the current timeout integration boundary before changing scheduler, EVENT 
 - The production EVENT backend in `kernel/object.c` uses the global `object_handle_lock` (with local IRQ exclusion) to serialize event state, waiter membership, object references, wake-pending state, and detach.
 - EVENT registration retains the event object before publishing the blocked thread and queue entry.
 - EVENT cancellation detaches the waiter and releases the registration-held event reference. Auto-reset pending-signal handoff is handled in the same critical section.
-- EVENT wake completion uses `thread_wake_from_wait_owner()`; a failed enqueue leaves the waiter linked for retry.
-- There is no shared completion record that lets signal, timeout, cancellation, and revocation arbitrate one terminal result. The current EVENT queue is a single-object wake mechanism, not yet a multi-object wait coordinator.
+- EVENT wake completion now supplies explicit SIGNALED or REVOKED outcomes to the per-thread completion record. A failed enqueue leaves the waiter linked and the first terminal result immutable for retry. The completion record is shared by thread wake, EVENT and IPC owner paths, but it is not yet a wait-set coordinator and has no timeout-queue linkage.
 
 ## Blocking issues before timeout code can be safely merged
 
