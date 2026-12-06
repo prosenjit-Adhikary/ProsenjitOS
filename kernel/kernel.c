@@ -1885,9 +1885,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     serial_write("ProsenjitOS: native object/handle lifecycle self-test passed\n");
     serial_write("ProsenjitOS: object-wide capability revocation self-test passed\n");
-    if (ipc_channel_selftest() != 0) {
-        serial_write("ProsenjitOS: ERROR IPC channel owner-lifecycle self-test failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
+    {
+        int ipc_test_rc = ipc_channel_selftest();
+        if (ipc_test_rc != 0) {
+            serial_write("ProsenjitOS: ERROR IPC channel owner-lifecycle self-test failed rc=");
+            serial_hex64((uint64_t)(int64_t)ipc_test_rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
     }
     serial_write("ProsenjitOS: IPC channel owner-lifecycle self-test passed\n");
     serial_write("ProsenjitOS: revoked IPC channel teardown self-test passed\n");
