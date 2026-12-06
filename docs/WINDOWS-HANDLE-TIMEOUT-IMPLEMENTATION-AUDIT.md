@@ -3,7 +3,7 @@
 Date: 2026-12-06  
 Repository: ProsenjitOS  
 PR: #767  
-Audited branch head: `7fb5e6fba6aa63dec7b085d2944bc7b8ebdb4e7b`
+Audited branch head: `17066df7a9cb929b5120a14b57cd155734764d2c`
 
 ## Scope
 
@@ -59,10 +59,10 @@ Audit the current timeout integration boundary before changing scheduler, EVENT 
 
 ## Validation status
 
-- Source inspection only at this audit head.
-- No timeout implementation is claimed.
-- No CI was run, in accordance with the requested single final exact-head CI plan.
-- Native BIOS and physical hardware validation remain separate pending gates.
+- Source inspection plus overflow-safe timer conversion hardening is recorded at the audited head.
+- No timeout queue, shared completion coordinator, or deferred timer worker is implemented; no timeout support is claimed.
+- Exact-head Build/boot-test run `47650460925` and Security Architecture run `47650460889` passed on `17066df7a9cb929b5120a14b57cd155734764d2c`. ISO QEMU passed; native BIOS QEMU was skipped.
+- Physical hardware and SMP validation remain separate pending gates.
 
 
 ## Post-EVENT source audit and timeout design gate (2026-12-06)
@@ -157,5 +157,5 @@ complete. Native BIOS and physical hardware remain separate gates.
 ### Verification boundary
 
 The source audit and timer conversion edit are not timeout implementation.
-The latest exact-head CI has not yet been run on `7fb5e6fba6aa63dec7b085d2944bc7b8ebdb4e7b`.
+The latest exact-head CI was run on descendant candidate `17066df7a9cb929b5120a14b57cd155734764d2c`: Build/boot-test run `47650460925` and Security Architecture run `47650460889` both completed successfully. The ISO QEMU step passed; native BIOS QEMU was skipped by changed-path policy.
 Native BIOS and physical hardware validation remain separate.
