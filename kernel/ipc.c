@@ -534,8 +534,13 @@ int ipc_channel_selftest(void) {
     fake_waiter.wait_ops = 0;
     fake_waiter.next = 0;
     fake_waiter.prev = 0;
-    if (thread_register_ipc_wait(&fake_waiter, &channel) != 0 ||
-        channel.object.refcount != 3u ||
+    if (object_retain(&channel.object) != 0)
+        return -11;
+    if (thread_register_ipc_wait(&fake_waiter, &channel) != 0) {
+        (void)object_release(&channel.object);
+        return -11;
+    }
+    if (channel.object.refcount != 3u ||
         fake_waiter.wait_registration.references != 2u ||
         fake_waiter.wait_registration.link_count != 1u)
         return -11;
@@ -583,8 +588,13 @@ int ipc_channel_selftest(void) {
     fake_waiter.blocked_syscall = 0u;
     fake_waiter.next = 0;
     fake_waiter.prev = 0;
-    if (thread_register_ipc_wait(&fake_waiter, &channel) != 0 ||
-        channel.object.refcount != 2u ||
+    if (object_retain(&channel.object) != 0)
+        return -14;
+    if (thread_register_ipc_wait(&fake_waiter, &channel) != 0) {
+        (void)object_release(&channel.object);
+        return -14;
+    }
+    if (channel.object.refcount != 2u ||
         fake_waiter.wait_registration.references != 2u ||
         fake_waiter.wait_registration.link_count != 1u)
         return -14;
@@ -709,8 +719,12 @@ int ipc_channel_selftest(void) {
     fake_waiter.blocked_syscall = 0u;
     fake_waiter.next = 0;
     fake_waiter.prev = 0;
-    if (thread_register_ipc_wait(&fake_waiter, &channel) != 0)
+    if (object_retain(&channel.object) != 0)
         return -18;
+    if (thread_register_ipc_wait(&fake_waiter, &channel) != 0) {
+        (void)object_release(&channel.object);
+        return -18;
+    }
     channel.waiters[0] = &fake_waiter;
     channel.waiter_count = 1u;
     thread_test_fail_enqueue_once();
@@ -758,8 +772,12 @@ int ipc_channel_selftest(void) {
     fake_waiter.wait_ops = 0;
     fake_waiter.next = 0;
     fake_waiter.prev = 0;
-    if (thread_register_ipc_wait(&fake_waiter, &channel) != 0)
+    if (object_retain(&channel.object) != 0)
         return -22;
+    if (thread_register_ipc_wait(&fake_waiter, &channel) != 0) {
+        (void)object_release(&channel.object);
+        return -22;
+    }
     channel.waiters[0] = &fake_waiter;
     channel.waiter_count = 1u;
     thread_test_fail_enqueue_once();
