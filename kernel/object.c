@@ -277,6 +277,9 @@ static int event_waiter_detach_locked(struct pros_event_object *event,
                                       struct object_finalize_event *finalize) {
     if (!event || index >= event->waiter_count || !finalize)
         return -1;
+    struct pros_thread *thread = event->waiters[index];
+    if (!thread)
+        return -1;
     for (uint32_t i = index + 1u; i < event->waiter_count; ++i) {
         event->waiters[i - 1u] = event->waiters[i];
         event->wake_pending[i - 1u] = event->wake_pending[i];
@@ -284,7 +287,10 @@ static int event_waiter_detach_locked(struct pros_event_object *event,
     --event->waiter_count;
     event->waiters[event->waiter_count] = 0;
     event->wake_pending[event->waiter_count] = 0u;
-    return object_release_unlocked(&event->object, finalize);
+    if (object_release_unlocked(&event->object, finalize) != 0)
+        return -1;
+    return thread_wait_registration_unpin(thread, PROS_THREAD_WAIT_EVENT,
+                                          event);
 }
 
 static int event_waiter_validate(struct pros_thread *thread, void *owner) {
