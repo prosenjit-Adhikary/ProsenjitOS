@@ -151,3 +151,25 @@ Wake publication is now two-stage:
 EVENT signal/revocation and IPC message-delivery/channel-revocation paths now pass explicit terminal reasons. Owner cancellation claims CANCELLED if no earlier source has won; it never overwrites an already-published result. The kernel self-test injects enqueue failure, checks that SIGNALED remains the winner, then retries with REVOKED and verifies the original SIGNALED result is preserved.
 
 This slice does not yet introduce deadline linkage, timeout queue ownership, reference-counted wait registrations, wait-any/all, or SMP-safe queue locking. The existing EVENT/IPC owner locks and lifetime rules remain authoritative; the completion record is embedded in the thread and does not replace their queue/resource ownership.
+
+
+## Waiter thread-lifetime audit (2026-12-06)
+
+A focused source audit of the exact branch head found a lifetime asymmetry that must be closed before adding a deadline queue or multi-object registrations:
+
+- object_event_wait_block() increments the EVENT object's reference count before publishing the waiter. The EVENT queue therefore pins the event object while it contains the waiter.
+- The EVENT queue stores a raw struct pros_thread *; it does not acquire an independent reference to thread->waitable_object or another explicit thread-registration pin.
+- The IPC waiter array also stores raw struct pros_thread * entries. The IPC registration path does not retain the thread waitable object.
+- thread_reap() / thread-object owner release can therefore not be treated as safe merely because an owner queue still has a raw waiter pointer. Existing cancellation and termination paths attempt to detach first, but the lifetime invariant is implicit rather than enforced by a registration-owned pin.
+- The per-thread wait_completion is embedded in thread storage. It is not independently allocated/refcounted and cannot by itself keep that storage alive after scheduler ownership is released.
+
+### Required correction before timeout integration
+
+1. Introduce one registration-owned thread pin acquired before publishing any EVENT/IPC queue link. It must be released exactly once, and only after all owner links and timeout links are detached.
+2. Make failed registration rollback release the pin and any object pins without publishing a partial queue entry.
+3. Make thread reap/owner release fail closed while a registration pin remains. A raw pointer in an owner queue must never be the only lifetime guarantee.
+4. Keep pin acquire/release under a documented lock order. Do not call object_retain() or object_release() recursively while already holding the global object lock; use a non-recursive internal primitive only where its lock preconditions are proven, or stage release after unlock.
+5. Add deterministic tests for waiter pin acquisition, failed registration rollback, cancellation, wake enqueue failure/retry, termination, revocation, and final thread-object release.
+6. Move this ownership into the shared wait-registration record rather than creating separate EVENT and IPC pin counters. The record must own the thread pin and every wait-object pin until all queue memberships are detached.
+
+**Gate:** timeout queue, wait-any/all, and deferred timeout processing must not be added until this lifetime pin and common registration ownership are implemented and tested. This is a source-audit finding; no code-level thread pin is claimed by this section.
