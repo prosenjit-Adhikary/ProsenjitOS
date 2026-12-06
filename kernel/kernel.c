@@ -1441,7 +1441,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
         ipc_exit_thread.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
-        ipc_exit_channel.waiters[0] = &ipc_exit_thread;
+        ipc_exit_channel.waiters[0] =
+            pros_wait_registration_find_link(
+                &ipc_exit_thread.wait_registration, PROS_THREAD_WAIT_IPC,
+                &ipc_exit_channel);
         ipc_exit_channel.waiter_count = 1u;
 
         /* Corrupt waiter bounds must reject exit without changing process/thread state. */
@@ -1450,7 +1453,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             process_state(&ipc_exit_process) != PROS_PROCESS_READY ||
             thread_state(&ipc_exit_thread) != PROS_THREAD_BLOCKED ||
             ipc_exit_thread.wait_channel != &ipc_exit_channel ||
-            ipc_exit_channel.waiters[0] != &ipc_exit_thread) {
+            ipc_exit_channel.waiters[0] != pros_wait_registration_find_link(
+                &ipc_exit_thread.wait_registration, PROS_THREAD_WAIT_IPC,
+                &ipc_exit_channel)) {
             serial_write("ProsenjitOS: ERROR invalid IPC waiter preflight mutated process state\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
