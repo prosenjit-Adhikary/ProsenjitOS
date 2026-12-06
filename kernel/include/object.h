@@ -22,6 +22,7 @@
 #define PROS_OBJECT_EVENT PROSENJIT_OBJECT_EVENT
 
 struct pros_object;
+struct pros_thread;
 typedef void (*pros_object_finalizer_fn)(struct pros_object *object,
                                          void *context);
 
@@ -38,12 +39,16 @@ struct pros_object {
     void *finalizer_context;
 };
 
-/* Event objects provide manual-reset or auto-reset signal state. */
+#define PROS_EVENT_WAITERS_MAX 32u
+
+/* Event objects provide signal state and a bounded scheduler waiter queue. */
 struct pros_event_object {
     struct pros_object object;
     uint8_t manual_reset;
     uint8_t signaled;
-    uint8_t reserved[6];
+    uint8_t reserved[2];
+    uint32_t waiter_count;
+    struct pros_thread *waiters[PROS_EVENT_WAITERS_MAX];
 };
 
 struct pros_handle_entry {
@@ -190,6 +195,8 @@ int object_revoke_all(struct pros_object *object);
 int object_event_init(struct pros_event_object *event, int manual_reset,
                       int initially_signaled);
 int object_event_set(struct pros_event_object *event);
+/* Returns 1 if acquired immediately, 0 if the current thread was blocked. */
+int object_event_wait_block(struct pros_event_object *event);
 int object_event_reset(struct pros_event_object *event);
 /* Returns 1 when acquired, 0 when unsignaled, and -1 for invalid/revoked. */
 int object_event_try_acquire(struct pros_event_object *event);
