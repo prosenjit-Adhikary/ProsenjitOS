@@ -577,6 +577,23 @@ int ipc_channel_selftest(void) {
     }
     fake_waiter.wait_ops = saved_wait_ops;
 
+    /* Incomplete callbacks must not retire or detach a live IPC waiter. */
+    struct pros_thread_wait_ops malformed_cancel_ops = *saved_wait_ops;
+    malformed_cancel_ops.cancel = 0;
+    fake_waiter.wait_ops = &malformed_cancel_ops;
+    if (ipc_channel_cancel_waiter(&channel, &fake_waiter) !=
+            PROSENJIT_IPC_EINVAL ||
+        fake_waiter.state != PROS_THREAD_BLOCKED ||
+        fake_waiter.wait_kind != PROS_THREAD_WAIT_IPC ||
+        fake_waiter.wait_channel != &channel ||
+        fake_waiter.wait_ops != &malformed_cancel_ops ||
+        channel.waiter_count != 1u ||
+        channel.waiters[0] != &fake_waiter) {
+        fake_waiter.wait_ops = saved_wait_ops;
+        return -15;
+    }
+    fake_waiter.wait_ops = saved_wait_ops;
+
     if (ipc_channel_cancel_waiter(&channel, &fake_waiter) !=
             PROSENJIT_IPC_OK ||
         fake_waiter.state != PROS_THREAD_BLOCKED ||
