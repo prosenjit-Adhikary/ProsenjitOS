@@ -57,6 +57,8 @@ static int ipc_waiter_tuple_valid(const struct pros_ipc_channel *channel,
     return channel && thread && thread->state == PROS_THREAD_BLOCKED &&
            thread->wait_kind == PROS_THREAD_WAIT_IPC &&
            thread->wait_channel == channel &&
+           pros_wait_registration_has_link(&thread->wait_registration, thread,
+               thread->wait_generation, PROS_THREAD_WAIT_IPC, channel) &&
            thread_ipc_wait_ops_match(thread) && thread->wait_ops &&
            thread->wait_ops->validate && thread->wait_ops->retry &&
            thread->wait_ops->cancel;
