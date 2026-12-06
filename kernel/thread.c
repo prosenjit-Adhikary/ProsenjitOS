@@ -1477,6 +1477,26 @@ static int thread_wake_commit(struct pros_thread *thread,
     return 0;
 }
 
+/*
+ * Trusted wait backend only. The caller holds the lock that serializes its
+ * waiter queue and registration. This makes queue detach plus metadata
+ * retirement one owner-serialized operation; the blocked thread remains
+ * blocked so a separate scheduler wake can safely resume its continuation.
+ */
+int thread_retire_wait_from_owner(struct pros_thread *thread,
+                                  uint32_t wait_kind, void *owner)
+{
+    if (!thread || !owner || wait_kind == PROS_THREAD_WAIT_NONE ||
+        thread->state != PROS_THREAD_BLOCKED ||
+        thread->wait_kind != wait_kind || thread->wait_channel != owner ||
+        !thread->wait_ops)
+        return -1;
+    thread->wait_kind = PROS_THREAD_WAIT_NONE;
+    thread->wait_channel = 0;
+    thread->wait_ops = 0;
+    return 0;
+}
+
 int thread_wake(struct pros_thread *thread)
 {
     return thread_wake_commit(thread, PROS_THREAD_WAIT_NONE, 0, 0);
