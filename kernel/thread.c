@@ -541,6 +541,8 @@ static int thread_initialize(struct pros_thread *thread,
     thread->wait_kind = PROS_THREAD_WAIT_NONE;
     thread->wait_channel = 0;
     thread->wait_ops = 0;
+    thread->wait_generation = 0u;
+    (void)pros_wait_completion_init(&thread->wait_completion, 1u);
     thread->blocked_syscall = 0;
     thread->context.r15 = 0;
     thread->context.r14 = 0;
@@ -1371,6 +1373,18 @@ static int thread_wait_ops_complete(
            wait_ops->cancel;
 }
 
+/* Start a new immutable completion generation before queue publication. */
+static int thread_wait_completion_begin(struct pros_thread *thread)
+{
+    if (!thread || thread->wait_generation == UINT64_MAX)
+        return -1;
+    uint64_t generation = thread->wait_generation + 1u;
+    if (pros_wait_completion_init(&thread->wait_completion, generation) != 0)
+        return -1;
+    thread->wait_generation = generation;
+    return 0;
+}
+
 /*
  * The caller must hold the wait owner's condition/queue lock across the
  * condition check, this registration, and publication in its waiter queue.
@@ -1385,7 +1399,8 @@ int thread_block_with_ops(uint32_t wait_kind, void *wait_owner,
         !thread_wait_ops_complete(wait_ops) ||
         current_thread->state != PROS_THREAD_RUNNING ||
         current_thread->wait_kind != PROS_THREAD_WAIT_NONE ||
-        current_thread->wait_channel || current_thread->wait_ops)
+        current_thread->wait_channel || current_thread->wait_ops ||
+        thread_wait_completion_begin(current_thread) != 0)
         return -1;
 
     current_thread->wait_kind = wait_kind;
@@ -1411,7 +1426,8 @@ int thread_register_wait(struct pros_thread *thread, uint32_t wait_kind,
         !thread_wait_ops_complete(wait_ops) ||
         thread->state != PROS_THREAD_BLOCKED ||
         thread->wait_kind != PROS_THREAD_WAIT_NONE ||
-        thread->wait_channel || thread->wait_ops)
+        thread->wait_channel || thread->wait_ops ||
+        thread_wait_completion_begin(thread) != 0)
         return -1;
 
     thread->wait_kind = wait_kind;
@@ -1439,7 +1455,7 @@ int thread_ipc_wait_ops_match(const struct pros_thread *thread)
 
 static int thread_wake_commit(struct pros_thread *thread,
                                uint32_t expected_kind, void *expected_owner,
-                               int owner_lock_held)
+                               int owner_lock_held, uint32_t outcome)
 {
     if (!thread || thread->state != PROS_THREAD_BLOCKED ||
         !thread_process_runnable(thread))
@@ -1458,6 +1474,24 @@ static int thread_wake_commit(struct pros_thread *thread,
             return -1;
     } else if (!thread_wait_registration_valid(thread)) {
         return -1;
+    }
+
+    /*
+     * A registered wait claims its terminal reason exactly once. If scheduler
+     * publication failed previously, retain and republish the already-won
+     * result; later completion sources cannot replace it.
+     */
+    if (thread->wait_kind != PROS_THREAD_WAIT_NONE) {
+        int completion_state = pros_wait_completion_read(
+            &thread->wait_completion, 0, 0);
+        if (completion_state == 0) {
+            if (pros_wait_completion_claim(&thread->wait_completion,
+                                           outcome,
+                                           PROS_WAIT_WINNER_NONE) != 1)
+                return -1;
+        } else if (completion_state != 1) {
+            return -1;
+        }
     }
 
     if (thread->blocked_syscall != 0 &&
@@ -1493,6 +1527,17 @@ static int thread_wake_commit(struct pros_thread *thread,
     }
     if (blocked_syscall != 0)
         thread->blocked_syscall = 0;
+    int completion_state = pros_wait_completion_read(
+        &thread->wait_completion, 0, 0);
+    if (completion_state == 0) {
+        int claim = pros_wait_completion_claim(
+            &thread->wait_completion, PROS_WAIT_OUTCOME_CANCELLED,
+            PROS_WAIT_WINNER_NONE);
+        if (claim != 1 && claim != 0)
+            return -1;
+    } else if (completion_state != 1) {
+        return -1;
+    }
     thread->wait_kind = PROS_THREAD_WAIT_NONE;
     thread->wait_channel = 0;
     thread->wait_ops = 0;
@@ -1521,15 +1566,26 @@ int thread_retire_wait_from_owner(struct pros_thread *thread,
 
 int thread_wake(struct pros_thread *thread)
 {
-    return thread_wake_commit(thread, PROS_THREAD_WAIT_NONE, 0, 0);
+    return thread_wake_commit(thread, PROS_THREAD_WAIT_NONE, 0, 0,
+                              PROS_WAIT_OUTCOME_SIGNALED);
+}
+
+int thread_wake_from_wait_owner_outcome(struct pros_thread *thread,
+                                        uint32_t wait_kind, void *owner,
+                                        uint32_t outcome)
+{
+    if (wait_kind == PROS_THREAD_WAIT_NONE || !owner ||
+        outcome < PROS_WAIT_OUTCOME_SIGNALED ||
+        outcome > PROS_WAIT_OUTCOME_REVOKED)
+        return -1;
+    return thread_wake_commit(thread, wait_kind, owner, 1, outcome);
 }
 
 int thread_wake_from_wait_owner(struct pros_thread *thread,
                                 uint32_t wait_kind, void *owner)
 {
-    if (wait_kind == PROS_THREAD_WAIT_NONE || !owner)
-        return -1;
-    return thread_wake_commit(thread, wait_kind, owner, 1);
+    return thread_wake_from_wait_owner_outcome(
+        thread, wait_kind, owner, PROS_WAIT_OUTCOME_SIGNALED);
 }
 
 static void thread_kernel_selftest_entry(void) { }
