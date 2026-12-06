@@ -1567,6 +1567,28 @@ int thread_retire_wait_from_owner(struct pros_thread *thread,
         thread->wait_kind != wait_kind || thread->wait_channel != owner ||
         !thread_wait_ops_complete(thread->wait_ops))
         return -1;
+
+    /* Owner-serialized detach commits cancellation unless another terminal
+     * source has already won. Never retire while a competing claim is open. */
+    int completion_state = pros_wait_completion_read(
+        &thread->wait_completion, 0, 0);
+    if (completion_state == 0) {
+        int claim = pros_wait_completion_claim(
+            &thread->wait_completion, PROS_WAIT_OUTCOME_CANCELLED,
+            PROS_WAIT_WINNER_NONE);
+        if (claim == 1) {
+            /* This detach owns the terminal cancellation. */
+        } else if (claim == 0) {
+            if (pros_wait_completion_read(&thread->wait_completion,
+                                          0, 0) != 1)
+                return -1;
+        } else {
+            return -1;
+        }
+    } else if (completion_state != 1) {
+        return -1;
+    }
+
     thread->wait_kind = PROS_THREAD_WAIT_NONE;
     thread->wait_channel = 0;
     thread->wait_ops = 0;
