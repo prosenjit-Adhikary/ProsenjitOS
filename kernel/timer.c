@@ -77,6 +77,20 @@ int timer_deadline_after_ms(uint64_t milliseconds, uint64_t *deadline_out) {
     return timer_deadline_from_ticks(timer_ticks(), delta, deadline_out);
 }
 
+/*
+ * Win32 waits use a 32-bit millisecond timeout. INFINITE is a sentinel,
+ * not a very long finite duration: preserve the caller's output and let the
+ * wait coordinator omit deadline-queue membership for that case.
+ */
+int timer_win32_timeout_deadline(uint32_t timeout_ms,
+                                 uint64_t *deadline_out) {
+    if (!deadline_out)
+        return -1;
+    if (timeout_ms == UINT32_MAX)
+        return 1;
+    return timer_deadline_after_ms((uint64_t)timeout_ms, deadline_out);
+}
+
 static inline void timer_out8(uint16_t port, uint8_t value) {
     __asm__ volatile ("outb %0, %1" : : "a"(value), "Nd"(port));
 }
@@ -150,6 +164,12 @@ int timer_selftest(void) {
         timer_deadline_from_ticks(0u, 1u, 0) == 0 ||
         timer_deadline_after_ms(0u, &converted) != 0 ||
         converted > timer_ticks() ||
+        timer_win32_timeout_deadline(UINT32_MAX, &converted) != 1 ||
+        timer_win32_timeout_deadline(0u, &converted) != 0 ||
+        converted > timer_ticks() ||
+        timer_win32_timeout_deadline(1u, &converted) != 0 ||
+        converted < timer_ticks() ||
+        timer_win32_timeout_deadline(1u, 0) == 0 ||
         timer_uptime_ms() < timer_ticks_to_ms(first, timer_hz))
         return -1;
     return 0;
