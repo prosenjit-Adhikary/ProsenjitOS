@@ -310,3 +310,38 @@ signal/timeout/cancellation/termination/revocation, timeout queue integration,
 wait-any/wait-all, guest wait syscall and bounded usercopy, Win32 result and
 LastError mapping, and CPL3 end-to-end wait tests. The current scheduler and
 process/thread registry integration remains UP-only.
+
+## 12. Win32 timeout conversion boundary and latest exact-head CI (2026-12-06)
+
+- `timer_win32_timeout_deadline()` now provides the narrow ABI-boundary
+  conversion for a Win32 DWORD timeout:
+  - `UINT32_MAX` (`INFINITE`) returns the sentinel result 1 and leaves the
+    deadline output untouched;
+  - finite values, including zero, return 0 with a checked absolute PIT-tick
+    deadline;
+  - null output pointers and unrepresentable finite deadlines return -1.
+- The timer self-test checks sentinel preservation, invalid pointers, zero
+  timeout, and one-millisecond conversion. Its deadline assertions bracket
+  the conversion with monotonic tick samples so a PIT IRQ between sampling and
+  assertion does not create a false failure.
+- This is conversion only. It does not register a waiter, enqueue a deadline,
+  arbitrate timeout against signal/cancellation, or wake a blocked thread.
+  `INFINITE` must be represented by no deadline-queue membership when the
+  shared registration coordinator is implemented.
+- Exact-head commit:
+  `f22872b69208b56ed67c8af76c040f0afaff2e0c`.
+- Security architecture checks run
+  [47675734439](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47675734439):
+  SUCCESS.
+- Build and boot-test run
+  [47675734451](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47675734451):
+  SUCCESS, including warnings-as-errors kernel build, ISO QEMU boot, and
+  native BIOS QEMU boot.
+- These CI results do not establish physical-hardware validation or SMP
+  correctness.
+
+The next implementation gate remains the shared wait-registration lifetime
+model. Current EVENT and IPC owner queues retain raw thread pointers; a
+registration-owned thread pin and common detach/reclaim protocol must be
+implemented and tested before timeout queue integration or multi-object wait
+sets. See the design audit's lifetime gate.
