@@ -55,3 +55,59 @@ The generic typed scheduler wait-registration API and the first production EVENT
 - The preceding exact-head build run on `df685776cb776d3e3a2d21bf0926410dda87a43d` failed because the IPC cancellation regression fixture retained stale typed wait metadata after direct queue detach. Commit `ecbaf8c9a9ea33b1877f33c234099d90ecdf456d` corrected the fixture to clear scheduler-owned metadata before generic wake; the rerun passed without weakening validation.
 
 Timeout queue, exactly-once signal/timeout/cancellation/revocation arbitration, wait-any/wait-all, guest wait syscall/usercopy, Win32 result/LastError mapping, and CPL3 end-to-end waits remain open implementation gates.
+
+
+## Shared completion-state design gate (source audit, 2026-12-06)
+
+A second source pass compared the current EVENT and IPC paths before introducing timeout or multi-object waits. The following distinction is important:
+
+- The current EVENT path records a backend-local `wake_pending` bit. On successful scheduler enqueue, `event_wake_waiters_locked()` detaches the waiter and releases its event-registration reference.
+- The current IPC path keeps a raw `struct pros_thread *` in its bounded waiter array until the wake/cancel path detaches it. IPC message availability is the retry condition.
+- The scheduler registration tuple (`wait_kind`, `wait_channel`, `wait_ops`) identifies an owner backend, but it does not contain a shared terminal outcome, a winning wait index, a deadline link, or an independently reference-counted registration record.
+- The timer currently advances monotonic ticks and requests periodic preemption. It does not scan deadlines or dispatch timeout work.
+
+Therefore, adding a timeout callback directly to either backend would create two independent completion authorities. That is rejected. The shared completion record must become the single authority before timeout is connected.
+
+### Required shared record and state machine
+
+Use one kernel-owned registration record per blocked wait, with explicit state:
+
+`IDLE -> PENDING -> SIGNALED | TIMED_OUT | CANCELLED | TERMINATED | REVOKED`
+
+The record must carry at least:
+
+- a stable registration identity/generation and owning thread;
+- an immutable terminal outcome once a contender wins;
+- the winning input index for wait-any (a sentinel for single-object waits);
+- an absolute monotonic deadline plus timeout-queue linkage when finite;
+- bounded wait-object references and owner-queue linkage metadata;
+- explicit ownership flags/counts so every retained reference is released exactly once.
+
+The thread and all referenced waitable objects must remain alive while any owner queue or timeout queue can still reach the registration. In particular, the current EVENT-held object reference is not by itself a registration-lifetime proof: the shared record must also pin its thread descriptor, and all links must be detached before either pin is dropped.
+
+### Arbitration and lock contract
+
+1. Only a `PENDING` registration may transition to a terminal state. The transition is the linearization point; later contenders observe the immutable winner and must not consume another signal or publish a second completion.
+2. Signal, timeout, explicit cancellation, process/thread termination, and object revocation must call the same claim operation. Backend-specific code may decide whether its condition is satisfied, but may not invent a separate terminal state.
+3. A successful claim is not the same as successful run-queue enqueue. If enqueue fails, preserve the already-claimed result and all lifetime pins; retry must publish that same result, not re-arbitrate or consume another auto-reset signal.
+4. Queue detach is a separate phase. A registration is reclaimable only after every object-owner link and timeout link has been removed and the scheduler no longer needs the record.
+5. The initial implementation is UP-only and must document one lock order covering registration state, object state/queues, timeout queue, and scheduler publication. IRQ exclusion alone is not an SMP proof.
+6. Timer IRQ may only mark bounded due-work state. It must not walk waiter queues, acquire object locks, allocate, usercopy, invoke finalizers, or release references. A deferred worker must perform timeout claims and detachment.
+7. Wait-all must inspect and reserve/consume all participating objects atomically or consume none. Sequentially calling the current single-event acquire function is invalid because a later failure would leave earlier auto-reset events consumed.
+
+### Safe implementation order
+
+- Introduce and unit-test the shared registration record, state transition/immutable-result helper, reference ownership accounting, and queue-link bookkeeping without changing EVENT/IPC behavior yet.
+- Migrate EVENT to claim through that record; preserve manual-reset broadcast and auto-reset handoff semantics, including enqueue-failure retry.
+- Migrate IPC to the same claim/cancel/detach protocol; remove backend-local completion state only after both migrations pass.
+- Add the deferred timeout worker and bounded deadline queue, then deterministic signal/timeout/cancel/terminate/revoke race tests.
+- Add wait-any, then transactional wait-all; only afterward expose the guest wait syscall and Win32 result/LastError mapping.
+
+No timeout queue, shared terminal-state API, deferred worker, wait-any/all, or guest wait ABI is claimed by this audit. This section records the implementation contract discovered by source inspection; it is not a code-completion claim.
+
+## Latest exact-head verification (2026-12-06)
+
+- Exact PR #767 head checked: `c3bfc0694c3bf85715b39367c865b5188ead328a`.
+- Build and boot-test run [47666423298](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47666423298): SUCCESS. Warnings-as-errors kernel build, timer IRQ assembly invariants, exFAT formatter, and ISO QEMU boot-test passed.
+- Security Architecture run [47666423189](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47666423189): SUCCESS.
+- Native BIOS QEMU step: SKIPPED by changed-path policy, not passed. SMP and physical hardware validation remain outstanding.
