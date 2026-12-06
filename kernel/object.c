@@ -516,7 +516,7 @@ int object_event_wait_block(struct pros_event_object *event) {
                                          PROS_THREAD_WAIT_EVENT, event);
     if (!event->waiters[event->waiter_count]) {
         /*
-         * thread_register_wait() publishes the primary link before queue
+         * thread_block_with_ops() publishes the primary link before queue
          * publication. A missing link indicates registration corruption;
          * do not publish an untracked waiter into the object queue.
          */
