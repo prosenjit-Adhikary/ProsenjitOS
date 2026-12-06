@@ -71,7 +71,8 @@ int timer_selftest(void) {
         return -1;
     if (timer_ticks_to_ms(0u, timer_hz) != 0u ||
         timer_ticks_to_ms(timer_hz, timer_hz) != 1000u ||
-        timer_ticks_to_ms((uint64_t)timer_hz - 1u, timer_hz) != 999u ||
+        timer_ticks_to_ms((uint64_t)timer_hz - 1u, timer_hz) !=
+            (((uint64_t)timer_hz - 1u) * 1000ULL) / timer_hz ||
         timer_ticks_to_ms(UINT64_MAX, 1u) != UINT64_MAX ||
         timer_uptime_ms() < timer_ticks_to_ms(first, timer_hz))
         return -1;
