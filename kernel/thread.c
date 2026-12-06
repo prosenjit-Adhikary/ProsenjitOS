@@ -1802,11 +1802,11 @@ int thread_kernel_selftest(void) {
     probe.state = PROS_THREAD_BLOCKED;
     probe.interrupt_frame = &wake_frame;
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
-    /* Exercise the trusted owner wake path with the synthetic test backend.
+    /* Exercise a fresh typed generation with the synthetic test backend.
      * Generic lifecycle validation deliberately rejects this foreign table. */
-    probe.wait_kind = PROS_THREAD_WAIT_EVENT;
-    probe.wait_channel = &probe;
-    probe.wait_ops = &thread_wait_selftest_ops;
+    if (thread_register_wait(&probe, PROS_THREAD_WAIT_EVENT, &probe,
+                             &thread_wait_selftest_ops) != 0)
+        return -6;
     probe.blocked_syscall = 0x55u;
     wake_frame = (struct pros_interrupt_frame){0};
     wake_frame.rip = 0x1002u;
