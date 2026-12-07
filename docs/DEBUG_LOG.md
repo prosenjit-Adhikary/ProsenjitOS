@@ -2351,3 +2351,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Exact-head Security Architecture workflow run [47895224129](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47895224129): **PASS**.
 - The fatal page-table diagnostic added in commit `3d3b104782d2448ec582dc065539371f0c118e18` remains available for future faults; it was not exercised by this passing run. These results verify the configured CI/QEMU environment only, not physical hardware.
 - PR #767 remains Draft/Open/Unmerged. The generic per-link wait owner contract still lacks a required `claim_locked` callback and production EVENT/IPC multi-owner dispatch remains disabled; Phase 2 is not complete.
+
+
+## 2026-12-08 — PR #767 exact-head ISO/BIOS boot revalidation
+
+- Diagnostic candidate exact head `e7829ee03e50e1cde608906cba46901075806c20` was validated after the required five-minute wait.
+- Security Architecture run `47895224129`: SUCCESS. Build/Boot run `47895224145`: SUCCESS on this exact head. Runner selection, warnings-as-errors kernel build, architecture/script checks, ProsenjitFS diagnostic, exFAT formatter, ISO QEMU boot, and native BIOS QEMU boot all completed successfully.
+- Both QEMU paths emitted the ProsenjitFS format/mount/allocation/journal/recovery milestone. The ISO log also reached the retained Windows process/thread HANDLE lifecycle, native CPL3 syscall, VFS path-spawn, CPL3 timer-preemption fairness, and Phase 1 exit/wait/reap milestones.
+- The prior exact-head failure on `86ec02c4664b7136e632528986a3446f64a3660a` (write-protection fault in `pfs_read_inode_cached`) was not reproduced. The new page-table diagnostic did not emit a page-fault snapshot because no fatal page fault occurred. This is a verified pass on the new exact head, **not** a proven root-cause fix for the earlier intermittent fault; retain the historical failure and monitor repeat runs.
+- Phase 2 is still incomplete. PRs #759, #760, #761, #763, #764, #766 and #767 remain Open/Draft. PR #767 still lacks production multi-owner EVENT/IPC registration, coordinator-driven completion/drain, deadline queue/worker, atomic WaitAny/WaitAll acquisition, guest wait syscall/usercopy, Win32 result mapping, and the corresponding integration/liveness tests. No merge or completion claim is made.
