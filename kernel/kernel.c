@@ -1978,9 +1978,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
     }
     serial_write("ProsenjitOS: FAT32/exFAT provider mount/I/O/remount self-test passed\n");
-    if (object_selftest() != 0) {
-        serial_write("ProsenjitOS: ERROR native object/handle lifecycle self-test failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
+    {
+        int object_test_rc = object_selftest();
+        if (object_test_rc != 0) {
+            serial_write("ProsenjitOS: ERROR native object/handle lifecycle self-test failed rc=");
+            serial_hex64((uint64_t)(int64_t)object_test_rc);
+            serial_write("\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
     }
     serial_write("ProsenjitOS: native object/handle lifecycle self-test passed\n");
     serial_write("ProsenjitOS: object-wide capability revocation self-test passed\n");
