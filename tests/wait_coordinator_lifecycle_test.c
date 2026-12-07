@@ -382,6 +382,58 @@ static int lifecycle_test(void)
     return 0;
 }
 
+static int coordinator_read_corruption_test(void)
+{
+    const uint64_t generation = 0xD00Du;
+    uint32_t state, outcome, winner;
+
+    if (pros_wait_coordinator_init(&coordinator, generation, 2u) != 0 ||
+        pros_wait_coordinator_publish_link(&coordinator, generation) != 0 ||
+        pros_wait_coordinator_read(&coordinator, generation, &state,
+                                   &outcome, &winner) != 0)
+        return -1;
+
+    coordinator.state = UINT32_MAX;
+    if (pros_wait_coordinator_read(&coordinator, generation, 0, 0, 0) == 0)
+        return -1;
+    coordinator.state = PROS_WAIT_COORDINATOR_ARMING;
+
+    coordinator.published_links = coordinator.expected_links + 1u;
+    if (pros_wait_coordinator_read(&coordinator, generation, 0, 0, 0) == 0)
+        return -1;
+    coordinator.published_links = 1u;
+
+    coordinator.outcome = PROS_WAIT_OUTCOME_TIMED_OUT;
+    if (pros_wait_coordinator_read(&coordinator, generation, 0, 0, 0) == 0)
+        return -1;
+    coordinator.outcome = PROS_WAIT_OUTCOME_NONE;
+
+    if (pros_wait_coordinator_publish_link(&coordinator, generation) != 0 ||
+        pros_wait_coordinator_arm(&coordinator, generation) != 0 ||
+        pros_wait_coordinator_claim(&coordinator, generation,
+            PROS_WAIT_OUTCOME_SIGNALED, 1u) != 1 ||
+        pros_wait_coordinator_read(&coordinator, generation, &state,
+                                   &outcome, &winner) != 0)
+        return -1;
+
+    coordinator.winner_index = PROS_WAIT_SET_MAX_OBJECTS;
+    if (pros_wait_coordinator_read(&coordinator, generation, 0, 0, 0) == 0)
+        return -1;
+    coordinator.winner_index = 1u;
+
+    coordinator.outcome = PROS_WAIT_OUTCOME_TIMED_OUT;
+    if (pros_wait_coordinator_read(&coordinator, generation, 0, 0, 0) == 0)
+        return -1;
+    coordinator.outcome = PROS_WAIT_OUTCOME_SIGNALED;
+
+    if (pros_wait_coordinator_read(&coordinator, generation, &state,
+                                   &outcome, &winner) != 0 ||
+        state != PROS_WAIT_COORDINATOR_COMPLETED ||
+        outcome != PROS_WAIT_OUTCOME_SIGNALED || winner != 1u)
+        return -1;
+    return 0;
+}
+
 static int partial_arming_abort_test(void)
 {
     uint32_t state, outcome, winner;
@@ -495,7 +547,8 @@ int main(void)
         registration_capacity_test() != 0 ||
         registration_terminal_guard_test() != 0 || lifecycle_test() != 0 ||
         partial_arming_abort_test() != 0 ||
-        empty_arming_abort_test() != 0 || claim_race_test() != 0) {
+        empty_arming_abort_test() != 0 ||
+        coordinator_read_corruption_test() != 0 || claim_race_test() != 0) {
         fputs("wait coordinator lifecycle: FAIL\n", stderr);
         return 1;
     }

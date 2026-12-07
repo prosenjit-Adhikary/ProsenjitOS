@@ -435,20 +435,70 @@ static inline int pros_wait_coordinator_read(
 {
     struct pros_wait_coordinator *mutable_coordinator =
         (struct pros_wait_coordinator *)coordinator;
+    uint32_t state, outcome, winner;
+    int valid = 1;
     if (!coordinator || generation == 0u)
         return -1;
     pros_wait_coordinator_lock(mutable_coordinator);
+    state = coordinator->state;
+    outcome = coordinator->outcome;
+    winner = coordinator->winner_index;
+
     if (coordinator->generation != generation ||
-        coordinator->state == PROS_WAIT_COORDINATOR_EMPTY) {
+        state < PROS_WAIT_COORDINATOR_ARMING ||
+        state > PROS_WAIT_COORDINATOR_RETIRED ||
+        coordinator->expected_links == 0u ||
+        coordinator->expected_links > PROS_WAIT_REGISTRATION_MAX_LINKS ||
+        coordinator->published_links > coordinator->expected_links ||
+        coordinator->drained_links > coordinator->published_links ||
+        state == PROS_WAIT_COORDINATOR_COMPLETING)
+        valid = 0;
+
+    if (valid && (state == PROS_WAIT_COORDINATOR_ARMING ||
+                  state == PROS_WAIT_COORDINATOR_PENDING)) {
+        if (outcome != PROS_WAIT_OUTCOME_NONE ||
+            winner != PROS_WAIT_WINNER_NONE ||
+            coordinator->drained_links != 0u ||
+            (state == PROS_WAIT_COORDINATOR_PENDING &&
+             coordinator->published_links != coordinator->expected_links))
+            valid = 0;
+    } else if (valid && (state == PROS_WAIT_COORDINATOR_COMPLETED ||
+                         state == PROS_WAIT_COORDINATOR_DRAINING ||
+                         state == PROS_WAIT_COORDINATOR_RETIRED)) {
+        if (outcome == PROS_WAIT_OUTCOME_NONE) {
+            if (winner != PROS_WAIT_WINNER_NONE ||
+                state == PROS_WAIT_COORDINATOR_COMPLETED)
+                valid = 0;
+        } else if (outcome < PROS_WAIT_OUTCOME_SIGNALED ||
+                   outcome > PROS_WAIT_OUTCOME_REVOKED ||
+                   (winner != PROS_WAIT_WINNER_NONE &&
+                    (winner >= PROS_WAIT_SET_MAX_OBJECTS ||
+                     outcome != PROS_WAIT_OUTCOME_SIGNALED))) {
+            valid = 0;
+        }
+        if (valid && outcome != PROS_WAIT_OUTCOME_NONE &&
+            coordinator->published_links != coordinator->expected_links)
+            valid = 0;
+        if (valid && state == PROS_WAIT_COORDINATOR_COMPLETED &&
+            coordinator->drained_links != 0u)
+            valid = 0;
+        if (valid && state == PROS_WAIT_COORDINATOR_RETIRED &&
+            coordinator->drained_links != coordinator->published_links)
+            valid = 0;
+    } else if (valid) {
+        valid = 0;
+    }
+
+    if (!valid) {
         pros_wait_coordinator_unlock(mutable_coordinator);
         return -1;
     }
     if (state_out)
-        *state_out = coordinator->state;
+        *state_out = state;
     if (outcome_out)
-        *outcome_out = coordinator->outcome;
+        *outcome_out = outcome;
     if (winner_index_out)
-        *winner_index_out = coordinator->winner_index;
+        *winner_index_out = winner;
     pros_wait_coordinator_unlock(mutable_coordinator);
     return 0;
 }
