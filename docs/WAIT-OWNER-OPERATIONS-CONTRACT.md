@@ -18,8 +18,10 @@ The current callback tuple is still thread-wide:
   `thread->wait_channel == event`.
 - IPC validation requires `thread->wait_kind == IPC` and
   `thread->wait_channel == channel`.
-- The additional registration-link attach/detach helpers do not bind an
-  owner-specific callback table to each link.
+- The legacy registration-link attach helper leaves `ops == NULL`; the new
+  trusted `attach_link_with_ops()` API can bind a table to an additional link,
+  but does not publish that link into an owner queue or change the thread-wide
+  primary callback tuple.
 - Existing EVENT/IPC retry and cancellation callbacks acquire their own owner
   locks. They cannot be called from a path that already holds that same lock.
 
@@ -44,13 +46,16 @@ A stale generation, unknown kind, NULL operation, or mismatched owner must
 fail closed without changing queue membership or reference counts.
 
 The current registration link now has an optional `ops` pointer and the
-kernel header exposes `pros_wait_registration_attach_with_ops()`. This binds
-a complete kind-matched trusted table to a registration slot and structural
+kernel header exposes `pros_wait_registration_attach_with_ops()` and the
+thread API exposes `thread_wait_registration_attach_link_with_ops()`. The latter
+performs the existing blocked-registration/pin-count checks before binding a
+complete kind-matched table to an additional registration slot. Structural
 consistency checks reject a table whose declared kind does not match the link.
 The legacy attach path leaves `ops == NULL` for existing single-owner users.
 
-This is deliberately only the first binding layer: attach_with_ops() does not
-retain the owner object and does not publish the link into an EVENT/IPC queue.
+This is deliberately only the first binding layer: either attach_with_ops()
+API does not retain the owner object and does not publish the link into an
+EVENT/IPC queue.
 The backend must acquire the strong owner reference before attaching, publish
 the exact returned link under its owner lock, and unwind both operations on
 failure. Queue detach must complete before registration_detach() and owner
