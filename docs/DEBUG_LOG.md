@@ -2369,3 +2369,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - This is a preparatory lock-boundary refactor only. The new `pros_wait_owner_ops` table is not yet installed in production, and no multi-owner coordinator or wait-set behavior is claimed.
 - Exact-head tests have not yet run for this commit. The immediately preceding tested code head `e7829ee03e50e1cde608906cba46901075806c20` passed Security Architecture run `47895224129` and Build/Boot run `47895224145`; those results do not validate this new source commit.
 - Next: validate this refactor on its exact head, then use the lock-held helpers as the EVENT backend boundary for per-link owner operations. IPC must be refactored separately with its own channel-lock contract.
+
+### Exact-head validation update — EVENT lock-boundary refactor
+
+- Tested source head: `c3056289bf25f64cc4d7c732d9c55eca0197be23` (includes code commit `30721826abf24ee830cce4f3cc7b2a03deb06bf9`).
+- Security Architecture run `47896659957`: PASS.
+- Build/Boot run `47896659945`, attempt 1: kernel build and static checks passed, but ISO QEMU failed the USB FAT32 persistence `create/open` stage with `rc = -5`; native BIOS was skipped.
+- The failed Build/Boot job was rerun without changing source (attempt 2). The same exact HEAD passed kernel build, ISO QEMU, native BIOS QEMU and all required milestones.
+- The USB persistence failure is therefore intermittent in this test environment, not a reproducible regression from the EVENT lock-boundary refactor. It remains a flakiness item: repeat runs and storage-path diagnostics are still warranted; do not erase the failed attempt from the evidence.
+- The EVENT validate/retry/preflight/cancel wrappers preserve one lock acquisition and dispatch finalizers only after releasing `object_handle_lock`. This is a preparatory refactor; the per-link `claim_locked` operation and production EVENT/IPC owner-ops adapters remain outstanding.
