@@ -43,9 +43,19 @@ After publication, the binding is immutable until the owner confirms detach.
 A stale generation, unknown kind, NULL operation, or mismatched owner must
 fail closed without changing queue membership or reference counts.
 
-A future representation may embed the operations pointer and lifecycle state
-in `pros_wait_registration_link`; this document does not silently change the
-existing structure or ABI.
+The current registration link now has an optional `ops` pointer and the
+kernel header exposes `pros_wait_registration_attach_with_ops()`. This binds
+a complete kind-matched trusted table to a registration slot and structural
+consistency checks reject a table whose declared kind does not match the link.
+The legacy attach path leaves `ops == NULL` for existing single-owner users.
+
+This is deliberately only the first binding layer: attach_with_ops() does not
+retain the owner object and does not publish the link into an EVENT/IPC queue.
+The backend must acquire the strong owner reference before attaching, publish
+the exact returned link under its owner lock, and unwind both operations on
+failure. Queue detach must complete before registration_detach() and owner
+reference release. Production EVENT/IPC paths still use their legacy
+thread-wide callbacks; they have not been switched to per-link dispatch.
 
 ## 3. Operations and lock-context contract
 
