@@ -2248,7 +2248,9 @@ int thread_kernel_selftest(void) {
         pros_wait_coordinator_publish_link(bound_coordinator, 301u) != 0 ||
         pros_wait_coordinator_publish_link(bound_coordinator, 301u) != 0 ||
         pros_wait_coordinator_arm(bound_coordinator, 301u) != 0 ||
+        pros_wait_registration_abort(&registration_probe) == 0 ||
         pros_wait_registration_retire(&registration_probe) == 0 ||
+        pros_wait_registration_idle(&registration_probe) ||
         pros_wait_coordinator_claim(bound_coordinator, 301u,
             PROS_WAIT_OUTCOME_SIGNALED, 1u) != 1 ||
         pros_wait_coordinator_claim(bound_coordinator, 301u,
