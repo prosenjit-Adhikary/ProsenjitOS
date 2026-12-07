@@ -2089,17 +2089,17 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             bootstrap_rsp < bootstrap_bottom ||
             bootstrap_rsp >= bootstrap_top ||
             bootstrap_rsp - bootstrap_bottom < 32768u) {
-            serial_write("ProsenjitOS: ERROR bootstrap stack headroom below 32 KiB before ProsenjitFS self-test\\n");
+            serial_write("ProsenjitOS: ERROR bootstrap stack headroom below 32 KiB before ProsenjitFS self-test\n");
             serial_write("ProsenjitOS: bootstrap rsp=");
             serial_hex64((uint64_t)bootstrap_rsp);
             serial_write(" bottom=");
             serial_hex64((uint64_t)bootstrap_bottom);
             serial_write(" top=");
             serial_hex64((uint64_t)bootstrap_top);
-            serial_write("\\n");
+            serial_write("\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
-        serial_write("ProsenjitOS: bootstrap stack headroom verified before ProsenjitFS self-test\\n");
+        serial_write("ProsenjitOS: bootstrap stack headroom verified before ProsenjitFS self-test\n");
         int prosenjitfs_rc = prosenjitfs_selftest();
         if (prosenjitfs_rc != PROSENJITFS_OK) {
             uint32_t mkdir_stage = 0u, tx_stage = 0u, tx_count = 0u;
