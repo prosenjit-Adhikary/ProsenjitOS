@@ -2360,3 +2360,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Both QEMU paths emitted the ProsenjitFS format/mount/allocation/journal/recovery milestone. The ISO log also reached the retained Windows process/thread HANDLE lifecycle, native CPL3 syscall, VFS path-spawn, CPL3 timer-preemption fairness, and Phase 1 exit/wait/reap milestones.
 - The prior exact-head failure on `86ec02c4664b7136e632528986a3446f64a3660a` (write-protection fault in `pfs_read_inode_cached`) was not reproduced. The new page-table diagnostic did not emit a page-fault snapshot because no fatal page fault occurred. This is a verified pass on the new exact head, **not** a proven root-cause fix for the earlier intermittent fault; retain the historical failure and monitor repeat runs.
 - Phase 2 is still incomplete. PRs #759, #760, #761, #763, #764, #766 and #767 remain Open/Draft. PR #767 still lacks production multi-owner EVENT/IPC registration, coordinator-driven completion/drain, deadline queue/worker, atomic WaitAny/WaitAll acquisition, guest wait syscall/usercopy, Win32 result mapping, and the corresponding integration/liveness tests. No merge or completion claim is made.
+
+
+## 2026-12-08 — EVENT waiter owner-lock boundary refactor
+
+- Code commit: `30721826abf24ee830cce4f3cc7b2a03deb06bf9` (`kernel/object.c` only).
+- Split the existing EVENT waiter validate, retry, process-teardown preflight, and cancel callbacks into explicit `*_locked()` helpers plus compatibility wrappers that acquire/release `object_handle_lock` exactly once. Finalizer dispatch remains after lock release; auto-reset assigned-signal preservation and existing thread completion semantics are unchanged.
+- This is a preparatory lock-boundary refactor only. The new `pros_wait_owner_ops` table is not yet installed in production, and no multi-owner coordinator or wait-set behavior is claimed.
+- Exact-head tests have not yet run for this commit. The immediately preceding tested code head `e7829ee03e50e1cde608906cba46901075806c20` passed Security Architecture run `47895224129` and Build/Boot run `47895224145`; those results do not validate this new source commit.
+- Next: validate this refactor on its exact head, then use the lock-held helpers as the EVENT backend boundary for per-link owner operations. IPC must be refactored separately with its own channel-lock contract.
