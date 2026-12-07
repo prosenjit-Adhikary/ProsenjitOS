@@ -2339,3 +2339,15 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Source inspection confirms the bootstrap stack is in the linker BSS and is explicitly mapped RW+NX in `paging_init()`. The current `paging_query_page_unlocked()` reports leaf-entry flags only; it does not expose the raw permission bits at every page-table level. This is a diagnostic gap, not proof of the fault's root cause.
 - Added a read-only page-table walk to the fatal page-fault diagnostic path so the next QEMU log can show the actual CR3/PML4E/PDPTE/PDE/PTE values for CR2 without acquiring `paging_lock`. Diagnostic commit: `3d3b104782d2448ec582dc065539371f0c118e18`.
 - No workflow run is currently associated with the diagnostic commit through the available GitHub Actions query. The diagnostic change is therefore **not tested on its exact head**. No fix or Phase 2 completion is claimed. Next action: obtain exact-head QEMU page-table entries, identify which level lacks WRITE or whether the mapping is corrupted, then make a narrowly scoped fix and run exact-head CI.
+
+
+## 2026-12-08 — PR #767 bootstrap-stack exhaustion fix and exact-head verification
+
+- Exact candidate source head: `e7829ee03e50e1cde608906cba46901075806c20`.
+- The earlier ISO QEMU page fault occurred in `pfs_read_inode_cached` while the bootstrap execution stack had underflowed below its original 128-KiB allocation. The faulting stack write was at CR2 `0x1c5ff8` with RSP `0x1c5fd0`; the active bootstrap stack top reported by the boot diagnostics was `0x1ec000`. This is consistent with stack exhaustion, not evidence of a ProsenjitFS data-structure defect.
+- Increased the bootstrap stack allocation to 256 KiB in `boot/entry.asm`. Added a runtime check requiring at least 32 KiB of bootstrap-stack headroom before the ProsenjitFS self-test, with ISO and native-BIOS QEMU markers and a source regression assertion.
+- Refactored the synthetic scheduler tests so they exercise owned-frame capture and early-wakeup retry without bypassing the production CPL3 preemption gate or dispatching/switching address spaces from the bootstrap execution context. The production interrupt scheduler still requires its preemption and thread-owned-stack checks.
+- Exact-head Build/Boot workflow run [47895224145](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47895224145): **PASS**. Kernel build, timer IRQ checks, ProsenjitFS block-init diagnostics, exFAT formatter, ISO QEMU and native BIOS QEMU steps all completed successfully.
+- Exact-head Security Architecture workflow run [47895224129](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47895224129): **PASS**.
+- The fatal page-table diagnostic added in commit `3d3b104782d2448ec582dc065539371f0c118e18` remains available for future faults; it was not exercised by this passing run. These results verify the configured CI/QEMU environment only, not physical hardware.
+- PR #767 remains Draft/Open/Unmerged. The generic per-link wait owner contract still lacks a required `claim_locked` callback and production EVENT/IPC multi-owner dispatch remains disabled; Phase 2 is not complete.
