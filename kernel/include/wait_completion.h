@@ -68,7 +68,10 @@ static inline int pros_wait_completion_claim(
     uint32_t expected = PROS_WAIT_COMPLETION_PENDING;
     if (!completion || completion->generation == 0u ||
         outcome < PROS_WAIT_OUTCOME_SIGNALED ||
-        outcome > PROS_WAIT_OUTCOME_REVOKED)
+        outcome > PROS_WAIT_OUTCOME_REVOKED ||
+        (winner_index != PROS_WAIT_WINNER_NONE &&
+         (winner_index >= PROS_WAIT_SET_MAX_OBJECTS ||
+          outcome != PROS_WAIT_OUTCOME_SIGNALED)))
         return -1;
 
     if (!__atomic_compare_exchange_n(&completion->state, &expected,
@@ -101,8 +104,12 @@ static inline int pros_wait_completion_read(
         state == PROS_WAIT_COMPLETION_CLAIMING)
         return 0;
     if (state != PROS_WAIT_COMPLETION_DONE ||
+        completion->reserved != 0u ||
         completion->outcome < PROS_WAIT_OUTCOME_SIGNALED ||
-        completion->outcome > PROS_WAIT_OUTCOME_REVOKED)
+        completion->outcome > PROS_WAIT_OUTCOME_REVOKED ||
+        (completion->winner_index != PROS_WAIT_WINNER_NONE &&
+         (completion->winner_index >= PROS_WAIT_SET_MAX_OBJECTS ||
+          completion->outcome != PROS_WAIT_OUTCOME_SIGNALED)))
         return -1;
     if (outcome_out)
         *outcome_out = completion->outcome;

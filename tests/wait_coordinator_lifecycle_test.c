@@ -39,6 +39,45 @@ static void *claim_worker(void *opaque)
     return 0;
 }
 
+static int completion_winner_contract_test(void)
+{
+    struct pros_wait_completion completion;
+    uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+    uint32_t winner = 0u;
+
+    if (pros_wait_completion_init(&completion, 0xCC01u) != 0 ||
+        pros_wait_completion_claim(&completion, PROS_WAIT_OUTCOME_SIGNALED,
+                                   PROS_WAIT_SET_MAX_OBJECTS) != -1 ||
+        pros_wait_completion_claim(&completion, PROS_WAIT_OUTCOME_TIMED_OUT,
+                                   0u) != -1 ||
+        pros_wait_completion_claim(&completion, PROS_WAIT_OUTCOME_CANCELLED,
+                                   1u) != -1 ||
+        pros_wait_completion_read(&completion, 0, 0) != 0 ||
+        pros_wait_completion_claim(&completion, PROS_WAIT_OUTCOME_SIGNALED,
+                                   PROS_WAIT_SET_MAX_OBJECTS - 1u) != 1 ||
+        pros_wait_completion_read(&completion, &outcome, &winner) != 1 ||
+        outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+        winner != PROS_WAIT_SET_MAX_OBJECTS - 1u)
+        return -1;
+
+    if (pros_wait_completion_init(&completion, 0xCC02u) != 0 ||
+        pros_wait_completion_claim(&completion, PROS_WAIT_OUTCOME_SIGNALED,
+                                   PROS_WAIT_WINNER_NONE) != 1 ||
+        pros_wait_completion_read(&completion, &outcome, &winner) != 1 ||
+        outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+        winner != PROS_WAIT_WINNER_NONE)
+        return -1;
+
+    if (pros_wait_completion_init(&completion, 0xCC03u) != 0 ||
+        pros_wait_completion_claim(&completion, PROS_WAIT_OUTCOME_TIMED_OUT,
+                                   PROS_WAIT_WINNER_NONE) != 1)
+        return -1;
+    completion.winner_index = 0u;
+    if (pros_wait_completion_read(&completion, 0, 0) != -1)
+        return -1;
+    return 0;
+}
+
 static int registration_consistency_test(void)
 {
     struct pros_wait_registration registration;
@@ -450,7 +489,8 @@ static int claim_race_test(void)
 
 int main(void)
 {
-    if (registration_consistency_test() != 0 ||
+    if (completion_winner_contract_test() != 0 ||
+        registration_consistency_test() != 0 ||
         registration_owner_ops_test() != 0 ||
         registration_capacity_test() != 0 ||
         registration_terminal_guard_test() != 0 || lifecycle_test() != 0 ||
