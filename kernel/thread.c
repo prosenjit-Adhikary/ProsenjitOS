@@ -1646,6 +1646,9 @@ int thread_wait_registration_detach_link(struct pros_thread *thread,
     struct pros_wait_registration *registration = &thread->wait_registration;
     int primary = thread->wait_pin_kind == wait_kind &&
                   thread->wait_pin_owner == wait_owner;
+    struct pros_wait_registration_link *link =
+        pros_wait_registration_find_link(registration, wait_kind, wait_owner);
+    const struct pros_wait_owner_ops *owner_ops = link ? link->ops : 0;
     if (thread->wait_generation == 0u ||
         registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
         registration->thread != thread ||
@@ -1653,8 +1656,9 @@ int thread_wait_registration_detach_link(struct pros_thread *thread,
         registration->link_count == 0u ||
         thread->wait_registration_pins != registration->link_count ||
         registration->references != registration->link_count + 1u ||
-        !pros_wait_registration_has_link(registration, thread,
+        !link || !pros_wait_registration_has_link(registration, thread,
             thread->wait_generation, wait_kind, wait_owner) ||
+        (owner_ops && !pros_wait_owner_ops_valid(owner_ops, wait_kind)) ||
         (primary && (thread->wait_kind != PROS_THREAD_WAIT_NONE ||
                      thread->wait_channel || thread->wait_ops)) ||
         (!primary && registration->link_count == 1u &&
@@ -1685,6 +1689,16 @@ int thread_wait_registration_detach_link(struct pros_thread *thread,
         }
     }
     thread_irq_restore(flags);
+
+    /*
+     * The owner queue must already be detached by its backend while holding
+     * the owner lock. Drop the strong owner reference only after registration
+     * metadata no longer exposes the link and IRQ exclusion has ended.
+     * A failed release is fail-closed: the detached reference may leak, but
+     * the owner cannot be reclaimed prematurely.
+     */
+    if (owner_ops && owner_ops->release_owner(wait_owner) != 0)
+        return -1;
     return 0;
 }
 
