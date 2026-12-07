@@ -13,6 +13,7 @@
  * winner if independent completion sources race in a later SMP design.
  */
 #define PROS_WAIT_WINNER_NONE UINT32_MAX
+#define PROS_WAIT_SET_MAX_OBJECTS 64u
 
 enum pros_wait_completion_state {
     PROS_WAIT_COMPLETION_INVALID = 0u,
@@ -118,8 +119,6 @@ static inline int pros_wait_completion_read(
     return 1;
 }
 
-
-#define PROS_WAIT_SET_MAX_OBJECTS 64u
 
 enum pros_wait_set_mode {
     PROS_WAIT_SET_ANY = 1u,
