@@ -516,13 +516,29 @@ struct pros_wait_registration_link;
 
 /*
  * Optional per-link owner dispatch table. A table is trusted kernel-static
- * data; it is never accepted from a user pointer. Locked callbacks require
- * the named owner's lock to be held by the caller. Self-locking callbacks
- * must acquire only this link's owner lock.
+ * data; it is never accepted from a user pointer.
+ *
+ * Lock/lifetime contract:
+ * - retain_owner and release_owner are called with this link's owner lock
+ *   already held by the backend. They MUST NOT acquire or re-enter that lock.
+ * - retain_owner must only take a non-finalizing strong reference; it must not
+ *   publish a queue link or invoke callbacks into the owner.
+ * - release_owner drops only this registration's strong reference. It MUST
+ *   NOT synchronously destroy/finalize the owner, block, or re-enter the owner
+ *   subsystem. If dropping the reference makes finalization necessary, the
+ *   backend must defer it until after releasing the owner lock.
+ * - publish_locked, validate_locked, detach_locked and cancel_locked run with
+ *   the named owner's lock held. retry and preflight_cancel must follow their
+ *   backend's documented lock convention and must never nest another owner's
+ *   lock while one is held.
+ * - The backend detaches its queue entry before calling registration detach;
+ *   the registration helper clears metadata before release_owner is called.
  *
  * Existing single-owner registrations may continue using the legacy
  * thread-wide wait_ops tuple (ops == NULL). Multi-owner dispatch must use a
- * complete, kind-matched table on every published link.
+ * complete, kind-matched table on every published link. These callbacks are
+ * not yet a license to dispatch multiple owners without a coordinator that
+ * enforces the lock-order and lifetime rules above.
  */
 struct pros_wait_owner_ops {
     uint32_t kind;
