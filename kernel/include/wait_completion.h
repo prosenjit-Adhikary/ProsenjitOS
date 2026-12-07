@@ -263,6 +263,69 @@ static inline void pros_wait_coordinator_unlock(
     __atomic_store_n(&coordinator->lock, 0u, __ATOMIC_RELEASE);
 }
 
+/*
+ * Validate coordinator state while its lock is held. Mutators must reject
+ * corrupt counters/results before advancing the lifecycle.
+ */
+static inline int pros_wait_coordinator_consistent_locked(
+    const struct pros_wait_coordinator *coordinator)
+{
+    uint32_t state, outcome, winner;
+    if (!coordinator || coordinator->generation == 0u ||
+        coordinator->expected_links == 0u ||
+        coordinator->expected_links > PROS_WAIT_REGISTRATION_MAX_LINKS ||
+        coordinator->published_links > coordinator->expected_links ||
+        coordinator->drained_links > coordinator->published_links)
+        return 0;
+    if (!pros_wait_coordinator_consistent_locked(coordinator)) {
+        pros_wait_coordinator_unlock(mutable_coordinator);
+        return -1;
+    }
+    state = coordinator->state;
+    outcome = coordinator->outcome;
+    winner = coordinator->winner_index;
+    if (state < PROS_WAIT_COORDINATOR_ARMING ||
+        state > PROS_WAIT_COORDINATOR_RETIRED ||
+        state == PROS_WAIT_COORDINATOR_COMPLETING)
+        return 0;
+    if (winner != PROS_WAIT_WINNER_NONE &&
+        (winner >= PROS_WAIT_SET_MAX_OBJECTS ||
+         outcome != PROS_WAIT_OUTCOME_SIGNALED))
+        return 0;
+    switch (state) {
+    case PROS_WAIT_COORDINATOR_ARMING:
+        return outcome == PROS_WAIT_OUTCOME_NONE &&
+               winner == PROS_WAIT_WINNER_NONE &&
+               coordinator->drained_links == 0u;
+    case PROS_WAIT_COORDINATOR_PENDING:
+        return coordinator->published_links == coordinator->expected_links &&
+               coordinator->drained_links == 0u &&
+               outcome == PROS_WAIT_OUTCOME_NONE &&
+               winner == PROS_WAIT_WINNER_NONE;
+    case PROS_WAIT_COORDINATOR_COMPLETED:
+        return coordinator->published_links == coordinator->expected_links &&
+               coordinator->drained_links == 0u &&
+               outcome >= PROS_WAIT_OUTCOME_SIGNALED &&
+               outcome <= PROS_WAIT_OUTCOME_REVOKED;
+    case PROS_WAIT_COORDINATOR_DRAINING:
+        if (outcome == PROS_WAIT_OUTCOME_NONE)
+            return winner == PROS_WAIT_WINNER_NONE;
+        return coordinator->published_links == coordinator->expected_links &&
+               outcome >= PROS_WAIT_OUTCOME_SIGNALED &&
+               outcome <= PROS_WAIT_OUTCOME_REVOKED;
+    case PROS_WAIT_COORDINATOR_RETIRED:
+        if (coordinator->drained_links != coordinator->published_links)
+            return 0;
+        if (outcome == PROS_WAIT_OUTCOME_NONE)
+            return winner == PROS_WAIT_WINNER_NONE;
+        return coordinator->published_links == coordinator->expected_links &&
+               outcome >= PROS_WAIT_OUTCOME_SIGNALED &&
+               outcome <= PROS_WAIT_OUTCOME_REVOKED;
+    default:
+        return 0;
+    }
+}
+
 /* Initialize before the record is published to any owner. */
 static inline int pros_wait_coordinator_init(
     struct pros_wait_coordinator *coordinator, uint64_t generation,
@@ -290,7 +353,8 @@ static inline int pros_wait_coordinator_publish_link(
     if (!coordinator || generation == 0u)
         return -1;
     pros_wait_coordinator_lock(coordinator);
-    if (coordinator->generation == generation &&
+    if (pros_wait_coordinator_consistent_locked(coordinator) &&
+        coordinator->generation == generation &&
         coordinator->state == PROS_WAIT_COORDINATOR_ARMING &&
         coordinator->published_links < coordinator->expected_links) {
         ++coordinator->published_links;
@@ -308,7 +372,8 @@ static inline int pros_wait_coordinator_arm(
     if (!coordinator || generation == 0u)
         return -1;
     pros_wait_coordinator_lock(coordinator);
-    if (coordinator->generation == generation &&
+    if (pros_wait_coordinator_consistent_locked(coordinator) &&
+        coordinator->generation == generation &&
         coordinator->state == PROS_WAIT_COORDINATOR_ARMING &&
         coordinator->published_links == coordinator->expected_links) {
         coordinator->state = PROS_WAIT_COORDINATOR_PENDING;
@@ -332,7 +397,8 @@ static inline int pros_wait_coordinator_claim(
           outcome != PROS_WAIT_OUTCOME_SIGNALED)))
         return -1;
     pros_wait_coordinator_lock(coordinator);
-    if (coordinator->generation != generation) {
+    if (!pros_wait_coordinator_consistent_locked(coordinator) ||
+        coordinator->generation != generation) {
         rc = -1;
     } else if (coordinator->state == PROS_WAIT_COORDINATOR_PENDING) {
         coordinator->state = PROS_WAIT_COORDINATOR_COMPLETING;
@@ -364,7 +430,8 @@ static inline int pros_wait_coordinator_abort_arming(
     if (!coordinator || generation == 0u)
         return -1;
     pros_wait_coordinator_lock(coordinator);
-    if (coordinator->generation == generation &&
+    if (pros_wait_coordinator_consistent_locked(coordinator) &&
+        coordinator->generation == generation &&
         coordinator->state == PROS_WAIT_COORDINATOR_ARMING &&
         coordinator->published_links <= coordinator->expected_links) {
         coordinator->state = PROS_WAIT_COORDINATOR_DRAINING;
@@ -384,7 +451,8 @@ static inline int pros_wait_coordinator_begin_drain(
     if (!coordinator || generation == 0u)
         return -1;
     pros_wait_coordinator_lock(coordinator);
-    if (coordinator->generation == generation &&
+    if (pros_wait_coordinator_consistent_locked(coordinator) &&
+        coordinator->generation == generation &&
         coordinator->state == PROS_WAIT_COORDINATOR_COMPLETED) {
         coordinator->state = PROS_WAIT_COORDINATOR_DRAINING;
         rc = 0;
@@ -401,7 +469,8 @@ static inline int pros_wait_coordinator_detach_link(
     if (!coordinator || generation == 0u)
         return -1;
     pros_wait_coordinator_lock(coordinator);
-    if (coordinator->generation == generation &&
+    if (pros_wait_coordinator_consistent_locked(coordinator) &&
+        coordinator->generation == generation &&
         coordinator->state == PROS_WAIT_COORDINATOR_DRAINING &&
         coordinator->drained_links < coordinator->published_links) {
         ++coordinator->drained_links;
@@ -419,7 +488,8 @@ static inline int pros_wait_coordinator_retire(
     if (!coordinator || generation == 0u)
         return -1;
     pros_wait_coordinator_lock(coordinator);
-    if (coordinator->generation == generation &&
+    if (pros_wait_coordinator_consistent_locked(coordinator) &&
+        coordinator->generation == generation &&
         coordinator->state == PROS_WAIT_COORDINATOR_DRAINING &&
         coordinator->drained_links == coordinator->published_links) {
         coordinator->state = PROS_WAIT_COORDINATOR_RETIRED;
