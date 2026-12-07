@@ -1476,9 +1476,12 @@ static int thread_wait_completion_begin(struct pros_thread *thread)
 }
 
 /*
- * A queue link stores a raw thread pointer. Pin its descriptor until the
- * owner backend has removed that link. The UP IRQ-exclusion contract keeps
- * this small ownership tuple stable; it is not an SMP locking primitive.
+ * Owner queues store pointers to generation-tagged registration-link nodes;
+ * each node refers back to the pinned thread descriptor through its owning
+ * registration. The registration's base reference protects the blocked wait,
+ * and each published owner link carries an additional reference until detach.
+ * IRQ exclusion serializes these mutations on the current UP kernel only; it
+ * is not an SMP locking primitive.
  */
 static int thread_wait_registration_pin(struct pros_thread *thread,
                                          uint32_t wait_kind, void *owner)
