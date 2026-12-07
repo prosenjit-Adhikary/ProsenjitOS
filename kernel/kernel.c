@@ -1067,6 +1067,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     serial_write("ProsenjitOS: process-exit IPC waiter cleanup regression passed\n");
 
+    if (ipc_waiter_selection_selftest() != PROSENJIT_IPC_OK) {
+        serial_write("ProsenjitOS: ERROR IPC ineligible-waiter selection regression failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: IPC ineligible-waiter skip regression passed\n");
+
     /*
      * IPC wait-queue regression: invalidate a stale frame, force an early
      * message arrival, then verify the interrupt scheduler retries the wake
