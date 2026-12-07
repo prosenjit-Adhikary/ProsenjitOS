@@ -1683,11 +1683,17 @@ int thread_wait_registration_attach_link_with_ops(
     return 0;
 }
 
-int thread_wait_registration_detach_link(struct pros_thread *thread,
-                                          uint32_t wait_kind, void *wait_owner)
+int thread_wait_registration_detach_link_deferred(
+    struct pros_thread *thread, uint32_t wait_kind, void *wait_owner,
+    struct pros_wait_owner_release *release)
 {
-    if (!thread || !wait_owner || wait_kind == PROS_THREAD_WAIT_NONE)
+    if (!thread || !wait_owner || wait_kind == PROS_THREAD_WAIT_NONE ||
+        !release)
         return -1;
+    release->ops = 0;
+    release->owner = 0;
+    release->kind = PROS_THREAD_WAIT_NONE;
+    release->state = PROS_WAIT_OWNER_RELEASE_EMPTY;
     uint64_t flags = thread_irq_save();
     struct pros_wait_registration *registration = &thread->wait_registration;
     int primary = thread->wait_pin_kind == wait_kind &&
@@ -1729,22 +1735,46 @@ int thread_wait_registration_detach_link(struct pros_thread *thread,
             thread->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
             thread->wait_pin_owner != 0 ||
             pros_wait_registration_retire(registration) != 0) {
-            /* Preflight makes this unreachable absent internal corruption. */
             thread_irq_restore(flags);
             return -1;
         }
     }
+    if (owner_ops) {
+        release->ops = owner_ops;
+        release->owner = wait_owner;
+        release->kind = wait_kind;
+        release->state = PROS_WAIT_OWNER_RELEASE_PENDING;
+    }
     thread_irq_restore(flags);
+    return 0;
+}
 
-    /*
-     * The owner queue must already be detached by its backend while holding
-     * the owner lock. Drop the strong owner reference only after registration
-     * metadata no longer exposes the link and IRQ exclusion has ended.
-     * A failed release is fail-closed: the detached reference may leak, but
-     * the owner cannot be reclaimed prematurely.
-     */
-    if (owner_ops && owner_ops->release_owner(wait_owner) != 0)
+int thread_wait_owner_release_dispatch(struct pros_wait_owner_release *release)
+{
+    if (!release || release->state != PROS_WAIT_OWNER_RELEASE_PENDING ||
+        !release->ops || !release->owner ||
+        !pros_wait_owner_ops_valid(release->ops, release->kind))
         return -1;
+    const struct pros_wait_owner_ops *ops = release->ops;
+    void *owner = release->owner;
+    /* Consume before callback: failure may leak a ref, never permit double-drop. */
+    release->ops = 0;
+    release->owner = 0;
+    release->kind = PROS_THREAD_WAIT_NONE;
+    release->state = PROS_WAIT_OWNER_RELEASE_CONSUMED;
+    return ops->release_owner(owner);
+}
+
+int thread_wait_registration_detach_link(struct pros_thread *thread,
+                                          uint32_t wait_kind, void *wait_owner)
+{
+    struct pros_wait_owner_release release = {0, 0, PROS_THREAD_WAIT_NONE,
+                                                PROS_WAIT_OWNER_RELEASE_EMPTY};
+    if (thread_wait_registration_detach_link_deferred(
+            thread, wait_kind, wait_owner, &release) != 0)
+        return -1;
+    if (release.state == PROS_WAIT_OWNER_RELEASE_PENDING)
+        return thread_wait_owner_release_dispatch(&release);
     return 0;
 }
 
@@ -2378,16 +2408,31 @@ int thread_kernel_selftest(void) {
     thread_wait_owner_test_release_expected_state =
         PROS_WAIT_REGISTRATION_RETIRED;
     thread_wait_owner_test_release_expected_links = 0u;
-    if ((thread_wait_owner_test_fail_release = 1u,
-         thread_wait_registration_detach_link(&probe, 4u,
-                                             &completion_matrix[0]) == 0) ||
-        thread_wait_owner_test_release_calls != 2u ||
-        !thread_wait_owner_test_release_state_ok ||
+    struct pros_wait_owner_release deferred_release = {
+        0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+    };
+    thread_wait_owner_test_release_expected_state =
+        PROS_WAIT_REGISTRATION_RETIRED;
+    thread_wait_owner_test_release_expected_links = 0u;
+    thread_wait_owner_test_fail_release = 1u;
+    uint32_t release_calls_before_deferred = thread_wait_owner_test_release_calls;
+    if (thread_wait_registration_detach_link_deferred(
+            &probe, 4u, &completion_matrix[0], &deferred_release) != 0 ||
+        deferred_release.state != PROS_WAIT_OWNER_RELEASE_PENDING ||
+        deferred_release.ops != &thread_wait_owner_test_ops ||
+        deferred_release.owner != &completion_matrix[0] ||
+        thread_wait_owner_test_release_calls != release_calls_before_deferred ||
         probe.wait_registration.links[2].ops != 0 ||
         probe.wait_registration_pins != 0u ||
         !pros_wait_registration_idle(&probe.wait_registration) ||
         probe.state != PROS_THREAD_READY ||
-        thread_remove_queued(&probe) != 0)
+        thread_remove_queued(&probe) != 0 ||
+        thread_wait_owner_release_dispatch(&deferred_release) == 0 ||
+        deferred_release.state != PROS_WAIT_OWNER_RELEASE_CONSUMED ||
+        deferred_release.ops || deferred_release.owner ||
+        thread_wait_owner_test_release_calls != release_calls_before_deferred + 1u ||
+        thread_wait_owner_release_dispatch(&deferred_release) == 0 ||
+        thread_wait_owner_test_release_calls != release_calls_before_deferred + 1u)
         return -5;
     /* The test registration is stack-owned; never retain a stale pointer. */
     thread_wait_owner_test_release_registration = 0;

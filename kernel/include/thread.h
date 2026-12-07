@@ -185,6 +185,22 @@ int thread_wait_registration_attach_link(struct pros_thread *thread,
 int thread_wait_registration_attach_link_with_ops(
     struct pros_thread *thread, uint32_t wait_kind, void *wait_owner,
     const struct pros_wait_owner_ops *ops);
+#define PROS_WAIT_OWNER_RELEASE_EMPTY 0u
+#define PROS_WAIT_OWNER_RELEASE_PENDING 1u
+#define PROS_WAIT_OWNER_RELEASE_CONSUMED 2u
+
+struct pros_wait_owner_release {
+    const struct pros_wait_owner_ops *ops;
+    void *owner;
+    uint32_t kind;
+    uint32_t state;
+};
+
+int thread_wait_registration_detach_link_deferred(
+    struct pros_thread *thread, uint32_t wait_kind, void *wait_owner,
+    struct pros_wait_owner_release *release);
+int thread_wait_owner_release_dispatch(
+    struct pros_wait_owner_release *release);
 int thread_wait_registration_detach_link(struct pros_thread *thread,
                                          uint32_t wait_kind, void *wait_owner);
 /* Compatibility wrapper for detaching the primary owner link. */
