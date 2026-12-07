@@ -340,6 +340,65 @@ uint64_t kernel_recovered_page_fault_count(void) { return health_recovered_page_
 uint64_t kernel_last_exception_vector(void) { return health_last_exception_vector; }
 uint64_t kernel_last_exception_rip(void) { return health_last_exception_rip; }
 
+/*
+ * Read-only page-table snapshot for a fatal page fault. IRQs are already
+ * disabled. Avoid paging_lock: the fault may have occurred while a mapper
+ * held it. Inspect the CR3 actually loaded by the CPU, not a guessed root.
+ */
+static void exception_page_table_diagnostic(uint64_t virtual_address)
+{
+    const uint64_t page_mask = 0x000FFFFFFFFFF000ULL;
+    const uint64_t present = 1ULL;
+    const uint64_t large = 1ULL << 7;
+    uint64_t cr3;
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3) : : "memory");
+    uint64_t *pml4 = (uint64_t *)(uintptr_t)(cr3 & page_mask);
+    uint64_t pml4e = pml4[(virtual_address >> 39) & 0x1FFu];
+
+    serial_write("ProsenjitOS: PF page-table CR3=");
+    serial_hex64(cr3 & page_mask);
+    serial_write(" VA=");
+    serial_hex64(virtual_address);
+    serial_write(" PML4E=");
+    serial_hex64(pml4e);
+    if (!(pml4e & present)) {
+        serial_write(" (not-present PML4E)\n");
+        return;
+    }
+
+    uint64_t *pdpt = (uint64_t *)(uintptr_t)(pml4e & page_mask);
+    uint64_t pdpte = pdpt[(virtual_address >> 30) & 0x1FFu];
+    serial_write(" PDPTE=");
+    serial_hex64(pdpte);
+    if (!(pdpte & present)) {
+        serial_write(" (not-present PDPTE)\n");
+        return;
+    }
+    if (pdpte & large) {
+        serial_write(" (1-GiB page)\n");
+        return;
+    }
+
+    uint64_t *pd = (uint64_t *)(uintptr_t)(pdpte & page_mask);
+    uint64_t pde = pd[(virtual_address >> 21) & 0x1FFu];
+    serial_write(" PDE=");
+    serial_hex64(pde);
+    if (!(pde & present)) {
+        serial_write(" (not-present PDE)\n");
+        return;
+    }
+    if (pde & large) {
+        serial_write(" (2-MiB page)\n");
+        return;
+    }
+
+    uint64_t *pt = (uint64_t *)(uintptr_t)(pde & page_mask);
+    uint64_t pte = pt[(virtual_address >> 12) & 0x1FFu];
+    serial_write(" PTE=");
+    serial_hex64(pte);
+    serial_write("\n");
+}
+
 void exception_dispatch(uint64_t *frame) {
     /* A nested exception means this handler or its reporting path faulted. Stop
      * immediately rather than recursively corrupting the same exception frame. */
@@ -374,6 +433,8 @@ void exception_dispatch(uint64_t *frame) {
     }
     uint64_t cr2;
     __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
+    if (vector == 14u)
+        exception_page_table_diagnostic(cr2);
     if (vector != 128 && !usercopy_fault_active()) {
         /*
          * Exception context is capture-only. Do not enter the block/ATA stack
