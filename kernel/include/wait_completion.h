@@ -627,7 +627,8 @@ struct pros_wait_registration_link;
  *   NOT synchronously destroy/finalize the owner, block, or re-enter the owner
  *   subsystem. If dropping the reference makes finalization necessary, the
  *   backend must defer it until after releasing the owner lock.
- * - publish_locked, validate_locked, detach_locked and cancel_locked run with
+ * - publish_locked, validate_locked, claim_locked, detach_locked and
+ *   cancel_locked run with
  *   the named owner's lock held. retry and preflight_cancel must follow their
  *   backend's documented lock convention and must never nest another owner's
  *   lock while one is held.
@@ -647,6 +648,8 @@ struct pros_wait_owner_ops {
     int (*release_owner)(void *owner);
     int (*publish_locked)(struct pros_wait_registration_link *link);
     int (*validate_locked)(const struct pros_wait_registration_link *link);
+    int (*claim_locked)(struct pros_wait_registration_link *link,
+                        uint32_t outcome);
     int (*retry)(struct pros_wait_registration_link *link);
     int (*preflight_cancel)(struct pros_wait_registration_link *link);
     int (*detach_locked)(struct pros_wait_registration_link *link);
@@ -658,7 +661,8 @@ static inline int pros_wait_owner_ops_valid(
 {
     return ops && kind != 0u && ops->kind == kind &&
            ops->retain_owner && ops->release_owner &&
-           ops->publish_locked && ops->validate_locked && ops->retry &&
+           ops->publish_locked && ops->validate_locked && ops->claim_locked &&
+           ops->retry &&
            ops->preflight_cancel && ops->detach_locked && ops->cancel_locked;
 }
 
@@ -930,6 +934,48 @@ static inline int pros_wait_registration_publish_link(
 }
 
 /*
+ * Claim the shared terminal result from one published owner link. The caller
+ * holds exactly this link's owner lock. For SIGNALED, the link's immutable
+ * registration slot is recorded as the winner index. A claim during ARMING
+ * returns zero; the owner must recheck readiness after the coordinator arms.
+ */
+static inline int pros_wait_registration_claim_link(
+    struct pros_wait_registration_link *link, uint32_t outcome)
+{
+    struct pros_wait_registration *registration;
+    uint32_t winner_index = PROS_WAIT_WINNER_NONE;
+    uint32_t found = 0u;
+
+    if (!link || !link->linked || !link->registration)
+        return -1;
+    registration = link->registration;
+    if (!registration->coordinator_bound || !link->ops ||
+        !pros_wait_owner_ops_valid(link->ops, link->kind) ||
+        link->generation == 0u ||
+        registration->generation != link->generation ||
+        link->coordinator_published != 1u ||
+        link->coordinator_drained != 0u ||
+        !pros_wait_registration_consistent(registration))
+        return -1;
+
+    if (outcome == PROS_WAIT_OUTCOME_SIGNALED) {
+        for (uint32_t i = 0u; i < registration->link_count; ++i) {
+            if (&registration->links[i] == link) {
+                winner_index = i;
+                ++found;
+            }
+        }
+        if (found != 1u ||
+            winner_index >= registration->coordinator.expected_links)
+            return -1;
+    }
+
+    return pros_wait_coordinator_claim(&registration->coordinator,
+                                       link->generation, outcome,
+                                       winner_index);
+}
+
+/*
  * Account a queue link only after its owner queue entry has been detached.
  * The caller must have moved the coordinator to DRAINING first (or aborted
  * ARMING). Per-link state rejects duplicate drains.
@@ -972,8 +1018,7 @@ static inline int pros_wait_registration_abort_coordinator(
     struct pros_wait_registration *registration, uint64_t generation)
 {
     if (!registration || !registration->coordinator_bound ||
-        registration->generation != generation ||
-        registration->link_count == 0u)
+        registration->generation != generation)
         return -1;
     return pros_wait_coordinator_abort_arming(&registration->coordinator,
                                                generation);
