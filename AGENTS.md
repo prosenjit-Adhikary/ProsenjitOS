@@ -110,3 +110,37 @@ Before declaring a task complete, confirm:
 - [ ] PR is merged only after all required gates pass; otherwise it remains open.
 
 When in doubt, stop before a risky write or merge, document the uncertainty, and request clarification rather than guessing.
+
+
+## 11. Creator attribution and project identity
+
+- Preserve the project creator's existing copyright and attribution notices: Prosenjit Adhikary.
+- Do not remove, rewrite, or obscure existing authorship, copyright, provenance, or third-party attribution.
+- Follow the exact licence text present on the target branch for every change. Do not describe a proposed or unmerged licence change as effective. If licence terms are unclear or conflict with a dependency's licence, stop and report the issue.
+- Keep third-party components under their own licences and retain all required notices; the ProsenjitOS licence must not be applied to code the project does not own.
+- Do not add `prosenjit_` prefixes to ordinary kernel symbols or rename working APIs merely to embed attribution.
+- Any dedicated creator-identity metadata or release-authenticity mechanism must be a small, documented, non-invasive change. It must not alter kernel authority, boot flow, scheduler, memory management, IPC, syscall ABI, process lifecycle, or runtime security decisions. Never commit private signing keys or secrets.
+
+## 12. Normal continuation workflow
+
+When asked to continue, resume, or complete ProsenjitOS work:
+
+1. Start from the repository's actual current default branch, open PRs, issues, recent commits, and exact-head CI state. Do not rely on an old chat summary as current repository state.
+2. Read this file and the relevant canonical specifications, then inspect the actual source, tests, build integration, and dependency history.
+3. Identify the next unfinished, dependency-ready task in the existing project plan. Prefer continuing an existing suitable branch/PR over creating duplicate work.
+4. Check whether another PR already implements or is actively implementing the same scope. Reconcile dependencies and overlapping changes before editing.
+5. Continue with the smallest safe, reviewable change. Preserve existing working implementation and architecture; do not redesign or rewrite functioning subsystems without source-backed evidence and an explicit requirement.
+6. Run focused tests after each logical change. Run broader build, security, boot, and regression checks when the change reaches the appropriate integration gate.
+7. Update the existing canonical subsystem document and `docs/DEBUG_LOG.md` with factual progress and evidence.
+8. Open or update a PR when appropriate. Keep dependent work ordered and keep incomplete work Draft.
+9. Report the exact branch, commit SHA, changed files, tests actually run, CI links/results, and remaining blockers. If a tool, runner, permission, or external approval prevents a step, state that limitation and the next concrete action.
+
+A request to "continue" authorizes normal repository inspection and bounded, non-destructive development work. It does not authorize merging PRs, bypassing checks, force-pushing, deleting branches, changing project-wide licence terms, exposing secrets, or performing destructive actions. Obtain explicit owner approval for those actions when required.
+
+## 13. Evidence and handoff continuity
+
+- Treat GitHub as the source of truth for current implementation and review status; re-fetch relevant PRs and workflow runs before each new work session.
+- Do not assume that a prior assistant's statement, an issue label, a PR description, or a test added to source proves implementation or test success.
+- A test is evidence only when its workflow/job actually executed successfully on the exact code being evaluated. Record skipped jobs and separate hardware/SMP gates.
+- If a task is blocked, leave the repository in a reviewable state, record the blocker in the canonical document/log, and identify the next dependency-ready action. Do not create placeholder commits or claim work is continuing in the background.
+- Keep user-facing explanations concise and in plain language; explain only the next meaningful decision or blocker rather than asking the owner to restate repository context.
