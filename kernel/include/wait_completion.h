@@ -757,6 +757,7 @@ static inline int pros_wait_registration_consistent(
             link->coordinator_drained > link->coordinator_published ||
             (!registration->coordinator_bound &&
              (link->coordinator_published || link->coordinator_drained)) ||
+            (registration->coordinator_bound && !link->ops) ||
             (link->ops && !pros_wait_owner_ops_valid(link->ops, link->kind)))
             return 0;
         ++observed_links;
@@ -905,7 +906,8 @@ static inline int pros_wait_registration_publish_link(
     if (!link || !link->linked || !link->registration)
         return -1;
     registration = link->registration;
-    if (!registration->coordinator_bound ||
+    if (!registration->coordinator_bound || !link->ops ||
+        !pros_wait_owner_ops_valid(link->ops, link->kind) ||
         link->generation == 0u ||
         registration->generation != link->generation ||
         !pros_wait_registration_consistent(registration))
@@ -941,7 +943,8 @@ static inline int pros_wait_registration_drain_link(
     if (!link || !link->linked || !link->registration)
         return -1;
     registration = link->registration;
-    if (!registration->coordinator_bound ||
+    if (!registration->coordinator_bound || !link->ops ||
+        !pros_wait_owner_ops_valid(link->ops, link->kind) ||
         link->generation == 0u ||
         registration->generation != link->generation ||
         !pros_wait_registration_consistent(registration))
@@ -965,6 +968,17 @@ static inline int pros_wait_registration_drain_link(
 }
 
 /* Retire the coordinator after all registration links have been detached. */
+static inline int pros_wait_registration_abort_coordinator(
+    struct pros_wait_registration *registration, uint64_t generation)
+{
+    if (!registration || !registration->coordinator_bound ||
+        registration->generation != generation ||
+        registration->link_count == 0u)
+        return -1;
+    return pros_wait_coordinator_abort_arming(&registration->coordinator,
+                                               generation);
+}
+
 static inline int pros_wait_registration_retire_coordinator(
     struct pros_wait_registration *registration, uint64_t generation)
 {
