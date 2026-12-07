@@ -1,0 +1,142 @@
+# Thread Registration Integration Gate for Multi-Owner Waits
+
+Status: design gate; no production multi-owner wait is enabled by this document.
+
+This document records the concrete boundary found while tracing
+`kernel/thread.c` at PR #767 head
+`326f2c6ad487eeac03bf9e33b387298d134c0e48`. It is intended to prevent an
+unsafe partial integration from being mistaken for a working WaitAny/WaitAll
+path.
+
+## 1. Existing primary-wait contract
+
+The production `thread_block_with_ops()` path currently:
+
+1. Requires the current thread to be RUNNING and to have no existing wait.
+2. Calls `thread_wait_registration_pin()`, which begins an ACTIVE registration
+   and attaches exactly one primary (kind, owner) link.
+3. Initializes the separate `pros_wait_completion` record.
+4. Stores the thread-wide `wait_kind`, `wait_channel`, and `wait_ops`
+   callback tuple.
+5. Changes the thread to BLOCKED. The owner backend then publishes the
+   corresponding link into its queue while still holding its owner lock.
+
+The additional-link helper is deliberately not a multi-owner wait-set begin
+operation. `thread_wait_registration_attach_link_internal()` requires an
+already BLOCKED thread, a non-empty primary wait tuple, an ACTIVE registration
+with a primary link, and matching `wait_registration_pins` /
+`link_count` / reference counts. It therefore cannot safely be used to
+bootstrap a multi-owner wait set before the first owner is published.
+
+The thread-wide `wait_ops` tuple and `wait_pin_kind` / `wait_pin_owner`
+remain primary-owner compatibility state. A nonzero pin count or several
+registration link slots is not evidence that production multi-owner dispatch
+is active.
+
+## 2. Required new thread-level lifecycle
+
+Do not weaken the existing primary-wait checks to make multi-owner tests pass.
+Introduce a separate wait-set lifecycle with an explicit generation and
+coordinator. The implementation must provide equivalent operations to:
+
+- **begin**: while the thread is RUNNING and has no active wait, allocate a new
+  nonzero generation, initialize the registration and coordinator in ARMING,
+  pin the thread's wait-set lifetime, and record the expected bounded link
+  count. No owner queue is visible yet.
+- **publish-one**: for each input object, acquire only that owner's lock,
+  recheck its condition and revocation state, retain its object, install the
+  generation-tagged per-link metadata, and publish the exact link in that
+  owner's queue as one owner-locked transaction. On failure, unwind the
+  metadata and owner reference before moving to another owner.
+- **arm**: only after every planned link is published, transition ARMING to
+  PENDING and recheck all object conditions. A notification received during
+  ARMING must be observed by this recheck; it must not wake a thread whose
+  complete wait set is not yet published.
+- **block**: only after the recheck says no requested condition is already
+  satisfied, commit the scheduler-visible BLOCKED transition using the
+  normal scheduler contract. No owner lock may be held across a scheduler
+  operation unless that API explicitly proves the lock order and boundedness.
+- **complete**: signal, timeout, cancellation, revocation, and termination
+  compete for one immutable coordinator result and original input index.
+  Scheduler enqueue failure retains the completed result and all references
+  needed for a retry.
+- **drain**: detach each published owner link one at a time using the
+  coordinator snapshot protocol; never hold the coordinator lock while
+  acquiring an owner lock, and never hold two owner locks simultaneously.
+  Dispatch owner releases/finalizers only after their owner lock is dropped.
+- **retire**: permit registration reuse only after every published owner and
+  deadline link is detached and all temporary references are accounted for.
+
+The API names above describe responsibilities, not existing exported symbols.
+
+## 3. Per-link owner operations
+
+A production link must carry a complete, immutable, kind-matched owner-ops
+table. Its operations must cover:
+
+- owner retain/release with a documented reference owner;
+- all-or-nothing queue publication under the owner lock;
+- exact generation and queue-membership validation;
+- readiness notification / coordinator claim;
+- scheduler retry without consuming the condition twice;
+- cancellation preflight;
+- exact queue detach under the owner lock.
+
+A helper that only inserts metadata into
+`pros_wait_registration.links[]` is insufficient. The owner backend must
+actually retain the object and publish the same link pointer into its protected
+waiter queue. Every failure path must unwind in reverse order.
+
+## 4. Compatibility and backend migration
+
+Keep existing IPC and EVENT single-object paths working during migration.
+Do not route legacy callbacks through the new locked callbacks: the existing
+callbacks acquire their own locks and would recursively acquire the lock if
+called from an owner-locked path.
+
+Migrate one backend at a time:
+
+1. Split each backend into explicit locked primitives and self-locking
+   compatibility wrappers.
+2. Add its per-link adapter and owner reference accounting.
+3. Add queue-membership, failed-publication rollback, detach, cancellation,
+   revocation, and scheduler-retry tests.
+4. Prove the backend's lock order against the coordinator and object lifetime
+   paths before enabling it in a wait set.
+
+For IPC, readiness notification must not consume the queued message; receive
+remains the only message-consumption operation. For EVENT, preserve manual-reset
+broadcast and auto-reset waiter handoff, including signal preservation when a
+different terminal source wins.
+
+## 5. Required thread-level tests before enabling production
+
+Add tests distinct from the standalone coordinator primitive tests:
+
+- begin rejects RUNNING threads with stale wait state and rejects generation
+  overflow;
+- partial and zero-link publication rollback leaves the thread runnable and
+  registration reusable only after complete unwind;
+- publication failure releases exactly the owner references acquired so far;
+- signal during ARMING is observed by the post-publication condition recheck;
+- a thread is never made BLOCKED before the complete wait set is published;
+- duplicate owner/kind and stale-generation links are rejected;
+- two-owner and maximum-owner completion drain in varied orders;
+- enqueue failure preserves the same immutable result and all references;
+- cancellation/revocation losing to signal cannot detach the winner's required
+  retry path;
+- teardown cannot reclaim a thread or owner while any link remains published;
+- all legacy EVENT and IPC single-object regression tests remain unchanged.
+
+## 6. Enablement boundary
+
+The current PR head has a standalone coordinator lifecycle primitive and
+registration link-table storage, but production thread registration still
+starts with one primary owner. EVENT and IPC remain production single-owner
+backends. This document does not claim WaitAny, WaitAll, timeout worker,
+Windows HANDLE wait syscall, CPL3 timeout liveness, SMP safety, or physical
+hardware validation.
+
+Keep PR #767 Draft/Open/Unmerged until the new thread-level lifecycle, both
+production owner adapters, scheduler integration, timeout path, syscall
+surface, regression coverage, and exact-head CI have actually landed.
