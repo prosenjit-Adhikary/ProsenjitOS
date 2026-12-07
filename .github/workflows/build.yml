@@ -348,12 +348,12 @@ jobs:
           # QEMU's -d int trace records RIP in qemu-debug.log; it does not
           # emit the older "exception RIP = ..." serial marker. Prefer the
           # architectural RIP register dump, then fall back to selector:IP.
-          fault_rip=$(sed -nE 's/.*RIP=([0-9a-fA-F]{1,16}).*/0x\\1/p' build/qemu-debug.log | tail -n 1)
+          fault_rip=$(sed -nE 's/.*RIP=([0-9a-fA-F]{1,16}).*/0x\1/p' build/qemu-debug.log | tail -n 1)
           if [[ -z "$fault_rip" ]]; then
-            fault_rip=$(sed -nE 's/.*IP=[0-9a-fA-F]{4}:([0-9a-fA-F]{1,16}).*/0x\\1/p' build/qemu-debug.log | tail -n 1)
+            fault_rip=$(sed -nE 's/.*IP=[0-9a-fA-F]{4}:([0-9a-fA-F]{1,16}).*/0x\1/p' build/qemu-debug.log | tail -n 1)
           fi
           if [[ -z "$fault_rip" ]]; then
-            fault_rip=$(sed -nE 's/.*exception RIP = 0x([0-9a-fA-F]{1,16}).*/0x\\1/p' build/qemu-serial.log | tail -n 1)
+            fault_rip=$(sed -nE 's/.*exception RIP = 0x([0-9a-fA-F]{1,16}).*/0x\1/p' build/qemu-serial.log | tail -n 1)
           fi
           if [[ -n "$fault_rip" && -f build/prosenjit.elf ]]; then
             echo "Faulting RIP: $fault_rip"
