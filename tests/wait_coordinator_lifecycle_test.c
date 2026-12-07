@@ -90,6 +90,23 @@ static int registration_consistency_test(void)
     return 0;
 }
 
+static uint32_t test_owner_retain_count;
+static uint32_t test_owner_release_count;
+
+static int test_owner_retain(void *owner)
+{
+    if (!owner) return -1;
+    ++test_owner_retain_count;
+    return 0;
+}
+
+static int test_owner_release(void *owner)
+{
+    if (!owner) return -1;
+    ++test_owner_release_count;
+    return 0;
+}
+
 static int test_owner_publish_locked(struct pros_wait_registration_link *link)
 {
     return link && link->owner ? 0 : -1;
@@ -124,6 +141,8 @@ static int test_owner_cancel_locked(struct pros_wait_registration_link *link)
 
 static const struct pros_wait_owner_ops test_event_owner_ops = {
     .kind = 2u,
+    .retain_owner = test_owner_retain,
+    .release_owner = test_owner_release,
     .publish_locked = test_owner_publish_locked,
     .validate_locked = test_owner_validate_locked,
     .retry = test_owner_retry,
@@ -134,6 +153,8 @@ static const struct pros_wait_owner_ops test_event_owner_ops = {
 
 static const struct pros_wait_owner_ops test_ipc_owner_ops = {
     .kind = 1u,
+    .retain_owner = test_owner_retain,
+    .release_owner = test_owner_release,
     .publish_locked = test_owner_publish_locked,
     .validate_locked = test_owner_validate_locked,
     .retry = test_owner_retry,
@@ -158,8 +179,13 @@ static int registration_owner_ops_test(void)
             &test_event_owner_ops) != 0)
         return -1;
     event_link = pros_wait_registration_find_link(&registration, 2u, event);
+    test_owner_retain_count = 0u;
+    test_owner_release_count = 0u;
     if (!event_link || event_link->ops != &test_event_owner_ops ||
         !pros_wait_owner_ops_valid(event_link->ops, 2u) ||
+        event_link->ops->retain_owner(event_link->owner) != 0 ||
+        event_link->ops->release_owner(event_link->owner) != 0 ||
+        test_owner_retain_count != 1u || test_owner_release_count != 1u ||
         event_link->ops->publish_locked(event_link) != 0 ||
         event_link->ops->validate_locked(event_link) != 0 ||
         event_link->ops->retry(event_link) != 0 ||
