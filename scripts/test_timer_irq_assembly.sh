@@ -308,7 +308,22 @@ for invariant in \
     'global user_spawn_timer_spin_end' \
     'user_spawn_timer_spin_begin:' \
     'pause' \
-    'user_spawn_timer_spin_end:'; do
+    'user_spawn_timer_spin_end:' \
+    'mov rax, 0x11111111' \
+    'mov rbx, 0x22222222' \
+    'mov rdx, 0x33333333' \
+    'mov rsi, 0x44444444' \
+    'mov rdi, 0x55555555' \
+    'mov rbp, 0x66666666' \
+    'mov r8,  0x77777777' \
+    'mov r9,  0x11111112' \
+    'mov r10, 0x22222223' \
+    'mov r11, 0x33333334' \
+    'mov r12, 0x44444445' \
+    'mov r13, 0x55555556' \
+    'mov r14, 0x66666667' \
+    'mov r15, 0x77777778' \
+    'cmp r15, 0x77777778'; do
     grep -Fq "$invariant" "$ENTRY_ASM" || {
         echo "missing CPL3 CPU-bound timer-preemption fixture: $invariant" >&2
         exit 1

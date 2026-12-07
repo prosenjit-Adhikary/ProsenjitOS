@@ -629,6 +629,23 @@ user_spawn_lifecycle_test_entry:
     ; interrupt, not merely after this process exits through the syscall.
 global user_spawn_timer_spin_begin
 global user_spawn_timer_spin_end
+    ; Seed every non-RCX GPR with a distinct 32-bit sentinel. The IRQ0
+    ; save/restore path must preserve these values across repeated CPL3 switches.
+    mov rax, 0x11111111
+    mov rbx, 0x22222222
+    mov rdx, 0x33333333
+    mov rsi, 0x44444444
+    mov rdi, 0x55555555
+    mov rbp, 0x66666666
+    mov r8,  0x77777777
+    mov r9,  0x11111112
+    mov r10, 0x22222223
+    mov r11, 0x33333334
+    mov r12, 0x44444445
+    mov r13, 0x55555556
+    mov r14, 0x66666667
+    mov r15, 0x77777778
+
 user_spawn_timer_spin_begin:
     mov ecx, 0x04000000
 user_spawn_timer_spin_loop:
@@ -636,6 +653,36 @@ user_spawn_timer_spin_loop:
     dec ecx
     jnz user_spawn_timer_spin_loop
 user_spawn_timer_spin_end:
+
+    ; A mismatch means an interrupted user register was not restored exactly.
+    cmp rax, 0x11111111
+    jne user_spawn_lifecycle_fail
+    cmp rbx, 0x22222222
+    jne user_spawn_lifecycle_fail
+    cmp rdx, 0x33333333
+    jne user_spawn_lifecycle_fail
+    cmp rsi, 0x44444444
+    jne user_spawn_lifecycle_fail
+    cmp rdi, 0x55555555
+    jne user_spawn_lifecycle_fail
+    cmp rbp, 0x66666666
+    jne user_spawn_lifecycle_fail
+    cmp r8, 0x77777777
+    jne user_spawn_lifecycle_fail
+    cmp r9, 0x11111112
+    jne user_spawn_lifecycle_fail
+    cmp r10, 0x22222223
+    jne user_spawn_lifecycle_fail
+    cmp r11, 0x33333334
+    jne user_spawn_lifecycle_fail
+    cmp r12, 0x44444445
+    jne user_spawn_lifecycle_fail
+    cmp r13, 0x55555556
+    jne user_spawn_lifecycle_fail
+    cmp r14, 0x66666667
+    jne user_spawn_lifecycle_fail
+    cmp r15, 0x77777778
+    jne user_spawn_lifecycle_fail
 
     mov rax, 8                  ; PROSENJIT_SYS_PROCESS_EXIT
     mov rdi, 37
