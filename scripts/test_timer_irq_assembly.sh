@@ -254,16 +254,24 @@ grep -Fq 'IPC early-wakeup stale-frame retry regression passed' "$KERNEL_C" || {
     echo "runtime IPC early-wakeup regression is missing" >&2
     exit 1
 }
-grep -Fq 'thread_schedule_interrupt_selftest(scheduler_init_frame, PROS_INTERRUPT_FRAME_USER)' "$KERNEL_C" || {
-    echo "runtime IPC regression does not exercise the interrupt scheduler handoff through an owned-stack fixture" >&2
+grep -Fq 'thread_scheduler_selftest_capture_wait_frame(' "$KERNEL_C" || {
+    echo "runtime IPC regression does not exercise owned-stack frame capture/retry" >&2
     exit 1
 }
-grep -Fq 'thread_schedule_interrupt(current_frame, frame_kind)' "$THREAD_C" || {
-    echo "scheduler self-test entry does not exercise the production interrupt scheduler" >&2
+grep -Fq 'thread_capture_and_retry_wait_frame(prev, current_frame,' "$THREAD_C" || {
+    echo "production interrupt scheduler does not use the shared frame capture/retry helper" >&2
     exit 1
 }
-grep -Fq 'thread_scheduler_preemption_enabled = 1u;' "$THREAD_C" || {
-    echo "scheduler self-test entry does not explicitly scope the preemption-gate override" >&2
+grep -Fq 'thread->wait_ops->retry(thread, thread->wait_channel)' "$THREAD_C" || {
+    echo "shared frame helper does not retry the typed wait owner after frame publication" >&2
+    exit 1
+}
+if grep -Fq 'thread_scheduler_preemption_enabled = 1u;' "$THREAD_C"; then
+    echo "boot self-test must not bypass the production preemption gate" >&2
+    exit 1
+fi
+grep -Fq 'thread_remove_queued(&init_thread)' "$KERNEL_C" || {
+    echo "early-wakeup self-test does not restore its run-queue fixture" >&2
     exit 1
 }
 grep -Fq 'channel->waiter_count == 0 || channel->count == 0' "$IPC_C" || {
@@ -286,8 +294,8 @@ grep -Fq 'if (prev && prev->state == PROS_THREAD_RUNNING)' "$THREAD_C" || {
     echo "scheduler may enqueue an IPC-woken predecessor twice" >&2
     exit 1
 }
-frame_store="$(grep -nF 'prev->interrupt_frame = thread_capture_interrupt_frame(' "$THREAD_C" | head -n1 | cut -d: -f1)"
-pending_wake="$(grep -nF 'prev->wait_ops->retry(prev, prev->wait_channel)' "$THREAD_C" | head -n1 | cut -d: -f1)"
+frame_store="$(grep -nF 'thread->interrupt_frame = saved_frame;' "$THREAD_C" | head -n1 | cut -d: -f1)"
+pending_wake="$(grep -nF 'thread->wait_ops->retry(thread, thread->wait_channel)' "$THREAD_C" | head -n1 | cut -d: -f1)"
 [[ -n "$frame_store" && -n "$pending_wake" ]] && (( frame_store < pending_wake )) || {
     echo "scheduler dispatches the typed IPC retry before publishing the fresh interrupt frame" >&2
     exit 1

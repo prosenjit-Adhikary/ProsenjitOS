@@ -1659,15 +1659,20 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
-    struct pros_interrupt_frame *early_wake_switch =
-        thread_schedule_interrupt_selftest(scheduler_init_frame, PROS_INTERRUPT_FRAME_USER);
-#define EARLY_WAKE_FAIL(label) do { serial_write("ProsenjitOS: ERROR IPC early-wakeup stage: " label "\\n"); for (;;) __asm__ volatile ("cli; hlt"); } while (0)
-    if (!early_wake_switch) EARLY_WAKE_FAIL("no returned frame");
-    if (thread_current() != &worker_thread) EARLY_WAKE_FAIL("worker not selected");
-    if (thread_state(&init_thread) != PROS_THREAD_READY) EARLY_WAKE_FAIL("init not READY");
-    if (init_thread.wait_channel != 0 || init_thread.wait_kind != PROS_THREAD_WAIT_NONE ||
-        init_thread.wait_ops != 0) EARLY_WAKE_FAIL("wait owner metadata not retired");
-    if (init_thread.blocked_syscall != 0) EARLY_WAKE_FAIL("blocked syscall not cleared");
+    if (thread_scheduler_selftest_capture_wait_frame(
+            &init_thread, scheduler_init_frame,
+            PROS_INTERRUPT_FRAME_USER) != 0)
+        EARLY_WAKE_FAIL("owned USER frame capture/retry failed");
+    if (thread_current() != &init_thread)
+        EARLY_WAKE_FAIL("self-test unexpectedly dispatched a successor");
+    if (thread_state(&init_thread) != PROS_THREAD_READY)
+        EARLY_WAKE_FAIL("init not READY after retry");
+    if (init_thread.wait_channel != 0 ||
+        init_thread.wait_kind != PROS_THREAD_WAIT_NONE ||
+        init_thread.wait_ops != 0)
+        EARLY_WAKE_FAIL("wait owner metadata not retired");
+    if (init_thread.blocked_syscall != 0)
+        EARLY_WAKE_FAIL("blocked syscall not cleared");
     if (init_thread.interrupt_frame != &init_thread.user_interrupt_frame_storage ||
         init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
         init_thread.interrupt_frame == scheduler_init_frame)
@@ -1680,12 +1685,16 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         init_thread.interrupt_frame->user_rsp != PROSENJIT_USER_STACK_TOP ||
         init_thread.interrupt_frame->user_ss != 0x23)
         EARLY_WAKE_FAIL("fresh USER frame not repaired");
-    if (ipc_wait_test.waiter_count != 0 || ipc_channel_count(&ipc_wait_test) != 1)
+    if (ipc_wait_test.waiter_count != 0 ||
+        ipc_channel_count(&ipc_wait_test) != 1)
         EARLY_WAKE_FAIL("IPC queue/message state not preserved");
-    if (thread_schedule() != 0) EARLY_WAKE_FAIL("cooperative return schedule failed");
+    if (!thread_is_queued(&init_thread) ||
+        thread_remove_queued(&init_thread) != 0)
+        EARLY_WAKE_FAIL("retry-ready thread could not be removed from run queue");
+    init_thread.state = PROS_THREAD_RUNNING;
     if (thread_current() != &init_thread ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING)
-        EARLY_WAKE_FAIL("init not restored as RUNNING");
+        EARLY_WAKE_FAIL("bootstrap test context was not preserved");
 #undef EARLY_WAKE_FAIL
     serial_write("ProsenjitOS: IPC wait-queue block/wakeup test passed\n");
     serial_write("ProsenjitOS: IPC early-wakeup stale-frame retry regression passed\n");
@@ -1759,50 +1768,44 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     serial_write("ProsenjitOS: IPC waiter cancellation and wake recovery regression passed\n");
 
-    /* Regression guard for interrupt-driven scheduler frame save/restore. */
+    /* Regression guard for owned interrupt-frame capture without bootstrap dispatch. */
     scheduler_init_frame->rax = 0x1111111111111111ULL;
     scheduler_init_frame->rip = 0xAAAAAAAAAAAAAAAAULL;
     scheduler_init_frame->cs = 0x08;
     scheduler_init_frame->rflags = 0x202;
-    struct pros_interrupt_frame *first_switch =
-        thread_schedule_interrupt_selftest(scheduler_init_frame, PROS_INTERRUPT_FRAME_KERNEL);
-    if (thread_current() != &worker_thread ||
-        first_switch != worker_thread.interrupt_frame ||
-        worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
-        first_switch->rip != (uint64_t)(uintptr_t)thread_start_trampoline ||
-        worker_thread.interrupt_frame == scheduler_init_frame ||
-        cpu_get_kernel_stack() !=
-            (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
-            worker_thread.kernel_stack_size) {
-        serial_write("ProsenjitOS: ERROR interrupt-frame first-switch regression failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-
     scheduler_worker_frame->rax = 0x2222222222222222ULL;
     scheduler_worker_frame->rip = 0xBBBBBBBBBBBBBBBBULL;
     scheduler_worker_frame->cs = 0x08;
     scheduler_worker_frame->rflags = 0x202;
-    struct pros_interrupt_frame *second_switch =
-        thread_schedule_interrupt_selftest(scheduler_worker_frame, PROS_INTERRUPT_FRAME_KERNEL);
-    if (thread_current() != &init_thread ||
-        second_switch != scheduler_init_frame ||
+    init_thread.interrupt_frame = 0;
+    init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    worker_thread.interrupt_frame = 0;
+    worker_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    if (thread_scheduler_selftest_capture_wait_frame(
+            &init_thread, scheduler_init_frame,
+            PROS_INTERRUPT_FRAME_KERNEL) != 0 ||
+        thread_scheduler_selftest_capture_wait_frame(
+            &worker_thread, scheduler_worker_frame,
+            PROS_INTERRUPT_FRAME_KERNEL) != 0 ||
+        thread_current() != &init_thread ||
         init_thread.interrupt_frame != scheduler_init_frame ||
         init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
+        worker_thread.interrupt_frame != scheduler_worker_frame ||
         worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
         scheduler_init_frame->rax != 0x1111111111111111ULL ||
         scheduler_init_frame->rip != 0xAAAAAAAAAAAAAAAAULL ||
-        worker_thread.interrupt_frame != scheduler_worker_frame ||
+        scheduler_worker_frame->rax != 0x2222222222222222ULL ||
+        scheduler_worker_frame->rip != 0xBBBBBBBBBBBBBBBBULL ||
         cpu_get_kernel_stack() !=
             (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
             init_thread.kernel_stack_size) {
-        serial_write("ProsenjitOS: ERROR interrupt-frame save/restore regression failed\n");
+        serial_write("ProsenjitOS: ERROR interrupt-frame capture/ownership regression failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     /*
-     * These two frames are synthetic test fixtures, not resumable execution
-     * contexts. The process-owned test worker remains registered/runnable,
-     * so clear the fixture pointers and let the scheduler synthesize its
-     * original thread_init() bootstrap frame if it is selected later.
+     * These frames are synthetic fixtures, not resumable execution contexts.
+     * Clear them before the live CPL3 timer-preemption test, which exercises
+     * the actual IRQ scheduler handoff and TSS RSP0 transition.
      */
     init_thread.interrupt_frame = 0;
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
@@ -1810,9 +1813,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     worker_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     *scheduler_init_frame = (struct pros_interrupt_frame){0};
     *scheduler_worker_frame = (struct pros_interrupt_frame){0};
-    serial_write("ProsenjitOS: synthetic scheduler frame poison values cleared before live timer scheduling\n");
-    serial_write("ProsenjitOS: interrupt-frame scheduler save/restore test passed\n");
-    serial_write("ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed\n");
+    serial_write("ProsenjitOS: synthetic scheduler frame poison values cleared before live timer scheduling\\n");
+    serial_write("ProsenjitOS: interrupt-frame capture and ownership regression passed\\n");
 
     /* A failed CR3/address-space switch must not leave the still-executing
      * thread marked READY and linked in the run queue. Keep each call

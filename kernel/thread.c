@@ -1402,25 +1402,50 @@ static int thread_interrupt_frame_valid(
 }
 
 /*
- * Boot-time scheduler regressions use synthetic frames placed inside the
- * corresponding thread-owned stacks. They exercise the real interrupt
- * scheduler path without enabling live timer preemption on the bootstrap
- * stack. Production IRQs use thread_schedule_interrupt() directly.
+ * Publish the fresh interrupt frame before retrying a blocked USER syscall.
+ * This helper deliberately does not select a successor, switch CR3, or alter
+ * TSS RSP0. The production IRQ scheduler calls it only after its preemption
+ * and owned-stack gates; boot self-tests may exercise it without dispatching
+ * from the bootstrap stack.
  */
-struct pros_interrupt_frame *thread_schedule_interrupt_selftest(
-    struct pros_interrupt_frame *current_frame,
+static int thread_capture_and_retry_wait_frame(
+    struct pros_thread *thread, struct pros_interrupt_frame *current_frame,
     enum pros_interrupt_frame_kind frame_kind)
 {
-    uint64_t flags = thread_irq_save();
-    uint8_t previous = thread_scheduler_preemption_enabled;
-    thread_scheduler_preemption_enabled = 1u;
-    thread_irq_restore(flags);
-    struct pros_interrupt_frame *result =
-        thread_schedule_interrupt(current_frame, frame_kind);
-    flags = thread_irq_save();
-    thread_scheduler_preemption_enabled = previous;
-    thread_irq_restore(flags);
-    return result;
+    if (!thread || !current_frame ||
+        !thread_interrupt_frame_valid(current_frame, frame_kind))
+        return -1;
+
+    struct pros_interrupt_frame *saved_frame =
+        thread_capture_interrupt_frame(thread, current_frame, frame_kind);
+    if (!saved_frame)
+        return -1;
+
+    thread->interrupt_frame = saved_frame;
+    thread->interrupt_frame_kind = (uint32_t)frame_kind;
+
+    if (thread->state == PROS_THREAD_BLOCKED &&
+        thread->blocked_syscall != 0u &&
+        thread->wait_channel != 0 &&
+        thread_wait_registration_valid(thread) &&
+        frame_kind == PROS_INTERRUPT_FRAME_USER) {
+        (void)thread->wait_ops->retry(thread, thread->wait_channel);
+    }
+    return 0;
+}
+
+/* Kernel boot-selftest entry; validates stack ownership but never dispatches. */
+int thread_scheduler_selftest_capture_wait_frame(
+    struct pros_thread *thread, struct pros_interrupt_frame *current_frame,
+    enum pros_interrupt_frame_kind frame_kind)
+{
+    if (!thread || !current_frame ||
+        !thread_interrupt_frame_owned_by_thread(thread, current_frame,
+                                                frame_kind) ||
+        !thread_interrupt_frame_valid(current_frame, frame_kind))
+        return -1;
+    return thread_capture_and_retry_wait_frame(thread, current_frame,
+                                               frame_kind);
 }
 
 struct pros_interrupt_frame *thread_schedule_interrupt(
@@ -1499,30 +1524,13 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
      * interruptible idle loop because no runnable thread existed. In that
      * case this frame belongs to the idle loop, not to a blocked thread.
      */
-    if (prev) {
-        prev->interrupt_frame = thread_capture_interrupt_frame(
-            prev, current_frame, frame_kind);
-        if (!prev->interrupt_frame) {
-            prev->state = PROS_THREAD_DEAD;
-            current_thread = 0;
-            (void)thread_activate_bootstrap_stack();
-            for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
-        }
-        prev->interrupt_frame_kind = (uint32_t)frame_kind;
-
-        /*
-         * A sender may have queued a message while this thread's old frame
-         * was invalidated but before this syscall-entry frame was saved.
-         * Such an early wake cannot safely rewind RIP and leaves the waiter
-         * registered. Retry only after publishing the fresh USER frame.
-         */
-        if (prev->state == PROS_THREAD_BLOCKED &&
-            prev->blocked_syscall != 0 &&
-            prev->wait_channel != 0 &&
-            thread_wait_registration_valid(prev) &&
-            frame_kind == PROS_INTERRUPT_FRAME_USER) {
-            (void)prev->wait_ops->retry(prev, prev->wait_channel);
-        }
+    if (prev &&
+        thread_capture_and_retry_wait_frame(prev, current_frame,
+                                            frame_kind) != 0) {
+        prev->state = PROS_THREAD_DEAD;
+        current_thread = 0;
+        (void)thread_activate_bootstrap_stack();
+        for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
     }
     struct pros_thread *next;
     do {

@@ -159,6 +159,10 @@ int thread_schedule(void);
 /* Enable timer interrupt scheduling after entering an owned thread stack. */
 int thread_scheduler_enable_preemption(void);
 int thread_schedule_preempt(void);
+/* Boot self-test only: capture/repair an owned frame without scheduler dispatch. */
+int thread_scheduler_selftest_capture_wait_frame(
+    struct pros_thread *thread, struct pros_interrupt_frame *current_frame,
+    enum pros_interrupt_frame_kind frame_kind);
 /*
  * Trusted wait backends call these while holding the lock that protects
  * their condition and waiter queue. Registration itself does not call owner
@@ -238,10 +242,6 @@ uint64_t thread_blocked_count(void);
 uint64_t thread_dead_count(void);
 
 /* Save the current IRQ frame and select the next runnable thread frame. */
-/* Kernel boot-selftests only; frame must lie in the thread-owned stack. */
-struct pros_interrupt_frame *thread_schedule_interrupt_selftest(
-    struct pros_interrupt_frame *current_frame,
-    enum pros_interrupt_frame_kind frame_kind);
 struct pros_interrupt_frame *thread_schedule_interrupt(
     struct pros_interrupt_frame *current_frame,
     enum pros_interrupt_frame_kind frame_kind);
