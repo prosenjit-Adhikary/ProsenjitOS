@@ -106,6 +106,7 @@ static struct pros_thread cpl3_spawn_reap_worker;
 static volatile uint32_t cpl3_spawn_timer_preemption_armed;
 static volatile uint32_t cpl3_spawn_timer_preemption_observed;
 static volatile uint32_t cpl3_spawn_timer_preemption_stack_error;
+static uint64_t cpl3_spawn_timer_preemption_last_tick;
 static uint64_t cpl3_spawn_timer_spin_begin_va;
 static uint64_t cpl3_spawn_timer_spin_end_va;
 
@@ -472,7 +473,7 @@ int kernel_cpl3_timer_preemption_test_allowed(void) {
 static void cpl3_spawn_observe_timer_preemption(void) {
     const struct pros_interrupt_frame *frame;
     const struct pros_thread *worker = &cpl3_spawn_reap_worker;
-    if (cpl3_spawn_timer_preemption_observed ||
+    if (cpl3_spawn_timer_preemption_observed >= 3u ||
         !cpl3_spawn_child_thread ||
         thread_current() != worker ||
         worker->state != PROS_THREAD_RUNNING)
@@ -489,8 +490,14 @@ static void cpl3_spawn_observe_timer_preemption(void) {
         frame->rip < cpl3_spawn_timer_spin_end_va &&
         cpu_get_kernel_stack() ==
             (uint64_t)(uintptr_t)worker->kernel_stack_base +
-                worker->kernel_stack_size)
-        cpl3_spawn_timer_preemption_observed = 1u;
+                worker->kernel_stack_size) {
+        uint64_t tick = timer_ticks();
+        /* Count one observation per distinct timer tick, not per worker poll. */
+        if (tick != cpl3_spawn_timer_preemption_last_tick) {
+            ++cpl3_spawn_timer_preemption_observed;
+            cpl3_spawn_timer_preemption_last_tick = tick;
+        }
+    }
 }
 
 static void cpl3_spawn_reap_worker_entry(void) {
@@ -518,7 +525,7 @@ static void cpl3_spawn_reap_worker_entry(void) {
         cpl3_spawn_child_thread->state != PROS_THREAD_DEAD ||
         cpl3_spawn_child_thread->process != 0 ||
         cpl3_spawn_child_thread->kernel_stack_base != 0 ||
-        !cpl3_spawn_timer_preemption_observed ||
+        cpl3_spawn_timer_preemption_observed < 3u ||
         cpl3_spawn_timer_preemption_stack_error != 0u) {
         serial_write("ProsenjitOS: ERROR scheduler-created CPL3 timer-preemption/exit/wait/reap failed rc=");
         serial_hex64((uint64_t)(int64_t)wait_rc);
@@ -533,7 +540,7 @@ static void cpl3_spawn_reap_worker_entry(void) {
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: VFS-backed path spawn entered CPL3 and validated argc/argv\n");
-    serial_write("ProsenjitOS: CPL3 timer-driven preemption preserved USER frame, IF, and TSS RSP0\n");
+    serial_write("ProsenjitOS: CPL3 timer preemption fairness passed across 3 distinct PIT ticks; USER frame, IF, and TSS RSP0 preserved\n");
     serial_write("ProsenjitOS: CPL3 process-exit syscall returned status 37\n");
     serial_write("ProsenjitOS: Phase 1 native process exit/wait/reap lifecycle passed\n");
     vga_write("ProsenjitOS: Phase 1 native CPL3 lifecycle passed", 0x0F);
@@ -636,6 +643,7 @@ void user_mode_test_complete(void) {
      */
     cpl3_spawn_timer_preemption_observed = 0u;
     cpl3_spawn_timer_preemption_stack_error = 0u;
+    cpl3_spawn_timer_preemption_last_tick = 0u;
     cpl3_spawn_timer_preemption_armed = 1u;
     serial_write("ProsenjitOS: native CPL3 CPU-bound child and kernel reaper queued; scoped timer-preemption test armed\n");
     for (;;) __asm__ volatile ("sti; hlt");

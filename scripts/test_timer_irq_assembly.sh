@@ -291,6 +291,9 @@ ENTRY_ASM="$ROOT/boot/entry.asm"
 for invariant in \
     'kernel_cpl3_timer_preemption_test_allowed' \
     'cpl3_spawn_timer_preemption_observed' \
+    'cpl3_spawn_timer_preemption_observed < 3u' \
+    'cpl3_spawn_timer_preemption_last_tick' \
+    'timer_ticks()' \
     'cpl3_spawn_timer_spin_begin_va' \
     'frame->rip >= cpl3_spawn_timer_spin_begin_va' \
     'frame->rip < cpl3_spawn_timer_spin_end_va' \
