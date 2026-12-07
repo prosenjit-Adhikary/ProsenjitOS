@@ -384,10 +384,16 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
  * run-queue state. On this UP scheduler a valid blocked waiter must occur
  * exactly once in the channel's bounded waiter array.
  */
-int ipc_channel_waiter_valid(struct pros_ipc_channel *channel,
-                              struct pros_thread *thread) {
-    if (!channel || !thread) return 0;
-    uint64_t irq_flags = ipc_lock(channel);
+/*
+ * Caller holds channel->lock. Validate exact single-owner membership without
+ * recursively acquiring the channel lock; this is the future per-link
+ * operation boundary. The public wrapper below preserves the legacy API.
+ */
+static int ipc_channel_waiter_valid_locked(
+    struct pros_ipc_channel *channel, struct pros_thread *thread)
+{
+    if (!channel || !thread)
+        return 0;
     uint32_t matches = 0u;
     int valid = ipc_channel_valid(channel);
     if (valid) {
@@ -414,91 +420,92 @@ int ipc_channel_waiter_valid(struct pros_ipc_channel *channel,
             if (waiter == thread) ++matches;
         }
     }
-    valid = valid && matches == 1u &&
-            thread->state == PROS_THREAD_BLOCKED &&
-            thread->wait_kind == PROS_THREAD_WAIT_IPC &&
-            thread->wait_channel == channel &&
-            thread_ipc_wait_ops_match(thread) && thread->wait_ops &&
-            thread->wait_ops->validate && thread->wait_ops->retry &&
-            thread->wait_ops->cancel;
+    return valid && matches == 1u &&
+           thread->state == PROS_THREAD_BLOCKED &&
+           thread->wait_kind == PROS_THREAD_WAIT_IPC &&
+           thread->wait_channel == channel &&
+           thread_ipc_wait_ops_match(thread) && thread->wait_ops &&
+           thread->wait_ops->validate && thread->wait_ops->retry &&
+           thread->wait_ops->cancel;
+}
+
+int ipc_channel_waiter_valid(struct pros_ipc_channel *channel,
+                             struct pros_thread *thread)
+{
+    if (!channel || !thread)
+        return 0;
+    uint64_t irq_flags = ipc_lock(channel);
+    int valid = ipc_channel_waiter_valid_locked(channel, thread);
     ipc_unlock(channel, irq_flags);
     return valid;
 }
 
-int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
-                                struct pros_thread *thread) {
-    if (!channel || !thread) return PROSENJIT_IPC_EINVAL;
-    uint64_t irq_flags = ipc_lock(channel);
-    if (!ipc_channel_valid(channel)) {
-        ipc_unlock(channel, irq_flags);
+/* Caller holds channel->lock; all queue/reference changes stay atomic. */
+static int ipc_channel_cancel_waiter_locked(
+    struct pros_ipc_channel *channel, struct pros_thread *thread)
+{
+    if (!ipc_channel_valid(channel))
         return PROSENJIT_IPC_EINVAL;
-    }
-    for (uint32_t i = 0; i < channel->waiter_count; ++i) {
+    for (uint32_t i = 0u; i < channel->waiter_count; ++i) {
         struct pros_wait_registration_link *link = channel->waiters[i];
         if (!link || !link->registration ||
             link->registration->thread != thread)
             continue;
-        if (!ipc_waiter_tuple_valid(channel, thread)) {
-            ipc_unlock(channel, irq_flags);
+        if (!ipc_waiter_tuple_valid(channel, thread))
             return PROSENJIT_IPC_EINVAL;
-        }
         /*
          * Retire the typed owner while still holding the channel lock. If
          * this fails, leave queue membership untouched so teardown/wake can
          * diagnose the inconsistent registration instead of hiding it.
          */
         if (thread_retire_wait_from_owner(thread, PROS_THREAD_WAIT_IPC,
-                                          channel) != 0) {
-            ipc_unlock(channel, irq_flags);
+                                          channel) != 0)
             return PROSENJIT_IPC_EINVAL;
-        }
-        for (uint32_t j = i + 1; j < channel->waiter_count; ++j)
-            channel->waiters[j - 1] = channel->waiters[j];
+        for (uint32_t j = i + 1u; j < channel->waiter_count; ++j)
+            channel->waiters[j - 1u] = channel->waiters[j];
         --channel->waiter_count;
         channel->waiters[channel->waiter_count] = 0;
         int unpin_rc = thread_wait_registration_unpin(
             thread, PROS_THREAD_WAIT_IPC, channel);
         int release_rc = unpin_rc == 0 ? object_release(&channel->object) : -1;
-        ipc_unlock(channel, irq_flags);
         return unpin_rc == 0 && release_rc == 0 ?
             PROSENJIT_IPC_OK : PROSENJIT_IPC_EINVAL;
     }
-    ipc_unlock(channel, irq_flags);
     return PROSENJIT_IPC_EEMPTY;
 }
 
-int ipc_channel_wake_one(struct pros_ipc_channel *channel) {
-    if (!channel) return PROSENJIT_IPC_EINVAL;
-    uint64_t irq_flags = ipc_lock(channel);
-    if (!ipc_channel_valid(channel)) {
-        ipc_unlock(channel, irq_flags);
+int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
+                              struct pros_thread *thread)
+{
+    if (!channel || !thread)
         return PROSENJIT_IPC_EINVAL;
-    }
-    /*
-     * A waiter is resumed only when a message is available. This also lets
-     * the scheduler retry a wakeup that arrived before its fresh interrupt
-     * frame had been published.
-     */
-    if (channel->waiter_count == 0 || channel->count == 0) {
-        ipc_unlock(channel, irq_flags);
+    uint64_t irq_flags = ipc_lock(channel);
+    int rc = ipc_channel_cancel_waiter_locked(channel, thread);
+    ipc_unlock(channel, irq_flags);
+    return rc;
+}
+
+/* Caller holds channel->lock. A wake only notifies; receive consumes the message. */
+static int ipc_channel_wake_one_locked(struct pros_ipc_channel *channel)
+{
+    if (!ipc_channel_valid(channel))
+        return PROSENJIT_IPC_EINVAL;
+    if (channel->waiter_count == 0u || channel->count == 0u)
         return PROSENJIT_IPC_EEMPTY;
-    }
     struct pros_wait_registration_link *link = channel->waiters[0];
     struct pros_thread *thread =
         (link && link->registration) ? link->registration->thread : 0;
     if (!ipc_waiter_tuple_valid(channel, thread) ||
         !pros_wait_registration_link_valid(link, thread,
             thread ? thread->wait_generation : 0u,
-            PROS_THREAD_WAIT_IPC, channel)) {
-        ipc_unlock(channel, irq_flags);
+            PROS_THREAD_WAIT_IPC, channel))
         return PROSENJIT_IPC_EINVAL;
-    }
     int rc = thread_wake_from_wait_owner_outcome(
         thread, PROS_THREAD_WAIT_IPC, channel,
         PROS_WAIT_OUTCOME_SIGNALED);
     if (rc == 0) {
-        for (uint32_t i = 1; i < channel->waiter_count; ++i)
-            channel->waiters[i - 1] = channel->waiters[i];
+        for (uint32_t i = 1u; i < channel->waiter_count; ++i)
+            channel->waiters[i - 1u] = channel->waiters[i];
         --channel->waiter_count;
         channel->waiters[channel->waiter_count] = 0;
         if (thread_wait_registration_unpin(thread, PROS_THREAD_WAIT_IPC,
@@ -506,8 +513,17 @@ int ipc_channel_wake_one(struct pros_ipc_channel *channel) {
             object_release(&channel->object) != 0)
             rc = -1;
     }
-    ipc_unlock(channel, irq_flags);
     return rc == 0 ? PROSENJIT_IPC_OK : PROSENJIT_IPC_EINVAL;
+}
+
+int ipc_channel_wake_one(struct pros_ipc_channel *channel)
+{
+    if (!channel)
+        return PROSENJIT_IPC_EINVAL;
+    uint64_t irq_flags = ipc_lock(channel);
+    int rc = ipc_channel_wake_one_locked(channel);
+    ipc_unlock(channel, irq_flags);
+    return rc;
 }
 
 
