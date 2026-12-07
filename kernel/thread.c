@@ -2232,6 +2232,18 @@ int thread_kernel_selftest(void) {
             &thread_wait_owner_test_ops ||
         !pros_wait_owner_ops_valid(probe.wait_registration.links[2].ops,
                                    4u) ||
+        thread_wait_owner_test_ops.publish_locked(
+            &probe.wait_registration.links[2]) != 0 ||
+        thread_wait_owner_test_ops.validate_locked(
+            &probe.wait_registration.links[2]) != 0 ||
+        thread_wait_owner_test_ops.retry(
+            &probe.wait_registration.links[2]) != 0 ||
+        thread_wait_owner_test_ops.preflight_cancel(
+            &probe.wait_registration.links[2]) != 0 ||
+        thread_wait_owner_test_ops.detach_locked(
+            &probe.wait_registration.links[2]) != 0 ||
+        thread_wait_owner_test_ops.cancel_locked(
+            &probe.wait_registration.links[2]) != 0 ||
         thread_wait_registration_attach_link_with_ops(
             &probe, 5u, &completion_matrix[1],
             &thread_wait_owner_test_ops) == 0 ||
