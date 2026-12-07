@@ -2,14 +2,10 @@
  * FAT32 + exFAT only at the ProsenjitOS provider boundary.
  * All FatFs API calls are serialized by fatfs_enter(); static LFN workspaces
  * therefore avoid consuming >1 KiB of kernel stack per filesystem operation.
+ * Align FATFS.win as required by the vendored upstream ff.h declaration.
  * Do not enable formatting (FF_USE_MKFS remains disabled).
  */
 #define FFCONF_DEF 80386
-
-/* FATFS.win is CPU-accessed cached filesystem metadata, not a DMA buffer.
- * Keep the window naturally aligned for the x86-64 kernel's 64-bit accesses.
- * This setting is consumed by the small ProsenjitOS alignment patch in ff.h.
- */
 #define FS_FATFS_WINDOW_ALIGNMENT 16
 
 #define FF_FS_READONLY 0
