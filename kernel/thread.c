@@ -1716,8 +1716,19 @@ int thread_wait_registration_publish_link_with_ops(
     struct pros_wait_registration_link *link =
         pros_wait_registration_find_link(&thread->wait_registration,
                                          wait_kind, wait_owner);
-    if (link && ops->publish_locked(link) == 0)
-        return 0;
+    if (link && ops->publish_locked(link) == 0) {
+        if (!thread->wait_registration.coordinator_bound ||
+            pros_wait_registration_publish_link(link) == 0)
+            return 0;
+
+        /*
+         * Queue publication succeeded but coordinator accounting did not.
+         * Roll back under this owner's lock before dropping registration
+         * metadata or its strong owner reference.
+         */
+        if (ops->detach_locked(link) != 0)
+            return -1;
+    }
 
     /*
      * publish_locked is contractually all-or-nothing. Remove the metadata
@@ -1767,6 +1778,16 @@ int thread_wait_registration_detach_link_deferred(
         return -1;
     }
 
+    /*
+     * The backend has already removed the queue entry under this owner's
+     * lock. Account that detach before clearing the generation-bound link.
+     */
+    if (registration->coordinator_bound &&
+        link->coordinator_published && !link->coordinator_drained &&
+        pros_wait_registration_drain_link(link) != 0) {
+        thread_irq_restore(flags);
+        return -1;
+    }
     if (pros_wait_registration_detach(registration, wait_kind,
                                       wait_owner) != 0) {
         thread_irq_restore(flags);
@@ -1781,6 +1802,9 @@ int thread_wait_registration_detach_link_deferred(
         if (thread->wait_registration_pins != 0u ||
             thread->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
             thread->wait_pin_owner != 0 ||
+            (registration->coordinator_bound &&
+             pros_wait_registration_retire_coordinator(
+                 registration, thread->wait_generation) != 0) ||
             pros_wait_registration_retire(registration) != 0) {
             thread_irq_restore(flags);
             return -1;
