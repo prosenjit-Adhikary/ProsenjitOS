@@ -306,6 +306,12 @@ static int lifecycle_test(void)
 
     if (pros_wait_coordinator_init(&coordinator, generation, 3u) != 0 ||
         pros_wait_coordinator_claim(&coordinator, generation,
+            PROS_WAIT_OUTCOME_SIGNALED, PROS_WAIT_SET_MAX_OBJECTS) != -1 ||
+        pros_wait_coordinator_claim(&coordinator, generation,
+            PROS_WAIT_OUTCOME_TIMED_OUT, 0u) != -1 ||
+        pros_wait_coordinator_claim(&coordinator, generation,
+            PROS_WAIT_OUTCOME_CANCELLED, 1u) != -1 ||
+        pros_wait_coordinator_claim(&coordinator, generation,
             PROS_WAIT_OUTCOME_SIGNALED, 0u) != 0 ||
         pros_wait_coordinator_arm(&coordinator, generation) == 0 ||
         pros_wait_coordinator_publish_link(&coordinator, generation) != 0 ||

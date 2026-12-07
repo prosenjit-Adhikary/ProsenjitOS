@@ -320,7 +320,10 @@ static inline int pros_wait_coordinator_claim(
     int rc = 0;
     if (!coordinator || generation == 0u ||
         outcome < PROS_WAIT_OUTCOME_SIGNALED ||
-        outcome > PROS_WAIT_OUTCOME_REVOKED)
+        outcome > PROS_WAIT_OUTCOME_REVOKED ||
+        (winner_index != PROS_WAIT_WINNER_NONE &&
+         (winner_index >= PROS_WAIT_SET_MAX_OBJECTS ||
+          outcome != PROS_WAIT_OUTCOME_SIGNALED)))
         return -1;
     pros_wait_coordinator_lock(coordinator);
     if (coordinator->generation != generation) {
