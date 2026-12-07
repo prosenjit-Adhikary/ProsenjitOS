@@ -7,6 +7,19 @@
  * between CPUs; restoring only IF preserves callers that entered with IRQs
  * already disabled.
  */
+static int ipc_destroy_finalize_probe;
+
+static void ipc_destroy_finalize_probe_callback(
+    struct pros_object *object, void *context)
+{
+    struct pros_ipc_channel *channel =
+        (struct pros_ipc_channel *)context;
+    (void)object;
+    /* This re-enters the channel lock; it must be available at dispatch. */
+    ipc_destroy_finalize_probe =
+        (channel && ipc_channel_count(channel) == 0u) ? 1 : -1;
+}
+
 static uint64_t ipc_lock(struct pros_ipc_channel *channel) {
     uint64_t irq_flags;
     __asm__ volatile ("pushfq; popq %0; cli"
@@ -556,7 +569,12 @@ int ipc_channel_selftest(void) {
     channel.waiter_count = 0u;
     channel.waiters[0] = 0;
 
+    if (object_set_finalizer(&channel.object,
+            ipc_destroy_finalize_probe_callback, &channel) != 0)
+        return -9;
+    ipc_destroy_finalize_probe = 0;
     if (ipc_channel_destroy(&channel) != PROSENJIT_IPC_OK ||
+        ipc_destroy_finalize_probe != 1 ||
         channel.object.type != PROS_OBJECT_NONE ||
         channel.object.refcount != 0u ||
         ipc_channel_send(&channel, message, sizeof(message)) !=

@@ -186,11 +186,22 @@ int pros_linux_fd_table_empty(const struct pros_linux_fd_table *table);
 void object_init(struct pros_object *object, uint16_t type);
 int object_selftest(void);
 int object_retain(struct pros_object *object);
+/* Finalization payload may be dispatched after an owner-specific lock drops. */
+struct pros_object_finalize_event {
+    struct pros_object *object;
+    pros_object_finalizer_fn callback;
+    void *context;
+};
 /* Install once before publication; callback runs after the final ref drops. */
 int object_set_finalizer(struct pros_object *object,
                          pros_object_finalizer_fn finalizer,
                          void *context);
 int object_release(struct pros_object *object);
+int object_release_owner_deferred(
+    struct pros_object *object,
+    struct pros_object_finalize_event *event);
+void object_finalize_dispatch(
+    const struct pros_object_finalize_event *event);
 int object_release_owner(struct pros_object *object);
 int object_revoke_all(struct pros_object *object);
 /* EVENT state plus a bounded single-object scheduler waiter queue. */
