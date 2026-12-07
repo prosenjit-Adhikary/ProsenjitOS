@@ -277,10 +277,6 @@ static inline int pros_wait_coordinator_consistent_locked(
         coordinator->published_links > coordinator->expected_links ||
         coordinator->drained_links > coordinator->published_links)
         return 0;
-    if (!pros_wait_coordinator_consistent_locked(coordinator)) {
-        pros_wait_coordinator_unlock(mutable_coordinator);
-        return -1;
-    }
     state = coordinator->state;
     outcome = coordinator->outcome;
     winner = coordinator->winner_index;
@@ -510,6 +506,10 @@ static inline int pros_wait_coordinator_read(
     if (!coordinator || generation == 0u)
         return -1;
     pros_wait_coordinator_lock(mutable_coordinator);
+    if (!pros_wait_coordinator_consistent_locked(coordinator)) {
+        pros_wait_coordinator_unlock(mutable_coordinator);
+        return -1;
+    }
     state = coordinator->state;
     outcome = coordinator->outcome;
     winner = coordinator->winner_index;
