@@ -653,7 +653,8 @@ static inline int pros_wait_registration_detach(
 static inline int pros_wait_registration_abort(
     struct pros_wait_registration *registration)
 {
-    if (!registration || registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+    if (!pros_wait_registration_consistent(registration) ||
+        registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
         registration->references != 1u || registration->link_count != 0u ||
         !registration->thread)
         return -1;
@@ -666,7 +667,8 @@ static inline int pros_wait_registration_abort(
 static inline int pros_wait_registration_retire(
     struct pros_wait_registration *registration)
 {
-    if (!registration || registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+    if (!pros_wait_registration_consistent(registration) ||
+        registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
         registration->link_count != 0u || registration->references != 1u ||
         registration->generation == 0u || !registration->thread)
         return -1;
