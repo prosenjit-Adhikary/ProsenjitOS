@@ -1885,7 +1885,7 @@ int thread_kernel_selftest(void) {
         pros_wait_completion_read(&completion_probe, &completion_outcome,
                                   &completion_winner) != 1 ||
         completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
-        completion_winner != 63u ||
+        completion_winner != 3u ||
         pros_wait_completion_init(&completion_probe, 0u) == 0)
         return -1;
 
@@ -2256,7 +2256,7 @@ int thread_kernel_selftest(void) {
                                   &completion_outcome,
                                   &completion_winner) != 1 ||
         completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
-        completion_winner != 3u ||
+        completion_winner != 63u ||
         probe.blocked_syscall != 0 ||
         wake_frame.rax != 0x55u ||
         wake_frame.rip != 0x1000u ||
