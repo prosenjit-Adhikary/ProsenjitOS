@@ -467,6 +467,9 @@ struct pros_wait_registration_link;
  */
 struct pros_wait_owner_ops {
     uint32_t kind;
+    /* Strong owner lifetime: retain before queue publication; release after detach. */
+    int (*retain_owner)(void *owner);
+    int (*release_owner)(void *owner);
     int (*publish_locked)(struct pros_wait_registration_link *link);
     int (*validate_locked)(const struct pros_wait_registration_link *link);
     int (*retry)(struct pros_wait_registration_link *link);
@@ -479,6 +482,7 @@ static inline int pros_wait_owner_ops_valid(
     const struct pros_wait_owner_ops *ops, uint32_t kind)
 {
     return ops && kind != 0u && ops->kind == kind &&
+           ops->retain_owner && ops->release_owner &&
            ops->publish_locked && ops->validate_locked && ops->retry &&
            ops->preflight_cancel && ops->detach_locked && ops->cancel_locked;
 }
