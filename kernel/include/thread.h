@@ -171,6 +171,12 @@ int thread_event_wait_ops_match(const struct pros_thread *thread);
 int thread_retire_wait_from_owner(struct pros_thread *thread,
                                   uint32_t wait_kind, void *owner);
 /* Owner backend calls after removing the waiter link under its queue lock. */
+/* Attach/detach additional generation-bound owner links under their owner lock. */
+int thread_wait_registration_attach_link(struct pros_thread *thread,
+                                         uint32_t wait_kind, void *wait_owner);
+int thread_wait_registration_detach_link(struct pros_thread *thread,
+                                         uint32_t wait_kind, void *wait_owner);
+/* Compatibility wrapper for detaching the primary owner link. */
 int thread_wait_registration_unpin(struct pros_thread *thread,
                                    uint32_t wait_kind, void *wait_owner);
 int thread_wake(struct pros_thread *thread);
