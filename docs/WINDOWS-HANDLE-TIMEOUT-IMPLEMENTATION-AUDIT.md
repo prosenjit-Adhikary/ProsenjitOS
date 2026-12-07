@@ -316,3 +316,35 @@ allocation-free and does not perform waiter completion.
   `ed6e01acf133c9ddb957be945e403b9a380a22e4`,
   `b7054869033ebb741367228d75a9126bc741fcca`.
 - Exact-head CI must be checked on the final commit.
+
+## Exact-head correction — shared registration links and waitability boundary (2026-12-07)
+
+This section supersedes older statements in this document that describe the EVENT/IPC queues as storing raw thread pointers or say that no shared registration-link record exists. Those statements predate the registration-link migration and are stale.
+
+### Verified at branch head 9e7cfa1839a13cd79865b32a2a7a9be096f22bfe
+
+- `pros_thread` embeds a generation-tagged `pros_wait_registration`; EVENT and IPC queue entries are pointers to `pros_wait_registration_link` nodes, not raw `pros_thread *` entries.
+- The registration tracks a base reference plus one reference per linked owner/deadline node, and validates registration identity, generation, owner, kind, link state, and reference/link-count consistency.
+- `thread_wait_registration_attach_link()` and `thread_wait_registration_detach_link()` support independent attachment and detachment of additional links. The scheduler self-test exercises a primary EVENT link plus two additional links, completion, and independent detach.
+- The current registration link table reserves one additional slot for a future deadline link. This is storage capacity only; there is no production deadline queue or timer-owned link yet.
+- The thread still has one primary `wait_kind / wait_channel / wait_ops` callback tuple. Current production EVENT and IPC backends each register one primary owner. Additional registration links do not yet have a general per-link callback/owner lifecycle, so this is not yet a complete multi-object wait coordinator.
+- `pros_wait_set` now supports up to 64 objects and carries WaitAny winner-index / WaitAll aggregation results. It remains an aggregation primitive: it does not atomically acquire/consume multiple EVENT states, manage all owner queues, or itself wake a blocked thread.
+- `thread_wake_from_wait_owner_result()` preserves a committed WaitAny winner index across enqueue failure/retry. This is scheduler result plumbing, not production WaitAny.
+- `timer_dispatch()` still only increments monotonic ticks and IRQ count. It does not scan deadlines, enqueue deferred work, or complete timed-out registrations.
+- `kernel/idt.asm:isr32` explicitly skips timer-driven scheduling for CPL3-origin frames. Finite waits from CPU-bound CPL3 code therefore have no proven timeout progress path.
+- No dedicated deferred timeout worker / idle-work executor was found in the current implementation audit. IRQ0 must not acquire the object lock, invoke owner callbacks, release references, or run finalizers.
+
+### Correct remaining implementation boundary
+
+1. Generalize primary owner callbacks into safe per-link owner operations, preserving owner-lock serialization and exact detach semantics.
+2. Make the registration itself the single completion/lifetime authority, including thread pinning, all object pins, terminal result and winner index; migrate EVENT and IPC without regressing enqueue-retry, cancellation, and revocation.
+3. Establish a deferred-work execution path with a liveness proof when no ordinary thread is runnable. Keep IRQ0 bounded and allocation-free.
+4. Add the absolute-PIT-tick deadline queue, cancellation-safe unlink, and timeout/signal/cancel/revoke winner arbitration. `INFINITE` must have no deadline link.
+5. Implement atomic multi-object WaitAny/WaitAll, including all-or-none auto-reset event consumption and rollback on failed acquisition.
+6. Add the stable guest wait syscall ABI, bounded handle-array usercopy, SYNCHRONIZE access checks, Win32 wait result and LastError mapping.
+7. Prove CPL3 finite-timeout progress, then add deterministic race/refcount/queue-saturation tests and repeated CPL3 stress.
+8. SMP remains a separate gate: local IRQ exclusion and the current scheduler/object lock arrangement are not a cross-CPU synchronization proof.
+
+### Validation boundary
+
+At this exact branch head, Security Architecture workflow run 47742969777 and Build/Boot workflow run 47742969772 both completed successfully. This confirms the current checked-in tests/build/ISO QEMU/native BIOS QEMU workflow, but does not validate functionality that is not implemented. SMP and physical hardware remain unvalidated. PR #767 remains Draft/Open/Unmerged and must not be marked ready.
