@@ -1160,7 +1160,27 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR thread manager initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    if (thread_kernel_selftest() != 0) {
+    int thread_selftest_rc = thread_kernel_selftest();
+    if (thread_selftest_rc != 0) {
+        if (thread_selftest_rc == -51) serial_write("ProsenjitOS: thread self-test diagnostic 51\n");
+        else if (thread_selftest_rc == -52) serial_write("ProsenjitOS: thread self-test diagnostic 52\n");
+        else if (thread_selftest_rc == -53) serial_write("ProsenjitOS: thread self-test diagnostic 53\n");
+        else if (thread_selftest_rc == -54) serial_write("ProsenjitOS: thread self-test diagnostic 54\n");
+        else if (thread_selftest_rc == -55) serial_write("ProsenjitOS: thread self-test diagnostic 55\n");
+        else if (thread_selftest_rc == -56) serial_write("ProsenjitOS: thread self-test diagnostic 56\n");
+        else if (thread_selftest_rc == -57) serial_write("ProsenjitOS: thread self-test diagnostic 57\n");
+        else if (thread_selftest_rc == -58) serial_write("ProsenjitOS: thread self-test diagnostic 58\n");
+        else if (thread_selftest_rc == -59) serial_write("ProsenjitOS: thread self-test diagnostic 59\n");
+        else if (thread_selftest_rc == -60) serial_write("ProsenjitOS: thread self-test diagnostic 60\n");
+        else if (thread_selftest_rc == -61) serial_write("ProsenjitOS: thread self-test diagnostic 61\n");
+        else if (thread_selftest_rc == -62) serial_write("ProsenjitOS: thread self-test diagnostic 62\n");
+        else if (thread_selftest_rc == -63) serial_write("ProsenjitOS: thread self-test diagnostic 63\n");
+        else if (thread_selftest_rc == -64) serial_write("ProsenjitOS: thread self-test diagnostic 64\n");
+        else if (thread_selftest_rc == -65) serial_write("ProsenjitOS: thread self-test diagnostic 65\n");
+        else if (thread_selftest_rc == -66) serial_write("ProsenjitOS: thread self-test diagnostic 66\n");
+        else if (thread_selftest_rc == -67) serial_write("ProsenjitOS: thread self-test diagnostic 67\n");
+        else if (thread_selftest_rc == -68) serial_write("ProsenjitOS: thread self-test diagnostic 68\n");
+        else if (thread_selftest_rc == -69) serial_write("ProsenjitOS: thread self-test diagnostic 69\n");
         serial_write("ProsenjitOS: ERROR thread kernel self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
