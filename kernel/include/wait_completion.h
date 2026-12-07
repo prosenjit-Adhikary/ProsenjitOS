@@ -1064,6 +1064,13 @@ static inline int pros_wait_registration_detach(
         struct pros_wait_registration_link *link = &registration->links[i];
         if (!link->linked || link->kind != kind || link->owner != owner)
             continue;
+        /*
+         * A coordinator-published queue entry must be accounted as drained
+         * before its registration metadata and generation are discarded.
+         */
+        if (registration->coordinator_bound &&
+            link->coordinator_published != link->coordinator_drained)
+            return -1;
         link->registration = 0;
         link->generation = 0u;
         link->owner = 0;
