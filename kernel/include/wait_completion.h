@@ -669,6 +669,9 @@ struct pros_wait_registration_link {
     const struct pros_wait_owner_ops *ops;
     uint32_t kind;
     uint32_t linked;
+    /* Coordinator accounting is monotonic for this link's active generation. */
+    uint32_t coordinator_published;
+    uint32_t coordinator_drained;
 };
 
 /*
@@ -724,7 +727,9 @@ static inline int pros_wait_registration_consistent(
             const struct pros_wait_registration_link *link =
                 &registration->links[i];
             if (link->registration || link->generation != 0u ||
-                link->owner || link->ops || link->kind != 0u || link->linked != 0u)
+                link->owner || link->ops || link->kind != 0u || link->linked != 0u ||
+                link->coordinator_published != 0u ||
+                link->coordinator_drained != 0u)
                 return 0;
         }
         return 1;
@@ -739,13 +744,19 @@ static inline int pros_wait_registration_consistent(
             &registration->links[i];
         if (link->linked == 0u) {
             if (link->registration || link->generation != 0u ||
-                link->owner || link->ops || link->kind != 0u)
+                link->owner || link->ops || link->kind != 0u ||
+                link->coordinator_published != 0u ||
+                link->coordinator_drained != 0u)
                 return 0;
             continue;
         }
         if (link->linked != 1u || link->registration != registration ||
             link->generation != registration->generation || !link->owner ||
             link->kind == 0u ||
+            link->coordinator_published > 1u ||
+            link->coordinator_drained > link->coordinator_published ||
+            (!registration->coordinator_bound &&
+             (link->coordinator_published || link->coordinator_drained)) ||
             (link->ops && !pros_wait_owner_ops_valid(link->ops, link->kind)))
             return 0;
         ++observed_links;
@@ -780,6 +791,8 @@ static inline void pros_wait_registration_init_empty(
         registration->links[i].ops = 0;
         registration->links[i].kind = 0u;
         registration->links[i].linked = 0u;
+        registration->links[i].coordinator_published = 0u;
+        registration->links[i].coordinator_drained = 0u;
     }
 }
 
@@ -812,6 +825,8 @@ static inline int pros_wait_registration_reset(
         registration->links[i].ops = 0;
         registration->links[i].kind = 0u;
         registration->links[i].linked = 0u;
+        registration->links[i].coordinator_published = 0u;
+        registration->links[i].coordinator_drained = 0u;
     }
     return 0;
 }
@@ -876,6 +891,92 @@ pros_wait_registration_coordinator(struct pros_wait_registration *registration,
 }
 
 /*
+ * Account a successfully published owner queue link. The backend calls this
+ * only after publish_locked has committed the queue entry, while still holding
+ * that owner's lock. It never acquires an owner lock. The coordinator lock
+ * serializes publication across distinct owners.
+ */
+static inline int pros_wait_registration_publish_link(
+    struct pros_wait_registration_link *link)
+{
+    struct pros_wait_registration *registration;
+    struct pros_wait_coordinator *coordinator;
+    int rc = -1;
+    if (!link || !link->linked || !link->registration)
+        return -1;
+    registration = link->registration;
+    if (!registration->coordinator_bound ||
+        link->generation == 0u ||
+        registration->generation != link->generation ||
+        !pros_wait_registration_consistent(registration))
+        return -1;
+    coordinator = &registration->coordinator;
+    pros_wait_coordinator_lock(coordinator);
+    if (pros_wait_coordinator_consistent_locked(coordinator) &&
+        coordinator->generation == link->generation &&
+        coordinator->state == PROS_WAIT_COORDINATOR_ARMING &&
+        coordinator->published_links < coordinator->expected_links &&
+        link->linked && link->registration == registration &&
+        link->generation == registration->generation &&
+        !link->coordinator_published && !link->coordinator_drained) {
+        ++coordinator->published_links;
+        link->coordinator_published = 1u;
+        rc = 0;
+    }
+    pros_wait_coordinator_unlock(coordinator);
+    return rc;
+}
+
+/*
+ * Account a queue link only after its owner queue entry has been detached.
+ * The caller must have moved the coordinator to DRAINING first (or aborted
+ * ARMING). Per-link state rejects duplicate drains.
+ */
+static inline int pros_wait_registration_drain_link(
+    struct pros_wait_registration_link *link)
+{
+    struct pros_wait_registration *registration;
+    struct pros_wait_coordinator *coordinator;
+    int rc = -1;
+    if (!link || !link->linked || !link->registration)
+        return -1;
+    registration = link->registration;
+    if (!registration->coordinator_bound ||
+        link->generation == 0u ||
+        registration->generation != link->generation ||
+        !pros_wait_registration_consistent(registration))
+        return -1;
+    coordinator = &registration->coordinator;
+    pros_wait_coordinator_lock(coordinator);
+    if (pros_wait_coordinator_consistent_locked(coordinator) &&
+        coordinator->generation == link->generation &&
+        coordinator->state == PROS_WAIT_COORDINATOR_DRAINING &&
+        link->linked && link->registration == registration &&
+        link->generation == registration->generation &&
+        link->coordinator_published == 1u &&
+        link->coordinator_drained == 0u &&
+        coordinator->drained_links < coordinator->published_links) {
+        ++coordinator->drained_links;
+        link->coordinator_drained = 1u;
+        rc = 0;
+    }
+    pros_wait_coordinator_unlock(coordinator);
+    return rc;
+}
+
+/* Retire the coordinator after all registration links have been detached. */
+static inline int pros_wait_registration_retire_coordinator(
+    struct pros_wait_registration *registration, uint64_t generation)
+{
+    if (!registration || !registration->coordinator_bound ||
+        registration->generation != generation ||
+        registration->link_count != 0u)
+        return -1;
+    return pros_wait_coordinator_retire(&registration->coordinator,
+                                        generation);
+}
+
+/*
  * Bind a trusted table to a registration slot. This is not owner-queue
  * publication and does not acquire the owner's strong reference. The backend
  * must retain the owner first, hold its owner lock while it publishes the
@@ -907,6 +1008,8 @@ static inline int pros_wait_registration_attach_with_ops(
             registration->links[i].ops = ops;
             registration->links[i].kind = kind;
             registration->links[i].linked = 1u;
+            registration->links[i].coordinator_published = 0u;
+            registration->links[i].coordinator_drained = 0u;
             ++registration->link_count;
             ++registration->references;
             return 0;
@@ -939,6 +1042,8 @@ static inline int pros_wait_registration_attach(
             registration->links[i].ops = 0;
             registration->links[i].kind = kind;
             registration->links[i].linked = 1u;
+            registration->links[i].coordinator_published = 0u;
+            registration->links[i].coordinator_drained = 0u;
             ++registration->link_count;
             ++registration->references;
             return 0;
@@ -965,6 +1070,8 @@ static inline int pros_wait_registration_detach(
         link->ops = 0;
         link->kind = 0u;
         link->linked = 0u;
+        link->coordinator_published = 0u;
+        link->coordinator_drained = 0u;
         --registration->link_count;
         --registration->references;
         return 0;
