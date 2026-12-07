@@ -121,16 +121,16 @@ static int wait_set_race_test(void)
                 exit(1);
             }
         } else if (outcome == PROS_WAIT_OUTCOME_SIGNALED) {
-            uint32_t mask = __atomic_load_n(&wait_set.signaled_mask,
-                                            __ATOMIC_ACQUIRE);
+            uint64_t mask = __atomic_load_n(&wait_set.signaled_mask,
+                                             __ATOMIC_ACQUIRE);
             if (mode == PROS_WAIT_SET_ALL) {
                 if (winner_index != PROS_WAIT_WINNER_NONE ||
-                    mask != ((1u << WAIT_SET_OBJECTS) - 1u)) {
+                    mask != ((1ULL << WAIT_SET_OBJECTS) - 1ULL)) {
                     fputs("wait-set race: WaitAll completion invalid\n", stderr);
                     exit(1);
                 }
             } else if (winner_index >= WAIT_SET_OBJECTS ||
-                       (mask & (1u << winner_index)) == 0u) {
+                       (mask & (1ULL << winner_index)) == 0u) {
                 fputs("wait-set race: WaitAny winner invalid\n", stderr);
                 exit(1);
             }
@@ -148,6 +148,37 @@ static int wait_set_race_test(void)
     }
     pthread_barrier_destroy(&wait_set_gate);
     return 0;
+}
+
+static int wait_set_capacity_test(void)
+{
+    struct pros_wait_set set;
+    uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+    uint32_t winner = PROS_WAIT_WINNER_NONE;
+    uint64_t mask;
+
+    if (PROS_WAIT_SET_MAX_OBJECTS != 64u ||
+        PROS_WAIT_REGISTRATION_MAX_LINKS != 65u ||
+        pros_wait_set_init(&set, 0x6401u, 65u, PROS_WAIT_SET_ANY) == 0 ||
+        pros_wait_set_init(&set, 0x6402u, 64u, PROS_WAIT_SET_ANY) != 0 ||
+        pros_wait_set_signal(&set, 63u) != 1 ||
+        pros_wait_completion_read(&set.completion, &outcome, &winner) != 1 ||
+        outcome != PROS_WAIT_OUTCOME_SIGNALED || winner != 63u)
+        return -1;
+
+    if (pros_wait_set_init(&set, 0x6403u, 64u, PROS_WAIT_SET_ALL) != 0)
+        return -1;
+    for (uint32_t i = 0u; i < 64u; ++i) {
+        int rc = pros_wait_set_signal(&set, i);
+        if (rc != (i == 63u ? 1 : 0))
+            return -1;
+    }
+    if (pros_wait_completion_read(&set.completion, &outcome, &winner) != 1 ||
+        outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+        winner != PROS_WAIT_WINNER_NONE)
+        return -1;
+    mask = __atomic_load_n(&set.signaled_mask, __ATOMIC_ACQUIRE);
+    return mask == UINT64_MAX ? 0 : -1;
 }
 
 int main(void)
@@ -212,12 +243,13 @@ int main(void)
     }
     pthread_barrier_destroy(&completion_gate);
 
-    if (wait_set_race_test() != 0)
+    if (wait_set_race_test() != 0 || wait_set_capacity_test() != 0)
         return 1;
 
     printf("wait-completion race: %u rounds, %u competing terminal sources: PASS\n",
            ROUNDS, CONTENDERS);
     printf("wait-set race: %u rounds of concurrent WaitAny/WaitAll signal-timeout arbitration: PASS\n",
            ROUNDS);
+    puts("wait-set capacity: 64 objects, winner index 63, and 65 registration links (including timeout): PASS");
     return 0;
 }
