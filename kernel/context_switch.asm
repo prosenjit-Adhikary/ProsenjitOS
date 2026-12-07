@@ -6,14 +6,18 @@ global thread_context_switch
 global thread_start_trampoline
 
 ; RDI = previous thread, RSI = next thread.
-; Save/restore the System V callee-saved register set on each thread's
-; kernel stack. The CALL return address remains on the active stack, so RET
-; resumes execution in the selected thread.
+; Save/restore the System V callee-saved register set and the interrupt-enable
+; state for cooperative switches. The interrupt-driven path resumes through
+; its complete IRET frame and does not use this routine.
+;
+; pros_thread.context.rsp is at offset 88; context.rflags is at offset 104.
 
 thread_context_switch:
     test rdi, rdi
     jz .load_next
 
+    pushfq
+    pop qword [rdi + 104]
     push rbx
     push rbp
     push r12
@@ -30,6 +34,8 @@ thread_context_switch:
     pop r12
     pop rbp
     pop rbx
+    push qword [rsi + 104]
+    popfq
     ret
 
 
