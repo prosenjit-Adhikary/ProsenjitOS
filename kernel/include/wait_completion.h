@@ -331,6 +331,10 @@ static inline int pros_wait_coordinator_claim(
         coordinator->winner_index = winner_index;
         coordinator->state = PROS_WAIT_COORDINATOR_COMPLETED;
         rc = 1;
+    } else if (coordinator->state == PROS_WAIT_COORDINATOR_ARMING) {
+        /* Early owner notifications are advisory; the arming caller rechecks
+         * every condition after all links have been published. */
+        rc = 0;
     } else if (coordinator->state < PROS_WAIT_COORDINATOR_PENDING ||
                coordinator->state > PROS_WAIT_COORDINATOR_RETIRED) {
         rc = -1;
