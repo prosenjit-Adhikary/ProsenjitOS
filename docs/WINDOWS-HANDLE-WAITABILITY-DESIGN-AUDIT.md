@@ -335,3 +335,25 @@ A further exact-head audit checked `scripts/test_timer_irq_assembly.sh`, `.githu
 The future controlled fixture should use the already-existing queued child + kernel reaper worker arrangement, but make the child execute a bounded, long CPU-only loop before its exit syscall. The worker must record a positive observation only when it runs while the child is still READY with a valid saved USER frame in `user_interrupt_frame_storage`; after the child exits, the reaper must fail the test unless that observation was recorded. This distinguishes genuine timer-driven CPL3 preemption from a worker that runs only after the child's exit syscall.
 
 The test variant must keep the ordinary boot contract unchanged and must not silently turn on CPL3 preemption in every build. Add an explicit opt-in test configuration that enables the CPL3 timer-scheduling branch only for the dedicated regression run, and require its serial PASS marker in both ISO QEMU and Native BIOS QEMU. Keep the default gate closed until that opt-in run is stable and all frame/stack/address-space checks pass. Do not use an arbitrary loop count as the sole timing guarantee; bound the run with a watchdog/boot timeout and make the handshake outcome explicit.
+
+
+### Runtime CPL3 timer-preemption proof — scoped regression child (2026-12-07)
+
+The previously documented source/runtime gap has now been partially closed by a dedicated boot-time regression. This section supersedes the earlier statements that no timer-originated CPL3 runtime proof exists; it does **not** claim general CPL3 preemption is enabled.
+
+- `boot/entry.asm` extends the existing VFS/FD lifecycle child with a CPU-only `pause/dec/jnz` region bracketed by exported fixture symbols. The child enters through the normal `process_spawn()` USER frame, whose initial RFLAGS is `0x202` (IF=1), and retains its existing process-exit status 37.
+- `kernel/idt.asm:isr32` now calls `kernel_cpl3_timer_preemption_test_allowed()` only for CPL3-origin IRQ0 frames. The helper allow-lists exactly `cpl3_spawn_child_thread` while the regression is armed; every other CPL3 thread still follows the no-switch path. The default/general user-thread preemption policy therefore remains fail-closed.
+- Before allowing the child frame to reach `thread_schedule_interrupt()`, the helper verifies the active thread identity and that TSS RSP0 equals the child's owned kernel-stack top. The ordinary scheduler then captures the complete USER frame, queues the child, activates the reaper worker and updates TSS RSP0 for the worker.
+- The reaper observes the child's stable per-thread USER frame only while the child is READY and its saved RIP lies inside the CPU-only fixture region. It checks CS=0x1B, SS=0x23, IF=1, nonzero user RSP, and that TSS RSP0 now points at the reaper's owned kernel stack. It counts at most one observation per distinct `timer_ticks()` value and requires at least three distinct PIT ticks, so repeated polling of one stale frame cannot satisfy the test.
+- The existing child then completes its original process-exit syscall with status 37; the reaper performs wait/reap and validates resource cleanup. Thus the regression covers repeated timer-originated CPL3-to-kernel-worker handoff and return to the CPU-bound child, plus the existing VFS/FD and exit/wait/reap path.
+
+#### Exact-head validation
+
+- Code head: `ae60503369ddc9b16ab6d93f389fb3907c7c0259`.
+- Build/boot workflow run [47767968114](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47767968114): SUCCESS. Warnings-as-errors kernel build, timer ISR source/ABI checks, ISO QEMU and Native BIOS QEMU passed. Both QEMU serial logs contain `CPL3 timer preemption fairness passed across 3 distinct PIT ticks; USER frame, IF, and TSS RSP0 preserved`.
+- Security Architecture workflow run [47767968113](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47767968113): SUCCESS on the same exact head.
+- QEMU exit status 124 is the configured 30-second watchdog; the workflow accepts it only after every required serial milestone is present. No physical hardware or SMP validation is implied.
+
+#### Remaining boundary
+
+This is a **single-child boot regression allow-list**, not a general CPL3 scheduler policy. It does not yet prove every GPR sentinel, multiple independent user processes, no-successor/idle behavior under CPL3 IRQ, enqueue failure, invalid-frame handling, CR3 rollback under repeated CPL3 preemption, or SMP safety. Do not remove the general CPL3 gate or claim arbitrary CPU-bound user threads are supported until those cases are implemented and tested. The timeout queue/deferred worker, timeout-vs-signal/cancel/revoke arbitration, production WaitAny/WaitAll, and guest HANDLE wait ABI remain unimplemented.

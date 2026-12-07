@@ -21,7 +21,7 @@ Audit the current timeout integration boundary before changing scheduler, EVENT 
 ### Interrupt and scheduler path
 
 - `kernel/idt.asm:isr32` calls `timer_dispatch()`, then `timer_should_preempt()`, acknowledges the PIC, and may call `thread_schedule_interrupt()`.
-- Timer preemption currently occurs only on selected ticks and explicitly skips CPL3-origin timer frames.
+- Timer preemption occurs only on selected ticks. General CPL3-origin frames remain fail-closed; the ISR now has a narrow boot-regression allow-list for the single VFS-spawned CPU-bound test child, with repeated frame/IF/TSS-RSP0 observations. This does not enable arbitrary CPL3 callers.
 - Therefore a timeout implementation cannot assume that expiring a waiter in timer IRQ context immediately schedules a woken CPL3 thread.
 - IRQ0 enters with interrupts disabled. Any expiry path must be bounded, allocation-free, and must not run finalizers, usercopy, or blocking operations in interrupt context.
 
@@ -331,7 +331,7 @@ This section supersedes older statements in this document that describe the EVEN
 - `pros_wait_set` now supports up to 64 objects and carries WaitAny winner-index / WaitAll aggregation results. It remains an aggregation primitive: it does not atomically acquire/consume multiple EVENT states, manage all owner queues, or itself wake a blocked thread.
 - `thread_wake_from_wait_owner_result()` preserves a committed WaitAny winner index across enqueue failure/retry. This is scheduler result plumbing, not production WaitAny.
 - `timer_dispatch()` still only increments monotonic ticks and IRQ count. It does not scan deadlines, enqueue deferred work, or complete timed-out registrations.
-- `kernel/idt.asm:isr32` explicitly skips timer-driven scheduling for CPL3-origin frames. Finite waits from CPU-bound CPL3 code therefore have no proven timeout progress path.
+- `kernel/idt.asm:isr32` consults a narrow test allow-list for CPL3-origin frames: the dedicated VFS-spawned regression child has passed repeated timer-driven handoff in ISO and Native BIOS QEMU, while all other CPL3 threads remain fail-closed. This is not yet a general CPL3 timeout-progress guarantee; no deadline queue or deferred timeout worker exists.
 - No dedicated deferred timeout worker / idle-work executor was found in the current implementation audit. IRQ0 must not acquire the object lock, invoke owner callbacks, release references, or run finalizers.
 
 ### Correct remaining implementation boundary
@@ -342,7 +342,7 @@ This section supersedes older statements in this document that describe the EVEN
 4. Add the absolute-PIT-tick deadline queue, cancellation-safe unlink, and timeout/signal/cancel/revoke winner arbitration. `INFINITE` must have no deadline link.
 5. Implement atomic multi-object WaitAny/WaitAll, including all-or-none auto-reset event consumption and rollback on failed acquisition.
 6. Add the stable guest wait syscall ABI, bounded handle-array usercopy, SYNCHRONIZE access checks, Win32 wait result and LastError mapping.
-7. Prove CPL3 finite-timeout progress, then add deterministic race/refcount/queue-saturation tests and repeated CPL3 stress.
+7. Generalize CPL3 preemption beyond the single boot-test child with register-sentinel, multiple-user-thread, idle/no-successor, enqueue-failure, invalid-frame and CR3-rollback coverage. Then prove finite-timeout progress and add deterministic race/refcount/queue-saturation tests.
 8. SMP remains a separate gate: local IRQ exclusion and the current scheduler/object lock arrangement are not a cross-CPU synchronization proof.
 
 ### Validation boundary
