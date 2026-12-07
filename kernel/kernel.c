@@ -1659,6 +1659,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
+#define EARLY_WAKE_FAIL(label) do { serial_write("ProsenjitOS: ERROR IPC early-wakeup stage: " label "\n"); for (;;) __asm__ volatile ("cli; hlt"); } while (0)
     if (thread_scheduler_selftest_capture_wait_frame(
             &init_thread, scheduler_init_frame,
             PROS_INTERRUPT_FRAME_USER) != 0)
@@ -1799,7 +1800,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         cpu_get_kernel_stack() !=
             (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
             init_thread.kernel_stack_size) {
-        serial_write("ProsenjitOS: ERROR interrupt-frame capture/ownership regression failed\\n");
+        serial_write("ProsenjitOS: ERROR interrupt-frame capture/ownership regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     /*
@@ -1813,8 +1814,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     worker_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     *scheduler_init_frame = (struct pros_interrupt_frame){0};
     *scheduler_worker_frame = (struct pros_interrupt_frame){0};
-    serial_write("ProsenjitOS: synthetic scheduler frame poison values cleared before live timer scheduling\\n");
-    serial_write("ProsenjitOS: interrupt-frame capture and ownership regression passed\\n");
+    serial_write("ProsenjitOS: synthetic scheduler frame poison values cleared before live timer scheduling\n");
+    serial_write("ProsenjitOS: interrupt-frame capture and ownership regression passed\n");
 
     /* A failed CR3/address-space switch must not leave the still-executing
      * thread marked READY and linked in the run queue. Keep each call
