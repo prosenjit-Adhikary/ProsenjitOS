@@ -831,26 +831,31 @@ static int claim_race_test(void)
 
 int main(void)
 {
-    if (completion_winner_contract_test() != 0 ||
-        registration_consistency_test() != 0 ||
-        registration_owner_ops_test() != 0 ||
-        registration_link_claim_test() != 0 ||
-        registration_partial_publish_abort_test() != 0 ||
-        registration_empty_abort_test() != 0 ||
-        registration_capacity_test() != 0 ||
-        registration_terminal_guard_test() != 0 ||
-        registration_coordinator_binding_test() != 0 ||
-        lifecycle_test() != 0 ||
-        partial_arming_abort_test() != 0 ||
-        empty_arming_abort_test() != 0 ||
-        coordinator_read_corruption_test() != 0 ||
-        coordinator_mutation_corruption_test() != 0 || claim_race_test() != 0) {
-        fputs("wait coordinator lifecycle: FAIL\n", stderr);
-        return 1;
-    }
+#define RUN_TEST(test_fn) do { \
+    if ((test_fn)() != 0) { \
+        fprintf(stderr, "wait coordinator lifecycle: %s failed\\n", #test_fn); \
+        return 1; \
+    } \
+} while (0)
+    RUN_TEST(completion_winner_contract_test);
+    RUN_TEST(registration_consistency_test);
+    RUN_TEST(registration_owner_ops_test);
+    RUN_TEST(registration_link_claim_test);
+    RUN_TEST(registration_partial_publish_abort_test);
+    RUN_TEST(registration_empty_abort_test);
+    RUN_TEST(registration_capacity_test);
+    RUN_TEST(registration_terminal_guard_test);
+    RUN_TEST(registration_coordinator_binding_test);
+    RUN_TEST(lifecycle_test);
+    RUN_TEST(partial_arming_abort_test);
+    RUN_TEST(empty_arming_abort_test);
+    RUN_TEST(coordinator_read_corruption_test);
+    RUN_TEST(coordinator_mutation_corruption_test);
+    RUN_TEST(claim_race_test);
+#undef RUN_TEST
     puts("wait registration: generation, per-link publish/claim/drain, partial and empty abort, refcount, duplicate-link and capacity invariants PASS");
-    printf("wait coordinator lifecycle: ARMING/PENDING/COMPLETED/DRAINING/RETIRED and partial/empty-abort invariants PASS\n");
-    printf("wait coordinator race: %u rounds, %u competing completion sources: PASS\n",
+    printf("wait coordinator lifecycle: ARMING/PENDING/COMPLETED/DRAINING/RETIRED and partial/empty-abort invariants PASS\\n");
+    printf("wait coordinator race: %u rounds, %u competing completion sources: PASS\\n",
            ROUNDS, CLAIMERS);
     return 0;
 }
