@@ -1483,14 +1483,19 @@ static int thread_wait_completion_begin(struct pros_thread *thread)
 static int thread_wait_registration_pin(struct pros_thread *thread,
                                          uint32_t wait_kind, void *owner)
 {
-    if (!thread || !owner || wait_kind == PROS_THREAD_WAIT_NONE ||
-        !pros_wait_registration_idle(&thread->wait_registration))
+    if (!thread || !owner || wait_kind == PROS_THREAD_WAIT_NONE)
         return -1;
+    /*
+     * Inspect and publish the registration under the same IRQ-excluded
+     * critical section. Checking idle before disabling interrupts leaves a
+     * needless window in which an interrupt-side teardown could change it.
+     */
     uint64_t flags = thread_irq_save();
     if (thread->state == PROS_THREAD_DEAD ||
         thread->wait_registration_pins != 0u ||
         thread->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
-        thread->wait_pin_owner != 0) {
+        thread->wait_pin_owner != 0 ||
+        !pros_wait_registration_idle(&thread->wait_registration)) {
         thread_irq_restore(flags);
         return -1;
     }
@@ -1518,15 +1523,33 @@ int thread_wait_registration_unpin(struct pros_thread *thread,
     if (!thread || !wait_owner || wait_kind == PROS_THREAD_WAIT_NONE)
         return -1;
     uint64_t flags = thread_irq_save();
+    /*
+     * This API retires a single-owner registration. Preflight every
+     * invariant before detaching its link: otherwise a malformed refcount or
+     * an unexpected second link could make detach succeed but retirement
+     * fail, leaving an active record with no owner link and no retry path.
+     */
     if (thread->wait_registration_pins != 1u ||
         thread->wait_pin_kind != wait_kind ||
-        thread->wait_pin_owner != wait_owner) {
+        thread->wait_pin_owner != wait_owner ||
+        thread->wait_generation == 0u ||
+        thread->wait_registration.state != PROS_WAIT_REGISTRATION_ACTIVE ||
+        thread->wait_registration.thread != thread ||
+        thread->wait_registration.generation != thread->wait_generation ||
+        thread->wait_registration.references != 2u ||
+        thread->wait_registration.link_count != 1u ||
+        !pros_wait_registration_has_link(&thread->wait_registration, thread,
+            thread->wait_generation, wait_kind, wait_owner)) {
         thread_irq_restore(flags);
         return -1;
     }
     if (pros_wait_registration_detach(&thread->wait_registration,
-                                      wait_kind, wait_owner) != 0 ||
-        pros_wait_registration_retire(&thread->wait_registration) != 0) {
+                                      wait_kind, wait_owner) != 0) {
+        thread_irq_restore(flags);
+        return -1;
+    }
+    if (pros_wait_registration_retire(&thread->wait_registration) != 0) {
+        /* The preflight above makes this unreachable without memory damage. */
         thread_irq_restore(flags);
         return -1;
     }
