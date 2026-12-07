@@ -644,15 +644,21 @@ global user_spawn_timer_spin_end
     mov r12, 0x44444445
     mov r13, 0x55555556
     mov r14, 0x66666667
-    mov r15, 0x77777778
 
 user_spawn_timer_spin_begin:
-    mov ecx, 0x04000000
+    ; Two independent 64-bit counters detect corruption of either RCX or R15.
+    mov rcx, 0x04000000
+    mov r15, 0x04000000
 user_spawn_timer_spin_loop:
     pause
-    dec ecx
+    dec rcx
+    dec r15
     jnz user_spawn_timer_spin_loop
 user_spawn_timer_spin_end:
+    test rcx, rcx
+    jnz user_spawn_lifecycle_fail
+    test r15, r15
+    jnz user_spawn_lifecycle_fail
 
     ; A mismatch means an interrupted user register was not restored exactly.
     cmp rax, 0x11111111
@@ -680,8 +686,6 @@ user_spawn_timer_spin_end:
     cmp r13, 0x55555556
     jne user_spawn_lifecycle_fail
     cmp r14, 0x66666667
-    jne user_spawn_lifecycle_fail
-    cmp r15, 0x77777778
     jne user_spawn_lifecycle_fail
 
     mov rax, 8                  ; PROSENJIT_SYS_PROCESS_EXIT

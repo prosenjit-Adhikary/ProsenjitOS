@@ -322,8 +322,12 @@ for invariant in \
     'mov r12, 0x44444445' \
     'mov r13, 0x55555556' \
     'mov r14, 0x66666667' \
-    'mov r15, 0x77777778' \
-    'cmp r15, 0x77777778'; do
+    'mov rcx, 0x04000000' \
+    'mov r15, 0x04000000' \
+    'dec rcx' \
+    'dec r15' \
+    'test rcx, rcx' \
+    'test r15, r15'; do
     grep -Fq "$invariant" "$ENTRY_ASM" || {
         echo "missing CPL3 CPU-bound timer-preemption fixture: $invariant" >&2
         exit 1
