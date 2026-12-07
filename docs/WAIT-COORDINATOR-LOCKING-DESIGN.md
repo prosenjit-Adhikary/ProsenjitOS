@@ -1,6 +1,6 @@
 # Shared Wait Coordinator — Locking and Lifetime Design
 
-Status: design contract only; no production coordinator implementation is claimed.
+Status: design contract plus a tested standalone lifecycle primitive; production owner-queue integration is not implemented.
 Date: 2026-12-07
 Repository: ProsenjitOS
 PR: #767
@@ -62,7 +62,7 @@ Proposed lifecycle:
 
 `IDLE -> ARMING -> PENDING -> COMPLETING -> COMPLETED -> DRAINING -> RETIRED`
 
-- **ARMING:** the coordinator, thread and all object references are pinned; owner links may be published one at a time. Signals observed during ARMING are recorded in the coordinator but must not expose the thread as runnable.
+- **ARMING:** the caller pins the coordinator, thread and object references; owner links may be published one at a time. The primitive counts successful publications and refuses to arm early. An early notification is nonterminal; after all links are published, the caller must recheck every object condition before arming or completing the wait.
 - **PENDING:** all requested owner links are published and the wait is eligible to complete.
 - **COMPLETING:** one source has atomically reserved the unique terminal transition. No other source may consume an auto-reset event or replace the result.
 - **COMPLETED:** immutable outcome and original input index are release-published. Scheduler wake publication may still need retry.
@@ -108,7 +108,7 @@ A failed scheduler enqueue retains the completed registration and all required r
 
 ## 8. Required tests before production enablement
 
-Do not duplicate the existing `tests/wait_completion_race_test.c`; it already tests the standalone completion CAS and result-aggregation helpers. Add distinct production-coordinator tests for:
+The new `tests/wait_coordinator_lifecycle_test.c` tests ARMING/publication gating, immutable terminal result, drain accounting, retirement, stale-generation rejection and 10,000 concurrent completion races. Do not duplicate the existing `tests/wait_completion_race_test.c`; it tests standalone completion CAS and result aggregation. Production integration still needs distinct tests for:
 
 - signal during ARMING followed by publication;
 - signal vs timeout with exactly one terminal winner;
