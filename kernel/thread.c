@@ -1519,10 +1519,12 @@ static int thread_wait_registration_pin(struct pros_thread *thread,
     return 0;
 }
 
-int thread_wait_registration_attach_link(struct pros_thread *thread,
-                                          uint32_t wait_kind, void *wait_owner)
+static int thread_wait_registration_attach_link_internal(
+    struct pros_thread *thread, uint32_t wait_kind, void *wait_owner,
+    const struct pros_wait_owner_ops *ops)
 {
-    if (!thread || !wait_owner || wait_kind == PROS_THREAD_WAIT_NONE)
+    if (!thread || !wait_owner || wait_kind == PROS_THREAD_WAIT_NONE ||
+        (ops && !pros_wait_owner_ops_valid(ops, wait_kind)))
         return -1;
     uint64_t flags = thread_irq_save();
     struct pros_wait_registration *registration = &thread->wait_registration;
@@ -1544,14 +1546,32 @@ int thread_wait_registration_attach_link(struct pros_thread *thread,
         thread_irq_restore(flags);
         return -1;
     }
-    if (pros_wait_registration_attach(registration, wait_kind,
-                                      wait_owner) != 0) {
+    int rc = ops
+        ? pros_wait_registration_attach_with_ops(registration, wait_kind,
+                                                  wait_owner, ops)
+        : pros_wait_registration_attach(registration, wait_kind, wait_owner);
+    if (rc != 0) {
         thread_irq_restore(flags);
         return -1;
     }
     ++thread->wait_registration_pins;
     thread_irq_restore(flags);
     return 0;
+}
+
+int thread_wait_registration_attach_link(struct pros_thread *thread,
+                                          uint32_t wait_kind, void *wait_owner)
+{
+    return thread_wait_registration_attach_link_internal(
+        thread, wait_kind, wait_owner, 0);
+}
+
+int thread_wait_registration_attach_link_with_ops(
+    struct pros_thread *thread, uint32_t wait_kind, void *wait_owner,
+    const struct pros_wait_owner_ops *ops)
+{
+    return thread_wait_registration_attach_link_internal(
+        thread, wait_kind, wait_owner, ops);
 }
 
 int thread_wait_registration_detach_link(struct pros_thread *thread,
