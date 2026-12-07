@@ -214,6 +214,8 @@ static inline int pros_wait_set_finish(struct pros_wait_set *set,
  * hold only their own owner lock while linking/unlinking, and never acquire an
  * owner lock while holding this coordinator lock.
  */
+#define PROS_WAIT_REGISTRATION_MAX_LINKS (PROS_WAIT_SET_MAX_OBJECTS + 1u) /* reserve one deadline link */
+
 enum pros_wait_coordinator_state {
     PROS_WAIT_COORDINATOR_EMPTY = 0u,
     PROS_WAIT_COORDINATOR_ARMING = 1u,
@@ -415,8 +417,6 @@ static inline int pros_wait_coordinator_read(
     return 0;
 }
 
-
-#define PROS_WAIT_REGISTRATION_MAX_LINKS (PROS_WAIT_SET_MAX_OBJECTS + 1u) /* reserve one deadline link */
 
 enum pros_wait_registration_state {
     PROS_WAIT_REGISTRATION_EMPTY = 0u,
