@@ -86,6 +86,52 @@ static const struct pros_thread_wait_ops thread_wait_selftest_ops = {
     .cancel = thread_wait_selftest_cancel,
 };
 
+static int thread_wait_owner_test_publish(
+    struct pros_wait_registration_link *link)
+{
+    return link && link->linked == 1u && link->owner ? 0 : -1;
+}
+
+static int thread_wait_owner_test_validate(
+    const struct pros_wait_registration_link *link)
+{
+    return link && link->linked == 1u && link->owner ? 0 : -1;
+}
+
+static int thread_wait_owner_test_retry(
+    struct pros_wait_registration_link *link)
+{
+    return thread_wait_owner_test_validate(link);
+}
+
+static int thread_wait_owner_test_preflight(
+    struct pros_wait_registration_link *link)
+{
+    return thread_wait_owner_test_validate(link);
+}
+
+static int thread_wait_owner_test_detach(
+    struct pros_wait_registration_link *link)
+{
+    return thread_wait_owner_test_validate(link);
+}
+
+static int thread_wait_owner_test_cancel(
+    struct pros_wait_registration_link *link)
+{
+    return thread_wait_owner_test_validate(link);
+}
+
+static const struct pros_wait_owner_ops thread_wait_owner_test_ops = {
+    .kind = 4u,
+    .publish_locked = thread_wait_owner_test_publish,
+    .validate_locked = thread_wait_owner_test_validate,
+    .retry = thread_wait_owner_test_retry,
+    .preflight_cancel = thread_wait_owner_test_preflight,
+    .detach_locked = thread_wait_owner_test_detach,
+    .cancel_locked = thread_wait_owner_test_cancel,
+};
+
 /*
  * Wait-owner callbacks are installed only by trusted kernel subsystems.
  * Validate the complete typed registration before dispatching a callback;
@@ -1542,7 +1588,12 @@ static int thread_wait_registration_attach_link_internal(
         thread->wait_registration_pins != registration->link_count ||
         registration->references != registration->link_count + 1u ||
         thread->wait_pin_kind == PROS_THREAD_WAIT_NONE ||
-        !thread->wait_pin_owner) {
+        thread->wait_pin_kind != thread->wait_kind ||
+        thread->wait_pin_owner != thread->wait_channel ||
+        !thread->wait_pin_owner ||
+        !pros_wait_registration_has_link(registration, thread,
+            thread->wait_generation, thread->wait_pin_kind,
+            thread->wait_pin_owner)) {
         thread_irq_restore(flags);
         return -1;
     }
@@ -2174,8 +2225,16 @@ int thread_kernel_selftest(void) {
         probe.wait_registration_pins != 1u ||
         thread_wait_registration_attach_link(&probe, 3u,
                                              &completion_probe) != 0 ||
-        thread_wait_registration_attach_link(&probe, 4u,
-                                             &completion_matrix[0]) != 0 ||
+        thread_wait_registration_attach_link_with_ops(
+            &probe, 4u, &completion_matrix[0],
+            &thread_wait_owner_test_ops) != 0 ||
+        probe.wait_registration.links[2].ops !=
+            &thread_wait_owner_test_ops ||
+        !pros_wait_owner_ops_valid(probe.wait_registration.links[2].ops,
+                                   4u) ||
+        thread_wait_registration_attach_link_with_ops(
+            &probe, 5u, &completion_matrix[1],
+            &thread_wait_owner_test_ops) == 0 ||
         probe.wait_registration_pins != 3u ||
         thread_wake_from_wait_owner(&probe, PROS_THREAD_WAIT_EVENT,
                                     &probe) != 0 ||
@@ -2192,6 +2251,7 @@ int thread_kernel_selftest(void) {
         pros_wait_registration_idle(&probe.wait_registration) ||
         thread_wait_registration_detach_link(&probe, 4u,
                                              &completion_matrix[0]) != 0 ||
+        probe.wait_registration.links[2].ops != 0 ||
         probe.wait_registration_pins != 0u ||
         !pros_wait_registration_idle(&probe.wait_registration) ||
         probe.state != PROS_THREAD_READY ||
