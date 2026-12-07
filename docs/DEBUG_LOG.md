@@ -2378,3 +2378,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - The failed Build/Boot job was rerun without changing source (attempt 2). The same exact HEAD passed kernel build, ISO QEMU, native BIOS QEMU and all required milestones.
 - The USB persistence failure is therefore intermittent in this test environment, not a reproducible regression from the EVENT lock-boundary refactor. It remains a flakiness item: repeat runs and storage-path diagnostics are still warranted; do not erase the failed attempt from the evidence.
 - The EVENT validate/retry/preflight/cancel wrappers preserve one lock acquisition and dispatch finalizers only after releasing `object_handle_lock`. This is a preparatory refactor; the per-link `claim_locked` operation and production EVENT/IPC owner-ops adapters remain outstanding.
+
+## 2026-12-08 — EVENT lock-boundary refactor exact-head validation
+
+- Exact source commit `30721826abf24ee830cce4f3cc7b2a03deb06bf9` and documentation head `c3056289bf25f64cc4d7c732d9c55eca0197be23` were validated.
+- Security Architecture run `47896659957`: SUCCESS. Build/Boot run `47896659945`: SUCCESS. All build job steps passed, including warnings-as-errors kernel build, architecture/script checks, ProsenjitFS diagnostic, exFAT formatter, ISO QEMU boot, and native BIOS QEMU boot.
+- Both QEMU paths reached the ProsenjitFS format/mount/allocation/journal/recovery milestone. The ISO path also reached the retained Windows process/thread HANDLE lifecycle, Linux VFS open-file-description lifecycle, CPL3 syscall, CPL3 timer-preemption fairness, and Phase 1 process exit/wait/reap milestones.
+- The EVENT lock-boundary refactor passed existing regression coverage without changing production multi-owner behavior. Next dependency-ready task: split the IPC waiter callbacks into explicit channel-lock-held helpers and lock-acquiring wrappers, preserving per-channel lock ordering and the existing message-not-consumed-on-wake rule.
