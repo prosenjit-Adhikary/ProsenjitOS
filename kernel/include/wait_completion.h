@@ -607,6 +607,7 @@ static inline int pros_wait_registration_reset(
         registration->links[i].registration = 0;
         registration->links[i].generation = 0u;
         registration->links[i].owner = 0;
+        registration->links[i].ops = 0;
         registration->links[i].kind = 0u;
         registration->links[i].linked = 0u;
     }
@@ -629,6 +630,13 @@ static inline int pros_wait_registration_begin(
     return 0;
 }
 
+/*
+ * Bind a trusted table to a registration slot. This is not owner-queue
+ * publication and does not acquire the owner's strong reference. The backend
+ * must retain the owner first, hold its owner lock while it publishes the
+ * returned link, and unwind both operations on failure. Queue detach must
+ * complete before registration_detach() and the backend's owner release.
+ */
 static inline int pros_wait_registration_attach_with_ops(
     struct pros_wait_registration *registration, uint32_t kind, void *owner,
     const struct pros_wait_owner_ops *ops)
