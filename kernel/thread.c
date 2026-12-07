@@ -1731,6 +1731,15 @@ int thread_wait_registration_publish_link_with_ops(
     }
 
     /*
+     * A failed link publication aborts the whole arming transaction. Other
+     * already-published links must be drained by their respective owners.
+     */
+    if (thread->wait_registration.coordinator_bound &&
+        pros_wait_registration_abort_coordinator(
+            &thread->wait_registration, thread->wait_generation) != 0)
+        return -1;
+
+    /*
      * publish_locked is contractually all-or-nothing. Remove the metadata
      * while still under the owner's lock, but defer dropping the strong owner
      * reference until the caller has released that lock.
