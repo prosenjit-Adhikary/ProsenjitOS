@@ -833,7 +833,7 @@ int main(void)
 {
 #define RUN_TEST(test_fn) do { \
     if ((test_fn)() != 0) { \
-        fprintf(stderr, "wait coordinator lifecycle: %s failed\\n", #test_fn); \
+        fprintf(stderr, "wait coordinator lifecycle: %s failed\n", #test_fn); \
         return 1; \
     } \
 } while (0)
@@ -854,8 +854,8 @@ int main(void)
     RUN_TEST(claim_race_test);
 #undef RUN_TEST
     puts("wait registration: generation, per-link publish/claim/drain, partial and empty abort, refcount, duplicate-link and capacity invariants PASS");
-    printf("wait coordinator lifecycle: ARMING/PENDING/COMPLETED/DRAINING/RETIRED and partial/empty-abort invariants PASS\\n");
-    printf("wait coordinator race: %u rounds, %u competing completion sources: PASS\\n",
+    printf("wait coordinator lifecycle: ARMING/PENDING/COMPLETED/DRAINING/RETIRED and partial/empty-abort invariants PASS\n");
+    printf("wait coordinator race: %u rounds, %u competing completion sources: PASS\n",
            ROUNDS, CLAIMERS);
     return 0;
 }
