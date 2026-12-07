@@ -150,3 +150,14 @@ registration is verified idle.
 This remains structural validation under the caller's existing synchronization.
 It does not make the registration lock-free, provide cross-CPU lifetime safety,
 or replace owner-specific queue removal and reference-release operations.
+
+### Production single-owner vs multi-owner link audit (2026-12-07)
+
+A source audit of kernel/thread.c, kernel/object.c, and kernel/ipc.c confirms the current production path is still single-owner per blocked thread:
+
+- thread_block_with_ops() creates the primary registration link and records one trusted wait_kind / wait_channel / wait_ops callback tuple.
+- EVENT and IPC queues publish the corresponding registration-link pointer; their owner-specific code validates exact link identity and owns the per-queue object/channel reference until detach.
+- thread_wait_registration_attach_link() and thread_wait_registration_detach_link() provide additional link-table bookkeeping, but have no production call sites in EVENT or IPC. They do not install per-link callbacks or coordinate completion across owners.
+- wait_pin_kind / wait_pin_owner describe only the primary owner. The wait_registration_pins field is a count and must not be interpreted as evidence that a multi-owner coordinator is active.
+
+Therefore the next production step is not to call the additional-link helpers from a second queue. First define a per-link trusted operation contract covering owner identity, retain/release, locked membership validation, signal/claim, and detach. Then integrate one backend at a time with owner-lock-order tests and exact reference accounting. Only after that can a real multi-object wait publish all links, recheck readiness, arbitrate one result, and drain all owners safely.
