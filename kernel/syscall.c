@@ -4,6 +4,8 @@
 #include "prosenjit.h"
 #include "process.h"
 #include "thread.h"
+
+extern uint64_t cpu_get_kernel_stack(void);
 #include "intent.h"
 #include "ipc.h"
 #include "usercopy.h"
@@ -84,6 +86,38 @@ static int syscall_validate_entry_stack(const volatile uint64_t *cpu_frame) {
     return 0;
 }
 
+void syscall_debug_selected_frame(struct pros_interrupt_frame *next_frame) {
+    static uint32_t schedule_diag_count;
+    if (schedule_diag_count < 16u) {
+        struct pros_thread *owner = thread_current();
+        struct pros_process *owner_process = process_current();
+        syscall_serial_write("ProsenjitOS: syscall schedule diag next_frame=");
+        syscall_serial_hex64((uint64_t)(uintptr_t)next_frame);
+        syscall_serial_write(" next_cs=");
+        syscall_serial_hex64(next_frame ? next_frame->cs : 0u);
+        syscall_serial_write(" next_rip=");
+        syscall_serial_hex64(next_frame ? next_frame->rip : 0u);
+        syscall_serial_write(" current_thread=");
+        syscall_serial_hex64((uint64_t)(uintptr_t)owner);
+        syscall_serial_write(" tid=");
+        syscall_serial_hex64(owner ? owner->tid : 0u);
+        syscall_serial_write(" owner_kind=");
+        syscall_serial_hex64(owner ? owner->owner_kind : 0u);
+        syscall_serial_write(" state=");
+        syscall_serial_hex64(owner ? owner->state : 0u);
+        syscall_serial_write(" process_pid=");
+        syscall_serial_hex64(owner_process ? owner_process->pid : 0u);
+        syscall_serial_write(" rsp0=");
+        syscall_serial_hex64(cpu_get_kernel_stack());
+        syscall_serial_write(" stack_top=");
+        syscall_serial_hex64(owner && owner->kernel_stack_base
+            ? (uint64_t)(uintptr_t)owner->kernel_stack_base + owner->kernel_stack_size
+            : 0u);
+        syscall_serial_write("\n");
+        ++schedule_diag_count;
+    }
+}
+
 void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame) {
     if (!registers || !cpu_frame) return;
 
@@ -95,6 +129,37 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
     if (!syscall_entry_stack_verified) {
         syscall_entry_stack_verified = 1;
         syscall_serial_write("ProsenjitOS: CPL3 syscall per-thread RSP0 and five-word frame validation passed\n");
+    }
+    {
+        static uint32_t syscall_entry_diag_count;
+        if (syscall_entry_diag_count < 32u) {
+            struct pros_thread *owner = thread_current();
+            struct pros_process *owner_process = process_current();
+            syscall_serial_write("ProsenjitOS: syscall entry diag cs=");
+            syscall_serial_hex64(cpu_frame[1]);
+            syscall_serial_write(" tid=");
+            syscall_serial_hex64(owner ? owner->tid : 0u);
+            syscall_serial_write(" thread=");
+            syscall_serial_hex64((uint64_t)(uintptr_t)owner);
+            syscall_serial_write(" owner_kind=");
+            syscall_serial_hex64(owner ? owner->owner_kind : 0u);
+            syscall_serial_write(" state=");
+            syscall_serial_hex64(owner ? owner->state : 0u);
+            syscall_serial_write(" user_rsp=");
+            syscall_serial_hex64((cpu_frame[1] & 3u) ? cpu_frame[3] : 0u);
+            syscall_serial_write(" user_ss=");
+            syscall_serial_hex64((cpu_frame[1] & 3u) ? cpu_frame[4] : 0u);
+            syscall_serial_write(" process_pid=");
+            syscall_serial_hex64(owner_process ? owner_process->pid : 0u);
+            syscall_serial_write(" rsp0=");
+            syscall_serial_hex64(cpu_get_kernel_stack());
+            syscall_serial_write(" thread_stack_top=");
+            syscall_serial_hex64(owner && owner->kernel_stack_base
+                ? (uint64_t)(uintptr_t)owner->kernel_stack_base + owner->kernel_stack_size
+                : 0u);
+            syscall_serial_write("\n");
+            ++syscall_entry_diag_count;
+        }
     }
 
     struct pros_process *policy_process = process_current();
@@ -420,6 +485,25 @@ ipc_receive_retry: ;
                 return;
             }
             registers[0] = received;
+            return;
+        }
+
+        case PROSENJIT_SYS_PROCESS_EXIT: {
+            struct pros_process *process = process_current();
+            struct pros_thread *current = thread_current();
+            if ((cpu_frame[1] & 3ULL) != 3ULL ||
+                !process || !current || current->process != process ||
+                current->state != PROS_THREAD_RUNNING) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+
+            /* The syscall entry assembly performs the scheduler handoff. */
+            if (process_exit(process, (int32_t)registers[5]) != 0) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            registers[0] = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
             return;
         }
 

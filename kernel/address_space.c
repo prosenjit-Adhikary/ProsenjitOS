@@ -314,6 +314,16 @@ int address_space_unmap_user_page(struct pros_address_space *space,
     return 0;
 }
 
+int address_space_can_destroy(const struct pros_address_space *space) {
+    if (!space || !space->root) return 0;
+
+    /* Read-only preflight for the recoverable CR3 ownership constraint. */
+    uint64_t current_cr3;
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(current_cr3) : : "memory");
+    return (current_cr3 & PAGE_MASK) !=
+           ((uint64_t)(uintptr_t)space->root & PAGE_MASK);
+}
+
 int address_space_destroy(struct pros_address_space *space) {
     if (!space || !space->root) return -1;
 
@@ -321,11 +331,7 @@ int address_space_destroy(struct pros_address_space *space) {
      * Never free the page tables currently loaded in CR3. A caller must
      * switch to another address space before destroying the active one.
      */
-    uint64_t current_cr3;
-    __asm__ volatile ("mov %%cr3, %0" : "=r"(current_cr3) : : "memory");
-    if ((current_cr3 & PAGE_MASK) ==
-        ((uint64_t)(uintptr_t)space->root & PAGE_MASK))
-        return -2;
+    if (!address_space_can_destroy(space)) return -2;
 
     /*
      * PML4[0] and PML4[256..511] reference shared kernel mappings and are
@@ -397,6 +403,37 @@ int address_space_translate_user(const struct pros_address_space *space,
     if (flags_out)
         *flags_out = pte & (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX);
     return 0;
+}
+
+int address_space_validate_user_entry(const struct pros_address_space *space,
+                                      uint64_t entry) {
+    uint64_t physical = 0u;
+    uint64_t flags = 0u;
+    if (!space || entry < USER_MIN_VA ||
+        entry >= 0x0000800000000000ULL ||
+        address_space_translate_user(space, entry, &physical, &flags) != 0)
+        return -1;
+    (void)physical;
+    return (flags & PROSENJIT_PAGE_NX) == 0u ? 0 : -1;
+}
+
+int address_space_validate_user_stack(const struct pros_address_space *space,
+                                      uint64_t stack_top) {
+    uint64_t physical = 0u;
+    uint64_t flags = 0u;
+    if (!space || stack_top < USER_MIN_VA + 1u ||
+        stack_top >= 0x0000800000000000ULL ||
+        (stack_top & 0xFULL) != 0u ||
+        address_space_translate_user(space, stack_top - 1u,
+                                     &physical, &flags) != 0)
+        return -1;
+    (void)physical;
+    if ((flags & (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+                  PROSENJIT_PAGE_NX)) !=
+        (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+         PROSENJIT_PAGE_NX))
+        return -1;
+    return address_space_validate_user_range(space, stack_top - 1u, 1u, 1);
 }
 
 int address_space_validate_user_range(const struct pros_address_space *space,

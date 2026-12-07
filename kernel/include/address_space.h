@@ -27,12 +27,17 @@ int address_space_map_user_page_owned(struct pros_address_space *space,
 int address_space_unmap_user_page(struct pros_address_space *space,
                                   uint64_t virtual_address,
                                   uint64_t *physical_address_out);
+int address_space_can_destroy(const struct pros_address_space *space);
 int address_space_destroy(struct pros_address_space *space);
 int address_space_switch(struct pros_address_space *space);
 int address_space_translate_user(const struct pros_address_space *space,
                                  uint64_t virtual_address,
                                  uint64_t *physical_address_out,
                                  uint64_t *flags_out);
+int address_space_validate_user_entry(const struct pros_address_space *space,
+                                      uint64_t entry);
+int address_space_validate_user_stack(const struct pros_address_space *space,
+                                      uint64_t stack_top);
 int address_space_validate_user_range(const struct pros_address_space *space,
                                       uint64_t virtual_address,
                                       uint64_t size,
