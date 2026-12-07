@@ -1517,47 +1517,93 @@ static int thread_wait_registration_pin(struct pros_thread *thread,
     return 0;
 }
 
-int thread_wait_registration_unpin(struct pros_thread *thread,
-                                   uint32_t wait_kind, void *wait_owner)
+int thread_wait_registration_attach_link(struct pros_thread *thread,
+                                          uint32_t wait_kind, void *wait_owner)
 {
     if (!thread || !wait_owner || wait_kind == PROS_THREAD_WAIT_NONE)
         return -1;
     uint64_t flags = thread_irq_save();
-    /*
-     * This API retires a single-owner registration. Preflight every
-     * invariant before detaching its link: otherwise a malformed refcount or
-     * an unexpected second link could make detach succeed but retirement
-     * fail, leaving an active record with no owner link and no retry path.
-     */
-    if (thread->wait_registration_pins != 1u ||
-        thread->wait_pin_kind != wait_kind ||
-        thread->wait_pin_owner != wait_owner ||
+    struct pros_wait_registration *registration = &thread->wait_registration;
+    if (thread->state == PROS_THREAD_DEAD ||
         thread->wait_generation == 0u ||
-        thread->wait_registration.state != PROS_WAIT_REGISTRATION_ACTIVE ||
-        thread->wait_registration.thread != thread ||
-        thread->wait_registration.generation != thread->wait_generation ||
-        thread->wait_registration.references != 2u ||
-        thread->wait_registration.link_count != 1u ||
-        !pros_wait_registration_has_link(&thread->wait_registration, thread,
-            thread->wait_generation, wait_kind, wait_owner)) {
+        registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+        registration->thread != thread ||
+        registration->generation != thread->wait_generation ||
+        registration->link_count == 0u ||
+        registration->link_count >= PROS_WAIT_REGISTRATION_MAX_LINKS ||
+        thread->wait_registration_pins != registration->link_count ||
+        registration->references != registration->link_count + 1u ||
+        thread->wait_pin_kind == PROS_THREAD_WAIT_NONE ||
+        !thread->wait_pin_owner) {
         thread_irq_restore(flags);
         return -1;
     }
-    if (pros_wait_registration_detach(&thread->wait_registration,
-                                      wait_kind, wait_owner) != 0) {
+    if (pros_wait_registration_attach(registration, wait_kind,
+                                      wait_owner) != 0) {
         thread_irq_restore(flags);
         return -1;
     }
-    if (pros_wait_registration_retire(&thread->wait_registration) != 0) {
-        /* The preflight above makes this unreachable without memory damage. */
-        thread_irq_restore(flags);
-        return -1;
-    }
-    thread->wait_registration_pins = 0u;
-    thread->wait_pin_kind = PROS_THREAD_WAIT_NONE;
-    thread->wait_pin_owner = 0;
+    ++thread->wait_registration_pins;
     thread_irq_restore(flags);
     return 0;
+}
+
+int thread_wait_registration_detach_link(struct pros_thread *thread,
+                                          uint32_t wait_kind, void *wait_owner)
+{
+    if (!thread || !wait_owner || wait_kind == PROS_THREAD_WAIT_NONE)
+        return -1;
+    uint64_t flags = thread_irq_save();
+    struct pros_wait_registration *registration = &thread->wait_registration;
+    int primary = thread->wait_pin_kind == wait_kind &&
+                  thread->wait_pin_owner == wait_owner;
+    if (thread->wait_generation == 0u ||
+        registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+        registration->thread != thread ||
+        registration->generation != thread->wait_generation ||
+        registration->link_count == 0u ||
+        thread->wait_registration_pins != registration->link_count ||
+        registration->references != registration->link_count + 1u ||
+        !pros_wait_registration_has_link(registration, thread,
+            thread->wait_generation, wait_kind, wait_owner) ||
+        (primary && (thread->wait_kind != PROS_THREAD_WAIT_NONE ||
+                     thread->wait_channel || thread->wait_ops)) ||
+        (!primary && registration->link_count == 1u &&
+         (thread->wait_kind != PROS_THREAD_WAIT_NONE ||
+          thread->wait_channel || thread->wait_ops))) {
+        thread_irq_restore(flags);
+        return -1;
+    }
+
+    if (pros_wait_registration_detach(registration, wait_kind,
+                                      wait_owner) != 0) {
+        thread_irq_restore(flags);
+        return -1;
+    }
+    --thread->wait_registration_pins;
+    if (primary) {
+        thread->wait_pin_kind = PROS_THREAD_WAIT_NONE;
+        thread->wait_pin_owner = 0;
+    }
+    if (registration->link_count == 0u) {
+        if (thread->wait_registration_pins != 0u ||
+            thread->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
+            thread->wait_pin_owner != 0 ||
+            pros_wait_registration_retire(registration) != 0) {
+            /* Preflight makes this unreachable absent internal corruption. */
+            thread_irq_restore(flags);
+            return -1;
+        }
+    }
+    thread_irq_restore(flags);
+    return 0;
+}
+
+int thread_wait_registration_unpin(struct pros_thread *thread,
+                                   uint32_t wait_kind, void *wait_owner)
+{
+    return thread_wait_registration_detach_link(thread, wait_kind,
+                                                 wait_owner);
 }
 
 /*
@@ -2100,14 +2146,27 @@ int thread_kernel_selftest(void) {
         thread_register_wait(&probe, PROS_THREAD_WAIT_EVENT, &probe,
                              &thread_wait_selftest_ops) != 0 ||
         probe.wait_registration_pins != 1u ||
+        thread_wait_registration_attach_link(&probe, 3u,
+                                             &completion_probe) != 0 ||
+        thread_wait_registration_attach_link(&probe, 4u,
+                                             &completion_matrix[0]) != 0 ||
+        probe.wait_registration_pins != 3u ||
         thread_wake_from_wait_owner(&probe, PROS_THREAD_WAIT_EVENT,
                                     &probe) != 0 ||
-        thread_wait_registration_unpin(&probe, PROS_THREAD_WAIT_EVENT,
-                                       &probe) != 0 ||
-        probe.wait_registration_pins != 0u ||
-        probe.state != PROS_THREAD_READY ||
         probe.wait_kind != PROS_THREAD_WAIT_NONE ||
         probe.wait_channel || probe.wait_ops ||
+        thread_wait_registration_detach_link(&probe, 3u,
+                                             &completion_probe) != 0 ||
+        probe.wait_registration_pins != 2u ||
+        thread_wait_registration_unpin(&probe, PROS_THREAD_WAIT_EVENT,
+                                       &probe) != 0 ||
+        probe.wait_registration_pins != 1u ||
+        !pros_wait_registration_idle(&probe.wait_registration) ||
+        thread_wait_registration_detach_link(&probe, 4u,
+                                             &completion_matrix[0]) != 0 ||
+        probe.wait_registration_pins != 0u ||
+        !pros_wait_registration_idle(&probe.wait_registration) ||
+        probe.state != PROS_THREAD_READY ||
         thread_remove_queued(&probe) != 0)
         return -5;
 
