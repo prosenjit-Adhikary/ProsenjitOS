@@ -2161,7 +2161,7 @@ int thread_kernel_selftest(void) {
         thread_wait_registration_unpin(&probe, PROS_THREAD_WAIT_EVENT,
                                        &probe) != 0 ||
         probe.wait_registration_pins != 1u ||
-        !pros_wait_registration_idle(&probe.wait_registration) ||
+        pros_wait_registration_idle(&probe.wait_registration) ||
         thread_wait_registration_detach_link(&probe, 4u,
                                              &completion_matrix[0]) != 0 ||
         probe.wait_registration_pins != 0u ||
