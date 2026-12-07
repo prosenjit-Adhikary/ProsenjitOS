@@ -2023,6 +2023,24 @@ static void object_finalizer_test_callback(struct pros_object *object,
 static int object_event_selftest_register_waiter(
     struct pros_event_object *event, struct pros_thread *thread)
 {
+    /*
+     * These boot-time fixtures are static synthetic threads, not descriptors
+     * created by thread_init(). Give a fresh fixture the same empty wait
+     * registration/completion invariants before using thread_register_wait().
+     * A nonzero generation prevents reinitializing a fixture on duplicate
+     * registration attempts.
+     */
+    if (thread && thread->wait_generation == 0u &&
+        thread->wait_registration.thread == 0 &&
+        thread->wait_registration.references == 0u &&
+        thread->wait_registration.link_count == 0u &&
+        thread->wait_kind == PROS_THREAD_WAIT_NONE &&
+        !thread->wait_channel && !thread->wait_ops) {
+        pros_wait_registration_init_empty(&thread->wait_registration);
+        if (pros_wait_completion_init(&thread->wait_completion, 1u) != 0)
+            return -1;
+    }
+
     uint64_t irq_flags = object_irq_save();
     if (!object_event_valid_locked(event) || !thread ||
         event->waiter_count >= PROS_EVENT_WAITERS_MAX ||
