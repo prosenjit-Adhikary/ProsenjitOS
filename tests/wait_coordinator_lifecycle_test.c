@@ -195,6 +195,16 @@ static int registration_owner_ops_test(void)
         return -1;
 
     refs = registration.references;
+    {
+        struct pros_wait_owner_ops incomplete_ops = test_event_owner_ops;
+        incomplete_ops.release_owner = 0;
+        if (pros_wait_owner_ops_valid(&incomplete_ops, 2u) ||
+            pros_wait_registration_attach_with_ops(&registration, 1u, channel,
+                &incomplete_ops) == 0 ||
+            registration.references != refs ||
+            registration.link_count != 1u)
+            return -1;
+    }
     if (pros_wait_registration_attach_with_ops(&registration, 1u, channel,
             &test_event_owner_ops) == 0 ||
         registration.references != refs ||
