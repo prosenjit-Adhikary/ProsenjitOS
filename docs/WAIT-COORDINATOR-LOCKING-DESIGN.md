@@ -128,3 +128,11 @@ The new `tests/wait_coordinator_lifecycle_test.c` tests ARMING/publication gatin
 This document does not implement the coordinator, timeout queue, worker, WaitAny/WaitAll acquisition, Windows HANDLE wait syscall, Win32 result mapping, CPL3 timeout delivery, SMP safety or physical-hardware validation.
 
 The first implementation may be UP-only, but it must still use a documented lock order and fail closed on invariant violations. Do not relax the current typed-owner validation or clear owner metadata from arbitrary callers to make tests pass.
+
+
+### Registration link-table invariant hardening (2026-12-07)
+
+- Added `pros_wait_registration_consistent()` to validate the complete registration record before attach/detach/find/link validation and idle checks.
+- Active records require a non-null thread, nonzero generation, exact base-plus-link reference count, unique (kind, owner) links, matching back-pointers/generations, and fully zeroed unused slots.
+- EMPTY/RETIRED records require no thread, references, links, or stale slot metadata; EMPTY additionally requires generation zero.
+- Added host regression coverage for duplicate links, stale generation, corrupted unused slots, reference/link-count consistency, detach and retirement. This is structural hardening only; per-link owner callbacks and production coordinator integration remain separate work.
