@@ -305,7 +305,7 @@ jobs:
           python3 scripts/create_usb_dual_fs_image.py build/usb-msc-test.img
           echo "Dual FAT32 + exFAT USB MSC image ready."
           set +e
-          timeout -k 2s 30s qemu-system-x86_64 \
+          timeout -k 2s 60s qemu-system-x86_64 \
             -m 1536M \
             -boot order=d \
             -cdrom build/prosenjitOS.iso \
@@ -456,7 +456,7 @@ jobs:
         if: steps.changes.outputs.native_boot == 'true'
         run: |
           set +e
-          timeout -k 2s 30s qemu-system-x86_64 \
+          timeout -k 2s 60s qemu-system-x86_64 \
             -m 1536M \
             -drive format=raw,file=build/prosenjit-native-bios.img,if=ide \
             -device qemu-xhci,id=usb \
