@@ -62,7 +62,7 @@ Proposed lifecycle:
 
 `IDLE -> ARMING -> PENDING -> COMPLETING -> COMPLETED -> DRAINING -> RETIRED`
 
-- **ARMING:** the caller pins the coordinator, thread and object references; owner links may be published one at a time. The primitive counts successful publications and refuses to arm early. An early notification is nonterminal; after all links are published, the caller must recheck every object condition before arming or completing the wait.
+- **ARMING:** the caller pins the coordinator, thread and object references; owner links may be published one at a time. The primitive counts successful publications and refuses to arm early. An early notification is nonterminal; after all links are published, the caller must recheck every object condition before arming or completing the wait. If setup fails partway through, `pros_wait_coordinator_abort_arming()` moves the record to DRAINING; only the links actually published must be detached before retirement, and no terminal wait result is fabricated.
 - **PENDING:** all requested owner links are published and the wait is eligible to complete.
 - **COMPLETING:** one source has atomically reserved the unique terminal transition. No other source may consume an auto-reset event or replace the result.
 - **COMPLETED:** immutable outcome and original input index are release-published. Scheduler wake publication may still need retry.
@@ -108,7 +108,7 @@ A failed scheduler enqueue retains the completed registration and all required r
 
 ## 8. Required tests before production enablement
 
-The new `tests/wait_coordinator_lifecycle_test.c` tests ARMING/publication gating, immutable terminal result, drain accounting, retirement, stale-generation rejection and 10,000 concurrent completion races. Do not duplicate the existing `tests/wait_completion_race_test.c`; it tests standalone completion CAS and result aggregation. Production integration still needs distinct tests for:
+The new `tests/wait_coordinator_lifecycle_test.c` tests ARMING/publication gating, immutable terminal result, drain accounting, retirement, stale-generation rejection, partial-ARMING abort/unwind and 10,000 concurrent completion races. Do not duplicate the existing `tests/wait_completion_race_test.c`; it tests standalone completion CAS and result aggregation. Production integration still needs distinct tests for:
 
 - signal during ARMING followed by publication;
 - signal vs timeout with exactly one terminal winner;
