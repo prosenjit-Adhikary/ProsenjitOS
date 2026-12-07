@@ -1972,7 +1972,7 @@ int thread_kernel_selftest(void) {
         completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
         completion_winner != 3u ||
         pros_wait_completion_init(&completion_probe, 0u) == 0)
-        return -1;
+        return -11;
 
     for (uint32_t winner = PROS_WAIT_OUTCOME_SIGNALED;
          winner <= PROS_WAIT_OUTCOME_REVOKED; ++winner) {
@@ -2006,7 +2006,7 @@ int thread_kernel_selftest(void) {
                                       &completion_winner) != 1 ||
             completion_outcome != winner ||
             completion_winner != expected_winner)
-            return -1;
+            return -12;
     }
 
     /*
@@ -2028,7 +2028,7 @@ int thread_kernel_selftest(void) {
         wait_set_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
         wait_set_winner != 2u ||
         pros_wait_set_signal(&wait_any_probe, 3u) != -1)
-        return -1;
+        return -13;
 
     if (pros_wait_set_init(&wait_all_probe, 102u, 3u,
                            PROS_WAIT_SET_ALL) != 0 ||
@@ -2041,7 +2041,7 @@ int thread_kernel_selftest(void) {
             &wait_set_outcome, &wait_set_winner) != 1 ||
         wait_set_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
         wait_set_winner != PROS_WAIT_WINNER_NONE)
-        return -1;
+        return -14;
 
     /* Shared registration owns one base reference plus every published link. */
     static struct pros_wait_registration registration_probe;
@@ -2053,7 +2053,7 @@ int thread_kernel_selftest(void) {
                                       &registration_owner_tokens[0]) != 0 ||
         pros_wait_registration_attach(&registration_probe, 1u,
                                       &registration_owner_tokens[0]) == 0)
-        return -1;
+        return -15;
     for (uint32_t i = 1u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
         if (pros_wait_registration_attach(&registration_probe, 1u,
                                           &registration_owner_tokens[i]) != 0)
@@ -2086,7 +2086,7 @@ int thread_kernel_selftest(void) {
                                      &registration_owner_tokens[0]) == 0 ||
         pros_wait_registration_reset(&registration_probe) != 0 ||
         !pros_wait_registration_idle(&registration_probe))
-        return -1;
+        return -16;
 
     if (pros_wait_set_init(&wait_timeout_probe, 103u, 64u,
                            PROS_WAIT_SET_ALL) != 0 ||
@@ -2101,7 +2101,7 @@ int thread_kernel_selftest(void) {
         pros_wait_set_init(&wait_timeout_probe, 104u, 65u,
                            PROS_WAIT_SET_ANY) == 0 ||
         pros_wait_set_init(&wait_timeout_probe, 105u, 1u, 0u) == 0)
-        return -1;
+        return -17;
 
 
     if (probe.registry_next || probe.kernel_stack_base) return -1;
