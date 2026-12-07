@@ -133,6 +133,7 @@ static int registration_consistency_test(void)
 
 static uint32_t test_owner_retain_count;
 static uint32_t test_owner_release_count;
+static uint8_t test_owner_fail_publish;
 
 static int test_owner_retain(void *owner)
 {
@@ -150,6 +151,10 @@ static int test_owner_release(void *owner)
 
 static int test_owner_publish_locked(struct pros_wait_registration_link *link)
 {
+    if (test_owner_fail_publish) {
+        test_owner_fail_publish = 0u;
+        return -1;
+    }
     return link && link->owner ? 0 : -1;
 }
 
@@ -157,6 +162,13 @@ static int test_owner_validate_locked(
     const struct pros_wait_registration_link *link)
 {
     return link && link->owner ? 0 : -1;
+}
+static int test_owner_claim_locked(
+    struct pros_wait_registration_link *link, uint32_t outcome)
+{
+    if (test_owner_validate_locked(link) != 0)
+        return -1;
+    return pros_wait_registration_claim_link(link, outcome);
 }
 
 static int test_owner_retry(struct pros_wait_registration_link *link)
@@ -186,6 +198,7 @@ static const struct pros_wait_owner_ops test_event_owner_ops = {
     .release_owner = test_owner_release,
     .publish_locked = test_owner_publish_locked,
     .validate_locked = test_owner_validate_locked,
+    .claim_locked = test_owner_claim_locked,
     .retry = test_owner_retry,
     .preflight_cancel = test_owner_preflight_cancel,
     .detach_locked = test_owner_detach_locked,
@@ -232,13 +245,16 @@ static int registration_owner_ops_test(void)
         event_link->ops->retry(event_link) != 0 ||
         event_link->ops->preflight_cancel(event_link) != 0 ||
         event_link->ops->detach_locked(event_link) != 0 ||
-        event_link->ops->cancel_locked(event_link) != 0)
+        event_link->ops->cancel_locked(event_link) != 0 ||
+        event_link->ops->claim_locked(event_link,
+            PROS_WAIT_OUTCOME_SIGNALED) != -1)
         return -1;
 
     refs = registration.references;
     {
         struct pros_wait_owner_ops incomplete_ops = test_event_owner_ops;
         incomplete_ops.release_owner = 0;
+        incomplete_ops.claim_locked = 0;
         if (pros_wait_owner_ops_valid(&incomplete_ops, 2u) ||
             pros_wait_registration_attach_with_ops(&registration, 1u, channel,
                 &incomplete_ops) == 0 ||
@@ -281,6 +297,165 @@ static int registration_owner_ops_test(void)
     return 0;
 }
 
+static int registration_link_claim_test(void)
+{
+    struct pros_wait_registration registration;
+    struct pros_thread *thread = (struct pros_thread *)(uintptr_t)1u;
+    void *event = (void *)(uintptr_t)0xA100u;
+    void *channel = (void *)(uintptr_t)0xB100u;
+    struct pros_wait_registration_link *event_link;
+    struct pros_wait_registration_link *ipc_link;
+    uint32_t state, outcome, winner;
+    const uint64_t generation = 0x7740u;
+
+    pros_wait_registration_init_empty(&registration);
+    test_owner_retain_count = 0u;
+    test_owner_release_count = 0u;
+    test_owner_fail_publish = 0u;
+    if (pros_wait_registration_begin_coordinated(
+            &registration, thread, generation, 2u) != 0 ||
+        test_owner_retain(event) != 0 ||
+        pros_wait_registration_attach_with_ops(&registration, 2u, event,
+            &test_event_owner_ops) != 0 ||
+        test_owner_retain(channel) != 0 ||
+        pros_wait_registration_attach_with_ops(&registration, 1u, channel,
+            &test_ipc_owner_ops) != 0)
+        return -1;
+
+    event_link = pros_wait_registration_find_link(&registration, 2u, event);
+    ipc_link = pros_wait_registration_find_link(&registration, 1u, channel);
+    if (!event_link || !ipc_link ||
+        event_link->ops->publish_locked(event_link) != 0 ||
+        pros_wait_registration_publish_link(event_link) != 0 ||
+        pros_wait_registration_publish_link(event_link) == 0 ||
+        event_link->ops->claim_locked(event_link,
+            PROS_WAIT_OUTCOME_SIGNALED) != 0)
+        return -1; /* ARMING claims are advisory and must be rechecked. */
+
+    uint64_t saved_generation = event_link->generation;
+    event_link->generation++;
+    if (event_link->ops->claim_locked(event_link,
+            PROS_WAIT_OUTCOME_SIGNALED) != -1)
+        return -1;
+    event_link->generation = saved_generation;
+
+    const struct pros_wait_owner_ops *saved_ops = event_link->ops;
+    event_link->ops = &test_ipc_owner_ops;
+    if (event_link->ops->claim_locked(event_link,
+            PROS_WAIT_OUTCOME_SIGNALED) != -1)
+        return -1;
+    event_link->ops = saved_ops;
+
+    if (ipc_link->ops->publish_locked(ipc_link) != 0 ||
+        pros_wait_registration_publish_link(ipc_link) != 0 ||
+        pros_wait_coordinator_arm(&registration.coordinator, generation) != 0 ||
+        event_link->ops->claim_locked(event_link,
+            PROS_WAIT_OUTCOME_SIGNALED) != 1 ||
+        event_link->ops->claim_locked(event_link,
+            PROS_WAIT_OUTCOME_SIGNALED) != 0 ||
+        ipc_link->ops->claim_locked(ipc_link,
+            PROS_WAIT_OUTCOME_SIGNALED) != 0 ||
+        pros_wait_coordinator_read(&registration.coordinator, generation,
+            &state, &outcome, &winner) != 0 ||
+        state != PROS_WAIT_COORDINATOR_COMPLETED ||
+        outcome != PROS_WAIT_OUTCOME_SIGNALED || winner != 0u ||
+        pros_wait_coordinator_begin_drain(&registration.coordinator,
+                                           generation) != 0)
+        return -1;
+
+    if (event_link->ops->detach_locked(event_link) != 0 ||
+        pros_wait_registration_drain_link(event_link) != 0 ||
+        pros_wait_registration_claim_link(event_link,
+            PROS_WAIT_OUTCOME_SIGNALED) != -1 ||
+        pros_wait_registration_detach(&registration, 2u, event) != 0 ||
+        test_owner_release(event) != 0)
+        return -1;
+
+    ipc_link = pros_wait_registration_find_link(&registration, 1u, channel);
+    if (!ipc_link || ipc_link->ops->detach_locked(ipc_link) != 0 ||
+        pros_wait_registration_drain_link(ipc_link) != 0 ||
+        pros_wait_registration_detach(&registration, 1u, channel) != 0 ||
+        test_owner_release(channel) != 0 ||
+        pros_wait_registration_retire_coordinator(&registration,
+                                                   generation) != 0 ||
+        pros_wait_registration_retire(&registration) != 0 ||
+        !pros_wait_registration_idle(&registration) ||
+        test_owner_retain_count != 2u || test_owner_release_count != 2u)
+        return -1;
+    return 0;
+}
+
+static int registration_partial_publish_abort_test(void)
+{
+    struct pros_wait_registration registration;
+    struct pros_thread *thread = (struct pros_thread *)(uintptr_t)1u;
+    void *event = (void *)(uintptr_t)0xA200u;
+    void *channel = (void *)(uintptr_t)0xB200u;
+    struct pros_wait_registration_link *event_link;
+    struct pros_wait_registration_link *ipc_link;
+    const uint64_t generation = 0x7741u;
+
+    pros_wait_registration_init_empty(&registration);
+    test_owner_retain_count = 0u;
+    test_owner_release_count = 0u;
+    test_owner_fail_publish = 0u;
+    if (pros_wait_registration_begin_coordinated(
+            &registration, thread, generation, 2u) != 0 ||
+        test_owner_retain(event) != 0 ||
+        pros_wait_registration_attach_with_ops(&registration, 2u, event,
+            &test_event_owner_ops) != 0 ||
+        test_owner_retain(channel) != 0 ||
+        pros_wait_registration_attach_with_ops(&registration, 1u, channel,
+            &test_ipc_owner_ops) != 0)
+        return -1;
+
+    event_link = pros_wait_registration_find_link(&registration, 2u, event);
+    ipc_link = pros_wait_registration_find_link(&registration, 1u, channel);
+    if (!event_link || !ipc_link ||
+        event_link->ops->publish_locked(event_link) != 0 ||
+        pros_wait_registration_publish_link(event_link) != 0)
+        return -1;
+    test_owner_fail_publish = 1u;
+    if (ipc_link->ops->publish_locked(ipc_link) == 0 ||
+        pros_wait_registration_abort_coordinator(&registration,
+                                                  generation) != 0)
+        return -1;
+
+    if (event_link->ops->detach_locked(event_link) != 0 ||
+        pros_wait_registration_drain_link(event_link) != 0 ||
+        pros_wait_registration_detach(&registration, 2u, event) != 0 ||
+        test_owner_release(event) != 0 ||
+        pros_wait_registration_detach(&registration, 1u, channel) != 0 ||
+        test_owner_release(channel) != 0 ||
+        pros_wait_registration_retire_coordinator(&registration,
+                                                   generation) != 0 ||
+        pros_wait_registration_retire(&registration) != 0 ||
+        !pros_wait_registration_idle(&registration) ||
+        registration.references != 0u || registration.link_count != 0u ||
+        test_owner_retain_count != 2u || test_owner_release_count != 2u)
+        return -1;
+    return 0;
+}
+
+static int registration_empty_abort_test(void)
+{
+    struct pros_wait_registration registration;
+    struct pros_thread *thread = (struct pros_thread *)(uintptr_t)1u;
+    const uint64_t generation = 0x7742u;
+
+    pros_wait_registration_init_empty(&registration);
+    if (pros_wait_registration_begin_coordinated(
+            &registration, thread, generation, 2u) != 0 ||
+        registration.link_count != 0u ||
+        pros_wait_registration_abort_coordinator(&registration,
+                                                  generation) != 0 ||
+        pros_wait_registration_retire_coordinator(&registration,
+                                                   generation) != 0 ||
+        pros_wait_registration_retire(&registration) != 0 ||
+        !pros_wait_registration_idle(&registration))
+        return -1;
+    return 0;
+}
 static int registration_capacity_test(void)
 {
     struct pros_wait_registration registration;
@@ -659,6 +834,9 @@ int main(void)
     if (completion_winner_contract_test() != 0 ||
         registration_consistency_test() != 0 ||
         registration_owner_ops_test() != 0 ||
+        registration_link_claim_test() != 0 ||
+        registration_partial_publish_abort_test() != 0 ||
+        registration_empty_abort_test() != 0 ||
         registration_capacity_test() != 0 ||
         registration_terminal_guard_test() != 0 ||
         registration_coordinator_binding_test() != 0 ||
@@ -670,7 +848,7 @@ int main(void)
         fputs("wait coordinator lifecycle: FAIL\n", stderr);
         return 1;
     }
-    puts("wait registration: generation, owner, kind, per-link trusted ops, coordinator binding, refcount, duplicate-link, zero-slot, 65-link capacity and terminal-transition invariants PASS");
+    puts("wait registration: generation, per-link publish/claim/drain, partial and empty abort, refcount, duplicate-link and capacity invariants PASS");
     printf("wait coordinator lifecycle: ARMING/PENDING/COMPLETED/DRAINING/RETIRED and partial/empty-abort invariants PASS\n");
     printf("wait coordinator race: %u rounds, %u competing completion sources: PASS\n",
            ROUNDS, CLAIMERS);

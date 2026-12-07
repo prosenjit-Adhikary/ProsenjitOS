@@ -9,3 +9,9 @@ CC="${CC:-cc}"
   "$ROOT/tests/wait_coordinator_lifecycle_test.c" \
   -o "$TMP/wait-coordinator-lifecycle-test"
 "$TMP/wait-coordinator-lifecycle-test"
+
+grep -Fq 'int (*claim_locked)(struct pros_wait_registration_link *link,' "$ROOT/kernel/include/wait_completion.h"
+grep -Fq 'pros_wait_registration_claim_link(' "$ROOT/kernel/include/wait_completion.h"
+grep -Fq 'registration_link_claim_test' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
+grep -Fq 'registration_partial_publish_abort_test' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
+grep -Fq 'registration_empty_abort_test' "$ROOT/tests/wait_coordinator_lifecycle_test.c"

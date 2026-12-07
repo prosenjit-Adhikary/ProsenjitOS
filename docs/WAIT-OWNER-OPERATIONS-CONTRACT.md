@@ -1,6 +1,6 @@
 # Per-link wait-owner operations contract
 
-Status: implementation gate; no production multi-owner dispatch is enabled.
+Status: generic per-link coordinator primitives and tests are implemented; production multi-owner dispatch is not enabled.
 Date: 2026-12-07
 Applies to: PR #767
 
@@ -73,12 +73,13 @@ existing exported functions.
 | retain | Called before publication; acquires exactly one strong owner reference or leaves state unchanged |
 | publish_locked | Caller holds this owner's lock; validates the condition and inserts this exact link once |
 | validate_locked | Caller holds this owner's lock; verifies owner identity, generation, link state and exact queue membership |
+| claim_locked | Caller holds this owner's lock; claims the generation-bound coordinator result; SIGNALED records this link's original registration index |
 | claim_locked | Caller holds this owner's lock; asks the shared coordinator to claim the immutable terminal result |
-| detach_locked | Caller holds this owner's lock; removes this exact queue entry once, then releases the queue-owned owner reference |
+| detach_locked | Caller holds this owner's lock; removes this exact queue entry once; it does not release the owner reference |
 | retry | Self-locking wrapper for ordinary thread context; acquires only its own owner lock and invokes the locked primitive |
 | preflight_cancel | Self-locking, read-only check; must not mutate queue, completion, or references |
 | cancel_locked | Caller holds this owner's lock and has already won (or is retrying) the coordinator's CANCELLED result; detaches only this link |
-| release | Drops only a reference that was successfully acquired and is no longer needed; never runs while another owner lock is held |
+| release | Drops only a successfully acquired reference after queue detach and after the owner lock is released; never runs while another owner lock is held |
 
 No callback may acquire a second owner lock. No coordinator cleanup path may
 hold the coordinator lock while calling an operation that acquires an owner
@@ -193,3 +194,14 @@ ownership: backend code must still call retain before publication and release
 after successful detach. The host lifecycle test invokes both callbacks and
 checks one-for-one test dispatch; production EVENT and IPC tables remain
 unwired.
+
+
+### Per-link claim and rollback implementation (2026-12-08)
+
+The trusted `pros_wait_owner_ops` table now requires `claim_locked(link, outcome)`. `pros_wait_registration_claim_link()` verifies the active generation, published/not-drained link state, trusted ops table and registration consistency before claiming the coordinator. For `SIGNALED`, it derives the immutable winner index from the link's registration slot; other terminal outcomes use `PROS_WAIT_WINNER_NONE`. A claim during ARMING returns zero and must be rechecked after all expected links are published and the coordinator is armed.
+
+`pros_wait_registration_abort_coordinator()` supports a coordinated registration with zero attached links, allowing the first-link retain/attach failure path to abort and retire without leaking coordinator state.
+
+Host tests cover two owner kinds, ARMING recheck, winner-index preservation, competing/lost claims, stale generation, wrong ops table, duplicate publication, partial publication rollback and zero-link abort. The kernel thread self-test exercises a coordinator-bound primary plus additional owner link through deferred release and retires the coordinator only after both links drain.
+
+These are generic lifecycle primitives only. Production EVENT/IPC queue nodes are not yet dispatched through this per-link table; keep multi-owner waits disabled until scheduler/process integration and mixed-owner race gates pass.
