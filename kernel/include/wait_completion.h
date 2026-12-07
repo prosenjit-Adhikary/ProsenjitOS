@@ -183,7 +183,7 @@ static inline int pros_wait_set_signal(struct pros_wait_set *set,
         return pros_wait_completion_claim(&set->completion,
             PROS_WAIT_OUTCOME_SIGNALED, object_index);
 
-    uint32_t observed = previous | bit;
+    uint64_t observed = previous | bit;
     if ((observed & mask) != mask)
         return 0;
     return pros_wait_completion_claim(&set->completion,
