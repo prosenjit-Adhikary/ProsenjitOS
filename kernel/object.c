@@ -2220,15 +2220,21 @@ int object_selftest(void)
     acquired_rights = 0u;
     if (pros_win_handle_acquire(&wait_rights_table, wait_sync_duplicate,
             PROS_WIN_ACCESS_EVENT_MODIFY_STATE, PROS_OBJECT_EVENT,
-            &acquired_object, &acquired_rights) == 0 ||
-        acquired_object != 0 ||
-        pros_win_handle_table_close_all(&wait_rights_table) != 0 ||
-        wait_rights_event.object.refcount != 1u ||
-        wait_rights_process.refcount != 1u ||
-        object_release_owner(&wait_rights_event.object) != 0 ||
-        object_release_owner(&wait_rights_process) != 0 ||
+            &acquired_object, &acquired_rights) == 0)
+        return -461;
+    if (acquired_object != 0 || acquired_rights != 0u)
+        return -462;
+    if (pros_win_handle_table_close_all(&wait_rights_table) != 0)
+        return -463;
+    if (wait_rights_event.object.refcount != 1u)
+        return -464;
+    if (wait_rights_process.refcount != 1u)
+        return -465;
+    if (object_release_owner(&wait_rights_event.object) != 0)
+        return -466;
+    if (object_release_owner(&wait_rights_process) != 0 ||
         object_release_owner(&wait_rights_file) != 0)
-        return -46;
+        return -467;
 
     /* Cross-process Windows handle copy/move attenuates native authority. */
     object_init(&transfer_object, PROS_OBJECT_FILE);
