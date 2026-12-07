@@ -1529,6 +1529,10 @@ int thread_wait_registration_attach_link(struct pros_thread *thread,
         registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
         registration->thread != thread ||
         registration->generation != thread->wait_generation ||
+        thread->state != PROS_THREAD_BLOCKED ||
+        thread->wait_kind == PROS_THREAD_WAIT_NONE ||
+        !thread->wait_channel || !thread->wait_ops ||
+        pros_wait_completion_read(&thread->wait_completion, 0, 0) != 0 ||
         registration->link_count == 0u ||
         registration->link_count >= PROS_WAIT_REGISTRATION_MAX_LINKS ||
         thread->wait_registration_pins != registration->link_count ||
@@ -2153,6 +2157,8 @@ int thread_kernel_selftest(void) {
         probe.wait_registration_pins != 3u ||
         thread_wake_from_wait_owner(&probe, PROS_THREAD_WAIT_EVENT,
                                     &probe) != 0 ||
+        thread_wait_registration_attach_link(&probe, 5u,
+                                             &completion_probe) == 0 ||
         probe.wait_kind != PROS_THREAD_WAIT_NONE ||
         probe.wait_channel || probe.wait_ops ||
         thread_wait_registration_detach_link(&probe, 3u,
