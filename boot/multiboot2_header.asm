@@ -20,6 +20,15 @@ mb2_header:
     dd 6                       ; Multiboot2 memory-map information tag
     align 8, db 0
 
+    ; Optional ACPI RSDP tags. Keep this request optional so GRUB remains
+    ; able to boot on firmware/loaders that do not expose ACPI tag 14/15.
+    dw 1                       ; information-request header tag
+    dw 1                       ; flags: optional
+    dd 16                      ; tag header + two requested information types
+    dd 14                      ; ACPI old RSDP tag
+    dd 15                      ; ACPI new RSDP tag
+    align 8, db 0
+
     ; End tag
     dw 0
     dw 0

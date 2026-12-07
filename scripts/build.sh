@@ -47,6 +47,24 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" \
     -o "$BUILD/boot_protocol_test"
 "$BUILD/boot_protocol_test"
 
+# Parse firmware ACPI MADT data using the same bounded decoder linked by the kernel.
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/acpi_madt.c" "$ROOT/tests/acpi_madt_test.c" \
+    -o "$BUILD/acpi_madt_test"
+"$BUILD/acpi_madt_test"
+
+# Discover MADT from a validated copied RSDP through a bounded physical reader.
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/boot_protocol.c" "$ROOT/kernel/acpi_root.c" \
+    "$ROOT/tests/acpi_root_test.c" -o "$BUILD/acpi_root_test"
+"$BUILD/acpi_root_test"
+
+# Extract and validate the optional Multiboot2 ACPI RSDP information tags.
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/boot_protocol.c" "$ROOT/kernel/acpi_boot.c" \
+    "$ROOT/tests/acpi_boot_test.c" -o "$BUILD/acpi_boot_test"
+"$BUILD/acpi_boot_test"
+
 # Exercise the real PMM initializer against a parsed v1 handoff. The host
 # fixture verifies that only usable pages are exposed and all firmware-owned
 # ranges stay unavailable; unused kernel code is discarded at link time.
@@ -70,6 +88,9 @@ CFLAGS=(-m64 -march=x86-64 -mtune=generic -mno-bmi2 -ffreestanding -fno-builtin 
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/kernel.c" -o "$BUILD/obj/kernel.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/memory.c" -o "$BUILD/obj/memory.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/boot_protocol.c" -o "$BUILD/obj/boot_protocol.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi_madt.c" -o "$BUILD/obj/acpi_madt.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi_root.c" -o "$BUILD/obj/acpi_root.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi_boot.c" -o "$BUILD/obj/acpi_boot.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/paging.c" -o "$BUILD/obj/paging.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/heap.c" -o "$BUILD/obj/heap.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/address_space.c" -o "$BUILD/obj/address_space.o"
@@ -129,12 +150,11 @@ gcc "${CFLAGS[@]}" -c "$ROOT/kernel/nt_compat.c" -o "$BUILD/obj/nt_compat.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/pe_inspect.c" -o "$BUILD/obj/pe_inspect.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/ata_pio.c" -o "$BUILD/obj/ata_pio.o"
 
-ld -m elf_x86_64 -T "$ROOT/kernel/linker.ld" -nostdlib -o "$BUILD/prosenjit.elf"   "$BUILD/obj/multiboot2_header.o" "$BUILD/obj/entry.o" "$BUILD/obj/idt.o"   "$BUILD/obj/context_switch.o" "$BUILD/obj/kernel.o" "$BUILD/obj/memory.o" "$BUILD/obj/boot_protocol.o"   "$BUILD/obj/paging.o" "$BUILD/obj/heap.o" "$BUILD/obj/address_space.o" "$BUILD/obj/elf_loader.o"   "$BUILD/obj/syscall.o" "$BUILD/obj/object.o" "$BUILD/obj/usercopy.o"   "$BUILD/obj/usercopy_asm.o" "$BUILD/obj/ipc.o" "$BUILD/obj/process.o" "$BUILD/obj/init.o" "$BUILD/obj/service_manager.o"   "$BUILD/obj/thread.o" "$BUILD/obj/timer.o" "$BUILD/obj/intent.o"   "$BUILD/obj/security_file.o" "$BUILD/obj/sha512.o" "$BUILD/obj/ed25519_field.o" "$BUILD/obj/ed25519_point.o" "$BUILD/obj/ed25519_scalar.o" "$BUILD/obj/security_provider.o" "$BUILD/obj/security_signature.o" "$BUILD/obj/security_admission.o"   "$BUILD/obj/security_quarantine.o" "$BUILD/obj/security_exec.o" "$BUILD/obj/security_monitor.o" "$BUILD/obj/security_hardening.o" "$BUILD/obj/pic.o"   "$BUILD/obj/block.o" "$BUILD/obj/fatfs_disk.o" "$BUILD/obj/fatfs_provider.o" "$BUILD/obj/fatfs_ff.o" "$BUILD/obj/fatfs_unicode.o" "$BUILD/obj/vfs.o" "$BUILD/obj/vfs_provider.o" "$BUILD/obj/prosenjitfs.o" "$BUILD/obj/partition.o" "$BUILD/obj/storage.o" "$BUILD/obj/fatfs_libc.o" "$BUILD/obj/pci.o" "$BUILD/obj/usb_msc.o" "$BUILD/obj/usb_dma.o" "$BUILD/obj/usb_xhci.o" "$BUILD/obj/usb_xhci_ring.o" "$BUILD/obj/usb_desc.o" "$BUILD/obj/driver.o" "$BUILD/obj/health.o" "$BUILD/obj/crash_record.o" "$BUILD/obj/log.o" "$BUILD/obj/log_persist.o" "$BUILD/obj/driver_class.o" "$BUILD/obj/network.o" "$BUILD/obj/driver_bundle.o" "$BUILD/obj/device_broker.o" "$BUILD/obj/display.o" "$BUILD/obj/driver_compat.o" "$BUILD/obj/nt_compat.o" "$BUILD/obj/pe_inspect.o" "$BUILD/obj/ata_pio.o"
+ld -m elf_x86_64 -T "$ROOT/kernel/linker.ld" -nostdlib -o "$BUILD/prosenjit.elf"   "$BUILD/obj/multiboot2_header.o" "$BUILD/obj/entry.o" "$BUILD/obj/idt.o"   "$BUILD/obj/context_switch.o" "$BUILD/obj/kernel.o" "$BUILD/obj/memory.o" "$BUILD/obj/boot_protocol.o" "$BUILD/obj/acpi_madt.o" "$BUILD/obj/acpi_root.o" "$BUILD/obj/acpi_boot.o"   "$BUILD/obj/paging.o" "$BUILD/obj/heap.o" "$BUILD/obj/address_space.o" "$BUILD/obj/elf_loader.o"   "$BUILD/obj/syscall.o" "$BUILD/obj/object.o" "$BUILD/obj/usercopy.o"   "$BUILD/obj/usercopy_asm.o" "$BUILD/obj/ipc.o" "$BUILD/obj/process.o" "$BUILD/obj/init.o" "$BUILD/obj/service_manager.o"   "$BUILD/obj/thread.o" "$BUILD/obj/timer.o" "$BUILD/obj/intent.o"   "$BUILD/obj/security_file.o" "$BUILD/obj/sha512.o" "$BUILD/obj/ed25519_field.o" "$BUILD/obj/ed25519_point.o" "$BUILD/obj/ed25519_scalar.o" "$BUILD/obj/security_provider.o" "$BUILD/obj/security_signature.o" "$BUILD/obj/security_admission.o"   "$BUILD/obj/security_quarantine.o" "$BUILD/obj/security_exec.o" "$BUILD/obj/security_monitor.o" "$BUILD/obj/security_hardening.o" "$BUILD/obj/pic.o"   "$BUILD/obj/block.o" "$BUILD/obj/fatfs_disk.o" "$BUILD/obj/fatfs_provider.o" "$BUILD/obj/fatfs_ff.o" "$BUILD/obj/fatfs_unicode.o" "$BUILD/obj/vfs.o" "$BUILD/obj/vfs_provider.o" "$BUILD/obj/prosenjitfs.o" "$BUILD/obj/partition.o" "$BUILD/obj/storage.o" "$BUILD/obj/fatfs_libc.o" "$BUILD/obj/pci.o" "$BUILD/obj/usb_msc.o" "$BUILD/obj/usb_dma.o" "$BUILD/obj/usb_xhci.o" "$BUILD/obj/usb_xhci_ring.o" "$BUILD/obj/usb_desc.o" "$BUILD/obj/driver.o" "$BUILD/obj/health.o" "$BUILD/obj/crash_record.o" "$BUILD/obj/log.o" "$BUILD/obj/log_persist.o" "$BUILD/obj/driver_class.o" "$BUILD/obj/network.o" "$BUILD/obj/driver_bundle.o" "$BUILD/obj/device_broker.o" "$BUILD/obj/display.o" "$BUILD/obj/driver_compat.o" "$BUILD/obj/nt_compat.o" "$BUILD/obj/pe_inspect.o" "$BUILD/obj/ata_pio.o"
 
-# Verify the exact Multiboot2 header tag sequence independently of grub-file.
-# The linker keeps the input .multiboot bytes at the start of the output
-# .text section. It does not create a separate output section named
-# .multiboot, so extract .text and validate its first 40 bytes.
+# Verify the complete Multiboot2 header tag sequence independently of grub-file.
+# Parse the declared header length and each aligned tag; do not assume a fixed
+# header size because optional firmware-information requests extend the header.
 objcopy --dump-section .text="$BUILD/text-header-check.bin" "$BUILD/prosenjit.elf"
 python3 - "$BUILD/text-header-check.bin" <<'PY'
 import pathlib
@@ -142,23 +162,54 @@ import struct
 import sys
 
 section = pathlib.Path(sys.argv[1]).read_bytes()
-if len(section) < 40:
-    raise SystemExit(f"Linked .text section is too short to contain the Multiboot2 header: {len(section)}")
-blob = section[:40]
-magic, arch, header_length, checksum = struct.unpack_from("<4I", blob, 0)
-if magic != 0xE85250D6 or arch != 0 or header_length != len(blob):
-    raise SystemExit("Multiboot2 fixed header fields are invalid")
+if len(section) < 16:
+    raise SystemExit(f"Linked .text section is too short for a Multiboot2 header: {len(section)}")
+magic, arch, header_length, checksum = struct.unpack_from("<4I", section, 0)
+if magic != 0xE85250D6 or arch != 0:
+    raise SystemExit("Multiboot2 fixed header magic/architecture is invalid")
+if header_length < 24 or header_length > len(section) or header_length % 8:
+    raise SystemExit(f"Multiboot2 header length is invalid: {header_length}")
 if (magic + arch + header_length + checksum) & 0xFFFFFFFF:
     raise SystemExit("Multiboot2 header checksum is invalid")
-tag_type, flags, tag_size, requested_type = struct.unpack_from("<HHII", blob, 16)
-if (tag_type, flags, tag_size, requested_type) != (1, 0, 12, 6):
-    raise SystemExit("Multiboot2 header must contain required information-request tag for mmap type 6")
-if blob[28:32] != bytes(4):
-    raise SystemExit("Multiboot2 header-request alignment padding must be zero")
-end_type, end_flags, end_size = struct.unpack_from("<HHI", blob, 32)
-if (end_type, end_flags, end_size) != (0, 0, 8):
+
+offset = 16
+saw_mmap_request = False
+saw_optional_acpi_request = False
+saw_end = False
+while offset < header_length:
+    if offset % 8 or offset + 8 > header_length:
+        raise SystemExit(f"Multiboot2 tag header is truncated or misaligned at {offset}")
+    tag_type, flags, tag_size = struct.unpack_from("<HHI", section, offset)
+    if tag_size < 8 or offset + tag_size > header_length:
+        raise SystemExit(f"Multiboot2 tag has invalid size at {offset}: {tag_size}")
+    payload = section[offset + 8:offset + tag_size]
+    if tag_type == 0:
+        if flags != 0 or tag_size != 8 or offset + tag_size != header_length:
+            raise SystemExit("Multiboot2 end tag is malformed or not final")
+        saw_end = True
+        offset += tag_size
+        break
+    if tag_type == 1:
+        if flags == 0 and tag_size == 12 and payload == struct.pack("<I", 6):
+            saw_mmap_request = True
+        elif flags == 1 and tag_size == 16 and payload == struct.pack("<II", 14, 15):
+            saw_optional_acpi_request = True
+        elif flags not in (0, 1):
+            raise SystemExit(f"Multiboot2 information-request tag has invalid flags: {flags}")
+    next_offset = (offset + tag_size + 7) & ~7
+    if next_offset > header_length:
+        raise SystemExit("Multiboot2 tag alignment extends beyond the declared header")
+    if any(section[offset + tag_size:next_offset]):
+        raise SystemExit("Multiboot2 tag alignment padding must be zero")
+    offset = next_offset
+
+if not saw_end or offset != header_length:
     raise SystemExit("Multiboot2 end tag is missing or malformed")
-print("Multiboot2 header verified: required mmap request + aligned end tag")
+if not saw_mmap_request:
+    raise SystemExit("Multiboot2 header is missing the required mmap information request")
+if not saw_optional_acpi_request:
+    raise SystemExit("Multiboot2 header is missing the optional ACPI old/new RSDP request")
+print("Multiboot2 header verified: required mmap + optional ACPI RSDP + aligned end tag")
 PY
 
 

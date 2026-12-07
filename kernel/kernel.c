@@ -37,6 +37,8 @@
 #include "vfs_provider.h"
 #include "syscall.h"
 #include "security_hardening.h"
+#include "acpi_boot.h"
+#include "acpi_root.h"
 #include "../include/abi/syscall.h"
 #include "../include/abi/boot.h"
 
@@ -76,6 +78,12 @@ static struct pros_xhci_dma_resources xhci_attached_dma[PROS_XHCI_MAX_ATTACHED];
 static uint32_t xhci_attached_count;
 static struct pros_storage_volume xhci_storage_volumes[PROS_STORAGE_MAX_VOLUMES];
 static struct pros_vfs_mount xhci_storage_mounts[PROS_STORAGE_MAX_VOLUMES];
+
+#define BOOT_ACPI_EARLY_PHYS_LIMIT (1ULL << 30)
+static uint8_t boot_acpi_rsdp[PROS_ACPI_MB2_MAX_RSDP_SIZE]
+    __attribute__((aligned(16)));
+static size_t boot_acpi_rsdp_size;
+static struct pros_acpi_root_result boot_acpi_topology;
 
 
 
@@ -152,6 +160,94 @@ static void serial_hex64(uint64_t value) {
     static const char hex[] = "0123456789ABCDEF";
     serial_write("0x");
     for (int shift = 60; shift >= 0; shift -= 4) serial_putc(hex[(value >> shift) & 0xFu]);
+}
+
+static int acpi_identity_reader(void *context, uint64_t physical,
+                                size_t length, const uint8_t **mapped)
+{
+    (void)context;
+    if (!mapped || length == 0u ||
+        physical >= BOOT_ACPI_EARLY_PHYS_LIMIT ||
+        length > BOOT_ACPI_EARLY_PHYS_LIMIT - physical)
+        return -1;
+    *mapped = (const uint8_t *)(uintptr_t)physical;
+    return 0;
+}
+
+static void acpi_capture_boot_rsdp(uint32_t boot_magic, uint32_t boot_info,
+                                   const struct pros_boot_v1_view *boot_view)
+{
+    boot_acpi_rsdp_size = 0u;
+
+    if (boot_magic == MULTIBOOT2_BOOT_MAGIC) {
+        size_t copied = 0u;
+        int rc;
+        if (boot_info == 0u || (uint64_t)boot_info >=
+                               BOOT_ACPI_EARLY_PHYS_LIMIT) {
+            serial_write("ProsenjitOS: ACPI RSDP unavailable: Multiboot2 info outside early map\n");
+            return;
+        }
+        rc = pros_acpi_rsdp_from_multiboot2(
+            (const void *)(uintptr_t)boot_info,
+            (size_t)(BOOT_ACPI_EARLY_PHYS_LIMIT - (uint64_t)boot_info),
+            boot_acpi_rsdp, sizeof(boot_acpi_rsdp), &copied);
+        if (rc != PROS_ACPI_MB2_OK) {
+            serial_write("ProsenjitOS: Multiboot2 ACPI RSDP tag not available/valid rc=");
+            serial_hex64((uint64_t)(int64_t)rc);
+            serial_write("\n");
+            return;
+        }
+        boot_acpi_rsdp_size = copied;
+        serial_write("ProsenjitOS: Multiboot2 ACPI RSDP copied and validated; bytes=");
+        serial_hex64(copied);
+        serial_write("\n");
+        return;
+    }
+
+    if (boot_magic == PROSENJIT_BOOT_V1_MAGIC && boot_view &&
+        boot_view->header->acpi_rsdp_phys != 0u) {
+        uint64_t physical = boot_view->header->acpi_rsdp_phys;
+        uint32_t length = boot_view->header->acpi_rsdp_size;
+        if (physical >= BOOT_ACPI_EARLY_PHYS_LIMIT ||
+            length > BOOT_ACPI_EARLY_PHYS_LIMIT - physical ||
+            length > sizeof(boot_acpi_rsdp) ||
+            pros_boot_v1_validate_rsdp((const void *)(uintptr_t)physical,
+                                       length) != 0) {
+            serial_write("ProsenjitOS: native ACPI RSDP is outside early map or invalid\n");
+            return;
+        }
+        for (uint32_t i = 0u; i < length; ++i)
+            boot_acpi_rsdp[i] = ((const uint8_t *)(uintptr_t)physical)[i];
+        boot_acpi_rsdp_size = length;
+        serial_write("ProsenjitOS: native Boot Protocol ACPI RSDP copied and validated; bytes=");
+        serial_hex64(length);
+        serial_write("\n");
+    }
+}
+
+static void acpi_discover_boot_topology(void)
+{
+    int rc;
+    if (boot_acpi_rsdp_size == 0u) {
+        serial_write("ProsenjitOS: ACPI topology discovery skipped: no boot RSDP\n");
+        return;
+    }
+    rc = pros_acpi_find_madt(boot_acpi_rsdp, boot_acpi_rsdp_size,
+                             acpi_identity_reader, 0,
+                             &boot_acpi_topology);
+    if (rc != PROS_ACPI_ROOT_OK) {
+        serial_write("ProsenjitOS: ACPI RSDT/XSDT MADT discovery failed rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("\n");
+        return;
+    }
+    serial_write("ProsenjitOS: ACPI MADT discovered; physical address=");
+    serial_hex64(boot_acpi_topology.madt_phys);
+    serial_write("; bytes=");
+    serial_hex64(boot_acpi_topology.madt_length);
+    serial_write("; root=");
+    serial_write(boot_acpi_topology.used_xsdt ? "XSDT" : "RSDT");
+    serial_write("\n");
 }
 
 static void native_storage_fail(const char *stage, int rc)
@@ -505,10 +601,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
         serial_write("ProsenjitOS: ProsenjitOS Boot Protocol v1 validated\n");
+        acpi_capture_boot_rsdp(boot_magic, boot_info, &boot_v1_view);
     } else if (boot_magic == PROSENJIT_NATIVE_BOOT_MAGIC) {
         serial_write("ProsenjitOS: native bootloader handoff accepted\n");
     } else {
         serial_write("ProsenjitOS: Multiboot2/GRUB handoff accepted\n");
+        acpi_capture_boot_rsdp(boot_magic, boot_info, 0);
     }
     idt_init();
     __asm__ volatile ("cli");
@@ -577,6 +675,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         vga_write("ProsenjitOS: paging initialization failed", 0x4F);
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    acpi_discover_boot_topology();
     if (percpu_init() != 0) {
         serial_write("ProsenjitOS: ERROR per-CPU usercopy fault state initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
