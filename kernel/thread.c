@@ -1964,9 +1964,11 @@ int thread_kernel_selftest(void) {
         pros_wait_completion_claim(&completion_probe,
                                    PROS_WAIT_OUTCOME_SIGNALED, 3u) != 1 ||
         pros_wait_completion_claim(&completion_probe,
-                                   PROS_WAIT_OUTCOME_TIMED_OUT, 0u) != 0 ||
+                                   PROS_WAIT_OUTCOME_TIMED_OUT,
+                                   PROS_WAIT_WINNER_NONE) != 0 ||
         pros_wait_completion_claim(&completion_probe,
-                                   PROS_WAIT_OUTCOME_CANCELLED, 0u) != 0 ||
+                                   PROS_WAIT_OUTCOME_CANCELLED,
+                                   PROS_WAIT_WINNER_NONE) != 0 ||
         pros_wait_completion_read(&completion_probe, &completion_outcome,
                                   &completion_winner) != 1 ||
         completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
