@@ -100,7 +100,11 @@ struct pros_thread {
     uint32_t kernel_stack_slot;
     /* Refcounted waitable identity; appended to preserve assembly offsets. */
     struct pros_object waitable_object;
-    /* One owner-queue lifetime pin for the active wait registration. */
+    /*
+     * Count of owner-queue lifetime pins for the active wait registration.
+     * wait_pin_kind/owner identify only the primary single-owner backend;
+     * additional link slots are not yet wired to independent owner callbacks.
+     */
     uint32_t wait_registration_pins;
     uint32_t wait_pin_kind;
     void *wait_pin_owner;
