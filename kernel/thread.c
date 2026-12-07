@@ -1993,9 +1993,9 @@ int thread_kernel_selftest(void) {
         !pros_wait_registration_idle(&registration_probe))
         return -1;
 
-    if (pros_wait_set_init(&wait_timeout_probe, 103u, 32u,
+    if (pros_wait_set_init(&wait_timeout_probe, 103u, 64u,
                            PROS_WAIT_SET_ALL) != 0 ||
-        pros_wait_set_signal(&wait_timeout_probe, 31u) != 0 ||
+        pros_wait_set_signal(&wait_timeout_probe, 63u) != 0 ||
         pros_wait_set_finish(&wait_timeout_probe,
                              PROS_WAIT_OUTCOME_TIMED_OUT) != 1 ||
         pros_wait_set_signal(&wait_timeout_probe, 0u) != 0 ||
@@ -2003,7 +2003,7 @@ int thread_kernel_selftest(void) {
             &wait_set_outcome, &wait_set_winner) != 1 ||
         wait_set_outcome != PROS_WAIT_OUTCOME_TIMED_OUT ||
         wait_set_winner != PROS_WAIT_WINNER_NONE ||
-        pros_wait_set_init(&wait_timeout_probe, 104u, 33u,
+        pros_wait_set_init(&wait_timeout_probe, 104u, 65u,
                            PROS_WAIT_SET_ANY) == 0 ||
         pros_wait_set_init(&wait_timeout_probe, 105u, 1u, 0u) == 0)
         return -1;
