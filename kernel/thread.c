@@ -86,6 +86,16 @@ static const struct pros_thread_wait_ops thread_wait_selftest_ops = {
     .cancel = thread_wait_selftest_cancel,
 };
 
+static int thread_wait_owner_test_retain(void *owner)
+{
+    return owner ? 0 : -1;
+}
+
+static int thread_wait_owner_test_release(void *owner)
+{
+    return owner ? 0 : -1;
+}
+
 static int thread_wait_owner_test_publish(
     struct pros_wait_registration_link *link)
 {
@@ -124,6 +134,8 @@ static int thread_wait_owner_test_cancel(
 
 static const struct pros_wait_owner_ops thread_wait_owner_test_ops = {
     .kind = 4u,
+    .retain_owner = thread_wait_owner_test_retain,
+    .release_owner = thread_wait_owner_test_release,
     .publish_locked = thread_wait_owner_test_publish,
     .validate_locked = thread_wait_owner_test_validate,
     .retry = thread_wait_owner_test_retry,
