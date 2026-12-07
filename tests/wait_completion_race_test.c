@@ -33,7 +33,9 @@ static void *race_completion_claim(void *opaque)
         if (!barrier_wait_ok(&completion_gate))
             return (void *)(uintptr_t)1u;
         completion_results[arg->id] = pros_wait_completion_claim(
-            &completion, arg->outcome, arg->id);
+            &completion, arg->outcome,
+            arg->outcome == PROS_WAIT_OUTCOME_SIGNALED
+                ? arg->id : PROS_WAIT_WINNER_NONE);
         if (!barrier_wait_ok(&completion_gate))
             return (void *)(uintptr_t)1u;
     }
@@ -228,7 +230,9 @@ int main(void)
         if (winner_count != 1u ||
             pros_wait_completion_read(&completion, &outcome,
                                       &winner_index) != 1 ||
-            winner_index != winner_id || outcome != winner_id + 1u) {
+            winner_index != (outcome == PROS_WAIT_OUTCOME_SIGNALED
+                ? winner_id : PROS_WAIT_WINNER_NONE) ||
+            outcome != winner_id + 1u) {
             fputs("wait-completion race: exactly-one-winner invariant failed\n",
                   stderr);
             exit(1);
