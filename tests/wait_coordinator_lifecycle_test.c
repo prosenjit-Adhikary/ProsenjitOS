@@ -37,6 +37,59 @@ static void *claim_worker(void *opaque)
     return 0;
 }
 
+static int registration_consistency_test(void)
+{
+    struct pros_wait_registration registration;
+    struct pros_thread *thread = (struct pros_thread *)(uintptr_t)1u;
+    void *owner_a = (void *)(uintptr_t)0x1000u;
+    void *owner_b = (void *)(uintptr_t)0x2000u;
+    struct pros_wait_registration_link *link_a;
+    if (PROS_WAIT_REGISTRATION_MAX_LINKS != 65u)
+        return -1;
+    pros_wait_registration_init_empty(&registration);
+    if (!pros_wait_registration_consistent(&registration) ||
+        pros_wait_registration_begin(&registration, thread, 0x7701u) != 0 ||
+        !pros_wait_registration_consistent(&registration) ||
+        pros_wait_registration_attach(&registration, 1u, owner_a) != 0 ||
+        pros_wait_registration_attach(&registration, 1u, owner_a) == 0 ||
+        pros_wait_registration_attach(&registration, 2u, owner_b) != 0 ||
+        !pros_wait_registration_consistent(&registration) ||
+        registration.references != 3u || registration.link_count != 2u)
+        return -1;
+
+    link_a = pros_wait_registration_find_link(&registration, 1u, owner_a);
+    if (!link_a || !pros_wait_registration_link_valid(
+            link_a, thread, 0x7701u, 1u, owner_a))
+        return -1;
+
+    link_a->generation++;
+    if (pros_wait_registration_consistent(&registration) ||
+        pros_wait_registration_link_valid(
+            link_a, thread, 0x7701u, 1u, owner_a))
+        return -1;
+    link_a->generation--;
+    if (!pros_wait_registration_consistent(&registration))
+        return -1;
+
+    registration.links[PROS_WAIT_REGISTRATION_MAX_LINKS - 1u].owner =
+        owner_b;
+    if (pros_wait_registration_consistent(&registration))
+        return -1;
+    registration.links[PROS_WAIT_REGISTRATION_MAX_LINKS - 1u].owner = 0;
+
+    if (!pros_wait_registration_consistent(&registration) ||
+        pros_wait_registration_detach(&registration, 1u, owner_a) != 0 ||
+        !pros_wait_registration_consistent(&registration) ||
+        pros_wait_registration_detach(&registration, 1u, owner_a) == 0 ||
+        pros_wait_registration_detach(&registration, 2u, owner_b) != 0 ||
+        !pros_wait_registration_consistent(&registration) ||
+        pros_wait_registration_retire(&registration) != 0 ||
+        !pros_wait_registration_consistent(&registration) ||
+        !pros_wait_registration_idle(&registration))
+        return -1;
+    return 0;
+}
+
 static int lifecycle_test(void)
 {
     uint32_t state, outcome, winner;
@@ -179,11 +232,13 @@ static int claim_race_test(void)
 
 int main(void)
 {
-    if (lifecycle_test() != 0 || partial_arming_abort_test() != 0 ||
+    if (registration_consistency_test() != 0 || lifecycle_test() != 0 ||
+        partial_arming_abort_test() != 0 ||
         empty_arming_abort_test() != 0 || claim_race_test() != 0) {
         fputs("wait coordinator lifecycle: FAIL\n", stderr);
         return 1;
     }
+    puts("wait registration: generation, owner, kind, refcount, duplicate-link and zero-slot invariants PASS");
     printf("wait coordinator lifecycle: ARMING/PENDING/COMPLETED/DRAINING/RETIRED and partial/empty-abort invariants PASS\n");
     printf("wait coordinator race: %u rounds, %u competing completion sources: PASS\n",
            ROUNDS, CLAIMERS);
