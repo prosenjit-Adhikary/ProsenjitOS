@@ -1885,7 +1885,7 @@ int thread_kernel_selftest(void) {
         pros_wait_completion_read(&completion_probe, &completion_outcome,
                                   &completion_winner) != 1 ||
         completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
-        completion_winner != 3u ||
+        completion_winner != 63u ||
         pros_wait_completion_init(&completion_probe, 0u) == 0)
         return -1;
 
@@ -2146,53 +2146,35 @@ int thread_kernel_selftest(void) {
     /* Multiple registration links must detach independently in either order. */
     probe.state = PROS_THREAD_BLOCKED;
     if (thread_register_wait(&probe, PROS_THREAD_WAIT_NONE, &probe,
-                             &thread_wait_selftest_ops) == 0)
-        return -51;
-    if (thread_register_wait(&probe, PROS_THREAD_WAIT_EVENT, &probe,
-                             &thread_wait_selftest_ops) != 0)
-        return -52;
-    if (probe.wait_registration_pins != 1u)
-        return -53;
-    if (thread_wait_registration_attach_link(&probe, 3u,
-                                             &completion_probe) != 0)
-        return -54;
-    if (thread_wait_registration_attach_link(&probe, 4u,
-                                             &completion_matrix[0]) != 0)
-        return -55;
-    if (probe.wait_registration_pins != 3u)
-        return -56;
-    if (thread_wake_from_wait_owner(&probe, PROS_THREAD_WAIT_EVENT,
-                                    &probe) != 0)
-        return -57;
-    if (thread_wait_registration_attach_link(&probe, 5u,
-                                             &completion_probe) == 0)
-        return -58;
-    if (probe.wait_kind != PROS_THREAD_WAIT_NONE ||
-        probe.wait_channel || probe.wait_ops)
-        return -59;
-    if (thread_wait_registration_detach_link(&probe, 3u,
-                                             &completion_probe) != 0)
-        return -60;
-    if (probe.wait_registration_pins != 2u)
-        return -61;
-    if (thread_wait_registration_unpin(&probe, PROS_THREAD_WAIT_EVENT,
-                                       &probe) != 0)
-        return -62;
-    if (probe.wait_registration_pins != 1u)
-        return -63;
-    if (pros_wait_registration_idle(&probe.wait_registration))
-        return -64;
-    if (thread_wait_registration_detach_link(&probe, 4u,
-                                             &completion_matrix[0]) != 0)
-        return -65;
-    if (probe.wait_registration_pins != 0u)
-        return -66;
-    if (!pros_wait_registration_idle(&probe.wait_registration))
-        return -67;
-    if (probe.state != PROS_THREAD_READY)
-        return -68;
-    if (thread_remove_queued(&probe) != 0)
-        return -69;
+                             &thread_wait_selftest_ops) == 0 ||
+        thread_register_wait(&probe, PROS_THREAD_WAIT_EVENT, &probe,
+                             &thread_wait_selftest_ops) != 0 ||
+        probe.wait_registration_pins != 1u ||
+        thread_wait_registration_attach_link(&probe, 3u,
+                                             &completion_probe) != 0 ||
+        thread_wait_registration_attach_link(&probe, 4u,
+                                             &completion_matrix[0]) != 0 ||
+        probe.wait_registration_pins != 3u ||
+        thread_wake_from_wait_owner(&probe, PROS_THREAD_WAIT_EVENT,
+                                    &probe) != 0 ||
+        thread_wait_registration_attach_link(&probe, 5u,
+                                             &completion_probe) == 0 ||
+        probe.wait_kind != PROS_THREAD_WAIT_NONE ||
+        probe.wait_channel || probe.wait_ops ||
+        thread_wait_registration_detach_link(&probe, 3u,
+                                             &completion_probe) != 0 ||
+        probe.wait_registration_pins != 2u ||
+        thread_wait_registration_unpin(&probe, PROS_THREAD_WAIT_EVENT,
+                                       &probe) != 0 ||
+        probe.wait_registration_pins != 1u ||
+        pros_wait_registration_idle(&probe.wait_registration) ||
+        thread_wait_registration_detach_link(&probe, 4u,
+                                             &completion_matrix[0]) != 0 ||
+        probe.wait_registration_pins != 0u ||
+        !pros_wait_registration_idle(&probe.wait_registration) ||
+        probe.state != PROS_THREAD_READY ||
+        thread_remove_queued(&probe) != 0)
+        return -5;
 
     /*
      * Cancellation claims its own terminal result and retires owner metadata
@@ -2247,7 +2229,7 @@ int thread_kernel_selftest(void) {
             PROS_WAIT_OUTCOME_SIGNALED, PROS_WAIT_SET_MAX_OBJECTS) != -1 ||
         thread_wake_from_wait_owner_result(
             &probe, PROS_THREAD_WAIT_EVENT, &probe,
-            PROS_WAIT_OUTCOME_SIGNALED, 3u) == 0 ||
+            PROS_WAIT_OUTCOME_SIGNALED, 63u) == 0 ||
         probe.state != PROS_THREAD_BLOCKED ||
         probe.blocked_syscall != 0x55u ||
         wake_frame.rax != 0xDEADBEEFu ||
@@ -2259,7 +2241,7 @@ int thread_kernel_selftest(void) {
                                   &completion_outcome,
                                   &completion_winner) != 1 ||
         completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
-        completion_winner != 3u)
+        completion_winner != 63u)
         return -6;
     probe.next = 0;
     /* A later revoke must preserve both the first outcome and its object index. */
