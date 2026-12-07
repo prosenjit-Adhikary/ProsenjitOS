@@ -196,6 +196,16 @@ struct pros_wait_owner_release {
     uint32_t state;
 };
 
+/*
+ * Caller holds the owner's lock across retain, metadata attach and queue
+ * publication. publish_locked must be all-or-nothing: on failure it must not
+ * leave an owner-queue entry. A failed publication returns a pending release
+ * token that the caller dispatches only after dropping the owner lock.
+ */
+int thread_wait_registration_publish_link_with_ops(
+    struct pros_thread *thread, uint32_t wait_kind, void *wait_owner,
+    const struct pros_wait_owner_ops *ops,
+    struct pros_wait_owner_release *release);
 int thread_wait_registration_detach_link_deferred(
     struct pros_thread *thread, uint32_t wait_kind, void *wait_owner,
     struct pros_wait_owner_release *release);

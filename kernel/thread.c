@@ -88,8 +88,10 @@ static const struct pros_thread_wait_ops thread_wait_selftest_ops = {
 
 static uint32_t thread_wait_owner_test_retain_calls;
 static uint32_t thread_wait_owner_test_release_calls;
+static uint32_t thread_wait_owner_test_publish_calls;
 static uint8_t thread_wait_owner_test_fail_retain;
 static uint8_t thread_wait_owner_test_fail_release;
+static uint8_t thread_wait_owner_test_fail_publish;
 static struct pros_wait_registration *thread_wait_owner_test_release_registration;
 static uint32_t thread_wait_owner_test_release_expected_state;
 static uint32_t thread_wait_owner_test_release_expected_links;
@@ -132,6 +134,11 @@ static int thread_wait_owner_test_release(void *owner)
 static int thread_wait_owner_test_publish(
     struct pros_wait_registration_link *link)
 {
+    ++thread_wait_owner_test_publish_calls;
+    if (thread_wait_owner_test_fail_publish) {
+        thread_wait_owner_test_fail_publish = 0u;
+        return -1;
+    }
     return link && link->linked == 1u && link->owner ? 0 : -1;
 }
 
@@ -1683,6 +1690,46 @@ int thread_wait_registration_attach_link_with_ops(
     return 0;
 }
 
+int thread_wait_registration_publish_link_with_ops(
+    struct pros_thread *thread, uint32_t wait_kind, void *wait_owner,
+    const struct pros_wait_owner_ops *ops,
+    struct pros_wait_owner_release *release)
+{
+    if (!release)
+        return -1;
+    release->ops = 0;
+    release->owner = 0;
+    release->kind = PROS_THREAD_WAIT_NONE;
+    release->state = PROS_WAIT_OWNER_RELEASE_EMPTY;
+    if (!thread || !wait_owner ||
+        !pros_wait_owner_ops_valid(ops, wait_kind))
+        return -1;
+
+    /*
+     * The caller holds this owner's lock. The attach helper retains the owner
+     * before exposing its generation-bound link; publish_locked then installs
+     * the queue node under the same lock, closing the metadata/queue gap.
+     */
+    if (thread_wait_registration_attach_link_with_ops(
+            thread, wait_kind, wait_owner, ops) != 0)
+        return -1;
+    struct pros_wait_registration_link *link =
+        pros_wait_registration_find_link(&thread->wait_registration,
+                                         wait_kind, wait_owner);
+    if (link && ops->publish_locked(link) == 0)
+        return 0;
+
+    /*
+     * publish_locked is contractually all-or-nothing. Remove the metadata
+     * while still under the owner's lock, but defer dropping the strong owner
+     * reference until the caller has released that lock.
+     */
+    if (thread_wait_registration_detach_link_deferred(
+            thread, wait_kind, wait_owner, release) != 0)
+        return -1;
+    return -1;
+}
+
 int thread_wait_registration_detach_link_deferred(
     struct pros_thread *thread, uint32_t wait_kind, void *wait_owner,
     struct pros_wait_owner_release *release)
@@ -2380,6 +2427,45 @@ int thread_kernel_selftest(void) {
         thread_wait_owner_test_ops.cancel_locked(
             &probe.wait_registration.links[2]) != 0)
         return -5;
+    /*
+     * Transactional publication: success publishes one owner link; a failed
+     * all-or-nothing publish rolls metadata back and returns a deferred
+     * release token without invoking release_owner under the owner lock.
+     */
+    struct pros_wait_owner_release publish_release = {
+        0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+    };
+    thread_wait_owner_test_publish_calls = 0u;
+    if (thread_wait_registration_publish_link_with_ops(
+            &probe, 4u, &completion_matrix[1],
+            &thread_wait_owner_test_ops, &publish_release) != 0 ||
+        publish_release.state != PROS_WAIT_OWNER_RELEASE_EMPTY ||
+        thread_wait_owner_test_publish_calls != 1u ||
+        !pros_wait_registration_find_link(&probe.wait_registration, 4u,
+                                          &completion_matrix[1]))
+        return -5;
+    if (thread_wait_registration_detach_link_deferred(
+            &probe, 4u, &completion_matrix[1], &publish_release) != 0 ||
+        publish_release.state != PROS_WAIT_OWNER_RELEASE_PENDING ||
+        thread_wait_owner_test_release_calls != 1u ||
+        thread_wait_owner_release_dispatch(&publish_release) != 0 ||
+        publish_release.state != PROS_WAIT_OWNER_RELEASE_CONSUMED)
+        return -5;
+
+    thread_wait_owner_test_fail_publish = 1u;
+    if (thread_wait_registration_publish_link_with_ops(
+            &probe, 4u, &completion_matrix[2],
+            &thread_wait_owner_test_ops, &publish_release) == 0 ||
+        publish_release.state != PROS_WAIT_OWNER_RELEASE_PENDING ||
+        pros_wait_registration_find_link(&probe.wait_registration, 4u,
+                                         &completion_matrix[2]) ||
+        thread_wait_owner_test_release_calls != 2u ||
+        thread_wait_owner_release_dispatch(&publish_release) != 0 ||
+        publish_release.state != PROS_WAIT_OWNER_RELEASE_CONSUMED ||
+        probe.wait_registration_pins != 3u ||
+        probe.wait_registration.link_count != 3u)
+        return -5;
+
     thread_wait_owner_test_release_registration = &probe.wait_registration;
     thread_wait_owner_test_release_expected_state =
         PROS_WAIT_REGISTRATION_ACTIVE;
