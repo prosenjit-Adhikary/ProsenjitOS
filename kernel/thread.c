@@ -2799,6 +2799,133 @@ int thread_kernel_selftest(void) {
     thread_wait_owner_test_release_registration = 0;
 
     /*
+     * Coordinator-bound per-link lifecycle: publish a typed primary owner
+     * and an additional owner, claim one winner, drain both links, and
+     * release each owner only after registration metadata is detached.
+     */
+    {
+        const uint64_t coordinated_generation = 0xA551u;
+        struct pros_wait_registration_link *primary_link;
+        struct pros_wait_registration_link *additional_link;
+        struct pros_wait_owner_release primary_release = {
+            0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+        };
+        struct pros_wait_owner_release additional_release = {
+            0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+        };
+        uint32_t state, outcome, winner;
+
+        probe.state = PROS_THREAD_BLOCKED;
+        probe.wait_generation = coordinated_generation;
+        probe.wait_kind = PROS_THREAD_WAIT_EVENT;
+        probe.wait_channel = &probe;
+        probe.wait_ops = &thread_wait_selftest_ops;
+        probe.wait_registration_pins = 0u;
+        probe.wait_pin_kind = PROS_THREAD_WAIT_NONE;
+        probe.wait_pin_owner = 0;
+        thread_wait_owner_test_release_calls = 0u;
+        thread_wait_owner_test_claim_calls = 0u;
+        thread_wait_owner_test_publish_calls = 0u;
+        thread_wait_owner_test_release_state_ok = 1u;
+        thread_wait_owner_test_fail_release = 0u;
+        thread_wait_owner_test_release_registration =
+            &probe.wait_registration;
+        if (pros_wait_registration_reset(&probe.wait_registration) != 0 ||
+            pros_wait_completion_init(&probe.wait_completion,
+                                      coordinated_generation) != 0 ||
+            pros_wait_registration_begin_coordinated(
+                &probe.wait_registration, &probe,
+                coordinated_generation, 2u) != 0 ||
+            thread_wait_owner_test_retain(&probe) != 0 ||
+            pros_wait_registration_attach_with_ops(
+                &probe.wait_registration, PROS_THREAD_WAIT_EVENT, &probe,
+                &thread_wait_primary_test_ops) != 0)
+            return -5;
+
+        probe.wait_registration_pins = 1u;
+        probe.wait_pin_kind = PROS_THREAD_WAIT_EVENT;
+        probe.wait_pin_owner = &probe;
+        primary_link = pros_wait_registration_find_link(
+            &probe.wait_registration, PROS_THREAD_WAIT_EVENT, &probe);
+        if (!primary_link ||
+            primary_link->ops != &thread_wait_primary_test_ops ||
+            primary_link->ops->publish_locked(primary_link) != 0 ||
+            pros_wait_registration_publish_link(primary_link) != 0)
+            return -5;
+
+        if (thread_wait_registration_publish_link_with_ops(
+                &probe, 4u, &completion_matrix[3],
+                &thread_wait_owner_test_ops, &additional_release) != 0 ||
+            additional_release.state != PROS_WAIT_OWNER_RELEASE_EMPTY)
+            return -5;
+        additional_link = pros_wait_registration_find_link(
+            &probe.wait_registration, 4u, &completion_matrix[3]);
+        if (!additional_link ||
+            pros_wait_coordinator_arm(&probe.wait_registration.coordinator,
+                                      coordinated_generation) != 0 ||
+            primary_link->ops->claim_locked(
+                primary_link, PROS_WAIT_OUTCOME_SIGNALED) != 1 ||
+            additional_link->ops->claim_locked(
+                additional_link, PROS_WAIT_OUTCOME_SIGNALED) != 0 ||
+            thread_wait_owner_test_claim_calls != 2u ||
+            pros_wait_coordinator_read(&probe.wait_registration.coordinator,
+                coordinated_generation, &state, &outcome, &winner) != 0 ||
+            state != PROS_WAIT_COORDINATOR_COMPLETED ||
+            outcome != PROS_WAIT_OUTCOME_SIGNALED || winner != 0u ||
+            pros_wait_coordinator_begin_drain(
+                &probe.wait_registration.coordinator,
+                coordinated_generation) != 0)
+            return -5;
+
+        probe.wait_kind = PROS_THREAD_WAIT_NONE;
+        probe.wait_channel = 0;
+        probe.wait_ops = 0;
+        if (primary_link->ops->detach_locked(primary_link) != 0 ||
+            thread_wait_registration_detach_link_deferred(
+                &probe, PROS_THREAD_WAIT_EVENT, &probe,
+                &primary_release) != 0 ||
+            primary_release.state != PROS_WAIT_OWNER_RELEASE_PENDING ||
+            probe.wait_registration.link_count != 1u ||
+            probe.wait_registration_pins != 1u)
+            return -5;
+        thread_wait_owner_test_release_expected_state =
+            PROS_WAIT_REGISTRATION_ACTIVE;
+        thread_wait_owner_test_release_expected_links = 1u;
+        if (thread_wait_owner_release_dispatch(&primary_release) != 0 ||
+            primary_release.state != PROS_WAIT_OWNER_RELEASE_CONSUMED ||
+            thread_wait_owner_test_release_calls != 1u ||
+            !thread_wait_owner_test_release_state_ok)
+            return -5;
+
+        additional_link = pros_wait_registration_find_link(
+            &probe.wait_registration, 4u, &completion_matrix[3]);
+        if (!additional_link ||
+            additional_link->ops->detach_locked(additional_link) != 0 ||
+            thread_wait_registration_detach_link_deferred(
+                &probe, 4u, &completion_matrix[3],
+                &additional_release) != 0 ||
+            additional_release.state != PROS_WAIT_OWNER_RELEASE_PENDING ||
+            probe.wait_registration_pins != 0u ||
+            probe.wait_pin_kind != PROS_THREAD_WAIT_NONE ||
+            probe.wait_pin_owner != 0 ||
+            !pros_wait_registration_idle(&probe.wait_registration))
+            return -5;
+        thread_wait_owner_test_release_expected_state =
+            PROS_WAIT_REGISTRATION_RETIRED;
+        thread_wait_owner_test_release_expected_links = 0u;
+        if (thread_wait_owner_release_dispatch(&additional_release) != 0 ||
+            additional_release.state != PROS_WAIT_OWNER_RELEASE_CONSUMED ||
+            thread_wait_owner_test_release_calls != 2u ||
+            !thread_wait_owner_test_release_state_ok)
+            return -5;
+        thread_wait_owner_test_release_registration = 0;
+        probe.wait_kind = PROS_THREAD_WAIT_NONE;
+        probe.wait_channel = 0;
+        probe.wait_ops = 0;
+        probe.state = PROS_THREAD_BLOCKED;
+    }
+
+    /*
      * Cancellation claims its own terminal result and retires owner metadata
      * without making the blocked thread runnable. A subsequent wait receives
      * a strictly newer completion generation.
