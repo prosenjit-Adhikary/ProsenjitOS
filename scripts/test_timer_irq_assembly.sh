@@ -254,8 +254,16 @@ grep -Fq 'IPC early-wakeup stale-frame retry regression passed' "$KERNEL_C" || {
     echo "runtime IPC early-wakeup regression is missing" >&2
     exit 1
 }
-grep -Fq 'thread_schedule_interrupt(&scheduler_init_frame, PROS_INTERRUPT_FRAME_USER)' "$KERNEL_C" || {
-    echo "runtime IPC regression does not exercise the interrupt scheduler handoff" >&2
+grep -Fq 'thread_schedule_interrupt_selftest(scheduler_init_frame, PROS_INTERRUPT_FRAME_USER)' "$KERNEL_C" || {
+    echo "runtime IPC regression does not exercise the interrupt scheduler handoff through an owned-stack fixture" >&2
+    exit 1
+}
+grep -Fq 'thread_schedule_interrupt(current_frame, frame_kind)' "$THREAD_C" || {
+    echo "scheduler self-test entry does not exercise the production interrupt scheduler" >&2
+    exit 1
+}
+grep -Fq 'thread_scheduler_preemption_enabled = 1u;' "$THREAD_C" || {
+    echo "scheduler self-test entry does not explicitly scope the preemption-gate override" >&2
     exit 1
 }
 grep -Fq 'channel->waiter_count == 0 || channel->count == 0' "$IPC_C" || {
