@@ -2447,9 +2447,10 @@ int thread_kernel_selftest(void) {
     if (thread_wait_registration_detach_link_deferred(
             &probe, 4u, &completion_matrix[1], &publish_release) != 0 ||
         publish_release.state != PROS_WAIT_OWNER_RELEASE_PENDING ||
-        thread_wait_owner_test_release_calls != 1u ||
+        thread_wait_owner_test_release_calls != 0u ||
         thread_wait_owner_release_dispatch(&publish_release) != 0 ||
-        publish_release.state != PROS_WAIT_OWNER_RELEASE_CONSUMED)
+        publish_release.state != PROS_WAIT_OWNER_RELEASE_CONSUMED ||
+        thread_wait_owner_test_release_calls != 1u)
         return -5;
 
     thread_wait_owner_test_fail_publish = 1u;
@@ -2459,9 +2460,10 @@ int thread_kernel_selftest(void) {
         publish_release.state != PROS_WAIT_OWNER_RELEASE_PENDING ||
         pros_wait_registration_find_link(&probe.wait_registration, 4u,
                                          &completion_matrix[2]) ||
-        thread_wait_owner_test_release_calls != 2u ||
+        thread_wait_owner_test_release_calls != 1u ||
         thread_wait_owner_release_dispatch(&publish_release) != 0 ||
         publish_release.state != PROS_WAIT_OWNER_RELEASE_CONSUMED ||
+        thread_wait_owner_test_release_calls != 2u ||
         probe.wait_registration_pins != 3u ||
         probe.wait_registration.link_count != 3u)
         return -5;
