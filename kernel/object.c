@@ -315,9 +315,9 @@ static int event_waiter_detach_locked(struct pros_event_object *event,
                                           event);
 }
 
-static int event_waiter_validate(struct pros_thread *thread, void *owner) {
-    struct pros_event_object *event = (struct pros_event_object *)owner;
-    uint64_t irq_flags = object_irq_save();
+static int event_waiter_validate_locked(struct pros_thread *thread,
+                                        struct pros_event_object *event)
+{
     uint32_t index = 0u;
     int valid = object_event_valid_locked(event) && thread &&
                 thread->state == PROS_THREAD_BLOCKED &&
@@ -328,30 +328,44 @@ static int event_waiter_validate(struct pros_thread *thread, void *owner) {
                     PROS_THREAD_WAIT_EVENT, event) &&
                 event_waiter_find_locked(event, thread, &index) == 0;
     (void)index;
-    object_irq_restore(irq_flags);
     return valid ? 0 : -1;
 }
 
-static int event_waiter_retry(struct pros_thread *thread, void *owner) {
+/* Compatibility callback: acquire the EVENT lock exactly once. */
+static int event_waiter_validate(struct pros_thread *thread, void *owner)
+{
     struct pros_event_object *event = (struct pros_event_object *)owner;
-    struct pros_object_finalize_event finalize = {0, 0, 0};
     uint64_t irq_flags = object_irq_save();
+    int rc = event_waiter_validate_locked(thread, event);
+    object_irq_restore(irq_flags);
+    return rc;
+}
+
+static int event_waiter_retry_locked(
+    struct pros_thread *thread, struct pros_event_object *event,
+    struct pros_object_finalize_event *finalize)
+{
     uint32_t index = 0u;
-    if (!object_event_valid_locked(event) || !thread ||
-        event_waiter_find_locked(event, thread, &index) != 0) {
-        object_irq_restore(irq_flags);
+    if (!finalize || !object_event_valid_locked(event) || !thread ||
+        event_waiter_find_locked(event, thread, &index) != 0)
         return -1;
-    }
     int revoked = (event->object.flags & PROS_OBJECT_FLAG_REVOKED) != 0u;
-    if (!revoked && !event->wake_pending[index]) {
-        object_irq_restore(irq_flags);
+    if (!revoked && !event->wake_pending[index])
         return 0;
-    }
     int rc = thread_wake_from_wait_owner_outcome(
         thread, PROS_THREAD_WAIT_EVENT, event,
         revoked ? PROS_WAIT_OUTCOME_REVOKED : PROS_WAIT_OUTCOME_SIGNALED);
     if (rc == 0)
-        (void)event_waiter_detach_locked(event, index, &finalize);
+        (void)event_waiter_detach_locked(event, index, finalize);
+    return rc;
+}
+
+static int event_waiter_retry(struct pros_thread *thread, void *owner)
+{
+    struct pros_event_object *event = (struct pros_event_object *)owner;
+    struct pros_object_finalize_event finalize = {0, 0, 0};
+    uint64_t irq_flags = object_irq_save();
+    int rc = event_waiter_retry_locked(thread, event, &finalize);
     object_irq_restore(irq_flags);
     object_finalize_dispatch(&finalize);
     return rc;
@@ -364,33 +378,40 @@ static int event_waiter_retry(struct pros_thread *thread, void *owner) {
  * being torn down and would invalidate the all-thread preflight. Let the
  * normal owner retry publish/detach this waiter first.
  */
-static int event_waiter_preflight_cancel(struct pros_thread *thread,
-                                         void *owner) {
-    struct pros_event_object *event = (struct pros_event_object *)owner;
-    uint64_t irq_flags = object_irq_save();
+static int event_waiter_preflight_cancel_locked(
+    struct pros_thread *thread, struct pros_event_object *event,
+    int *assigned_auto_signal_out)
+{
     uint32_t index = 0u;
-    if (!object_event_valid_locked(event) || !thread ||
-        event_waiter_find_locked(event, thread, &index) != 0) {
-        object_irq_restore(irq_flags);
+    if (!assigned_auto_signal_out || !object_event_valid_locked(event) ||
+        !thread || event_waiter_find_locked(event, thread, &index) != 0)
         return -1;
-    }
-    int assigned_auto_signal = !event->manual_reset &&
+    *assigned_auto_signal_out = !event->manual_reset &&
         event->wake_pending[index] != 0u &&
         (event->object.flags & PROS_OBJECT_FLAG_REVOKED) == 0u;
-    object_irq_restore(irq_flags);
-    return assigned_auto_signal ? -1 : 0;
+    return 0;
 }
 
-static int event_waiter_cancel(struct pros_thread *thread, void *owner) {
+static int event_waiter_preflight_cancel(struct pros_thread *thread,
+                                         void *owner)
+{
     struct pros_event_object *event = (struct pros_event_object *)owner;
-    struct pros_object_finalize_event finalize = {0, 0, 0};
+    int assigned_auto_signal = 0;
     uint64_t irq_flags = object_irq_save();
+    int rc = event_waiter_preflight_cancel_locked(
+        thread, event, &assigned_auto_signal);
+    object_irq_restore(irq_flags);
+    return rc != 0 || assigned_auto_signal ? -1 : 0;
+}
+
+static int event_waiter_cancel_locked(
+    struct pros_thread *thread, struct pros_event_object *event,
+    struct pros_object_finalize_event *finalize)
+{
     uint32_t index = 0u;
-    if (!object_event_valid_locked(event) || !thread ||
-        event_waiter_find_locked(event, thread, &index) != 0) {
-        object_irq_restore(irq_flags);
+    if (!finalize || !object_event_valid_locked(event) || !thread ||
+        event_waiter_find_locked(event, thread, &index) != 0)
         return -1;
-    }
     /*
      * Cancellation is a terminal owner transition: retire the typed thread
      * registration while the EVENT lock still protects exact queue membership.
@@ -398,22 +419,29 @@ static int event_waiter_cancel(struct pros_thread *thread, void *owner) {
      * the retained waiter reference have been established.
      */
     if (thread_retire_wait_from_owner(thread, PROS_THREAD_WAIT_EVENT,
-                                      event) != 0) {
-        object_irq_restore(irq_flags);
+                                      event) != 0)
         return -1;
-    }
     int pending_auto = !event->manual_reset &&
                        event->wake_pending[index] != 0u &&
                        (event->object.flags & PROS_OBJECT_FLAG_REVOKED) == 0u;
-    int rc = event_waiter_detach_locked(event, index, &finalize);
+    int rc = event_waiter_detach_locked(event, index, finalize);
     if (rc == 0 && pending_auto) {
         if (event->waiter_count != 0u) {
             event->wake_pending[0] = 1u;
-            (void)event_wake_waiters_locked(event, 0, &finalize);
+            (void)event_wake_waiters_locked(event, 0, finalize);
         } else {
             event->signaled = 1u;
         }
     }
+    return rc;
+}
+
+static int event_waiter_cancel(struct pros_thread *thread, void *owner)
+{
+    struct pros_event_object *event = (struct pros_event_object *)owner;
+    struct pros_object_finalize_event finalize = {0, 0, 0};
+    uint64_t irq_flags = object_irq_save();
+    int rc = event_waiter_cancel_locked(thread, event, &finalize);
     object_irq_restore(irq_flags);
     object_finalize_dispatch(&finalize);
     return rc;
