@@ -358,3 +358,17 @@ The previously documented source/runtime gap has now been partially closed by a 
 #### Remaining boundary
 
 This is a **single-child boot regression allow-list**, not a general CPL3 scheduler policy. It now exercises all 15 GPRs (13 explicit sentinels plus independent RCX/R15 loop counters), but does not yet prove multiple independent user processes, no-successor/idle behavior under CPL3 IRQ, enqueue failure, invalid-frame handling, CR3 rollback under repeated CPL3 preemption, or SMP safety. Do not remove the general CPL3 gate or claim arbitrary CPU-bound user threads are supported until those cases are implemented and tested. The timeout queue/deferred worker, timeout-vs-signal/cancel/revoke arbitration, production WaitAny/WaitAll, and guest HANDLE wait ABI remain unimplemented.
+
+
+### Bootstrap idle context and deferred-worker wake audit (2026-12-07)
+
+A source audit of `kernel/thread.c`, `kernel/idt.asm`, and `kernel/timer.c` clarifies the existing idle behavior and the remaining worker gap.
+
+- The current no-successor path is an interruptible bootstrap-stack idle context: the scheduler clears `current_thread`, restores the bootstrap TSS RSP0, then executes `sti; hlt`. A later IRQ can enter with `current_thread == NULL` and select a newly queued runnable thread. This is a functioning idle *context*, but it is not a separately registered/schedulable idle `pros_thread` and has no worker queue of its own.
+- Kernel-owned threads are already eligible for scheduling when `owner_kind == PROS_THREAD_OWNER_KERNEL` and `process == NULL`. However, `thread_enqueue()` rejects a BLOCKED thread. The ordinary wake path is coupled to a typed wait owner and its registration/queue contract; there is no dedicated kernel-worker event/wake API that atomically transitions a sleeping deferred worker from BLOCKED to READY.
+- `timer_dispatch()` currently advances only the monotonic tick and IRQ counters. It does not inspect a deadline queue, publish a deferred-work bit, or wake a worker. The IRQ0 assembly acknowledges the PIC before scheduler entry, which is useful for a bounded notification design, but does not itself provide the missing worker wake protocol.
+- Therefore the bootstrap `sti; hlt` loop should not be mislabeled as “no idle executor”. The precise gap is: **no schedulable deferred-timeout worker plus no dedicated, race-safe worker sleep/wake primitive and no deadline queue**. A worker that polls forever would waste CPU; a worker that blocks without an atomic check-and-sleep/wake handshake could lose a deadline notification.
+- A correct next design needs one UP-safe atomic protocol first: under the scheduler's interrupt-exclusion discipline, worker checks queue/work-pending, publishes BLOCKED, and enters scheduler/idle; the producer publishes work and enqueues the worker exactly once. The check, BLOCKED publication, and enqueue decision must be serialized so an IRQ cannot land between the check and sleep and lose the wake. Enqueue failure must leave the worker recoverably pending without dropping deadlines. The timer IRQ side must remain O(1), allocation-free, and must not walk or mutate the deadline heap.
+- This design is currently UP-only. Local interrupt masking is not an SMP lock; no SMP claim is made. The worker wake API and its race tests must precede any production timeout queue integration.
+
+No production scheduler or timer code was changed by this audit. In particular, do not claim that the timeout/deferred-worker path is implemented merely because the bootstrap idle context can receive IRQs.
