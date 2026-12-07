@@ -86,14 +86,33 @@ static const struct pros_thread_wait_ops thread_wait_selftest_ops = {
     .cancel = thread_wait_selftest_cancel,
 };
 
+static uint32_t thread_wait_owner_test_retain_calls;
+static uint32_t thread_wait_owner_test_release_calls;
+static uint8_t thread_wait_owner_test_fail_retain;
+static uint8_t thread_wait_owner_test_fail_release;
+
 static int thread_wait_owner_test_retain(void *owner)
 {
-    return owner ? 0 : -1;
+    if (!owner)
+        return -1;
+    ++thread_wait_owner_test_retain_calls;
+    if (thread_wait_owner_test_fail_retain) {
+        thread_wait_owner_test_fail_retain = 0u;
+        return -1;
+    }
+    return 0;
 }
 
 static int thread_wait_owner_test_release(void *owner)
 {
-    return owner ? 0 : -1;
+    if (!owner)
+        return -1;
+    ++thread_wait_owner_test_release_calls;
+    if (thread_wait_owner_test_fail_release) {
+        thread_wait_owner_test_fail_release = 0u;
+        return -1;
+    }
+    return 0;
 }
 
 static int thread_wait_owner_test_publish(
@@ -2269,16 +2288,35 @@ int thread_kernel_selftest(void) {
 
     /* Multiple registration links must detach independently in either order. */
     probe.state = PROS_THREAD_BLOCKED;
+    thread_wait_owner_test_retain_calls = 0u;
+    thread_wait_owner_test_release_calls = 0u;
+    thread_wait_owner_test_fail_retain = 0u;
+    thread_wait_owner_test_fail_release = 0u;
     if (thread_register_wait(&probe, PROS_THREAD_WAIT_NONE, &probe,
                              &thread_wait_selftest_ops) == 0 ||
         thread_register_wait(&probe, PROS_THREAD_WAIT_EVENT, &probe,
                              &thread_wait_selftest_ops) != 0 ||
         probe.wait_registration_pins != 1u ||
         thread_wait_registration_attach_link(&probe, 3u,
-                                             &completion_probe) != 0 ||
-        thread_wait_registration_attach_link_with_ops(
+                                             &completion_probe) != 0)
+        return -5;
+
+    /* A failed retain must not publish a registration link or pin. */
+    thread_wait_owner_test_fail_retain = 1u;
+    if (thread_wait_registration_attach_link_with_ops(
+            &probe, 4u, &completion_matrix[0],
+            &thread_wait_owner_test_ops) == 0 ||
+        thread_wait_owner_test_retain_calls != 1u ||
+        thread_wait_owner_test_release_calls != 0u ||
+        probe.wait_registration_pins != 2u ||
+        probe.wait_registration.link_count != 2u)
+        return -5;
+
+    if (thread_wait_registration_attach_link_with_ops(
             &probe, 4u, &completion_matrix[0],
             &thread_wait_owner_test_ops) != 0 ||
+        thread_wait_owner_test_retain_calls != 2u ||
+        probe.wait_registration_pins != 3u ||
         probe.wait_registration.links[2].ops !=
             &thread_wait_owner_test_ops ||
         !pros_wait_owner_ops_valid(probe.wait_registration.links[2].ops,
@@ -2298,6 +2336,8 @@ int thread_kernel_selftest(void) {
         thread_wait_registration_attach_link_with_ops(
             &probe, 5u, &completion_matrix[1],
             &thread_wait_owner_test_ops) == 0 ||
+        thread_wait_owner_test_retain_calls != 3u ||
+        thread_wait_owner_test_release_calls != 1u ||
         probe.wait_registration_pins != 3u ||
         thread_wake_from_wait_owner(&probe, PROS_THREAD_WAIT_EVENT,
                                     &probe) != 0 ||
@@ -2312,8 +2352,10 @@ int thread_kernel_selftest(void) {
                                        &probe) != 0 ||
         probe.wait_registration_pins != 1u ||
         pros_wait_registration_idle(&probe.wait_registration) ||
-        thread_wait_registration_detach_link(&probe, 4u,
-                                             &completion_matrix[0]) != 0 ||
+        (thread_wait_owner_test_fail_release = 1u,
+         thread_wait_registration_detach_link(&probe, 4u,
+                                             &completion_matrix[0]) == 0) ||
+        thread_wait_owner_test_release_calls != 2u ||
         probe.wait_registration.links[2].ops != 0 ||
         probe.wait_registration_pins != 0u ||
         !pros_wait_registration_idle(&probe.wait_registration) ||
