@@ -1661,28 +1661,32 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
 
     struct pros_interrupt_frame *early_wake_switch =
         thread_schedule_interrupt_selftest(scheduler_init_frame, PROS_INTERRUPT_FRAME_USER);
-    if (!early_wake_switch ||
-        thread_current() != &worker_thread ||
-        thread_state(&init_thread) != PROS_THREAD_READY ||
-        init_thread.wait_channel != 0 ||
-        init_thread.blocked_syscall != 0 ||
-        init_thread.interrupt_frame != &init_thread.user_interrupt_frame_storage ||
+#define EARLY_WAKE_FAIL(label) do { serial_write("ProsenjitOS: ERROR IPC early-wakeup stage: " label "\\n"); for (;;) __asm__ volatile ("cli; hlt"); } while (0)
+    if (!early_wake_switch) EARLY_WAKE_FAIL("no returned frame");
+    if (thread_current() != &worker_thread) EARLY_WAKE_FAIL("worker not selected");
+    if (thread_state(&init_thread) != PROS_THREAD_READY) EARLY_WAKE_FAIL("init not READY");
+    if (init_thread.wait_channel != 0 || init_thread.wait_kind != PROS_THREAD_WAIT_NONE ||
+        init_thread.wait_ops != 0) EARLY_WAKE_FAIL("wait owner metadata not retired");
+    if (init_thread.blocked_syscall != 0) EARLY_WAKE_FAIL("blocked syscall not cleared");
+    if (init_thread.interrupt_frame != &init_thread.user_interrupt_frame_storage ||
         init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
-        init_thread.interrupt_frame == scheduler_init_frame ||
-        scheduler_init_frame->rax != PROSENJIT_SYSCALL_INTERNAL_BLOCK ||
-        scheduler_init_frame->rip != 0x1002 ||
-        init_thread.interrupt_frame->rax != PROSENJIT_SYS_IPC_RECEIVE ||
+        init_thread.interrupt_frame == scheduler_init_frame)
+        EARLY_WAKE_FAIL("fresh USER frame not published");
+    if (scheduler_init_frame->rax != PROSENJIT_SYSCALL_INTERNAL_BLOCK ||
+        scheduler_init_frame->rip != 0x1002)
+        EARLY_WAKE_FAIL("stale source frame modified");
+    if (init_thread.interrupt_frame->rax != PROSENJIT_SYS_IPC_RECEIVE ||
         init_thread.interrupt_frame->rip != 0x1000 ||
         init_thread.interrupt_frame->user_rsp != PROSENJIT_USER_STACK_TOP ||
-        init_thread.interrupt_frame->user_ss != 0x23 ||
-        ipc_wait_test.waiter_count != 0 ||
-        ipc_channel_count(&ipc_wait_test) != 1 ||
-        thread_schedule() != 0 ||
-        thread_current() != &init_thread ||
-        thread_state(&init_thread) != PROS_THREAD_RUNNING) {
-        serial_write("ProsenjitOS: ERROR IPC early-wakeup scheduler retry regression failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
+        init_thread.interrupt_frame->user_ss != 0x23)
+        EARLY_WAKE_FAIL("fresh USER frame not repaired");
+    if (ipc_wait_test.waiter_count != 0 || ipc_channel_count(&ipc_wait_test) != 1)
+        EARLY_WAKE_FAIL("IPC queue/message state not preserved");
+    if (thread_schedule() != 0) EARLY_WAKE_FAIL("cooperative return schedule failed");
+    if (thread_current() != &init_thread ||
+        thread_state(&init_thread) != PROS_THREAD_RUNNING)
+        EARLY_WAKE_FAIL("init not restored as RUNNING");
+#undef EARLY_WAKE_FAIL
     serial_write("ProsenjitOS: IPC wait-queue block/wakeup test passed\n");
     serial_write("ProsenjitOS: IPC early-wakeup stale-frame retry regression passed\n");
 
