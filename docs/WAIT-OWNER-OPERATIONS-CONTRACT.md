@@ -173,3 +173,23 @@ or IPC waits, timeout queue/worker, production WaitAny/WaitAll acquisition,
 Windows HANDLE wait syscalls, Win32 result/LastError mapping, CPL3 liveness,
 SMP safety, or physical-hardware validation. Keep PR #767 Draft until those
 features are implemented and validated.
+
+
+### Strong owner-reference callbacks added to the trusted table (2026-12-07)
+
+The per-link operations table now requires two explicit lifetime callbacks:
+`retain_owner(owner)` and `release_owner(owner)`. A table is invalid unless
+both are present alongside all queue and dispatch operations. The retain
+callback must acquire exactly one strong reference before the link is
+published; the release callback must drop exactly that acquired reference
+only after the exact owner-queue link has been detached. A failed retain must
+leave owner state unchanged. Release must not run while another owner lock is
+held, and finalizer execution must follow the owner's established lock rules.
+
+This change makes the ownership obligation explicit in the trusted interface
+and rejects incomplete tables structurally. It does not invoke these callbacks
+from generic attach/detach helpers, and it does not silently transfer reference
+ownership: backend code must still call retain before publication and release
+after successful detach. The host lifecycle test invokes both callbacks and
+checks one-for-one test dispatch; production EVENT and IPC tables remain
+unwired.
