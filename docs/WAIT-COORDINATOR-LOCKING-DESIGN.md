@@ -183,3 +183,26 @@ Safety boundary and required work:
 6. Signal, cancel, revoke and scheduler-enqueue retry must preserve the existing auto-reset handoff semantics. In particular, a losing terminal source must not consume or discard an auto-reset signal already assigned to another waiter.
 
 No production code was changed in this audit step because the current owner-lock/reference contract is not yet sufficient to safely implement generic multi-owner dispatch. This is an explicit dependency, not a completed EVENT multi-wait integration.
+
+
+### IPC backend lock and lifetime audit (2026-12-07)
+
+The current IPC implementation was traced through `kernel/ipc.c`:
+
+- Each channel has its own atomic `channel->lock`; acquisition masks local interrupts before spinning and release restores the prior IF state. This serializes channel operations, but does not establish a system-wide SMP progress proof.
+- `ipc_channel_wait()` checks message availability and duplicate waiter membership under the channel lock, retains the channel object, calls `thread_block()` to create the typed primary IPC registration, and publishes the resulting registration-link pointer in the bounded waiter array before unlocking.
+- `ipc_channel_send()` appends the message while holding the channel lock, then attempts to wake the first waiter. On successful scheduler publication it removes that waiter, unpins the registration, and releases the waiter-held channel reference. On enqueue failure, the message and waiter remain available for `ipc_channel_wake_one()` retry.
+- The wake notification does not consume the IPC message. The resumed thread must perform `ipc_channel_receive()`, which checks capacity and copies/removes the message under the channel lock. This distinction must remain intact when IPC becomes a waitable object in a multi-owner wait set.
+- `ipc_channel_cancel_waiter()` validates and retires the typed primary wait while holding the channel lock, then removes the exact queue entry and drops registration/channel references. Revocation marks the object revoked and drains waiters under the channel lock; destruction refuses to reclaim storage while handles or waiters remain.
+- IPC currently uses `thread_wait_ops` on the thread's primary owner tuple. The new per-link `pros_wait_owner_ops` tables are not installed in production IPC links.
+
+Safety boundary and required work:
+
+1. The channel waiter reference is acquired with `object_retain()` before blocking and released only after the exact queue entry is removed. A future multi-owner path must not assume that adding a registration link also retains the channel.
+2. The IPC owner lock and the global object/handle lock are distinct. Current IPC paths can acquire the object lock while holding the channel lock (retain/release/revoke/destroy). Any future coordinator or finalizer path must not introduce the reverse order or hold the coordinator lock while entering either owner lock.
+3. The existing `thread_wait_ops` callbacks accept a thread and channel and acquire the channel lock internally. They cannot be called as locked per-link callbacks while the channel lock is already held; the implementation needs explicit locked primitives and self-locking wrappers, with recursion prevention.
+4. Revocation drains waiters while holding the channel lock and invokes object reference release in that critical section. Before using generic owner callbacks, audit finalizer behavior and prove that no callback can re-enter the same channel lock or invert the channel/object lock order.
+5. A production per-link IPC adapter must define whether its wait condition is message availability, channel revocation, or both; it must preserve the rule that readiness notification never consumes the queued message. A later receive operation remains the sole message-consumption point.
+6. Tests must cover send vs cancel/revoke, enqueue failure followed by retry, message persistence until receive, channel destruction blocked by outstanding wait references, and owner-lock/coordinator-lock order. Existing IPC self-tests cover many single-owner cases but do not prove multi-owner dispatch or SMP safety.
+
+No production IPC code was changed in this audit step. The existing single-owner IPC backend remains the only production path; multi-owner IPC integration is still gated on a generic link ownership protocol and lock-order proof.
