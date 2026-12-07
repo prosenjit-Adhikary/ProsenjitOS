@@ -1160,7 +1160,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR thread manager initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    if (thread_kernel_selftest() != 0) {
+    int thread_selftest_rc = thread_kernel_selftest();
+    if (thread_selftest_rc != 0) {
+        if (thread_selftest_rc == -70)
+            serial_write("ProsenjitOS: thread self-test winner-index-63 regression failed\n");
         serial_write("ProsenjitOS: ERROR thread kernel self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
