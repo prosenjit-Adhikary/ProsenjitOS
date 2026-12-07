@@ -60,6 +60,15 @@ gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
     -o "$BUILD/boot_v1_pmm_test"
 "$BUILD/boot_v1_pmm_test"
 
+# Exercise the shared wait-completion arbitration and WaitAny/WaitAll result
+# aggregator under real host-thread contention. This is deliberately a
+# primitive-level test: it does not claim production queue or syscall coverage.
+gcc -std=c11 -Wall -Wextra -Werror -pthread \
+    -I"$ROOT/kernel/include" \
+    "$ROOT/tests/wait_completion_race_test.c" \
+    -o "$BUILD/wait_completion_race_test"
+"$BUILD/wait_completion_race_test"
+
 nasm -f elf64 "$ROOT/boot/multiboot2_header.asm" -o "$BUILD/obj/multiboot2_header.o"
 nasm -f elf64 "$ROOT/boot/entry.asm" -o "$BUILD/obj/entry.o"
 nasm -f elf64 "$ROOT/kernel/usercopy.asm" -o "$BUILD/obj/usercopy_asm.o"
