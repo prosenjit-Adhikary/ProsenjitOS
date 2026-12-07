@@ -1,0 +1,144 @@
+#define _XOPEN_SOURCE 700
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "wait_completion.h"
+
+#define ROUNDS 10000u
+#define CLAIMERS 4u
+
+static struct pros_wait_coordinator coordinator;
+static pthread_barrier_t gate;
+static int results[CLAIMERS];
+
+struct contender {
+    uint32_t id;
+    uint32_t outcome;
+};
+
+static int barrier_ok(void)
+{
+    int rc = pthread_barrier_wait(&gate);
+    return rc == 0 || rc == PTHREAD_BARRIER_SERIAL_THREAD;
+}
+
+static void *claim_worker(void *opaque)
+{
+    const struct contender *arg = opaque;
+    for (uint32_t i = 0u; i < ROUNDS; ++i) {
+        if (!barrier_ok())
+            return (void *)(uintptr_t)1u;
+        results[arg->id] = pros_wait_coordinator_claim(
+            &coordinator, (uint64_t)i + 1u, arg->outcome, arg->id);
+        if (!barrier_ok())
+            return (void *)(uintptr_t)1u;
+    }
+    return 0;
+}
+
+static int lifecycle_test(void)
+{
+    uint32_t state, outcome, winner;
+    const uint64_t generation = 0xCAFEu;
+
+    if (pros_wait_coordinator_init(&coordinator, generation, 3u) != 0 ||
+        pros_wait_coordinator_claim(&coordinator, generation,
+            PROS_WAIT_OUTCOME_SIGNALED, 0u) != 0 ||
+        pros_wait_coordinator_arm(&coordinator, generation) == 0 ||
+        pros_wait_coordinator_publish_link(&coordinator, generation) != 0 ||
+        pros_wait_coordinator_publish_link(&coordinator, generation) != 0 ||
+        pros_wait_coordinator_arm(&coordinator, generation) == 0 ||
+        pros_wait_coordinator_publish_link(&coordinator, generation) != 0 ||
+        pros_wait_coordinator_publish_link(&coordinator, generation) == 0 ||
+        pros_wait_coordinator_arm(&coordinator, generation) != 0 ||
+        pros_wait_coordinator_claim(&coordinator, generation,
+            PROS_WAIT_OUTCOME_SIGNALED, 2u) != 1 ||
+        pros_wait_coordinator_claim(&coordinator, generation,
+            PROS_WAIT_OUTCOME_TIMED_OUT, PROS_WAIT_WINNER_NONE) != 0 ||
+        pros_wait_coordinator_begin_drain(&coordinator, generation) != 0 ||
+        pros_wait_coordinator_retire(&coordinator, generation) == 0 ||
+        pros_wait_coordinator_detach_link(&coordinator, generation) != 0 ||
+        pros_wait_coordinator_detach_link(&coordinator, generation) != 0 ||
+        pros_wait_coordinator_detach_link(&coordinator, generation) != 0 ||
+        pros_wait_coordinator_detach_link(&coordinator, generation) == 0 ||
+        pros_wait_coordinator_retire(&coordinator, generation) != 0 ||
+        pros_wait_coordinator_read(&coordinator, generation, &state,
+                                   &outcome, &winner) != 0 ||
+        state != PROS_WAIT_COORDINATOR_RETIRED ||
+        outcome != PROS_WAIT_OUTCOME_SIGNALED || winner != 2u ||
+        pros_wait_coordinator_claim(&coordinator, generation + 1u,
+            PROS_WAIT_OUTCOME_CANCELLED, PROS_WAIT_WINNER_NONE) != -1)
+        return -1;
+    return 0;
+}
+
+static int claim_race_test(void)
+{
+    pthread_t threads[CLAIMERS];
+    struct contender args[CLAIMERS];
+
+    if (pthread_barrier_init(&gate, 0, CLAIMERS + 1u) != 0)
+        return -1;
+    for (uint32_t i = 0u; i < CLAIMERS; ++i) {
+        args[i].id = i;
+        args[i].outcome = PROS_WAIT_OUTCOME_SIGNALED + i;
+        if (pthread_create(&threads[i], 0, claim_worker, &args[i]) != 0) {
+            fputs("coordinator race: pthread_create failed\n", stderr);
+            exit(1);
+        }
+    }
+
+    for (uint32_t round = 0u; round < ROUNDS; ++round) {
+        uint32_t winners = 0u, state, outcome, winner;
+        if (pros_wait_coordinator_init(&coordinator,
+                                       (uint64_t)round + 1u, 1u) != 0 ||
+            pros_wait_coordinator_publish_link(&coordinator,
+                                                (uint64_t)round + 1u) != 0 ||
+            pros_wait_coordinator_arm(&coordinator,
+                                      (uint64_t)round + 1u) != 0 ||
+            !barrier_ok() || !barrier_ok()) {
+            fputs("coordinator race: setup/barrier failed\n", stderr);
+            exit(1);
+        }
+        for (uint32_t i = 0u; i < CLAIMERS; ++i) {
+            if (results[i] == 1)
+                ++winners;
+            else if (results[i] != 0) {
+                fputs("coordinator race: invalid claim result\n", stderr);
+                exit(1);
+            }
+        }
+        if (winners != 1u ||
+            pros_wait_coordinator_read(&coordinator, (uint64_t)round + 1u,
+                &state, &outcome, &winner) != 0 ||
+            state != PROS_WAIT_COORDINATOR_COMPLETED ||
+            outcome < PROS_WAIT_OUTCOME_SIGNALED ||
+            outcome >= PROS_WAIT_OUTCOME_SIGNALED + CLAIMERS ||
+            winner >= CLAIMERS ||
+            outcome != PROS_WAIT_OUTCOME_SIGNALED + winner) {
+            fputs("coordinator race: exactly-one-winner invariant failed\n",
+                  stderr);
+            exit(1);
+        }
+    }
+
+    for (uint32_t i = 0u; i < CLAIMERS; ++i) {
+        if (pthread_join(threads[i], 0) != 0)
+            return -1;
+    }
+    pthread_barrier_destroy(&gate);
+    return 0;
+}
+
+int main(void)
+{
+    if (lifecycle_test() != 0 || claim_race_test() != 0) {
+        fputs("wait coordinator lifecycle: FAIL\n", stderr);
+        return 1;
+    }
+    printf("wait coordinator lifecycle: ARMING/PENDING/COMPLETED/DRAINING/RETIRED invariants PASS\n");
+    printf("wait coordinator race: %u rounds, %u competing completion sources: PASS\n",
+           ROUNDS, CLAIMERS);
+    return 0;
+}
