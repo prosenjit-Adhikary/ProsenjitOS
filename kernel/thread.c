@@ -1976,17 +1976,27 @@ int thread_kernel_selftest(void) {
 
     for (uint32_t winner = PROS_WAIT_OUTCOME_SIGNALED;
          winner <= PROS_WAIT_OUTCOME_REVOKED; ++winner) {
+        uint32_t expected_winner =
+            winner == PROS_WAIT_OUTCOME_SIGNALED
+                ? winner + 10u : PROS_WAIT_WINNER_NONE;
         if (pros_wait_completion_init(&completion_matrix[winner - 1u],
-                                      (uint64_t)winner + 1u) != 0 ||
+                                      (uint64_t)winner + 1u) != 0)
+            return -1;
+        /* Non-signal terminal outcomes must reject object winner metadata. */
+        if (winner != PROS_WAIT_OUTCOME_SIGNALED &&
             pros_wait_completion_claim(&completion_matrix[winner - 1u],
-                                       winner, winner + 10u) != 1)
+                                       winner, winner + 10u) != -1)
+            return -1;
+        if (pros_wait_completion_claim(&completion_matrix[winner - 1u],
+                                       winner, expected_winner) != 1)
             return -1;
         for (uint32_t contender = PROS_WAIT_OUTCOME_SIGNALED;
              contender <= PROS_WAIT_OUTCOME_REVOKED; ++contender) {
             if (contender != winner &&
                 pros_wait_completion_claim(
                     &completion_matrix[winner - 1u], contender,
-                    contender + 20u) != 0)
+                    contender == PROS_WAIT_OUTCOME_SIGNALED
+                        ? contender + 20u : PROS_WAIT_WINNER_NONE) != 0)
                 return -1;
         }
         completion_outcome = PROS_WAIT_OUTCOME_NONE;
@@ -1995,7 +2005,7 @@ int thread_kernel_selftest(void) {
                                       &completion_outcome,
                                       &completion_winner) != 1 ||
             completion_outcome != winner ||
-            completion_winner != winner + 10u)
+            completion_winner != expected_winner)
             return -1;
     }
 
