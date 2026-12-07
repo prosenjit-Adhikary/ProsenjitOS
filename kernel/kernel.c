@@ -604,6 +604,7 @@ static int xhci_usb_fatfs_persistence_test(struct pros_usb_msc *msc)
         struct pros_vfs_mount *mount = &xhci_storage_mounts[i];
         uint32_t written = 0u, read_bytes = 0u;
         uint8_t mount_active = 0u, file_open = 0u;
+        const char *failed_stage = "mount";
 
         if (volume->filesystem != PROS_FS_PROVIDER)
             continue;
@@ -614,50 +615,63 @@ static int xhci_usb_fatfs_persistence_test(struct pros_usb_msc *msc)
         serial_hex64(volume->partition.sector_count);
         serial_write("\n");
 
+        failed_stage = "initial mount";
         rc = pros_storage_mount_volume(volume, mount, 0u);
         if (rc != PROS_STORAGE_OK)
-            return rc;
+            goto failed;
         mount_active = 1u;
 
+        failed_stage = "create/open";
         rc = vfs_kernel_file_open(mount, path,
             PROS_VFS_O_READ | PROS_VFS_O_WRITE | PROS_VFS_O_CREATE, &file);
         if (rc != PROS_VFS_OK)
             goto failed;
         file_open = 1u;
+        failed_stage = "write";
         rc = vfs_file_write(&file, payload,
                             (uint32_t)(sizeof(payload) - 1u), &written);
         if (rc != PROS_VFS_OK || written != sizeof(payload) - 1u)
             goto failed;
+        failed_stage = "close-after-write";
         rc = vfs_file_close(&file);
         if (rc != PROS_VFS_OK)
             goto failed;
         file_open = 0u;
 
+        failed_stage = "unmount-after-write";
         rc = pros_storage_unmount_volume(mount);
         if (rc != PROS_STORAGE_OK)
             goto failed;
         mount_active = 0u;
 
+        failed_stage = "remount";
         rc = pros_storage_mount_volume(volume, mount, 0u);
         if (rc != PROS_STORAGE_OK)
             goto failed;
         mount_active = 1u;
+        failed_stage = "open-after-remount";
         rc = vfs_kernel_file_open(mount, path, PROS_VFS_O_READ, &file);
         if (rc != PROS_VFS_OK)
             goto failed;
         file_open = 1u;
+        failed_stage = "read-after-remount";
         rc = vfs_file_read(&file, readback,
                            (uint32_t)(sizeof(payload) - 1u), &read_bytes);
         if (rc != PROS_VFS_OK || read_bytes != sizeof(payload) - 1u)
             goto failed;
+        failed_stage = "close-after-read";
         rc = vfs_file_close(&file);
         if (rc != PROS_VFS_OK)
             goto failed;
         file_open = 0u;
+        failed_stage = "readback-compare";
         for (uint32_t j = 0u; j < sizeof(payload) - 1u; ++j)
-            if (readback[j] != (uint8_t)payload[j])
+            if (readback[j] != (uint8_t)payload[j]) {
+                rc = PROS_STORAGE_EIO;
                 goto failed;
+            }
 
+        failed_stage = "final-unmount";
         rc = pros_storage_unmount_volume(mount);
         if (rc != PROS_STORAGE_OK)
             goto failed;
@@ -669,6 +683,11 @@ static int xhci_usb_fatfs_persistence_test(struct pros_usb_msc *msc)
         continue;
 
 failed:
+        serial_write("ProsenjitOS: USB filesystem persistence stage failed: ");
+        serial_write(failed_stage);
+        serial_write("; rc = ");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("\\n");
         if (file_open)
             (void)vfs_file_close(&file);
         if (mount_active)
