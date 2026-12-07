@@ -2334,7 +2334,7 @@ int thread_kernel_selftest(void) {
         thread_wait_owner_test_ops.cancel_locked(
             &probe.wait_registration.links[2]) != 0 ||
         thread_wait_registration_attach_link_with_ops(
-            &probe, 5u, &completion_matrix[1],
+            &probe, 4u, &completion_matrix[0],
             &thread_wait_owner_test_ops) == 0 ||
         thread_wait_owner_test_retain_calls != 3u ||
         thread_wait_owner_test_release_calls != 1u ||
