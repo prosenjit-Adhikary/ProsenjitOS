@@ -2389,6 +2389,8 @@ int thread_kernel_selftest(void) {
         probe.state != PROS_THREAD_READY ||
         thread_remove_queued(&probe) != 0)
         return -5;
+    /* The test registration is stack-owned; never retain a stale pointer. */
+    thread_wait_owner_test_release_registration = 0;
 
     /*
      * Cancellation claims its own terminal result and retires owner metadata
