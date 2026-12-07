@@ -340,6 +340,57 @@ static int registration_terminal_guard_test(void)
     return 0;
 }
 
+static int registration_coordinator_binding_test(void)
+{
+    struct pros_wait_registration registration;
+    struct pros_thread *thread = (struct pros_thread *)(uintptr_t)1u;
+    struct pros_wait_coordinator *bound;
+    uint32_t state, outcome, winner;
+
+    pros_wait_registration_init_empty(&registration);
+    if (!pros_wait_registration_consistent(&registration) ||
+        pros_wait_registration_begin_coordinated(
+            &registration, thread, 0x7730u, 2u) != 0 ||
+        !registration.coordinator_bound ||
+        !pros_wait_registration_consistent(&registration))
+        return -1;
+
+    bound = pros_wait_registration_coordinator(&registration, 0x7730u);
+    if (!bound || bound->generation != registration.generation ||
+        pros_wait_registration_coordinator(&registration, 0x7731u) ||
+        pros_wait_coordinator_publish_link(bound, 0x7731u) == 0 ||
+        pros_wait_coordinator_arm(bound, 0x7730u) == 0 ||
+        pros_wait_coordinator_publish_link(bound, 0x7730u) != 0 ||
+        pros_wait_registration_abort(&registration) == 0 ||
+        pros_wait_registration_retire(&registration) == 0 ||
+        pros_wait_registration_idle(&registration) ||
+        pros_wait_coordinator_publish_link(bound, 0x7730u) != 0 ||
+        pros_wait_coordinator_arm(bound, 0x7730u) != 0 ||
+        pros_wait_coordinator_claim(bound, 0x7730u,
+            PROS_WAIT_OUTCOME_SIGNALED, 1u) != 1 ||
+        pros_wait_coordinator_begin_drain(bound, 0x7730u) != 0 ||
+        pros_wait_coordinator_detach_link(bound, 0x7730u) != 0 ||
+        pros_wait_coordinator_detach_link(bound, 0x7730u) != 0 ||
+        pros_wait_coordinator_retire(bound, 0x7730u) != 0 ||
+        pros_wait_coordinator_read(bound, 0x7730u, &state,
+                                   &outcome, &winner) != 0 ||
+        state != PROS_WAIT_COORDINATOR_RETIRED ||
+        outcome != PROS_WAIT_OUTCOME_SIGNALED || winner != 1u ||
+        pros_wait_registration_retire(&registration) != 0 ||
+        !pros_wait_registration_idle(&registration))
+        return -1;
+
+    /* A legacy generation must not inherit the retired coordinator. */
+    if (pros_wait_registration_begin(&registration, thread, 0x7731u) != 0 ||
+        registration.coordinator_bound ||
+        !pros_wait_coordinator_is_empty(&registration.coordinator) ||
+        pros_wait_registration_coordinator(&registration, 0x7731u) ||
+        pros_wait_registration_retire(&registration) != 0 ||
+        !pros_wait_registration_idle(&registration))
+        return -1;
+    return 0;
+}
+
 static int lifecycle_test(void)
 {
     uint32_t state, outcome, winner;
@@ -609,7 +660,9 @@ int main(void)
         registration_consistency_test() != 0 ||
         registration_owner_ops_test() != 0 ||
         registration_capacity_test() != 0 ||
-        registration_terminal_guard_test() != 0 || lifecycle_test() != 0 ||
+        registration_terminal_guard_test() != 0 ||
+        registration_coordinator_binding_test() != 0 ||
+        lifecycle_test() != 0 ||
         partial_arming_abort_test() != 0 ||
         empty_arming_abort_test() != 0 ||
         coordinator_read_corruption_test() != 0 ||
@@ -617,7 +670,7 @@ int main(void)
         fputs("wait coordinator lifecycle: FAIL\n", stderr);
         return 1;
     }
-    puts("wait registration: generation, owner, kind, per-link trusted ops, refcount, duplicate-link, zero-slot, 65-link capacity and terminal-transition invariants PASS");
+    puts("wait registration: generation, owner, kind, per-link trusted ops, coordinator binding, refcount, duplicate-link, zero-slot, 65-link capacity and terminal-transition invariants PASS");
     printf("wait coordinator lifecycle: ARMING/PENDING/COMPLETED/DRAINING/RETIRED and partial/empty-abort invariants PASS\n");
     printf("wait coordinator race: %u rounds, %u competing completion sources: PASS\n",
            ROUNDS, CLAIMERS);
