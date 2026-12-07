@@ -1633,8 +1633,21 @@ int thread_wait_registration_attach_link_with_ops(
     struct pros_thread *thread, uint32_t wait_kind, void *wait_owner,
     const struct pros_wait_owner_ops *ops)
 {
-    return thread_wait_registration_attach_link_internal(
-        thread, wait_kind, wait_owner, ops);
+    /*
+     * The caller holds the owner's lock from its condition check through
+     * queue publication. Retain before publishing registration metadata so
+     * the owner cannot disappear while the link is being installed.
+     */
+    if (!pros_wait_owner_ops_valid(ops, wait_kind) || !wait_owner ||
+        ops->retain_owner(wait_owner) != 0)
+        return -1;
+    if (thread_wait_registration_attach_link_internal(
+            thread, wait_kind, wait_owner, ops) != 0) {
+        /* Failed attach never published a queue link; unwind the strong ref. */
+        (void)ops->release_owner(wait_owner);
+        return -1;
+    }
+    return 0;
 }
 
 int thread_wait_registration_detach_link(struct pros_thread *thread,
