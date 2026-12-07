@@ -968,7 +968,7 @@ static inline int pros_wait_registration_abort(
     if (!pros_wait_registration_consistent(registration) ||
         registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
         registration->references != 1u || registration->link_count != 0u ||
-        !registration->thread)
+        !registration->thread || registration->coordinator_bound)
         return -1;
     registration->references = 0u;
     registration->state = PROS_WAIT_REGISTRATION_RETIRED;
@@ -1069,6 +1069,13 @@ static inline int pros_wait_registration_idle(
 {
     if (!pros_wait_registration_consistent(registration))
         return 0;
+    if (registration->coordinator_bound) {
+        uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+        if (pros_wait_coordinator_read(&registration->coordinator,
+                registration->generation, &coordinator_state, 0, 0) != 0 ||
+            coordinator_state != PROS_WAIT_COORDINATOR_RETIRED)
+            return 0;
+    }
     return (registration->state == PROS_WAIT_REGISTRATION_EMPTY ||
             registration->state == PROS_WAIT_REGISTRATION_RETIRED) &&
            registration->references == 0u && registration->link_count == 0u &&
