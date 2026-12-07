@@ -275,3 +275,11 @@ The scheduler wake publication path now has an explicit result API that can carr
 - Security Architecture run [47690239777](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47690239777): SUCCESS.
 - Build/Boot run [47690239796](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47690239796): SUCCESS, including warnings-as-errors kernel build, ProsenjitFS, exFAT, ISO QEMU, and Native BIOS QEMU.
 - SMP and physical hardware remain untested; CPL3 timer preemption remains gated off.
+## 2026-12-07 — Independent registration-link detach and Win32 wait-set capacity
+
+- Added thread-level attach/detach operations for additional generation-bound registration links. The link count and thread-lifetime pin count must match the registration record's link count; each detach removes only its own link, and the base registration is retired only after the final link is detached.
+- Attachment is rejected after terminal completion and requires a still-blocked thread with a pending completion record. Detach preflights generation, link identity, reference accounting, and primary-owner metadata before mutation.
+- Scheduler self-test covers two additional links, independent detach, primary-link detach while another link remains, final retirement, and rejection of a post-wake attachment.
+- Aligned the wait-set result aggregator with Win32's 64-object WaitForMultipleObjects limit: a 64-bit signaled mask, index-63 coverage, and a 65-link registration capacity (64 object links plus one reserved deadline link). Fixed the 64th-bit WaitAll aggregation intermediate to remain 64-bit and updated the kernel timeout fixture to reject 65 objects.
+- Exact-head validation before diagnostic cleanup: Build/Boot PASS (kernel build, ISO QEMU and Native BIOS QEMU); Security Architecture PASS. A follow-up clean-up and index-63 scheduler regression is being validated on its own exact head.
+- This remains registration/result plumbing, not production multi-object wait behavior. EVENT/IPC owner callbacks still use the existing single-primary-owner scheduler tuple; atomic object consumption, timeout queue/deferred worker, guest wait ABI, bounded usercopy, Win32 result/LastError mapping, CPL3 wait stress, SMP and physical hardware validation remain open.
