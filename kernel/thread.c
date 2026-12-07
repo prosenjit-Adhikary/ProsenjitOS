@@ -937,7 +937,6 @@ int thread_reap_process(struct pros_process *process) {
             thread->wait_registration_pins != 0u ||
             thread->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
             thread->wait_pin_owner != 0 ||
-        !pros_wait_registration_idle(&thread->wait_registration) ||
             !pros_wait_registration_idle(&thread->wait_registration) ||
             thread->waitable_object.type != PROS_OBJECT_THREAD ||
             thread->waitable_object.subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
