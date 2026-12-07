@@ -1,3 +1,49 @@
+## 2026-11-29 — Existing scheduler/security blockers linked
+
+- Reviewed existing repository issues #135 (stable syscall frames and quarantine-safe scheduler handoff) and #127 (quarantine must stop scheduling; BLOCK must fail closed).
+- Both issues contain unresolved scheduler/security lifecycle constraints relevant to Phase 1. They are existing work items, so this audit links them rather than creating duplicate issues or parallel scheduler designs.
+- Updated `docs/FOUNDATION-AUDIT.md` with the dependency references and clarified that a 20-qword frame type alone does not prove safe scheduler handoff.
+- No source code or tests changed.
+
+## 2026-11-29 — Phase 1 native launch source confirmation
+
+- Inspected current-main `kernel/process.c`, `kernel/thread.c`, `kernel/include/thread.h`, `kernel/kernel.c`, `boot/entry.asm`, and `include/abi/syscall.h`.
+- Confirmed `process_create()` publishes a READY process and registers it, but does not construct a thread or load an executable.
+- Confirmed the current CPL3 test is a boot handoff: `kernel/kernel.c` synthesizes an ELF image from kernel `.user_text`, loads it into the existing `init_process`, validates mappings/stack, switches the address space, and directly calls `enter_user_mode()`. It does not launch a newly constructed process through the scheduler.
+- Confirmed the scheduler has a 20-qword CPL3 interrupt-frame ABI and per-thread frame storage, but the source does not join those primitives into a complete ELF -> process/thread -> initial CPL3 frame -> final publish/enqueue spawn transaction.
+- Confirmed the public syscall ABI remains IDs 1–7 and has no spawn/exec operation.
+- Rechecked wait/reap: `process_wait()` invokes `thread_process_reapable()` before resource destruction, while `thread_reap_process()` later adds stack/TSS/current-RSP checks. This remains a source-level ordering hazard; no runtime failure was reproduced.
+- Updated `docs/FOUNDATION-AUDIT.md` with exact source locations and the Phase 1 exit-gate conclusion.
+- No kernel code or tests changed. No build, host test, QEMU, fault-injection or hardware test was run.
+
+## 2026-11-29 — Authoritative Phase 1/2 sequencing clarification
+
+- Rechecked the phase definitions in the master compatibility specification. Phase 1 is the native spawn/process-execution transaction and its CPL3 launch, rollback, wait/reap and exact-head verification exit gate; Phase 2 is typed native object lifetime plus distinct Windows HANDLE and Linux FD adapters.
+- The existing foundation audit still records no complete general spawn/exec transaction on the audited baseline. Therefore Phase 1 completion is not established. PR #642 is a partial prerequisite/hardening proposal, not proof that the whole Phase 1 exit gate has passed.
+- Updated `docs/FOUNDATION-AUDIT.md` to make this dependency distinction explicit and avoid treating a successful PR workflow or partial prerequisite as phase completion.
+- No source code or tests changed; no local build, QEMU, or runtime test was run.
+
+## 2026-11-29 — Phase 2 dependency and exact-head CI refresh
+
+- Re-read the authoritative compatibility phase sequence and confirmed Phase 2 is specifically native object lifecycle plus separate per-process Windows HANDLE and Linux FD adapters. The exit gate includes stale/type-confusion/rights/cross-process/exhaustion/double-close/teardown tests and prohibits exposing native pointers or capabilities.
+- Rechecked PR #642 review submissions: none were returned. PR #642 remains the unmerged prerequisite; its exact recorded head `ea1eddc3eeef428985ca3ad4273492490177ac7a` has successful Build/boot-test run `46129397871` and Security architecture run `46129397868`. CI success is not a substitute for review and merge.
+- Rechecked the docs-only audit PR #654 exact head `730d2c1561d7c9c2d43e643a05728493c3bc1265`: Build/boot-test run `46171007199` and Security architecture run `46171007246` both completed successfully. These runs validate the docs-only PR workflow, not Phase 2 kernel behavior.
+- Reaffirmed that PR #651 overlaps object implementation and must be reconciled with #642; no blind merge/cherry-pick is safe.
+- Updated `docs/FOUNDATION-AUDIT.md` with the Phase 2 exit gate, dependency/review status, exact workflow evidence and implementation sequencing.
+- No kernel source, ABI, public header, build rule or test changed. No local build, compiler, QEMU, host, race or hardware test was run.
+- Next gate: obtain review/merge resolution for the native prerequisite and reconcile #651; then implement native reference acquire/release/finalizer and stable handle lookup-acquire as a focused, tested batch before guest HANDLE/FD adapters.
+
+## 2026-11-28 — Phase 2 native object-lifecycle audit checkpoint
+
+- Revalidated current `main` at `495291ecf1f2eda34d507e1c8ed09af641e9bb86` and re-fetched the native object, process, IPC, VFS, thread, and compatibility architecture sources.
+- Confirmed that mainline native object references are ordinary non-atomic counters with no type-specific finalizer; handle lookup validates table state but does not return a pinned stable object reference for the full operation lifetime.
+- Compared the unmerged #642 and #651 object implementations: #642 adds mapped supervisor-writable pointer validation and close-all preflight, and wraps public operations in local interrupt exclusion; its own comment explicitly says this is not an SMP lock. #651 adds a handle-table self-test/preflight path but does not provide the same complete mapped-pointer validation path. Neither branch adds a stable lookup-acquire API or a type-specific finalizer.
+- Confirmed that the VFS file operation gate serializes operations on a live object but is explicitly not a storage-lifetime reference count. Existing mount/vnode lifetime controls must remain intact.
+- Confirmed the compatibility master guide requires separate per-process Windows HANDLE and Linux FD tables over a shared native object lifecycle; do not alias guest numeric values to native handles or pointers.
+- Phase 1 gate remains blocked: PR #642 is open/Draft and unmerged; its exact-head Build/boot-test and Security architecture runs passed, but independent review is pending. PR #651 overlaps native object files and requires reconciliation.
+- Documentation-only audit checkpoint. No kernel source, public API, ABI, or tests changed. No local build, QEMU, host, race, or hardware test was run.
+- Next: finish Phase 1 PR review/reconciliation, then implement stable native object reference acquisition and atomic handle lookup/acquire as the first Phase 2 code batch.
+
 ## 2026-11-14 — Unified OS architecture guide added to documentation handoff
 
 - Added `docs/UNIFIED-OS-ARCHITECTURE.md` as a visual guide to the approved target architecture, with a Mermaid diagram and separate Native, Linux/POSIX, Windows, native-service, microkernel, driver/device, platform, and hardware layers.

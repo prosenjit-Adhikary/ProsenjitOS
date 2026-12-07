@@ -1,5 +1,86 @@
 # Foundation Audit & Application Runtime Architecture
 
+## 2026-11-29 — Existing scheduler/security blockers relevant to Phase 1
+
+The Phase 1 launch path depends on scheduler and security lifecycle guarantees that are already tracked in the repository. These are not new findings or reasons to create duplicate work items:
+
+- [Issue #135 — Scheduler/security: stable syscall frames and quarantine-safe handoff](https://github.com/prosenjit-Adhikary/ProsenjitOS/issues/135) records unresolved context-frame publication, blocked/quarantined scheduling, no-successor behavior, IPC wake-before-block ordering and scheduler handoff requirements. Its follow-up describes partial frame-storage mitigations but does not mark the issue closed.
+- [Issue #127 — Security enforcement: quarantine must stop scheduling; BLOCK must fail closed](https://github.com/prosenjit-Adhikary/ProsenjitOS/issues/127) records unresolved quarantine scheduling and fail-closed BLOCK behavior when process exit is refused.
+
+These issues are broader scheduler/security correctness gates, not a substitute for the missing spawn transaction. A native spawn implementation must not assume that merely having a 20-qword frame struct makes context handoff race-safe. Keep Phase 1 implementation scoped to a verified scheduler contract and coordinate with the existing issue/PR owners rather than creating a parallel scheduler design.
+
+---
+
+
+## 2026-11-29 — Phase 1 native launch path: source-level confirmation
+
+**Audited main ref:** `495291ecf1f2eda34d507e1c8ed09af641e9bb86` (main remains the branch base for this audit branch).
+
+The source confirms that the current CPL3 proof is a boot-time test handoff, not a scheduler-created process launch:
+
+- `kernel/process.c:147-171`: `process_create()` calls `process_init()`, sets the child to READY, and registers it immediately. It does not create a thread, load an ELF image, construct a first-user interrupt frame, or defer visibility until a final launch commit.
+- `kernel/kernel.c:2128-2257`: the boot test synthesizes an ELF image from the kernel's `.user_text`, loads it into the already-created `init_process` address space with `pros_elf_load_with_args()`, validates the entry/stack mappings, switches to that process address space, then calls `enter_user_mode()` directly.
+- `boot/entry.asm:128-147`: `enter_user_mode` builds the privilege-return state and executes `iretq`; it is a direct boot handoff, not a scheduler-created thread's saved initial frame.
+- `kernel/thread.c:578+` and `kernel/include/thread.h:33-50, 58-63`: scheduler interrupt handling can preserve a CPL3 frame in per-thread storage, and the 20-qword frame ABI is statically asserted. This is useful infrastructure, but the audited code does not connect ELF load + new process/thread construction + initial CPL3 frame + final publication/enqueue into one spawn transaction.
+- `include/abi/syscall.h:14-22`: the public syscall set remains IDs 1–7 (version, test completion, handle close/duplicate, IPC send/receive and handle transfer); there is no spawn/exec syscall.
+
+**Phase 1 conclusion:** the kernel has a working boot-time CPL3/ELF test path and useful scheduler-frame primitives, but the master Phase 1 exit gate (scheduler-created user process enters CPL3, receives its defined initial stack/arguments, executes/exits, with rollback and wait/reap invariants) is not met by this source baseline. Do not start Phase 2 guest HANDLE/FD adapters on the assumption that Phase 1 is complete.
+
+**Wait/reap ordering recheck:** `kernel/process.c:203-218` checks `thread_process_reapable()`, then closes handles and destroys the address space, then marks DEAD and calls `process_unregister()`. The latter calls `thread_reap_process()` (`process.c:45-54`), whose additional read-only stack/TSS/current-RSP preflight is at `thread.c:402-425`. The earlier `thread_process_reapable()` check at `thread.c:341-351` checks dead state, wait-channel and queue membership, but not those stack/TSS/current-RSP constraints. This confirms the ordering gap documented in `docs/NATIVE-SPAWN-CONTRACT.md`; it is a source-level hazard, not a reproduced runtime failure.
+
+**No runtime claim:** this was a GitHub source audit only. No compiler, host test, QEMU launch, fault injection or hardware test was run.
+
+---
+
+
+## 2026-11-29 — Phase 2 gate and exact-head evidence refresh
+
+**Authoritative phase:** `docs/COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md`, Phase 2 — Native object lifecycle and guest HANDLE/FD adapters. Its exit gate requires distinct Windows HANDLE and Linux FD namespaces, no native pointer/capability exposure, and passing type-confusion, stale-value, rights-escalation, cross-process, exhaustion, double-close and teardown tests.
+
+**Phase-order clarification:** the master specification's Phase 1 exit gate is the complete native spawn/process-execution transaction: a scheduler-created user process must enter CPL3 with its initial stack/arguments, execute and exit; rollback must be leak-free; wait/reap must be retry-safe; exact-head build, focused tests, QEMU launch and security workflows must pass. The source audit still records no general native spawn/exec transaction, so Phase 1 is not proven complete on the audited baseline. PR #642 is a partial prerequisite/hardening proposal in this area, not proof that the entire Phase 1 exit gate is satisfied.
+
+**Dependency status:** the native object/handle prerequisite represented by PR #642 remains open, Draft and unmerged at the last review query. The review API returned no submitted reviews. Its exact recorded head `ea1eddc3eeef428985ca3ad4273492490177ac7a` has successful Build/boot-test run [46129397871](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46129397871) and Security architecture run [46129397868](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46129397868). Passing CI does not substitute for review or merge.
+
+**Overlapping work:** PR #651 remains an overlapping object implementation that must be reconciled with #642 before either is treated as the accepted base. Do not merge or cherry-pick either branch blindly.
+
+**Audit checkpoint PR:** PR #654 head `730d2c1561d7c9c2d43e643a05728493c3bc1265` has successful exact-head Build/boot-test run [46171007199](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46171007199) and Security architecture run [46171007246](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/46171007246). This PR changes documentation only; those workflows do not verify object-lifecycle implementation. No review was returned for #654 in the review query.
+
+**Phase 2 implementation decision:** do not start guest HANDLE/FD adapters or claim SMP-safe object lifetime while the native prerequisite is unreviewed and overlapping implementations remain unresolved. Once the dependency is accepted, the first code batch should establish a documented native reference acquisition/release/finalizer contract and a stable handle lookup-acquire operation, with concurrency semantics matching the kernel's actual scheduler/locking model. Then wrap the existing VFS file object without replacing VFS ownership, before adding the separate guest tables.
+
+**Evidence boundary:** GitHub source and Actions APIs only. No local checkout, compiler, host test, QEMU, race test or hardware test was run in this checkpoint. Exact-head CI above applies only to the documentation audit PR and the earlier prerequisite PR, not to Phase 2 code.
+
+---
+
+
+## 2026-11-28 — Phase 2 native object-lifecycle and guest-handle audit
+
+**Audited main commit:** `495291ecf1f2eda34d507e1c8ed09af641e9bb86`  
+**Phase 1 dependency:** PR [#642](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/642) remains open and Draft at `ea1eddc3eeef428985ca3ad4273492490177ac7a`; it is not merged. Its exact-head Build/boot-test and Security architecture workflows passed, but independent review and merge remain outstanding. PR [#651](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/651) remains open and overlaps the same native object implementation. Neither PR is treated as integrated into main.
+
+**Source evidence re-fetched from main:** `kernel/object.c`, `kernel/include/object.h`, `kernel/include/process.h`, `kernel/ipc.c`, `kernel/include/ipc.h`, `kernel/vfs.c`, `kernel/include/vfs.h`, `kernel/thread.c`, `docs/COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md`, and `AGENTS.md`.
+
+### Object and handle findings
+
+- Mainline `struct pros_object` currently contains a type, reserved field, and ordinary 32-bit reference count. `object_retain()` and `object_release()` check zero/overflow conditions but use non-atomic increments/decrements and have no object-type finalizer callback.
+- Mainline `handle_check()`, duplicate, transfer, allocation, and close inspect or modify table entries without a table lock or a stable lookup reference spanning the caller's subsequent operation. The 16-bit generation prevents ordinary stale-slot reuse until slot retirement, but does not itself pin object storage.
+- The native handle table is the existing capability foundation. Phase 2 must extend it rather than create a parallel native object manager.
+- PR #642 contains unmerged Phase 1 hardening. Its changes must be reviewed and integrated before Phase 2 code is based on those APIs. PR #651 changes overlapping object files and must be reconciled rather than merged as a second implementation.
+- The current PR #642 object wrapper saves/restores interrupt flags and disables local interrupts around each public object/handle operation. Its source explicitly says this is **not an SMP lock** and requires a real per-table/object lock before multiple CPUs are enabled. It adds supervisor-writable mapped-pointer validation and a handle-table close-all preflight, but does not add a stable lookup-acquire API or object-specific finalizer. Its ordinary refcount is therefore serialized only under the documented single-CPU assumption, not proven SMP-safe.
+
+### VFS and IPC lifetime findings
+
+- `pros_vfs_file.operation_busy` serializes operations on a live file-handle object; the public VFS header explicitly states it is not a reference count for that object's storage and does not promise arbitrary SMP-safe close-versus-free behavior.
+- VFS mount lifecycle pins and vnode reference counts already exist. These must be preserved; a future native file-object wrapper should own the VFS open-file storage and invoke its close path exactly once after the last stable reference is released.
+- IPC channels already have bounded queues, waiter lists, wakeup and cancellation paths. A common waitable-object contract must define waiter references, cancellation, wakeup ordering and destruction without duplicating the IPC subsystem.
+- Thread source still documents single-CPU allocator assumptions; this audit does not claim SMP-safe object, scheduler, or process lifetime behavior.
+
+### Phase 2 dependency decision
+
+The next implementation unit is **native object lifetime and atomic handle lookup/acquire**, but it is gated on PR #642 review/merge and reconciliation of PR #651. Only after that gate should the work proceed to a VFS-backed shared file object, then separate Windows HANDLE and Linux FD adapters, then process-exit/inheritance integration. Guest HANDLE and FD namespaces must remain distinct from native capability handles.
+
+**Verification boundary:** this was a GitHub source/documentation audit only. No local checkout, build, QEMU run, host test, race test, or hardware test was performed in this session. No Phase 2 implementation is claimed.
+
+
 Audit date: 2026-10-29  
 Audited ref: `main`  
 Starting commit: `fc8604aca130561182e0e1b50077654569ba5e80`  
