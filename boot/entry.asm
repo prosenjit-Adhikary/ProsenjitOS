@@ -450,43 +450,43 @@ align 16
 global user_spawn_lifecycle_test_entry
 user_spawn_lifecycle_test_entry:
     test rdi, rdi
-    jnz .spawn_lifecycle_fail_no_stack
+    jnz user_spawn_lifecycle_fail_no_stack
     cmp qword [rsp], 2
-    jne .spawn_lifecycle_fail_no_stack
+    jne user_spawn_lifecycle_fail_no_stack
     mov rax, [rsp + 8]
     test rax, rax
-    jz .spawn_lifecycle_fail_no_stack
+    jz user_spawn_lifecycle_fail_no_stack
     mov rax, [rsp + 16]
     test rax, rax
-    jz .spawn_lifecycle_fail_no_stack
+    jz user_spawn_lifecycle_fail_no_stack
 
     ; Exercise the inherited VFS root mount and Linux FD syscalls from CPL3.
     ; A missing path must fail without leaking the reserved descriptor slot.
     sub rsp, 16
     mov rax, 15                 ; PROSENJIT_SYS_FD_OPEN
-    lea rdi, [rel .spawn_missing_fixture_path]
+    lea rdi, [rel user_spawn_missing_fixture_path]
     mov rsi, 1                  ; PROSENJIT_FD_OPEN_READ
     int 0x80
     test rax, rax
-    jns .spawn_lifecycle_fail
+    jns user_spawn_lifecycle_fail
 
     ; Open the executable fixture read-only, duplicate its descriptor, and
     ; prove both descriptors share one open-file-description cursor.
     mov rax, 15                 ; PROSENJIT_SYS_FD_OPEN
-    lea rdi, [rel .spawn_fixture_path]
+    lea rdi, [rel user_spawn_fixture_path]
     mov rsi, 1                  ; PROSENJIT_FD_OPEN_READ
     int 0x80
     test rax, rax
-    js .spawn_lifecycle_fail
+    js user_spawn_lifecycle_fail
     test rax, rax
-    jnz .spawn_lifecycle_fail   ; failed open must leave fd 0 available
+    jnz user_spawn_lifecycle_fail   ; failed open must leave fd 0 available
     mov r12, rax                ; original FD
 
     mov rax, 10                 ; PROSENJIT_SYS_FD_DUP
     mov rdi, r12
     int 0x80
     test rax, rax
-    js .spawn_lifecycle_fail
+    js user_spawn_lifecycle_fail
     mov r13, rax                ; duplicated FD
 
     mov rax, 14                 ; PROSENJIT_SYS_FD_SEEK
@@ -494,7 +494,7 @@ user_spawn_lifecycle_test_entry:
     xor esi, esi
     int 0x80
     test rax, rax
-    jnz .spawn_lifecycle_fail
+    jnz user_spawn_lifecycle_fail
 
     mov rax, 12                 ; PROSENJIT_SYS_FD_READ
     mov rdi, r12
@@ -502,15 +502,15 @@ user_spawn_lifecycle_test_entry:
     mov edx, 4
     int 0x80
     cmp rax, 4
-    jne .spawn_lifecycle_fail
+    jne user_spawn_lifecycle_fail
     cmp byte [rsp], 0x7F
-    jne .spawn_lifecycle_fail
+    jne user_spawn_lifecycle_fail
     cmp byte [rsp + 1], 'E'
-    jne .spawn_lifecycle_fail
+    jne user_spawn_lifecycle_fail
     cmp byte [rsp + 2], 'L'
-    jne .spawn_lifecycle_fail
+    jne user_spawn_lifecycle_fail
     cmp byte [rsp + 3], 'F'
-    jne .spawn_lifecycle_fail
+    jne user_spawn_lifecycle_fail
 
     ; The duplicate must observe offset 4, not offset 0.
     mov rax, 12                 ; PROSENJIT_SYS_FD_READ
@@ -519,20 +519,20 @@ user_spawn_lifecycle_test_entry:
     mov edx, 4
     int 0x80
     cmp rax, 4
-    jne .spawn_lifecycle_fail
+    jne user_spawn_lifecycle_fail
     cmp byte [rsp + 8], 2       ; ELFCLASS64 at shared offset 4
-    jne .spawn_lifecycle_fail
+    jne user_spawn_lifecycle_fail
 
     mov rax, 9                  ; PROSENJIT_SYS_FD_CLOSE
     mov rdi, r13
     int 0x80
     test rax, rax
-    jnz .spawn_lifecycle_fail
+    jnz user_spawn_lifecycle_fail
     mov rax, 9                  ; PROSENJIT_SYS_FD_CLOSE
     mov rdi, r12
     int 0x80
     test rax, rax
-    jnz .spawn_lifecycle_fail
+    jnz user_spawn_lifecycle_fail
     add rsp, 16
     ; Re-establish the 16-byte scratch area for the writable fixture. The
     ; common failure path below always unwinds exactly one reserved area.
@@ -541,11 +541,11 @@ user_spawn_lifecycle_test_entry:
     ; Open a separate writable fixture and verify the full guest write path.
     ; The backing buffer is bounded in the kernel fixture to 64 bytes.
     mov rax, 15                 ; PROSENJIT_SYS_FD_OPEN
-    lea rdi, [rel .spawn_write_fixture_path]
+    lea rdi, [rel user_spawn_write_fixture_path]
     mov rsi, 3                  ; READ | WRITE
     int 0x80
     test rax, rax
-    js .spawn_lifecycle_fail
+    js user_spawn_lifecycle_fail
     mov r14, rax
 
     ; An invalid source range must fail before the provider is called.
@@ -556,7 +556,7 @@ user_spawn_lifecycle_test_entry:
     int 0x80
     mov rbx, 0xFFFFFFFFFFFFFFF2 ; PROSENJIT_SYSCALL_EFAULT
     cmp rax, rbx
-    jne .spawn_lifecycle_fail
+    jne user_spawn_lifecycle_fail
 
     mov dword [rsp], 0x5A595857 ; "WXYZ"
 
@@ -570,7 +570,7 @@ user_spawn_lifecycle_test_entry:
     int 0x80
     mov rbx, 0xFFFFFFFFFFFFFFFB ; PROSENJIT_SYSCALL_EIO
     cmp rax, rbx
-    jne .spawn_lifecycle_fail
+    jne user_spawn_lifecycle_fail
 
     mov rax, 13                 ; PROSENJIT_SYS_FD_WRITE
     mov rdi, r14
@@ -578,14 +578,14 @@ user_spawn_lifecycle_test_entry:
     mov edx, 4
     int 0x80
     cmp rax, 4
-    jne .spawn_lifecycle_fail
+    jne user_spawn_lifecycle_fail
 
     mov rax, 14                 ; PROSENJIT_SYS_FD_SEEK
     mov rdi, r14
     xor esi, esi
     int 0x80
     test rax, rax
-    jnz .spawn_lifecycle_fail
+    jnz user_spawn_lifecycle_fail
 
     ; An invalid destination must not consume the shared file cursor.
     mov rax, 12                 ; PROSENJIT_SYS_FD_READ
@@ -595,7 +595,7 @@ user_spawn_lifecycle_test_entry:
     int 0x80
     mov rbx, 0xFFFFFFFFFFFFFFF2 ; PROSENJIT_SYSCALL_EFAULT
     cmp rax, rbx
-    jne .spawn_lifecycle_fail
+    jne user_spawn_lifecycle_fail
 
     ; The first valid destination read hits the injected provider error.
     ; A retry must still read from offset zero.
@@ -606,7 +606,7 @@ user_spawn_lifecycle_test_entry:
     int 0x80
     mov rbx, 0xFFFFFFFFFFFFFFFB ; PROSENJIT_SYSCALL_EIO
     cmp rax, rbx
-    jne .spawn_lifecycle_fail
+    jne user_spawn_lifecycle_fail
 
     mov rax, 12                 ; PROSENJIT_SYS_FD_READ
     mov rdi, r14
@@ -614,15 +614,15 @@ user_spawn_lifecycle_test_entry:
     mov edx, 4
     int 0x80
     cmp rax, 4
-    jne .spawn_lifecycle_fail
+    jne user_spawn_lifecycle_fail
     cmp dword [rsp + 8], 0x5A595857
-    jne .spawn_lifecycle_fail
+    jne user_spawn_lifecycle_fail
 
     mov rax, 9                  ; PROSENJIT_SYS_FD_CLOSE
     mov rdi, r14
     int 0x80
     test rax, rax
-    jnz .spawn_lifecycle_fail
+    jnz user_spawn_lifecycle_fail
 
     ; Stay in a bounded CPU-only region long enough for several PIT ticks.
     ; The kernel reaper must observe this exact saved CPL3 RIP after a timer
@@ -631,36 +631,36 @@ global user_spawn_timer_spin_begin
 global user_spawn_timer_spin_end
 user_spawn_timer_spin_begin:
     mov ecx, 0x04000000
-.spawn_timer_spin_loop:
+user_spawn_timer_spin_loop:
     pause
     dec ecx
-    jnz .spawn_timer_spin_loop
+    jnz user_spawn_timer_spin_loop
 user_spawn_timer_spin_end:
 
     mov rax, 8                  ; PROSENJIT_SYS_PROCESS_EXIT
     mov rdi, 37
     int 0x80
-.spawn_lifecycle_halt:
-    jmp .spawn_lifecycle_halt
+user_spawn_lifecycle_halt:
+    jmp user_spawn_lifecycle_halt
 
-.spawn_lifecycle_fail_no_stack:
+user_spawn_lifecycle_fail_no_stack:
     mov rax, 8
     mov rdi, 99
     int 0x80
-    jmp .spawn_lifecycle_halt
+    jmp user_spawn_lifecycle_halt
 
-.spawn_lifecycle_fail:
+user_spawn_lifecycle_fail:
     add rsp, 16
     mov rax, 8
     mov rdi, 99
     int 0x80
-    jmp .spawn_lifecycle_halt
+    jmp user_spawn_lifecycle_halt
 
-.spawn_missing_fixture_path:
+user_spawn_missing_fixture_path:
     db "/missing-fd-fixture.elf", 0
-.spawn_fixture_path:
+user_spawn_fixture_path:
     db "/spawn-test.elf", 0
-.spawn_write_fixture_path:
+user_spawn_write_fixture_path:
     db "/fd-write.bin", 0
 
 section .data
