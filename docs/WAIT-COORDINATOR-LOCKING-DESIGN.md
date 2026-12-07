@@ -161,3 +161,25 @@ A source audit of kernel/thread.c, kernel/object.c, and kernel/ipc.c confirms th
 - wait_pin_kind / wait_pin_owner describe only the primary owner. The wait_registration_pins field is a count and must not be interpreted as evidence that a multi-owner coordinator is active.
 
 Therefore the next production step is not to call the additional-link helpers from a second queue. First define a per-link trusted operation contract covering owner identity, retain/release, locked membership validation, signal/claim, and detach. Then integrate one backend at a time with owner-lock-order tests and exact reference accounting. Only after that can a real multi-object wait publish all links, recheck readiness, arbitrate one result, and drain all owners safely.
+
+
+### EVENT backend lock and lifetime audit (2026-12-07)
+
+The current EVENT implementation was traced through `kernel/object.c`:
+
+- EVENT state, waiter-array membership, waiter wake-pending bits, and the EVENT object's waiter-held reference are all serialized by the global `object_handle_lock` (entered through `object_irq_save()`). This is not a per-event lock; unrelated object/handle operations share the same lock.
+- `object_event_wait_block()` checks the event condition while holding that lock, increments the event object's reference, calls `thread_block_with_ops()`, obtains the primary registration link, and publishes that link into the bounded EVENT waiter array before releasing the lock.
+- `event_waiter_validate()`, `event_waiter_retry()`, `event_waiter_preflight_cancel()`, and `event_waiter_cancel()` reacquire the object lock and verify the typed thread tuple plus exact queue membership. The cancellation path retires the primary thread registration while the EVENT lock still protects membership.
+- `event_waiter_detach_locked()` removes the exact queue entry, drops the EVENT waiter-held object reference, and unpins the thread registration. The finalizer is dispatched after releasing the object lock.
+- Auto-reset signal assignment is represented by `wake_pending[]`; a signal is assigned to the first waiter and is handed to the next waiter (or restored to `signaled`) if cancellation removes the assigned waiter. Manual-reset signals mark all queued waiters pending. Failed scheduler enqueue leaves the waiter linked for retry.
+
+Safety boundary and required work:
+
+1. The EVENT queue's waiter reference is currently retained by directly incrementing `event->object.refcount` under the global object lock; the corresponding release occurs in the locked detach helper. This is a backend-specific lifetime rule, not a generic per-link retain/release API.
+2. The new `pros_wait_owner_ops` callbacks are not installed in production EVENT links. Adding them by simply calling `thread_wait_registration_attach_link_with_ops()` would only bind metadata and increment registration bookkeeping; it would not publish the EVENT queue node or retain the event object.
+3. The existing EVENT callback functions accept a thread plus opaque owner and self-acquire the global object lock. They cannot be reused as `*_locked(link)` callbacks without splitting locked and self-locking entry points and proving that no path recursively acquires `object_handle_lock`.
+4. The global object lock disables local interrupts while spinning. It serializes CPUs atomically, but a CPU spinning on a lock held by another CPU while interrupts are disabled is not by itself a complete SMP deadlock/interrupt-progress proof. The current wait integration must remain UP-only until this lock and scheduler interactions have a system-wide SMP proof.
+5. A future per-link EVENT backend must retain the event object before publication, attach the typed link, publish it under the EVENT lock, and unwind in reverse order on any failure. Detach must remove the exact link under the EVENT lock, then drop registration/object references in a documented order; finalizers must remain outside the object lock.
+6. Signal, cancel, revoke and scheduler-enqueue retry must preserve the existing auto-reset handoff semantics. In particular, a losing terminal source must not consume or discard an auto-reset signal already assigned to another waiter.
+
+No production code was changed in this audit step because the current owner-lock/reference contract is not yet sufficient to safely implement generic multi-owner dispatch. This is an explicit dependency, not a completed EVENT multi-wait integration.
