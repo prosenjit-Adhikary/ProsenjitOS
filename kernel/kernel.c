@@ -687,7 +687,7 @@ failed:
         serial_write(failed_stage);
         serial_write("; rc = ");
         serial_hex64((uint64_t)(int64_t)rc);
-        serial_write("\\n");
+        serial_write("\n");
         if (file_open)
             (void)vfs_file_close(&file);
         if (mount_active)
