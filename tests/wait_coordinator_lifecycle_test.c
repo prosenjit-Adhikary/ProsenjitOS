@@ -437,35 +437,63 @@ static int coordinator_read_corruption_test(void)
 static int coordinator_mutation_corruption_test(void)
 {
     const uint64_t generation = 0xDADAu;
-    if (pros_wait_coordinator_init(&coordinator, generation, 1u) != 0 ||
-        pros_wait_coordinator_publish_link(&coordinator, generation) != 0 ||
+    if (pros_wait_coordinator_init(&coordinator, generation, 1u) != 0)
+        return -1;
+
+    coordinator.published_links = 2u;
+    if (pros_wait_coordinator_publish_link(&coordinator, generation) == 0)
+        return -1;
+    coordinator.published_links = 0u;
+
+    coordinator.outcome = PROS_WAIT_OUTCOME_SIGNALED;
+    if (pros_wait_coordinator_abort_arming(&coordinator, generation) == 0)
+        return -1;
+    coordinator.outcome = PROS_WAIT_OUTCOME_NONE;
+
+    if (pros_wait_coordinator_publish_link(&coordinator, generation) != 0 ||
         pros_wait_coordinator_arm(&coordinator, generation) != 0)
         return -1;
-    coordinator.expected_links = 2u;
+
+    coordinator.published_links = 0u;
     if (pros_wait_coordinator_claim(&coordinator, generation,
             PROS_WAIT_OUTCOME_SIGNALED, 0u) == 1)
         return -1;
-    coordinator.expected_links = 1u;
+    coordinator.published_links = 1u;
+
     coordinator.outcome = PROS_WAIT_OUTCOME_TIMED_OUT;
     if (pros_wait_coordinator_claim(&coordinator, generation,
             PROS_WAIT_OUTCOME_CANCELLED, PROS_WAIT_WINNER_NONE) == 1)
         return -1;
     coordinator.outcome = PROS_WAIT_OUTCOME_NONE;
+
     if (pros_wait_coordinator_claim(&coordinator, generation,
             PROS_WAIT_OUTCOME_SIGNALED, 0u) != 1)
         return -1;
-    coordinator.drained_links = 1u;
+
+    coordinator.published_links = 0u;
     if (pros_wait_coordinator_begin_drain(&coordinator, generation) == 0)
         return -1;
-    coordinator.drained_links = 0u;
+    coordinator.published_links = 1u;
     if (pros_wait_coordinator_begin_drain(&coordinator, generation) != 0)
         return -1;
+
     coordinator.outcome = PROS_WAIT_OUTCOME_NONE;
     if (pros_wait_coordinator_detach_link(&coordinator, generation) == 0)
         return -1;
     coordinator.outcome = PROS_WAIT_OUTCOME_SIGNALED;
-    if (pros_wait_coordinator_detach_link(&coordinator, generation) != 0 ||
-        pros_wait_coordinator_retire(&coordinator, generation) != 0)
+
+    coordinator.drained_links = 1u;
+    if (pros_wait_coordinator_detach_link(&coordinator, generation) == 0)
+        return -1;
+    coordinator.drained_links = 0u;
+    if (pros_wait_coordinator_detach_link(&coordinator, generation) != 0)
+        return -1;
+
+    coordinator.drained_links = 0u;
+    if (pros_wait_coordinator_retire(&coordinator, generation) == 0)
+        return -1;
+    coordinator.drained_links = 1u;
+    if (pros_wait_coordinator_retire(&coordinator, generation) != 0)
         return -1;
     return 0;
 }
