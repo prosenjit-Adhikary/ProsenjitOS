@@ -163,7 +163,9 @@ static int registration_owner_ops_test(void)
         event_link->ops->publish_locked(event_link) != 0 ||
         event_link->ops->validate_locked(event_link) != 0 ||
         event_link->ops->retry(event_link) != 0 ||
-        event_link->ops->preflight_cancel(event_link) != 0)
+        event_link->ops->preflight_cancel(event_link) != 0 ||
+        event_link->ops->detach_locked(event_link) != 0 ||
+        event_link->ops->cancel_locked(event_link) != 0)
         return -1;
 
     refs = registration.references;
@@ -195,7 +197,9 @@ static int registration_owner_ops_test(void)
         event_link->ops != 0 ||
         !pros_wait_registration_consistent(&registration) ||
         pros_wait_registration_retire(&registration) != 0 ||
-        !pros_wait_registration_idle(&registration))
+        !pros_wait_registration_idle(&registration) ||
+        pros_wait_registration_reset(&registration) != 0 ||
+        !pros_wait_registration_consistent(&registration))
         return -1;
     return 0;
 }
