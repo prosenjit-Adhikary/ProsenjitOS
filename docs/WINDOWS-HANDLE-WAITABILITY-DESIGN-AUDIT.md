@@ -283,3 +283,26 @@ The scheduler wake publication path now has an explicit result API that can carr
 - Aligned the wait-set result aggregator with Win32's 64-object WaitForMultipleObjects limit: a 64-bit signaled mask, index-63 coverage, and a 65-link registration capacity (64 object links plus one reserved deadline link). Fixed the 64th-bit WaitAll aggregation intermediate to remain 64-bit and updated the kernel timeout fixture to reject 65 objects.
 - Exact code head `78bb3a41e0d87d21d6b186e550e71fc178dc671b`: Security Architecture run `47740333221` PASS; Build/Boot run `47740333111` PASS, including warnings-as-errors kernel build, ISO QEMU and Native BIOS QEMU. The scheduler result regression now exercises winner index 63 and verifies it survives failed enqueue/retry. Temporary diagnostic instrumentation is removed in the follow-up cleanup.
 - This remains registration/result plumbing, not production multi-object wait behavior. EVENT/IPC owner callbacks still use the existing single-primary-owner scheduler tuple; atomic object consumption, timeout queue/deferred worker, guest wait ABI, bounded usercopy, Win32 result/LastError mapping, CPL3 wait stress, SMP and physical hardware validation remain open.
+
+
+## CPL3 timer-preemption gate — exact source cross-check (2026-12-07)
+
+The timer-preemption gate is still active and must not be removed as a one-line change.
+
+### Source facts at PR head `088316c38732fa7cf9bf647feae775be84345548`
+
+- `kernel/idt.asm:isr32` saves the complete GPR prefix and the long-mode IRET tail, acknowledges the PIC before scheduling, and explicitly branches to `.timer_no_switch` when the saved CS has CPL3. The CPL3 test reads the saved CS at `[rbx + 144]` because RBX points to the synthetic vector/error prefix and the `pros_interrupt_frame` begins at `rbx + 16`.
+- The USER frame ABI is 160 bytes: 15 GPR qwords, RIP/CS/RFLAGS, then saved RSP/SS. `thread_capture_interrupt_frame()` copies a CPL3 frame into per-thread storage; `thread_interrupt_frame_valid()` validates user selectors, user RSP, and restricted RFLAGS.
+- `thread_schedule_interrupt()` selects a runnable successor, updates its TSS RSP0 via `thread_activate_kernel_stack()`, switches the current process/address space, and returns the selected saved frame for the ISR restore path. These are necessary ingredients, but their combination has not yet been proven under timer-originated CPL3 preemption.
+- `kernel/kernel.c` deliberately queues a native CPL3 child and a kernel reap worker while printing that CPL3 timer preemption remains disabled. The existing boot fixture therefore does not prove that a CPU-bound CPL3 thread can be preempted or that a kernel worker runs while CPL3 code does not yield.
+
+### Required regression before enabling the branch
+
+1. Add a dedicated CPL3 CPU-bound fixture that does not issue syscalls or voluntarily yield during the measured interval. Use at least two independently scheduled user threads/processes with independently observable progress counters.
+2. Seed every saved GPR with distinguishable sentinels where the ABI permits, then verify register preservation, RIP/RSP continuity, CS/SS, and RFLAGS after repeated timer-originated switches. Validate both switch-to-user and switch-away-from-user paths.
+3. Assert the selected thread's TSS RSP0 equals the top of its owned supervisor stack before returning to CPL3; assert the interrupted user frame is copied to stable per-thread storage and is not overwritten by the next IRQ on the former stack.
+4. Prove scheduler fairness: both CPU-bound CPL3 workloads advance, a queued kernel worker makes progress, and no thread executes while BLOCKED/DEAD or under another process's address space.
+5. Exercise no-successor/idle, enqueue-failure, invalid-frame, process-exit, and CR3-switch-failure rollback paths from timer IRQ context. Confirm exactly one PIC EOI per IRQ and no corrupted IRET tail.
+6. Run the fixture in exact-head ISO QEMU and native BIOS QEMU; require explicit serial milestones for repeated CPL3 preemption and worker progress. Keep the gate closed if any milestone is absent.
+
+Until these tests exist and pass, the timeout queue/deferred worker cannot be considered live: a finite wait may expire in the timer but its completion worker is not guaranteed to execute while a CPU-bound CPL3 thread owns the CPU. This gate is independent of the host-side single-winner race test, which does not exercise a real timer interrupt or scheduler wake.
