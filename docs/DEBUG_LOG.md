@@ -2394,3 +2394,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - No per-link IPC owner-ops table is installed yet. This is a lock-boundary refactor only; no multi-owner registration or coordinator behavior is claimed.
 - Exact-head tests have not yet run for this commit. The immediately preceding tested code head `30721826abf24ee830cce4f3cc7b2a03deb06bf9` passed Security Architecture run `47896659957` and Build/Boot run `47896659945`; those results do not validate this new IPC source change.
 - Next: exact-head CI, then define and test IPC per-link retain/publish/validate/retry/cancel/detach callbacks without changing message-consumption semantics or introducing object-lock/channel-lock/coordinator-lock inversion.
+
+
+## 2026-12-08 — IPC lock-boundary refactor CI failures and test diagnostics
+
+- Exact source head `bb7a1dbc63861d88e647f2763391cf4a0d744c7c` produced two failures: Security Architecture run `47898931106` failed `Stress wait coordinator lifecycle contract`; Build/Boot run `47898930801` failed the source assertion `IPC wakeup can resume a receiver without a queued message`.
+- The Build/Boot log shows the timer IRQ assembly invariant itself passed. The failing assertion was stale: it searched for the old inline expression `channel->waiter_count == 0 || channel->count == 0`, while the equivalent guard now lives in `ipc_channel_wake_one_locked()` and uses unsigned literals `0u`. Updated `scripts/test_timer_irq_assembly.sh` to inspect the locked helper and accept the suffix without weakening the guard.
+- The kernel build did not start on that run because the source-contract script failed first; therefore the IPC refactor was not compiled by this run.
+- The Security Architecture output only said `wait coordinator lifecycle: FAIL`. Updated the host test main to print the exact failing subtest before exiting; this is diagnostic instrumentation, not a change to coordinator semantics. Commits: `02fa0ea52504d93cef93d375fb07fd3edf5fe603`, `604376bb4dbd16d0777fd74ef4a102471d27bec1`, `ac1003d4648c50d64b8995508c8ae3cc6e667a79`.
+- Exact-head CI for the diagnostic follow-up is pending. Do not mark IPC refactor or wait coordinator lifecycle as validated until the new run identifies the subtest and completes kernel build/boot.
