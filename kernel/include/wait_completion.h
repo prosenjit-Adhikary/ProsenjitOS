@@ -786,17 +786,24 @@ static inline void pros_wait_registration_init_empty(
 static inline int pros_wait_registration_reset(
     struct pros_wait_registration *registration)
 {
-    if (!registration)
-        return -1;
-    if (registration->state == PROS_WAIT_REGISTRATION_ACTIVE ||
+    if (!pros_wait_registration_consistent(registration) ||
+        registration->state == PROS_WAIT_REGISTRATION_ACTIVE ||
         registration->references != 0u || registration->link_count != 0u)
         return -1;
+    if (registration->coordinator_bound) {
+        uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+        if (pros_wait_coordinator_read(&registration->coordinator,
+                registration->generation, &coordinator_state, 0, 0) != 0 ||
+            coordinator_state != PROS_WAIT_COORDINATOR_RETIRED)
+            return -1;
+    }
     registration->thread = 0;
     registration->generation = 0u;
     registration->references = 0u;
     registration->state = PROS_WAIT_REGISTRATION_EMPTY;
     registration->link_count = 0u;
     registration->coordinator_bound = 0u;
+    registration->reserved = 0u;
     pros_wait_coordinator_init_empty(&registration->coordinator);
     for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
         registration->links[i].registration = 0;
