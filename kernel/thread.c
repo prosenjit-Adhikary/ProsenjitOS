@@ -2227,6 +2227,54 @@ int thread_kernel_selftest(void) {
         !pros_wait_registration_idle(&registration_probe))
         return -16;
 
+    /*
+     * Registration/coordinator binding is generation-exact. Publication
+     * cannot arm early, stale generations cannot mutate the coordinator, and
+     * registration retirement is blocked until the coordinator is retired.
+     */
+    struct pros_wait_coordinator *bound_coordinator = 0;
+    uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+    uint32_t coordinator_outcome = PROS_WAIT_OUTCOME_NONE;
+    uint32_t coordinator_winner = PROS_WAIT_WINNER_NONE;
+    if (pros_wait_registration_begin_coordinated(
+            &registration_probe, &probe, 301u, 2u) != 0 ||
+        !registration_probe.coordinator_bound ||
+        !(bound_coordinator = pros_wait_registration_coordinator(
+              &registration_probe, 301u)) ||
+        bound_coordinator->generation != registration_probe.generation ||
+        pros_wait_registration_coordinator(&registration_probe, 302u) != 0 ||
+        pros_wait_coordinator_publish_link(bound_coordinator, 302u) == 0 ||
+        pros_wait_coordinator_arm(bound_coordinator, 301u) == 0 ||
+        pros_wait_coordinator_publish_link(bound_coordinator, 301u) != 0 ||
+        pros_wait_coordinator_publish_link(bound_coordinator, 301u) != 0 ||
+        pros_wait_coordinator_arm(bound_coordinator, 301u) != 0 ||
+        pros_wait_registration_retire(&registration_probe) == 0 ||
+        pros_wait_coordinator_claim(bound_coordinator, 301u,
+            PROS_WAIT_OUTCOME_SIGNALED, 1u) != 1 ||
+        pros_wait_coordinator_claim(bound_coordinator, 301u,
+            PROS_WAIT_OUTCOME_REVOKED, PROS_WAIT_WINNER_NONE) != 0 ||
+        pros_wait_coordinator_read(bound_coordinator, 301u,
+            &coordinator_state, &coordinator_outcome,
+            &coordinator_winner) != 0 ||
+        coordinator_state != PROS_WAIT_COORDINATOR_COMPLETED ||
+        coordinator_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+        coordinator_winner != 1u ||
+        pros_wait_coordinator_begin_drain(bound_coordinator, 301u) != 0 ||
+        pros_wait_coordinator_detach_link(bound_coordinator, 301u) != 0 ||
+        pros_wait_coordinator_detach_link(bound_coordinator, 301u) != 0 ||
+        pros_wait_coordinator_retire(bound_coordinator, 301u) != 0 ||
+        pros_wait_registration_retire(&registration_probe) != 0 ||
+        !pros_wait_registration_idle(&registration_probe))
+        return -18;
+
+    /* Reuse must discard the old coordinator before assigning a new generation. */
+    if (pros_wait_registration_begin(&registration_probe, &probe, 302u) != 0 ||
+        registration_probe.coordinator_bound ||
+        !pros_wait_coordinator_is_empty(&registration_probe.coordinator) ||
+        pros_wait_registration_coordinator(&registration_probe, 302u) != 0 ||
+        pros_wait_registration_retire(&registration_probe) != 0)
+        return -18;
+
     if (pros_wait_set_init(&wait_timeout_probe, 103u, 64u,
                            PROS_WAIT_SET_ALL) != 0 ||
         pros_wait_set_signal(&wait_timeout_probe, 63u) != 0 ||
