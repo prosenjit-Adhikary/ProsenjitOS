@@ -2403,3 +2403,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - The kernel build did not start on that run because the source-contract script failed first; therefore the IPC refactor was not compiled by this run.
 - The Security Architecture output only said `wait coordinator lifecycle: FAIL`. Updated the host test main to print the exact failing subtest before exiting; this is diagnostic instrumentation, not a change to coordinator semantics. Commits: `02fa0ea52504d93cef93d375fb07fd3edf5fe603`, `604376bb4dbd16d0777fd74ef4a102471d27bec1`, `ac1003d4648c50d64b8995508c8ae3cc6e667a79`.
 - Exact-head CI for the diagnostic follow-up is pending. Do not mark IPC refactor or wait coordinator lifecycle as validated until the new run identifies the subtest and completes kernel build/boot.
+
+
+## 2026-12-08 — IPC lock-boundary refactor follow-up CI diagnosis
+
+- CI exact head `bb7a1dbc63861d88e647f2763391cf4a0d744c7c`: Security Architecture run `47898931106` FAIL; Build/Boot run `47898930801` FAIL.
+- Build failure was a stale source-text assertion, not a demonstrated IPC behavior failure. The check searched for the pre-refactor literal `channel->waiter_count == 0 || channel->count == 0`; the same early-return guard is present in `ipc_channel_wake_one_locked()` with `0u` constants. A direct source-level regex cross-check confirmed the updated assertion matches the locked helper. The corrected script is in `604376bb4dbd16d0777fd74ef4a102471d27bec1`.
+- The Build/Boot job stopped at this script check before kernel compilation, so `ipc.c` refactor commit `312621af7910620b2531b1f4526989f50a787547` remains uncompiled by CI.
+- Security test failure is not yet localized. The host test now prints the exact failing subtest through `RUN_TEST()` (commits `02fa0ea52504d93cef93d375fb07fd3edf5fe603` and `ac1003d4648c50d64b8995508c8ae3cc6e667a79`). No exact-head workflow run was returned for follow-up head `85851bff09aab779aebab294fff8d768db0fb9af` after a five-minute wait, so this diagnostic has not yet executed in CI.
+- The connected GitHub actions interface available in this session exposes run/job lookup and rerun operations, but no workflow-dispatch operation. The current PR workflow is triggered by push/pull_request events; the API-created follow-up commits have not produced a new run. Exact-head validation is blocked pending a push or supported workflow trigger on this branch. Do not claim the IPC refactor passed.
