@@ -112,7 +112,7 @@ static inline int pros_wait_completion_read(
 }
 
 
-#define PROS_WAIT_SET_MAX_OBJECTS 32u
+#define PROS_WAIT_SET_MAX_OBJECTS 64u
 
 enum pros_wait_set_mode {
     PROS_WAIT_SET_ANY = 1u,
@@ -127,7 +127,7 @@ enum pros_wait_set_mode {
  */
 struct pros_wait_set {
     struct pros_wait_completion completion;
-    volatile uint32_t signaled_mask;
+    volatile uint64_t signaled_mask;
     uint32_t object_count;
     uint32_t mode;
     uint32_t reserved;
@@ -157,9 +157,9 @@ static inline int pros_wait_set_init(struct pros_wait_set *set,
 static inline int pros_wait_set_signal(struct pros_wait_set *set,
                                        uint32_t object_index)
 {
-    uint32_t bit;
-    uint32_t mask;
-    uint32_t previous;
+    uint64_t bit;
+    uint64_t mask;
+    uint64_t previous;
     if (!set || set->object_count == 0u ||
         set->object_count > PROS_WAIT_SET_MAX_OBJECTS ||
         (set->mode != PROS_WAIT_SET_ANY && set->mode != PROS_WAIT_SET_ALL) ||
@@ -172,9 +172,9 @@ static inline int pros_wait_set_signal(struct pros_wait_set *set,
     if (completion_state != 0)
         return -1;
 
-    bit = 1u << object_index;
-    mask = set->object_count == 32u ? UINT32_MAX :
-           ((1u << set->object_count) - 1u);
+    bit = 1ULL << object_index;
+    mask = set->object_count == 64u ? UINT64_MAX :
+           ((1ULL << set->object_count) - 1ULL);
     previous = __atomic_fetch_or(&set->signaled_mask, bit, __ATOMIC_ACQ_REL);
     if ((previous & bit) != 0u)
         return 0;
@@ -204,7 +204,7 @@ static inline int pros_wait_set_finish(struct pros_wait_set *set,
 }
 
 
-#define PROS_WAIT_REGISTRATION_MAX_LINKS PROS_WAIT_SET_MAX_OBJECTS
+#define PROS_WAIT_REGISTRATION_MAX_LINKS (PROS_WAIT_SET_MAX_OBJECTS + 1u) /* reserve one deadline link */
 
 enum pros_wait_registration_state {
     PROS_WAIT_REGISTRATION_EMPTY = 0u,
