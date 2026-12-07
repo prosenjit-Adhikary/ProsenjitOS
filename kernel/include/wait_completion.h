@@ -453,10 +453,41 @@ enum pros_wait_registration_state {
 
 struct pros_wait_registration;
 
+struct pros_wait_registration_link;
+
+/*
+ * Optional per-link owner dispatch table. A table is trusted kernel-static
+ * data; it is never accepted from a user pointer. Locked callbacks require
+ * the named owner's lock to be held by the caller. Self-locking callbacks
+ * must acquire only this link's owner lock.
+ *
+ * Existing single-owner registrations may continue using the legacy
+ * thread-wide wait_ops tuple (ops == NULL). Multi-owner dispatch must use a
+ * complete, kind-matched table on every published link.
+ */
+struct pros_wait_owner_ops {
+    uint32_t kind;
+    int (*publish_locked)(struct pros_wait_registration_link *link);
+    int (*validate_locked)(const struct pros_wait_registration_link *link);
+    int (*retry)(struct pros_wait_registration_link *link);
+    int (*preflight_cancel)(struct pros_wait_registration_link *link);
+    int (*detach_locked)(struct pros_wait_registration_link *link);
+    int (*cancel_locked)(struct pros_wait_registration_link *link);
+};
+
+static inline int pros_wait_owner_ops_valid(
+    const struct pros_wait_owner_ops *ops, uint32_t kind)
+{
+    return ops && kind != 0u && ops->kind == kind &&
+           ops->publish_locked && ops->validate_locked && ops->retry &&
+           ops->preflight_cancel && ops->detach_locked && ops->cancel_locked;
+}
+
 struct pros_wait_registration_link {
     struct pros_wait_registration *registration;
     uint64_t generation;
     void *owner;
+    const struct pros_wait_owner_ops *ops;
     uint32_t kind;
     uint32_t linked;
 };
@@ -501,7 +532,7 @@ static inline int pros_wait_registration_consistent(
             const struct pros_wait_registration_link *link =
                 &registration->links[i];
             if (link->registration || link->generation != 0u ||
-                link->owner || link->kind != 0u || link->linked != 0u)
+                link->owner || link->ops || link->kind != 0u || link->linked != 0u)
                 return 0;
         }
         return 1;
@@ -516,13 +547,14 @@ static inline int pros_wait_registration_consistent(
             &registration->links[i];
         if (link->linked == 0u) {
             if (link->registration || link->generation != 0u ||
-                link->owner || link->kind != 0u)
+                link->owner || link->ops || link->kind != 0u)
                 return 0;
             continue;
         }
         if (link->linked != 1u || link->registration != registration ||
             link->generation != registration->generation || !link->owner ||
-            link->kind == 0u)
+            link->kind == 0u ||
+            (link->ops && !pros_wait_owner_ops_valid(link->ops, link->kind)))
             return 0;
         ++observed_links;
         for (uint32_t j = i + 1u; j < PROS_WAIT_REGISTRATION_MAX_LINKS; ++j) {
@@ -551,6 +583,7 @@ static inline void pros_wait_registration_init_empty(
         registration->links[i].registration = 0;
         registration->links[i].generation = 0u;
         registration->links[i].owner = 0;
+        registration->links[i].ops = 0;
         registration->links[i].kind = 0u;
         registration->links[i].linked = 0u;
     }
@@ -596,6 +629,40 @@ static inline int pros_wait_registration_begin(
     return 0;
 }
 
+static inline int pros_wait_registration_attach_with_ops(
+    struct pros_wait_registration *registration, uint32_t kind, void *owner,
+    const struct pros_wait_owner_ops *ops)
+{
+    if (!pros_wait_owner_ops_valid(ops, kind) ||
+        !pros_wait_registration_consistent(registration) ||
+        registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+        registration->generation == 0u || !registration->thread ||
+        !owner || registration->references == UINT32_MAX ||
+        registration->link_count >= PROS_WAIT_REGISTRATION_MAX_LINKS)
+        return -1;
+    for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
+        if (registration->links[i].linked &&
+            registration->links[i].kind == kind &&
+            registration->links[i].owner == owner)
+            return -1;
+    }
+    for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
+        if (!registration->links[i].linked) {
+            registration->links[i].registration = registration;
+            registration->links[i].generation = registration->generation;
+            registration->links[i].owner = owner;
+            registration->links[i].ops = ops;
+            registration->links[i].kind = kind;
+            registration->links[i].linked = 1u;
+            ++registration->link_count;
+            ++registration->references;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+/* Legacy single-owner path: per-link dispatch remains deliberately absent. */
 static inline int pros_wait_registration_attach(
     struct pros_wait_registration *registration, uint32_t kind, void *owner)
 {
@@ -616,6 +683,7 @@ static inline int pros_wait_registration_attach(
             registration->links[i].registration = registration;
             registration->links[i].generation = registration->generation;
             registration->links[i].owner = owner;
+            registration->links[i].ops = 0;
             registration->links[i].kind = kind;
             registration->links[i].linked = 1u;
             ++registration->link_count;
@@ -641,6 +709,7 @@ static inline int pros_wait_registration_detach(
         link->registration = 0;
         link->generation = 0u;
         link->owner = 0;
+        link->ops = 0;
         link->kind = 0u;
         link->linked = 0u;
         --registration->link_count;
