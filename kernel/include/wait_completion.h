@@ -204,6 +204,218 @@ static inline int pros_wait_set_finish(struct pros_wait_set *set,
 }
 
 
+/*
+ * Foundational multi-owner coordinator lifecycle contract.
+ *
+ * This small record deliberately does not own queue links, object references,
+ * scheduler state, or timeout storage. It serializes publication/arming,
+ * exactly-once terminal selection, and detach-drain accounting. Production
+ * owner backends must still retain each object before publishing its link,
+ * hold only their own owner lock while linking/unlinking, and never acquire an
+ * owner lock while holding this coordinator lock.
+ */
+enum pros_wait_coordinator_state {
+    PROS_WAIT_COORDINATOR_EMPTY = 0u,
+    PROS_WAIT_COORDINATOR_ARMING = 1u,
+    PROS_WAIT_COORDINATOR_PENDING = 2u,
+    PROS_WAIT_COORDINATOR_COMPLETING = 3u,
+    PROS_WAIT_COORDINATOR_COMPLETED = 4u,
+    PROS_WAIT_COORDINATOR_DRAINING = 5u,
+    PROS_WAIT_COORDINATOR_RETIRED = 6u,
+};
+
+struct pros_wait_coordinator {
+    volatile uint32_t lock;
+    uint32_t state;
+    uint64_t generation;
+    uint32_t expected_links;
+    uint32_t published_links;
+    uint32_t drained_links;
+    uint32_t outcome;
+    uint32_t winner_index;
+};
+
+static inline void pros_wait_coordinator_lock(
+    struct pros_wait_coordinator *coordinator)
+{
+    uint32_t expected;
+    do {
+        expected = 0u;
+        if (__atomic_compare_exchange_n(&coordinator->lock, &expected, 1u,
+                                        0, __ATOMIC_ACQUIRE,
+                                        __ATOMIC_RELAXED))
+            return;
+        __asm__ volatile ("pause");
+    } while (1);
+}
+
+static inline void pros_wait_coordinator_unlock(
+    struct pros_wait_coordinator *coordinator)
+{
+    __atomic_store_n(&coordinator->lock, 0u, __ATOMIC_RELEASE);
+}
+
+/* Initialize before the record is published to any owner. */
+static inline int pros_wait_coordinator_init(
+    struct pros_wait_coordinator *coordinator, uint64_t generation,
+    uint32_t expected_links)
+{
+    if (!coordinator || generation == 0u || expected_links == 0u ||
+        expected_links > PROS_WAIT_REGISTRATION_MAX_LINKS)
+        return -1;
+    coordinator->lock = 0u;
+    coordinator->generation = generation;
+    coordinator->expected_links = expected_links;
+    coordinator->published_links = 0u;
+    coordinator->drained_links = 0u;
+    coordinator->outcome = PROS_WAIT_OUTCOME_NONE;
+    coordinator->winner_index = PROS_WAIT_WINNER_NONE;
+    coordinator->state = PROS_WAIT_COORDINATOR_ARMING;
+    return 0;
+}
+
+/* Called after one owner link is fully published under that owner's lock. */
+static inline int pros_wait_coordinator_publish_link(
+    struct pros_wait_coordinator *coordinator, uint64_t generation)
+{
+    int rc = -1;
+    if (!coordinator || generation == 0u)
+        return -1;
+    pros_wait_coordinator_lock(coordinator);
+    if (coordinator->generation == generation &&
+        coordinator->state == PROS_WAIT_COORDINATOR_ARMING &&
+        coordinator->published_links < coordinator->expected_links) {
+        ++coordinator->published_links;
+        rc = 0;
+    }
+    pros_wait_coordinator_unlock(coordinator);
+    return rc;
+}
+
+/* No owner may complete the wait until every expected link is published. */
+static inline int pros_wait_coordinator_arm(
+    struct pros_wait_coordinator *coordinator, uint64_t generation)
+{
+    int rc = -1;
+    if (!coordinator || generation == 0u)
+        return -1;
+    pros_wait_coordinator_lock(coordinator);
+    if (coordinator->generation == generation &&
+        coordinator->state == PROS_WAIT_COORDINATOR_ARMING &&
+        coordinator->published_links == coordinator->expected_links) {
+        coordinator->state = PROS_WAIT_COORDINATOR_PENDING;
+        rc = 0;
+    }
+    pros_wait_coordinator_unlock(coordinator);
+    return rc;
+}
+
+/* Exactly one signal/timeout/cancel/revoke source may publish a result. */
+static inline int pros_wait_coordinator_claim(
+    struct pros_wait_coordinator *coordinator, uint64_t generation,
+    uint32_t outcome, uint32_t winner_index)
+{
+    int rc = 0;
+    if (!coordinator || generation == 0u ||
+        outcome < PROS_WAIT_OUTCOME_SIGNALED ||
+        outcome > PROS_WAIT_OUTCOME_REVOKED)
+        return -1;
+    pros_wait_coordinator_lock(coordinator);
+    if (coordinator->generation != generation) {
+        rc = -1;
+    } else if (coordinator->state == PROS_WAIT_COORDINATOR_PENDING) {
+        coordinator->state = PROS_WAIT_COORDINATOR_COMPLETING;
+        coordinator->outcome = outcome;
+        coordinator->winner_index = winner_index;
+        coordinator->state = PROS_WAIT_COORDINATOR_COMPLETED;
+        rc = 1;
+    } else if (coordinator->state < PROS_WAIT_COORDINATOR_PENDING ||
+               coordinator->state > PROS_WAIT_COORDINATOR_RETIRED) {
+        rc = -1;
+    }
+    pros_wait_coordinator_unlock(coordinator);
+    return rc;
+}
+
+/* Begin cleanup only after the terminal result is immutable. */
+static inline int pros_wait_coordinator_begin_drain(
+    struct pros_wait_coordinator *coordinator, uint64_t generation)
+{
+    int rc = -1;
+    if (!coordinator || generation == 0u)
+        return -1;
+    pros_wait_coordinator_lock(coordinator);
+    if (coordinator->generation == generation &&
+        coordinator->state == PROS_WAIT_COORDINATOR_COMPLETED) {
+        coordinator->state = PROS_WAIT_COORDINATOR_DRAINING;
+        rc = 0;
+    }
+    pros_wait_coordinator_unlock(coordinator);
+    return rc;
+}
+
+/* Called exactly once after one owner/deadline link is detached. */
+static inline int pros_wait_coordinator_detach_link(
+    struct pros_wait_coordinator *coordinator, uint64_t generation)
+{
+    int rc = -1;
+    if (!coordinator || generation == 0u)
+        return -1;
+    pros_wait_coordinator_lock(coordinator);
+    if (coordinator->generation == generation &&
+        coordinator->state == PROS_WAIT_COORDINATOR_DRAINING &&
+        coordinator->drained_links < coordinator->published_links) {
+        ++coordinator->drained_links;
+        rc = 0;
+    }
+    pros_wait_coordinator_unlock(coordinator);
+    return rc;
+}
+
+/* Retire only after every published link has been detached. */
+static inline int pros_wait_coordinator_retire(
+    struct pros_wait_coordinator *coordinator, uint64_t generation)
+{
+    int rc = -1;
+    if (!coordinator || generation == 0u)
+        return -1;
+    pros_wait_coordinator_lock(coordinator);
+    if (coordinator->generation == generation &&
+        coordinator->state == PROS_WAIT_COORDINATOR_DRAINING &&
+        coordinator->published_links == coordinator->expected_links &&
+        coordinator->drained_links == coordinator->expected_links) {
+        coordinator->state = PROS_WAIT_COORDINATOR_RETIRED;
+        rc = 0;
+    }
+    pros_wait_coordinator_unlock(coordinator);
+    return rc;
+}
+
+static inline int pros_wait_coordinator_read(
+    const struct pros_wait_coordinator *coordinator, uint64_t generation,
+    uint32_t *state_out, uint32_t *outcome_out, uint32_t *winner_index_out)
+{
+    struct pros_wait_coordinator *mutable_coordinator =
+        (struct pros_wait_coordinator *)coordinator;
+    if (!coordinator || generation == 0u)
+        return -1;
+    pros_wait_coordinator_lock(mutable_coordinator);
+    if (coordinator->generation != generation ||
+        coordinator->state == PROS_WAIT_COORDINATOR_EMPTY) {
+        pros_wait_coordinator_unlock(mutable_coordinator);
+        return -1;
+    }
+    if (state_out)
+        *state_out = coordinator->state;
+    if (outcome_out)
+        *outcome_out = coordinator->outcome;
+    if (winner_index_out)
+        *winner_index_out = coordinator->winner_index;
+    pros_wait_coordinator_unlock(mutable_coordinator);
+    return 0;
+}
+
+
 #define PROS_WAIT_REGISTRATION_MAX_LINKS (PROS_WAIT_SET_MAX_OBJECTS + 1u) /* reserve one deadline link */
 
 enum pros_wait_registration_state {
