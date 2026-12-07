@@ -2268,7 +2268,7 @@ int thread_kernel_selftest(void) {
         probe.wait_registration_pins != 0u ||
         !thread_is_queued(&probe) ||
         thread_remove_queued(&probe) != 0)
-        return -6;
+        return -70;
     probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
     probe.process = 0;
     probe.state = PROS_THREAD_BLOCKED;
