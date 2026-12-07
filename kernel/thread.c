@@ -2466,6 +2466,9 @@ int thread_kernel_selftest(void) {
         probe.wait_registration.link_count != 3u)
         return -5;
 
+    /* Isolate the following attach-failure counters from publication tests. */
+    thread_wait_owner_test_retain_calls = 0u;
+    thread_wait_owner_test_release_calls = 0u;
     thread_wait_owner_test_release_registration = &probe.wait_registration;
     thread_wait_owner_test_release_expected_state =
         PROS_WAIT_REGISTRATION_ACTIVE;
@@ -2473,7 +2476,7 @@ int thread_kernel_selftest(void) {
     if (thread_wait_registration_attach_link_with_ops(
             &probe, 4u, &completion_matrix[0],
             &thread_wait_owner_test_ops) == 0 ||
-        thread_wait_owner_test_retain_calls != 3u ||
+        thread_wait_owner_test_retain_calls != 1u ||
         thread_wait_owner_test_release_calls != 1u ||
         !thread_wait_owner_test_release_state_ok ||
         probe.wait_registration_pins != 3u ||
