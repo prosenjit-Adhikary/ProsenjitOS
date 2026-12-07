@@ -357,6 +357,46 @@ static int thread_kernel_stack_valid(const struct pros_thread *thread) {
     return 1;
 }
 
+/*
+ * A saved interrupt frame is resumable only while it lives on the exact
+ * guarded kernel stack owned by the interrupted thread. In particular, a
+ * bootstrap/early-kernel frame must never be attached to an unrelated
+ * process thread: its stack mapping may not be writable in that process CR3.
+ */
+static int thread_interrupt_frame_owned_by_thread(
+    const struct pros_thread *thread,
+    const struct pros_interrupt_frame *frame,
+    enum pros_interrupt_frame_kind frame_kind)
+{
+    uint64_t frame_size;
+    uint64_t stack_base;
+    uint64_t stack_top;
+    uint64_t frame_base;
+
+    if (!thread || !frame || !thread_kernel_stack_valid(thread))
+        return 0;
+
+    if (frame_kind == PROS_INTERRUPT_FRAME_KERNEL)
+        frame_size = __builtin_offsetof(struct pros_interrupt_frame, user_rsp);
+    else if (frame_kind == PROS_INTERRUPT_FRAME_USER)
+        frame_size = sizeof(*frame);
+    else
+        return 0;
+
+    stack_base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
+    if (stack_base > UINT64_MAX - thread->kernel_stack_size)
+        return 0;
+    stack_top = stack_base + thread->kernel_stack_size;
+    frame_base = (uint64_t)(uintptr_t)frame;
+
+    if ((frame_base & (sizeof(uint64_t) - 1u)) != 0u ||
+        frame_base < stack_base || frame_base > stack_top ||
+        frame_size > stack_top - frame_base)
+        return 0;
+
+    return 1;
+}
+
 static int thread_kernel_stack_release(struct pros_thread *thread) {
     if (!thread_kernel_stack_valid(thread)) return -1;
     uint32_t slot = thread->kernel_stack_slot;
@@ -1371,6 +1411,21 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     }
 
     /*
+     * A non-NULL current thread may still be executing an early bootstrap
+     * continuation on stack_top. Do not save/switch that frame as if it were
+     * on the thread's owned stack. Keep the interrupted runnable context in
+     * place; once execution is on its owned stack, normal preemption resumes.
+     */
+    if (prev && !thread_interrupt_frame_owned_by_thread(
+                    prev, current_frame, frame_kind)) {
+        if (thread_can_resume_interrupted(prev))
+            return current_frame;
+        current_thread = 0;
+        (void)thread_activate_bootstrap_stack();
+        for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
+    }
+
+    /*
      * current_thread is NULL only while the scheduler is parked in its
      * interruptible idle loop because no runnable thread existed. In that
      * case this frame belongs to the idle loop, not to a blocked thread.
@@ -2334,6 +2389,37 @@ int thread_kernel_selftest(void) {
         probe.state != PROS_THREAD_NEW ||
         !thread_kernel_stack_valid(&probe))
         return -3;
+
+    /*
+     * Kernel frames contain the 18-qword prefix; CPL3 frames contain the full
+     * 20-qword frame. Both must fit wholly inside the same owned stack.
+     */
+    {
+        uint64_t base = (uint64_t)(uintptr_t)probe.kernel_stack_base;
+        uint64_t top = base + probe.kernel_stack_size;
+        struct pros_interrupt_frame *kernel_top_frame =
+            (struct pros_interrupt_frame *)(uintptr_t)(
+                top - __builtin_offsetof(struct pros_interrupt_frame, user_rsp));
+        struct pros_interrupt_frame *user_top_frame =
+            (struct pros_interrupt_frame *)(uintptr_t)(
+                top - sizeof(struct pros_interrupt_frame));
+        struct pros_interrupt_frame *outside_frame =
+            (struct pros_interrupt_frame *)(uintptr_t)(base - sizeof(uint64_t));
+        struct pros_interrupt_frame *crossing_frame =
+            (struct pros_interrupt_frame *)(uintptr_t)(
+                top - __builtin_offsetof(struct pros_interrupt_frame, user_rsp) +
+                sizeof(uint64_t));
+
+        if (!thread_interrupt_frame_owned_by_thread(
+                &probe, kernel_top_frame, PROS_INTERRUPT_FRAME_KERNEL) ||
+            !thread_interrupt_frame_owned_by_thread(
+                &probe, user_top_frame, PROS_INTERRUPT_FRAME_USER) ||
+            thread_interrupt_frame_owned_by_thread(
+                &probe, outside_frame, PROS_INTERRUPT_FRAME_KERNEL) ||
+            thread_interrupt_frame_owned_by_thread(
+                &probe, crossing_frame, PROS_INTERRUPT_FRAME_KERNEL))
+            return -19;
+    }
 
     /*
      * Generic teardown/scheduler validation must not dispatch a complete but
