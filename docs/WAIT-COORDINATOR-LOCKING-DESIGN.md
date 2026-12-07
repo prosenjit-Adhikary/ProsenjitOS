@@ -136,3 +136,17 @@ The first implementation may be UP-only, but it must still use a documented lock
 - Active records require a non-null thread, nonzero generation, exact base-plus-link reference count, unique (kind, owner) links, matching back-pointers/generations, and fully zeroed unused slots.
 - EMPTY/RETIRED records require no thread, references, links, or stale slot metadata; EMPTY additionally requires generation zero.
 - Added host regression coverage for duplicate links, stale generation, corrupted unused slots, reference/link-count consistency, detach and retirement. This is structural hardening only; per-link owner callbacks and production coordinator integration remain separate work.
+
+### Terminal transition invariant enforcement (2026-12-07)
+
+Wait-registration abort and retirement now run the full structural consistency
+validator before changing ACTIVE to RETIRED. A malformed reference count, link
+slot, generation, owner/kind tuple, or duplicate owner/kind entry therefore
+cannot be hidden by a terminal transition. The lifecycle test deliberately
+corrupts the base reference count and verifies that both abort and retire reject
+the registration; after restoring the count, abort succeeds and the retired
+registration is verified idle.
+
+This remains structural validation under the caller's existing synchronization.
+It does not make the registration lock-free, provide cross-CPU lifetime safety,
+or replace owner-specific queue removal and reference-release operations.
