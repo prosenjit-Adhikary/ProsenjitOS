@@ -90,6 +90,31 @@ static int registration_consistency_test(void)
     return 0;
 }
 
+static int registration_terminal_guard_test(void)
+{
+    struct pros_wait_registration registration;
+    struct pros_thread *thread = (struct pros_thread *)(uintptr_t)1u;
+
+    pros_wait_registration_init_empty(&registration);
+    if (pros_wait_registration_begin(&registration, thread, 0x7710u) != 0)
+        return -1;
+
+    /* Terminal transitions must not hide a corrupted reference invariant. */
+    ++registration.references;
+    if (pros_wait_registration_consistent(&registration) ||
+        pros_wait_registration_abort(&registration) == 0 ||
+        pros_wait_registration_retire(&registration) == 0)
+        return -1;
+    --registration.references;
+
+    if (!pros_wait_registration_consistent(&registration) ||
+        pros_wait_registration_abort(&registration) != 0 ||
+        !pros_wait_registration_consistent(&registration) ||
+        !pros_wait_registration_idle(&registration))
+        return -1;
+    return 0;
+}
+
 static int lifecycle_test(void)
 {
     uint32_t state, outcome, winner;
@@ -232,13 +257,14 @@ static int claim_race_test(void)
 
 int main(void)
 {
-    if (registration_consistency_test() != 0 || lifecycle_test() != 0 ||
+    if (registration_consistency_test() != 0 ||
+        registration_terminal_guard_test() != 0 || lifecycle_test() != 0 ||
         partial_arming_abort_test() != 0 ||
         empty_arming_abort_test() != 0 || claim_race_test() != 0) {
         fputs("wait coordinator lifecycle: FAIL\n", stderr);
         return 1;
     }
-    puts("wait registration: generation, owner, kind, refcount, duplicate-link and zero-slot invariants PASS");
+    puts("wait registration: generation, owner, kind, refcount, duplicate-link, zero-slot and terminal-transition invariants PASS");
     printf("wait coordinator lifecycle: ARMING/PENDING/COMPLETED/DRAINING/RETIRED and partial/empty-abort invariants PASS\n");
     printf("wait coordinator race: %u rounds, %u competing completion sources: PASS\n",
            ROUNDS, CLAIMERS);
