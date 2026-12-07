@@ -533,6 +533,22 @@ int ipc_channel_selftest(void) {
     uint32_t completion_outcome = PROS_WAIT_OUTCOME_NONE;
     uint64_t handle;
 
+    /*
+     * fake_waiter is static test storage rather than a descriptor produced by
+     * thread_init(). Establish its empty registration and completion baseline
+     * before the first IPC wait; later test phases reuse the retired record.
+     */
+    pros_wait_registration_init_empty(&fake_waiter.wait_registration);
+    fake_waiter.wait_generation = 0u;
+    fake_waiter.wait_registration_pins = 0u;
+    fake_waiter.wait_pin_kind = PROS_THREAD_WAIT_NONE;
+    fake_waiter.wait_pin_owner = 0;
+    fake_waiter.wait_kind = PROS_THREAD_WAIT_NONE;
+    fake_waiter.wait_channel = 0;
+    fake_waiter.wait_ops = 0;
+    if (pros_wait_completion_init(&fake_waiter.wait_completion, 1u) != 0)
+        return -1;
+
     if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK)
         return -1;
     handle_table_init(&handles);
