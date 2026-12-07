@@ -2385,3 +2385,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Security Architecture run `47896659957`: SUCCESS. Build/Boot run `47896659945`: SUCCESS. All build job steps passed, including warnings-as-errors kernel build, architecture/script checks, ProsenjitFS diagnostic, exFAT formatter, ISO QEMU boot, and native BIOS QEMU boot.
 - Both QEMU paths reached the ProsenjitFS format/mount/allocation/journal/recovery milestone. The ISO path also reached the retained Windows process/thread HANDLE lifecycle, Linux VFS open-file-description lifecycle, CPL3 syscall, CPL3 timer-preemption fairness, and Phase 1 process exit/wait/reap milestones.
 - The EVENT lock-boundary refactor passed existing regression coverage without changing production multi-owner behavior. Next dependency-ready task: split the IPC waiter callbacks into explicit channel-lock-held helpers and lock-acquiring wrappers, preserving per-channel lock ordering and the existing message-not-consumed-on-wake rule.
+
+
+## 2026-12-08 — IPC waiter channel-lock boundary refactor
+
+- Code commit: `312621af7910620b2531b1f4526989f50a787547` (`kernel/ipc.c` only).
+- Split the existing waiter-validity scan, waiter cancellation/detach, and single-waiter wake/retry into explicit `*_locked()` helpers plus public wrappers that acquire/release the channel lock once. The cancellation path still retires the typed owner before removing the exact queue link and releasing its channel reference. Wake remains notification-only; message consumption remains exclusively in receive.
+- No per-link IPC owner-ops table is installed yet. This is a lock-boundary refactor only; no multi-owner registration or coordinator behavior is claimed.
+- Exact-head tests have not yet run for this commit. The immediately preceding tested code head `30721826abf24ee830cce4f3cc7b2a03deb06bf9` passed Security Architecture run `47896659957` and Build/Boot run `47896659945`; those results do not validate this new IPC source change.
+- Next: exact-head CI, then define and test IPC per-link retain/publish/validate/retry/cancel/detach callbacks without changing message-consumption semantics or introducing object-lock/channel-lock/coordinator-lock inversion.
