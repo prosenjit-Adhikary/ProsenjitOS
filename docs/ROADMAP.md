@@ -1,5 +1,7 @@
 # ProsenjitOS Roadmap
 
+> **Phase numbering authority:** The only active implementation sequence is **Phase 0–10 in [COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md](COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md)**. This file's older numbered boot, memory, kernel, security, I/O, storage, user-mode, desktop, compatibility, AI and hardening checklists are retained as subsystem inventories and historical progress notes—not as a second phase sequence. Do not use their old "Phase 1", "Phase 2", etc. labels to decide what to implement next. When a checklist conflicts with the master sequence or current source, the master specification and the subsystem's canonical status document take precedence. In particular, the old "CPU and memory isolation" heading is not the current Phase 2; current Phase 2 is native object lifecycle and guest HANDLE/FD adapters.
+
 ## Filesystem scope gate — 2026-10-25
 
 The owner-confirmed release architecture is native ProsenjitFS as the only filesystem implementation in the kernel core. FAT32, exFAT, EXT/EXT4, NTFS, and future formats are separate providers behind the common VFS interface. **ProsenjitOS 1.0 requires FAT32 and exFAT support**, including end-to-end USB removable-media paths: USB mass storage, block-device registration, partition discovery, filesystem provider mount, VFS file I/O, safe unmount, and media-removal tests. **EXT/EXT4 and NTFS are deferred to later releases**, not 1.0 blockers. None of these compatibility formats is part of native ProsenjitFS.
@@ -15,11 +17,11 @@ All current filesystem decisions, exact-head evidence, implementation status, se
 - **1.2 and later:** remaining native features staged after the above gates, such as extended ACLs, quotas, snapshots, compression, deduplication, online checking/repair, performance improvements, and stronger concurrency/durability. These are backlog candidates, not fixed promises.
 - The detailed feature contract and caveats live in [docs/FILESYSTEM.md](FILESYSTEM.md).
 
-## Current status — 2026-09-30
+## Historical status snapshot — 2026-09-30 (not current)
 
 The repository has moved beyond the original boot/kernel-only milestone. The kernel core contains only native ProsenjitFS. FAT32, exFAT, NTFS, and future compatibility filesystems must be implemented as modular external providers behind the VFS/provider ABI, so new formats can be added without adding their parsers to kernel core. All filesystem architecture, implementation status, compatibility-provider work, release gates, and test evidence are tracked in the single source of truth: [docs/FILESYSTEM.md](FILESYSTEM.md). Do not create separate filesystem planning/status/test documents; update FILESYSTEM.md.
 
-### Current engineering focus
+### Engineering focus recorded at that time
 1. **Filesystem workstream (single source of truth: [docs/FILESYSTEM.md](FILESYSTEM.md)):** finish native ProsenjitFS storage, transaction, crash, recovery and LBA verification; define the stable external provider ABI; then implement FAT32/exFAT/NTFS providers outside kernel core.
 4. **Security integration:** connect real filesystem-backed file reads/execute paths to the existing File admission/security broker and quarantine boundary, then add replaceable external reputation-provider adapters without making cloud access mandatory.
 5. **I/O foundation:** the driver model foundation is now implemented around the PCI enumeration layer; next work is the device permission broker and concrete keyboard/display/network device abstractions.
@@ -28,23 +30,51 @@ The repository has moved beyond the original boot/kernel-only milestone. The ker
 8. **Desktop/compatibility strategy:** use mature existing desktop/display components first (for example XFCE with existing X11/Xorg and/or Wayland components); do not build a new windowing system at this stage.
 9. **Windows/OneDrive compatibility:** track Win32/Office application compatibility and reliable OneDrive-style background synchronization as long-term application-level compatibility targets.
 10. **Self-healing/recovery architecture:** add layered health detection and safe recovery without allowing the recovery system to become a new source of corruption. The design must follow **Detect -> Verify -> Repair -> Verify -> Rollback** and keep destructive repair disabled by default.
-11. **Display binding:** kernel owns only device discovery/binding, framebuffer/backend validation, permissions and lifecycle; window systems and desktop components remain userspace.\n\n- **Driver compatibility:** build an independently implemented, ReactOS-inspired NT/WDM compatibility track after the native driver and package-management foundations are stable. This is a long-term compatibility subsystem, not a replacement for native drivers.
+11. **Display binding:** kernel owns only device discovery/binding, framebuffer/backend validation, permissions and lifecycle; window systems and desktop components remain userspace.
 
-### Latest verified repository work
+- **Driver compatibility:** build an independently implemented, ReactOS-inspired NT/WDM compatibility track after the native driver and package-management foundations are stable. This is a long-term compatibility subsystem, not a replacement for native drivers.
+
+### Latest verified work recorded at that time
 - PCI configuration/enumeration foundation implemented and marked complete.
 - Firewall-inspired unknown-threat handling documented as a standing security requirement.
 - Signature-verification trust boundary contains a freestanding Ed25519 verification implementation with strict point/scalar validation, SHA-512 challenge hashing, subgroup-small-order rejection, and an RFC 8032 known-answer self-test; source-level implementation is present, but current GitHub Actions runner failures prevent claiming current crypto CI verification. RSA-PSS remains fail-closed as unsupported.
 - Ed25519 field arithmetic foundation now uses a 5×51-bit representation with canonical encoding/reduction, explicit carry-safe multiplication, subtraction, and constant-schedule inversion; the extended-coordinate point layer now includes identity, complete add/double formulas, curve-equation checking, canonical point decoding with sign-bit recovery, affine encoding, and base-point round-trip self-tests. Ed25519 scalar reduction/multiplication and signature verification are now implemented and startup-gated by self-tests. GitHub Actions currently starts push runs but the runner job is failing before any workflow step is created, so this new crypto implementation remains unverified by CI.
 - Both repository GitHub Actions workflows were green on the last verified storage/VFS commit (`3ed84998`). The Up-case parser work is intentionally isolated on a feature branch until CI verifies it.
 
-### CI note
+### CI note recorded at that time
 The repository contains build/boot and security-architecture GitHub Actions workflows. The latest verified storage/security implementation passed both repository GitHub Actions workflows: build/boot and security-architecture CI. Future storage changes must preserve both gates.
+
+## Current implementation checkpoint — 2026-12-03
+
+**Inspected default-branch baseline:** `7bb921612a22a831d659875987a459d54be884aa`. This is a source/documentation checkpoint, not a claim that every subsystem has been re-audited or that Phase 1 is complete.
+
+### Active authoritative milestone
+
+The active implementation order is defined only by [COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md](COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md). Phase 1 — Native microkernel and process-execution foundation — remains incomplete on the inspected `main` baseline. Phase 2 must not begin until Phase 1 passes its full exit gate and is merged to `main`.
+
+### Phase 1 implementation candidates (open/unmerged at audit time)
+
+These are dependent PRs, not code already present on `main`:
+
+1. [#715](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/715) — reservation-safe IPC waiter lifecycle.
+2. [#717](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/717) — CPL3 blocked-IPC wake/scheduler regression.
+3. [#718](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/718) — initial CPL3 IRET frame constructor.
+4. [#726](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/726) — transactional native ELF spawn prepare/publish.
+5. [#727](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/727) — actual CPL3 execute/exit/wait/reap verification.
+
+Re-fetch each PR's base, head, dependency, diff and exact-head workflows before acting. Do not merge out of order or infer implementation completion from an open PR.
+
+### Current verified documentation checks
+
+The documentation-only PR #728 passed Build/Boot-test and Security architecture workflows on its earlier exact head `c76b53c88621314a9b6bbfa63a7144e258e3790a` (runs #12876 and #12364). These runs validate that documentation candidate only; they do not prove Phase 1 kernel behavior. Any subsequent documentation commit requires fresh exact-head checks.
+
+The Phase 1 exit gate still requires malformed-input and resource-exhaustion tests, full failure injection, rollback/retry safety, leak/double-release checks, exact-candidate warnings-as-errors build, focused tests, ISO/native-BIOS QEMU launch and security workflows. CPL3 timer preemption, SMP and dynamic ELF linking remain outside Phase 1.
 
 ## Version 2 — Unified Application Runtime (design approved; implementation pending)
 
 Version 2 targets a single ProsenjitOS desktop for native applications and supported Windows applications, without requiring a complete Windows OS installation, a Windows VM as the normal app path, or Wine as a runtime dependency. Windows binaries still require an independently implemented or properly licensed Windows ABI/API runtime; this is a substantial compatibility-engineering effort, not something that can be omitted.
 
-The cross-platform compatibility master plan, **sole authoritative dependency order**, phase exit gates, shared HANDLE/FD and VFS/IPC boundaries, driver isolation rules, and AI/human handoff instructions are documented in [docs/COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md](COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md). The detailed Windows runtime is subordinate in [docs/V2-UNIFIED-APPLICATION-RUNTIME.md](V2-UNIFIED-APPLICATION-RUNTIME.md); it maps its work to the master phases and must not create a competing sequence.
+The cross-platform compatibility master plan, **sole authoritative Phase 0–10 dependency order**, phase exit gates, shared HANDLE/FD and VFS/IPC boundaries, driver isolation rules, and AI/human handoff instructions are documented in [docs/COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md](COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md). The detailed Windows runtime is subordinate in [docs/V2-UNIFIED-APPLICATION-RUNTIME.md](V2-UNIFIED-APPLICATION-RUNTIME.md); it maps its work to the master phases and must not create a competing sequence.
 
 - [ ] Stabilize and verify kernel/process/syscall/VFS/security/userspace prerequisites.
 - [ ] Implement a bounded PE32/PE32+ parser and loader with malformed-input tests.
@@ -57,14 +87,14 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
 
 **Sequencing rule:** follow the exact Phase 0–10 order and exit gates in the compatibility master specification. The checkboxes above summarize Version 2 outcomes; they are not an independent implementation order. Version 2 remains a target, not a claim that Windows applications currently run.
 
-## Phase 0 — Repository bootstrap
+## Historical subsystem inventory — Repository bootstrap
 - [x] Repository created
 - [x] Initial README
 - [x] License and ignore rules
 - [x] Architecture/security requirements documented
 - [x] First bootable image
 
-## Phase 1 — 64-bit boot and kernel foundation
+## Historical subsystem inventory — 64-bit boot and kernel foundation
 - [x] BIOS boot path foundation
 - [ ] Native ProsenjitOS bootloader
   - [ ] Stable ProsenjitOS Boot Protocol
@@ -81,7 +111,7 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
 - [x] Linker script and reproducible build
 - [x] Early boot security checks
 
-## Phase 2 — CPU and memory isolation
+## Historical subsystem inventory — CPU and memory isolation
 - [x] GDT/IDT
 - [x] Interrupt and exception handlers
 - [x] Timer (PIT channel 0, IRQ0 tick source)
@@ -92,7 +122,7 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
 - [~] Process/thread/syscall runtime verification (process lifecycle/reap, address-space switching, scheduler/run-queue, process-thread teardown, IPC block/wake, synthetic interrupt-frame save/restore, syscall ABI/allowlist/unknown-call checks; real CPL3 context-frame lifetime and full privilege-return switching remain unverified)
 - [x] NX/W^X memory policy where supported
 
-## Phase 3 — Kernel architecture
+## Historical subsystem inventory — Kernel architecture
 - [x] Kernel object model
 - [x] Protected handles
 - [x] Process manager
@@ -131,7 +161,7 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
   - [ ] Per-CPU usercopy fault state for SMP
   - [ ] SMP-safe scheduler/run-queue locking
 
-## Phase 4 — Security foundation
+## Historical subsystem inventory — Security foundation
 - [x] Per-process security identity
 - [x] Capability/permission model
   - [x] Kernel capability-handle foundation
@@ -161,7 +191,7 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
 - [ ] Filesystem-backed file admission/security broker
 - [ ] External reputation provider adapters
 
-## Phase 5 — I/O and drivers
+## Historical subsystem inventory — I/O and drivers
 - [x] Driver model
   - [x] Stable device/driver registry, hardware-ID matching, lifecycle bind/unbind, native/compatibility origin metadata, and boot self-test
   - [x] Legacy ATA PIO block-device provider (polling, LBA28/LBA48, write and flush)
@@ -198,7 +228,7 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
 - [x] Display abstraction (kernel framebuffer/backend contract, validation, present path, lifecycle boundary)
 - [ ] Network device abstraction
 
-## Phase 6 — Storage and networking
+## Historical subsystem inventory — Storage and networking
 - [ ] VFS
   - [x] VFS mount object foundation
   - [x] Native ProsenjitFS filesystem type contract
@@ -226,7 +256,7 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
 - [ ] UDP/TCP
 - [ ] Network sandbox policy
 
-## Phase 7 — User mode and CUI
+## Historical subsystem inventory — User mode and CUI
 - [x] User address spaces
 - [x] ELF64 loader (ET_EXEC validation, PT_LOAD mapping, NX/W^X enforcement, argv/env stack construction, rollback; dynamic relocation deferred)\n- [x] ELF64 loader runtime verification (boot-time real address-space mapping/permission checks, loaded-code byte check, argv/env stack/argc validation, then CPL3 entry; dynamic relocation deferred)
 - [ ] Process startup
@@ -235,7 +265,7 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
 - [ ] Basic utilities
 - [ ] Package manager
 
-## Phase 8 — GUI
+## Historical subsystem inventory — GUI
 
 - [~] Initial userspace DML registry/preflight source (versioned size-tagged manifests, relative-path validation, required-feature checks, bounded registry, dependency/cycle checks, default selection); host unit tests added but not yet run.
 
@@ -259,7 +289,7 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
 - [ ] Settings/security center
 - [ ] Permission prompts
 
-## Phase 9 — Application compatibility
+## Historical subsystem inventory — Application compatibility
 - [ ] Native ProsenjitOS SDK
 - [ ] POSIX-compatible user API
 - [ ] Linux ELF compatibility environment
@@ -272,7 +302,7 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
 - [ ] Compatibility sandbox profiles
 - [ ] Application permissions UI
 
-## Phase 10 — AI API
+## Historical subsystem inventory — AI API
 - [ ] OS AI service
 - [ ] Stable AI API for applications
 - [ ] Permission broker for AI requests
@@ -282,7 +312,7 @@ The cross-platform compatibility master plan, **sole authoritative dependency or
 - [ ] Credential isolation
 - [ ] AI data/privacy policy
 
-## Phase 11 — Hardening
+## Historical subsystem inventory — Hardening
 - [ ] Production/release build separation from debug artifacts
 - [ ] Release symbol/debug-metadata minimization
 - [ ] Compiler/linker and memory-safety hardening

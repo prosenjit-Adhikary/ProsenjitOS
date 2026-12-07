@@ -42,7 +42,7 @@ flowchart TB
 
     subgraph SERVICES["4. NATIVE USER-SPACE SERVICES AND BROKERS"]
         PM["Process / thread service adapters"]
-        FS["VFS + ProsenjitFS service boundary"]
+        FS["VFS namespace and filesystem service/API boundary"]
         IPC["IPC / shared-memory service endpoints"]
         SEC["Security / identity / permission services"]
         GFX["Window / graphics / input services"]
@@ -69,7 +69,7 @@ flowchart TB
     end
 
     subgraph PLATFORM["7. NATIVE OS FOUNDATION AND PLATFORM"]
-        VFS["Native VFS / ProsenjitFS"]
+        VFS["Native VFS + ProsenjitFS provider\n(single storage authority)"]
         STACK["Native network / graphics / audio providers"]
         HAL["HAL · bus and controller interfaces"]
         NDRV["Native storage / USB / PCI / network / GPU drivers"]
@@ -155,7 +155,9 @@ Windows Registry is a compatibility service with its own logical hive/key/value,
 
 ### Layer 4 — Native user-space services and brokers
 
-These services implement complex OS functionality outside the privileged kernel wherever practical. They include filesystem/VFS providers, networking, graphics/windowing, audio, package management, security/identity policy, process-management adapters, and device management.
+These services expose logical APIs and coordinate complex OS functionality outside the privileged kernel wherever practical. They include VFS namespace and filesystem service/API boundaries, networking, graphics/windowing, audio, package management, security/identity policy, process-management adapters, and device management.
+
+**Filesystem boundary clarification:** the Layer 4 VFS node is the logical namespace/service API boundary used by native and guest adapters; it is not a second filesystem implementation. The Layer 7 Native VFS + ProsenjitFS node represents the native filesystem provider/storage authority. Keep one native storage authority and follow the filesystem subsystem contract for the actual placement of each provider component.
 
 The service manager, process/thread service adapters, and kernel process/thread primitives are not interchangeable concepts. User-space services coordinate policy and higher-level behavior; the kernel retains the primitive authority to create/schedule protected execution contexts and enforce memory and capability boundaries.
 

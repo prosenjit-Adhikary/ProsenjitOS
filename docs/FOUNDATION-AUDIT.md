@@ -1,6 +1,37 @@
 # Foundation Audit & Application Runtime Architecture
 
-Audit date: 2026-10-29  
+## 2026-12-03 — current default-branch checkpoint
+
+**Inspected `main` commit:** `7bb921612a22a831d659875987a459d54be884aa`.
+
+This checkpoint supplements, but does not rewrite, the historical 2026-10-29 and 2026-11-14 source-audit matrix below. The following current-main source files were re-fetched: `kernel/process.c`, `kernel/thread.c`, `kernel/ipc.c`, `kernel/elf_loader.c`, `kernel/object.c`, and `kernel/intent.c`. This was a bounded source revalidation, not a full subsystem audit; no local build, host test, QEMU run, fuzz test, or physical-hardware test was performed for this documentation review.
+
+### Current-main findings
+
+- **Process wait/reap remains non-transactional at a destructive boundary.** `process_wait()` first checks `thread_process_reapable()`, then calls `process_release_resources()` (handle-table close and address-space destruction), marks the process DEAD, and calls `process_unregister()`. The latter reaches `thread_reap_process()`, which performs additional owned-stack/TSS/current-RSP checks. A late failure can therefore occur after handles/address-space resources have already been released. See [NATIVE-SPAWN-CONTRACT.md](NATIVE-SPAWN-CONTRACT.md); do not describe the current path as fully retry-safe.
+- **CPL3 frame support is not the same as a new-process entry constructor.** Current `thread.c` validates and stores user-originated interrupt frames, but the initial CPL3 IRET frame constructor and scheduler-created child launch are not present on this inspected main baseline.
+- **IPC waiter lifetime still needs the dependent candidate work.** Main contains a bounded waiter array and block/wake path, but the waiter entries are raw thread pointers; reservation/pinning/cancellation/teardown safety must not be inferred from the existence of blocking receive. PR #715 and its dependent PR #717 are open/unmerged.
+- **Native spawn and end-to-end child lifecycle are not complete on main.** PR #718, #726 and #727 are open/unmerged candidates. Their code is not part of main until merged.
+- **ELF support remains bounded.** The native loader is an ET_EXEC path; PT_DYNAMIC, PT_INTERP and PT_TLS are unsupported. No dynamic linker or general guest Linux/Windows runtime is established by this source checkpoint.
+- **Object/authorization primitives are partial.** Typed objects, handles and intent authorization code exist, but these do not establish complete capability enforcement for every syscall/resource or SMP-safe object lifetime.
+
+### Dependent PR snapshot at audit time
+
+| PR | Head | State | Scope |
+|---|---|---|---|
+| [#715](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/715) | `b0e0cce101d50f4ab4eb4632160ead5fe6320e89` | Open, unmerged | Reservation-safe IPC waiter lifecycle |
+| [#717](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/717) | `ecec57a1e91d8c51a534453af6e749ce1a1e08c0` | Open, unmerged | CPL3 blocked-IPC wake/scheduler regression |
+| [#718](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/718) | `71db9221dce1d0b2c6bf0f74d7958ffc64fe4156` | Open, unmerged | Initial CPL3 IRET frame |
+| [#726](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/726) | `99c015dd2f4a4e5a62f57fc3d2da586d81aae4b9` | Open, unmerged | Transactional native ELF spawn |
+| [#727](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/727) | `b803886ac04939985b55c3caea87db7bcc77a147` | Open, unmerged | CPL3 execute/exit/wait/reap |
+
+These PRs form a dependent sequence. Their current base/head and exact-head checks must be re-fetched before any merge or further implementation. This dated table is not a live status feed.
+
+### Verification boundary
+
+The two green Build/Boot-test and Security architecture runs reported for documentation PR #728 are documentation-candidate checks only. They do not satisfy the Phase 1 kernel exit gate. The full failure-injection matrix, resource-exhaustion cases, retry-after-failure behavior, leak/double-release checks and end-to-end exact-head launch evidence remain required.
+
+Historical audit date: 2026-10-29  
 Audited ref: `main`  
 Starting commit: `fc8604aca130561182e0e1b50077654569ba5e80`  
 Repository: [prosenjit-Adhikary/ProsenjitOS](https://github.com/prosenjit-Adhikary/ProsenjitOS)  

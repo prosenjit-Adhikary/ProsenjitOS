@@ -2184,3 +2184,35 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - QEMU was terminated by the workflow's configured timeout after the expected kernel regression markers had completed; the native BIOS boot-test step and overall workflow job concluded **success**. This is a bounded boot/regression test, not a claim that the OS ran indefinitely.
 - Conditional tests excluded by the changed-path policy remain skipped, not passed. The passing native BIOS test specifically covers the v1 handoff and persistent ProsenjitFS mount path described above.
 - This supersedes earlier entries that said no native BIOS v1 producer or v1 QEMU handoff test existed. Those entries describe earlier branch states only.
+
+
+## 2026-12-03 — Phase sequence alignment audit
+
+- Audited the default branch at `7bb921612a22a831d659875987a459d54be884aa`.
+- Found conflicting numbering: this roadmap's legacy Phase 1 was boot/kernel foundation and legacy Phase 2 was CPU/memory isolation, while the authoritative compatibility master defines current Phase 1 as native microkernel/process execution and current Phase 2 as native object lifecycle plus guest HANDLE/FD adapters.
+- Updated the roadmap to mark its older numbered checklists as historical subsystem inventories and explicitly defer active sequencing to `docs/COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md`.
+- Tightened the master Phase 1 order: lifecycle/IPC teardown prerequisites, canonical CPL3 frame, transactional spawn, real execute/exit/wait/reap, then complete malformed-input/resource-exhaustion/failure-injection coverage. Made exact-head CI evidence mandatory and kept CPL3 timer preemption/SMP out of this phase.
+- Tightened Phase 2 entry criteria and clarified native object handles versus distinct Windows HANDLE and Linux FD namespaces. Clarified that Phase 3 extends the Phase 1 IPC foundation rather than rebuilding it.
+- Documentation-only change. No build, QEMU, host test, or security workflow was run for this edit. No implementation status or test result is claimed. The PR must receive documentation/link review before merge.
+
+
+## 2026-12-03 — Cross-document architecture consistency review
+
+- Re-audited `docs/COMPATIBILITY-FIRST-IMPLEMENTATION-MODEL.md`, `docs/UNIFIED-OS-ARCHITECTURE.md`, and `docs/ARCHITECTURE.md` against the inspected default-branch baseline `7bb921612a22a831d659875987a459d54be884aa` and current PR metadata.
+- Replaced the stale Phase 0 / PR #641 handoff with a dated checkpoint: PR #641 is merged, Phase 1 remains incomplete on main, and the dependent implementation candidates #715, #717, #718, #726 and #727 remain open/unmerged at the time of audit.
+- Clarified that the Layer 4 VFS node is a logical namespace/service API boundary while Layer 7 is the single native VFS/ProsenjitFS provider/storage authority; this does not introduce a second filesystem implementation.
+- Corrected the object/handle security wording: limited handle-duplication and CPL3 IPC authorization integrations exist, but they do not establish complete capability security or blanket syscall policy enforcement.
+- Documentation-only changes. No kernel source, ABI, workflow, or runtime behavior changed. Previous green workflow runs on the earlier PR head do not validate this updated head; exact-head checks and full diff review are required before merge.
+
+
+## 2026-12-03 — Full documentation directory audit and consistency corrections
+
+- Enumerated all 36 Markdown/text documentation files under `docs/` on default-branch baseline `7bb921612a22a831d659875987a459d54be884aa`. Reviewed file headings, dated status claims, phase references, internal Markdown links, duplicate-looking content and the relevant source-backed contracts. The audit was documentation-focused; it is not a complete source audit of every subsystem described by all 36 documents.
+- Confirmed the phase-number conflict: the old numbered roadmap inventories conflicted with the active master plan. PR #728 now explicitly marks the legacy roadmap checklists as historical and makes the compatibility master the sole active Phase 0–10 sequence.
+- Found and corrected a literal escaped `\\n\\n` sequence in `docs/ROADMAP.md`, which had joined the driver-compatibility bullet to the preceding numbered list. Reclassified the 2026-09-30 roadmap status and CI notes as historical and added a dated current-main checkpoint with the Phase 1 PR dependency chain.
+- Found and corrected a false lifecycle ordering statement in `docs/PROCESS-LIFECYCLE.md`: current `process_wait()` releases handles/address-space resources before `process_unregister()` reaches the deeper thread-stack/TSS reap checks. This is a known destructive-order/retry-safety gap, not a completed safe lifecycle.
+- Found and corrected the statement in `docs/IPC.md` that user-copy fault state was per-CPU. Current `kernel/usercopy.c` uses global fault state; per-CPU state and SMP-safe IPC/scheduler synchronization remain unimplemented. Also clarified that the main-branch waiter list still needs the reservation-safe lifecycle work in open PR #715 and dependent PR #717.
+- Added a 2026-12-03 current-main checkpoint to `FOUNDATION-AUDIT.md`, and synchronized the current status/handoff in `NATIVE-SPAWN-CONTRACT.md`, `NATIVE-SPAWN-IMPLEMENTATION-LOG.md`, and the roadmap. Historical audit/log entries remain preserved as historical evidence rather than being rewritten as current facts.
+- Reviewed all 36 docs for relative Markdown links. The apparent `../user/README.md` reference resolves to the repository's existing `user/README.md`; no broken internal Markdown links were found in the checked set. Dated subsystem documents (boot, desktop, filesystem, driver, USB, FS13 and historical audit logs) were retained as historical snapshots where they clearly identify their audited commit/date; no unsupported status refresh was made to those subsystem histories.
+- The four consolidated filesystem navigation stubs remain on main until PR #729 is merged; their removal is not represented as complete on main.
+- Documentation-only changes. No kernel source, ABI, build workflow or runtime behavior changed. Fresh exact-head Build/Boot and Security workflows must pass on the final updated PR head; earlier green runs do not validate later commits.
