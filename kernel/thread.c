@@ -90,6 +90,10 @@ static uint32_t thread_wait_owner_test_retain_calls;
 static uint32_t thread_wait_owner_test_release_calls;
 static uint8_t thread_wait_owner_test_fail_retain;
 static uint8_t thread_wait_owner_test_fail_release;
+static struct pros_wait_registration *thread_wait_owner_test_release_registration;
+static uint32_t thread_wait_owner_test_release_expected_state;
+static uint32_t thread_wait_owner_test_release_expected_links;
+static uint8_t thread_wait_owner_test_release_state_ok;
 
 static int thread_wait_owner_test_retain(void *owner)
 {
@@ -108,6 +112,16 @@ static int thread_wait_owner_test_release(void *owner)
     if (!owner)
         return -1;
     ++thread_wait_owner_test_release_calls;
+    if (thread_wait_owner_test_release_registration) {
+        const struct pros_wait_registration *registration =
+            thread_wait_owner_test_release_registration;
+        if (!pros_wait_registration_consistent(registration) ||
+            registration->state !=
+                thread_wait_owner_test_release_expected_state ||
+            registration->link_count !=
+                thread_wait_owner_test_release_expected_links)
+            thread_wait_owner_test_release_state_ok = 0u;
+    }
     if (thread_wait_owner_test_fail_release) {
         thread_wait_owner_test_fail_release = 0u;
         return -1;
@@ -2292,6 +2306,8 @@ int thread_kernel_selftest(void) {
     thread_wait_owner_test_release_calls = 0u;
     thread_wait_owner_test_fail_retain = 0u;
     thread_wait_owner_test_fail_release = 0u;
+    thread_wait_owner_test_release_registration = 0;
+    thread_wait_owner_test_release_state_ok = 1u;
     if (thread_register_wait(&probe, PROS_THREAD_WAIT_NONE, &probe,
                              &thread_wait_selftest_ops) == 0 ||
         thread_register_wait(&probe, PROS_THREAD_WAIT_EVENT, &probe,
@@ -2332,12 +2348,18 @@ int thread_kernel_selftest(void) {
         thread_wait_owner_test_ops.detach_locked(
             &probe.wait_registration.links[2]) != 0 ||
         thread_wait_owner_test_ops.cancel_locked(
-            &probe.wait_registration.links[2]) != 0 ||
-        thread_wait_registration_attach_link_with_ops(
+            &probe.wait_registration.links[2]) != 0)
+        return -5;
+    thread_wait_owner_test_release_registration = &probe.wait_registration;
+    thread_wait_owner_test_release_expected_state =
+        PROS_WAIT_REGISTRATION_ACTIVE;
+    thread_wait_owner_test_release_expected_links = 3u;
+    if (thread_wait_registration_attach_link_with_ops(
             &probe, 4u, &completion_matrix[0],
             &thread_wait_owner_test_ops) == 0 ||
         thread_wait_owner_test_retain_calls != 3u ||
         thread_wait_owner_test_release_calls != 1u ||
+        !thread_wait_owner_test_release_state_ok ||
         probe.wait_registration_pins != 3u ||
         thread_wake_from_wait_owner(&probe, PROS_THREAD_WAIT_EVENT,
                                     &probe) != 0 ||
@@ -2351,11 +2373,16 @@ int thread_kernel_selftest(void) {
         thread_wait_registration_unpin(&probe, PROS_THREAD_WAIT_EVENT,
                                        &probe) != 0 ||
         probe.wait_registration_pins != 1u ||
-        pros_wait_registration_idle(&probe.wait_registration) ||
-        (thread_wait_owner_test_fail_release = 1u,
+        pros_wait_registration_idle(&probe.wait_registration))
+        return -5;
+    thread_wait_owner_test_release_expected_state =
+        PROS_WAIT_REGISTRATION_RETIRED;
+    thread_wait_owner_test_release_expected_links = 0u;
+    if ((thread_wait_owner_test_fail_release = 1u,
          thread_wait_registration_detach_link(&probe, 4u,
                                              &completion_matrix[0]) == 0) ||
         thread_wait_owner_test_release_calls != 2u ||
+        !thread_wait_owner_test_release_state_ok ||
         probe.wait_registration.links[2].ops != 0 ||
         probe.wait_registration_pins != 0u ||
         !pros_wait_registration_idle(&probe.wait_registration) ||
