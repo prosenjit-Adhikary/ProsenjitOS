@@ -306,3 +306,16 @@ The timer-preemption gate is still active and must not be removed as a one-line 
 6. Run the fixture in exact-head ISO QEMU and native BIOS QEMU; require explicit serial milestones for repeated CPL3 preemption and worker progress. Keep the gate closed if any milestone is absent.
 
 Until these tests exist and pass, the timeout queue/deferred worker cannot be considered live: a finite wait may expire in the timer but its completion worker is not guaranteed to execute while a CPU-bound CPL3 thread owns the CPU. This gate is independent of the host-side single-winner race test, which does not exercise a real timer interrupt or scheduler wake.
+
+
+### Additional interrupt-enable prerequisite (2026-12-07 source audit)
+
+A second independent prerequisite is the user return frame's IF bit:
+
+- `boot/entry.asm:enter_user_mode` explicitly clears RFLAGS.IF before its initial bootstrap IRET. That bootstrap CPL3 smoke test therefore cannot itself demonstrate hardware timer delivery while it is running user instructions.
+- The native `process_spawn()` path constructs a saved USER frame with `CS=0x1B`, `SS=0x23`, and `RFLAGS=0x202`; this enables maskable interrupts for a spawned process. The queued native child is therefore the appropriate starting point for a timer-preemption fixture, not the bootstrap smoke-test entry.
+- `thread_interrupt_frame_valid()` currently validates the reserved RFLAGS bit and rejects IOPL, NT, and VM, but does not require IF. That is a general frame validator, not proof that a specific CPL3 workload is interruptible.
+
+The preemption regression must explicitly assert that the selected user frame has IF=1 before IRET, observe at least one IRQ0 while CPL3 is executing, and prove that a CPL3 frame with IF=0 does not get misreported as a successful preemption case. Do not globally force IF on arbitrary user frames: preserve the process ABI's requested interrupt state and use a dedicated, controlled test image for the preemption fixture. Also verify the bootstrap path's intentional IF-off behavior remains unchanged unless its separate boot contract is deliberately revised.
+
+This makes the safe enablement sequence: (a) build and validate the CPU-bound spawned-user fixture with IF set, (b) verify the timer ISR's CPL3 frame capture/restore and worker handoff, (c) only then remove the CPL3 timer-scheduling gate, (d) run exact-head ISO and Native BIOS QEMU. The timer gate remains closed until all four stages pass.
