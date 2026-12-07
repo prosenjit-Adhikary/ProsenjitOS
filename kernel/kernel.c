@@ -52,8 +52,6 @@
 
 static volatile uint16_t *const VGA = (uint16_t *)VGA_ADDRESS;
 
-static struct pros_interrupt_frame scheduler_init_frame;
-static struct pros_interrupt_frame scheduler_worker_frame;
 
 static volatile uint64_t scheduler_test_init_progress;
 static volatile uint64_t scheduler_test_worker_progress;
@@ -1585,12 +1583,28 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * only after publishing the fresh CPL3 syscall frame.
      */
     struct pros_ipc_channel ipc_wait_test;
-    scheduler_init_frame.rax = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
-    scheduler_init_frame.rip = 0x1002;
-    scheduler_init_frame.cs = 0x1B;
-    scheduler_init_frame.rflags = 0x202;
-    scheduler_init_frame.user_rsp = PROSENJIT_USER_STACK_TOP;
-    scheduler_init_frame.user_ss = 0x23;
+    if (!init_thread.kernel_stack_base || !worker_thread.kernel_stack_base ||
+        init_thread.kernel_stack_size < sizeof(struct pros_interrupt_frame) ||
+        worker_thread.kernel_stack_size < sizeof(struct pros_interrupt_frame)) {
+        serial_write("ProsenjitOS: ERROR scheduler self-test stacks unavailable\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    struct pros_interrupt_frame *scheduler_init_frame =
+        (struct pros_interrupt_frame *)(uintptr_t)(
+            (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
+            init_thread.kernel_stack_size - sizeof(struct pros_interrupt_frame));
+    struct pros_interrupt_frame *scheduler_worker_frame =
+        (struct pros_interrupt_frame *)(uintptr_t)(
+            (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
+            worker_thread.kernel_stack_size - sizeof(struct pros_interrupt_frame));
+    *scheduler_init_frame = (struct pros_interrupt_frame){0};
+    *scheduler_worker_frame = (struct pros_interrupt_frame){0};
+    scheduler_init_frame->rax = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
+    scheduler_init_frame->rip = 0x1002;
+    scheduler_init_frame->cs = 0x1B;
+    scheduler_init_frame->rflags = 0x202;
+    scheduler_init_frame->user_rsp = PROSENJIT_USER_STACK_TOP;
+    scheduler_init_frame->user_ss = 0x23;
     init_thread.interrupt_frame = 0;
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     init_thread.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
@@ -1604,7 +1618,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
 
     /* Neither a KERNEL tag nor a malformed USER tail may resume IPC. */
-    init_thread.interrupt_frame = &scheduler_init_frame;
+    init_thread.interrupt_frame = scheduler_init_frame;
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
     if (thread_wake(&init_thread) == 0 ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED) {
@@ -1612,20 +1626,20 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
-    scheduler_init_frame.user_ss = 0x08;
+    scheduler_init_frame->user_ss = 0x08;
     if (thread_wake(&init_thread) == 0 ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED) {
         serial_write("ProsenjitOS: ERROR malformed user-frame wakeup was accepted\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    scheduler_init_frame.user_ss = 0x23;
-    scheduler_init_frame.rflags = 0x3202;
+    scheduler_init_frame->user_ss = 0x23;
+    scheduler_init_frame->rflags = 0x3202;
     if (thread_wake(&init_thread) == 0 ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED) {
         serial_write("ProsenjitOS: ERROR privileged user RFLAGS wakeup was accepted\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    scheduler_init_frame.rflags = 0x202;
+    scheduler_init_frame->rflags = 0x202;
 
     /*
      * Model a sender winning after waiter registration but before the
@@ -1646,7 +1660,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
 
     struct pros_interrupt_frame *early_wake_switch =
-        thread_schedule_interrupt(&scheduler_init_frame, PROS_INTERRUPT_FRAME_USER);
+        thread_schedule_interrupt_selftest(scheduler_init_frame, PROS_INTERRUPT_FRAME_USER);
     if (!early_wake_switch ||
         thread_current() != &worker_thread ||
         thread_state(&init_thread) != PROS_THREAD_READY ||
@@ -1654,9 +1668,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         init_thread.blocked_syscall != 0 ||
         init_thread.interrupt_frame != &init_thread.user_interrupt_frame_storage ||
         init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
-        init_thread.interrupt_frame == &scheduler_init_frame ||
-        scheduler_init_frame.rax != PROSENJIT_SYSCALL_INTERNAL_BLOCK ||
-        scheduler_init_frame.rip != 0x1002 ||
+        init_thread.interrupt_frame == scheduler_init_frame ||
+        scheduler_init_frame->rax != PROSENJIT_SYSCALL_INTERNAL_BLOCK ||
+        scheduler_init_frame->rip != 0x1002 ||
         init_thread.interrupt_frame->rax != PROSENJIT_SYS_IPC_RECEIVE ||
         init_thread.interrupt_frame->rip != 0x1000 ||
         init_thread.interrupt_frame->user_rsp != PROSENJIT_USER_STACK_TOP ||
@@ -1742,17 +1756,17 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: IPC waiter cancellation and wake recovery regression passed\n");
 
     /* Regression guard for interrupt-driven scheduler frame save/restore. */
-    scheduler_init_frame.rax = 0x1111111111111111ULL;
-    scheduler_init_frame.rip = 0xAAAAAAAAAAAAAAAAULL;
-    scheduler_init_frame.cs = 0x08;
-    scheduler_init_frame.rflags = 0x202;
+    scheduler_init_frame->rax = 0x1111111111111111ULL;
+    scheduler_init_frame->rip = 0xAAAAAAAAAAAAAAAAULL;
+    scheduler_init_frame->cs = 0x08;
+    scheduler_init_frame->rflags = 0x202;
     struct pros_interrupt_frame *first_switch =
-        thread_schedule_interrupt(&scheduler_init_frame, PROS_INTERRUPT_FRAME_KERNEL);
+        thread_schedule_interrupt_selftest(scheduler_init_frame, PROS_INTERRUPT_FRAME_KERNEL);
     if (thread_current() != &worker_thread ||
         first_switch != worker_thread.interrupt_frame ||
         worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
         first_switch->rip != (uint64_t)(uintptr_t)thread_start_trampoline ||
-        worker_thread.interrupt_frame == &scheduler_init_frame ||
+        worker_thread.interrupt_frame == scheduler_init_frame ||
         cpu_get_kernel_stack() !=
             (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
             worker_thread.kernel_stack_size) {
@@ -1760,20 +1774,20 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
-    scheduler_worker_frame.rax = 0x2222222222222222ULL;
-    scheduler_worker_frame.rip = 0xBBBBBBBBBBBBBBBBULL;
-    scheduler_worker_frame.cs = 0x08;
-    scheduler_worker_frame.rflags = 0x202;
+    scheduler_worker_frame->rax = 0x2222222222222222ULL;
+    scheduler_worker_frame->rip = 0xBBBBBBBBBBBBBBBBULL;
+    scheduler_worker_frame->cs = 0x08;
+    scheduler_worker_frame->rflags = 0x202;
     struct pros_interrupt_frame *second_switch =
-        thread_schedule_interrupt(&scheduler_worker_frame, PROS_INTERRUPT_FRAME_KERNEL);
+        thread_schedule_interrupt_selftest(scheduler_worker_frame, PROS_INTERRUPT_FRAME_KERNEL);
     if (thread_current() != &init_thread ||
-        second_switch != &scheduler_init_frame ||
-        init_thread.interrupt_frame != &scheduler_init_frame ||
+        second_switch != scheduler_init_frame ||
+        init_thread.interrupt_frame != scheduler_init_frame ||
         init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
         worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
-        scheduler_init_frame.rax != 0x1111111111111111ULL ||
-        scheduler_init_frame.rip != 0xAAAAAAAAAAAAAAAAULL ||
-        worker_thread.interrupt_frame != &scheduler_worker_frame ||
+        scheduler_init_frame->rax != 0x1111111111111111ULL ||
+        scheduler_init_frame->rip != 0xAAAAAAAAAAAAAAAAULL ||
+        worker_thread.interrupt_frame != scheduler_worker_frame ||
         cpu_get_kernel_stack() !=
             (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
             init_thread.kernel_stack_size) {
@@ -1790,8 +1804,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     worker_thread.interrupt_frame = 0;
     worker_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
-    scheduler_init_frame = (struct pros_interrupt_frame){0};
-    scheduler_worker_frame = (struct pros_interrupt_frame){0};
+    *scheduler_init_frame = (struct pros_interrupt_frame){0};
+    *scheduler_worker_frame = (struct pros_interrupt_frame){0};
     serial_write("ProsenjitOS: synthetic scheduler frame poison values cleared before live timer scheduling\n");
     serial_write("ProsenjitOS: interrupt-frame scheduler save/restore test passed\n");
     serial_write("ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed\n");

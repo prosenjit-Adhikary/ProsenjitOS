@@ -1401,6 +1401,28 @@ static int thread_interrupt_frame_valid(
     return 0;
 }
 
+/*
+ * Boot-time scheduler regressions use synthetic frames placed inside the
+ * corresponding thread-owned stacks. They exercise the real interrupt
+ * scheduler path without enabling live timer preemption on the bootstrap
+ * stack. Production IRQs use thread_schedule_interrupt() directly.
+ */
+struct pros_interrupt_frame *thread_schedule_interrupt_selftest(
+    struct pros_interrupt_frame *current_frame,
+    enum pros_interrupt_frame_kind frame_kind)
+{
+    uint64_t flags = thread_irq_save();
+    uint8_t previous = thread_scheduler_preemption_enabled;
+    thread_scheduler_preemption_enabled = 1u;
+    thread_irq_restore(flags);
+    struct pros_interrupt_frame *result =
+        thread_schedule_interrupt(current_frame, frame_kind);
+    flags = thread_irq_save();
+    thread_scheduler_preemption_enabled = previous;
+    thread_irq_restore(flags);
+    return result;
+}
+
 struct pros_interrupt_frame *thread_schedule_interrupt(
     struct pros_interrupt_frame *current_frame,
     enum pros_interrupt_frame_kind frame_kind) {

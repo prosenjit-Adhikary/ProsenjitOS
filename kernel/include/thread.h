@@ -238,6 +238,10 @@ uint64_t thread_blocked_count(void);
 uint64_t thread_dead_count(void);
 
 /* Save the current IRQ frame and select the next runnable thread frame. */
+/* Kernel boot-selftests only; frame must lie in the thread-owned stack. */
+struct pros_interrupt_frame *thread_schedule_interrupt_selftest(
+    struct pros_interrupt_frame *current_frame,
+    enum pros_interrupt_frame_kind frame_kind);
 struct pros_interrupt_frame *thread_schedule_interrupt(
     struct pros_interrupt_frame *current_frame,
     enum pros_interrupt_frame_kind frame_kind);
