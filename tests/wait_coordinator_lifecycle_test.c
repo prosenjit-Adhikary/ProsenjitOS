@@ -30,7 +30,9 @@ static void *claim_worker(void *opaque)
         if (!barrier_ok())
             return (void *)(uintptr_t)1u;
         results[arg->id] = pros_wait_coordinator_claim(
-            &coordinator, (uint64_t)i + 1u, arg->outcome, arg->id);
+            &coordinator, (uint64_t)i + 1u, arg->outcome,
+            arg->outcome == PROS_WAIT_OUTCOME_SIGNALED
+                ? arg->id : PROS_WAIT_WINNER_NONE);
         if (!barrier_ok())
             return (void *)(uintptr_t)1u;
     }
@@ -429,8 +431,9 @@ static int claim_race_test(void)
             state != PROS_WAIT_COORDINATOR_COMPLETED ||
             outcome < PROS_WAIT_OUTCOME_SIGNALED ||
             outcome >= PROS_WAIT_OUTCOME_SIGNALED + CLAIMERS ||
-            winner >= CLAIMERS ||
-            outcome != PROS_WAIT_OUTCOME_SIGNALED + winner) {
+            (outcome == PROS_WAIT_OUTCOME_SIGNALED
+                ? winner != 0u
+                : winner != PROS_WAIT_WINNER_NONE)) {
             fputs("coordinator race: exactly-one-winner invariant failed\n",
                   stderr);
             exit(1);
