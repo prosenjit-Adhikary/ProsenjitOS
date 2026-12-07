@@ -842,7 +842,10 @@ static inline int pros_wait_registration_begin_coordinated(
         return -1;
     if (pros_wait_coordinator_init(&registration->coordinator, generation,
                                    expected_links) != 0) {
-        (void)pros_wait_registration_abort(registration);
+        /* begin() owns only the base reference here; no link is published. */
+        registration->references = 0u;
+        registration->state = PROS_WAIT_REGISTRATION_RETIRED;
+        registration->thread = 0;
         pros_wait_coordinator_init_empty(&registration->coordinator);
         return -1;
     }
