@@ -319,3 +319,19 @@ A second independent prerequisite is the user return frame's IF bit:
 The preemption regression must explicitly assert that the selected user frame has IF=1 before IRET, observe at least one IRQ0 while CPL3 is executing, and prove that a CPL3 frame with IF=0 does not get misreported as a successful preemption case. Do not globally force IF on arbitrary user frames: preserve the process ABI's requested interrupt state and use a dedicated, controlled test image for the preemption fixture. Also verify the bootstrap path's intentional IF-off behavior remains unchanged unless its separate boot contract is deliberately revised.
 
 This makes the safe enablement sequence: (a) build and validate the CPU-bound spawned-user fixture with IF set, (b) verify the timer ISR's CPL3 frame capture/restore and worker handoff, (c) only then remove the CPL3 timer-scheduling gate, (d) run exact-head ISO and Native BIOS QEMU. The timer gate remains closed until all four stages pass.
+
+
+### Existing test-suite gap: source contract is not a CPL3 runtime proof (2026-12-07)
+
+A further exact-head audit checked `scripts/test_timer_irq_assembly.sh`, `.github/workflows/build.yml`, `boot/entry.asm`, and the native spawn fixture in `kernel/kernel.c`.
+
+- The existing timer script is a source-shape/ABI guard: it checks the ISR push/pop layout, frame offsets, EOI ordering, the CPL3 scheduling gate, C frame validation, IPC resume metadata, and TSS IST assignments. It does not execute an IRQ from CPL3.
+- The current spawned user fixture is `user_spawn_lifecycle_test_entry`. It exercises VFS/FD syscalls and exits with status 37; it is finite and syscall-heavy, not a CPU-bound no-yield workload.
+- The queued `cpl3_spawn_reap_worker_entry` waits for that process to exit. Its existing success output proves exit/wait/reap, but does not prove the worker ran while the child was still executing CPL3 instructions.
+- The existing boot test therefore validates syscall-originated USER frame scheduling and process lifecycle, while timer-originated CPL3 preemption remains untested. The source script must not be described as a runtime-preemption regression.
+
+#### Required runtime fixture handshake
+
+The future controlled fixture should use the already-existing queued child + kernel reaper worker arrangement, but make the child execute a bounded, long CPU-only loop before its exit syscall. The worker must record a positive observation only when it runs while the child is still READY with a valid saved USER frame in `user_interrupt_frame_storage`; after the child exits, the reaper must fail the test unless that observation was recorded. This distinguishes genuine timer-driven CPL3 preemption from a worker that runs only after the child's exit syscall.
+
+The test variant must keep the ordinary boot contract unchanged and must not silently turn on CPL3 preemption in every build. Add an explicit opt-in test configuration that enables the CPL3 timer-scheduling branch only for the dedicated regression run, and require its serial PASS marker in both ISO QEMU and Native BIOS QEMU. Keep the default gate closed until that opt-in run is stable and all frame/stack/address-space checks pass. Do not use an arbitrary loop count as the sole timing guarantee; bound the run with a watchdog/boot timeout and make the handshake outcome explicit.
