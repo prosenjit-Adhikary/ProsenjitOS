@@ -90,6 +90,13 @@ jobs:
 
           echo "Security architecture contract validated."
 
+      - name: Stress wait coordinator lifecycle contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n scripts/test_wait_coordinator_lifecycle.sh
+          bash scripts/test_wait_coordinator_lifecycle.sh
+
       - name: Stress exactly-once wait completion races
         shell: bash
         run: |
