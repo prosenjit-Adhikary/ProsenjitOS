@@ -96,6 +96,29 @@ static int partial_arming_abort_test(void)
     return 0;
 }
 
+static int empty_arming_abort_test(void)
+{
+    uint32_t state, outcome, winner;
+    const uint64_t generation = 0xABCDu;
+    if (pros_wait_coordinator_init(&coordinator, generation, 2u) != 0 ||
+        pros_wait_coordinator_abort_arming(&coordinator, generation + 1u) == 0 ||
+        pros_wait_coordinator_abort_arming(&coordinator, generation) != 0 ||
+        pros_wait_coordinator_abort_arming(&coordinator, generation) == 0 ||
+        pros_wait_coordinator_publish_link(&coordinator, generation) == 0 ||
+        pros_wait_coordinator_arm(&coordinator, generation) == 0 ||
+        pros_wait_coordinator_claim(&coordinator, generation,
+            PROS_WAIT_OUTCOME_CANCELLED, PROS_WAIT_WINNER_NONE) != 0 ||
+        pros_wait_coordinator_detach_link(&coordinator, generation) == 0 ||
+        pros_wait_coordinator_retire(&coordinator, generation) != 0 ||
+        pros_wait_coordinator_read(&coordinator, generation, &state,
+                                   &outcome, &winner) != 0 ||
+        state != PROS_WAIT_COORDINATOR_RETIRED ||
+        outcome != PROS_WAIT_OUTCOME_NONE ||
+        winner != PROS_WAIT_WINNER_NONE)
+        return -1;
+    return 0;
+}
+
 static int claim_race_test(void)
 {
     pthread_t threads[CLAIMERS];
@@ -157,11 +180,11 @@ static int claim_race_test(void)
 int main(void)
 {
     if (lifecycle_test() != 0 || partial_arming_abort_test() != 0 ||
-        claim_race_test() != 0) {
+        empty_arming_abort_test() != 0 || claim_race_test() != 0) {
         fputs("wait coordinator lifecycle: FAIL\n", stderr);
         return 1;
     }
-    printf("wait coordinator lifecycle: ARMING/PENDING/COMPLETED/DRAINING/RETIRED and partial-abort invariants PASS\n");
+    printf("wait coordinator lifecycle: ARMING/PENDING/COMPLETED/DRAINING/RETIRED and partial/empty-abort invariants PASS\n");
     printf("wait coordinator race: %u rounds, %u competing completion sources: PASS\n",
            ROUNDS, CLAIMERS);
     return 0;
