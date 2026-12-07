@@ -479,6 +479,63 @@ struct pros_wait_registration {
     struct pros_wait_registration_link links[PROS_WAIT_REGISTRATION_MAX_LINKS];
 };
 
+/*
+ * Validate the complete registration/link-table invariant before mutation or
+ * dereference. This is structural checking, not a substitute for the owner
+ * lock protecting queue membership.
+ */
+static inline int pros_wait_registration_consistent(
+    const struct pros_wait_registration *registration)
+{
+    uint32_t observed_links = 0u;
+    if (!registration || registration->reserved != 0u)
+        return 0;
+    if (registration->state == PROS_WAIT_REGISTRATION_EMPTY ||
+        registration->state == PROS_WAIT_REGISTRATION_RETIRED) {
+        if (registration->thread || registration->references != 0u ||
+            registration->link_count != 0u ||
+            (registration->state == PROS_WAIT_REGISTRATION_EMPTY &&
+             registration->generation != 0u))
+            return 0;
+        for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
+            const struct pros_wait_registration_link *link =
+                &registration->links[i];
+            if (link->registration || link->generation != 0u ||
+                link->owner || link->kind != 0u || link->linked != 0u)
+                return 0;
+        }
+        return 1;
+    }
+    if (registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+        !registration->thread || registration->generation == 0u ||
+        registration->link_count > PROS_WAIT_REGISTRATION_MAX_LINKS ||
+        registration->references != registration->link_count + 1u)
+        return 0;
+    for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
+        const struct pros_wait_registration_link *link =
+            &registration->links[i];
+        if (link->linked == 0u) {
+            if (link->registration || link->generation != 0u ||
+                link->owner || link->kind != 0u)
+                return 0;
+            continue;
+        }
+        if (link->linked != 1u || link->registration != registration ||
+            link->generation != registration->generation || !link->owner ||
+            link->kind == 0u)
+            return 0;
+        ++observed_links;
+        for (uint32_t j = i + 1u; j < PROS_WAIT_REGISTRATION_MAX_LINKS; ++j) {
+            const struct pros_wait_registration_link *other =
+                &registration->links[j];
+            if (other->linked == 1u && other->kind == link->kind &&
+                other->owner == link->owner)
+                return 0;
+        }
+    }
+    return observed_links == registration->link_count;
+}
+
 static inline void pros_wait_registration_init_empty(
     struct pros_wait_registration *registration)
 {
@@ -527,9 +584,9 @@ static inline int pros_wait_registration_begin(
     struct pros_wait_registration *registration, struct pros_thread *thread,
     uint64_t generation)
 {
-    if (!registration || !thread || generation == 0u ||
-        registration->state == PROS_WAIT_REGISTRATION_ACTIVE ||
-        registration->references != 0u || registration->link_count != 0u)
+    if (!pros_wait_registration_consistent(registration) || !thread ||
+        generation == 0u ||
+        registration->state == PROS_WAIT_REGISTRATION_ACTIVE)
         return -1;
     registration->thread = thread;
     registration->generation = generation;
@@ -542,7 +599,8 @@ static inline int pros_wait_registration_begin(
 static inline int pros_wait_registration_attach(
     struct pros_wait_registration *registration, uint32_t kind, void *owner)
 {
-    if (!registration || registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+    if (!pros_wait_registration_consistent(registration) ||
+        registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
         registration->generation == 0u || !registration->thread ||
         kind == 0u || !owner || registration->references == UINT32_MAX ||
         registration->link_count >= PROS_WAIT_REGISTRATION_MAX_LINKS)
@@ -571,7 +629,8 @@ static inline int pros_wait_registration_attach(
 static inline int pros_wait_registration_detach(
     struct pros_wait_registration *registration, uint32_t kind, void *owner)
 {
-    if (!registration || registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+    if (!pros_wait_registration_consistent(registration) ||
+        registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
         !owner || kind == 0u || registration->references < 2u ||
         registration->link_count == 0u)
         return -1;
@@ -622,7 +681,8 @@ static inline int pros_wait_registration_has_link(
     const struct pros_thread *thread, uint64_t generation,
     uint32_t kind, const void *owner)
 {
-    if (!registration || !thread || !owner || kind == 0u ||
+    if (!pros_wait_registration_consistent(registration) || !thread ||
+        !owner || kind == 0u ||
         registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
         registration->thread != thread || registration->generation == 0u ||
         registration->generation != generation ||
@@ -644,7 +704,8 @@ static inline struct pros_wait_registration_link *
 pros_wait_registration_find_link(struct pros_wait_registration *registration,
                                  uint32_t kind, const void *owner)
 {
-    if (!registration || registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+    if (!pros_wait_registration_consistent(registration) ||
+        registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
         kind == 0u || !owner)
         return 0;
     for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
@@ -668,7 +729,7 @@ static inline int pros_wait_registration_link_valid(
         link->generation == 0u || link->generation != generation)
         return 0;
     registration = link->registration;
-    if (!registration ||
+    if (!pros_wait_registration_consistent(registration) ||
         registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
         registration->thread != thread ||
         registration->generation != generation ||
@@ -685,7 +746,7 @@ static inline int pros_wait_registration_link_valid(
 static inline int pros_wait_registration_idle(
     const struct pros_wait_registration *registration)
 {
-    if (!registration)
+    if (!pros_wait_registration_consistent(registration))
         return 0;
     return (registration->state == PROS_WAIT_REGISTRATION_EMPTY ||
             registration->state == PROS_WAIT_REGISTRATION_RETIRED) &&
