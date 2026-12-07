@@ -166,6 +166,7 @@ int ipc_channel_revoke(struct pros_ipc_channel *channel) {
  * until this function returns successfully.
  */
 int ipc_channel_destroy(struct pros_ipc_channel *channel) {
+    struct pros_object_finalize_event finalize = {0, 0, 0};
     if (!channel)
         return PROSENJIT_IPC_EINVAL;
     uint64_t irq_flags = ipc_lock(channel);
@@ -195,7 +196,13 @@ int ipc_channel_destroy(struct pros_ipc_channel *channel) {
             }
         }
     }
-    if (object_release_owner(&channel->object) != 0) {
+    /*
+     * Detach the final object reference while the channel is locked, but
+     * defer its finalizer until after the channel lock is released. A
+     * finalizer may free channel storage, so no channel access is legal
+     * after dispatch.
+     */
+    if (object_release_owner_deferred(&channel->object, &finalize) != 0) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EBUSY;
     }
@@ -209,6 +216,7 @@ int ipc_channel_destroy(struct pros_ipc_channel *channel) {
         channel->waiters[i] = 0;
     }
     ipc_unlock(channel, irq_flags);
+    object_finalize_dispatch(&finalize);
     return PROSENJIT_IPC_OK;
 }
 
