@@ -22,6 +22,7 @@ static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
 static struct pros_thread *current_thread;
 static struct pros_thread *thread_registry;
+static volatile uint8_t thread_scheduler_preemption_enabled;
 
 static void thread_process_anchor_finalizer(struct pros_object *object,
                                              void *context);
@@ -541,6 +542,7 @@ int thread_manager_init(void) {
     runq_tail = 0;
     current_thread = 0;
     thread_registry = 0;
+    thread_scheduler_preemption_enabled = 0u;
     for (uint32_t i = 0; i < (PROS_THREAD_STACK_SLOT_COUNT + 63u) / 64u; ++i)
         thread_stack_slots[i] = 0u;
     return 0;
@@ -611,8 +613,44 @@ int thread_manager_selftest_reset(void) {
     runq_tail = 0;
     current_thread = 0;
     thread_registry = 0;
+    thread_scheduler_preemption_enabled = 0u;
     for (uint32_t i = 0; i < (PROS_THREAD_STACK_SLOT_COUNT + 63u) / 64u; ++i)
         thread_stack_slots[i] = 0u;
+    return 0;
+}
+
+/*
+ * Enable timer-driven interrupt scheduling only after execution is running
+ * on a registered thread's owned stack. The bootstrap kernel stack is not a
+ * scheduler context and must never be saved as a process/thread frame.
+ */
+int thread_scheduler_enable_preemption(void) {
+    uint64_t flags = thread_irq_save();
+    struct pros_thread *thread = current_thread;
+    uint64_t rsp = 0u;
+    uint64_t base;
+    uint64_t top;
+
+    __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
+    if (!thread || thread->state != PROS_THREAD_RUNNING ||
+        !thread_kernel_stack_valid(thread)) {
+        thread_irq_restore(flags);
+        return -1;
+    }
+
+    base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
+    if (base > UINT64_MAX - thread->kernel_stack_size) {
+        thread_irq_restore(flags);
+        return -1;
+    }
+    top = base + thread->kernel_stack_size;
+    if (rsp < base || rsp >= top || cpu_get_kernel_stack() != top) {
+        thread_irq_restore(flags);
+        return -1;
+    }
+
+    thread_scheduler_preemption_enabled = 1u;
+    thread_irq_restore(flags);
     return 0;
 }
 
@@ -1409,6 +1447,15 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         (void)thread_activate_bootstrap_stack();
         for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
     }
+
+    /*
+     * Boot self-tests and early initialization run on the bootstrap stack
+     * even after temporary scheduler records have been reset. Until the first
+     * real thread confirms its owned stack, timer IRQs may advance time but
+     * must not dispatch a runnable thread from this non-schedulable context.
+     */
+    if (!thread_scheduler_preemption_enabled)
+        return current_frame;
 
     /*
      * A non-NULL current thread may still be executing an early bootstrap

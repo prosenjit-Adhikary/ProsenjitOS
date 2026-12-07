@@ -156,6 +156,8 @@ int thread_enqueue(struct pros_thread *thread);
 struct pros_thread *thread_dequeue(void);
 struct pros_thread *thread_current(void);
 int thread_schedule(void);
+/* Enable timer interrupt scheduling after entering an owned thread stack. */
+int thread_scheduler_enable_preemption(void);
 int thread_schedule_preempt(void);
 /*
  * Trusted wait backends call these while holding the lock that protects

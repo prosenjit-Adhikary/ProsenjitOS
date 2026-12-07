@@ -441,6 +441,11 @@ static void cpl3_bootstrap_user_thread_entry(void) {
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
+    if (thread_scheduler_enable_preemption() != 0) {
+        serial_write("ProsenjitOS: ERROR scheduler preemption enable rejected unowned bootstrap stack\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
     enter_user_mode(cpl3_bootstrap_user_entry,
                     cpl3_bootstrap_user_stack_top,
                     cpl3_bootstrap_user_handle);
