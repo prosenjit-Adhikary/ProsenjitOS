@@ -1,0 +1,130 @@
+# Shared Wait Coordinator — Locking and Lifetime Design
+
+Status: design contract only; no production coordinator implementation is claimed.
+Date: 2026-12-07
+Repository: ProsenjitOS
+PR: #767
+Design baseline: `1b4300b71a1aa013aa5edbbb5b485bcd3d0ce756`
+
+## 1. Current source boundary
+
+The current branch already has:
+- A per-thread generation-tagged registration record with a base reference and owner-link references.
+- EVENT and IPC owner queues storing pointers to registration-link nodes.
+- A per-thread single-winner completion record and a 64-object WaitAny/WaitAll *result aggregator*.
+- Production single-object EVENT and IPC wait backends with owner-specific callback tables.
+
+The current branch does not yet have:
+- A registration-level list of independently callable owner operations.
+- One coordinator that owns every object pin and every owner/deadline link.
+- Atomic all-or-none acquisition of multiple auto-reset events.
+- A production timeout queue/deferred worker or guest Windows wait syscall.
+
+The registration link table is storage/lifetime groundwork, not proof that concurrent multi-owner waits are safe.
+
+## 2. Required lock domains
+
+Use three explicitly separate domains in the first implementation:
+
+1. **Owner lock** — protects one object's state and its waiter queue. EVENT currently uses the global object lock; IPC uses its channel spinlock.
+2. **Coordinator lock** — a new registration-local or global coordinator spinlock protecting registration state, link-table mutation, completion result/index, and worker-claim metadata. It must be a real atomic cross-CPU lock if SMP is ever enabled; local IRQ masking alone is insufficient.
+3. **Scheduler/run-queue lock** — scheduler-owned state. Owner locks must not be held while invoking an operation that may acquire scheduler locks unless the scheduler API explicitly guarantees the lock order and nonblocking behavior.
+
+The initial implementation must remain explicitly UP-only until scheduler, object and registration lifetime paths have a complete SMP proof. An atomic spinlock in one subsystem does not make the other subsystems SMP-safe.
+
+## 3. Global lock-order rule
+
+**Never hold the coordinator lock while acquiring an owner lock.**
+
+Owner-side signal/revoke paths may briefly acquire the coordinator lock while holding their own owner lock, in this one direction:
+
+`owner lock -> coordinator lock -> release coordinator lock -> finish owner-local state -> release owner lock`
+
+Coordinator cleanup must use a two-phase snapshot:
+
+1. Acquire coordinator lock.
+2. Mark one link as DETACHING / take a temporary registration reference and copy its immutable owner/kind/generation tuple.
+3. Release coordinator lock.
+4. Acquire that one owner's lock, verify exact queue membership, unlink the node and release owner-local queue state.
+5. Release owner lock.
+6. Reacquire coordinator lock, mark the link detached and drop the temporary reference.
+7. Repeat for the next link.
+
+Never hold two owner locks at once. Never call an owner callback that acquires an owner lock while already holding that same lock. Existing owner-locked wake entry points remain restricted to trusted backends that have already proved queue membership.
+
+This order prevents the classic cycle where a signal path holds EVENT and waits for coordinator while a cleanup path holds coordinator and waits for EVENT.
+
+## 4. Registration publication protocol
+
+A future multi-object registration needs an explicit ARMING phase; PENDING alone is not sufficient.
+
+Proposed lifecycle:
+
+`IDLE -> ARMING -> PENDING -> COMPLETING -> COMPLETED -> DRAINING -> RETIRED`
+
+- **ARMING:** the coordinator, thread and all object references are pinned; owner links may be published one at a time. Signals observed during ARMING are recorded in the coordinator but must not expose the thread as runnable.
+- **PENDING:** all requested owner links are published and the wait is eligible to complete.
+- **COMPLETING:** one source has atomically reserved the unique terminal transition. No other source may consume an auto-reset event or replace the result.
+- **COMPLETED:** immutable outcome and original input index are release-published. Scheduler wake publication may still need retry.
+- **DRAINING:** every owner link and optional deadline link is being detached. The thread/object references remain pinned.
+- **RETIRED:** all links are detached, all temporary references are dropped, and the registration can be reused only after generation advance.
+
+The ARMING-to-PENDING transition must re-evaluate any signal recorded during ARMING. Otherwise a signal between the first queue publication and the final publication could be lost.
+
+## 5. Signal and auto-reset semantics
+
+For each owner signal:
+1. Hold that owner's lock and verify exact link identity, generation and object validity.
+2. Attempt the coordinator's single-winner transition while still holding the owner lock.
+3. For an auto-reset object, consume the signal only if this registration's signal transition wins. If another terminal source already won, leave or hand off the signal according to the object's normal semantics.
+4. For manual-reset objects, preserve the signaled state independently of whether this registration wins.
+5. Release owner lock before cross-owner cleanup or scheduler work.
+
+For WaitAll, do not consume any auto-reset event as each individual object reports ready. The coordinator must first reserve all required object states in a globally consistent order, then commit all consumption together; if any object cannot be reserved, release all reservations without consuming any signal. This requires a separate reservation protocol and is not supplied by the existing bitmap aggregator.
+
+## 6. Timeout and deferred worker
+
+IRQ0 must remain bounded and allocation-free:
+- It may advance monotonic ticks and publish a bounded due-work indication.
+- It must not acquire EVENT/IPC owner locks, coordinator locks that can be held by interrupted code, walk object queues, detach links, release references, run finalizers, perform usercopy or wake arbitrary threads.
+
+A worker must run in ordinary kernel thread context. Its queue entries must hold a registration reference and carry the generation/deadline. The worker rechecks generation and deadline before claiming TIMED_OUT, then uses the two-phase detach protocol.
+
+Worker liveness must be proven for:
+- no ordinary user thread runnable;
+- all user threads blocked;
+- a CPU-bound CPL3 thread;
+- run-queue enqueue failure after timeout has already won.
+
+Until the CPL3 timer-preemption gate and a guaranteed worker/idle execution path are implemented, finite Windows waits cannot be advertised as live.
+
+## 7. Cancellation, revocation and termination
+
+All terminal sources use the same coordinator transition. Cancellation may detach only after it wins CANCELLED, or when it is retrying an already-won CANCELLED result. It must not detach a registration whose immutable result is SIGNALLED, TIMED_OUT or REVOKED while scheduler publication is pending.
+
+Revocation marks the object revoked under its owner lock, then attempts coordinator completion for each linked waiter. Link cleanup happens after the winning outcome is stable. Process termination must either drain all links successfully or fail closed without publishing DEAD/reclaiming the registration.
+
+A failed scheduler enqueue retains the completed registration and all required references. Retry republishes the same outcome/index and never repeats signal consumption or finalization.
+
+## 8. Required tests before production enablement
+
+Do not duplicate the existing `tests/wait_completion_race_test.c`; it already tests the standalone completion CAS and result-aggregation helpers. Add distinct production-coordinator tests for:
+
+- signal during ARMING followed by publication;
+- signal vs timeout with exactly one terminal winner;
+- timeout vs cancel and revoke vs timeout;
+- two-owner and 64-owner detach in varied completion order;
+- duplicate/stale generation link rejection;
+- owner-lock/coordinator-lock inversion stress;
+- run-queue enqueue failure and immutable-result retry;
+- reference accounting at every transition and failed detach;
+- auto-reset signal preservation when timeout/cancel wins;
+- WaitAll reservation rollback with no partial consumption;
+- deferred worker progress when all user threads are blocked;
+- CPL3 finite-timeout progress and starvation resistance.
+
+## 9. Explicit non-goals / gates
+
+This document does not implement the coordinator, timeout queue, worker, WaitAny/WaitAll acquisition, Windows HANDLE wait syscall, Win32 result mapping, CPL3 timeout delivery, SMP safety or physical-hardware validation.
+
+The first implementation may be UP-only, but it must still use a documented lock order and fail closed on invariant violations. Do not relax the current typed-owner validation or clear owner metadata from arbitrary callers to make tests pass.
