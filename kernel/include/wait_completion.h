@@ -343,6 +343,30 @@ static inline int pros_wait_coordinator_claim(
     return rc;
 }
 
+/*
+ * Abort a partially published ARMING transaction after setup failure.
+ * The caller must detach every successfully published link before retire.
+ * This path is distinct from a terminal wait result: no owner may claim it.
+ */
+static inline int pros_wait_coordinator_abort_arming(
+    struct pros_wait_coordinator *coordinator, uint64_t generation)
+{
+    int rc = -1;
+    if (!coordinator || generation == 0u)
+        return -1;
+    pros_wait_coordinator_lock(coordinator);
+    if (coordinator->generation == generation &&
+        coordinator->state == PROS_WAIT_COORDINATOR_ARMING &&
+        coordinator->published_links <= coordinator->expected_links) {
+        coordinator->state = PROS_WAIT_COORDINATOR_DRAINING;
+        coordinator->outcome = PROS_WAIT_OUTCOME_NONE;
+        coordinator->winner_index = PROS_WAIT_WINNER_NONE;
+        rc = 0;
+    }
+    pros_wait_coordinator_unlock(coordinator);
+    return rc;
+}
+
 /* Begin cleanup only after the terminal result is immutable. */
 static inline int pros_wait_coordinator_begin_drain(
     struct pros_wait_coordinator *coordinator, uint64_t generation)
@@ -388,8 +412,7 @@ static inline int pros_wait_coordinator_retire(
     pros_wait_coordinator_lock(coordinator);
     if (coordinator->generation == generation &&
         coordinator->state == PROS_WAIT_COORDINATOR_DRAINING &&
-        coordinator->published_links == coordinator->expected_links &&
-        coordinator->drained_links == coordinator->expected_links) {
+        coordinator->drained_links == coordinator->published_links) {
         coordinator->state = PROS_WAIT_COORDINATOR_RETIRED;
         rc = 0;
     }
