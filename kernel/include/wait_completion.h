@@ -686,6 +686,7 @@ struct pros_wait_registration {
     uint32_t state;
     uint32_t link_count;
     uint32_t coordinator_bound;
+    uint32_t reserved;
     struct pros_wait_coordinator coordinator;
     struct pros_wait_registration_link links[PROS_WAIT_REGISTRATION_MAX_LINKS];
 };
@@ -699,7 +700,8 @@ static inline int pros_wait_registration_consistent(
     const struct pros_wait_registration *registration)
 {
     uint32_t observed_links = 0u;
-    if (!registration || registration->coordinator_bound > 1u)
+    if (!registration || registration->reserved != 0u ||
+        registration->coordinator_bound > 1u)
         return 0;
     if (registration->coordinator_bound) {
         uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
@@ -769,6 +771,7 @@ static inline void pros_wait_registration_init_empty(
     registration->state = PROS_WAIT_REGISTRATION_EMPTY;
     registration->link_count = 0u;
     registration->coordinator_bound = 0u;
+    registration->reserved = 0u;
     pros_wait_coordinator_init_empty(&registration->coordinator);
     for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
         registration->links[i].registration = 0;
