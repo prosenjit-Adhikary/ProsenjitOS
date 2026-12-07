@@ -275,7 +275,8 @@ grep -Fq 'thread_remove_queued(&init_thread)' "$KERNEL_C" || {
     echo "early-wakeup self-test does not restore its run-queue fixture" >&2
     exit 1
 }
-grep -Fq 'channel->waiter_count == 0 || channel->count == 0' "$IPC_C" || {
+ipc_wake_locked="$(sed -n '/static int ipc_channel_wake_one_locked(/,/^}/p' "$IPC_C")"
+grep -Eq 'channel->waiter_count[[:space:]]*==[[:space:]]*0u?[[:space:]]*\|\|[[:space:]]*channel->count[[:space:]]*==[[:space:]]*0u?' <<<"$ipc_wake_locked" || {
     echo "IPC wakeup can resume a receiver without a queued message" >&2
     exit 1
 }
