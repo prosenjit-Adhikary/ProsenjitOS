@@ -747,10 +747,10 @@ align 16
 global stack_bottom
 global stack_top
 stack_bottom:
-    ; kernel_main and NTFS mutation tests can nest a large test frame with
-    ; a 64 KiB MFT-record scratch buffer. Keep enough headroom for compiler
-    ; stack probing so the bootstrap stack cannot underflow into unmapped RAM.
-    resb 131072
+    ; kernel_main and filesystem mutation/self-tests can nest large test
+    ; frames with 64 KiB scratch buffers. Keep 256 KiB available so compiler
+    ; stack probing and nested provider calls cannot underflow into page tables.
+    resb 262144
 stack_top:
 
 align 16

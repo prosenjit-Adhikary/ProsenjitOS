@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BOOT_ENTRY="$ROOT/boot/entry.asm"
 THREAD_H="$ROOT/kernel/include/thread.h"
 THREAD_C="$ROOT/kernel/thread.c"
 KERNEL_C="$ROOT/kernel/kernel.c"
 
+grep -Fq 'resb 262144' "$BOOT_ENTRY"
+grep -Fq 'stack_bottom' "$BOOT_ENTRY"
+grep -Fq 'stack_top' "$BOOT_ENTRY"
+grep -Fq 'bootstrap stack headroom verified before ProsenjitFS self-test' "$KERNEL_C"
+grep -Fq 'bootstrap_rsp - bootstrap_bottom < 32768u' "$KERNEL_C"
 grep -Fq 'uint64_t kernel_stack_pages[4];' "$THREAD_H"
 grep -Fq 'uint32_t kernel_stack_slot;' "$THREAD_H"
 grep -Fq '#define PROS_THREAD_STACK_ARENA_BASE 0xFFFF800800000000ULL' "$THREAD_C"
