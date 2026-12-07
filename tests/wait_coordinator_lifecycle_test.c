@@ -90,6 +90,40 @@ static int registration_consistency_test(void)
     return 0;
 }
 
+static int registration_capacity_test(void)
+{
+    struct pros_wait_registration registration;
+    struct pros_thread *thread = (struct pros_thread *)(uintptr_t)1u;
+
+    pros_wait_registration_init_empty(&registration);
+    if (pros_wait_registration_begin(&registration, thread, 0x7711u) != 0)
+        return -1;
+    for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
+        void *owner = (void *)(uintptr_t)(0x3000u + i * 16u);
+        if (pros_wait_registration_attach(&registration, i + 1u, owner) != 0 ||
+            !pros_wait_registration_consistent(&registration))
+            return -1;
+    }
+    if (registration.link_count != PROS_WAIT_REGISTRATION_MAX_LINKS ||
+        registration.references != PROS_WAIT_REGISTRATION_MAX_LINKS + 1u ||
+        pros_wait_registration_attach(&registration, 0xFFFFu,
+            (void *)(uintptr_t)0x9000u) == 0)
+        return -1;
+
+    for (uint32_t i = PROS_WAIT_REGISTRATION_MAX_LINKS; i > 0u; --i) {
+        void *owner = (void *)(uintptr_t)(0x3000u + (i - 1u) * 16u);
+        if (!pros_wait_registration_has_link(&registration, thread,
+                0x7711u, i, owner) ||
+            pros_wait_registration_detach(&registration, i, owner) != 0 ||
+            !pros_wait_registration_consistent(&registration))
+            return -1;
+    }
+    if (pros_wait_registration_retire(&registration) != 0 ||
+        !pros_wait_registration_idle(&registration))
+        return -1;
+    return 0;
+}
+
 static int registration_terminal_guard_test(void)
 {
     struct pros_wait_registration registration;
@@ -258,13 +292,14 @@ static int claim_race_test(void)
 int main(void)
 {
     if (registration_consistency_test() != 0 ||
+        registration_capacity_test() != 0 ||
         registration_terminal_guard_test() != 0 || lifecycle_test() != 0 ||
         partial_arming_abort_test() != 0 ||
         empty_arming_abort_test() != 0 || claim_race_test() != 0) {
         fputs("wait coordinator lifecycle: FAIL\n", stderr);
         return 1;
     }
-    puts("wait registration: generation, owner, kind, refcount, duplicate-link, zero-slot and terminal-transition invariants PASS");
+    puts("wait registration: generation, owner, kind, refcount, duplicate-link, zero-slot, 65-link capacity and terminal-transition invariants PASS");
     printf("wait coordinator lifecycle: ARMING/PENDING/COMPLETED/DRAINING/RETIRED and partial/empty-abort invariants PASS\n");
     printf("wait coordinator race: %u rounds, %u competing completion sources: PASS\n",
            ROUNDS, CLAIMERS);
