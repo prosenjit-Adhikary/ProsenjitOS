@@ -146,6 +146,12 @@ while IFS= read -r path || [[ -n "$path" ]]; do
     kernel/idt.asm|kernel/context_switch.asm|kernel/syscall.c|kernel/thread.c|kernel/ipc.c|kernel/kernel.c|kernel/paging.c|kernel/timer.c|kernel/include/thread.h|kernel/include/ipc.h|kernel/include/timer.h|boot/entry.asm|scripts/test_timer_irq_assembly.sh|scripts/test_kernel_stack_guard.sh)
       timer_tests=true
       ;;
+    # Timer-driven CPL3 scheduling changes require both boot paths, not only
+    # the ISO path selected by the broad kernel/* dependency rule.
+    kernel/idt.asm|kernel/thread.c|kernel/kernel.c|kernel/include/thread.h)
+      native_build=true
+      native_boot=true
+      ;;
     scripts/test_qemu_boot_timeout.sh)
       qemu_policy_tests=true
       ;;

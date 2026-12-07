@@ -25,12 +25,18 @@ eoi="$(line_of 'call pic_eoi_master')"
 schedule="$(line_of 'call thread_schedule_interrupt')"
 frame_kind="$(line_of 'mov esi, 1')"
 user_cpl="$(line_of 'test qword [rbx + 144], 3')"
-user_preempt_gate="$(line_of 'jnz .timer_no_switch')"
-frame_kind_test="$(grep -nF 'test qword [rbx + 144], 3' <<<"$isr" | tail -n1 | cut -d: -f1)"
+user_kernel_branch="$(line_of 'jz .timer_kernel_frame')"
+user_policy_call="$(line_of 'call kernel_cpl3_timer_preemption_test_allowed')"
+user_policy_test="$(line_of 'test eax, eax')"
+user_policy_gate="$(grep -nF 'jz .timer_no_switch' <<<"$isr" | tail -n1 | cut -d: -f1)"
+frame_kind="$(line_of 'mov esi, 1')"
+user_cpl_kind="$(grep -nF 'test qword [rbx + 144], 3' <<<"$isr" | tail -n1 | cut -d: -f1)"
 compare="$(line_of 'cmp rax, rdx')"
-(( user_cpl < user_preempt_gate && user_preempt_gate < frame_kind &&
-   frame_kind < frame_kind_test && frame_kind_test < schedule )) || {
-    echo "timer entry does not gate CPL3 preemption before scheduler handoff" >&2
+(( user_cpl < user_kernel_branch && user_kernel_branch < user_policy_call &&
+   user_policy_call < user_policy_test && user_policy_test < user_policy_gate &&
+   user_policy_gate < frame_kind && frame_kind < user_cpl_kind &&
+   user_cpl_kind < schedule )) || {
+    echo "timer entry does not apply the scoped CPL3 allow-list before scheduler handoff" >&2
     exit 1
 }
 
@@ -52,8 +58,8 @@ restore_switched="$(line_of '.timer_restore_switched:')"
 (( schedule < compare && compare < no_switch && no_switch < skip_words && skip_words < restore_switched ))
 
 alignment_count="$(grep -Fc 'and rsp, -16' <<<"$isr")"
-[[ "$alignment_count" -eq 4 ]] || {
-    echo "expected four explicitly aligned C-call sites in ISR32; found $alignment_count" >&2
+[[ "$alignment_count" -eq 5 ]] || {
+    echo "expected five explicitly aligned C-call sites in ISR32; found $alignment_count" >&2
     exit 1
 }
 
@@ -84,6 +90,7 @@ assert_aligned_call_and_restore() {
 
 assert_aligned_call_and_restore timer_dispatch
 assert_aligned_call_and_restore timer_should_preempt
+assert_aligned_call_and_restore kernel_cpl3_timer_preemption_test_allowed
 assert_aligned_call_and_restore pic_eoi_master
 assert_aligned_call_and_restore thread_schedule_interrupt
 
@@ -281,6 +288,29 @@ pending_wake="$(grep -nF 'prev->wait_ops->retry(prev, prev->wait_channel)' "$THR
 # Verify the TSS IST contract as well as the interrupt-frame ABI.
 IDT_C="$ROOT/kernel/kernel.c"
 ENTRY_ASM="$ROOT/boot/entry.asm"
+for invariant in \
+    'kernel_cpl3_timer_preemption_test_allowed' \
+    'cpl3_spawn_timer_preemption_observed' \
+    'cpl3_spawn_timer_spin_begin_va' \
+    'frame->rip >= cpl3_spawn_timer_spin_begin_va' \
+    'frame->rip < cpl3_spawn_timer_spin_end_va' \
+    'cpl3_spawn_timer_preemption_armed = 1u'; do
+    grep -Fq "$invariant" "$KERNEL_C" || {
+        echo "missing scoped CPL3 timer-preemption runtime handshake: $invariant" >&2
+        exit 1
+    }
+done
+for invariant in \
+    'global user_spawn_timer_spin_begin' \
+    'global user_spawn_timer_spin_end' \
+    'user_spawn_timer_spin_begin:' \
+    'pause' \
+    'user_spawn_timer_spin_end:'; do
+    grep -Fq "$invariant" "$ENTRY_ASM" || {
+        echo "missing CPL3 CPU-bound timer-preemption fixture: $invariant" >&2
+        exit 1
+    }
+done
 for invariant in \
     'idt_set_gate(2, handlers[2], 1)' \
     'idt_set_gate(8, handlers[8], 2)' \

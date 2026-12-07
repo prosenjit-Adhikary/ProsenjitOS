@@ -624,6 +624,19 @@ user_spawn_lifecycle_test_entry:
     test rax, rax
     jnz .spawn_lifecycle_fail
 
+    ; Stay in a bounded CPU-only region long enough for several PIT ticks.
+    ; The kernel reaper must observe this exact saved CPL3 RIP after a timer
+    ; interrupt, not merely after this process exits through the syscall.
+global user_spawn_timer_spin_begin
+global user_spawn_timer_spin_end
+user_spawn_timer_spin_begin:
+    mov ecx, 0x04000000
+.spawn_timer_spin_loop:
+    pause
+    dec ecx
+    jnz .spawn_timer_spin_loop
+user_spawn_timer_spin_end:
+
     mov rax, 8                  ; PROSENJIT_SYS_PROCESS_EXIT
     mov rdi, 37
     int 0x80

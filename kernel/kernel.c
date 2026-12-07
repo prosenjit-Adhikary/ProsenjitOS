@@ -103,6 +103,11 @@ static struct pros_process *cpl3_spawn_parent;
 static struct pros_process *cpl3_spawn_child;
 static struct pros_thread *cpl3_spawn_child_thread;
 static struct pros_thread cpl3_spawn_reap_worker;
+static volatile uint32_t cpl3_spawn_timer_preemption_armed;
+static volatile uint32_t cpl3_spawn_timer_preemption_observed;
+static volatile uint32_t cpl3_spawn_timer_preemption_stack_error;
+static uint64_t cpl3_spawn_timer_spin_begin_va;
+static uint64_t cpl3_spawn_timer_spin_end_va;
 
 /*
  * The only direct local-trust admission source in this file is a kernel-
@@ -281,6 +286,8 @@ void debug_tss_descriptor(void) {
 extern void user_mode_exit_trampoline(void);
 extern char __user_text_start[];
 extern char __user_text_end[];
+extern char user_spawn_timer_spin_begin[];
+extern char user_spawn_timer_spin_end[];
 extern char __kernel_text_start[];
 extern char __kernel_rodata_start[];
 #define ISR(n) extern void isr##n(void);
@@ -439,6 +446,53 @@ static void cpl3_bootstrap_user_thread_entry(void) {
     for (;;) __asm__ volatile ("cli; hlt");
 }
 
+/*
+ * Called only from IRQ0 after the saved CS has been identified as CPL3.
+ * This is a narrow boot-regression allow-list, not general user preemption:
+ * the sole eligible thread is the VFS-spawned CPU-bound test child.
+ */
+int kernel_cpl3_timer_preemption_test_allowed(void) {
+    struct pros_thread *current = thread_current();
+    if (!cpl3_spawn_timer_preemption_armed ||
+        !cpl3_spawn_child_thread ||
+        current != cpl3_spawn_child_thread)
+        return 0;
+
+    if (!current->kernel_stack_base ||
+        current->kernel_stack_size != PROS_THREAD_KERNEL_STACK_SIZE ||
+        cpu_get_kernel_stack() !=
+            (uint64_t)(uintptr_t)current->kernel_stack_base +
+                current->kernel_stack_size) {
+        cpl3_spawn_timer_preemption_stack_error = 1u;
+        return 0;
+    }
+    return 1;
+}
+
+static void cpl3_spawn_observe_timer_preemption(void) {
+    const struct pros_interrupt_frame *frame;
+    const struct pros_thread *worker = &cpl3_spawn_reap_worker;
+    if (cpl3_spawn_timer_preemption_observed ||
+        !cpl3_spawn_child_thread ||
+        thread_current() != worker ||
+        worker->state != PROS_THREAD_RUNNING)
+        return;
+
+    frame = cpl3_spawn_child_thread->interrupt_frame;
+    if (cpl3_spawn_child_thread->state == PROS_THREAD_READY &&
+        cpl3_spawn_child_thread->interrupt_frame_kind ==
+            PROS_INTERRUPT_FRAME_USER &&
+        frame == &cpl3_spawn_child_thread->user_interrupt_frame_storage &&
+        frame->cs == 0x1Bu && frame->user_ss == 0x23u &&
+        frame->user_rsp != 0u && (frame->rflags & (1ULL << 9)) != 0u &&
+        frame->rip >= cpl3_spawn_timer_spin_begin_va &&
+        frame->rip < cpl3_spawn_timer_spin_end_va &&
+        cpu_get_kernel_stack() ==
+            (uint64_t)(uintptr_t)worker->kernel_stack_base +
+                worker->kernel_stack_size)
+        cpl3_spawn_timer_preemption_observed = 1u;
+}
+
 static void cpl3_spawn_reap_worker_entry(void) {
     int32_t exit_code = -1;
     if (!cpl3_spawn_parent || !cpl3_spawn_child_pid ||
@@ -449,20 +503,24 @@ static void cpl3_spawn_reap_worker_entry(void) {
 
     int wait_rc;
     do {
+        cpl3_spawn_observe_timer_preemption();
         wait_rc = process_wait(cpl3_spawn_parent, cpl3_spawn_child_pid,
                                &exit_code);
         if (wait_rc == -2)
             __asm__ volatile ("pause");
     } while (wait_rc == -2);
 
+    cpl3_spawn_timer_preemption_armed = 0u;
     if (wait_rc != 0 || exit_code != 37 ||
         process_lookup(cpl3_spawn_child_pid) != 0 ||
         cpl3_spawn_child->object.refcount != 0u ||
         cpl3_spawn_child->address_space.root != 0 ||
         cpl3_spawn_child_thread->state != PROS_THREAD_DEAD ||
         cpl3_spawn_child_thread->process != 0 ||
-        cpl3_spawn_child_thread->kernel_stack_base != 0) {
-        serial_write("ProsenjitOS: ERROR scheduler-created CPL3 exit/wait/reap failed rc=");
+        cpl3_spawn_child_thread->kernel_stack_base != 0 ||
+        !cpl3_spawn_timer_preemption_observed ||
+        cpl3_spawn_timer_preemption_stack_error != 0u) {
+        serial_write("ProsenjitOS: ERROR scheduler-created CPL3 timer-preemption/exit/wait/reap failed rc=");
         serial_hex64((uint64_t)(int64_t)wait_rc);
         serial_write(" exit=");
         serial_hex64((uint64_t)(int64_t)exit_code);
@@ -475,6 +533,7 @@ static void cpl3_spawn_reap_worker_entry(void) {
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: VFS-backed path spawn entered CPL3 and validated argc/argv\n");
+    serial_write("ProsenjitOS: CPL3 timer-driven preemption preserved USER frame, IF, and TSS RSP0\n");
     serial_write("ProsenjitOS: CPL3 process-exit syscall returned status 37\n");
     serial_write("ProsenjitOS: Phase 1 native process exit/wait/reap lifecycle passed\n");
     vga_write("ProsenjitOS: Phase 1 native CPL3 lifecycle passed", 0x0F);
@@ -571,9 +630,14 @@ void user_mode_test_complete(void) {
         }
     }
 
-    serial_write("ProsenjitOS: native CPL3 child and kernel reap worker queued; CPL3 timer preemption remains disabled\n");
-    /* Timer IRQs may preempt this CPL0 bootstrap wait and select the child.
-     * The ISR explicitly refuses to schedule from a CPL3 timer frame. */
+    /*
+     * IRQs are still disabled in this syscall return path. Arm the narrow
+     * CPL3 allow-list only after both child and reaper are on the run queue.
+     */
+    cpl3_spawn_timer_preemption_observed = 0u;
+    cpl3_spawn_timer_preemption_stack_error = 0u;
+    cpl3_spawn_timer_preemption_armed = 1u;
+    serial_write("ProsenjitOS: native CPL3 CPU-bound child and kernel reaper queued; scoped timer-preemption test armed\n");
     for (;;) __asm__ volatile ("sti; hlt");
 }
 
@@ -2647,6 +2711,17 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
 
     uint64_t user_text_size = user_text_end - user_text_start;
+    uint64_t spin_begin = (uint64_t)(uintptr_t)user_spawn_timer_spin_begin;
+    uint64_t spin_end = (uint64_t)(uintptr_t)user_spawn_timer_spin_end;
+    if (spin_begin < user_text_start || spin_end <= spin_begin ||
+        spin_end > user_text_end) {
+        serial_write("ProsenjitOS: ERROR CPL3 timer-preemption fixture symbol range invalid\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    cpl3_spawn_timer_spin_begin_va = PROSENJIT_USER_CODE_VA +
+                                      (spin_begin - user_text_start);
+    cpl3_spawn_timer_spin_end_va = PROSENJIT_USER_CODE_VA +
+                                    (spin_end - user_text_start);
     const uint64_t boot_elf_offset = 0x1000ULL;
     const uint64_t boot_elf_header_size =
         sizeof(struct boot_elf_header) + sizeof(struct boot_elf_phdr);
