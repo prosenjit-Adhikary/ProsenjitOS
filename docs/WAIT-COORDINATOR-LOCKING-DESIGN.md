@@ -108,7 +108,7 @@ A failed scheduler enqueue retains the completed registration and all required r
 
 ## 8. Required tests before production enablement
 
-The new `tests/wait_coordinator_lifecycle_test.c` tests ARMING/publication gating, immutable terminal result, drain accounting, retirement, stale-generation rejection, partial-ARMING abort/unwind and 10,000 concurrent completion races. Do not duplicate the existing `tests/wait_completion_race_test.c`; it tests standalone completion CAS and result aggregation. Production integration still needs distinct tests for:
+The new `tests/wait_coordinator_lifecycle_test.c` tests ARMING/publication gating, immutable terminal result, drain accounting, retirement, stale-generation rejection, partial- and zero-link ARMING abort/unwind, invalid/stale-generation abort rejection, and 10,000 concurrent completion races. Do not duplicate the existing `tests/wait_completion_race_test.c`; it tests standalone completion CAS and result aggregation. Production integration still needs distinct tests for:
 
 - signal during ARMING followed by publication;
 - signal vs timeout with exactly one terminal winner;
