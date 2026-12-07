@@ -266,7 +266,8 @@ grep -Fq 'thread->wait_ops->retry(thread, thread->wait_channel)' "$THREAD_C" || 
     echo "shared frame helper does not retry the typed wait owner after frame publication" >&2
     exit 1
 }
-if grep -Fq 'thread_scheduler_preemption_enabled = 1u;' "$THREAD_C"; then
+selftest_capture="$(sed -n '/int thread_scheduler_selftest_capture_wait_frame(/,/^}/p' "$THREAD_C")"
+if grep -Fq 'thread_scheduler_preemption_enabled' <<<"$selftest_capture"; then
     echo "boot self-test must not bypass the production preemption gate" >&2
     exit 1
 fi
