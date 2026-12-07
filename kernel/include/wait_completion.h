@@ -243,6 +243,36 @@ struct pros_wait_coordinator {
     uint32_t winner_index;
 };
 
+/* An unbound registration carries a canonical, all-zero EMPTY coordinator. */
+static inline void pros_wait_coordinator_init_empty(
+    struct pros_wait_coordinator *coordinator)
+{
+    if (!coordinator)
+        return;
+    coordinator->lock = 0u;
+    coordinator->state = PROS_WAIT_COORDINATOR_EMPTY;
+    coordinator->generation = 0u;
+    coordinator->expected_links = 0u;
+    coordinator->published_links = 0u;
+    coordinator->drained_links = 0u;
+    coordinator->outcome = PROS_WAIT_OUTCOME_NONE;
+    coordinator->winner_index = PROS_WAIT_WINNER_NONE;
+}
+
+static inline int pros_wait_coordinator_is_empty(
+    const struct pros_wait_coordinator *coordinator)
+{
+    return coordinator &&
+           __atomic_load_n(&coordinator->lock, __ATOMIC_ACQUIRE) == 0u &&
+           coordinator->state == PROS_WAIT_COORDINATOR_EMPTY &&
+           coordinator->generation == 0u &&
+           coordinator->expected_links == 0u &&
+           coordinator->published_links == 0u &&
+           coordinator->drained_links == 0u &&
+           coordinator->outcome == PROS_WAIT_OUTCOME_NONE &&
+           coordinator->winner_index == PROS_WAIT_WINNER_NONE;
+}
+
 static inline void pros_wait_coordinator_lock(
     struct pros_wait_coordinator *coordinator)
 {
@@ -655,7 +685,8 @@ struct pros_wait_registration {
     volatile uint32_t references;
     uint32_t state;
     uint32_t link_count;
-    uint32_t reserved;
+    uint32_t coordinator_bound;
+    struct pros_wait_coordinator coordinator;
     struct pros_wait_registration_link links[PROS_WAIT_REGISTRATION_MAX_LINKS];
 };
 
@@ -668,8 +699,18 @@ static inline int pros_wait_registration_consistent(
     const struct pros_wait_registration *registration)
 {
     uint32_t observed_links = 0u;
-    if (!registration || registration->reserved != 0u)
+    if (!registration || registration->coordinator_bound > 1u)
         return 0;
+    if (registration->coordinator_bound) {
+        uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+        if (registration->generation == 0u ||
+            pros_wait_coordinator_read(&registration->coordinator,
+                registration->generation, &coordinator_state, 0, 0) != 0 ||
+            coordinator_state == PROS_WAIT_COORDINATOR_EMPTY)
+            return 0;
+    } else if (!pros_wait_coordinator_is_empty(&registration->coordinator)) {
+        return 0;
+    }
     if (registration->state == PROS_WAIT_REGISTRATION_EMPTY ||
         registration->state == PROS_WAIT_REGISTRATION_RETIRED) {
         if (registration->thread || registration->references != 0u ||
@@ -727,7 +768,8 @@ static inline void pros_wait_registration_init_empty(
     registration->references = 0u;
     registration->state = PROS_WAIT_REGISTRATION_EMPTY;
     registration->link_count = 0u;
-    registration->reserved = 0u;
+    registration->coordinator_bound = 0u;
+    pros_wait_coordinator_init_empty(&registration->coordinator);
     for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
         registration->links[i].registration = 0;
         registration->links[i].generation = 0u;
@@ -751,7 +793,8 @@ static inline int pros_wait_registration_reset(
     registration->references = 0u;
     registration->state = PROS_WAIT_REGISTRATION_EMPTY;
     registration->link_count = 0u;
-    registration->reserved = 0u;
+    registration->coordinator_bound = 0u;
+    pros_wait_coordinator_init_empty(&registration->coordinator);
     for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
         registration->links[i].registration = 0;
         registration->links[i].generation = 0u;
@@ -771,12 +814,52 @@ static inline int pros_wait_registration_begin(
         generation == 0u ||
         registration->state == PROS_WAIT_REGISTRATION_ACTIVE)
         return -1;
+    /* A retired coordinator belongs only to the previous generation. */
+    registration->coordinator_bound = 0u;
+    pros_wait_coordinator_init_empty(&registration->coordinator);
     registration->thread = thread;
     registration->generation = generation;
     registration->references = 1u; /* blocked-thread/base ownership */
     registration->state = PROS_WAIT_REGISTRATION_ACTIVE;
-    registration->reserved = 0u;
     return 0;
+}
+
+/*
+ * Start a wait whose expected owner/deadline links are known before any
+ * publication. The coordinator and registration share one generation.
+ * Legacy single-owner callers continue to use pros_wait_registration_begin().
+ */
+static inline int pros_wait_registration_begin_coordinated(
+    struct pros_wait_registration *registration, struct pros_thread *thread,
+    uint64_t generation, uint32_t expected_links)
+{
+    if (!registration || expected_links == 0u ||
+        expected_links > PROS_WAIT_REGISTRATION_MAX_LINKS ||
+        pros_wait_registration_begin(registration, thread, generation) != 0)
+        return -1;
+    if (pros_wait_coordinator_init(&registration->coordinator, generation,
+                                   expected_links) != 0) {
+        (void)pros_wait_registration_abort(registration);
+        pros_wait_coordinator_init_empty(&registration->coordinator);
+        return -1;
+    }
+    registration->coordinator_bound = 1u;
+    return 0;
+}
+
+/* Returns the generation-matched coordinator only for an active registration. */
+static inline struct pros_wait_coordinator *
+pros_wait_registration_coordinator(struct pros_wait_registration *registration,
+                                   uint64_t generation)
+{
+    if (!registration || generation == 0u ||
+        !pros_wait_registration_consistent(registration) ||
+        registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+        !registration->coordinator_bound ||
+        registration->generation != generation ||
+        registration->coordinator.generation != generation)
+        return 0;
+    return &registration->coordinator;
 }
 
 /*
@@ -898,6 +981,13 @@ static inline int pros_wait_registration_retire(
         registration->link_count != 0u || registration->references != 1u ||
         registration->generation == 0u || !registration->thread)
         return -1;
+    if (registration->coordinator_bound) {
+        uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+        if (pros_wait_coordinator_read(&registration->coordinator,
+                registration->generation, &coordinator_state, 0, 0) != 0 ||
+            coordinator_state != PROS_WAIT_COORDINATOR_RETIRED)
+            return -1;
+    }
     registration->references = 0u;
     registration->state = PROS_WAIT_REGISTRATION_RETIRED;
     registration->thread = 0;
