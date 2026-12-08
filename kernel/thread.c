@@ -1999,9 +1999,22 @@ int thread_wait_registration_publish_link_with_ops(
      * before exposing its generation-bound link; publish_locked then installs
      * the queue node under the same lock, closing the metadata/queue gap.
      */
-    if (thread_wait_registration_attach_link_with_ops(
-            thread, wait_kind, wait_owner, ops) != 0)
+    /*
+     * Retain before exposing registration metadata. If attachment fails,
+     * defer the matching release to the caller: this API is invoked while
+     * the owner lock is held, and release_owner may run a finalizer that must
+     * not execute under that lock.
+     */
+    if (ops->retain_owner(wait_owner) != 0)
         return -1;
+    if (thread_wait_registration_attach_link_internal(
+            thread, wait_kind, wait_owner, ops) != 0) {
+        release->ops = ops;
+        release->owner = wait_owner;
+        release->kind = wait_kind;
+        release->state = PROS_WAIT_OWNER_RELEASE_PENDING;
+        return -1;
+    }
     struct pros_wait_registration_link *link =
         pros_wait_registration_find_link(&thread->wait_registration,
                                          wait_kind, wait_owner);
@@ -3154,14 +3167,19 @@ int thread_kernel_selftest(void) {
         if (thread_wait_registration_publish_link_with_ops(
                 &probe, 4u, &completion_matrix[4],
                 &thread_wait_owner_test_ops, &duplicate_release) == 0 ||
-            duplicate_release.state != PROS_WAIT_OWNER_RELEASE_EMPTY ||
+            duplicate_release.state != PROS_WAIT_OWNER_RELEASE_PENDING ||
             thread_wait_owner_test_retain_calls != 2u ||
-            thread_wait_owner_test_release_calls != 1u ||
+            thread_wait_owner_test_release_calls != 0u ||
             thread_wait_owner_test_publish_calls != 1u ||
             probe.wait_registration.link_count != 1u ||
             probe.wait_registration.coordinator.published_links != 1u ||
             !thread_wait_owner_test_release_state_ok)
             return -85;
+        if (thread_wait_owner_release_dispatch(&duplicate_release) != 0 ||
+            duplicate_release.state != PROS_WAIT_OWNER_RELEASE_CONSUMED ||
+            thread_wait_owner_test_release_calls != 1u ||
+            !thread_wait_owner_test_release_state_ok)
+            return -86;
 
         thread_wait_owner_test_fail_publish = 1u;
         if (thread_wait_registration_publish_link_with_ops(
