@@ -98,6 +98,32 @@ static struct pros_wait_registration *thread_wait_owner_test_release_registratio
 static uint32_t thread_wait_owner_test_release_expected_state;
 static uint32_t thread_wait_owner_test_release_expected_links;
 static uint8_t thread_wait_owner_test_release_state_ok;
+static uint32_t thread_wait_owner_test_lock_depth;
+static uint32_t thread_wait_owner_test_max_lock_depth;
+static uint32_t thread_wait_owner_test_detach_calls;
+
+static int thread_wait_owner_test_lock(void *owner, uint64_t *lock_token)
+{
+    if (!owner || !lock_token || thread_wait_owner_test_lock_depth != 0u)
+        return -1;
+    *lock_token = 0x10u;
+    ++thread_wait_owner_test_lock_depth;
+    if (thread_wait_owner_test_lock_depth >
+        thread_wait_owner_test_max_lock_depth)
+        thread_wait_owner_test_max_lock_depth =
+            thread_wait_owner_test_lock_depth;
+    return 0;
+}
+
+static void thread_wait_owner_test_unlock(void *owner, uint64_t lock_token)
+{
+    if (!owner || lock_token != 0x10u ||
+        thread_wait_owner_test_lock_depth != 1u) {
+        thread_wait_owner_test_lock_depth = UINT32_MAX;
+        return;
+    }
+    --thread_wait_owner_test_lock_depth;
+}
 
 static int thread_wait_owner_test_retain(void *owner)
 {
@@ -165,7 +191,11 @@ static int thread_wait_owner_test_preflight(
 static int thread_wait_owner_test_detach(
     struct pros_wait_registration_link *link)
 {
-    return thread_wait_owner_test_validate(link);
+    if (thread_wait_owner_test_lock_depth != 1u ||
+        thread_wait_owner_test_validate(link) != 0)
+        return -1;
+    ++thread_wait_owner_test_detach_calls;
+    return 0;
 }
 
 static int thread_wait_owner_test_cancel(
@@ -194,6 +224,8 @@ static const struct pros_wait_owner_ops thread_wait_owner_test_ops = {
     .preflight_cancel = thread_wait_owner_test_preflight,
     .detach_locked = thread_wait_owner_test_detach,
     .cancel_locked = thread_wait_owner_test_cancel,
+    .lock_owner = thread_wait_owner_test_lock,
+    .unlock_owner = thread_wait_owner_test_unlock,
 };
 
 static const struct pros_wait_owner_ops thread_wait_primary_test_ops = {
@@ -207,6 +239,8 @@ static const struct pros_wait_owner_ops thread_wait_primary_test_ops = {
     .preflight_cancel = thread_wait_owner_test_preflight,
     .detach_locked = thread_wait_owner_test_detach,
     .cancel_locked = thread_wait_owner_test_cancel,
+    .lock_owner = thread_wait_owner_test_lock,
+    .unlock_owner = thread_wait_owner_test_unlock,
 };
 
 /*
@@ -2143,6 +2177,109 @@ int thread_wait_owner_release_dispatch(struct pros_wait_owner_release *release)
     return ops->release_owner(owner);
 }
 
+/*
+ * Drain a coordinated registration only after a terminal claim or an
+ * explicit ARMING abort. Each backend lock is acquired independently; no
+ * callback or reference release is allowed to run under another owner's lock.
+ */
+int thread_wait_registration_drain_coordinated(struct pros_thread *thread)
+{
+    if (!thread)
+        return -1;
+
+    uint64_t flags = thread_irq_save();
+    struct pros_wait_registration *registration = &thread->wait_registration;
+    uint64_t generation = thread->wait_generation;
+    uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+    if (generation == 0u || !registration->coordinator_bound ||
+        registration->thread != thread ||
+        registration->generation != generation ||
+        registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+        pros_wait_coordinator_read(&registration->coordinator, generation,
+            &coordinator_state, 0, 0) != 0 ||
+        (coordinator_state != PROS_WAIT_COORDINATOR_COMPLETED &&
+         coordinator_state != PROS_WAIT_COORDINATOR_DRAINING)) {
+        thread_irq_restore(flags);
+        return -1;
+    }
+    thread_irq_restore(flags);
+
+    if (coordinator_state == PROS_WAIT_COORDINATOR_COMPLETED &&
+        pros_wait_coordinator_begin_drain(&registration->coordinator,
+                                          generation) != 0)
+        return -1;
+
+    for (;;) {
+        flags = thread_irq_save();
+        if (thread->wait_generation != generation ||
+            registration->thread != thread ||
+            registration->generation != generation ||
+            registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+            !registration->coordinator_bound ||
+            !pros_wait_registration_consistent(registration)) {
+            thread_irq_restore(flags);
+            return -1;
+        }
+        if (registration->link_count == 0u) {
+            int retired = registration->state ==
+                              PROS_WAIT_REGISTRATION_RETIRED &&
+                          pros_wait_registration_idle(registration);
+            thread_irq_restore(flags);
+            return retired ? 0 : -1;
+        }
+
+        struct pros_wait_registration_link *link = 0;
+        for (uint32_t i = 0u;
+             i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
+            if (registration->links[i].linked) {
+                link = &registration->links[i];
+                break;
+            }
+        }
+        if (!link || !link->ops ||
+            !pros_wait_owner_ops_valid(link->ops, link->kind) ||
+            link->generation != generation || !link->owner) {
+            thread_irq_restore(flags);
+            return -1;
+        }
+        const struct pros_wait_owner_ops *ops = link->ops;
+        void *owner = link->owner;
+        uint32_t kind = link->kind;
+        thread_irq_restore(flags);
+
+        uint64_t owner_lock_token = 0u;
+        if (ops->lock_owner(owner, &owner_lock_token) != 0)
+            return -1;
+
+        flags = thread_irq_save();
+        int still_current =
+            thread->wait_generation == generation &&
+            registration->state == PROS_WAIT_REGISTRATION_ACTIVE &&
+            registration->thread == thread &&
+            registration->generation == generation &&
+            link->linked && link->registration == registration &&
+            link->generation == generation && link->owner == owner &&
+            link->kind == kind && link->ops == ops;
+        thread_irq_restore(flags);
+
+        struct pros_wait_owner_release release = {
+            0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+        };
+        int detach_rc = -1;
+        if (still_current && ops->validate_locked(link) == 0 &&
+            ops->detach_locked(link) == 0)
+            detach_rc = thread_wait_registration_detach_link_deferred(
+                thread, kind, owner, &release);
+
+        ops->unlock_owner(owner, owner_lock_token);
+        if (detach_rc != 0)
+            return -1;
+        if (release.state == PROS_WAIT_OWNER_RELEASE_PENDING &&
+            thread_wait_owner_release_dispatch(&release) != 0)
+            return -1;
+    }
+}
+
 int thread_wait_registration_detach_link(struct pros_thread *thread,
                                           uint32_t wait_kind, void *wait_owner)
 {
@@ -3629,5 +3766,51 @@ int thread_schedule_preempt(void) {
     if (thread_schedule() != 0) return -1;
     if (prev && prev != current_thread)
         thread_context_switch(prev, current_thread);
+    /*
+     * Generic coordinated drain must detach each owner under only that
+     * owner's lock, then release its retained reference after unlocking.
+     */
+    {
+        struct pros_wait_owner_release first_release = {
+            0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+        };
+        struct pros_wait_owner_release second_release = {
+            0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+        };
+        uint32_t first_owner = 0xC1u, second_owner = 0xC2u;
+        probe.state = PROS_THREAD_RUNNING;
+        probe.wait_kind = PROS_THREAD_WAIT_NONE;
+        probe.wait_channel = 0;
+        probe.wait_ops = 0;
+        probe.wait_registration_pins = 0u;
+        probe.wait_pin_kind = PROS_THREAD_WAIT_NONE;
+        probe.wait_pin_owner = 0;
+        thread_wait_owner_test_lock_depth = 0u;
+        thread_wait_owner_test_max_lock_depth = 0u;
+        thread_wait_owner_test_detach_calls = 0u;
+        thread_wait_owner_test_release_calls = 0u;
+        thread_wait_owner_test_release_registration = 0;
+        if (thread_wait_registration_begin_coordinated(&probe, 2u) != 0 ||
+            thread_wait_registration_publish_link_with_ops(
+                &probe, PROS_THREAD_WAIT_EVENT, &first_owner,
+                &thread_wait_primary_test_ops, &first_release) != 0 ||
+            thread_wait_registration_publish_link_with_ops(
+                &probe, 4u, &second_owner,
+                &thread_wait_owner_test_ops, &second_release) != 0 ||
+            pros_wait_coordinator_arm(&probe.wait_registration.coordinator,
+                                      probe.wait_generation) != 0 ||
+            pros_wait_coordinator_claim(&probe.wait_registration.coordinator,
+                probe.wait_generation, PROS_WAIT_OUTCOME_SIGNALED, 0u) != 1 ||
+            thread_wait_registration_drain_coordinated(&probe) != 0 ||
+            thread_wait_owner_test_lock_depth != 0u ||
+            thread_wait_owner_test_max_lock_depth != 1u ||
+            thread_wait_owner_test_detach_calls != 2u ||
+            thread_wait_owner_test_release_calls != 2u ||
+            !pros_wait_registration_idle(&probe.wait_registration) ||
+            probe.state != PROS_THREAD_RUNNING || thread_is_queued(&probe))
+            return -88;
+        probe.state = PROS_THREAD_BLOCKED;
+    }
+
     return 0;
 }
