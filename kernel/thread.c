@@ -4178,26 +4178,7 @@ int thread_kernel_selftest(void) {
             probe.state != PROS_THREAD_RUNNING || thread_is_queued(&probe))
             return -94;
 
-        /* Enqueue failure must preserve the coordinator result for retry. */
-        probe.state = PROS_THREAD_BLOCKED;
-        probe.blocked_syscall = 0u;
-        probe.next = &probe;
-        if (thread_wait_registration_complete_coordinated(&probe) == 0 ||
-            probe.state != PROS_THREAD_BLOCKED ||
-            pros_wait_completion_read(&probe.wait_completion,
-                &completion_outcome, &completion_winner) != 1 ||
-            completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
-            completion_winner != 0u)
-            return -89;
-        probe.next = 0;
-        probe.prev = 0;
-        if (thread_wait_registration_complete_coordinated(&probe) != 0 ||
-            probe.state != PROS_THREAD_READY || !thread_is_queued(&probe) ||
-            thread_remove_queued(&probe) != 0 ||
-            probe.state != PROS_THREAD_READY)
-            return -90;
-        probe.state = PROS_THREAD_BLOCKED;
-    }
+        }
 
     /*
      * Exercise both outcomes of the arm/recheck/block boundary: a pending
@@ -4237,15 +4218,30 @@ int thread_kernel_selftest(void) {
             &probe.wait_registration, 4u, &second_owner);
         if (!second_link ||
             pros_wait_registration_claim_link(
-                second_link, PROS_WAIT_OUTCOME_SIGNALED) != 1 ||
-            thread_wait_registration_complete_coordinated(&probe) != 0 ||
-            probe.state != PROS_THREAD_READY || !thread_is_queued(&probe) ||
+                second_link, PROS_WAIT_OUTCOME_SIGNALED) != 1)
+            return -92;
+
+        /*
+         * Exercise enqueue failure only after a valid terminal result exists.
+         * The first completion attempt must retain that immutable result and
+         * leave the thread BLOCKED so a later retry can publish READY.
+         */
+        probe.next = &probe;
+        if (thread_wait_registration_complete_coordinated(&probe) == 0 ||
+            probe.state != PROS_THREAD_BLOCKED ||
             pros_wait_completion_read(&probe.wait_completion,
                 &completion_outcome, &completion_winner) != 1 ||
             completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
-            completion_winner != 1u ||
-            thread_remove_queued(&probe) != 0)
-            return -92;
+            completion_winner != 1u)
+            return -89;
+
+        probe.next = 0;
+        probe.prev = 0;
+        if (thread_wait_registration_complete_coordinated(&probe) != 0 ||
+            probe.state != PROS_THREAD_READY || !thread_is_queued(&probe) ||
+            thread_remove_queued(&probe) != 0 ||
+            probe.state != PROS_THREAD_READY)
+            return -90;
         probe.state = PROS_THREAD_BLOCKED;
 
         struct pros_wait_owner_release early_first_release = {
