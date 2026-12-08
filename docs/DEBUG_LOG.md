@@ -2445,3 +2445,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Added source-backed audit and dependency sequence to `docs/WINDOWS-HANDLE-WAITABILITY-DESIGN-AUDIT.md` at documentation commit `0e35034a26e718cf69217d2869a1f32bc9ead0a2`.
 - No production kernel code changed in this audit checkpoint. The next implementation task is to design the production coordinated wait-registration entry point and the lock-order-safe all-owner drain handoff before wiring EVENT/IPC operations tables. The current scheduler/registries remain UP-oriented; no SMP safety is claimed.
 - This documentation commit has not yet been validated by exact-head CI. Do not reuse the prior #13250/#13763 results as evidence for the documentation commit's exact head.
+
+
+### Exact-head validation — production multi-owner audit documentation
+
+- Documentation candidate head `051311b46b9723de96ff3b5c4b23fb1879410330` (two documentation-only commits after tested kernel source head `97a233fe5fc4efa1fa69c0deeda5bcdc9df5889f`).
+- Security Architecture run [#13252](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47973919129): SUCCESS.
+- Build/Boot run [#13765](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47973919131): SUCCESS. The exact-head job completed warnings-as-errors kernel build, architecture/script checks, ProsenjitFS diagnostic, exFAT formatter, ISO QEMU boot and Native BIOS QEMU boot.
+- PR merge-checkout verification passed. PR #767 remains Draft/Open/Unmerged.
+- These runs validate the documentation candidate head and its inherited source. No production EVENT/IPC multi-owner code was added; the source-level gap recorded above remains the next implementation task.
