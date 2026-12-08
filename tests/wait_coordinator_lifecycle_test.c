@@ -361,6 +361,24 @@ static int registration_link_claim_test(void)
             PROS_WAIT_OUTCOME_SIGNALED) != 0)
         return -1; /* ARMING claims are advisory and must be rechecked. */
 
+    /*
+     * The registration-level arm gate must reject stale generations and
+     * corrupted typed-link metadata, even after the first owner has published.
+     * Restore each field before continuing the normal publication sequence.
+     */
+    if (pros_wait_registration_arm(&registration, generation + 1u) == 0)
+        return -1;
+    const struct pros_wait_owner_ops *saved_ops = event_link->ops;
+    event_link->ops = &test_ipc_owner_ops;
+    if (pros_wait_registration_arm(&registration, generation) == 0)
+        return -1;
+    event_link->ops = saved_ops;
+    uint8_t saved_published = event_link->coordinator_published;
+    event_link->coordinator_published = 0u;
+    if (pros_wait_registration_arm(&registration, generation) == 0)
+        return -1;
+    event_link->coordinator_published = saved_published;
+
     uint64_t saved_generation = event_link->generation;
     event_link->generation++;
     if (event_link->ops->claim_locked(event_link,
