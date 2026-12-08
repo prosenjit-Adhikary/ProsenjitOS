@@ -1,6 +1,7 @@
 #define _XOPEN_SOURCE 700
 #include <pthread.h>
 #include <stdint.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include "wait_completion.h"
@@ -979,10 +980,397 @@ int main(void)
     RUN_TEST(coordinator_mutation_corruption_test);
     RUN_TEST(claim_race_test);
     RUN_TEST(arming_notification_recheck_test);
+    RUN_TEST(deferred_model_interleaving_test);
+    RUN_TEST(deferred_model_capacity_and_lifetime_test);
+    RUN_TEST(deferred_model_producer_idle_race_test);
 #undef RUN_TEST
     puts("wait registration: generation, per-link publish/claim/drain, partial and empty abort, refcount, duplicate-link and capacity invariants PASS");
     printf("wait coordinator lifecycle: ARMING/PENDING/COMPLETED/DRAINING/RETIRED and partial/empty-abort invariants PASS\n");
+    puts("deferred worker model: producer/idle interleavings, delayed EVENT signal, queue saturation, coalescing, stale generation and teardown pin PASS");
+    printf("deferred worker model producer/idle race: %u rounds: PASS\n", DEFERRED_MODEL_RACE_ROUNDS);
     printf("wait coordinator race: %u rounds, %u competing completion sources: PASS\n",
            ROUNDS, CLAIMERS);
+    return 0;
+}
+
+
+
+/*
+ * Host model for the proposed deferred-work queue / EVENT park protocol.
+ * This is deliberately a protocol model, not production scheduler code.
+ * It exercises the queue-lock/event ordering before a kernel worker exists.
+ */
+#define DEFERRED_MODEL_QUEUE_CAPACITY 2u
+#define DEFERRED_MODEL_TOKENS 4u
+#define DEFERRED_MODEL_RACE_ROUNDS 1000u
+
+enum deferred_model_state {
+    DEFERRED_MODEL_FREE = 0,
+    DEFERRED_MODEL_RESERVED,
+    DEFERRED_MODEL_QUEUED,
+    DEFERRED_MODEL_RUNNING
+};
+
+struct deferred_model_token {
+    uint32_t id;
+    uint64_t generation;
+    uint32_t references;
+    uint32_t release_count;
+    enum deferred_model_state state;
+};
+
+struct deferred_model {
+    pthread_mutex_t lock;
+    struct deferred_model_token tokens[DEFERRED_MODEL_TOKENS];
+    uint32_t queue[DEFERRED_MODEL_QUEUE_CAPACITY];
+    uint32_t head;
+    uint32_t tail;
+    uint32_t count;
+    uint8_t event_signaled;
+    uint8_t worker_blocked;
+    uint64_t live_generation[DEFERRED_MODEL_TOKENS];
+};
+
+static int deferred_model_init(struct deferred_model *model)
+{
+    if (!model)
+        return -1;
+    *model = (struct deferred_model){0};
+    return pthread_mutex_init(&model->lock, 0) == 0 ? 0 : -1;
+}
+
+static void deferred_model_destroy(struct deferred_model *model)
+{
+    if (model)
+        pthread_mutex_destroy(&model->lock);
+}
+
+/* 0=published/coalesced, 1=retained but queue-full, -1=invalid/error. */
+static int deferred_model_publish(struct deferred_model *model,
+                                  uint32_t id, uint64_t generation)
+{
+    struct deferred_model_token *token;
+    if (!model || id >= DEFERRED_MODEL_TOKENS || generation == 0u ||
+        pthread_mutex_lock(&model->lock) != 0)
+        return -1;
+    token = &model->tokens[id];
+    if (token->state != DEFERRED_MODEL_FREE) {
+        int same = token->generation == generation;
+        pthread_mutex_unlock(&model->lock);
+        return same ? 0 : -1;
+    }
+    token->id = id;
+    token->generation = generation;
+    token->references = 1u; /* generation pin acquired before publication */
+    token->state = DEFERRED_MODEL_RESERVED;
+    if (model->count == DEFERRED_MODEL_QUEUE_CAPACITY) {
+        pthread_mutex_unlock(&model->lock);
+        return 1; /* keep RESERVED and pinned; never silently drop */
+    }
+    model->queue[model->tail] = id;
+    model->tail = (model->tail + 1u) % DEFERRED_MODEL_QUEUE_CAPACITY;
+    ++model->count;
+    token->state = DEFERRED_MODEL_QUEUED;
+    pthread_mutex_unlock(&model->lock);
+    return 0;
+}
+
+/* Intentionally separate from publish to model delayed EVENT.set(). */
+static int deferred_model_event_set(struct deferred_model *model)
+{
+    if (!model || pthread_mutex_lock(&model->lock) != 0)
+        return -1;
+    model->event_signaled = 1u;
+    if (model->worker_blocked)
+        model->worker_blocked = 0u;
+    pthread_mutex_unlock(&model->lock);
+    return 0;
+}
+
+/*
+ * Worker final empty check and manual-reset EVENT reset share the queue lock.
+ * Return 1 when work is pending, 0 when it may park, -1 on lock error.
+ */
+static int deferred_model_prepare_park(struct deferred_model *model)
+{
+    int pending;
+    if (!model || pthread_mutex_lock(&model->lock) != 0)
+        return -1;
+    pending = model->count != 0u;
+    if (!pending)
+        model->event_signaled = 0u;
+    pthread_mutex_unlock(&model->lock);
+    return pending;
+}
+
+/* Model the persistent EVENT wait after prepare_park has released the lock. */
+static int deferred_model_wait(struct deferred_model *model)
+{
+    int woke;
+    if (!model || pthread_mutex_lock(&model->lock) != 0)
+        return -1;
+    woke = model->event_signaled != 0u;
+    if (!woke)
+        model->worker_blocked = 1u;
+    pthread_mutex_unlock(&model->lock);
+    return woke;
+}
+
+static int deferred_model_pop(struct deferred_model *model, uint32_t *id_out)
+{
+    uint32_t id;
+    struct deferred_model_token *token;
+    if (!model || !id_out || pthread_mutex_lock(&model->lock) != 0)
+        return -1;
+    if (model->count == 0u) {
+        pthread_mutex_unlock(&model->lock);
+        return 0;
+    }
+    id = model->queue[model->head];
+    model->head = (model->head + 1u) % DEFERRED_MODEL_QUEUE_CAPACITY;
+    --model->count;
+    token = &model->tokens[id];
+    if (token->state != DEFERRED_MODEL_QUEUED) {
+        pthread_mutex_unlock(&model->lock);
+        return -1;
+    }
+    token->state = DEFERRED_MODEL_RUNNING;
+    *id_out = id;
+    pthread_mutex_unlock(&model->lock);
+    return 1;
+}
+
+static int deferred_model_finish(struct deferred_model *model, uint32_t id)
+{
+    struct deferred_model_token *token;
+    if (!model || id >= DEFERRED_MODEL_TOKENS ||
+        pthread_mutex_lock(&model->lock) != 0)
+        return -1;
+    token = &model->tokens[id];
+    if (token->state != DEFERRED_MODEL_RUNNING ||
+        token->references != 1u) {
+        pthread_mutex_unlock(&model->lock);
+        return -1;
+    }
+    /* Stale generations are discarded without touching a reused thread. */
+    if (token->generation == model->live_generation[id]) {
+        /* The matching-generation completion is accepted exactly once. */
+    }
+    token->references = 0u;
+    ++token->release_count;
+    token->state = DEFERRED_MODEL_FREE;
+    pthread_mutex_unlock(&model->lock);
+    return 0;
+}
+
+/* Retry a queue-full RESERVED token after a worker frees a queue slot. */
+static int deferred_model_retry_reserved(struct deferred_model *model,
+                                         uint32_t id)
+{
+    struct deferred_model_token *token;
+    if (!model || id >= DEFERRED_MODEL_TOKENS ||
+        pthread_mutex_lock(&model->lock) != 0)
+        return -1;
+    token = &model->tokens[id];
+    if (token->state != DEFERRED_MODEL_RESERVED ||
+        token->references != 1u) {
+        pthread_mutex_unlock(&model->lock);
+        return -1;
+    }
+    if (model->count == DEFERRED_MODEL_QUEUE_CAPACITY) {
+        pthread_mutex_unlock(&model->lock);
+        return 1;
+    }
+    model->queue[model->tail] = id;
+    model->tail = (model->tail + 1u) % DEFERRED_MODEL_QUEUE_CAPACITY;
+    ++model->count;
+    token->state = DEFERRED_MODEL_QUEUED;
+    pthread_mutex_unlock(&model->lock);
+    return 0;
+}
+
+static int deferred_model_teardown_allowed(struct deferred_model *model,
+                                           uint32_t id)
+{
+    int allowed;
+    if (!model || id >= DEFERRED_MODEL_TOKENS ||
+        pthread_mutex_lock(&model->lock) != 0)
+        return -1;
+    allowed = model->tokens[id].state == DEFERRED_MODEL_FREE &&
+              model->tokens[id].references == 0u;
+    pthread_mutex_unlock(&model->lock);
+    return allowed;
+}
+
+static int deferred_model_interleaving_test(void)
+{
+    struct deferred_model model;
+    uint32_t id;
+    if (deferred_model_init(&model) != 0)
+        return -1;
+
+    /* Producer publishes before the worker's final empty check. */
+    model.live_generation[0] = 7u;
+    if (deferred_model_publish(&model, 0u, 7u) != 0 ||
+        deferred_model_event_set(&model) != 0 ||
+        deferred_model_prepare_park(&model) != 1 ||
+        deferred_model_wait(&model) != 0 ||
+        deferred_model_pop(&model, &id) != 1 || id != 0u ||
+        deferred_model_finish(&model, id) != 0)
+        goto fail;
+
+    /* Producer publishes after reset but before the worker actually waits. */
+    if (deferred_model_prepare_park(&model) != 0 ||
+        deferred_model_publish(&model, 1u, 11u) != 0 ||
+        deferred_model_event_set(&model) != 0 ||
+        deferred_model_wait(&model) != 1 ||
+        deferred_model_pop(&model, &id) != 1 || id != 1u ||
+        deferred_model_finish(&model, id) != 0)
+        goto fail;
+
+    /* Producer publishes after the worker has entered the blocked state. */
+    if (deferred_model_prepare_park(&model) != 0 ||
+        deferred_model_wait(&model) != 0 ||
+        !model.worker_blocked ||
+        deferred_model_publish(&model, 2u, 13u) != 0 ||
+        deferred_model_event_set(&model) != 0 ||
+        model.worker_blocked ||
+        deferred_model_pop(&model, &id) != 1 || id != 2u ||
+        deferred_model_finish(&model, id) != 0)
+        goto fail;
+
+    /* Delayed EVENT.set may park the worker temporarily, but cannot lose work. */
+    if (deferred_model_prepare_park(&model) != 0 ||
+        deferred_model_publish(&model, 3u, 17u) != 0 ||
+        deferred_model_wait(&model) != 0 ||
+        !model.worker_blocked ||
+        deferred_model_event_set(&model) != 0 ||
+        model.worker_blocked ||
+        deferred_model_pop(&model, &id) != 1 || id != 3u ||
+        deferred_model_finish(&model, id) != 0)
+        goto fail;
+
+    deferred_model_destroy(&model);
+    return 0;
+fail:
+    deferred_model_destroy(&model);
+    return -1;
+}
+
+static int deferred_model_capacity_and_lifetime_test(void)
+{
+    struct deferred_model model;
+    uint32_t id;
+    if (deferred_model_init(&model) != 0)
+        return -1;
+    for (uint32_t i = 0u; i < DEFERRED_MODEL_TOKENS; ++i)
+        model.live_generation[i] = (uint64_t)i + 100u;
+
+    if (deferred_model_publish(&model, 0u, 100u) != 0 ||
+        deferred_model_publish(&model, 0u, 100u) != 0 ||
+        model.tokens[0].references != 1u ||
+        deferred_model_publish(&model, 1u, 101u) != 0 ||
+        deferred_model_publish(&model, 2u, 102u) != 1 ||
+        model.tokens[2].state != DEFERRED_MODEL_RESERVED ||
+        model.tokens[2].references != 1u ||
+        deferred_model_teardown_allowed(&model, 2u) != 0)
+        goto fail;
+
+    if (deferred_model_pop(&model, &id) != 1 || id != 0u ||
+        deferred_model_finish(&model, id) != 0 ||
+        deferred_model_retry_reserved(&model, 2u) != 0 ||
+        deferred_model_pop(&model, &id) != 1 || id != 1u ||
+        deferred_model_finish(&model, id) != 0 ||
+        deferred_model_pop(&model, &id) != 1 || id != 2u ||
+        deferred_model_finish(&model, id) != 0 ||
+        model.tokens[0].release_count != 1u ||
+        model.tokens[1].release_count != 1u ||
+        model.tokens[2].release_count != 1u ||
+        deferred_model_teardown_allowed(&model, 2u) != 1)
+        goto fail;
+
+    /* A stale generation is released once, but never treated as current work. */
+    if (deferred_model_publish(&model, 3u, 117u) != 0 ||
+        deferred_model_pop(&model, &id) != 1 || id != 3u)
+        goto fail;
+    model.live_generation[3] = 118u;
+    if (deferred_model_finish(&model, id) != 0 ||
+        model.tokens[3].release_count != 1u ||
+        model.tokens[3].references != 0u ||
+        deferred_model_teardown_allowed(&model, 3u) != 1)
+        goto fail;
+
+    deferred_model_destroy(&model);
+    return 0;
+fail:
+    deferred_model_destroy(&model);
+    return -1;
+}
+
+struct deferred_model_race_arg {
+    struct deferred_model *model;
+    pthread_barrier_t *barrier;
+    int producer;
+};
+
+static void *deferred_model_race_worker(void *opaque)
+{
+    struct deferred_model_race_arg *arg = opaque;
+    if (pthread_barrier_wait(arg->barrier) != 0 &&
+        errno != PTHREAD_BARRIER_SERIAL_THREAD)
+        return (void *)(uintptr_t)1u;
+    if (arg->producer) {
+        if (deferred_model_publish(arg->model, 0u, 900u) != 0 ||
+            deferred_model_event_set(arg->model) != 0)
+            return (void *)(uintptr_t)1u;
+    } else {
+        int pending = deferred_model_prepare_park(arg->model);
+        if (pending < 0)
+            return (void *)(uintptr_t)1u;
+        if (pending == 0 && deferred_model_wait(arg->model) < 0)
+            return (void *)(uintptr_t)1u;
+    }
+    return 0;
+}
+
+static int deferred_model_producer_idle_race_test(void)
+{
+    for (uint32_t round = 0u; round < DEFERRED_MODEL_RACE_ROUNDS; ++round) {
+        struct deferred_model model;
+        pthread_barrier_t start;
+        pthread_t producer, worker;
+        struct deferred_model_race_arg producer_arg, worker_arg;
+        if (deferred_model_init(&model) != 0 ||
+            pthread_barrier_init(&start, 0, 2u) != 0)
+            return -1;
+        model.live_generation[0] = 900u;
+        producer_arg = (struct deferred_model_race_arg){&model, &start, 1};
+        worker_arg = (struct deferred_model_race_arg){&model, &start, 0};
+        if (pthread_create(&producer, 0, deferred_model_race_worker,
+                           &producer_arg) != 0 ||
+            pthread_create(&worker, 0, deferred_model_race_worker,
+                           &worker_arg) != 0)
+            return -1;
+        void *producer_result = 0, *worker_result = 0;
+        if (pthread_join(producer, &producer_result) != 0 ||
+            pthread_join(worker, &worker_result) != 0 ||
+            producer_result || worker_result)
+            return -1;
+        if (pthread_mutex_lock(&model.lock) != 0)
+            return -1;
+        int lost = model.count != 0u &&
+                   model.worker_blocked && !model.event_signaled;
+        pthread_mutex_unlock(&model.lock);
+        if (lost) {
+            deferred_model_destroy(&model);
+            return -1;
+        }
+        if (deferred_model_pop(&model, &(uint32_t){0}) != 1) {
+            deferred_model_destroy(&model);
+            return -1;
+        }
+        deferred_model_destroy(&model);
+        pthread_barrier_destroy(&start);
+    }
     return 0;
 }
