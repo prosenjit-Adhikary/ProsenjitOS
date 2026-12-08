@@ -400,3 +400,81 @@ Implementation constraints before coding:
 This is an evidence-backed design audit, not an implementation. No new worker,
 queue, timer callback, or scheduler behavior was added. Production EVENT/IPC
 adapters remain blocked on this prerequisite.
+
+
+### Thread lifetime and scheduler execution-context audit (2026-12-08)
+
+The follow-up source audit inspected `kernel/thread.c`, `kernel/include/thread.h`,
+`kernel/process.c`, and the scheduler/bootstrap sections of `kernel/kernel.c`.
+
+Verified lifecycle properties:
+
+- The scheduler registry is a singly linked list of caller-owned
+  `struct pros_thread` records. Thread initialization publishes the record in
+  `thread_registry`; process and kernel reap paths unlink it.
+- Thread waitable objects are refcounted. Process-thread reaping rejects
+  outstanding references for non-pool storage and requires the process-owned
+  pool/anchor lifetime rules for owned storage. Kernel-thread reaping requires
+  exactly the scheduler-owner reference (`refcount == 1`). Thus a future
+  deferred token can use a retained thread-object reference as a lifetime pin,
+  but it must acquire that reference before publishing the token and release
+  it exactly once after completion/cancellation.
+- The generation must be captured together with that reference. On worker
+  dequeue, compare the captured generation and the thread's current
+  registration/completion state before touching wait links. A retained object
+  reference alone does not authorize using a stale generation.
+- `thread_manager_selftest_reset()` and process/kernel reaping currently assume
+  no outstanding deferred work. They must be extended to reject or drain
+  queued/in-flight tokens before registry reset, stack release, or object-owner
+  release.
+- `kernel.c` has an established kernel-thread creation example for the CPL3
+  spawn/reap test worker (`thread_init_kernel` + `thread_enqueue`), but this
+  worker is test-scoped and terminates; it is not a general-purpose deferred
+  work service. A production worker needs explicit boot ordering, static
+  lifetime, wake/sleep protocol, shutdown policy, and queue ownership.
+
+Scheduler execution-context findings:
+
+- `thread_enqueue()`, `thread_dequeue()`, `thread_remove_queued()`, and
+  `thread_schedule()` mutate the global run queue without acquiring an
+  internal scheduler lock or disabling interrupts themselves. Callers must
+  provide the established UP interrupt-exclusion discipline. This is not an
+  SMP-safe scheduler contract.
+- `thread_schedule_interrupt()` is reached from interrupt scheduling and
+  includes frame capture, wait retry, run-queue selection, address-space
+  switching, and possible interruptible parking. It is not a safe place to
+  invoke arbitrary owner callbacks, heap allocation, object finalizers, or
+  potentially blocking cleanup.
+- The current timer dispatch increments counters only; it does not dispatch a
+  work queue. A timer tick may become a bounded notification source, but it
+  must not perform the deferred drain itself.
+- A scheduler-owned work queue therefore needs two distinct contexts:
+  producer-side bounded publication (with IRQ exclusion and an already-held
+  thread reference), and consumer-side worker execution on a dedicated
+  kernel stack. Owner callbacks must run without a scheduler queue lock held;
+  owner locks must never be nested with each other or acquired while holding
+  the scheduler queue lock.
+
+Required implementation sequence (do not skip):
+
+1. Define a fixed-capacity token pool and explicit states
+   FREE -> QUEUED -> RUNNING -> (QUEUED retry | FREE), with a single token per
+   thread-generation and a separate in-flight pin.
+2. Prove enqueue/coalesce/consumer-clear ordering with IRQ exclusion so a
+   producer racing the worker's final empty check cannot lose a notification.
+3. Add a kernel worker with static record storage and a kernel-owned stack;
+   its idle transition must be atomic with the pending-work check. Do not use
+   busy polling and do not borrow a process address space.
+4. Keep DRAINING tokens queued until every remaining link is detached and its
+   retained owner release has been dispatched once. Keep RETIRED tokens queued
+   only for retrying immutable completion publication; never re-run owner
+   release for RETIRED.
+5. Before unlink/reap/reset, prove there are no queued or running tokens for
+   the thread. If cancellation cannot prove this, teardown fails closed.
+6. Add deterministic host tests for queue full, duplicate producer, producer
+   racing worker idle, stale generation, owner-detach failure/retry, enqueue
+   failure/retry, thread reap racing a token, and exactly-once thread/owner
+   reference release.
+
+No source-level worker or queue was added in this audit. The implementation is
+still gated on the above token state machine and its deterministic tests.
