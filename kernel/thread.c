@@ -1889,26 +1889,51 @@ static int thread_wait_registration_attach_link_internal(
         return -1;
     uint64_t flags = thread_irq_save();
     struct pros_wait_registration *registration = &thread->wait_registration;
+    int coordinated_arming = registration->coordinator_bound != 0u;
+    int valid_registration = 0;
+    if (coordinated_arming) {
+        uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+        valid_registration =
+            thread->state == PROS_THREAD_RUNNING &&
+            thread->wait_kind == PROS_THREAD_WAIT_NONE &&
+            !thread->wait_channel && !thread->wait_ops &&
+            thread->wait_pin_kind == PROS_THREAD_WAIT_NONE &&
+            !thread->wait_pin_owner &&
+            registration->link_count <
+                registration->coordinator.expected_links &&
+            pros_wait_coordinator_read(&registration->coordinator,
+                thread->wait_generation, &coordinator_state, 0, 0) == 0 &&
+            coordinator_state == PROS_WAIT_COORDINATOR_ARMING;
+        /* A coordinated transaction may contain only typed owner links. */
+        for (uint32_t i = 0u; valid_registration &&
+             i < registration->link_count; ++i) {
+            if (!registration->links[i].ops)
+                valid_registration = 0;
+        }
+    } else {
+        valid_registration =
+            thread->state == PROS_THREAD_BLOCKED &&
+            thread->wait_kind != PROS_THREAD_WAIT_NONE &&
+            thread->wait_channel && thread->wait_ops &&
+            thread->wait_pin_kind != PROS_THREAD_WAIT_NONE &&
+            thread->wait_pin_kind == thread->wait_kind &&
+            thread->wait_pin_owner == thread->wait_channel &&
+            thread->wait_pin_owner &&
+            registration->link_count != 0u &&
+            pros_wait_registration_has_link(registration, thread,
+                thread->wait_generation, thread->wait_pin_kind,
+                thread->wait_pin_owner);
+    }
     if (thread->state == PROS_THREAD_DEAD ||
         thread->wait_generation == 0u ||
         registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
         registration->thread != thread ||
         registration->generation != thread->wait_generation ||
-        thread->state != PROS_THREAD_BLOCKED ||
-        thread->wait_kind == PROS_THREAD_WAIT_NONE ||
-        !thread->wait_channel || !thread->wait_ops ||
         pros_wait_completion_read(&thread->wait_completion, 0, 0) != 0 ||
-        registration->link_count == 0u ||
         registration->link_count >= PROS_WAIT_REGISTRATION_MAX_LINKS ||
         thread->wait_registration_pins != registration->link_count ||
         registration->references != registration->link_count + 1u ||
-        thread->wait_pin_kind == PROS_THREAD_WAIT_NONE ||
-        thread->wait_pin_kind != thread->wait_kind ||
-        thread->wait_pin_owner != thread->wait_channel ||
-        !thread->wait_pin_owner ||
-        !pros_wait_registration_has_link(registration, thread,
-            thread->wait_generation, thread->wait_pin_kind,
-            thread->wait_pin_owner)) {
+        !valid_registration) {
         thread_irq_restore(flags);
         return -1;
     }
