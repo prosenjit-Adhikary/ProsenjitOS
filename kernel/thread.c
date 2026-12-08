@@ -1896,6 +1896,57 @@ int thread_wait_registration_abort_coordinated(struct pros_thread *thread)
     return 0;
 }
 
+/*
+ * Abort a partially published ARMING transaction. Published links are
+ * removed under their own owner locks by the common drain path; if any detach
+ * fails, the coordinator remains DRAINING and this function is retryable.
+ */
+int thread_wait_registration_abort_and_drain_coordinated(
+    struct pros_thread *thread)
+{
+    if (!thread)
+        return -1;
+
+    uint64_t flags = thread_irq_save();
+    struct pros_wait_registration *registration = &thread->wait_registration;
+    uint64_t generation = thread->wait_generation;
+    uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+    uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+    uint32_t winner_index = PROS_WAIT_WINNER_NONE;
+    if (thread->state != PROS_THREAD_RUNNING || generation == 0u ||
+        thread->wait_kind != PROS_THREAD_WAIT_NONE ||
+        thread->wait_channel || thread->wait_ops ||
+        thread->wait_registration_pins != registration->link_count ||
+        thread->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
+        thread->wait_pin_owner ||
+        registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+        registration->thread != thread ||
+        registration->generation != generation ||
+        !registration->coordinator_bound ||
+        registration->link_count == 0u ||
+        registration->references != registration->link_count + 1u ||
+        !pros_wait_registration_consistent(registration) ||
+        pros_wait_coordinator_read(&registration->coordinator, generation,
+            &coordinator_state, &outcome, &winner_index) != 0 ||
+        outcome != PROS_WAIT_OUTCOME_NONE ||
+        winner_index != PROS_WAIT_WINNER_NONE ||
+        (coordinator_state != PROS_WAIT_COORDINATOR_ARMING &&
+         coordinator_state != PROS_WAIT_COORDINATOR_DRAINING)) {
+        thread_irq_restore(flags);
+        return -1;
+    }
+
+    if (coordinator_state == PROS_WAIT_COORDINATOR_ARMING &&
+        pros_wait_registration_abort_coordinator(registration,
+                                                  generation) != 0) {
+        thread_irq_restore(flags);
+        return -1;
+    }
+    thread_irq_restore(flags);
+
+    return thread_wait_registration_drain_coordinated(thread);
+}
+
 static int thread_wait_registration_pin(struct pros_thread *thread,
                                          uint32_t wait_kind, void *owner)
 {
@@ -4047,6 +4098,47 @@ int thread_kernel_selftest(void) {
             !pros_wait_registration_idle(&probe.wait_registration) ||
             probe.state != PROS_THREAD_RUNNING || thread_is_queued(&probe))
             return -88;
+
+        /*
+         * A partially published ARMING transaction must abort and drain
+         * through each owner lock. A failed detach remains retryable.
+         */
+        struct pros_wait_owner_release abort_release = {
+            0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+        };
+        first_owner = 0xE1u;
+        probe.state = PROS_THREAD_RUNNING;
+        probe.wait_kind = PROS_THREAD_WAIT_NONE;
+        probe.wait_channel = 0;
+        probe.wait_ops = 0;
+        probe.wait_registration_pins = 0u;
+        probe.wait_pin_kind = PROS_THREAD_WAIT_NONE;
+        probe.wait_pin_owner = 0;
+        probe.next = 0;
+        probe.prev = 0;
+        thread_wait_owner_test_lock_depth = 0u;
+        thread_wait_owner_test_max_lock_depth = 0u;
+        thread_wait_owner_test_detach_calls = 0u;
+        thread_wait_owner_test_fail_detach = 1u;
+        thread_wait_owner_test_release_calls = 0u;
+        thread_wait_owner_test_release_state_ok = 1u;
+        if (thread_wait_registration_begin_coordinated(&probe, 2u) != 0 ||
+            thread_wait_registration_publish_link_with_ops(
+                &probe, PROS_THREAD_WAIT_EVENT, &first_owner,
+                &thread_wait_primary_test_ops, &abort_release) != 0 ||
+            thread_wait_registration_abort_and_drain_coordinated(&probe) == 0 ||
+            thread_wait_owner_test_lock_depth != 0u ||
+            thread_wait_owner_test_release_calls != 0u ||
+            probe.wait_registration.link_count != 1u ||
+            !probe.wait_registration.coordinator_bound ||
+            thread_wait_registration_abort_and_drain_coordinated(&probe) != 0 ||
+            thread_wait_owner_test_lock_depth != 0u ||
+            thread_wait_owner_test_max_lock_depth != 1u ||
+            thread_wait_owner_test_detach_calls != 2u ||
+            thread_wait_owner_test_release_calls != 1u ||
+            !pros_wait_registration_idle(&probe.wait_registration) ||
+            probe.state != PROS_THREAD_RUNNING || thread_is_queued(&probe))
+            return -94;
 
         /* Enqueue failure must preserve the coordinator result for retry. */
         probe.state = PROS_THREAD_BLOCKED;
