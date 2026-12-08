@@ -1,7 +1,6 @@
 #define _XOPEN_SOURCE 700
 #include <pthread.h>
 #include <stdint.h>
-#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include "wait_completion.h"
@@ -1316,8 +1315,8 @@ struct deferred_model_race_arg {
 static void *deferred_model_race_worker(void *opaque)
 {
     struct deferred_model_race_arg *arg = opaque;
-    if (pthread_barrier_wait(arg->barrier) != 0 &&
-        errno != PTHREAD_BARRIER_SERIAL_THREAD)
+    int barrier_rc = pthread_barrier_wait(arg->barrier);
+    if (barrier_rc != 0 && barrier_rc != PTHREAD_BARRIER_SERIAL_THREAD)
         return (void *)(uintptr_t)1u;
     if (arg->producer) {
         if (deferred_model_publish(arg->model, 0u, 900u) != 0 ||
