@@ -2536,3 +2536,13 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Documentation follow-up commit `98193ca33109638203406b62f995ccab77b04c9a` records the production wiring audit. No kernel C code changed in this follow-up; the above CI results validate the unchanged code at `96ef814a`, not the new documentation commit as an exact head.
 - PR #767 remains Draft/Open/Unmerged. No production multi-owner wait, timeout worker, WaitAny/WaitAll atomic acquisition, guest wait syscall/usercopy, Win32 result mapping, CPL3 wait stress or SMP safety is claimed.
 - Next code gate: implement thread-owned coordinated registration initialization/arming/rollback and prove its invariants in isolated tests; then design the bounded deferred completion handoff and scheduler serialization before migrating EVENT and IPC separately.
+
+
+### Thread-owned coordinated registration API contract (2026-12-08)
+
+- Continued exact-source review of `kernel/thread.c` and `kernel/include/wait_completion.h`. The existing thread pin helper always calls legacy `pros_wait_registration_begin()`; the initial owner is attached without per-link `pros_wait_owner_ops`. The coordinated begin helper is currently used by self-test fixtures, not by the production thread wait path.
+- The later-link helper requires a BLOCKED thread and a valid primary legacy owner tuple. Therefore it cannot safely retrofit the first owner into a coordinator-bound registration, nor establish the all-links-before-BLOCKED gate.
+- Added a precise API/transaction contract to `docs/WAIT-COORDINATOR-LOCKING-DESIGN.md`: begin coordinator before any owner publication; use typed owner ops and strong references for the primary and every additional link; publish under one owner lock; recheck conditions after all links; arm/block atomically; abort and drain partial publication; reject mixed legacy/coordinated registrations. Enumerated failure-injection and lost-wakeup tests required before EVENT/IPC migration.
+- Design commit: `70d697174c482bd4348b680954833d2796336347`. Documentation only; no kernel C source or behavior changed.
+- Build/Boot run #13781 (run ID `47988148097`) on preceding docs head `6ab12fb3b67e168f2ad524944ce2a69d2a52bf2a`: architecture/documentation validation, kernel build, ProsenjitFS diagnostics and exFAT formatter passed; ISO QEMU was still in progress at the time of this entry, Native BIOS QEMU pending. Do not claim that run validates this new documentation commit or a new code change.
+- PR #767 remains Draft/Open/Unmerged. The coordinated thread-owned API is specified but not implemented; production multi-owner EVENT/IPC, deferred scheduler handoff, timeout, WaitAny/WaitAll and guest wait ABI remain incomplete.
