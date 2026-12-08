@@ -3126,12 +3126,15 @@ int thread_kernel_selftest(void) {
         thread_wait_owner_test_fail_release = 0u;
         thread_wait_owner_test_release_registration =
             &probe.wait_registration;
-        if (pros_wait_registration_reset(&probe.wait_registration) != 0 ||
-            pros_wait_completion_init(&probe.wait_completion,
-                                      coordinated_generation) != 0 ||
-            pros_wait_registration_begin_coordinated(
-                &probe.wait_registration, &probe,
-                coordinated_generation, 2u) != 0 ||
+        if (pros_wait_registration_reset(&probe.wait_registration) != 0)
+            return -72;
+        /*
+         * The thread-owned begin helper advances wait_generation and uses
+         * that same generation for completion, registration and coordinator.
+         */
+        probe.wait_generation = coordinated_generation - 1u;
+        if (thread_wait_registration_begin_coordinated(&probe, 2u) != 0 ||
+            probe.wait_generation != coordinated_generation ||
             thread_wait_registration_publish_link_with_ops(
                 &probe, PROS_THREAD_WAIT_EVENT, &probe,
                 &thread_wait_primary_test_ops, &primary_release) != 0 ||
