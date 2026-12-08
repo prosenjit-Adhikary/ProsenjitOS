@@ -2508,3 +2508,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Updated `docs/THREAD-WAIT-MULTI-OWNER-INTEGRATION-GATE.md` with this additional production dependency. Commit `158f5b3fc4ab5252b8c2f1bcef23da041deda89e`.
 - No kernel C code changed and no tests were run for these documentation-only commits. Exact-head CI for the new commits is pending. Do not infer SMP safety, deferred scheduler handoff, or production multi-owner support.
 - Next code milestone must design the bounded deferred completion handoff and scheduler serialization without changing legacy EVENT/IPC behavior prematurely; add overflow, enqueue-failure, cancellation/revocation, teardown and exactly-once READY tests before backend migration.
+
+
+## 2026-12-08 — Native BIOS persistent-file creation failure triage
+
+- Exact PR #767 head `00829f8b3559ecfc10ab7d74c1e6e9fb9bbc4aa3` had Security Architecture run #13263 SUCCESS and Build/Boot run #13776 FAILURE. The failed job was the Native BIOS QEMU boot-test step; ISO QEMU passed, and the native BIOS kernel reached ATA PIO real-disk probe and partition LBA-boundary checks before failing at `vfs_kernel_file_open("/native-persist.bin", O_WRITE|O_CREATE)`.
+- The serial message's `rc=-4` was a hard-coded diagnostic argument, not the VFS return code. It therefore did not identify the underlying failure. The create path was traced through `vfs_kernel_file_open` -> `vfs_file_open_ctx` -> parent lookup/authorization -> ProsenjitFS `pfs_vnode_create`/transaction. No safe root-cause conclusion can be drawn until the real return value is observed.
+- Fixed the diagnostic to preserve and print the actual `vfs_kernel_file_open` return code before unmount, and pass that actual code to `native_storage_fail`. Kernel change commit: `666354ecc106ed87350c6bf85ed15397d72b1164`.
+- This is diagnostic hardening, not yet a functional fix. Exact-head CI for `666354ecc106ed87350c6bf85ed15397d72b1164` had not appeared at log-entry time. Do not claim the BIOS storage regression is resolved until the next native QEMU log identifies the actual VFS error and the subsequent exact-head CI passes.
