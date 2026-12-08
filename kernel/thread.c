@@ -3107,11 +3107,15 @@ int thread_kernel_selftest(void) {
         };
         uint32_t state, outcome, winner;
 
-        probe.state = PROS_THREAD_BLOCKED;
-        probe.wait_generation = coordinated_generation;
-        probe.wait_kind = PROS_THREAD_WAIT_EVENT;
-        probe.wait_channel = &probe;
-        probe.wait_ops = &thread_wait_selftest_ops;
+        /*
+         * A coordinator owns the complete wait transaction. Publish both
+         * typed owners while the thread is still RUNNING; do not seed a
+         * legacy primary wait tuple or primary pin into this registration.
+         */
+        probe.state = PROS_THREAD_RUNNING;
+        probe.wait_kind = PROS_THREAD_WAIT_NONE;
+        probe.wait_channel = 0;
+        probe.wait_ops = 0;
         probe.wait_registration_pins = 0u;
         probe.wait_pin_kind = PROS_THREAD_WAIT_NONE;
         probe.wait_pin_owner = 0;
@@ -3128,21 +3132,16 @@ int thread_kernel_selftest(void) {
             pros_wait_registration_begin_coordinated(
                 &probe.wait_registration, &probe,
                 coordinated_generation, 2u) != 0 ||
-            thread_wait_owner_test_retain(&probe) != 0 ||
-            pros_wait_registration_attach_with_ops(
-                &probe.wait_registration, PROS_THREAD_WAIT_EVENT, &probe,
-                &thread_wait_primary_test_ops) != 0)
+            thread_wait_registration_publish_link_with_ops(
+                &probe, PROS_THREAD_WAIT_EVENT, &probe,
+                &thread_wait_primary_test_ops, &primary_release) != 0 ||
+            primary_release.state != PROS_WAIT_OWNER_RELEASE_EMPTY)
             return -72;
 
-        probe.wait_registration_pins = 1u;
-        probe.wait_pin_kind = PROS_THREAD_WAIT_EVENT;
-        probe.wait_pin_owner = &probe;
         primary_link = pros_wait_registration_find_link(
             &probe.wait_registration, PROS_THREAD_WAIT_EVENT, &probe);
         if (!primary_link ||
-            primary_link->ops != &thread_wait_primary_test_ops ||
-            primary_link->ops->publish_locked(primary_link) != 0 ||
-            pros_wait_registration_publish_link(primary_link) != 0)
+            primary_link->ops != &thread_wait_primary_test_ops)
             return -73;
 
         if (thread_wait_registration_publish_link_with_ops(
