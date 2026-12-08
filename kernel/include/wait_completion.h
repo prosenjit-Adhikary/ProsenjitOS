@@ -628,10 +628,11 @@ struct pros_wait_registration_link;
  *   subsystem. If dropping the reference makes finalization necessary, the
  *   backend must defer it until after releasing the owner lock.
  * - publish_locked, validate_locked, claim_locked, detach_locked and
- *   cancel_locked run with
- *   the named owner's lock held. retry and preflight_cancel must follow their
- *   backend's documented lock convention and must never nest another owner's
- *   lock while one is held.
+ *   cancel_locked run with the named owner's lock held. retry and
+ *   preflight_cancel must follow their backend's documented lock convention.
+ * - lock_owner/unlock_owner are paired by the generic drain path. They must
+ *   acquire/release only the named owner's lock and preserve the lock state in
+ *   the token. The coordinator never holds two owner locks simultaneously.
  * - The backend detaches its queue entry before calling registration detach;
  *   the registration helper clears metadata before release_owner is called.
  *
@@ -654,6 +655,12 @@ struct pros_wait_owner_ops {
     int (*preflight_cancel)(struct pros_wait_registration_link *link);
     int (*detach_locked)(struct pros_wait_registration_link *link);
     int (*cancel_locked)(struct pros_wait_registration_link *link);
+    /*
+     * Generic coordinator drain acquires exactly one owner's lock at a time.
+     * The token preserves that backend's interrupt/lock state for unlock.
+     */
+    int (*lock_owner)(void *owner, uint64_t *lock_token);
+    void (*unlock_owner)(void *owner, uint64_t lock_token);
 };
 
 static inline int pros_wait_owner_ops_valid(
@@ -663,7 +670,8 @@ static inline int pros_wait_owner_ops_valid(
            ops->retain_owner && ops->release_owner &&
            ops->publish_locked && ops->validate_locked && ops->claim_locked &&
            ops->retry &&
-           ops->preflight_cancel && ops->detach_locked && ops->cancel_locked;
+           ops->preflight_cancel && ops->detach_locked && ops->cancel_locked &&
+           ops->lock_owner && ops->unlock_owner;
 }
 
 struct pros_wait_registration_link {
