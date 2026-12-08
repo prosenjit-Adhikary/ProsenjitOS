@@ -262,6 +262,22 @@ static const struct pros_wait_owner_ops thread_wait_primary_test_ops = {
     .unlock_owner = thread_wait_owner_test_unlock,
 };
 
+/* Invoke a test owner's lock-held detach callback through its lock contract. */
+static int thread_wait_owner_test_detach_with_lock(
+    struct pros_wait_registration_link *link)
+{
+    if (!link || !link->ops || !link->owner ||
+        !link->ops->lock_owner || !link->ops->unlock_owner ||
+        !link->ops->detach_locked)
+        return -1;
+    uint64_t token = 0u;
+    if (link->ops->lock_owner(link->owner, &token) != 0)
+        return -1;
+    int rc = link->ops->detach_locked(link);
+    link->ops->unlock_owner(link->owner, token);
+    return rc;
+}
+
 /*
  * Wait-owner callbacks are installed only by trusted kernel subsystems.
  * Validate the complete typed registration before dispatching a callback;
@@ -3548,7 +3564,7 @@ int thread_kernel_selftest(void) {
             pros_wait_registration_find_link(&probe.wait_registration,
                 4u, &second_owner);
         if (!first_link || !second_link ||
-            first_link->ops->detach_locked(first_link) != 0 ||
+            thread_wait_owner_test_detach_with_lock(first_link) != 0 ||
             thread_wait_registration_detach_link_deferred(
                 &probe, PROS_THREAD_WAIT_EVENT, &first_owner,
                 &first_release) != 0 ||
@@ -3567,7 +3583,7 @@ int thread_kernel_selftest(void) {
         second_link = pros_wait_registration_find_link(
             &probe.wait_registration, 4u, &second_owner);
         if (!second_link ||
-            second_link->ops->detach_locked(second_link) != 0 ||
+            thread_wait_owner_test_detach_with_lock(second_link) != 0 ||
             thread_wait_registration_detach_link_deferred(
                 &probe, 4u, &second_owner, &second_release) != 0 ||
             second_release.state != PROS_WAIT_OWNER_RELEASE_PENDING ||
@@ -3709,7 +3725,7 @@ int thread_kernel_selftest(void) {
         if (!surviving_link ||
             surviving_link->coordinator_published != 1u ||
             surviving_link->coordinator_drained != 0u ||
-            surviving_link->ops->detach_locked(surviving_link) != 0 ||
+            thread_wait_owner_test_detach_with_lock(surviving_link) != 0 ||
             thread_wait_registration_detach_link_deferred(
                 &probe, 4u, &completion_matrix[4],
                 &surviving_release) != 0 ||
@@ -3817,7 +3833,7 @@ int thread_kernel_selftest(void) {
         probe.wait_kind = PROS_THREAD_WAIT_NONE;
         probe.wait_channel = 0;
         probe.wait_ops = 0;
-        if (primary_link->ops->detach_locked(primary_link) != 0 ||
+        if (thread_wait_owner_test_detach_with_lock(primary_link) != 0 ||
             thread_wait_registration_detach_link_deferred(
                 &probe, PROS_THREAD_WAIT_EVENT, &probe,
                 &primary_release) != 0 ||
@@ -3837,7 +3853,7 @@ int thread_kernel_selftest(void) {
         additional_link = pros_wait_registration_find_link(
             &probe.wait_registration, 4u, &completion_matrix[3]);
         if (!additional_link ||
-            additional_link->ops->detach_locked(additional_link) != 0 ||
+            thread_wait_owner_test_detach_with_lock(additional_link) != 0 ||
             thread_wait_registration_detach_link_deferred(
                 &probe, 4u, &completion_matrix[3],
                 &additional_release) != 0 ||
