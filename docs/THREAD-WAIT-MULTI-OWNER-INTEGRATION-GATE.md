@@ -591,3 +591,24 @@ Required implementation gate before enabling a production worker:
 This is a source-backed integration constraint, not a production implementation
 or SMP-safety claim. The worker, production per-link adapters, and timeout
 queue remain unimplemented.
+
+
+### Post-owner-unlock host-test result (2026-12-08, test commit 5f81801032587bedf746d1aceed55ae065f03b83)
+
+The existing `wait_coordinator_lifecycle_test.c` already exercises queue
+coalescing, persistent EVENT signaling, worker final-empty/reset/park
+interleavings, delayed notification, queue saturation/retry, stale generation,
+and teardown pins. Those cases remain in that existing test and were not
+duplicated.
+
+The separate `post_unlock_handoff_test()` in
+`tests/wait_completion_race_test.c` is intentionally narrower: it verifies
+that producer callbacks running under an owner lock only mark a pending
+notification, multiple producer marks coalesce, and the outermost caller
+drains the obligation only after releasing the owner lock. A repeated drain
+with no pending obligation is harmless.
+
+This remains a host-model contract test. It does not implement the production
+deferred worker, prove production EVENT/IPC call-site coverage, or establish
+SMP safety. The production owner adapters and every outermost notification
+drain path remain required before the worker can be enabled.
