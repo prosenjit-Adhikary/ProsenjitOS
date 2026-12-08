@@ -2274,6 +2274,51 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("ProsenjitOS: native persistence create returned VFS rc=");
             serial_hex64((uint64_t)(int64_t)native_rc);
             serial_write("\n");
+            /* Read-only post-failure snapshot: distinguish provider metadata
+             * layout/bitmap state from a transient block-device read failure. */
+            serial_write("ProsenjitOS: PFS layout total=");
+            serial_hex64(native_fs.sb.total_blocks);
+            serial_write(" data_start=");
+            serial_hex64(native_fs.sb.data_start);
+            serial_write(" inode_count=");
+            serial_hex64(native_fs.sb.inode_count);
+            serial_write(" block_bitmap=");
+            serial_hex64(native_fs.sb.block_bitmap_start);
+            serial_write(" inode_bitmap=");
+            serial_hex64(native_fs.sb.inode_bitmap_start);
+            serial_write(" inode_table=");
+            serial_hex64(native_fs.sb.inode_table_start);
+            serial_write("\n");
+            native_rc = block_device_read(&native_partition_view.device,
+                native_fs.sb.inode_bitmap_start, 1u, sector);
+            serial_write("ProsenjitOS: PFS inode bitmap read rc=");
+            serial_hex64((uint64_t)(int64_t)native_rc);
+            if (native_rc == PROS_BLOCK_OK) {
+                serial_write(" first_byte=");
+                serial_hex64(sector[0]);
+            }
+            serial_write("\n");
+            native_rc = block_device_read(&native_partition_view.device,
+                native_fs.sb.block_bitmap_start, 1u, sector);
+            serial_write("ProsenjitOS: PFS block bitmap read rc=");
+            serial_hex64((uint64_t)(int64_t)native_rc);
+            if (native_rc == PROS_BLOCK_OK) {
+                serial_write(" bytes0_8=");
+                for (uint32_t i = 0u; i < 9u; ++i) {
+                    serial_hex64(sector[i]);
+                    serial_write(" ");
+                }
+            }
+            serial_write("\n");
+            native_rc = block_device_read(&native_partition_view.device,
+                native_fs.sb.inode_table_start, 1u, sector);
+            serial_write("ProsenjitOS: PFS inode table read rc=");
+            serial_hex64((uint64_t)(int64_t)native_rc);
+            if (native_rc == PROS_BLOCK_OK) {
+                serial_write(" first_inode_type=");
+                serial_hex64(sector[0]);
+            }
+            serial_write("\n");
             (void)prosenjitfs_unmount(&native_fs);
             native_storage_fail("native persistence file create", native_rc);
         }
