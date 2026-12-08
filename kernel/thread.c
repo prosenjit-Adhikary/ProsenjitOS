@@ -1997,14 +1997,9 @@ int thread_wait_registration_publish_link_with_ops(
     /*
      * The caller holds this owner's lock. Retain before exposing the
      * generation-bound link; publish_locked then installs the queue node
-     * under the same lock, closing the metadata/queue gap. Any failed retain
-     * acquisition is returned for release only after the caller unlocks.
-     */
-    /*
-     * Retain before exposing registration metadata. If attachment fails,
-     * defer the matching release to the caller: this API is invoked while
-     * the owner lock is held, and release_owner may run a finalizer that must
-     * not execute under that lock.
+     * under the same lock, closing the metadata/queue gap. If attachment
+     * fails after retain succeeds, return a deferred release token so the
+     * caller can drop the reference only after unlocking.
      */
     if (ops->retain_owner(wait_owner) != 0)
         return -1;
