@@ -2601,3 +2601,19 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Changed the retry path to return an error when detach fails instead of silently reporting success. The owner queue and registration are not falsely reported as retired; the failure remains fail-closed for the caller to diagnose.
 - Code commit: `6b47b3d2802ddccf9ae3fec2df4d3cbbe37ba0c4`. Exact-head CI has not yet run for this change; no build, QEMU, or regression pass is claimed here.
 - This is a narrow error-propagation hardening, not production multi-owner wait integration. The current single-owner scheduler callback contract remains unchanged.
+
+
+## 2026-12-08 — Exact-head EVENT retry hardening validation and coordinator integration gate
+
+- Rechecked PR #767 at exact head `42da22e8e85644740d636f31855da283fa06783c`; PR remains Draft/Open/Unmerged.
+- Exact-head Security Architecture run `48013546713`: SUCCESS.
+- Exact-head Build/Boot run `48013546650`: SUCCESS. Warnings-as-errors kernel build, ProsenjitFS diagnostics, exFAT, ISO QEMU and Native BIOS QEMU steps all completed successfully.
+- Source cross-check of `kernel/thread.c`, `kernel/object.c`, `kernel/ipc.c`, `kernel/include/thread.h` and `kernel/include/wait_completion.h` confirms the remaining production boundary:
+  1. `thread_wait_registration_pin()` still starts the legacy uncoordinated registration and attaches only the primary owner.
+  2. The generic `thread_wait_registration_publish_link_with_ops()` and coordinator accounting helpers exist, but neither production EVENT nor IPC wait setup uses them.
+  3. EVENT and IPC still dispatch through the thread-wide legacy `pros_thread_wait_ops` tuple. The coordinator's multi-link claim/drain lifecycle is not the production completion authority.
+  4. `thread_wake_commit()` still validates/completes one primary owner and publishes READY without proving every owner/deadline link has been detached.
+- This confirms the next implementation must introduce a thread-owned coordinated registration lifecycle and deferred scheduler handoff before migrating either production owner. Do not retrofit one backend first in a way that lets it wake a thread while another owner link remains queued.
+- The owner-lock design remains UP-only. IRQ exclusion is not an SMP lock; no SMP safety is claimed.
+- The EVENT retry detach-error propagation change is now covered by both exact-head workflow successes above. This validation applies to the current exact head, not to the still-missing multi-owner production feature.
+- No kernel source changed in this log checkpoint. Timeout/deadline worker, atomic WaitAny/WaitAll consumption, guest wait syscall/usercopy/Win32 result mapping, broader CPL3 wait stress, SMP and physical hardware validation remain open.
