@@ -1232,6 +1232,9 @@ static int deferred_model_capacity_and_lifetime_test(void)
         deferred_model_publish(&model, 2u, 102u) != 1 ||
         model.tokens[2].state != DEFERRED_MODEL_RESERVED ||
         model.tokens[2].references != 1u ||
+        deferred_model_retry_reserved(&model, 2u) != 1 ||
+        model.tokens[2].state != DEFERRED_MODEL_RESERVED ||
+        model.tokens[2].references != 1u ||
         deferred_model_teardown_allowed(&model, 2u) != 0)
         goto fail;
 
@@ -1328,8 +1331,15 @@ static int deferred_model_producer_idle_race_test(void)
             deferred_model_destroy(&model);
             return -1;
         }
-        if (deferred_model_pop(&model, &(uint32_t){0}) != 1) {
+        uint32_t popped_id = UINT32_MAX;
+        if (deferred_model_pop(&model, &popped_id) != 1 ||
+            popped_id != 0u ||
+            deferred_model_finish(&model, popped_id) != 0 ||
+            model.tokens[0].references != 0u ||
+            model.tokens[0].release_count != 1u ||
+            model.tokens[0].completion_count != 1u) {
             deferred_model_destroy(&model);
+            pthread_barrier_destroy(&start);
             return -1;
         }
         deferred_model_destroy(&model);
