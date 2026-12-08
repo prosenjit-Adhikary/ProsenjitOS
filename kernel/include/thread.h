@@ -223,6 +223,8 @@ int thread_wait_owner_release_dispatch(
     struct pros_wait_owner_release *release);
 /* Drain a completed/aborted coordinated wait, one owner lock at a time. */
 int thread_wait_registration_drain_coordinated(struct pros_thread *thread);
+/* Drain all links, then publish READY only after coordinator retirement. */
+int thread_wait_registration_complete_coordinated(struct pros_thread *thread);
 int thread_wait_registration_detach_link(struct pros_thread *thread,
                                          uint32_t wait_kind, void *wait_owner);
 /* Compatibility wrapper for detaching the primary owner link. */
