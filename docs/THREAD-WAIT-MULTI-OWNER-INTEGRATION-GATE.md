@@ -612,3 +612,64 @@ This remains a host-model contract test. It does not implement the production
 deferred worker, prove production EVENT/IPC call-site coverage, or establish
 SMP safety. The production owner adapters and every outermost notification
 drain path remain required before the worker can be enabled.
+
+
+### Atomic block-and-switch source gate (2026-12-08, exact head 368e74101a45835161c19093ca9712f82a67d97f)
+
+A focused source audit inspected `kernel/thread.c`,
+`kernel/context_switch.asm`, `kernel/include/thread.h`,
+`kernel/object.c`, and `kernel/timer.c`.
+
+Verified facts:
+
+- `thread_block_with_ops()` publishes the legacy owner registration and
+  changes the current thread from RUNNING to BLOCKED. It does not select a
+  successor or switch stacks.
+- `object_event_wait_block()` executes under the EVENT IRQ-exclusion
+  discipline, registers the current thread, then restores the saved IRQ flags
+  and returns to its caller. It does not invoke a scheduler switch.
+- `thread_schedule()` dequeues a runnable successor and updates scheduler
+  state/address-space/kernel-stack ownership. It does not disable interrupts
+  internally and returns `-1` when no runnable successor exists.
+- `thread_schedule_preempt()` calls `thread_schedule()` and then
+  `thread_context_switch()` when the selected thread differs. It also does
+  not provide its own IRQ exclusion, does not require the outgoing thread to
+  be BLOCKED, and has no explicit no-successor recovery for a caller that has
+  already published a blocking registration.
+- `thread_context_switch()` saves the outgoing callee-saved context, RSP and
+  RFLAGS, restores the incoming context and RFLAGS, then returns on the
+  incoming stack. It is a cooperative context switch primitive, not by itself
+  an atomic block operation.
+- `thread_schedule_interrupt()` has a separate interrupt-frame/IRET path and
+  parks on the bootstrap stack when there is no successor. That path must not
+  be called as a normal C blocking primitive.
+- `timer_dispatch()` only advances counters; it does not provide deferred
+  worker dispatch.
+
+Consequences for the next implementation:
+
+1. Do not simply call `thread_schedule_preempt()` after
+   `object_event_wait_block()`: a wake may already have changed the outgoing
+   thread to READY and queued it, and a no-successor return can leave a
+   registered waiter executing on a BLOCKED thread.
+2. The block-and-switch contract must hold IRQ exclusion continuously across
+   the final BLOCKED-state check and scheduler selection. It must distinguish
+   (a) still BLOCKED, (b) already woken and queued, and (c) no successor.
+3. The no-successor case needs an explicit safe policy before production use:
+   a permanent idle thread, a guaranteed runnable scheduler service, or a
+   fully specified rollback/cancel path that detaches the just-published
+   registration before returning the caller to RUNNING. Do not silently
+   return to a BLOCKED caller.
+4. The wake-before-switch case must not enqueue the currently executing thread
+   and then continue executing it as if its state were RUNNING. Define and
+   test whether to consume the queued wake by removing the current thread from
+   the run queue and restoring RUNNING, or to switch away and later resume it.
+5. Add deterministic tests for wake-before-switch, wake-after-switch,
+   no-successor rollback/idle behavior, IRQ-state restoration on both sides
+   of a context switch, and enqueue/address-space-switch failures.
+6. Keep this helper UP-only under the existing IRQ exclusion model. Do not
+   claim SMP safety.
+
+No scheduler source was changed by this audit. The atomic block-and-switch
+primitive remains a production prerequisite, and the deferred worker must not
+be enabled until the no-successor and wake-before-switch cases are resolved.
