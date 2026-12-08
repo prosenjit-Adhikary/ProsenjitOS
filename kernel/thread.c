@@ -2288,6 +2288,8 @@ static void thread_kernel_selftest_entry(void) { }
 int thread_kernel_selftest(void) {
     static struct pros_thread probe;
     static struct pros_wait_completion completion_probe;
+    static struct pros_wait_completion completion_matrix[
+        PROS_WAIT_OUTCOME_REVOKED];
     pros_wait_registration_init_empty(&probe.wait_registration);
     if (!thread_wait_legacy_handoff_allowed(&probe))
         return -19;
@@ -2295,8 +2297,6 @@ int thread_kernel_selftest(void) {
     if (thread_wait_legacy_handoff_allowed(&probe))
         return -19;
     pros_wait_registration_init_empty(&probe.wait_registration);
-    static struct pros_wait_completion completion_matrix[
-        PROS_WAIT_OUTCOME_REVOKED];
     uint32_t completion_outcome = PROS_WAIT_OUTCOME_NONE;
     uint32_t completion_winner = PROS_WAIT_WINNER_NONE;
 
