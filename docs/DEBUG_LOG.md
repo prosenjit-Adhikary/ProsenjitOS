@@ -2686,3 +2686,15 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - No kernel C code was changed in this audit. Adding a wrapper around `pros_wait_registration_arm()` alone would be a disconnected helper and would not solve the lost-wakeup window or deferred detach-before-READY requirement; it is intentionally not presented as implementation.
 - Exact-head PR workflows for this commit were checked: Security Architecture SUCCESS (run 13314), Build/Boot SUCCESS (run 13827), including kernel build, ISO QEMU and native BIOS QEMU steps. These validate the current baseline only, not production multi-owner wait.
 - Next safe code milestone: specify and implement a thread-owned post-publication recheck/block protocol together with a post-owner-unlock completion/drain handoff; add scheduler-level regression tests for signal during ARMING, signal between recheck and block, enqueue failure, and detach failure before enabling either production backend.
+
+
+## 2026-12-08 — Coordinated owner-lock drain foundation
+
+- Added trusted owner lock acquisition/release callbacks to the per-link wait-owner ops contract. The callback pair preserves backend lock/interrupt state through an opaque token; the generic layer never nests owner locks.
+- Added thread_wait_registration_drain_coordinated(): it accepts only a completed or already-draining generation, drains each published typed link under its own owner lock, clears registration metadata before releasing the retained owner reference, and retires only after all links detach.
+- Added kernel regression coverage for two owners, detach while the owner lock is held, reference release only after unlock, maximum owner-lock nesting of one, and no implicit READY/runqueue publication.
+- Updated the host wait-coordinator lifecycle test owner tables to satisfy and exercise the new lock/unlock contract. This fixed a Security Architecture host-test failure caused by incomplete test ops tables.
+- Exact-head Build/Boot failure on `00a09f49d3d17f854ab7206ff223c0d45a449230` was traced to the new regression block being inserted into thread_schedule_preempt() instead of thread_kernel_selftest(); corrected in `34a358230c0e9e4e8937d5536c82b1ae3ba8baae` after the preceding source relocation commit `76a6d406507e142cb672553c91db200e83c2a082`.
+- Security Architecture on `00a09f49d3d17f854ab7206ff223c0d45a449230` passed; Build/Boot failed at kernel compilation because of that test-placement defect. Earlier Security Architecture failure on `0a1ab336d3d17f854ab7206ff223c0d45a449230` was the missing host-test lock callbacks; those callbacks were added in `00a09f49d3d17f854ab7206ff223c0d45a449230`.
+- Latest code head before this log entry: `34a358230c0e9e4e8937d5536c82b1ae3ba8baae`. Exact-head CI was re-triggered and was running at the time of the log update; no PASS is claimed.
+- This is a detach-all foundation only. Scheduler arm/recheck/block, terminal syscall-frame mapping, READY/runqueue publication after all detaches, and production EVENT/IPC migration remain incomplete. PR #767 stays Draft/Open/Unmerged.
