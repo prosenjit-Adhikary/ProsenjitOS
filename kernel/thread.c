@@ -2334,10 +2334,20 @@ int thread_wait_registration_arm_and_block_coordinated(
     for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
         flags = thread_irq_save();
         if (thread->wait_generation != generation ||
-            registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
-            registration->thread != thread ||
             registration->generation != generation ||
+            !registration->coordinator_bound ||
             !pros_wait_registration_consistent(registration)) {
+            thread_irq_restore(flags);
+            return -1;
+        }
+        if (registration->state == PROS_WAIT_REGISTRATION_RETIRED &&
+            pros_wait_registration_idle(registration)) {
+            thread_irq_restore(flags);
+            return thread_wait_registration_complete_coordinated(thread) == 1
+                       ? 1 : -1;
+        }
+        if (registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+            registration->thread != thread) {
             thread_irq_restore(flags);
             return -1;
         }
@@ -2391,9 +2401,18 @@ int thread_wait_registration_arm_and_block_coordinated(
     flags = thread_irq_save();
     if (thread->state != PROS_THREAD_RUNNING ||
         thread->wait_generation != generation ||
-        registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
-        registration->thread != thread ||
         registration->generation != generation) {
+        thread_irq_restore(flags);
+        return -1;
+    }
+    if (registration->state == PROS_WAIT_REGISTRATION_RETIRED &&
+        pros_wait_registration_idle(registration)) {
+        thread_irq_restore(flags);
+        return thread_wait_registration_complete_coordinated(thread) == 1
+                   ? 1 : -1;
+    }
+    if (registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+        registration->thread != thread) {
         thread_irq_restore(flags);
         return -1;
     }
