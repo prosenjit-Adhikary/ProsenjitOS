@@ -134,6 +134,25 @@ static int registration_consistency_test(void)
 static uint32_t test_owner_retain_count;
 static uint32_t test_owner_release_count;
 static uint8_t test_owner_fail_publish;
+static uint32_t test_owner_lock_depth;
+
+static int test_owner_lock(void *owner, uint64_t *lock_token)
+{
+    if (!owner || !lock_token || test_owner_lock_depth != 0u)
+        return -1;
+    *lock_token = 0x20u;
+    test_owner_lock_depth = 1u;
+    return 0;
+}
+
+static void test_owner_unlock(void *owner, uint64_t lock_token)
+{
+    if (!owner || lock_token != 0x20u || test_owner_lock_depth != 1u) {
+        test_owner_lock_depth = UINT32_MAX;
+        return;
+    }
+    test_owner_lock_depth = 0u;
+}
 
 static int test_owner_retain(void *owner)
 {
@@ -203,6 +222,8 @@ static const struct pros_wait_owner_ops test_event_owner_ops = {
     .preflight_cancel = test_owner_preflight_cancel,
     .detach_locked = test_owner_detach_locked,
     .cancel_locked = test_owner_cancel_locked,
+    .lock_owner = test_owner_lock,
+    .unlock_owner = test_owner_unlock,
 };
 
 static const struct pros_wait_owner_ops test_ipc_owner_ops = {
@@ -216,6 +237,8 @@ static const struct pros_wait_owner_ops test_ipc_owner_ops = {
     .preflight_cancel = test_owner_preflight_cancel,
     .detach_locked = test_owner_detach_locked,
     .cancel_locked = test_owner_cancel_locked,
+    .lock_owner = test_owner_lock,
+    .unlock_owner = test_owner_unlock,
 };
 
 static int registration_owner_ops_test(void)
@@ -239,6 +262,16 @@ static int registration_owner_ops_test(void)
     event_link = pros_wait_registration_find_link(&registration, 2u, event);
     test_owner_retain_count = 0u;
     test_owner_release_count = 0u;
+    test_owner_lock_depth = 0u;
+    uint64_t owner_lock_token = 0u;
+    if (!event_link || event_link->ops != &test_event_owner_ops ||
+        event_link->ops->lock_owner(event_link->owner,
+                                    &owner_lock_token) != 0 ||
+        test_owner_lock_depth != 1u)
+        return -1;
+    event_link->ops->unlock_owner(event_link->owner, owner_lock_token);
+    if (test_owner_lock_depth != 0u)
+        return -1;
     if (!event_link || event_link->ops != &test_event_owner_ops ||
         !pros_wait_owner_ops_valid(event_link->ops, 2u) ||
         event_link->ops->retain_owner(event_link->owner) != 0 ||
@@ -262,6 +295,8 @@ static int registration_owner_ops_test(void)
         struct pros_wait_owner_ops incomplete_ops = test_event_owner_ops;
         incomplete_ops.release_owner = 0;
         incomplete_ops.claim_locked = 0;
+        incomplete_ops.lock_owner = 0;
+        incomplete_ops.unlock_owner = 0;
         if (pros_wait_owner_ops_valid(&incomplete_ops, 2u) ||
             pros_wait_registration_attach_with_ops(&registration, 1u, channel,
                 &incomplete_ops) == 0 ||
