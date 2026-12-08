@@ -712,3 +712,63 @@ atomic scheduler handoff with a defined no-successor policy and deterministic
 wake-before-switch/IRQ-state tests. No scheduler source changed in this audit;
 the deferred worker and production coordinated EVENT/IPC adapters remain
 disabled.
+
+
+### Cooperative scheduler and regression coverage refresh (2026-12-09, exact head cfc47c58f2f172ee5ef0a63b5afd3803cbd30d38)
+
+Re-audited the cooperative scheduler, queue primitives, context-switch assembly,
+and boot scheduler rollback tests before proposing a new helper.
+
+Confirmed implementation details:
+
+- thread_irq_save() captures RFLAGS and executes CLI; thread_irq_restore()
+  restores the complete captured flags. These helpers are private to
+  kernel/thread.c.
+- thread_enqueue(), thread_dequeue(), and thread_remove_queued() do not
+  provide internal IRQ exclusion. They mutate the global doubly-linked run
+  queue and must be called under a caller-established UP exclusion discipline
+  whenever interrupt scheduling can race them.
+- thread_schedule() dequeues until it finds an eligible candidate, then queues
+  the outgoing thread only if its state is RUNNING. It changes address-space
+  and kernel-stack ownership before publishing current_thread and RUNNING.
+  If there is no candidate it returns -1 immediately. If enqueue, kernel-stack
+  activation, or address-space activation fails, it attempts to restore queue,
+  current-thread, and stack ownership state.
+- The existing boot scheduler rollback regression already exercises failed
+  address-space activation and verifies the outgoing thread remains RUNNING,
+  the candidate remains READY/queued, the current process remains unchanged,
+  and RSP0 is restored. Do not add a duplicate CR3-failure test.
+- thread_context_switch() saves the outgoing RFLAGS after the caller enters
+  the primitive and restores the incoming thread's saved RFLAGS before its
+  continuation returns. A future atomic block wrapper must keep the caller's
+  original flags in its own continuation and restore them only after that
+  continuation resumes; merely calling CLI before switching does not make
+  IF stay clear on the incoming thread.
+- thread_schedule_preempt() remains an unreferenced helper definition; it
+  calls thread_schedule() without acquiring IRQ exclusion and returns -1
+  without a recovery path if there is no successor.
+
+Coverage gap and implementation consequence:
+
+- Existing boot tests cover run-queue admission/dequeue, scheduler rollback,
+  address-space switch failure, and interrupt-driven frame scheduling. They
+  do not exercise a production cooperative BLOCKED-thread block-and-switch
+  transaction, wake-before-switch with the actual wait registration path,
+  or a safe no-successor return for such a transaction.
+- The wake-before-switch queue mechanics can be made coherent if the wake
+  publishes READY/queue state before the scheduler selection while IRQs are
+  excluded: the selector either dequeues the same thread and restores it as
+  RUNNING, or selects another thread while the woken thread remains queued.
+  This is a design observation, not yet a tested wait-path guarantee.
+- The no-successor case remains decisive: cooperative thread_schedule()
+  returns -1, while the interrupt scheduler's idle park uses the bootstrap
+  interrupt frame and is not a cooperative continuation. No generic
+  block-and-switch wrapper may return to a thread whose wait registration
+  remains BLOCKED. A dedicated idle continuation or fully proven rollback
+  that detaches the published wait is still required.
+- Do not duplicate the existing address-space rollback test. Add only focused
+  tests for actual block/wake sequencing, no-successor policy, and saved IF
+  behavior once the production API and its rollback contract are selected.
+
+No scheduler source or test was changed by this audit. The atomic wait handoff,
+deferred worker, and production coordinated EVENT/IPC adapters remain gated.
