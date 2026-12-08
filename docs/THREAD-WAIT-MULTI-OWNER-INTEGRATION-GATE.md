@@ -337,3 +337,66 @@ pass.
 
 This is an audit/design update only. No scheduler source or production adapter
 was changed by this commit.
+
+
+### Existing deferred-work infrastructure audit (2026-12-08, PR head 91ab42062e78f27678835af892919c8e916a9d45)
+
+A repository directory and call-site audit checked `kernel/`, `kernel/include/`,
+`kernel/timer.c`, `kernel/include/timer.h`, `kernel/thread.c`, and the
+coordinator lifecycle tests before proposing a new worker.
+
+Findings:
+
+- The kernel source directory has `thread.c` and `timer.c`, but no existing
+  scheduler/workqueue/deferred-work implementation file. The timer interface
+  exports monotonic ticks, checked deadline conversion, timer dispatch, and
+  preemption counters; it has no callback/deadline queue or worker API.
+- `timer_dispatch()` only advances `ticks` and `irq_count`. It does not
+  execute callbacks or schedule deferred work. `timer_should_preempt()`
+  requests a preemption every ten ticks, but that is only a context-switch
+  request, not a worker dispatch mechanism.
+- `thread_schedule()` and `thread_schedule_interrupt()` operate the global
+  run queue directly. `thread_enqueue()` can fail and has no independent
+  deferred-completion queue or scheduler lock. No dedicated kernel worker
+  with a proven lifetime and shutdown protocol was found in the audited
+  paths.
+- `thread_wait_registration_complete_coordinated()` is synchronous. After
+  coordinator retirement it claims/copies the immutable result and, for a
+  BLOCKED thread, immediately attempts READY/runqueue publication. If
+  `thread_enqueue()` fails, it restores the syscall frame and returns an
+  error while retaining the retired registration/result for a caller-driven
+  retry. No autonomous retry enqueue or worker notification occurs there.
+- The current owner-ops `retry` callback is not a scheduler deferred-work
+  queue. Calling it while holding an owner lock would risk re-entry, and
+  calling it after dropping the lock requires a pinned registration/generation
+  and an explicit lifetime handoff.
+
+Implementation constraints before coding:
+
+1. Do not run arbitrary completion, owner detach, allocation, or object
+   finalizers inside the PIT IRQ handler. IRQ work should be bounded and
+   limited to publishing a preallocated work token / setting a pending bit.
+2. The retry token must pin the thread and generation before it becomes
+   visible. A stale token must be rejected without dereferencing reclaimed
+   registration or owner storage.
+3. Use a bounded preallocated queue (or an equivalent proven per-thread
+   pending slot) with explicit FULL handling. Queue-full must preserve the
+   immutable completion and guarantee a later retry trigger; silently dropping
+   work is forbidden.
+4. A single worker consumer must be serialized against itself. If a producer
+   publishes while the consumer is clearing its pending state, the queue must
+   remain observable and trigger another pass (no lost-wakeup window).
+5. DRAINING retries resume at the first still-linked entry and release each
+   retained owner exactly once after its owner lock is dropped. RETIRED retries
+   repeat only scheduler publication; they must not drain or release owners a
+   second time.
+6. READY/runqueue visibility is the final step, after all owner and deadline
+   links are detached and the coordinator is RETIRED. A failed enqueue leaves
+   the same immutable outcome/index and original syscall frame available.
+7. Worker startup, worker stack ownership, process/address-space policy,
+   interrupt/preemption policy, shutdown/termination, and runqueue interaction
+   require explicit tests and a lock-order proof before the worker is enabled.
+
+This is an evidence-backed design audit, not an implementation. No new worker,
+queue, timer callback, or scheduler behavior was added. Production EVENT/IPC
+adapters remain blocked on this prerequisite.
