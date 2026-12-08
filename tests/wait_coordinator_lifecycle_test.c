@@ -231,6 +231,7 @@ static int registration_owner_ops_test(void)
     if (pros_wait_registration_begin(&registration, thread, 0x7720u) != 0 ||
         pros_wait_registration_attach_with_ops(&registration, 2u, event,
             &test_event_owner_ops) != 0)
+        fprintf(stderr, "registration_owner_ops_test: failure checkpoint 1\n");
         return -1;
     event_link = pros_wait_registration_find_link(&registration, 2u, event);
     test_owner_retain_count = 0u;
@@ -248,6 +249,7 @@ static int registration_owner_ops_test(void)
         event_link->ops->cancel_locked(event_link) != 0 ||
         event_link->ops->claim_locked(event_link,
             PROS_WAIT_OUTCOME_SIGNALED) != -1)
+        fprintf(stderr, "registration_owner_ops_test: failure checkpoint 2\n");
         return -1;
 
     refs = registration.references;
@@ -260,28 +262,34 @@ static int registration_owner_ops_test(void)
                 &incomplete_ops) == 0 ||
             registration.references != refs ||
             registration.link_count != 1u)
-            return -1;
+            fprintf(stderr, "registration_owner_ops_test: failure checkpoint 3\n");
+        return -1;
     }
     if (pros_wait_registration_attach_with_ops(&registration, 1u, channel,
             &test_event_owner_ops) == 0 ||
         registration.references != refs ||
         registration.link_count != 1u)
+        fprintf(stderr, "registration_owner_ops_test: failure checkpoint 4\n");
         return -1;
     if (pros_wait_registration_attach_with_ops(&registration, 1u, channel,
             &test_ipc_owner_ops) != 0)
+        fprintf(stderr, "registration_owner_ops_test: failure checkpoint 5\n");
         return -1;
     ipc_link = pros_wait_registration_find_link(&registration, 1u, channel);
     if (!ipc_link || ipc_link->ops != &test_ipc_owner_ops ||
         !pros_wait_owner_ops_valid(ipc_link->ops, 1u) ||
         !pros_wait_registration_consistent(&registration))
+        fprintf(stderr, "registration_owner_ops_test: failure checkpoint 6\n");
         return -1;
 
     /* Corrupting a published link's trusted table must fail closed. */
     event_link->ops = &test_ipc_owner_ops;
     if (pros_wait_registration_consistent(&registration))
+        fprintf(stderr, "registration_owner_ops_test: failure checkpoint 7\n");
         return -1;
     event_link->ops = &test_event_owner_ops;
     if (!pros_wait_registration_consistent(&registration))
+        fprintf(stderr, "registration_owner_ops_test: failure checkpoint 8\n");
         return -1;
 
     if (pros_wait_registration_detach(&registration, 1u, channel) != 0 ||
@@ -293,6 +301,7 @@ static int registration_owner_ops_test(void)
         !pros_wait_registration_idle(&registration) ||
         pros_wait_registration_reset(&registration) != 0 ||
         !pros_wait_registration_consistent(&registration))
+        fprintf(stderr, "registration_owner_ops_test: failure checkpoint 9\n");
         return -1;
     return 0;
 }
