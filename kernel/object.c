@@ -361,8 +361,9 @@ static int event_waiter_retry_locked(
     int rc = thread_wake_from_wait_owner_outcome(
         thread, PROS_THREAD_WAIT_EVENT, event,
         revoked ? PROS_WAIT_OUTCOME_REVOKED : PROS_WAIT_OUTCOME_SIGNALED);
-    if (rc == 0)
-        (void)event_waiter_detach_locked(event, index, finalize);
+    if (rc == 0 &&
+        event_waiter_detach_locked(event, index, finalize) != 0)
+        return -1;
     return rc;
 }
 
