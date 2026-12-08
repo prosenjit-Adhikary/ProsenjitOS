@@ -3120,6 +3120,9 @@ int thread_kernel_selftest(void) {
         struct pros_wait_owner_release surviving_release = {
             0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
         };
+        struct pros_wait_owner_release duplicate_release = {
+            0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+        };
         uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
         uint32_t coordinator_outcome = PROS_WAIT_OUTCOME_NONE;
         uint32_t coordinator_winner = PROS_WAIT_WINNER_NONE;
@@ -3140,12 +3143,34 @@ int thread_kernel_selftest(void) {
             surviving_release.state != PROS_WAIT_OWNER_RELEASE_EMPTY)
             return -80;
 
+        /*
+         * Duplicate (kind, owner) publication must fail before a second
+         * queue node is exposed, and the speculative strong reference must
+         * be released while the owner lock is still held.
+         */
+        thread_wait_owner_test_release_expected_state =
+            PROS_WAIT_REGISTRATION_ACTIVE;
+        thread_wait_owner_test_release_expected_links = 1u;
+        if (thread_wait_registration_publish_link_with_ops(
+                &probe, 4u, &completion_matrix[4],
+                &thread_wait_owner_test_ops, &duplicate_release) == 0 ||
+            duplicate_release.state != PROS_WAIT_OWNER_RELEASE_EMPTY ||
+            thread_wait_owner_test_retain_calls != 2u ||
+            thread_wait_owner_test_release_calls != 1u ||
+            thread_wait_owner_test_publish_calls != 1u ||
+            probe.wait_registration.link_count != 1u ||
+            probe.wait_registration.coordinator.published_links != 1u ||
+            !thread_wait_owner_test_release_state_ok)
+            return -85;
+
         thread_wait_owner_test_fail_publish = 1u;
         if (thread_wait_registration_publish_link_with_ops(
                 &probe, 4u, &completion_matrix[5],
                 &thread_wait_owner_test_ops, &failed_release) == 0 ||
             failed_release.state != PROS_WAIT_OWNER_RELEASE_PENDING ||
-            thread_wait_owner_test_release_calls != 0u ||
+            thread_wait_owner_test_retain_calls != 3u ||
+            thread_wait_owner_test_release_calls != 1u ||
+            thread_wait_owner_test_publish_calls != 2u ||
             probe.wait_registration.link_count != 1u ||
             probe.wait_registration_pins != 1u ||
             probe.wait_registration.coordinator.published_links != 1u ||
@@ -3165,7 +3190,7 @@ int thread_kernel_selftest(void) {
         thread_wait_owner_test_release_expected_links = 1u;
         if (thread_wait_owner_release_dispatch(&failed_release) != 0 ||
             failed_release.state != PROS_WAIT_OWNER_RELEASE_CONSUMED ||
-            thread_wait_owner_test_release_calls != 1u ||
+            thread_wait_owner_test_release_calls != 2u ||
             !thread_wait_owner_test_release_state_ok)
             return -82;
 
@@ -3190,7 +3215,7 @@ int thread_kernel_selftest(void) {
         thread_wait_owner_test_release_expected_links = 0u;
         if (thread_wait_owner_release_dispatch(&surviving_release) != 0 ||
             surviving_release.state != PROS_WAIT_OWNER_RELEASE_CONSUMED ||
-            thread_wait_owner_test_release_calls != 2u ||
+            thread_wait_owner_test_release_calls != 3u ||
             !thread_wait_owner_test_release_state_ok)
             return -84;
 
