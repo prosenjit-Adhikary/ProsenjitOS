@@ -2496,3 +2496,15 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Refreshed `docs/THREAD-WAIT-MULTI-OWNER-INTEGRATION-GATE.md` to exact source head `92f8b2bcb3bdc0bfad1407da41038c2f62244231`, with explicit findings for begin, block, wake arbitration, backend validation, and UP-only boundary. Documentation commit: `5a4c26656e13264da5d4782a35ab5206237fb8c9`.
 - No kernel C source changed. No production WaitAny/WaitAll, multi-owner EVENT/IPC dispatch, timeout worker, Windows wait syscall, or SMP safety is claimed. Exact-head CI for the new documentation refresh commit is still pending at log-entry time; do not reuse run #13258/#13771 as validation of a later commit.
 - Next implementation gate: design a distinct thread-owned coordinated begin/arm/block/drain lifecycle and scheduler handoff. Preserve the legacy path. Before backend adapters, specify and test scheduler transition serialization, rollback, winner retention on enqueue failure, and detach-all-before-READY semantics; then migrate EVENT and IPC separately with per-owner lock tests.
+
+
+### Owner-locked scheduler handoff audit (2026-12-08)
+
+- Source baseline: PR #767 branch after exact-head CI/log checkpoint `0ec30bb9cb4b1ca2baf742da54df33f8a89da815`.
+- Traced `event_wake_waiters_locked()` -> `thread_wake_from_wait_owner_outcome()` -> `thread_wake_commit()` -> `thread_enqueue()`: the current EVENT signal path performs legacy completion claim, syscall-frame/state update, and run-queue insertion while the global object lock remains held.
+- Traced `ipc_channel_wake_one_locked()` and the inline wake in `ipc_channel_send()`: they likewise call the wake commit while `channel->lock` is held. IPC send explicitly relies on atomic message publication and waiter removal under that lock.
+- Confirmed `thread_enqueue()` mutates the global run queue directly without a scheduler lock. This is an existing UP-oriented single-owner contract, not an SMP-safe scheduler transition protocol. It would be incorrect to claim that current production owner-lock paths already defer scheduler work until after unlock.
+- Updated `docs/WAIT-COORDINATOR-LOCKING-DESIGN.md` with the call-graph evidence and a required future split: owner-locked validation/claim, bounded generation-pinned deferred completion notification, then scheduler publication only after owner unlock and all-link drain. Commit `14d70cfcb5d4cb5e51d2270a51bee928a906e827`.
+- Updated `docs/THREAD-WAIT-MULTI-OWNER-INTEGRATION-GATE.md` with this additional production dependency. Commit `158f5b3fc4ab5252b8c2f1bcef23da041deda89e`.
+- No kernel C code changed and no tests were run for these documentation-only commits. Exact-head CI for the new commits is pending. Do not infer SMP safety, deferred scheduler handoff, or production multi-owner support.
+- Next code milestone must design the bounded deferred completion handoff and scheduler serialization without changing legacy EVENT/IPC behavior prematurely; add overflow, enqueue-failure, cancellation/revocation, teardown and exactly-once READY tests before backend migration.
