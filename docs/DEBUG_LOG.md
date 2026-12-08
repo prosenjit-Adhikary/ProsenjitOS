@@ -2738,3 +2738,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Added `thread_wait_owner_test_detach_with_lock()` and routed all five remaining direct self-test detach invocations through the declared `lock_owner` / `unlock_owner` contract. Production EVENT/IPC code and scheduler behavior were not changed.
 - This commit is not yet validated by exact-head CI. Next batch must check Security Architecture and Build/Boot once on the resulting exact HEAD; if QEMU exposes another failure, diagnose the exact self-test return site before continuing production EVENT coordinator integration.
 - Production multi-owner EVENT/IPC adapter integration, timeout worker, atomic WaitAny/WaitAll, guest wait syscall/usercopy and Win32 result mapping remain incomplete. PR stays Draft/Open/Unmerged.
+
+
+## 2026-12-08 — PR #767 EVENT integration re-audit
+
+- Audited exact code head `5eec886daa978136bc6f042f705f4b01f6dd7bf6` and confirmed production EVENT remains on the legacy single-owner `thread_block_with_ops()` / `pros_thread_wait_ops` path. The coordinator and typed per-link owner helpers are not yet wired into production EVENT setup or wake completion.
+- Confirmed the EVENT auto-reset pending-signal handoff and owner-lock retry behavior remain backend-local. Coordinated completion must not run under the object lock because it reacquires owner locks while draining.
+- No kernel source was changed; this is a traceability correction that prevents the multi-owner foundation from being misreported as production WaitAny/WaitAll support.
+- Design audit updated in the same branch. Security Architecture exact-head run `48090627206` was SUCCESS; Build/Boot run `48090627175` was IN_PROGRESS at the time of audit. No Build/Boot PASS is claimed for this head.
+- PR #767 remains Draft/Open/Unmerged. Next code gate: production EVENT typed-owner adapter, coordinated registration/claim/drain handoff, auto-reset preservation under abort/retry/cancel, and focused race tests. IPC migration follows only after EVENT integration is sound.
