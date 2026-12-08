@@ -1748,6 +1748,101 @@ static int thread_wait_completion_begin(struct pros_thread *thread)
  * IRQ exclusion serializes these mutations on the current UP kernel only; it
  * is not an SMP locking primitive.
  */
+/*
+ * Start the shared registration before any owner queue is touched. This is
+ * deliberately distinct from the legacy single-owner pin path: the thread
+ * remains RUNNING and no primary owner tuple is published while owners are
+ * being attached. Callers must still hold the relevant owner lock for each
+ * individual retain/attach/queue-publication transaction.
+ */
+int thread_wait_registration_begin_coordinated(struct pros_thread *thread,
+                                                uint32_t expected_links)
+{
+    if (!thread || expected_links == 0u ||
+        expected_links > PROS_WAIT_REGISTRATION_MAX_LINKS)
+        return -1;
+
+    uint64_t flags = thread_irq_save();
+    if (thread->state != PROS_THREAD_RUNNING ||
+        thread->wait_generation == UINT64_MAX ||
+        thread->wait_kind != PROS_THREAD_WAIT_NONE ||
+        thread->wait_channel || thread->wait_ops ||
+        thread->wait_registration_pins != 0u ||
+        thread->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
+        thread->wait_pin_owner ||
+        !pros_wait_registration_idle(&thread->wait_registration)) {
+        thread_irq_restore(flags);
+        return -1;
+    }
+
+    uint64_t generation = thread->wait_generation + 1u;
+    if (pros_wait_registration_begin_coordinated(
+            &thread->wait_registration, thread, generation,
+            expected_links) != 0) {
+        thread_irq_restore(flags);
+        return -1;
+    }
+    if (pros_wait_completion_init(&thread->wait_completion,
+                                  generation) != 0) {
+        /* No links have been exposed; retire the empty ARMING transaction. */
+        if (pros_wait_registration_abort_coordinator(
+                &thread->wait_registration, generation) == 0 &&
+            pros_wait_registration_retire_coordinator(
+                &thread->wait_registration, generation) == 0)
+            (void)pros_wait_registration_retire(
+                &thread->wait_registration);
+        thread_irq_restore(flags);
+        return -1;
+    }
+
+    thread->wait_generation = generation;
+    thread_irq_restore(flags);
+    return 0;
+}
+
+/*
+ * Roll back only a still-unpublished ARMING transaction. Once any owner link
+ * is published, its owner must detach it under that owner's lock; this helper
+ * intentionally refuses partial or terminal registrations.
+ */
+int thread_wait_registration_abort_coordinated(struct pros_thread *thread)
+{
+    if (!thread)
+        return -1;
+    uint64_t flags = thread_irq_save();
+    struct pros_wait_registration *registration = &thread->wait_registration;
+    uint64_t generation = thread->wait_generation;
+    if (thread->state != PROS_THREAD_RUNNING || generation == 0u ||
+        thread->wait_kind != PROS_THREAD_WAIT_NONE ||
+        thread->wait_channel || thread->wait_ops ||
+        thread->wait_registration_pins != 0u ||
+        thread->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
+        thread->wait_pin_owner ||
+        registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+        registration->thread != thread ||
+        registration->generation != generation ||
+        !registration->coordinator_bound ||
+        registration->link_count != 0u || registration->references != 1u ||
+        registration->coordinator.state != PROS_WAIT_COORDINATOR_ARMING ||
+        registration->coordinator.generation != generation ||
+        registration->coordinator.published_links != 0u ||
+        registration->coordinator.drained_links != 0u) {
+        thread_irq_restore(flags);
+        return -1;
+    }
+
+    if (pros_wait_registration_abort_coordinator(registration,
+                                                  generation) != 0 ||
+        pros_wait_registration_retire_coordinator(registration,
+                                                   generation) != 0 ||
+        pros_wait_registration_retire(registration) != 0) {
+        thread_irq_restore(flags);
+        return -1;
+    }
+    thread_irq_restore(flags);
+    return 0;
+}
+
 static int thread_wait_registration_pin(struct pros_thread *thread,
                                          uint32_t wait_kind, void *owner)
 {
