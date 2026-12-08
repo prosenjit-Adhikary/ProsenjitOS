@@ -356,6 +356,7 @@ static int registration_link_claim_test(void)
         event_link->ops->publish_locked(event_link) != 0 ||
         pros_wait_registration_publish_link(event_link) != 0 ||
         pros_wait_registration_publish_link(event_link) == 0 ||
+        pros_wait_registration_arm(&registration, generation) == 0 ||
         event_link->ops->claim_locked(event_link,
             PROS_WAIT_OUTCOME_SIGNALED) != 0)
         return -1; /* ARMING claims are advisory and must be rechecked. */
@@ -376,7 +377,8 @@ static int registration_link_claim_test(void)
 
     if (ipc_link->ops->publish_locked(ipc_link) != 0 ||
         pros_wait_registration_publish_link(ipc_link) != 0 ||
-        pros_wait_coordinator_arm(&registration.coordinator, generation) != 0 ||
+        pros_wait_registration_arm(&registration, generation) != 0 ||
+        pros_wait_registration_arm(&registration, generation) == 0 ||
         event_link->ops->claim_locked(event_link,
             PROS_WAIT_OUTCOME_SIGNALED) != 1 ||
         event_link->ops->claim_locked(event_link,
