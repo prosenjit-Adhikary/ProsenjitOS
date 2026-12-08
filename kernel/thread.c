@@ -3317,19 +3317,40 @@ int thread_kernel_selftest(void) {
         probe.wait_registration.links[2].ops !=
             &thread_wait_owner_test_ops ||
         !pros_wait_owner_ops_valid(probe.wait_registration.links[2].ops,
-                                   4u) ||
+                                   4u))
+        return -60;
+
+    /*
+     * Every *_locked owner callback is invoked under its declared owner lock.
+     * The previous direct-call fixture bypassed that contract and made the
+     * detach assertion fail during the QEMU scheduler self-test.
+     */
+    uint64_t owner_test_lock_token = 0u;
+    if (thread_wait_owner_test_ops.lock_owner(
+            &completion_matrix[0], &owner_test_lock_token) != 0)
+        return -60;
+    int owner_callbacks_rc =
         thread_wait_owner_test_ops.publish_locked(
-            &probe.wait_registration.links[2]) != 0 ||
-        thread_wait_owner_test_ops.validate_locked(
-            &probe.wait_registration.links[2]) != 0 ||
-        thread_wait_owner_test_ops.retry(
-            &probe.wait_registration.links[2]) != 0 ||
-        thread_wait_owner_test_ops.preflight_cancel(
-            &probe.wait_registration.links[2]) != 0 ||
-        thread_wait_owner_test_ops.detach_locked(
-            &probe.wait_registration.links[2]) != 0 ||
-        thread_wait_owner_test_ops.cancel_locked(
-            &probe.wait_registration.links[2]) != 0)
+            &probe.wait_registration.links[2]);
+    if (owner_callbacks_rc == 0)
+        owner_callbacks_rc = thread_wait_owner_test_ops.validate_locked(
+            &probe.wait_registration.links[2]);
+    if (owner_callbacks_rc == 0)
+        owner_callbacks_rc = thread_wait_owner_test_ops.retry(
+            &probe.wait_registration.links[2]);
+    if (owner_callbacks_rc == 0)
+        owner_callbacks_rc = thread_wait_owner_test_ops.preflight_cancel(
+            &probe.wait_registration.links[2]);
+    if (owner_callbacks_rc == 0)
+        owner_callbacks_rc = thread_wait_owner_test_ops.detach_locked(
+            &probe.wait_registration.links[2]);
+    if (owner_callbacks_rc == 0)
+        owner_callbacks_rc = thread_wait_owner_test_ops.cancel_locked(
+            &probe.wait_registration.links[2]);
+    thread_wait_owner_test_ops.unlock_owner(
+        &completion_matrix[0], owner_test_lock_token);
+    if (owner_callbacks_rc != 0 ||
+        thread_wait_owner_test_lock_depth != 0u)
         return -60;
     /*
      * Transactional publication: success publishes one owner link; a failed
