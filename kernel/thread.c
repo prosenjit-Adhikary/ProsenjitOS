@@ -2556,7 +2556,7 @@ int thread_wake_from_wait_owner(struct pros_thread *thread,
 
 static void thread_kernel_selftest_entry(void) { }
 
-int thread_kernel_selftest(void) {
+int thread_kernel_selftest(void) {{
     static struct pros_thread probe;
     static struct pros_wait_completion completion_probe;
     static struct pros_wait_completion completion_matrix[
@@ -3730,46 +3730,6 @@ int thread_kernel_selftest(void) {
         probe.registry_next || probe.kernel_stack_base ||
         probe.kernel_stack_size)
         return -8;
-    return 0;
-}
-
-uint64_t thread_runnable_count(void) {
-    uint64_t count = 0;
-    for (struct pros_thread *thread = thread_registry; thread; thread = thread->registry_next)
-        if (thread_process_runnable(thread) &&
-            (thread->state == PROS_THREAD_READY || thread->state == PROS_THREAD_RUNNING))
-            ++count;
-    return count;
-}
-
-uint64_t thread_blocked_count(void) {
-    uint64_t count = 0;
-    for (struct pros_thread *thread = thread_registry; thread; thread = thread->registry_next)
-        if (thread->state == PROS_THREAD_BLOCKED)
-            ++count;
-    return count;
-}
-
-uint64_t thread_dead_count(void) {
-    uint64_t count = 0;
-    for (struct pros_thread *thread = thread_registry; thread; thread = thread->registry_next)
-        if (thread->state == PROS_THREAD_DEAD)
-            ++count;
-    return count;
-}
-
-int thread_has_runnable(void) {
-    for (struct pros_thread *thread = runq_head; thread; thread = thread->next)
-        if (thread_process_runnable(thread))
-            return 1;
-    return 0;
-}
-
-int thread_schedule_preempt(void) {
-    struct pros_thread *prev = current_thread;
-    if (thread_schedule() != 0) return -1;
-    if (prev && prev != current_thread)
-        thread_context_switch(prev, current_thread);
     /*
      * Generic coordinated drain must detach each owner under only that
      * owner's lock, then release its retained reference after unlocking.
@@ -3817,6 +3777,45 @@ int thread_schedule_preempt(void) {
             return -88;
         probe.state = PROS_THREAD_BLOCKED;
     }
+    return 0;
+}
 
+uint64_t thread_runnable_count(void) {
+    uint64_t count = 0;
+    for (struct pros_thread *thread = thread_registry; thread; thread = thread->registry_next)
+        if (thread_process_runnable(thread) &&
+            (thread->state == PROS_THREAD_READY || thread->state == PROS_THREAD_RUNNING))
+            ++count;
+    return count;
+}
+
+uint64_t thread_blocked_count(void) {
+    uint64_t count = 0;
+    for (struct pros_thread *thread = thread_registry; thread; thread = thread->registry_next)
+        if (thread->state == PROS_THREAD_BLOCKED)
+            ++count;
+    return count;
+}
+
+uint64_t thread_dead_count(void) {
+    uint64_t count = 0;
+    for (struct pros_thread *thread = thread_registry; thread; thread = thread->registry_next)
+        if (thread->state == PROS_THREAD_DEAD)
+            ++count;
+    return count;
+}
+
+int thread_has_runnable(void) {
+    for (struct pros_thread *thread = runq_head; thread; thread = thread->next)
+        if (thread_process_runnable(thread))
+            return 1;
+    return 0;
+}
+
+int thread_schedule_preempt(void) {
+    struct pros_thread *prev = current_thread;
+    if (thread_schedule() != 0) return -1;
+    if (prev && prev != current_thread)
+        thread_context_switch(prev, current_thread);
     return 0;
 }
