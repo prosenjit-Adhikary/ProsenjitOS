@@ -2933,6 +2933,50 @@ int thread_kernel_selftest(void) {
     thread_wait_owner_test_release_registration = 0;
 
     /*
+     * The scheduler-owned begin/abort API must create a generation-bound
+     * ARMING registration without prematurely blocking or publishing an
+     * owner tuple, and must permit reuse after a zero-link rollback.
+     */
+    {
+        uint64_t prior_generation = probe.wait_generation;
+        uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+        probe.state = PROS_THREAD_RUNNING;
+        probe.wait_kind = PROS_THREAD_WAIT_NONE;
+        probe.wait_channel = 0;
+        probe.wait_ops = 0;
+        probe.wait_registration_pins = 0u;
+        probe.wait_pin_kind = PROS_THREAD_WAIT_NONE;
+        probe.wait_pin_owner = 0;
+        if (!pros_wait_registration_idle(&probe.wait_registration) ||
+            thread_wait_registration_begin_coordinated(&probe, 0u) == 0 ||
+            probe.wait_generation != prior_generation ||
+            thread_wait_registration_begin_coordinated(&probe, 2u) != 0 ||
+            probe.wait_generation != prior_generation + 1u ||
+            probe.state != PROS_THREAD_RUNNING ||
+            probe.wait_kind != PROS_THREAD_WAIT_NONE ||
+            probe.wait_channel || probe.wait_ops ||
+            probe.wait_registration_pins != 0u ||
+            probe.wait_pin_kind != PROS_THREAD_WAIT_NONE ||
+            probe.wait_pin_owner ||
+            probe.wait_registration.link_count != 0u ||
+            probe.wait_registration.references != 1u ||
+            probe.wait_registration.coordinator.expected_links != 2u ||
+            probe.wait_registration.coordinator.published_links != 0u ||
+            pros_wait_coordinator_read(&probe.wait_registration.coordinator,
+                probe.wait_generation, &coordinator_state, 0, 0) != 0 ||
+            coordinator_state != PROS_WAIT_COORDINATOR_ARMING ||
+            thread_wait_registration_abort_coordinated(&probe) != 0 ||
+            !pros_wait_registration_idle(&probe.wait_registration) ||
+            probe.state != PROS_THREAD_RUNNING ||
+            probe.wait_generation != prior_generation + 1u ||
+            thread_wait_registration_begin_coordinated(&probe, 1u) != 0 ||
+            thread_wait_registration_abort_coordinated(&probe) != 0 ||
+            !pros_wait_registration_idle(&probe.wait_registration))
+            return -5;
+        probe.state = PROS_THREAD_BLOCKED;
+    }
+
+    /*
      * Coordinator-bound per-link lifecycle: publish a typed primary owner
      * and an additional owner, claim one winner, drain both links, and
      * release each owner only after registration metadata is detached.
