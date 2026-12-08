@@ -3051,18 +3051,25 @@ int thread_kernel_selftest(void) {
         struct pros_wait_registration_link *second_link =
             pros_wait_registration_find_link(&probe.wait_registration,
                 4u, &second_owner);
-        if (!first_link || !second_link ||
-            first_link->ops->detach_locked(first_link) != 0 ||
-            thread_wait_registration_detach_link_deferred(
+        if (!first_link || !second_link)
+            return -80;
+        if (first_link->ops->detach_locked(first_link) != 0)
+            return -81;
+        if (thread_wait_registration_detach_link_deferred(
                 &probe, PROS_THREAD_WAIT_EVENT, &first_owner,
-                &first_release) != 0 ||
-            first_release.state != PROS_WAIT_OWNER_RELEASE_PENDING ||
-            thread_wait_owner_test_release_calls != 0u ||
-            thread_wait_owner_release_dispatch(&first_release) != 0 ||
-            first_release.state != PROS_WAIT_OWNER_RELEASE_CONSUMED ||
-            thread_wait_owner_test_release_calls != 1u ||
+                &first_release) != 0)
+            return -82;
+        if (first_release.state != PROS_WAIT_OWNER_RELEASE_PENDING)
+            return -83;
+        if (thread_wait_owner_test_release_calls != 0u)
+            return -84;
+        if (thread_wait_owner_release_dispatch(&first_release) != 0)
+            return -85;
+        if (first_release.state != PROS_WAIT_OWNER_RELEASE_CONSUMED)
+            return -86;
+        if (thread_wait_owner_test_release_calls != 1u ||
             !thread_wait_owner_test_release_state_ok)
-            return -68;
+            return -87;
 
         second_link = pros_wait_registration_find_link(
             &probe.wait_registration, 4u, &second_owner);
