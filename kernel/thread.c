@@ -3058,7 +3058,7 @@ int thread_kernel_selftest(void) {
                 &first_release) != 0 ||
             first_release.state != PROS_WAIT_OWNER_RELEASE_PENDING ||
             thread_wait_owner_test_release_calls != 0u ||
-            thread_wait_owner_test_release_dispatch(&first_release) != 0 ||
+            thread_wait_owner_release_dispatch(&first_release) != 0 ||
             first_release.state != PROS_WAIT_OWNER_RELEASE_CONSUMED ||
             thread_wait_owner_test_release_calls != 1u ||
             !thread_wait_owner_test_release_state_ok)
