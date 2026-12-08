@@ -284,3 +284,18 @@ The implementation should be split into independently reviewable, test-gated cha
 Required tests include: zero/partial publication rollback; every retain/attach/publish/arm failure point; signal during ARMING; condition change at the final recheck boundary; stale-generation and duplicate publication; mixed-mode rejection; owner release only after owner unlock; deferred-token queue saturation; enqueue retry; concurrent cancel/revoke; thread teardown; no READY before every link is drained; exactly-once READY publication; and registration reuse only after coordinator and registration retirement.
 
 This is a source-backed design clarification only. It deliberately does not add a partial production API or migrate either backend. The current fail-closed guard remains in force until the complete transaction and scheduler handoff are implemented together.
+
+
+### Generic owner-lock drain primitive (2026-12-08)
+
+The thread registration layer now has an initial post-claim drain primitive:
+
+- pros_wait_owner_ops includes trusted lock_owner / unlock_owner callbacks. Each backend must acquire only its named owner lock and return an opaque token that restores its exact lock/interrupt state.
+- thread_wait_registration_drain_coordinated() accepts only a generation-matched COMPLETED or already-DRAINING coordinator. A completed result is moved to DRAINING before cleanup.
+- The drain snapshots one embedded link, drops the scheduler transition guard, acquires that owner's lock, revalidates the link generation/identity, invokes the locked validator and detach callback, then removes registration metadata.
+- It releases the owner lock before dispatching the retained-reference release token. The next owner is not locked until the previous owner has been unlocked and its release callback completed.
+- Retirement is accepted only after the final published link has detached. Failure leaves the remaining registration active and fails closed; no READY/runqueue publication is performed by this primitive.
+
+The kernel self-test covers two typed owners, maximum owner-lock nesting of one, detach under lock, reference release only after unlock, coordinator retirement, and the invariant that this drain primitive does not itself make the thread runnable. The host owner-ops contract test now requires and exercises the lock/unlock callbacks.
+
+**Boundary:** this is a reusable detach-all foundation, not the complete scheduler completion path. It does not yet perform persistent-condition recheck, RUNNING-to-BLOCKED publication, terminal syscall-frame result mapping, or exactly-once READY/runqueue publication. Production EVENT/IPC adapters have not yet migrated to the new lock callbacks. Keep the legacy handoff guard fail-closed and PR #767 Draft.
