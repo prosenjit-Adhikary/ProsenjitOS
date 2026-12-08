@@ -2593,3 +2593,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 
 - Re-triggering the PR's normal push validation on the current waitability branch after adding failure-localization output to the host lifecycle test and correcting the IPC source-contract assertion.
 - This entry is documentation-only. It does not claim the coordinator lifecycle test, IPC refactor, kernel build, or QEMU boot passed; those results must come from the resulting exact-head workflow runs.
+
+
+## 2026-12-08 — EVENT retry detach failure propagation
+
+- Source audit found `event_waiter_retry_locked()` ignored the result of `event_waiter_detach_locked()` after scheduler wake publication succeeded. That could report a successful retry while the registration-link detach/ref-release invariant had failed.
+- Changed the retry path to return an error when detach fails instead of silently reporting success. The owner queue and registration are not falsely reported as retired; the failure remains fail-closed for the caller to diagnose.
+- Code commit: `6b47b3d2802ddccf9ae3fec2df4d3cbbe37ba0c4`. Exact-head CI has not yet run for this change; no build, QEMU, or regression pass is claimed here.
+- This is a narrow error-propagation hardening, not production multi-owner wait integration. The current single-owner scheduler callback contract remains unchanged.
