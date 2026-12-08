@@ -2587,3 +2587,9 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Follow-up commit `f761636aaa6fef91a825308586e1a9443cf30d7b` adds a read-only probe of the root directory-index sector (`data_start`) after the failure, covering the lookup stage as well as allocator metadata.
 - Commit `a876dc18c289b22c49f8d705c269d026d986a516` preserves the original VFS create error in a separate local before diagnostic reads overwrite the scratch return variable; `native_storage_fail()` therefore still receives the actual create failure code.
 - Next exact-head Native BIOS log must be used to distinguish metadata/bitmap contents from a block-device read failure before making a functional change. Keep the previous real return-code diagnostic. PR #767 remains Draft/Open/Unmerged; production multi-owner wait integration remains separate and incomplete.
+
+
+## 2026-12-08 — Exact-head CI diagnostic trigger
+
+- Re-triggering the PR's normal push validation on the current waitability branch after adding failure-localization output to the host lifecycle test and correcting the IPC source-contract assertion.
+- This entry is documentation-only. It does not claim the coordinator lifecycle test, IPC refactor, kernel build, or QEMU boot passed; those results must come from the resulting exact-head workflow runs.
