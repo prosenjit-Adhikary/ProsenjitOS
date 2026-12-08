@@ -185,187 +185,103 @@ static int wait_set_capacity_test(void)
 
 
 /*
- * Host model for the post-owner-unlock worker notification contract.
- * This deliberately tests the queue/event protocol only; it is not the
- * production kernel worker or an SMP-safety claim.
+ * Focused host test for the post-owner-unlock notification obligation.
+ * Queue/park/saturation behavior is already covered by the coordinator
+ * lifecycle model; this test isolates the owner-lock boundary only.
  */
-#define HANDOFF_QUEUE_CAPACITY 2u
-
-struct handoff_model {
+struct owner_unlock_handoff_model {
     pthread_mutex_t owner_lock;
-    pthread_mutex_t queue_lock;
-    pthread_cond_t event_cv;
-    uint64_t queued[HANDOFF_QUEUE_CAPACITY];
-    uint32_t queued_count;
-    uint64_t reserved_generation;
-    uint32_t reserved_pin;
     uint32_t notification_pending;
-    uint32_t event_signaled;
-    uint32_t notification_while_owner_locked;
+    uint32_t worker_event_signaled;
+    uint32_t notification_calls;
+    uint32_t producer_marks;
+    uint32_t violations;
 };
 
-static struct handoff_model handoff = {
-    PTHREAD_MUTEX_INITIALIZER,
-    PTHREAD_MUTEX_INITIALIZER,
-    PTHREAD_COND_INITIALIZER,
-    {0u, 0u}, 0u, 0u, 0u, 0u, 0u, 0u
+static struct owner_unlock_handoff_model owner_unlock_model = {
+    PTHREAD_MUTEX_INITIALIZER, 0u, 0u, 0u, 0u, 0u
 };
 
-static int handoff_owner_is_unlocked(void)
+/* Called by a wake producer while its EVENT/IPC owner lock is held. */
+static int owner_unlock_mark_notification_locked(void)
 {
-    int rc = pthread_mutex_trylock(&handoff.owner_lock);
-    if (rc != 0)
-        return 0;
-    pthread_mutex_unlock(&handoff.owner_lock);
-    return 1;
+    int rc = pthread_mutex_trylock(&owner_unlock_model.owner_lock);
+    if (rc == 0) {
+        pthread_mutex_unlock(&owner_unlock_model.owner_lock);
+        ++owner_unlock_model.violations;
+        return -1; /* The producer did not actually hold the owner lock. */
+    }
+    if (owner_unlock_model.worker_event_signaled) {
+        ++owner_unlock_model.violations;
+        return -1; /* Notification must not be issued inside this lock. */
+    }
+    owner_unlock_model.notification_pending = 1u;
+    ++owner_unlock_model.producer_marks;
+    return 0;
 }
 
-static void handoff_post_unlock_notify(void)
+/* Called only by the outermost owner operation after releasing its lock. */
+static int owner_unlock_drain_notification(void)
 {
-    if (!handoff_owner_is_unlocked()) {
-        handoff.notification_while_owner_locked = 1u;
-        return;
-    }
-    pthread_mutex_lock(&handoff.owner_lock);
-    uint32_t pending = handoff.notification_pending;
-    handoff.notification_pending = 0u;
-    pthread_mutex_unlock(&handoff.owner_lock);
-    if (!pending)
-        return;
-
-    pthread_mutex_lock(&handoff.queue_lock);
-    handoff.event_signaled = 1u; /* Persistent/manual-reset notification. */
-    pthread_cond_broadcast(&handoff.event_cv);
-    pthread_mutex_unlock(&handoff.queue_lock);
-}
-
-static int handoff_publish_under_owner(uint64_t generation)
-{
-    int result = 0;
-    pthread_mutex_lock(&handoff.owner_lock);
-    pthread_mutex_lock(&handoff.queue_lock);
-    for (uint32_t i = 0u; i < handoff.queued_count; ++i) {
-        if (handoff.queued[i] == generation) {
-            handoff.notification_pending = 1u;
-            pthread_mutex_unlock(&handoff.queue_lock);
-            pthread_mutex_unlock(&handoff.owner_lock);
-            handoff_post_unlock_notify();
-            return 0; /* One token per generation; duplicate coalesced. */
-        }
-    }
-    if (handoff.queued_count < HANDOFF_QUEUE_CAPACITY) {
-        handoff.queued[handoff.queued_count++] = generation;
-    } else if (handoff.reserved_generation == 0u) {
-        handoff.reserved_generation = generation;
-        handoff.reserved_pin = 1u; /* Queue-full never drops lifetime pin. */
-        result = 1;
-    } else {
-        pthread_mutex_unlock(&handoff.queue_lock);
-        pthread_mutex_unlock(&handoff.owner_lock);
+    int rc = pthread_mutex_trylock(&owner_unlock_model.owner_lock);
+    if (rc != 0) {
+        ++owner_unlock_model.violations;
         return -1;
     }
-    handoff.notification_pending = 1u;
-    pthread_mutex_unlock(&handoff.queue_lock);
-    pthread_mutex_unlock(&handoff.owner_lock);
-    handoff_post_unlock_notify();
-    return result;
-}
+    pthread_mutex_unlock(&owner_unlock_model.owner_lock);
 
-static int handoff_retry_reserved(void)
-{
-    pthread_mutex_lock(&handoff.queue_lock);
-    if (!handoff.reserved_pin || handoff.reserved_generation == 0u ||
-        handoff.queued_count >= HANDOFF_QUEUE_CAPACITY) {
-        pthread_mutex_unlock(&handoff.queue_lock);
-        return 0;
+    if (pthread_mutex_lock(&owner_unlock_model.owner_lock) != 0)
+        return -1;
+    uint32_t pending = owner_unlock_model.notification_pending;
+    owner_unlock_model.notification_pending = 0u;
+    pthread_mutex_unlock(&owner_unlock_model.owner_lock);
+
+    if (pending) {
+        owner_unlock_model.worker_event_signaled = 1u;
+        ++owner_unlock_model.notification_calls;
     }
-    handoff.queued[handoff.queued_count++] = handoff.reserved_generation;
-    handoff.reserved_generation = 0u;
-    /* Pin follows the token until worker completion. */
-    pthread_mutex_unlock(&handoff.queue_lock);
-    pthread_mutex_lock(&handoff.queue_lock);
-    handoff.event_signaled = 1u;
-    pthread_cond_broadcast(&handoff.event_cv);
-    pthread_mutex_unlock(&handoff.queue_lock);
-    return 1;
-}
-
-static uint64_t handoff_worker_take(void)
-{
-    pthread_mutex_lock(&handoff.queue_lock);
-    uint64_t generation = 0u;
-    if (handoff.queued_count != 0u) {
-        generation = handoff.queued[0];
-        for (uint32_t i = 1u; i < handoff.queued_count; ++i)
-            handoff.queued[i - 1u] = handoff.queued[i];
-        handoff.queued[--handoff.queued_count] = 0u;
-    }
-    if (handoff.queued_count == 0u && handoff.reserved_pin == 0u)
-        handoff.event_signaled = 0u;
-    pthread_mutex_unlock(&handoff.queue_lock);
-    return generation;
-}
-
-static void *handoff_waiter(void *unused)
-{
-    (void)unused;
-    pthread_mutex_lock(&handoff.queue_lock);
-    while (!handoff.event_signaled)
-        pthread_cond_wait(&handoff.event_cv, &handoff.queue_lock);
-    pthread_mutex_unlock(&handoff.queue_lock);
     return 0;
 }
 
 static int post_unlock_handoff_test(void)
 {
-    pthread_t waiter;
-    memset(handoff.queued, 0, sizeof(handoff.queued));
-    handoff.queued_count = 0u;
-    handoff.reserved_generation = 0u;
-    handoff.reserved_pin = 0u;
-    handoff.notification_pending = 0u;
-    handoff.event_signaled = 0u;
-    handoff.notification_while_owner_locked = 0u;
+    owner_unlock_model.notification_pending = 0u;
+    owner_unlock_model.worker_event_signaled = 0u;
+    owner_unlock_model.notification_calls = 0u;
+    owner_unlock_model.producer_marks = 0u;
+    owner_unlock_model.violations = 0u;
 
-    /* Producer publication is owner-locked; notification is post-unlock. */
-    if (handoff_publish_under_owner(0xA101u) != 0 ||
-        handoff.notification_while_owner_locked ||
-        !handoff.event_signaled || handoff.queued_count != 1u)
+    /* EVENT and IPC producers coalesce while one owner lock is held. */
+    if (pthread_mutex_lock(&owner_unlock_model.owner_lock) != 0)
         return -1;
+    int producer_rc =
+        owner_unlock_mark_notification_locked() |
+        owner_unlock_mark_notification_locked();
+    if (producer_rc != 0 || owner_unlock_model.producer_marks != 2u ||
+        owner_unlock_model.notification_pending != 1u ||
+        owner_unlock_model.worker_event_signaled != 0u) {
+        pthread_mutex_unlock(&owner_unlock_model.owner_lock);
+        return -1;
+    }
+    pthread_mutex_unlock(&owner_unlock_model.owner_lock);
 
-    /* Repeated publication and notification coalesce to one token. */
-    handoff_post_unlock_notify();
-    if (handoff_publish_under_owner(0xA101u) != 0 ||
-        handoff.queued_count != 1u || !handoff.event_signaled)
-        return -1;
-
-    /* Empty/reset followed by park cannot lose a later persistent signal. */
-    if (handoff_worker_take() != 0xA101u || handoff.event_signaled)
-        return -1;
-    if (pthread_create(&waiter, 0, handoff_waiter, 0) != 0)
-        return -1;
-    if (handoff_publish_under_owner(0xA102u) != 0 ||
-        pthread_join(waiter, 0) != 0 || !handoff.event_signaled)
-        return -1;
-
-    /* Saturation retains a pinned reservation and retries after space opens. */
-    if (handoff_publish_under_owner(0xA103u) != 0 ||
-        handoff_publish_under_owner(0xA104u) != 1 ||
-        !handoff.reserved_pin || handoff.reserved_generation != 0xA104u)
-        return -1;
-    if (handoff_worker_take() != 0xA102u ||
-        handoff_retry_reserved() != 1 ||
-        handoff.queued_count != HANDOFF_QUEUE_CAPACITY ||
-        !handoff.reserved_pin || handoff.reserved_generation != 0u)
-        return -1;
-    if (handoff_worker_take() != 0xA103u ||
-        handoff_worker_take() != 0xA104u)
-        return -1;
-    handoff.reserved_pin = 0u;
-    if (handoff.queued_count != 0u || handoff.notification_while_owner_locked)
+    /* Delayed post-unlock drain must deliver the coalesced persistent event. */
+    if (owner_unlock_model.worker_event_signaled != 0u ||
+        owner_unlock_model.notification_pending != 1u ||
+        owner_unlock_drain_notification() != 0 ||
+        owner_unlock_model.worker_event_signaled != 1u ||
+        owner_unlock_model.notification_pending != 0u ||
+        owner_unlock_model.notification_calls != 1u ||
+        owner_unlock_model.violations != 0u)
         return -1;
 
-    puts("post-owner-unlock handoff model: coalescing, persistent notify, park race, saturation/retry: PASS");
+    /* A duplicate drain with no pending obligation is harmless. */
+    if (owner_unlock_drain_notification() != 0 ||
+        owner_unlock_model.notification_calls != 1u ||
+        owner_unlock_model.violations != 0u)
+        return -1;
+
+    puts("post-owner-unlock handoff: owner-lock deferral and coalesced notification: PASS");
     return 0;
 }
 
@@ -437,7 +353,7 @@ int main(void)
         return 1;
 
     if (post_unlock_handoff_test() != 0) {
-        fputs("post-owner-unlock handoff model: FAIL\\n", stderr);
+        fputs("post-owner-unlock handoff: FAIL\n", stderr);
         return 1;
     }
 
