@@ -235,3 +235,13 @@ Required migration before multi-owner production dispatch:
 5. Add regression coverage for owner-lock-held wake, deferred notification overflow, scheduler queue saturation/failure, concurrent cancel/revoke, thread teardown, and exact once-only READY publication.
 
 This audit does not assert a deadlock in the existing UP implementation. It identifies a concrete production call-chain dependency and a missing SMP/scheduler serialization contract. The design's earlier rule that owner locks must not cross scheduler operations is a requirement for the future multi-owner implementation, not a description of today's single-owner wake path.
+
+
+### Exact-head production registration call-site audit (2026-12-08)
+
+- Audited `kernel/thread.c` at exact head `96ef814a2e04226850e000380f98b9d2c1c309bd`. The production blocking path initializes the legacy registration and attaches exactly one primary owner; the production EVENT and IPC entry points still use `thread_block_with_ops()` / `thread_block()` and the thread-wide `wait_ops` tuple.
+- `pros_wait_registration_begin_coordinated()` call sites in `kernel/thread.c` are scheduler self-test fixtures, not production EVENT/IPC wait entry points. The coordinator-bound attach/publish/drain helpers are exercised by tests, but the production EVENT and IPC owner queues do not install per-link `pros_wait_owner_ops` callbacks or claim through `pros_wait_coordinator`.
+- The additional-link helper requires an already BLOCKED thread with a valid primary legacy owner. When that registration is not coordinator-bound, publication does not establish coordinator publication accounting or a multi-owner completion barrier. Therefore calling the helper from a second production queue would create link bookkeeping, not a safe multi-owner wait.
+- The scheduler wake commit at this head still claims `thread->wait_completion` and calls `thread_enqueue()` synchronously. It does not consume a coordinator result, drain every owner/deadline link, or defer READY publication until detach-all is complete.
+- **Implementation gate:** add a thread-owned production begin/arm/abort lifecycle that initializes coordinator and link storage before any owner publication; then implement a bounded deferred completion handoff retaining the registration generation. Only after that should one backend at a time be migrated. Preserve existing single-owner EVENT/IPC paths until equivalent wake, cancel, revoke, auto-reset handoff, saved-frame rollback and enqueue-retry behavior is demonstrated.
+- This is an exact-source audit and documentation clarification; no kernel C behavior changed. It prevents treating standalone coordinator tests or link-table helpers as production multi-owner support.
