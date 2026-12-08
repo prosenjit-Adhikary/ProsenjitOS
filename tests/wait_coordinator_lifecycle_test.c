@@ -859,6 +859,39 @@ static int claim_race_test(void)
     return 0;
 }
 
+static int arming_notification_recheck_test(void)
+{
+    const uint64_t generation = 0xA11Du;
+    uint32_t state = PROS_WAIT_COORDINATOR_EMPTY;
+    uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+    uint32_t winner = PROS_WAIT_WINNER_NONE;
+    int owner_condition_ready = 0;
+
+    /* An owner notification while ARMING is advisory, not a lost wake. */
+    if (pros_wait_coordinator_init(&coordinator, generation, 1u) != 0 ||
+        pros_wait_coordinator_publish_link(&coordinator, generation) != 0)
+        return -1;
+    owner_condition_ready = 1;
+    if (pros_wait_coordinator_claim(&coordinator, generation,
+            PROS_WAIT_OUTCOME_SIGNALED, 0u) != 0 ||
+        pros_wait_coordinator_arm(&coordinator, generation) != 0)
+        return -1;
+
+    /* The arming caller rechecks the persistent owner condition after arm. */
+    if (!owner_condition_ready ||
+        pros_wait_coordinator_claim(&coordinator, generation,
+            PROS_WAIT_OUTCOME_SIGNALED, 0u) != 1 ||
+        pros_wait_coordinator_read(&coordinator, generation, &state,
+            &outcome, &winner) != 0 ||
+        state != PROS_WAIT_COORDINATOR_COMPLETED ||
+        outcome != PROS_WAIT_OUTCOME_SIGNALED || winner != 0u ||
+        pros_wait_coordinator_begin_drain(&coordinator, generation) != 0 ||
+        pros_wait_coordinator_detach_link(&coordinator, generation) != 0 ||
+        pros_wait_coordinator_retire(&coordinator, generation) != 0)
+        return -1;
+    return 0;
+}
+
 int main(void)
 {
 #define RUN_TEST(test_fn) do { \
@@ -882,6 +915,7 @@ int main(void)
     RUN_TEST(coordinator_read_corruption_test);
     RUN_TEST(coordinator_mutation_corruption_test);
     RUN_TEST(claim_race_test);
+    RUN_TEST(arming_notification_recheck_test);
 #undef RUN_TEST
     puts("wait registration: generation, per-link publish/claim/drain, partial and empty abort, refcount, duplicate-link and capacity invariants PASS");
     printf("wait coordinator lifecycle: ARMING/PENDING/COMPLETED/DRAINING/RETIRED and partial/empty-abort invariants PASS\n");
