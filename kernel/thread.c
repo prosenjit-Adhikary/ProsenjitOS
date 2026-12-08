@@ -2284,6 +2284,95 @@ int thread_wait_registration_drain_coordinated(struct pros_thread *thread)
     }
 }
 
+/*
+ * Complete a terminal coordinated wait after every owner link has drained.
+ * The immutable coordinator result is copied into the thread completion
+ * record before attempting READY publication, so enqueue failure is retryable.
+ */
+int thread_wait_registration_complete_coordinated(struct pros_thread *thread)
+{
+    if (!thread || thread->state != PROS_THREAD_BLOCKED ||
+        !thread_process_runnable(thread) ||
+        thread->wait_kind != PROS_THREAD_WAIT_NONE ||
+        thread->wait_channel || thread->wait_ops)
+        return -1;
+
+    struct pros_wait_registration *registration = &thread->wait_registration;
+    uint64_t generation = thread->wait_generation;
+    uint32_t registration_state = registration->state;
+    if (generation == 0u || !registration->coordinator_bound ||
+        registration->generation != generation)
+        return -1;
+
+    if (registration_state == PROS_WAIT_REGISTRATION_ACTIVE) {
+        if (thread_wait_registration_drain_coordinated(thread) != 0)
+            return -1;
+    } else if (registration_state != PROS_WAIT_REGISTRATION_RETIRED ||
+               !pros_wait_registration_idle(registration)) {
+        return -1;
+    }
+
+    uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+    uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+    uint32_t winner_index = PROS_WAIT_WINNER_NONE;
+    if (pros_wait_coordinator_read(&registration->coordinator, generation,
+            &coordinator_state, &outcome, &winner_index) != 0 ||
+        coordinator_state != PROS_WAIT_COORDINATOR_RETIRED ||
+        outcome < PROS_WAIT_OUTCOME_SIGNALED ||
+        outcome > PROS_WAIT_OUTCOME_REVOKED ||
+        (winner_index != PROS_WAIT_WINNER_NONE &&
+         (winner_index >= PROS_WAIT_SET_MAX_OBJECTS ||
+          outcome != PROS_WAIT_OUTCOME_SIGNALED)))
+        return -1;
+
+    int completion_state = pros_wait_completion_read(
+        &thread->wait_completion, 0, 0);
+    if (completion_state == 0) {
+        if (pros_wait_completion_claim(&thread->wait_completion,
+                                       outcome, winner_index) != 1)
+            return -1;
+    } else if (completion_state != 1) {
+        return -1;
+    } else {
+        uint32_t saved_outcome = PROS_WAIT_OUTCOME_NONE;
+        uint32_t saved_winner = PROS_WAIT_WINNER_NONE;
+        if (pros_wait_completion_read(&thread->wait_completion,
+                &saved_outcome, &saved_winner) != 1 ||
+            saved_outcome != outcome || saved_winner != winner_index)
+            return -1;
+    }
+
+    if (thread->blocked_syscall != 0 &&
+        (thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
+         !thread_interrupt_frame_valid(
+             thread->interrupt_frame, PROS_INTERRUPT_FRAME_USER) ||
+         thread->interrupt_frame->rip < 2u))
+        return -1;
+
+    uint64_t blocked_syscall = thread->blocked_syscall;
+    uint64_t original_rax = 0u;
+    uint64_t original_rip = 0u;
+    if (blocked_syscall != 0u) {
+        original_rax = thread->interrupt_frame->rax;
+        original_rip = thread->interrupt_frame->rip;
+        thread->interrupt_frame->rax = blocked_syscall;
+        thread->interrupt_frame->rip = original_rip - 2u;
+    }
+
+    thread->state = PROS_THREAD_READY;
+    if (thread_enqueue(thread) != 0) {
+        thread->state = PROS_THREAD_BLOCKED;
+        if (blocked_syscall != 0u) {
+            thread->interrupt_frame->rax = original_rax;
+            thread->interrupt_frame->rip = original_rip;
+        }
+        return -1;
+    }
+    if (blocked_syscall != 0u)
+        thread->blocked_syscall = 0u;
+    return 0;
+}
+
 int thread_wait_registration_detach_link(struct pros_thread *thread,
                                           uint32_t wait_kind, void *wait_owner)
 {
@@ -3775,6 +3864,25 @@ int thread_kernel_selftest(void) {
             !pros_wait_registration_idle(&probe.wait_registration) ||
             probe.state != PROS_THREAD_RUNNING || thread_is_queued(&probe))
             return -88;
+
+        /* Enqueue failure must preserve the coordinator result for retry. */
+        probe.state = PROS_THREAD_BLOCKED;
+        probe.blocked_syscall = 0u;
+        probe.next = &probe;
+        if (thread_wait_registration_complete_coordinated(&probe) == 0 ||
+            probe.state != PROS_THREAD_BLOCKED ||
+            pros_wait_completion_read(&probe.wait_completion,
+                &completion_outcome, &completion_winner) != 1 ||
+            completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+            completion_winner != 0u)
+            return -89;
+        probe.next = 0;
+        probe.prev = 0;
+        if (thread_wait_registration_complete_coordinated(&probe) != 0 ||
+            probe.state != PROS_THREAD_READY || !thread_is_queued(&probe) ||
+            thread_remove_queued(&probe) != 0 ||
+            probe.state != PROS_THREAD_READY)
+            return -90;
         probe.state = PROS_THREAD_BLOCKED;
     }
     return 0;
