@@ -2475,3 +2475,13 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Documentation commits: `6b4cb199288cb88f1f7e487e982651f50ab740e9` (locking-design correction), `428cf32a79c054aa4520b0d7b81fd068f04629ff` (integration-gate baseline refresh).
 - No kernel C code changed. No production multi-owner, timeout worker, WaitAny/WaitAll object acquisition, Windows wait syscall, or Win32 mapping completion is claimed.
 - Next safe implementation boundary: define and test a distinct thread-level wait-set begin/arm/block/drain lifecycle before adapting EVENT or IPC. Preserve legacy single-owner APIs and do not weaken their invariants. The coordinator lock-order proposal must be validated against actual owner locks, IRQ context and scheduler/run-queue operations before implementation.
+
+
+### Exact-head validation — waitability contract correction
+
+- Documentation candidate head `fa2b2992744a7a9a3a4877f91f16e62d237e784a`.
+- Security Architecture run [#13257](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47975412421): SUCCESS. The security architecture contract, wait coordinator lifecycle stress and exactly-once completion race jobs all completed successfully.
+- Build/Boot run [#13770](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47975412500): SUCCESS. Exact PR merge-checkout verification, dependency selection, architecture/docs checks, script/DML tests, Security Control Center, timer IRQ checks, warnings-as-errors kernel build, ProsenjitFS diagnostic, exFAT formatter, ISO QEMU and Native BIOS QEMU all completed successfully.
+- These workflows validate this documentation head and its inherited kernel source; they do not demonstrate production multi-owner wait support.
+- A further source audit confirmed the existing owner critical sections disable local interrupts while holding their respective owner locks. This is compatible with the documented initial UP-only owner-lock -> coordinator-lock nesting; it is not an SMP proof and does not justify coordinator->owner nested locking.
+- No production C source was changed in this checkpoint. The next implementation must add a thread-owned coordinated registration lifecycle and production drain handoff with kernel-level tests. Before adapting either backend, explicitly prove how the scheduler transition is serialized with owner queue publication and how all links are drained before READY/runqueue publication.
