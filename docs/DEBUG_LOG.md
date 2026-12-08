@@ -2664,3 +2664,13 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - This is a fail-closed safety boundary, not production multi-owner wait integration. Production EVENT and IPC still use legacy single-owner registration; coordinated thread-owned begin/arm/rollback, detach-all-before-READY and generation-pinned deferred scheduler handoff remain unimplemented.
 - PR #767 was rechecked at head `b9c4ff7d16ad48c36cbe78b36020a4335312b358`; it remains Open, Draft and Unmerged.
 - Next implementation gate: implement and test the thread-owned coordinated registration transaction and scheduler handoff as one lifecycle; only then migrate EVENT and IPC together. Do not mix legacy and coordinated ownership within one wait. Timeout/deadline worker, production atomic WaitAny/WaitAll (including auto-reset reservation), guest wait syscall/bounded usercopy/Win32 LastError mapping, CPL3 wait liveness, SMP synchronization and physical hardware validation remain open.
+
+
+## 2026-12-08 — Coordinated wait API compatibility audit
+
+- Source audit covered `kernel/thread.c` and `kernel/include/thread.h` at the post-validation branch state.
+- Confirmed the current production initializer `thread_wait_registration_pin()` always creates a legacy registration and one primary legacy link. The existing additional-link helper requires an already-BLOCKED thread with a populated legacy primary wait tuple; it cannot safely initialize a coordinated wait before first-owner publication.
+- Confirmed `thread_wait_registration_publish_link_with_ops()` can publish typed links on an uncoordinated registration without coordinator accounting. This must not be used as a production multi-owner conversion shortcut.
+- Confirmed production `thread_block_with_ops()` still transitions RUNNING -> BLOCKED through the legacy `pros_thread_wait_ops` tuple, while `thread_wake_commit()` still performs synchronous completion and READY/runqueue publication. The coordinator-bound legacy handoff guard remains fail-closed.
+- Documentation commit `ec0b7286a0d98eabd67317d11d97d74aa1ab9931` records the exact API compatibility blocker, distinct thread-owned begin/abort requirement, typed primary-link rule, arm/recheck/block transaction, deferred terminal handoff, migration gates and regression matrix in `docs/WAIT-COORDINATOR-LOCKING-DESIGN.md`.
+- No kernel C source changed. No production EVENT/IPC migration is claimed. This checkpoint intentionally avoids introducing a partial API that could publish BLOCKED or READY while owner links are not fully coordinated.
