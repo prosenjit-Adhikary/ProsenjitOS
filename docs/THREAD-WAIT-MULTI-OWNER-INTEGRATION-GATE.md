@@ -4,7 +4,7 @@ Status: design gate; no production multi-owner wait is enabled by this document.
 
 This document records the concrete boundary found while tracing
 `kernel/thread.c` at PR #767 head
-`326f2c6ad487eeac03bf9e33b387298d134c0e48`. It is intended to prevent an
+`270ca70928d8af42c3ac026c8300fcf5f56b4cbc`. It is intended to prevent an
 unsafe partial integration from being mistaken for a working WaitAny/WaitAll
 path.
 
@@ -140,3 +140,10 @@ hardware validation.
 Keep PR #767 Draft/Open/Unmerged until the new thread-level lifecycle, both
 production owner adapters, scheduler integration, timeout path, syscall
 surface, regression coverage, and exact-head CI have actually landed.
+
+
+### Source baseline refresh (2026-12-08)
+
+The gate was rechecked against PR #767 head `270ca70928d8af42c3ac026c8300fcf5f56b4cbc`. The primary-wait and additional-link constraints described above remain present: `thread_wait_registration_pin()` still starts a non-coordinated registration with one primary link; `thread_wait_registration_attach_link_internal()` requires that primary blocked tuple; and `thread_wake_commit()` still commits the thread-wide completion record rather than coordinator arbitration. No production multi-owner entry point or owner-ops adapter has appeared at this head.
+
+The separate `WAIT-COORDINATOR-LOCKING-DESIGN.md` was corrected to distinguish typed per-link primitives from production wiring. The lock order there remains a proposed contract, not an implemented lock proof.
