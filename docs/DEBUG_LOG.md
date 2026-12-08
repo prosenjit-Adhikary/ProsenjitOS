@@ -2412,3 +2412,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - The Build/Boot job stopped at this script check before kernel compilation, so `ipc.c` refactor commit `312621af7910620b2531b1f4526989f50a787547` remains uncompiled by CI.
 - Security test failure is not yet localized. The host test now prints the exact failing subtest through `RUN_TEST()` (commits `02fa0ea52504d93cef93d375fb07fd3edf5fe603` and `ac1003d4648c50d64b8995508c8ae3cc6e667a79`). No exact-head workflow run was returned for follow-up head `85851bff09aab779aebab294fff8d768db0fb9af` after a five-minute wait, so this diagnostic has not yet executed in CI.
 - The connected GitHub actions interface available in this session exposes run/job lookup and rerun operations, but no workflow-dispatch operation. The current PR workflow is triggered by push/pull_request events; the API-created follow-up commits have not produced a new run. Exact-head validation is blocked pending a push or supported workflow trigger on this branch. Do not claim the IPC refactor passed.
+
+
+### Coordinator partial-abort regression assertion correction (2026-12-08)
+
+- Re-audited the previously failing lifecycle test after the diagnostic instrumentation was added.
+- Found a deterministic test-contract mismatch in `registration_coordinator_binding_test()`: the test configured two expected links, published exactly one link, aborted ARMING, then incorrectly expected two successful detach operations. The coordinator correctly allows draining only the one actually published link.
+- Corrected the test to require the first detach to succeed and the duplicate/second detach to fail before retirement. This preserves the partial-publication rollback invariant; it does not weaken production checks.
+- This is a test correction supported by direct source evidence. The updated host test, kernel build, and QEMU paths have not yet run on this new commit; exact-head CI validation remains required.
