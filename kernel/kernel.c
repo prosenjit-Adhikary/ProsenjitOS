@@ -2271,8 +2271,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                                           PROS_VFS_O_WRITE | PROS_VFS_O_CREATE,
                                           &native_file);
         if (native_rc != PROS_VFS_OK) {
+            int create_rc = native_rc;
             serial_write("ProsenjitOS: native persistence create returned VFS rc=");
-            serial_hex64((uint64_t)(int64_t)native_rc);
+            serial_hex64((uint64_t)(int64_t)create_rc);
             serial_write("\n");
             /* Read-only post-failure snapshot: distinguish provider metadata
              * layout/bitmap state from a transient block-device read failure. */
@@ -2332,7 +2333,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             }
             serial_write("\n");
             (void)prosenjitfs_unmount(&native_fs);
-            native_storage_fail("native persistence file create", native_rc);
+            native_storage_fail("native persistence file create", create_rc);
         }
         native_rc = vfs_file_write(&native_file, native_payload,
                                    sizeof(native_payload), &done);
