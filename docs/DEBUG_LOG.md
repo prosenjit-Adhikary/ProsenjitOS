@@ -2575,3 +2575,13 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - This is host-level protocol regression coverage only. It does not exercise production EVENT/IPC queue locks, the thread BLOCKED transition, deferred scheduler handoff, or a real owner-condition callback. Production multi-owner wait remains unimplemented.
 - Test source commit: `b90420a3425f13c0bb71c5f1c4974e854e52e032`; script guard commit: `b67a88bc025c2fa72023149367577411dc40c870`.
 - At the time of this entry, Security Architecture run #13273 completed successfully; Build/Boot run #13786 was still in progress. Do not infer Build/Boot success until its exact-head result is recorded.
+
+
+### Native BIOS ProsenjitFS create EIO — targeted metadata diagnostics (2026-12-08)
+
+- Exact-head Build/Boot run #13787 (run ID `47991114977`) on head `51499ab678ddbce312f99cc6fc638e2a1557a193`: warnings-as-errors kernel build and ISO QEMU passed; Native BIOS QEMU failed at `vfs_kernel_file_open("/native-persist.bin", O_WRITE|O_CREATE)`.
+- The corrected serial diagnostic reported VFS rc `-5`. Cross-checking `kernel/include/vfs.h` confirms `PROS_VFS_EIO == -5`; this is an I/O-class failure, not ENOSPC. No root cause is claimed from the return code alone.
+- Compared `355fb27c660418ad87d9df75bcc2eb66e35f37aa` (previous successful Build/Boot checkpoint) to `51499ab678ddbce312f99cc6fc638e2a1557a193`: exactly four commits ahead, with changes limited to `docs/DEBUG_LOG.md`, `scripts/test_wait_coordinator_lifecycle.sh`, and `tests/wait_coordinator_lifecycle_test.c`. No kernel or ProsenjitFS source changed in that interval; do not attribute the storage failure to the lifecycle test addition without evidence.
+- Security Architecture run #13274 (run ID `47991114893`) passed, including coordinator lifecycle and exactly-once race stress.
+- Added read-only post-failure diagnostics in `kernel/kernel.c` at commit `8c37e38d26b60c7ee3c9a998f8c405c24c7adf3f`: print mounted PFS geometry and independently read the inode bitmap, block bitmap, and inode-table first sector after the failed open. This is diagnostic instrumentation only; it does not change filesystem allocation or retry behavior.
+- Next exact-head Native BIOS log must be used to distinguish metadata/bitmap contents from a block-device read failure before making a functional change. Keep the previous real return-code diagnostic. PR #767 remains Draft/Open/Unmerged; production multi-owner wait integration remains separate and incomplete.
