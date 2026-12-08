@@ -2462,3 +2462,16 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Security Architecture run [#13253](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47974370909): SUCCESS.
 - Build/Boot run [#13766](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47974370812): SUCCESS. The job completed warnings-as-errors kernel build, architecture/script checks, ProsenjitFS diagnostics, exFAT formatter, ISO QEMU and Native BIOS QEMU.
 - No production kernel source changed in this candidate; this validates the documentation/log checkpoint and inherited kernel source only. The production multi-owner integration gap remains open.
+
+
+## 2026-12-08 — PR #767 exact-head CI completion and source-contract correction
+
+- Rechecked PR #767 exact head `270ca70928d8af42c3ac026c8300fcf5f56b4cbc`.
+- Security Architecture run [#13254](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47974845176): SUCCESS.
+- Build/Boot run [#13767](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47974845145): SUCCESS. Verified job steps: merge-checkout exact-head verification, warnings-as-errors kernel and boot-artifact build, ProsenjitFS diagnostic, exFAT formatter, ISO QEMU and Native BIOS QEMU all completed successfully.
+- Source re-audit found documentation inconsistency in `docs/WAIT-COORDINATOR-LOCKING-DESIGN.md`: it described EVENT/IPC as already using production per-link owner callback tables. That statement was incorrect. The code has optional typed `pros_wait_owner_ops` metadata and helper primitives, but production EVENT/IPC still use the thread-wide legacy callback tuple; production does not install per-link owner-ops tables or route wake arbitration/drain through the coordinator.
+- Corrected the locking-design source boundary and explicitly marked its lock order/two-phase drain as proposed, not proven production behavior.
+- Refreshed `docs/THREAD-WAIT-MULTI-OWNER-INTEGRATION-GATE.md` to the current audited source head and reconfirmed that the production begin path remains non-coordinated and primary-owner-only.
+- Documentation commits: `6b4cb199288cb88f1f7e487e982651f50ab740e9` (locking-design correction), `428cf32a79c054aa4520b0d7b81fd068f04629ff` (integration-gate baseline refresh).
+- No kernel C code changed. No production multi-owner, timeout worker, WaitAny/WaitAll object acquisition, Windows wait syscall, or Win32 mapping completion is claimed.
+- Next safe implementation boundary: define and test a distinct thread-level wait-set begin/arm/block/drain lifecycle before adapting EVENT or IPC. Preserve legacy single-owner APIs and do not weaken their invariants. The coordinator lock-order proposal must be validated against actual owner locks, IRQ context and scheduler/run-queue operations before implementation.
