@@ -180,6 +180,9 @@ static int thread_wait_owner_test_validate(
     return link && link->linked == 1u && link->owner ? 0 : -1;
 }
 
+static int thread_wait_owner_test_claim(
+    struct pros_wait_registration_link *link, uint32_t outcome);
+
 static int thread_wait_owner_test_recheck_locked(
     struct pros_wait_registration_link *link)
 {
