@@ -2420,3 +2420,13 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Found a deterministic test-contract mismatch in `registration_coordinator_binding_test()`: the test configured two expected links, published exactly one link, aborted ARMING, then incorrectly expected two successful detach operations. The coordinator correctly allows draining only the one actually published link.
 - Corrected the test to require the first detach to succeed and the duplicate/second detach to fail before retirement. This preserves the partial-publication rollback invariant; it does not weaken production checks.
 - This is a test correction supported by direct source evidence. The updated host test, kernel build, and QEMU paths have not yet run on this new commit; exact-head CI validation remains required.
+
+
+### Wait-owner operations lifecycle test localization instrumentation (2026-12-08)
+
+- Exact-head Security Architecture run `47966987544` failed in `Stress wait coordinator lifecycle contract`; the host test identified the failing subtest as `registration_owner_ops_test`.
+- The exact-head Build/Boot run `47966987530` passed all steps, including warnings-as-errors kernel build, ISO QEMU boot, and Native BIOS QEMU boot. These results do not override the independent Security Architecture failure.
+- Source review shows the failing test combines multiple owner-ops contract assertions into nine early-return checkpoints. The current evidence does not yet identify which assertion is failing; no production behavior change is justified yet.
+- Added test-only checkpoint diagnostics to `tests/wait_coordinator_lifecycle_test.c` so the next exact-head Security Architecture run reports the failing assertion group. No production kernel source or API was changed.
+- Diagnostic commit: `fab6459b0bdcd307ed225804a7cb09cc50ab1838`. This diagnostic commit has not yet been validated by CI.
+- Next: inspect the exact checkpoint from the new run, correct only the proven mismatch, then rerun exact-head Security Architecture and Build/Boot. Keep PR #767 Draft/Open/Unmerged.
