@@ -299,3 +299,12 @@ The thread registration layer now has an initial post-claim drain primitive:
 The kernel self-test covers two typed owners, maximum owner-lock nesting of one, detach under lock, reference release only after unlock, coordinator retirement, and the invariant that this drain primitive does not itself make the thread runnable. The host owner-ops contract test now requires and exercises the lock/unlock callbacks.
 
 **Boundary:** this is a reusable detach-all foundation, not the complete scheduler completion path. It does not yet perform persistent-condition recheck, RUNNING-to-BLOCKED publication, terminal syscall-frame result mapping, or exactly-once READY/runqueue publication. Production EVENT/IPC adapters have not yet migrated to the new lock callbacks. Keep the legacy handoff guard fail-closed and PR #767 Draft.
+
+
+### Post-drain scheduler completion handoff (2026-12-08)
+
+A second thread-owned primitive now connects coordinator retirement to scheduler publication: thread_wait_registration_complete_coordinated(). It requires a BLOCKED, runnable thread with no legacy primary-owner tuple. If registration links remain active, it invokes the generic one-owner-at-a-time drain. It then requires the registration to be RETIRED/idle and the coordinator to retain one valid terminal outcome/winner. Only then does it claim or verify the thread completion record and publish READY/runqueue membership.
+
+The helper preserves the immutable outcome/winner if runqueue insertion fails, restores the saved syscall frame and BLOCKED state on that failure, and permits a later call to retry publication without re-draining already retired links. The kernel self-test forces an enqueue failure, verifies the result is retained, then retries and verifies READY publication occurs after all owner references are released.
+
+**Boundary:** this closes the post-claim detach-before-READY half of the scheduler handoff for the coordinated registration primitive. It does not yet implement the coordinated arm/recheck/RUNNING-to-BLOCKED transaction or production EVENT/IPC owner adapters. No Windows wait syscall or Win32 result mapping is claimed. PR #767 remains Draft.
