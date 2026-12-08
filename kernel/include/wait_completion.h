@@ -939,6 +939,56 @@ static inline int pros_wait_registration_publish_link(
  * registration slot is recorded as the winner index. A claim during ARMING
  * returns zero; the owner must recheck readiness after the coordinator arms.
  */
+/*
+ * Arm a complete registration only after every expected typed owner link is
+ * attached and accounted as published. This is the registration-level gate;
+ * callers must perform the persistent-condition recheck immediately after it.
+ * No owner lock may be held while this helper runs.
+ */
+static inline int pros_wait_registration_arm(
+    struct pros_wait_registration *registration, uint64_t generation)
+{
+    uint32_t published = 0u;
+    if (!registration || generation == 0u ||
+        !pros_wait_registration_consistent(registration) ||
+        registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+        !registration->coordinator_bound ||
+        registration->generation != generation ||
+        !registration->thread ||
+        registration->link_count != registration->coordinator.expected_links ||
+        registration->references != registration->link_count + 1u)
+        return -1;
+
+    for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
+        const struct pros_wait_registration_link *link =
+            &registration->links[i];
+        if (!link->linked)
+            continue;
+        if (link->generation != generation || !link->ops ||
+            !pros_wait_owner_ops_valid(link->ops, link->kind) ||
+            !link->coordinator_published || link->coordinator_drained)
+            return -1;
+        ++published;
+    }
+    if (published != registration->link_count)
+        return -1;
+
+    struct pros_wait_coordinator *coordinator = &registration->coordinator;
+    int rc = -1;
+    pros_wait_coordinator_lock(coordinator);
+    if (pros_wait_coordinator_consistent_locked(coordinator) &&
+        coordinator->generation == generation &&
+        coordinator->state == PROS_WAIT_COORDINATOR_ARMING &&
+        coordinator->expected_links == registration->link_count &&
+        coordinator->published_links == registration->link_count &&
+        coordinator->drained_links == 0u) {
+        coordinator->state = PROS_WAIT_COORDINATOR_PENDING;
+        rc = 0;
+    }
+    pros_wait_coordinator_unlock(coordinator);
+    return rc;
+}
+
 static inline int pros_wait_registration_claim_link(
     struct pros_wait_registration_link *link, uint32_t outcome)
 {
