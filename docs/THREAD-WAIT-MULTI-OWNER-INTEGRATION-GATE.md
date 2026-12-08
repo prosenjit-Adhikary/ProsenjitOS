@@ -179,3 +179,11 @@ Still not implemented in production:
 - Scheduler/runqueue and thread/object registries remain UP-oriented; no SMP safety claim is made.
 
 The new registration-level arm helper is a tested primitive, not a complete scheduler block protocol. In particular, it must not be used by a caller that assumes it also rechecks object conditions, blocks the thread, or arranges deferred wake/drain. Keep PR #767 Draft/Open/Unmerged until the production integration gates above are implemented and exact-head CI passes.
+
+
+### Exact-head CI confirmation (2026-12-08)
+
+- Documentation/audit head: `04fe7bdce24dd3d498b49837a61cef090d853c53`.
+- Security Architecture run `48065516228`: SUCCESS.
+- Build/Boot run `48065516221`: SUCCESS. The exact run completed the warnings-as-errors build and both ISO QEMU and native BIOS QEMU boot steps successfully.
+- This confirms the audit/documentation head and all code inherited from the previously tested code head. It does not extend the feature boundary: production coordinated multi-owner thread block/wake handoff, atomic multi-object EVENT/IPC registration, timeout/deadline worker, guest wait syscall/usercopy, Win32 result mapping, CPL3 wait stress, SMP support, and physical hardware validation remain open.
