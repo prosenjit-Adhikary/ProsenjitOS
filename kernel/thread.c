@@ -142,6 +142,8 @@ static int thread_wait_owner_test_release(void *owner)
     if (!owner)
         return -1;
     ++thread_wait_owner_test_release_calls;
+    if (thread_wait_owner_test_lock_depth != 0u)
+        thread_wait_owner_test_release_state_ok = 0u;
     if (thread_wait_owner_test_release_registration) {
         const struct pros_wait_registration *registration =
             thread_wait_owner_test_release_registration;
@@ -2214,18 +2216,20 @@ int thread_wait_registration_drain_coordinated(struct pros_thread *thread)
         if (thread->wait_generation != generation ||
             registration->thread != thread ||
             registration->generation != generation ||
-            registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
             !registration->coordinator_bound ||
             !pros_wait_registration_consistent(registration)) {
             thread_irq_restore(flags);
             return -1;
         }
-        if (registration->link_count == 0u) {
-            int retired = registration->state ==
-                              PROS_WAIT_REGISTRATION_RETIRED &&
-                          pros_wait_registration_idle(registration);
+        if (registration->state == PROS_WAIT_REGISTRATION_RETIRED &&
+            registration->link_count == 0u) {
+            int retired = pros_wait_registration_idle(registration);
             thread_irq_restore(flags);
             return retired ? 0 : -1;
+        }
+        if (registration->state != PROS_WAIT_REGISTRATION_ACTIVE) {
+            thread_irq_restore(flags);
+            return -1;
         }
 
         struct pros_wait_registration_link *link = 0;
