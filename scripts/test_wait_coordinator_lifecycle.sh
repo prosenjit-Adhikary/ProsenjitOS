@@ -15,3 +15,4 @@ grep -Fq 'pros_wait_registration_claim_link(' "$ROOT/kernel/include/wait_complet
 grep -Fq 'registration_link_claim_test' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
 grep -Fq 'registration_partial_publish_abort_test' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
 grep -Fq 'registration_empty_abort_test' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
+grep -Fq 'arming_notification_recheck_test' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
