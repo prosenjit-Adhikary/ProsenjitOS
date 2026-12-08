@@ -154,3 +154,28 @@ The coordinator and per-link owner-ops helpers remain foundational primitives ex
 A direct call-graph audit adds a required integration gate: production EVENT and IPC wake paths currently call `thread_wake_from_wait_owner_outcome()` while holding their owner locks. The callee `thread_wake_commit()` performs legacy completion arbitration, mutates the blocked syscall frame/state, and calls `thread_enqueue()` before the owner lock is released. `thread_enqueue()` directly mutates the global run queue and has no scheduler lock. This is existing UP-oriented single-owner behavior, not an established SMP-safe scheduler contract.
 
 Consequently, the future multi-owner path must separate (a) owner-locked condition validation and coordinator winner claim from (b) scheduler publication. It needs a bounded, generation-pinned deferred completion handoff; immutable result/retry semantics on queue failure; and scheduler serialization that prevents READY/runqueue visibility until every owner/deadline link is detached. Do not route legacy callbacks through a new deferred path until the single-owner EVENT/IPC regressions prove equivalent behavior. This is a source-backed dependency; no such deferred scheduler path is implemented by this documentation update.
+
+
+### Exact-head refresh (2026-12-08, commit 75075007504fd6dd144978580dd141445d0abf96)
+
+The source was rechecked after adding the thread-owned coordinated begin/abort helpers, typed-link publication while the thread remains RUNNING, and the registration-level arm gate.
+
+Implemented foundational pieces at this head:
+
+- `thread_wait_registration_begin_coordinated()` creates one generation shared by the thread registration, completion record, and coordinator while the thread remains RUNNING.
+- Typed owner links can be attached and published while the coordinated registration is ARMING and the thread has no legacy primary wait tuple.
+- `pros_wait_registration_arm()` rejects incomplete publication, mismatched generation/owner metadata, drained links, and repeated arm attempts. The lifecycle test covers incomplete-publication rejection and successful single arm.
+- Zero-link coordinated abort remains fail-closed; partial publication must be unwound by the respective owners.
+- Exact-head Security Architecture run 48064068073 and Build/Boot run 48064068074 passed. The Build/Boot run includes both ISO QEMU and native BIOS QEMU boot tests.
+
+Still not implemented in production:
+
+- No thread-level arm/recheck/block transaction invokes the registration-level arm gate.
+- No post-publication condition-recheck fan-out across actual EVENT/IPC owner adapters.
+- No atomic scheduler handoff that prevents READY/runqueue publication until every coordinated owner/deadline link is detached.
+- `thread_wake_commit()` still rejects coordinator-bound registrations through the legacy handoff guard; it continues to use the legacy completion record and primary wait tuple.
+- EVENT and IPC remain legacy single-owner production backends; no typed multi-owner adapters are wired into their production queues.
+- Timeout/deadline queue, deferred worker, guest Windows HANDLE wait syscall, bounded usercopy, Win32 result/LastError mapping, and production WaitAny/WaitAll remain absent.
+- Scheduler/runqueue and thread/object registries remain UP-oriented; no SMP safety claim is made.
+
+The new registration-level arm helper is a tested primitive, not a complete scheduler block protocol. In particular, it must not be used by a caller that assumes it also rechecks object conditions, blocks the thread, or arranges deferred wake/drain. Keep PR #767 Draft/Open/Unmerged until the production integration gates above are implemented and exact-head CI passes.
