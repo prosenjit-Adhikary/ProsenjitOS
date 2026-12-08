@@ -230,3 +230,61 @@ Still missing from the production thread/scheduler path:
 Important lock constraint: `pros_wait_owner_ops` has locked callbacks but no generic owner-lock acquisition API. The current owner-locked wake call cannot safely iterate other owners or synchronously detach all links. A backend-specific post-unlock completion handoff and explicit lock-order proof are required before implementing READY publication.
 
 The exact-head Security Architecture and Build/Boot workflows passed on this commit, including ISO and native BIOS QEMU. This is baseline validation only. PR #767 remains Draft/Open/Unmerged.
+
+
+### Exact-head source refresh (2026-12-08, PR head 694e929454769f40a967f4c941299aad3368d4c0)
+
+The source was re-audited after the latest test-fixture correction and exact-head
+CI. The previous section's statement that no thread-level arm/recheck/block
+operation exists is now stale. The current branch contains these additional
+thread-owned primitives:
+
+- `thread_wait_registration_arm_and_block_coordinated()` validates a complete
+  generation-bound link set, arms the coordinator, locks/rechecks each owner
+  one at a time, completes synchronously if a condition won during ARMING or
+  recheck, and otherwise commits RUNNING to BLOCKED.
+- `thread_wait_registration_drain_coordinated()` snapshots one link at a time,
+  locks only that owner, validates and detaches its queue entry, clears
+  registration metadata, unlocks, then dispatches the deferred owner release.
+- `thread_wait_registration_complete_coordinated()` copies the immutable
+  coordinator outcome/index into the thread completion record only after
+  registration retirement; enqueue failure restores the saved syscall frame
+  and leaves the completed registration available for retry.
+- The owner-ops contract includes per-link retain/release, locked publication,
+  validation, claim, recheck, detach/cancel, and one-owner lock/unlock callbacks.
+  The coordinator lifecycle and fake-owner lifecycle/race tests exercise these
+  generic primitives.
+
+These are thread-level generic mechanisms and test fixtures, not proof that
+production EVENT/IPC use them. Exact production source still shows:
+
+- EVENT queues in `kernel/object.c` validate the legacy
+  `wait_kind / wait_channel / wait_ops` tuple and use the legacy
+  `pros_thread_wait_ops` table. No production EVENT
+  `pros_wait_owner_ops` adapter publishes a coordinated registration link.
+- IPC queues in `kernel/ipc.c` likewise validate the legacy primary tuple and
+  use the legacy IPC wait callbacks. No production IPC per-link adapter is
+  wired into the generic coordinator.
+- The generic coordinated arm/drain APIs therefore have no production
+  multi-owner EVENT/IPC call path yet. The legacy `thread_wake_commit()`
+  remains deliberately fail-closed for coordinator-bound registrations.
+- A production backend must still arrange readiness claims and a safe
+  post-owner-unlock completion handoff. It must not call the generic drain or
+  scheduler enqueue while holding its own owner lock.
+- Timeout/deadline ownership, a deferred completion/retry worker, atomic
+  WaitAny/WaitAll auto-reset reservation, Windows wait syscall/usercopy/result
+  mapping, and CPL3 end-to-end wait stress remain unimplemented.
+
+### Exact-head CI (2026-12-08)
+
+For exact PR head `694e929454769f40a967f4c941299aad3368d4c0`:
+
+- Build/Boot workflow run `48095899888` (run #13865): SUCCESS. Its job
+  completed kernel build, exFAT formatter validation, ISO QEMU boot, and native
+  BIOS QEMU boot successfully.
+- Security Architecture workflow run `48095899898` (run #13352): SUCCESS.
+
+This validates the current source/build/boot baseline. It does not close the
+production multi-owner integration gates above. Keep PR #767 Draft/Open/
+Unmerged until the production adapters, scheduler handoff, timeout path,
+syscall mapping, stress coverage, and final exact-head validation are complete.
