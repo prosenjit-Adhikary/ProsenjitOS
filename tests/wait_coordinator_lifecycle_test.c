@@ -1015,6 +1015,7 @@ struct deferred_model_token {
     uint64_t generation;
     uint32_t references;
     uint32_t release_count;
+    uint32_t completion_count;
     enum deferred_model_state state;
 };
 
@@ -1152,9 +1153,8 @@ static int deferred_model_finish(struct deferred_model *model, uint32_t id)
         return -1;
     }
     /* Stale generations are discarded without touching a reused thread. */
-    if (token->generation == model->live_generation[id]) {
-        /* The matching-generation completion is accepted exactly once. */
-    }
+    if (token->generation == model->live_generation[id])
+        ++token->completion_count;
     token->references = 0u;
     ++token->release_count;
     token->state = DEFERRED_MODEL_FREE;
@@ -1285,6 +1285,9 @@ static int deferred_model_capacity_and_lifetime_test(void)
         model.tokens[0].release_count != 1u ||
         model.tokens[1].release_count != 1u ||
         model.tokens[2].release_count != 1u ||
+        model.tokens[0].completion_count != 1u ||
+        model.tokens[1].completion_count != 1u ||
+        model.tokens[2].completion_count != 1u ||
         deferred_model_teardown_allowed(&model, 2u) != 1)
         goto fail;
 
@@ -1295,6 +1298,7 @@ static int deferred_model_capacity_and_lifetime_test(void)
     model.live_generation[3] = 118u;
     if (deferred_model_finish(&model, id) != 0 ||
         model.tokens[3].release_count != 1u ||
+        model.tokens[3].completion_count != 0u ||
         model.tokens[3].references != 0u ||
         deferred_model_teardown_allowed(&model, 3u) != 1)
         goto fail;
