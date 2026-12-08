@@ -2566,3 +2566,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Compared the current source against the recorded integration gate: production `thread_block_with_ops()` still begins a legacy single-owner registration; the coordinator-bound begin/arm/drain path remains unwired to production EVENT/IPC. `thread_wake_commit()` still claims the legacy per-thread completion and publishes READY through `thread_enqueue()`; production all-link drain and deferred generation-pinned scheduler handoff remain absent.
 - No kernel C source changed in this checkpoint. The CI results validate the exact documentation/source head, but do not close the production multi-owner wait gap.
 - Next implementation gate remains a separate thread-owned coordinated begin/arm/block/rollback/drain lifecycle with scheduler handoff serialized and tested before either backend is migrated. Preserve the existing legacy EVENT/IPC path until that contract is proven.
+
+
+### ARMING notification recheck regression coverage (2026-12-08)
+
+- Added `arming_notification_recheck_test()` to `tests/wait_coordinator_lifecycle_test.c`. It models an owner condition becoming ready while the coordinator is ARMING, verifies the early coordinator claim is advisory (`0`), arms only after the expected link is published, rechecks the persistent condition, then claims and drains the generation exactly once.
+- Added a source-presence guard for the new test to `scripts/test_wait_coordinator_lifecycle.sh` so the regression cannot silently disappear from the lifecycle test target.
+- This is host-level protocol regression coverage only. It does not exercise production EVENT/IPC queue locks, the thread BLOCKED transition, deferred scheduler handoff, or a real owner-condition callback. Production multi-owner wait remains unimplemented.
+- Test source commit: `b90420a3425f13c0bb71c5f1c4974e854e52e032`; script guard commit: `b67a88bc025c2fa72023149367577411dc40c870`.
+- At the time of this entry, Security Architecture run #13273 completed successfully; Build/Boot run #13786 was still in progress. Do not infer Build/Boot success until its exact-head result is recorded.
