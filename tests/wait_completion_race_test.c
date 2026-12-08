@@ -436,6 +436,11 @@ int main(void)
     if (wait_set_race_test() != 0 || wait_set_capacity_test() != 0)
         return 1;
 
+    if (post_unlock_handoff_test() != 0) {
+        fputs("post-owner-unlock handoff model: FAIL\\n", stderr);
+        return 1;
+    }
+
     printf("wait-completion race: %u rounds, %u competing terminal sources: PASS\n",
            ROUNDS, CONTENDERS);
     printf("wait-set race: %u rounds of concurrent WaitAny/WaitAll signal-timeout arbitration: PASS\n",
