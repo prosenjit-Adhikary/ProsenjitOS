@@ -1708,6 +1708,18 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     return frame;
 }
 
+/*
+ * The scheduler's current wake/cancel handoff is legacy single-owner only.
+ * Until the coordinated detach-all handoff is implemented, fail closed for
+ * coordinator-bound registrations rather than publishing READY while another
+ * independently-owned queue/deadline link may still reference this thread.
+ */
+static int thread_wait_legacy_handoff_allowed(
+    const struct pros_thread *thread)
+{
+    return thread && thread->wait_registration.coordinator_bound == 0u;
+}
+
 static int thread_wait_ops_complete(
     const struct pros_thread_wait_ops *wait_ops)
 {
@@ -2109,7 +2121,8 @@ static int thread_wake_commit(struct pros_thread *thread,
                                uint32_t winner_index)
 {
     if (!thread || thread->state != PROS_THREAD_BLOCKED ||
-        !thread_process_runnable(thread))
+        !thread_process_runnable(thread) ||
+        !thread_wait_legacy_handoff_allowed(thread))
         return -1;
 
     if (owner_lock_held) {
@@ -2194,6 +2207,7 @@ int thread_retire_wait_from_owner(struct pros_thread *thread,
                                   uint32_t wait_kind, void *owner)
 {
     if (!thread || !owner || wait_kind == PROS_THREAD_WAIT_NONE ||
+        !thread_wait_legacy_handoff_allowed(thread) ||
         thread->state != PROS_THREAD_BLOCKED ||
         thread->wait_kind != wait_kind || thread->wait_channel != owner ||
         !pros_wait_registration_has_link(&thread->wait_registration, thread,
@@ -2274,6 +2288,13 @@ static void thread_kernel_selftest_entry(void) { }
 int thread_kernel_selftest(void) {
     static struct pros_thread probe;
     static struct pros_wait_completion completion_probe;
+    pros_wait_registration_init_empty(&probe.wait_registration);
+    if (!thread_wait_legacy_handoff_allowed(&probe))
+        return -19;
+    probe.wait_registration.coordinator_bound = 1u;
+    if (thread_wait_legacy_handoff_allowed(&probe))
+        return -19;
+    pros_wait_registration_init_empty(&probe.wait_registration);
     static struct pros_wait_completion completion_matrix[
         PROS_WAIT_OUTCOME_REVOKED];
     uint32_t completion_outcome = PROS_WAIT_OUTCOME_NONE;
