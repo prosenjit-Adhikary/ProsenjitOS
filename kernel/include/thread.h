@@ -173,6 +173,10 @@ int thread_block_with_ops(uint32_t wait_kind, void *wait_owner,
 int thread_register_wait(struct pros_thread *thread, uint32_t wait_kind,
                          void *wait_owner,
                          const struct pros_thread_wait_ops *wait_ops);
+/* Begin/abort an unpublished multi-owner wait while the thread remains RUNNING. */
+int thread_wait_registration_begin_coordinated(struct pros_thread *thread,
+                                                uint32_t expected_links);
+int thread_wait_registration_abort_coordinated(struct pros_thread *thread);
 /* Compatibility wrappers for the existing IPC backend. */
 int thread_block(void *wait_channel);
 int thread_register_ipc_wait(struct pros_thread *thread,
