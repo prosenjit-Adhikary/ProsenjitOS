@@ -101,6 +101,7 @@ static uint8_t thread_wait_owner_test_release_state_ok;
 static uint32_t thread_wait_owner_test_lock_depth;
 static uint32_t thread_wait_owner_test_max_lock_depth;
 static uint32_t thread_wait_owner_test_detach_calls;
+static uint8_t thread_wait_owner_test_recheck_ready;
 
 static int thread_wait_owner_test_lock(void *owner, uint64_t *lock_token)
 {
@@ -178,6 +179,15 @@ static int thread_wait_owner_test_validate(
     return link && link->linked == 1u && link->owner ? 0 : -1;
 }
 
+static int thread_wait_owner_test_recheck_locked(
+    struct pros_wait_registration_link *link)
+{
+    if (thread_wait_owner_test_lock_depth != 1u ||
+        thread_wait_owner_test_validate(link) != 0)
+        return -1;
+    return thread_wait_owner_test_recheck_ready ? 1 : 0;
+}
+
 static int thread_wait_owner_test_retry(
     struct pros_wait_registration_link *link)
 {
@@ -222,6 +232,7 @@ static const struct pros_wait_owner_ops thread_wait_owner_test_ops = {
     .publish_locked = thread_wait_owner_test_publish,
     .validate_locked = thread_wait_owner_test_validate,
     .claim_locked = thread_wait_owner_test_claim,
+    .recheck_locked = thread_wait_owner_test_recheck_locked,
     .retry = thread_wait_owner_test_retry,
     .preflight_cancel = thread_wait_owner_test_preflight,
     .detach_locked = thread_wait_owner_test_detach,
@@ -237,6 +248,7 @@ static const struct pros_wait_owner_ops thread_wait_primary_test_ops = {
     .publish_locked = thread_wait_owner_test_publish,
     .validate_locked = thread_wait_owner_test_validate,
     .claim_locked = thread_wait_owner_test_claim,
+    .recheck_locked = thread_wait_owner_test_recheck_locked,
     .retry = thread_wait_owner_test_retry,
     .preflight_cancel = thread_wait_owner_test_preflight,
     .detach_locked = thread_wait_owner_test_detach,
