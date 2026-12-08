@@ -955,45 +955,6 @@ static int arming_notification_recheck_test(void)
     return 0;
 }
 
-int main(void)
-{
-#define RUN_TEST(test_fn) do { \
-    if ((test_fn)() != 0) { \
-        fprintf(stderr, "wait coordinator lifecycle: %s failed\n", #test_fn); \
-        return 1; \
-    } \
-} while (0)
-    RUN_TEST(completion_winner_contract_test);
-    RUN_TEST(registration_consistency_test);
-    RUN_TEST(registration_owner_ops_test);
-    RUN_TEST(registration_link_claim_test);
-    RUN_TEST(registration_partial_publish_abort_test);
-    RUN_TEST(registration_empty_abort_test);
-    RUN_TEST(registration_capacity_test);
-    RUN_TEST(registration_terminal_guard_test);
-    RUN_TEST(registration_coordinator_binding_test);
-    RUN_TEST(lifecycle_test);
-    RUN_TEST(partial_arming_abort_test);
-    RUN_TEST(empty_arming_abort_test);
-    RUN_TEST(coordinator_read_corruption_test);
-    RUN_TEST(coordinator_mutation_corruption_test);
-    RUN_TEST(claim_race_test);
-    RUN_TEST(arming_notification_recheck_test);
-    RUN_TEST(deferred_model_interleaving_test);
-    RUN_TEST(deferred_model_capacity_and_lifetime_test);
-    RUN_TEST(deferred_model_producer_idle_race_test);
-#undef RUN_TEST
-    puts("wait registration: generation, per-link publish/claim/drain, partial and empty abort, refcount, duplicate-link and capacity invariants PASS");
-    printf("wait coordinator lifecycle: ARMING/PENDING/COMPLETED/DRAINING/RETIRED and partial/empty-abort invariants PASS\n");
-    puts("deferred worker model: producer/idle interleavings, delayed EVENT signal, queue saturation, coalescing, stale generation and teardown pin PASS");
-    printf("deferred worker model producer/idle race: %u rounds: PASS\n", DEFERRED_MODEL_RACE_ROUNDS);
-    printf("wait coordinator race: %u rounds, %u competing completion sources: PASS\n",
-           ROUNDS, CLAIMERS);
-    return 0;
-}
-
-
-
 /*
  * Host model for the proposed deferred-work queue / EVENT park protocol.
  * This is deliberately a protocol model, not production scheduler code.
@@ -1375,5 +1336,43 @@ static int deferred_model_producer_idle_race_test(void)
         deferred_model_destroy(&model);
         pthread_barrier_destroy(&start);
     }
+    return 0;
+}
+
+
+int main(void)
+{
+#define RUN_TEST(test_fn) do { \
+    if ((test_fn)() != 0) { \
+        fprintf(stderr, "wait coordinator lifecycle: %s failed\n", #test_fn); \
+        return 1; \
+    } \
+} while (0)
+    RUN_TEST(completion_winner_contract_test);
+    RUN_TEST(registration_consistency_test);
+    RUN_TEST(registration_owner_ops_test);
+    RUN_TEST(registration_link_claim_test);
+    RUN_TEST(registration_partial_publish_abort_test);
+    RUN_TEST(registration_empty_abort_test);
+    RUN_TEST(registration_capacity_test);
+    RUN_TEST(registration_terminal_guard_test);
+    RUN_TEST(registration_coordinator_binding_test);
+    RUN_TEST(lifecycle_test);
+    RUN_TEST(partial_arming_abort_test);
+    RUN_TEST(empty_arming_abort_test);
+    RUN_TEST(coordinator_read_corruption_test);
+    RUN_TEST(coordinator_mutation_corruption_test);
+    RUN_TEST(claim_race_test);
+    RUN_TEST(arming_notification_recheck_test);
+    RUN_TEST(deferred_model_interleaving_test);
+    RUN_TEST(deferred_model_capacity_and_lifetime_test);
+    RUN_TEST(deferred_model_producer_idle_race_test);
+#undef RUN_TEST
+    puts("wait registration: generation, per-link publish/claim/drain, partial and empty abort, refcount, duplicate-link and capacity invariants PASS");
+    printf("wait coordinator lifecycle: ARMING/PENDING/COMPLETED/DRAINING/RETIRED and partial/empty-abort invariants PASS\n");
+    puts("deferred worker model: producer/idle interleavings, delayed EVENT signal, queue saturation, coalescing, stale generation and teardown pin PASS");
+    printf("deferred worker model producer/idle race: %u rounds: PASS\n", DEFERRED_MODEL_RACE_ROUNDS);
+    printf("wait coordinator race: %u rounds, %u competing completion sources: PASS\n",
+           ROUNDS, CLAIMERS);
     return 0;
 }
