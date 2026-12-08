@@ -10,13 +10,15 @@ Design baseline: `1b4300b71a1aa013aa5edbbb5b485bcd3d0ce756`
 
 The current branch already has:
 - A per-thread generation-tagged registration record with a base reference and owner-link references.
-- EVENT and IPC owner queues storing pointers to registration-link nodes.
-- A per-thread single-winner completion record and a 64-object WaitAny/WaitAll *result aggregator*.
-- Production single-object EVENT and IPC wait backends with owner-specific callback tables.
+- EVENT and IPC production queues storing pointers to registration-link nodes.
+- Optional typed `pros_wait_owner_ops` metadata on registration links, plus standalone coordinator lifecycle primitives and host tests.
+- A per-thread single-winner completion record and a 64-object WaitAny/WaitAll *result aggregator*; the aggregator does not atomically reserve or consume object state.
+- Production single-object EVENT and IPC wait paths using the legacy thread-wide `pros_thread_wait_ops` callback tuple.
 
 The current branch does not yet have:
-- A registration-level list of independently callable owner operations.
-- One coordinator that owns every object pin and every owner/deadline link.
+- Production EVENT/IPC owner-ops tables or queue paths wired to the typed per-link callbacks.
+- A production wait-set entry point that begins a coordinated registration with an expected link count.
+- Coordinator-driven completion arbitration and all-owner drain in the production scheduler wake path.
 - Atomic all-or-none acquisition of multiple auto-reset events.
 - A production timeout queue/deferred worker or guest Windows wait syscall.
 
@@ -206,3 +208,10 @@ Safety boundary and required work:
 6. Tests must cover send vs cancel/revoke, enqueue failure followed by retry, message persistence until receive, channel destruction blocked by outstanding wait references, and owner-lock/coordinator-lock order. Existing IPC self-tests cover many single-owner cases but do not prove multi-owner dispatch or SMP safety.
 
 No production IPC code was changed in this audit step. The existing single-owner IPC backend remains the only production path; multi-owner IPC integration is still gated on a generic link ownership protocol and lock-order proof.
+
+
+### Source correction — production owner-ops wiring (2026-12-08)
+
+The earlier “Current source boundary” wording overstated production integration by describing EVENT/IPC as having owner-specific per-link callback tables. The exact source audit at PR #767 head `270ca70928d8af42c3ac026c8300fcf5f56b4cbc` shows that typed `pros_wait_owner_ops` support exists in registration metadata and helper APIs, but production EVENT and IPC still use the legacy thread-wide `pros_thread_wait_ops` tuple. No production backend declares or installs a typed per-link owner-ops table, and the scheduler wake path does not arbitrate through the coordinator or drain all owner links.
+
+The corrected boundary is therefore: **single-owner production wait backends + optional per-link operations primitives + standalone coordinator tests**. This document's lock order and two-phase drain remain proposed design constraints, not a proven production implementation. Exact-head source and CI evidence must precede any claim that this boundary has moved.
