@@ -101,6 +101,7 @@ static uint8_t thread_wait_owner_test_release_state_ok;
 static uint32_t thread_wait_owner_test_lock_depth;
 static uint32_t thread_wait_owner_test_max_lock_depth;
 static uint32_t thread_wait_owner_test_detach_calls;
+static uint8_t thread_wait_owner_test_fail_detach;
 static uint8_t thread_wait_owner_test_recheck_ready;
 
 static int thread_wait_owner_test_lock(void *owner, uint64_t *lock_token)
@@ -207,6 +208,10 @@ static int thread_wait_owner_test_detach(
         thread_wait_owner_test_validate(link) != 0)
         return -1;
     ++thread_wait_owner_test_detach_calls;
+    if (thread_wait_owner_test_fail_detach) {
+        thread_wait_owner_test_fail_detach = 0u;
+        return -1;
+    }
     return 0;
 }
 
@@ -4004,6 +4009,8 @@ int thread_kernel_selftest(void) {
         thread_wait_owner_test_lock_depth = 0u;
         thread_wait_owner_test_max_lock_depth = 0u;
         thread_wait_owner_test_detach_calls = 0u;
+        thread_wait_owner_test_fail_detach = 0u;
+        thread_wait_owner_test_recheck_ready = 0u;
         thread_wait_owner_test_release_calls = 0u;
         thread_wait_owner_test_release_state_ok = 1u;
         thread_wait_owner_test_release_registration = 0;
@@ -4017,11 +4024,24 @@ int thread_kernel_selftest(void) {
             pros_wait_coordinator_arm(&probe.wait_registration.coordinator,
                                       probe.wait_generation) != 0 ||
             pros_wait_coordinator_claim(&probe.wait_registration.coordinator,
-                probe.wait_generation, PROS_WAIT_OUTCOME_SIGNALED, 0u) != 1 ||
+                probe.wait_generation, PROS_WAIT_OUTCOME_SIGNALED, 0u) != 1)
+            return -88;
+
+        /* A transient detach failure must preserve the registration and refs. */
+        thread_wait_owner_test_fail_detach = 1u;
+        uint32_t drain_state = PROS_WAIT_COORDINATOR_EMPTY;
+        if (thread_wait_registration_drain_coordinated(&probe) == 0 ||
+            thread_wait_owner_test_lock_depth != 0u ||
+            thread_wait_owner_test_release_calls != 0u ||
+            thread_wait_owner_test_detach_calls != 1u ||
+            pros_wait_coordinator_read(&probe.wait_registration.coordinator,
+                probe.wait_generation, &drain_state, 0, 0) != 0 ||
+            drain_state != PROS_WAIT_COORDINATOR_DRAINING ||
+            probe.wait_registration.link_count != 2u ||
             thread_wait_registration_drain_coordinated(&probe) != 0 ||
             thread_wait_owner_test_lock_depth != 0u ||
             thread_wait_owner_test_max_lock_depth != 1u ||
-            thread_wait_owner_test_detach_calls != 2u ||
+            thread_wait_owner_test_detach_calls != 3u ||
             thread_wait_owner_test_release_calls != 2u ||
             !thread_wait_owner_test_release_state_ok ||
             !pros_wait_registration_idle(&probe.wait_registration) ||
