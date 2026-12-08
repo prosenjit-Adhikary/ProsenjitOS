@@ -3732,8 +3732,9 @@ int thread_kernel_selftest(void) {
             surviving_release.state != PROS_WAIT_OWNER_RELEASE_PENDING ||
             probe.wait_registration_pins != 0u ||
             !pros_wait_registration_idle(&probe.wait_registration) ||
-            probe.wait_registration.coordinator.state !=
-                PROS_WAIT_COORDINATOR_EMPTY)
+            pros_wait_coordinator_read(&probe.wait_registration.coordinator,
+                probe.wait_generation, &coordinator_state, 0, 0) != 0 ||
+            coordinator_state != PROS_WAIT_COORDINATOR_RETIRED)
             return -83;
 
         thread_wait_owner_test_release_expected_state =
