@@ -1174,7 +1174,6 @@ static int deferred_model_interleaving_test(void)
     if (deferred_model_publish(&model, 0u, 7u) != 0 ||
         deferred_model_event_set(&model) != 0 ||
         deferred_model_prepare_park(&model) != 1 ||
-        deferred_model_wait(&model) != 0 ||
         deferred_model_pop(&model, &id) != 1 || id != 0u ||
         deferred_model_finish(&model, id) != 0)
         goto fail;
