@@ -2728,3 +2728,13 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Updated the fixture to acquire the declared test owner lock once, invoke the locked callback set, release the lock on the single exit path, and assert lock depth returns to zero. Production owner operations are unchanged.
 - The exact-head Security Architecture workflow on the preceding head passed; Build/Boot failed only at ISO QEMU after the kernel build and static checks. The new fix has not yet been validated by exact-head CI.
 - Production EVENT/IPC multi-owner adapter integration remains gated; this test repair does not claim that feature is implemented.
+
+
+### Wait-registration detach self-test lock-contract repair (2026-12-08)
+
+- Source commit: `8ec3d5f90e5e486534c90076a3e6dd17d2d0e7ea` (`kernel/thread.c`).
+- Exact-head CI for `5f1c211bd2090ddcb42050f69c9c6923cf2ee7de`: Security Architecture run #13345 PASS; Build/Boot run #13858 FAIL during ISO QEMU. Kernel compilation and static checks passed; QEMU reached process lifecycle tests, then reported `thread kernel self-test failed rc=0xFFFFFFFFFFFFFFBC` (signed `-68`). Native BIOS QEMU was skipped after the ISO failure.
+- Root cause from the exact return site: the multi-link detach self-test directly called `detach_locked` without acquiring its test owner lock. The production callback's lock-depth validation correctly rejected the call. The earlier `-60` fixture repair had fixed a separate direct-call site, but missed the later multi-link detach fixtures.
+- Added `thread_wait_owner_test_detach_with_lock()` and routed all five remaining direct self-test detach invocations through the declared `lock_owner` / `unlock_owner` contract. Production EVENT/IPC code and scheduler behavior were not changed.
+- This commit is not yet validated by exact-head CI. Next batch must check Security Architecture and Build/Boot once on the resulting exact HEAD; if QEMU exposes another failure, diagnose the exact self-test return site before continuing production EVENT coordinator integration.
+- Production multi-owner EVENT/IPC adapter integration, timeout worker, atomic WaitAny/WaitAll, guest wait syscall/usercopy and Win32 result mapping remain incomplete. PR stays Draft/Open/Unmerged.
