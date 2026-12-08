@@ -309,10 +309,16 @@ static int event_waiter_detach_locked(struct pros_event_object *event,
     --event->waiter_count;
     event->waiters[event->waiter_count] = 0;
     event->wake_pending[event->waiter_count] = 0u;
-    if (object_release_unlocked(&event->object, finalize) != 0)
+    /*
+     * Detach the generation-bound registration before dropping its retained
+     * EVENT reference. If registration validation fails, keep the strong
+     * object reference rather than leaving an active registration whose owner
+     * lifetime has already been released. This mirrors the IPC detach order.
+     */
+    if (thread_wait_registration_unpin(thread, PROS_THREAD_WAIT_EVENT,
+                                       event) != 0)
         return -1;
-    return thread_wait_registration_unpin(thread, PROS_THREAD_WAIT_EVENT,
-                                          event);
+    return object_release_unlocked(&event->object, finalize);
 }
 
 static int event_waiter_validate_locked(struct pros_thread *thread,
