@@ -368,11 +368,11 @@ static int registration_link_claim_test(void)
      */
     if (pros_wait_registration_arm(&registration, generation + 1u) == 0)
         return -1;
-    const struct pros_wait_owner_ops *saved_ops = event_link->ops;
+    const struct pros_wait_owner_ops *saved_arm_ops = event_link->ops;
     event_link->ops = &test_ipc_owner_ops;
     if (pros_wait_registration_arm(&registration, generation) == 0)
         return -1;
-    event_link->ops = saved_ops;
+    event_link->ops = saved_arm_ops;
     uint8_t saved_published = event_link->coordinator_published;
     event_link->coordinator_published = 0u;
     if (pros_wait_registration_arm(&registration, generation) == 0)
