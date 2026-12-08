@@ -210,3 +210,23 @@ Production integration is still absent:
 - No Windows wait syscall, bounded usercopy path, Win32 wait-result/LastError mapping, or CPL3 wait-set integration is present.
 
 Implementation order remains: (1) introduce a thread-owned coordinated wait-set state machine and deferred scheduler handoff without changing legacy behavior; (2) add and test the EVENT per-link adapter; (3) add and test the IPC per-link adapter; (4) implement two-phase all-owner detach and retry-safe completion; (5) add timeout queue/worker; (6) implement atomic WaitAny/WaitAll reservation semantics; (7) add syscall/usercopy/result mapping and CPL3 stress. Every step must cross-check the current branch and active PRs before editing. This is a source audit, not a validation claim. Keep PR #767 Draft/Open/Unmerged.
+
+
+### Exact source re-audit (2026-12-08, PR head 8b660d7a7d1de4763568a658fe78d8151b503c7d)
+
+This re-audit corrects the older compatibility-audit wording: the current branch **does** contain coordinated registration begin, typed link attach/publication, and registration-level arm primitives. Do not duplicate them.
+
+Confirmed existing functions:
+- `thread_wait_registration_begin_coordinated()`: initializes a shared nonzero generation and leaves the thread RUNNING.
+- `thread_wait_registration_attach_link_with_ops()` / `thread_wait_registration_publish_link_with_ops()`: retain each owner and publish its typed registration link under that owner's lock.
+- `pros_wait_registration_arm()`: transitions the registration coordinator from ARMING to PENDING only after every expected typed link is published.
+
+Still missing from the production thread/scheduler path:
+- A thread-level operation that arms the registration, rechecks persistent conditions across every owner, and commits RUNNING to BLOCKED without a lost-wakeup interval.
+- A coordinator-aware completion path that claims one immutable result, transitions to DRAINING, detaches every owner/deadline link under each respective owner lock, releases owner references after unlocking, and only then exposes READY/runqueue state.
+- A retry-safe deferred handoff for runqueue enqueue failure and owner-detach failure. The existing `thread_wake_commit()` remains legacy-only because `thread_wait_legacy_handoff_allowed()` rejects coordinator-bound registrations.
+- Production EVENT/IPC owner adapters and the timeout/deadline worker remain absent. The existing bitmap WaitAny/WaitAll aggregation is not atomic auto-reset object reservation.
+
+Important lock constraint: `pros_wait_owner_ops` has locked callbacks but no generic owner-lock acquisition API. The current owner-locked wake call cannot safely iterate other owners or synchronously detach all links. A backend-specific post-unlock completion handoff and explicit lock-order proof are required before implementing READY publication.
+
+The exact-head Security Architecture and Build/Boot workflows passed on this commit, including ISO and native BIOS QEMU. This is baseline validation only. PR #767 remains Draft/Open/Unmerged.
