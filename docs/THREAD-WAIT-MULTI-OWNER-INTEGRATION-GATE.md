@@ -288,3 +288,52 @@ This validates the current source/build/boot baseline. It does not close the
 production multi-owner integration gates above. Keep PR #767 Draft/Open/
 Unmerged until the production adapters, scheduler handoff, timeout path,
 syscall mapping, stress coverage, and final exact-head validation are complete.
+
+
+
+### Scheduler retry call-graph audit (2026-12-08, PR head 956ab6b046945cb6c3792e34996c8371f093ea94)
+
+A focused call-graph review of `kernel/thread.c`, `kernel/object.c`, and
+`kernel/ipc.c` identifies a remaining liveness gap in the otherwise present
+generic coordinated lifecycle:
+
+- `thread_wait_registration_complete_coordinated()` drains the registration,
+  verifies coordinator retirement, claims/copies the immutable completion
+  outcome, then attempts `thread_enqueue()`. If enqueue fails, it restores
+  the saved user syscall frame and leaves the thread BLOCKED with the
+  registration already RETIRED and the completion result already claimed.
+  This is retryable only if a later trusted caller invokes the completion
+  function again.
+- The only current production wake/retry route found in the scheduler is the
+  legacy `thread_capture_and_retry_wait_frame()` path. It requires a BLOCKED
+  thread with nonzero `wait_channel`, a valid legacy `wait_ops` tuple, and a
+  USER interrupt frame. A completed coordinated wait has drained its links
+  and deliberately has no legacy primary tuple, so this path cannot retry it.
+- EVENT and IPC contain no calls to the coordinated completion API and no
+  production `pros_wait_owner_ops` adapters. The generic drain/complete path
+  does not dispatch `pros_wait_owner_ops.retry`; that callback currently has
+  no demonstrated production retry caller for coordinated completions.
+- If an owner detach/validation fails during coordinated drain, the function
+  returns an error with the coordinator in DRAINING and the remaining links
+  retained. This is safe fail-closed behavior, but a production retry dispatcher
+  must arrange another attempt without relying on an unrelated owner signal.
+- The global run queue is directly mutated by `thread_enqueue()`; the current
+  scheduler implementation is UP-oriented and does not establish an SMP-safe
+  scheduler lock contract.
+
+Therefore do not treat the comment "enqueue failure is retryable" as proof of
+automatic liveness. The immutable result is preserved, but production retry
+delivery is not wired. Before EVENT/IPC adapters are enabled, implement a
+scheduler-owned deferred completion/retry mechanism with generation-pinned
+thread lifetime, bounded work processing, explicit retry ownership for both
+DRAINING and RETIRED states, and a no-lost-wakeup rule when work is queued
+while the worker is running. Queue publication must happen only after every
+owner/deadline link is detached. Add deterministic tests for (1) enqueue
+failure followed by automatic retry without another signal, (2) detach failure
+followed by automatic drain retry, (3) repeated retry without double release,
+(4) thread teardown racing queued work, and (5) queue saturation/fail-closed
+behavior. Keep legacy EVENT/IPC retry semantics unchanged until those tests
+pass.
+
+This is an audit/design update only. No scheduler source or production adapter
+was changed by this commit.
