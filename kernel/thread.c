@@ -2289,9 +2289,137 @@ int thread_wait_registration_drain_coordinated(struct pros_thread *thread)
  * The immutable coordinator result is copied into the thread completion
  * record before attempting READY publication, so enqueue failure is retryable.
  */
+/*
+ * Publish all typed links, recheck each condition under its own owner lock,
+ * then commit RUNNING -> BLOCKED while interrupts are disabled. A completion
+ * claimed during ARMING/recheck is drained synchronously without sleeping.
+ */
+int thread_wait_registration_arm_and_block_coordinated(
+    struct pros_thread *thread)
+{
+    if (!thread || thread->state != PROS_THREAD_RUNNING ||
+        !thread_process_runnable(thread) ||
+        thread->wait_kind != PROS_THREAD_WAIT_NONE ||
+        thread->wait_channel || thread->wait_ops)
+        return -1;
+
+    uint64_t flags = thread_irq_save();
+    struct pros_wait_registration *registration = &thread->wait_registration;
+    uint64_t generation = thread->wait_generation;
+    uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+    if (generation == 0u || !registration->coordinator_bound ||
+        registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+        registration->thread != thread ||
+        registration->generation != generation ||
+        !pros_wait_registration_consistent(registration) ||
+        registration->link_count == 0u ||
+        registration->link_count != registration->coordinator.expected_links ||
+        registration->references != registration->link_count + 1u ||
+        thread->wait_registration_pins != registration->link_count ||
+        thread->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
+        thread->wait_pin_owner ||
+        pros_wait_coordinator_read(&registration->coordinator, generation,
+            &coordinator_state, 0, 0) != 0 ||
+        (coordinator_state != PROS_WAIT_COORDINATOR_ARMING &&
+         coordinator_state != PROS_WAIT_COORDINATOR_PENDING)) {
+        thread_irq_restore(flags);
+        return -1;
+    }
+    thread_irq_restore(flags);
+
+    if (coordinator_state == PROS_WAIT_COORDINATOR_ARMING &&
+        pros_wait_coordinator_arm(&registration->coordinator, generation) != 0)
+        return -1;
+
+    for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
+        flags = thread_irq_save();
+        if (thread->wait_generation != generation ||
+            registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+            registration->thread != thread ||
+            registration->generation != generation ||
+            !pros_wait_registration_consistent(registration)) {
+            thread_irq_restore(flags);
+            return -1;
+        }
+        struct pros_wait_registration_link *link = &registration->links[i];
+        if (!link->linked) {
+            thread_irq_restore(flags);
+            continue;
+        }
+        const struct pros_wait_owner_ops *ops = link->ops;
+        void *owner = link->owner;
+        uint32_t kind = link->kind;
+        if (!ops || !pros_wait_owner_ops_valid(ops, kind) ||
+            link->generation != generation ||
+            link->coordinator_published != 1u) {
+            thread_irq_restore(flags);
+            return -1;
+        }
+        thread_irq_restore(flags);
+
+        uint64_t owner_lock_token = 0u;
+        if (ops->lock_owner(owner, &owner_lock_token) != 0)
+            return -1;
+
+        flags = thread_irq_save();
+        int still_current =
+            thread->wait_generation == generation &&
+            registration->state == PROS_WAIT_REGISTRATION_ACTIVE &&
+            registration->thread == thread &&
+            registration->generation == generation &&
+            link->linked && link->registration == registration &&
+            link->generation == generation && link->owner == owner &&
+            link->kind == kind && link->ops == ops;
+        thread_irq_restore(flags);
+
+        int recheck_rc = -1;
+        if (still_current && ops->validate_locked(link) == 0)
+            recheck_rc = ops->recheck_locked(link);
+        ops->unlock_owner(owner, owner_lock_token);
+        if (recheck_rc < 0)
+            return -1;
+        if (recheck_rc > 0) {
+            uint32_t state = PROS_WAIT_COORDINATOR_EMPTY;
+            if (pros_wait_coordinator_read(&registration->coordinator,
+                    generation, &state, 0, 0) != 0 ||
+                state != PROS_WAIT_COORDINATOR_COMPLETED)
+                return -1;
+            return thread_wait_registration_complete_coordinated(thread);
+        }
+    }
+
+    flags = thread_irq_save();
+    if (thread->state != PROS_THREAD_RUNNING ||
+        thread->wait_generation != generation ||
+        registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+        registration->thread != thread ||
+        registration->generation != generation) {
+        thread_irq_restore(flags);
+        return -1;
+    }
+    if (pros_wait_coordinator_read(&registration->coordinator, generation,
+            &coordinator_state, 0, 0) != 0) {
+        thread_irq_restore(flags);
+        return -1;
+    }
+    if (coordinator_state == PROS_WAIT_COORDINATOR_PENDING) {
+        thread->state = PROS_THREAD_BLOCKED;
+        thread_irq_restore(flags);
+        return 0;
+    }
+    thread_irq_restore(flags);
+    if (coordinator_state == PROS_WAIT_COORDINATOR_COMPLETED ||
+        coordinator_state == PROS_WAIT_COORDINATOR_RETIRED)
+        return thread_wait_registration_complete_coordinated(thread) == 1
+                   ? 1 : -1;
+    return -1;
+}
+
 int thread_wait_registration_complete_coordinated(struct pros_thread *thread)
 {
-    if (!thread || thread->state != PROS_THREAD_BLOCKED ||
+    if (!thread ||
+        (thread->state != PROS_THREAD_BLOCKED &&
+         thread->state != PROS_THREAD_RUNNING) ||
         !thread_process_runnable(thread) ||
         thread->wait_kind != PROS_THREAD_WAIT_NONE ||
         thread->wait_channel || thread->wait_ops)
@@ -2341,6 +2469,10 @@ int thread_wait_registration_complete_coordinated(struct pros_thread *thread)
             saved_outcome != outcome || saved_winner != winner_index)
             return -1;
     }
+
+    /* A RUNNING thread won during ARMING; return synchronously. */
+    if (thread->state == PROS_THREAD_RUNNING)
+        return 1;
 
     if (thread->blocked_syscall != 0 &&
         (thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
@@ -3885,6 +4017,94 @@ int thread_kernel_selftest(void) {
             return -90;
         probe.state = PROS_THREAD_BLOCKED;
     }
+
+    /*
+     * Exercise both outcomes of the arm/recheck/block boundary: a pending
+     * wait sleeps, while an owner signal found during recheck completes inline.
+     */
+    {
+        struct pros_wait_owner_release first_release = {
+            0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+        };
+        struct pros_wait_owner_release second_release = {
+            0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+        };
+        uint32_t first_owner = 0xD1u, second_owner = 0xD2u;
+        struct pros_wait_registration_link *second_link;
+        probe.state = PROS_THREAD_RUNNING;
+        probe.wait_kind = PROS_THREAD_WAIT_NONE;
+        probe.wait_channel = 0;
+        probe.wait_ops = 0;
+        probe.wait_registration_pins = 0u;
+        probe.wait_pin_kind = PROS_THREAD_WAIT_NONE;
+        probe.wait_pin_owner = 0;
+        probe.next = 0;
+        probe.prev = 0;
+        thread_wait_owner_test_recheck_ready = 0u;
+        if (thread_wait_registration_begin_coordinated(&probe, 2u) != 0 ||
+            thread_wait_registration_publish_link_with_ops(
+                &probe, PROS_THREAD_WAIT_EVENT, &first_owner,
+                &thread_wait_primary_test_ops, &first_release) != 0 ||
+            thread_wait_registration_publish_link_with_ops(
+                &probe, 4u, &second_owner,
+                &thread_wait_owner_test_ops, &second_release) != 0 ||
+            thread_wait_registration_arm_and_block_coordinated(&probe) != 0 ||
+            probe.state != PROS_THREAD_BLOCKED)
+            return -91;
+
+        second_link = pros_wait_registration_find_link(
+            &probe.wait_registration, 4u, &second_owner);
+        if (!second_link ||
+            pros_wait_registration_claim_link(
+                second_link, PROS_WAIT_OUTCOME_SIGNALED) != 1 ||
+            thread_wait_registration_complete_coordinated(&probe) != 0 ||
+            probe.state != PROS_THREAD_READY || !thread_is_queued(&probe) ||
+            pros_wait_completion_read(&probe.wait_completion,
+                &completion_outcome, &completion_winner) != 1 ||
+            completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+            completion_winner != 1u ||
+            thread_remove_queued(&probe) != 0)
+            return -92;
+        probe.state = PROS_THREAD_BLOCKED;
+
+        struct pros_wait_owner_release early_first_release = {
+            0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+        };
+        struct pros_wait_owner_release early_second_release = {
+            0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+        };
+        first_owner = 0xD3u;
+        second_owner = 0xD4u;
+        probe.state = PROS_THREAD_RUNNING;
+        probe.wait_kind = PROS_THREAD_WAIT_NONE;
+        probe.wait_channel = 0;
+        probe.wait_ops = 0;
+        probe.wait_registration_pins = 0u;
+        probe.wait_pin_kind = PROS_THREAD_WAIT_NONE;
+        probe.wait_pin_owner = 0;
+        probe.next = 0;
+        probe.prev = 0;
+        thread_wait_owner_test_recheck_ready = 1u;
+        if (thread_wait_registration_begin_coordinated(&probe, 2u) != 0 ||
+            thread_wait_registration_publish_link_with_ops(
+                &probe, PROS_THREAD_WAIT_EVENT, &first_owner,
+                &thread_wait_primary_test_ops, &early_first_release) != 0 ||
+            thread_wait_registration_publish_link_with_ops(
+                &probe, 4u, &second_owner,
+                &thread_wait_owner_test_ops, &early_second_release) != 0 ||
+            thread_wait_registration_arm_and_block_coordinated(&probe) != 1 ||
+            probe.state != PROS_THREAD_RUNNING ||
+            thread_is_queued(&probe) ||
+            !pros_wait_registration_idle(&probe.wait_registration) ||
+            pros_wait_completion_read(&probe.wait_completion,
+                &completion_outcome, &completion_winner) != 1 ||
+            completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+            completion_winner != 0u)
+            return -93;
+        thread_wait_owner_test_recheck_ready = 0u;
+        probe.state = PROS_THREAD_BLOCKED;
+    }
+
     return 0;
 }
 
