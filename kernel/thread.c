@@ -186,7 +186,16 @@ static int thread_wait_owner_test_recheck_locked(
     if (thread_wait_owner_test_lock_depth != 1u ||
         thread_wait_owner_test_validate(link) != 0)
         return -1;
-    return thread_wait_owner_test_recheck_ready ? 1 : 0;
+    if (!thread_wait_owner_test_recheck_ready)
+        return 0;
+
+    /*
+     * A persistent condition found during the post-ARM recheck must claim
+     * the coordinator while this owner lock is still held. Returning only
+     * "ready" leaves the coordinator PENDING and violates the owner contract.
+     */
+    return thread_wait_owner_test_claim(
+        link, PROS_WAIT_OUTCOME_SIGNALED) == 1 ? 1 : -1;
 }
 
 static int thread_wait_owner_test_retry(
