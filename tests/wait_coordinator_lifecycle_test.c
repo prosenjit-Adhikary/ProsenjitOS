@@ -545,7 +545,8 @@ static int registration_coordinator_binding_test(void)
             PROS_WAIT_OUTCOME_SIGNALED, 1u) != 1 ||
         pros_wait_coordinator_begin_drain(bound, 0x7730u) != 0 ||
         pros_wait_coordinator_detach_link(bound, 0x7730u) != 0 ||
-        pros_wait_coordinator_detach_link(bound, 0x7730u) != 0 ||
+        /* Only one link was published before ARMING was aborted. */
+        pros_wait_coordinator_detach_link(bound, 0x7730u) == 0 ||
         pros_wait_coordinator_retire(bound, 0x7730u) != 0 ||
         pros_wait_coordinator_read(bound, 0x7730u, &state,
                                    &outcome, &winner) != 0 ||
