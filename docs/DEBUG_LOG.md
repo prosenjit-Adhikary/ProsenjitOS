@@ -2617,3 +2617,18 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - The owner-lock design remains UP-only. IRQ exclusion is not an SMP lock; no SMP safety is claimed.
 - The EVENT retry detach-error propagation change is now covered by both exact-head workflow successes above. This validation applies to the current exact head, not to the still-missing multi-owner production feature.
 - No kernel source changed in this log checkpoint. Timeout/deadline worker, atomic WaitAny/WaitAll consumption, guest wait syscall/usercopy/Win32 result mapping, broader CPL3 wait stress, SMP and physical hardware validation remain open.
+
+
+## 2026-12-08 — Production wait path re-audit after coordinator groundwork
+
+- Revalidated the current PR head `1e961d52f063ff5880c4bb3961c8bfadfecb7ec0`.
+- Exact-head Security Architecture run `48015402718`: SUCCESS, including architecture contract, coordinator lifecycle stress and exactly-once completion race stress.
+- Exact-head Build/Boot run `48015402757`: SUCCESS, including warnings-as-errors kernel build, ProsenjitFS diagnostics, exFAT, ISO QEMU and Native BIOS QEMU.
+- Re-read production `kernel/thread.c`, `kernel/object.c`, `kernel/ipc.c` and the registration/coordinator definitions in `kernel/include/wait_completion.h`. The audit confirms:
+  1. `thread_wait_registration_pin()` still calls the legacy `pros_wait_registration_begin()`, creates a non-coordinated primary link and is used by `thread_block_with_ops()`. The coordinated begin helper is not called by the production block path.
+  2. `thread_wait_registration_publish_link_with_ops()` supports a generation-bound coordinated link, but production EVENT and IPC queue publication do not call it.
+  3. Production EVENT waits still use `thread_block_with_ops(PRO...EVENT...)` and one EVENT owner callback; production IPC waits still use `thread_block(channel)` and one IPC owner callback.
+  4. `thread_wake_commit()` claims the legacy per-thread completion and publishes READY through `thread_enqueue()`; it does not first transition the registration coordinator to DRAINING and detach every independently published owner/deadline link.
+  5. Existing registration link arrays, owner ops, deferred release and coordinator primitives are real groundwork, but their presence and host-level tests do not constitute production multi-owner wait.
+- Implementation gate: introduce a coordinated thread-owned registration start/arm/rollback contract, then a registration-level terminal claim and a scheduler handoff that is impossible until every published link is drained. Migrate EVENT and IPC together against that shared contract; do not enable mixed legacy/coordinated links for a single wait. Keep each owner lock isolated and never acquire owner locks while holding the coordinator lock or hold two owner locks together.
+- This audit changes documentation only. It does not claim a new kernel feature. Timeout/deadline worker, atomic WaitAny/WaitAll and auto-reset reservation, guest wait syscall/bounded usercopy/Win32 result mapping, CPL3 liveness stress, SMP synchronization and physical hardware validation remain incomplete.
