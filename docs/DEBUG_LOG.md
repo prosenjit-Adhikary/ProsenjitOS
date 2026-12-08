@@ -2718,3 +2718,13 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Exact source commits: `e45d2f550015c85525c1cb3b8664db8a2da93e3c`, `6fce62a6c38c1cf4cdb524306858fca06d8c3e0b`, `97c6688ffc951fa29d49b1a791d7dd4bf82edd83`, `3e235b6dbcd8c4c2abe6077f32f45e6a63ecd710`, `189d26902e17b7df41f8d40479feef265cb677a9`.
 - CI on predecessor `e6686c1b3052034da40bbf3e61e2572430443101`: Security Architecture PASS; Build/Boot failed at compile because the self-test referenced the missing `thread_wait_owner_test_recheck_ready` state. The state/callback fix is included in subsequent commits. Exact-head CI for the completed batch is required; no PASS is claimed here.
 - Production EVENT/IPC multi-owner adapters, deadline worker, atomic WaitAny/WaitAll consumption, guest wait syscall/usercopy/Win32 result mapping, CPL3 stress, SMP proof and physical validation remain outstanding.
+
+
+## 2026-12-08 — Wait-owner self-test lock-contract repair
+
+- Code commit: `555feb23ab6b94c357578436c8804574c170e4a9` (`kernel/thread.c`).
+- Exact-head Build/Boot run on the preceding head `2182d7fd6b23e4aa442ca761e6451986ce79e7af` built the kernel successfully but failed the ISO QEMU scheduler self-test with `thread kernel self-test failed rc=-60`.
+- Root cause: the test directly invoked the synthetic owner's `detach_locked` callback without acquiring the owner lock. The callback correctly rejects calls outside its lock; this was a test-fixture contract violation, not a production EVENT/IPC regression.
+- Updated the fixture to acquire the declared test owner lock once, invoke the locked callback set, release the lock on the single exit path, and assert lock depth returns to zero. Production owner operations are unchanged.
+- The exact-head Security Architecture workflow on the preceding head passed; Build/Boot failed only at ISO QEMU after the kernel build and static checks. The new fix has not yet been validated by exact-head CI.
+- Production EVENT/IPC multi-owner adapter integration remains gated; this test repair does not claim that feature is implemented.
