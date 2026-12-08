@@ -3132,6 +3132,9 @@ int thread_kernel_selftest(void) {
         struct pros_wait_owner_release duplicate_release = {
             0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
         };
+        struct pros_wait_owner_release retain_failure_release = {
+            0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+        };
         uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
         uint32_t coordinator_outcome = PROS_WAIT_OUTCOME_NONE;
         uint32_t coordinator_winner = PROS_WAIT_WINNER_NONE;
@@ -3145,8 +3148,31 @@ int thread_kernel_selftest(void) {
         thread_wait_owner_test_release_state_ok = 1u;
         thread_wait_owner_test_release_registration =
             &probe.wait_registration;
-        if (thread_wait_registration_begin_coordinated(&probe, 2u) != 0 ||
-            thread_wait_registration_publish_link_with_ops(
+        if (thread_wait_registration_begin_coordinated(&probe, 2u) != 0)
+            return -80;
+
+        /*
+         * A failed retain acquired no strong reference: it must not create
+         * metadata, publish a queue node, or request a deferred release.
+         */
+        thread_wait_owner_test_fail_retain = 1u;
+        if (thread_wait_registration_publish_link_with_ops(
+                &probe, 4u, &completion_matrix[4],
+                &thread_wait_owner_test_ops,
+                &retain_failure_release) == 0 ||
+            retain_failure_release.state != PROS_WAIT_OWNER_RELEASE_EMPTY ||
+            thread_wait_owner_test_retain_calls != 1u ||
+            thread_wait_owner_test_release_calls != 0u ||
+            thread_wait_owner_test_publish_calls != 0u ||
+            probe.wait_registration.link_count != 0u ||
+            probe.wait_registration_pins != 0u ||
+            probe.wait_registration.coordinator.published_links != 0u ||
+            probe.wait_registration.coordinator.state !=
+                PROS_WAIT_COORDINATOR_ARMING)
+            return -87;
+
+        thread_wait_owner_test_retain_calls = 0u;
+        if (thread_wait_registration_publish_link_with_ops(
                 &probe, 4u, &completion_matrix[4],
                 &thread_wait_owner_test_ops, &surviving_release) != 0 ||
             surviving_release.state != PROS_WAIT_OWNER_RELEASE_EMPTY)
