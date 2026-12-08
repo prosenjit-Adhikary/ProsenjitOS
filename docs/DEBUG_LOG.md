@@ -2516,3 +2516,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - The serial message's `rc=-4` was a hard-coded diagnostic argument, not the VFS return code. It therefore did not identify the underlying failure. The create path was traced through `vfs_kernel_file_open` -> `vfs_file_open_ctx` -> parent lookup/authorization -> ProsenjitFS `pfs_vnode_create`/transaction. No safe root-cause conclusion can be drawn until the real return value is observed.
 - Fixed the diagnostic to preserve and print the actual `vfs_kernel_file_open` return code before unmount, and pass that actual code to `native_storage_fail`. Kernel change commit: `666354ecc106ed87350c6bf85ed15397d72b1164`.
 - This is diagnostic hardening, not yet a functional fix. Exact-head CI for `666354ecc106ed87350c6bf85ed15397d72b1164` had not appeared at log-entry time. Do not claim the BIOS storage regression is resolved until the next native QEMU log identifies the actual VFS error and the subsequent exact-head CI passes.
+
+
+### Native BIOS persistence failure — exact-head revalidation (2026-12-08)
+
+- Revalidated branch head `9e3341dfbbdf8f9fefaaec7a685feae30dedddb5` after adding the actual VFS return-code diagnostic.
+- Build/Boot run #13778 (run ID `47985860374`) completed SUCCESS; its Native BIOS QEMU boot-test step completed SUCCESS. The BIOS serial log continues through the native process lifecycle and CPL3 timer-preemption milestones, with no native persistence failure marker. Security Architecture run #13265 (run ID `47985860395`) also completed SUCCESS.
+- The native BIOS path still contains the writable ProsenjitFS mount, `/native-persist.bin` create/write, unmount, read-only remount, reopen, and readback comparison. The successful BIOS boot past this path means the prior failure was not reproduced at this exact head.
+- The original failure's actual VFS return code remains unknown: the failing run used the old hard-coded `-4` diagnostic, and the new run did not fail to emit the real code. Keep the diagnostic instrumentation. Do not claim a root cause or a permanent functional fix without reproducing the failure or obtaining a direct success/failure assertion for this round-trip.
+- Exact branch head cross-check: branch still points to `9e3341dfbbdf8f9fefaaec7a685feae30dedddb5`; PR #767 remains Draft/Open/Unmerged. No production waitability source changed in this validation checkpoint.
