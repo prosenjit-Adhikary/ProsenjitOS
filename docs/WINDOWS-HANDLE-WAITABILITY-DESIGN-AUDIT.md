@@ -415,3 +415,39 @@ Therefore the current code is a single-primary-owner wait path plus multi-link/c
 The audited scheduler, thread registry and relevant lifetime registries remain UP-oriented. The coordinator's atomic/spin operations do not make the whole scheduler or object registries SMP-safe. Do not enable SMP wait registration or claim SMP safety as part of this work.
 
 This audit is a source-level finding and implementation plan. It adds no production multi-owner behavior and must not be reported as a feature completion.
+
+
+
+## 2026-12-08 — exact current PR-head revalidation
+
+Current PR #767 head: `1db4f425582983a3b37a8027733287f39498a2b6`.
+The PR remains Draft/Open/Unmerged.
+
+### Exact-head CI
+
+Both workflows were queried by this exact commit SHA and completed successfully:
+
+- Security architecture checks run `48066144820`: SUCCESS. The `security-design` job passed, including the wait-registration lifecycle test, 10,000 coordinator claim-race rounds, 10,000 wait-completion race rounds, 10,000 wait-set arbitration rounds, and the 64-object wait-set capacity test.
+- Build and boot-test run `48066144804`: SUCCESS. The `build` job passed. Its log includes the kernel scheduler, IPC, object/handle, VFS, ProsenjitFS, CPL3 syscall, native spawn, and retained process/thread HANDLE lifecycle regressions; the QEMU run reached the Phase 1 process exit/wait/reap milestone. The workflow completed successfully.
+
+### Exact source cross-check
+
+The following files were fetched at the exact PR head:
+
+- `kernel/thread.c`: blob `b989341fe177f990bdbe0d42bae310e8d3d42a8e`
+- `kernel/object.c`: blob `3fe4c1717cbec3ac831b1ab1e2bd4e47ba635890`
+- `kernel/ipc.c`: blob `1681337387e92077bd8947b478752e34488cd1f2`
+
+The implementation boundary remains unchanged:
+
+1. EVENT and IPC each have production single-owner waiter queues whose entries are generation-bound registration-link pointers.
+2. Neither production backend defines or uses a per-link `pros_wait_owner_ops` table; both still validate, retry, cancel and wake through the legacy thread-wide primary-owner callback tuple.
+3. The coordinated begin/typed publication helpers are present, but production EVENT/IPC wait setup still uses the legacy single-owner `thread_block_with_ops()` path. Coordinated registration is not yet the production wait-set entry point.
+4. `pros_wait_registration_arm()` and coordinator claim/drain primitives are not wired into the production scheduler wake/teardown path.
+5. The coordinator's host-side race tests and WaitAny/WaitAll arbitration tests validate standalone primitives only. They do not prove production multi-object registration, atomic auto-reset acquisition, or detach-all scheduler handoff.
+
+### Next implementation gate
+
+Do not start the guest wait syscall or claim WaitAny/WaitAll readiness yet. First implement and test the shared production registration transaction and completion/drain handoff, then migrate EVENT and IPC to typed per-link owner operations. Preserve the current single-owner paths until both backends pass mixed-owner, partial-publication rollback, winner retry, cancellation/revocation/termination and reference/finalizer tests.
+
+Timeout/deadline worker, atomic WaitAll reservation/rollback, guest HANDLE wait syscall, bounded usercopy, Win32 result/LastError mapping, CPL3 wait stress, SMP proof and physical hardware validation remain open. Passing exact-head CI validates the current baseline; it does not close these gates.
