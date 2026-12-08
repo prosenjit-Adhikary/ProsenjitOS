@@ -221,6 +221,9 @@ int thread_wait_registration_detach_link_deferred(
     struct pros_wait_owner_release *release);
 int thread_wait_owner_release_dispatch(
     struct pros_wait_owner_release *release);
+/* Arm, recheck every owner, then atomically commit RUNNING -> BLOCKED. */
+int thread_wait_registration_arm_and_block_coordinated(
+    struct pros_thread *thread);
 /* Drain a completed/aborted coordinated wait, one owner lock at a time. */
 int thread_wait_registration_drain_coordinated(struct pros_thread *thread);
 /* Drain all links, then publish READY only after coordinator retirement. */
