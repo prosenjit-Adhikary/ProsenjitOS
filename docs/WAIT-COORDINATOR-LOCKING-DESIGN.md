@@ -215,3 +215,23 @@ No production IPC code was changed in this audit step. The existing single-owner
 The earlier “Current source boundary” wording overstated production integration by describing EVENT/IPC as having owner-specific per-link callback tables. The exact source audit at PR #767 head `270ca70928d8af42c3ac026c8300fcf5f56b4cbc` shows that typed `pros_wait_owner_ops` support exists in registration metadata and helper APIs, but production EVENT and IPC still use the legacy thread-wide `pros_thread_wait_ops` tuple. No production backend declares or installs a typed per-link owner-ops table, and the scheduler wake path does not arbitrate through the coordinator or drain all owner links.
 
 The corrected boundary is therefore: **single-owner production wait backends + optional per-link operations primitives + standalone coordinator tests**. This document's lock order and two-phase drain remain proposed design constraints, not a proven production implementation. Exact-head source and CI evidence must precede any claim that this boundary has moved.
+
+
+### Scheduler handoff source audit (2026-12-08)
+
+A focused trace of the production wake call graph found an additional prerequisite that must be resolved before a multi-owner adapter can be enabled:
+
+- `event_wake_waiters_locked()` calls `thread_wake_from_wait_owner_outcome()` while the global object lock is held. That call enters `thread_wake_commit()`, which claims the legacy `thread_wait_completion`, changes the saved syscall frame, changes the thread state, and calls `thread_enqueue()` before returning to the EVENT owner. Thus the current EVENT path performs scheduler/run-queue publication inside the owner critical section.
+- `ipc_channel_wake_one_locked()` and the inline wake in `ipc_channel_send()` do the same while `channel->lock` is held. The send path explicitly relies on message publication and waiter removal being one channel-locked transaction.
+- `thread_enqueue()` mutates `runq_head`, `runq_tail`, and thread queue links without a scheduler lock. The scheduler is currently UP-oriented; the existing local-IRQ exclusion in EVENT/IPC does not establish an SMP scheduler lock or a safe cross-CPU transition protocol.
+- The current single-owner implementation therefore has a synchronous owner-lock -> scheduler/run-queue handoff. This is existing behavior, not a proven lock-free or SMP-safe contract. It must not be silently generalized to multiple owners.
+
+Required migration before multi-owner production dispatch:
+
+1. Split terminal-result arbitration from scheduler publication. While holding one owner lock, a backend may validate its exact link and attempt the coordinator claim; it must not enqueue or perform a scheduler transition there.
+2. Return or queue a generation-pinned completion notification to a bounded deferred scheduler path. The notification must retain the thread/registration until accepted, and enqueue failure must preserve the immutable winner and retry token.
+3. After the owner lock is released, the scheduler handoff must serialize the thread state transition, ensure all owner/deadline links are detached using the two-phase protocol, and only then expose READY/runqueue membership.
+4. Keep the legacy single-owner path unchanged until a separate migration proves equivalent wake, cancellation, auto-reset handoff, syscall-frame rollback, and enqueue-retry semantics. Do not replace the current path with a partially split path that can lose a wake between owner unlock and deferred publication.
+5. Add regression coverage for owner-lock-held wake, deferred notification overflow, scheduler queue saturation/failure, concurrent cancel/revoke, thread teardown, and exact once-only READY publication.
+
+This audit does not assert a deadlock in the existing UP implementation. It identifies a concrete production call-chain dependency and a missing SMP/scheduler serialization contract. The design's earlier rule that owner locks must not cross scheduler operations is a requirement for the future multi-owner implementation, not a description of today's single-owner wake path.
