@@ -478,3 +478,77 @@ Required implementation sequence (do not skip):
 
 No source-level worker or queue was added in this audit. The implementation is
 still gated on the above token state machine and its deterministic tests.
+
+
+
+### Kernel worker sleep/wakeup feasibility audit (2026-12-08)
+
+A focused call-graph check tested whether the deferred-completion worker must introduce
+a new scheduler sleep primitive. The existing EVENT path provides a possible
+kernel-thread parking mechanism, but it is not yet a proven workqueue protocol.
+
+Source-backed facts:
+
+- `thread_init_kernel()` creates a supervisor-only thread with an owned kernel
+  stack, no process/address-space owner, and a refcounted THREAD object.
+  `thread_process_runnable()` explicitly treats a kernel-owned thread with
+  `process == NULL` as runnable.
+- `object_event_wait_block()` obtains `thread_current()` while holding the
+  object IRQ lock, checks the event's persistent signaled state, and either
+  consumes an auto-reset signal or registers the current thread as BLOCKED
+  with the production EVENT waiter queue. The EVENT object retains a strong
+  reference for the registration.
+- EVENT wake calls `thread_wake_from_wait_owner_outcome()`, which reaches
+  `thread_wake_commit()`. That path accepts a process-less kernel thread
+  because it is scheduler-runnable; with `blocked_syscall == 0`, it does not
+  require or rewrite a USER interrupt frame. It can publish the kernel worker
+  to the normal run queue.
+- The scheduler's interrupt idle loop is already interruptible (`sti; hlt`)
+  when no runnable thread exists. A dedicated kernel worker can therefore be
+  scheduled after an EVENT wake without running owner callbacks in PIT IRQ
+  context.
+
+Candidate no-lost-wakeup protocol to validate before implementation:
+
+1. Use one queue lock to serialize token enqueue/dequeue and the worker's
+   final empty check.
+2. Producer: acquire a thread-generation pin; under the queue lock publish or
+   coalesce the token; release the queue lock; then set a dedicated
+   manual-reset kernel EVENT.
+3. Worker: drain bounded batches; when apparently empty, acquire the same
+   queue lock, recheck emptiness, reset the EVENT while still holding that
+   queue lock, then release it. Only then call
+   `object_event_wait_block()`.
+4. If a producer queues after the worker's empty/reset critical section, its
+   subsequent EVENT set remains visible to the wait operation or wakes the
+   already-blocked worker. If it queues before the final empty check, the
+   worker sees the token and does not park. A producer that sets after the
+   worker has already drained its token may cause a harmless spurious wake.
+5. The producer must never call EVENT set while holding the workqueue lock;
+   the worker must never hold the workqueue lock while blocking or running
+   owner callbacks. Lock order and IRQ-state behavior require deterministic
+   tests, not just this interleaving argument.
+
+Important limitations:
+
+- This proves only that an existing EVENT-backed kernel-thread park/wake
+  mechanism appears available for a worker. It does not prove the queue/event
+  protocol, lock order, static worker startup, token-pool saturation behavior,
+  cancellation, teardown, or SMP safety.
+- `thread_manager_selftest_reset()`, `thread_reap_kernel()`, and process
+  reap paths currently know nothing about work tokens. They must reject
+  teardown while a token is QUEUED or RUNNING and verify the worker's own
+  EVENT registration is detached before its static resources are reset.
+- Do not implement a worker by calling `object_event_wait_block()` while
+  holding the workqueue lock, and do not perform token drain, owner detach,
+  finalization, allocation, or arbitrary callbacks from `timer_dispatch()`
+  or the PIT IRQ handler.
+- The scheduler/runqueue remains UP-oriented. This candidate protocol makes
+  no SMP claim.
+
+Next implementation gate: add a host-model queue/event state-machine test for
+producer-before-empty-check, producer-between-reset-and-block, producer-after-
+block, delayed EVENT set, duplicate producer coalescing, queue saturation,
+worker retry, and teardown-vs-in-flight token. Only after these deterministic
+tests pass should the static kernel worker be added. No worker or scheduler
+source was changed by this audit.
