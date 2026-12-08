@@ -2546,3 +2546,13 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Design commit: `70d697174c482bd4348b680954833d2796336347`. Documentation only; no kernel C source or behavior changed.
 - Build/Boot run #13781 (run ID `47988148097`) on preceding docs head `6ab12fb3b67e168f2ad524944ce2a69d2a52bf2a`: architecture/documentation validation, kernel build, ProsenjitFS diagnostics and exFAT formatter passed; ISO QEMU was still in progress at the time of this entry, Native BIOS QEMU pending. Do not claim that run validates this new documentation commit or a new code change.
 - PR #767 remains Draft/Open/Unmerged. The coordinated thread-owned API is specified but not implemented; production multi-owner EVENT/IPC, deferred scheduler handoff, timeout, WaitAny/WaitAll and guest wait ABI remain incomplete.
+
+
+### Exact-head coordinator lifecycle and full boot validation (2026-12-08)
+
+- Rechecked PR #767 exact source head `9299adf454e38330342f0af23fdfa0d666550408`; PR remains Draft/Open/Unmerged.
+- Exact-head Security Architecture run #13270 (run ID `47988507035`): SUCCESS. The `security-design` job completed both `Stress wait coordinator lifecycle contract` and `Stress exactly-once wait completion races` successfully.
+- Exact-head Build/Boot run #13783 (run ID `47988507017`): SUCCESS. The merge-checkout matched the tested head; architecture/documentation checks, timer IRQ invariants, warnings-as-errors kernel build, ProsenjitFS diagnostics, exFAT formatter, ISO QEMU boot and Native BIOS QEMU boot all completed successfully.
+- These results supersede the earlier pending/cancelled-run notes for this exact head. The earlier failure on a different merge commit is not evidence of a current failure; this exact head's coordinator lifecycle stress now passes.
+- Scope boundary remains unchanged: CI success validates the current implementation and regression suite, not production multi-owner wait integration. Production EVENT/IPC still use legacy single-owner thread registration; coordinator-bound multi-link transaction is not wired into the production wait path. Deferred generation-pinned scheduler handoff, detach-all-before-READY, timeout worker, atomic WaitAny/WaitAll, guest wait syscall/usercopy/Win32 result mapping, CPL3 wait stress, SMP safety and physical hardware validation remain incomplete.
+- This entry is a documentation-only follow-up. No kernel source changed after the validated code head above.
