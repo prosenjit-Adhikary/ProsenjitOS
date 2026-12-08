@@ -2653,3 +2653,14 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Build/Boot log confirms the configured warnings-as-errors kernel build and boot/self-test path completed. Existing IPC waiter cancellation/wakeup/retry, retained process/thread HANDLE lifecycle, CPL3 timer-preemption fairness, ProsenjitFS, ISO QEMU and Native BIOS QEMU checks reported success.
 - Security log confirms registration/coordinator lifecycle and exactly-once completion/WaitAny/WaitAll host stress passed.
 - The checkpoint contains documentation only. It does not add a production coordinated thread wait path; EVENT and IPC still use the legacy single-owner wait contract. The next code change must be based on a reviewed transaction design that preserves owner-lock isolation and prevents READY publication until every registered link is drained.
+
+
+## 2026-12-08 — Fail-closed legacy scheduler handoff guard and exact-head validation
+
+- Source commits: `0e24dc289e4195a56fbcaf884730d80c5a902868` adds a scheduler guard that rejects legacy wake/cancel handoff for coordinator-bound registrations; `b9c4ff7d16ad48c36cbe78b36020a4335312b358` keeps the associated self-test declarations in the established style.
+- The guard prevents the current single-owner scheduler path from publishing READY or retiring a wait when the registration is coordinator-bound. The kernel self-test checks that legacy registrations remain eligible while coordinator-bound registrations are rejected.
+- Exact-head Security Architecture run `48027867906`: SUCCESS. Registration/coordinator lifecycle tests passed, including partial publication abort, link/refcount invariants, 10,000-round coordinator arbitration, 10,000-round exactly-once completion races, and WaitAny/WaitAll signal-timeout arbitration stress.
+- Exact-head Build/Boot run `48027867867`: SUCCESS. Warnings-as-errors kernel build, ProsenjitFS diagnostics, exFAT formatter, ISO QEMU boot and Native BIOS QEMU boot all completed successfully.
+- This is a fail-closed safety boundary, not production multi-owner wait integration. Production EVENT and IPC still use legacy single-owner registration; coordinated thread-owned begin/arm/rollback, detach-all-before-READY and generation-pinned deferred scheduler handoff remain unimplemented.
+- PR #767 was rechecked at head `b9c4ff7d16ad48c36cbe78b36020a4335312b358`; it remains Open, Draft and Unmerged.
+- Next implementation gate: implement and test the thread-owned coordinated registration transaction and scheduler handoff as one lifecycle; only then migrate EVENT and IPC together. Do not mix legacy and coordinated ownership within one wait. Timeout/deadline worker, production atomic WaitAny/WaitAll (including auto-reset reservation), guest wait syscall/bounded usercopy/Win32 LastError mapping, CPL3 wait liveness, SMP synchronization and physical hardware validation remain open.
