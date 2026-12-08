@@ -3108,6 +3108,97 @@ int thread_kernel_selftest(void) {
     }
 
     /*
+     * Partial coordinated publication failure: the first owner remains
+     * published when the second owner's all-or-nothing publication fails.
+     * Abort must enter DRAINING, detach the failed link, and still permit the
+     * earlier published link to drain and retire the generation exactly once.
+     */
+    {
+        struct pros_wait_owner_release failed_release = {
+            0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+        };
+        struct pros_wait_owner_release surviving_release = {
+            0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+        };
+        uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+        uint32_t coordinator_outcome = PROS_WAIT_OUTCOME_NONE;
+        uint32_t coordinator_winner = PROS_WAIT_WINNER_NONE;
+        struct pros_wait_registration_link *surviving_link;
+
+        probe.state = PROS_THREAD_RUNNING;
+        thread_wait_owner_test_retain_calls = 0u;
+        thread_wait_owner_test_release_calls = 0u;
+        thread_wait_owner_test_publish_calls = 0u;
+        thread_wait_owner_test_fail_publish = 0u;
+        thread_wait_owner_test_release_state_ok = 1u;
+        thread_wait_owner_test_release_registration =
+            &probe.wait_registration;
+        if (thread_wait_registration_begin_coordinated(&probe, 2u) != 0 ||
+            thread_wait_registration_publish_link_with_ops(
+                &probe, 4u, &completion_matrix[4],
+                &thread_wait_owner_test_ops, &surviving_release) != 0 ||
+            surviving_release.state != PROS_WAIT_OWNER_RELEASE_EMPTY)
+            return -80;
+
+        thread_wait_owner_test_fail_publish = 1u;
+        if (thread_wait_registration_publish_link_with_ops(
+                &probe, 4u, &completion_matrix[5],
+                &thread_wait_owner_test_ops, &failed_release) == 0 ||
+            failed_release.state != PROS_WAIT_OWNER_RELEASE_PENDING ||
+            thread_wait_owner_test_release_calls != 0u ||
+            probe.wait_registration.link_count != 1u ||
+            probe.wait_registration_pins != 1u ||
+            probe.wait_registration.coordinator.published_links != 1u ||
+            probe.wait_registration.coordinator.drained_links != 0u ||
+            pros_wait_coordinator_read(&probe.wait_registration.coordinator,
+                probe.wait_generation, &coordinator_state,
+                &coordinator_outcome, &coordinator_winner) != 0 ||
+            coordinator_state != PROS_WAIT_COORDINATOR_DRAINING ||
+            coordinator_outcome != PROS_WAIT_OUTCOME_NONE ||
+            coordinator_winner != PROS_WAIT_WINNER_NONE ||
+            pros_wait_registration_find_link(&probe.wait_registration, 4u,
+                                              &completion_matrix[5]))
+            return -81;
+
+        thread_wait_owner_test_release_expected_state =
+            PROS_WAIT_REGISTRATION_ACTIVE;
+        thread_wait_owner_test_release_expected_links = 1u;
+        if (thread_wait_owner_release_dispatch(&failed_release) != 0 ||
+            failed_release.state != PROS_WAIT_OWNER_RELEASE_CONSUMED ||
+            thread_wait_owner_test_release_calls != 1u ||
+            !thread_wait_owner_test_release_state_ok)
+            return -82;
+
+        surviving_link = pros_wait_registration_find_link(
+            &probe.wait_registration, 4u, &completion_matrix[4]);
+        if (!surviving_link ||
+            surviving_link->coordinator_published != 1u ||
+            surviving_link->coordinator_drained != 0u ||
+            surviving_link->ops->detach_locked(surviving_link) != 0 ||
+            thread_wait_registration_detach_link_deferred(
+                &probe, 4u, &completion_matrix[4],
+                &surviving_release) != 0 ||
+            surviving_release.state != PROS_WAIT_OWNER_RELEASE_PENDING ||
+            probe.wait_registration_pins != 0u ||
+            !pros_wait_registration_idle(&probe.wait_registration) ||
+            probe.wait_registration.coordinator.state !=
+                PROS_WAIT_COORDINATOR_EMPTY)
+            return -83;
+
+        thread_wait_owner_test_release_expected_state =
+            PROS_WAIT_REGISTRATION_RETIRED;
+        thread_wait_owner_test_release_expected_links = 0u;
+        if (thread_wait_owner_release_dispatch(&surviving_release) != 0 ||
+            surviving_release.state != PROS_WAIT_OWNER_RELEASE_CONSUMED ||
+            thread_wait_owner_test_release_calls != 2u ||
+            !thread_wait_owner_test_release_state_ok)
+            return -84;
+
+        thread_wait_owner_test_release_registration = 0;
+        probe.state = PROS_THREAD_BLOCKED;
+    }
+
+    /*
      * Coordinator-bound per-link lifecycle: publish a typed primary owner
      * and an additional owner, claim one winner, drain both links, and
      * release each owner only after registration metadata is detached.
