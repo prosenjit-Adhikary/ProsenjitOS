@@ -2296,6 +2296,24 @@ int thread_kernel_selftest(void) {
     probe.wait_registration.coordinator_bound = 1u;
     if (thread_wait_legacy_handoff_allowed(&probe))
         return -19;
+
+    /*
+     * Exercise the scheduler entry point, not only its predicate: a
+     * coordinator-bound blocked thread must remain blocked and off-runqueue
+     * until the coordinated detach-all handoff exists.
+     */
+    probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
+    probe.process = 0;
+    probe.state = PROS_THREAD_BLOCKED;
+    probe.wait_kind = PROS_THREAD_WAIT_NONE;
+    probe.wait_channel = 0;
+    probe.wait_ops = 0;
+    if (thread_wake(&probe) == 0 ||
+        probe.state != PROS_THREAD_BLOCKED || thread_is_queued(&probe))
+        return -19;
+
+    probe.state = PROS_THREAD_DEAD;
+    probe.owner_kind = PROS_THREAD_OWNER_PROCESS;
     pros_wait_registration_init_empty(&probe.wait_registration);
     uint32_t completion_outcome = PROS_WAIT_OUTCOME_NONE;
     uint32_t completion_winner = PROS_WAIT_WINNER_NONE;
