@@ -195,6 +195,12 @@ static int test_owner_retry(struct pros_wait_registration_link *link)
     return link && link->owner ? 0 : -1;
 }
 
+static int test_owner_recheck_locked(
+    struct pros_wait_registration_link *link)
+{
+    return link && link->owner ? 0 : -1;
+}
+
 static int test_owner_preflight_cancel(
     struct pros_wait_registration_link *link)
 {
@@ -218,6 +224,7 @@ static const struct pros_wait_owner_ops test_event_owner_ops = {
     .publish_locked = test_owner_publish_locked,
     .validate_locked = test_owner_validate_locked,
     .claim_locked = test_owner_claim_locked,
+    .recheck_locked = test_owner_recheck_locked,
     .retry = test_owner_retry,
     .preflight_cancel = test_owner_preflight_cancel,
     .detach_locked = test_owner_detach_locked,
@@ -233,6 +240,7 @@ static const struct pros_wait_owner_ops test_ipc_owner_ops = {
     .publish_locked = test_owner_publish_locked,
     .validate_locked = test_owner_validate_locked,
     .claim_locked = test_owner_claim_locked,
+    .recheck_locked = test_owner_recheck_locked,
     .retry = test_owner_retry,
     .preflight_cancel = test_owner_preflight_cancel,
     .detach_locked = test_owner_detach_locked,
