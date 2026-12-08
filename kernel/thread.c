@@ -2998,6 +2998,91 @@ int thread_kernel_selftest(void) {
             thread_wait_registration_abort_coordinated(&probe) != 0 ||
             !pros_wait_registration_idle(&probe.wait_registration))
             return -5;
+
+        /*
+         * Typed owner links must now be attachable/publishable while the
+         * thread is still RUNNING and before any legacy primary tuple exists.
+         * A partial setup failure moves ARMING to DRAINING; each owner then
+         * detaches under its own lock and releases only after metadata removal.
+         */
+        struct pros_wait_owner_release first_release = {
+            0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+        };
+        struct pros_wait_owner_release second_release = {
+            0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+        };
+        uint32_t first_owner = 0xA1u, second_owner = 0xB2u;
+        thread_wait_owner_test_retain_calls = 0u;
+        thread_wait_owner_test_release_calls = 0u;
+        thread_wait_owner_test_publish_calls = 0u;
+        thread_wait_owner_test_release_state_ok = 1u;
+        thread_wait_owner_test_release_registration =
+            &probe.wait_registration;
+        if (thread_wait_registration_begin_coordinated(&probe, 2u) != 0 ||
+            thread_wait_registration_publish_link_with_ops(
+                &probe, PROS_THREAD_WAIT_EVENT, &first_owner,
+                &thread_wait_primary_test_ops, &first_release) != 0 ||
+            first_release.state != PROS_WAIT_OWNER_RELEASE_EMPTY ||
+            thread_wait_registration_publish_link_with_ops(
+                &probe, 4u, &second_owner,
+                &thread_wait_owner_test_ops, &second_release) != 0 ||
+            second_release.state != PROS_WAIT_OWNER_RELEASE_EMPTY ||
+            probe.state != PROS_THREAD_RUNNING ||
+            probe.wait_kind != PROS_THREAD_WAIT_NONE ||
+            probe.wait_channel || probe.wait_ops ||
+            probe.wait_pin_kind != PROS_THREAD_WAIT_NONE ||
+            probe.wait_pin_owner ||
+            probe.wait_registration_pins != 2u ||
+            probe.wait_registration.link_count != 2u ||
+            probe.wait_registration.coordinator.published_links != 2u ||
+            thread_wait_owner_test_retain_calls != 2u ||
+            thread_wait_owner_test_publish_calls != 2u ||
+            thread_wait_registration_abort_coordinated(&probe) == 0 ||
+            pros_wait_registration_abort_coordinator(
+                &probe.wait_registration, probe.wait_generation) != 0 ||
+            thread_wait_registration_attach_link_with_ops(
+                &probe, 5u, &first_owner,
+                &thread_wait_owner_test_ops) == 0)
+            return -5;
+
+        struct pros_wait_registration_link *first_link =
+            pros_wait_registration_find_link(&probe.wait_registration,
+                PROS_THREAD_WAIT_EVENT, &first_owner);
+        struct pros_wait_registration_link *second_link =
+            pros_wait_registration_find_link(&probe.wait_registration,
+                4u, &second_owner);
+        if (!first_link || !second_link ||
+            first_link->ops->detach_locked(first_link) != 0 ||
+            thread_wait_registration_detach_link_deferred(
+                &probe, PROS_THREAD_WAIT_EVENT, &first_owner,
+                &first_release) != 0 ||
+            first_release.state != PROS_WAIT_OWNER_RELEASE_PENDING ||
+            thread_wait_owner_test_release_calls != 0u ||
+            thread_wait_owner_test_release_dispatch(&first_release) != 0 ||
+            first_release.state != PROS_WAIT_OWNER_RELEASE_CONSUMED ||
+            thread_wait_owner_test_release_calls != 1u ||
+            !thread_wait_owner_test_release_state_ok)
+            return -5;
+
+        second_link = pros_wait_registration_find_link(
+            &probe.wait_registration, 4u, &second_owner);
+        if (!second_link ||
+            second_link->ops->detach_locked(second_link) != 0 ||
+            thread_wait_registration_detach_link_deferred(
+                &probe, 4u, &second_owner, &second_release) != 0 ||
+            second_release.state != PROS_WAIT_OWNER_RELEASE_PENDING ||
+            probe.wait_registration_pins != 0u ||
+            !pros_wait_registration_idle(&probe.wait_registration))
+            return -5;
+        thread_wait_owner_test_release_expected_state =
+            PROS_WAIT_REGISTRATION_RETIRED;
+        thread_wait_owner_test_release_expected_links = 0u;
+        if (thread_wait_owner_release_dispatch(&second_release) != 0 ||
+            second_release.state != PROS_WAIT_OWNER_RELEASE_CONSUMED ||
+            thread_wait_owner_test_release_calls != 2u ||
+            !thread_wait_owner_test_release_state_ok)
+            return -5;
+        thread_wait_owner_test_release_registration = 0;
         probe.state = PROS_THREAD_BLOCKED;
     }
 
