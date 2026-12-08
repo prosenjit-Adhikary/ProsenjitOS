@@ -4,7 +4,7 @@ Status: design gate; no production multi-owner wait is enabled by this document.
 
 This document records the concrete boundary found while tracing
 `kernel/thread.c` at PR #767 head
-`270ca70928d8af42c3ac026c8300fcf5f56b4cbc`. It is intended to prevent an
+`92f8b2bcb3bdc0bfad1407da41038c2f62244231`. It is intended to prevent an
 unsafe partial integration from being mistaken for a working WaitAny/WaitAll
 path.
 
@@ -144,6 +144,6 @@ surface, regression coverage, and exact-head CI have actually landed.
 
 ### Source baseline refresh (2026-12-08)
 
-The gate was rechecked against PR #767 head `270ca70928d8af42c3ac026c8300fcf5f56b4cbc`. The primary-wait and additional-link constraints described above remain present: `thread_wait_registration_pin()` still starts a non-coordinated registration with one primary link; `thread_wait_registration_attach_link_internal()` requires that primary blocked tuple; and `thread_wake_commit()` still commits the thread-wide completion record rather than coordinator arbitration. No production multi-owner entry point or owner-ops adapter has appeared at this head.
+The gate was rechecked against PR #767 exact head `92f8b2bcb3bdc0bfad1407da41038c2f62244231` on 2026-12-08. `thread_wait_registration_pin()` still begins a non-coordinated registration and attaches one primary link. `thread_wait_registration_attach_link_internal()` still requires an already-BLOCKED thread with a valid primary tuple and matching pin/reference counts. `thread_block_with_ops()` still transitions the current thread directly to BLOCKED for one owner. `thread_wake_commit()` still validates the primary owner tuple and claims `thread->wait_completion`; it does not arbitrate through `thread->wait_registration.coordinator` or drain all published links before READY/runqueue publication. EVENT and IPC queue validators still require their respective legacy primary wait tuples. No production multi-owner entry point or EVENT/IPC `pros_wait_owner_ops` adapter exists at this head.
 
-The separate `WAIT-COORDINATOR-LOCKING-DESIGN.md` was corrected to distinguish typed per-link primitives from production wiring. The lock order there remains a proposed contract, not an implemented lock proof.
+The coordinator and per-link owner-ops helpers remain foundational primitives exercised by host lifecycle tests. They do not constitute production scheduler integration. The separate `WAIT-COORDINATOR-LOCKING-DESIGN.md` continues to distinguish typed per-link primitives from production wiring; its lock order is proposed, not an implemented lock proof. The scheduler/run queue and thread registry remain UP-oriented. This audit makes no SMP-safety claim.
