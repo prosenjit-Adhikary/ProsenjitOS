@@ -211,6 +211,7 @@ static const struct pros_wait_owner_ops test_ipc_owner_ops = {
     .release_owner = test_owner_release,
     .publish_locked = test_owner_publish_locked,
     .validate_locked = test_owner_validate_locked,
+    .claim_locked = test_owner_claim_locked,
     .retry = test_owner_retry,
     .preflight_cancel = test_owner_preflight_cancel,
     .detach_locked = test_owner_detach_locked,
