@@ -552,3 +552,42 @@ block, delayed EVENT set, duplicate producer coalescing, queue saturation,
 worker retry, and teardown-vs-in-flight token. Only after these deterministic
 tests pass should the static kernel worker be added. No worker or scheduler
 source was changed by this audit.
+
+
+### Post-owner-lock notification gate (2026-12-08, exact head `7b16bcee829c7e0d4222ec07d0bc13afc654dacc`)
+
+A second focused call-graph audit found a constraint that must be resolved before
+connecting the deferred worker's persistent EVENT:
+
+- `object_event_set()` holds the global `object_handle_lock` while it calls
+  `event_wake_waiters_locked()`. That helper calls
+  `thread_wake_from_wait_owner_outcome()` before the EVENT lock is released.
+- The existing legacy wake path can reach `thread_wake_commit()` and
+  `thread_enqueue()` inside that owner-locked call chain. The lock is global
+  to object operations, so calling `object_event_set()` recursively from this
+  path would deadlock; it is not a valid worker-notification callback.
+- A coordinated wake producer may publish/coalesce a generation-pinned token
+  while holding one owner lock, but it must only mark notification pending
+  there. The outermost owner operation must issue the persistent worker
+  notification after releasing the owner lock. IPC and timeout producers need
+  the same explicit post-unlock contract.
+- The worker's queue-empty check/reset protocol must remain serialized with
+  token publication. A post-unlock notifier may run late or be duplicated;
+  correctness must come from the persistent event plus queue recheck, not
+  from one notification per token.
+
+Required implementation gate before enabling a production worker:
+
+1. Define a bounded, allocation-free post-owner-unlock notification handoff
+   that cannot lose a wake if producers coalesce while the worker is parking.
+2. Enumerate every EVENT, IPC, cancellation, and future timeout producer and
+   prove each outermost path drains its notification obligation after unlocking.
+3. Add lock-order and lost-wakeup tests for producer-under-owner-lock,
+   delayed post-unlock notify, duplicate notify, worker final-empty/reset race,
+   and queue saturation.
+4. Keep the existing legacy EVENT/IPC callback path unchanged until separate
+   regression coverage proves equivalence.
+
+This is a source-backed integration constraint, not a production implementation
+or SMP-safety claim. The worker, production per-link adapters, and timeout
+queue remain unimplemented.
