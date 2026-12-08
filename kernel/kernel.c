@@ -2266,11 +2266,16 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                                       &native_partition_view.device, 0u);
         if (native_rc != PROSENJITFS_OK)
             native_storage_fail("native ProsenjitFS writable mount", native_rc);
-        if (vfs_kernel_file_open(&native_fs.mount, "/native-persist.bin",
-                          PROS_VFS_O_WRITE | PROS_VFS_O_CREATE,
-                          &native_file) != PROS_VFS_OK) {
+        native_rc = vfs_kernel_file_open(&native_fs.mount,
+                                          "/native-persist.bin",
+                                          PROS_VFS_O_WRITE | PROS_VFS_O_CREATE,
+                                          &native_file);
+        if (native_rc != PROS_VFS_OK) {
+            serial_write("ProsenjitOS: native persistence create returned VFS rc=");
+            serial_hex64((uint64_t)(int64_t)native_rc);
+            serial_write("\n");
             (void)prosenjitfs_unmount(&native_fs);
-            native_storage_fail("native persistence file create", -4);
+            native_storage_fail("native persistence file create", native_rc);
         }
         native_rc = vfs_file_write(&native_file, native_payload,
                                    sizeof(native_payload), &done);
