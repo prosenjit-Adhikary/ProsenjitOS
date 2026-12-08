@@ -2556,3 +2556,13 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - These results supersede the earlier pending/cancelled-run notes for this exact head. The earlier failure on a different merge commit is not evidence of a current failure; this exact head's coordinator lifecycle stress now passes.
 - Scope boundary remains unchanged: CI success validates the current implementation and regression suite, not production multi-owner wait integration. Production EVENT/IPC still use legacy single-owner thread registration; coordinator-bound multi-link transaction is not wired into the production wait path. Deferred generation-pinned scheduler handoff, detach-all-before-READY, timeout worker, atomic WaitAny/WaitAll, guest wait syscall/usercopy/Win32 result mapping, CPL3 wait stress, SMP safety and physical hardware validation remain incomplete.
 - This entry is a documentation-only follow-up. No kernel source changed after the validated code head above.
+
+
+### Exact-head CI revalidation — documentation checkpoint (2026-12-08)
+
+- Rechecked PR #767 at exact head `355fb27c660418ad87d9df75bcc2eb66e35f37aa`; branch remains `phase2/windows-waitability-contract-20261205`, PR remains Draft/Open/Unmerged.
+- Security Architecture run #13271: SUCCESS.
+- Build/Boot run #13784: SUCCESS. The workflow completed its configured build/boot validation for this exact PR head.
+- Compared the current source against the recorded integration gate: production `thread_block_with_ops()` still begins a legacy single-owner registration; the coordinator-bound begin/arm/drain path remains unwired to production EVENT/IPC. `thread_wake_commit()` still claims the legacy per-thread completion and publishes READY through `thread_enqueue()`; production all-link drain and deferred generation-pinned scheduler handoff remain absent.
+- No kernel C source changed in this checkpoint. The CI results validate the exact documentation/source head, but do not close the production multi-owner wait gap.
+- Next implementation gate remains a separate thread-owned coordinated begin/arm/block/rollback/drain lifecycle with scheduler handoff serialized and tested before either backend is migrated. Preserve the existing legacy EVENT/IPC path until that contract is proven.
