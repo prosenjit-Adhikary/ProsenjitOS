@@ -673,3 +673,42 @@ Consequences for the next implementation:
 No scheduler source was changed by this audit. The atomic block-and-switch
 primitive remains a production prerequisite, and the deferred worker must not
 be enabled until the no-successor and wake-before-switch cases are resolved.
+
+
+### Scheduler handoff exact-source confirmation (2026-12-08, PR head a32ce75fa0d2f2e772298654b730b06ca693b829)
+
+A fresh source scan checked the current kernel/thread.c, kernel/object.c,
+kernel/timer.c, kernel/context_switch.asm, and kernel/syscall.c after the
+atomic block-and-switch gate above.
+
+Additional exact-source facts:
+
+- thread_schedule_preempt() has one occurrence in kernel/thread.c: its
+  definition. There are no production call sites. It is not an established
+  blocking/wait handoff API.
+- The cooperative scheduler's no-successor behavior is still a plain
+  -1 from thread_schedule(). The interrupt scheduler has a separate
+  bootstrap-stack sti; hlt park path when no eligible thread exists, but
+  there is no dedicated idle thread or resumable cooperative idle context.
+- object_event_wait_block() disables interrupts through the object lock,
+  checks/consumes persistent signal state, retains the EVENT object,
+  publishes a legacy single-owner BLOCKED registration, then restores the
+  prior IRQ flags and returns. It does not call a scheduler or context switch.
+- thread_context_switch() restores the incoming thread's saved RFLAGS with
+  popfq; therefore an atomic C block path must define exactly which saved IF
+  state is carried into the outgoing continuation and must not assume that
+  disabling interrupts in the caller automatically persists across the switch.
+- The syscall IPC receive path rejects blocking when thread_has_runnable()
+  is false, but that precheck is not a general scheduler fallback and does not
+  provide a reusable block-and-switch contract for EVENT or future wait sets.
+- timer_dispatch() remains tick/counter-only. No deferred completion or
+  timeout work is dispatched there.
+
+This confirms the previous gate rather than satisfying it. Do not wire
+object_event_wait_block() to thread_schedule_preempt() and do not create a
+worker on the assumption that the interrupt idle loop is a cooperative
+scheduler continuation. The next production design must provide an explicit
+atomic scheduler handoff with a defined no-successor policy and deterministic
+wake-before-switch/IRQ-state tests. No scheduler source changed in this audit;
+the deferred worker and production coordinated EVENT/IPC adapters remain
+disabled.
