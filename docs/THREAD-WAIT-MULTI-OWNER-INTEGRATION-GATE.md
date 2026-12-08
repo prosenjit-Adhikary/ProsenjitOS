@@ -187,3 +187,26 @@ The new registration-level arm helper is a tested primitive, not a complete sche
 - Security Architecture run `48065516228`: SUCCESS.
 - Build/Boot run `48065516221`: SUCCESS. The exact run completed the warnings-as-errors build and both ISO QEMU and native BIOS QEMU boot steps successfully.
 - This confirms the audit/documentation head and all code inherited from the previously tested code head. It does not extend the feature boundary: production coordinated multi-owner thread block/wake handoff, atomic multi-object EVENT/IPC registration, timeout/deadline worker, guest wait syscall/usercopy, Win32 result mapping, CPL3 wait stress, SMP support, and physical hardware validation remain open.
+
+
+### Exact source refresh (2026-12-08, PR head 98bb088fecf855ad02174cba4e178f704355fc85)
+
+The earlier source refresh above predates the coordinated-begin/typed-link groundwork now present at this head. The exact-head audit confirms the following narrower status:
+
+Implemented primitives (not yet a production wait path):
+
+- `thread_wait_registration_begin_coordinated()` begins a generation-bound ARMING registration while the thread remains RUNNING and initializes the matching legacy completion generation.
+- `thread_wait_registration_attach_link_with_ops()` and `thread_wait_registration_publish_link_with_ops()` can bind typed per-link metadata, retain an owner, call an all-or-nothing `publish_locked` callback, and account a successfully published link in the coordinator.
+- `pros_wait_registration_arm()` verifies the expected link count and publication metadata before transitioning ARMING to PENDING.
+- Coordinator claim, drain accounting, retirement primitives and host lifecycle tests exist.
+
+Production integration is still absent:
+
+- EVENT and IPC define no production `pros_wait_owner_ops` adapter and do not call the typed per-link publish helper. Their waiter queues and validators still require the legacy thread-wide `wait_kind / wait_channel / wait_ops` tuple and BLOCKED state.
+- There is no production API that begins a coordinated wait, publishes links across multiple EVENT/IPC owners, arms it, rechecks persistent conditions, and commits the scheduler BLOCKED transition as one protocol.
+- `thread_wake_commit()` explicitly rejects coordinator-bound registrations through `thread_wait_legacy_handoff_allowed()`; it still claims the legacy `thread->wait_completion` and immediately exposes READY/runqueue state. It does not claim the registration coordinator, drain all links, or defer scheduler publication until detach completes.
+- The existing WaitAny/WaitAll bitmap aggregator records readiness/result only. It does not reserve multiple auto-reset objects and atomically consume them for WaitAll.
+- Timer code converts Win32 timeout values to absolute ticks, but no production deadline queue or deferred timeout worker is wired to wait registrations.
+- No Windows wait syscall, bounded usercopy path, Win32 wait-result/LastError mapping, or CPL3 wait-set integration is present.
+
+Implementation order remains: (1) introduce a thread-owned coordinated wait-set state machine and deferred scheduler handoff without changing legacy behavior; (2) add and test the EVENT per-link adapter; (3) add and test the IPC per-link adapter; (4) implement two-phase all-owner detach and retry-safe completion; (5) add timeout queue/worker; (6) implement atomic WaitAny/WaitAll reservation semantics; (7) add syscall/usercopy/result mapping and CPL3 stress. Every step must cross-check the current branch and active PRs before editing. This is a source audit, not a validation claim. Keep PR #767 Draft/Open/Unmerged.
