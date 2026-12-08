@@ -3793,6 +3793,7 @@ int thread_schedule_preempt(void) {
         thread_wait_owner_test_max_lock_depth = 0u;
         thread_wait_owner_test_detach_calls = 0u;
         thread_wait_owner_test_release_calls = 0u;
+        thread_wait_owner_test_release_state_ok = 1u;
         thread_wait_owner_test_release_registration = 0;
         if (thread_wait_registration_begin_coordinated(&probe, 2u) != 0 ||
             thread_wait_registration_publish_link_with_ops(
@@ -3810,6 +3811,7 @@ int thread_schedule_preempt(void) {
             thread_wait_owner_test_max_lock_depth != 1u ||
             thread_wait_owner_test_detach_calls != 2u ||
             thread_wait_owner_test_release_calls != 2u ||
+            !thread_wait_owner_test_release_state_ok ||
             !pros_wait_registration_idle(&probe.wait_registration) ||
             probe.state != PROS_THREAD_RUNNING || thread_is_queued(&probe))
             return -88;
