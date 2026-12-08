@@ -2430,3 +2430,18 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Added test-only checkpoint diagnostics to `tests/wait_coordinator_lifecycle_test.c` so the next exact-head Security Architecture run reports the failing assertion group. No production kernel source or API was changed.
 - Diagnostic commit: `fab6459b0bdcd307ed225804a7cb09cc50ab1838`. This diagnostic commit has not yet been validated by CI.
 - Next: inspect the exact checkpoint from the new run, correct only the proven mismatch, then rerun exact-head Security Architecture and Build/Boot. Keep PR #767 Draft/Open/Unmerged.
+
+
+## 2026-12-08 — PR #767 production multi-owner source audit
+
+- Audit baseline source head: `97a233fe5fc4efa1fa69c0deeda5bcdc9df5889f`.
+- Exact-head Security Architecture run #13250: SUCCESS. Exact-head Build/Boot run #13763: SUCCESS, including warnings-as-errors kernel build, ProsenjitFS, exFAT, ISO QEMU and Native BIOS QEMU. These runs validate only the source at the recorded head.
+- Repository/PR cross-check: PR #767 remains Draft/Open and is based on the existing Phase 2 Linux VFS open-description PR #766 branch; do not create a duplicate waitability PR or change the parent branch as part of this task.
+- Source files inspected: `kernel/include/thread.h`, `kernel/thread.c`, `kernel/include/wait_completion.h`, `kernel/object.c`, `kernel/include/object.h`, `kernel/ipc.c`, and the existing waitability design audit.
+- Confirmed production EVENT and IPC queues already store generation-bound registration-link pointers. Do not recreate these queues.
+- Confirmed the production EVENT and IPC paths still use the legacy single-owner `pros_thread_wait_ops` tuple. Neither backend installs a `pros_wait_owner_ops` table or calls `thread_wait_registration_publish_link_with_ops()`. Production primary wait setup uses non-coordinated `pros_wait_registration_begin()`; the coordinated begin/claim/drain helpers are exercised by host tests, not by production wait setup.
+- Confirmed `thread_wake_commit()` validates and completes only the primary wait tuple and uses the separate `thread_wait_completion` record. It does not yet arbitrate a secondary owner through the registration coordinator or drain all owner queues before scheduler publication.
+- Result: this branch has multi-link/coordinator primitives and lifecycle tests, but **production multi-owner EVENT/IPC integration is not implemented**. No percentage or completion claim is made.
+- Added source-backed audit and dependency sequence to `docs/WINDOWS-HANDLE-WAITABILITY-DESIGN-AUDIT.md` at documentation commit `0e35034a26e718cf69217d2869a1f32bc9ead0a2`.
+- No production kernel code changed in this audit checkpoint. The next implementation task is to design the production coordinated wait-registration entry point and the lock-order-safe all-owner drain handoff before wiring EVENT/IPC operations tables. The current scheduler/registries remain UP-oriented; no SMP safety is claimed.
+- This documentation commit has not yet been validated by exact-head CI. Do not reuse the prior #13250/#13763 results as evidence for the documentation commit's exact head.
