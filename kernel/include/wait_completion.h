@@ -633,6 +633,10 @@ struct pros_wait_registration_link;
  * - lock_owner/unlock_owner are paired by the generic drain path. They must
  *   acquire/release only the named owner's lock and preserve the lock state in
  *   the token. The coordinator never holds two owner locks simultaneously.
+ * - recheck_locked runs under that same owner's lock after coordinator ARMING
+ *   has transitioned to PENDING. It returns 1 when the condition is ready (and
+ *   claims the terminal coordinator result), 0 when still unsignaled, or -1
+ *   on validation/error. It must not detach links or publish scheduler state.
  * - The backend detaches its queue entry before calling registration detach;
  *   the registration helper clears metadata before release_owner is called.
  *
@@ -651,6 +655,8 @@ struct pros_wait_owner_ops {
     int (*validate_locked)(const struct pros_wait_registration_link *link);
     int (*claim_locked)(struct pros_wait_registration_link *link,
                         uint32_t outcome);
+    /* Recheck condition under owner lock; 1=claimed/ready, 0=not ready. */
+    int (*recheck_locked)(struct pros_wait_registration_link *link);
     int (*retry)(struct pros_wait_registration_link *link);
     int (*preflight_cancel)(struct pros_wait_registration_link *link);
     int (*detach_locked)(struct pros_wait_registration_link *link);
@@ -669,7 +675,7 @@ static inline int pros_wait_owner_ops_valid(
     return ops && kind != 0u && ops->kind == kind &&
            ops->retain_owner && ops->release_owner &&
            ops->publish_locked && ops->validate_locked && ops->claim_locked &&
-           ops->retry &&
+           ops->recheck_locked && ops->retry &&
            ops->preflight_cancel && ops->detach_locked && ops->cancel_locked &&
            ops->lock_owner && ops->unlock_owner;
 }
