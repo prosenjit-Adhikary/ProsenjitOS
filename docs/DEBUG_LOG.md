@@ -2698,3 +2698,13 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Security Architecture on `00a09f49d3d17f854ab7206ff223c0d45a449230` passed; Build/Boot failed at kernel compilation because of that test-placement defect. Earlier Security Architecture failure on `0a1ab336c88dea9afa2f9051a320a0dea59cbadc` was the missing host-test lock callbacks; those callbacks were added in `00a09f49d3d17f854ab7206ff223c0d45a449230`.
 - Latest code head before this log entry: `34a358230c0e9e4e8937d5536c82b1ae3ba8baae`. Exact-head CI was re-triggered and was running at the time of the log update; no PASS is claimed.
 - This is a detach-all foundation only. Scheduler arm/recheck/block, terminal syscall-frame mapping, READY/runqueue publication after all detaches, and production EVENT/IPC migration remain incomplete. PR #767 stays Draft/Open/Unmerged.
+
+
+## 2026-12-08 — Coordinated post-drain scheduler publication
+
+- Added thread_wait_registration_complete_coordinated() as the post-claim completion handoff. It requires a BLOCKED runnable thread with no legacy owner tuple, drains any still-active coordinated links, requires registration retirement and a retained terminal coordinator result, then claims/verifies the thread completion record before READY/runqueue publication.
+- Runqueue enqueue failure restores BLOCKED state and the saved user frame while retaining the immutable completion outcome/winner. A subsequent call can retry READY publication without attempting to drain already-retired owner links again.
+- Extended the kernel scheduler self-test to force enqueue failure, verify the signaled result and winner index remain immutable, retry, and verify READY publication occurs only after both owner references have been released.
+- Exact source commit for this implementation: `694bcf5d94dc842293c243f8412404a19566342c`. Follow-up design record: `7e962359e9781ad228e497fe46ea07e62ee5e118`.
+- The preceding exact-head CI run on `6454a3a50dfb78ed304793aa97544581485aedf5` was in progress when this next batch began; it is treated as provisional PASS only for sequencing. It is not reported as a verified PASS. New exact-head CI will be checked after this implementation/documentation batch.
+- Remaining: coordinated arm/recheck/RUNNING-to-BLOCKED transaction, production EVENT/IPC adapters using the new lock callbacks, timeout queue/worker, atomic WaitAny/WaitAll acquisition, guest wait syscall/usercopy, Win32 result/LastError mapping, CPL3 stress and SMP validation. PR #767 remains Draft/Open/Unmerged.
