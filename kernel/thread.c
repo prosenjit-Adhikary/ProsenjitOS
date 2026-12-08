@@ -2214,7 +2214,6 @@ int thread_wait_registration_drain_coordinated(struct pros_thread *thread)
     for (;;) {
         flags = thread_irq_save();
         if (thread->wait_generation != generation ||
-            registration->thread != thread ||
             registration->generation != generation ||
             !registration->coordinator_bound ||
             !pros_wait_registration_consistent(registration)) {
@@ -2227,7 +2226,8 @@ int thread_wait_registration_drain_coordinated(struct pros_thread *thread)
             thread_irq_restore(flags);
             return retired ? 0 : -1;
         }
-        if (registration->state != PROS_WAIT_REGISTRATION_ACTIVE) {
+        if (registration->thread != thread ||
+            registration->state != PROS_WAIT_REGISTRATION_ACTIVE) {
             thread_irq_restore(flags);
             return -1;
         }
