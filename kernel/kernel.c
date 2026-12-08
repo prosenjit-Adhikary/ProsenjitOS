@@ -2319,6 +2319,18 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 serial_hex64(sector[0]);
             }
             serial_write("\n");
+            native_rc = block_device_read(&native_partition_view.device,
+                native_fs.sb.data_start, 1u, sector);
+            serial_write("ProsenjitOS: PFS root directory-index read rc=");
+            serial_hex64((uint64_t)(int64_t)native_rc);
+            if (native_rc == PROS_BLOCK_OK) {
+                serial_write(" magic=");
+                for (uint32_t i = 0u; i < 4u; ++i) {
+                    serial_hex64(sector[i]);
+                    serial_write(" ");
+                }
+            }
+            serial_write("\n");
             (void)prosenjitfs_unmount(&native_fs);
             native_storage_fail("native persistence file create", native_rc);
         }
