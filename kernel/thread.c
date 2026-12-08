@@ -4124,6 +4124,8 @@ int thread_kernel_selftest(void) {
         struct pros_wait_owner_release early_second_release = {
             0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
         };
+        struct pros_wait_registration_link *early_link = 0;
+        uint32_t early_state = PROS_WAIT_COORDINATOR_EMPTY;
         first_owner = 0xD3u;
         second_owner = 0xD4u;
         probe.state = PROS_THREAD_RUNNING;
@@ -4139,7 +4141,22 @@ int thread_kernel_selftest(void) {
         if (thread_wait_registration_begin_coordinated(&probe, 2u) != 0 ||
             thread_wait_registration_publish_link_with_ops(
                 &probe, PROS_THREAD_WAIT_EVENT, &first_owner,
-                &thread_wait_primary_test_ops, &early_first_release) != 0 ||
+                &thread_wait_primary_test_ops, &early_first_release) != 0)
+            return -93;
+
+        /*
+         * A signal racing with ARMING is advisory only. The coordinator must
+         * remain ARMING until every planned owner link has been published;
+         * the post-publication condition recheck then claims the real result.
+         */
+        early_link = pros_wait_registration_find_link(
+            &probe.wait_registration, PROS_THREAD_WAIT_EVENT, &first_owner);
+        if (!early_link ||
+            pros_wait_registration_claim_link(
+                early_link, PROS_WAIT_OUTCOME_SIGNALED) != 0 ||
+            pros_wait_coordinator_read(&probe.wait_registration.coordinator,
+                probe.wait_generation, &early_state, 0, 0) != 0 ||
+            early_state != PROS_WAIT_COORDINATOR_ARMING ||
             thread_wait_registration_publish_link_with_ops(
                 &probe, 4u, &second_owner,
                 &thread_wait_owner_test_ops, &early_second_release) != 0 ||
