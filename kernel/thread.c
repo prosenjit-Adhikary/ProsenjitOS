@@ -1995,9 +1995,10 @@ int thread_wait_registration_publish_link_with_ops(
         return -1;
 
     /*
-     * The caller holds this owner's lock. The attach helper retains the owner
-     * before exposing its generation-bound link; publish_locked then installs
-     * the queue node under the same lock, closing the metadata/queue gap.
+     * The caller holds this owner's lock. Retain before exposing the
+     * generation-bound link; publish_locked then installs the queue node
+     * under the same lock, closing the metadata/queue gap. Any failed retain
+     * acquisition is returned for release only after the caller unlocks.
      */
     /*
      * Retain before exposing registration metadata. If attachment fails,
@@ -3158,8 +3159,8 @@ int thread_kernel_selftest(void) {
 
         /*
          * Duplicate (kind, owner) publication must fail before a second
-         * queue node is exposed, and the speculative strong reference must
-         * be released while the owner lock is still held.
+         * queue node is exposed. Its speculative strong reference is returned
+         * as deferred work and released only after the owner lock is dropped.
          */
         thread_wait_owner_test_release_expected_state =
             PROS_WAIT_REGISTRATION_ACTIVE;
