@@ -2556,7 +2556,7 @@ int thread_wake_from_wait_owner(struct pros_thread *thread,
 
 static void thread_kernel_selftest_entry(void) { }
 
-int thread_kernel_selftest(void) {{
+int thread_kernel_selftest(void) {
     static struct pros_thread probe;
     static struct pros_wait_completion completion_probe;
     static struct pros_wait_completion completion_matrix[
