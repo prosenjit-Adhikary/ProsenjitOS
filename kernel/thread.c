@@ -1894,6 +1894,7 @@ static int thread_wait_registration_attach_link_internal(
     if (coordinated_arming) {
         uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
         valid_registration =
+            ops != 0 &&
             thread->state == PROS_THREAD_RUNNING &&
             thread->wait_kind == PROS_THREAD_WAIT_NONE &&
             !thread->wait_channel && !thread->wait_ops &&
@@ -2640,6 +2641,22 @@ int thread_kernel_selftest(void) {
         pros_wait_set_init(&wait_timeout_probe, 105u, 1u, 0u) == 0)
         return -17;
 
+
+    /*
+     * A coordinated registration must never accept a legacy untyped link.
+     * This guards the public attach_link() compatibility API from silently
+     * creating an owner link that has no per-link dispatch operations.
+     */
+    probe.state = PROS_THREAD_RUNNING;
+    if (thread_wait_registration_begin_coordinated(&probe, 1u) != 0)
+        return -19;
+    if (thread_wait_registration_attach_link(
+            &probe, PROS_THREAD_WAIT_EVENT,
+            &registration_owner_tokens[0]) == 0)
+        return -20;
+    if (thread_wait_registration_abort_coordinated(&probe) != 0)
+        return -21;
+    probe.state = PROS_THREAD_NEW;
 
     if (probe.registry_next || probe.kernel_stack_base) return -1;
     if (thread_init_kernel(&probe, UINT64_MAX,
