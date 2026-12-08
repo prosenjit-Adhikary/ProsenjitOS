@@ -372,3 +372,46 @@ A source audit of `kernel/thread.c`, `kernel/idt.asm`, and `kernel/timer.c` clar
 - This design is currently UP-only. Local interrupt masking is not an SMP lock; no SMP claim is made. The worker wake API and its race tests must precede any production timeout queue integration.
 
 No production scheduler or timer code was changed by this audit. In particular, do not claim that the timeout/deferred-worker path is implemented merely because the bootstrap idle context can receive IRQs.
+
+
+
+## 2026-12-08 — production multi-owner integration source audit
+
+Audit baseline: exact branch head `97a233fe5fc4efa1fa69c0deeda5bcdc9df5889f`.
+
+### Verified existing implementation
+
+- EVENT has a production bounded waiter queue in `kernel/object.c`; its queue entries are registration-owned link pointers. Event state, waiter membership, object references and revocation are protected by the global object lock.
+- IPC has a production bounded waiter queue in `kernel/ipc.c`; its queue entries are registration-owned link pointers. Queue/message state and waiter membership are protected by the channel lock.
+- `kernel/include/wait_completion.h` defines generation-bound registration links, optional typed `pros_wait_owner_ops`, coordinator publication/claim/drain accounting, and coordinated-registration primitives.
+- `kernel/thread.c` contains helper APIs for attaching, publishing, detaching and releasing an additional owner link with a typed operations table.
+- The exact-head CI baseline for this source head passed: Security Architecture run #13250 and Build/Boot run #13763, including warnings-as-errors kernel build, ProsenjitFS, exFAT, ISO QEMU and Native BIOS QEMU.
+
+### Critical integration gap — do not call this multi-owner yet
+
+Direct source cross-check at the audit head found:
+
+1. `kernel/object.c` and `kernel/ipc.c` contain no production `pros_wait_owner_ops` table. Both backends still use the legacy `pros_thread_wait_ops` callback tuple.
+2. The primary wait setup in `thread_wait_registration_pin()` calls the non-coordinated `pros_wait_registration_begin()` and attaches the legacy owner link without an operations table.
+3. `pros_wait_registration_begin_coordinated()` is currently exercised by the host lifecycle test; no production wait setup calls it.
+4. `thread_wait_registration_publish_link_with_ops()` and the typed per-link callbacks are not called by the production EVENT or IPC queue paths.
+5. `thread_wake_commit()` validates and completes only the primary `thread->wait_kind / wait_channel / wait_ops` tuple and publishes the separate `thread->wait_completion` result. It does not dispatch completion through every registration link or use the coordinator as the production winner authority.
+6. The thread structure explicitly documents that additional link slots are not yet wired to independent owner callbacks.
+
+Therefore the current code is a single-primary-owner wait path plus multi-link/coordinator primitives and host tests. EVENT and IPC multi-owner integration is **not implemented**. A passing coordinator unit test is not evidence of production multi-owner scheduling.
+
+### Required implementation order
+
+1. Define the production registration entry point for a wait set: establish the generation and expected owner/deadline link count before publishing any owner queue entry; preserve the current single-owner wrappers.
+2. Add complete, kind-matched, kernel-static per-link operations tables for EVENT and IPC. Each callback must have a documented owner-lock convention; retain/release must be non-finalizing under the owner lock, with finalizers deferred.
+3. Route each backend's condition-check/register/publish path through the typed link publication helper. On partial publication failure, abort ARMING, detach every already-published link under its own owner lock, and release references only after the corresponding lock is dropped.
+4. Introduce one production completion authority that arbitrates signal, cancellation, termination, revocation and timeout exactly once. A secondary owner must be able to claim a wait without pretending it is the primary `wait_channel`.
+5. Do not enqueue/resume the waiter while other owner queues still contain live links. Define and test a lock-order-safe drain/cleanup handoff; no backend may acquire a second owner's lock while holding its own lock or the coordinator lock.
+6. Only after the common registration/drain path is proven should timeout/deadline links and atomic WaitAny/WaitAll consumption be added.
+7. Add real kernel tests for EVENT+EVENT, EVENT+IPC, IPC+IPC, duplicate-owner rejection, partial publication rollback, winner-index preservation, enqueue failure/retry, close/revoke/cancel/exit races, and reference/finalizer accounting. Then add CPL3 syscall and Win32 mapping tests.
+
+### Concurrency boundary
+
+The audited scheduler, thread registry and relevant lifetime registries remain UP-oriented. The coordinator's atomic/spin operations do not make the whole scheduler or object registries SMP-safe. Do not enable SMP wait registration or claim SMP safety as part of this work.
+
+This audit is a source-level finding and implementation plan. It adds no production multi-owner behavior and must not be reported as a feature completion.
