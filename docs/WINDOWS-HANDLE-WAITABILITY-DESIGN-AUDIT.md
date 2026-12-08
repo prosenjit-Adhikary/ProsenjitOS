@@ -451,3 +451,18 @@ The implementation boundary remains unchanged:
 Do not start the guest wait syscall or claim WaitAny/WaitAll readiness yet. First implement and test the shared production registration transaction and completion/drain handoff, then migrate EVENT and IPC to typed per-link owner operations. Preserve the current single-owner paths until both backends pass mixed-owner, partial-publication rollback, winner retry, cancellation/revocation/termination and reference/finalizer tests.
 
 Timeout/deadline worker, atomic WaitAll reservation/rollback, guest HANDLE wait syscall, bounded usercopy, Win32 result/LastError mapping, CPL3 wait stress, SMP proof and physical hardware validation remain open. Passing exact-head CI validates the current baseline; it does not close these gates.
+
+
+## 2026-12-08 — exact-head EVENT integration re-audit
+
+Audit baseline: PR #767 exact head `5eec886daa978136bc6f042f705f4b01f6dd7bf6`.
+
+- Re-fetched `kernel/object.c`, `kernel/include/object.h`, `kernel/include/wait_completion.h`, `kernel/thread.c`, and this design audit at the same commit.
+- Confirmed the production EVENT path still enters through `object_event_wait_block()` -> `thread_block_with_ops(PROS_THREAD_WAIT_EVENT, ...)`. It installs the legacy thread-wide `pros_thread_wait_ops` tuple and a single primary owner link.
+- The production EVENT queue still uses `event_waiter_validate/retry/cancel` and the owner-lock-held `thread_wake_from_wait_owner_outcome()` path. Its signal/revoke handling and auto-reset pending-signal handoff remain tied to that legacy single-owner contract.
+- The coordinated registration APIs and typed `pros_wait_owner_ops` publication/drain machinery exist in `kernel/thread.c`, but the production EVENT implementation has no static `pros_wait_owner_ops` table and does not call `thread_wait_registration_publish_link_with_ops()` or `thread_wait_registration_arm_and_block_coordinated()`.
+- Therefore the recent owner-link/coordinator work is still foundation and self-test coverage; it has not migrated production EVENT to independent multi-owner completion. Do not advertise EVENT+EVENT or mixed EVENT/IPC wait sets as supported.
+- Safety constraint: do not call `thread_wait_registration_complete_coordinated()` while holding the object lock. Its generic drain reacquires each owner lock. A correct migration must claim/snapshot under the event lock, release it, then drain/complete; auto-reset signal ownership must survive a losing link, ARMING abort, enqueue failure and cancellation without loss or duplication.
+- No kernel source changed in this audit. The next production slice remains the EVENT owner adapter plus registration/wake/drain integration and deterministic race tests; only after it passes should IPC be migrated to the same contract.
+
+Exact-head workflow query at audit time: Security Architecture run `48090627206` completed SUCCESS; Build/Boot run `48090627175` was IN_PROGRESS. The running workflow is not recorded as PASS. The earlier exact-head run status is superseded by this query.
