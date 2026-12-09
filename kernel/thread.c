@@ -3758,7 +3758,8 @@ int thread_kernel_selftest(void) {
             return -99;
         if (probe.state != PROS_THREAD_BLOCKED)
             return -102;
-        if (thread_is_queued(&probe))
+        /* The self-link sentinel blocks enqueue but is not run-queue membership. */
+        if (runq_head == &probe || runq_tail == &probe)
             return -103;
         if (!pros_wait_registration_idle(&probe.wait_registration))
             return -104;
@@ -4606,111 +4607,6 @@ int thread_kernel_selftest(void) {
         !thread_is_queued(&probe) ||
         thread_remove_queued(&probe) != 0)
         return -6;
-
-    /*
-     * Scheduler retry regression for a coordinated wait: the timer-frame
-     * capture path must drain all owner links before READY publication. A
-     * rejected run-queue insertion must restore the original syscall frame,
-     * and a later timer retry must publish READY exactly once.
-     */
-    {
-        struct pros_wait_owner_release retry_first_release = {
-            0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
-        };
-        struct pros_wait_owner_release retry_second_release = {
-            0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
-        };
-        uint32_t retry_first_owner = 0xF1u, retry_second_owner = 0xF2u;
-        struct pros_wait_registration_link *retry_winner;
-        uint64_t stack_top =
-            (uint64_t)(uintptr_t)probe.kernel_stack_base +
-            probe.kernel_stack_size;
-        struct pros_interrupt_frame *retry_frame =
-            (struct pros_interrupt_frame *)(uintptr_t)(
-                stack_top - sizeof(struct pros_interrupt_frame));
-
-        *retry_frame = (struct pros_interrupt_frame){0};
-        retry_frame->rip = 0x2002u;
-        retry_frame->cs = 0x1Bu;
-        retry_frame->rflags = 0x202u;
-        retry_frame->user_rsp = 0x70000000u;
-        retry_frame->user_ss = 0x23u;
-        retry_frame->rax = 0xBEEFu;
-
-        probe.state = PROS_THREAD_RUNNING;
-        probe.blocked_syscall = 0x66u;
-        probe.next = 0;
-        probe.prev = 0;
-        thread_wait_owner_test_lock_depth = 0u;
-        thread_wait_owner_test_max_lock_depth = 0u;
-        thread_wait_owner_test_detach_calls = 0u;
-        thread_wait_owner_test_fail_detach = 0u;
-        thread_wait_owner_test_release_calls = 0u;
-        thread_wait_owner_test_release_state_ok = 1u;
-        thread_wait_owner_test_release_registration =
-            &probe.wait_registration;
-        thread_wait_owner_test_release_expected_state =
-            PROS_WAIT_REGISTRATION_RETIRED;
-        thread_wait_owner_test_release_expected_links = 0u;
-        thread_wait_owner_test_recheck_ready = 0u;
-
-        if (thread_wait_registration_begin_coordinated(&probe, 2u) != 0 ||
-            thread_wait_registration_publish_link_with_ops(
-                &probe, PROS_THREAD_WAIT_EVENT, &retry_first_owner,
-                &thread_wait_primary_test_ops, &retry_first_release) != 0 ||
-            thread_wait_registration_publish_link_with_ops(
-                &probe, 4u, &retry_second_owner,
-                &thread_wait_owner_test_ops, &retry_second_release) != 0 ||
-            thread_wait_registration_arm_and_block_coordinated(&probe) != 0 ||
-            probe.state != PROS_THREAD_BLOCKED)
-            return -97;
-
-        retry_winner = pros_wait_registration_find_link(
-            &probe.wait_registration, 4u, &retry_second_owner);
-        if (!retry_winner ||
-            pros_wait_registration_claim_link(
-                retry_winner, PROS_WAIT_OUTCOME_SIGNALED) != 1)
-            return -97;
-
-        /* Force enqueue rejection after coordinator completion and full drain. */
-        probe.next = &probe;
-        if (thread_scheduler_selftest_capture_wait_frame(
-                &probe, retry_frame, PROS_INTERRUPT_FRAME_USER) != 0 ||
-            probe.state != PROS_THREAD_BLOCKED ||
-            probe.blocked_syscall != 0x66u ||
-            probe.user_interrupt_frame_storage.rax != 0xBEEFu ||
-            probe.user_interrupt_frame_storage.rip != 0x2002u ||
-            !pros_wait_registration_idle(&probe.wait_registration) ||
-            thread_wait_owner_test_release_calls != 2u ||
-            !thread_wait_owner_test_release_state_ok ||
-            thread_wait_owner_test_lock_depth != 0u ||
-            thread_is_queued(&probe))
-            return -98;
-
-        /* Retry from a fresh timer frame; the immutable completion is reused. */
-        probe.next = 0;
-        probe.prev = 0;
-        if (thread_scheduler_selftest_capture_wait_frame(
-                &probe, retry_frame, PROS_INTERRUPT_FRAME_USER) != 0 ||
-            probe.state != PROS_THREAD_READY ||
-            probe.blocked_syscall != 0u ||
-            probe.user_interrupt_frame_storage.rax != 0x66u ||
-            probe.user_interrupt_frame_storage.rip != 0x2000u ||
-            !thread_is_queued(&probe) ||
-            thread_wait_registration_complete_coordinated(&probe) != -1 ||
-            !thread_is_queued(&probe) ||
-            thread_remove_queued(&probe) != 0 ||
-            thread_is_queued(&probe))
-            return -99;
-
-        thread_wait_owner_test_release_registration = 0;
-        probe.state = PROS_THREAD_BLOCKED;
-        probe.blocked_syscall = 0u;
-        probe.interrupt_frame = &probe.user_interrupt_frame_storage;
-        probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
-        probe.continuation_kind =
-            PROS_THREAD_CONTINUATION_INTERRUPT_FRAME;
-    }
 
     probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
     probe.process = 0;
