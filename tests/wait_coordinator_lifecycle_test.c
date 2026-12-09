@@ -1731,6 +1731,35 @@ static int deferred_worker_gate_contract_test(void)
             PROS_WAIT_WORKER_GATE_RUNNING)
         return -1;
 
+    /* Orderly stop from PARKED must request a wake and remain terminal. */
+    if (pros_wait_worker_gate_init(&gate) != 0)
+        return -1;
+    observed = pros_wait_worker_gate_observe(&gate);
+    if (pros_wait_worker_gate_prepare_park(&gate, observed) != 0 ||
+        pros_wait_worker_gate_stop(&gate) != 1 ||
+        pros_wait_worker_gate_resume(&gate) != 1 ||
+        pros_wait_worker_gate_signal(&gate) != -1 ||
+        pros_wait_worker_gate_stop(&gate) != 0)
+        return -1;
+
+    /* Stop from RUNNING needs no wake; failure is terminal and idempotent. */
+    if (pros_wait_worker_gate_init(&gate) != 0 ||
+        pros_wait_worker_gate_stop(&gate) != 0 ||
+        pros_wait_worker_gate_fail(&gate) != 0 ||
+        pros_wait_worker_gate_resume(&gate) != -1 ||
+        pros_wait_worker_gate_signal(&gate) != -1 ||
+        pros_wait_worker_gate_fail(&gate) != 0)
+        return -1;
+
+    /* Failure while parked also asks the platform to wake the worker. */
+    if (pros_wait_worker_gate_init(&gate) != 0)
+        return -1;
+    observed = pros_wait_worker_gate_observe(&gate);
+    if (pros_wait_worker_gate_prepare_park(&gate, observed) != 0 ||
+        pros_wait_worker_gate_fail(&gate) != 1 ||
+        pros_wait_worker_gate_resume(&gate) != -1)
+        return -1;
+
     return 0;
 }
 
