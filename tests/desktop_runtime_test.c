@@ -23,6 +23,9 @@ struct mock_backend {
     int return_zero_handle_once;
     int publish_handle_on_failed_start;
     struct pros_dml_runtime *reentry_runtime;
+    struct pros_dml_manager *reentry_manager;
+    const struct pros_dml_runtime_ops *reentry_ops;
+    int reenter_init_once;
     int reenter_start_once;
     int reenter_stop_once;
     int reentry_result;
@@ -40,6 +43,13 @@ static int mock_start(const struct pros_dml_manifest *manifest,
                    sizeof(mock->starts[mock->start_count]), "%s",
                    manifest->id);
     ++mock->start_count;
+    if (mock->reenter_init_once && mock->reentry_runtime &&
+        mock->reentry_manager && mock->reentry_ops) {
+        mock->reenter_init_once = 0;
+        mock->reentry_result = pros_dml_runtime_init(
+            mock->reentry_runtime, mock->reentry_manager,
+            mock->reentry_ops, mock);
+    }
     if (mock->reenter_start_once && mock->reentry_runtime) {
         mock->reenter_start_once = 0;
         mock->reentry_result =
@@ -139,6 +149,30 @@ int main(void)
     CHECK(pros_dml_register(&manager, &manifest) == PROS_DML_OK, 4);
     manifest = make_manifest("unused", 0);
     CHECK(pros_dml_register(&manager, &manifest) == PROS_DML_OK, 4);
+    {
+        struct pros_dml_manager failed_manager = manager;
+        struct pros_dml_manager running_manager = manager;
+        struct pros_dml_runtime untouched_runtime = {0};
+        struct pros_dml_runtime before_runtime = untouched_runtime;
+
+        CHECK(pros_dml_transition(&failed_manager, "unused",
+                                  PROS_DML_SESSION_STARTING) == PROS_DML_OK, 5);
+        CHECK(pros_dml_transition(&failed_manager, "unused",
+                                  PROS_DML_SESSION_FAILED) == PROS_DML_OK, 5);
+        CHECK(pros_dml_runtime_init(&untouched_runtime, &failed_manager,
+                                    &ops, &mock) == PROS_DML_ESTATE, 5);
+        CHECK(memcmp(&untouched_runtime, &before_runtime,
+                     sizeof(untouched_runtime)) == 0, 5);
+
+        CHECK(pros_dml_transition(&running_manager, "unused",
+                                  PROS_DML_SESSION_STARTING) == PROS_DML_OK, 5);
+        CHECK(pros_dml_transition(&running_manager, "unused",
+                                  PROS_DML_SESSION_RUNNING) == PROS_DML_OK, 5);
+        CHECK(pros_dml_runtime_init(&untouched_runtime, &running_manager,
+                                    &ops, &mock) == PROS_DML_ESTATE, 5);
+        CHECK(memcmp(&untouched_runtime, &before_runtime,
+                     sizeof(untouched_runtime)) == 0, 5);
+    }
     CHECK(pros_dml_runtime_init(&runtime, &manager, &ops, &mock) ==
           PROS_DML_OK, 5);
 
@@ -346,9 +380,13 @@ int main(void)
      * active order or reset the runtime while a callback is in flight.
      */
     mock.reentry_runtime = &runtime;
+    mock.reentry_manager = &manager;
+    mock.reentry_ops = &ops;
+    mock.reenter_init_once = 1;
     mock.reenter_start_once = 1;
     CHECK(pros_dml_runtime_start(&runtime, "session") == PROS_DML_OK, 15);
     CHECK(mock.reentry_result == PROS_DML_ESTATE, 15);
+    CHECK(mock.reenter_init_once == 0, 15);
     mock.reenter_stop_once = 1;
     CHECK(pros_dml_runtime_stop(&runtime) == PROS_DML_OK, 15);
     CHECK(mock.reentry_result == PROS_DML_ESTATE, 15);
