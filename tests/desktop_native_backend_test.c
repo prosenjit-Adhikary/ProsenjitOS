@@ -37,7 +37,7 @@ static uint64_t mock_invoke(uint64_t number, uint64_t arg1, uint64_t arg2,
     case PROS_DML_SYS_PROCESS_SPAWN: {
         const uint8_t *blob = (const uint8_t *)(uintptr_t)arg1;
         const pros_dml_process_spawn_request_v1 *request =
-            (const struct prosenjit_process_spawn_request_v1 *)(const void *)blob;
+            (const pros_dml_process_spawn_request_v1 *)(const void *)blob;
         uint32_t size = request->struct_size;
         if (size < sizeof(*request) ||
             size > PROS_DML_PROCESS_SPAWN_MAX_REQUEST_BYTES ||
