@@ -1476,23 +1476,19 @@ This is an implementation-design checkpoint; it does not migrate EVENT.
   refcount directly while the already-held `object_handle_lock` protects it;
   it must check object type/state and overflow and must not call a helper that
   reacquires the lock.
-- There is an additional contract inconsistency that blocks safe adapter
-  implementation: `thread_wait_registration_drain_coordinated()` unlocks the
-  owner and then calls `thread_wait_owner_release_dispatch()`, which invokes
-  `release_owner()` with no owner lock held. In contrast,
-  `thread_wait_registration_attach_link_with_ops()` directly invokes
-  `release_owner()` on attach failure while its caller is still required to
-  hold the owner lock. The header currently describes both retain and release
-  as owner-locked callbacks, which does not match the generic drain path.
-- Therefore a backend release callback cannot safely assume one lock state.
-  Do not implement EVENT release by directly decrementing the non-atomic
-  object refcount under an assumed lock. First normalize the generic API:
-  either make every release dispatch acquire the owner lock (without
-  double-locking callers that already hold it), or split locked and unlocked
-  release callbacks and make every call site explicit. The attach-failure
-  path must use the same normalized rule.
-- This is a source-backed API inconsistency, not a speculative EVENT-only
-  concern. Before implementation, also prove all owner-destruction paths obey
+- The release lock mismatch has now been corrected in
+  `thread_wait_owner_release_dispatch()`: deferred release tokens are
+  dispatched only after the original owner lock has been dropped, then the
+  dispatcher reacquires exactly that owner's lock before invoking
+  `release_owner()`. If lock acquisition fails, the token remains PENDING and
+  can be retried; after callback entry the token is consumed to prevent a
+  double decrement. The direct attach-failure rollback helper remains an
+  owner-locked operation, matching the callback contract.
+- The kernel thread self-test now requires release callbacks to observe owner
+  lock depth exactly one. The host lifecycle test likewise performs the
+  retain/release fixture callbacks while holding the owner lock. Exact-head
+  CI is required before this fix is considered validated.
+- Before EVENT implementation, still prove all owner-destruction paths obey
   the refcount gate and account for failure/teardown paths that can bypass
   `object_release_owner_deferred()`.
 
@@ -1513,10 +1509,12 @@ This is an implementation-design checkpoint; it does not migrate EVENT.
   EVENT recheck must observe persistent manual-reset state and preserve
   auto-reset signal assignment semantics. An auto-reset signal cannot be
   consumed merely because a different owner wins the coordinator.
-- The generic drain path locks one owner at a time and defers owner release
-  until after unlocking. EVENT callbacks must not call legacy wake helpers
-  that enqueue the thread while holding the global object lock; scheduler
-  READY/runqueue publication remains a separate post-drain operation.
+- The generic drain path locks one owner at a time, detaches under that
+  lock, unlocks, and dispatches the deferred release token; the dispatcher
+  reacquires the same owner lock solely for the release callback. EVENT
+  callbacks must not call legacy wake helpers that enqueue the thread while
+  holding the global object lock; scheduler READY/runqueue publication remains
+  a separate post-drain operation.
 
 **Implementation gate:** implement the EVENT adapter as a separate, testable
 backend layer first. Add tests for lock recursion avoidance, owner-reference
