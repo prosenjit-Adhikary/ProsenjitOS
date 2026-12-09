@@ -24,8 +24,6 @@ static struct pros_thread *current_thread;
 static struct pros_thread *thread_registry;
 static volatile uint8_t thread_scheduler_preemption_enabled;
 
-static void thread_service_deferred_wait_completions(void);
-
 static void thread_process_anchor_finalizer(struct pros_object *object,
                                              void *context);
 
@@ -767,7 +765,6 @@ int thread_manager_selftest_reset(void) {
             it->waitable_object.flags != 0u ||
             it->waitable_object.refcount != 1u ||
             it->wait_registration_pins != 0u ||
-            it->wait_completion_deferred != 0u ||
             it->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
             it->wait_pin_owner != 0 ||
             !pros_wait_registration_idle(&it->wait_registration))
@@ -807,7 +804,6 @@ int thread_manager_selftest_reset(void) {
         it->wait_kind = PROS_THREAD_WAIT_NONE;
         it->wait_channel = 0;
         it->wait_ops = 0;
-        it->wait_completion_deferred = 0u;
         it->blocked_syscall = 0;
         it->process = 0;
         it->state = PROS_THREAD_DEAD;
@@ -947,7 +943,6 @@ static int thread_initialize(struct pros_thread *thread,
     thread->wait_pin_kind = PROS_THREAD_WAIT_NONE;
     thread->wait_pin_owner = 0;
     pros_wait_registration_init_empty(&thread->wait_registration);
-    thread->wait_completion_deferred = 0u;
     (void)pros_wait_completion_init(&thread->wait_completion, 1u);
     thread->blocked_syscall = 0;
     thread->context.r15 = 0;
@@ -1432,7 +1427,6 @@ int thread_reap_process(struct pros_process *process) {
         thread->wait_kind = PROS_THREAD_WAIT_NONE;
         thread->wait_channel = 0;
         thread->wait_ops = 0;
-        thread->wait_completion_deferred = 0u;
         thread->blocked_syscall = 0;
     }
     thread_irq_restore(irq_flags);
@@ -1448,7 +1442,6 @@ int thread_reap_kernel(struct pros_thread *thread) {
         thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_channel ||
         thread->wait_ops || thread_is_queued(thread) ||
         thread->wait_registration_pins != 0u ||
-        thread->wait_completion_deferred != 0u ||
         thread->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
         thread->wait_pin_owner != 0 ||
         !thread_kernel_stack_valid(thread))
@@ -1484,7 +1477,6 @@ int thread_reap_kernel(struct pros_thread *thread) {
     thread->wait_kind = PROS_THREAD_WAIT_NONE;
     thread->wait_channel = 0;
     thread->wait_ops = 0;
-    thread->wait_completion_deferred = 0u;
     thread->blocked_syscall = 0;
     return 0;
 }
@@ -1933,14 +1925,6 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         (void)thread_activate_bootstrap_stack();
         for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
     }
-    /*
-     * Terminal wait notifications only set a per-thread pending bit while
-     * an owner lock is held. Drain them here, after the interrupt-side owner
-     * operation has returned, so detach/release and run-queue publication
-     * never execute under the signalling owner's lock.
-     */
-    thread_service_deferred_wait_completions();
-
     struct pros_thread *next =
         thread_dequeue_for_dispatch(THREAD_DISPATCH_INTERRUPT);
     if (!next) {
@@ -2813,76 +2797,6 @@ int thread_wait_registration_arm_and_block_coordinated(
         return thread_wait_registration_complete_coordinated(thread) == 1
                    ? 1 : -1;
     return -1;
-}
-
-int thread_wait_registration_defer_completion(struct pros_thread *thread)
-{
-    if (!thread)
-        return -1;
-
-    uint64_t flags = thread_irq_save();
-    struct pros_wait_registration *registration = &thread->wait_registration;
-    uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
-    if ((thread->state != PROS_THREAD_BLOCKED &&
-         thread->state != PROS_THREAD_RUNNING) ||
-        !thread_process_runnable(thread) ||
-        thread->wait_kind != PROS_THREAD_WAIT_NONE ||
-        thread->wait_channel || thread->wait_ops ||
-        thread->wait_generation == 0u ||
-        !registration->coordinator_bound ||
-        registration->thread != thread ||
-        registration->generation != thread->wait_generation ||
-        registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
-        pros_wait_coordinator_read(&registration->coordinator,
-            thread->wait_generation, &coordinator_state, 0, 0) != 0 ||
-        coordinator_state != PROS_WAIT_COORDINATOR_COMPLETED) {
-        thread_irq_restore(flags);
-        return -1;
-    }
-    thread->wait_completion_deferred = 1u;
-    thread_irq_restore(flags);
-    return 0;
-}
-
-/*
- * Service one deferred completion after the signalling owner has unlocked.
- * A failed drain/enqueue keeps the bit set, making the immutable terminal
- * result retryable on the next scheduler interrupt.
- */
-int thread_wait_registration_service_deferred(struct pros_thread *thread)
-{
-    if (!thread)
-        return -1;
-
-    uint64_t flags = thread_irq_save();
-    if (thread->wait_completion_deferred != 1u) {
-        thread_irq_restore(flags);
-        return 0;
-    }
-    thread_irq_restore(flags);
-
-    int rc = thread_wait_registration_complete_coordinated(thread);
-    if (rc >= 0) {
-        flags = thread_irq_save();
-        thread->wait_completion_deferred = 0u;
-        thread_irq_restore(flags);
-    }
-    return rc;
-}
-
-static void thread_service_deferred_wait_completions(void)
-{
-    /*
-     * The scheduler interrupt runs with local interrupts disabled. Registry
-     * membership and each pending bit therefore remain stable on the current
-     * UP scheduler while a single registration is drained. Owner locks are
-     * acquired/released one at a time by the coordinated drain routine.
-     */
-    for (struct pros_thread *thread = thread_registry; thread;
-         thread = thread->registry_next) {
-        if (thread->wait_completion_deferred == 1u)
-            (void)thread_wait_registration_service_deferred(thread);
-    }
 }
 
 int thread_wait_registration_complete_coordinated(struct pros_thread *thread)
@@ -4871,74 +4785,6 @@ int thread_kernel_selftest(void) {
             completion_winner != 0u)
             return -93;
         thread_wait_owner_test_recheck_ready = 0u;
-        probe.state = PROS_THREAD_BLOCKED;
-    }
-
-    /*
-     * A production owner may only mark a completed wait for deferred service
-     * while holding its own lock. The scheduler-side service must run after
-     * that lock is released and preserve the terminal result across a failed
-     * run-queue publication.
-     */
-    {
-        struct pros_wait_owner_release first_release = {
-            0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
-        };
-        struct pros_wait_owner_release second_release = {
-            0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
-        };
-        uint32_t first_owner = 0xD5u, second_owner = 0xD6u;
-        struct pros_wait_registration_link *winner_link;
-
-        probe.state = PROS_THREAD_RUNNING;
-        probe.wait_kind = PROS_THREAD_WAIT_NONE;
-        probe.wait_channel = 0;
-        probe.wait_ops = 0;
-        probe.wait_registration_pins = 0u;
-        probe.wait_pin_kind = PROS_THREAD_WAIT_NONE;
-        probe.wait_pin_owner = 0;
-        probe.wait_completion_deferred = 0u;
-        probe.next = 0;
-        probe.prev = 0;
-        if (thread_wait_registration_begin_coordinated(&probe, 2u) != 0 ||
-            thread_wait_registration_publish_link_with_ops(
-                &probe, PROS_THREAD_WAIT_EVENT, &first_owner,
-                &thread_wait_primary_test_ops, &first_release) != 0 ||
-            thread_wait_registration_publish_link_with_ops(
-                &probe, 4u, &second_owner,
-                &thread_wait_owner_test_ops, &second_release) != 0 ||
-            thread_wait_registration_arm_and_block_coordinated(&probe) != 0 ||
-            probe.state != PROS_THREAD_BLOCKED)
-            return -95;
-
-        winner_link = pros_wait_registration_find_link(
-            &probe.wait_registration, 4u, &second_owner);
-        if (!winner_link ||
-            pros_wait_registration_claim_link(
-                winner_link, PROS_WAIT_OUTCOME_SIGNALED) != 1 ||
-            thread_wait_registration_defer_completion(&probe) != 0 ||
-            probe.wait_completion_deferred != 1u)
-            return -96;
-
-        /* Simulate a transient scheduler enqueue failure after full drain. */
-        probe.next = &probe;
-        if (thread_wait_registration_service_deferred(&probe) == 0 ||
-            probe.state != PROS_THREAD_BLOCKED ||
-            probe.wait_completion_deferred != 1u ||
-            pros_wait_completion_read(&probe.wait_completion,
-                &completion_outcome, &completion_winner) != 1 ||
-            completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
-            completion_winner != 1u)
-            return -97;
-
-        probe.next = 0;
-        probe.prev = 0;
-        if (thread_wait_registration_service_deferred(&probe) != 0 ||
-            probe.state != PROS_THREAD_READY ||
-            probe.wait_completion_deferred != 0u ||
-            !thread_is_queued(&probe) ||
-            thread_remove_queued(&probe) != 0)
-            return -98;
         probe.state = PROS_THREAD_BLOCKED;
     }
 
