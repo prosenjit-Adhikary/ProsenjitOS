@@ -120,6 +120,19 @@ int process_spawn_path_owned(struct pros_process *parent, const char *path,
                              uint64_t *pid_out,
                              uint64_t *cleanup_token_out);
 int process_spawn_path_retry_cleanup(uint64_t cleanup_token);
+/* Userspace retry is bound to the active parent process that owns the token. */
+int process_spawn_path_retry_cleanup_owned(struct pros_process *parent,
+                                           uint64_t cleanup_token);
+/* Bounded, pointer-free userspace request staging; outputs PID/token on return. */
+#define PROS_PROCESS_USER_SPAWN_EFAULT -100
+#define PROS_PROCESS_USER_SPAWN_EINVAL -101
+#define PROS_PROCESS_USER_SPAWN_E2BIG  -102
+#define PROS_PROCESS_USER_SPAWN_ENOMEM -103
+int process_spawn_user_request(struct pros_process *parent,
+                               const struct pros_address_space *user_space,
+                               uint64_t user_request,
+                               uint64_t *pid_out,
+                               uint64_t *cleanup_token_out);
 int process_spawn_path_contract_selftest(void);
 int process_owned_spawn_selftest(
     struct pros_process *parent, const uint8_t *image, uint64_t image_size,
