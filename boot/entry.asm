@@ -437,6 +437,23 @@ user_test_entry:
     cmp rax, rbx
     jne .user_halt
 
+    ; Exercise public PROCESS_SPAWN ID 17 from CPL3. The first request has
+    ; a valid bounded blob but a deliberately wrong ABI version; the second
+    ; pointer is nonzero but outside the user address space.
+    lea rdi, [r14 + 256]
+    mov rax, 17                 ; PROSENJIT_SYS_PROCESS_SPAWN
+    int 0x80
+    mov rbx, 0xFFFFFFFFFFFFFFEA ; PROSENJIT_SYSCALL_EINVAL
+    cmp rax, rbx
+    jne .user_halt
+
+    mov rdi, 0xFFFFFFFFFFFFF000
+    mov rax, 17
+    int 0x80
+    mov rbx, 0xFFFFFFFFFFFFFFF2 ; PROSENJIT_SYSCALL_EFAULT
+    cmp rax, rbx
+    jne .user_halt
+
     ; The kernel queued a READY direct child and published its PID in our
     ; private test page. Terminate it through the public CPL3 ABI, then reap
     ; it and verify that the kernel copied the requested exit status.
