@@ -3777,21 +3777,21 @@ int thread_kernel_selftest(void) {
             return -98;
 
         /*
-         * Count successful READY publications for this probe only. The
-         * self-link sentinel forces the first attempt to fail without adding
-         * run-queue membership.
+         * Inject a transient enqueue failure at the actual READY publication
+         * boundary. This must leave the retired coordinator result and the
+         * original USER syscall frame available for a later scheduler retry.
          */
         thread_test_enqueue_watch = &probe;
         thread_test_enqueue_success_count = 0u;
-        probe.next = &probe;
+        thread_test_fail_enqueue_once();
         if (thread_scheduler_selftest_capture_wait_frame(
                 &probe, retry_frame, PROS_INTERRUPT_FRAME_USER) != 0)
             return -99;
         if (probe.state != PROS_THREAD_BLOCKED ||
+            probe.next || probe.prev ||
             thread_test_enqueue_success_count != 0u)
             return -102;
-        /* The self-link sentinel blocks enqueue but is not run-queue membership. */
-        if (runq_head == &probe || runq_tail == &probe)
+        if (thread_is_queued(&probe))
             return -103;
         if (!pros_wait_registration_idle(&probe.wait_registration))
             return -104;
@@ -3804,11 +3804,9 @@ int thread_kernel_selftest(void) {
             completion_winner != 0u)
             return -106;
         if (probe.user_interrupt_frame_storage.rax != 0u ||
-            probe.user_interrupt_frame_storage.rip != 0x1002u)
+            probe.user_interrupt_frame_storage.rip != 0x1002u ||
+            probe.blocked_syscall != 0x55u)
             return -107;
-
-        probe.next = 0;
-        probe.prev = 0;
 
         if (thread_scheduler_selftest_capture_wait_frame(
                 &probe, retry_frame, PROS_INTERRUPT_FRAME_USER) != 0)
@@ -3818,6 +3816,10 @@ int thread_kernel_selftest(void) {
             return -120;
         if (!thread_is_queued(&probe))
             return -110;
+        if (!pros_wait_registration_idle(&probe.wait_registration) ||
+            !thread_wait_owner_test_release_state_ok ||
+            thread_wait_owner_test_release_calls != 1u)
+            return -115;
         if (probe.user_interrupt_frame_storage.rax != 0x55u)
             return -111;
         if (probe.user_interrupt_frame_storage.rip != 0x1000u)
