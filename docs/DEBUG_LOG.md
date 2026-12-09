@@ -2203,3 +2203,13 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Branch: `phase1/process-registry-bounded-ownership-contract-20261209`, based on #758 head `b3d95e41b7237fd373d326493cf183e744428059`. Documentation commit: `057ad6db4db607711d61a53dfc67167af38ae593`.
 - Verification: documentation/source review only. No build, host regression, Security Architecture, ISO QEMU, or BIOS QEMU run was executed for this documentation-only commit. Exact-head CI is required before the design PR can be considered verified.
 - #773 and #774 remain Draft/Open/Unmerged. #758 remains Draft/Open/Unmerged.
+
+
+## 2026-12-09 — Process registry caller/storage follow-up audit
+
+- Re-read `kernel/process.c`, `kernel/include/process.h`, and the process bootstrap/regression sections of `kernel/kernel.c` on the #775 head.
+- Confirmed six intrusive-list traversal/authority sites in `kernel/process.c`: PID lookup, duplicate-PID scan, register, unregister, child-presence scan, and pointer-membership scan. They must be migrated as one unit; raw `next` dereference cannot be made safe by adding only a traversal bound.
+- Confirmed the public-to-kernel internal interfaces still accept caller-supplied process storage through `process_register`, `process_create`, and `process_spawn`. Only `process_spawn_owned` selects from the 16-entry kernel-owned process/thread pool.
+- Found automatic bootstrap/lifecycle process objects and static spawn fixtures in `kernel/kernel.c`. This makes caller-storage lifetime migration a concrete call-site task; it is not safe to assume all registered objects already come from the owned pool.
+- Did not modify source/tests or claim the inventory complete: other repository source callsites and exact object/static-memory sizing still need verification. No CI was run for this follow-up.
+- No new registry implementation, duplicate table, or PR was created; this work extends the existing #775 documentation branch.
