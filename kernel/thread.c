@@ -5187,8 +5187,9 @@ int thread_kernel_selftest(void) {
         thread_wait_owner_test_fail_detach = 1u;
         thread_wait_owner_test_release_calls = 0u;
         thread_wait_owner_test_release_state_ok = 1u;
-        thread_wait_owner_test_release_registration =
-            &invalid_cleanup_probe.wait_registration;
+        /* Multi-owner links release one at a time; inspect the final
+         * registration after the complete drain rather than in each callback. */
+        thread_wait_owner_test_release_registration = 0;
         thread_wait_owner_test_release_expected_state =
             PROS_WAIT_REGISTRATION_RETIRED;
         thread_wait_owner_test_release_expected_links = 0u;
