@@ -2221,3 +2221,13 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - The existing 16-entry process descriptor pool accounts for 100,608 bytes (98.25 KiB) before thread descriptors, pool state, and future registry metadata. This is not the full kernel `.bss` measurement and does not justify increasing capacity.
 - The next implementation gate is to add an assertion/report compiled against the repository headers and measure linked ELF `.bss` on an exact build. Capacity must retain adequate static-memory headroom.
 - No source/test change or CI claim is made by this sizing probe.
+
+
+## 2026-12-09 — Concrete process creation call-site inventory
+
+- Scanned `kernel/process.c`, `kernel/include/process.h`, and `kernel/kernel.c` at the #775 head.
+- `kernel/kernel.c`: 13 `process_create()` call expressions, 12 `process_spawn()` call expressions, and one boot-time `process_register(&init_process)`. Most are boot-time regression fixtures, but their stack/static storage and cleanup must be classified before migration.
+- `kernel/process.c`: production `process_spawn_owned()` reserves one of 16 kernel-owned process/thread pairs and calls the general spawn transaction. Its internal lifecycle self-test uses automatic parent/child descriptors and a static process/thread spawn fixture.
+- Boot `init_process` is automatic storage in the non-returning kernel entry path; it has effectively kernel lifetime but is not drawn from the dedicated owned pool.
+- This inventory confirms the ownership migration is broader than swapping a linked list for an index array. Do not repurpose the paired pool or change API signatures until all fixture lifetimes and scheduler dependencies are mapped.
+- No kernel source changed and no CI run is claimed. This is an inventory update on #775, not a completed registry implementation.
