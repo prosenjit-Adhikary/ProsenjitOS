@@ -443,13 +443,13 @@ user_test_entry:
     mov rdi, [r14 + 128]
     test rdi, rdi
     jz .user_halt
-    mov rax, 12                 ; PROSENJIT_SYS_PROCESS_TERMINATE
+    mov rax, 19                 ; PROSENJIT_SYS_PROCESS_TERMINATE
     mov rsi, 73
     int 0x80
     test rax, rax
     jnz .user_halt
 
-    mov rax, 9                  ; PROSENJIT_SYS_PROCESS_WAIT
+    mov rax, 16                 ; PROSENJIT_SYS_PROCESS_WAIT
     mov rdi, [r14 + 128]
     lea rsi, [r14 + 136]
     int 0x80
