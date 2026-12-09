@@ -42,3 +42,67 @@ These boundaries were checked in PR #758's current source: `kernel/process.c`, `
 ## DML integration gate
 
 PR #772 may continue developing its backend-neutral orchestration and tests. A production native adapter remains blocked until the public spawn, blocking wait/reap, and authorized termination contracts above exist and pass CPL3 tests. Do not wire a mock backend into boot and do not claim Xfce/KDE launch support before real adapter and display/input integration are validated.
+
+
+## Syscall register and usercopy audit — 2026-12-09
+
+The entry/dispatch path was checked directly in `kernel/idt.asm`,
+`kernel/syscall.c`, `kernel/usercopy.c`, and `kernel/usercopy.asm`.
+
+### Existing register contract
+
+- `RAX` carries the syscall number on entry and the result on return.
+- The saved GPR frame passed by `isr128` is ordered
+  `RAX,RBX,RCX,RDX,RSI,RDI,RBP,R8,R9,R10,R11,R12,R13,R14,R15`.
+- Therefore the dispatcher's current indices are `registers[5] = RDI`,
+  `registers[4] = RSI`, `registers[3] = RDX`, `registers[2] = RCX`,
+  `registers[7] = R8`, and `registers[8] = R9`.
+- PR #773's ID 9 mapping (RDI=direct-child PID, RSI=status pointer) matches
+  the actual entry frame. Future ABI work must use this mapping and must not
+  assume the System V function-call argument order is already represented by
+  the C array indices.
+
+### Usercopy boundary and wait/reap issue
+
+- `copy_from_user()` and `copy_to_user()` first validate the complete range,
+  then call fault-recovering assembly. They do not pin pages or retain a
+  mapping against later unmap/remap.
+- `kernel/usercopy.asm` disables local interrupts for the byte-copy loop and
+  uses global fault-recovery state. This is a single-CPU mechanism, not a
+  per-CPU/SMP-safe usercopy implementation.
+- The current PR #773 `process_wait_internal()` enters `process_irq_save()`
+  before child lookup/preflight and keeps IRQ exclusion active across
+  `copy_to_user()`, thread reap, resource release and unregister. That
+  preserves its current UP transaction, but it means arbitrary usercopy is
+  performed inside the lifecycle critical section. This must not be copied
+  into a future blocking wait path or described as a general lock-safe pattern.
+- Before blocking wait or SMP support, introduce a reviewed output-memory
+  lifetime strategy (for example, explicit page pinning plus a two-phase
+  child wait/reap claim). A mere range validation before sleeping is not
+  sufficient. A mere copy-out outside the lifecycle guard is also insufficient
+  unless the child object and single-consumer wait claim remain stable across
+  the copy and final reap revalidation.
+- Preserve the existing retry guarantee: an invalid status destination must
+  never consume the zombie or lose its exit status.
+
+### Safe ABI design direction (not an ABI allocation)
+
+- Keep syscall number in RAX and use the verified RDI/RSI/RDX/RCX/R8/R9
+  argument slots.
+- A future spawn syscall should return the PID directly in RAX after the
+  complete child publication transaction. Do not publish a child and then
+  perform a fallible PID copy-out to userspace.
+- Path and argv/envp inputs must be copied into bounded kernel-owned storage
+  before any VFS operation. Derive parent and inherited authority only from
+  `process_current()`; never accept a parent PID, process pointer, security
+  level, or caller-supplied digest as authority.
+- No syscall number is reserved by this section. Allocate an ID only after
+  checking all shared ABI consumers, policy masks, syscall tests and current
+  open branches.
+- Do not expose raw process/thread kill primitives. A future terminate
+  operation needs its own parent/child or capability authority, graceful-stop
+  semantics, and race handling with exit and wait.
+
+This section is an audit/design clarification only. It adds no syscall,
+does not change ID 9's nonblocking behavior, and does not claim page pinning,
+blocking wait, or userspace termination exists.
