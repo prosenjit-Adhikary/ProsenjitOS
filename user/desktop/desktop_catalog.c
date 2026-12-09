@@ -17,9 +17,9 @@ static const struct pros_dml_desktop_profile profiles[] = {
         PROS_DML_PROFILE_PLANNED
     },
     {
-        "cinnamon",
-        "Cinnamon",
-        "https://github.com/linuxmint/Cinnamon",
+        "windows-compatible-shell",
+        "Windows-compatible shell (ReactOS Explorer reference)",
+        "https://reactos.org/architecture/",
         PROS_DML_PROFILE_PLANNED
     },
     {
