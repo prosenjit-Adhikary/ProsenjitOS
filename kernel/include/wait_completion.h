@@ -1329,8 +1329,6 @@ static inline int pros_wait_registration_idle(
            registration->thread == 0;
 }
 
-#endif
-
 
 /*
  * Bounded deferred completion notification queue.
@@ -1466,3 +1464,5 @@ static inline int pros_wait_deferred_queue_pop(
     pros_wait_deferred_queue_unlock(queue);
     return 1;
 }
+
+#endif
