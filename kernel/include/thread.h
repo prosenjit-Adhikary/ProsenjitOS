@@ -135,6 +135,10 @@ _Static_assert(__builtin_offsetof(struct pros_thread, context) +
                "thread_context_switch saved RFLAGS offset changed");
 _Static_assert(__builtin_offsetof(struct pros_thread, continuation_kind) == 112,
                "thread continuation discriminator ABI offset changed");
+_Static_assert(__builtin_offsetof(struct pros_thread, interrupt_frame) == 120,
+               "thread interrupt-frame pointer ABI offset changed");
+_Static_assert(__builtin_offsetof(struct pros_thread, interrupt_frame_kind) == 288,
+               "thread interrupt-frame kind ABI offset changed");
 
 #define PROS_THREAD_COOPERATIVE_STARTUP_WORDS 7u
 #define PROS_THREAD_KERNEL_STACK_SIZE 16384u
