@@ -952,3 +952,69 @@ No scheduler source or tests changed in this documentation refinement. The
 production continuation discriminator and unified dispatcher remain
 unimplemented. Scheduler/runqueue remains UP-oriented; no SMP-safety claim is
 made.
+
+### First-run stack-frame aliasing gate (2026-12-09, exact head ecba0f105687435145e37ccc18a14e51550c371d)
+
+A further startup-path audit found that a generic FIRST_RUN continuation tag
+would still be insufficient unless it also identifies which initial restore
+mechanism owns the thread's first stack image.
+
+Exact-source blobs:
+
+- `kernel/thread.c`: `7ba53446f9d7fbacd196aea4c41c0451cdf3bf70`
+- `kernel/context_switch.asm`: `60e678dabb1f8ccd27dec370a7017b55f4d47bf3`
+- `kernel/kernel.c`: `6830da27ba43fe436a8d96c79439c50d38a0e12e`
+- `kernel/include/thread.h`: `d0c285adfe68ae7ef5cbe3b201dc4d33d1e9bf55`
+- `kernel/idt.asm`: `f33a54c2ea586312bef6cf70cbfcfbd9f37eca71`
+
+Findings:
+
+1. `thread_initialize()` constructs a cooperative startup stack by placing
+   seven qwords (six restored callee-saved registers plus the return address)
+   below `kernel_stack_top`; it publishes that address as `context.rsp`.
+   The first cooperative restore enters `thread_start_trampoline`, which calls
+   `thread_bootstrap()`.
+2. `thread_schedule_interrupt()` independently synthesizes a 160-byte
+   `pros_interrupt_frame` at `kernel_stack_top - sizeof(frame)` when a
+   candidate has no saved interrupt frame.
+3. The cooperative startup image occupies
+   [`kernel_stack_top - 56, kernel_stack_top`); the synthesized IRET image
+   occupies [`kernel_stack_top - 160, kernel_stack_top`). These ranges
+   overlap. Synthesizing the IRET image over a thread whose cooperative
+   startup `context.rsp` is still authoritative overwrites that startup
+   context; later cooperative restore would consume corrupted stack data.
+4. The bootstrap CPL3 path in `kernel.c` explicitly performs
+   `thread_schedule()` followed by `thread_context_switch(0, ...)` to enter
+   the cooperative trampoline. The timer and syscall assembly stubs instead
+   dispatch through `thread_schedule_interrupt()`. These are distinct
+   first-entry mechanisms, not interchangeable ways to consume one generic
+   FIRST_RUN image.
+5. The complete repository tree audit's runtime entry paths are the timer
+   and syscall interrupt stubs; the cooperative preemption wrapper remains
+   without a production caller in the inspected kernel source. The direct
+   `thread_context_switch(0, ...)` call in `kernel.c` is an explicit
+   bootstrap handoff, not evidence that arbitrary runtime threads can be
+   resumed cooperatively.
+
+Required refinement before implementation:
+
+- Represent startup ownership explicitly: e.g. distinct
+  FIRST_RUN_COOPERATIVE and FIRST_RUN_IRET states (or an equally strong
+  startup-dispatch field), in addition to saved COOPERATIVE and
+  INTERRUPT_FRAME continuations.
+- A scheduler entry may consume only the startup image it owns. The IRET
+  scheduler must never synthesize over a cooperative startup stack; the
+  cooperative restore must never consume a stack after an IRET frame has
+  overwritten it.
+- Define the one-way transition from first-run image to saved continuation
+  only after the first restore has actually committed. Failed enqueue,
+  CR3, or TSS RSP0 activation must leave the original startup image and tag
+  authoritative.
+- Add guard/canary tests proving the two frame ranges, first-run dispatch
+  ownership, no accidental overlap writes, and rollback/retry without losing
+  the original startup continuation.
+
+No scheduler source, assembly, or test was changed. This is a source-backed
+design-gate correction; the continuation discriminator must distinguish
+startup mechanism as well as the later saved continuation format. UP-only;
+no SMP-safety claim.
