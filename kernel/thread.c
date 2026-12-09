@@ -3848,6 +3848,14 @@ int thread_kernel_selftest(void) {
             return -101;
 
         thread_wait_owner_test_release_registration = 0;
+        /*
+         * The coordinated retry test leaves a valid RETIRED generation.
+         * Subsequent legacy-wake tests must start with an empty registration;
+         * otherwise the legacy handoff guard correctly rejects the wake.
+         */
+        if (!pros_wait_registration_idle(&probe.wait_registration))
+            return -114;
+        pros_wait_registration_init_empty(&probe.wait_registration);
         probe.state = PROS_THREAD_NEW;
         probe.interrupt_frame = 0;
         probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
