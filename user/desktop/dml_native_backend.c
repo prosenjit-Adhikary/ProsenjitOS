@@ -69,8 +69,7 @@ static int relative_path_valid(const char *path, uint32_t capacity,
 {
     uint32_t length = 0u;
     uint32_t component_start = 0u;
-    if (!fixed_string_length(path, capacity, &length_out[0]) ||
-        !length_out)
+    if (!length_out || !fixed_string_length(path, capacity, length_out))
         return 0;
     length = *length_out;
     if (path[0] == '/')
@@ -121,7 +120,10 @@ static int build_package_path(const struct pros_dml_native_backend *backend,
               (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'))
             return 0;
     }
-    if ((root_length == 1u ? 0u : root_length) + 1u + id_length +
+    if ((id_length == 1u && manifest->id[0] == '.') ||
+        (id_length == 2u && manifest->id[0] == '.' &&
+         manifest->id[1] == '.') ||
+        (root_length == 1u ? 0u : root_length) + 1u + id_length +
         1u + entry_length + 1u > PROS_DML_NATIVE_PATH_MAX)
         return 0;
 
@@ -157,6 +159,8 @@ static void clear_slot(struct pros_dml_native_process_slot *slot)
     slot->pid = 0u;
     slot->cleanup_token = 0u;
     slot->state = NATIVE_SLOT_FREE;
+    for (uint32_t i = 0u; i < sizeof(slot->desktop_id); ++i)
+        slot->desktop_id[i] = '\0';
 }
 
 static struct pros_dml_native_process_slot *find_slot(
@@ -201,6 +205,11 @@ static int native_start(const struct pros_dml_manifest *manifest,
         return PROS_DML_ENOSPC;
     }
     slot->runtime_handle = backend->next_runtime_handle++;
+    for (uint32_t i = 0u; i <= sizeof(manifest->id) - 1u; ++i) {
+        slot->desktop_id[i] = manifest->id[i];
+        if (manifest->id[i] == '\0')
+            break;
+    }
 
     for (uint32_t i = 0u; i < sizeof(blob); ++i)
         blob[i] = 0u;
@@ -264,6 +273,18 @@ static int native_stop(const struct pros_dml_manifest *manifest,
     slot = find_slot(backend, runtime_handle);
     if (!slot)
         return PROS_DML_EINVAL;
+    {
+        uint32_t expected_length = 0u, supplied_length = 0u;
+        if (!fixed_string_length(slot->desktop_id, sizeof(slot->desktop_id),
+                                 &expected_length) ||
+            !fixed_string_length(manifest->id, sizeof(manifest->id),
+                                 &supplied_length) ||
+            expected_length != supplied_length)
+            return PROS_DML_EINVAL;
+        for (uint32_t i = 0u; i < expected_length; ++i)
+            if (slot->desktop_id[i] != manifest->id[i])
+                return PROS_DML_EINVAL;
+    }
 
     if (slot->cleanup_token != 0u) {
         result = backend->invoke(
