@@ -454,9 +454,10 @@ int pros_dml_runtime_validate_session_ref(
     if (!session_ref || !runtime_valid(runtime) ||
         session_ref->session_id == 0u || session_ref->reserved != 0u ||
         session_ref->generation == 0u ||
-        session_ref->runtime_cookie != (uintptr_t)runtime ||
         session_ref->session_id > runtime->manager->count)
         return PROS_DML_EINVAL;
+    if (session_ref->runtime_cookie != (uintptr_t)runtime)
+        return PROS_DML_ESTALE;
 
     if (runtime->active_count == 0u ||
         runtime->active_session_generation != session_ref->generation ||
