@@ -2873,3 +2873,9 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
   quarantine outcome: malformed continuation is never resumed, and failed
   owner detach does not clear or orphan the still-owned registration.
 - Commit: `ba98b072f44506fc05f93efd0351c7ef6a5104c3`.
+
+- Added a second invalid-frame regression for a coordinator-bound ARMING
+  transaction with zero published owner links. The cleanup path must use the
+  existing empty-ARMING abort/retire contract, publish DEAD only after the
+  registration is idle, and release the temporary kernel thread's stack.
+- Test commit: `83ede1d852a0e95a1cd55232e32391d865d24ffa`.
