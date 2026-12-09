@@ -29,3 +29,32 @@ A production adapter remains blocked on the reviewed public process spawn/wait/t
 ## Next dependency
 
 Complete and verify the native process-launch ABI and lifecycle contract, then implement a real adapter that returns a stable process handle only after successful launch and reports stop success only after termination and reap have completed.
+
+## Native adapter blocker audit (2026-12-09)
+
+The current source was re-checked against the DML adapter requirements. The following are distinct interfaces and must not be conflated:
+
+| Required operation | Current source evidence | DML consequence |
+|---|---|---|
+| Spawn an executable by path | Kernel-internal `process_spawn_path_owned()` exists and resolves through the parent's retained root mount. | Not callable by a normal userspace DML service; no public spawn syscall is present in the inspected dispatcher/header. |
+| Wait/reap a child | Kernel-internal `process_wait(parent, pid, exit_code)` exists and requires a zombie child. | No public userspace wait syscall; this is not itself a blocking wait operation. |
+| Terminate a child | `process_exit()` is the child's own exit path. | No reviewed parent-authorized terminate/stop API was found. A production stop adapter cannot safely kill a desktop process yet. |
+| Admit executable bytes | Path spawn checks execute permission and exact-byte admission. Digest-bound local grants are kernel-owned and volatile. | This does not make FatFs or ProsenjitFS production-trusted; caller-provided metadata or a filename must never grant trust. |
+| Waitable process notification | The Windows HANDLE waitability work is in a separate Phase 2 PR and its own public wait syscall is still listed as pending. | Do not reuse an incomplete Windows guest HANDLE wait path as the native DML process API. |
+
+### Integration sequence (do not bypass)
+
+1. Review and land the native userspace process ABI contract: bounded usercopy for path/argv/envp, caller/root-mount ownership, execute capability, exact-byte trust admission, PID/handle publication, and failure cleanup.
+2. Add parent-authorized graceful-stop/termination semantics and a wait/reap contract with explicit blocking/nonblocking behavior, exit status, timeout/cancellation, and exactly-once cleanup.
+3. Add CPL3 tests for spawn success/failure, invalid pointers, permission denial, untrusted executable rejection, child exit, wait/reap, and resource baselines.
+4. Only then implement the DML native adapter. It must retain a stable process identity, send a graceful stop request first, escalate only through an authorized termination API, and report stop success only after exit and reap.
+5. Keep the adapter unavailable for filesystems whose executable trust remains UNKNOWN.
+
+### Cross-PR ownership
+
+- PR #758 owns the kernel-internal transactional VFS path-spawn chain; do not duplicate it.
+- PR #751 owns digest-bound kernel-local executable trust; it does not provide persistent authenticated trust provisioning.
+- PR #767 owns Windows HANDLE waitability; its remaining wait syscall/queue work is not the native POSIX process ABI.
+- PR #772 owns DML dependency/session orchestration only. It must not implement a parallel process manager or fake public syscall wrappers.
+
+This audit is a source/PR boundary check, not implementation or runtime validation. Exact-head CI for PR #772 remains pending.
