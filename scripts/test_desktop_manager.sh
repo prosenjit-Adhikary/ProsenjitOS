@@ -14,3 +14,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
   -o "$TMP_DIR/desktop_manager_test"
 
 "$TMP_DIR/desktop_manager_test"
+
+# Keep all host-side DML tests under the existing desktop-only CI entry point.
+bash -n "$ROOT/scripts/test_desktop_catalog.sh"
+bash "$ROOT/scripts/test_desktop_catalog.sh"
