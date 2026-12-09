@@ -1364,3 +1364,27 @@ The worker gate remains a separate state protocol. It must not be wired to
 run-queue operations until this synchronization boundary and the persistent
 worker lifecycle are implemented and tested. No EVENT/IPC migration is
 authorized by this audit.
+
+
+### 2026-12-09 — UP run-queue IRQ critical-section implementation
+
+- [x] Added save/restore of the caller's interrupt flags to queue membership
+  inspection, enqueue, dequeue, and removal. Nested operations restore the
+  prior IF state rather than unconditionally enabling interrupts.
+- [x] Protected the dispatch queue-length snapshot, candidate scan, dequeue,
+  and incompatible-continuation rotation as one UP transaction. The
+  cooperative scheduler already holds an outer IRQ-save section across
+  dispatch and context activation; nested restoration preserves that state.
+  The interrupt dispatch caller executes from an interrupt-gate path and
+  likewise preserves the disabled state.
+- [x] Protected scheduler manager initialization.
+- [x] Re-audited direct queue access: process-termination unlink remains inside
+  its existing IRQ-save transaction; scheduler self-test probes and
+  self-test-only reset remain boot/test-only and are not a concurrent runtime
+  API. `thread_has_runnable()` now protects its queue traversal.
+- [ ] Exact-head Build/Boot and Security Architecture validation is required
+  for the implementation commit. Do not claim SMP safety: this is UP local
+  interrupt exclusion only.
+- [ ] Persistent worker creation/wake/park, queue-full retry ownership, EVENT
+  and IPC producer integration, CPL3 wait liveness, and SMP remain separate
+  unimplemented gates.
