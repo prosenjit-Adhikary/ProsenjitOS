@@ -166,11 +166,15 @@ static int runtime_stop_index(struct pros_dml_runtime *runtime,
         /* The process is stopped, but state storage is inconsistent. */
         runtime->process_handles[index] = 0u;
         (void)order_remove(runtime, index);
+        if (runtime->active_count == 0u)
+            runtime->active_session_generation = 0u;
         return rc;
     }
 
     runtime->process_handles[index] = 0u;
     (void)order_remove(runtime, index);
+    if (runtime->active_count == 0u)
+        runtime->active_session_generation = 0u;
     return PROS_DML_OK;
 }
 
@@ -184,6 +188,10 @@ int pros_dml_runtime_init(struct pros_dml_runtime *runtime,
     if (!runtime || !runtime_manager_valid(manager) ||
         !ops || !ops->start || !ops->stop)
         return PROS_DML_EINVAL;
+    /* Runtime storage is zero-initialized and may be initialized only once. */
+    if (runtime->magic != 0u)
+        return runtime->magic == PROS_DML_RUNTIME_MAGIC
+                   ? PROS_DML_ESTATE : PROS_DML_EINVAL;
 
     /*
      * A fresh runtime has no trustworthy process handles. Refuse to attach to
