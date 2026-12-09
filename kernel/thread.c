@@ -2945,7 +2945,8 @@ static int thread_block_with_ops_internal(
         link = pros_wait_registration_find_link(
             &current_thread->wait_registration, wait_kind, wait_owner);
         if (!link || !pros_wait_registration_link_valid(
-                link, current_thread, current_thread->wait_generation,
+                link, current_thread,
+                current_thread->wait_registration.generation,
                 wait_kind, wait_owner))
             return -2;
     }
@@ -3042,7 +3043,8 @@ int thread_register_wait_link(
         pros_wait_registration_find_link(&thread->wait_registration,
                                          wait_kind, wait_owner);
     if (!link || !pros_wait_registration_link_valid(
-            link, thread, thread->wait_generation, wait_kind, wait_owner))
+            link, thread, thread->wait_registration.generation,
+            wait_kind, wait_owner))
         return -2;
 
     if (thread_wait_completion_begin(thread) != 0) {
