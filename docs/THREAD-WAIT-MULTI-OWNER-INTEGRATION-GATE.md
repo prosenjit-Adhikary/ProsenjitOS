@@ -1250,3 +1250,6 @@ No production wait backend was migrated in this checkpoint. PR #767 remains Draf
 
 
 **CI failure reconciliation:** Security Architecture run #48243784420 initially failed because both new static test functions were defined but not registered in `main()`; `-Werror=unused-function` correctly rejected the test binary. Commit `ef3ff398f071dec31090c830fa5568b4fd32f856` adds both `RUN_TEST` registrations. This is a test wiring fix, not a change to the gate algorithm. Exact-head CI must rerun before the gate is considered validated.
+
+
+**CI reconciliation after test registration fix:** Security Architecture run #13445 (workflow run ID `48243906157`) completed **SUCCESS** on the PR head containing the two `RUN_TEST` registrations. The lifecycle stress step therefore compiled and executed the new worker-gate contract and race tests successfully. Build/Boot run #13958 (workflow run ID `48243906181`) is still **IN_PROGRESS**; kernel/boot artifact build is running, while ISO and native BIOS QEMU steps have not started. No exact-head Build/Boot PASS is claimed.
