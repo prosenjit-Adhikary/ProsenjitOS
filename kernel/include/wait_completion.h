@@ -1594,6 +1594,19 @@ static inline int pros_wait_deferred_queue_init(
     return 0;
 }
 
+/* Validate the complete ring invariant before indexing or mutating it. */
+static inline int pros_wait_deferred_queue_consistent_locked(
+    const struct pros_wait_deferred_queue *queue)
+{
+    return queue &&
+           queue->head < PROS_WAIT_DEFERRED_QUEUE_CAPACITY &&
+           queue->tail < PROS_WAIT_DEFERRED_QUEUE_CAPACITY &&
+           queue->count <= PROS_WAIT_DEFERRED_QUEUE_CAPACITY &&
+           queue->tail ==
+               (queue->head + queue->count) %
+                   PROS_WAIT_DEFERRED_QUEUE_CAPACITY;
+}
+
 /*
  * Internal insertion path. If release is non-NULL, ownership of one strong
  * reference transfers to the queue only on success. All rollback callbacks
@@ -1612,9 +1625,7 @@ static inline int pros_wait_deferred_queue_push_internal(
         if (release) release(thread);
         return -4; /* retry: queue lock is held by another context */
     }
-    if (queue->head >= PROS_WAIT_DEFERRED_QUEUE_CAPACITY ||
-        queue->tail >= PROS_WAIT_DEFERRED_QUEUE_CAPACITY ||
-        queue->count > PROS_WAIT_DEFERRED_QUEUE_CAPACITY) {
+    if (!pros_wait_deferred_queue_consistent_locked(queue)) {
         pros_wait_deferred_queue_unlock(queue);
         if (release) release(thread);
         return -1;
@@ -1723,9 +1734,7 @@ static inline int pros_wait_deferred_queue_pop(
         return -1;
     if (!pros_wait_deferred_queue_try_lock(queue))
         return -2; /* worker retries; never spin behind an interrupt producer */
-    if (queue->head >= PROS_WAIT_DEFERRED_QUEUE_CAPACITY ||
-        queue->tail >= PROS_WAIT_DEFERRED_QUEUE_CAPACITY ||
-        queue->count > PROS_WAIT_DEFERRED_QUEUE_CAPACITY) {
+    if (!pros_wait_deferred_queue_consistent_locked(queue)) {
         pros_wait_deferred_queue_unlock(queue);
         return -1;
     }
