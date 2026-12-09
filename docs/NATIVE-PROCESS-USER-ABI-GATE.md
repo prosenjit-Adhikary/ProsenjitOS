@@ -124,7 +124,7 @@ blocking wait, or userspace termination exists.
 - The operation is synchronous and forceful: it reuses `process_exit()` so the existing IPC waiter, thread termination, stack/CR3 preflight and ZOMBIE publication rules remain authoritative. Repeating the request for an already-ZOMBIE direct child is idempotent.
 - A child that still owns child processes is rejected with `EBUSY`; this syscall does not recursively kill a process tree and does not provide graceful application shutdown. After successful termination, the parent uses ID 9 to copy the exit status and reap the ZOMBIE.
 - Added kernel lifecycle regressions for self-termination rejection, missing child, unrelated parent rejection, successful direct-child termination, idempotent repeat, and final wait/reap. Added syscall policy-mask and CPL0-denial checks.
-- Kernel helper-level lifecycle, policy-mask and CPL0-denial regressions passed in PR #777's earlier exact-head runs. A follow-up now adds a real CPL3 test: the bootstrap parent queues a READY child, calls ID 12, then ID 9 and validates the copied exit status. Exact-head CI for that new CPL3 test is pending. This remains UP-only and does not claim concurrent/SMP lifecycle safety.
+- Kernel helper-level lifecycle, policy-mask and CPL0-denial regressions passed. The follow-up CPL3 test also passed exact-head Build/Boot run `48369482563` and Security Architecture run `48369482711` at commit `2bd8ccf303bf447c380fe1925dadb0ec68c38e86`: the bootstrap parent queues a READY child, calls ID 12, then ID 9 and validates copied exit status 73. Both ISO QEMU and Native BIOS QEMU emitted the required CPL3 syscall milestone before the harness timeout. This remains UP-only and does not claim concurrent/SMP lifecycle safety.
 
 
 ## CPL3 direct-child termination + wait syscall regression — 2026-12-09
@@ -132,4 +132,4 @@ blocking wait, or userspace termination exists.
 - The boot fixture queues a finite READY child while the bootstrap parent is still the running thread, with local timer interrupts disabled so the child cannot race ahead and exit naturally.
 - The child PID is copied into the parent's private user test page. The CPL3 assembly test calls syscall ID 12 with exit status 73, then syscall ID 9 with a writable status-output pointer; it verifies success and the copied status value.
 - The kernel completion path additionally verifies that the child process and owned-thread lookup are both gone after the user-mode wait/reap sequence.
-- Exact-head Build/Boot and Security Architecture checks are pending for the test addition. This validates the public terminate/wait syscall path, not CPL3 spawn ID 10.
+- Exact-head Build/Boot run `48369482563` and Security Architecture run `48369482711` passed at `2bd8ccf303bf447c380fe1925dadb0ec68c38e86`. The ISO and Native BIOS QEMU logs both contain the explicit CPL3 terminate/wait/reap success marker. This validates the public terminate/wait syscall path, not CPL3 spawn ID 10.
