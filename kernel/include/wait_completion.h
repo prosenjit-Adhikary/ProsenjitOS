@@ -1672,6 +1672,26 @@ static inline int pros_wait_deferred_queue_push_owned(
                                                    release);
 }
 
+/*
+ * Transfer a reference that the producer already acquired while holding the
+ * owner lock (or another lifetime guard). This is the lock-order-safe path for
+ * owners whose reference-count lock is the same lock as their waiter queue:
+ * acquire the reference before dropping that lock, then call this helper
+ * after unlock. The helper consumes the supplied reference on every outcome:
+ * success transfers it to the queue; duplicate, full, or invalid insertion
+ * releases it after the queue lock is dropped. Callers must keep the
+ * generation/retry obligation independently when the return is nonzero.
+ */
+static inline int pros_wait_deferred_queue_push_pre_retained(
+    struct pros_wait_deferred_queue *queue, void *thread,
+    uint64_t generation, pros_wait_deferred_release_fn release)
+{
+    if (!release)
+        return -1;
+    return pros_wait_deferred_queue_push_internal(queue, thread, generation,
+                                                   release);
+}
+
 /* Release a popped token's transferred strong reference exactly once. */
 static inline int pros_wait_deferred_token_release(
     struct pros_wait_deferred_token *token)
