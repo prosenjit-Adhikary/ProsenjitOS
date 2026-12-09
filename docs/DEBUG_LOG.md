@@ -2769,3 +2769,15 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - No kernel C or assembly code changed. No unified dispatcher, production fix, or runtime test PASS is claimed. Existing kernel self-test fixtures that manually set/clear interrupt-frame fields will need explicit discriminator updates as part of implementation.
 - Next code milestone remains the discriminator plus invariant helpers and lifecycle wiring, followed by fail-closed legacy dispatch guards and an explicit restore decision at the low-level boundary. Preserve the assembly ABI offsets (`context.rsp=88`, `context.rflags=104`) and the cooperative-to-CPL3 bootstrap handoff.
 - CI has not yet been checked for the documentation commit; no PASS is claimed for this new head.
+
+
+## 2026-12-09 — Stage 1 continuation discriminator and lifecycle bookkeeping
+
+- Added `pros_thread.continuation_kind` and the distinct continuation enum: NONE, FIRST_RUN_COOPERATIVE, FIRST_RUN_IRET, COOPERATIVE, INTERRUPT_FRAME. The field follows `context`; static assertions preserve `context.rsp=88`, `context.rflags=104`, and pin the new field at offset 112.
+- Thread initialization now publishes FIRST_RUN_COOPERATIVE. New-thread initial USER IRET frame construction requires that state and publishes INTERRUPT_FRAME. Live timer/syscall capture publishes the saved frame, privilege tag and INTERRUPT_FRAME discriminator together.
+- First-run kernel IRET synthesis records FIRST_RUN_IRET before publishing the complete frame as INTERRUPT_FRAME.
+- Invalid frame/capture failure, normal thread return, process termination, process/kernel reap, and self-test reset clear the frame payload/tag and set continuation NONE. Termination/reap preflights reject impossible continuation/payload combinations and dead threads retaining a resumable continuation.
+- Updated synthetic USER/KERNEL frame fixtures and stack-reap test fixtures to initialize continuation ownership explicitly.
+- Source commits: `9e6812b1f3f935613466f560fbd1cd9c6db53fdc`, `3512ee804cc4c0dbce7863a7c014fa901225b5d3`, `abe0cd593c32c7f1295c5d23fa651008fe5ef2c9`, `ac1a47aa1fa38c709e1ecca5daef9fae91db273f`, `88389d69e184d19dd30921e6f7740eba131a609c`, `3fc03f66d1d5bcbd9f7e3ff4bf6c7006d9a92679`, `8833398dbff8a8f31cb9a4738ef70d22130fba55`, `8c7c3c78c402ee8042d665c683df7c2ed7ccc9e6`.
+- Scope boundary: this is continuation metadata/lifecycle bookkeeping only. It does not yet prevent legacy cooperative and interrupt scheduler paths from consuming the wrong continuation; COOPERATIVE publication at the assembly save/restore boundary, shared-runqueue candidate filtering, unified CR3/TSS dispatch, explicit assembly restore decision and mixed-path rollback tests remain outstanding.
+- Exact-head CI must be checked on the documentation-updated branch head; no PASS is claimed yet. PR #767 remains Draft/Open/Unmerged.
