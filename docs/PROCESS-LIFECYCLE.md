@@ -64,3 +64,46 @@ Any future process-manager change should preserve:
 - a parent cannot exit while a direct child remains live or zombie;
 - process objects are unregistered only after their final object reference is released.
 
+
+
+## Session orchestration foundation — initial repository audit (2026-12-09)
+
+**Audit baseline:** default branch `main`, commit `6c1a1db354a6c57a0fb5d0d345f3d96e024eb420`. This section records the source-backed baseline only; it does not claim a kernel session manager or Phase 3 completion.
+
+### Existing authoritative mechanisms
+
+- `struct pros_process` owns a kernel object, PID/parent identity, lifecycle state, address space, capability/syscall policy, and process handle table. `process_exit()` transitions a live process to ZOMBIE after thread termination; `process_wait()` reaps a direct child only after thread reaping and resource release.
+- `struct pros_thread` distinguishes process-owned and kernel-owned threads. Process-owned threads retain a process pointer; kernel workers have no process/address-space owner.
+- Process handles are generation-encoded capability handles and are managed by the process-owned handle table. This is not equivalent to a session identity or session generation.
+- The kernel service manager has bounded registration, dependency-ordered startup, reverse dependency shutdown, retry counters, and explicit DEFINED/STARTING/RUNNING/STOPPING/FAILED/STOPPED states.
+- IPC channels have bounded message/waiter storage and scheduler wakeup integration. The IPC channel API does not expose a session identity or per-session authorization contract.
+- The Desktop Management Layer is userspace-owned. Its DML runtime is a backend-neutral orchestration layer, not a kernel session authority or a production process launcher.
+
+### Confirmed gaps and constraints
+
+- The current process and thread structures have no session ID, session-generation field, session pointer, or session-owned resource registry.
+- No kernel session lifecycle API or session registry was found in the audited default-branch source tree.
+- The scheduler source explicitly documents a single-CPU allocator assumption until scheduler/run-queue locking is implemented. The service-manager header separately requires single-owner serialization. These constraints prohibit claiming SMP-safe concurrent session operations.
+- The current kernel IPC contract and available event-related source inventory do not establish session-scoped IPC/EVENT authorization. A dedicated event subsystem contract was not found in the audited tree.
+- Existing process PID uniqueness is scoped to live registry entries; it must not be reused as a session identity/generation scheme.
+- Process teardown and thread reap ordering are established invariants. Any future session teardown must compose with them without releasing a process/thread/resource still current, queued, referenced, or waiting in IPC.
+
+### Existing in-progress work and dependency evidence
+
+- PR #772 (`7d8bade0be8f8cb6194e8c763b559e5e1b565a0d`) is an open Draft userspace DML orchestration reconciliation. It implements bounded dependency ordering and mock-backend lifecycle/rollback/retry tests. Its exact-head Build & Boot-test run #48362615659 and Security architecture run #48362615703 succeeded; this verifies that PR's host/build gates only, not a kernel session manager or production launch.
+- PR #778 is stacked on the DML runtime branch and attempts a native DML process adapter. Its exact head `a67a166fce1fa7d5ab19f1acf1e42e163af771ca` failed Build & Boot-test run #48372424055 because `user/desktop/dml_native_backend.h` includes missing `../../include/abi/process.h`; the DML registry/runtime host tests passed before that compile failure. Security architecture run #48372424270 succeeded. Do not treat the native adapter as integrated or verified.
+- Process spawn/wait/termination work is still represented by open, stacked Phase 1 PRs (#773, #776, #777 and their prerequisites). The Phase 3 integration boundary must be rechecked against the merged, reviewed native process ABI before binding session lifecycle to it.
+
+### Required implementation sequence
+
+1. Complete the current source/PR audit for process, thread, scheduler, handle/object, IPC, service and event ownership; reconcile the process ABI dependency stack before adding callers.
+2. Specify the kernel session identity, generation, lifecycle, ownership and authorization contract in this canonical document before adding fields or public APIs.
+3. Establish a concurrency model compatible with the actual scheduler/interrupt context. Do not advertise SMP safety until run-queue, process-registry, service-manager and session-registry synchronization are implemented and tested.
+4. Implement the smallest kernel-owned session lifecycle/identity primitive with transactional initialization and deterministic teardown; integrate process/thread association only after the process ABI and lifetime rules are stable.
+5. Add session-aware handle, IPC and event authorization at kernel trust boundaries; do not rely on userspace DML validation.
+6. Add service association/start/stop propagation with dependency ordering and failure-safe rollback, preserving the existing kernel service manager's ownership contract.
+7. Add deterministic negative, failure-injection and concurrency tests; run focused tests, warnings-as-errors build, security workflow and applicable QEMU/SMP tests on the exact candidate commit.
+
+### Evidence boundary
+
+This audit used GitHub source and workflow records at the baseline above. It did not modify kernel code, run a local compiler, execute QEMU, run a physical-hardware test, or prove SMP behavior. The DML host tests and PR workflows cited above apply only to their exact PR heads and scopes. Phase 3 remains **NOT IMPLEMENTED / NOT VERIFIED** at this audit checkpoint.
