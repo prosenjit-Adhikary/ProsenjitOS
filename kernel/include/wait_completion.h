@@ -1490,8 +1490,9 @@ static inline int pros_wait_deferred_queue_push_owned(
 static inline int pros_wait_deferred_token_release(
     struct pros_wait_deferred_token *token)
 {
-    if (!token || !token->thread || token->generation == 0u)
+    if (!token || !token->thread)
         return -1;
+    /* Even a stale/corrupt generation must not leak an owned reference. */
     void *thread = token->thread;
     pros_wait_deferred_release_fn release = token->release;
     token->thread = 0;
