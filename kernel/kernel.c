@@ -493,6 +493,8 @@ static void cpl3_bootstrap_user_thread_entry(void) {
     uint64_t stack_size = cpl3_bootstrap_thread.kernel_stack_size;
     if (thread_current() != &cpl3_bootstrap_thread ||
         thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+        cpl3_bootstrap_thread.continuation_kind !=
+            PROS_THREAD_CONTINUATION_COOPERATIVE ||
         process_current() != cpl3_spawn_parent ||
         !cpl3_bootstrap_thread.kernel_stack_base ||
         stack_size != PROS_THREAD_KERNEL_STACK_SIZE ||
