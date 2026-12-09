@@ -1190,3 +1190,33 @@ A source-level lifetime audit was completed before designing the deferred-queue 
 - Build/Boot run #13947 for that commit: **CANCELLED** during the build job after dependency setup and architecture/documentation/path-map/desktop-script checks had completed. Kernel build and ISO/BIOS QEMU steps did not complete; no boot pass is claimed.
 - Later hardening commits `acafd3c374b6f5ecd9fd93991467a8ad71d5c317`, `b4843518748bfd5e983d155415d2e6a22404856b`, and documentation commit `68dd976146f1526c4dfd3414b0e723e0c004b3b4` are now on the PR head. No workflow run or combined status is currently surfaced for exact head `68dd976146f1526c4dfd3414b0e723e0c004b3b4`.
 - Therefore the most recent security PASS is a prior checkpoint, not exact-head acceptance. The malformed-generation release and corrupt-queue owned-reference rollback additions remain unverified by CI.
+
+
+
+### Deferred worker feasibility audit — 2026-12-09 (exact source head `cad0084e63746dd2b3edb84498329d9b68c9e761`)
+
+This checkpoint re-audits the scheduler and deferred queue before any production producer is migrated. It is an implementation gate, not a claim that a worker exists.
+
+**Verified scheduler facts:**
+
+- `thread_manager_init()` initializes the run queue, current-thread pointer, registry, and preemption flag only. It does not create or register a scheduler service/worker.
+- `thread_bootstrap()` invokes a kernel thread's entry once; when the entry returns it marks the thread DEAD, clears `current_thread`, restores the bootstrap stack, and halts. A persistent worker therefore needs an explicit non-returning service loop or a deliberate worker-exit/restart contract.
+- `thread_enqueue()`, `thread_dequeue()`, and scheduler/run-queue state have no internal IRQ-save/restore or SMP lock. The source explicitly documents the stack allocator as single-CPU until scheduler/run-queue locking exists. No SMP safety is inferred.
+- The deferred ring is a bounded 64-entry queue with a spinlock. Its header contract requires local IRQ exclusion around queue operations; otherwise an interrupt on the same CPU can re-enter and spin on a lock held by the interrupted context.
+- Owned queue insertion retains before the queue lock and rolls back duplicate/full/corrupt references after unlocking. Pop transfers the retained reference to the consumer. This solves token storage lifetime only; it does not wake a worker or preserve a queue-full retry obligation by itself.
+- No existing scheduler idle/wait primitive or worker notification/acknowledgement handshake was found in the inspected scheduler entry points. A bare `sti; hlt` loop is used for terminal parking, not as a reusable worker wait protocol.
+
+**Required worker contract before code integration:**
+
+1. One statically owned scheduler service record and one explicit worker lifecycle state machine: STOPPED, STARTING, RUNNING, PARKING, PARKED, STOPPING, FAILED. Initialization must be idempotent and publication must occur only after the worker's stack/object are fully valid.
+2. Producers must publish the owned token first, then publish a monotonic pending-work sequence and request a wake. The worker must compare the sequence while IRQs are disabled immediately before its atomic park operation; the park/wakeup transition must prevent the classic check-empty-then-sleep lost wakeup.
+3. The wake request must be safe from IRQ context, nonblocking, and must not acquire an owner/object lock. Do not use a lock that can be held by the interrupted worker/producer.
+4. Queue-full (`-2`) is not success. The producer/backend must retain an independently owned retry obligation and a bounded retry owner; retry must be re-signaled when capacity becomes available. No unbounded allocation, silent drop, or spin in interrupt context.
+5. The worker pops a token, validates its generation and registration/coordinator state while the token reference is held, performs detach-all and scheduler publication only after releasing the source owner lock, then releases the token reference exactly once on every path.
+6. Stale-generation tokens are safely abandoned and released. Corrupt queue state fails closed and leaves the service in a diagnosable FAILED/quarantined state rather than dropping unknown references.
+7. Teardown must stop new producer publication, drain/reconcile queued tokens and retry obligations, prove all token references are released, then stop/reap the worker. Worker teardown must not race thread/object finalization.
+8. Tests must deterministically cover enqueue-before-park, enqueue-during-park, repeated coalesced wake, full-queue retry, stale generation, worker shutdown with pending work, failed scheduler enqueue/retry, reference balance, and IRQ re-entry constraints. Host tests are not a substitute for kernel QEMU validation.
+
+**Decision:** do not implement a worker by adding a polling loop to `thread_bootstrap()` or by treating `hlt` as a complete handoff. First implement and self-test a small scheduler park/wake primitive with an IRQ-safe pending sequence and explicit worker lifecycle. Only after that gate passes should the deferred ring become a production scheduler service and EVENT be migrated. IPC remains unchanged until EVENT passes the same lifetime/retry tests.
+
+**Validation:** exact-head Build/Boot run #13950 and Security Architecture run #13437 both SUCCESS on `cad0084e63746dd2b3edb84498329d9b68c9e761`. These runs validate the current source and tests, not the proposed worker protocol; this audit is documentation-only.
