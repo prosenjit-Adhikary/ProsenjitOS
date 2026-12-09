@@ -174,3 +174,11 @@ This refresh expands the Phase 3 gate to include unfinished Phase 1 and Phase 2 
 - Phase 2 guest HANDLE/FD tables are separate namespaces adapted over native objects; they do not by themselves prove all Windows waitability, Linux open-description semantics, or cross-session authorization paths are fully integrated.
 - Keep PRs open and unmerged until source review, dependency ordering, exact-head tests, and repository review policy are satisfied. Do not rewrite/rebase stacked branches blindly; first inspect commit ancestry and conflicts.
 - No Phase 1/2 completion claim is made by this status refresh. Phase 3 remains in progress; no SMP claim is made for process registry, scheduler, IPC, or service-manager concurrency.
+
+
+### Newly confirmed Phase 2 integration failure — PR #767
+
+- Rechecked PR #767 after its previously running Build/Boot workflow completed. Exact head remains `f95033011030250c1765bfc3215f5492be3792a0`; Security Architecture run #48375977469 succeeded, but Build/Boot run #48375977459 failed in the ISO QEMU boot-marker stage.
+- The kernel serial log reports `ERROR thread kernel self-test failed rc=0xFFFFFFFFFFFFFC15` (signed -1003). The required cooperative-scheduler TSS RSP0 milestone is therefore absent because the kernel self-test failed earlier; this is not merely a stale CI marker.
+- The failing assertion is in `thread_kernel_selftest()`: after publishing a coordinated EVENT owner link through `thread_wait_primary_test_ops`, it expects `thread_wait_registration_valid(&probe)` to reject the synthetic table and `thread_process_termination_preflight(termination_probe_process)` to reject termination. The combined assertion returns -1003 if either expectation is violated. The exact failing subcondition is not yet isolated; do not guess or weaken the test. Next action is to split the assertion into independently diagnosable checks, confirm registry membership and trusted EVENT-op identity, then fix the production/test contract and rerun full QEMU.
+- PR #767 remains Draft/Open and must not be treated as passing until this exact-head boot regression is fixed and rerun.
