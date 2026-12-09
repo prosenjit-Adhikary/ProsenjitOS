@@ -1527,3 +1527,41 @@ Build/Boot and Security Architecture validation.
 No production EVENT adapter, WaitAny/WaitAll API, timeout worker, SMP support,
 or CPL3 wait liveness is claimed by this audit. PR #767 remains Draft/Open/
 Unmerged.
+
+
+
+### Exact-head CI and EVENT lifetime audit refresh — 2026-12-09
+
+**Exact PR #767 source head audited:** `7924c3f076404d5ea79709fdaea86e197026a4f7`.
+
+**Exact-head validation:**
+
+- Security Architecture workflow run `48263978919`: completed **SUCCESS**.
+- Build and boot-test workflow run `48263978935`: completed **SUCCESS**.
+- The Build job `148164697410` completed the kernel/required boot-artifact build, ProsenjitFS block-init diagnosis, exFAT formatter verification, ISO QEMU boot, and native BIOS QEMU boot steps successfully.
+- The PR merge-checkout/head verification step also passed. This is exact-head CI evidence; it is not physical-hardware, SMP, or CPL3 wait-liveness proof.
+
+**EVENT object lifetime source audit:**
+
+- `object_irq_save()` is the single global `object_handle_lock` acquisition path. The production EVENT backend uses it as its owner lock; generic `object_retain()` and `object_release()` acquire the same lock.
+- EVENT waiter attach increments `event->object.refcount` directly while that lock is already held. Detach removes the queue link, unpins the generation-bound thread registration, then calls `object_release_unlocked()` under the same lock. This avoids recursive lock acquisition.
+- `object_release_owner_deferred()` requires `refcount == 1`. Therefore an attached waiter reference prevents owner release/finalization until the waiter has detached and released its reference.
+- EVENT revoke sets the revoked flag and drains/wakes registered waiters while holding the object lock; finalizer dispatch is after unlock. EVENT signal, retry, cancel, and detach likewise collect any finalization event and dispatch it after releasing the lock.
+- Handle close/duplicate/transfer and Linux FD close paths use generic object references, but the audited paths do not provide an alternate EVENT owner-finalization route. Process owner teardown uses `object_release_owner()`; process-object references are separate from EVENT objects. IPC has its own channel lock and owner teardown path.
+- The targeted callsite scan covered `kernel/object.c`, `kernel/process.c`, and `kernel/linux_vfs_fd.c`. It is not a proof that every external subsystem or future caller obeys the EVENT lifetime contract; re-run a repository-wide callsite audit before enabling a production adapter.
+- Current EVENT operations remain legacy single-owner callbacks in `kernel/object.c`; the EVENT object has no production typed `pros_wait_owner_ops` adapter. The existing self-tests cover manual/auto-reset state, waiter capacity, cancellation, revoke, and enqueue-failure retry, but they do not prove the typed production adapter.
+
+**Additional edge requiring explicit treatment in adapter tests:**
+
+- `object_event_wait_block()` retains the EVENT reference and calls `thread_block_with_ops()` before resolving the newly attached link pointer. The missing-link branch is treated as registration corruption and returns failure, but it does not attempt to unwind the now-blocked thread/reference. This branch should remain fail-closed and must be covered by a corruption-injection test or replaced with a safe, proven rollback protocol before refactoring the legacy path. Do not attempt an ad-hoc unpin after the link lookup has failed: the registration may already be corrupt.
+- Owner release must remain rejected while waiter references are outstanding. No finalizer may run while a queue link or registration link can still dereference the EVENT storage.
+- A typed EVENT adapter must acquire/release owner references without recursively calling `object_retain()`/`object_release()` under `object_handle_lock`; its release callback must follow the now-tested owner-lock reacquisition contract.
+
+**Next kernel actions (no production migration in this audit):**
+
+1. Add deterministic corruption-injection coverage for the EVENT missing-link failure branch and verify that the selected recovery/quarantine behavior cannot strand a reusable thread or reclaim a referenced event.
+2. Build the typed EVENT adapter as a distinct layer with direct locked refcount operations, immutable generation validation, all-or-nothing queue publication, locked condition recheck, detach/cancel, and post-unlock release dispatch.
+3. Add production-backed lifecycle tests for signal-before-arm, signal-during-arm, competing completion, manual-reset broadcast, auto-reset handoff preservation, revoke/cancel races, scheduler enqueue failure, and balanced references.
+4. Keep IPC on its legacy path until EVENT passes those tests and exact-head QEMU gates. Do not expose production WaitAny/WaitAll or claim timeout-worker/CPL3 support.
+
+PR #767 remains Draft/Open/Unmerged. No merge is authorized by this audit.
