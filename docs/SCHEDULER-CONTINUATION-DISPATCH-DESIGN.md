@@ -6,7 +6,8 @@ Status: design/audit only; no continuation discriminator or unified dispatcher i
 
 - Repository: `prosenjit-Adhikary/ProsenjitOS`
 - PR: #767, `phase2/windows-waitability-contract-20261205`
-- Audited head: `1f7e3fc29db45b82442d2fd8244743cccc6557d0`
+- Initial audit head: `1f7e3fc29db45b82442d2fd8244743cccc6557d0`
+- Follow-up source audit head: `5ee20b2599314aeb58615c14a858a80c9eff0b4d`
 - PR remains Draft/Open/Unmerged.
 - The first-run stack-alias repair is present at this head: the seven-qword cooperative image occupies `[stack_top - 56, stack_top)`; the 160-byte IRET image occupies `[stack_top - 216, stack_top - 56)`; the synthesized kernel IRET frame keeps `user_rsp = stack_top`. The dedicated source/host regression is wired into Build/Boot.
 
@@ -71,3 +72,32 @@ Until that unified boundary is implemented, legacy scheduler entry points must f
 ## Validation and scope
 
 The exact-head workflows reported SUCCESS for the audited source baseline, but the stack-layout regression and CI success do not prove unified continuation dispatch. This document makes no implementation or production-fix verification claim. After code changes, run exact-head warnings-as-errors, Security Architecture, ISO QEMU, and Native BIOS QEMU; inspect the logs for every new scheduler marker. SMP and physical-hardware validation remain separate gates.
+
+
+## Follow-up lifecycle and boot-test audit (2026-12-09)
+
+The follow-up audit re-fetched the exact PR head `5ee20b2599314aeb58615c14a858a80c9eff0b4d` and inspected the complete relevant lifecycle paths in `kernel/thread.c`, the thread structure, the assembly restore boundary, and scheduler self-test call sites in `kernel/kernel.c`.
+
+Additional confirmed constraints:
+
+1. `thread_initialize()` constructs the seven-qword cooperative startup image for every new thread and initializes the interrupt-frame pointer/tag to NONE. This is the actual first-run source state.
+2. `thread_build_initial_user_frame()` publishes a USER IRET frame into per-thread storage while the thread is NEW, or during a narrowly validated current-thread boot handoff. It currently does not publish any separate restore-mechanism state. The current-boot-handoff case matters: the CPL3 bootstrap thread first enters through its cooperative kernel trampoline, then transitions to user mode.
+3. `thread_bootstrap()` is the common cooperative trampoline and marks the thread DEAD only after its entry function returns. A real cooperative first entry therefore has a distinct transition point from a scheduler-only candidate selection.
+4. Boot self-tests call `thread_schedule()` repeatedly to validate queue, CR3 and TSS behavior without necessarily executing `thread_context_switch()` between every selection. The CPL3 bootstrap path also calls `thread_schedule()` to select the bootstrap thread, then separately invokes `thread_context_switch(0, ...)`. Therefore a continuation discriminator must not be advanced merely because `thread_schedule()` selected a candidate; the actual restore boundary or trampoline must own that transition.
+5. `thread_schedule_interrupt()` currently has three distinct candidate cases that must be represented explicitly: a saved kernel/user interrupt frame; a first-run kernel thread for which it synthesizes an IRET frame below the cooperative startup image; and a user thread whose first USER frame was prebuilt in `user_interrupt_frame_storage`.
+6. The interrupt path captures a live predecessor frame before candidate selection, including copying CPL3 frames into stable per-thread storage. That capture can supersede a previously cooperative continuation only after the current interrupt frame is validated and ownership is established. A failed successor enqueue or CR3/TSS transaction must preserve the captured predecessor frame as the continuation to return through.
+7. Process termination, invalid-frame quarantine, process/kernel reap, and `thread_manager_selftest_reset()` all clear or retire interrupt-frame payloads. Any new discriminator must be cleared in the same IRQ-excluded transaction and reap/reset preflight must reject impossible combinations (for example, a dead thread still tagged as runnable through an IRET continuation).
+8. Existing kernel self-tests directly construct synthetic USER frames and manually clear/set `interrupt_frame` fields. Those fixtures must be updated to set the new discriminator explicitly; otherwise they will stop testing the intended path or accidentally pass with an invalid default state.
+
+### Revised implementation sequencing
+
+Do not implement a discriminator as an isolated field-only patch. The safe order is:
+
+- Add the enum and append the field after the existing assembly-sensitive prefix (the asserted `context.rsp=88` and `context.rflags=104` offsets must remain unchanged).
+- Add pure invariant helpers that validate state/payload combinations without mutating queue or thread state.
+- Wire initialization, initial USER-frame construction, live frame capture, invalid-frame quarantine, termination, process/kernel reap, and self-test reset as atomic state/payload updates under the existing IRQ exclusion discipline.
+- Make cooperative and interrupt selection reject candidates whose continuation is owned by the other restore path. Do not mark a candidate as actually resumed at selection time.
+- Introduce an explicit restore decision at the low-level boundary and only then advance first-run/continuation state. Preserve the special cooperative-to-CPL3 bootstrap handoff.
+- Update boot self-test fixtures and add mixed-runqueue, rollback, repeated-resume, and first-run-conversion tests before enabling both paths against the same queue.
+
+This follow-up remains source audit/design only. No scheduler C/assembly code was changed, no runtime behavior is claimed fixed, and no CI result is inferred from the earlier source baseline.
