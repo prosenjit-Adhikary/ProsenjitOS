@@ -392,5 +392,20 @@ for invariant in \
     }
 done
 
+# The coordinated scheduler retry regression must exercise the real
+# owned-frame capture entry point, including failed enqueue and retry.
+grep -Fq 'thread_scheduler_selftest_capture_wait_frame(' "$THREAD_C" || {
+    echo "owned-frame scheduler self-test entry point is missing" >&2
+    exit 1
+}
+grep -Fq 'coordinated scheduler retry regression' "$THREAD_C" || {
+    echo "coordinated scheduler retry runtime regression is missing" >&2
+    exit 1
+}
+grep -Fq 'thread_wait_registration_idle(&probe.wait_registration)' "$THREAD_C" || {
+    echo "coordinated retry regression does not verify owner drain completion" >&2
+    exit 1
+}
+
 echo "ProsenjitOS: typed CPL0/CPL3 frame ABI and IPC wakeup source invariants passed"
 echo "ProsenjitOS: NMI/double-fault/page-fault IST assignments passed"

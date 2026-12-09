@@ -3678,6 +3678,118 @@ int thread_kernel_selftest(void) {
     }
 
     /*
+     * Coordinated scheduler retry regression: a terminal coordinator result
+     * must reach the normal frame-capture path, drain every owner, and publish
+     * READY exactly once. A failed first enqueue must leave the immutable
+     * result retryable without corrupting the saved USER syscall frame.
+     */
+    {
+        struct pros_wait_owner_release retry_release = {
+            0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+        };
+        struct pros_wait_registration_link *retry_link = 0;
+        uint32_t retry_owner = 0xF1u;
+        uint64_t stack_top =
+            (uint64_t)(uintptr_t)probe.kernel_stack_base +
+            probe.kernel_stack_size;
+        struct pros_interrupt_frame *retry_frame =
+            (struct pros_interrupt_frame *)(uintptr_t)(
+                stack_top - sizeof(struct pros_interrupt_frame));
+
+        probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
+        probe.process = 0;
+        probe.state = PROS_THREAD_RUNNING;
+        probe.wait_kind = PROS_THREAD_WAIT_NONE;
+        probe.wait_channel = 0;
+        probe.wait_ops = 0;
+        probe.wait_registration_pins = 0u;
+        probe.wait_pin_kind = PROS_THREAD_WAIT_NONE;
+        probe.wait_pin_owner = 0;
+        probe.blocked_syscall = 0x55u;
+        probe.next = 0;
+        probe.prev = 0;
+        thread_wait_owner_test_lock_depth = 0u;
+        thread_wait_owner_test_max_lock_depth = 0u;
+        thread_wait_owner_test_detach_calls = 0u;
+        thread_wait_owner_test_fail_detach = 0u;
+        thread_wait_owner_test_release_calls = 0u;
+        thread_wait_owner_test_release_state_ok = 1u;
+        thread_wait_owner_test_release_registration =
+            &probe.wait_registration;
+        thread_wait_owner_test_release_expected_state =
+            PROS_WAIT_REGISTRATION_RETIRED;
+        thread_wait_owner_test_release_expected_links = 0u;
+        thread_wait_owner_test_recheck_ready = 0u;
+
+        *retry_frame = (struct pros_interrupt_frame){0};
+        retry_frame->rip = 0x1002u;
+        retry_frame->cs = 0x1Bu;
+        retry_frame->rflags = 0x202u;
+        retry_frame->user_rsp = 0x70000000u;
+        retry_frame->user_ss = 0x23u;
+
+        if (thread_wait_registration_begin_coordinated(&probe, 1u) != 0 ||
+            thread_wait_registration_publish_link_with_ops(
+                &probe, PROS_THREAD_WAIT_EVENT, &retry_owner,
+                &thread_wait_primary_test_ops, &retry_release) != 0 ||
+            thread_wait_registration_arm_and_block_coordinated(&probe) != 0 ||
+            probe.state != PROS_THREAD_BLOCKED)
+            return -97;
+
+        retry_link = pros_wait_registration_find_link(
+            &probe.wait_registration, PROS_THREAD_WAIT_EVENT, &retry_owner);
+        if (!retry_link ||
+            pros_wait_registration_claim_link(
+                retry_link, PROS_WAIT_OUTCOME_SIGNALED) != 1)
+            return -97;
+
+        /* Force the first READY enqueue to fail after the owner drain. */
+        probe.next = &probe;
+        if (thread_scheduler_selftest_capture_wait_frame(
+                &probe, retry_frame, PROS_INTERRUPT_FRAME_USER) != 0 ||
+            probe.state != PROS_THREAD_BLOCKED ||
+            thread_is_queued(&probe) ||
+            !pros_wait_registration_idle(&probe.wait_registration) ||
+            !thread_wait_owner_test_release_state_ok ||
+            thread_wait_owner_test_release_calls != 1u ||
+            pros_wait_completion_read(&probe.wait_completion,
+                &completion_outcome, &completion_winner) != 1 ||
+            completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+            completion_winner != PROS_WAIT_WINNER_NONE ||
+            probe.user_interrupt_frame_storage.rax != 0u ||
+            probe.user_interrupt_frame_storage.rip != 0x1002u)
+            return -97;
+
+        probe.next = 0;
+        probe.prev = 0;
+        if (thread_scheduler_selftest_capture_wait_frame(
+                &probe, retry_frame, PROS_INTERRUPT_FRAME_USER) != 0 ||
+            probe.state != PROS_THREAD_READY ||
+            !thread_is_queued(&probe) ||
+            probe.user_interrupt_frame_storage.rax != 0x55u ||
+            probe.user_interrupt_frame_storage.rip != 0x1000u ||
+            probe.blocked_syscall != 0u)
+            return -97;
+
+        /* A further frame capture must not enqueue the READY thread again. */
+        if (thread_scheduler_selftest_capture_wait_frame(
+                &probe, retry_frame, PROS_INTERRUPT_FRAME_USER) != 0 ||
+            !thread_is_queued(&probe) ||
+            thread_remove_queued(&probe) != 0 ||
+            thread_is_queued(&probe) ||
+            probe.state != PROS_THREAD_READY)
+            return -97;
+
+        thread_wait_owner_test_release_registration = 0;
+        probe.state = PROS_THREAD_NEW;
+        probe.interrupt_frame = 0;
+        probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+        probe.continuation_kind =
+            PROS_THREAD_CONTINUATION_FIRST_RUN_COOPERATIVE;
+        probe.blocked_syscall = 0u;
+    }
+
+    /*
      * Generic teardown/scheduler validation must not dispatch a complete but
      * foreign callback table merely because its wait_kind looks plausible.
      */
