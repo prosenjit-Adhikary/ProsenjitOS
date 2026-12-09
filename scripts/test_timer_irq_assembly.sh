@@ -402,7 +402,7 @@ grep -Fq 'coordinated scheduler retry regression' "$THREAD_C" || {
     echo "coordinated scheduler retry runtime regression is missing" >&2
     exit 1
 }
-grep -Fq 'thread_wait_registration_idle(&probe.wait_registration)' "$THREAD_C" || {
+grep -Fq 'pros_wait_registration_idle(&probe.wait_registration)' "$THREAD_C" || {
     echo "coordinated retry regression does not verify owner drain completion" >&2
     exit 1
 }

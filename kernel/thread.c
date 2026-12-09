@@ -3755,7 +3755,7 @@ int thread_kernel_selftest(void) {
             pros_wait_completion_read(&probe.wait_completion,
                 &completion_outcome, &completion_winner) != 1 ||
             completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
-            completion_winner != PROS_WAIT_WINNER_NONE ||
+            completion_winner != 0u ||
             probe.user_interrupt_frame_storage.rax != 0u ||
             probe.user_interrupt_frame_storage.rip != 0x1002u)
             return -97;
