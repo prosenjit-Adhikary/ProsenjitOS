@@ -1575,6 +1575,26 @@ static int deferred_notification_queue_owned_lifetime_test(void)
             return -1;
     }
 
+    /*
+     * Simulate an interrupt producer preempting a worker inside the queue
+     * critical section. Producer must fail fast and roll back its pin; worker
+     * pop reports contention so it can retry without spinning in IRQ context.
+     */
+    if (pros_wait_deferred_queue_init(&queue) != 0)
+        return -1;
+    identities[PROS_WAIT_DEFERRED_QUEUE_CAPACITY + 1u].references = 1u;
+    __atomic_add_fetch(
+        &identities[PROS_WAIT_DEFERRED_QUEUE_CAPACITY + 1u].references,
+        1u, __ATOMIC_ACQ_REL);
+    __atomic_store_n(&queue.lock, 1u, __ATOMIC_RELEASE);
+    if (pros_wait_deferred_queue_push_pre_retained(&queue,
+            &identities[PROS_WAIT_DEFERRED_QUEUE_CAPACITY + 1u], 1400u,
+            deferred_owned_release) != -4 ||
+        identities[PROS_WAIT_DEFERRED_QUEUE_CAPACITY + 1u].references != 1u ||
+        pros_wait_deferred_queue_pop(&queue, &token) != -2)
+        return -1;
+    __atomic_store_n(&queue.lock, 0u, __ATOMIC_RELEASE);
+
     return __atomic_load_n(&deferred_owned_release_errors,
                            __ATOMIC_ACQUIRE) == 0u ? 0 : -1;
 }
