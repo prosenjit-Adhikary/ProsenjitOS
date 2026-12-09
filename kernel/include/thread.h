@@ -221,6 +221,9 @@ int thread_wait_registration_abort_coordinated(struct pros_thread *thread);
 /* Abort a partially published ARMING wait and drain every retained owner. */
 int thread_wait_registration_abort_and_drain_coordinated(
     struct pros_thread *thread);
+/* Cancel a pending coordinated wait and detach all owners without resuming. */
+int thread_wait_registration_cancel_and_drain_coordinated(
+    struct pros_thread *thread);
 /* Compatibility wrappers for the existing IPC backend. */
 int thread_block(void *wait_channel);
 int thread_register_ipc_wait(struct pros_thread *thread,
