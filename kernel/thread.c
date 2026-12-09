@@ -2934,24 +2934,25 @@ static int thread_block_with_ops_internal(
                                      wait_owner) != 0)
         return -1;
 
-    /*
-     * Resolve the generation-bound link while the thread is still RUNNING.
-     * A corrupt/missing link can therefore be unwound without stranding a
-     * BLOCKED thread or publishing an untracked owner-queue entry.
-     */
-    struct pros_wait_registration_link *link =
-        pros_wait_registration_find_link(&current_thread->wait_registration,
-                                         wait_kind, wait_owner);
-    if (!link || !pros_wait_registration_link_valid(
-            link, current_thread, current_thread->wait_generation,
-            wait_kind, wait_owner)) {
-        (void)thread_wait_registration_unpin(current_thread, wait_kind,
-                                             wait_owner);
-        return -1;
+    struct pros_wait_registration_link *link = 0;
+    if (published_link) {
+        /*
+         * Resolve the generation-bound link while the thread is still
+         * RUNNING. Corruption is quarantined: the caller must preserve the
+         * owner reference because the damaged registration may still contain
+         * an owner pointer that cannot safely be detached.
+         */
+        link = pros_wait_registration_find_link(
+            &current_thread->wait_registration, wait_kind, wait_owner);
+        if (!link || !pros_wait_registration_link_valid(
+                link, current_thread, current_thread->wait_generation,
+                wait_kind, wait_owner))
+            return -2;
     }
     if (thread_wait_completion_begin(current_thread) != 0) {
-        (void)thread_wait_registration_unpin(current_thread, wait_kind,
-                                             wait_owner);
+        if (thread_wait_registration_unpin(current_thread, wait_kind,
+                                            wait_owner) != 0)
+            return -2;
         return -1;
     }
 
