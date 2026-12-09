@@ -1274,7 +1274,7 @@ int thread_kernel_selftest(void) {
             return -6;
         invalid_frame_channel.waiters[0] = &probe;
         invalid_frame_channel.waiter_count = 2u;
-        if (!thread_registry_contains(&probe) ||
+        if (thread_ipc_waiter_validate(&probe, &invalid_frame_channel) != 0 ||
             thread_invalid_frame_cleanup(&probe) != 1 ||
             probe.state != PROS_THREAD_BLOCKED ||
             probe.wait_channel != &invalid_frame_channel ||
