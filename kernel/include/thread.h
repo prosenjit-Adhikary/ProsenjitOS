@@ -127,6 +127,8 @@ struct pros_thread {
     void *wait_pin_owner;
     /* Shared lifetime owner for all queue/deadline links in this wait. */
     struct pros_wait_registration wait_registration;
+    /* Set under an owner lock; consumed later by the scheduler after unlock. */
+    uint32_t wait_completion_deferred;
 };
 
 _Static_assert(__builtin_offsetof(struct pros_thread, context) +
@@ -272,6 +274,10 @@ int thread_wait_registration_arm_and_block_coordinated(
 int thread_wait_registration_drain_coordinated(struct pros_thread *thread);
 /* Drain all links, then publish READY only after coordinator retirement. */
 int thread_wait_registration_complete_coordinated(struct pros_thread *thread);
+/* Owner backend calls after claiming completion, before releasing its lock. */
+int thread_wait_registration_defer_completion(struct pros_thread *thread);
+/* Scheduler-only deferred completion drain; retryable on failure. */
+int thread_wait_registration_service_deferred(struct pros_thread *thread);
 int thread_wait_registration_detach_link(struct pros_thread *thread,
                                          uint32_t wait_kind, void *wait_owner);
 /* Compatibility wrapper for detaching the primary owner link. */
