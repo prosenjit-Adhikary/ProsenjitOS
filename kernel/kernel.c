@@ -1671,6 +1671,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     scheduler_init_frame->user_ss = 0x23;
     init_thread.interrupt_frame = 0;
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    init_thread.continuation_kind = PROS_THREAD_CONTINUATION_FIRST_RUN_COOPERATIVE;
     init_thread.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
     if (ipc_channel_init(&ipc_wait_test) != PROSENJIT_IPC_OK ||
         thread_current() != &init_thread ||
@@ -1684,6 +1685,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     /* Neither a KERNEL tag nor a malformed USER tail may resume IPC. */
     init_thread.interrupt_frame = scheduler_init_frame;
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
+    init_thread.continuation_kind = PROS_THREAD_CONTINUATION_INTERRUPT_FRAME;
     if (thread_wake(&init_thread) == 0 ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED) {
         serial_write("ProsenjitOS: ERROR kernel-frame IPC wakeup was accepted\n");
@@ -1712,6 +1714,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      */
     init_thread.interrupt_frame = 0;
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    init_thread.continuation_kind = PROS_THREAD_CONTINUATION_FIRST_RUN_COOPERATIVE;
     const uint8_t wait_message[] = { 'W', 'A', 'K', 'E' };
     if (ipc_channel_send(&ipc_wait_test, wait_message, sizeof(wait_message)) != PROSENJIT_IPC_OK ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
@@ -1804,6 +1807,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     init_thread.user_interrupt_frame_storage.user_ss = 0x23;
     init_thread.interrupt_frame = &init_thread.user_interrupt_frame_storage;
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    init_thread.continuation_kind = PROS_THREAD_CONTINUATION_INTERRUPT_FRAME;
     init_thread.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
     if (ipc_channel_wait(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_OK ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
@@ -1844,8 +1848,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     scheduler_worker_frame->rflags = 0x202;
     init_thread.interrupt_frame = 0;
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    init_thread.continuation_kind = PROS_THREAD_CONTINUATION_FIRST_RUN_COOPERATIVE;
     worker_thread.interrupt_frame = 0;
     worker_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    worker_thread.continuation_kind = PROS_THREAD_CONTINUATION_FIRST_RUN_COOPERATIVE;
     if (thread_scheduler_selftest_capture_wait_frame(
             &init_thread, scheduler_init_frame,
             PROS_INTERRUPT_FRAME_KERNEL) != 0 ||
