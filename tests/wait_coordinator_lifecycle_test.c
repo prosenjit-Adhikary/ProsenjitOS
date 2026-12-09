@@ -1501,8 +1501,27 @@ static int deferred_notification_queue_owned_lifetime_test(void)
             identities[i].references != 1u)
             return -1;
     }
-    return queue.count == 0u &&
-           __atomic_load_n(&deferred_owned_release_errors,
+    if (queue.count != 0u)
+        return -1;
+
+    /* Corrupt queue state rolls back an owned enqueue reference as well. */
+    queue.count = PROS_WAIT_DEFERRED_QUEUE_CAPACITY + 1u;
+    if (pros_wait_deferred_queue_push_owned(&queue,
+            &identities[PROS_WAIT_DEFERRED_QUEUE_CAPACITY + 1u], 1000u,
+            deferred_owned_retain, deferred_owned_release) != -1 ||
+        identities[PROS_WAIT_DEFERRED_QUEUE_CAPACITY + 1u].references != 1u)
+        return -1;
+
+    /* A malformed generation still releases the reference it carries. */
+    token.thread = &identities[PROS_WAIT_DEFERRED_QUEUE_CAPACITY + 1u];
+    token.generation = 0u;
+    token.release = deferred_owned_release;
+    if (pros_wait_deferred_token_release(&token) != 0 ||
+        token.thread || token.generation || token.release ||
+        identities[PROS_WAIT_DEFERRED_QUEUE_CAPACITY + 1u].references != 0u)
+        return -1;
+
+    return __atomic_load_n(&deferred_owned_release_errors,
                            __ATOMIC_ACQUIRE) == 0u ? 0 : -1;
 }
 
