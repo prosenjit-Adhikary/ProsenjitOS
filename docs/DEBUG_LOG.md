@@ -2758,3 +2758,14 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - This is a design/audit checkpoint only. No scheduler C/assembly behavior changed, and no unified continuation dispatcher or production fix is claimed. Do not mark Phase 2 complete or merge PR #767.
 - Next implementation milestone: add the authoritative continuation discriminator and route shared run-queue selection through one validated dispatch decision, preserving separate cooperative and IRET restore instructions. Add regression coverage before enabling mixed-path scheduling.
 - Exact-head CI for the documentation update must be checked separately; earlier workflow SUCCESS on `1f7e3fc29db45b82442d2fd8244743cccc6557d0` does not validate this new head.
+
+
+## 2026-12-09 — Scheduler continuation lifecycle and boot-test audit
+
+- Re-fetched PR #767 and audited source at exact head `5ee20b2599314aeb58615c14a858a80c9eff0b4d`; PR remains Draft/Open/Unmerged.
+- Extended `docs/SCHEDULER-CONTINUATION-DISPATCH-DESIGN.md` with confirmed lifecycle constraints: initialization builds a cooperative startup image; initial USER-frame construction publishes a separate USER IRET payload; the CPL3 bootstrap thread first enters through the cooperative trampoline; live interrupt capture can supersede the cooperative continuation only after frame validation/ownership; termination, invalid-frame quarantine, reap and self-test reset must clear payload and discriminator atomically.
+- Identified a key boot-test constraint: `kernel.c` calls `thread_schedule()` repeatedly for scheduler/CR3/TSS self-tests without executing a real context switch after every selection. The CPL3 bootstrap handoff also selects with `thread_schedule()` and then separately calls `thread_context_switch(0, ...)`. Therefore the new continuation state cannot be advanced merely on candidate selection; it must be advanced at the actual restore/trampoline boundary.
+- Confirmed the interrupt scheduler has distinct candidate forms: saved kernel/user IRET frame, synthesized first-run kernel IRET frame, and prebuilt first USER IRET frame. The rollback path must retain the predecessor's newly captured frame if successor admission or address-space/TSS activation fails.
+- No kernel C or assembly code changed. No unified dispatcher, production fix, or runtime test PASS is claimed. Existing kernel self-test fixtures that manually set/clear interrupt-frame fields will need explicit discriminator updates as part of implementation.
+- Next code milestone remains the discriminator plus invariant helpers and lifecycle wiring, followed by fail-closed legacy dispatch guards and an explicit restore decision at the low-level boundary. Preserve the assembly ABI offsets (`context.rsp=88`, `context.rflags=104`) and the cooperative-to-CPL3 bootstrap handoff.
+- CI has not yet been checked for the documentation commit; no PASS is claimed for this new head.
