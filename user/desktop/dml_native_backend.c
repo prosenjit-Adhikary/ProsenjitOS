@@ -111,6 +111,9 @@ static int build_package_path(const struct pros_dml_native_backend *backend,
     uint32_t root_length, id_length, entry_length;
     uint32_t cursor = 0u;
     if (!backend_valid(backend) || !manifest || !output || !length_out ||
+        manifest->struct_size < sizeof(*manifest) ||
+        manifest->abi_version != PROS_DML_ABI_VERSION ||
+        manifest->dependency_count > PROS_DML_MAX_DEPENDENCIES ||
         !fixed_string_length(backend->package_root,
                              sizeof(backend->package_root), &root_length) ||
         !path_component_valid(backend->package_root, root_length) ||
