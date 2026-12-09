@@ -2083,24 +2083,21 @@ static int object_event_selftest_register_waiter(
         return -1;
     }
     ++event->object.refcount;
-    if (thread_register_wait(thread, PROS_THREAD_WAIT_EVENT, event,
-                             &event_waiter_ops) != 0) {
-        --event->object.refcount;
-        object_irq_restore(irq_flags);
-        return -1;
-    }
-    event->waiters[event->waiter_count] =
-        pros_wait_registration_find_link(&thread->wait_registration,
-                                         PROS_THREAD_WAIT_EVENT, event);
-    if (!event->waiters[event->waiter_count]) {
+    struct pros_wait_registration_link *published_link = 0;
+    int register_rc = thread_register_wait_link(
+        thread, PROS_THREAD_WAIT_EVENT, event, &event_waiter_ops,
+        &published_link);
+    if (register_rc != 0 || !published_link) {
         /*
-         * thread_register_wait() publishes the primary link before queue
-         * publication. A missing link indicates registration corruption;
-         * do not publish an untracked waiter into the object queue.
+         * -2 means a damaged registration may still name this EVENT. Keep the
+         * strong reference as a quarantine pin; ordinary failures fully unwind.
          */
+        if (register_rc != -2)
+            --event->object.refcount;
         object_irq_restore(irq_flags);
         return -1;
     }
+    event->waiters[event->waiter_count] = published_link;
     event->wake_pending[event->waiter_count] = 0u;
     ++event->waiter_count;
     object_irq_restore(irq_flags);
