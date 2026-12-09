@@ -1346,9 +1346,14 @@ static inline int pros_wait_registration_idle(
  */
 #define PROS_WAIT_DEFERRED_QUEUE_CAPACITY 64u
 
+typedef int (*pros_wait_deferred_retain_fn)(void *thread);
+typedef void (*pros_wait_deferred_release_fn)(void *thread);
+
 struct pros_wait_deferred_token {
     void *thread;
     uint64_t generation;
+    /* Non-NULL only when this token owns one strong thread reference. */
+    pros_wait_deferred_release_fn release;
 };
 
 struct pros_wait_deferred_queue {
@@ -1391,50 +1396,109 @@ static inline int pros_wait_deferred_queue_init(
     for (uint32_t i = 0u; i < PROS_WAIT_DEFERRED_QUEUE_CAPACITY; ++i) {
         queue->entries[i].thread = 0;
         queue->entries[i].generation = 0u;
+        queue->entries[i].release = 0;
     }
     __atomic_store_n(&queue->lock, 0u, __ATOMIC_RELEASE);
     return 0;
 }
 
 /*
- * Returns 0 when inserted, 1 when the same thread/generation is already
- * queued, -2 when full (caller must retain the token and retry), or -1 for
- * malformed/corrupt state. Coalescing never merges different generations.
+ * Internal insertion path. If release is non-NULL, ownership of one strong
+ * reference transfers to the queue only on success. All rollback callbacks
+ * run after dropping the queue lock to avoid lock-order inversion.
  */
-static inline int pros_wait_deferred_queue_push(
+static inline int pros_wait_deferred_queue_push_internal(
     struct pros_wait_deferred_queue *queue, void *thread,
-    uint64_t generation)
+    uint64_t generation, pros_wait_deferred_release_fn release)
 {
-    if (!queue || !thread || generation == 0u)
+    if (!queue || !thread || generation == 0u) {
+        if (release && thread)
+            release(thread);
         return -1;
+    }
     pros_wait_deferred_queue_lock(queue);
     if (queue->head >= PROS_WAIT_DEFERRED_QUEUE_CAPACITY ||
         queue->tail >= PROS_WAIT_DEFERRED_QUEUE_CAPACITY ||
         queue->count > PROS_WAIT_DEFERRED_QUEUE_CAPACITY) {
         pros_wait_deferred_queue_unlock(queue);
+        if (release) release(thread);
         return -1;
     }
     for (uint32_t i = 0u, slot = queue->head; i < queue->count; ++i) {
         const struct pros_wait_deferred_token *entry = &queue->entries[slot];
         if (entry->thread == thread && entry->generation == generation) {
             pros_wait_deferred_queue_unlock(queue);
+            if (release) release(thread);
             return 1;
         }
         slot = (slot + 1u) % PROS_WAIT_DEFERRED_QUEUE_CAPACITY;
     }
     if (queue->count == PROS_WAIT_DEFERRED_QUEUE_CAPACITY) {
         pros_wait_deferred_queue_unlock(queue);
+        if (release) release(thread);
         return -2;
     }
     queue->entries[queue->tail].thread = thread;
     queue->entries[queue->tail].generation = generation;
+    queue->entries[queue->tail].release = release;
     queue->tail = (queue->tail + 1u) % PROS_WAIT_DEFERRED_QUEUE_CAPACITY;
     ++queue->count;
     pros_wait_deferred_queue_unlock(queue);
     return 0;
 }
 
-/* Returns 1 with a token, 0 when empty, or -1 for invalid/corrupt state. */
+/*
+ * Borrowed-token compatibility path. The caller remains responsible for the
+ * thread lifetime until the token is consumed; production callers should use
+ * push_owned after first stabilizing the pointer under its owner lock.
+ */
+static inline int pros_wait_deferred_queue_push(
+    struct pros_wait_deferred_queue *queue, void *thread,
+    uint64_t generation)
+{
+    return pros_wait_deferred_queue_push_internal(queue, thread, generation,
+                                                   0);
+}
+
+/*
+ * Retain before taking the queue lock. The caller must already have a valid
+ * reference/owner lock that makes thread safe to dereference during retain.
+ * Returns 0 inserted, 1 duplicate (the attempted ref is released), -2 full
+ * (the attempted ref is released; caller keeps its retry obligation), -3
+ * retain failed, or -1 invalid/corrupt. On success the queue owns that ref.
+ */
+static inline int pros_wait_deferred_queue_push_owned(
+    struct pros_wait_deferred_queue *queue, void *thread,
+    uint64_t generation, pros_wait_deferred_retain_fn retain,
+    pros_wait_deferred_release_fn release)
+{
+    if (!queue || !thread || generation == 0u || !retain || !release)
+        return -1;
+    if (retain(thread) != 0)
+        return -3;
+    return pros_wait_deferred_queue_push_internal(queue, thread, generation,
+                                                   release);
+}
+
+/* Release a popped token's transferred strong reference exactly once. */
+static inline int pros_wait_deferred_token_release(
+    struct pros_wait_deferred_token *token)
+{
+    if (!token || !token->thread || token->generation == 0u)
+        return -1;
+    void *thread = token->thread;
+    pros_wait_deferred_release_fn release = token->release;
+    token->thread = 0;
+    token->generation = 0u;
+    token->release = 0;
+    if (release)
+        release(thread);
+    return 0;
+}
+
+/* Returns 1 with a token (and its reference, if owned), 0 when empty, or -1
+ * for invalid/corrupt state. A successful pop transfers ownership to caller.
+ */
 static inline int pros_wait_deferred_queue_pop(
     struct pros_wait_deferred_queue *queue,
     struct pros_wait_deferred_token *token_out)
@@ -1459,6 +1523,7 @@ static inline int pros_wait_deferred_queue_pop(
     }
     queue->entries[queue->head].thread = 0;
     queue->entries[queue->head].generation = 0u;
+    queue->entries[queue->head].release = 0;
     queue->head = (queue->head + 1u) % PROS_WAIT_DEFERRED_QUEUE_CAPACITY;
     --queue->count;
     pros_wait_deferred_queue_unlock(queue);
