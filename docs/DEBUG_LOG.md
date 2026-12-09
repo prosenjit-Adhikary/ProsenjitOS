@@ -2867,3 +2867,9 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
   A BLOCKED zero-link or otherwise inconsistent registration still fails
   closed.
 - Commit: `bb7163d0b1e10745b2fc98cd504cd2388b0992a2`.
+
+- Invalid-frame cleanup failure now explicitly moves the non-DEAD thread to
+  BLOCKED before the scheduler abandons the current context. This is the
+  quarantine outcome: malformed continuation is never resumed, and failed
+  owner detach does not clear or orphan the still-owned registration.
+- Commit: `ba98b072f44506fc05f93efd0351c7ef6a5104c3`.
