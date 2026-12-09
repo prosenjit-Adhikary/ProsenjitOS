@@ -1822,8 +1822,10 @@ static int thread_capture_and_retry_wait_frame(
     if (thread->state == PROS_THREAD_BLOCKED &&
         thread->blocked_syscall != 0u &&
         frame_kind == PROS_INTERRUPT_FRAME_USER) {
+        thread_test_coordinated_completion_stage = 11u;
         if (thread->wait_channel &&
             thread_wait_registration_valid(thread)) {
+            thread_test_coordinated_completion_stage = 12u;
             (void)thread->wait_ops->retry(thread, thread->wait_channel);
         } else if (!thread->wait_channel &&
                    thread->wait_kind == PROS_THREAD_WAIT_NONE &&
@@ -1835,6 +1837,7 @@ static int thread_capture_and_retry_wait_frame(
              * coordinator claim; the scheduler IRQ path is non-reentrant
              * while it drains the generation-bound owner links.
              */
+            thread_test_coordinated_completion_stage = 13u;
             uint64_t irq_flags = thread_irq_save();
             struct pros_wait_registration *registration =
                 &thread->wait_registration;
@@ -1848,13 +1851,19 @@ static int thread_capture_and_retry_wait_frame(
                  registration->state == PROS_WAIT_REGISTRATION_RETIRED) &&
                 pros_wait_coordinator_read(&registration->coordinator,
                     thread->wait_generation, &coordinator_state, 0, 0) == 0;
+            thread_test_coordinated_completion_stage =
+                valid_coordinated_wait ? 15u : 14u;
             thread_irq_restore(irq_flags);
 
             if (valid_coordinated_wait &&
                 (coordinator_state == PROS_WAIT_COORDINATOR_COMPLETED ||
                  coordinator_state == PROS_WAIT_COORDINATOR_DRAINING ||
-                 coordinator_state == PROS_WAIT_COORDINATOR_RETIRED))
+                 coordinator_state == PROS_WAIT_COORDINATOR_RETIRED)) {
+                thread_test_coordinated_completion_stage = 16u;
                 (void)thread_wait_registration_complete_coordinated(thread);
+            } else if (valid_coordinated_wait) {
+                thread_test_coordinated_completion_stage = 17u;
+            }
         }
     }
     return 0;
