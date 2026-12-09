@@ -13,10 +13,10 @@
 int main(void)
 {
     static const char *const expected_ids[] = {
-        "kde-plasma", "gnome", "cinnamon", "xfce"
+        "kde-plasma", "gnome", "xfce", "windows-compatible-shell"
     };
     static const char *const expected_names[] = {
-        "KDE Plasma", "GNOME", "Cinnamon", "Xfce"
+        "KDE Plasma", "GNOME", "Xfce", "Windows-compatible shell (ReactOS Explorer reference)"
     };
 
     CHECK(pros_dml_catalog_count() == PROS_DML_CATALOG_DESKTOP_COUNT, 1);
