@@ -5272,6 +5272,42 @@ int thread_kernel_selftest(void) {
             return -124;
 
         thread_wait_owner_test_release_registration = 0;
+
+        /*
+         * A malformed continuation can arrive before the first owner link
+         * is published. The empty ARMING transaction must still retire
+         * cleanly without inventing an owner reference or queue entry.
+         */
+        static struct pros_thread empty_arm_cleanup_probe;
+        if (empty_arm_cleanup_probe.registry_next ||
+            empty_arm_cleanup_probe.kernel_stack_base ||
+            thread_init_kernel(&empty_arm_cleanup_probe, UINT64_MAX - 5u,
+                (uint64_t)(uintptr_t)thread_kernel_selftest_entry) != 0)
+            return -125;
+        empty_arm_cleanup_probe.state = PROS_THREAD_RUNNING;
+        empty_arm_cleanup_probe.interrupt_frame =
+            &empty_arm_cleanup_probe.user_interrupt_frame_storage;
+        empty_arm_cleanup_probe.interrupt_frame_kind =
+            PROS_INTERRUPT_FRAME_USER;
+        empty_arm_cleanup_probe.continuation_kind =
+            PROS_THREAD_CONTINUATION_INTERRUPT_FRAME;
+        empty_arm_cleanup_probe.user_interrupt_frame_storage =
+            (struct pros_interrupt_frame){0};
+        empty_arm_cleanup_probe.user_interrupt_frame_storage.cs = 0x08u;
+        empty_arm_cleanup_probe.user_interrupt_frame_storage.user_ss = 0x23u;
+        empty_arm_cleanup_probe.user_interrupt_frame_storage.user_rsp =
+            0x70000000u;
+        if (thread_wait_registration_begin_coordinated(
+                &empty_arm_cleanup_probe, 1u) != 0 ||
+            thread_wait_registration_cancel_and_drain_coordinated(
+                &empty_arm_cleanup_probe) != 0 ||
+            !pros_wait_registration_idle(
+                &empty_arm_cleanup_probe.wait_registration) ||
+            thread_invalid_frame_cleanup(&empty_arm_cleanup_probe) != 0 ||
+            empty_arm_cleanup_probe.state != PROS_THREAD_DEAD ||
+            empty_arm_cleanup_probe.interrupt_frame ||
+            thread_reap_kernel(&empty_arm_cleanup_probe) != 0)
+            return -126;
     }
 
     return 0;
