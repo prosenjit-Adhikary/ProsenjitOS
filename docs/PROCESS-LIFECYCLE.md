@@ -269,3 +269,15 @@ A GCC x86-64 layout probe reproducing the current `process.h`, `object.h`, and `
 - The existing 16-entry `process_owned_slots` array therefore consumes 100,608 bytes (98.25 KiB), excluding the paired thread pool, slot-state bytes, and any future registry metadata.
 
 This is an ABI-layout probe using the current declarations, not yet a compile-time assertion against the repository header or a measurement of the complete linked `.bss`. Before choosing capacity, add a repository-header `_Static_assert`/size report and inspect the exact linked ELF section sizes; preserve margin for the kernel's other static owners. No capacity change is authorized by this measurement alone.
+
+
+### Concrete call-site inventory — 2026-12-09
+
+The source scan at the current #775 head narrows the migration scope:
+
+- `kernel/kernel.c` contains 13 `process_create()` call expressions and 12 `process_spawn()` call expressions, plus the boot-time `process_register(&init_process)`. These include boot lifecycle checks and the spawn regression matrix; they are not all production process creation paths. Every fixture's storage duration and cleanup path must be classified before changing the API.
+- `kernel/process.c` contains the API definitions and internal call paths, plus `process_selftest_run()` fixtures: automatic `parent`/`child` descriptors and a static spawn process/thread fixture. The production path `process_spawn_owned()` reserves one of the 16 kernel-owned pairs and delegates to `process_spawn()`.
+- The bootstrap `init_process` in `kernel/kernel.c` is automatic storage in the non-returning kernel entry path. It is not freed while the kernel runs, but it is not a descriptor from the dedicated owned pool.
+- The scan did not establish that every arbitrary pointer passed to registration is kernel-owned. It establishes that test and boot paths currently depend on caller-provided storage. Those call sites must either migrate to a kernel-owned descriptor allocator or be explicitly confined to a test-only registry harness whose lifetime is bounded and isolated.
+
+**Implementation decision:** do not replace the public signatures or repurpose the existing 16 paired spawn slots in this change until the test fixture inventory, scheduler/thread ownership, and boot-process lifetime have a migration design. The safe registry data structure must own both descriptor storage and identity metadata; otherwise it cannot guarantee that a registered pointer remains dereferenceable.
