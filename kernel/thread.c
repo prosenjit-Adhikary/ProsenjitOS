@@ -482,12 +482,15 @@ static int thread_interrupt_frame_owned_by_thread(
     if (!thread || !frame || !thread_kernel_stack_valid(thread))
         return 0;
 
-    if (frame_kind == PROS_INTERRUPT_FRAME_KERNEL)
-        frame_size = __builtin_offsetof(struct pros_interrupt_frame, user_rsp);
-    else if (frame_kind == PROS_INTERRUPT_FRAME_USER)
-        frame_size = sizeof(*frame);
-    else
+    if (frame_kind != PROS_INTERRUPT_FRAME_KERNEL &&
+        frame_kind != PROS_INTERRUPT_FRAME_USER)
         return 0;
+
+    /*
+     * Long mode pushes and IRETQ consumes the complete SS:RSP tail even for
+     * same-CPL returns. KERNEL frames therefore require all 20 qwords too.
+     */
+    frame_size = sizeof(*frame);
 
     stack_base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
     if (stack_base > UINT64_MAX - thread->kernel_stack_size)
@@ -3435,15 +3438,15 @@ int thread_kernel_selftest(void) {
         return -3;
 
     /*
-     * Kernel frames contain the 18-qword prefix; CPL3 frames contain the full
-     * 20-qword frame. Both must fit wholly inside the same owned stack.
+     * Long-mode KERNEL and USER IRET frames both contain all 20 qwords,
+     * including SS:RSP. Both must fit wholly inside the owned stack.
      */
     {
         uint64_t base = (uint64_t)(uintptr_t)probe.kernel_stack_base;
         uint64_t top = base + probe.kernel_stack_size;
         struct pros_interrupt_frame *kernel_top_frame =
             (struct pros_interrupt_frame *)(uintptr_t)(
-                top - __builtin_offsetof(struct pros_interrupt_frame, user_rsp));
+                top - sizeof(struct pros_interrupt_frame));
         struct pros_interrupt_frame *user_top_frame =
             (struct pros_interrupt_frame *)(uintptr_t)(
                 top - sizeof(struct pros_interrupt_frame));
@@ -3451,8 +3454,7 @@ int thread_kernel_selftest(void) {
             (struct pros_interrupt_frame *)(uintptr_t)(base - sizeof(uint64_t));
         struct pros_interrupt_frame *crossing_frame =
             (struct pros_interrupt_frame *)(uintptr_t)(
-                top - __builtin_offsetof(struct pros_interrupt_frame, user_rsp) +
-                sizeof(uint64_t));
+                top - sizeof(struct pros_interrupt_frame) + sizeof(uint64_t));
 
         if (!thread_interrupt_frame_owned_by_thread(
                 &probe, kernel_top_frame, PROS_INTERRUPT_FRAME_KERNEL) ||
@@ -4301,7 +4303,7 @@ int thread_kernel_selftest(void) {
         (struct pros_interrupt_frame *)(uintptr_t)(
             (uint64_t)(uintptr_t)probe.kernel_stack_base +
             probe.kernel_stack_size -
-            __builtin_offsetof(struct pros_interrupt_frame, user_rsp));
+            sizeof(struct pros_interrupt_frame));
     *termination_frame = (struct pros_interrupt_frame){0};
     termination_frame->cs = 0x08u;
     probe.interrupt_frame = termination_frame;
