@@ -5299,11 +5299,9 @@ int thread_kernel_selftest(void) {
             0x70000000u;
         if (thread_wait_registration_begin_coordinated(
                 &empty_arm_cleanup_probe, 1u) != 0 ||
-            thread_wait_registration_cancel_and_drain_coordinated(
-                &empty_arm_cleanup_probe) != 0 ||
+            thread_invalid_frame_cleanup(&empty_arm_cleanup_probe) != 0 ||
             !pros_wait_registration_idle(
                 &empty_arm_cleanup_probe.wait_registration) ||
-            thread_invalid_frame_cleanup(&empty_arm_cleanup_probe) != 0 ||
             empty_arm_cleanup_probe.state != PROS_THREAD_DEAD ||
             empty_arm_cleanup_probe.interrupt_frame ||
             thread_reap_kernel(&empty_arm_cleanup_probe) != 0)
