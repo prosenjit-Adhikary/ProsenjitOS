@@ -1136,3 +1136,12 @@ No production wait backend was migrated in this checkpoint. Keep PR #767 Draft/O
 - [ ] This is only the queue primitive. No production worker consumes it; EVENT and IPC producers still use legacy single-owner callbacks. Timeout/deadline dispatch, WaitAny/WaitAll atomicity, guest HANDLE wait ABI, CPL3 wait stress, and SMP proof remain open.
 - [ ] Next step is to define a scheduler-safe consumer and retained-reference/teardown protocol, then integrate exactly one production backend. Do not enqueue raw thread pointers from EVENT/IPC until the consumer's lifetime and queue-full retry rules are implemented and tested.
 
+### Concurrent deferred queue stress coverage — 2026-12-09
+
+- [x] Added a host-side multi-producer/multi-consumer stress test for the bounded deferred notification ring: four concurrent producers, two consumers, 4,096 unique generation-tagged notifications, and queue-full retry.
+- [x] The test validates exact consumption count, generation/value identity, aggregate checksum (detecting loss/duplication), and empty final queue state.
+- [x] Failure paths are bounded: invalid queue results set a shared abort flag so a broken queue cannot hang the CI worker indefinitely.
+- [x] The lifecycle test script now requires the concurrency test symbol and compiles with `-pthread`.
+- [ ] This tests the queue's host-side concurrent ring behavior only. It does not establish kernel IRQ exclusion, thread-object reference retention, worker wakeup/idle handoff, or production EVENT/IPC integration.
+- [ ] Exact-head CI for commit `9e3ae7cb439b763fb37785e9b98b9dc6b7700722` is pending/not yet surfaced. Do not claim the new stress test has passed until the workflow result is returned.
+
