@@ -2191,3 +2191,43 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Updated `docs/NATIVE-SPAWN-CONTRACT.md` to remove stale statements that VFS executable resolution was still future work and to record the current exact-head evidence and remaining trust/ABI/concurrency/hardware boundaries.
 - Remaining limits are deliberate: no public spawn/wait syscall; no authenticated persistent trust provisioning; FatFs/ProsenjitFS UNKNOWN executable trust remains fail-closed; CPL3 timer preemption and SMP lifecycle synchronization remain disabled/out of scope; physical-hardware testing is still required for hardware-specific claims.
 - PR #758 remains Draft/Open/Unmerged. No merge was performed.
+
+
+## 2026-12-09 — Bounded process-registry ownership contract
+
+- Audited the process-registry implementation on the #758 transactional VFS-spawn head and compared the existing process lifecycle/reap work in #673/#718, the VFS-backed owned spawn work in #758, direct-child wait/reap ABI work in #773, and IPC waiter quarantine work in #774.
+- Confirmed the registry is an intrusive singly linked list. A traversal bound or cycle detector alone cannot make a corrupt `next` pointer safe to dereference. The bounded spawn-owned process/thread pool is not, by itself, proof that every process registered through all creation APIs has kernel-controlled storage lifetime.
+- Updated the canonical `docs/PROCESS-LIFECYCLE.md` with a bounded registry ownership contract: trusted fixed-size sidecar metadata, pointer-value membership checks before object dereference, index-based bounded traversal, explicit RESERVED/REGISTERED/REAPING lifecycle, generation rules, atomic publication, retryable two-phase removal, UP-only concurrency boundary, and a 15-case regression matrix.
+- Explicitly kept implementation gated: exact registry capacity must follow `sizeof(struct pros_process)` and static-memory budget measurement; every process allocation/creation path and `process->next` consumer must be inventoried and migrated before the intrusive list can be removed. No source code or test fixture is claimed changed or passed in this documentation slice.
+- No duplicate registry implementation or parallel process table was added. Existing #673/#718 cleanup semantics, #758 spawn rollback/cleanup-token behavior, #773 wait/reap ABI, and #774 IPC waiter lifecycle remain distinct dependencies.
+- Branch: `phase1/process-registry-bounded-ownership-contract-20261209`, based on #758 head `b3d95e41b7237fd373d326493cf183e744428059`. Documentation commit: `057ad6db4db607711d61a53dfc67167af38ae593`.
+- Verification: documentation/source review only. No build, host regression, Security Architecture, ISO QEMU, or BIOS QEMU run was executed for this documentation-only commit. Exact-head CI is required before the design PR can be considered verified.
+- #773 and #774 remain Draft/Open/Unmerged. #758 remains Draft/Open/Unmerged.
+
+
+## 2026-12-09 — Process registry caller/storage follow-up audit
+
+- Re-read `kernel/process.c`, `kernel/include/process.h`, and the process bootstrap/regression sections of `kernel/kernel.c` on the #775 head.
+- Confirmed six intrusive-list traversal/authority sites in `kernel/process.c`: PID lookup, duplicate-PID scan, register, unregister, child-presence scan, and pointer-membership scan. They must be migrated as one unit; raw `next` dereference cannot be made safe by adding only a traversal bound.
+- Confirmed the public-to-kernel internal interfaces still accept caller-supplied process storage through `process_register`, `process_create`, and `process_spawn`. Only `process_spawn_owned` selects from the 16-entry kernel-owned process/thread pool.
+- Found automatic bootstrap/lifecycle process objects and static spawn fixtures in `kernel/kernel.c`. This makes caller-storage lifetime migration a concrete call-site task; it is not safe to assume all registered objects already come from the owned pool.
+- Did not modify source/tests or claim the inventory complete: other repository source callsites and exact object/static-memory sizing still need verification. No CI was run for this follow-up.
+- No new registry implementation, duplicate table, or PR was created; this work extends the existing #775 documentation branch.
+
+
+## 2026-12-09 — Process descriptor size / static-footprint probe
+
+- Reproduced the current x86-64 layouts from `process.h`, `object.h`, and `address_space.h` in a small GCC ABI probe: handle entry 24 bytes, handle table 6,144 bytes, process descriptor 6,288 bytes.
+- The existing 16-entry process descriptor pool accounts for 100,608 bytes (98.25 KiB) before thread descriptors, pool state, and future registry metadata. This is not the full kernel `.bss` measurement and does not justify increasing capacity.
+- The next implementation gate is to add an assertion/report compiled against the repository headers and measure linked ELF `.bss` on an exact build. Capacity must retain adequate static-memory headroom.
+- No source/test change or CI claim is made by this sizing probe.
+
+
+## 2026-12-09 — Concrete process creation call-site inventory
+
+- Scanned `kernel/process.c`, `kernel/include/process.h`, and `kernel/kernel.c` at the #775 head.
+- `kernel/kernel.c`: 13 `process_create()` call expressions, 12 `process_spawn()` call expressions, and one boot-time `process_register(&init_process)`. Most are boot-time regression fixtures, but their stack/static storage and cleanup must be classified before migration.
+- `kernel/process.c`: production `process_spawn_owned()` reserves one of 16 kernel-owned process/thread pairs and calls the general spawn transaction. Its internal lifecycle self-test uses automatic parent/child descriptors and a static process/thread spawn fixture.
+- Boot `init_process` is automatic storage in the non-returning kernel entry path; it has effectively kernel lifetime but is not drawn from the dedicated owned pool.
+- This inventory confirms the ownership migration is broader than swapping a linked list for an index array. Do not repurpose the paired pool or change API signatures until all fixture lifetimes and scheduler dependencies are mapped.
+- No kernel source changed and no CI run is claimed. This is an inventory update on #775, not a completed registry implementation.
