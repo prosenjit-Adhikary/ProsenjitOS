@@ -1,6 +1,6 @@
 # Scheduler Continuation Dispatch — Design Gate
 
-Status: design/audit only; no continuation discriminator or unified dispatcher is implemented by this document.
+Status: Stage 1 continuation-state bookkeeping is implemented; unified restore-path dispatch is NOT implemented.
 
 ## Exact source baseline
 
@@ -13,10 +13,10 @@ Status: design/audit only; no continuation discriminator or unified dispatcher i
 
 ## Source facts and dispatch hazard
 
-1. `struct pros_thread` currently has `context`, `interrupt_frame`, and `interrupt_frame_kind`, but no authoritative discriminator describing which continuation is currently resumable.
+1. `struct pros_thread` now has a separate `continuation_kind` discriminator after the assembly-sensitive context prefix. Stage 1 tracks first-run cooperative ownership, first-run IRET construction, saved IRET ownership, and retired state. The COOPERATIVE state is defined but the assembly save/restore boundary does not yet publish it.
 2. `thread_schedule()` selects from the shared run queue and performs the cooperative scheduling transaction. `thread_schedule_preempt()` calls it and then invokes `thread_context_switch(prev, current_thread)` when the selected thread changes. The assembly routine always restores `context.rsp` and returns through the cooperative stack image.
 3. `thread_schedule_interrupt()` independently selects from the same run queue and returns either a saved `interrupt_frame` or a synthesized first-run IRET frame. Its caller in `kernel/idt.asm` restores GPRs and executes `iretq`.
-4. `thread_capture_and_retry_wait_frame()` publishes an IRET frame pointer and privilege tag, but those fields only validate the frame's KERNEL/USER selector class. They do not state whether the thread's authoritative continuation is cooperative or IRET.
+4. `thread_capture_and_retry_wait_frame()` now publishes the IRET frame pointer, privilege tag, and `INTERRUPT_FRAME` continuation kind together. The frame kind still describes KERNEL/USER selector class; it is not the restore-mechanism discriminator.
 5. A newly initialized thread has a cooperative startup image in `context.rsp`. The interrupt scheduler may instead synthesize an IRET startup image for that same thread. The non-overlapping stack layout prevents memory corruption, but it does not by itself decide which image is authoritative.
 6. The run queue is shared by both scheduler paths. Therefore, merely checking whether `interrupt_frame` is non-NULL is not a complete dispatch contract: a stale/non-authoritative frame can coexist with a valid cooperative context, and a NULL frame can mean first-run cooperative state or a malformed/missing IRET state depending on the dispatch path.
 
@@ -34,14 +34,14 @@ The discriminator and the associated continuation payload must be published/cons
 
 ## State transitions
 
-- Successful initialization: `NONE -> FIRST_RUN_COOPERATIVE`.
+- Successful initialization: `NONE -> FIRST_RUN_COOPERATIVE` (implemented).
 - Cooperative first entry: `FIRST_RUN_COOPERATIVE -> COOPERATIVE` only after the trampoline has entered on the owned stack.
 - Cooperative suspension: save `context.rsp`, then retain `COOPERATIVE`.
-- Interrupt scheduler's first-run conversion: `FIRST_RUN_COOPERATIVE -> FIRST_RUN_IRET -> INTERRUPT_FRAME` only when it has exclusively claimed the candidate and fully constructed/validated the IRET image. The cooperative startup image remains untouched.
-- User-frame construction: publish `INTERRUPT_FRAME` with USER frame and its payload atomically before making the thread runnable.
-- Timer/syscall capture: publish the captured frame and `INTERRUPT_FRAME` together.
+- Interrupt scheduler's first-run conversion: `FIRST_RUN_COOPERATIVE -> FIRST_RUN_IRET -> INTERRUPT_FRAME` while it constructs the synthesized IRET image (bookkeeping implemented; exclusive candidate claim/dispatch contract still outstanding). The cooperative startup image remains untouched.
+- User-frame construction: publish `INTERRUPT_FRAME` with USER frame and its payload atomically before making the thread runnable (implemented).
+- Timer/syscall capture: publish the captured frame and `INTERRUPT_FRAME` together (implemented).
 - IRET resume: consume only `INTERRUPT_FRAME`; do not silently fall back to `context.rsp`.
-- Reap/reset: require no queued/running continuation and transition to `NONE` only after all scheduler references are retired.
+- Reap/reset: require no queued/running continuation and transition to `NONE` only after all scheduler references are retired (retirement checks/clears implemented for process/kernel reap and self-test reset).
 
 A transition must never leave both restore paths independently eligible. Failed enqueue, CR3 switch, TSS RSP0 activation, invalid frame, or rollback must restore the prior authoritative continuation and queue/state tuple exactly.
 
@@ -71,7 +71,7 @@ Until that unified boundary is implemented, legacy scheduler entry points must f
 
 ## Validation and scope
 
-The exact-head workflows reported SUCCESS for the audited source baseline, but the stack-layout regression and CI success do not prove unified continuation dispatch. This document makes no implementation or production-fix verification claim. After code changes, run exact-head warnings-as-errors, Security Architecture, ISO QEMU, and Native BIOS QEMU; inspect the logs for every new scheduler marker. SMP and physical-hardware validation remain separate gates.
+Stage 1 is metadata/lifecycle bookkeeping only. It does not yet prevent either legacy scheduler entry point from consuming a continuation owned by the other restore path, and it does not provide an explicit restore decision to assembly. Do not treat this as the production dispatch fix. After the implementation batch, run exact-head warnings-as-errors, Security Architecture, ISO QEMU, and Native BIOS QEMU; inspect logs for scheduler regressions. SMP and physical-hardware validation remain separate gates.
 
 
 ## Follow-up lifecycle and boot-test audit (2026-12-09)
@@ -100,4 +100,20 @@ Do not implement a discriminator as an isolated field-only patch. The safe order
 - Introduce an explicit restore decision at the low-level boundary and only then advance first-run/continuation state. Preserve the special cooperative-to-CPL3 bootstrap handoff.
 - Update boot self-test fixtures and add mixed-runqueue, rollback, repeated-resume, and first-run-conversion tests before enabling both paths against the same queue.
 
-This follow-up remains source audit/design only. No scheduler C/assembly code was changed, no runtime behavior is claimed fixed, and no CI result is inferred from the earlier source baseline.
+The original follow-up audit was documentation-only. Subsequent Stage 1 implementation is recorded below; it is not a unified dispatcher or a production mixed-scheduler fix.
+
+
+## 2026-12-09 — Stage 1 continuation discriminator and lifecycle bookkeeping
+
+Implemented on PR #767 branch `phase2/windows-waitability-contract-20261205`:
+
+- Added `enum pros_thread_continuation_kind` with `NONE`, `FIRST_RUN_COOPERATIVE`, `FIRST_RUN_IRET`, `COOPERATIVE`, and `INTERRUPT_FRAME`.
+- Added `pros_thread.continuation_kind` immediately after `context`; compile-time assertions retain `context.rsp=88`, `context.rflags=104`, and assert the new discriminator offset is 112.
+- Successful thread initialization publishes `FIRST_RUN_COOPERATIVE`; NEW-thread initial USER-frame construction requires that initial state and publishes `INTERRUPT_FRAME`.
+- Timer/syscall frame capture publishes `INTERRUPT_FRAME` with the captured pointer and KERNEL/USER tag. First-run kernel IRET synthesis records the transient `FIRST_RUN_IRET` state before publishing the completed frame as `INTERRUPT_FRAME`.
+- Invalid-frame quarantine, capture failure, thread return, process termination, process/kernel reap, and self-test reset clear frame payload/tag and set `NONE`.
+- Process termination and reap preflights reject dead threads with a non-NONE continuation and reject live frame/tag/discriminator mismatches. Synthetic boot fixtures were updated to tag their intended frame ownership explicitly.
+
+Source commits: header `9e6812b1f3f935613466f560fbd1cd9c6db53fdc`; lifecycle `3512ee804cc4c0dbce7863a7c014fa901225b5d3`; kernel fixtures `abe0cd593c32c7f1295c5d23fa651008fe5ef2c9`; lifecycle hardening `ac1a47aa1fa38c709e1ecca5daef9fae91db273f`; test fixture cleanup `88389d69e184d19dd30921e6f7740eba131a609c`; scheduler fixture `3fc03f66d1d5bcbd9f7e3ff4bf6c7006d9a92679`; first-run validation `8833398dbff8a8f31cb9a4738ef70d22130fba55`; kernel reap guard `8c7c3c78c402ee8042d665c683df7c2ed7ccc9e6`.
+
+Not implemented in Stage 1: cooperative save/restore publication of `COOPERATIVE`, candidate filtering across the shared run queue, a unified selection/CR3/TSS transaction, explicit assembly restore decisions, and mixed-path rollback regressions. No scheduler C/assembly restore behavior has been changed to claim those guarantees. Exact-head CI for the final implementation head remains a required gate.
