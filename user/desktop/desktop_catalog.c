@@ -11,12 +11,6 @@ static const struct pros_dml_desktop_profile profiles[] = {
         PROS_DML_PROFILE_PLANNED
     },
     {
-        "gnome",
-        "GNOME",
-        "https://www.gnome.org/",
-        PROS_DML_PROFILE_PLANNED
-    },
-    {
         "windows-compatible-shell",
         "Windows-compatible shell (ReactOS Explorer reference)",
         "https://reactos.org/architecture/",
