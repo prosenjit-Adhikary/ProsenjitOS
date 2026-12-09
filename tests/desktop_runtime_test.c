@@ -23,12 +23,16 @@ struct mock_backend {
     int return_zero_handle_once;
     int publish_handle_on_failed_start;
     struct pros_dml_runtime *reentry_runtime;
+    struct pros_dml_runtime reentry_before;
     struct pros_dml_manager *reentry_manager;
     const struct pros_dml_runtime_ops *reentry_ops;
     int reenter_init_once;
     int reenter_start_once;
     int reenter_stop_once;
-    int reentry_result;
+    int reentry_init_result;
+    int reentry_start_result;
+    int reentry_stop_result;
+    int reentry_init_preserved;
 };
 
 static int mock_start(const struct pros_dml_manifest *manifest,
@@ -46,13 +50,17 @@ static int mock_start(const struct pros_dml_manifest *manifest,
     if (mock->reenter_init_once && mock->reentry_runtime &&
         mock->reentry_manager && mock->reentry_ops) {
         mock->reenter_init_once = 0;
-        mock->reentry_result = pros_dml_runtime_init(
+        mock->reentry_before = *mock->reentry_runtime;
+        mock->reentry_init_result = pros_dml_runtime_init(
             mock->reentry_runtime, mock->reentry_manager,
             mock->reentry_ops, mock);
+        mock->reentry_init_preserved =
+            memcmp(&mock->reentry_before, mock->reentry_runtime,
+                   sizeof(mock->reentry_before)) == 0;
     }
     if (mock->reenter_start_once && mock->reentry_runtime) {
         mock->reenter_start_once = 0;
-        mock->reentry_result =
+        mock->reentry_start_result =
             pros_dml_runtime_stop(mock->reentry_runtime);
     }
     if (mock->fail_start_once && mock->fail_start_id &&
@@ -86,7 +94,7 @@ static int mock_stop(const struct pros_dml_manifest *manifest,
     ++mock->stop_count;
     if (mock->reenter_stop_once && mock->reentry_runtime) {
         mock->reenter_stop_once = 0;
-        mock->reentry_result =
+        mock->reentry_stop_result =
             pros_dml_runtime_start(mock->reentry_runtime, "session");
     }
     if (mock->fail_stop_once && mock->fail_stop_id &&
@@ -385,11 +393,13 @@ int main(void)
     mock.reenter_init_once = 1;
     mock.reenter_start_once = 1;
     CHECK(pros_dml_runtime_start(&runtime, "session") == PROS_DML_OK, 15);
-    CHECK(mock.reentry_result == PROS_DML_ESTATE, 15);
+    CHECK(mock.reentry_init_result == PROS_DML_ESTATE, 15);
+    CHECK(mock.reentry_init_preserved == 1, 15);
+    CHECK(mock.reentry_start_result == PROS_DML_ESTATE, 15);
     CHECK(mock.reenter_init_once == 0, 15);
     mock.reenter_stop_once = 1;
     CHECK(pros_dml_runtime_stop(&runtime) == PROS_DML_OK, 15);
-    CHECK(mock.reentry_result == PROS_DML_ESTATE, 15);
+    CHECK(mock.reentry_stop_result == PROS_DML_ESTATE, 15);
     CHECK(pros_dml_runtime_active(&runtime, &active) == PROS_DML_ENOENT, 15);
 
     (void)puts("desktop runtime tests passed");
