@@ -1427,12 +1427,15 @@ struct deferred_queue_stress_arg {
 static volatile uint32_t deferred_queue_stress_producers_done;
 static volatile uint32_t deferred_queue_stress_consumed;
 static volatile uint32_t deferred_queue_stress_failures;
+static volatile uint32_t deferred_queue_stress_abort;
 static volatile uint64_t deferred_queue_stress_sum;
 
 static void *deferred_queue_stress_producer(void *opaque)
 {
     const struct deferred_queue_stress_arg *arg = opaque;
     for (uint32_t i = 0u; i < DEFERRED_QUEUE_STRESS_ITEMS; ++i) {
+        if (__atomic_load_n(&deferred_queue_stress_abort, __ATOMIC_ACQUIRE))
+            break;
         struct deferred_queue_stress_identity *identity =
             &arg->identities[arg->worker_id][i];
         identity->value = (uint64_t)arg->worker_id *
@@ -1444,9 +1447,13 @@ static void *deferred_queue_stress_producer(void *opaque)
             if (rc == -2)
                 __asm__ volatile ("pause");
         } while (rc == -2);
-        if (rc != 0)
+        if (rc != 0) {
             __atomic_add_fetch(&deferred_queue_stress_failures, 1u,
                                __ATOMIC_RELAXED);
+            __atomic_store_n(&deferred_queue_stress_abort, 1u,
+                             __ATOMIC_RELEASE);
+            break;
+        }
     }
     __atomic_add_fetch(&deferred_queue_stress_producers_done, 1u,
                        __ATOMIC_RELEASE);
@@ -1458,7 +1465,8 @@ static void *deferred_queue_stress_consumer(void *opaque)
     const struct deferred_queue_stress_arg *arg = opaque;
     const uint32_t total = DEFERRED_QUEUE_STRESS_PRODUCERS *
                            DEFERRED_QUEUE_STRESS_ITEMS;
-    while (__atomic_load_n(&deferred_queue_stress_consumed,
+    while (!__atomic_load_n(&deferred_queue_stress_abort, __ATOMIC_ACQUIRE) &&
+           __atomic_load_n(&deferred_queue_stress_consumed,
                            __ATOMIC_ACQUIRE) < total) {
         struct pros_wait_deferred_token token = {0, 0u};
         int rc = pros_wait_deferred_queue_pop(arg->queue, &token);
@@ -1472,10 +1480,19 @@ static void *deferred_queue_stress_consumer(void *opaque)
             __asm__ volatile ("pause");
             continue;
         }
-        if (rc != 1 || !token.thread || token.generation == 0u) {
+        if (rc != 1) {
             __atomic_add_fetch(&deferred_queue_stress_failures, 1u,
                                __ATOMIC_RELAXED);
-            continue;
+            __atomic_store_n(&deferred_queue_stress_abort, 1u,
+                             __ATOMIC_RELEASE);
+            break;
+        }
+        if (!token.thread || token.generation == 0u) {
+            __atomic_add_fetch(&deferred_queue_stress_failures, 1u,
+                               __ATOMIC_RELAXED);
+            __atomic_store_n(&deferred_queue_stress_abort, 1u,
+                             __ATOMIC_RELEASE);
+            break;
         }
         const struct deferred_queue_stress_identity *identity =
             (const struct deferred_queue_stress_identity *)token.thread;
@@ -1507,6 +1524,7 @@ static int deferred_notification_queue_concurrency_test(void)
     deferred_queue_stress_producers_done = 0u;
     deferred_queue_stress_consumed = 0u;
     deferred_queue_stress_failures = 0u;
+    deferred_queue_stress_abort = 0u;
     deferred_queue_stress_sum = 0u;
     if (pros_wait_deferred_queue_init(&queue) != 0)
         return -1;
