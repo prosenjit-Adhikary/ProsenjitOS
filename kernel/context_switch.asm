@@ -14,10 +14,12 @@ global thread_start_trampoline
 
 thread_context_switch:
     test rdi, rdi
-    jz .load_next
+    jz .first_dispatch
 
+    ; Preserve the outgoing IF/RFLAGS image before excluding interrupts.
     pushfq
     pop qword [rdi + 104]
+    cli
     push rbx
     push rbp
     push r12
@@ -26,7 +28,19 @@ thread_context_switch:
     push r15
     mov [rdi + 88], rsp
 
+    ; The outgoing thread now owns a cooperative stack continuation. Any
+    ; previously saved IRET frame was consumed before reaching this C point.
+    mov qword [rdi + 120], 0
+    mov dword [rdi + 288], 0
+    mov dword [rdi + 112], 3
+    jmp .load_next
+
+.first_dispatch:
+    cli
+
 .load_next:
+    ; Publish the cooperative restore decision at the actual assembly boundary.
+    mov dword [rsi + 112], 3
     mov rsp, [rsi + 88]
     pop r15
     pop r14
