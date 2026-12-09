@@ -311,7 +311,7 @@ static int thread_wait_owner_test_attach_with_lock(
  * Validate the complete typed registration before dispatching a callback;
  * never infer the owner structure from the opaque wait_channel pointer.
  */
-static /*
+/*
  * Validate a coordinator-bound registration without assuming a legacy
  * primary wait tuple. Each owner is inspected under only its own lock; the
  * coordinator lock is never held while an owner lock is acquired.
@@ -421,7 +421,7 @@ static int thread_wait_registration_coordinated_valid(
     return 1;
 }
 
-int thread_wait_registration_valid(const struct pros_thread *thread)
+static int thread_wait_registration_valid(const struct pros_thread *thread)
 {
     if (!thread) return 0;
     if (!thread->wait_channel) {
