@@ -1388,3 +1388,28 @@ authorized by this audit.
 - [ ] Persistent worker creation/wake/park, queue-full retry ownership, EVENT
   and IPC producer integration, CPL3 wait liveness, and SMP remain separate
   unimplemented gates.
+
+
+## 2026-12-09 — Follow-up run-queue access audit
+
+- [x] Enumerated every direct reference to the private runq_head and
+  runq_tail symbols in kernel/thread.c at the audited branch head.
+- [x] Confirmed production queue reads/mutations are confined to the
+  IRQ-protected membership, unlink, enqueue, dequeue, runnable-scan, and
+  dispatch paths. thread_dequeue_for_dispatch() holds one outer IRQ-save
+  transaction across its initial length snapshot, candidate scan, dequeue,
+  and incompatible-candidate rotation; nested helpers restore the
+  already-disabled IF state.
+- [x] Confirmed process-termination queue unlink is inside the existing
+  IRQ-save teardown transaction in thread_process_termination_preflight().
+- [x] Classified remaining direct queue accesses as scheduler initialization,
+  boot/self-test setup and assertions, or speculative-dispatch rollback that
+  is only called from the protected dispatch transaction.
+- [x] Confirmed the host stress test and UP IRQ exclusion do not establish
+  SMP safety. No claim of SMP-safe queue synchronization is made.
+- [ ] Keep auditing thread-registry lifetime and process teardown separately;
+  queue exclusion alone does not prove descriptor lifetime or worker wake
+  correctness.
+- [ ] Persistent worker wake/park integration, EVENT/IPC producer migration,
+  queue-full retry ownership, CPL3 wait liveness, and SMP support remain
+  pending runtime/design gates.
