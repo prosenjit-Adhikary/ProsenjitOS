@@ -1,5 +1,6 @@
 #include "memory.h"
 #include "abi/boot.h"
+#include "spinlock.h"
 
 #define MULTIBOOT2_TAG_END 0u
 #define MULTIBOOT2_TAG_MMAP 6u
@@ -45,11 +46,14 @@ static uint64_t allocation_limit = BOOTSTRAP_PHYS_LIMIT;
 static uint64_t allocation_hint_page;
 static uint32_t alloc_test_successes_remaining;
 static uint8_t alloc_test_failure_armed;
+static struct pros_spinlock pmm_lock = PROS_SPINLOCK_INITIALIZER;
 
 void physical_memory_test_fail_allocation_after(
     uint32_t successful_allocations) {
+    uint64_t irq = pros_spin_lock_irqsave(&pmm_lock);
     alloc_test_successes_remaining = successful_allocations;
     alloc_test_failure_armed = 1u;
+    pros_spin_unlock_irqrestore(&pmm_lock, irq);
 }
 
 static inline void bitmap_set(uint64_t page) {
@@ -323,18 +327,22 @@ int physical_memory_init_from_boot_v1(const struct pros_boot_v1_view *view,
 
 /* Call only after paging has installed and verified the complete RAM direct map. */
 int physical_memory_enable_high_allocations(void) {
-    if (allocation_limit != BOOTSTRAP_PHYS_LIMIT)
+    uint64_t irq = pros_spin_lock_irqsave(&pmm_lock);
+    if (allocation_limit != BOOTSTRAP_PHYS_LIMIT) {
+        pros_spin_unlock_irqrestore(&pmm_lock, irq);
         return -1;
+    }
     allocation_limit = PROSENJIT_PHYS_LIMIT;
     uint64_t high_free_pages = 0u;
     uint64_t first_high_word = BOOTSTRAP_MAX_PAGES / 64ULL;
     for (uint64_t word = first_high_word; word < BITMAP_WORDS; ++word)
         high_free_pages += bitmap_popcount64(page_bitmap[word]);
     allocation_hint_page = high_free_pages != 0u ? BOOTSTRAP_MAX_PAGES : 0u;
+    pros_spin_unlock_irqrestore(&pmm_lock, irq);
     return 0;
 }
 
-uint64_t physical_page_alloc(void) {
+static uint64_t physical_page_alloc_unlocked(void) {
     if (alloc_test_failure_armed) {
         if (alloc_test_successes_remaining == 0u) {
             alloc_test_failure_armed = 0u;
@@ -373,6 +381,13 @@ uint64_t physical_page_alloc(void) {
     }
     ++failed_allocations;
     return 0u;
+}
+
+uint64_t physical_page_alloc(void) {
+    uint64_t irq = pros_spin_lock_irqsave(&pmm_lock);
+    uint64_t result = physical_page_alloc_unlocked();
+    pros_spin_unlock_irqrestore(&pmm_lock, irq);
+    return result;
 }
 
 static uint64_t physical_page_alloc_contiguous_bounded(
@@ -420,24 +435,32 @@ static uint64_t physical_page_alloc_contiguous_bounded(
 
 uint64_t physical_page_alloc_contiguous(uint64_t page_count,
                                         uint64_t alignment_pages) {
-    return physical_page_alloc_contiguous_bounded(
+    uint64_t irq = pros_spin_lock_irqsave(&pmm_lock);
+    uint64_t result = physical_page_alloc_contiguous_bounded(
         page_count, alignment_pages, allocation_limit);
+    pros_spin_unlock_irqrestore(&pmm_lock, irq);
+    return result;
 }
 
 uint64_t physical_page_alloc_contiguous_below(uint64_t page_count,
                                               uint64_t alignment_pages,
                                               uint64_t exclusive_limit) {
+    uint64_t irq = pros_spin_lock_irqsave(&pmm_lock);
+    uint64_t result;
     if (exclusive_limit == 0u ||
         (exclusive_limit & (PROSENJIT_PAGE_SIZE - 1u)) != 0u) {
         ++failed_allocations;
-        return 0u;
+        result = 0u;
+    } else {
+        result = physical_page_alloc_contiguous_bounded(
+            page_count, alignment_pages, exclusive_limit);
     }
-    return physical_page_alloc_contiguous_bounded(
-        page_count, alignment_pages, exclusive_limit);
+    pros_spin_unlock_irqrestore(&pmm_lock, irq);
+    return result;
 }
 
-int physical_page_free_contiguous(uint64_t physical_address,
-                                  uint64_t page_count) {
+static int physical_page_free_contiguous_unlocked(uint64_t physical_address,
+                                                     uint64_t page_count) {
     if (page_count == 0u ||
         (physical_address & (PROSENJIT_PAGE_SIZE - 1u)) != 0u)
         return -1;
@@ -466,37 +489,63 @@ int physical_page_free_contiguous(uint64_t physical_address,
     return 0;
 }
 
+int physical_page_free_contiguous(uint64_t physical_address,
+                                  uint64_t page_count) {
+    uint64_t irq = pros_spin_lock_irqsave(&pmm_lock);
+    int result = physical_page_free_contiguous_unlocked(physical_address, page_count);
+    pros_spin_unlock_irqrestore(&pmm_lock, irq);
+    return result;
+}
+
 uint64_t physical_page_alloc_user(void) {
-    uint64_t physical = physical_page_alloc();
-    if (!physical) return 0;
+    uint64_t irq = pros_spin_lock_irqsave(&pmm_lock);
+    uint64_t physical = physical_page_alloc_unlocked();
+    if (!physical) {
+        pros_spin_unlock_irqrestore(&pmm_lock, irq);
+        return 0;
+    }
     uint64_t page = physical / PROSENJIT_PAGE_SIZE;
     user_bitmap[page >> 6] |= 1ULL << (page & 63ULL);
+    pros_spin_unlock_irqrestore(&pmm_lock, irq);
     return physical;
 }
 
 int physical_page_is_allocated(uint64_t physical_address) {
-    if ((physical_address & (PROSENJIT_PAGE_SIZE - 1ULL)) != 0)
-        return 0;
-    uint64_t page = physical_address / PROSENJIT_PAGE_SIZE;
-    if (page >= MAX_PAGES || !managed_test(page))
-        return 0;
-    return !bitmap_test(page);
+    uint64_t irq = pros_spin_lock_irqsave(&pmm_lock);
+    int result = 0;
+    if ((physical_address & (PROSENJIT_PAGE_SIZE - 1ULL)) == 0) {
+        uint64_t page = physical_address / PROSENJIT_PAGE_SIZE;
+        if (page < MAX_PAGES && managed_test(page))
+            result = !bitmap_test(page);
+    }
+    pros_spin_unlock_irqrestore(&pmm_lock, irq);
+    return result;
 }
 
 int physical_page_is_user_mappable(uint64_t physical_address) {
-    if ((physical_address & (PROSENJIT_PAGE_SIZE - 1ULL)) != 0)
-        return 0;
-    uint64_t page = physical_address / PROSENJIT_PAGE_SIZE;
-    if (page >= MAX_PAGES || !managed_test(page) || bitmap_test(page))
-        return 0;
-    return (user_bitmap[page >> 6] & (1ULL << (page & 63ULL))) != 0;
+    uint64_t irq = pros_spin_lock_irqsave(&pmm_lock);
+    int result = 0;
+    if ((physical_address & (PROSENJIT_PAGE_SIZE - 1ULL)) == 0) {
+        uint64_t page = physical_address / PROSENJIT_PAGE_SIZE;
+        if (page < MAX_PAGES && managed_test(page) && !bitmap_test(page))
+            result = (user_bitmap[page >> 6] & (1ULL << (page & 63ULL))) != 0;
+    }
+    pros_spin_unlock_irqrestore(&pmm_lock, irq);
+    return result;
 }
 
 void physical_page_free(uint64_t physical_address) {
-    if ((physical_address & (PROSENJIT_PAGE_SIZE - 1ULL)) != 0) return;
+    uint64_t irq = pros_spin_lock_irqsave(&pmm_lock);
+    if ((physical_address & (PROSENJIT_PAGE_SIZE - 1ULL)) != 0) {
+        pros_spin_unlock_irqrestore(&pmm_lock, irq);
+        return;
+    }
 
     uint64_t page = physical_address / PROSENJIT_PAGE_SIZE;
-    if (page >= MAX_PAGES || !managed_test(page) || bitmap_test(page)) return;
+    if (page >= MAX_PAGES || !managed_test(page) || bitmap_test(page)) {
+        pros_spin_unlock_irqrestore(&pmm_lock, irq);
+        return;
+    }
 
     user_bitmap[page >> 6] &= ~(1ULL << (page & 63ULL));
     bitmap_set(page);
@@ -505,17 +554,21 @@ void physical_page_free(uint64_t physical_address) {
          page >= BOOTSTRAP_MAX_PAGES))
         allocation_hint_page = page;
     ++free_pages;
+    pros_spin_unlock_irqrestore(&pmm_lock, irq);
 }
 
 int physical_memory_extent_managed_pages(uint64_t physical_base,
                                                uint64_t length,
                                                uint64_t *managed_count) {
+    uint64_t irq = pros_spin_lock_irqsave(&pmm_lock);
     if (!managed_count || length == 0u ||
         (physical_base & (PROSENJIT_PAGE_SIZE - 1u)) != 0u ||
         (length & (PROSENJIT_PAGE_SIZE - 1u)) != 0u ||
         physical_base >= PROSENJIT_PHYS_LIMIT ||
-        length > PROSENJIT_PHYS_LIMIT - physical_base)
+        length > PROSENJIT_PHYS_LIMIT - physical_base) {
+        pros_spin_unlock_irqrestore(&pmm_lock, irq);
         return -1;
+    }
 
     uint64_t first_page = physical_base / PROSENJIT_PAGE_SIZE;
     uint64_t page_count = length / PROSENJIT_PAGE_SIZE;
@@ -535,26 +588,40 @@ int physical_memory_extent_managed_pages(uint64_t physical_base,
         count += bitmap_popcount64(managed_bitmap[word] & mask);
     }
     *managed_count = count;
+    pros_spin_unlock_irqrestore(&pmm_lock, irq);
     return 0;
 }
 
 int physical_page_is_managed(uint64_t physical_address) {
-    if ((physical_address & (PROSENJIT_PAGE_SIZE - 1ULL)) != 0u)
-        return 0;
-    uint64_t page = physical_address / PROSENJIT_PAGE_SIZE;
-    return page < MAX_PAGES && managed_test(page);
+    uint64_t irq = pros_spin_lock_irqsave(&pmm_lock);
+    int result = 0;
+    if ((physical_address & (PROSENJIT_PAGE_SIZE - 1ULL)) == 0u) {
+        uint64_t page = physical_address / PROSENJIT_PAGE_SIZE;
+        result = page < MAX_PAGES && managed_test(page);
+    }
+    pros_spin_unlock_irqrestore(&pmm_lock, irq);
+    return result;
 }
 
 uint64_t physical_memory_total_pages(void) {
-    return total_pages;
+    uint64_t irq = pros_spin_lock_irqsave(&pmm_lock);
+    uint64_t result = total_pages;
+    pros_spin_unlock_irqrestore(&pmm_lock, irq);
+    return result;
 }
 
 uint64_t physical_memory_free_pages(void) {
-    return free_pages;
+    uint64_t irq = pros_spin_lock_irqsave(&pmm_lock);
+    uint64_t result = free_pages;
+    pros_spin_unlock_irqrestore(&pmm_lock, irq);
+    return result;
 }
 
 uint64_t physical_memory_failed_allocations(void) {
-    return failed_allocations;
+    uint64_t irq = pros_spin_lock_irqsave(&pmm_lock);
+    uint64_t result = failed_allocations;
+    pros_spin_unlock_irqrestore(&pmm_lock, irq);
+    return result;
 }
 
 

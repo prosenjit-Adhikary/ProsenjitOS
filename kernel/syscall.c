@@ -4,6 +4,8 @@
 #include "prosenjit.h"
 #include "process.h"
 #include "thread.h"
+#include "heap.h"
+#include "linux_vfs_fd.h"
 
 extern uint64_t cpu_get_kernel_stack(void);
 #include "intent.h"
@@ -116,6 +118,114 @@ void syscall_debug_selected_frame(struct pros_interrupt_frame *next_frame) {
         syscall_serial_write("\n");
         ++schedule_diag_count;
     }
+}
+
+#define PROSENJIT_SYSCALL_FD_IO_MAX (64u * 1024u)
+
+static int syscall_fd_number(uint64_t raw, int32_t *fd_out)
+{
+    if (!fd_out || raw >= PROS_LINUX_FD_MAX)
+        return -1;
+    *fd_out = (int32_t)raw;
+    return 0;
+}
+
+/*
+ * Commit read bytes to guest memory before publishing the shared file cursor.
+ * The VFS keeps its operation gate held during this callback and rolls the
+ * cursor back if usercopy reports a fault.
+ */
+struct syscall_fd_copyout_context {
+    struct pros_process *process;
+    uint64_t user_destination;
+    uint8_t failed;
+};
+
+static int syscall_fd_copyout_commit(void *opaque, const void *buffer,
+                                     uint32_t length)
+{
+    struct syscall_fd_copyout_context *context =
+        (struct syscall_fd_copyout_context *)opaque;
+    if (!context || !context->process || !buffer || length == 0u ||
+        copy_to_user(&context->process->address_space,
+                     context->user_destination, buffer, length) != 0) {
+        if (context)
+            context->failed = 1u;
+        return -1;
+    }
+    return 0;
+}
+
+/*
+ * FD read/write syscall staging. User memory is copied only through the
+ * validated usercopy layer; provider callbacks receive kernel buffers.
+ * The first FD acquire pins the description across usercopy and VFS I/O.
+ */
+static uint64_t syscall_fd_read_write(struct pros_process *process,
+                                      int32_t fd, uint64_t user_buffer,
+                                      uint64_t length, int write_operation)
+{
+    struct pros_linux_vfs_description *description = 0;
+    uint64_t native_rights = 0u;
+    uint32_t descriptor_flags = 0u;
+    uint32_t transferred = 0u;
+    uint8_t usercopy_failed = 0u;
+    uint8_t *buffer;
+    uint64_t required = write_operation ? PROSENJIT_CAP_WRITE :
+                                          PROSENJIT_CAP_READ;
+    if (!process || !process->linux_fds)
+        return PROSENJIT_SYSCALL_EBADF;
+    if (length > PROSENJIT_SYSCALL_FD_IO_MAX)
+        return PROSENJIT_SYSCALL_EINVAL;
+    if (length != 0u &&
+        address_space_validate_user_range(&process->address_space,
+            user_buffer, length, write_operation ? 0 : 1) != 0)
+        return PROSENJIT_SYSCALL_EFAULT;
+
+    buffer = (uint8_t *)kmalloc(length ? length : 1u);
+    if (!buffer)
+        return PROSENJIT_SYSCALL_ENOMEM;
+    if (pros_linux_fd_acquire_vfs(process->linux_fds, fd, required,
+            &description, &native_rights, &descriptor_flags) != 0) {
+        kfree(buffer);
+        return PROSENJIT_SYSCALL_EBADF;
+    }
+    (void)native_rights;
+    (void)descriptor_flags;
+
+    int rc = PROS_VFS_OK;
+    if (write_operation) {
+        if (length != 0u &&
+            copy_from_user(&process->address_space, buffer,
+                           user_buffer, length) != 0) {
+            usercopy_failed = 1u;
+            rc = PROS_VFS_EIO;
+        } else {
+            rc = pros_linux_vfs_description_write(description, buffer,
+                (uint32_t)length, &transferred);
+        }
+    } else if (length != 0u) {
+        struct syscall_fd_copyout_context copyout = {
+            .process = process,
+            .user_destination = user_buffer,
+            .failed = 0u
+        };
+        rc = pros_linux_vfs_description_read_commit(description, buffer,
+            (uint32_t)length, &transferred,
+            syscall_fd_copyout_commit, &copyout);
+        if (copyout.failed)
+            usercopy_failed = 1u;
+    }
+    int pin_rc = pros_linux_vfs_description_operation_end(description);
+    if (rc == PROS_VFS_OK && pin_rc != PROS_VFS_OK)
+        rc = PROS_VFS_EIO;
+    if (rc == PROS_VFS_OK && transferred > length)
+        rc = PROS_VFS_EIO;
+    kfree(buffer);
+    if (rc != PROS_VFS_OK)
+        return usercopy_failed ? PROSENJIT_SYSCALL_EFAULT :
+                                 PROSENJIT_SYSCALL_EIO;
+    return transferred;
 }
 
 void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame) {
@@ -488,6 +598,135 @@ ipc_receive_retry: ;
             return;
         }
 
+        case PROSENJIT_SYS_FD_OPEN: {
+            struct pros_process *process = process_current();
+            char path[PROS_VFS_PATH_MAX];
+            uint64_t user_path = registers[5];
+            uint64_t user_flags = registers[4];
+            uint32_t vfs_flags = 0u;
+            uint32_t descriptor_flags = 0u;
+            if (!process || !process->linux_fds || !process->root_mount ||
+                (user_flags & ~((uint64_t)PROSENJIT_FD_OPEN_FLAGS_ALL)) != 0u ||
+                (user_flags & (PROSENJIT_FD_OPEN_READ |
+                               PROSENJIT_FD_OPEN_WRITE)) == 0u ||
+                ((user_flags & PROSENJIT_FD_OPEN_CREATE) != 0u &&
+                 (user_flags & PROSENJIT_FD_OPEN_WRITE) == 0u) ||
+                ((user_flags & PROSENJIT_FD_OPEN_APPEND) != 0u &&
+                 (user_flags & PROSENJIT_FD_OPEN_WRITE) == 0u)) {
+                registers[0] = PROSENJIT_SYSCALL_EINVAL;
+                return;
+            }
+            if ((user_flags & PROSENJIT_FD_OPEN_READ) != 0u)
+                vfs_flags |= PROS_VFS_O_READ;
+            if ((user_flags & PROSENJIT_FD_OPEN_WRITE) != 0u)
+                vfs_flags |= PROS_VFS_O_WRITE;
+            if ((user_flags & PROSENJIT_FD_OPEN_CREATE) != 0u)
+                vfs_flags |= PROS_VFS_O_CREATE;
+            if ((user_flags & PROSENJIT_FD_OPEN_APPEND) != 0u)
+                vfs_flags |= PROS_VFS_O_APPEND;
+            if ((user_flags & PROSENJIT_FD_OPEN_CLOEXEC) != 0u)
+                descriptor_flags |= PROS_LINUX_FD_CLOEXEC;
+
+            uint32_t path_length = 0u;
+            for (; path_length < PROS_VFS_PATH_MAX; ++path_length) {
+                if (user_path > UINT64_MAX - path_length ||
+                    copy_from_user(&process->address_space,
+                        &path[path_length], user_path + path_length, 1u) != 0) {
+                    registers[0] = PROSENJIT_SYSCALL_EFAULT;
+                    return;
+                }
+                if (path[path_length] == '\0')
+                    break;
+            }
+            if (path_length == 0u || path_length >= PROS_VFS_PATH_MAX) {
+                registers[0] = PROSENJIT_SYSCALL_EINVAL;
+                return;
+            }
+            int32_t fd = pros_linux_fd_open(process->linux_fds,
+                process->root_mount, path, vfs_flags, descriptor_flags, 0);
+            registers[0] = fd < 0 ? PROSENJIT_SYSCALL_EIO :
+                                    (uint64_t)(uint32_t)fd;
+            return;
+        }
+
+        case PROSENJIT_SYS_FD_CLOSE: {
+            struct pros_process *process = process_current();
+            int32_t fd;
+            if (!process || !process->linux_fds ||
+                syscall_fd_number(registers[5], &fd) != 0 ||
+                pros_linux_fd_close(process->linux_fds, fd) != 0) {
+                registers[0] = PROSENJIT_SYSCALL_EBADF;
+                return;
+            }
+            registers[0] = PROSENJIT_SYSCALL_OK;
+            return;
+        }
+
+        case PROSENJIT_SYS_FD_DUP: {
+            struct pros_process *process = process_current();
+            int32_t old_fd;
+            if (!process || !process->linux_fds ||
+                syscall_fd_number(registers[5], &old_fd) != 0) {
+                registers[0] = PROSENJIT_SYSCALL_EBADF;
+                return;
+            }
+            int32_t fd = pros_linux_fd_dup(process->linux_fds, old_fd, 0);
+            registers[0] = fd < 0 ? PROSENJIT_SYSCALL_EBADF :
+                                    (uint64_t)(uint32_t)fd;
+            return;
+        }
+
+        case PROSENJIT_SYS_FD_DUP2: {
+            struct pros_process *process = process_current();
+            int32_t old_fd, new_fd;
+            if (!process || !process->linux_fds ||
+                syscall_fd_number(registers[5], &old_fd) != 0 ||
+                syscall_fd_number(registers[4], &new_fd) != 0) {
+                registers[0] = PROSENJIT_SYSCALL_EBADF;
+                return;
+            }
+            int32_t fd = pros_linux_fd_dup2(process->linux_fds,
+                old_fd, new_fd);
+            registers[0] = fd < 0 ? PROSENJIT_SYSCALL_EBADF :
+                                    (uint64_t)(uint32_t)fd;
+            return;
+        }
+
+        case PROSENJIT_SYS_FD_READ:
+        case PROSENJIT_SYS_FD_WRITE: {
+            struct pros_process *process = process_current();
+            int32_t fd;
+            if (syscall_fd_number(registers[5], &fd) != 0) {
+                registers[0] = PROSENJIT_SYSCALL_EBADF;
+                return;
+            }
+            registers[0] = syscall_fd_read_write(process,
+                fd, registers[4], registers[3],
+                registers[0] == PROSENJIT_SYS_FD_WRITE);
+            return;
+        }
+
+        case PROSENJIT_SYS_FD_SEEK: {
+            struct pros_process *process = process_current();
+            struct pros_linux_vfs_description *description = 0;
+            uint64_t native_rights = 0u;
+            uint32_t descriptor_flags = 0u;
+            int32_t fd;
+            if (!process || !process->linux_fds ||
+                syscall_fd_number(registers[5], &fd) != 0 ||
+                pros_linux_fd_acquire_vfs(process->linux_fds,
+                    fd, 0u, &description,
+                    &native_rights, &descriptor_flags) != 0) {
+                registers[0] = PROSENJIT_SYSCALL_EBADF;
+                return;
+            }
+            int rc = pros_linux_vfs_description_seek(description, registers[4]);
+            int pin_rc = pros_linux_vfs_description_operation_end(description);
+            registers[0] = (rc == PROS_VFS_OK && pin_rc == PROS_VFS_OK) ?
+                PROSENJIT_SYSCALL_OK : PROSENJIT_SYSCALL_EIO;
+            return;
+        }
+
         case PROSENJIT_SYS_PROCESS_EXIT: {
             struct pros_process *process = process_current();
             struct pros_thread *current = thread_current();
@@ -498,8 +737,15 @@ ipc_receive_retry: ;
                 return;
             }
 
-            /* The syscall entry assembly performs the scheduler handoff. */
-            if (process_exit(process, (int32_t)registers[5]) != 0) {
+            /*
+             * Once process_exit publishes ZOMBIE, the current thread has
+             * already been terminated. A provider-close failure leaves
+             * cleanup retryable for the parent; it must not return to the
+             * terminated guest thread as an ordinary syscall error.
+             */
+            int exit_rc = process_exit(process, (int32_t)registers[5]);
+            if (exit_rc != 0 &&
+                process_state(process) != PROS_PROCESS_ZOMBIE) {
                 registers[0] = PROSENJIT_SYSCALL_EPERM;
                 return;
             }
@@ -548,6 +794,12 @@ int syscall_selftest(struct pros_process *process) {
     volatile uint64_t regs[6] = { 0, 0, 0, 0, 0, 0 };
     volatile uint64_t frame[7] = { 0, 0, 0, 0, 0, 0, 0 };
     uint64_t saved_policy = process ? process->syscall_policy : 0;
+    int32_t checked_fd = -1;
+
+    if (syscall_fd_number(0u, &checked_fd) != 0 || checked_fd != 0 ||
+        syscall_fd_number(PROS_LINUX_FD_MAX, &checked_fd) == 0 ||
+        syscall_fd_number(UINT64_MAX, &checked_fd) == 0)
+        return -5;
 
     syscall_dispatch(regs, frame);
     if (regs[0] != PROSENJIT_SYSCALL_ENOSYS)
@@ -566,8 +818,35 @@ int syscall_selftest(struct pros_process *process) {
             process->syscall_policy = saved_policy;
             return -3;
         }
+        for (uint64_t number = PROSENJIT_SYS_FD_CLOSE;
+             number <= PROSENJIT_SYS_FD_OPEN; ++number) {
+            regs[0] = number;
+            syscall_dispatch(regs, frame);
+            if (regs[0] != PROSENJIT_SYSCALL_EPERM) {
+                process->syscall_policy = saved_policy;
+                return -6;
+            }
+        }
 
         process->syscall_policy = saved_policy;
+
+        /*
+         * A synthetic CPL0 caller must never terminate a process through the
+         * guest PROCESS_EXIT syscall. This intentionally tests only the
+         * privilege gate; the CPL3 retry path requires a real scheduled guest
+         * continuation and is covered by a separate integration gate.
+         */
+        process->syscall_policy = saved_policy |
+            (1ULL << (PROSENJIT_SYS_PROCESS_EXIT - 1u));
+        regs[0] = PROSENJIT_SYS_PROCESS_EXIT;
+        regs[5] = 73u;
+        frame[1] = 0u;
+        syscall_dispatch(regs, frame);
+        process->syscall_policy = saved_policy;
+        if (regs[0] != PROSENJIT_SYSCALL_EPERM ||
+            process_state(process) == PROS_PROCESS_ZOMBIE)
+            return -7;
+
         regs[0] = 0xFFFFFFFFULL;
         syscall_dispatch(regs, frame);
         if (regs[0] != PROSENJIT_SYSCALL_ENOSYS)

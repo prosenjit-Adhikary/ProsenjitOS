@@ -1,5 +1,6 @@
 #include "paging.h"
 #include "memory.h"
+#include "spinlock.h"
 
 extern char __kernel_start[];
 extern char __kernel_end[];
@@ -29,6 +30,7 @@ extern char ist2_stack_top[];
 static uint64_t mmio_next_virtual;
 /* Zero until the boot CPU's CPUID-derived physical limit is installed. */
 static uint64_t paging_physical_limit;
+static struct pros_spinlock paging_lock = PROS_SPINLOCK_INITIALIZER;
 
 static uint64_t *kernel_pml4;
 
@@ -168,7 +170,11 @@ static int paging_map_page_internal(uint64_t virtual_address,
 
 int paging_map_page(uint64_t virtual_address, uint64_t physical_address,
                     uint64_t flags) {
-    return paging_map_page_internal(virtual_address, physical_address, flags, 0);
+    uint64_t irq = pros_spin_lock_irqsave(&paging_lock);
+    int result = paging_map_page_internal(virtual_address, physical_address,
+                                          flags, 0);
+    pros_spin_unlock_irqrestore(&paging_lock, irq);
+    return result;
 }
 
 int paging_map_mmio_region(uint64_t physical_address, uint64_t length,
@@ -196,14 +202,26 @@ int paging_map_mmio_region(uint64_t physical_address, uint64_t length,
     rounded_span = (span + 0xFFFu) & ~0xFFFULL;
     pages = rounded_span / PROSENJIT_PAGE_SIZE;
 
+    /*
+     * Reserve a unique virtual interval before mapping. A failed mapping
+     * leaves a harmless hole in this monotonic MMIO arena; it must not roll
+     * the cursor backward because another caller may already own a later
+     * reservation.
+     */
+    uint64_t irq = pros_spin_lock_irqsave(&paging_lock);
     if (mmio_next_virtual == 0u)
         mmio_next_virtual = MMIO_VIRTUAL_BASE;
     virtual_base = (mmio_next_virtual + 0xFFFu) & ~0xFFFULL;
     if (virtual_base >= MMIO_VIRTUAL_LIMIT ||
-        rounded_span > MMIO_VIRTUAL_LIMIT - virtual_base)
+        rounded_span > MMIO_VIRTUAL_LIMIT - virtual_base) {
+        pros_spin_unlock_irqrestore(&paging_lock, irq);
         return -1;
+    }
+    mmio_next_virtual = virtual_base + rounded_span;
+    pros_spin_unlock_irqrestore(&paging_lock, irq);
 
     while (mapped < pages) {
+        uint64_t map_irq = pros_spin_lock_irqsave(&paging_lock);
         int rc = paging_map_page_internal(
             virtual_base + mapped * PROSENJIT_PAGE_SIZE,
             aligned_physical + mapped * PROSENJIT_PAGE_SIZE,
@@ -211,6 +229,7 @@ int paging_map_mmio_region(uint64_t physical_address, uint64_t length,
                 PROSENJIT_PAGE_WRITE_THROUGH |
                 PROSENJIT_PAGE_CACHE_DISABLE,
             1);
+        pros_spin_unlock_irqrestore(&paging_lock, map_irq);
         if (rc != 0) {
             while (mapped != 0u) {
                 --mapped;
@@ -222,7 +241,6 @@ int paging_map_mmio_region(uint64_t physical_address, uint64_t length,
         ++mapped;
     }
 
-    mmio_next_virtual = virtual_base + rounded_span;
     *virtual_address = virtual_base + offset;
     return 0;
 }
@@ -248,7 +266,7 @@ void paging_unmap_mmio_region(uint64_t virtual_address, uint64_t length) {
         paging_unmap_page(virtual_base + offset_pages);
 }
 
-void paging_unmap_page(uint64_t virtual_address) {
+static void paging_unmap_page_unlocked(uint64_t virtual_address) {
     if (!kernel_pml4 || (virtual_address & 0xFFFULL) ||
         !canonical_address(virtual_address)) return;
     uint64_t pml4e = kernel_pml4[PML4_INDEX(virtual_address)];
@@ -265,7 +283,13 @@ void paging_unmap_page(uint64_t virtual_address) {
     __asm__ volatile ("invlpg (%0)" : : "r"(virtual_address) : "memory");
 }
 
-uint64_t paging_translate(uint64_t virtual_address) {
+void paging_unmap_page(uint64_t virtual_address) {
+    uint64_t irq = pros_spin_lock_irqsave(&paging_lock);
+    paging_unmap_page_unlocked(virtual_address);
+    pros_spin_unlock_irqrestore(&paging_lock, irq);
+}
+
+static uint64_t paging_translate_unlocked(uint64_t virtual_address) {
     if (!kernel_pml4 || !canonical_address(virtual_address)) return 0;
     uint64_t entry = kernel_pml4[PML4_INDEX(virtual_address)];
     if (!(entry & PROSENJIT_PAGE_PRESENT)) return 0;
@@ -283,12 +307,19 @@ uint64_t paging_translate(uint64_t virtual_address) {
     return (entry & PAGE_MASK) | (virtual_address & 0xFFFULL);
 }
 
+uint64_t paging_translate(uint64_t virtual_address) {
+    uint64_t irq = pros_spin_lock_irqsave(&paging_lock);
+    uint64_t result = paging_translate_unlocked(virtual_address);
+    pros_spin_unlock_irqrestore(&paging_lock, irq);
+    return result;
+}
+
 extern char __kernel_text_start[];
 extern char __kernel_text_end[];
 extern char __kernel_rodata_start[];
 extern char __kernel_rodata_end[];
 
-int paging_query_page(uint64_t virtual_address, uint64_t *flags_out) {
+static int paging_query_page_unlocked(uint64_t virtual_address, uint64_t *flags_out) {
     if (!kernel_pml4 || !flags_out || !canonical_address(virtual_address))
         return -1;
 
@@ -631,4 +662,11 @@ int paging_selftest(void) {
         return -7;
 
     return 0;
+}
+
+int paging_query_page(uint64_t virtual_address, uint64_t *flags_out) {
+    uint64_t irq = pros_spin_lock_irqsave(&paging_lock);
+    int result = paging_query_page_unlocked(virtual_address, flags_out);
+    pros_spin_unlock_irqrestore(&paging_lock, irq);
+    return result;
 }

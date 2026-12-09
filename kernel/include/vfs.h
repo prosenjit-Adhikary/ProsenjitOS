@@ -271,6 +271,9 @@ struct pros_vfs_dir {
 int vfs_file_init(struct pros_vfs_file *, struct pros_vfs_mount *,
                   const struct pros_vfs_file_ops *, void *, uint32_t);
 int vfs_file_read(struct pros_vfs_file *, void *, uint32_t, uint32_t *);
+typedef int (*pros_vfs_read_commit_fn)(void *, const void *, uint32_t);
+int vfs_file_read_commit(struct pros_vfs_file *, void *, uint32_t,
+                         uint32_t *, pros_vfs_read_commit_fn, void *);
 int vfs_file_write(struct pros_vfs_file *, const void *, uint32_t, uint32_t *);
 int vfs_file_truncate(struct pros_vfs_file *, uint64_t);
 int vfs_file_seek(struct pros_vfs_file *, uint64_t);

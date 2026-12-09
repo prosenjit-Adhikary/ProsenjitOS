@@ -33,6 +33,7 @@
 #include "fatfs_disk.h"
 #include "fatfs_provider.h"
 #include "vfs.h"
+#include "linux_vfs_fd.h"
 #include "prosenjitfs.h"
 #include "vfs_provider.h"
 #include "syscall.h"
@@ -1867,6 +1868,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
     }
     serial_write("ProsenjitOS: process lifecycle self-test passed\n");
+    serial_write("ProsenjitOS: process lifecycle and VFS provider-close retry self-test passed\n");
     serial_write("ProsenjitOS: process capability revocation self-test passed\n");
     if (process_spawn_path_contract_selftest() != 0) {
         serial_write("ProsenjitOS: ERROR VFS path-spawn contract self-test failed\\n");
@@ -1891,6 +1893,16 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR VFS 64-bit file I/O self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    {
+        int linux_vfs_description_rc = pros_linux_vfs_description_selftest();
+        if (linux_vfs_description_rc != PROS_VFS_OK) {
+            serial_write("ProsenjitOS: ERROR Linux VFS open-file-description self-test rc=");
+            serial_hex64((uint64_t)(int64_t)linux_vfs_description_rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: Linux VFS open-file-description lifecycle self-test passed\n");
     serial_write("ProsenjitOS: VFS 64-bit file I/O self-test passed\n");
     if (pros_storage_selftest() != PROS_STORAGE_OK) {
         serial_write("ProsenjitOS: ERROR storage volume discovery self-test failed\n");

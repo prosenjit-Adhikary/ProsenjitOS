@@ -9,15 +9,36 @@
 #include "security_exec.h"
 #include "elf_loader.h"
 #include "vfs.h"
+#include "linux_vfs_fd.h"
+
+static uint64_t process_irq_depth;
 
 static uint64_t process_irq_save(void) {
     uint64_t flags;
     __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+    if (process_irq_depth != UINT64_MAX)
+        ++process_irq_depth;
     return flags;
 }
 
 static void process_irq_restore(uint64_t flags) {
+    if (process_irq_depth != 0u)
+        --process_irq_depth;
     __asm__ volatile ("pushq %0; popfq" :: "r"(flags) : "memory", "cc");
+}
+
+/*
+ * Provider callbacks may temporarily enable interrupts only when no
+ * process-registry/lifecycle IRQ critical section is active on this CPU.
+ * This check preserves the caller's IF state and is intentionally UP-only.
+ */
+int process_vfs_callback_context_safe(void) {
+    uint64_t flags;
+    int safe;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+    safe = process_irq_depth == 0u;
+    __asm__ volatile ("pushq %0; popfq" :: "r"(flags) : "memory", "cc");
+    return safe;
 }
 
 
@@ -256,7 +277,8 @@ int process_unregister(struct pros_process *process) {
 
     struct pros_process **link = &process_list;
     while (*link && *link != process) link = &(*link)->next;
-    if (!*link || process->state != PROS_PROCESS_DEAD ||
+    if (!*link || process->teardown_busy ||
+        process->state != PROS_PROCESS_DEAD ||
         process->object.type != PROS_OBJECT_PROCESS ||
         (process->object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u || process->object.refcount != 1u ||
         process->address_space.root != 0 ||
@@ -346,6 +368,15 @@ static int process_has_children(const struct pros_process *process) {
 static int process_release_resources(struct pros_process *process) {
     if (!process || handle_table_close_all(&process->handles) != 0)
         return -1;
+    /*
+     * Typed VFS final-close callbacks require an interruptible context.
+     * Never let this general cleanup helper enter them from a process
+     * registry/lifecycle IRQ critical section.
+     */
+    if (process->linux_fds &&
+        pros_linux_fd_table_empty(process->linux_fds) != 0 &&
+        !process_vfs_callback_context_safe())
+        return -1;
     if (process->windows_handles &&
         pros_win_handle_table_close_all(process->windows_handles) != 0)
         return -1;
@@ -359,7 +390,14 @@ static int process_release_resources(struct pros_process *process) {
             return -2;
         process->root_mount = 0;
     }
-    /* Tables remain allocated across a retryable mount-release failure. */
+    /*
+     * Keep empty namespace tables allocated until address-space destruction
+     * succeeds. If page-table teardown fails, a later wait must still have a
+     * valid zombie/table owner from which to resume cleanup.
+     */
+    int rc = address_space_destroy(&process->address_space);
+    if (rc != 0)
+        return rc;
     if (process->windows_handles) {
         kfree(process->windows_handles);
         process->windows_handles = 0;
@@ -368,7 +406,7 @@ static int process_release_resources(struct pros_process *process) {
         kfree(process->linux_fds);
         process->linux_fds = 0;
     }
-    return address_space_destroy(&process->address_space);
+    return 0;
 }
 
 int process_init(struct pros_process *process,
@@ -410,6 +448,9 @@ int process_init(struct pros_process *process,
     process->exit_code = 0;
     process->quarantined = 0;
     process->quarantine_previous_state = 0;
+    process->teardown_busy = 0u;
+    for (uint32_t i = 0u; i < sizeof(process->lifecycle_reserved); ++i)
+        process->lifecycle_reserved[i] = 0u;
     process->user_entry = 0;
     process->user_stack_top = 0;
     process->parent = 0;
@@ -1282,8 +1323,56 @@ int process_owned_spawn_lifecycle_selftest(
         thread_test_stack_slots_in_use() != thread_slots_before + 1u)
         return -2;
 
-    if (process_exit(child, 73) != 0)
+    /*
+     * Exercise the process-level exit retry contract with a real owned child:
+     * a saved CPL0 continuation must reject termination without publishing a
+     * zombie, while a later USER continuation permits the guest's retry.
+     * This is a deterministic lifecycle test; syscall ABI dispatch itself is
+     * covered separately by syscall_selftest().
+     */
+    owned_thread->user_interrupt_frame_storage.cs = 0x08u;
+    owned_thread->interrupt_frame =
+        &owned_thread->user_interrupt_frame_storage;
+    owned_thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
+
+    /* Frame/tag mismatches and malformed privilege selectors fail closed. */
+    owned_thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    if (thread_process_termination_preflight(child) == 0)
         return -3;
+    owned_thread->interrupt_frame = 0;
+    owned_thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
+    if (thread_process_termination_preflight(child) == 0)
+        return -3;
+    owned_thread->interrupt_frame =
+        &owned_thread->user_interrupt_frame_storage;
+    owned_thread->interrupt_frame_kind = 0xFFFFFFFFu;
+    if (thread_process_termination_preflight(child) == 0)
+        return -3;
+    owned_thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    if (thread_process_termination_preflight(child) == 0)
+        return -3;
+    owned_thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
+    owned_thread->user_interrupt_frame_storage.cs = 0x1Bu;
+    if (thread_process_termination_preflight(child) == 0)
+        return -3;
+    owned_thread->user_interrupt_frame_storage.cs = 0x08u;
+
+    if (process_exit(child, 73) == 0 ||
+        process_state(child) != PROS_PROCESS_READY ||
+        process_lookup(pid) != child ||
+        owned_thread->state == PROS_THREAD_DEAD ||
+        !child->windows_handles || !child->linux_fds)
+        return -3;
+
+    owned_thread->user_interrupt_frame_storage.cs = 0x1Bu;
+    owned_thread->user_interrupt_frame_storage.user_ss = 0x23u;
+    owned_thread->user_interrupt_frame_storage.user_rsp = 0x1000u;
+    owned_thread->user_interrupt_frame_storage.rflags = 0x202u;
+    owned_thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    if (process_exit(child, 73) != 0 ||
+        process_state(child) != PROS_PROCESS_ZOMBIE)
+        return -3;
+
     int32_t exit_code = 0;
     if (process_wait(parent, pid, &exit_code) != 0 ||
         exit_code != 73 || process_lookup(pid) != 0 ||
@@ -1296,70 +1385,127 @@ int process_owned_spawn_lifecycle_selftest(
 
 int process_exit(struct pros_process *process, int32_t exit_code) {
     /*
-     * Process registry, CR3 and thread/IPC waiter state form one UP
-     * termination transaction. IRQ exclusion is not an SMP lock.
+     * Registry, CR3 and thread/IPC waiter transitions are committed under
+     * UP IRQ exclusion. Fallible VFS provider closes must run after leaving
+     * this region: their callback contract requires interrupts enabled.
      */
     uint64_t irq_flags = process_irq_save();
     int rc = -1;
-    if (!process_is_live(process) ||
+    if (!process_is_live(process) || process->teardown_busy ||
         process->state == PROS_PROCESS_DEAD ||
-        process->state == PROS_PROCESS_ZOMBIE ||
         process_has_children(process))
         goto out;
 
-    /* Validate every guest namespace and IPC waiter before termination. */
-    if (!process->windows_handles || !process->linux_fds ||
-        pros_win_handle_table_can_close_all(process->windows_handles) != 0 ||
-        pros_linux_fd_table_can_close_all(process->linux_fds) != 0 ||
-        thread_process_termination_preflight(process) != 0)
-        goto out;
-
-    if (current_process == process || thread_process_is_current(process)) {
-        if (paging_switch_kernel() != 0)
+    if (process->state == PROS_PROCESS_ZOMBIE) {
+        /* A prior provider close may have failed; preserve the zombie and retry. */
+        if (!process->windows_handles || !process->linux_fds ||
+            pros_win_handle_table_can_close_all(process->windows_handles) != 0 ||
+            pros_linux_fd_table_can_close_all(process->linux_fds) != 0)
             goto out;
-        current_process = 0;
+    } else {
+        /* Validate every guest namespace and IPC waiter before termination. */
+        if (!process->windows_handles || !process->linux_fds ||
+            pros_win_handle_table_can_close_all(process->windows_handles) != 0 ||
+            pros_linux_fd_table_can_close_all(process->linux_fds) != 0 ||
+            thread_process_termination_preflight(process) != 0)
+            goto out;
+
+        if (current_process == process || thread_process_is_current(process)) {
+            if (paging_switch_kernel() != 0)
+                goto out;
+            current_process = 0;
+        }
+
+        if (thread_terminate_process(process) != 0)
+            goto out;
+
+        /* Threads are stopped before the terminal state becomes observable. */
+        process->exit_code = exit_code;
+        process->quarantined = 0u;
+        process->quarantine_previous_state = 0u;
+        process->state = PROS_PROCESS_ZOMBIE;
     }
 
-    if (thread_terminate_process(process) != 0)
-        goto out;
-
-    /* Publish terminal state only after threads can no longer use guest FDs. */
-    process->exit_code = exit_code;
-    process->quarantined = 0u;
-    process->quarantine_previous_state = 0u;
-    process->state = PROS_PROCESS_ZOMBIE;
     /*
-     * Guest HANDLE/FD closure belongs to process exit, not parent wait/reap.
-     * If an unexpected reference-integrity failure blocks close-all, preserve
-     * the truthful zombie state; wait/reap will retry resource cleanup.
+     * Claim cleanup before enabling interrupts. A parent waiter that runs
+     * during provider callback preemption must not close the same FD table.
      */
-    if (pros_win_handle_table_close_all(process->windows_handles) != 0 ||
-        pros_linux_fd_table_close_all(process->linux_fds) != 0) {
-        rc = -2;
-        goto out;
-    }
-    rc = 0;
+    process->teardown_busy = 1u;
+    rc = 1;
 
 out:
     process_irq_restore(irq_flags);
-    return rc;
+    if (rc != 1)
+        return rc;
+
+    int close_rc = 0;
+    if (pros_win_handle_table_close_all(process->windows_handles) != 0 ||
+        pros_linux_fd_table_close_all(process->linux_fds) != 0)
+        close_rc = -2;
+
+    irq_flags = process_irq_save();
+    process->teardown_busy = 0u;
+    process_irq_restore(irq_flags);
+    return close_rc;
 }
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) {
     /*
-     * Registry, run queue, handle references, CR3 and TSS ownership form one
-     * UP lifecycle transaction. Exclude IRQ scheduling through final reap.
-     * This is not an SMP lock.
+     * First pin the zombie's registry identity under UP IRQ exclusion, then
+     * run retryable provider closes outside that region. The current kernel
+     * has no AP execution; an SMP process-lifetime protocol is still required
+     * before this unlocked interval can be used with multiple CPUs.
      */
     uint64_t irq_flags = process_irq_save();
     int rc = -1;
+    int teardown_claimed = 0;
+    struct pros_process *child = 0;
     if (!process_is_active(parent) || !exit_code || pid == 0)
         goto out;
 
-    struct pros_process *child = process_lookup(pid);
+    child = process_lookup(pid);
     if (!child || child->parent != parent)
         goto out;
     if (child->state != PROS_PROCESS_ZOMBIE) {
         rc = -2;
+        goto out;
+    }
+    if (child->teardown_busy) {
+        rc = -4;
+        goto out;
+    }
+    if (!child->windows_handles || !child->linux_fds ||
+        pros_win_handle_table_can_close_all(child->windows_handles) != 0 ||
+        pros_linux_fd_table_can_close_all(child->linux_fds) != 0) {
+        rc = -3;
+        goto out;
+    }
+
+    /*
+     * Reserve this zombie's teardown across the interruptible provider-close
+     * window. Timer preemption can run another parent thread even on UP, so
+     * IRQ exclusion alone is not a sufficient reaper-serialization protocol.
+     */
+    child->teardown_busy = 1u;
+    teardown_claimed = 1;
+    process_irq_restore(irq_flags);
+    irq_flags = 0u;
+
+    /* A failed provider close leaves its descriptor installed for retry. */
+    if (pros_win_handle_table_close_all(child->windows_handles) != 0 ||
+        pros_linux_fd_table_close_all(child->linux_fds) != 0) {
+        irq_flags = process_irq_save();
+        if (child->teardown_busy)
+            child->teardown_busy = 0u;
+        teardown_claimed = 0;
+        rc = -4;
+        goto out;
+    }
+
+    irq_flags = process_irq_save();
+    if (!process_is_active(parent) || process_lookup(pid) != child ||
+        child->parent != parent || child->state != PROS_PROCESS_ZOMBIE ||
+        !child->teardown_busy) {
+        rc = -1;
         goto out;
     }
     if (child->object.type != PROS_OBJECT_PROCESS ||
@@ -1368,23 +1514,15 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
         !thread_process_reapable(child) ||
         !address_space_can_destroy(&child->address_space) ||
         handle_table_can_close_all(&child->handles) != 0 ||
-        (child->windows_handles &&
-         pros_win_handle_table_can_close_all(child->windows_handles) != 0) ||
-        (child->linux_fds &&
-         pros_linux_fd_table_can_close_all(child->linux_fds) != 0)) {
+        pros_win_handle_table_can_close_all(child->windows_handles) != 0 ||
+        pros_linux_fd_table_can_close_all(child->linux_fds) != 0 ||
+        pros_win_handle_table_empty(child->windows_handles) != 0 ||
+        pros_linux_fd_table_empty(child->linux_fds) != 0) {
         rc = -3;
         goto out;
     }
 
     int32_t child_exit_code = child->exit_code;
-
-    /*
-     * Reap thread stacks only after the complete process/thread preflight,
-     * but before releasing handles or page tables. If a later resource
-     * teardown rejects the operation, the zombie remains registered and a
-     * subsequent wait can safely retry with an already-empty thread set.
-     * thread_reap_process performs its own full preflight and UP commit.
-     */
     if (thread_reap_process(child) != 0) {
         rc = -4;
         goto out;
@@ -1394,14 +1532,9 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
         goto out;
     }
     child->state = PROS_PROCESS_DEAD;
-    /*
-     * The child was found in the process registry, refcount/current/live
-     * thread conditions were checked above, and thread records were already
-     * reaped. Under the same IRQ-excluded UP transaction, unregister now has
-     * no remaining fallible resource cleanup.
-     */
+    child->teardown_busy = 0u;
+    teardown_claimed = 0;
     if (process_unregister(child) != 0) {
-        /* Keep the terminal state truthful; never resurrect a resource-less process. */
         rc = -5;
         goto out;
     }
@@ -1409,6 +1542,8 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
     rc = 0;
 
 out:
+    if (teardown_claimed && child && child->teardown_busy)
+        child->teardown_busy = 0u;
     process_irq_restore(irq_flags);
     return rc;
 }
@@ -1947,24 +2082,38 @@ static int process_selftest_run(void)
     if (pros_win_handle_install(child.windows_handles, &exit_guest_object,
             PROS_WIN_ACCESS_READ, PROSENJIT_CAP_READ, 1u) ==
             PROS_WIN_HANDLE_INVALID ||
-        pros_linux_fd_install(child.linux_fds, &exit_guest_object,
-            PROSENJIT_CAP_READ, PROS_LINUX_FD_CLOEXEC, 0) != 0)
+        pros_linux_vfs_process_teardown_test_install(
+            child.linux_fds, &test_mount) != 0)
         return -8;
 
-    /* Security quarantine metadata and guest namespaces clear at exit. */
+    /*
+     * Windows namespace cleanup succeeds first. The child's final VFS FD
+     * provider close then fails once: exit must preserve a retryable zombie
+     * and its Linux FD table rather than freeing either resource.
+     */
     child.quarantined = 1u;
     child.quarantine_previous_state = (uint8_t)PROS_PROCESS_READY + 1u;
-    if (process_exit(&child, 42) != 0 ||
+    if (process_exit(&child, 42) != -2 ||
         process_state(&child) != PROS_PROCESS_ZOMBIE ||
+        process_lookup(child.pid) != &child ||
+        !child.windows_handles || !child.linux_fds ||
         child.quarantined || child.quarantine_previous_state != 0u ||
         pros_win_handle_table_empty(child.windows_handles) != 0 ||
-        pros_linux_fd_table_empty(child.linux_fds) != 0 ||
+        pros_linux_fd_table_empty(child.linux_fds) == 0 ||
+        pros_linux_vfs_process_teardown_test_close_calls() != 1u ||
         exit_guest_object.refcount != 1u ||
         object_release_owner(&exit_guest_object) != 0)
         return -8;
+    /* A second waiter must not enter while the first owns unlocked cleanup. */
+    child.teardown_busy = 1u;
+    if (process_wait(&parent, child.pid, &exit_code) != -4)
+        return -44;
+    child.teardown_busy = 0u;
     if (process_wait(&parent, child.pid, &exit_code) != 0 ||
         exit_code != 42 || process_lookup(child.pid) != 0 ||
-        child.root_mount != 0 || test_mount.lifetime_refs != 1u)
+        child.root_mount != 0 || test_mount.lifetime_refs != 1u ||
+        child.windows_handles != 0 || child.linux_fds != 0 ||
+        pros_linux_vfs_process_teardown_test_close_calls() != 2u)
         return -9;
 
     parent.quarantined = 1u;
@@ -1996,6 +2145,12 @@ static int process_selftest_run(void)
  */
 int process_selftest(void)
 {
+    uint64_t irq_flags = process_irq_save();
+    int nested_context_rejected = !process_vfs_callback_context_safe();
+    process_irq_restore(irq_flags);
+    if (!nested_context_rejected || !process_vfs_callback_context_safe())
+        return -900;
+
     struct pros_process *saved_process_list = process_list;
     struct pros_process *saved_current_process = current_process;
     uint64_t saved_next_pid = next_pid;
