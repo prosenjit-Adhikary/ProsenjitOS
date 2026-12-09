@@ -21,12 +21,12 @@ enum pros_syscall_number {
     PROSENJIT_SYS_HANDLE_TRANSFER = 7,
     PROSENJIT_SYS_PROCESS_EXIT = 8,
     /* RDI=direct-child PID; RSI=writable int32_t exit-code output. */
-    PROSENJIT_SYS_PROCESS_WAIT = 9,
+    PROSENJIT_SYS_PROCESS_WAIT = 16,
     /* RDI=pointer to struct prosenjit_process_spawn_request_v1; RAX=PID,
      * RDX=opaque cleanup token (zero when no retry is required). */
-    PROSENJIT_SYS_PROCESS_SPAWN = 10,
+    PROSENJIT_SYS_PROCESS_SPAWN = 17,
     /* RDI=cleanup token returned by PROCESS_SPAWN; owner process only. */
-    PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY = 11,
+    PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY = 18,
 };
 
 #define PROSENJIT_SYSCALL_OK        0ULL
