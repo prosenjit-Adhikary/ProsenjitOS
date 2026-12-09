@@ -1368,7 +1368,7 @@ static int deferred_notification_queue_contract_test(void)
         pros_wait_deferred_queue_push(&queue, &identities[0], 42u) != 0)
         return -1;
 
-    for (uint32_t i = 1u; i < PROS_WAIT_DEFERRED_QUEUE_CAPACITY; ++i) {
+    for (uint32_t i = 1u; i + 1u < PROS_WAIT_DEFERRED_QUEUE_CAPACITY; ++i) {
         if (pros_wait_deferred_queue_push(&queue, &identities[i],
                 (uint64_t)i + 100u) != 0)
             return -1;
