@@ -3678,7 +3678,7 @@ int thread_kernel_selftest(void) {
     }
 
     /*
-     * Coordinated scheduler retry regression: a terminal coordinator result
+     * coordinated scheduler retry regression: a terminal coordinator result
      * must reach the normal frame-capture path, drain every owner, and publish
      * READY exactly once. A failed first enqueue must leave the immutable
      * result retryable without corrupting the saved USER syscall frame.
