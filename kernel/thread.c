@@ -3271,7 +3271,9 @@ int thread_kernel_selftest(void) {
     probe.process = (struct pros_process *)(uintptr_t)1u;
     alias_probe.process = probe.process;
     probe.state = PROS_THREAD_DEAD;
+    probe.continuation_kind = PROS_THREAD_CONTINUATION_NONE;
     alias_probe.state = PROS_THREAD_DEAD;
+    alias_probe.continuation_kind = PROS_THREAD_CONTINUATION_NONE;
     struct pros_thread *probe_registry_next = probe.registry_next;
     struct pros_thread *alias_registry_next = alias_probe.registry_next;
     if (thread_kernel_stack_valid(&probe) ||
@@ -3295,6 +3297,7 @@ int thread_kernel_selftest(void) {
     for (uint32_t i = 0; i < 4u; ++i)
         alias_probe.kernel_stack_pages[i] = alias_stack_pages[i];
     alias_probe.state = PROS_THREAD_DEAD;
+    alias_probe.continuation_kind = PROS_THREAD_CONTINUATION_NONE;
     if (!thread_kernel_stack_valid(&probe) ||
         !thread_kernel_stack_valid(&alias_probe) ||
         thread_reap_kernel(&alias_probe) != 0 ||
