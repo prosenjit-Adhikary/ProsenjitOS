@@ -84,7 +84,10 @@ static int relative_path_valid(const char *path, uint32_t capacity,
                  path[component_start + 1u] == '.'))
                 return 0;
             component_start = i + 1u;
-        } else if (path[i] == '\\') {
+        } else if (!((path[i] >= 'a' && path[i] <= 'z') ||
+                     (path[i] >= 'A' && path[i] <= 'Z') ||
+                     (path[i] >= '0' && path[i] <= '9') ||
+                     path[i] == '_' || path[i] == '-' || path[i] == '.')) {
             return 0;
         }
     }
