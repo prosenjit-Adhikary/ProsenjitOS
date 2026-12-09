@@ -813,6 +813,43 @@ static struct pros_interrupt_frame *thread_capture_interrupt_frame(
     return &thread->user_interrupt_frame_storage;
 }
 
+/*
+ * Invalid interrupt frames cannot be resumed. Detach an IPC waiter only
+ * after the channel proves its waiter array is sound and the target occurs
+ * exactly once (or is soundly absent). On any integrity/cancellation failure,
+ * preserve the external ownership link and quarantine the thread BLOCKED.
+ */
+static int thread_invalid_frame_cleanup(struct pros_thread *thread) {
+    if (!thread) return -1;
+
+    if (thread->wait_channel) {
+        struct pros_ipc_channel *channel =
+            (struct pros_ipc_channel *)thread->wait_channel;
+        int preflight = ipc_channel_cancel_waiter_preflight(channel, thread);
+        if (preflight == PROSENJIT_IPC_OK) {
+            if (ipc_channel_cancel_waiter(channel, thread) !=
+                PROSENJIT_IPC_OK)
+                goto quarantine;
+        } else if (preflight != PROSENJIT_IPC_EEMPTY) {
+            goto quarantine;
+        }
+        /* EEMPTY proves there is no waiter-owned channel pin to release. */
+        thread->wait_channel = 0;
+    }
+
+    thread->blocked_syscall = 0;
+    thread->interrupt_frame = 0;
+    thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    thread->state = PROS_THREAD_DEAD;
+    return 0;
+
+quarantine:
+    thread->interrupt_frame = 0;
+    thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    thread->state = PROS_THREAD_BLOCKED;
+    return 1;
+}
+
 static int thread_interrupt_frame_valid(
     const struct pros_interrupt_frame *frame,
     enum pros_interrupt_frame_kind frame_kind) {
@@ -846,25 +883,8 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
          * Detach the thread, cancel any IPC waiter, and park on the bootstrap
          * privilege stack until another eligible thread can be scheduled.
          */
-        if (prev) {
-            int waiter_cleanup_ok = 1;
-            if (prev->wait_channel &&
-                ipc_channel_cancel_waiter(
-                    (struct pros_ipc_channel *)prev->wait_channel,
-                    prev) != PROSENJIT_IPC_OK)
-                waiter_cleanup_ok = 0;
-            /*
-             * If the queue/backlink invariant cannot be repaired, retain the
-             * blocked thread and its waiter pin. Leaking a blocked thread is
-             * safer than orphaning a channel pointer or making it reapable.
-             */
-            if (waiter_cleanup_ok) {
-                prev->blocked_syscall = 0;
-                prev->interrupt_frame = 0;
-                prev->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
-                prev->state = PROS_THREAD_DEAD;
-            }
-        }
+        if (prev)
+            (void)thread_invalid_frame_cleanup(prev);
         current_thread = 0;
         (void)thread_activate_bootstrap_stack();
         for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
@@ -879,23 +899,11 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         prev->interrupt_frame = thread_capture_interrupt_frame(
             prev, current_frame, frame_kind);
         if (!prev->interrupt_frame) {
-            int waiter_cleanup_ok = 1;
-            if (prev->wait_channel &&
-                ipc_channel_cancel_waiter(
-                    (struct pros_ipc_channel *)prev->wait_channel,
-                    prev) != PROSENJIT_IPC_OK)
-                waiter_cleanup_ok = 0;
             /*
-             * Keep the same fail-closed waiter lifetime rule as the invalid
-             * frame path above. A future capture failure must not orphan a
-             * channel queue entry or make its blocked thread reapable.
+             * Frame capture failure is the same terminal condition as an
+             * invalid frame: use the identical preflight/quarantine path.
              */
-            if (waiter_cleanup_ok) {
-                prev->blocked_syscall = 0;
-                prev->interrupt_frame = 0;
-                prev->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
-                prev->state = PROS_THREAD_DEAD;
-            }
+            (void)thread_invalid_frame_cleanup(prev);
             current_thread = 0;
             (void)thread_activate_bootstrap_stack();
             for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
@@ -1233,6 +1241,94 @@ int thread_kernel_selftest(void) {
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     probe.wait_channel = 0;
     probe.blocked_syscall = 0;
+
+    /*
+     * Invalid-frame cleanup must quarantine malformed IPC waiter arrays
+     * without dropping their channel pin, then detach exactly once after repair.
+     */
+    {
+        struct pros_ipc_channel invalid_frame_channel;
+        if (ipc_channel_init(&invalid_frame_channel) != PROSENJIT_IPC_OK)
+            return -6;
+        probe.owner_kind = PROS_THREAD_OWNER_PROCESS;
+        probe.process = saved_process;
+        probe.state = PROS_THREAD_BLOCKED;
+        probe.wait_channel = &invalid_frame_channel;
+        probe.blocked_syscall = 0x55u;
+        probe.interrupt_frame = &probe.user_interrupt_frame_storage;
+        probe.user_interrupt_frame_storage.cs = 0u;
+        probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+        if (object_retain(&invalid_frame_channel.object) != 0)
+            return -6;
+        invalid_frame_channel.waiters[0] = &probe;
+        invalid_frame_channel.waiter_count = 2u;
+        if (thread_ipc_waiter_validate(&probe, &invalid_frame_channel) != 0 ||
+            thread_invalid_frame_cleanup(&probe) != 1 ||
+            probe.state != PROS_THREAD_BLOCKED ||
+            probe.wait_channel != &invalid_frame_channel ||
+            probe.blocked_syscall != 0x55u ||
+            probe.interrupt_frame != 0 ||
+            probe.interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE ||
+            thread_wake(&probe) == 0)
+            return -6;
+        invalid_frame_channel.waiter_count = 1u;
+        if (thread_invalid_frame_cleanup(&probe) != 0 ||
+            probe.state != PROS_THREAD_DEAD ||
+            probe.wait_channel != 0 ||
+            probe.blocked_syscall != 0 ||
+            invalid_frame_channel.waiter_count != 0u ||
+            invalid_frame_channel.waiters[0] != 0)
+            return -6;
+
+        /*
+         * A stale backlink must not be mistaken for ownership of another
+         * thread's waiter pin when the channel has a different valid waiter.
+         */
+        {
+            static struct pros_thread unrelated_waiter;
+            if (unrelated_waiter.registry_next ||
+                unrelated_waiter.kernel_stack_base ||
+                thread_init_kernel(&unrelated_waiter, UINT64_MAX - 2u,
+                    (uint64_t)(uintptr_t)thread_kernel_selftest_entry) != 0)
+                return -6;
+            unrelated_waiter.state = PROS_THREAD_BLOCKED;
+            unrelated_waiter.wait_channel = &invalid_frame_channel;
+            if (object_retain(&invalid_frame_channel.object) != 0)
+                return -6;
+            invalid_frame_channel.waiters[0] = &unrelated_waiter;
+            invalid_frame_channel.waiter_count = 1u;
+
+            probe.state = PROS_THREAD_BLOCKED;
+            probe.wait_channel = &invalid_frame_channel;
+            probe.blocked_syscall = 0x56u;
+            probe.interrupt_frame = &probe.user_interrupt_frame_storage;
+            probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+            if (thread_invalid_frame_cleanup(&probe) != 0 ||
+                probe.state != PROS_THREAD_DEAD ||
+                probe.wait_channel != 0 ||
+                probe.blocked_syscall != 0 ||
+                invalid_frame_channel.waiter_count != 1u ||
+                invalid_frame_channel.waiters[0] != &unrelated_waiter ||
+                invalid_frame_channel.object.refcount != 2u)
+                return -6;
+
+            if (thread_invalid_frame_cleanup(&unrelated_waiter) != 0 ||
+                unrelated_waiter.state != PROS_THREAD_DEAD ||
+                unrelated_waiter.wait_channel != 0 ||
+                invalid_frame_channel.waiter_count != 0u ||
+                invalid_frame_channel.waiters[0] != 0 ||
+                invalid_frame_channel.object.refcount != 1u ||
+                thread_reap_kernel(&unrelated_waiter) != 0 ||
+                unrelated_waiter.registry_next ||
+                unrelated_waiter.kernel_stack_base)
+                return -6;
+        }
+        probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
+        probe.process = 0;
+        probe.state = PROS_THREAD_NEW;
+        if (object_release(&invalid_frame_channel.object) != 0)
+            return -6;
+    }
 
     /*
      * Kernel workers must execute with the kernel page tables, not retain the
