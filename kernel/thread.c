@@ -1819,6 +1819,22 @@ static int thread_capture_and_retry_wait_frame(
     thread->interrupt_frame_kind = (uint32_t)frame_kind;
     thread->continuation_kind = PROS_THREAD_CONTINUATION_INTERRUPT_FRAME;
 
+    thread_test_coordinated_completion_stage = 18u;
+    if (thread->state == PROS_THREAD_BLOCKED) {
+        thread_test_coordinated_completion_stage = 19u;
+        if (thread->blocked_syscall != 0u) {
+            thread_test_coordinated_completion_stage = 20u;
+            if (frame_kind == PROS_INTERRUPT_FRAME_USER) {
+                thread_test_coordinated_completion_stage = 21u;
+            } else {
+                thread_test_coordinated_completion_stage = 24u;
+            }
+        } else {
+            thread_test_coordinated_completion_stage = 23u;
+        }
+    } else {
+        thread_test_coordinated_completion_stage = 22u;
+    }
     if (thread->state == PROS_THREAD_BLOCKED &&
         thread->blocked_syscall != 0u &&
         frame_kind == PROS_INTERRUPT_FRAME_USER) {
