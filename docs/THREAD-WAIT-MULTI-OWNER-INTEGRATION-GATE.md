@@ -1565,3 +1565,21 @@ Unmerged.
 4. Keep IPC on its legacy path until EVENT passes those tests and exact-head QEMU gates. Do not expose production WaitAny/WaitAll or claim timeout-worker/CPL3 support.
 
 PR #767 remains Draft/Open/Unmerged. No merge is authorized by this audit.
+
+### Superseding source correction — EVENT link publication and detach order (2026-12-09)
+
+This section supersedes the earlier edge notes in this document that said production `object_event_wait_block()` blocks before resolving its link, or that EVENT detach removes the queue entry before unpinning.
+
+Audited exact code head: `cd39e29d386eba45578bc8711e82520ab434373d`.
+
+- `object_event_wait_block()` now calls `thread_block_with_ops_link()`. The scheduler validates and returns the generation-bound primary link while the thread is still RUNNING; only after successful validation does it publish BLOCKED state. A corrupt/missing link returns the quarantine result before BLOCKED publication, and the EVENT reference is preserved as a quarantine pin.
+- The boot-time synthetic fixture uses `thread_register_wait_link()`, which returns the validated link before publishing wait metadata. It no longer performs a post-registration link lookup that could strand an already-BLOCKED synthetic waiter.
+- Both link-returning APIs validate against `wait_registration.generation`, which is the generation created by the pin operation. `thread_wait_completion_begin()` then commits that same generation to `thread->wait_generation`. Using the prior thread generation was incorrect and is fixed.
+- `event_waiter_detach_locked()` now validates the retained reference and unpins the generation-bound registration before shifting/removing the queue entry. If unpin fails, queue membership and the strong EVENT reference remain intact. A deterministic self-test corrupts the registration pin count, verifies rollback preserves the link/reference, restores the count, and cancels/releases cleanly.
+- These changes harden the existing legacy single-owner EVENT path. They do **not** migrate production EVENT/IPC to typed per-link `pros_wait_owner_ops`; coordinated multi-owner completion/drain is still not wired into those queues.
+
+Exact-head validation for this code head:
+- Security Architecture run [48283493627](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/48283493627): **SUCCESS**.
+- Build/Boot run [48283494037](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/48283494037): **SUCCESS**, including warnings-as-errors kernel build, ProsenjitFS diagnosis, exFAT formatter, ISO QEMU, and native BIOS QEMU.
+
+Remaining production gates: typed EVENT/IPC adapters, coordinated signal/cancel/revoke/termination drain, timeout/deadline worker, atomic WaitAny/WaitAll, guest wait syscall and bounded usercopy, Win32 wait results/LastError, CPL3 liveness, SMP proof, and physical hardware validation. PR #767 remains Draft/Open/Unmerged.
