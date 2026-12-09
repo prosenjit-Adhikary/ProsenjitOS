@@ -435,9 +435,10 @@ static void cpl3_bootstrap_user_thread_entry(void) {
 
     /*
      * Queue a second, finite CPL3 child while the parent bootstrap thread is
-     * still running. The parent will exercise public syscall IDs 12 and 9
-     * before the scheduler can run this READY child.
+     * still running. Keep local timer interrupts disabled until the parent
+     * enters CPL3 and terminates this READY child through the public ABI.
      */
+    __asm__ volatile ("cli" ::: "memory");
     {
         static const char *const terminate_argv[] = {
             "/terminate-probe", "must-not-run"
