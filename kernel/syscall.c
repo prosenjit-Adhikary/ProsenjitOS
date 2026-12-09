@@ -489,7 +489,7 @@ ipc_receive_retry: ;
         }
 
         case PROSENJIT_SYS_PROCESS_WAIT: {
-            /* ID 9 is deliberately polling-only; live children return EAGAIN. */
+            /* ID 16 is deliberately polling-only; live children return EAGAIN. */
             struct pros_process *process = process_current();
             if ((cpu_frame[1] & 3ULL) != 3ULL || !process ||
                 registers[5] == 0) {
