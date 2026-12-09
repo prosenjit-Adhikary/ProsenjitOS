@@ -20,3 +20,7 @@ grep -Fq 'PROS_WAIT_DEFERRED_QUEUE_CAPACITY' "$ROOT/kernel/include/wait_completi
 grep -Fq 'exclude local IRQ preemption' "$ROOT/kernel/include/wait_completion.h"
 grep -Fq 'deferred_notification_queue_contract_test' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
 grep -Fq 'deferred_notification_queue_concurrency_test' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
+
+grep -Fq 'pros_wait_deferred_queue_push_owned' "$ROOT/kernel/include/wait_completion.h"
+grep -Fq 'deferred_notification_queue_owned_lifetime_test' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
+grep -Fq 'pros_wait_deferred_token_release' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
