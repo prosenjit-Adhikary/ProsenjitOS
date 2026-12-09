@@ -34,8 +34,10 @@ struct pros_dml_session_ref {
 /*
  * Single-owner session orchestrator. One root desktop session may be active
  * at a time. Dependencies are started in dependency-first order and stopped
- * in reverse order. This module does not itself implement process creation;
- * the adapter must use a real, permission-checked OS process API.
+ * in reverse order. Runtime storage must be zero-initialized and initialized
+ * exactly once; this preserves the monotonic session-generation sequence.
+ * This module does not itself implement process creation; the adapter must
+ * use a real, permission-checked OS process API.
  */
 struct pros_dml_runtime {
     uint32_t magic;
