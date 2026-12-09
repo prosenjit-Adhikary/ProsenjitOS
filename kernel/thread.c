@@ -24,6 +24,8 @@ static struct pros_thread *current_thread;
 static struct pros_thread *thread_registry;
 static volatile uint8_t thread_scheduler_preemption_enabled;
 
+static void thread_service_deferred_wait_completions(void);
+
 static void thread_process_anchor_finalizer(struct pros_object *object,
                                              void *context);
 
@@ -804,6 +806,7 @@ int thread_manager_selftest_reset(void) {
         it->wait_kind = PROS_THREAD_WAIT_NONE;
         it->wait_channel = 0;
         it->wait_ops = 0;
+        it->wait_completion_deferred = 0u;
         it->blocked_syscall = 0;
         it->process = 0;
         it->state = PROS_THREAD_DEAD;
@@ -943,6 +946,7 @@ static int thread_initialize(struct pros_thread *thread,
     thread->wait_pin_kind = PROS_THREAD_WAIT_NONE;
     thread->wait_pin_owner = 0;
     pros_wait_registration_init_empty(&thread->wait_registration);
+    thread->wait_completion_deferred = 0u;
     (void)pros_wait_completion_init(&thread->wait_completion, 1u);
     thread->blocked_syscall = 0;
     thread->context.r15 = 0;
@@ -1427,6 +1431,7 @@ int thread_reap_process(struct pros_process *process) {
         thread->wait_kind = PROS_THREAD_WAIT_NONE;
         thread->wait_channel = 0;
         thread->wait_ops = 0;
+        thread->wait_completion_deferred = 0u;
         thread->blocked_syscall = 0;
     }
     thread_irq_restore(irq_flags);
@@ -1477,6 +1482,7 @@ int thread_reap_kernel(struct pros_thread *thread) {
     thread->wait_kind = PROS_THREAD_WAIT_NONE;
     thread->wait_channel = 0;
     thread->wait_ops = 0;
+    thread->wait_completion_deferred = 0u;
     thread->blocked_syscall = 0;
     return 0;
 }
@@ -1925,6 +1931,14 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         (void)thread_activate_bootstrap_stack();
         for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
     }
+    /*
+     * Terminal wait notifications only set a per-thread pending bit while
+     * an owner lock is held. Drain them here, after the interrupt-side owner
+     * operation has returned, so detach/release and run-queue publication
+     * never execute under the signalling owner's lock.
+     */
+    thread_service_deferred_wait_completions();
+
     struct pros_thread *next =
         thread_dequeue_for_dispatch(THREAD_DISPATCH_INTERRUPT);
     if (!next) {
@@ -2797,6 +2811,76 @@ int thread_wait_registration_arm_and_block_coordinated(
         return thread_wait_registration_complete_coordinated(thread) == 1
                    ? 1 : -1;
     return -1;
+}
+
+int thread_wait_registration_defer_completion(struct pros_thread *thread)
+{
+    if (!thread)
+        return -1;
+
+    uint64_t flags = thread_irq_save();
+    struct pros_wait_registration *registration = &thread->wait_registration;
+    uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+    if ((thread->state != PROS_THREAD_BLOCKED &&
+         thread->state != PROS_THREAD_RUNNING) ||
+        !thread_process_runnable(thread) ||
+        thread->wait_kind != PROS_THREAD_WAIT_NONE ||
+        thread->wait_channel || thread->wait_ops ||
+        thread->wait_generation == 0u ||
+        !registration->coordinator_bound ||
+        registration->thread != thread ||
+        registration->generation != thread->wait_generation ||
+        registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+        pros_wait_coordinator_read(&registration->coordinator,
+            thread->wait_generation, &coordinator_state, 0, 0) != 0 ||
+        coordinator_state != PROS_WAIT_COORDINATOR_COMPLETED) {
+        thread_irq_restore(flags);
+        return -1;
+    }
+    thread->wait_completion_deferred = 1u;
+    thread_irq_restore(flags);
+    return 0;
+}
+
+/*
+ * Service one deferred completion after the signalling owner has unlocked.
+ * A failed drain/enqueue keeps the bit set, making the immutable terminal
+ * result retryable on the next scheduler interrupt.
+ */
+int thread_wait_registration_service_deferred(struct pros_thread *thread)
+{
+    if (!thread)
+        return -1;
+
+    uint64_t flags = thread_irq_save();
+    if (thread->wait_completion_deferred != 1u) {
+        thread_irq_restore(flags);
+        return 0;
+    }
+    thread_irq_restore(flags);
+
+    int rc = thread_wait_registration_complete_coordinated(thread);
+    if (rc >= 0) {
+        flags = thread_irq_save();
+        thread->wait_completion_deferred = 0u;
+        thread_irq_restore(flags);
+    }
+    return rc;
+}
+
+static void thread_service_deferred_wait_completions(void)
+{
+    /*
+     * The scheduler interrupt runs with local interrupts disabled. Registry
+     * membership and each pending bit therefore remain stable on the current
+     * UP scheduler while a single registration is drained. Owner locks are
+     * acquired/released one at a time by the coordinated drain routine.
+     */
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next) {
+        if (thread->wait_completion_deferred == 1u)
+            (void)thread_wait_registration_service_deferred(thread);
+    }
 }
 
 int thread_wait_registration_complete_coordinated(struct pros_thread *thread)
