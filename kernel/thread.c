@@ -1243,6 +1243,9 @@ int thread_reap_process(struct pros_process *process) {
         if (thread->process != process) continue;
         uint64_t stack_base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
         if (thread->state != PROS_THREAD_DEAD ||
+            thread->continuation_kind != PROS_THREAD_CONTINUATION_NONE ||
+            thread->interrupt_frame ||
+            thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE ||
             thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_channel ||
             thread->wait_ops || thread_is_queued(thread) ||
             thread->wait_registration_pins != 0u ||
@@ -1666,6 +1669,9 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     if (prev &&
         thread_capture_and_retry_wait_frame(prev, current_frame,
                                             frame_kind) != 0) {
+        prev->interrupt_frame = 0;
+        prev->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+        prev->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
         prev->state = PROS_THREAD_DEAD;
         current_thread = 0;
         (void)thread_activate_bootstrap_stack();
