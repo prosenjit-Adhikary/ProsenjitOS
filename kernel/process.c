@@ -2,6 +2,7 @@
 #include <stddef.h>
 #include "heap.h"
 #include "../../include/abi/syscall.h"
+#include "../../include/abi/process.h"
 #include "paging.h"
 #include "thread.h"
 #include "security_monitor.h"
@@ -56,6 +57,7 @@ struct process_exec_stage_slot {
     struct pros_vfs_mount *mount;
     uint8_t *image;
     uint64_t token;
+    uint64_t owner_pid;
     uint8_t state;
 };
 
@@ -107,6 +109,7 @@ static int process_exec_stage_release(uint32_t index)
     irq_flags = process_irq_save();
     slot->file = (struct pros_vfs_file){0};
     slot->token = 0u;
+    slot->owner_pid = 0u;
     slot->state = PROCESS_EXEC_STAGE_FREE;
     process_irq_restore(irq_flags);
     return PROS_VFS_OK;
@@ -917,6 +920,7 @@ int process_spawn_path_owned(struct pros_process *parent, const char *path,
     slot->mount = mount;
     slot->image = 0;
     slot->token = process_exec_next_cleanup_token++;
+    slot->owner_pid = parent->pid;
     slot->state = PROCESS_EXEC_STAGE_ACTIVE;
     process_irq_restore(irq_flags);
 
