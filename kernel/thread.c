@@ -5276,7 +5276,8 @@ int thread_kernel_selftest(void) {
         /*
          * A malformed continuation can arrive before the first owner link
          * is published. The empty ARMING transaction must still retire
-         * cleanly without inventing an owner reference or queue entry.
+         * cleanly without inventing an owner reference or queue entry; the
+         * invalid-frame cleanup helper owns this rollback end to end.
          */
         static struct pros_thread empty_arm_cleanup_probe;
         if (empty_arm_cleanup_probe.registry_next ||
