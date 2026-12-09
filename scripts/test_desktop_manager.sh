@@ -28,6 +28,8 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 "$CC_BIN" \
   -std=c11 -Wall -Wextra -Werror -pedantic -O2 \
   -I"$ROOT/user/desktop" \
+  "$ROOT/user/desktop/desktop_manager.c" \
+  "$ROOT/user/desktop/dml_runtime.c" \
   "$ROOT/user/desktop/dml_native_backend.c" \
   "$ROOT/tests/desktop_native_backend_test.c" \
   -o "$TMP_DIR/desktop_native_backend_test"
