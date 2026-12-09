@@ -1268,3 +1268,60 @@ Extended the atomic gate with explicit terminal transitions:
 **Important boundary:** STOPPING/FAILED do not themselves stop producer publication, drain/reconcile queued tokens, release retry obligations, join the worker, or make worker-object destruction safe. A caller must still coordinate producer quiescence and queue drain before reclaiming service storage. The gate is not yet connected to a kernel worker or platform interrupt wake backend.
 
 **Validation:** previous exact-head Build/Boot and Security Architecture workflows passed on `9b73e4f4e00b8d80293bcb8a71ed8ee33950a7b2`. This lifecycle extension is a new code/test change and requires its own exact-head CI; no result is claimed yet.
+
+
+
+### Exact-head scheduler handoff audit and CI reconciliation — 2026-12-09
+
+This section supersedes the earlier pending-CI note above for the worker-gate
+shutdown/failure extension.
+
+**Exact PR head:** `5a30d6452c90a4f0f10cf9694036ebf60d1ac750`.
+
+**Exact-head required workflows:**
+
+- Build and boot-test workflow run `48247136164`: completed successfully;
+  both `select-runner` and `build` jobs completed with success.
+- Security architecture workflow run `48247136339`: completed successfully;
+  both `select-runner` and `security-design` jobs completed with success.
+
+These results validate the checked-in build and security/lifecycle test
+contracts at this exact head. They do not prove a live scheduler worker,
+interrupt wakeup, EVENT/IPC producer integration, CPL3 wait liveness, or SMP
+correctness.
+
+**Fresh source audit at this exact branch head:**
+
+- `kernel/include/wait_completion.h` contains the worker gate
+  (RUNNING/PARKING/PARKED/STOPPING/FAILED), observe/signal/prepare-park/resume,
+  stop, and fail operations. The gate is a header-level protocol primitive;
+  it is not referenced by `kernel/thread.c`.
+- `thread_manager_init()` initializes the run queue, current-thread pointer,
+  registry, preemption flag, and stack-slot bitmap. It does not create or
+  publish a persistent deferred-completion worker.
+- `thread_bootstrap()` invokes a thread entry once. When it returns, the
+  thread is marked DEAD, the bootstrap stack is restored, and execution parks
+  permanently. It is not a persistent worker loop.
+- `thread_enqueue()` and `thread_dequeue()` directly mutate the scheduler
+  run queue and thread links without taking the local IRQ-save guard or a
+  scheduler lock. The scheduler remains UP-oriented; a producer/worker design
+  must not treat the gate's atomics as run-queue synchronization.
+- Existing kernel startup references to a local `worker_thread` are part of
+  scheduler self-test setup, not evidence of a production deferred completion
+  service.
+
+**Implementation decision:** do not add a worker by merely looping inside
+`thread_bootstrap()`, and do not connect EVENT/IPC producers yet. The next
+scheduler milestone must first supply a scheduler-owned, persistent kernel
+thread lifecycle and a safe run-queue publication/block/wake handoff. The
+handoff must preserve interrupt state, avoid lost wakeups across the
+PARKING/PARKED transition, and define how a wake request is delivered while
+the worker is parked. On the current UP target, this can be proven with a
+local interrupt/timer wake path before any SMP claim; later SMP support still
+requires run-queue locking and a remote-CPU wake mechanism.
+
+**No scope inflation:** the passing host race tests exercise the gate state
+machine, not the actual scheduler, interrupt controller, or worker stack.
+PR #767 remains Draft/Open/Unmerged. The next change must be separately
+audited against existing scheduler/process work before implementation; no
+duplicate worker or run-queue subsystem is to be introduced.
