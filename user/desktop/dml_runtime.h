@@ -20,6 +20,18 @@ struct pros_dml_runtime_ops {
 };
 
 /*
+ * Runtime-local identity for one started desktop session. session_id is the
+ * one-based root catalog slot; generation distinguishes successive runs of
+ * that root within this runtime instance. This token is not an authorization
+ * capability and is not a cross-process/global identifier.
+ */
+struct pros_dml_session_ref {
+    uint32_t session_id;
+    uint32_t reserved;
+    uint64_t generation;
+};
+
+/*
  * Single-owner session orchestrator. One root desktop session may be active
  * at a time. Dependencies are started in dependency-first order and stopped
  * in reverse order. This module does not itself implement process creation;
@@ -34,6 +46,8 @@ struct pros_dml_runtime {
     uint32_t active_order[PROS_DML_MAX_DESKTOPS];
     uint32_t active_count;
     uint32_t active_root;
+    uint64_t next_session_generation;
+    uint64_t active_session_generation;
 };
 
 int pros_dml_runtime_init(struct pros_dml_runtime *runtime,
@@ -45,5 +59,11 @@ int pros_dml_runtime_start(struct pros_dml_runtime *runtime,
 int pros_dml_runtime_stop(struct pros_dml_runtime *runtime);
 int pros_dml_runtime_active(const struct pros_dml_runtime *runtime,
                             const char **desktop_id);
+int pros_dml_runtime_get_session_ref(
+    const struct pros_dml_runtime *runtime,
+    struct pros_dml_session_ref *out_ref);
+int pros_dml_runtime_validate_session_ref(
+    const struct pros_dml_runtime *runtime,
+    const struct pros_dml_session_ref *session_ref);
 
 #endif
