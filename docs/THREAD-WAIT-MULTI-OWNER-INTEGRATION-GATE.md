@@ -1176,7 +1176,9 @@ A source-level lifetime audit was completed before designing the deferred-queue 
 - [x] Duplicate coalescing and queue-full/corrupt rollback release the attempted reference only after dropping the queue lock. Queue-full remains `-2`; the producer retains its independent retry obligation/reference.
 - [x] Successful pop transfers the token's release callback and strong reference to the consumer. `pros_wait_deferred_token_release()` clears the token before invoking the release callback, preventing accidental double-release through the same token object.
 - [x] The original borrowed-token API remains for host model tests and non-owning uses; production producers must use the owned API after stabilizing the thread pointer under the appropriate owner lock/reference.
-- [x] Added lifecycle coverage for successful ownership transfer, duplicate reference rollback, pop/release, exactly-once token release, full-queue rollback and final reference counts. The test script asserts these new source/test contracts.
+- [x] Added lifecycle coverage for successful ownership transfer, duplicate reference rollback, pop/release, exactly-once token release, full-queue and corrupt-queue rollback, malformed-generation token release, and final reference counts. The test script asserts these new source/test contracts.
 - [ ] This is an ownership primitive, not yet a scheduler worker. No kernel-global deferred queue, worker wakeup/idle handshake, retry list, or production EVENT/IPC producer migration is claimed.
 - [ ] The callback API requires the producer to already possess a valid lifetime guard while calling retain. It does not make arbitrary stale pointers safe and does not make scheduler/registration state SMP-safe.
 - [ ] Exact-head CI is required before acceptance; the repository workflow runner has not yet reported a run for this checkpoint.
+
+- [ ] The latest reference-release hardening commit is `b4843518748bfd5e983d155415d2e6a22404856b`; exact-head CI must include this commit, not only the earlier in-flight run.
