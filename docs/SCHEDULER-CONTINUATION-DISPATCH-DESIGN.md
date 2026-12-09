@@ -1,0 +1,73 @@
+# Scheduler Continuation Dispatch — Design Gate
+
+Status: design/audit only; no continuation discriminator or unified dispatcher is implemented by this document.
+
+## Exact source baseline
+
+- Repository: `prosenjit-Adhikary/ProsenjitOS`
+- PR: #767, `phase2/windows-waitability-contract-20261205`
+- Audited head: `1f7e3fc29db45b82442d2fd8244743cccc6557d0`
+- PR remains Draft/Open/Unmerged.
+- The first-run stack-alias repair is present at this head: the seven-qword cooperative image occupies `[stack_top - 56, stack_top)`; the 160-byte IRET image occupies `[stack_top - 216, stack_top - 56)`; the synthesized kernel IRET frame keeps `user_rsp = stack_top`. The dedicated source/host regression is wired into Build/Boot.
+
+## Source facts and dispatch hazard
+
+1. `struct pros_thread` currently has `context`, `interrupt_frame`, and `interrupt_frame_kind`, but no authoritative discriminator describing which continuation is currently resumable.
+2. `thread_schedule()` selects from the shared run queue and performs the cooperative scheduling transaction. `thread_schedule_preempt()` calls it and then invokes `thread_context_switch(prev, current_thread)` when the selected thread changes. The assembly routine always restores `context.rsp` and returns through the cooperative stack image.
+3. `thread_schedule_interrupt()` independently selects from the same run queue and returns either a saved `interrupt_frame` or a synthesized first-run IRET frame. Its caller in `kernel/idt.asm` restores GPRs and executes `iretq`.
+4. `thread_capture_and_retry_wait_frame()` publishes an IRET frame pointer and privilege tag, but those fields only validate the frame's KERNEL/USER selector class. They do not state whether the thread's authoritative continuation is cooperative or IRET.
+5. A newly initialized thread has a cooperative startup image in `context.rsp`. The interrupt scheduler may instead synthesize an IRET startup image for that same thread. The non-overlapping stack layout prevents memory corruption, but it does not by itself decide which image is authoritative.
+6. The run queue is shared by both scheduler paths. Therefore, merely checking whether `interrupt_frame` is non-NULL is not a complete dispatch contract: a stale/non-authoritative frame can coexist with a valid cooperative context, and a NULL frame can mean first-run cooperative state or a malformed/missing IRET state depending on the dispatch path.
+
+## Required authoritative state
+
+Introduce a separate continuation discriminator, distinct from `interrupt_frame_kind`:
+
+- `NONE`: no resumable continuation; allowed only for explicitly NEW/DEAD or fully detached transitional states.
+- `FIRST_RUN_COOPERATIVE`: initial seven-qword `context.rsp` image is authoritative.
+- `FIRST_RUN_IRET`: no saved IRET frame exists yet; the interrupt scheduler owns construction of the first kernel IRET image in the reserved lower range.
+- `COOPERATIVE`: `context.rsp` is the authoritative suspended continuation.
+- `INTERRUPT_FRAME`: `interrupt_frame` plus `interrupt_frame_kind` is the authoritative continuation.
+
+The discriminator and the associated continuation payload must be published/consumed as one IRQ-excluded scheduler transaction on this UP kernel. Do not overload `interrupt_frame_kind`: KERNEL/USER describes privilege/selector validation, not restore mechanism.
+
+## State transitions
+
+- Successful initialization: `NONE -> FIRST_RUN_COOPERATIVE`.
+- Cooperative first entry: `FIRST_RUN_COOPERATIVE -> COOPERATIVE` only after the trampoline has entered on the owned stack.
+- Cooperative suspension: save `context.rsp`, then retain `COOPERATIVE`.
+- Interrupt scheduler's first-run conversion: `FIRST_RUN_COOPERATIVE -> FIRST_RUN_IRET -> INTERRUPT_FRAME` only when it has exclusively claimed the candidate and fully constructed/validated the IRET image. The cooperative startup image remains untouched.
+- User-frame construction: publish `INTERRUPT_FRAME` with USER frame and its payload atomically before making the thread runnable.
+- Timer/syscall capture: publish the captured frame and `INTERRUPT_FRAME` together.
+- IRET resume: consume only `INTERRUPT_FRAME`; do not silently fall back to `context.rsp`.
+- Reap/reset: require no queued/running continuation and transition to `NONE` only after all scheduler references are retired.
+
+A transition must never leave both restore paths independently eligible. Failed enqueue, CR3 switch, TSS RSP0 activation, invalid frame, or rollback must restore the prior authoritative continuation and queue/state tuple exactly.
+
+## Unified dispatch contract
+
+The scheduler must select a candidate once, validate its authoritative continuation, perform the address-space/TSS transaction, and return an explicit restore decision to the low-level switch boundary:
+
+- Cooperative restore: load the saved cooperative stack/context and return through the cooperative ABI.
+- IRET restore: load the complete saved/synthesized interrupt frame, restore all GPRs, and finish with `iretq`.
+
+No caller may infer the restore mechanism from a nullable pointer, current interrupt source, or frame selector class. The selected continuation kind must travel explicitly to the assembly boundary. Keep the existing low-level restore routines separate if that is the safest implementation; unify selection and ownership, not necessarily the machine instructions.
+
+Until that unified boundary is implemented, legacy scheduler entry points must fail closed when asked to consume a continuation owned by the other path. Do not silently reinterpret an IRET frame as a cooperative stack or vice versa.
+
+## Required regression matrix
+
+- First-run cooperative kernel thread through the cooperative path.
+- First-run cooperative-origin thread converted to first-run IRET and resumed by IRET.
+- First-run user thread with a validated USER IRET frame.
+- Cooperative -> timer/syscall capture -> IRET restore -> subsequent continuation capture.
+- IRET -> preemption -> IRET restore with all GPRs, RFLAGS, CPL0/CPL3 tail, and TSS RSP0 intact.
+- Repeated mixed-thread scheduling through one shared run queue; assert every thread resumes only through its tagged path.
+- Enqueue failure and retry preserve the original continuation discriminator and payload.
+- CR3 switch and TSS RSP0 activation failure roll back queue membership, current thread, process, and continuation ownership.
+- Invalid/mistagged frame, no-successor/idle, process exit, and reap/reset reject stale or ambiguous continuation state.
+- Stack canaries, lower guard, cooperative startup image, and IRET target RSP remain intact.
+
+## Validation and scope
+
+The exact-head workflows reported SUCCESS for the audited source baseline, but the stack-layout regression and CI success do not prove unified continuation dispatch. This document makes no implementation or production-fix verification claim. After code changes, run exact-head warnings-as-errors, Security Architecture, ISO QEMU, and Native BIOS QEMU; inspect the logs for every new scheduler marker. SMP and physical-hardware validation remain separate gates.
