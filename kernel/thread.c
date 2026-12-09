@@ -503,6 +503,31 @@ static int thread_interrupt_frame_owned_by_thread(
     return 1;
 }
 
+/*
+ * A persisted IRET continuation has a stricter lifetime than an entry frame:
+ * CPL3 frames must reside in the thread's embedded storage, while CPL0 frames
+ * must remain wholly inside that thread's guarded kernel stack. This prevents
+ * a syntactically valid but foreign/static frame pointer from being dispatched
+ * under an address space that does not own its backing memory.
+ */
+static int thread_saved_interrupt_frame_owned_by_thread(
+    const struct pros_thread *thread,
+    const struct pros_interrupt_frame *frame,
+    enum pros_interrupt_frame_kind frame_kind)
+{
+    if (!thread || !frame)
+        return 0;
+
+    if (frame_kind == PROS_INTERRUPT_FRAME_USER)
+        return frame == &thread->user_interrupt_frame_storage;
+
+    if (frame_kind == PROS_INTERRUPT_FRAME_KERNEL)
+        return thread_interrupt_frame_owned_by_thread(
+            thread, frame, PROS_INTERRUPT_FRAME_KERNEL);
+
+    return 0;
+}
+
 static int thread_kernel_stack_release(struct pros_thread *thread) {
     if (!thread_kernel_stack_valid(thread)) return -1;
     uint32_t slot = thread->kernel_stack_slot;
@@ -1098,7 +1123,10 @@ int thread_process_termination_preflight(struct pros_process *process) {
             }
         } else if (thread->interrupt_frame_kind ==
                        PROS_INTERRUPT_FRAME_KERNEL) {
-            if (!thread_interrupt_frame_valid(thread->interrupt_frame,
+            if (!thread_saved_interrupt_frame_owned_by_thread(
+                    thread, thread->interrupt_frame,
+                    PROS_INTERRUPT_FRAME_KERNEL) ||
+                !thread_interrupt_frame_valid(thread->interrupt_frame,
                     PROS_INTERRUPT_FRAME_KERNEL)) {
                 thread_irq_restore(irq_flags);
                 return -1;
@@ -1108,7 +1136,10 @@ int thread_process_termination_preflight(struct pros_process *process) {
             return -1;
         } else if (thread->interrupt_frame_kind ==
                        PROS_INTERRUPT_FRAME_USER) {
-            if (!thread_interrupt_frame_valid(thread->interrupt_frame,
+            if (!thread_saved_interrupt_frame_owned_by_thread(
+                    thread, thread->interrupt_frame,
+                    PROS_INTERRUPT_FRAME_USER) ||
+                !thread_interrupt_frame_valid(thread->interrupt_frame,
                     PROS_INTERRUPT_FRAME_USER)) {
                 thread_irq_restore(irq_flags);
                 return -1;
@@ -1498,7 +1529,9 @@ static int thread_continuation_payload_consistent(
         return !thread->interrupt_frame &&
                thread->interrupt_frame_kind == PROS_INTERRUPT_FRAME_NONE;
     case PROS_THREAD_CONTINUATION_INTERRUPT_FRAME:
-        return thread->interrupt_frame &&
+        return thread_saved_interrupt_frame_owned_by_thread(
+                   thread, thread->interrupt_frame,
+                   (enum pros_interrupt_frame_kind)thread->interrupt_frame_kind) &&
                thread_interrupt_frame_valid(
                    thread->interrupt_frame,
                    (enum pros_interrupt_frame_kind)thread->interrupt_frame_kind);
@@ -3048,10 +3081,8 @@ int thread_kernel_selftest(void) {
     static struct pros_wait_completion completion_probe;
     static struct pros_wait_completion completion_matrix[
         PROS_WAIT_OUTCOME_REVOKED];
-    static struct pros_interrupt_frame continuation_probe_frame;
     static struct pros_thread dispatch_iret_probe;
     static struct pros_thread dispatch_cooperative_probe;
-    static struct pros_interrupt_frame dispatch_iret_frame;
     probe.interrupt_frame = 0;
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     probe.continuation_kind =
@@ -3069,10 +3100,13 @@ int thread_kernel_selftest(void) {
             &probe, THREAD_DISPATCH_INTERRUPT))
         return -95;
 
-    continuation_probe_frame = (struct pros_interrupt_frame){0};
-    continuation_probe_frame.cs = 0x08u;
-    probe.interrupt_frame = &continuation_probe_frame;
-    probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
+    probe.user_interrupt_frame_storage =
+        (struct pros_interrupt_frame){0};
+    probe.user_interrupt_frame_storage.cs = 0x1Bu;
+    probe.user_interrupt_frame_storage.user_ss = 0x23u;
+    probe.user_interrupt_frame_storage.user_rsp = 0x70000000u;
+    probe.interrupt_frame = &probe.user_interrupt_frame_storage;
+    probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
     probe.continuation_kind = PROS_THREAD_CONTINUATION_INTERRUPT_FRAME;
     if (thread_continuation_matches_dispatch(
             &probe, THREAD_DISPATCH_COOPERATIVE) ||
@@ -3093,13 +3127,17 @@ int thread_kernel_selftest(void) {
         dispatch_iret_probe.next || dispatch_iret_probe.prev ||
         dispatch_cooperative_probe.next || dispatch_cooperative_probe.prev)
         return -96;
-    dispatch_iret_frame = (struct pros_interrupt_frame){0};
-    dispatch_iret_frame.cs = 0x08u;
+    dispatch_iret_probe.user_interrupt_frame_storage =
+        (struct pros_interrupt_frame){0};
+    dispatch_iret_probe.user_interrupt_frame_storage.cs = 0x1Bu;
+    dispatch_iret_probe.user_interrupt_frame_storage.user_ss = 0x23u;
+    dispatch_iret_probe.user_interrupt_frame_storage.user_rsp = 0x70000000u;
     dispatch_iret_probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
     dispatch_iret_probe.process = 0;
     dispatch_iret_probe.state = PROS_THREAD_READY;
-    dispatch_iret_probe.interrupt_frame = &dispatch_iret_frame;
-    dispatch_iret_probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
+    dispatch_iret_probe.interrupt_frame =
+        &dispatch_iret_probe.user_interrupt_frame_storage;
+    dispatch_iret_probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
     dispatch_iret_probe.continuation_kind =
         PROS_THREAD_CONTINUATION_INTERRUPT_FRAME;
     dispatch_cooperative_probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
@@ -4152,11 +4190,10 @@ int thread_kernel_selftest(void) {
      * A blocked user syscall must be repaired before queue publication, and
      * an enqueue rejection must restore the original continuation exactly.
      */
-    static struct pros_interrupt_frame wake_frame;
     probe.owner_kind = PROS_THREAD_OWNER_PROCESS;
     probe.process = saved_process;
     probe.state = PROS_THREAD_BLOCKED;
-    probe.interrupt_frame = &wake_frame;
+    probe.interrupt_frame = &probe.user_interrupt_frame_storage;
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
     probe.continuation_kind = PROS_THREAD_CONTINUATION_INTERRUPT_FRAME;
     /* Exercise a fresh typed generation with the synthetic test backend.
@@ -4165,13 +4202,13 @@ int thread_kernel_selftest(void) {
                              &thread_wait_selftest_ops) != 0)
         return -6;
     probe.blocked_syscall = 0x55u;
-    wake_frame = (struct pros_interrupt_frame){0};
-    wake_frame.rip = 0x1002u;
-    wake_frame.cs = 0x1Bu;
-    wake_frame.rflags = 0x202u;
-    wake_frame.user_rsp = 0x70000000u;
-    wake_frame.user_ss = 0x23u;
-    wake_frame.rax = 0xDEADBEEFu;
+    probe.user_interrupt_frame_storage = (struct pros_interrupt_frame){0};
+    probe.user_interrupt_frame_storage.rip = 0x1002u;
+    probe.user_interrupt_frame_storage.cs = 0x1Bu;
+    probe.user_interrupt_frame_storage.rflags = 0x202u;
+    probe.user_interrupt_frame_storage.user_rsp = 0x70000000u;
+    probe.user_interrupt_frame_storage.user_ss = 0x23u;
+    probe.user_interrupt_frame_storage.rax = 0xDEADBEEFu;
     probe.next = &probe; /* Force thread_enqueue() to reject this attempt. */
     if (thread_wake_from_wait_owner_result(
             &probe, PROS_THREAD_WAIT_EVENT, &probe,
@@ -4181,8 +4218,8 @@ int thread_kernel_selftest(void) {
             PROS_WAIT_OUTCOME_SIGNALED, 63u) == 0 ||
         probe.state != PROS_THREAD_BLOCKED ||
         probe.blocked_syscall != 0x55u ||
-        wake_frame.rax != 0xDEADBEEFu ||
-        wake_frame.rip != 0x1002u ||
+        probe.user_interrupt_frame_storage.rax != 0xDEADBEEFu ||
+        probe.user_interrupt_frame_storage.rip != 0x1002u ||
         probe.wait_channel != &probe ||
         probe.wait_kind != PROS_THREAD_WAIT_EVENT ||
         probe.wait_ops != &thread_wait_selftest_ops ||
@@ -4207,8 +4244,8 @@ int thread_kernel_selftest(void) {
         completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
         completion_winner != 63u ||
         probe.blocked_syscall != 0 ||
-        wake_frame.rax != 0x55u ||
-        wake_frame.rip != 0x1000u ||
+        probe.user_interrupt_frame_storage.rax != 0x55u ||
+        probe.user_interrupt_frame_storage.rip != 0x1000u ||
         probe.wait_channel != 0 ||
         probe.wait_kind != PROS_THREAD_WAIT_NONE ||
         probe.wait_ops != 0 ||
@@ -4233,25 +4270,32 @@ int thread_kernel_selftest(void) {
      * A process must not discard a thread's saved CPL0 continuation: that
      * thread may still own VFS operation pins or other kernel resources.
      */
-    static struct pros_interrupt_frame termination_frame;
     struct pros_process *termination_probe_process =
         (struct pros_process *)(uintptr_t)1u;
     probe.owner_kind = PROS_THREAD_OWNER_PROCESS;
     probe.process = termination_probe_process;
     probe.state = PROS_THREAD_READY;
-    termination_frame = (struct pros_interrupt_frame){0};
-    termination_frame.cs = 0x08u;
-    probe.interrupt_frame = &termination_frame;
+    struct pros_interrupt_frame *termination_frame =
+        (struct pros_interrupt_frame *)(uintptr_t)(
+            (uint64_t)(uintptr_t)probe.kernel_stack_base +
+            probe.kernel_stack_size -
+            __builtin_offsetof(struct pros_interrupt_frame, user_rsp));
+    *termination_frame = (struct pros_interrupt_frame){0};
+    termination_frame->cs = 0x08u;
+    probe.interrupt_frame = termination_frame;
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
     probe.continuation_kind = PROS_THREAD_CONTINUATION_INTERRUPT_FRAME;
     if (thread_process_termination_preflight(termination_probe_process) == 0)
         return -6;
 
     /* A valid saved USER continuation remains eligible for termination. */
-    termination_frame.cs = 0x1Bu;
-    termination_frame.user_ss = 0x23u;
-    termination_frame.user_rsp = 0x70000000u;
-    termination_frame.rflags = 0x202u;
+    probe.user_interrupt_frame_storage =
+        (struct pros_interrupt_frame){0};
+    probe.user_interrupt_frame_storage.cs = 0x1Bu;
+    probe.user_interrupt_frame_storage.user_ss = 0x23u;
+    probe.user_interrupt_frame_storage.user_rsp = 0x70000000u;
+    probe.user_interrupt_frame_storage.rflags = 0x202u;
+    probe.interrupt_frame = &probe.user_interrupt_frame_storage;
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
     probe.continuation_kind = PROS_THREAD_CONTINUATION_INTERRUPT_FRAME;
 
