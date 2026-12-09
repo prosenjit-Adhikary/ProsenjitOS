@@ -22,8 +22,9 @@ struct pros_dml_runtime_ops {
 /*
  * Runtime-local identity for one started desktop session. session_id is the
  * one-based root catalog slot; generation distinguishes successive runs of
- * that root within this runtime instance. This token is not an authorization
- * capability and is not a cross-process/global identifier.
+ * that root within this runtime instance, and runtime_cookie binds it to the
+ * originating runtime object. This token is not an authorization capability
+ * or a cross-process/global identifier.
  */
 struct pros_dml_session_ref {
     uint32_t session_id;
