@@ -772,3 +772,49 @@ Coverage gap and implementation consequence:
 
 No scheduler source or test was changed by this audit. The atomic wait handoff,
 deferred worker, and production coordinated EVENT/IPC adapters remain gated.
+
+### Cooperative idle-continuation feasibility correction (2026-12-09, exact head ea70809fef98327e14f919823dcf5eaeafbaaadd)
+
+A focused source audit tested whether merely adding an always-runnable kernel idle thread
+would solve the cooperative block-and-switch no-successor case.
+
+Exact-source observations:
+
+- `thread_init_kernel()` can create a supervisor-only thread with an owned kernel
+  stack and an initial cooperative context. `thread_bootstrap()` invokes its
+  entry function and marks it DEAD if that function returns.
+- `thread_schedule()` selects from the ordinary run queue and
+  `thread_context_switch()` restores the saved cooperative `context.rsp`
+  and `context.rflags`.
+- The interrupt scheduler is a distinct resume mechanism. It captures the
+  interrupted state in an interrupt frame and returns
+  `next->interrupt_frame` for IRETQ; it does not convert that interrupt frame
+  into the cooperative `context.rsp` continuation.
+- Therefore, an idle kernel thread that is preempted through the interrupt
+  scheduler may later be selected by the cooperative scheduler, which would
+  restore its older cooperative stack instead of the saved interrupt frame.
+  A simple permanently runnable idle thread is not sufficient while the two
+  resume paths remain independently selectable.
+- The existing interrupt idle path parks on the bootstrap stack with
+  `sti; hlt`; it is not a resumable cooperative thread continuation.
+
+Design consequence:
+
+1. Do not add an idle thread as a superficial fix or allow cooperative and
+   interrupt scheduling to resume the same thread through incompatible saved
+   contexts.
+2. A valid idle design must unify resume selection (including a tagged
+   cooperative-vs-IRET continuation), or provide a dedicated idle continuation
+   that cannot be resumed through the wrong path and has a complete ownership,
+   stack, startup, and teardown contract.
+3. The alternative rollback path remains blocked until a safe mechanism can
+   detach every published owner/deadline link without violating owner-lock
+   ordering; the current owner-ops API does not provide a generic unlocked
+   multi-owner detach transaction.
+4. Add focused tests for idle preempt/resume across both scheduler entry paths,
+   saved IF restoration, and no-successor block rollback before enabling any
+   production block-and-switch caller.
+
+This is a design-gate clarification only. No scheduler source, test, or runtime
+behavior changed; no SMP-safety claim is made. Keep the deferred worker and
+production coordinated EVENT/IPC adapters gated.
