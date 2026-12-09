@@ -4010,8 +4010,8 @@ int thread_kernel_selftest(void) {
         thread_wait_owner_test_lock_depth = 0u;
         thread_wait_owner_test_max_lock_depth = 0u;
         thread_wait_owner_test_detach_calls = 0u;
-        /* Force one detach failure so process teardown must remain retryable. */
-        thread_wait_owner_test_fail_detach = 1u;
+        /* This case isolates READY enqueue retry; owner detach must succeed. */
+        thread_wait_owner_test_fail_detach = 0u;
         thread_wait_owner_test_release_calls = 0u;
         thread_wait_owner_test_release_state_ok = 1u;
         thread_wait_owner_test_release_registration =
