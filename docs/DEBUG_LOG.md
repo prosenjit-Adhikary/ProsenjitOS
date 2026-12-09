@@ -2810,3 +2810,21 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Fix commit: `692aef1666be27efcd35d539a0fe5217bde57595`. Both the continuation probe and mixed-dispatch IRET probe now initialize `rflags = 0x202u`; production validation was not weakened.
 - Previous exact-head Build/Boot run for `78d08c4` failed. Security Architecture passed. New exact-head CI for `692aef1` has not yet appeared; no PASS is claimed.
 - Next: rerun/observe Build/Boot and Security Architecture on `692aef1`, then validate QEMU self-tests and continue scheduler rollback/mixed-path stress coverage.
+
+## 2026-12-09 — Coordinated scheduler retry regression hardening
+
+- Replaced the coordinated-wake self-link enqueue-failure sentinel in
+  `thread_kernel_selftest()` with the existing one-shot
+  `thread_test_fail_enqueue_once()` injection at the real
+  `thread_enqueue()` publication boundary.
+- The first completion attempt must leave the thread BLOCKED and off the
+  runqueue, preserve the immutable SIGNALED coordinator/completion result,
+  restore the saved USER frame's original RAX/RIP, and retain the pending
+  blocked-syscall marker for retry.
+- The second scheduler frame-capture attempt must publish READY exactly once,
+  preserve the retired registration, and prove owner-release/detach ran only
+  once. A further frame capture must not enqueue the READY thread again.
+- This is a regression-test strengthening only; it does not claim production
+  EVENT/IPC coordinated migration or a real deferred-completion worker.
+- Commit: `187923e97fcf493c79e46d0ee877a2479aebd572`.
+- Exact-head CI is required; no test pass is claimed for this commit yet.
