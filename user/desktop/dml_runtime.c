@@ -74,7 +74,14 @@ static int runtime_valid(const struct pros_dml_runtime *runtime)
             return 0;
     } else if (runtime->active_root != PROS_DML_NO_SELECTION &&
                (runtime->active_root >= runtime->manager->count ||
-                !active[runtime->active_root])) {
+                !active[runtime->active_root] ||
+                runtime->active_order[runtime->active_count - 1u] !=
+                    runtime->active_root)) {
+        /*
+         * The root is appended after every dependency. If it is still tracked,
+         * it must remain the final active item; otherwise the public runtime
+         * storage could misidentify a dependency as the desktop session.
+         */
         return 0;
     }
     return 1;
@@ -365,15 +372,20 @@ int pros_dml_runtime_active(const struct pros_dml_runtime *runtime,
         !runtime->manager->entries[runtime->active_root].registered ||
         !order_contains(runtime, runtime->active_root))
         return PROS_DML_ESTATE;
-    {
+    /*
+     * A session is active only while every tracked dependency and the root are
+     * RUNNING. FAILED entries may remain tracked for cleanup, but they must
+     * never be reported as a healthy active desktop.
+     */
+    for (uint32_t i = 0; i < runtime->active_count; ++i) {
         enum pros_dml_session_state state;
+        uint32_t index = runtime->active_order[i];
         int rc = pros_dml_get_state(
             runtime->manager,
-            runtime->manager->entries[runtime->active_root].manifest.id,
+            runtime->manager->entries[index].manifest.id,
             &state);
         if (rc != PROS_DML_OK)
             return rc;
-        /* A retained root may only be awaiting cleanup after a failure. */
         if (state != PROS_DML_SESSION_RUNNING)
             return PROS_DML_ESTATE;
     }
