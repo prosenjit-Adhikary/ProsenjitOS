@@ -2791,3 +2791,13 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Added trampoline restore-kind validation, CPL3 bootstrap transition assertion, continuation compatibility tests, mixed-runqueue path-selection regression, and source-level assembly contract checks.
 - Exact tested source head: `577aa2f26fa74b3498a59d7893000fc7bf87174c`. Security Architecture run 13395 SUCCESS. Build/Boot run 13908 SUCCESS, including warnings-as-errors kernel build, timer/IRQ source invariant tests, ProsenjitFS diagnostics, exFAT formatter, ISO QEMU boot and Native BIOS QEMU boot.
 - Remaining work: unify duplicated CR3/TSS activation and rollback, pass an explicit restore decision to the low-level boundary, validate saved-frame pointer ownership before dispatch, and add repeated mixed-path/rollback tests. SMP and physical hardware remain separate validation gates. PR #767 remains Draft/Open/Unmerged.
+
+
+## 2026-12-09 — Saved IRET frame ownership hardening
+
+- Code commit: `00b4b09fed57763d4b1b97bb248b39e9c6b230b0`.
+- Added `thread_saved_interrupt_frame_owned_by_thread()`: USER continuations must use the thread's embedded `user_interrupt_frame_storage`; KERNEL continuations must be wholly owned by the thread's guarded kernel stack.
+- Enforced this invariant in shared-runqueue continuation validation and process-termination preflight, in addition to existing selector checks.
+- Converted continuation and mixed-dispatch fixtures to embedded USER frame storage, the wait-wakeup fixture to the probe's embedded USER storage, and the KERNEL termination fixture to an in-stack frame. Cross-check found no remaining `wake_frame` references.
+- The immediately preceding exact-head Build/Boot run on `42bef7c081fefba5c993146415a4c38fb9ae8b1e` passed all steps, including warnings-as-errors kernel build, ISO QEMU and Native BIOS QEMU. No workflow run was returned for code commit `00b4b09`; the new code is not yet CI-validated.
+- Next work: common CR3/TSS activation/rollback transaction, followed by mixed-path and injected rollback regressions. SMP and physical hardware remain separate gates. PR #767 remains Draft/Open/Unmerged.
