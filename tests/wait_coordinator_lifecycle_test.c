@@ -1838,6 +1838,8 @@ int main(void)
     RUN_TEST(deferred_notification_queue_contract_test);
     RUN_TEST(deferred_notification_queue_owned_lifetime_test);
     RUN_TEST(deferred_notification_queue_concurrency_test);
+    RUN_TEST(deferred_worker_gate_contract_test);
+    RUN_TEST(deferred_worker_gate_race_test);
 #undef RUN_TEST
     puts("wait registration: generation, per-link publish/claim/drain, partial and empty abort, refcount, duplicate-link and capacity invariants PASS");
     printf("wait coordinator lifecycle: ARMING/PENDING/COMPLETED/DRAINING/RETIRED and partial/empty-abort invariants PASS\n");
