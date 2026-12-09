@@ -1858,41 +1858,27 @@ static int thread_capture_and_retry_wait_frame(
             struct pros_wait_registration *registration =
                 &thread->wait_registration;
             uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
-            int valid_coordinated_wait = 1;
-            thread_test_coordinated_completion_stage = 30u;
-            if (registration->thread != thread)
-                valid_coordinated_wait = 0;
-            else {
-                thread_test_coordinated_completion_stage = 31u;
-                if (registration->generation != thread->wait_generation)
-                    valid_coordinated_wait = 0;
-                else {
-                    thread_test_coordinated_completion_stage = 32u;
-                    if (thread->wait_generation == 0u)
-                        valid_coordinated_wait = 0;
-                    else {
-                        thread_test_coordinated_completion_stage = 33u;
-                        if (registration->coordinator_bound == 0u)
-                            valid_coordinated_wait = 0;
-                        else {
-                            thread_test_coordinated_completion_stage = 34u;
-                            if (registration->state != PROS_WAIT_REGISTRATION_ACTIVE &&
-                                registration->state != PROS_WAIT_REGISTRATION_RETIRED)
-                                valid_coordinated_wait = 0;
-                            else {
-                                thread_test_coordinated_completion_stage = 35u;
-                                if (pros_wait_coordinator_read(
-                                        &registration->coordinator,
-                                        thread->wait_generation,
-                                        &coordinator_state, 0, 0) != 0)
-                                    valid_coordinated_wait = 0;
-                                else
-                                    thread_test_coordinated_completion_stage = 36u;
-                            }
-                        }
-                    }
-                }
-            }
+            /*
+             * Active registrations still own their thread pointer. Retirement
+             * deliberately clears that pointer after the final owner link and
+             * reference are gone, while preserving the generation/coordinator
+             * record for a blocked thread's completion retry.
+             */
+            int registration_identity_valid =
+                registration->generation == thread->wait_generation &&
+                thread->wait_generation != 0u &&
+                registration->coordinator_bound != 0u &&
+                ((registration->state == PROS_WAIT_REGISTRATION_ACTIVE &&
+                  registration->thread == thread) ||
+                 (registration->state == PROS_WAIT_REGISTRATION_RETIRED &&
+                  registration->thread == 0 &&
+                  pros_wait_registration_idle(registration)));
+            int valid_coordinated_wait =
+                registration_identity_valid &&
+                pros_wait_coordinator_read(&registration->coordinator,
+                    thread->wait_generation, &coordinator_state, 0, 0) == 0;
+            thread_test_coordinated_completion_stage =
+                valid_coordinated_wait ? 15u : 14u;
             thread_irq_restore(irq_flags);
 
             if (valid_coordinated_wait &&
