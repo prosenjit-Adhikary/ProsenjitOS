@@ -818,3 +818,73 @@ Design consequence:
 This is a design-gate clarification only. No scheduler source, test, or runtime
 behavior changed; no SMP-safety claim is made. Keep the deferred worker and
 production coordinated EVENT/IPC adapters gated.
+
+### Unified continuation dispatch gate (2026-12-09, exact head 60244faeb91dfa7849336b7ff774d78585ab35e3)
+
+A second exact-source pass traced both assembly return paths and the public
+cooperative preemption wrapper.
+
+Source-backed findings:
+
+- `thread_context_switch()` in `kernel/context_switch.asm` saves/restores only
+  the cooperative callee-saved register set, saved RSP, and saved RFLAGS, then
+  returns through the cooperative stack.
+- `thread_schedule_interrupt()` returns a pointer to a complete saved
+  `pros_interrupt_frame`. The syscall and timer stubs in `kernel/idt.asm`
+  restore RAX..R15 and finish with `iretq`; switched frames do not contain
+  the timer's synthetic vector/error pair.
+- `thread_schedule()` selects from the shared run queue but does not classify
+  a candidate by its saved continuation format before selecting it.
+- `thread_schedule_preempt()` calls `thread_schedule()` and then
+  `thread_context_switch()`; it has no IRQ-save/restore critical section and
+  no interrupt-frame dispatch branch.
+- Consequently, the same run queue currently admits threads whose next valid
+  continuation may be a cooperative `context.rsp` or an interrupt
+  `interrupt_frame`, while the cooperative preemption wrapper assumes the
+  former. A thread last interrupted and saved through the IRET path must not
+  silently be resumed through the cooperative return path.
+
+Required architecture before enabling cooperative wait handoff:
+
+1. Define one explicit, validated continuation discriminator per thread
+   (for example COOPERATIVE_CONTEXT versus INTERRUPT_FRAME). It must be
+   updated atomically with the saved continuation and cleared/replaced only
+   after the corresponding resume path has consumed it. A non-NULL pointer
+   alone is not a sufficient discriminator.
+2. Route every scheduler entry point through a single selection/dispatch
+   contract. A candidate with an interrupt-frame continuation must be
+   resumed through an IRET-capable restore path; a cooperative continuation
+   must use the cooperative restore path. No entry point may dequeue a
+   candidate and then assume a different continuation format.
+3. Preserve the existing frame ABI exactly: the IRQ timer's vector/error
+   prefix is absent from saved thread frames; CPL0 IRET consumes the three
+   privilege-return words, while CPL3 consumes the five-word tail. Preserve
+   register state, CR3, TSS RSP0, and saved IF semantics on both paths.
+4. Make scheduler/run-queue selection and continuation publication one
+   UP-safe IRQ-excluded transaction. This is not an SMP design; any future
+   SMP support requires separate scheduler/owner locking and lifetime proof.
+5. Keep no-successor handling explicit. A BLOCKED caller may not return to its
+   wait syscall continuation. Either a fully detached rollback restores it to
+   RUNNING before return, or a proven idle continuation receives control and
+   guarantees a later dispatch. Do not use the bootstrap `sti; hlt` loop as
+   though it were a resumable thread context.
+
+Required regression matrix before implementation is enabled:
+
+- Cooperative A -> cooperative B -> A preserves callee-saved registers and
+  the original IF bit, including initially-disabled IF.
+- Interrupt-preempted A -> cooperative scheduler request never restores A
+  through the wrong format; both continuation formats resume correctly.
+- Cooperative block with no successor never returns to the blocked caller;
+  wake-before-switch and wake-after-park each make exactly one valid resume.
+- Timer/syscall IRET restore preserves GPRs, frame kind, CPL0/CPL3 tail,
+  CR3, and TSS RSP0.
+- Candidate enqueue/dequeue, outgoing requeue, and failed stack/CR3 switch
+  leave exactly one authoritative continuation and consistent queue state.
+- Reap/reset reject any thread with a queued, running, or saved continuation
+  token and never release a stack still referenced by either restore path.
+
+Implementation is intentionally deferred: the current tests do not establish
+this unified continuation contract, and changing only
+`thread_schedule_preempt()` or adding an idle thread would leave the shared
+run-queue mismatch unresolved. No runtime behavior or scheduler source changed.
