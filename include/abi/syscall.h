@@ -40,6 +40,7 @@ enum pros_syscall_number {
 #define PROSENJIT_SYSCALL_E2BIG     0xFFFFFFFFFFFFFFF9ULL
 #define PROSENJIT_SYSCALL_EBUSY     0xFFFFFFFFFFFFFFF0ULL
 #define PROSENJIT_SYSCALL_EIO       0xFFFFFFFFFFFFFFFBULL
+#define PROSENJIT_SYSCALL_ENOENT    0xFFFFFFFFFFFFFFFEULL
 
 /*
  * Internal kernel-only dispatcher result. It is deliberately outside the
