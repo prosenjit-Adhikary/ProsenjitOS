@@ -1880,8 +1880,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      */
     init_thread.interrupt_frame = 0;
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    init_thread.continuation_kind = PROS_THREAD_CONTINUATION_FIRST_RUN_COOPERATIVE;
     worker_thread.interrupt_frame = 0;
     worker_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    worker_thread.continuation_kind = PROS_THREAD_CONTINUATION_FIRST_RUN_COOPERATIVE;
     *scheduler_init_frame = (struct pros_interrupt_frame){0};
     *scheduler_worker_frame = (struct pros_interrupt_frame){0};
     serial_write("ProsenjitOS: synthetic scheduler frame poison values cleared before live timer scheduling\n");
