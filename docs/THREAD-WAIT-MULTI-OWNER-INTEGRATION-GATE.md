@@ -1042,3 +1042,31 @@ Added a host-side canary reproducer before changing scheduler behavior:
 - No scheduler C or assembly behavior changed. Mixed continuation dispatch,
   failure rollback, IF/CR3/TSS preservation and first-run ownership remain
   production blockers. Scheduler/runqueue remains UP-oriented; no SMP claim.
+
+
+### First-run stack alias fix and non-overlap regression (2026-12-09, exact source head 623ac361cfce7f1e5766c0494f49df9e9acc2584)
+
+The previous host test reproduced the overlap in the old layout. The production
+first-IRET frame placement is now moved immediately below the seven-qword
+cooperative startup image:
+
+- The cooperative image remains `[stack_top - 56, stack_top)`.
+- The 160-byte IRET image is now `[stack_top - 216, stack_top - 56)`.
+- `frame->user_rsp` remains `stack_top`, so IRETQ enters the trampoline on
+  the normal top-of-stack address while the frame storage itself does not
+  overwrite the cooperative restore image.
+- `PROS_THREAD_COOPERATIVE_STARTUP_WORDS` is the shared layout constant used
+  by the kernel and the host regression test.
+- The regression now asserts exact adjacency/non-overlap, preserves all seven
+  cooperative canaries, checks a lower guard, and verifies the IRET target
+  RSP and selector/flags fields. The shell source-contract test checks that
+  production code uses the same offset expression.
+
+This fixes the demonstrated stack-storage alias only. It does **not** resolve
+the separate scheduler continuation-dispatch problem: a shared run queue still
+needs an authoritative FIRST_RUN_COOPERATIVE / FIRST_RUN_IRET /
+COOPERATIVE / INTERRUPT_FRAME discriminator and unified restore selection.
+Queue/CR3/TSS failure rollback, saved IF semantics, mixed-path dispatch,
+deferred completion worker, and production EVENT/IPC adapters remain gated.
+Build/boot CI must validate this exact implementation commit before treating
+the change as verified. UP-only; no SMP-safety claim.

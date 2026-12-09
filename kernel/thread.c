@@ -1760,18 +1760,22 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
      * IRETQ read the guard page above this stack while loading RSP/SS.
      */
     const size_t kernel_frame_size = sizeof(struct pros_interrupt_frame);
+    const size_t cooperative_frame_size =
+        PROS_THREAD_COOPERATIVE_STARTUP_WORDS * sizeof(uint64_t);
     /*
-     * The cooperative context.rsp points at its saved callee-register frame,
-     * not at an empty runtime stack. An interrupt-driven first run must place
-     * the IRET frame at the top of the owned kernel stack so IRET leaves RSP
-     * at stack_top with the normal SysV call alignment.
+     * thread_initialize() owns the top seven qwords as its cooperative
+     * startup image. Keep the first IRET image immediately below that range:
+     * IRETQ still loads RSP from frame->user_rsp (kernel_stack_top), while
+     * neither first-run restore format can overwrite the other's image.
      */
     uint64_t kernel_stack_top =
         (uint64_t)(uintptr_t)next->kernel_stack_base +
         next->kernel_stack_size;
+    if (kernel_stack_top < kernel_frame_size + cooperative_frame_size)
+        return current_frame;
     struct pros_interrupt_frame *frame =
-        (struct pros_interrupt_frame *)(uintptr_t)(kernel_stack_top -
-                                                   kernel_frame_size);
+        (struct pros_interrupt_frame *)(uintptr_t)(
+            kernel_stack_top - kernel_frame_size - cooperative_frame_size);
     frame->rax = frame->rbx = frame->rcx = frame->rdx = 0;
     frame->rsi = frame->rdi = frame->rbp = 0;
     frame->r8 = frame->r9 = frame->r10 = frame->r11 = 0;
