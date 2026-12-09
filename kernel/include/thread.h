@@ -205,6 +205,15 @@ int thread_block_with_ops_link(
 int thread_register_wait(struct pros_thread *thread, uint32_t wait_kind,
                          void *wait_owner,
                          const struct pros_thread_wait_ops *wait_ops);
+/*
+ * Controlled already-BLOCKED registration variant that returns the validated
+ * primary link before owner-queue publication. -2 means registration corruption;
+ * callers must preserve the owner reference as a quarantine pin.
+ */
+int thread_register_wait_link(
+    struct pros_thread *thread, uint32_t wait_kind, void *wait_owner,
+    const struct pros_thread_wait_ops *wait_ops,
+    struct pros_wait_registration_link **published_link);
 /* Begin/abort an unpublished multi-owner wait while the thread remains RUNNING. */
 int thread_wait_registration_begin_coordinated(struct pros_thread *thread,
                                                 uint32_t expected_links);
