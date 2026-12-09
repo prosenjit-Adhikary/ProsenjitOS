@@ -223,6 +223,12 @@ int main(void)
                                        mock_invoke, &mock) == PROS_DML_OK, 9);
     struct pros_dml_manifest unsafe = make_manifest("xfce", "../bin/evil");
     CHECK(ops.start(&unsafe, &handle, &backend) == PROS_DML_EINVAL, 9);
+    unsafe = xfce;
+    unsafe.abi_version++;
+    CHECK(ops.start(&unsafe, &handle, &backend) == PROS_DML_EINVAL, 9);
+    unsafe = xfce;
+    unsafe.dependency_count = PROS_DML_MAX_DEPENDENCIES + 1u;
+    CHECK(ops.start(&unsafe, &handle, &backend) == PROS_DML_EINVAL, 9);
     CHECK(mock.count == 0u, 9);
 
     /* A backend may never claim a zero PID as a successful process launch. */
