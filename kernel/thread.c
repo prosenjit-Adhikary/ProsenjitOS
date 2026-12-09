@@ -363,8 +363,6 @@ extern char stack_top[];
 static uint64_t thread_stack_slots[(PROS_THREAD_STACK_SLOT_COUNT + 63u) / 64u];
 static uint8_t thread_test_fail_stack_allocation;
 static uint8_t thread_test_fail_enqueue;
-/* Boot-selftest-only stage marker for coordinated completion diagnostics. */
-static uint32_t thread_test_coordinated_completion_stage;
 
 uint32_t thread_test_stack_slots_in_use(void) {
     uint32_t count = 0u;
@@ -1819,29 +1817,13 @@ static int thread_capture_and_retry_wait_frame(
     thread->interrupt_frame_kind = (uint32_t)frame_kind;
     thread->continuation_kind = PROS_THREAD_CONTINUATION_INTERRUPT_FRAME;
 
-    thread_test_coordinated_completion_stage = 18u;
-    if (thread->state == PROS_THREAD_BLOCKED) {
-        thread_test_coordinated_completion_stage = 19u;
-        if (thread->blocked_syscall != 0u) {
-            thread_test_coordinated_completion_stage = 20u;
-            if (frame_kind == PROS_INTERRUPT_FRAME_USER) {
-                thread_test_coordinated_completion_stage = 21u;
-            } else {
-                thread_test_coordinated_completion_stage = 24u;
-            }
-        } else {
-            thread_test_coordinated_completion_stage = 23u;
-        }
-    } else {
-        thread_test_coordinated_completion_stage = 22u;
-    }
     if (thread->state == PROS_THREAD_BLOCKED &&
         thread->blocked_syscall != 0u &&
         frame_kind == PROS_INTERRUPT_FRAME_USER) {
-        thread_test_coordinated_completion_stage = 11u;
+
         if (thread->wait_channel &&
             thread_wait_registration_valid(thread)) {
-            thread_test_coordinated_completion_stage = 12u;
+
             (void)thread->wait_ops->retry(thread, thread->wait_channel);
         } else if (!thread->wait_channel &&
                    thread->wait_kind == PROS_THREAD_WAIT_NONE &&
@@ -1853,7 +1835,7 @@ static int thread_capture_and_retry_wait_frame(
              * coordinator claim; the scheduler IRQ path is non-reentrant
              * while it drains the generation-bound owner links.
              */
-            thread_test_coordinated_completion_stage = 13u;
+
             uint64_t irq_flags = thread_irq_save();
             struct pros_wait_registration *registration =
                 &thread->wait_registration;
@@ -1877,18 +1859,17 @@ static int thread_capture_and_retry_wait_frame(
                 registration_identity_valid &&
                 pros_wait_coordinator_read(&registration->coordinator,
                     thread->wait_generation, &coordinator_state, 0, 0) == 0;
-            thread_test_coordinated_completion_stage =
-                valid_coordinated_wait ? 15u : 14u;
+
             thread_irq_restore(irq_flags);
 
             if (valid_coordinated_wait &&
                 (coordinator_state == PROS_WAIT_COORDINATOR_COMPLETED ||
                  coordinator_state == PROS_WAIT_COORDINATOR_DRAINING ||
                  coordinator_state == PROS_WAIT_COORDINATOR_RETIRED)) {
-                thread_test_coordinated_completion_stage = 16u;
+
                 (void)thread_wait_registration_complete_coordinated(thread);
             } else if (valid_coordinated_wait) {
-                thread_test_coordinated_completion_stage = 17u;
+
             }
         }
     }
@@ -2877,7 +2858,7 @@ int thread_wait_registration_arm_and_block_coordinated(
 
 int thread_wait_registration_complete_coordinated(struct pros_thread *thread)
 {
-    thread_test_coordinated_completion_stage = 1u;
+
     if (!thread ||
         (thread->state != PROS_THREAD_BLOCKED &&
          thread->state != PROS_THREAD_RUNNING) ||
@@ -2885,7 +2866,6 @@ int thread_wait_registration_complete_coordinated(struct pros_thread *thread)
         thread->wait_kind != PROS_THREAD_WAIT_NONE ||
         thread->wait_channel || thread->wait_ops)
         return -1;
-    thread_test_coordinated_completion_stage = 2u;
 
     struct pros_wait_registration *registration = &thread->wait_registration;
     uint64_t generation = thread->wait_generation;
@@ -2893,7 +2873,6 @@ int thread_wait_registration_complete_coordinated(struct pros_thread *thread)
     if (generation == 0u || !registration->coordinator_bound ||
         registration->generation != generation)
         return -1;
-    thread_test_coordinated_completion_stage = 3u;
 
     if (registration_state == PROS_WAIT_REGISTRATION_ACTIVE) {
         if (thread_wait_registration_drain_coordinated(thread) != 0)
@@ -2902,7 +2881,6 @@ int thread_wait_registration_complete_coordinated(struct pros_thread *thread)
                !pros_wait_registration_idle(registration)) {
         return -1;
     }
-    thread_test_coordinated_completion_stage = 4u;
 
     uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
     uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
@@ -2916,7 +2894,6 @@ int thread_wait_registration_complete_coordinated(struct pros_thread *thread)
          (winner_index >= PROS_WAIT_SET_MAX_OBJECTS ||
           outcome != PROS_WAIT_OUTCOME_SIGNALED)))
         return -1;
-    thread_test_coordinated_completion_stage = 5u;
 
     int completion_state = pros_wait_completion_read(
         &thread->wait_completion, 0, 0);
@@ -2934,7 +2911,6 @@ int thread_wait_registration_complete_coordinated(struct pros_thread *thread)
             saved_outcome != outcome || saved_winner != winner_index)
             return -1;
     }
-    thread_test_coordinated_completion_stage = 6u;
 
     /* A RUNNING thread won during ARMING; return synchronously. */
     if (thread->state == PROS_THREAD_RUNNING)
@@ -2946,7 +2922,6 @@ int thread_wait_registration_complete_coordinated(struct pros_thread *thread)
              thread->interrupt_frame, PROS_INTERRUPT_FRAME_USER) ||
          thread->interrupt_frame->rip < 2u))
         return -1;
-    thread_test_coordinated_completion_stage = 8u;
 
     uint64_t blocked_syscall = thread->blocked_syscall;
     uint64_t original_rax = 0u;
@@ -2958,7 +2933,6 @@ int thread_wait_registration_complete_coordinated(struct pros_thread *thread)
         thread->interrupt_frame->rip = original_rip - 2u;
     }
 
-    thread_test_coordinated_completion_stage = 9u;
     thread->state = PROS_THREAD_READY;
     if (thread_enqueue(thread) != 0) {
         thread->state = PROS_THREAD_BLOCKED;
@@ -2970,7 +2944,7 @@ int thread_wait_registration_complete_coordinated(struct pros_thread *thread)
     }
     if (blocked_syscall != 0u)
         thread->blocked_syscall = 0u;
-    thread_test_coordinated_completion_stage = 10u;
+
     return 0;
 }
 
@@ -3823,12 +3797,12 @@ int thread_kernel_selftest(void) {
 
         probe.next = 0;
         probe.prev = 0;
-        thread_test_coordinated_completion_stage = 0u;
+
         if (thread_scheduler_selftest_capture_wait_frame(
                 &probe, retry_frame, PROS_INTERRUPT_FRAME_USER) != 0)
             return -108;
         if (probe.state != PROS_THREAD_READY)
-            return -120 - (int)thread_test_coordinated_completion_stage;
+            return -120;
         if (!thread_is_queued(&probe))
             return -110;
         if (probe.user_interrupt_frame_storage.rax != 0x55u)
