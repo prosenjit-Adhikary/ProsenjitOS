@@ -8,6 +8,7 @@
 #include "security_exec.h"
 #include "elf_loader.h"
 #include "vfs.h"
+#include "usercopy.h"
 
 static uint64_t process_irq_save(void) {
     uint64_t flags;
@@ -1188,15 +1189,22 @@ out:
     process_irq_restore(irq_flags);
     return rc;
 }
-int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) {
+static int process_wait_internal(
+    struct pros_process *parent, uint64_t pid, int32_t *exit_code,
+    const struct pros_address_space *user_space, uint64_t user_exit_code)
+{
     /*
-     * Registry, run queue, handle references, CR3 and TSS ownership form one
-     * UP lifecycle transaction. Exclude IRQ scheduling through final reap.
-     * This is not an SMP lock.
+     * The current process/thread/registry teardown is a UP lifecycle
+     * transaction. IRQ exclusion prevents local scheduling races; it is not
+     * an SMP lock. Usercopy here is fault-recovering and remains inside this
+     * transaction so the zombie cannot be consumed before status delivery.
+     * A future SMP/page-pinning design must replace this with a two-phase
+     * wait claim and pinned output mapping.
      */
     uint64_t irq_flags = process_irq_save();
     int rc = -1;
-    if (!process_is_active(parent) || !exit_code || pid == 0)
+    if (!process_is_active(parent) || pid == 0 ||
+        (!exit_code && !user_space) || (exit_code && user_space))
         goto out;
 
     struct pros_process *child = process_lookup(pid);
@@ -1217,14 +1225,16 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
     }
 
     int32_t child_exit_code = child->exit_code;
+    if (user_space) {
+        if (address_space_validate_user_range(
+                user_space, user_exit_code, sizeof(child_exit_code), 1) != 0 ||
+            copy_to_user(user_space, user_exit_code,
+                         &child_exit_code, sizeof(child_exit_code)) != 0) {
+            rc = -6;
+            goto out;
+        }
+    }
 
-    /*
-     * Reap thread stacks only after the complete process/thread preflight,
-     * but before releasing handles or page tables. If a later resource
-     * teardown rejects the operation, the zombie remains registered and a
-     * subsequent wait can safely retry with an already-empty thread set.
-     * thread_reap_process performs its own full preflight and UP commit.
-     */
     if (thread_reap_process(child) != 0) {
         rc = -4;
         goto out;
@@ -1234,23 +1244,29 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
         goto out;
     }
     child->state = PROS_PROCESS_DEAD;
-    /*
-     * The child was found in the process registry, refcount/current/live
-     * thread conditions were checked above, and thread records were already
-     * reaped. Under the same IRQ-excluded UP transaction, unregister now has
-     * no remaining fallible resource cleanup.
-     */
     if (process_unregister(child) != 0) {
-        /* Keep the terminal state truthful; never resurrect a resource-less process. */
         rc = -5;
         goto out;
     }
-    *exit_code = child_exit_code;
+    if (exit_code)
+        *exit_code = child_exit_code;
     rc = 0;
 
 out:
     process_irq_restore(irq_flags);
     return rc;
+}
+
+int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
+{
+    return process_wait_internal(parent, pid, exit_code, 0, 0);
+}
+
+int process_wait_user(struct pros_process *parent, uint64_t pid,
+                      const struct pros_address_space *user_space,
+                      uint64_t user_exit_code)
+{
+    return process_wait_internal(parent, pid, 0, user_space, user_exit_code);
 }
 
 int process_set_state(struct pros_process *process, uint32_t state) {
