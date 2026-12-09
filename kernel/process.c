@@ -1522,6 +1522,12 @@ static int process_selftest_run(void)
         return -31;
     if (child.parent != &parent || child.parent_pid != parent.pid)
         return -5;
+    if ((process_allowed_syscalls(&parent) &
+         PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_WAIT)) == 0)
+        return -34;
+    /* A live child is not ready: public wait must remain nonblocking. */
+    if (process_wait(&parent, child.pid, &exit_code) != -2)
+        return -33;
     if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) == 0)
         return -6;
 
@@ -1549,6 +1555,11 @@ static int process_selftest_run(void)
         child.quarantined ||
         child.quarantine_previous_state != 0u)
         return -8;
+    /* Invalid output memory must not consume or unregister the zombie. */
+    if (process_wait_user(&parent, child.pid, &parent.address_space, 0u) != -6 ||
+        child.state != PROS_PROCESS_ZOMBIE ||
+        process_lookup(child.pid) != &child)
+        return -32;
     if (process_wait(&parent, child.pid, &exit_code) != 0 ||
         exit_code != 42 || process_lookup(child.pid) != 0 ||
         child.root_mount != 0 || test_mount.lifetime_refs != 1u)
