@@ -282,9 +282,17 @@ static int registration_owner_ops_test(void)
         return -1;
     if (!event_link || event_link->ops != &test_event_owner_ops ||
         !pros_wait_owner_ops_valid(event_link->ops, 2u) ||
+        event_link->ops->lock_owner(event_link->owner,
+                                    &owner_lock_token) != 0 ||
         event_link->ops->retain_owner(event_link->owner) != 0 ||
         event_link->ops->release_owner(event_link->owner) != 0 ||
-        test_owner_retain_count != 1u || test_owner_release_count != 1u ||
+        test_owner_lock_depth != 1u ||
+        test_owner_retain_count != 1u || test_owner_release_count != 1u) {
+        fprintf(stderr, "registration_owner_ops_test: owner lock checkpoint\\n");
+        return -1;
+    }
+    event_link->ops->unlock_owner(event_link->owner, owner_lock_token);
+    if (test_owner_lock_depth != 0u ||
         event_link->ops->publish_locked(event_link) != 0 ||
         event_link->ops->validate_locked(event_link) != 0 ||
         event_link->ops->retry(event_link) != 0 ||
