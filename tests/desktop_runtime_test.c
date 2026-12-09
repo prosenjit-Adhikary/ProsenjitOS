@@ -150,7 +150,7 @@ static struct pros_dml_manifest make_manifest(const char *id,
 int main(void)
 {
     struct pros_dml_manager manager;
-    struct pros_dml_runtime runtime;
+    struct pros_dml_runtime runtime = {0};
     struct pros_dml_runtime other_runtime = {0};
     struct pros_dml_runtime_ops ops = { mock_start, mock_stop };
     struct pros_dml_session_ref first_session_ref;
@@ -164,7 +164,7 @@ int main(void)
     CHECK(pros_dml_init(&manager, 0u) == PROS_DML_OK, 1);
     {
         struct pros_dml_manager malformed_manager = manager;
-        struct pros_dml_runtime malformed_runtime;
+        struct pros_dml_runtime malformed_runtime = {0};
 
         /* A claimed registry slot must actually be registered. */
         malformed_manager.count = 1u;
@@ -287,7 +287,7 @@ int main(void)
         CHECK(mock.stop_count == stops_before, 7);
     }
     {
-        struct pros_dml_runtime second_runtime;
+        struct pros_dml_runtime second_runtime = {0};
         CHECK(pros_dml_runtime_init(&second_runtime, &manager, &ops, &mock) ==
               PROS_DML_ESTATE, 7);
     }
@@ -479,6 +479,12 @@ int main(void)
     CHECK(pros_dml_runtime_validate_session_ref(&runtime,
                                                 &second_session_ref) ==
           PROS_DML_ESTALE, 19);
+    {
+        struct pros_dml_runtime before_reinit = runtime;
+        CHECK(pros_dml_runtime_init(&runtime, &manager, &ops, &mock) ==
+              PROS_DML_ESTATE, 19);
+        CHECK(memcmp(&runtime, &before_reinit, sizeof(runtime)) == 0, 19);
+    }
 
     (void)puts("desktop runtime tests passed");
     return 0;
