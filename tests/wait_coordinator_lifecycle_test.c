@@ -1634,9 +1634,9 @@ static void *deferred_queue_stress_producer(void *opaque)
         do {
             rc = pros_wait_deferred_queue_push(arg->queue, identity,
                                                 identity->value);
-            if (rc == -2)
+            if (rc == -2 || rc == -4)
                 __asm__ volatile ("pause");
-        } while (rc == -2);
+        } while (rc == -2 || rc == -4);
         if (rc != 0) {
             __atomic_add_fetch(&deferred_queue_stress_failures, 1u,
                                __ATOMIC_RELAXED);
@@ -1660,6 +1660,10 @@ static void *deferred_queue_stress_consumer(void *opaque)
                            __ATOMIC_ACQUIRE) < total) {
         struct pros_wait_deferred_token token = {0, 0u, 0};
         int rc = pros_wait_deferred_queue_pop(arg->queue, &token);
+        if (rc == -2) {
+            __asm__ volatile ("pause");
+            continue;
+        }
         if (rc == 0) {
             if (__atomic_load_n(&deferred_queue_stress_producers_done,
                                 __ATOMIC_ACQUIRE) ==
