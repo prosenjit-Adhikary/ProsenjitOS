@@ -1253,3 +1253,18 @@ No production wait backend was migrated in this checkpoint. PR #767 remains Draf
 
 
 **CI reconciliation after test registration fix:** Security Architecture run #13445 (workflow run ID `48243906157`) completed **SUCCESS** on the PR head containing the two `RUN_TEST` registrations. The lifecycle stress step therefore compiled and executed the new worker-gate contract and race tests successfully. Build/Boot run #13958 (workflow run ID `48243906181`) is still **IN_PROGRESS**; kernel/boot artifact build is running, while ISO and native BIOS QEMU steps have not started. No exact-head Build/Boot PASS is claimed.
+
+
+### Worker gate shutdown/failure lifecycle extension — 2026-12-09
+
+Extended the atomic gate with explicit terminal transitions:
+
+- `pros_wait_worker_gate_stop()` atomically enters STOPPING. It returns 1 when the worker was PARKING/PARKED and the platform must arrange a wake; it returns 0 when already active or already stopping; FAILED remains an error.
+- `pros_wait_worker_gate_fail()` atomically quarantines the gate in FAILED. It requests a wake if the worker may be parked and is idempotent once FAILED.
+- `pros_wait_worker_gate_resume()` now distinguishes RUNNING (0), STOPPING (1: caller should exit its worker loop), and FAILED/invalid (-1).
+- Producer signal now checks lifecycle state before publishing its sequence and rechecks after the increment, so a concurrent STOPPING/FAILED transition is not reported as a successful notification.
+- Added lifecycle assertions for stop while PARKED, idempotent stop, signal rejection after stop, failure from STOPPING, failure while PARKED, and terminal resume results. The lifecycle script asserts the new stop/fail APIs.
+
+**Important boundary:** STOPPING/FAILED do not themselves stop producer publication, drain/reconcile queued tokens, release retry obligations, join the worker, or make worker-object destruction safe. A caller must still coordinate producer quiescence and queue drain before reclaiming service storage. The gate is not yet connected to a kernel worker or platform interrupt wake backend.
+
+**Validation:** previous exact-head Build/Boot and Security Architecture workflows passed on `9b73e4f4e00b8d80293bcb8a71ed8ee33950a7b2`. This lifecycle extension is a new code/test change and requires its own exact-head CI; no result is claimed yet.
