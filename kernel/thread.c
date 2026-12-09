@@ -3746,19 +3746,25 @@ int thread_kernel_selftest(void) {
         /* Force the first READY enqueue to fail after the owner drain. */
         probe.next = &probe;
         if (thread_scheduler_selftest_capture_wait_frame(
-                &probe, retry_frame, PROS_INTERRUPT_FRAME_USER) != 0 ||
-            probe.state != PROS_THREAD_BLOCKED ||
-            thread_is_queued(&probe) ||
-            !pros_wait_registration_idle(&probe.wait_registration) ||
-            !thread_wait_owner_test_release_state_ok ||
-            thread_wait_owner_test_release_calls != 1u ||
-            pros_wait_completion_read(&probe.wait_completion,
+                &probe, retry_frame, PROS_INTERRUPT_FRAME_USER) != 0)
+            return -99;
+        if (probe.state != PROS_THREAD_BLOCKED)
+            return -102;
+        if (thread_is_queued(&probe))
+            return -103;
+        if (!pros_wait_registration_idle(&probe.wait_registration))
+            return -104;
+        if (!thread_wait_owner_test_release_state_ok ||
+            thread_wait_owner_test_release_calls != 1u)
+            return -105;
+        if (pros_wait_completion_read(&probe.wait_completion,
                 &completion_outcome, &completion_winner) != 1 ||
             completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
-            completion_winner != 0u ||
-            probe.user_interrupt_frame_storage.rax != 0u ||
+            completion_winner != 0u)
+            return -106;
+        if (probe.user_interrupt_frame_storage.rax != 0u ||
             probe.user_interrupt_frame_storage.rip != 0x1002u)
-            return -99;
+            return -107;
 
         probe.next = 0;
         probe.prev = 0;
