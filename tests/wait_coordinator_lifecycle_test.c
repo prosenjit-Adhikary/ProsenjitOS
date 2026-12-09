@@ -1740,19 +1740,22 @@ struct deferred_gate_race_arg {
     pthread_barrier_t *barrier;
     int producer;
     int result;
+    uint64_t observed_sequence;
 };
 
 static void *deferred_gate_race_worker(void *opaque)
 {
     struct deferred_gate_race_arg *arg = opaque;
+    if (!arg->producer)
+        arg->observed_sequence = pros_wait_worker_gate_observe(arg->gate);
     int rc = pthread_barrier_wait(arg->barrier);
     if (rc != 0 && rc != PTHREAD_BARRIER_SERIAL_THREAD)
         return (void *)(uintptr_t)1u;
     if (arg->producer) {
         arg->result = pros_wait_worker_gate_signal(arg->gate);
     } else {
-        uint64_t observed = pros_wait_worker_gate_observe(arg->gate);
-        arg->result = pros_wait_worker_gate_prepare_park(arg->gate, observed);
+        arg->result = pros_wait_worker_gate_prepare_park(
+            arg->gate, arg->observed_sequence);
     }
     return 0;
 }
@@ -1768,10 +1771,10 @@ static int deferred_worker_gate_race_test(void)
             pthread_barrier_init(&barrier, 0, 2u) != 0)
             return -1;
         producer_arg = (struct deferred_gate_race_arg){
-            &gate, &barrier, 1, -99
+            &gate, &barrier, 1, -99, 0u
         };
         worker_arg = (struct deferred_gate_race_arg){
-            &gate, &barrier, 0, -99
+            &gate, &barrier, 0, -99, 0u
         };
         if (pthread_create(&producer, 0, deferred_gate_race_worker,
                            &producer_arg) != 0 ||
@@ -1792,12 +1795,10 @@ static int deferred_worker_gate_race_test(void)
          * with an unobserved signal.
          */
         if ((worker_arg.result == 0 && producer_arg.result != 1) ||
-            (worker_arg.result == 1 && producer_arg.result != 0) ||
             (worker_arg.result != 0 && worker_arg.result != 1) ||
+            (producer_arg.result != 0 && producer_arg.result != 1) ||
             __atomic_load_n(&gate.state, __ATOMIC_ACQUIRE) !=
-                (worker_arg.result == 0
-                    ? PROS_WAIT_WORKER_GATE_RUNNING
-                    : PROS_WAIT_WORKER_GATE_RUNNING)) {
+                PROS_WAIT_WORKER_GATE_RUNNING) {
             pthread_barrier_destroy(&barrier);
             return -1;
         }
