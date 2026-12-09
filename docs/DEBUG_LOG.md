@@ -2908,3 +2908,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
   helper comment and duplicated on the helper declaration. Moved the qualifier
   back to the original validation function; no API or runtime behavior change.
 - Fix commit: `06b0a4fd0acc19c9a806e6968399221c05751268`.
+
+- Extended the process-teardown regression to inject a one-shot owner-detach
+  failure. The first termination attempt must leave the thread BLOCKED, retain
+  both registration links/references, and preserve CANCELLED/DRAINING state;
+  a second termination attempt must drain both owners exactly once and then
+  publish DEAD. This verifies retryable teardown rather than only the success
+  path.
+- Test commit: `97a8a8174df3bbdef7dcee3912bbe0755d33d81f`.
