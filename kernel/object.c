@@ -302,6 +302,18 @@ static int event_waiter_detach_locked(struct pros_event_object *event,
         !pros_wait_registration_link_valid(link, thread,
             thread->wait_generation, PROS_THREAD_WAIT_EVENT, event))
         return -1;
+    /*
+     * Prove the retained waiter reference exists, then detach the generation-
+     * bound registration before mutating the queue. If unpin validation fails,
+     * the waiter remains discoverable in the EVENT queue and its strong object
+     * reference remains intact; callers can quarantine/retry without creating
+     * an orphaned registration or a READY thread with stale wait metadata.
+     */
+    if (event->object.refcount < 2u ||
+        thread_wait_registration_unpin(thread, PROS_THREAD_WAIT_EVENT,
+                                        event) != 0)
+        return -1;
+
     for (uint32_t i = index + 1u; i < event->waiter_count; ++i) {
         event->waiters[i - 1u] = event->waiters[i];
         event->wake_pending[i - 1u] = event->wake_pending[i];
@@ -309,15 +321,6 @@ static int event_waiter_detach_locked(struct pros_event_object *event,
     --event->waiter_count;
     event->waiters[event->waiter_count] = 0;
     event->wake_pending[event->waiter_count] = 0u;
-    /*
-     * Detach the generation-bound registration before dropping its retained
-     * EVENT reference. If registration validation fails, keep the strong
-     * object reference rather than leaving an active registration whose owner
-     * lifetime has already been released. This mirrors the IPC detach order.
-     */
-    if (thread_wait_registration_unpin(thread, PROS_THREAD_WAIT_EVENT,
-                                       event) != 0)
-        return -1;
     return object_release_unlocked(&event->object, finalize);
 }
 
