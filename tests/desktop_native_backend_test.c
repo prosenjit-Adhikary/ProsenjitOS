@@ -34,14 +34,14 @@ static uint64_t mock_invoke(uint64_t number, uint64_t arg1, uint64_t arg2,
     mock->numbers[mock->count++] = number;
 
     switch (number) {
-    case PROSENJIT_SYS_PROCESS_SPAWN: {
+    case PROS_DML_SYS_PROCESS_SPAWN: {
         const uint8_t *blob = (const uint8_t *)(uintptr_t)arg1;
-        const struct prosenjit_process_spawn_request_v1 *request =
+        const pros_dml_process_spawn_request_v1 *request =
             (const struct prosenjit_process_spawn_request_v1 *)(const void *)blob;
         uint32_t size = request->struct_size;
         if (size < sizeof(*request) ||
-            size > PROSENJIT_PROCESS_SPAWN_MAX_REQUEST_BYTES ||
-            request->abi_version != PROSENJIT_PROCESS_SPAWN_ABI_VERSION ||
+            size > PROS_DML_PROCESS_SPAWN_MAX_REQUEST_BYTES ||
+            request->abi_version != PROS_DML_PROCESS_SPAWN_ABI_VERSION ||
             request->argc != 1u || request->envc != 0u ||
             request->path_offset < sizeof(*request) ||
             request->argv_offsets[0] < sizeof(*request) ||
@@ -62,7 +62,7 @@ static uint64_t mock_invoke(uint64_t number, uint64_t arg1, uint64_t arg2,
             *rdx_out = mock->spawn_cleanup_token;
         return mock->spawn_result;
     }
-    case PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY:
+    case PROS_DML_SYS_PROCESS_SPAWN_CLEANUP_RETRY:
         if (arg1 == 0u)
             return PROSENJIT_SYSCALL_EINVAL;
         if (mock->cleanup_failures != 0u) {
@@ -70,7 +70,7 @@ static uint64_t mock_invoke(uint64_t number, uint64_t arg1, uint64_t arg2,
             return PROSENJIT_SYSCALL_EBUSY;
         }
         return PROSENJIT_SYSCALL_OK;
-    case PROSENJIT_SYS_PROCESS_WAIT:
+    case PROS_DML_SYS_PROCESS_WAIT:
         if (arg1 == 0u || arg2 == 0u)
             return PROSENJIT_SYSCALL_EINVAL;
         if (mock->wait_eagain_count != 0u) {
@@ -79,7 +79,7 @@ static uint64_t mock_invoke(uint64_t number, uint64_t arg1, uint64_t arg2,
         }
         *(int32_t *)(uintptr_t)arg2 = mock->wait_exit_code;
         return PROSENJIT_SYSCALL_OK;
-    case PROSENJIT_SYS_PROCESS_TERMINATE:
+    case PROS_DML_SYS_PROCESS_TERMINATE:
         if (arg1 == 0u)
             return PROSENJIT_SYSCALL_EINVAL;
         if (mock->terminate_failures != 0u) {
@@ -127,12 +127,12 @@ int main(void)
     CHECK(strcmp(mock.observed_path,
                  "/system/desktops/xfce/bin/startxfce4") == 0, 2);
     CHECK(strcmp(mock.observed_argv0, mock.observed_path) == 0, 2);
-    CHECK(mock.count == 1u && mock.numbers[0] == PROSENJIT_SYS_PROCESS_SPAWN, 2);
+    CHECK(mock.count == 1u && mock.numbers[0] == PROS_DML_SYS_PROCESS_SPAWN, 2);
     CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 3);
     CHECK(mock.count == 4u, 3);
-    CHECK(mock.numbers[1] == PROSENJIT_SYS_PROCESS_WAIT &&
-          mock.numbers[2] == PROSENJIT_SYS_PROCESS_TERMINATE &&
-          mock.numbers[3] == PROSENJIT_SYS_PROCESS_WAIT, 3);
+    CHECK(mock.numbers[1] == PROS_DML_SYS_PROCESS_WAIT &&
+          mock.numbers[2] == PROS_DML_SYS_PROCESS_TERMINATE &&
+          mock.numbers[3] == PROS_DML_SYS_PROCESS_WAIT, 3);
     CHECK(pros_dml_native_backend_active_count(&backend) == 0u, 3);
     CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_EINVAL, 3);
 
@@ -149,12 +149,12 @@ int main(void)
     CHECK(handle != 0u && pros_dml_native_backend_active_count(&backend) == 1u, 4);
     CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 4);
     CHECK(mock.count == 6u, 4);
-    CHECK(mock.numbers[0] == PROSENJIT_SYS_PROCESS_SPAWN &&
-          mock.numbers[1] == PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY &&
-          mock.numbers[2] == PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY &&
-          mock.numbers[3] == PROSENJIT_SYS_PROCESS_WAIT &&
-          mock.numbers[4] == PROSENJIT_SYS_PROCESS_TERMINATE &&
-          mock.numbers[5] == PROSENJIT_SYS_PROCESS_WAIT, 4);
+    CHECK(mock.numbers[0] == PROS_DML_SYS_PROCESS_SPAWN &&
+          mock.numbers[1] == PROS_DML_SYS_PROCESS_SPAWN_CLEANUP_RETRY &&
+          mock.numbers[2] == PROS_DML_SYS_PROCESS_SPAWN_CLEANUP_RETRY &&
+          mock.numbers[3] == PROS_DML_SYS_PROCESS_WAIT &&
+          mock.numbers[4] == PROS_DML_SYS_PROCESS_TERMINATE &&
+          mock.numbers[5] == PROS_DML_SYS_PROCESS_WAIT, 4);
     CHECK(pros_dml_native_backend_active_count(&backend) == 0u, 4);
 
     /* Spawn failure with pending provider cleanup still returns a rollback handle. */
@@ -168,7 +168,7 @@ int main(void)
     CHECK(handle != 0u && pros_dml_native_backend_active_count(&backend) == 1u, 5);
     CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 5);
     CHECK(mock.count == 2u &&
-          mock.numbers[1] == PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY, 5);
+          mock.numbers[1] == PROS_DML_SYS_PROCESS_SPAWN_CLEANUP_RETRY, 5);
     CHECK(pros_dml_native_backend_active_count(&backend) == 0u, 5);
 
     /* EBUSY from ID 12 retains the handle; a later retry can finish cleanup. */
