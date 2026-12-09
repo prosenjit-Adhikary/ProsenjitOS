@@ -2179,3 +2179,27 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - QEMU was terminated by the workflow's configured timeout after the expected kernel regression markers had completed; the native BIOS boot-test step and overall workflow job concluded **success**. This is a bounded boot/regression test, not a claim that the OS ran indefinitely.
 - Conditional tests excluded by the changed-path policy remain skipped, not passed. The passing native BIOS test specifically covers the v1 handoff and persistent ProsenjitFS mount path described above.
 - This supersedes earlier entries that said no native BIOS v1 producer or v1 QEMU handoff test existed. Those entries describe earlier branch states only.
+
+
+## 2026-12-04 — Phase 1 VFS-backed native path launch and exact-head validation
+
+- Integrated `process_spawn_path_owned()` as the kernel-internal production path from the requesting process's retained root mount into the existing owned native spawn transaction. It requires the caller to be current/active with EXECUTE capability, opens the same vnode with `PROS_VFS_O_READ | PROS_VFS_O_EXEC`, acquires a provider-backed stable snapshot, bounds and stages the image, validates ELF in the kernel, retrieves provider security metadata under the snapshot, and calls digest-bound `vfs_file_admit()` on the exact staged bytes. Only ALLOW proceeds.
+- The provider file must close successfully before the child can be published. Close failure retains a kernel-owned cleanup token; retry closes/releases the file and mount state without publishing a child. The path-launch fixture verifies close failure and successful retry.
+- Added/ran VFS launch rejection coverage for missing executable, directory path, read/execute permission denial, overlong path, zero/oversized image, missing snapshot or size support, short read, provider read error, and malformed ELF. Failed cases assert no PID-visible child, no process/thread slot leak, no mount-ref leak, and no active snapshot. The fixture's executable-trust provider is kernel-only and test-only; it does not grant trust to FatFs or ProsenjitFS.
+- End-to-end ISO and native BIOS QEMU both exercised the VFS path spawn, scheduler CPL3 entry, argc/argv validation, process-exit syscall status 37, parent wait/reap, and fixture provider/mount teardown.
+- Exact tested head: `ec00d9342f3a2285725bb2f2c2f83f8ab19f05d4`. Build and boot-test #13151 (run `47345918137`) and Security Architecture #12639 (run `47345918084`) completed successfully on that exact commit. The build job logs explicitly contain the rejection-matrix, VFS-backed CPL3, and exit-status-37 milestones in both ISO and native BIOS paths.
+- Updated `docs/NATIVE-SPAWN-CONTRACT.md` to remove stale statements that VFS executable resolution was still future work and to record the current exact-head evidence and remaining trust/ABI/concurrency/hardware boundaries.
+- Remaining limits are deliberate: no public spawn/wait syscall; no authenticated persistent trust provisioning; FatFs/ProsenjitFS UNKNOWN executable trust remains fail-closed; CPL3 timer preemption and SMP lifecycle synchronization remain disabled/out of scope; physical-hardware testing is still required for hardware-specific claims.
+- PR #758 remains Draft/Open/Unmerged. No merge was performed.
+
+
+## 2026-12-09 — Public nonblocking process wait integration
+
+- Ported only the nonblocking syscall-ID-9 scope from sibling PR #773 onto the VFS path-spawn descendant #758. No wholesale branch merge or cherry-pick was used; process ownership, slot teardown and VFS mount lifetime remain sourced from #758.
+- Added PROSENJIT_SYS_PROCESS_WAIT = 9 with RDI=direct-child PID and RSI=writable int32_t status pointer, plus EAGAIN/EFAULT ABI values and the process syscall-policy bit.
+- Added process_wait_user() while preserving the kernel process_wait() API. Both use the existing direct-child/ZOMBIE/preflight/reap path. User status is validated and copied before destructive reap; failed copy-out returns internal -6 and leaves the zombie registered for retry.
+- Added focused process self-test assertions for syscall-policy inclusion, EAGAIN on a live child, and invalid output pointer preserving the zombie. Added syscall self-test coverage that rejects PROCESS_WAIT from CPL0. The tests are source additions; they are not claimed executed until exact-head Build/Boot completes.
+- Reconciled syscall register mapping against kernel/idt.asm: registers[5] is RDI and registers[4] is RSI. Confirmed the syscall dispatcher applies the per-process policy mask before dispatch.
+- The implementation intentionally remains nonblocking. It does not reuse IPC wait_channel, create a second process manager, add a generic scheduler wait object, or claim SMP safety. The current UP IRQ-excluded copyout/reap transaction is explicitly not a pattern for future SMP or blocking wait; page pinning/two-phase claim remains a prerequisite.
+- Implementation head before this log-only commit: 8cdcdbf247891d6cdef2a600aa0d6da16ffda55b. Security Architecture run 48332334933 passed. Build/Boot run 48332334766 was still running at the time of this entry; do not infer build, ISO QEMU or BIOS QEMU success from it.
+- PR #758 remains Draft/Open/Unmerged. PR #773 remains a divergent sibling; do not merge it wholesale.

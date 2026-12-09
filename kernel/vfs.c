@@ -4,6 +4,7 @@
 #include "prosenjitfs.h"
 #include "health.h"
 #include "process.h"
+#include "thread.h"
 
 #define PROS_VFS_PROBE_SECTOR_MAX 4096u
 
@@ -2867,6 +2868,636 @@ static const struct pros_vfs_file_ops vfs_selftest_read_error_ops = {
     .read = vfs_selftest_read_error_file,
     .close = vfs_selftest_close_file
 };
+
+
+
+/*
+ * Test-only authenticated in-memory provider for the VFS path-spawn -> CPL3
+ * scheduler regression. This authority is never attached to production media.
+ */
+static uint8_t vfs_spawn_test_snapshot_active;
+static uint8_t vfs_spawn_test_read_mode;
+static uint32_t vfs_spawn_test_close_failures;
+static uint32_t vfs_spawn_test_read_calls;
+
+#define VFS_SPAWN_TEST_READ_NORMAL 0u
+#define VFS_SPAWN_TEST_READ_SHORT  1u
+#define VFS_SPAWN_TEST_READ_ERROR  2u
+
+static int vfs_spawn_test_read(struct pros_vfs_file *file, uint32_t offset,
+                               uint32_t length, void *buffer)
+{
+    if (vfs_spawn_test_read_mode == VFS_SPAWN_TEST_READ_ERROR)
+        return PROS_VFS_EIO;
+    if (vfs_spawn_test_read_mode == VFS_SPAWN_TEST_READ_SHORT && length != 0u)
+        --length;
+    ++vfs_spawn_test_read_calls;
+    return vfs_selftest_read_file(file, offset, length, buffer);
+}
+
+static int vfs_spawn_test_snapshot_lock(struct pros_vfs_file *file,
+                                        uint8_t acquire)
+{
+    if (!file || acquire > 1u)
+        return PROS_VFS_EINVAL;
+    if (acquire) {
+        if (vfs_spawn_test_snapshot_active)
+            return PROS_VFS_EBUSY;
+        vfs_spawn_test_snapshot_active = 1u;
+        return PROS_VFS_OK;
+    }
+    if (!vfs_spawn_test_snapshot_active)
+        return PROS_VFS_EINVAL;
+    vfs_spawn_test_snapshot_active = 0u;
+    return PROS_VFS_OK;
+}
+
+static int vfs_spawn_test_get_size(struct pros_vfs_file *file,
+                                   uint64_t *size_out)
+{
+    struct vfs_selftest_node *node;
+    if (!file || !size_out || !file->private_data)
+        return PROS_VFS_EINVAL;
+    node = (struct vfs_selftest_node *)file->private_data;
+    *size_out = node->size;
+    return PROS_VFS_OK;
+}
+
+static int vfs_spawn_test_get_security_metadata(
+    struct pros_vfs_file *file,
+    struct pros_file_security_metadata *metadata)
+{
+    if (!file || !metadata || !file->snapshot_locked)
+        return PROS_VFS_EPERM;
+    *metadata = (struct pros_file_security_metadata){
+        .local_trusted = 1u,
+        .reputation = PROS_FILE_REPUTATION_UNAVAILABLE
+    };
+    return PROS_VFS_OK;
+}
+
+static int vfs_spawn_test_close(struct pros_vfs_file *file)
+{
+    if (!file)
+        return PROS_VFS_EINVAL;
+    if (vfs_spawn_test_close_failures != 0u) {
+        --vfs_spawn_test_close_failures;
+        return PROS_VFS_EIO;
+    }
+    if (file->snapshot_locked) {
+        if (!vfs_spawn_test_snapshot_active)
+            return PROS_VFS_EIO;
+        vfs_spawn_test_snapshot_active = 0u;
+    }
+    return PROS_VFS_OK;
+}
+
+static const struct pros_vfs_file_ops vfs_spawn_test_trusted_file_ops = {
+    .read = vfs_spawn_test_read,
+    .close = vfs_spawn_test_close,
+    .snapshot_lock = vfs_spawn_test_snapshot_lock,
+    .get_size = vfs_spawn_test_get_size,
+    .get_security_metadata = vfs_spawn_test_get_security_metadata
+};
+
+static const struct pros_vfs_file_ops vfs_spawn_test_no_snapshot_ops = {
+    .read = vfs_spawn_test_read,
+    .close = vfs_spawn_test_close,
+    .get_size = vfs_spawn_test_get_size
+};
+
+static const struct pros_vfs_file_ops vfs_spawn_test_no_size_ops = {
+    .read = vfs_spawn_test_read,
+    .close = vfs_spawn_test_close,
+    .snapshot_lock = vfs_spawn_test_snapshot_lock
+};
+
+static int vfs_spawn_test_failure_is_unpublished(
+    struct pros_vfs_mount *mount, uint64_t pid, uint32_t owned_before,
+    uint32_t thread_slots_before, uint32_t mount_refs_before)
+{
+    return mount && pid == 0u && process_lookup(pid) == 0 &&
+           process_owned_slots_in_use() == owned_before &&
+           thread_test_stack_slots_in_use() == thread_slots_before &&
+           __atomic_load_n(&mount->lifetime_refs, __ATOMIC_ACQUIRE) ==
+               mount_refs_before;
+}
+
+static int vfs_spawn_test_provider_probe(struct pros_block_device *device)
+{
+    (void)device;
+    return PROS_VFS_PROVIDER_NO_MATCH;
+}
+
+static int vfs_spawn_test_provider_mount(
+    struct pros_vfs_provider *provider, struct pros_vfs_mount *mount,
+    struct pros_block_device *device, struct pros_partition_device *view,
+    const struct pros_partition *partition, uint8_t read_only)
+{
+    (void)provider;
+    (void)mount;
+    (void)device;
+    (void)view;
+    (void)partition;
+    (void)read_only;
+    return PROS_VFS_EPERM;
+}
+
+static int vfs_spawn_test_provider_sync(struct pros_vfs_provider *provider,
+                                        struct pros_vfs_mount *mount)
+{
+    (void)provider;
+    (void)mount;
+    return PROS_VFS_OK;
+}
+
+static int vfs_spawn_test_provider_unmount(struct pros_vfs_provider *provider,
+                                           struct pros_vfs_mount *mount)
+{
+    (void)provider;
+    (void)mount;
+    return PROS_VFS_OK;
+}
+
+static const struct pros_vfs_provider_ops vfs_spawn_test_provider_ops = {
+    .probe = vfs_spawn_test_provider_probe,
+    .mount = vfs_spawn_test_provider_mount,
+    .sync = vfs_spawn_test_provider_sync,
+    .unmount = vfs_spawn_test_provider_unmount
+};
+
+static struct pros_vfs_provider vfs_spawn_test_trust_provider = {
+    .abi_version = PROSENJIT_VFS_PROVIDER_ABI_VERSION,
+    .flags = PROS_VFS_PROVIDER_EXEC_TRUST_AUTHORITY,
+    .name = "vfs-spawn-cpl3-selftest",
+    .ops = &vfs_spawn_test_provider_ops
+};
+
+static struct pros_block_device vfs_spawn_sched_device;
+static struct pros_vfs_mount vfs_spawn_sched_mount;
+static struct pros_vfs_vnode vfs_spawn_sched_root;
+static struct pros_vfs_vnode vfs_spawn_sched_file;
+static struct vfs_selftest_node vfs_spawn_sched_root_data;
+static struct vfs_selftest_node vfs_spawn_sched_file_data;
+static struct pros_process *vfs_spawn_sched_parent;
+static struct pros_vfs_mount *vfs_spawn_sched_parent_old_mount;
+static uint8_t vfs_spawn_sched_mount_initialized;
+static uint8_t vfs_spawn_sched_provider_registered;
+static uint8_t vfs_spawn_sched_provider_pinned;
+static uint8_t vfs_spawn_sched_fixture_active;
+static uint32_t vfs_spawn_sched_process_slots_before;
+static uint32_t vfs_spawn_sched_thread_slots_before;
+
+int vfs_spawn_path_scheduler_test_cleanup(void)
+{
+    int rc;
+
+    if (vfs_spawn_sched_parent &&
+        vfs_spawn_sched_parent->root_mount == &vfs_spawn_sched_mount) {
+        if (process_set_root_mount(vfs_spawn_sched_parent,
+                                   vfs_spawn_sched_parent_old_mount) != 0)
+            return PROS_VFS_EBUSY;
+    }
+    if (vfs_spawn_test_snapshot_active)
+        return PROS_VFS_EBUSY;
+    if (vfs_spawn_sched_mount_initialized &&
+        __atomic_load_n(&vfs_spawn_sched_mount.lifetime_refs,
+                        __ATOMIC_ACQUIRE) != 0u)
+        return PROS_VFS_EBUSY;
+    if (process_owned_slots_in_use() !=
+            vfs_spawn_sched_process_slots_before ||
+        thread_test_stack_slots_in_use() !=
+            vfs_spawn_sched_thread_slots_before)
+        return PROS_VFS_EBUSY;
+
+    if (vfs_spawn_sched_file.initialized) {
+        rc = vfs_vnode_put(&vfs_spawn_sched_file);
+        if (rc != PROS_VFS_OK)
+            return rc;
+    }
+    if (vfs_spawn_sched_root.initialized) {
+        rc = vfs_vnode_put(&vfs_spawn_sched_root);
+        if (rc != PROS_VFS_OK)
+            return rc;
+    }
+
+    if (vfs_spawn_sched_mount_initialized) {
+        if (vfs_spawn_sched_mount.active) {
+            rc = vfs_spawn_sched_mount.provider ==
+                     &vfs_spawn_test_trust_provider
+                ? vfs_mount_deactivate_provider(
+                      &vfs_spawn_sched_mount, &vfs_spawn_test_trust_provider)
+                : vfs_mount_deactivate(&vfs_spawn_sched_mount);
+        } else if (vfs_spawn_sched_mount.provider ==
+                   &vfs_spawn_test_trust_provider) {
+            rc = vfs_mount_abort_provider(
+                &vfs_spawn_sched_mount, &vfs_spawn_test_trust_provider);
+        } else {
+            rc = vfs_mount_abort(&vfs_spawn_sched_mount);
+        }
+        if (rc != PROS_VFS_OK)
+            return rc;
+        vfs_spawn_sched_mount.provider = 0;
+        vfs_spawn_sched_mount_initialized = 0u;
+    }
+
+    if (vfs_spawn_sched_provider_pinned) {
+        if (pros_vfs_provider_mount_release(
+                &vfs_spawn_test_trust_provider) != 0)
+            return PROS_VFS_EBUSY;
+        vfs_spawn_sched_provider_pinned = 0u;
+    }
+    if (vfs_spawn_sched_provider_registered) {
+        if (pros_vfs_provider_unregister(
+                &vfs_spawn_test_trust_provider) != 0)
+            return PROS_VFS_EBUSY;
+        vfs_spawn_sched_provider_registered = 0u;
+    }
+
+    vfs_spawn_sched_device = (struct pros_block_device){0};
+    vfs_spawn_sched_mount = (struct pros_vfs_mount){0};
+    vfs_spawn_sched_root = (struct pros_vfs_vnode){0};
+    vfs_spawn_sched_file = (struct pros_vfs_vnode){0};
+    vfs_spawn_sched_root_data = (struct vfs_selftest_node){0};
+    vfs_spawn_sched_file_data = (struct vfs_selftest_node){0};
+    vfs_spawn_sched_parent = 0;
+    vfs_spawn_sched_parent_old_mount = 0;
+    vfs_spawn_sched_process_slots_before = 0u;
+    vfs_spawn_sched_thread_slots_before = 0u;
+    vfs_spawn_sched_fixture_active = 0u;
+    return PROS_VFS_OK;
+}
+
+int vfs_spawn_path_scheduler_test_prepare(
+    struct pros_process *parent, const uint8_t *image, uint64_t image_size,
+    const char *const *argv, uint32_t argc,
+    const char *const *envp, uint32_t envc, uint64_t *pid_out)
+{
+    const struct pros_vfs_provider *registered;
+    struct pros_process *previous_process;
+    uint64_t cleanup_token = 0u;
+    uint64_t pid = 0u;
+    int rc;
+
+    if (pid_out)
+        *pid_out = 0u;
+    if (!parent || !image || image_size == 0u ||
+        image_size > UINT32_MAX || !pid_out ||
+        (argc != 0u && !argv) || (envc != 0u && !envp) ||
+        !parent->fs_identity_valid || vfs_spawn_sched_fixture_active ||
+        vfs_spawn_test_snapshot_active)
+        return PROS_VFS_EINVAL;
+
+    vfs_spawn_sched_fixture_active = 1u;
+    vfs_spawn_sched_parent = parent;
+    vfs_spawn_sched_parent_old_mount = parent->root_mount;
+    vfs_spawn_sched_process_slots_before = process_owned_slots_in_use();
+    vfs_spawn_sched_thread_slots_before = thread_test_stack_slots_in_use();
+    vfs_spawn_sched_device = (struct pros_block_device){0};
+    vfs_spawn_sched_mount = (struct pros_vfs_mount){0};
+    vfs_spawn_sched_root = (struct pros_vfs_vnode){0};
+    vfs_spawn_sched_file = (struct pros_vfs_vnode){0};
+    vfs_spawn_sched_root_data = (struct vfs_selftest_node){0};
+    vfs_spawn_sched_file_data = (struct vfs_selftest_node){0};
+
+    if (block_device_init(&vfs_spawn_sched_device, 512u, 1u,
+                          vfs_selftest_read, 0, 0) != PROS_BLOCK_OK) {
+        rc = PROS_VFS_EIO;
+        goto fail;
+    }
+    rc = vfs_mount_init(&vfs_spawn_sched_mount, PROS_FS_PROSENJIT,
+                        &vfs_spawn_sched_device, 0, 1u);
+    if (rc != PROS_VFS_OK)
+        goto fail;
+    vfs_spawn_sched_mount_initialized = 1u;
+
+    registered = pros_vfs_provider_find(vfs_spawn_test_trust_provider.name);
+    if (registered && registered != &vfs_spawn_test_trust_provider) {
+        rc = PROS_VFS_EBUSY;
+        goto fail;
+    }
+    if (!registered) {
+        if (pros_vfs_provider_register(&vfs_spawn_test_trust_provider) != 0) {
+            rc = PROS_VFS_EBUSY;
+            goto fail;
+        }
+        vfs_spawn_sched_provider_registered = 1u;
+    }
+    if (pros_vfs_provider_mount_acquire(&vfs_spawn_test_trust_provider) != 0) {
+        rc = PROS_VFS_EBUSY;
+        goto fail;
+    }
+    vfs_spawn_sched_provider_pinned = 1u;
+    vfs_spawn_sched_mount.provider = &vfs_spawn_test_trust_provider;
+
+    vfs_spawn_sched_root_data = (struct vfs_selftest_node){
+        "root", PROS_VFS_NODE_DIRECTORY, 0, 0,
+        &vfs_spawn_sched_file, 0, 0u, 0u, 0755u
+    };
+    vfs_spawn_sched_file_data = (struct vfs_selftest_node){
+        "spawn-test.elf", PROS_VFS_NODE_FILE, image,
+        (uint32_t)image_size, 0, 0,
+        parent->fs_uid, parent->fs_gid, 0755u
+    };
+
+    if (vfs_vnode_init(&vfs_spawn_sched_root, &vfs_spawn_sched_mount,
+                       &vfs_spawn_sched_root, PROS_VFS_NODE_DIRECTORY,
+                       &vfs_selftest_vnode_ops, 0,
+                       &vfs_spawn_sched_root_data, 0u) != PROS_VFS_OK ||
+        vfs_selftest_vnode_init_child(
+            &vfs_spawn_sched_file, &vfs_spawn_sched_mount,
+            &vfs_spawn_sched_root, PROS_VFS_NODE_FILE,
+            &vfs_selftest_vnode_ops, &vfs_spawn_test_trusted_file_ops,
+            &vfs_spawn_sched_file_data, image_size) != PROS_VFS_OK ||
+        vfs_mount_set_root(&vfs_spawn_sched_mount,
+                           &vfs_spawn_sched_root) != PROS_VFS_OK) {
+        rc = PROS_VFS_EIO;
+        goto fail;
+    }
+    if (vfs_mount_activate(&vfs_spawn_sched_mount) != PROS_VFS_OK) {
+        rc = PROS_VFS_EIO;
+        goto fail;
+    }
+
+    previous_process = process_current();
+    process_set_current(parent);
+    if (process_set_root_mount(parent, &vfs_spawn_sched_mount) != 0) {
+        process_set_current(previous_process);
+        rc = PROS_VFS_EPERM;
+        goto fail;
+    }
+    {
+        uint32_t owned_before = process_owned_slots_in_use();
+        uint32_t thread_slots_before = thread_test_stack_slots_in_use();
+        uint32_t mount_refs_before =
+            __atomic_load_n(&vfs_spawn_sched_mount.lifetime_refs,
+                            __ATOMIC_ACQUIRE);
+        const struct pros_vfs_file_ops *saved_ops =
+            vfs_spawn_sched_file.file_ops;
+        const uint8_t *saved_data = vfs_spawn_sched_file_data.data;
+        uint32_t saved_size = vfs_spawn_sched_file_data.size;
+        uint16_t saved_mode = vfs_spawn_sched_file_data.mode;
+        static const uint8_t malformed_image[] = { 0x7Fu, 'E', 'L' };
+
+        pid = UINT64_MAX;
+        cleanup_token = UINT64_MAX;
+        if (process_spawn_path_owned(parent, "/missing.elf", 0, 0u, 0, 0u,
+                                     &pid, &cleanup_token) != PROS_VFS_ENOENT ||
+            cleanup_token != 0u ||
+            !vfs_spawn_test_failure_is_unpublished(
+                &vfs_spawn_sched_mount, pid, owned_before,
+                thread_slots_before, mount_refs_before)) {
+            rc = PROS_VFS_EIO;
+            goto fixture_restore;
+        }
+
+        vfs_spawn_sched_file_data.mode = 0640u;
+        vfs_spawn_test_read_calls = 0u;
+        pid = UINT64_MAX;
+        cleanup_token = UINT64_MAX;
+        if (process_spawn_path_owned(parent, "/spawn-test.elf", 0, 0u, 0, 0u,
+                                     &pid, &cleanup_token) != PROS_VFS_EPERM ||
+            cleanup_token != 0u || vfs_spawn_test_read_calls != 0u ||
+            !vfs_spawn_test_failure_is_unpublished(
+                &vfs_spawn_sched_mount, pid, owned_before,
+                thread_slots_before, mount_refs_before)) {
+            rc = PROS_VFS_EIO;
+            goto fixture_restore;
+        }
+
+        vfs_spawn_sched_file_data.mode = 0010u;
+        pid = UINT64_MAX;
+        cleanup_token = UINT64_MAX;
+        if (process_spawn_path_owned(parent, "/spawn-test.elf", 0, 0u, 0, 0u,
+                                     &pid, &cleanup_token) != PROS_VFS_EPERM ||
+            cleanup_token != 0u ||
+            !vfs_spawn_test_failure_is_unpublished(
+                &vfs_spawn_sched_mount, pid, owned_before,
+                thread_slots_before, mount_refs_before)) {
+            rc = PROS_VFS_EIO;
+            goto fixture_restore;
+        }
+        vfs_spawn_sched_file_data.mode = 0755u;
+
+        {
+            uint32_t reads_before = vfs_spawn_test_read_calls;
+            pid = UINT64_MAX;
+            cleanup_token = UINT64_MAX;
+            if (process_spawn_path_owned(parent, "/", 0, 0u, 0, 0u,
+                                         &pid, &cleanup_token) != PROS_VFS_EISDIR ||
+                cleanup_token != 0u ||
+                vfs_spawn_test_read_calls != reads_before ||
+                !vfs_spawn_test_failure_is_unpublished(
+                    &vfs_spawn_sched_mount, pid, owned_before,
+                    thread_slots_before, mount_refs_before)) {
+                rc = PROS_VFS_EIO;
+                goto fixture_restore;
+            }
+        }
+        {
+            char overlong_path[PROS_VFS_PATH_MAX + 1u];
+            for (uint32_t n = 0u; n < PROS_VFS_PATH_MAX; ++n)
+                overlong_path[n] = '/';
+            overlong_path[PROS_VFS_PATH_MAX] = '\0';
+            uint32_t reads_before = vfs_spawn_test_read_calls;
+            pid = UINT64_MAX;
+            cleanup_token = UINT64_MAX;
+            if (process_spawn_path_owned(parent, overlong_path, 0, 0u, 0, 0u,
+                                         &pid, &cleanup_token) != PROS_VFS_EOVERFLOW ||
+                cleanup_token != 0u ||
+                vfs_spawn_test_read_calls != reads_before ||
+                !vfs_spawn_test_failure_is_unpublished(
+                    &vfs_spawn_sched_mount, pid, owned_before,
+                    thread_slots_before, mount_refs_before)) {
+                rc = PROS_VFS_EIO;
+                goto fixture_restore;
+            }
+        }
+        {
+            uint32_t reads_before = vfs_spawn_test_read_calls;
+            vfs_spawn_sched_file_data.size = 0u;
+            vfs_spawn_sched_file.size = 0u;
+            pid = UINT64_MAX;
+            cleanup_token = UINT64_MAX;
+            if (process_spawn_path_owned(parent, "/spawn-test.elf", 0, 0u, 0, 0u,
+                                         &pid, &cleanup_token) != PROS_VFS_EOVERFLOW ||
+                cleanup_token != 0u ||
+                vfs_spawn_test_read_calls != reads_before ||
+                vfs_spawn_test_snapshot_active ||
+                !vfs_spawn_test_failure_is_unpublished(
+                    &vfs_spawn_sched_mount, pid, owned_before,
+                    thread_slots_before, mount_refs_before)) {
+                rc = PROS_VFS_EIO;
+                goto fixture_restore;
+            }
+            vfs_spawn_sched_file_data.size = saved_size;
+            vfs_spawn_sched_file.size = saved_size;
+        }
+        {
+            uint32_t reads_before = vfs_spawn_test_read_calls;
+            vfs_spawn_sched_file_data.size =
+                (uint32_t)(PROS_PROCESS_EXEC_IMAGE_MAX + 1u);
+            vfs_spawn_sched_file.size = PROS_PROCESS_EXEC_IMAGE_MAX + 1u;
+            pid = UINT64_MAX;
+            cleanup_token = UINT64_MAX;
+            if (process_spawn_path_owned(parent, "/spawn-test.elf", 0, 0u, 0, 0u,
+                                         &pid, &cleanup_token) != PROS_VFS_EOVERFLOW ||
+                cleanup_token != 0u ||
+                vfs_spawn_test_read_calls != reads_before ||
+                vfs_spawn_test_snapshot_active ||
+                !vfs_spawn_test_failure_is_unpublished(
+                    &vfs_spawn_sched_mount, pid, owned_before,
+                    thread_slots_before, mount_refs_before)) {
+                rc = PROS_VFS_EIO;
+                goto fixture_restore;
+            }
+            vfs_spawn_sched_file_data.size = saved_size;
+            vfs_spawn_sched_file.size = saved_size;
+        }
+
+        vfs_spawn_sched_file.file_ops = &vfs_spawn_test_no_snapshot_ops;
+        pid = UINT64_MAX;
+        cleanup_token = UINT64_MAX;
+        if (process_spawn_path_owned(parent, "/spawn-test.elf", 0, 0u, 0, 0u,
+                                     &pid, &cleanup_token) != PROS_VFS_ENOTSUP ||
+            cleanup_token != 0u ||
+            !vfs_spawn_test_failure_is_unpublished(
+                &vfs_spawn_sched_mount, pid, owned_before,
+                thread_slots_before, mount_refs_before)) {
+            rc = PROS_VFS_EIO;
+            goto fixture_restore;
+        }
+
+        vfs_spawn_sched_file.file_ops = &vfs_spawn_test_no_size_ops;
+        pid = UINT64_MAX;
+        cleanup_token = UINT64_MAX;
+        if (process_spawn_path_owned(parent, "/spawn-test.elf", 0, 0u, 0, 0u,
+                                     &pid, &cleanup_token) != PROS_VFS_ENOTSUP ||
+            cleanup_token != 0u ||
+            !vfs_spawn_test_failure_is_unpublished(
+                &vfs_spawn_sched_mount, pid, owned_before,
+                thread_slots_before, mount_refs_before)) {
+            rc = PROS_VFS_EIO;
+            goto fixture_restore;
+        }
+        vfs_spawn_sched_file.file_ops = saved_ops;
+
+        vfs_spawn_test_read_mode = VFS_SPAWN_TEST_READ_SHORT;
+        pid = UINT64_MAX;
+        cleanup_token = UINT64_MAX;
+        if (process_spawn_path_owned(parent, "/spawn-test.elf", 0, 0u, 0, 0u,
+                                     &pid, &cleanup_token) != PROS_VFS_EIO ||
+            cleanup_token != 0u || vfs_spawn_test_snapshot_active ||
+            !vfs_spawn_test_failure_is_unpublished(
+                &vfs_spawn_sched_mount, pid, owned_before,
+                thread_slots_before, mount_refs_before)) {
+            rc = PROS_VFS_EIO;
+            goto fixture_restore;
+        }
+
+        vfs_spawn_test_read_mode = VFS_SPAWN_TEST_READ_ERROR;
+        pid = UINT64_MAX;
+        cleanup_token = UINT64_MAX;
+        if (process_spawn_path_owned(parent, "/spawn-test.elf", 0, 0u, 0, 0u,
+                                     &pid, &cleanup_token) != PROS_VFS_EIO ||
+            cleanup_token != 0u || vfs_spawn_test_snapshot_active ||
+            !vfs_spawn_test_failure_is_unpublished(
+                &vfs_spawn_sched_mount, pid, owned_before,
+                thread_slots_before, mount_refs_before)) {
+            rc = PROS_VFS_EIO;
+            goto fixture_restore;
+        }
+        vfs_spawn_test_read_mode = VFS_SPAWN_TEST_READ_NORMAL;
+
+        vfs_spawn_sched_file_data.data = malformed_image;
+        vfs_spawn_sched_file_data.size = sizeof(malformed_image);
+        vfs_spawn_sched_file.size = sizeof(malformed_image);
+        pid = UINT64_MAX;
+        cleanup_token = UINT64_MAX;
+        if (process_spawn_path_owned(parent, "/spawn-test.elf", 0, 0u, 0, 0u,
+                                     &pid, &cleanup_token) != PROS_VFS_ECORRUPT ||
+            cleanup_token != 0u || vfs_spawn_test_snapshot_active ||
+            !vfs_spawn_test_failure_is_unpublished(
+                &vfs_spawn_sched_mount, pid, owned_before,
+                thread_slots_before, mount_refs_before)) {
+            rc = PROS_VFS_EIO;
+            goto fixture_restore;
+        }
+        vfs_spawn_sched_file_data.data = saved_data;
+        vfs_spawn_sched_file_data.size = saved_size;
+        vfs_spawn_sched_file.size = saved_size;
+
+        vfs_spawn_test_close_failures = 1u;
+        pid = UINT64_MAX;
+        cleanup_token = UINT64_MAX;
+        if (process_spawn_path_owned(parent, "/spawn-test.elf", 0, 0u, 0, 0u,
+                                     &pid, &cleanup_token) != PROS_VFS_EIO ||
+            pid != 0u || cleanup_token == 0u ||
+            !vfs_spawn_test_snapshot_active ||
+            process_owned_slots_in_use() != owned_before ||
+            thread_test_stack_slots_in_use() != thread_slots_before ||
+            __atomic_load_n(&vfs_spawn_sched_mount.lifetime_refs,
+                            __ATOMIC_ACQUIRE) != mount_refs_before + 1u ||
+            process_spawn_path_retry_cleanup(cleanup_token) != PROS_VFS_OK ||
+            vfs_spawn_test_snapshot_active ||
+            !vfs_spawn_test_failure_is_unpublished(
+                &vfs_spawn_sched_mount, pid, owned_before,
+                thread_slots_before, mount_refs_before)) {
+            vfs_spawn_test_close_failures = 0u;
+            rc = PROS_VFS_EIO;
+            goto fixture_restore;
+        }
+        cleanup_token = 0u;
+        vfs_spawn_test_close_failures = 0u;
+
+fixture_restore:
+        vfs_spawn_test_read_mode = VFS_SPAWN_TEST_READ_NORMAL;
+        vfs_spawn_sched_file.file_ops = saved_ops;
+        vfs_spawn_sched_file_data.data = saved_data;
+        vfs_spawn_sched_file_data.size = saved_size;
+        vfs_spawn_sched_file.size = saved_size;
+        vfs_spawn_sched_file_data.mode = saved_mode;
+        if (rc != PROS_VFS_OK) {
+            process_set_current(previous_process);
+            goto fail;
+        }
+    }
+
+    rc = process_spawn_path_owned(parent, "/spawn-test.elf",
+                                  argv, argc, envp, envc,
+                                  &pid, &cleanup_token);
+    if (process_set_root_mount(parent,
+                               vfs_spawn_sched_parent_old_mount) != 0) {
+        process_set_current(previous_process);
+        rc = PROS_VFS_EIO;
+        goto fail;
+    }
+    process_set_current(previous_process);
+    if (rc != PROS_VFS_OK || pid == 0u || cleanup_token != 0u) {
+        if (cleanup_token != 0u)
+            (void)process_spawn_path_retry_cleanup(cleanup_token);
+        if (rc == PROS_VFS_OK)
+            rc = PROS_VFS_EIO;
+        goto fail;
+    }
+    if (process_owned_slots_in_use() !=
+            vfs_spawn_sched_process_slots_before + 1u ||
+        thread_test_stack_slots_in_use() !=
+            vfs_spawn_sched_thread_slots_before + 1u ||
+        __atomic_load_n(&vfs_spawn_sched_mount.lifetime_refs,
+                        __ATOMIC_ACQUIRE) != 1u) {
+        rc = PROS_VFS_EIO;
+        goto fail;
+    }
+
+    *pid_out = pid;
+    return PROS_VFS_OK;
+
+fail:
+    if (vfs_spawn_path_scheduler_test_cleanup() != PROS_VFS_OK)
+        return PROS_VFS_EBUSY;
+    return rc;
+}
 
 static int vfs_vnode_api_selftest(void)
 {

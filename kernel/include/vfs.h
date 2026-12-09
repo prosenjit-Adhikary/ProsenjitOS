@@ -44,6 +44,7 @@ struct pros_vfs_file;
 struct pros_vfs_vnode;
 struct pros_vfs_dir;
 struct pros_vfs_provider;
+struct pros_process;
 
 enum pros_vfs_node_type {
     PROS_VFS_NODE_UNKNOWN = 0,
@@ -296,6 +297,12 @@ int vfs_file_admit(const struct pros_vfs_mount *,
                    struct pros_file_admission_record *);
 
 int vfs_security_selftest(void);
+/* Kernel-only boot regression: real VFS path spawn fixture lifecycle. */
+int vfs_spawn_path_scheduler_test_prepare(
+    struct pros_process *parent, const uint8_t *image, uint64_t image_size,
+    const char *const *argv, uint32_t argc,
+    const char *const *envp, uint32_t envc, uint64_t *pid_out);
+int vfs_spawn_path_scheduler_test_cleanup(void);
 
 /* Filesystem/VFS observability counters consumed by the health monitor. */
 uint64_t vfs_health_mount_count(void);

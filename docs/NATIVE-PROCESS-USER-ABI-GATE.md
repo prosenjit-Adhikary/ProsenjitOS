@@ -1,0 +1,108 @@
+# Native Process User ABI Gate
+
+Status: design gate only. No public spawn, wait, or terminate syscall is implemented by this document.
+
+## Source audit (2026-12-09)
+
+The current native launch chain is deliberately kernel-internal:
+
+- `process_spawn_path_owned()` resolves a path from the active caller's retained root mount, checks execute access, stages a bounded stable snapshot, performs exact-byte admission, and delegates to the owned spawn transaction.
+- `process_spawn_owned()` publishes the child only after its kernel-side construction and scheduler admission succeed.
+- `process_exit()` commits a process to ZOMBIE only after thread termination succeeds.
+- `process_wait()` is a synchronous kernel API. It returns `-2` while the child is not yet ZOMBIE; it does not block or register a waiter. On a ZOMBIE child it performs preflight and destructive reap under the current UP IRQ-exclusion transaction.
+- The public ABI currently exposes only `PROSENJIT_SYS_PROCESS_EXIT` (ID 8) for process lifecycle. The syscall dispatcher has no public spawn or wait case.
+- `copy_from_user()` and `copy_to_user()` validate ranges and recover from faults, but they do not pin user pages across a later asynchronous operation.
+- `thread_terminate_process()` is a kernel lifecycle operation, not a parent-authorized userspace terminate contract.
+
+These boundaries were checked in PR #758's current source: `kernel/process.c`, `kernel/syscall.c`, `include/abi/syscall.h`, `kernel/usercopy.c`, and `kernel/include/thread.h`.
+
+## Non-negotiable ABI requirements
+
+1. **Versioning and number allocation:** reserve new syscall IDs only after checking the complete shared ABI and policy-bit layout. Never reuse IDs 1–8 or add a number without updating the per-process syscall policy mask and ABI tests.
+2. **Path and vector usercopy:** copy the path and every argv/envp string into bounded kernel-owned storage before VFS lookup or process creation. Bound path length, vector count, each string, aggregate bytes, arithmetic, canonical user range, and NUL termination. Never pass user pointers or user-owned vector arrays into the kernel spawn implementation.
+3. **Caller authority:** derive the parent from `process_current()`; do not accept a parent pointer or PID supplied by the caller. The path launcher must continue to use the caller's retained root mount and execute authorization.
+4. **Executable trust:** preserve exact-byte digest admission. A path, filename, caller-provided digest, mutable metadata flag, or UNKNOWN filesystem provider must never grant trust. No production DML adapter may use this ABI until an authenticated trust source admits the executable.
+5. **PID publication:** define whether successful spawn returns a PID directly or through a user buffer. If a user output buffer is used, its fault/unmap race must not leave a published child whose PID was never delivered. Prefer a return convention that avoids fallible post-publication copy-out, subject to the syscall register ABI audit.
+6. **Blocking wait:** do not implement userspace wait by spinning on the current `process_wait() == -2` result. Add a parent-child wait registration and scheduler block/wake protocol. Child exit must publish ZOMBIE and wake the correct parent waiter exactly once. Registration must close the check-then-sleep lost-wakeup window.
+7. **Wait/reap transaction:** validate parent-child ownership before sleeping and again before reap. Define how exit status reaches userspace without losing it on a copy-out fault. A failed copy-out must not reap the child or discard its status. Do not hold IRQ exclusion or owner locks while copying arbitrary user memory or sleeping.
+8. **Authorized termination:** define a separate parent-authorized graceful-stop/termination policy, including self-termination restrictions, child ownership, capability checks, and race behavior with exit/wait. Do not expose `thread_terminate_process()` directly as a syscall.
+9. **Failure and concurrency:** specify duplicate wait, duplicate exit, PID exhaustion/reuse, child already exited, parent exit with live children, cancellation, timeout, and cleanup retry. Current process/scheduler lifecycle is UP-oriented; no SMP or concurrent lifecycle guarantee may be claimed.
+10. **CPL3 verification:** add end-to-end tests for invalid/unmapped pointers, unterminated/oversized path and vectors, denied execute permission, UNKNOWN trust, successful spawn/argv/envp, child exit, blocking wait, exactly-once reap, unauthorized termination, and resource baselines.
+
+## Required implementation sequence
+
+1. Finish and validate the current internal VFS path-spawn transaction (PR #758).
+2. Design and implement the parent-child wait queue plus lost-wakeup-safe scheduler integration; test wake-before-block, wake-after-block, duplicate waiter, parent teardown, and exactly-once reap.
+3. Specify the stable syscall register convention and error namespace; update the ABI header and policy mask.
+4. Implement bounded usercopy staging and a transactional public spawn entry point.
+5. Implement blocking wait and safe status delivery/reap semantics.
+6. Implement authorized termination only after its process/object ownership and race contract is reviewed.
+7. Add CPL3 regressions and run exact-head warnings-as-errors, Security Architecture, ISO QEMU, and native BIOS QEMU.
+
+## DML integration gate
+
+PR #772 may continue developing its backend-neutral orchestration and tests. A production native adapter remains blocked until the public spawn, blocking wait/reap, and authorized termination contracts above exist and pass CPL3 tests. Do not wire a mock backend into boot and do not claim Xfce/KDE launch support before real adapter and display/input integration are validated.
+
+
+## Syscall register and usercopy audit — 2026-12-09
+
+The entry/dispatch path was checked directly in `kernel/idt.asm`,
+`kernel/syscall.c`, `kernel/usercopy.c`, and `kernel/usercopy.asm`.
+
+### Existing register contract
+
+- `RAX` carries the syscall number on entry and the result on return.
+- The saved GPR frame passed by `isr128` is ordered
+  `RAX,RBX,RCX,RDX,RSI,RDI,RBP,R8,R9,R10,R11,R12,R13,R14,R15`.
+- Therefore the dispatcher's current indices are `registers[5] = RDI`,
+  `registers[4] = RSI`, `registers[3] = RDX`, `registers[2] = RCX`,
+  `registers[7] = R8`, and `registers[8] = R9`.
+- PR #773's ID 16 mapping (RDI=direct-child PID, RSI=status pointer) matches
+  the actual entry frame. Future ABI work must use this mapping and must not
+  assume the System V function-call argument order is already represented by
+  the C array indices.
+
+### Usercopy boundary and wait/reap issue
+
+- `copy_from_user()` and `copy_to_user()` first validate the complete range,
+  then call fault-recovering assembly. They do not pin pages or retain a
+  mapping against later unmap/remap.
+- `kernel/usercopy.asm` disables local interrupts for the byte-copy loop and
+  uses global fault-recovery state. This is a single-CPU mechanism, not a
+  per-CPU/SMP-safe usercopy implementation.
+- The current PR #773 `process_wait_internal()` enters `process_irq_save()`
+  before child lookup/preflight and keeps IRQ exclusion active across
+  `copy_to_user()`, thread reap, resource release and unregister. That
+  preserves its current UP transaction, but it means arbitrary usercopy is
+  performed inside the lifecycle critical section. This must not be copied
+  into a future blocking wait path or described as a general lock-safe pattern.
+- Before blocking wait or SMP support, introduce a reviewed output-memory
+  lifetime strategy (for example, explicit page pinning plus a two-phase
+  child wait/reap claim). A mere range validation before sleeping is not
+  sufficient. A mere copy-out outside the lifecycle guard is also insufficient
+  unless the child object and single-consumer wait claim remain stable across
+  the copy and final reap revalidation.
+- Preserve the existing retry guarantee: an invalid status destination must
+  never consume the zombie or lose its exit status.
+
+### Safe ABI design direction (not an ABI allocation)
+
+- Keep syscall number in RAX and use the verified RDI/RSI/RDX/RCX/R8/R9
+  argument slots.
+- A future spawn syscall should return the PID directly in RAX after the
+  complete child publication transaction. Do not publish a child and then
+  perform a fallible PID copy-out to userspace.
+- Path and argv/envp inputs must be copied into bounded kernel-owned storage
+  before any VFS operation. Derive parent and inherited authority only from
+  `process_current()`; never accept a parent PID, process pointer, security
+  level, or caller-supplied digest as authority.
+- No syscall number is reserved by this section. Allocate an ID only after
+  checking all shared ABI consumers, policy masks, syscall tests and current
+  open branches.
+- Do not expose raw process/thread kill primitives. A future terminate
+  operation needs its own parent/child or capability authority, graceful-stop
+  semantics, and race handling with exit and wait.
+
+This section is an audit/design clarification only. It adds no syscall,
+does not change ID 16's nonblocking behavior, and does not claim page pinning,
+blocking wait, or userspace termination exists.

@@ -1,4 +1,6 @@
 #include "process.h"
+#include <stddef.h>
+#include "heap.h"
 #include "../../include/abi/syscall.h"
 #include "paging.h"
 #include "thread.h"
@@ -6,6 +8,7 @@
 #include "security_exec.h"
 #include "elf_loader.h"
 #include "vfs.h"
+#include "usercopy.h"
 
 static uint64_t process_irq_save(void) {
     uint64_t flags;
@@ -31,6 +34,129 @@ static uint64_t next_pid = 1;
 static enum pros_process_spawn_test_failpoint process_spawn_failpoint;
 static uint8_t process_test_fail_register;
 
+/*
+ * Bounded kernel-owned descriptor pairs. The pool is UP-only and is released
+ * only after successful rollback or final process unregister.
+ */
+#define PROS_PROCESS_OWNED_SLOT_COUNT 16u
+static struct pros_process process_owned_slots[PROS_PROCESS_OWNED_SLOT_COUNT];
+static struct pros_thread process_owned_threads[PROS_PROCESS_OWNED_SLOT_COUNT];
+static uint8_t process_owned_slot_used[PROS_PROCESS_OWNED_SLOT_COUNT];
+static uint64_t process_next_owned_tid = 0x8000000000000000ULL;
+
+#define PROS_PROCESS_EXEC_STAGE_SLOT_COUNT 2u
+#define PROCESS_EXEC_STAGE_FREE 0u
+#define PROCESS_EXEC_STAGE_ACTIVE 1u
+#define PROCESS_EXEC_STAGE_PENDING_CLOSE 2u
+#define PROCESS_EXEC_STAGE_RETRYING 3u
+#define PROCESS_EXEC_STAGE_PENDING_RELEASE 4u
+
+struct process_exec_stage_slot {
+    struct pros_vfs_file file;
+    struct pros_vfs_mount *mount;
+    uint8_t *image;
+    uint64_t token;
+    uint8_t state;
+};
+
+static struct process_exec_stage_slot
+    process_exec_stage_slots[PROS_PROCESS_EXEC_STAGE_SLOT_COUNT];
+static uint64_t process_exec_next_cleanup_token = 1u;
+
+static int process_owned_slot_index(const struct pros_process *process)
+{
+    if (!process)
+        return -1;
+    for (uint32_t i = 0u; i < PROS_PROCESS_OWNED_SLOT_COUNT; ++i)
+        if (&process_owned_slots[i] == process)
+            return (int)i;
+    return -1;
+}
+
+static void process_owned_slot_release(const struct pros_process *process)
+{
+    int index = process_owned_slot_index(process);
+    if (index >= 0)
+        process_owned_slot_used[(uint32_t)index] = 0u;
+}
+
+/*
+ * Called only after the file has been closed. On mount-release failure the
+ * slot retains its mount pointer/token so the caller can retry cleanup.
+ */
+static int process_exec_stage_release(uint32_t index)
+{
+    struct process_exec_stage_slot *slot;
+    uint64_t irq_flags;
+    int rc;
+    if (index >= PROS_PROCESS_EXEC_STAGE_SLOT_COUNT)
+        return PROS_VFS_EINVAL;
+    slot = &process_exec_stage_slots[index];
+    if (slot->file.open)
+        return PROS_VFS_EBUSY;
+    if (slot->image) {
+        kfree(slot->image);
+        slot->image = 0;
+    }
+    if (slot->mount) {
+        rc = vfs_mount_release(slot->mount);
+        if (rc != PROS_VFS_OK)
+            return rc;
+        slot->mount = 0;
+    }
+    irq_flags = process_irq_save();
+    slot->file = (struct pros_vfs_file){0};
+    slot->token = 0u;
+    slot->state = PROCESS_EXEC_STAGE_FREE;
+    process_irq_restore(irq_flags);
+    return PROS_VFS_OK;
+}
+
+static int process_exec_stage_close(struct process_exec_stage_slot *slot)
+{
+    if (!slot)
+        return PROS_VFS_EINVAL;
+    if (!slot->file.open)
+        return PROS_VFS_OK;
+    return vfs_file_close(&slot->file);
+}
+
+static int process_exec_stage_fail(uint32_t index, int primary_rc,
+                                   uint64_t *cleanup_token_out)
+{
+    struct process_exec_stage_slot *slot;
+    uint64_t irq_flags;
+    int close_rc, release_rc;
+    if (cleanup_token_out)
+        *cleanup_token_out = 0u;
+    if (index >= PROS_PROCESS_EXEC_STAGE_SLOT_COUNT)
+        return primary_rc;
+    slot = &process_exec_stage_slots[index];
+    close_rc = process_exec_stage_close(slot);
+    if (close_rc != PROS_VFS_OK) {
+        if (slot->image) {
+            kfree(slot->image);
+            slot->image = 0;
+        }
+        irq_flags = process_irq_save();
+        slot->state = PROCESS_EXEC_STAGE_PENDING_CLOSE;
+        if (cleanup_token_out)
+            *cleanup_token_out = slot->token;
+        process_irq_restore(irq_flags);
+        return close_rc;
+    }
+    release_rc = process_exec_stage_release(index);
+    if (release_rc != PROS_VFS_OK) {
+        irq_flags = process_irq_save();
+        slot->state = PROCESS_EXEC_STAGE_PENDING_RELEASE;
+        if (cleanup_token_out)
+            *cleanup_token_out = slot->token;
+        process_irq_restore(irq_flags);
+        return release_rc;
+    }
+    return primary_rc;
+}
+
 void process_register_test_fail_once(void) {
     process_test_fail_register = 1u;
 }
@@ -49,9 +175,25 @@ static int process_spawn_test_should_fail(
 }
 
 int process_manager_init(void) {
+    for (uint32_t i = 0u; i < PROS_PROCESS_EXEC_STAGE_SLOT_COUNT; ++i)
+        if (process_exec_stage_slots[i].state != PROCESS_EXEC_STAGE_FREE)
+            return -1;
+    for (uint32_t i = 0u; i < PROS_PROCESS_OWNED_SLOT_COUNT; ++i)
+        if (process_owned_slot_used[i])
+            return -1;
+
     process_list = 0;
     current_process = 0;
-    next_pid = 1;
+    next_pid = 1u;
+    process_next_owned_tid = 0x8000000000000000ULL;
+    process_exec_next_cleanup_token = 1u;
+    for (uint32_t i = 0u; i < PROS_PROCESS_EXEC_STAGE_SLOT_COUNT; ++i) {
+        process_exec_stage_slots[i].file = (struct pros_vfs_file){0};
+        process_exec_stage_slots[i].mount = 0;
+        process_exec_stage_slots[i].image = 0;
+        process_exec_stage_slots[i].token = 0u;
+        process_exec_stage_slots[i].state = PROCESS_EXEC_STAGE_FREE;
+    }
     return 0;
 }
 
@@ -155,6 +297,8 @@ int process_unregister(struct pros_process *process) {
 
     /* Type/refcount were preflighted, so this final release cannot fail. */
     int rc = object_release(&process->object);
+    if (rc == 0)
+        process_owned_slot_release(process);
     process_irq_restore(irq_flags);
     return rc == 0 ? 0 : -1;
 }
@@ -546,6 +690,7 @@ int process_spawn_abort(struct pros_process *child,
         process_irq_restore(irq_flags);
         return -5;
     }
+    process_owned_slot_release(child);
     process_irq_restore(irq_flags);
     return 0;
 }
@@ -581,6 +726,429 @@ int process_set_root_mount(struct pros_process *process,
     }
     process->root_mount = mount;
     process_irq_restore(irq_flags);
+    return 0;
+}
+
+/*
+ * Reserve stable kernel-owned process/thread descriptors and delegate all
+ * admission, ELF mapping, frame construction and publication to process_spawn.
+ */
+int process_spawn_owned(struct pros_process *parent, uint32_t security_level,
+                        const uint8_t *image, uint64_t image_size,
+                        const struct pros_file_admission_record *admission,
+                        const char *const *argv, uint32_t argc,
+                        const char *const *envp, uint32_t envc,
+                        uint64_t *pid_out)
+{
+    uint64_t irq_flags;
+    uint32_t slot = PROS_PROCESS_OWNED_SLOT_COUNT;
+    uint64_t pid, tid;
+    struct pros_process *child;
+    struct pros_thread *thread;
+    int rc;
+
+    if (pid_out)
+        *pid_out = 0u;
+    if (!pid_out || !image || image_size == 0u || !admission)
+        return PROS_VFS_EINVAL;
+
+    irq_flags = process_irq_save();
+    for (uint32_t i = 0u; i < PROS_PROCESS_OWNED_SLOT_COUNT; ++i) {
+        if (!process_owned_slot_used[i]) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == PROS_PROCESS_OWNED_SLOT_COUNT ||
+        next_pid == 0u || next_pid == UINT64_MAX ||
+        process_next_owned_tid == 0u ||
+        process_next_owned_tid == UINT64_MAX) {
+        process_irq_restore(irq_flags);
+        return PROS_VFS_EBUSY;
+    }
+
+    pid = next_pid++;
+    tid = process_next_owned_tid++;
+    child = &process_owned_slots[slot];
+    thread = &process_owned_threads[slot];
+    process_owned_slot_used[slot] = 1u;
+    *pid_out = pid;
+    process_irq_restore(irq_flags);
+
+    rc = process_spawn(parent, child, thread, pid, tid, security_level,
+                       image, image_size, admission, argv, argc, envp, envc);
+    if (rc != 0) {
+        irq_flags = process_irq_save();
+        /*
+         * Successful rollback releases the slot in process_spawn_abort.
+         * Early validation failures occur before process_init; release only
+         * those reservations that do not contain a live/quarantined object.
+         */
+        if (child->object.type != PROS_OBJECT_PROCESS ||
+            child->object.refcount == 0u)
+            process_owned_slot_release(child);
+        process_irq_restore(irq_flags);
+        return rc;
+    }
+    return PROS_VFS_OK;
+}
+
+int process_spawn_owned_retry_abort(uint64_t pid)
+{
+    if (pid == 0u)
+        return PROS_VFS_EINVAL;
+    uint64_t irq_flags = process_irq_save();
+    for (uint32_t i = 0u; i < PROS_PROCESS_OWNED_SLOT_COUNT; ++i) {
+        struct pros_process *child = &process_owned_slots[i];
+        if (process_owned_slot_used[i] && child->pid == pid &&
+            child->object.type == PROS_OBJECT_PROCESS &&
+            child->object.refcount != 0u) {
+            int rc = process_spawn_abort(child, &process_owned_threads[i]);
+            process_irq_restore(irq_flags);
+            return rc;
+        }
+    }
+    process_irq_restore(irq_flags);
+    return PROS_VFS_ENOENT;
+}
+
+uint32_t process_owned_slots_in_use(void)
+{
+    uint64_t irq_flags = process_irq_save();
+    uint32_t count = 0u;
+    for (uint32_t i = 0u; i < PROS_PROCESS_OWNED_SLOT_COUNT; ++i)
+        if (process_owned_slot_used[i])
+            ++count;
+    process_irq_restore(irq_flags);
+    return count;
+}
+
+/*
+ * Return the stable thread descriptor paired with a published owned PID.
+ * IRQ exclusion keeps slot publication/reap atomic on the current UP kernel.
+ * The pointer is borrowed: callers must not retain it past process teardown.
+ */
+struct pros_thread *process_owned_thread_lookup(uint64_t pid)
+{
+    struct pros_thread *found = 0;
+    uint64_t irq_flags;
+
+    if (pid == 0u)
+        return 0;
+
+    irq_flags = process_irq_save();
+    for (uint32_t i = 0u; i < PROS_PROCESS_OWNED_SLOT_COUNT; ++i) {
+        struct pros_process *child = &process_owned_slots[i];
+        struct pros_thread *thread = &process_owned_threads[i];
+
+        if (!process_owned_slot_used[i] || child->pid != pid ||
+            child->object.type != PROS_OBJECT_PROCESS ||
+            child->object.refcount == 0u || !process_is_active(child) ||
+            child->state == PROS_PROCESS_DEAD ||
+            thread->process != child ||
+            thread->owner_kind != PROS_THREAD_OWNER_PROCESS ||
+            thread->state == PROS_THREAD_DEAD)
+            continue;
+
+        found = thread;
+        break;
+    }
+    process_irq_restore(irq_flags);
+    return found;
+}
+
+/*
+ * Resolve, authorize, snapshot and stage an ELF from the current parent's
+ * retained root mount. Publication happens only after exact-byte admission
+ * and successful provider close. Close/mount-release failures retain a
+ * kernel-owned cleanup slot and token for retry.
+ */
+int process_spawn_path_owned(struct pros_process *parent, const char *path,
+                             const char *const *argv, uint32_t argc,
+                             const char *const *envp, uint32_t envc,
+                             uint64_t *pid_out,
+                             uint64_t *cleanup_token_out)
+{
+    uint64_t irq_flags;
+    uint64_t image_size = 0u;
+    struct pros_vfs_mount *mount;
+    uint32_t slot_index = PROS_PROCESS_EXEC_STAGE_SLOT_COUNT;
+    uint32_t bytes_read = 0u;
+    struct pros_file_security_metadata security_metadata = {0};
+    struct pros_file_admission_record admission = {0};
+    struct process_exec_stage_slot *slot;
+    int rc, release_rc;
+
+    if (pid_out)
+        *pid_out = 0u;
+    if (cleanup_token_out)
+        *cleanup_token_out = 0u;
+    if (!parent || !path || path[0] != '/' || !pid_out ||
+        !cleanup_token_out || (argc != 0u && !argv) ||
+        (envc != 0u && !envp))
+        return PROS_VFS_EINVAL;
+
+    irq_flags = process_irq_save();
+    if (process_current() != parent || !process_is_active(parent) ||
+        (parent->capability_policy & PROSENJIT_CAP_EXECUTE) == 0u ||
+        !parent->root_mount || !parent->root_mount->active) {
+        process_irq_restore(irq_flags);
+        return PROS_VFS_EPERM;
+    }
+    mount = parent->root_mount;
+    for (uint32_t i = 0u; i < PROS_PROCESS_EXEC_STAGE_SLOT_COUNT; ++i) {
+        if (process_exec_stage_slots[i].state == PROCESS_EXEC_STAGE_FREE) {
+            slot_index = i;
+            break;
+        }
+    }
+    if (slot_index == PROS_PROCESS_EXEC_STAGE_SLOT_COUNT ||
+        process_exec_next_cleanup_token == 0u ||
+        process_exec_next_cleanup_token == UINT64_MAX) {
+        process_irq_restore(irq_flags);
+        return PROS_VFS_EBUSY;
+    }
+    slot = &process_exec_stage_slots[slot_index];
+    if (vfs_mount_retain(mount) != PROS_VFS_OK) {
+        process_irq_restore(irq_flags);
+        return PROS_VFS_ESTALE;
+    }
+    slot->file = (struct pros_vfs_file){0};
+    slot->mount = mount;
+    slot->image = 0;
+    slot->token = process_exec_next_cleanup_token++;
+    slot->state = PROCESS_EXEC_STAGE_ACTIVE;
+    process_irq_restore(irq_flags);
+
+    /* O_EXEC binds execute authorization to this exact handle and every read. */
+    rc = vfs_file_open(slot->mount, path,
+                       PROS_VFS_O_READ | PROS_VFS_O_EXEC, &slot->file);
+    if (rc != PROS_VFS_OK)
+        return process_exec_stage_fail(slot_index, rc, cleanup_token_out);
+
+    rc = vfs_file_snapshot_lock(&slot->file, 1u);
+    if (rc != PROS_VFS_OK)
+        return process_exec_stage_fail(slot_index, rc, cleanup_token_out);
+
+    rc = vfs_file_get_size(&slot->file, &image_size);
+    if (rc != PROS_VFS_OK)
+        return process_exec_stage_fail(slot_index, rc, cleanup_token_out);
+    if (image_size == 0u || image_size > PROS_PROCESS_EXEC_IMAGE_MAX ||
+        image_size > UINT32_MAX)
+        return process_exec_stage_fail(slot_index, PROS_VFS_EOVERFLOW,
+                                       cleanup_token_out);
+
+    slot->image = (uint8_t *)kmalloc((size_t)image_size);
+    if (!slot->image)
+        return process_exec_stage_fail(slot_index, PROS_VFS_ENOSPC,
+                                       cleanup_token_out);
+
+    rc = vfs_file_seek(&slot->file, 0u);
+    if (rc != PROS_VFS_OK)
+        return process_exec_stage_fail(slot_index, rc, cleanup_token_out);
+    rc = vfs_file_read(&slot->file, slot->image, (uint32_t)image_size,
+                       &bytes_read);
+    if (rc != PROS_VFS_OK)
+        return process_exec_stage_fail(slot_index, rc, cleanup_token_out);
+    if ((uint64_t)bytes_read != image_size)
+        return process_exec_stage_fail(slot_index, PROS_VFS_EIO,
+                                       cleanup_token_out);
+
+    /* ELF validity is established by the kernel, never provider metadata. */
+    rc = pros_elf_validate(slot->image, image_size);
+    if (rc != PROS_ELF_OK)
+        return process_exec_stage_fail(slot_index, PROS_VFS_ECORRUPT,
+                                       cleanup_token_out);
+
+    rc = vfs_file_get_security_metadata(&slot->file, &security_metadata);
+    if (rc != PROS_VFS_OK)
+        return process_exec_stage_fail(slot_index, rc, cleanup_token_out);
+    security_metadata.format_valid = 1u;
+    rc = vfs_file_admit(slot->mount, slot->image, image_size,
+                        &security_metadata, &admission);
+    if (rc != PROS_VFS_OK)
+        return process_exec_stage_fail(slot_index, rc, cleanup_token_out);
+    if (admission.security.action != PROS_FILE_ALLOW)
+        return process_exec_stage_fail(slot_index, PROS_VFS_EPERM,
+                                       cleanup_token_out);
+
+    /* Successful close releases the provider snapshot; failure is retryable. */
+    rc = process_exec_stage_close(slot);
+    if (rc != PROS_VFS_OK) {
+        if (slot->image) {
+            kfree(slot->image);
+            slot->image = 0;
+        }
+        irq_flags = process_irq_save();
+        slot->state = PROCESS_EXEC_STAGE_PENDING_CLOSE;
+        *cleanup_token_out = slot->token;
+        process_irq_restore(irq_flags);
+        return rc;
+    }
+
+    irq_flags = process_irq_save();
+    if (!process_is_active(parent) || parent->root_mount != slot->mount) {
+        process_irq_restore(irq_flags);
+        return process_exec_stage_fail(slot_index, PROS_VFS_ESTALE,
+                                       cleanup_token_out);
+    }
+    process_irq_restore(irq_flags);
+
+    rc = process_spawn_owned(parent, PROS_SECURITY_LIMITED, slot->image,
+                             image_size, &admission, argv, argc,
+                             envp, envc, pid_out);
+    release_rc = process_exec_stage_release(slot_index);
+    if (release_rc != PROS_VFS_OK) {
+        irq_flags = process_irq_save();
+        slot->state = PROCESS_EXEC_STAGE_PENDING_RELEASE;
+        *cleanup_token_out = slot->token;
+        process_irq_restore(irq_flags);
+        /* Never report spawn failure after the child has been published. */
+        return rc == PROS_VFS_OK ? PROS_VFS_OK : release_rc;
+    }
+    return rc;
+}
+
+int process_spawn_path_retry_cleanup(uint64_t cleanup_token)
+{
+    uint32_t slot_index = PROS_PROCESS_EXEC_STAGE_SLOT_COUNT;
+    struct process_exec_stage_slot *slot;
+    uint64_t irq_flags;
+    int rc;
+
+    if (cleanup_token == 0u)
+        return PROS_VFS_EINVAL;
+    irq_flags = process_irq_save();
+    for (uint32_t i = 0u; i < PROS_PROCESS_EXEC_STAGE_SLOT_COUNT; ++i) {
+        if (process_exec_stage_slots[i].token == cleanup_token &&
+            (process_exec_stage_slots[i].state ==
+                 PROCESS_EXEC_STAGE_PENDING_CLOSE ||
+             process_exec_stage_slots[i].state ==
+                 PROCESS_EXEC_STAGE_PENDING_RELEASE)) {
+            slot_index = i;
+            process_exec_stage_slots[i].state = PROCESS_EXEC_STAGE_RETRYING;
+            break;
+        }
+    }
+    process_irq_restore(irq_flags);
+    if (slot_index == PROS_PROCESS_EXEC_STAGE_SLOT_COUNT)
+        return PROS_VFS_ESTALE;
+
+    slot = &process_exec_stage_slots[slot_index];
+    rc = process_exec_stage_close(slot);
+    if (rc != PROS_VFS_OK) {
+        irq_flags = process_irq_save();
+        slot->state = PROCESS_EXEC_STAGE_PENDING_CLOSE;
+        process_irq_restore(irq_flags);
+        return rc;
+    }
+    rc = process_exec_stage_release(slot_index);
+    if (rc != PROS_VFS_OK) {
+        irq_flags = process_irq_save();
+        slot->state = PROCESS_EXEC_STAGE_PENDING_RELEASE;
+        process_irq_restore(irq_flags);
+        return rc;
+    }
+    return PROS_VFS_OK;
+}
+
+int process_spawn_path_contract_selftest(void)
+{
+    struct pros_process dummy_parent = {0};
+    uint64_t pid = UINT64_MAX;
+    uint64_t token = UINT64_MAX;
+    uint32_t free_slots = 0u;
+
+    if (process_spawn_path_owned(0, "/", 0, 0u, 0, 0u,
+                                 &pid, &token) != PROS_VFS_EINVAL ||
+        pid != 0u || token != 0u)
+        return -1;
+
+    pid = UINT64_MAX;
+    token = UINT64_MAX;
+    if (process_spawn_path_owned(&dummy_parent, "relative", 0, 0u, 0, 0u,
+                                 &pid, &token) != PROS_VFS_EINVAL ||
+        pid != 0u || token != 0u)
+        return -2;
+
+    pid = UINT64_MAX;
+    token = UINT64_MAX;
+    if (process_spawn_path_owned(&dummy_parent, "/", 0, 1u, 0, 0u,
+                                 &pid, &token) != PROS_VFS_EINVAL ||
+        pid != 0u || token != 0u)
+        return -3;
+
+    pid = UINT64_MAX;
+    token = UINT64_MAX;
+    if (process_spawn_path_owned(&dummy_parent, "/", 0, 0u, 0, 1u,
+                                 &pid, &token) != PROS_VFS_EINVAL ||
+        pid != 0u || token != 0u)
+        return -4;
+
+    for (uint32_t i = 0u; i < PROS_PROCESS_EXEC_STAGE_SLOT_COUNT; ++i) {
+        if (process_exec_stage_slots[i].state == PROCESS_EXEC_STAGE_FREE &&
+            !process_exec_stage_slots[i].file.open &&
+            !process_exec_stage_slots[i].mount &&
+            !process_exec_stage_slots[i].image &&
+            process_exec_stage_slots[i].token == 0u)
+            ++free_slots;
+    }
+    return free_slots == PROS_PROCESS_EXEC_STAGE_SLOT_COUNT ? 0 : -5;
+}
+
+int process_owned_spawn_selftest(
+    struct pros_process *parent, const uint8_t *image, uint64_t image_size,
+    const struct pros_file_admission_record *admission)
+{
+    uint32_t before = process_owned_slots_in_use();
+    uint64_t attempted_pid = 0u;
+    if (!parent || !image || image_size == 0u || !admission)
+        return -1;
+    process_spawn_test_fail_once(PROS_PROCESS_SPAWN_FAIL_AFTER_INIT);
+    int rc = process_spawn_owned(parent, PROS_SECURITY_LIMITED,
+                                 image, image_size, admission,
+                                 0, 0u, 0, 0u, &attempted_pid);
+    if (rc == 0 || attempted_pid == 0u ||
+        process_owned_slots_in_use() != before ||
+        process_lookup(attempted_pid) != 0)
+        return -2;
+    return 0;
+}
+
+int process_owned_spawn_lifecycle_selftest(
+    struct pros_process *parent, const uint8_t *image, uint64_t image_size,
+    const struct pros_file_admission_record *admission,
+    const char *const *argv, uint32_t argc,
+    const char *const *envp, uint32_t envc)
+{
+    uint32_t process_slots_before = process_owned_slots_in_use();
+    uint32_t thread_slots_before = thread_test_stack_slots_in_use();
+    uint64_t pid = 0u;
+    if (process_spawn_owned(parent, PROS_SECURITY_LIMITED,
+                           image, image_size, admission,
+                           argv, argc, envp, envc, &pid) != PROS_VFS_OK)
+        return -1;
+
+    struct pros_process *child = process_lookup(pid);
+    struct pros_thread *owned_thread = process_owned_thread_lookup(pid);
+    if (!child || child->parent != parent ||
+        child->state != PROS_PROCESS_READY || !owned_thread ||
+        owned_thread->process != child ||
+        owned_thread->owner_kind != PROS_THREAD_OWNER_PROCESS ||
+        owned_thread->state != PROS_THREAD_READY ||
+        process_owned_slots_in_use() != process_slots_before + 1u ||
+        thread_test_stack_slots_in_use() != thread_slots_before + 1u)
+        return -2;
+
+    if (process_exit(child, 73) != 0)
+        return -3;
+    int32_t exit_code = 0;
+    if (process_wait(parent, pid, &exit_code) != 0 ||
+        exit_code != 73 || process_lookup(pid) != 0 ||
+        process_owned_thread_lookup(pid) != 0 ||
+        process_owned_slots_in_use() != process_slots_before ||
+        thread_test_stack_slots_in_use() != thread_slots_before)
+        return -4;
     return 0;
 }
 
@@ -621,15 +1189,22 @@ out:
     process_irq_restore(irq_flags);
     return rc;
 }
-int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) {
+static int process_wait_internal(
+    struct pros_process *parent, uint64_t pid, int32_t *exit_code,
+    const struct pros_address_space *user_space, uint64_t user_exit_code)
+{
     /*
-     * Registry, run queue, handle references, CR3 and TSS ownership form one
-     * UP lifecycle transaction. Exclude IRQ scheduling through final reap.
-     * This is not an SMP lock.
+     * The current process/thread/registry teardown is a UP lifecycle
+     * transaction. IRQ exclusion prevents local scheduling races; it is not
+     * an SMP lock. Usercopy here is fault-recovering and remains inside this
+     * transaction so the zombie cannot be consumed before status delivery.
+     * A future SMP/page-pinning design must replace this with a two-phase
+     * wait claim and pinned output mapping.
      */
     uint64_t irq_flags = process_irq_save();
     int rc = -1;
-    if (!process_is_active(parent) || !exit_code || pid == 0)
+    if (!process_is_active(parent) || pid == 0 ||
+        (!exit_code && !user_space) || (exit_code && user_space))
         goto out;
 
     struct pros_process *child = process_lookup(pid);
@@ -650,14 +1225,16 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
     }
 
     int32_t child_exit_code = child->exit_code;
+    if (user_space) {
+        if (address_space_validate_user_range(
+                user_space, user_exit_code, sizeof(child_exit_code), 1) != 0 ||
+            copy_to_user(user_space, user_exit_code,
+                         &child_exit_code, sizeof(child_exit_code)) != 0) {
+            rc = -6;
+            goto out;
+        }
+    }
 
-    /*
-     * Reap thread stacks only after the complete process/thread preflight,
-     * but before releasing handles or page tables. If a later resource
-     * teardown rejects the operation, the zombie remains registered and a
-     * subsequent wait can safely retry with an already-empty thread set.
-     * thread_reap_process performs its own full preflight and UP commit.
-     */
     if (thread_reap_process(child) != 0) {
         rc = -4;
         goto out;
@@ -667,23 +1244,29 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
         goto out;
     }
     child->state = PROS_PROCESS_DEAD;
-    /*
-     * The child was found in the process registry, refcount/current/live
-     * thread conditions were checked above, and thread records were already
-     * reaped. Under the same IRQ-excluded UP transaction, unregister now has
-     * no remaining fallible resource cleanup.
-     */
     if (process_unregister(child) != 0) {
-        /* Keep the terminal state truthful; never resurrect a resource-less process. */
         rc = -5;
         goto out;
     }
-    *exit_code = child_exit_code;
+    if (exit_code)
+        *exit_code = child_exit_code;
     rc = 0;
 
 out:
     process_irq_restore(irq_flags);
     return rc;
+}
+
+int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
+{
+    return process_wait_internal(parent, pid, exit_code, 0, 0);
+}
+
+int process_wait_user(struct pros_process *parent, uint64_t pid,
+                      const struct pros_address_space *user_space,
+                      uint64_t user_exit_code)
+{
+    return process_wait_internal(parent, pid, 0, user_space, user_exit_code);
 }
 
 int process_set_state(struct pros_process *process, uint32_t state) {
@@ -939,6 +1522,12 @@ static int process_selftest_run(void)
         return -31;
     if (child.parent != &parent || child.parent_pid != parent.pid)
         return -5;
+    if ((process_allowed_syscalls(&parent) &
+         PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_WAIT)) == 0)
+        return -34;
+    /* A live child is not ready: public wait must remain nonblocking. */
+    if (process_wait(&parent, child.pid, &exit_code) != -2)
+        return -33;
     if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) == 0)
         return -6;
 
@@ -966,6 +1555,11 @@ static int process_selftest_run(void)
         child.quarantined ||
         child.quarantine_previous_state != 0u)
         return -8;
+    /* Invalid output memory must not consume or unregister the zombie. */
+    if (process_wait_user(&parent, child.pid, &parent.address_space, 0u) != -6 ||
+        child.state != PROS_PROCESS_ZOMBIE ||
+        process_lookup(child.pid) != &child)
+        return -32;
     if (process_wait(&parent, child.pid, &exit_code) != 0 ||
         exit_code != 42 || process_lookup(child.pid) != 0 ||
         child.root_mount != 0 || test_mount.lifetime_refs != 1u)

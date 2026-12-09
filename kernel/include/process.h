@@ -73,6 +73,10 @@ int process_register(struct pros_process *process);
 int process_unregister(struct pros_process *process);
 int process_exit(struct pros_process *process, int32_t exit_code);
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code);
+/* User ABI variant: copy status before destructive reap; output valid on success. */
+int process_wait_user(struct pros_process *parent, uint64_t pid,
+                      const struct pros_address_space *user_space,
+                      uint64_t user_exit_code);
 int process_set_root_mount(struct pros_process *, struct pros_vfs_mount *);
 
 int process_create(struct pros_process *parent,
@@ -88,6 +92,44 @@ int process_spawn(struct pros_process *parent,
                   const char *const *argv, uint32_t argc,
                   const char *const *envp, uint32_t envc);
 int process_spawn_abort(struct pros_process *child, struct pros_thread *thread);
+
+/*
+ * Kernel-owned bounded process/thread descriptors for future user ABI entry.
+ * The admission record is bound to the exact image bytes by process_spawn().
+ */
+int process_spawn_owned(struct pros_process *parent, uint32_t security_level,
+                        const uint8_t *image, uint64_t image_size,
+                        const struct pros_file_admission_record *admission,
+                        const char *const *argv, uint32_t argc,
+                        const char *const *envp, uint32_t envc,
+                        uint64_t *pid_out);
+int process_spawn_owned_retry_abort(uint64_t pid);
+uint32_t process_owned_slots_in_use(void);
+/* Read-only lookup of a published kernel-owned process/thread pair. */
+struct pros_thread *process_owned_thread_lookup(uint64_t pid);
+
+/*
+ * Snapshot a bounded executable image from the parent's retained root mount.
+ * A nonzero cleanup token means provider close or mount-release cleanup is
+ * still pending and must be retried with process_spawn_path_retry_cleanup().
+ */
+#define PROS_PROCESS_EXEC_IMAGE_MAX (8ULL * 1024ULL * 1024ULL)
+int process_spawn_path_owned(struct pros_process *parent, const char *path,
+                             const char *const *argv, uint32_t argc,
+                             const char *const *envp, uint32_t envc,
+                             uint64_t *pid_out,
+                             uint64_t *cleanup_token_out);
+int process_spawn_path_retry_cleanup(uint64_t cleanup_token);
+int process_spawn_path_contract_selftest(void);
+int process_owned_spawn_selftest(
+    struct pros_process *parent, const uint8_t *image, uint64_t image_size,
+    const struct pros_file_admission_record *admission);
+int process_owned_spawn_lifecycle_selftest(
+    struct pros_process *parent, const uint8_t *image, uint64_t image_size,
+    const struct pros_file_admission_record *admission,
+    const char *const *argv, uint32_t argc,
+    const char *const *envp, uint32_t envc);
+
 /* One-shot kernel self-test hook; never exposed through the user ABI. */
 void process_spawn_test_fail_once(
     enum pros_process_spawn_test_failpoint failpoint);

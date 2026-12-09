@@ -488,6 +488,27 @@ ipc_receive_retry: ;
             return;
         }
 
+        case PROSENJIT_SYS_PROCESS_WAIT: {
+            /* ID 16 is deliberately polling-only; live children return EAGAIN. */
+            struct pros_process *process = process_current();
+            if ((cpu_frame[1] & 3ULL) != 3ULL || !process ||
+                registers[5] == 0) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+
+            int wait_rc = process_wait_user(
+                process, registers[5], &process->address_space, registers[4]);
+            if (wait_rc == -2)
+                registers[0] = PROSENJIT_SYSCALL_EAGAIN;
+            else if (wait_rc == -6)
+                registers[0] = PROSENJIT_SYSCALL_EFAULT;
+            else
+                registers[0] = (wait_rc == 0)
+                    ? PROSENJIT_SYSCALL_OK : PROSENJIT_SYSCALL_EPERM;
+            return;
+        }
+
         case PROSENJIT_SYS_PROCESS_EXIT: {
             struct pros_process *process = process_current();
             struct pros_thread *current = thread_current();
@@ -568,6 +589,15 @@ int syscall_selftest(struct pros_process *process) {
         }
 
         process->syscall_policy = saved_policy;
+
+        /* PROCESS_WAIT is a CPL3-only ABI operation. */
+        regs[0] = PROSENJIT_SYS_PROCESS_WAIT;
+        regs[5] = 1u;
+        regs[4] = 0u;
+        syscall_dispatch(regs, frame);
+        if (regs[0] != PROSENJIT_SYSCALL_EPERM)
+            return -5;
+
         regs[0] = 0xFFFFFFFFULL;
         syscall_dispatch(regs, frame);
         if (regs[0] != PROSENJIT_SYSCALL_ENOSYS)
