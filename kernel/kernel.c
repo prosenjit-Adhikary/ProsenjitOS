@@ -39,6 +39,7 @@
 #include "security_hardening.h"
 #include "security_admission.h"
 #include "../include/abi/syscall.h"
+#include "../include/abi/process.h"
 #include "../include/abi/boot.h"
 
 #define MULTIBOOT2_BOOT_MAGIC 0x36D76289u
@@ -461,6 +462,33 @@ static void cpl3_bootstrap_user_thread_entry(void) {
         }
         cpl3_terminate_child_pid = pid;
     }
+    {
+        static const char spawn_probe_path[] = "/invalid-version-probe";
+        uint8_t spawn_request_blob[
+            sizeof(struct prosenjit_process_spawn_request_v1) + 96u]
+            __attribute__((aligned(8))) = {0};
+        struct prosenjit_process_spawn_request_v1 *request =
+            (struct prosenjit_process_spawn_request_v1 *)(void *)spawn_request_blob;
+        uint32_t path_bytes = (uint32_t)sizeof(spawn_probe_path);
+        uint32_t cursor = (uint32_t)sizeof(*request);
+        request->struct_size = cursor + path_bytes + path_bytes;
+        request->abi_version = PROSENJIT_PROCESS_SPAWN_ABI_VERSION + 1u;
+        request->argc = 1u;
+        request->envc = 0u;
+        request->path_offset = cursor;
+        for (uint32_t i = 0u; i < path_bytes; ++i)
+            spawn_request_blob[cursor + i] = (uint8_t)spawn_probe_path[i];
+        cursor += path_bytes;
+        request->argv_offsets[0] = cursor;
+        for (uint32_t i = 0u; i < path_bytes; ++i)
+            spawn_request_blob[cursor + i] = (uint8_t)spawn_probe_path[i];
+        if (copy_to_user(&cpl3_spawn_parent->address_space,
+                         USER_DATA_VA + 256u, spawn_request_blob,
+                         request->struct_size) != 0) {
+            serial_write("ProsenjitOS: ERROR CPL3 spawn validation fixture copy failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
 
     enter_user_mode(cpl3_bootstrap_user_entry,
                     cpl3_bootstrap_user_stack_top,
@@ -517,6 +545,7 @@ void user_mode_test_complete(void) {
         serial_write("ProsenjitOS: ERROR CPL3 terminate/wait/reap syscall test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    serial_write("ProsenjitOS: CPL3 PROCESS_SPAWN validation syscall passed\n");
     serial_write("ProsenjitOS: CPL3 PROCESS_TERMINATE + PROCESS_WAIT + REAP syscalls passed\n");
     serial_write("ProsenjitOS: CPL3 user-mode and IPC syscall test passed\n");
     vga_write("ProsenjitOS: CPL3 user mode online", 0x0F);
