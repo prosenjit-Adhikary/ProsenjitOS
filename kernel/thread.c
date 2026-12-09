@@ -5452,6 +5452,77 @@ int thread_kernel_selftest(void) {
             return -126;
     }
 
+    /*
+     * Process teardown must cancel a coordinator-bound multi-owner wait as
+     * one transaction before publishing DEAD. This regression uses two
+     * independent owner locks and proves both links/references are drained.
+     */
+    {
+        static struct pros_thread termination_probe;
+        struct pros_process termination_process = {0};
+        uint32_t first_owner = 0xE1u;
+        uint32_t second_owner = 0xE2u;
+        struct pros_wait_owner_release first_release = {
+            0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+        };
+        struct pros_wait_owner_release second_release = {
+            0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+        };
+
+        if (termination_probe.registry_next ||
+            termination_probe.kernel_stack_base ||
+            thread_init_kernel(&termination_probe, UINT64_MAX - 6u,
+                (uint64_t)(uintptr_t)thread_kernel_selftest_entry) != 0)
+            return -127;
+
+        termination_probe.state = PROS_THREAD_RUNNING;
+        thread_wait_owner_test_lock_depth = 0u;
+        thread_wait_owner_test_max_lock_depth = 0u;
+        thread_wait_owner_test_detach_calls = 0u;
+        thread_wait_owner_test_fail_detach = 0u;
+        thread_wait_owner_test_release_calls = 0u;
+        thread_wait_owner_test_release_state_ok = 1u;
+        thread_wait_owner_test_release_registration =
+            &termination_probe.wait_registration;
+        thread_wait_owner_test_release_expected_state =
+            PROS_WAIT_REGISTRATION_RETIRED;
+        thread_wait_owner_test_release_expected_links = 0u;
+
+        if (thread_wait_registration_begin_coordinated(
+                &termination_probe, 2u) != 0 ||
+            thread_wait_registration_publish_link_with_ops(
+                &termination_probe, PROS_THREAD_WAIT_EVENT, &first_owner,
+                &thread_wait_primary_test_ops, &first_release) != 0 ||
+            thread_wait_registration_publish_link_with_ops(
+                &termination_probe, 4u, &second_owner,
+                &thread_wait_owner_test_ops, &second_release) != 0 ||
+            thread_wait_registration_arm_and_block_coordinated(
+                &termination_probe) != 0 ||
+            termination_probe.state != PROS_THREAD_BLOCKED)
+            return -128;
+
+        /* The synthetic kernel thread becomes a member of this process only
+         * after its valid wait is armed; the process object is local to test. */
+        termination_probe.process = &termination_process;
+        if (thread_process_termination_preflight(&termination_process) != 0 ||
+            thread_terminate_process(&termination_process) != 0 ||
+            termination_probe.state != PROS_THREAD_DEAD ||
+            termination_probe.wait_registration_pins != 0u ||
+            !pros_wait_registration_idle(
+                &termination_probe.wait_registration) ||
+            thread_wait_owner_test_detach_calls != 2u ||
+            thread_wait_owner_test_release_calls != 2u ||
+            thread_wait_owner_test_lock_depth != 0u ||
+            thread_wait_owner_test_max_lock_depth != 1u ||
+            !thread_wait_owner_test_release_state_ok)
+            return -129;
+
+        termination_probe.process = 0;
+        thread_wait_owner_test_release_registration = 0;
+        if (thread_reap_kernel(&termination_probe) != 0)
+            return -130;
+    }
+
     return 0;
 }
 
