@@ -246,3 +246,14 @@ rejection:
 **Status:** design contract only. No process registry source code or tests are
 changed by this document. The implementation gate remains closed until the
 storage-lifetime migration and capacity measurement are complete.
+
+
+### Follow-up source inventory — 2026-12-09
+
+The first implementation-facing source pass confirms the migration gate is real, not hypothetical:
+
+- `kernel/process.c` owns all current intrusive registry operations. The linked-list authority is `process_list`; the source traversals are in PID lookup, duplicate-PID detection, registration/unregistration, child-presence checks, and pointer-membership checks. These must all move together; changing only lookup would leave unsafe raw-link traversals.
+- The current general APIs still accept caller-supplied storage: `process_register(struct pros_process *)`, `process_create(..., struct pros_process *child, ...)`, and `process_spawn(..., struct pros_process *child, struct pros_thread *thread, ...)`. `process_spawn_owned()` is the only path in this source slice that selects a process descriptor from the fixed 16-entry owned pool.
+- `kernel/kernel.c` contains the bootstrap `init_process` as an automatic object in the non-returning kernel entry path, multiple automatic lifecycle-test process objects, and static spawn regression fixtures. The tests also pass stack/static objects directly into `process_create()` and `process_spawn()`. The lexical lifetime of each fixture must be checked against every unregister/rollback edge before replacing or retaining that API.
+- The existing 16-entry pool is shared by owned process/thread pairs and is not yet a measured registry capacity. It must not be silently enlarged or repurposed as a general process pool without checking simultaneous live fixtures, thread pairing, static-memory budget, and failure rollback.
+- No source or test code was changed in this follow-up. A repository-wide caller inventory and measured `sizeof(struct pros_process)` / static-memory calculation remain required before implementation. This is deliberately not marked as a completed migration.
