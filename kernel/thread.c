@@ -144,7 +144,7 @@ static int thread_wait_owner_test_release(void *owner)
     if (!owner)
         return -1;
     ++thread_wait_owner_test_release_calls;
-    if (thread_wait_owner_test_lock_depth != 0u)
+    if (thread_wait_owner_test_lock_depth != 1u)
         thread_wait_owner_test_release_state_ok = 0u;
     if (thread_wait_owner_test_release_registration) {
         const struct pros_wait_registration *registration =
@@ -2507,12 +2507,25 @@ int thread_wait_owner_release_dispatch(struct pros_wait_owner_release *release)
         return -1;
     const struct pros_wait_owner_ops *ops = release->ops;
     void *owner = release->owner;
-    /* Consume before callback: failure may leak a ref, never permit double-drop. */
+    uint64_t owner_lock_token = 0u;
+
+    /*
+     * Every release callback runs with exactly its owner's lock held.
+     * Deferred tokens reach this function only after the original caller has
+     * dropped that lock, so reacquire it here. A lock failure leaves the token
+     * pending and retryable; callback failure consumes it to prevent a
+     * potentially unsafe double decrement.
+     */
+    if (ops->lock_owner(owner, &owner_lock_token) != 0)
+        return -1;
+
     release->ops = 0;
     release->owner = 0;
     release->kind = PROS_THREAD_WAIT_NONE;
     release->state = PROS_WAIT_OWNER_RELEASE_CONSUMED;
-    return ops->release_owner(owner);
+    int rc = ops->release_owner(owner);
+    ops->unlock_owner(owner, owner_lock_token);
+    return rc;
 }
 
 /*
