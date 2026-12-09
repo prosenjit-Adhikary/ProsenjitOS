@@ -1404,9 +1404,17 @@ static inline int pros_wait_worker_gate_signal(
 {
     if (!gate)
         return -1;
-    __atomic_add_fetch(&gate->sequence, 1u, __ATOMIC_RELEASE);
     for (;;) {
         uint32_t state = __atomic_load_n(&gate->state, __ATOMIC_ACQUIRE);
+        if (state == PROS_WAIT_WORKER_GATE_STOPPING ||
+            state == PROS_WAIT_WORKER_GATE_FAILED)
+            return -1;
+        if (state != PROS_WAIT_WORKER_GATE_RUNNING &&
+            state != PROS_WAIT_WORKER_GATE_PARKING &&
+            state != PROS_WAIT_WORKER_GATE_PARKED)
+            return -1;
+        __atomic_add_fetch(&gate->sequence, 1u, __ATOMIC_RELEASE);
+        state = __atomic_load_n(&gate->state, __ATOMIC_ACQUIRE);
         if (state == PROS_WAIT_WORKER_GATE_RUNNING)
             return 0;
         if (state == PROS_WAIT_WORKER_GATE_STOPPING ||
@@ -1468,7 +1476,64 @@ static inline int pros_wait_worker_gate_resume(
             return 0;
         state = expected;
     }
-    return state == PROS_WAIT_WORKER_GATE_RUNNING ? 0 : -1;
+    if (state == PROS_WAIT_WORKER_GATE_RUNNING)
+        return 0;
+    if (state == PROS_WAIT_WORKER_GATE_STOPPING)
+        return 1;
+    return -1;
+}
+
+/*
+ * Request orderly worker stop. Returns 1 when a parked/parking worker must
+ * be woken to observe STOPPING, 0 when already active/stopping, and -1 after
+ * failure or for an invalid state. This does not drain queued tokens.
+ */
+static inline int pros_wait_worker_gate_stop(
+    struct pros_wait_worker_gate *gate)
+{
+    if (!gate)
+        return -1;
+    for (;;) {
+        uint32_t state = __atomic_load_n(&gate->state, __ATOMIC_ACQUIRE);
+        if (state == PROS_WAIT_WORKER_GATE_STOPPING)
+            return 0;
+        if (state == PROS_WAIT_WORKER_GATE_FAILED)
+            return -1;
+        if (state != PROS_WAIT_WORKER_GATE_RUNNING &&
+            state != PROS_WAIT_WORKER_GATE_PARKING &&
+            state != PROS_WAIT_WORKER_GATE_PARKED)
+            return -1;
+        uint32_t expected = state;
+        if (__atomic_compare_exchange_n(&gate->state, &expected,
+                PROS_WAIT_WORKER_GATE_STOPPING, 0,
+                __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            return (state == PROS_WAIT_WORKER_GATE_PARKING ||
+                    state == PROS_WAIT_WORKER_GATE_PARKED) ? 1 : 0;
+    }
+}
+
+/* Permanently quarantine a broken worker gate; wake if it may be parked. */
+static inline int pros_wait_worker_gate_fail(
+    struct pros_wait_worker_gate *gate)
+{
+    if (!gate)
+        return -1;
+    for (;;) {
+        uint32_t state = __atomic_load_n(&gate->state, __ATOMIC_ACQUIRE);
+        if (state == PROS_WAIT_WORKER_GATE_FAILED)
+            return 0;
+        if (state != PROS_WAIT_WORKER_GATE_RUNNING &&
+            state != PROS_WAIT_WORKER_GATE_PARKING &&
+            state != PROS_WAIT_WORKER_GATE_PARKED &&
+            state != PROS_WAIT_WORKER_GATE_STOPPING)
+            return -1;
+        uint32_t expected = state;
+        if (__atomic_compare_exchange_n(&gate->state, &expected,
+                PROS_WAIT_WORKER_GATE_FAILED, 0,
+                __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            return (state == PROS_WAIT_WORKER_GATE_PARKING ||
+                    state == PROS_WAIT_WORKER_GATE_PARKED) ? 1 : 0;
+    }
 }
 
 #define PROS_WAIT_DEFERRED_QUEUE_CAPACITY 64u
