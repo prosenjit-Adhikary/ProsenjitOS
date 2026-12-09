@@ -2213,3 +2213,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Found automatic bootstrap/lifecycle process objects and static spawn fixtures in `kernel/kernel.c`. This makes caller-storage lifetime migration a concrete call-site task; it is not safe to assume all registered objects already come from the owned pool.
 - Did not modify source/tests or claim the inventory complete: other repository source callsites and exact object/static-memory sizing still need verification. No CI was run for this follow-up.
 - No new registry implementation, duplicate table, or PR was created; this work extends the existing #775 documentation branch.
+
+
+## 2026-12-09 — Process descriptor size / static-footprint probe
+
+- Reproduced the current x86-64 layouts from `process.h`, `object.h`, and `address_space.h` in a small GCC ABI probe: handle entry 24 bytes, handle table 6,144 bytes, process descriptor 6,288 bytes.
+- The existing 16-entry process descriptor pool accounts for 100,608 bytes (98.25 KiB) before thread descriptors, pool state, and future registry metadata. This is not the full kernel `.bss` measurement and does not justify increasing capacity.
+- The next implementation gate is to add an assertion/report compiled against the repository headers and measure linked ELF `.bss` on an exact build. Capacity must retain adequate static-memory headroom.
+- No source/test change or CI claim is made by this sizing probe.
