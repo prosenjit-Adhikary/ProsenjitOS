@@ -2184,3 +2184,14 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - QEMU was terminated by the workflow's configured timeout after the expected kernel regression markers had completed; the native BIOS boot-test step and overall workflow job concluded **success**. This is a bounded boot/regression test, not a claim that the OS ran indefinitely.
 - Conditional tests excluded by the changed-path policy remain skipped, not passed. The passing native BIOS test specifically covers the v1 handoff and persistent ProsenjitFS mount path described above.
 - This supersedes earlier entries that said no native BIOS v1 producer or v1 QEMU handoff test existed. Those entries describe earlier branch states only.
+
+
+## 2026-12-09 — Phase 3 session orchestration initial audit
+
+- Audited default-branch `main` at `6c1a1db354a6c57a0fb5d0d345f3d96e024eb420`, including process/thread headers and lifecycle code, scheduler assumptions, IPC, kernel service manager, DML implementation, and canonical lifecycle/desktop documentation.
+- Confirmed the kernel has process and thread lifecycle/ownership primitives but no session identity/generation fields, kernel session registry, or session lifecycle API in the audited tree. Process PID and generation-encoded capability handles are not session identity substitutes.
+- Confirmed the scheduler allocator still documents a single-CPU assumption pending run-queue locking, and the service manager explicitly requires single-owner serialization. No SMP-safe session concurrency claim is justified.
+- Audited existing DML PR #772: backend-neutral userspace lifecycle/orchestration and mock tests exist; exact head `7d8bade0be8f8cb6194e8c763b559e5e1b565a0d` Build & Boot-test #48362615659 and Security Architecture #48362615703 succeeded. This does not implement kernel session authority or production launch.
+- Audited dependent native DML adapter PR #778: exact head `a67a166fce1fa7d5ab19f1acf1e42e163af771ca` Build & Boot-test #48372424055 failed because `include/abi/process.h` is absent from the PR's checkout; the existing DML host tests passed before this compile failure. Security Architecture #48372424270 succeeded. The adapter is not verified.
+- Recorded the findings, evidence boundary, and dependency-ordered implementation sequence in `docs/PROCESS-LIFECYCLE.md` on branch `phase3/session-orchestration-foundation-20261209`.
+- No kernel code changed and no local compiler/QEMU/physical/SMP test was run in this audit checkpoint. Phase 3 is not complete. Next: reconcile the native process ABI dependency stack, specify the session contract, and only then implement the kernel-owned session primitive with matching regression coverage.
