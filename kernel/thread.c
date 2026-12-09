@@ -1815,10 +1815,41 @@ static int thread_capture_and_retry_wait_frame(
 
     if (thread->state == PROS_THREAD_BLOCKED &&
         thread->blocked_syscall != 0u &&
-        thread->wait_channel != 0 &&
-        thread_wait_registration_valid(thread) &&
         frame_kind == PROS_INTERRUPT_FRAME_USER) {
-        (void)thread->wait_ops->retry(thread, thread->wait_channel);
+        if (thread->wait_channel &&
+            thread_wait_registration_valid(thread)) {
+            (void)thread->wait_ops->retry(thread, thread->wait_channel);
+        } else if (!thread->wait_channel &&
+                   thread->wait_kind == PROS_THREAD_WAIT_NONE &&
+                   !thread->wait_ops &&
+                   thread->wait_registration.coordinator_bound) {
+            /*
+             * Coordinated waits intentionally publish no legacy primary
+             * wait_channel/wait_ops tuple. Retry only after a terminal
+             * coordinator claim; the scheduler IRQ path is non-reentrant
+             * while it drains the generation-bound owner links.
+             */
+            uint64_t irq_flags = thread_irq_save();
+            struct pros_wait_registration *registration =
+                &thread->wait_registration;
+            uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+            int valid_coordinated_wait =
+                registration->thread == thread &&
+                registration->generation == thread->wait_generation &&
+                thread->wait_generation != 0u &&
+                registration->coordinator_bound != 0u &&
+                (registration->state == PROS_WAIT_REGISTRATION_ACTIVE ||
+                 registration->state == PROS_WAIT_REGISTRATION_RETIRED) &&
+                pros_wait_coordinator_read(&registration->coordinator,
+                    thread->wait_generation, &coordinator_state, 0, 0) == 0;
+            thread_irq_restore(irq_flags);
+
+            if (valid_coordinated_wait &&
+                (coordinator_state == PROS_WAIT_COORDINATOR_COMPLETED ||
+                 coordinator_state == PROS_WAIT_COORDINATOR_DRAINING ||
+                 coordinator_state == PROS_WAIT_COORDINATOR_RETIRED))
+                (void)thread_wait_registration_complete_coordinated(thread);
+        }
     }
     return 0;
 }
