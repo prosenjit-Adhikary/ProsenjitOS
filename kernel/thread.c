@@ -3079,6 +3079,7 @@ static void thread_kernel_selftest_entry(void) { }
 
 int thread_kernel_selftest(void) {
     static struct pros_thread probe;
+    static struct pros_interrupt_frame foreign_saved_frame;
     static struct pros_wait_completion completion_probe;
     static struct pros_wait_completion completion_matrix[
         PROS_WAIT_OUTCOME_REVOKED];
@@ -3114,6 +3115,17 @@ int thread_kernel_selftest(void) {
         !thread_continuation_matches_dispatch(
             &probe, THREAD_DISPATCH_INTERRUPT))
         return -95;
+
+    /* A selector-valid USER frame outside the thread object is not resumable. */
+    foreign_saved_frame = (struct pros_interrupt_frame){0};
+    foreign_saved_frame.cs = 0x1Bu;
+    foreign_saved_frame.user_ss = 0x23u;
+    foreign_saved_frame.user_rsp = 0x70000000u;
+    foreign_saved_frame.rflags = 0x202u;
+    probe.interrupt_frame = &foreign_saved_frame;
+    if (thread_continuation_payload_consistent(&probe))
+        return -95;
+    probe.interrupt_frame = &probe.user_interrupt_frame_storage;
 
     probe.interrupt_frame = 0;
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
@@ -3449,7 +3461,16 @@ int thread_kernel_selftest(void) {
             thread_interrupt_frame_owned_by_thread(
                 &probe, outside_frame, PROS_INTERRUPT_FRAME_KERNEL) ||
             thread_interrupt_frame_owned_by_thread(
-                &probe, crossing_frame, PROS_INTERRUPT_FRAME_KERNEL))
+                &probe, crossing_frame, PROS_INTERRUPT_FRAME_KERNEL) ||
+            !thread_saved_interrupt_frame_owned_by_thread(
+                &probe, kernel_top_frame, PROS_INTERRUPT_FRAME_KERNEL) ||
+            thread_saved_interrupt_frame_owned_by_thread(
+                &probe, user_top_frame, PROS_INTERRUPT_FRAME_USER) ||
+            !thread_saved_interrupt_frame_owned_by_thread(
+                &probe, &probe.user_interrupt_frame_storage,
+                PROS_INTERRUPT_FRAME_USER) ||
+            thread_saved_interrupt_frame_owned_by_thread(
+                &probe, outside_frame, PROS_INTERRUPT_FRAME_KERNEL))
             return -19;
     }
 
