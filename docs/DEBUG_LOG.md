@@ -2191,3 +2191,15 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Updated `docs/NATIVE-SPAWN-CONTRACT.md` to remove stale statements that VFS executable resolution was still future work and to record the current exact-head evidence and remaining trust/ABI/concurrency/hardware boundaries.
 - Remaining limits are deliberate: no public spawn/wait syscall; no authenticated persistent trust provisioning; FatFs/ProsenjitFS UNKNOWN executable trust remains fail-closed; CPL3 timer preemption and SMP lifecycle synchronization remain disabled/out of scope; physical-hardware testing is still required for hardware-specific claims.
 - PR #758 remains Draft/Open/Unmerged. No merge was performed.
+
+
+## 2026-12-09 — Public nonblocking process wait integration
+
+- Ported only the nonblocking syscall-ID-9 scope from sibling PR #773 onto the VFS path-spawn descendant #758. No wholesale branch merge or cherry-pick was used; process ownership, slot teardown and VFS mount lifetime remain sourced from #758.
+- Added PROSENJIT_SYS_PROCESS_WAIT = 9 with RDI=direct-child PID and RSI=writable int32_t status pointer, plus EAGAIN/EFAULT ABI values and the process syscall-policy bit.
+- Added process_wait_user() while preserving the kernel process_wait() API. Both use the existing direct-child/ZOMBIE/preflight/reap path. User status is validated and copied before destructive reap; failed copy-out returns internal -6 and leaves the zombie registered for retry.
+- Added focused process self-test assertions for syscall-policy inclusion, EAGAIN on a live child, and invalid output pointer preserving the zombie. Added syscall self-test coverage that rejects PROCESS_WAIT from CPL0. The tests are source additions; they are not claimed executed until exact-head Build/Boot completes.
+- Reconciled syscall register mapping against kernel/idt.asm: registers[5] is RDI and registers[4] is RSI. Confirmed the syscall dispatcher applies the per-process policy mask before dispatch.
+- The implementation intentionally remains nonblocking. It does not reuse IPC wait_channel, create a second process manager, add a generic scheduler wait object, or claim SMP safety. The current UP IRQ-excluded copyout/reap transaction is explicitly not a pattern for future SMP or blocking wait; page pinning/two-phase claim remains a prerequisite.
+- Implementation head before this log-only commit: 8cdcdbf247891d6cdef2a600aa0d6da16ffda55b. Security Architecture run 48332334933 passed. Build/Boot run 48332334766 was still running at the time of this entry; do not infer build, ISO QEMU or BIOS QEMU success from it.
+- PR #758 remains Draft/Open/Unmerged. PR #773 remains a divergent sibling; do not merge it wholesale.
