@@ -311,16 +311,130 @@ static int thread_wait_owner_test_attach_with_lock(
  * Validate the complete typed registration before dispatching a callback;
  * never infer the owner structure from the opaque wait_channel pointer.
  */
-static int thread_wait_registration_valid(const struct pros_thread *thread)
+static /*
+ * Validate a coordinator-bound registration without assuming a legacy
+ * primary wait tuple. Each owner is inspected under only its own lock; the
+ * coordinator lock is never held while an owner lock is acquired.
+ */
+static int thread_wait_registration_coordinated_valid(
+    const struct pros_thread *thread)
+{
+    if (!thread ||
+        (thread->state != PROS_THREAD_RUNNING &&
+         thread->state != PROS_THREAD_BLOCKED))
+        return 0;
+
+    struct pros_wait_registration *registration =
+        (struct pros_wait_registration *)&thread->wait_registration;
+    struct {
+        struct pros_wait_registration_link *link;
+        const struct pros_wait_owner_ops *ops;
+        void *owner;
+        uint32_t kind;
+        uint64_t generation;
+    } snapshot[PROS_WAIT_REGISTRATION_MAX_LINKS];
+    uint32_t count = 0u;
+    uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+    uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+    uint64_t flags = thread_irq_save();
+
+    if (thread->wait_kind != PROS_THREAD_WAIT_NONE ||
+        thread->wait_channel || thread->wait_ops ||
+        thread->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
+        thread->wait_pin_owner || !registration->coordinator_bound ||
+        registration->thread != thread ||
+        registration->generation == 0u ||
+        registration->generation != thread->wait_generation ||
+        registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+        !pros_wait_registration_consistent(registration) ||
+        registration->references != registration->link_count + 1u ||
+        thread->wait_registration_pins != registration->link_count ||
+        pros_wait_coordinator_read(&registration->coordinator,
+            thread->wait_generation, &coordinator_state, &outcome, 0) != 0 ||
+        (coordinator_state != PROS_WAIT_COORDINATOR_ARMING &&
+         coordinator_state != PROS_WAIT_COORDINATOR_PENDING &&
+         coordinator_state != PROS_WAIT_COORDINATOR_COMPLETED &&
+         coordinator_state != PROS_WAIT_COORDINATOR_DRAINING)) {
+        thread_irq_restore(flags);
+        return 0;
+    }
+
+    for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
+        struct pros_wait_registration_link *link = &registration->links[i];
+        if (!link->linked)
+            continue;
+        if (count >= PROS_WAIT_REGISTRATION_MAX_LINKS || !link->owner ||
+            link->generation != thread->wait_generation || !link->ops ||
+            !pros_wait_owner_ops_valid(link->ops, link->kind)) {
+            thread_irq_restore(flags);
+            return 0;
+        }
+        snapshot[count].link = link;
+        snapshot[count].ops = link->ops;
+        snapshot[count].owner = link->owner;
+        snapshot[count].kind = link->kind;
+        snapshot[count].generation = link->generation;
+        ++count;
+    }
+    if (count != registration->link_count ||
+        (coordinator_state == PROS_WAIT_COORDINATOR_ARMING &&
+         (outcome != PROS_WAIT_OUTCOME_NONE ||
+          registration->coordinator.published_links != count)) ||
+        (coordinator_state == PROS_WAIT_COORDINATOR_PENDING &&
+         (outcome != PROS_WAIT_OUTCOME_NONE ||
+          registration->coordinator.published_links != count)) ||
+        ((coordinator_state == PROS_WAIT_COORDINATOR_COMPLETED ||
+          (coordinator_state == PROS_WAIT_COORDINATOR_DRAINING &&
+           outcome != PROS_WAIT_OUTCOME_NONE)) &&
+         (outcome < PROS_WAIT_OUTCOME_SIGNALED ||
+          outcome > PROS_WAIT_OUTCOME_REVOKED))) {
+        thread_irq_restore(flags);
+        return 0;
+    }
+    thread_irq_restore(flags);
+
+    for (uint32_t i = 0u; i < count; ++i) {
+        const struct pros_wait_owner_ops *ops = snapshot[i].ops;
+        void *owner = snapshot[i].owner;
+        uint64_t lock_token = 0u;
+        if (ops->lock_owner(owner, &lock_token) != 0)
+            return 0;
+
+        flags = thread_irq_save();
+        struct pros_wait_registration_link *link = snapshot[i].link;
+        int current = thread->wait_generation == snapshot[i].generation &&
+            registration->state == PROS_WAIT_REGISTRATION_ACTIVE &&
+            registration->thread == thread &&
+            registration->generation == snapshot[i].generation &&
+            link->linked && link->registration == registration &&
+            link->generation == snapshot[i].generation &&
+            link->owner == owner && link->kind == snapshot[i].kind &&
+            link->ops == ops;
+        thread_irq_restore(flags);
+
+        int valid = current && ops->validate_locked(link) == 0 &&
+                    ops->preflight_cancel(link) == 0;
+        ops->unlock_owner(owner, lock_token);
+        if (!valid)
+            return 0;
+    }
+    return 1;
+}
+
+int thread_wait_registration_valid(const struct pros_thread *thread)
 {
     if (!thread) return 0;
-    if (!thread->wait_channel)
-        return thread->wait_kind == PROS_THREAD_WAIT_NONE &&
-               thread->wait_ops == 0 &&
-               thread->wait_registration_pins == 0u &&
+    if (!thread->wait_channel) {
+        if (thread->wait_kind != PROS_THREAD_WAIT_NONE ||
+            thread->wait_ops != 0)
+            return 0;
+        if (thread->wait_registration.coordinator_bound)
+            return thread_wait_registration_coordinated_valid(thread);
+        return thread->wait_registration_pins == 0u &&
                thread->wait_pin_kind == PROS_THREAD_WAIT_NONE &&
                thread->wait_pin_owner == 0 &&
                pros_wait_registration_idle(&thread->wait_registration);
+    }
     if (thread->wait_kind == PROS_THREAD_WAIT_NONE || !thread->wait_ops ||
         !thread->wait_ops->validate ||
         !thread->wait_ops->preflight_cancel ||
@@ -1131,8 +1245,29 @@ int thread_process_reapable(const struct pros_process *process) {
 static int thread_wait_termination_completion_valid(
     const struct pros_thread *thread)
 {
-    if (!thread || thread->wait_kind == PROS_THREAD_WAIT_NONE)
-        return thread && !thread->wait_channel && !thread->wait_ops;
+    if (!thread)
+        return 0;
+    if (thread->wait_kind == PROS_THREAD_WAIT_NONE) {
+        if (thread->wait_channel || thread->wait_ops)
+            return 0;
+        if (!thread->wait_registration.coordinator_bound)
+            return 1;
+        uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+        uint32_t coordinator_outcome = PROS_WAIT_OUTCOME_NONE;
+        if (pros_wait_coordinator_read(
+                &thread->wait_registration.coordinator,
+                thread->wait_generation, &coordinator_state,
+                &coordinator_outcome, 0) != 0)
+            return 0;
+        if (coordinator_state == PROS_WAIT_COORDINATOR_ARMING ||
+            coordinator_state == PROS_WAIT_COORDINATOR_PENDING ||
+            (coordinator_state == PROS_WAIT_COORDINATOR_DRAINING &&
+             coordinator_outcome == PROS_WAIT_OUTCOME_NONE))
+            return coordinator_outcome == PROS_WAIT_OUTCOME_NONE;
+        return (coordinator_state == PROS_WAIT_COORDINATOR_COMPLETED ||
+                coordinator_state == PROS_WAIT_COORDINATOR_DRAINING) &&
+               coordinator_outcome == PROS_WAIT_OUTCOME_CANCELLED;
+    }
 
     uint32_t state = __atomic_load_n(&thread->wait_completion.state,
                                      __ATOMIC_ACQUIRE);
@@ -1272,9 +1407,17 @@ int thread_terminate_process(struct pros_process *process) {
             continue;
         if (thread == current_thread)
             terminated_current = 1;
-        if (thread->wait_channel &&
-            (!thread_wait_registration_valid(thread) ||
-             thread->wait_ops->cancel(thread, thread->wait_channel) != 0)) {
+        if (thread->wait_registration.coordinator_bound) {
+            if (!thread_wait_registration_valid(thread) ||
+                thread_wait_registration_cancel_and_drain_coordinated(
+                    thread) != 0) {
+                thread_irq_restore(irq_flags);
+                return -1;
+            }
+        } else if (thread->wait_channel &&
+                   (!thread_wait_registration_valid(thread) ||
+                    thread->wait_ops->cancel(thread,
+                                             thread->wait_channel) != 0)) {
             thread_irq_restore(irq_flags);
             return -1;
         }
