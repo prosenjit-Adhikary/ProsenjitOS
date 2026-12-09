@@ -5030,6 +5030,18 @@ int thread_kernel_selftest(void) {
         };
         uint32_t coordinated_owner = 0xF3u;
         probe.state = PROS_THREAD_RUNNING;
+        /*
+         * Earlier wait-owner regressions deliberately inject lock/release
+         * failures. Start this independent teardown-preflight fixture from a
+         * clean mock-owner state so its validity check is deterministic.
+         */
+        thread_wait_owner_test_lock_depth = 0u;
+        thread_wait_owner_test_max_lock_depth = 0u;
+        thread_wait_owner_test_fail_publish = 0u;
+        thread_wait_owner_test_fail_retain = 0u;
+        thread_wait_owner_test_fail_release = 0u;
+        thread_wait_owner_test_fail_detach = 0u;
+        thread_wait_owner_test_recheck_ready = 0u;
         thread_wait_owner_test_release_calls = 0u;
         thread_wait_owner_test_detach_calls = 0u;
         thread_wait_owner_test_release_state_ok = 1u;
