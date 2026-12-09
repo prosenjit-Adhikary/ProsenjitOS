@@ -1338,6 +1338,9 @@ int thread_reap_kernel(struct pros_thread *thread) {
     if (!thread || thread->owner_kind != PROS_THREAD_OWNER_KERNEL ||
         thread->process || thread == current_thread ||
         thread->state != PROS_THREAD_DEAD ||
+        thread->continuation_kind != PROS_THREAD_CONTINUATION_NONE ||
+        thread->interrupt_frame ||
+        thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE ||
         thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_channel ||
         thread->wait_ops || thread_is_queued(thread) ||
         thread->wait_registration_pins != 0u ||
