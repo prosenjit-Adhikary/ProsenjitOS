@@ -1280,18 +1280,49 @@ int thread_kernel_selftest(void) {
             invalid_frame_channel.waiters[0] != 0)
             return -6;
 
-        /* A sound empty waiter list proves the stale back-pointer owns no pin. */
-        probe.state = PROS_THREAD_BLOCKED;
-        probe.wait_channel = &invalid_frame_channel;
-        probe.blocked_syscall = 0x56u;
-        probe.interrupt_frame = &probe.user_interrupt_frame_storage;
-        probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
-        if (thread_invalid_frame_cleanup(&probe) != 0 ||
-            probe.state != PROS_THREAD_DEAD ||
-            probe.wait_channel != 0 ||
-            probe.blocked_syscall != 0 ||
-            invalid_frame_channel.waiter_count != 0u)
-            return -6;
+        /*
+         * A stale backlink must not be mistaken for ownership of another
+         * thread's waiter pin when the channel has a different valid waiter.
+         */
+        {
+            static struct pros_thread unrelated_waiter;
+            if (unrelated_waiter.registry_next ||
+                unrelated_waiter.kernel_stack_base ||
+                thread_init_kernel(&unrelated_waiter, UINT64_MAX - 2u,
+                    (uint64_t)(uintptr_t)thread_kernel_selftest_entry) != 0)
+                return -6;
+            unrelated_waiter.state = PROS_THREAD_BLOCKED;
+            unrelated_waiter.wait_channel = &invalid_frame_channel;
+            if (object_retain(&invalid_frame_channel.object) != 0)
+                return -6;
+            invalid_frame_channel.waiters[0] = &unrelated_waiter;
+            invalid_frame_channel.waiter_count = 1u;
+
+            probe.state = PROS_THREAD_BLOCKED;
+            probe.wait_channel = &invalid_frame_channel;
+            probe.blocked_syscall = 0x56u;
+            probe.interrupt_frame = &probe.user_interrupt_frame_storage;
+            probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+            if (thread_invalid_frame_cleanup(&probe) != 0 ||
+                probe.state != PROS_THREAD_DEAD ||
+                probe.wait_channel != 0 ||
+                probe.blocked_syscall != 0 ||
+                invalid_frame_channel.waiter_count != 1u ||
+                invalid_frame_channel.waiters[0] != &unrelated_waiter ||
+                invalid_frame_channel.object.refcount != 2u)
+                return -6;
+
+            if (thread_invalid_frame_cleanup(&unrelated_waiter) != 0 ||
+                unrelated_waiter.state != PROS_THREAD_DEAD ||
+                unrelated_waiter.wait_channel != 0 ||
+                invalid_frame_channel.waiter_count != 0u ||
+                invalid_frame_channel.waiters[0] != 0 ||
+                invalid_frame_channel.object.refcount != 1u ||
+                thread_reap_kernel(&unrelated_waiter) != 0 ||
+                unrelated_waiter.registry_next ||
+                unrelated_waiter.kernel_stack_base)
+                return -6;
+        }
         probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
         probe.process = 0;
         probe.state = PROS_THREAD_NEW;
