@@ -1302,6 +1302,18 @@ int process_spawn_path_contract_selftest(void)
     struct pros_process dummy_parent = {0};
     if (process_spawn_request_contract_selftest() != 0)
         return -10;
+    {
+        struct pros_process *current_parent = process_current();
+        uint64_t invalid_pid = UINT64_MAX;
+        uint64_t invalid_token = UINT64_MAX;
+        if (!current_parent ||
+            process_spawn_user_request(
+                current_parent, &current_parent->address_space, 1u,
+                &invalid_pid, &invalid_token) !=
+                    PROS_PROCESS_USER_SPAWN_EFAULT ||
+            invalid_pid != 0u || invalid_token != 0u)
+            return -14;
+    }
     uint64_t pid = UINT64_MAX;
     uint64_t token = UINT64_MAX;
     uint32_t free_slots = 0u;
