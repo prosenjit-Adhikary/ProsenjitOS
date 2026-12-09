@@ -2195,3 +2195,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Audited dependent native DML adapter PR #778: exact head `a67a166fce1fa7d5ab19f1acf1e42e163af771ca` Build & Boot-test #48372424055 failed because `include/abi/process.h` is absent from the PR's checkout; the existing DML host tests passed before this compile failure. Security Architecture #48372424270 succeeded. The adapter is not verified.
 - Recorded the findings, evidence boundary, and dependency-ordered implementation sequence in `docs/PROCESS-LIFECYCLE.md` on branch `phase3/session-orchestration-foundation-20261209`.
 - No kernel code changed and no local compiler/QEMU/physical/SMP test was run in this audit checkpoint. Phase 3 is not complete. Next: reconcile the native process ABI dependency stack, specify the session contract, and only then implement the kernel-owned session primitive with matching regression coverage.
+
+
+### Session orchestration architecture and dependency cross-check — 2026-12-09
+
+- Re-read docs/NATIVE-SPAWN-CONTRACT.md and confirmed its explicit architecture rule: desktop/session logic remains outside kernel-core. Corrected the Phase 3 sequence to extend the existing userspace DML runtime, not create a competing kernel session manager. Kernel capabilities/handles and IPC/EVENT checks remain the authorization authority; a DML session ID is not a capability.
+- Inspected the Phase 2 object-lifecycle branch: PR #759's object retain/release path uses local interrupt exclusion, not evidence of cross-CPU atomic reference counting. PRs #759–#761 remain open Drafts, unreviewed, and unmerged. Their recorded exact-head Build/Boot and Security runs succeeded, but this is not a completed merge/review gate.
+- Rechecked process lifecycle dependencies: PR #642 remains open/unmerged/unreviewed; newer process reap PR #749 is also open Draft. Native process ABI PRs #773, #776 and #777 remain open Drafts and unreviewed. Their exact-head workflow runs succeeded, but production DML integration must wait for the complete reviewed ABI dependency stack.
+- Updated docs/PROCESS-LIFECYCLE.md to preserve the existing architecture boundary and dependency order. No kernel session API or duplicate orchestrator was added.
