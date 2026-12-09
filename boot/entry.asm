@@ -437,6 +437,27 @@ user_test_entry:
     cmp rax, rbx
     jne .user_halt
 
+    ; The kernel queued a READY direct child and published its PID in our
+    ; private test page. Terminate it through the public CPL3 ABI, then reap
+    ; it and verify that the kernel copied the requested exit status.
+    mov rdi, [r14 + 128]
+    test rdi, rdi
+    jz .user_halt
+    mov rax, 12                 ; PROSENJIT_SYS_PROCESS_TERMINATE
+    mov rsi, 73
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
+    mov rax, 9                  ; PROSENJIT_SYS_PROCESS_WAIT
+    mov rdi, [r14 + 128]
+    lea rsi, [r14 + 136]
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+    cmp dword [r14 + 136], 73
+    jne .user_halt
+
     ; Ask the kernel to finish the CPL3 test. The kernel validates the
     ; caller privilege and user mapping before returning to its trampoline.
     mov rax, 2
