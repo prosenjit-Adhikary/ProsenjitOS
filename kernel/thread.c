@@ -471,6 +471,15 @@ extern char stack_top[];
 #define PROS_THREAD_STACK_ARENA_BASE 0xFFFF800800000000ULL
 #define PROS_THREAD_STACK_SLOT_PAGES 6ULL
 #define PROS_THREAD_STACK_SLOT_COUNT 64u
+
+/*
+ * One deferred completion token can exist per live thread generation. The
+ * bounded queue must cover the maximum thread population; the service worker
+ * itself consumes one stack slot, so the actual producer population is lower.
+ */
+_Static_assert(PROS_WAIT_DEFERRED_QUEUE_CAPACITY >=
+                   PROS_THREAD_STACK_SLOT_COUNT,
+               "deferred completion queue must cover all live threads");
 #define PROS_THREAD_STACK_PAGE_COUNT 4u
 
 /* Single-CPU allocator until scheduler/run-queue locking is implemented. */
