@@ -156,7 +156,7 @@ int main(void)
     struct pros_dml_runtime_ops ops = { mock_start, mock_stop };
     struct pros_dml_session_ref first_session_ref;
     struct pros_dml_session_ref second_session_ref;
-    struct pros_dml_session_ref untouched_session_ref = { 0xA5u, 0x5Au, 0x1234u };
+    struct pros_dml_session_ref untouched_session_ref = { 0xA5u, 0x5Au, 0x1234u, 0u };
     struct mock_backend mock = {0};
     struct pros_dml_manifest manifest;
     const char *active = 0;
@@ -444,7 +444,7 @@ int main(void)
           PROS_DML_ENOENT, 18);
     {
         const struct pros_dml_session_ref expected = {
-            0xA5u, 0x5Au, 0x1234u
+            0xA5u, 0x5Au, 0x1234u, 0u
         };
         CHECK(memcmp(&untouched_session_ref, &expected,
                      sizeof(expected)) == 0, 18);
