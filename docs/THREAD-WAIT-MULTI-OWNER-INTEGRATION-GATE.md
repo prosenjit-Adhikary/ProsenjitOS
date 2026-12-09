@@ -1097,3 +1097,29 @@ This checkpoint supersedes the earlier API-contract sections above where they de
 **Next safe implementation gate:** design and test a bounded, generation-pinned deferred completion handoff (including queue-full and retry behavior) before wiring a real EVENT adapter. Keep legacy EVENT/IPC behavior unchanged until the deferred scheduler path and owner-lock lifecycle are proven by host and kernel tests. Then migrate one backend at a time.
 
 **Exact-head validation:** Build/Boot run #48227776765 and Security Architecture run #48227776900 both passed on this PR head. These results validate the checked-in implementation/tests only; they do not close the production wiring gaps above. PR #767 remains Draft/Open/Unmerged.
+
+
+### Exact-source refresh — continuation dispatch is now implemented; wait handoff remains gated (2026-12-09)
+
+The earlier continuation-dispatch design-gate sections above are historical and are superseded for the current source head. A fresh audit of the PR branch found that the scheduler now has an authoritative continuation discriminator and dispatch-path filtering. This closes that specific design-only blocker; it does not close the deferred wait-completion handoff or production EVENT/IPC wiring.
+
+**Current source evidence:**
+
+- `kernel/include/thread.h` defines `FIRST_RUN_COOPERATIVE`, `FIRST_RUN_IRET`, `COOPERATIVE`, and `INTERRUPT_FRAME` separately from the IRET privilege tag (`KERNEL` / `USER`). The continuation discriminator is at the asserted assembly-sensitive offset 112.
+- `kernel/thread.c` validates continuation payloads and selects only continuations compatible with the cooperative or interrupt restore path. Incompatible valid queue entries are rotated rather than consumed by the wrong dispatcher. The interrupt path creates its first IRET frame below the seven-qword cooperative startup image, then publishes the saved interrupt-frame continuation.
+- `kernel/context_switch.asm` publishes `COOPERATIVE` at the actual cooperative restore boundary for both first dispatch and outgoing cooperative suspension. Its trampoline passes the reserved `r12` thread pointer to `thread_bootstrap()`.
+- `thread_kernel_selftest()` exercises continuation-kind compatibility, rejects malformed/foreign frame combinations, and verifies that cooperative dispatch rotates past an IRET-owned candidate while interrupt dispatch selects it.
+- The first-run stack canary regression already verifies the 56-byte cooperative startup image and 160-byte IRET frame are adjacent and non-overlapping.
+
+**Regression hardening in this checkpoint:** `scripts/test_thread_first_run_stack_alias.sh` now additionally checks the assembly stores that publish `COOPERATIVE`, the `r12` trampoline handoff, and the presence of the C continuation tags. This makes the assembly/C boundary part of the existing timer/stack CI test rather than relying only on comments or manual inspection.
+
+**Remaining scope boundary:**
+
+- `thread_schedule_preempt()` still has no production runtime caller in the audited tree; this does not block the existing bootstrap cooperative handoff or interrupt-frame scheduler, but no general cooperative preemption feature is claimed.
+- Production EVENT and IPC waiters still use the legacy single-owner callback path. Coordinated owner links remain primitives/self-tests only.
+- No generation-pinned deferred completion queue/handoff exists. Do not call detach-all or READY publication while holding an owner lock. Implement and test bounded queue saturation, retry, generation mismatch, exactly-once completion, retained thread/owner lifetime, and teardown before migrating EVENT, then IPC.
+- Timer dispatch remains tick-only; production deadlines/timeouts, guest HANDLE wait syscall/usercopy/result mapping, WaitAny/WaitAll auto-reset atomicity, CPL3 wait stress, and SMP proof remain open.
+
+**Exact source blobs inspected:** `kernel/thread.c` `4619084a7256b8e8ae2bb5d49bd925c980909f90`; `kernel/include/thread.h` `8d62d50b6c848885c1966b267d864c1d0136e46d`; `kernel/context_switch.asm` `b83a1904a22e0d16cc81245a4895ab2f00a5eb4d`; previous first-run stack test script blob `a0433830b250e7211d3dc373f6d6c9a08ff95aa5`. The new source-contract assertions are committed separately in the same PR branch and must pass exact-head CI before acceptance.
+
+No production wait backend was migrated in this checkpoint. Keep PR #767 Draft/Open/Unmerged until its runtime wait acceptance gates pass.
