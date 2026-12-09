@@ -21,7 +21,7 @@ enum pros_syscall_number {
     PROSENJIT_SYS_HANDLE_TRANSFER = 7,
     PROSENJIT_SYS_PROCESS_EXIT = 8,
     /* RDI=direct-child PID; RSI=writable int32_t exit-code output. */
-    PROSENJIT_SYS_PROCESS_WAIT = 9,
+    PROSENJIT_SYS_PROCESS_WAIT = 16,
 };
 
 #define PROSENJIT_SYSCALL_OK        0ULL
