@@ -316,7 +316,11 @@ static int thread_wait_registration_valid(const struct pros_thread *thread)
     if (!thread) return 0;
     if (!thread->wait_channel)
         return thread->wait_kind == PROS_THREAD_WAIT_NONE &&
-               thread->wait_ops == 0;
+               thread->wait_ops == 0 &&
+               thread->wait_registration_pins == 0u &&
+               thread->wait_pin_kind == PROS_THREAD_WAIT_NONE &&
+               thread->wait_pin_owner == 0 &&
+               pros_wait_registration_idle(&thread->wait_registration);
     if (thread->wait_kind == PROS_THREAD_WAIT_NONE || !thread->wait_ops ||
         !thread->wait_ops->validate ||
         !thread->wait_ops->preflight_cancel ||
@@ -1888,8 +1892,12 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
                 if (!thread_wait_registration_valid(prev) ||
                     prev->wait_ops->cancel(prev, prev->wait_channel) != 0)
                     wait_cleanup_ok = 0;
-            } else if (prev->wait_kind != PROS_THREAD_WAIT_NONE ||
-                       prev->wait_ops) {
+            } else if (!thread_wait_registration_valid(prev)) {
+                /*
+                 * A coordinator-bound wait has no legacy wait_channel tuple.
+                 * Until its cancellation/drain path is integrated, preserve
+                 * every owner link and reference instead of marking it DEAD.
+                 */
                 wait_cleanup_ok = 0;
             }
 
@@ -4794,6 +4802,44 @@ int thread_kernel_selftest(void) {
     probe.wait_ops = 0;
     if (thread_process_termination_preflight(termination_probe_process) != 0)
         return -6;
+
+    /*
+     * Until coordinated cancellation is implemented, process teardown must
+     * reject an active coordinator before any thread/owner mutation. The
+     * registration and retained owner reference must remain available for a
+     * later safe drain rather than being orphaned by a partial termination.
+     */
+    {
+        struct pros_wait_owner_release coordinated_release = {
+            0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+        };
+        uint32_t coordinated_owner = 0xF3u;
+        probe.state = PROS_THREAD_RUNNING;
+        thread_wait_owner_test_release_calls = 0u;
+        thread_wait_owner_test_detach_calls = 0u;
+        thread_wait_owner_test_release_state_ok = 1u;
+        thread_wait_owner_test_release_registration =
+            &probe.wait_registration;
+        thread_wait_owner_test_release_expected_state =
+            PROS_WAIT_REGISTRATION_RETIRED;
+        thread_wait_owner_test_release_expected_links = 0u;
+        if (thread_wait_registration_begin_coordinated(&probe, 1u) != 0 ||
+            thread_wait_registration_publish_link_with_ops(
+                &probe, PROS_THREAD_WAIT_EVENT, &coordinated_owner,
+                &thread_wait_primary_test_ops, &coordinated_release) != 0 ||
+            thread_wait_registration_valid(&probe) ||
+            thread_process_termination_preflight(
+                termination_probe_process) == 0 ||
+            probe.wait_registration.link_count != 1u ||
+            thread_wait_owner_test_release_calls != 0u ||
+            thread_wait_owner_test_detach_calls != 0u ||
+            thread_wait_registration_abort_and_drain_coordinated(&probe) != 0 ||
+            !pros_wait_registration_idle(&probe.wait_registration) ||
+            thread_wait_owner_test_release_calls != 1u ||
+            !thread_wait_owner_test_release_state_ok)
+            return -100;
+        thread_wait_owner_test_release_registration = 0;
+    }
 
     probe.interrupt_frame = 0;
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
