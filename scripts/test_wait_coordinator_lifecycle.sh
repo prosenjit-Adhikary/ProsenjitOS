@@ -24,3 +24,8 @@ grep -Fq 'deferred_notification_queue_concurrency_test' "$ROOT/tests/wait_coordi
 grep -Fq 'pros_wait_deferred_queue_push_owned' "$ROOT/kernel/include/wait_completion.h"
 grep -Fq 'deferred_notification_queue_owned_lifetime_test' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
 grep -Fq 'pros_wait_deferred_token_release' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
+
+grep -Fq 'pros_wait_worker_gate_prepare_park' "$ROOT/kernel/include/wait_completion.h"
+grep -Fq 'pros_wait_worker_gate_signal' "$ROOT/kernel/include/wait_completion.h"
+grep -Fq 'deferred_worker_gate_contract_test' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
+grep -Fq 'deferred_worker_gate_race_test' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
