@@ -19,3 +19,4 @@ grep -Fq 'arming_notification_recheck_test' "$ROOT/tests/wait_coordinator_lifecy
 grep -Fq 'PROS_WAIT_DEFERRED_QUEUE_CAPACITY' "$ROOT/kernel/include/wait_completion.h"
 grep -Fq 'exclude local IRQ preemption' "$ROOT/kernel/include/wait_completion.h"
 grep -Fq 'deferred_notification_queue_contract_test' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
+grep -Fq 'deferred_notification_queue_concurrency_test' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
