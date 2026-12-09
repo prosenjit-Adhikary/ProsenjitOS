@@ -102,3 +102,16 @@
 - [x] Assigned page fault (#PF) its own TSS IST3 stack, separate from the double-fault and syscall stacks, to avoid relying on a possibly damaged current stack for first-fault reporting.
 - [x] Added a re-entry guard to `exception_dispatch()`: if reporting triggers another exception that reaches the dispatcher, the kernel halts instead of recursively logging and corrupting the same context. The guard is cleared only on the existing recoverable-return paths.
 - [ ] CI must verify that these changes assemble, link, and produce a stable first-exception report. This is diagnostic hardening, not a confirmed root-cause fix. QEMU and native BIOS boot remain unverified/failed; desktop runtime is still incomplete.
+
+
+### 2026-12-09 — DML manifest copy-isolation regression test
+
+- [x] Extended the host-side manager test to retrieve a registered manifest,
+  mutate the returned value, and retrieve it again to prove callers receive
+  defensive value copies rather than mutable aliases into the registry.
+- [x] Reused the existing `desktop-unit-test` entry point and scripts; no new
+  test framework or duplicate catalog was introduced.
+- [ ] Exact-head Build/Boot validation is pending for this test commit. The
+  registry remains single-control-plane-owner and is not thread-safe.
+- [ ] No package installation, process launch, display/input service, or
+  desktop session runtime support is claimed.
