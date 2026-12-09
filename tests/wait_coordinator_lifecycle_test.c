@@ -288,7 +288,7 @@ static int registration_owner_ops_test(void)
         event_link->ops->release_owner(event_link->owner) != 0 ||
         test_owner_lock_depth != 1u ||
         test_owner_retain_count != 1u || test_owner_release_count != 1u) {
-        fprintf(stderr, "registration_owner_ops_test: owner lock checkpoint\\n");
+        fprintf(stderr, "registration_owner_ops_test: owner lock checkpoint\n");
         return -1;
     }
     event_link->ops->unlock_owner(event_link->owner, owner_lock_token);
