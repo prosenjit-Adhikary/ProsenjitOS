@@ -150,6 +150,7 @@ static struct pros_dml_manifest make_manifest(const char *id,
 int main(void)
 {
     struct pros_dml_manager manager;
+    struct pros_dml_manager other_manager;
     struct pros_dml_runtime runtime = {0};
     struct pros_dml_runtime other_runtime = {0};
     struct pros_dml_runtime_ops ops = { mock_start, mock_stop };
@@ -479,6 +480,29 @@ int main(void)
     CHECK(pros_dml_runtime_validate_session_ref(&runtime,
                                                 &second_session_ref) ==
           PROS_DML_ESTALE, 19);
+    {
+        struct pros_dml_session_ref foreign_session_ref;
+        other_manager = manager;
+        CHECK(pros_dml_runtime_init(&other_runtime, &other_manager,
+                                    &ops, &mock) == PROS_DML_OK, 20);
+        CHECK(pros_dml_runtime_start(&runtime, "session") == PROS_DML_OK, 20);
+        CHECK(pros_dml_runtime_get_session_ref(&runtime,
+                                               &first_session_ref) ==
+              PROS_DML_OK, 20);
+        CHECK(pros_dml_runtime_start(&other_runtime, "session") ==
+              PROS_DML_OK, 20);
+        CHECK(pros_dml_runtime_get_session_ref(&other_runtime,
+                                               &foreign_session_ref) ==
+              PROS_DML_OK, 20);
+        CHECK(pros_dml_runtime_validate_session_ref(&runtime,
+                                                    &foreign_session_ref) ==
+              PROS_DML_EINVAL, 20);
+        CHECK(pros_dml_runtime_validate_session_ref(&other_runtime,
+                                                    &foreign_session_ref) ==
+              PROS_DML_OK, 20);
+        CHECK(pros_dml_runtime_stop(&other_runtime) == PROS_DML_OK, 20);
+        CHECK(pros_dml_runtime_stop(&runtime) == PROS_DML_OK, 20);
+    }
     {
         struct pros_dml_runtime before_reinit = runtime;
         CHECK(pros_dml_runtime_init(&runtime, &manager, &ops, &mock) ==
