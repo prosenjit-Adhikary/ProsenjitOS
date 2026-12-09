@@ -1123,3 +1123,16 @@ The earlier continuation-dispatch design-gate sections above are historical and 
 **Exact source blobs inspected:** `kernel/thread.c` `4619084a7256b8e8ae2bb5d49bd925c980909f90`; `kernel/include/thread.h` `8d62d50b6c848885c1966b267d864c1d0136e46d`; `kernel/context_switch.asm` `b83a1904a22e0d16cc81245a4895ab2f00a5eb4d`; previous first-run stack test script blob `a0433830b250e7211d3dc373f6d6c9a08ff95aa5`. The new source-contract assertions are committed separately in the same PR branch and must pass exact-head CI before acceptance.
 
 No production wait backend was migrated in this checkpoint. Keep PR #767 Draft/Open/Unmerged until its runtime wait acceptance gates pass.
+
+### Deferred notification queue primitive — exact source checkpoint (2026-12-09)
+
+- [x] Added `PROS_WAIT_DEFERRED_QUEUE_CAPACITY = 64` and a bounded FIFO ring of `(thread, generation)` tokens in `kernel/include/wait_completion.h`.
+- [x] Queue insertion coalesces only an identical thread pointer **and** generation. A reused thread address with a new generation remains a distinct notification.
+- [x] Queue-full returns an explicit retry result; it is never reported as successful publication. Corrupt state and invalid tokens fail closed.
+- [x] Queue operations use an atomic lock. Callers must exclude local IRQ preemption around each operation to prevent same-CPU interrupt re-entry.
+- [x] The queue deliberately owns no thread or registration references. Any future producer must retain the blocked-thread/registration lifetime until the token is consumed or explicitly abandoned; queue-full recovery must preserve that obligation.
+- [x] Added lifecycle regression coverage for invalid tokens, generation-aware coalescing, full-capacity behavior, FIFO order, empty state, and corrupt-count rejection.
+- [x] Exact code head `387b113ec753b248cc76fe1c20bb7415d43e2db8`: Security Architecture run #13423 and Build/Boot run #13936 both completed SUCCESS.
+- [ ] This is only the queue primitive. No production worker consumes it; EVENT and IPC producers still use legacy single-owner callbacks. Timeout/deadline dispatch, WaitAny/WaitAll atomicity, guest HANDLE wait ABI, CPL3 wait stress, and SMP proof remain open.
+- [ ] Next step is to define a scheduler-safe consumer and retained-reference/teardown protocol, then integrate exactly one production backend. Do not enqueue raw thread pointers from EVENT/IPC until the consumer's lifetime and queue-full retry rules are implemented and tested.
+
