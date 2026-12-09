@@ -3014,6 +3014,51 @@ int thread_register_wait(struct pros_thread *thread, uint32_t wait_kind,
     return 0;
 }
 
+int thread_register_wait_link(
+    struct pros_thread *thread, uint32_t wait_kind, void *wait_owner,
+    const struct pros_thread_wait_ops *wait_ops,
+    struct pros_wait_registration_link **published_link)
+{
+    if (published_link)
+        *published_link = 0;
+    if (!published_link || !thread || !wait_owner ||
+        (wait_kind != PROS_THREAD_WAIT_IPC &&
+         wait_kind != PROS_THREAD_WAIT_EVENT) ||
+        !thread_wait_ops_complete(wait_ops) ||
+        thread->state != PROS_THREAD_BLOCKED ||
+        thread->wait_kind != PROS_THREAD_WAIT_NONE ||
+        thread->wait_channel || thread->wait_ops)
+        return -1;
+
+    if (thread_wait_registration_pin(thread, wait_kind, wait_owner) != 0)
+        return -1;
+
+    /*
+     * Resolve and validate the generation-bound primary link before publishing
+     * wait metadata. A corrupt registration remains quarantined with its owner
+     * reference retained; no untracked queue entry is ever published.
+     */
+    struct pros_wait_registration_link *link =
+        pros_wait_registration_find_link(&thread->wait_registration,
+                                         wait_kind, wait_owner);
+    if (!link || !pros_wait_registration_link_valid(
+            link, thread, thread->wait_generation, wait_kind, wait_owner))
+        return -2;
+
+    if (thread_wait_completion_begin(thread) != 0) {
+        if (thread_wait_registration_unpin(thread, wait_kind,
+                                           wait_owner) != 0)
+            return -2;
+        return -1;
+    }
+
+    thread->wait_kind = wait_kind;
+    thread->wait_channel = wait_owner;
+    thread->wait_ops = wait_ops;
+    *published_link = link;
+    return 0;
+}
+
 int thread_block(void *wait_channel) {
     return thread_block_with_ops(PROS_THREAD_WAIT_IPC, wait_channel,
                                  &thread_ipc_wait_ops);
