@@ -57,4 +57,12 @@ The current source was re-checked against the DML adapter requirements. The foll
 - PR #767 owns Windows HANDLE waitability; its remaining wait syscall/queue work is not the native POSIX process ABI.
 - PR #772 owns DML dependency/session orchestration only. It must not implement a parallel process manager or fake public syscall wrappers.
 
-This audit is a source/PR boundary check, not implementation or runtime validation. Exact-head CI for PR #772 remains pending.
+This audit is a source/PR boundary check, not implementation or runtime validation. The latest exact head is `5e9549fa2486e161baff6eb2c59bc5ee8982a644`. At the time of this update, GitHub Actions reports zero workflow runs for this PR branch/head and the exact-head check-runs list is empty. There is no running or pending job, and no CI pass is claimed. The host regression suite has not been executed in this environment.
+
+
+## Latest DML regression follow-up (2026-12-09)
+
+- Commit `5e9549fa2486e161baff6eb2c59bc5ee8982a644` extends callback re-entry coverage to a second, zero-initialized runtime object and verifies rejected initialization leaves that object byte-for-byte unchanged.
+- It also checks that `pros_dml_runtime_active()` rejects callback re-entry without modifying the caller's output pointer.
+- These are host-side orchestration tests only. They do not supply a native process adapter, public spawn/wait/terminate ABI, or graphical session support.
+- Exact-head CI status: no workflow run/check-run currently exists for this head. Do not report this as PASS or as a pending job.
