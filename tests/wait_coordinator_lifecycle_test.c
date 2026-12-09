@@ -1685,6 +1685,128 @@ static int deferred_notification_queue_concurrency_test(void)
 }
 
 
+
+static int deferred_worker_gate_contract_test(void)
+{
+    struct pros_wait_worker_gate gate;
+    uint64_t observed;
+
+    if (pros_wait_worker_gate_init(&gate) != 0)
+        return -1;
+
+    /* Empty queue: the worker may park after observing the current sequence. */
+    observed = pros_wait_worker_gate_observe(&gate);
+    if (pros_wait_worker_gate_prepare_park(&gate, observed) != 0 ||
+        __atomic_load_n(&gate.state, __ATOMIC_ACQUIRE) !=
+            PROS_WAIT_WORKER_GATE_PARKED)
+        return -1;
+
+    /* A producer arriving after PARKED must request a wake and resume cleanly. */
+    if (pros_wait_worker_gate_signal(&gate) != 1 ||
+        pros_wait_worker_gate_resume(&gate) != 0 ||
+        __atomic_load_n(&gate.state, __ATOMIC_ACQUIRE) !=
+            PROS_WAIT_WORKER_GATE_RUNNING)
+        return -1;
+
+    /* A producer between the pre-drain snapshot and park preparation is seen. */
+    observed = pros_wait_worker_gate_observe(&gate);
+    if (pros_wait_worker_gate_signal(&gate) != 0 ||
+        pros_wait_worker_gate_prepare_park(&gate, observed) != 1 ||
+        __atomic_load_n(&gate.state, __ATOMIC_ACQUIRE) !=
+            PROS_WAIT_WORKER_GATE_RUNNING)
+        return -1;
+
+    /* Repeated notifications while active coalesce as sequence increments. */
+    if (pros_wait_worker_gate_signal(&gate) != 0 ||
+        pros_wait_worker_gate_signal(&gate) != 0)
+        return -1;
+
+    /* Explicitly exercise the PARKING transition race. */
+    observed = pros_wait_worker_gate_observe(&gate);
+    __atomic_store_n(&gate.state, PROS_WAIT_WORKER_GATE_PARKING,
+                     __ATOMIC_RELEASE);
+    if (pros_wait_worker_gate_signal(&gate) != 1 ||
+        pros_wait_worker_gate_prepare_park(&gate, observed) != 1 ||
+        __atomic_load_n(&gate.state, __ATOMIC_ACQUIRE) !=
+            PROS_WAIT_WORKER_GATE_RUNNING)
+        return -1;
+
+    return 0;
+}
+
+#define DEFERRED_GATE_RACE_ROUNDS 1000u
+struct deferred_gate_race_arg {
+    struct pros_wait_worker_gate *gate;
+    pthread_barrier_t *barrier;
+    int producer;
+    int result;
+};
+
+static void *deferred_gate_race_worker(void *opaque)
+{
+    struct deferred_gate_race_arg *arg = opaque;
+    int rc = pthread_barrier_wait(arg->barrier);
+    if (rc != 0 && rc != PTHREAD_BARRIER_SERIAL_THREAD)
+        return (void *)(uintptr_t)1u;
+    if (arg->producer) {
+        arg->result = pros_wait_worker_gate_signal(arg->gate);
+    } else {
+        uint64_t observed = pros_wait_worker_gate_observe(arg->gate);
+        arg->result = pros_wait_worker_gate_prepare_park(arg->gate, observed);
+    }
+    return 0;
+}
+
+static int deferred_worker_gate_race_test(void)
+{
+    for (uint32_t round = 0u; round < DEFERRED_GATE_RACE_ROUNDS; ++round) {
+        struct pros_wait_worker_gate gate;
+        pthread_barrier_t barrier;
+        pthread_t producer, worker;
+        struct deferred_gate_race_arg producer_arg, worker_arg;
+        if (pros_wait_worker_gate_init(&gate) != 0 ||
+            pthread_barrier_init(&barrier, 0, 2u) != 0)
+            return -1;
+        producer_arg = (struct deferred_gate_race_arg){
+            &gate, &barrier, 1, -99
+        };
+        worker_arg = (struct deferred_gate_race_arg){
+            &gate, &barrier, 0, -99
+        };
+        if (pthread_create(&producer, 0, deferred_gate_race_worker,
+                           &producer_arg) != 0 ||
+            pthread_create(&worker, 0, deferred_gate_race_worker,
+                           &worker_arg) != 0)
+            return -1;
+        void *producer_result = 0, *worker_result = 0;
+        if (pthread_join(producer, &producer_result) != 0 ||
+            pthread_join(worker, &worker_result) != 0 ||
+            producer_result || worker_result) {
+            pthread_barrier_destroy(&barrier);
+            return -1;
+        }
+        /*
+         * If the worker committed PARKED (0), the producer must have observed
+         * that state and requested a wake (1). Otherwise the sequence mismatch
+         * must have made prepare_park return 1. Neither interleaving may sleep
+         * with an unobserved signal.
+         */
+        if ((worker_arg.result == 0 && producer_arg.result != 1) ||
+            (worker_arg.result == 1 && producer_arg.result != 0) ||
+            (worker_arg.result != 0 && worker_arg.result != 1) ||
+            __atomic_load_n(&gate.state, __ATOMIC_ACQUIRE) !=
+                (worker_arg.result == 0
+                    ? PROS_WAIT_WORKER_GATE_RUNNING
+                    : PROS_WAIT_WORKER_GATE_RUNNING)) {
+            pthread_barrier_destroy(&barrier);
+            return -1;
+        }
+        pthread_barrier_destroy(&barrier);
+    }
+    return 0;
+}
+
+
 int main(void)
 {
 #define RUN_TEST(test_fn) do { \
