@@ -1458,19 +1458,131 @@ struct pros_thread *thread_current(void) {
     return current_thread;
 }
 
+enum thread_dispatch_path {
+    THREAD_DISPATCH_COOPERATIVE = 1,
+    THREAD_DISPATCH_INTERRUPT = 2,
+};
+
+static int thread_interrupt_frame_valid(
+    const struct pros_interrupt_frame *frame,
+    enum pros_interrupt_frame_kind frame_kind);
+
+/* Restore a candidate to the tail without consuming the public enqueue-failure
+ * hook: this is rollback of a speculative dequeue, not a new publication. */
+static int thread_requeue_dequeued_candidate(struct pros_thread *thread)
+{
+    if (!thread || thread->state == PROS_THREAD_DEAD ||
+        thread->state == PROS_THREAD_BLOCKED || thread->next || thread->prev ||
+        runq_head == thread || !thread_process_runnable(thread))
+        return -1;
+
+    thread->state = PROS_THREAD_READY;
+    thread->next = 0;
+    thread->prev = runq_tail;
+    if (runq_tail) runq_tail->next = thread;
+    else runq_head = thread;
+    runq_tail = thread;
+    return 0;
+}
+
+static int thread_continuation_payload_consistent(
+    const struct pros_thread *thread)
+{
+    if (!thread) return 0;
+    switch (thread->continuation_kind) {
+    case PROS_THREAD_CONTINUATION_FIRST_RUN_COOPERATIVE:
+    case PROS_THREAD_CONTINUATION_COOPERATIVE:
+        return !thread->interrupt_frame &&
+               thread->interrupt_frame_kind == PROS_INTERRUPT_FRAME_NONE;
+    case PROS_THREAD_CONTINUATION_INTERRUPT_FRAME:
+        return thread->interrupt_frame &&
+               thread_interrupt_frame_valid(
+                   thread->interrupt_frame,
+                   (enum pros_interrupt_frame_kind)thread->interrupt_frame_kind);
+    case PROS_THREAD_CONTINUATION_NONE:
+    case PROS_THREAD_CONTINUATION_FIRST_RUN_IRET:
+    default:
+        return 0;
+    }
+}
+
+static int thread_continuation_matches_dispatch(
+    const struct pros_thread *thread, enum thread_dispatch_path path)
+{
+    if (!thread_continuation_payload_consistent(thread)) return 0;
+    if (thread->continuation_kind ==
+        PROS_THREAD_CONTINUATION_FIRST_RUN_COOPERATIVE)
+        return path == THREAD_DISPATCH_COOPERATIVE ||
+               path == THREAD_DISPATCH_INTERRUPT;
+    if (thread->continuation_kind ==
+        PROS_THREAD_CONTINUATION_COOPERATIVE)
+        return path == THREAD_DISPATCH_COOPERATIVE;
+    if (thread->continuation_kind ==
+        PROS_THREAD_CONTINUATION_INTERRUPT_FRAME)
+        return path == THREAD_DISPATCH_INTERRUPT;
+    return 0;
+}
+
+/*
+ * Both restore paths consume the same run queue. Scan only the entries that
+ * existed at entry, rotating valid-but-incompatible continuations to the tail.
+ * Thus one path cannot steal or discard a continuation owned by the other.
+ */
+static struct pros_thread *thread_dequeue_for_dispatch(
+    enum thread_dispatch_path path)
+{
+    uint64_t scan_limit = 0u;
+    for (struct pros_thread *it = runq_head;
+         it && scan_limit < 65536u; it = it->next)
+        ++scan_limit;
+
+    if (scan_limit == 65536u)
+        return 0; /* Corrupt/cyclic queue: fail closed. */
+
+    for (uint64_t scanned = 0u; scanned < scan_limit; ++scanned) {
+        struct pros_thread *next = thread_dequeue();
+        if (!next) return 0;
+
+        if (!thread_process_runnable(next)) {
+            next->state = thread_ineligible_state(next);
+            if (next->state == PROS_THREAD_DEAD) {
+                next->interrupt_frame = 0;
+                next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+                next->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
+                next->blocked_syscall = 0u;
+            }
+            continue;
+        }
+
+        if (next->state == PROS_THREAD_DEAD ||
+            next->state == PROS_THREAD_BLOCKED)
+            continue;
+
+        if (!thread_continuation_payload_consistent(next)) {
+            /* A READY thread with no valid continuation is not dispatchable. */
+            next->interrupt_frame = 0;
+            next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+            next->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
+            next->blocked_syscall = 0u;
+            next->state = PROS_THREAD_DEAD;
+            continue;
+        }
+
+        if (thread_continuation_matches_dispatch(next, path))
+            return next;
+
+        if (thread_requeue_dequeued_candidate(next) != 0)
+            return 0;
+    }
+    return 0;
+}
+
 int thread_schedule(void) {
     struct pros_thread *next;
     struct pros_thread *prev = current_thread;
 
-    do {
-        next = thread_dequeue();
-        if (!next) return -1;
-        if (!thread_process_runnable(next)) {
-            /* A blocked kernel worker remains wakeable; invalid owners die. */
-            next->state = thread_ineligible_state(next);
-        }
-    } while (next->state == PROS_THREAD_DEAD ||
-             next->state == PROS_THREAD_BLOCKED);
+    next = thread_dequeue_for_dispatch(THREAD_DISPATCH_COOPERATIVE);
+    if (!next) return -1;
 
     /*
      * Queue the previous runnable thread before changing address spaces.
