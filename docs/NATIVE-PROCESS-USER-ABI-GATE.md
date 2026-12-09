@@ -114,8 +114,8 @@ blocking wait, or userspace termination exists.
 - The request uses bounded offsets into one copied blob, not nested user pointers. The kernel copies the complete request into kernel-owned memory before parsing the path, argv and envp; counts, offsets, NUL termination, path form, aggregate argument bytes, reserved fields and request size are checked before VFS lookup.
 - Added `PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY` (ID 11). Retry tokens are bound to the parent PID that created them; another process cannot release the owner's staging resources. A process with pending staging cleanup cannot commit exit until it retries cleanup.
 - Added request-contract tests for valid input, wrong ABI version, header overlap, excessive argument count, invalid user pointer, and owner-mismatch cleanup. Added syscall policy-mask and CPL0-denial tests for IDs 10 and 11.
-- These are source-level additions only until exact-head CI runs. No CPL3 program has yet exercised ID 10 end-to-end.
-- ID 9 remains polling-only. No public termination syscall, blocking wait, generic wait queue, page pinning, persistent executable trust root, or SMP lifecycle guarantee is added. FatFs/ProsenjitFS UNKNOWN trust remains fail-closed.
+- Exact-head Build/Boot and Security runs for PR #776 passed at commit `9a70c3537238192196c35120d0b936fdd2aefbed`; the kernel request-contract tests pass. No CPL3 program has yet exercised ID 10 end-to-end.
+- ID 9 remains polling-only. ID 12 is now the parent-authorized synchronous direct-child force-stop operation; it is not a graceful shutdown or process-tree kill. No blocking wait, generic wait queue, page pinning, persistent executable trust root, or SMP lifecycle guarantee is added. FatFs/ProsenjitFS UNKNOWN trust remains fail-closed.
 
 
 ## Parent-authorized direct-child termination ABI checkpoint — 2026-12-09
@@ -124,4 +124,12 @@ blocking wait, or userspace termination exists.
 - The operation is synchronous and forceful: it reuses `process_exit()` so the existing IPC waiter, thread termination, stack/CR3 preflight and ZOMBIE publication rules remain authoritative. Repeating the request for an already-ZOMBIE direct child is idempotent.
 - A child that still owns child processes is rejected with `EBUSY`; this syscall does not recursively kill a process tree and does not provide graceful application shutdown. After successful termination, the parent uses ID 9 to copy the exit status and reap the ZOMBIE.
 - Added kernel lifecycle regressions for self-termination rejection, missing child, unrelated parent rejection, successful direct-child termination, idempotent repeat, and final wait/reap. Added syscall policy-mask and CPL0-denial checks.
-- Exact-head Build/Boot and Security checks are pending. This remains UP-only and does not claim concurrent/SMP lifecycle safety.
+- Kernel helper-level lifecycle, policy-mask and CPL0-denial regressions passed in PR #777's earlier exact-head runs. A follow-up now adds a real CPL3 test: the bootstrap parent queues a READY child, calls ID 12, then ID 9 and validates the copied exit status. Exact-head CI for that new CPL3 test is pending. This remains UP-only and does not claim concurrent/SMP lifecycle safety.
+
+
+## CPL3 direct-child termination + wait syscall regression — 2026-12-09
+
+- The boot fixture queues a finite READY child while the bootstrap parent is still the running thread, with local timer interrupts disabled so the child cannot race ahead and exit naturally.
+- The child PID is copied into the parent's private user test page. The CPL3 assembly test calls syscall ID 12 with exit status 73, then syscall ID 9 with a writable status-output pointer; it verifies success and the copied status value.
+- The kernel completion path additionally verifies that the child process and owned-thread lookup are both gone after the user-mode wait/reap sequence.
+- Exact-head Build/Boot and Security Architecture checks are pending for the test addition. This validates the public terminate/wait syscall path, not CPL3 spawn ID 10.
