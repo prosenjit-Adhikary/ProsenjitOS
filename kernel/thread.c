@@ -363,6 +363,9 @@ extern char stack_top[];
 static uint64_t thread_stack_slots[(PROS_THREAD_STACK_SLOT_COUNT + 63u) / 64u];
 static uint8_t thread_test_fail_stack_allocation;
 static uint8_t thread_test_fail_enqueue;
+/* Narrow self-test observer: count successful READY publications for one thread. */
+static struct pros_thread *thread_test_enqueue_watch;
+static uint32_t thread_test_enqueue_success_count;
 
 uint32_t thread_test_stack_slots_in_use(void) {
     uint32_t count = 0u;
@@ -1549,6 +1552,8 @@ int thread_enqueue(struct pros_thread *thread) {
     if (runq_tail) runq_tail->next = thread;
     else runq_head = thread;
     runq_tail = thread;
+    if (thread == thread_test_enqueue_watch)
+        ++thread_test_enqueue_success_count;
     thread_irq_restore(irq_flags);
     return 0;
 }
@@ -3771,12 +3776,19 @@ int thread_kernel_selftest(void) {
                 retry_link, PROS_WAIT_OUTCOME_SIGNALED) != 1)
             return -98;
 
-        /* Force the first READY enqueue to fail after the owner drain. */
+        /*
+         * Count successful READY publications for this probe only. The
+         * self-link sentinel forces the first attempt to fail without adding
+         * run-queue membership.
+         */
+        thread_test_enqueue_watch = &probe;
+        thread_test_enqueue_success_count = 0u;
         probe.next = &probe;
         if (thread_scheduler_selftest_capture_wait_frame(
                 &probe, retry_frame, PROS_INTERRUPT_FRAME_USER) != 0)
             return -99;
-        if (probe.state != PROS_THREAD_BLOCKED)
+        if (probe.state != PROS_THREAD_BLOCKED ||
+            thread_test_enqueue_success_count != 0u)
             return -102;
         /* The self-link sentinel blocks enqueue but is not run-queue membership. */
         if (runq_head == &probe || runq_tail == &probe)
@@ -3801,7 +3813,8 @@ int thread_kernel_selftest(void) {
         if (thread_scheduler_selftest_capture_wait_frame(
                 &probe, retry_frame, PROS_INTERRUPT_FRAME_USER) != 0)
             return -108;
-        if (probe.state != PROS_THREAD_READY)
+        if (probe.state != PROS_THREAD_READY ||
+            thread_test_enqueue_success_count != 1u)
             return -120;
         if (!thread_is_queued(&probe))
             return -110;
@@ -3818,9 +3831,12 @@ int thread_kernel_selftest(void) {
             !thread_is_queued(&probe) ||
             thread_remove_queued(&probe) != 0 ||
             thread_is_queued(&probe) ||
-            probe.state != PROS_THREAD_READY)
+            probe.state != PROS_THREAD_READY ||
+            thread_test_enqueue_success_count != 1u)
             return -101;
 
+        thread_test_enqueue_watch = 0;
+        thread_test_enqueue_success_count = 0u;
         thread_wait_owner_test_release_registration = 0;
         /*
          * The coordinated retry test leaves a valid RETIRED generation.
