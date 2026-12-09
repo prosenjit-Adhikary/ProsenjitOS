@@ -115,3 +115,18 @@
   registry remains single-control-plane-owner and is not thread-safe.
 - [ ] No package installation, process launch, display/input service, or
   desktop session runtime support is claimed.
+
+
+### 2026-12-09 — DML malformed-manifest boundary regressions
+
+- [x] Added fixed-width unterminated ID and entry-path cases to verify bounded
+  validation rejects fields with no NUL terminator inside their declared
+  storage.
+- [x] Added dependency-count overflow, self-dependency, and empty-dependency
+  rejection cases.
+- [x] Added a contract test that unknown optional feature bits remain advisory;
+  required feature bits continue to gate registration.
+- [x] Added a reinitialization assertion proving a prior selection is cleared.
+- [ ] Exact-head CI must pass before these tests are marked verified.
+- [ ] These are host-side manifest validation tests only; they do not add
+  package installation, launch, synchronization, or desktop-session support.
