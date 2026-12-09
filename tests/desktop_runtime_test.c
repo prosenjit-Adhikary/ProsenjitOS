@@ -504,6 +504,17 @@ int main(void)
         CHECK(pros_dml_runtime_stop(&runtime) == PROS_DML_OK, 20);
     }
     {
+        struct pros_dml_session_ref exhausted_ref;
+        runtime.next_session_generation = UINT64_MAX;
+        CHECK(pros_dml_runtime_start(&runtime, "session") == PROS_DML_OK, 21);
+        CHECK(pros_dml_runtime_get_session_ref(&runtime, &exhausted_ref) ==
+              PROS_DML_OK, 21);
+        CHECK(exhausted_ref.generation == UINT64_MAX, 21);
+        CHECK(pros_dml_runtime_stop(&runtime) == PROS_DML_OK, 21);
+        CHECK(pros_dml_runtime_start(&runtime, "session") ==
+              PROS_DML_ENOSPC, 21);
+    }
+    {
         struct pros_dml_runtime before_reinit = runtime;
         CHECK(pros_dml_runtime_init(&runtime, &manager, &ops, &mock) ==
               PROS_DML_ESTATE, 19);
