@@ -2747,3 +2747,14 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - No kernel source was changed; this is a traceability correction that prevents the multi-owner foundation from being misreported as production WaitAny/WaitAll support.
 - Design audit updated in the same branch. Security Architecture exact-head run `48090627206` was SUCCESS; Build/Boot run `48090627175` was IN_PROGRESS at the time of audit. No Build/Boot PASS is claimed for this head.
 - PR #767 remains Draft/Open/Unmerged. Next code gate: production EVENT typed-owner adapter, coordinated registration/claim/drain handoff, auto-reset preservation under abort/retry/cancel, and focused race tests. IPC migration follows only after EVENT integration is sound.
+
+
+## 2026-12-09 — Scheduler continuation-dispatch source audit
+
+- Audited PR #767 head `1f7e3fc29db45b82442d2fd8244743cccc6557d0`, including `kernel/thread.c`, `kernel/include/thread.h`, `kernel/context_switch.asm`, `kernel/idt.asm`, and the first-run stack-alias regression.
+- Confirmed the stack-layout correction is present: cooperative startup image `[stack_top - 56, stack_top)`; 160-byte IRET image `[stack_top - 216, stack_top - 56)`; synthesized kernel IRET target RSP remains `stack_top`.
+- Found the next independent correctness gap: `thread_schedule()` / `thread_schedule_preempt()` restore `context.rsp` through the cooperative assembly path, while `thread_schedule_interrupt()` returns an IRET frame to the interrupt stubs. Both select from the shared run queue, but `pros_thread` has no authoritative continuation discriminator. `interrupt_frame_kind` only identifies KERNEL versus USER selector class and cannot represent cooperative versus IRET restore ownership.
+- Added `docs/SCHEDULER-CONTINUATION-DISPATCH-DESIGN.md` in commit `5285ea850c64251f110ec37897f15d28081d2e01`. It records exact source facts, a separate continuation-state model, atomic state/payload publication requirements, the explicit low-level restore decision, fail-closed compatibility rules, and the required mixed-scheduler regression matrix.
+- This is a design/audit checkpoint only. No scheduler C/assembly behavior changed, and no unified continuation dispatcher or production fix is claimed. Do not mark Phase 2 complete or merge PR #767.
+- Next implementation milestone: add the authoritative continuation discriminator and route shared run-queue selection through one validated dispatch decision, preserving separate cooperative and IRET restore instructions. Add regression coverage before enabling mixed-path scheduling.
+- Exact-head CI for the documentation update must be checked separately; earlier workflow SUCCESS on `1f7e3fc29db45b82442d2fd8244743cccc6557d0` does not validate this new head.
