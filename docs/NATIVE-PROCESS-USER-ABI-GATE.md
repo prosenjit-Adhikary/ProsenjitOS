@@ -1,6 +1,6 @@
 # Native Process User ABI Gate
 
-Status: partial implementation. Native spawn ID 10, owner-bound cleanup retry ID 11, and direct-child force-terminate ID 12 are implemented on stacked user-ABI branches; exact-head Build/Boot and Security validation are pending. ID 9 remains nonblocking. No blocking wait or graceful process-tree termination is implemented.
+Status: partial implementation. Native spawn ID 17, owner-bound cleanup retry ID 18, and direct-child force-terminate ID 19 are implemented on stacked user-ABI branches; exact-head Build/Boot and Security validation are pending. ID 16 remains nonblocking. No blocking wait or graceful process-tree termination is implemented.
 
 ## Source audit (2026-12-09)
 
@@ -10,7 +10,7 @@ The current native launch chain is deliberately kernel-internal:
 - `process_spawn_owned()` publishes the child only after its kernel-side construction and scheduler admission succeed.
 - `process_exit()` commits a process to ZOMBIE only after thread termination succeeds.
 - `process_wait()` is a synchronous kernel API. It returns `-2` while the child is not yet ZOMBIE; it does not block or register a waiter. On a ZOMBIE child it performs preflight and destructive reap under the current UP IRQ-exclusion transaction.
-- The public ABI exposes process exit (ID 8), nonblocking direct-child wait/reap (ID 9), bounded path spawn (ID 10), owner-bound spawn-cleanup retry (ID 11), and parent-authorized direct-child force-terminate (ID 12). ID 9 still returns `EAGAIN` for a live child; no blocking wait queue or graceful process-tree termination exists.
+- The public ABI exposes process exit (ID 8), nonblocking direct-child wait/reap (ID 16), bounded path spawn (ID 17), owner-bound spawn-cleanup retry (ID 18), and parent-authorized direct-child force-terminate (ID 19). ID 16 still returns `EAGAIN` for a live child; no blocking wait queue or graceful process-tree termination exists.
 - `copy_from_user()` and `copy_to_user()` validate ranges and recover from faults, but they do not pin user pages across a later asynchronous operation.
 - `thread_terminate_process()` is a kernel lifecycle operation, not a parent-authorized userspace terminate contract.
 
@@ -41,7 +41,7 @@ These boundaries were checked in PR #758's current source: `kernel/process.c`, `
 
 ## DML integration gate
 
-PR #772 may continue developing its backend-neutral orchestration and tests. Public spawn ID 10 and synchronous direct-child force-stop ID 12 now exist on stacked branches; ID 9 can reap the resulting ZOMBIE without polling a live child. A production native adapter remains blocked by the lack of a production executable trust root for UNKNOWN filesystem providers, no graceful/process-tree shutdown semantics, and the absence of real CPL3 adapter tests. Do not wire a mock backend into boot and do not claim Xfce/KDE launch support before real adapter and display/input integration are validated.
+PR #772 may continue developing its backend-neutral orchestration and tests. Public spawn ID 17 and synchronous direct-child force-stop ID 19 now exist on stacked branches; ID 16 can reap the resulting ZOMBIE without polling a live child. A production native adapter remains blocked by the lack of a production executable trust root for UNKNOWN filesystem providers, no graceful/process-tree shutdown semantics, and the absence of real CPL3 adapter tests. Do not wire a mock backend into boot and do not claim Xfce/KDE launch support before real adapter and display/input integration are validated.
 
 
 ## Syscall register and usercopy audit — 2026-12-09
@@ -57,7 +57,7 @@ The entry/dispatch path was checked directly in `kernel/idt.asm`,
 - Therefore the dispatcher's current indices are `registers[5] = RDI`,
   `registers[4] = RSI`, `registers[3] = RDX`, `registers[2] = RCX`,
   `registers[7] = R8`, and `registers[8] = R9`.
-- PR #773's ID 9 mapping (RDI=direct-child PID, RSI=status pointer) matches
+- PR #773's ID 16 mapping (RDI=direct-child PID, RSI=status pointer) matches
   the actual entry frame. Future ABI work must use this mapping and must not
   assume the System V function-call argument order is already represented by
   the C array indices.
@@ -104,32 +104,32 @@ The entry/dispatch path was checked directly in `kernel/idt.asm`,
   semantics, and race handling with exit and wait.
 
 This section is an audit/design clarification only. It adds no syscall,
-does not change ID 9's nonblocking behavior, and does not claim page pinning,
+does not change ID 16's nonblocking behavior, and does not claim page pinning,
 blocking wait, or userspace termination exists.
 
 
 ## Public native spawn ABI v1 implementation checkpoint — 2026-12-09
 
-- Added `PROSENJIT_SYS_PROCESS_SPAWN` (ID 10). RDI points to a versioned, pointer-free `prosenjit_process_spawn_request_v1`; PID is returned directly in RAX only after the owned VFS path-spawn transaction succeeds. RDX returns an opaque cleanup token when provider close/mount-release cleanup remains pending.
+- Added `PROSENJIT_SYS_PROCESS_SPAWN` (ID 17). RDI points to a versioned, pointer-free `prosenjit_process_spawn_request_v1`; PID is returned directly in RAX only after the owned VFS path-spawn transaction succeeds. RDX returns an opaque cleanup token when provider close/mount-release cleanup remains pending.
 - The request uses bounded offsets into one copied blob, not nested user pointers. The kernel copies the complete request into kernel-owned memory before parsing the path, argv and envp; counts, offsets, NUL termination, path form, aggregate argument bytes, reserved fields and request size are checked before VFS lookup.
-- Added `PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY` (ID 11). Retry tokens are bound to the parent PID that created them; another process cannot release the owner's staging resources. A process with pending staging cleanup cannot commit exit until it retries cleanup.
+- Added `PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY` (ID 18). Retry tokens are bound to the parent PID that created them; another process cannot release the owner's staging resources. A process with pending staging cleanup cannot commit exit until it retries cleanup.
 - Added request-contract tests for valid input, wrong ABI version, header overlap, excessive argument count, invalid user pointer, and owner-mismatch cleanup. Added syscall policy-mask and CPL0-denial tests for IDs 10 and 11.
-- Exact-head Build/Boot and Security runs for PR #776 passed at commit `9a70c3537238192196c35120d0b936fdd2aefbed`; the kernel request-contract tests pass. No CPL3 program has yet exercised ID 10 end-to-end.
-- ID 9 remains polling-only. ID 12 is now the parent-authorized synchronous direct-child force-stop operation; it is not a graceful shutdown or process-tree kill. No blocking wait, generic wait queue, page pinning, persistent executable trust root, or SMP lifecycle guarantee is added. FatFs/ProsenjitFS UNKNOWN trust remains fail-closed.
+- Exact-head Build/Boot and Security runs for PR #776 passed at commit `9a70c3537238192196c35120d0b936fdd2aefbed`; the kernel request-contract tests pass. No CPL3 program has yet exercised ID 17 end-to-end.
+- ID 16 remains polling-only. ID 19 is now the parent-authorized synchronous direct-child force-stop operation; it is not a graceful shutdown or process-tree kill. No blocking wait, generic wait queue, page pinning, persistent executable trust root, or SMP lifecycle guarantee is added. FatFs/ProsenjitFS UNKNOWN trust remains fail-closed.
 
 
 ## Parent-authorized direct-child termination ABI checkpoint — 2026-12-09
 
-- Added syscall ID 12: RDI is a direct-child PID and RSI is the signed exit status. The caller must be the active parent process; self-termination and non-child PIDs are rejected.
+- Added syscall ID 19: RDI is a direct-child PID and RSI is the signed exit status. The caller must be the active parent process; self-termination and non-child PIDs are rejected.
 - The operation is synchronous and forceful: it reuses `process_exit()` so the existing IPC waiter, thread termination, stack/CR3 preflight and ZOMBIE publication rules remain authoritative. Repeating the request for an already-ZOMBIE direct child is idempotent.
-- A child that still owns child processes is rejected with `EBUSY`; this syscall does not recursively kill a process tree and does not provide graceful application shutdown. After successful termination, the parent uses ID 9 to copy the exit status and reap the ZOMBIE.
+- A child that still owns child processes is rejected with `EBUSY`; this syscall does not recursively kill a process tree and does not provide graceful application shutdown. After successful termination, the parent uses ID 16 to copy the exit status and reap the ZOMBIE.
 - Added kernel lifecycle regressions for self-termination rejection, missing child, unrelated parent rejection, successful direct-child termination, idempotent repeat, and final wait/reap. Added syscall policy-mask and CPL0-denial checks.
-- Kernel helper-level lifecycle, policy-mask and CPL0-denial regressions passed. The follow-up CPL3 test also passed exact-head Build/Boot run `48369482563` and Security Architecture run `48369482711` at commit `2bd8ccf303bf447c380fe1925dadb0ec68c38e86`: the bootstrap parent queues a READY child, calls ID 12, then ID 9 and validates copied exit status 73. Both ISO QEMU and Native BIOS QEMU emitted the required CPL3 syscall milestone before the harness timeout. This remains UP-only and does not claim concurrent/SMP lifecycle safety.
+- Kernel helper-level lifecycle, policy-mask and CPL0-denial regressions passed. The follow-up CPL3 test also passed exact-head Build/Boot run `48369482563` and Security Architecture run `48369482711` at commit `2bd8ccf303bf447c380fe1925dadb0ec68c38e86`: the bootstrap parent queues a READY child, calls ID 19, then ID 16 and validates copied exit status 73. Both ISO QEMU and Native BIOS QEMU emitted the required CPL3 syscall milestone before the harness timeout. This remains UP-only and does not claim concurrent/SMP lifecycle safety.
 
 
 ## CPL3 direct-child termination + wait syscall regression — 2026-12-09
 
 - The boot fixture queues a finite READY child while the bootstrap parent is still the running thread, with local timer interrupts disabled so the child cannot race ahead and exit naturally.
-- The child PID is copied into the parent's private user test page. The CPL3 assembly test calls syscall ID 12 with exit status 73, then syscall ID 9 with a writable status-output pointer; it verifies success and the copied status value.
+- The child PID is copied into the parent's private user test page. The CPL3 assembly test calls syscall ID 19 with exit status 73, then syscall ID 16 with a writable status-output pointer; it verifies success and the copied status value.
 - The kernel completion path additionally verifies that the child process and owned-thread lookup are both gone after the user-mode wait/reap sequence.
-- Exact-head Build/Boot run `48369482563` and Security Architecture run `48369482711` passed at `2bd8ccf303bf447c380fe1925dadb0ec68c38e86`. The ISO and Native BIOS QEMU logs both contain the explicit CPL3 terminate/wait/reap success marker. This validates the public terminate/wait syscall path, not CPL3 spawn ID 10.
+- Exact-head Build/Boot run `48369482563` and Security Architecture run `48369482711` passed at `2bd8ccf303bf447c380fe1925dadb0ec68c38e86`. The ISO and Native BIOS QEMU logs both contain the explicit CPL3 terminate/wait/reap success marker. This validates the public terminate/wait syscall path, not CPL3 spawn ID 17.
