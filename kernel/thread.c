@@ -3040,6 +3040,9 @@ int thread_kernel_selftest(void) {
     static struct pros_wait_completion completion_matrix[
         PROS_WAIT_OUTCOME_REVOKED];
     static struct pros_interrupt_frame continuation_probe_frame;
+    static struct pros_thread dispatch_iret_probe;
+    static struct pros_thread dispatch_cooperative_probe;
+    static struct pros_interrupt_frame dispatch_iret_frame;
     probe.interrupt_frame = 0;
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     probe.continuation_kind =
@@ -3074,6 +3077,47 @@ int thread_kernel_selftest(void) {
     if (thread_continuation_payload_consistent(&probe))
         return -95;
     probe.continuation_kind = PROS_THREAD_CONTINUATION_NONE;
+
+    /* A cooperative dispatch must rotate past an IRET-owned head candidate;
+     * the interrupt dispatch must then select that exact IRET candidate. */
+    if (runq_head || runq_tail ||
+        dispatch_iret_probe.next || dispatch_iret_probe.prev ||
+        dispatch_cooperative_probe.next || dispatch_cooperative_probe.prev)
+        return -96;
+    dispatch_iret_frame = (struct pros_interrupt_frame){0};
+    dispatch_iret_frame.cs = 0x08u;
+    dispatch_iret_probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
+    dispatch_iret_probe.process = 0;
+    dispatch_iret_probe.state = PROS_THREAD_READY;
+    dispatch_iret_probe.interrupt_frame = &dispatch_iret_frame;
+    dispatch_iret_probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
+    dispatch_iret_probe.continuation_kind =
+        PROS_THREAD_CONTINUATION_INTERRUPT_FRAME;
+    dispatch_cooperative_probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
+    dispatch_cooperative_probe.process = 0;
+    dispatch_cooperative_probe.state = PROS_THREAD_READY;
+    dispatch_cooperative_probe.interrupt_frame = 0;
+    dispatch_cooperative_probe.interrupt_frame_kind =
+        PROS_INTERRUPT_FRAME_NONE;
+    dispatch_cooperative_probe.continuation_kind =
+        PROS_THREAD_CONTINUATION_COOPERATIVE;
+    if (thread_enqueue(&dispatch_iret_probe) != 0 ||
+        thread_enqueue(&dispatch_cooperative_probe) != 0 ||
+        thread_dequeue_for_dispatch(THREAD_DISPATCH_COOPERATIVE) !=
+            &dispatch_cooperative_probe ||
+        runq_head != &dispatch_iret_probe ||
+        thread_dequeue_for_dispatch(THREAD_DISPATCH_INTERRUPT) !=
+            &dispatch_iret_probe ||
+        runq_head || runq_tail)
+        return -96;
+    dispatch_iret_probe.interrupt_frame = 0;
+    dispatch_iret_probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    dispatch_iret_probe.continuation_kind = PROS_THREAD_CONTINUATION_NONE;
+    dispatch_iret_probe.state = PROS_THREAD_DEAD;
+    dispatch_cooperative_probe.continuation_kind =
+        PROS_THREAD_CONTINUATION_NONE;
+    dispatch_cooperative_probe.state = PROS_THREAD_DEAD;
+
     pros_wait_registration_init_empty(&probe.wait_registration);
     if (!thread_wait_legacy_handoff_allowed(&probe))
         return -19;
