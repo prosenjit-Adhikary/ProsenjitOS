@@ -3110,6 +3110,7 @@ int thread_kernel_selftest(void) {
     probe.user_interrupt_frame_storage.cs = 0x1Bu;
     probe.user_interrupt_frame_storage.user_ss = 0x23u;
     probe.user_interrupt_frame_storage.user_rsp = 0x70000000u;
+    probe.user_interrupt_frame_storage.rflags = 0x202u;
     probe.interrupt_frame = &probe.user_interrupt_frame_storage;
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
     probe.continuation_kind = PROS_THREAD_CONTINUATION_INTERRUPT_FRAME;
@@ -3148,6 +3149,7 @@ int thread_kernel_selftest(void) {
     dispatch_iret_probe.user_interrupt_frame_storage.cs = 0x1Bu;
     dispatch_iret_probe.user_interrupt_frame_storage.user_ss = 0x23u;
     dispatch_iret_probe.user_interrupt_frame_storage.user_rsp = 0x70000000u;
+    dispatch_iret_probe.user_interrupt_frame_storage.rflags = 0x202u;
     dispatch_iret_probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
     dispatch_iret_probe.process = 0;
     dispatch_iret_probe.state = PROS_THREAD_READY;
