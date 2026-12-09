@@ -139,3 +139,38 @@ The Phase 2 object-lifecycle PRs (#759–#761) are still open Drafts and unrevie
 - The DML session reference is not an authorization capability. Cross-session access must remain enforced by kernel process handles/capabilities and validated IPC/EVENT contracts; the current single-session runtime does not establish multi-session isolation.
 
 **Status:** Phase 3 is **PARTIALLY IMPLEMENTED / BLOCKED**, not complete. The session identity slice has exact-head DML/security test evidence, but process integration, suspend/resume, graceful service lifecycle, session isolation and broader integration/QEMU/SMP verification remain open.
+
+
+## Cross-phase prerequisite status refresh — 2026-12-09
+
+This refresh expands the Phase 3 gate to include unfinished Phase 1 and Phase 2 work, as requested. The listed PRs are current open heads; all have zero submitted reviews in the audited review lists. A successful CI run is build/test evidence for that exact head, not approval, merge, or proof of complete architectural integration.
+
+### Phase 1 dependency stack
+
+| PR | Scope | Current gate |
+|---|---|---|
+| #642 | Transactional process wait/reap | Open, non-draft, unmerged; GitHub reports mergeable=false; no submitted reviews. Exact head `a6df5f13d26d30a2f21587ad893b75f8089179ac` has Build/Boot run #46412287902 and Security run #46412288029 successful. Resolve mergeability and obtain review before integration. |
+| #749 | Transactional reap preflight integration | Open Draft; exact head `869170c4d6619ca5b67db434fd69bd2bbb95fafa`; Build/Boot #47479291852 and Security #47479291849 successful. |
+| #758 | VFS path-based native spawn | Open Draft, stacked on executable snapshot branch; exact head `156eb5e9a8a35e5383d11e4fef17ddd58afe4d5f`; Build/Boot #48373606602 and Security #48373606574 successful. |
+| #773 | Nonblocking direct-child wait/reap ABI | Open Draft, stacked on #758 base; no review. Revalidate exact-head CI and syscall/usercopy contract during integration. |
+| #776 | Bounded native process spawn ABI v1 | Open Draft, stacked on #758 base; exact head `0a51a641f17401f65e36171f20a3c586cf727644`; no review. |
+| #777 | Parent-authorized direct-child termination ABI | Open Draft, stacked on #776; exact head `e2ca6030b0bceefc32ec63d87b608e56a34c103e`; no review. |
+
+### Phase 2 dependency stack
+
+| PR | Scope | Current gate |
+|---|---|---|
+| #759 | Native object and capability handle lifecycle | Open Draft, stacked on #758; exact head Build/Boot #47394262010 and Security #47394262008 successful. |
+| #760 | Checked owner release and IPC channel teardown | Open Draft, stacked on #759; exact head Build/Boot #47357560327 and Security #47357560535 successful. |
+| #761 | Object-wide capability revocation and finalizer groundwork | Open Draft, stacked on #760; exact head Build/Boot #47478318436 and Security #47478318480 successful. Its later source includes a cross-CPU atomic spinlock and deferred finalizer dispatch, superseding the earlier #759-only UP interrupt-exclusion implementation; NMI safety and process/thread subsystem SMP coverage remain separate constraints. |
+| #763 | Cross-process Windows HANDLE transfer | Open Draft, stacked on #761; exact head Build/Boot #47479607511 and Security #47479607505 successful. |
+| #764 | Authorize guest HANDLE transfer through process handles | Open Draft, stacked on #763; exact head Build/Boot #47480846168 and Security #47480846133 successful. |
+| #766 | Linux VFS open-file-description contract and FD namespace | Open Draft, stacked on #764; exact head Build/Boot #47538521822 and Security #47538521811 successful. |
+| #767 | Windows HANDLE waitability contract | Open Draft, stacked on #766; Build/Boot #48375977459 was in progress at audit time; Security #48375977469 succeeded. |
+
+### Cross-phase execution rule
+
+- The Phase 1 process ABI and reap lifecycle are prerequisites for a production DML backend. The DML backend PR #778 currently documents force-stop-only teardown and explicitly is not a graceful desktop logout/service protocol.
+- Phase 2 guest HANDLE/FD tables are separate namespaces adapted over native objects; they do not by themselves prove all Windows waitability, Linux open-description semantics, or cross-session authorization paths are fully integrated.
+- Keep PRs open and unmerged until source review, dependency ordering, exact-head tests, and repository review policy are satisfied. Do not rewrite/rebase stacked branches blindly; first inspect commit ancestry and conflicts.
+- No Phase 1/2 completion claim is made by this status refresh. Phase 3 remains in progress; no SMP claim is made for process registry, scheduler, IPC, or service-manager concurrency.
