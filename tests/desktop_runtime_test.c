@@ -153,6 +153,9 @@ int main(void)
     struct pros_dml_runtime runtime;
     struct pros_dml_runtime other_runtime = {0};
     struct pros_dml_runtime_ops ops = { mock_start, mock_stop };
+    struct pros_dml_session_ref first_session_ref;
+    struct pros_dml_session_ref second_session_ref;
+    struct pros_dml_session_ref untouched_session_ref = { 0xA5u, 0x5Au, 0x1234u };
     struct mock_backend mock = {0};
     struct pros_dml_manifest manifest;
     const char *active = 0;
@@ -433,6 +436,49 @@ int main(void)
     CHECK(pros_dml_runtime_stop(&runtime) == PROS_DML_OK, 15);
     CHECK(mock.reentry_stop_result == PROS_DML_ESTATE, 15);
     CHECK(pros_dml_runtime_active(&runtime, &active) == PROS_DML_ENOENT, 15);
+
+    /* Runtime-local identity is generation-bound and invalidated by stop. */
+    CHECK(pros_dml_runtime_get_session_ref(&runtime,
+                                           &untouched_session_ref) ==
+          PROS_DML_ENOENT, 18);
+    {
+        const struct pros_dml_session_ref expected = {
+            0xA5u, 0x5Au, 0x1234u
+        };
+        CHECK(memcmp(&untouched_session_ref, &expected,
+                     sizeof(expected)) == 0, 18);
+    }
+    CHECK(pros_dml_runtime_start(&runtime, "session") == PROS_DML_OK, 18);
+    CHECK(pros_dml_runtime_get_session_ref(&runtime,
+                                           &first_session_ref) ==
+          PROS_DML_OK, 18);
+    CHECK(first_session_ref.session_id == 1u &&
+          first_session_ref.reserved == 0u &&
+          first_session_ref.generation != 0u, 18);
+    CHECK(pros_dml_runtime_validate_session_ref(&runtime,
+                                                &first_session_ref) ==
+          PROS_DML_OK, 18);
+    CHECK(pros_dml_runtime_stop(&runtime) == PROS_DML_OK, 18);
+    CHECK(pros_dml_runtime_validate_session_ref(&runtime,
+                                                &first_session_ref) ==
+          PROS_DML_ESTALE, 18);
+
+    CHECK(pros_dml_runtime_start(&runtime, "session") == PROS_DML_OK, 19);
+    CHECK(pros_dml_runtime_get_session_ref(&runtime,
+                                           &second_session_ref) ==
+          PROS_DML_OK, 19);
+    CHECK(second_session_ref.session_id == first_session_ref.session_id &&
+          second_session_ref.generation > first_session_ref.generation, 19);
+    CHECK(pros_dml_runtime_validate_session_ref(&runtime,
+                                                &first_session_ref) ==
+          PROS_DML_ESTALE, 19);
+    CHECK(pros_dml_runtime_validate_session_ref(&runtime,
+                                                &second_session_ref) ==
+          PROS_DML_OK, 19);
+    CHECK(pros_dml_runtime_stop(&runtime) == PROS_DML_OK, 19);
+    CHECK(pros_dml_runtime_validate_session_ref(&runtime,
+                                                &second_session_ref) ==
+          PROS_DML_ESTALE, 19);
 
     (void)puts("desktop runtime tests passed");
     return 0;
