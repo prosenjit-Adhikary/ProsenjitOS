@@ -41,7 +41,7 @@ These boundaries were checked in PR #758's current source: `kernel/process.c`, `
 
 ## DML integration gate
 
-PR #772 may continue developing its backend-neutral orchestration and tests. Public spawn ID 17 and synchronous direct-child force-stop ID 19 now exist on stacked branches; ID 16 can reap the resulting ZOMBIE without polling a live child. A production native adapter remains blocked by the lack of a production executable trust root for UNKNOWN filesystem providers, no graceful/process-tree shutdown semantics, and the absence of real CPL3 adapter tests. Do not wire a mock backend into boot and do not claim Xfce/KDE launch support before real adapter and display/input integration are validated.
+PR #772 may continue developing its backend-neutral orchestration and tests. Public spawn ID 17 and synchronous direct-child force-stop ID 19 now exist on stacked branches; ID 16 can reap the resulting ZOMBIE without polling a live child. A production native adapter remains blocked by the lack of a production executable trust root for UNKNOWN filesystem providers, no graceful/process-tree shutdown semantics, and the absence of a successful real CPL3 spawn through the DML adapter. Do not wire a mock backend into boot and do not claim Xfce/KDE launch support before real adapter and display/input integration are validated.
 
 
 ## Syscall register and usercopy audit — 2026-12-09
@@ -114,7 +114,7 @@ blocking wait, or userspace termination exists.
 - The request uses bounded offsets into one copied blob, not nested user pointers. The kernel copies the complete request into kernel-owned memory before parsing the path, argv and envp; counts, offsets, NUL termination, path form, aggregate argument bytes, reserved fields and request size are checked before VFS lookup.
 - Added `PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY` (ID 18). Retry tokens are bound to the parent PID that created them; another process cannot release the owner's staging resources. A process with pending staging cleanup cannot commit exit until it retries cleanup.
 - Added request-contract tests for valid input, wrong ABI version, header overlap, excessive argument count, invalid user pointer, and owner-mismatch cleanup. Added syscall policy-mask and CPL0-denial tests for IDs 10 and 11.
-- Exact-head Build/Boot and Security runs for PR #776 passed at commit `9a70c3537238192196c35120d0b936fdd2aefbed`; the kernel request-contract tests pass. No CPL3 program has yet exercised ID 17 end-to-end.
+- Exact-head Build/Boot and Security runs for PR #776 passed at commit `9a70c3537238192196c35120d0b936fdd2aefbed`; the kernel request-contract tests pass. CPL3 negative validation for ID 17 now passes (wrong ABI version -> EINVAL; invalid nonzero user pointer -> EFAULT). A successful CPL3 spawn and cleanup-token retry remain unverified.
 - ID 16 remains polling-only. ID 19 is now the parent-authorized synchronous direct-child force-stop operation; it is not a graceful shutdown or process-tree kill. No blocking wait, generic wait queue, page pinning, persistent executable trust root, or SMP lifecycle guarantee is added. FatFs/ProsenjitFS UNKNOWN trust remains fail-closed.
 
 
@@ -133,3 +133,11 @@ blocking wait, or userspace termination exists.
 - The child PID is copied into the parent's private user test page. The CPL3 assembly test calls syscall ID 19 with exit status 73, then syscall ID 16 with a writable status-output pointer; it verifies success and the copied status value.
 - The kernel completion path additionally verifies that the child process and owned-thread lookup are both gone after the user-mode wait/reap sequence.
 - Exact-head Build/Boot run `48369482563` and Security Architecture run `48369482711` passed at `2bd8ccf303bf447c380fe1925dadb0ec68c38e86`. The ISO and Native BIOS QEMU logs both contain the explicit CPL3 terminate/wait/reap success marker. This validates the public terminate/wait syscall path, not CPL3 spawn ID 17.
+
+
+## CPL3 process-spawn syscall validation — 2026-12-09
+
+- The bootstrap fixture now copies a complete bounded request blob with a deliberately unsupported ABI version into the parent user page. The CPL3 assembly calls PROCESS_SPAWN ID 17 and requires EINVAL.
+- It then calls ID 17 with a nonzero pointer outside the user address space and requires EFAULT, proving the syscall's bounded usercopy failure path.
+- Exact-head Build/Boot run `48376849531` and Security Architecture run `48376849783` passed at `557311383dd9ecbaf462a5b676b6c644a175e187`. ISO QEMU and Native BIOS QEMU both emitted the CPL3 spawn-validation marker and the terminate/wait/reap marker before their configured timeout.
+- This is negative ABI/usercopy validation only. It does not prove successful VFS-backed CPL3 spawn, provider cleanup retry ID 18, executable trust provisioning, or DML desktop launch.
