@@ -5044,7 +5044,7 @@ int thread_kernel_selftest(void) {
                 &probe, PROS_THREAD_WAIT_EVENT, &coordinated_owner,
                 &thread_wait_primary_test_ops, &coordinated_release) != 0)
             return -1002;
-        if (thread_wait_registration_valid(&probe) ||
+        if (!thread_wait_registration_valid(&probe) ||
             thread_process_termination_preflight(
                 termination_probe_process) == 0)
             return -1003;
