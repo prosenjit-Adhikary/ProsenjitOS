@@ -64,3 +64,185 @@ Any future process-manager change should preserve:
 - a parent cannot exit while a direct child remains live or zombie;
 - process objects are unregistered only after their final object reference is released.
 
+
+
+## Bounded process-registry ownership contract (design gate)
+
+### Audit findings and scope
+
+The process registry is currently an intrusive singly linked list rooted at
+`process_list`; each node's `next` field is a raw process pointer. PID lookup,
+duplicate-PID checks, parent/child scans, membership checks, and unregister
+walk this list. A traversal bound or Floyd cycle detection alone is insufficient:
+the next pointer itself may be corrupt, and dereferencing it before proving
+ownership can fault or access attacker-controlled memory.
+
+The native spawn implementation also has a bounded kernel-owned process/thread
+slot pool. That pool is a useful existing ownership mechanism, but it is not
+currently the registry's complete identity authority. The process registry
+must not infer that every linked node belongs to that pool.
+
+This contract covers registry membership, identity, traversal, publication,
+unregistration, and process-storage lifetime. It does not redesign thread/IPC
+waiter registries or claim SMP safety.
+
+### Non-negotiable invariants
+
+1. **Bounded capacity:** define one compile-time registry capacity and reject
+   admission before modifying any process or registry state when full. The
+   capacity must be justified against the measured process-object size and
+   kernel static-memory budget; do not silently reuse the spawn-pool size as a
+   registry limit without proving the two populations are identical.
+2. **Trusted identity metadata:** keep registry metadata in kernel-owned,
+   fixed-size storage. Each occupied entry records the process storage identity,
+   PID, monotonically changing generation, lifecycle state, and an index-based
+   linkage/ordering field. Metadata is authoritative; a process object's
+   `next` field is not.
+3. **No pre-validation dereference:** APIs receiving a process pointer first
+   compare its value against the bounded set of trusted registered/reserved
+   identities while holding the registry's current UP interrupt exclusion.
+   Do not read `process->pid`, `process->state`, `process->next`, object
+   fields, or parent fields until the pointer has been matched to an owned slot
+   whose storage lifetime is guaranteed by the contract.
+4. **Storage lifetime is part of ownership:** sidecar metadata alone cannot make
+   arbitrary caller-owned or already-freed memory safe. Registration must be
+   restricted to storage whose lifetime the kernel controls (the existing
+   bounded owned pool, after a verified migration of all creation paths, or an
+   equivalent fixed kernel-owned process pool). If compatibility requires
+   caller-provided storage, the caller must transfer an explicit lifetime
+   guarantee and the API must not accept untrusted/stale pointers; this
+   alternative needs a separate proof and is not assumed safe by this design.
+5. **Index-based traversal:** registry links are slot indices with an explicit
+   invalid sentinel, not dereferenced raw pointers. Every traversal executes at
+   most `capacity` steps, validates each index before reading a slot, rejects
+   repeated indices, and checks visited count against the trusted occupied
+   count. A detected inconsistency fails closed and must not attempt repair by
+   following a suspect pointer.
+6. **Generation semantics:** increment a slot generation on each new lifetime;
+   reserve zero as invalid and fail closed rather than silently wrapping. Any
+   future external process identity is a (slot, generation) token, never a raw
+   kernel pointer. PID uniqueness is checked against trusted occupied metadata.
+7. **Atomic publication:** reserve a free slot, initialize the process and all
+   required resources, then publish the slot as REGISTERED as the final
+   visibility point under the existing UP exclusion. Failed construction rolls
+   back the reservation exactly once. No partially initialized process is
+   discoverable or schedulable.
+8. **Two-phase removal:** transition REGISTERED -> REAPING only after all
+   resource, reference-count, child, thread, current-process, and address-space
+   preflights pass. Keep the trusted slot occupied while teardown can still
+   fail. Release the slot and advance its generation only after teardown and
+   object release have succeeded. Retryable failure retains a valid owned
+   REAPING record; it must never expose a freed process as registered.
+9. **No hidden authority in diagnostics:** count, list order, and diagnostic
+   snapshots are derived from trusted metadata. A debug counter or cycle check
+   is not a substitute for slot ownership or lifetime control.
+10. **Concurrency boundary:** the current interrupt-disable mechanism is UP
+    exclusion only. All APIs and comments must state that SMP remains disabled
+    until a real cross-CPU lock/atomic lifetime protocol is implemented and
+    tested. Do not label this design SMP-safe.
+
+### Required lifecycle model
+
+`FREE -> RESERVED -> REGISTERED -> REAPING -> FREE`
+
+- FREE entries contain no process pointer and no live identity.
+- RESERVED entries are kernel-owned construction reservations and are invisible
+  to PID lookup, parent scans, and scheduling.
+- REGISTERED entries are the only entries visible to ordinary registry
+  queries.
+- REAPING entries remain owned and unavailable for reuse while cleanup is
+  pending; ordinary lookup must not return them as active processes.
+- A failed rollback or unregister retains a quarantined, retryable state rather
+  than clearing metadata prematurely.
+
+The authoritative registry should use slot indices for enumeration. The
+process object's intrusive `next` pointer must be removed from registry
+authority; callers that currently walk `process_list` must be migrated to
+bounded metadata iteration. Parent relationships should be represented by
+validated slot/generation identity (or resolved through the registry) so a
+child cannot retain a dangling parent pointer after parent storage is released.
+
+### API behavior requirements
+
+- `process_register`: accept only a kernel-owned RESERVED process slot;
+  reject null, foreign, duplicate, invalid-state, duplicate-PID, and full
+  registry without dereferencing an unowned pointer.
+- `process_lookup`: inspect only trusted slot metadata; return a process
+  pointer only for a matching REGISTERED entry after its storage lifetime is
+  established.
+- `process_unregister`: resolve membership by pointer-value comparison;
+  validate the generation/state and all teardown preconditions; never begin
+  by following `process->next`.
+- `process_pointer_registered`: become a bounded metadata lookup and never
+  traverse process-owned pointers.
+- PID and parent/child queries: use trusted slot fields and bounded iteration;
+  REAPING entries remain accounted for when enforcing parent lifetime.
+- manager initialization: refuse reset while any slot is RESERVED, REGISTERED,
+  or REAPING; initialize metadata only from a fully quiescent state.
+
+### Required regression matrix
+
+The host/self-test fixture must exercise each case with a fresh registry state
+and assert both the return value and unchanged ownership/resource counters on
+rejection:
+
+1. Empty registry lookup and empty iteration.
+2. Exact capacity admission, one-over-capacity rejection, and recovery after
+   a fully completed unregister.
+3. Null, foreign, misaligned, and stale process-pointer values; rejection
+   must not dereference them.
+4. Duplicate pointer, duplicate PID, and same address with a new generation.
+5. Corrupt/out-of-range slot index, self-loop, multi-entry cycle, repeated
+   index, and trusted-count mismatch.
+6. Corrupt legacy `next` pointer; registry operations must not read it.
+7. Invalid slot state and invalid generation, including generation exhaustion.
+8. Failure at reservation, initialization, publication, preflight, thread reap,
+   resource teardown, and final object release; verify retry/rollback behavior.
+9. Double register, double unregister, and unregister of a non-member.
+10. Parent with live child, zombie child, and REAPING child; parent storage must
+    not be released early.
+11. PID reuse only after the previous generation has fully left REAPING.
+12. Manager reinitialization while occupied; it must fail without mutation.
+13. Full registry plus failed construction; no leaked reservation or slot.
+14. Lookup during RESERVED/REAPING transitions; no partially initialized or
+    tearing-down process is returned.
+15. Corruption injection must fail closed without out-of-bounds access,
+    unbounded loops, partial unlink, or resource release.
+
+### Migration and acceptance sequence
+
+1. Inventory every registry reader/writer and every process storage allocator;
+   identify stack/static/caller-owned objects and all users of `process->next`.
+2. Measure `sizeof(struct pros_process)`, existing pool usage, and kernel
+   static-memory budget. Select and document the exact capacity from that
+   evidence before allocating a new pool.
+3. Implement the fixed kernel-owned process storage and trusted metadata
+   together; migrate every creation path before removing the intrusive list.
+4. Convert all list scans to bounded index iteration and parent references to
+   validated identities. Keep the current UP-only exclusion explicit.
+5. Add deterministic corruption/failure injection tests before enabling the
+   new registry in production paths.
+6. Run host regression tests, warnings-as-errors build, Security Architecture,
+   ISO QEMU, and native BIOS QEMU on the exact resulting commit. Report skipped
+   BIOS/conditional tests as skipped, never as PASS.
+
+### Cross-PR deduplication and dependency audit
+
+- #673 and #718 are historical process lifecycle/reap work; reuse their
+  established cleanup and ownership invariants rather than reimplementing
+  teardown.
+- #758 contains the VFS-backed transactional spawn integration and the
+  bounded spawn-owned process/thread slots. The registry design must preserve
+  its rollback and cleanup-token semantics and must not treat that small spawn
+  pool as proof that every process is kernel-owned.
+- #773 is the direct-child wait/reap ABI slice; it must consume the same
+  registry identity and lifecycle rules, not add a second process table.
+- #774 is the invalid-frame IPC waiter quarantine slice; its waiter lifecycle
+  is separate and must not be duplicated or conflated with process registry
+  ownership.
+- Keep #773 and #774 unmerged pending their own exact-head checks/reviews.
+  This registry contract does not authorize merging either PR.
+
+**Status:** design contract only. No process registry source code or tests are
+changed by this document. The implementation gate remains closed until the
+storage-lifetime migration and capacity measurement are complete.
