@@ -1898,7 +1898,8 @@ int thread_scheduler_selftest_capture_wait_frame(
 /*
  * Retire a thread whose saved continuation cannot safely be resumed. Owner
  * callbacks run before scheduler metadata is cleared; any failed detach leaves
- * the thread non-runnable with its registration intact for later recovery.
+ * the thread's registration intact. The scheduler caller must then force the
+ * thread to BLOCKED before abandoning the malformed continuation.
  */
 static int thread_invalid_frame_cleanup(struct pros_thread *thread)
 {
