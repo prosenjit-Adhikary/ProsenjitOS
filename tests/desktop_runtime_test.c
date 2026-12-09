@@ -24,6 +24,13 @@ struct mock_backend {
     int publish_handle_on_failed_start;
     struct pros_dml_runtime *reentry_runtime;
     struct pros_dml_runtime reentry_before;
+    struct pros_dml_runtime *reentry_other_runtime;
+    int reenter_other_init_once;
+    int reentry_other_init_result;
+    int reentry_other_init_preserved;
+    int reenter_active_once;
+    int reentry_active_result;
+    int reentry_active_preserved;
     struct pros_dml_manager *reentry_manager;
     const struct pros_dml_runtime_ops *reentry_ops;
     int reenter_init_once;
@@ -57,6 +64,23 @@ static int mock_start(const struct pros_dml_manifest *manifest,
         mock->reentry_init_preserved =
             memcmp(&mock->reentry_before, mock->reentry_runtime,
                    sizeof(mock->reentry_before)) == 0;
+    }
+    if (mock->reenter_other_init_once && mock->reentry_other_runtime &&
+        mock->reentry_manager && mock->reentry_ops) {
+        struct pros_dml_runtime before = *mock->reentry_other_runtime;
+        mock->reenter_other_init_once = 0;
+        mock->reentry_other_init_result = pros_dml_runtime_init(
+            mock->reentry_other_runtime, mock->reentry_manager,
+            mock->reentry_ops, mock);
+        mock->reentry_other_init_preserved =
+            memcmp(&before, mock->reentry_other_runtime, sizeof(before)) == 0;
+    }
+    if (mock->reenter_active_once && mock->reentry_runtime) {
+        const char *active = "unchanged";
+        mock->reenter_active_once = 0;
+        mock->reentry_active_result =
+            pros_dml_runtime_active(mock->reentry_runtime, &active);
+        mock->reentry_active_preserved = strcmp(active, "unchanged") == 0;
     }
     if (mock->reenter_start_once && mock->reentry_runtime) {
         mock->reenter_start_once = 0;
@@ -127,6 +151,7 @@ int main(void)
 {
     struct pros_dml_manager manager;
     struct pros_dml_runtime runtime;
+    struct pros_dml_runtime other_runtime = {0};
     struct pros_dml_runtime_ops ops = { mock_start, mock_stop };
     struct mock_backend mock = {0};
     struct pros_dml_manifest manifest;
@@ -388,13 +413,20 @@ int main(void)
      * active order or reset the runtime while a callback is in flight.
      */
     mock.reentry_runtime = &runtime;
+    mock.reentry_other_runtime = &other_runtime;
     mock.reentry_manager = &manager;
     mock.reentry_ops = &ops;
     mock.reenter_init_once = 1;
+    mock.reenter_other_init_once = 1;
+    mock.reenter_active_once = 1;
     mock.reenter_start_once = 1;
     CHECK(pros_dml_runtime_start(&runtime, "session") == PROS_DML_OK, 15);
     CHECK(mock.reentry_init_result == PROS_DML_ESTATE, 15);
     CHECK(mock.reentry_init_preserved == 1, 15);
+    CHECK(mock.reentry_other_init_result == PROS_DML_ESTATE, 15);
+    CHECK(mock.reentry_other_init_preserved == 1, 15);
+    CHECK(mock.reentry_active_result == PROS_DML_ESTATE, 15);
+    CHECK(mock.reentry_active_preserved == 1, 15);
     CHECK(mock.reentry_start_result == PROS_DML_ESTATE, 15);
     CHECK(mock.reenter_init_once == 0, 15);
     mock.reenter_stop_once = 1;
