@@ -138,3 +138,11 @@ Not implemented in Stage 1: cooperative save/restore publication of `COOPERATIVE
 - Source cross-check at the code commit confirms no stale `wake_frame` fixture symbol remains and the mixed-dispatch fixture still distinguishes USER IRET from cooperative continuations.
 - No workflow run was returned for this code commit at the time of this log. Build/Boot and Security Architecture validation are therefore **pending/unverified** for this change; no CI PASS is claimed.
 - Next: unify CR3/TSS activation and rollback without changing the distinct cooperative/IRET restore mechanisms; add failure-injection and repeated mixed-path regressions. PR #767 remains Draft/Open/Unmerged.
+
+
+## 2026-12-09 — Synthetic USER IRET fixture correction
+
+- Runtime `thread_kernel_selftest` reported `-95` after parent/child lifetime-ordering passed.
+- The two new USER-frame fixtures lacked valid RFLAGS; `thread_interrupt_frame_valid()` correctly rejects frames with RFLAGS bit 1 clear.
+- Set both synthetic frames to `0x202` without relaxing production checks (commit `692aef1666be27efcd35d539a0fe5217bde57595`).
+- CI for the fix commit is pending; the preceding `78d08c4` Build/Boot run failed and Security Architecture passed.
