@@ -97,13 +97,21 @@ Any future process-manager change should preserve:
 ### Required implementation sequence
 
 1. Complete the current source/PR audit for process, thread, scheduler, handle/object, IPC, service and event ownership; reconcile the process ABI dependency stack before adding callers.
-2. Specify the kernel session identity, generation, lifecycle, ownership and authorization contract in this canonical document before adding fields or public APIs.
-3. Establish a concurrency model compatible with the actual scheduler/interrupt context. Do not advertise SMP safety until run-queue, process-registry, service-manager and session-registry synchronization are implemented and tested.
-4. Implement the smallest kernel-owned session lifecycle/identity primitive with transactional initialization and deterministic teardown; integrate process/thread association only after the process ABI and lifetime rules are stable.
-5. Add session-aware handle, IPC and event authorization at kernel trust boundaries; do not rely on userspace DML validation.
-6. Add service association/start/stop propagation with dependency ordering and failure-safe rollback, preserving the existing kernel service manager's ownership contract.
-7. Add deterministic negative, failure-injection and concurrency tests; run focused tests, warnings-as-errors build, security workflow and applicable QEMU/SMP tests on the exact candidate commit.
+2. Preserve the documented architecture boundary: desktop/session orchestration belongs in userspace DML, not kernel-core. Do not add a competing kernel desktop/session manager.
+3. Specify a DML session identity/generation and stale-reference contract in the existing DML runtime specification. Keep kernel process identity, object/handle authority, and session orchestration as distinct concepts.
+4. Establish the real native process ABI dependency chain and verify the spawn, parent-authorized stop/termination, wait/reap, executable-trust, usercopy, and process-handle contracts before connecting DML to production processes.
+5. Extend the existing DML runtime (rather than creating a parallel orchestrator) for any missing lifecycle/identity/cleanup behavior, with backend contracts that fail closed when suspend/resume or service operations are unsupported.
+6. Enforce cross-session resource access through kernel-owned process handles/capabilities and validated IPC/EVENT contracts; do not treat a userspace session ID as authorization by itself. Add kernel session tags only if a separately reviewed ABI/architecture change proves they are required.
+7. Add service association/start/stop propagation through the existing native service/process contracts, preserving explicit ownership and retryable cleanup.
+8. Add deterministic negative, failure-injection and concurrency tests; run focused tests, warnings-as-errors build, security workflow and applicable QEMU/SMP tests on the exact candidate commit.
 
 ### Evidence boundary
 
 This audit used GitHub source and workflow records at the baseline above. It did not modify kernel code, run a local compiler, execute QEMU, run a physical-hardware test, or prove SMP behavior. The DML host tests and PR workflows cited above apply only to their exact PR heads and scopes. Phase 3 remains **NOT IMPLEMENTED / NOT VERIFIED** at this audit checkpoint.
+
+
+### Architecture-boundary correction — 2026-12-09
+
+The canonical native-spawn contract explicitly states that desktop/session logic does not belong in kernel-core. Therefore, the Phase 3 session orchestrator must extend the existing userspace DML runtime rather than introducing a parallel kernel desktop/session manager. Kernel enforcement remains authoritative for process identity, object/handle lifetime, capabilities, usercopy, and IPC/EVENT authorization; a DML session identifier alone must never grant access.
+
+The Phase 2 object-lifecycle PRs (#759–#761) are still open Drafts and unreviewed. Their latest exact-head Build & Boot-test and Security architecture runs succeeded, but they are not merged. The inspected #759 object implementation protects refcount updates with local interrupt exclusion, not a demonstrated cross-CPU atomic/reference-count protocol; its own comments and current source do not establish SMP-safe object lifetime. The process-wait/reap PR #642 is also still open and unreviewed; newer transactional reap integration PR #749 is open Draft. Native process ABI PRs #773, #776 and #777 are open Drafts and unreviewed, despite their cited exact-head CI runs succeeding. These dependencies must be reviewed and integrated before claiming production DML process lifecycle.
