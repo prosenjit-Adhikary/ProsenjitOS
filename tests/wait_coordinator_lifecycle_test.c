@@ -1354,7 +1354,7 @@ static int deferred_notification_queue_contract_test(void)
 {
     static struct pros_wait_deferred_queue queue;
     static uint32_t identities[PROS_WAIT_DEFERRED_QUEUE_CAPACITY + 2u];
-    struct pros_wait_deferred_token token = {0, 0u};
+    struct pros_wait_deferred_token token = {0, 0u, 0};
 
     if (pros_wait_deferred_queue_init(&queue) != 0 ||
         pros_wait_deferred_queue_push(&queue, 0, 1u) != -1 ||
@@ -1408,6 +1408,103 @@ static int deferred_notification_queue_contract_test(void)
     return 0;
 }
 
+
+
+struct deferred_owned_identity {
+    volatile uint32_t references;
+};
+
+static volatile uint32_t deferred_owned_release_errors;
+
+static int deferred_owned_retain(void *opaque)
+{
+    struct deferred_owned_identity *identity = opaque;
+    if (!identity)
+        return -1;
+    uint32_t old = __atomic_fetch_add(&identity->references, 1u,
+                                      __ATOMIC_ACQ_REL);
+    if (old == UINT32_MAX) {
+        __atomic_fetch_sub(&identity->references, 1u, __ATOMIC_RELEASE);
+        return -1;
+    }
+    return 0;
+}
+
+static void deferred_owned_release(void *opaque)
+{
+    struct deferred_owned_identity *identity = opaque;
+    if (!identity) {
+        __atomic_add_fetch(&deferred_owned_release_errors, 1u,
+                           __ATOMIC_RELAXED);
+        return;
+    }
+    uint32_t old = __atomic_load_n(&identity->references, __ATOMIC_ACQUIRE);
+    while (old != 0u) {
+        if (__atomic_compare_exchange_n(&identity->references, &old, old - 1u,
+                0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            return;
+    }
+    __atomic_add_fetch(&deferred_owned_release_errors, 1u,
+                       __ATOMIC_RELAXED);
+}
+
+static int deferred_notification_queue_owned_lifetime_test(void)
+{
+    static struct pros_wait_deferred_queue queue;
+    struct deferred_owned_identity identities[
+        PROS_WAIT_DEFERRED_QUEUE_CAPACITY + 2u] = {{0}};
+    struct pros_wait_deferred_token token = {0, 0u, 0};
+
+    deferred_owned_release_errors = 0u;
+    for (uint32_t i = 0u; i < PROS_WAIT_DEFERRED_QUEUE_CAPACITY + 2u; ++i)
+        identities[i].references = 1u; /* caller/owner reference */
+
+    if (pros_wait_deferred_queue_init(&queue) != 0 ||
+        pros_wait_deferred_queue_push_owned(&queue, &identities[0], 501u,
+            deferred_owned_retain, deferred_owned_release) != 0 ||
+        identities[0].references != 2u ||
+        pros_wait_deferred_queue_push_owned(&queue, &identities[0], 501u,
+            deferred_owned_retain, deferred_owned_release) != 1 ||
+        identities[0].references != 2u)
+        return -1;
+
+    /* Pop transfers the queue-owned reference; release is explicit/exactly once. */
+    if (pros_wait_deferred_queue_pop(&queue, &token) != 1 ||
+        token.thread != &identities[0] || token.generation != 501u ||
+        token.release != deferred_owned_release ||
+        identities[0].references != 2u ||
+        pros_wait_deferred_token_release(&token) != 0 ||
+        identities[0].references != 1u ||
+        pros_wait_deferred_token_release(&token) != -1)
+        return -1;
+
+    /* Saturation must roll back the attempted reference and preserve retry ownership. */
+    for (uint32_t i = 1u; i <= PROS_WAIT_DEFERRED_QUEUE_CAPACITY; ++i) {
+        if (pros_wait_deferred_queue_push_owned(&queue, &identities[i],
+                (uint64_t)i + 600u, deferred_owned_retain,
+                deferred_owned_release) != 0 ||
+            identities[i].references != 2u)
+            return -1;
+    }
+    if (queue.count != PROS_WAIT_DEFERRED_QUEUE_CAPACITY ||
+        pros_wait_deferred_queue_push_owned(&queue,
+            &identities[PROS_WAIT_DEFERRED_QUEUE_CAPACITY + 1u], 999u,
+            deferred_owned_retain, deferred_owned_release) != -2 ||
+        identities[PROS_WAIT_DEFERRED_QUEUE_CAPACITY + 1u].references != 1u)
+        return -1;
+
+    for (uint32_t i = 1u; i <= PROS_WAIT_DEFERRED_QUEUE_CAPACITY; ++i) {
+        if (pros_wait_deferred_queue_pop(&queue, &token) != 1 ||
+            token.thread != &identities[i] ||
+            token.generation != (uint64_t)i + 600u ||
+            pros_wait_deferred_token_release(&token) != 0 ||
+            identities[i].references != 1u)
+            return -1;
+    }
+    return queue.count == 0u &&
+           __atomic_load_n(&deferred_owned_release_errors,
+                           __ATOMIC_ACQUIRE) == 0u ? 0 : -1;
+}
 
 
 #define DEFERRED_QUEUE_STRESS_PRODUCERS 4u
@@ -1468,7 +1565,7 @@ static void *deferred_queue_stress_consumer(void *opaque)
     while (!__atomic_load_n(&deferred_queue_stress_abort, __ATOMIC_ACQUIRE) &&
            __atomic_load_n(&deferred_queue_stress_consumed,
                            __ATOMIC_ACQUIRE) < total) {
-        struct pros_wait_deferred_token token = {0, 0u};
+        struct pros_wait_deferred_token token = {0, 0u, 0};
         int rc = pros_wait_deferred_queue_pop(arg->queue, &token);
         if (rc == 0) {
             if (__atomic_load_n(&deferred_queue_stress_producers_done,
@@ -1597,6 +1694,7 @@ int main(void)
     RUN_TEST(deferred_model_capacity_and_lifetime_test);
     RUN_TEST(deferred_model_producer_idle_race_test);
     RUN_TEST(deferred_notification_queue_contract_test);
+    RUN_TEST(deferred_notification_queue_owned_lifetime_test);
     RUN_TEST(deferred_notification_queue_concurrency_test);
 #undef RUN_TEST
     puts("wait registration: generation, per-link publish/claim/drain, partial and empty abort, refcount, duplicate-link and capacity invariants PASS");
