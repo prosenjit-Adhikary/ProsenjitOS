@@ -162,6 +162,7 @@ static uint64_t cpl3_bootstrap_user_entry;
 static uint64_t cpl3_bootstrap_user_stack_top;
 static uint64_t cpl3_bootstrap_user_handle;
 static uint64_t cpl3_spawn_child_pid;
+static uint64_t cpl3_terminate_child_pid;
 
 static void scheduler_test_init_entry(void) {
     for (;;) {
@@ -432,6 +433,34 @@ static void cpl3_bootstrap_user_thread_entry(void) {
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
+    /*
+     * Queue a second, finite CPL3 child while the parent bootstrap thread is
+     * still running. The parent will exercise public syscall IDs 12 and 9
+     * before the scheduler can run this READY child.
+     */
+    {
+        static const char *const terminate_argv[] = {
+            "/terminate-probe", "must-not-run"
+        };
+        static const char *const terminate_envp[] = {
+            "PROS_TERMINATE_PROBE=1"
+        };
+        struct pros_file_admission_record admission;
+        uint64_t pid = 0u;
+        if (kernel_test_admit_embedded_image(
+                cpl3_spawn_elf, cpl3_spawn_elf_size, &admission) != 0 ||
+            process_spawn_owned(cpl3_spawn_parent, PROS_SECURITY_LIMITED,
+                cpl3_spawn_elf, cpl3_spawn_elf_size, &admission,
+                terminate_argv, 2u, terminate_envp, 1u, &pid) != PROS_VFS_OK ||
+            pid == 0u ||
+            copy_to_user(&cpl3_spawn_parent->address_space,
+                         USER_DATA_VA + 128u, &pid, sizeof(pid)) != 0) {
+            serial_write("ProsenjitOS: ERROR CPL3 terminate/wait fixture spawn failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        cpl3_terminate_child_pid = pid;
+    }
+
     enter_user_mode(cpl3_bootstrap_user_entry,
                     cpl3_bootstrap_user_stack_top,
                     cpl3_bootstrap_user_handle);
@@ -481,6 +510,13 @@ static void cpl3_spawn_reap_worker_entry(void) {
 }
 
 void user_mode_test_complete(void) {
+    if (cpl3_terminate_child_pid == 0u ||
+        process_lookup(cpl3_terminate_child_pid) != 0 ||
+        process_owned_thread_lookup(cpl3_terminate_child_pid) != 0) {
+        serial_write("ProsenjitOS: ERROR CPL3 terminate/wait/reap syscall test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: CPL3 PROCESS_TERMINATE + PROCESS_WAIT + REAP syscalls passed\n");
     serial_write("ProsenjitOS: CPL3 user-mode and IPC syscall test passed\n");
     vga_write("ProsenjitOS: CPL3 user mode online", 0x0F);
 
