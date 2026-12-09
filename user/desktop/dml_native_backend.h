@@ -20,7 +20,8 @@ struct pros_dml_native_process_slot {
     uint64_t pid;
     uint64_t cleanup_token;
     uint8_t state;
-    uint8_t reserved[7];
+    uint8_t state;
+    char desktop_id[PROS_DML_ID_MAX];
 };
 
 /*
