@@ -70,7 +70,7 @@ This audit is a source/PR boundary check, not implementation or runtime validati
 
 ## Generation-bound session identity slice — 2026-12-09
 
-- Added a runtime-local session reference containing a one-based root catalog ID and a monotonically increasing 64-bit generation for each start attempt.
+- Added a runtime-local session reference containing a one-based root catalog ID, a monotonically increasing 64-bit generation for each start attempt, and a runtime-address cookie that rejects cross-runtime token reuse.
 - A reference is returned only for a healthy session whose root and every tracked dependency remain RUNNING. The output is preserved when no active session exists or the runtime is unhealthy.
 - Validation rejects malformed references and returns ESTALE after stop or when a later session generation replaces the earlier instance. The generation counter is exhausted fail-closed rather than wrapping to reuse an old value.
 - The token is scoped to one DML runtime instance. Runtime storage must be zero-initialized and initialized exactly once; reinitialization is rejected so the local generation counter cannot be reset while stale references may exist. It is not a kernel object, a cross-process/global identifier, or an authorization capability; kernel handles/capabilities remain the access-control authority. Production process adapter, suspend/resume, service supervision, and multi-session support remain separate gates.
