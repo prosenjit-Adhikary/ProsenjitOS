@@ -212,6 +212,10 @@ int main(void)
     mock = (struct mock_syscalls){0};
     CHECK(pros_dml_native_backend_init(&backend, "/system/../escape", 1u,
                                        mock_invoke, &mock) == PROS_DML_EINVAL, 9);
+    CHECK(pros_dml_native_backend_init(&backend, "/..", 1u,
+                                       mock_invoke, &mock) == PROS_DML_EINVAL, 9);
+    CHECK(pros_dml_native_backend_init(&backend, "/.", 1u,
+                                       mock_invoke, &mock) == PROS_DML_EINVAL, 9);
     CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 1u,
                                        mock_invoke, &mock) == PROS_DML_OK, 9);
     struct pros_dml_manifest unsafe = make_manifest("xfce", "../bin/evil");
