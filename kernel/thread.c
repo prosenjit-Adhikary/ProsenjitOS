@@ -1794,55 +1794,33 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         (void)thread_activate_bootstrap_stack();
         for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
     }
-    struct pros_thread *next;
-    do {
-        next = thread_dequeue();
-        if (!next) {
-            /*
-             * There is not yet a dedicated idle thread. Returning the saved
-             * interrupt frame is safe only while the interrupted thread is
-             * still eligible to execute. A process may have been blocked or
-             * quarantined while its thread was running; resuming that frame
-             * would bypass the process policy. Park the CPU until an interrupt
-             * makes a runnable thread available instead of returning to it.
-             */
-            if (thread_interrupt_should_park_without_successor(prev)) {
-                if (prev->state == PROS_THREAD_RUNNING) {
-                    prev->state = thread_ineligible_state(prev);
-                }
-                /*
-                 * A BLOCKED thread must never fall through to IRET merely
-                 * because its process remains runnable. Detach it before
-                 * enabling interrupts so an idle IRQ cannot overwrite its
-                 * saved syscall frame.
-                 */
-                current_thread = 0;
-                (void)thread_activate_bootstrap_stack();
-                for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
+    struct pros_thread *next =
+        thread_dequeue_for_dispatch(THREAD_DISPATCH_INTERRUPT);
+    if (!next) {
+        /*
+         * There is not yet a dedicated idle thread. Returning the saved
+         * interrupt frame is safe only while the interrupted thread is
+         * still eligible to execute. A process may have been blocked or
+         * quarantined while its thread was running; resuming that frame
+         * would bypass the process policy. Park the CPU until an interrupt
+         * makes a runnable thread available instead of returning to it.
+         */
+        if (thread_interrupt_should_park_without_successor(prev)) {
+            if (prev->state == PROS_THREAD_RUNNING) {
+                prev->state = thread_ineligible_state(prev);
             }
-            return current_frame;
+            /*
+             * A BLOCKED thread must never fall through to IRET merely
+             * because its process remains runnable. Detach it before
+             * enabling interrupts so an idle IRQ cannot overwrite its
+             * saved syscall frame.
+             */
+            current_thread = 0;
+            (void)thread_activate_bootstrap_stack();
+            for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
         }
-        if (!thread_process_runnable(next)) {
-            /* Match the cooperative scheduler's owner-specific policy. */
-            next->state = thread_ineligible_state(next);
-        }
-        if (next->state != PROS_THREAD_DEAD &&
-            next->state != PROS_THREAD_BLOCKED &&
-            ((next->interrupt_frame &&
-              !thread_interrupt_frame_valid(
-                  next->interrupt_frame,
-                  (enum pros_interrupt_frame_kind)next->interrupt_frame_kind)) ||
-             (!next->interrupt_frame &&
-              next->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE))) {
-            /* Never restore a stale/mistagged frame belonging to another ABI. */
-            next->interrupt_frame = 0;
-            next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
-            next->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
-            next->blocked_syscall = 0;
-            next->state = PROS_THREAD_DEAD;
-        }
-    } while (next->state == PROS_THREAD_DEAD ||
-             next->state == PROS_THREAD_BLOCKED);
+        return current_frame;
+    }
 
     /*
      * Queue the interrupted thread before changing address spaces. If the
