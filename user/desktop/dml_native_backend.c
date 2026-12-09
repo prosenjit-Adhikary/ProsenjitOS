@@ -188,9 +188,9 @@ static int native_start(const struct pros_dml_manifest *manifest,
 {
     struct pros_dml_native_backend *backend = context;
     struct pros_dml_native_process_slot *slot;
-    uint8_t blob[PROSENJIT_PROCESS_SPAWN_MAX_REQUEST_BYTES]
+    uint8_t blob[PROS_DML_PROCESS_SPAWN_MAX_REQUEST_BYTES]
         __attribute__((aligned(8)));
-    struct prosenjit_process_spawn_request_v1 *request =
+    pros_dml_process_spawn_request_v1 *request =
         (struct prosenjit_process_spawn_request_v1 *)(void *)blob;
     char path[PROS_DML_NATIVE_PATH_MAX];
     uint32_t path_length = 0u;
@@ -221,7 +221,7 @@ static int native_start(const struct pros_dml_manifest *manifest,
     for (uint32_t i = 0u; i < sizeof(blob); ++i)
         blob[i] = 0u;
     request->struct_size = 0u;
-    request->abi_version = PROSENJIT_PROCESS_SPAWN_ABI_VERSION;
+    request->abi_version = PROS_DML_PROCESS_SPAWN_ABI_VERSION;
     request->argc = 1u;
     request->envc = 0u;
     request->path_offset = cursor;
@@ -234,7 +234,7 @@ static int native_start(const struct pros_dml_manifest *manifest,
     cursor += path_length + 1u;
     request->struct_size = cursor;
 
-    result = backend->invoke(PROSENJIT_SYS_PROCESS_SPAWN,
+    result = backend->invoke(PROS_DML_SYS_PROCESS_SPAWN,
         (uint64_t)(uintptr_t)blob, 0u, &cleanup_token,
         backend->invoke_context);
     if (syscall_is_error(result) || result == 0u) {
@@ -256,7 +256,7 @@ static int native_start(const struct pros_dml_manifest *manifest,
 
     if (slot->cleanup_token != 0u) {
         uint64_t cleanup_rc = backend->invoke(
-            PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY,
+            PROS_DML_SYS_PROCESS_SPAWN_CLEANUP_RETRY,
             slot->cleanup_token, 0u, 0, backend->invoke_context);
         if (syscall_is_error(cleanup_rc)) {
             backend->last_syscall_error = (int64_t)cleanup_rc;
@@ -295,7 +295,7 @@ static int native_stop(const struct pros_dml_manifest *manifest,
 
     if (slot->cleanup_token != 0u) {
         result = backend->invoke(
-            PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY,
+            PROS_DML_SYS_PROCESS_SPAWN_CLEANUP_RETRY,
             slot->cleanup_token, 0u, 0, backend->invoke_context);
         if (syscall_is_error(result)) {
             backend->last_syscall_error = (int64_t)result;
@@ -309,7 +309,7 @@ static int native_stop(const struct pros_dml_manifest *manifest,
         return PROS_DML_OK;
     }
 
-    result = backend->invoke(PROSENJIT_SYS_PROCESS_WAIT, slot->pid,
+    result = backend->invoke(PROS_DML_SYS_PROCESS_WAIT, slot->pid,
         (uint64_t)(uintptr_t)&exit_code, 0, backend->invoke_context);
     if (result == PROSENJIT_SYSCALL_OK) {
         clear_slot(slot);
@@ -320,7 +320,7 @@ static int native_stop(const struct pros_dml_manifest *manifest,
         return PROS_DML_EBACKEND;
     }
 
-    result = backend->invoke(PROSENJIT_SYS_PROCESS_TERMINATE, slot->pid,
+    result = backend->invoke(PROS_DML_SYS_PROCESS_TERMINATE, slot->pid,
         (uint64_t)(int64_t)PROS_DML_NATIVE_EXIT_FORCED, 0,
         backend->invoke_context);
     if (syscall_is_error(result)) {
@@ -328,7 +328,7 @@ static int native_stop(const struct pros_dml_manifest *manifest,
         return PROS_DML_EBACKEND;
     }
 
-    result = backend->invoke(PROSENJIT_SYS_PROCESS_WAIT, slot->pid,
+    result = backend->invoke(PROS_DML_SYS_PROCESS_WAIT, slot->pid,
         (uint64_t)(uintptr_t)&exit_code, 0, backend->invoke_context);
     if (result != PROSENJIT_SYSCALL_OK) {
         backend->last_syscall_error = (int64_t)result;
