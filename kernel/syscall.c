@@ -9,6 +9,7 @@ extern uint64_t cpu_get_kernel_stack(void);
 #include "intent.h"
 #include "ipc.h"
 #include "usercopy.h"
+#include "vfs.h"
 #include "../include/abi/syscall.h"
 
 #define COM1_PORT 0x3F8u
@@ -44,6 +45,37 @@ static void syscall_serial_hex64(uint64_t value) {
     syscall_serial_write("0x");
     for (int shift = 60; shift >= 0; shift -= 4)
         syscall_serial_putc(hex[(value >> shift) & 0xFu]);
+}
+
+static uint64_t syscall_process_spawn_error(int rc)
+{
+    switch (rc) {
+    case PROS_PROCESS_USER_SPAWN_EFAULT:
+        return PROSENJIT_SYSCALL_EFAULT;
+    case PROS_PROCESS_USER_SPAWN_EINVAL:
+    case PROS_VFS_EINVAL:
+    case PROS_VFS_ESTALE:
+        return PROSENJIT_SYSCALL_EINVAL;
+    case PROS_PROCESS_USER_SPAWN_E2BIG:
+    case PROS_VFS_EOVERFLOW:
+        return PROSENJIT_SYSCALL_E2BIG;
+    case PROS_PROCESS_USER_SPAWN_ENOMEM:
+    case PROS_VFS_ENOSPC:
+        return PROSENJIT_SYSCALL_ENOMEM;
+    case PROS_VFS_EBUSY:
+        return PROSENJIT_SYSCALL_EBUSY;
+    case PROS_VFS_ENOENT:
+        return PROSENJIT_SYSCALL_ENOENT;
+    case PROS_VFS_EIO:
+    case PROS_VFS_ECORRUPT:
+        return PROSENJIT_SYSCALL_EIO;
+    case PROS_VFS_ENOSYS:
+        return PROSENJIT_SYSCALL_ENOSYS;
+    case PROS_VFS_EPERM:
+        return PROSENJIT_SYSCALL_EPERM;
+    default:
+        return PROSENJIT_SYSCALL_EPERM;
+    }
 }
 
 static int syscall_rights_valid(uint64_t rights) {
@@ -509,6 +541,49 @@ ipc_receive_retry: ;
             return;
         }
 
+        case PROSENJIT_SYS_PROCESS_SPAWN: {
+            struct pros_process *process = process_current();
+            struct pros_thread *current = thread_current();
+            uint64_t pid = 0u, cleanup_token = 0u;
+            if ((cpu_frame[1] & 3ULL) != 3ULL || !process || !current ||
+                current->process != process ||
+                current->state != PROS_THREAD_RUNNING ||
+                registers[5] == 0u) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                registers[3] = 0u;
+                return;
+            }
+
+            int spawn_rc = process_spawn_user_request(
+                process, &process->address_space, registers[5],
+                &pid, &cleanup_token);
+            /* RDX carries an opaque, parent-owned retry token if cleanup failed. */
+            registers[3] = cleanup_token;
+            if (spawn_rc == PROS_VFS_OK && pid != 0u) {
+                registers[0] = pid;
+                return;
+            }
+            registers[0] = syscall_process_spawn_error(spawn_rc);
+            return;
+        }
+
+        case PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY: {
+            struct pros_process *process = process_current();
+            struct pros_thread *current = thread_current();
+            if ((cpu_frame[1] & 3ULL) != 3ULL || !process || !current ||
+                current->process != process ||
+                current->state != PROS_THREAD_RUNNING) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            int cleanup_rc = process_spawn_path_retry_cleanup_owned(
+                process, registers[5]);
+            registers[0] = cleanup_rc == PROS_VFS_OK
+                ? PROSENJIT_SYSCALL_OK
+                : syscall_process_spawn_error(cleanup_rc);
+            return;
+        }
+
         case PROSENJIT_SYS_PROCESS_EXIT: {
             struct pros_process *process = process_current();
             struct pros_thread *current = thread_current();
@@ -587,16 +662,38 @@ int syscall_selftest(struct pros_process *process) {
             process->syscall_policy = saved_policy;
             return -3;
         }
+        regs[0] = PROSENJIT_SYS_PROCESS_SPAWN;
+        syscall_dispatch(regs, frame);
+        if (regs[0] != PROSENJIT_SYSCALL_EPERM) {
+            process->syscall_policy = saved_policy;
+            return -6;
+        }
+        regs[0] = PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY;
+        syscall_dispatch(regs, frame);
+        if (regs[0] != PROSENJIT_SYSCALL_EPERM) {
+            process->syscall_policy = saved_policy;
+            return -7;
+        }
 
         process->syscall_policy = saved_policy;
 
-        /* PROCESS_WAIT is a CPL3-only ABI operation. */
+        /* Process lifecycle user ABI operations are CPL3-only. */
         regs[0] = PROSENJIT_SYS_PROCESS_WAIT;
         regs[5] = 1u;
         regs[4] = 0u;
         syscall_dispatch(regs, frame);
         if (regs[0] != PROSENJIT_SYSCALL_EPERM)
             return -5;
+        regs[0] = PROSENJIT_SYS_PROCESS_SPAWN;
+        regs[5] = 1u;
+        syscall_dispatch(regs, frame);
+        if (regs[0] != PROSENJIT_SYSCALL_EPERM)
+            return -8;
+        regs[0] = PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY;
+        regs[5] = 1u;
+        syscall_dispatch(regs, frame);
+        if (regs[0] != PROSENJIT_SYSCALL_EPERM)
+            return -9;
 
         regs[0] = 0xFFFFFFFFULL;
         syscall_dispatch(regs, frame);
