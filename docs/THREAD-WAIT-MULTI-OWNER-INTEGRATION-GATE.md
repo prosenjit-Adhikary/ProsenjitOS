@@ -1070,3 +1070,30 @@ Queue/CR3/TSS failure rollback, saved IF semantics, mixed-path dispatch,
 deferred completion worker, and production EVENT/IPC adapters remain gated.
 Build/boot CI must validate this exact implementation commit before treating
 the change as verified. UP-only; no SMP-safety claim.
+
+
+### Exact-source refresh — coordinated thread primitives vs production wiring (2026-12-09, PR #767 head `585ccb4285df8f06a2c303ac2d8c9d1d9160b4fe`)
+
+This checkpoint supersedes the earlier API-contract sections above where they describe coordinated thread primitives as not yet implemented. It does **not** claim production EVENT/IPC multi-owner wait support.
+
+**Thread-owned primitives now present in source:**
+
+- `thread_wait_registration_begin_coordinated()` starts a generation-bound coordinator while the thread remains RUNNING and before any owner queue publication.
+- `thread_wait_registration_abort_coordinated()` handles a zero-link ARMING rollback; `thread_wait_registration_abort_and_drain_coordinated()` handles partially published ARMING links.
+- `thread_wait_registration_publish_link_with_ops()` retains an owner and publishes typed per-link metadata using the backend's owner-lock transaction and deferred reference-release token.
+- `thread_wait_registration_arm_and_block_coordinated()` verifies the exact expected/published link count, rechecks each persistent owner condition under one owner lock at a time, and commits RUNNING -> BLOCKED only while the coordinator remains PENDING.
+- `thread_wait_registration_drain_coordinated()` detaches all published links one owner lock at a time and dispatches reference releases only after unlocking.
+- `thread_wait_registration_complete_coordinated()` requires coordinator retirement before it claims/verifies the thread completion record and publishes READY; failed run-queue insertion restores BLOCKED and preserves the immutable completion result for retry.
+- Kernel self-tests cover typed owner publication, multi-owner drain ordering, owner-lock nesting of one, release-after-unlock, coordinator retirement, and enqueue-failure retry.
+
+**Production boundary still unchanged:**
+
+- `object_event_wait_block()` and production EVENT set/wake continue to use the legacy thread-wide single-owner `pros_thread_wait_ops` path.
+- Production IPC wait/send/revoke likewise remain on the legacy single-owner path. Neither backend installs the typed per-link owner operations table in its real waiter queue.
+- There is no generation-pinned deferred completion notification queue/worker that lets an owner claim a coordinator result, release its owner lock, and then trigger detach-all plus scheduler publication. Calling the current drain/completion helpers while still holding the matching owner lock would violate the documented lock order and can deadlock.
+- `timer_dispatch()` remains tick-only; no production deadline queue or timeout worker exists. No guest wait syscall, bounded handle-array usercopy, Win32 wait-result/LastError mapping, or CPL3 wait stress exists.
+- WaitAny/WaitAll still lack all-or-none auto-reset acquisition. Scheduler and object/process/thread registries remain UP-oriented; no SMP or physical-hardware guarantee is made.
+
+**Next safe implementation gate:** design and test a bounded, generation-pinned deferred completion handoff (including queue-full and retry behavior) before wiring a real EVENT adapter. Keep legacy EVENT/IPC behavior unchanged until the deferred scheduler path and owner-lock lifecycle are proven by host and kernel tests. Then migrate one backend at a time.
+
+**Exact-head validation:** Build/Boot run #48227776765 and Security Architecture run #48227776900 both passed on this PR head. These results validate the checked-in implementation/tests only; they do not close the production wiring gaps above. PR #767 remains Draft/Open/Unmerged.
