@@ -1018,3 +1018,27 @@ No scheduler source, assembly, or test was changed. This is a source-backed
 design-gate correction; the continuation discriminator must distinguish
 startup mechanism as well as the later saved continuation format. UP-only;
 no SMP-safety claim.
+
+
+### Deterministic first-run stack-alias reproducer (2026-12-09, source head 4860c558a0e798ec5fc3ed2214070deaf39d5aa6)
+
+Added a host-side canary reproducer before changing scheduler behavior:
+
+- `tests/thread_first_run_stack_alias_test.c` uses the production
+  `pros_interrupt_frame` ABI from `kernel/include/thread.h` (160 bytes)
+  and models the seven-qword cooperative startup image built by
+  `thread_initialize()`.
+- It places the IRET frame at the current production offset
+  `stack_top - sizeof(frame)`, proves that all seven cooperative startup
+  qwords are overwritten, and checks a lower guard qword remains intact.
+- `scripts/test_thread_first_run_stack_alias.sh` also cross-checks the
+  production stack construction, interrupt-frame size, and assembly pop /
+  trampoline ABI. The Build/Boot workflow's timer/stack test stage runs it;
+  CI path classification selects that stage for either new test file.
+- This is deliberately a passing reproducer of the existing defect, not a
+  claim that the overlap has been fixed. It is a baseline regression fixture
+  to be inverted into non-overlap/dispatch-ownership assertions when the
+  production continuation state and restore transaction are implemented.
+- No scheduler C or assembly behavior changed. Mixed continuation dispatch,
+  failure rollback, IF/CR3/TSS preservation and first-run ownership remain
+  production blockers. Scheduler/runqueue remains UP-oriented; no SMP claim.

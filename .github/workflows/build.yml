@@ -252,6 +252,8 @@ jobs:
           bash scripts/test_timer_irq_assembly.sh
           bash -n scripts/test_kernel_stack_guard.sh
           bash scripts/test_kernel_stack_guard.sh
+          bash -n scripts/test_thread_first_run_stack_alias.sh
+          bash scripts/test_thread_first_run_stack_alias.sh
 
       - name: Build kernel and only the required boot artifacts
         if: steps.changes.outputs.kernel_build == 'true'
