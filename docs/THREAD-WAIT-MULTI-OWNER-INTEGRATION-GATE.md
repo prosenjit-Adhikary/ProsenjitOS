@@ -1247,3 +1247,6 @@ The previous feasibility audit is now followed by a small protocol primitive and
 **Next gate:** compile/run the lifecycle test and exact-head Build/Boot + Security Architecture CI. If green, integrate the gate into one statically owned kernel worker and test real interrupt wake/queue drain before migrating EVENT. IPC remains unchanged.
 
 No production wait backend was migrated in this checkpoint. PR #767 remains Draft/Open/Unmerged.
+
+
+**CI failure reconciliation:** Security Architecture run #48243784420 initially failed because both new static test functions were defined but not registered in `main()`; `-Werror=unused-function` correctly rejected the test binary. Commit `ef3ff398f071dec31090c830fa5568b4fd32f856` adds both `RUN_TEST` registrations. This is a test wiring fix, not a change to the gate algorithm. Exact-head CI must rerun before the gate is considered validated.
