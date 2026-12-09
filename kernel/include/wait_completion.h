@@ -1341,6 +1341,10 @@ static inline int pros_wait_registration_idle(
  * This queue deliberately does not own thread/registration references. The
  * caller must retain the blocked-thread lifetime until a token is consumed
  * or explicitly abandoned. A full queue is a retry condition, never success.
+ * Callers must exclude local IRQ preemption around each operation; the atomic
+ * lock serializes CPUs, while IRQ exclusion prevents same-CPU interrupt
+ * re-entry from spinning on a lock held by the interrupted context. An ISR may
+ * call these helpers only when local interrupts are already disabled.
  */
 #define PROS_WAIT_DEFERRED_QUEUE_CAPACITY 64u
 
