@@ -1330,3 +1330,135 @@ static inline int pros_wait_registration_idle(
 }
 
 #endif
+
+
+/*
+ * Bounded deferred completion notification queue.
+ *
+ * Producers enqueue only after claiming a terminal coordinator result and
+ * after dropping the owner lock. The token is generation-pinned: consumers
+ * must compare it with the thread's current wait generation before draining.
+ * This queue deliberately does not own thread/registration references. The
+ * caller must retain the blocked-thread lifetime until a token is consumed
+ * or explicitly abandoned. A full queue is a retry condition, never success.
+ */
+#define PROS_WAIT_DEFERRED_QUEUE_CAPACITY 64u
+
+struct pros_wait_deferred_token {
+    void *thread;
+    uint64_t generation;
+};
+
+struct pros_wait_deferred_queue {
+    volatile uint32_t lock;
+    uint32_t head;
+    uint32_t tail;
+    uint32_t count;
+    struct pros_wait_deferred_token entries[
+        PROS_WAIT_DEFERRED_QUEUE_CAPACITY];
+};
+
+static inline void pros_wait_deferred_queue_lock(
+    struct pros_wait_deferred_queue *queue)
+{
+    uint32_t expected;
+    do {
+        expected = 0u;
+        if (__atomic_compare_exchange_n(&queue->lock, &expected, 1u, 0,
+                                        __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
+            return;
+        __asm__ volatile ("pause");
+    } while (1);
+}
+
+static inline void pros_wait_deferred_queue_unlock(
+    struct pros_wait_deferred_queue *queue)
+{
+    __atomic_store_n(&queue->lock, 0u, __ATOMIC_RELEASE);
+}
+
+/* Initialize only before the queue is published to producers/worker. */
+static inline int pros_wait_deferred_queue_init(
+    struct pros_wait_deferred_queue *queue)
+{
+    if (!queue)
+        return -1;
+    queue->head = 0u;
+    queue->tail = 0u;
+    queue->count = 0u;
+    for (uint32_t i = 0u; i < PROS_WAIT_DEFERRED_QUEUE_CAPACITY; ++i) {
+        queue->entries[i].thread = 0;
+        queue->entries[i].generation = 0u;
+    }
+    __atomic_store_n(&queue->lock, 0u, __ATOMIC_RELEASE);
+    return 0;
+}
+
+/*
+ * Returns 0 when inserted, 1 when the same thread/generation is already
+ * queued, -2 when full (caller must retain the token and retry), or -1 for
+ * malformed/corrupt state. Coalescing never merges different generations.
+ */
+static inline int pros_wait_deferred_queue_push(
+    struct pros_wait_deferred_queue *queue, void *thread,
+    uint64_t generation)
+{
+    if (!queue || !thread || generation == 0u)
+        return -1;
+    pros_wait_deferred_queue_lock(queue);
+    if (queue->head >= PROS_WAIT_DEFERRED_QUEUE_CAPACITY ||
+        queue->tail >= PROS_WAIT_DEFERRED_QUEUE_CAPACITY ||
+        queue->count > PROS_WAIT_DEFERRED_QUEUE_CAPACITY) {
+        pros_wait_deferred_queue_unlock(queue);
+        return -1;
+    }
+    for (uint32_t i = 0u, slot = queue->head; i < queue->count; ++i) {
+        const struct pros_wait_deferred_token *entry = &queue->entries[slot];
+        if (entry->thread == thread && entry->generation == generation) {
+            pros_wait_deferred_queue_unlock(queue);
+            return 1;
+        }
+        slot = (slot + 1u) % PROS_WAIT_DEFERRED_QUEUE_CAPACITY;
+    }
+    if (queue->count == PROS_WAIT_DEFERRED_QUEUE_CAPACITY) {
+        pros_wait_deferred_queue_unlock(queue);
+        return -2;
+    }
+    queue->entries[queue->tail].thread = thread;
+    queue->entries[queue->tail].generation = generation;
+    queue->tail = (queue->tail + 1u) % PROS_WAIT_DEFERRED_QUEUE_CAPACITY;
+    ++queue->count;
+    pros_wait_deferred_queue_unlock(queue);
+    return 0;
+}
+
+/* Returns 1 with a token, 0 when empty, or -1 for invalid/corrupt state. */
+static inline int pros_wait_deferred_queue_pop(
+    struct pros_wait_deferred_queue *queue,
+    struct pros_wait_deferred_token *token_out)
+{
+    if (!queue || !token_out)
+        return -1;
+    pros_wait_deferred_queue_lock(queue);
+    if (queue->head >= PROS_WAIT_DEFERRED_QUEUE_CAPACITY ||
+        queue->tail >= PROS_WAIT_DEFERRED_QUEUE_CAPACITY ||
+        queue->count > PROS_WAIT_DEFERRED_QUEUE_CAPACITY) {
+        pros_wait_deferred_queue_unlock(queue);
+        return -1;
+    }
+    if (queue->count == 0u) {
+        pros_wait_deferred_queue_unlock(queue);
+        return 0;
+    }
+    *token_out = queue->entries[queue->head];
+    if (!token_out->thread || token_out->generation == 0u) {
+        pros_wait_deferred_queue_unlock(queue);
+        return -1;
+    }
+    queue->entries[queue->head].thread = 0;
+    queue->entries[queue->head].generation = 0u;
+    queue->head = (queue->head + 1u) % PROS_WAIT_DEFERRED_QUEUE_CAPACITY;
+    --queue->count;
+    pros_wait_deferred_queue_unlock(queue);
+    return 1;
+}
