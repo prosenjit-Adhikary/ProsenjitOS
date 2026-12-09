@@ -1013,28 +1013,36 @@ int process_spawn_path_owned(struct pros_process *parent, const char *path,
     return rc;
 }
 
-int process_spawn_path_retry_cleanup(uint64_t cleanup_token)
+static int process_spawn_path_retry_cleanup_internal(
+    uint64_t cleanup_token, uint64_t owner_pid, int require_owner)
 {
     uint32_t slot_index = PROS_PROCESS_EXEC_STAGE_SLOT_COUNT;
     struct process_exec_stage_slot *slot;
     uint64_t irq_flags;
-    int rc;
+    int rc, owner_mismatch = 0;
 
     if (cleanup_token == 0u)
         return PROS_VFS_EINVAL;
     irq_flags = process_irq_save();
     for (uint32_t i = 0u; i < PROS_PROCESS_EXEC_STAGE_SLOT_COUNT; ++i) {
-        if (process_exec_stage_slots[i].token == cleanup_token &&
-            (process_exec_stage_slots[i].state ==
-                 PROCESS_EXEC_STAGE_PENDING_CLOSE ||
-             process_exec_stage_slots[i].state ==
-                 PROCESS_EXEC_STAGE_PENDING_RELEASE)) {
-            slot_index = i;
-            process_exec_stage_slots[i].state = PROCESS_EXEC_STAGE_RETRYING;
+        if (process_exec_stage_slots[i].token != cleanup_token)
+            continue;
+        if (require_owner && process_exec_stage_slots[i].owner_pid != owner_pid) {
+            owner_mismatch = 1;
             break;
         }
+        if (process_exec_stage_slots[i].state ==
+                PROCESS_EXEC_STAGE_PENDING_CLOSE ||
+            process_exec_stage_slots[i].state ==
+                PROCESS_EXEC_STAGE_PENDING_RELEASE) {
+            slot_index = i;
+            process_exec_stage_slots[i].state = PROCESS_EXEC_STAGE_RETRYING;
+        }
+        break;
     }
     process_irq_restore(irq_flags);
+    if (owner_mismatch)
+        return PROS_VFS_EPERM;
     if (slot_index == PROS_PROCESS_EXEC_STAGE_SLOT_COUNT)
         return PROS_VFS_ESTALE;
 
@@ -1054,6 +1062,32 @@ int process_spawn_path_retry_cleanup(uint64_t cleanup_token)
         return rc;
     }
     return PROS_VFS_OK;
+}
+
+int process_spawn_path_retry_cleanup(uint64_t cleanup_token)
+{
+    return process_spawn_path_retry_cleanup_internal(cleanup_token, 0u, 0);
+}
+
+int process_spawn_path_retry_cleanup_owned(struct pros_process *parent,
+                                           uint64_t cleanup_token)
+{
+    if (!parent || process_current() != parent || !process_is_active(parent))
+        return PROS_VFS_EPERM;
+    return process_spawn_path_retry_cleanup_internal(
+        cleanup_token, parent->pid, 1);
+}
+
+static int process_exec_stage_owner_pending(uint64_t owner_pid)
+{
+    if (owner_pid == 0u)
+        return 0;
+    for (uint32_t i = 0u; i < PROS_PROCESS_EXEC_STAGE_SLOT_COUNT; ++i) {
+        if (process_exec_stage_slots[i].owner_pid == owner_pid &&
+            process_exec_stage_slots[i].state != PROCESS_EXEC_STAGE_FREE)
+            return 1;
+    }
+    return 0;
 }
 
 int process_spawn_path_contract_selftest(void)
@@ -1166,7 +1200,8 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
     if (!process_is_live(process) ||
         process->state == PROS_PROCESS_DEAD ||
         process->state == PROS_PROCESS_ZOMBIE ||
-        process_has_children(process))
+        process_has_children(process) ||
+        process_exec_stage_owner_pending(process->pid))
         goto out;
 
     /* Validate every IPC waiter before changing CR3/current-process state. */
