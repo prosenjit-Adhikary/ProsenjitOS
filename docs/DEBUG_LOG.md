@@ -2203,3 +2203,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Inspected the Phase 2 object-lifecycle branch: PR #759's object retain/release path uses local interrupt exclusion, not evidence of cross-CPU atomic reference counting. PRs #759–#761 remain open Drafts, unreviewed, and unmerged. Their recorded exact-head Build/Boot and Security runs succeeded, but this is not a completed merge/review gate.
 - Rechecked process lifecycle dependencies: PR #642 remains open/unmerged/unreviewed; newer process reap PR #749 is also open Draft. Native process ABI PRs #773, #776 and #777 remain open Drafts and unreviewed. Their exact-head workflow runs succeeded, but production DML integration must wait for the complete reviewed ABI dependency stack.
 - Updated docs/PROCESS-LIFECYCLE.md to preserve the existing architecture boundary and dependency order. No kernel session API or duplicate orchestrator was added.
+
+
+## 2026-12-09 — Phase 3 DML session identity implementation checkpoint
+
+- Implemented generation-bound session references on the follow-up branch/PR #780 stacked on PR #772. Tokens carry a one-based root catalog slot, monotonically increasing 64-bit generation and runtime-address cookie; they are runtime-local identifiers only, not authorization capabilities.
+- Added stale-after-stop, stale-after-restart, cross-runtime, reinitialization, output-preservation and generation-exhaustion regression coverage. Generation wrap is rejected fail-closed.
+- Exact tested head `cfc687ec42ae83e84c81a6a5b136ae894e40674c`: Build & Boot-test #48374962661 passed documentation/architecture and DML host-test selected steps; both desktop manager and desktop runtime tests passed. Kernel build/QEMU suites were skipped by changed-path selection. Security Architecture #48374962811 passed on the same exact head.
+- Rechecked PR #778 after its branch advanced: current head `27ab58436c47c649b0aa9c85747218441b147a7e` has Build & Boot-test #48374863951 and Security Architecture #48374863901 success. Its native adapter remains force-stop-only and has no actual CPL3 adapter invocation or graceful logout/service protocol.
+- Session lifecycle and dependency-order startup/shutdown exist in the DML layer, but suspend/resume, multi-session concurrency, session-aware IPC/EVENT authorization and production native process integration remain incomplete. Phase 3 is not complete.
