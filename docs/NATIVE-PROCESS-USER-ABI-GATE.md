@@ -1,6 +1,6 @@
 # Native Process User ABI Gate
 
-Status: partial implementation. Native spawn syscall ID 10 and owner-bound cleanup retry ID 11 are implemented on the stacked user-ABI branch; exact-head Build/Boot and Security validation are pending. ID 9 remains nonblocking. No blocking wait or authorized termination syscall is implemented.
+Status: partial implementation. Native spawn syscall ID 17 and owner-bound cleanup retry ID 18 are implemented on the stacked user-ABI branch; exact-head Build/Boot and Security validation are pending. ID 16 remains nonblocking. No blocking wait or authorized termination syscall is implemented.
 
 ## Source audit (2026-12-09)
 
@@ -10,7 +10,7 @@ The current native launch chain is deliberately kernel-internal:
 - `process_spawn_owned()` publishes the child only after its kernel-side construction and scheduler admission succeed.
 - `process_exit()` commits a process to ZOMBIE only after thread termination succeeds.
 - `process_wait()` is a synchronous kernel API. It returns `-2` while the child is not yet ZOMBIE; it does not block or register a waiter. On a ZOMBIE child it performs preflight and destructive reap under the current UP IRQ-exclusion transaction.
-- The public ABI exposes process exit (ID 8), nonblocking direct-child wait/reap (ID 9), bounded path spawn (ID 10), and owner-bound spawn-cleanup retry (ID 11). ID 9 still returns `EAGAIN` for a live child; no blocking wait queue or authorized terminate syscall exists.
+- The public ABI exposes process exit (ID 8), nonblocking direct-child wait/reap (ID 16), bounded path spawn (ID 17), and owner-bound spawn-cleanup retry (ID 18). ID 16 still returns `EAGAIN` for a live child; no blocking wait queue or authorized terminate syscall exists.
 - `copy_from_user()` and `copy_to_user()` validate ranges and recover from faults, but they do not pin user pages across a later asynchronous operation.
 - `thread_terminate_process()` is a kernel lifecycle operation, not a parent-authorized userspace terminate contract.
 
@@ -41,7 +41,7 @@ These boundaries were checked in PR #758's current source: `kernel/process.c`, `
 
 ## DML integration gate
 
-PR #772 may continue developing its backend-neutral orchestration and tests. Public spawn ID 10 now exists on a stacked branch, but a production native adapter remains blocked by missing blocking wait/reap semantics, missing parent-authorized termination, lack of a production executable trust root for UNKNOWN filesystem providers, and the absence of real CPL3 adapter tests. Do not wire a mock backend into boot and do not claim Xfce/KDE launch support before real adapter and display/input integration are validated.
+PR #772 may continue developing its backend-neutral orchestration and tests. Public spawn ID 17 now exists on a stacked branch, but a production native adapter remains blocked by missing blocking wait/reap semantics, missing parent-authorized termination, lack of a production executable trust root for UNKNOWN filesystem providers, and the absence of real CPL3 adapter tests. Do not wire a mock backend into boot and do not claim Xfce/KDE launch support before real adapter and display/input integration are validated.
 
 
 ## Syscall register and usercopy audit — 2026-12-09
@@ -57,7 +57,7 @@ The entry/dispatch path was checked directly in `kernel/idt.asm`,
 - Therefore the dispatcher's current indices are `registers[5] = RDI`,
   `registers[4] = RSI`, `registers[3] = RDX`, `registers[2] = RCX`,
   `registers[7] = R8`, and `registers[8] = R9`.
-- PR #773's ID 9 mapping (RDI=direct-child PID, RSI=status pointer) matches
+- PR #773's ID 16 mapping (RDI=direct-child PID, RSI=status pointer) matches
   the actual entry frame. Future ABI work must use this mapping and must not
   assume the System V function-call argument order is already represented by
   the C array indices.
@@ -104,15 +104,15 @@ The entry/dispatch path was checked directly in `kernel/idt.asm`,
   semantics, and race handling with exit and wait.
 
 This section is an audit/design clarification only. It adds no syscall,
-does not change ID 9's nonblocking behavior, and does not claim page pinning,
+does not change ID 16's nonblocking behavior, and does not claim page pinning,
 blocking wait, or userspace termination exists.
 
 
 ## Public native spawn ABI v1 implementation checkpoint — 2026-12-09
 
-- Added `PROSENJIT_SYS_PROCESS_SPAWN` (ID 10). RDI points to a versioned, pointer-free `prosenjit_process_spawn_request_v1`; PID is returned directly in RAX only after the owned VFS path-spawn transaction succeeds. RDX returns an opaque cleanup token when provider close/mount-release cleanup remains pending.
+- Added `PROSENJIT_SYS_PROCESS_SPAWN` (ID 17). RDI points to a versioned, pointer-free `prosenjit_process_spawn_request_v1`; PID is returned directly in RAX only after the owned VFS path-spawn transaction succeeds. RDX returns an opaque cleanup token when provider close/mount-release cleanup remains pending.
 - The request uses bounded offsets into one copied blob, not nested user pointers. The kernel copies the complete request into kernel-owned memory before parsing the path, argv and envp; counts, offsets, NUL termination, path form, aggregate argument bytes, reserved fields and request size are checked before VFS lookup.
-- Added `PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY` (ID 11). Retry tokens are bound to the parent PID that created them; another process cannot release the owner's staging resources. A process with pending staging cleanup cannot commit exit until it retries cleanup.
+- Added `PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY` (ID 18). Retry tokens are bound to the parent PID that created them; another process cannot release the owner's staging resources. A process with pending staging cleanup cannot commit exit until it retries cleanup.
 - Added request-contract tests for valid input, wrong ABI version, header overlap, excessive argument count, invalid user pointer, and owner-mismatch cleanup. Added syscall policy-mask and CPL0-denial tests for IDs 10 and 11.
-- These are source-level additions only until exact-head CI runs. No CPL3 program has yet exercised ID 10 end-to-end.
-- ID 9 remains polling-only. No public termination syscall, blocking wait, generic wait queue, page pinning, persistent executable trust root, or SMP lifecycle guarantee is added. FatFs/ProsenjitFS UNKNOWN trust remains fail-closed.
+- These are source-level additions only until exact-head CI runs. No CPL3 program has yet exercised ID 17 end-to-end.
+- ID 16 remains polling-only. No public termination syscall, blocking wait, generic wait queue, page pinning, persistent executable trust root, or SMP lifecycle guarantee is added. FatFs/ProsenjitFS UNKNOWN trust remains fail-closed.
