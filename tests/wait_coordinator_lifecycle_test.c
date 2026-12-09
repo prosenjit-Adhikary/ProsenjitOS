@@ -1529,6 +1529,52 @@ static int deferred_notification_queue_owned_lifetime_test(void)
         identities[PROS_WAIT_DEFERRED_QUEUE_CAPACITY + 1u].references != 0u)
         return -1;
 
+    /*
+     * Owner-lock-compatible handoff: the owner increments its existing
+     * object reference while the waiter pointer is protected, then transfers
+     * that already-held reference only after dropping the owner lock.
+     */
+    if (pros_wait_deferred_queue_init(&queue) != 0)
+        return -1;
+    identities[0].references = 1u;
+    __atomic_add_fetch(&identities[0].references, 1u, __ATOMIC_ACQ_REL);
+    if (pros_wait_deferred_queue_push_pre_retained(&queue, &identities[0],
+            1101u, deferred_owned_release) != 0 ||
+        identities[0].references != 2u)
+        return -1;
+
+    /* Duplicate insertion consumes only the attempted pre-retained pin. */
+    __atomic_add_fetch(&identities[0].references, 1u, __ATOMIC_ACQ_REL);
+    if (pros_wait_deferred_queue_push_pre_retained(&queue, &identities[0],
+            1101u, deferred_owned_release) != 1 ||
+        identities[0].references != 2u ||
+        pros_wait_deferred_queue_pop(&queue, &token) != 1 ||
+        token.thread != &identities[0] ||
+        pros_wait_deferred_token_release(&token) != 0 ||
+        identities[0].references != 1u)
+        return -1;
+
+    /* Saturation consumes the temporary pin but leaves the caller's base ref. */
+    for (uint32_t i = 0u; i < PROS_WAIT_DEFERRED_QUEUE_CAPACITY; ++i) {
+        if (pros_wait_deferred_queue_push(&queue, &identities[i], 
+                (uint64_t)i + 1200u) != 0)
+            return -1;
+    }
+    identities[PROS_WAIT_DEFERRED_QUEUE_CAPACITY + 1u].references = 1u;
+    __atomic_add_fetch(
+        &identities[PROS_WAIT_DEFERRED_QUEUE_CAPACITY + 1u].references,
+        1u, __ATOMIC_ACQ_REL);
+    if (pros_wait_deferred_queue_push_pre_retained(&queue,
+            &identities[PROS_WAIT_DEFERRED_QUEUE_CAPACITY + 1u], 1300u,
+            deferred_owned_release) != -2 ||
+        identities[PROS_WAIT_DEFERRED_QUEUE_CAPACITY + 1u].references != 1u)
+        return -1;
+
+    while (pros_wait_deferred_queue_pop(&queue, &token) == 1) {
+        if (token.release || token.thread == 0 || token.generation == 0u)
+            return -1;
+    }
+
     return __atomic_load_n(&deferred_owned_release_errors,
                            __ATOMIC_ACQUIRE) == 0u ? 0 : -1;
 }
