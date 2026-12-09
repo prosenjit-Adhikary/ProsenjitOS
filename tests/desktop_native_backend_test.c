@@ -75,7 +75,7 @@ static uint64_t mock_invoke(uint64_t number, uint64_t arg1, uint64_t arg2,
             return PROSENJIT_SYSCALL_EINVAL;
         if (mock->wait_eagain_count != 0u) {
             --mock->wait_eagain_count;
-            return PROSENJIT_SYSCALL_EAGAIN;
+            return PROS_DML_SYSCALL_EAGAIN;
         }
         *(int32_t *)(uintptr_t)arg2 = mock->wait_exit_code;
         return PROSENJIT_SYSCALL_OK;
