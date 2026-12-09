@@ -635,6 +635,9 @@ static int thread_interrupt_should_park_after_switch_failure(
 void thread_bootstrap(struct pros_thread *thread) {
     if (!thread || !thread->entry) for (;;) __asm__ volatile ("cli; hlt");
     ((void (*)(void))(uintptr_t)thread->entry)();
+    thread->interrupt_frame = 0;
+    thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    thread->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
     thread->state = PROS_THREAD_DEAD;
     current_thread = 0;
     (void)thread_activate_bootstrap_stack();
@@ -705,6 +708,7 @@ int thread_manager_selftest_reset(void) {
         it->registry_next = 0;
         it->interrupt_frame = 0;
         it->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+        it->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
         it->wait_kind = PROS_THREAD_WAIT_NONE;
         it->wait_channel = 0;
         it->wait_ops = 0;
@@ -836,6 +840,7 @@ static int thread_initialize(struct pros_thread *thread,
     thread->entry = entry;
     thread->interrupt_frame = 0;
     thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    thread->continuation_kind = PROS_THREAD_CONTINUATION_FIRST_RUN_COOPERATIVE;
     for (size_t i = 0; i < sizeof(thread->user_interrupt_frame_storage) / sizeof(uint64_t); ++i)
         ((uint64_t *)&thread->user_interrupt_frame_storage)[i] = 0;
     thread->wait_kind = PROS_THREAD_WAIT_NONE;
@@ -952,6 +957,7 @@ int thread_build_initial_user_frame(struct pros_thread *thread,
     thread->user_interrupt_frame_storage = frame;
     thread->interrupt_frame = &thread->user_interrupt_frame_storage;
     thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    thread->continuation_kind = PROS_THREAD_CONTINUATION_INTERRUPT_FRAME;
     rc = 0;
 
 out:
@@ -987,7 +993,10 @@ int thread_process_reapable(const struct pros_process *process) {
          thread = thread->registry_next) {
         if (thread->process != process) continue;
         if (thread->state != PROS_THREAD_DEAD ||
-            thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_channel ||
+            thread->continuation_kind != PROS_THREAD_CONTINUATION_NONE ||
+            thread->interrupt_frame ||
+            thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE ||
+            thread->wait_kind != PROS_THREAD_WAIT_NONE ||
             thread->wait_ops || thread_is_queued(thread)) return 0;
 
         if (thread->kernel_stack_base) {
@@ -1044,7 +1053,10 @@ int thread_process_termination_preflight(struct pros_process *process) {
          thread = thread->registry_next) {
         if (thread->process != process) continue;
         if (thread->state == PROS_THREAD_DEAD) {
-            if (thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_channel ||
+            if (thread->continuation_kind != PROS_THREAD_CONTINUATION_NONE ||
+                thread->interrupt_frame ||
+                thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE ||
+                thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_channel ||
                 thread->wait_ops) {
                 thread_irq_restore(irq_flags);
                 return -1;
@@ -1057,6 +1069,23 @@ int thread_process_termination_preflight(struct pros_process *process) {
          * otherwise a corrupted tag could make a live CPL0 continuation look
          * like a safe USER/NONE continuation and discard kernel resources.
          */
+        if (thread->continuation_kind ==
+                PROS_THREAD_CONTINUATION_INTERRUPT_FRAME) {
+            if (!thread->interrupt_frame) {
+                thread_irq_restore(irq_flags);
+                return -1;
+            }
+        } else if ((thread->continuation_kind !=
+                        PROS_THREAD_CONTINUATION_FIRST_RUN_COOPERATIVE &&
+                    thread->continuation_kind !=
+                        PROS_THREAD_CONTINUATION_FIRST_RUN_IRET &&
+                    thread->continuation_kind !=
+                        PROS_THREAD_CONTINUATION_COOPERATIVE) ||
+                   thread->interrupt_frame ||
+                   thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE) {
+            thread_irq_restore(irq_flags);
+            return -1;
+        }
         if (!thread->interrupt_frame) {
             if (thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE) {
                 thread_irq_restore(irq_flags);
@@ -1181,6 +1210,7 @@ int thread_terminate_process(struct pros_process *process) {
         thread->blocked_syscall = 0;
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+        thread->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
         thread->next = 0;
         thread->prev = 0;
         thread->state = PROS_THREAD_DEAD;
@@ -1290,6 +1320,7 @@ int thread_reap_process(struct pros_process *process) {
         thread->process = 0;
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+        thread->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
         thread->wait_kind = PROS_THREAD_WAIT_NONE;
         thread->wait_channel = 0;
         thread->wait_ops = 0;
@@ -1336,6 +1367,7 @@ int thread_reap_kernel(struct pros_thread *thread) {
     thread->registry_next = 0;
     thread->interrupt_frame = 0;
     thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    thread->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
     thread->wait_kind = PROS_THREAD_WAIT_NONE;
     thread->wait_channel = 0;
     thread->wait_ops = 0;
@@ -1528,6 +1560,7 @@ static int thread_capture_and_retry_wait_frame(
 
     thread->interrupt_frame = saved_frame;
     thread->interrupt_frame_kind = (uint32_t)frame_kind;
+    thread->continuation_kind = PROS_THREAD_CONTINUATION_INTERRUPT_FRAME;
 
     if (thread->state == PROS_THREAD_BLOCKED &&
         thread->blocked_syscall != 0u &&
@@ -1592,6 +1625,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
                 prev->blocked_syscall = 0;
                 prev->interrupt_frame = 0;
                 prev->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+                prev->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
                 prev->state = PROS_THREAD_DEAD;
             }
         }
@@ -1680,6 +1714,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             /* Never restore a stale/mistagged frame belonging to another ABI. */
             next->interrupt_frame = 0;
             next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+            next->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
             next->blocked_syscall = 0;
             next->state = PROS_THREAD_DEAD;
         }
@@ -1788,6 +1823,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     frame->user_ss = 0; /* Long-mode kernel SS is the permitted null selector. */
     next->interrupt_frame = frame;
     next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
+    next->continuation_kind = PROS_THREAD_CONTINUATION_INTERRUPT_FRAME;
     if (frame_kind == PROS_INTERRUPT_FRAME_USER)
         syscall_debug_selected_frame(frame);
     return frame;
@@ -3929,6 +3965,7 @@ int thread_kernel_selftest(void) {
     probe.state = PROS_THREAD_BLOCKED;
     probe.interrupt_frame = &wake_frame;
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    probe.continuation_kind = PROS_THREAD_CONTINUATION_INTERRUPT_FRAME;
     /* Exercise a fresh typed generation with the synthetic test backend.
      * Generic lifecycle validation deliberately rejects this foreign table. */
     if (thread_register_wait(&probe, PROS_THREAD_WAIT_EVENT, &probe,
@@ -3993,6 +4030,7 @@ int thread_kernel_selftest(void) {
     probe.state = PROS_THREAD_BLOCKED;
     probe.interrupt_frame = 0;
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    probe.continuation_kind = PROS_THREAD_CONTINUATION_FIRST_RUN_COOPERATIVE;
     probe.wait_kind = PROS_THREAD_WAIT_NONE;
     probe.wait_channel = 0;
     probe.wait_ops = 0;
@@ -4012,6 +4050,7 @@ int thread_kernel_selftest(void) {
     termination_frame.cs = 0x08u;
     probe.interrupt_frame = &termination_frame;
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
+    probe.continuation_kind = PROS_THREAD_CONTINUATION_INTERRUPT_FRAME;
     if (thread_process_termination_preflight(termination_probe_process) == 0)
         return -6;
 
@@ -4021,6 +4060,7 @@ int thread_kernel_selftest(void) {
     termination_frame.user_rsp = 0x70000000u;
     termination_frame.rflags = 0x202u;
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    probe.continuation_kind = PROS_THREAD_CONTINUATION_INTERRUPT_FRAME;
 
     /* Only PENDING or an already-won CANCELLED result may enter teardown. */
     probe.wait_kind = PROS_THREAD_WAIT_EVENT;
@@ -4071,6 +4111,7 @@ int thread_kernel_selftest(void) {
 
     probe.interrupt_frame = 0;
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    probe.continuation_kind = PROS_THREAD_CONTINUATION_FIRST_RUN_COOPERATIVE;
     probe.process = 0;
     probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
     probe.state = PROS_THREAD_BLOCKED;
@@ -4085,6 +4126,7 @@ int thread_kernel_selftest(void) {
     if (process_current() != saved_process) return -6;
 
     probe.state = PROS_THREAD_DEAD;
+    probe.continuation_kind = PROS_THREAD_CONTINUATION_NONE;
     if (cpu_get_kernel_stack() ==
         (uint64_t)(uintptr_t)probe.kernel_stack_base + probe.kernel_stack_size)
         return -7;
