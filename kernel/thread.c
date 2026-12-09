@@ -613,15 +613,28 @@ static int thread_activate_dispatch_context(
 
 /* Queue membership and thread state must change as one scheduler operation. */
 int thread_is_queued(const struct pros_thread *thread) {
-    return thread && (thread == runq_head || thread->next || thread->prev);
+    uint64_t irq_flags = thread_irq_save();
+    int queued = thread &&
+                 (thread == runq_head || thread->next || thread->prev);
+    thread_irq_restore(irq_flags);
+    return queued;
 }
 
 /* Unlink a specific queued thread without disturbing other runnable entries. */
 int thread_remove_queued(struct pros_thread *thread) {
-    if (!thread) return -1;
-    struct pros_thread *it = runq_head;
+    uint64_t irq_flags = thread_irq_save();
+    struct pros_thread *it;
+
+    if (!thread) {
+        thread_irq_restore(irq_flags);
+        return -1;
+    }
+    it = runq_head;
     while (it && it != thread) it = it->next;
-    if (!it) return -1;
+    if (!it) {
+        thread_irq_restore(irq_flags);
+        return -1;
+    }
 
     if (it->prev) it->prev->next = it->next;
     else runq_head = it->next;
@@ -629,6 +642,7 @@ int thread_remove_queued(struct pros_thread *thread) {
     else runq_tail = it->prev;
     it->next = 0;
     it->prev = 0;
+    thread_irq_restore(irq_flags);
     return 0;
 }
 
@@ -1487,16 +1501,23 @@ int thread_object_is_signaled(const struct pros_thread *thread)
 }
 
 int thread_enqueue(struct pros_thread *thread) {
+    uint64_t irq_flags = thread_irq_save();
+
     if (thread_test_fail_enqueue) {
         thread_test_fail_enqueue = 0u;
+        thread_irq_restore(irq_flags);
         return -1;
     }
     if (!thread || thread->state == PROS_THREAD_DEAD ||
         thread->state == PROS_THREAD_BLOCKED ||
-        !thread_process_runnable(thread))
+        !thread_process_runnable(thread)) {
+        thread_irq_restore(irq_flags);
         return -1;
-    if (thread->next || thread->prev || runq_head == thread)
+    }
+    if (thread->next || thread->prev || runq_head == thread) {
+        thread_irq_restore(irq_flags);
         return -1;
+    }
 
     thread->state = PROS_THREAD_READY;
     thread->next = 0;
@@ -1504,17 +1525,24 @@ int thread_enqueue(struct pros_thread *thread) {
     if (runq_tail) runq_tail->next = thread;
     else runq_head = thread;
     runq_tail = thread;
+    thread_irq_restore(irq_flags);
     return 0;
 }
 
 struct pros_thread *thread_dequeue(void) {
+    uint64_t irq_flags = thread_irq_save();
     struct pros_thread *thread = runq_head;
-    if (!thread) return 0;
+
+    if (!thread) {
+        thread_irq_restore(irq_flags);
+        return 0;
+    }
     runq_head = thread->next;
     if (runq_head) runq_head->prev = 0;
     else runq_tail = 0;
     thread->next = 0;
     thread->prev = 0;
+    thread_irq_restore(irq_flags);
     return thread;
 }
 
@@ -1650,11 +1678,15 @@ static struct pros_thread *thread_dequeue_for_dispatch(
 }
 
 int thread_schedule(void) {
+    uint64_t irq_flags = thread_irq_save();
     struct pros_thread *next;
     struct pros_thread *prev = current_thread;
 
     next = thread_dequeue_for_dispatch(THREAD_DISPATCH_COOPERATIVE);
-    if (!next) return -1;
+    if (!next) {
+        thread_irq_restore(irq_flags);
+        return -1;
+    }
 
     /*
      * Queue the previous runnable thread before changing address spaces.
@@ -1664,6 +1696,7 @@ int thread_schedule(void) {
     if (prev && prev != next && prev->state == PROS_THREAD_RUNNING) {
         if (thread_enqueue(prev) != 0) {
             (void)thread_enqueue(next);
+            thread_irq_restore(irq_flags);
             return -1;
         }
     }
@@ -1677,11 +1710,13 @@ int thread_schedule(void) {
             thread_remove_queued(prev) == 0)
             prev->state = PROS_THREAD_RUNNING;
         (void)thread_enqueue(next);
+        thread_irq_restore(irq_flags);
         return -1;
     }
 
     current_thread = next;
     current_thread->state = PROS_THREAD_RUNNING;
+    thread_irq_restore(irq_flags);
     return 0;
 }
 
@@ -4649,10 +4684,18 @@ uint64_t thread_dead_count(void) {
 }
 
 int thread_has_runnable(void) {
-    for (struct pros_thread *thread = runq_head; thread; thread = thread->next)
-        if (thread_process_runnable(thread))
-            return 1;
-    return 0;
+    uint64_t irq_flags = thread_irq_save();
+    int runnable = 0;
+
+    for (struct pros_thread *thread = runq_head;
+         thread; thread = thread->next) {
+        if (thread_process_runnable(thread)) {
+            runnable = 1;
+            break;
+        }
+    }
+    thread_irq_restore(irq_flags);
+    return runnable;
 }
 
 int thread_schedule_preempt(void) {
