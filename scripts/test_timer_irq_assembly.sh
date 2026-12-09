@@ -180,7 +180,11 @@ for invariant in \
     'frame->user_rsp < 0x0000800000000000ULL' \
     'thread_interrupt_frame_valid(current_frame, frame_kind)' \
     'thread_interrupt_frame_valid(' \
-    'next->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE' \
+    'case PROS_THREAD_CONTINUATION_INTERRUPT_FRAME:' \
+    'thread_continuation_payload_consistent(' \
+    'thread_continuation_matches_dispatch(' \
+    'thread_dequeue_for_dispatch(THREAD_DISPATCH_COOPERATIVE)' \
+    'thread_dequeue_for_dispatch(THREAD_DISPATCH_INTERRUPT)' \
     'thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER' \
     'thread->interrupt_frame, PROS_INTERRUPT_FRAME_USER)' \
     'thread_capture_interrupt_frame(' \
@@ -194,6 +198,20 @@ for invariant in \
     'thread->state = PROS_THREAD_BLOCKED'; do
     grep -Fq "$invariant" "$THREAD_C" || {
         echo "missing scheduler frame validation/wakeup invariant: $invariant" >&2
+        exit 1
+    }
+done
+
+# The cooperative assembly path must publish its continuation only at
+# the real save/restore boundary, and it must retire any consumed IRET payload.
+SWITCH_ASM="$ROOT/kernel/context_switch.asm"
+for invariant in \
+    'mov qword [rdi + 120], 0' \
+    'mov dword [rdi + 288], 0' \
+    'mov dword [rdi + 112], 3' \
+    'mov dword [rsi + 112], 3'; do
+    grep -Fq "$invariant" "$SWITCH_ASM" || {
+        echo "missing cooperative continuation assembly transition: $invariant" >&2
         exit 1
     }
 done
