@@ -2,8 +2,7 @@
 #define PROSENJIT_USER_DML_NATIVE_BACKEND_H
 
 #include "dml_runtime.h"
-#include "../../include/abi/process.h"
-#include "../../include/abi/syscall.h"
+#include "dml_native_abi.h"
 
 #define PROS_DML_NATIVE_BACKEND_MAGIC 0x444E4231u
 #define PROS_DML_NATIVE_MAX_PROCESSES PROS_DML_MAX_DESKTOPS
