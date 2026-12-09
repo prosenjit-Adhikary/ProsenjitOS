@@ -257,3 +257,15 @@ The first implementation-facing source pass confirms the migration gate is real,
 - `kernel/kernel.c` contains the bootstrap `init_process` as an automatic object in the non-returning kernel entry path, multiple automatic lifecycle-test process objects, and static spawn regression fixtures. The tests also pass stack/static objects directly into `process_create()` and `process_spawn()`. The lexical lifetime of each fixture must be checked against every unregister/rollback edge before replacing or retaining that API.
 - The existing 16-entry pool is shared by owned process/thread pairs and is not yet a measured registry capacity. It must not be silently enlarged or repurposed as a general process pool without checking simultaneous live fixtures, thread pairing, static-memory budget, and failure rollback.
 - No source or test code was changed in this follow-up. A repository-wide caller inventory and measured `sizeof(struct pros_process)` / static-memory calculation remain required before implementation. This is deliberately not marked as a completed migration.
+
+
+### x86-64 process descriptor sizing — 2026-12-09
+
+A GCC x86-64 layout probe reproducing the current `process.h`, `object.h`, and `address_space.h` field declarations measured:
+
+- `sizeof(struct pros_handle_entry) = 24` bytes.
+- `sizeof(struct pros_handle_table) = 6,144` bytes (256 entries).
+- `sizeof(struct pros_process) = 6,288` bytes.
+- The existing 16-entry `process_owned_slots` array therefore consumes 100,608 bytes (98.25 KiB), excluding the paired thread pool, slot-state bytes, and any future registry metadata.
+
+This is an ABI-layout probe using the current declarations, not yet a compile-time assertion against the repository header or a measurement of the complete linked `.bss`. Before choosing capacity, add a repository-header `_Static_assert`/size report and inspect the exact linked ELF section sizes; preserve margin for the kernel's other static owners. No capacity change is authorized by this measurement alone.
