@@ -2901,3 +2901,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
   `0f018d3d293d2ad455427fc98ea18644a5278304`,
   `4d621c20a481b4a0908fbae87cdabfd881306de2`.
 - Exact-head CI is pending; no test pass is claimed for this change yet.
+
+- Exact-head CI initially caught a duplicate `static` storage-class token at
+  the insertion boundary around `thread_wait_registration_valid()`. The
+  original function's `static` qualifier had been left before the inserted
+  helper comment and duplicated on the helper declaration. Moved the qualifier
+  back to the original validation function; no API or runtime behavior change.
+- Fix commit: `06b0a4fd0acc19c9a806e6968399221c05751268`.
