@@ -1293,6 +1293,8 @@ int process_spawn_user_request(struct pros_process *parent,
                                       envp, request->envc, pid_out,
                                       cleanup_token_out);
     }
+    if (rc != PROS_VFS_OK)
+        *pid_out = 0u;
     kfree(blob);
     return rc;
 }
