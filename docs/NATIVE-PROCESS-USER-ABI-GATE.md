@@ -57,7 +57,7 @@ The entry/dispatch path was checked directly in `kernel/idt.asm`,
 - Therefore the dispatcher's current indices are `registers[5] = RDI`,
   `registers[4] = RSI`, `registers[3] = RDX`, `registers[2] = RCX`,
   `registers[7] = R8`, and `registers[8] = R9`.
-- PR #773's ID 9 mapping (RDI=direct-child PID, RSI=status pointer) matches
+- PR #773's ID 16 mapping (RDI=direct-child PID, RSI=status pointer) matches
   the actual entry frame. Future ABI work must use this mapping and must not
   assume the System V function-call argument order is already represented by
   the C array indices.
@@ -104,5 +104,5 @@ The entry/dispatch path was checked directly in `kernel/idt.asm`,
   semantics, and race handling with exit and wait.
 
 This section is an audit/design clarification only. It adds no syscall,
-does not change ID 9's nonblocking behavior, and does not claim page pinning,
+does not change ID 16's nonblocking behavior, and does not claim page pinning,
 blocking wait, or userspace termination exists.
