@@ -1955,8 +1955,17 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
          * or every link in a coordinated multi-owner registration. Failure
          * preserves the blocked thread and all still-owned queue references.
          */
-        if (prev)
-            (void)thread_invalid_frame_cleanup(prev);
+        if (prev && thread_invalid_frame_cleanup(prev) != 0) {
+            /*
+             * A failed detach is a quarantine outcome, not permission to
+             * resume a malformed continuation. Keep the owner registration
+             * intact and force the thread off the runnable state.
+             */
+            uint64_t cleanup_flags = thread_irq_save();
+            if (prev->state != PROS_THREAD_DEAD)
+                prev->state = PROS_THREAD_BLOCKED;
+            thread_irq_restore(cleanup_flags);
+        }
         current_thread = 0;
         (void)thread_activate_bootstrap_stack();
         for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
