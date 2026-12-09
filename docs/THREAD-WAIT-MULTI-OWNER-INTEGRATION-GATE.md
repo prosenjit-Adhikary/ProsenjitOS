@@ -888,3 +888,67 @@ Implementation is intentionally deferred: the current tests do not establish
 this unified continuation contract, and changing only
 `thread_schedule_preempt()` or adding an idle thread would leave the shared
 run-queue mismatch unresolved. No runtime behavior or scheduler source changed.
+
+### Continuation-tag semantics and mixed-dispatch hazard (2026-12-09, exact head afc5fcfebe291aad42df6d9bab74076a685d59ca)
+
+A targeted follow-up distinguished the existing interrupt-frame privilege tag from
+the missing scheduler continuation-kind tag. This prevents duplicating a field
+that already exists while retaining the dispatch gate above.
+
+Exact source blobs audited:
+
+- `kernel/thread.c`: `7ba53446f9d7fbacd196aea4c41c0451cdf3bf70`
+- `kernel/include/thread.h`: `d0c285adfe68ae7ef5cbe3b201dc4d33d1e9bf55`
+- `kernel/context_switch.asm`: `60e678dabb1f8ccd27dec370a7017b55f4d47bf3`
+
+Findings:
+
+1. `pros_thread.interrupt_frame_kind` already exists, but it is only the
+   privilege/selector class of an IRET frame: NONE, KERNEL, or USER. It does
+   **not** identify whether the thread's authoritative saved continuation is
+   the cooperative `context.rsp` or an interrupt `interrupt_frame`. Do not
+   add a second privilege-class field or mislabel this existing field as the
+   complete continuation discriminator.
+2. `thread_capture_and_retry_wait_frame()` publishes the IRET pointer and
+   privilege tag together. Several lifecycle/reset paths clear both to
+   NULL/NONE. This makes the pair useful for validating IRET storage, but it
+   still does not describe a cooperative context's validity or ownership.
+3. `thread_schedule()` selects a shared-runqueue candidate without checking
+   whether its authoritative saved continuation is cooperative or IRET.
+   `thread_schedule_preempt()` then unconditionally calls
+   `thread_context_switch()` when the selected thread differs.
+4. `thread_schedule_interrupt()` has a distinct restore policy: it returns a
+   candidate's saved IRET frame when present, otherwise synthesizes a
+   first-run kernel IRET frame at the top of the candidate's owned stack.
+   There is no branch that recognizes and resumes an already-saved cooperative
+   continuation. Therefore a previously cooperative-suspended thread must not
+   be allowed to reach this IRET-only candidate restore path.
+5. Conversely, a thread with a saved interrupt frame must not be sent through
+   `thread_context_switch()`, which restores `context.rsp` and returns through
+   a cooperative stack. A non-NULL interrupt frame is a useful positive IRET
+   marker, but NULL alone cannot distinguish a first-run thread from a
+   cooperative-suspended thread.
+
+Implementation gate (refines, does not replace, the unified dispatch gate above):
+
+- Introduce one authoritative continuation-kind state with at least
+  FIRST_RUN, COOPERATIVE, and INTERRUPT_FRAME variants; keep
+  `interrupt_frame_kind` solely for KERNEL/USER IRET privilege validation.
+- Publish the continuation kind in the same IRQ-excluded scheduler transaction
+  as the saved RSP/frame and outgoing/incoming runqueue state. Define exactly
+  when a consumed IRET frame transitions to a new cooperative state (or vice
+  versa); do not infer the transition from a pointer being NULL.
+- Candidate selection must reject or route a continuation incompatible with
+  the active restore mechanism before changing current_thread, CR3, or TSS
+  RSP0. First-run synthesis is legal only for FIRST_RUN, never as a fallback
+  for a cooperative-suspended candidate.
+- Add mixed-path tests: cooperative-saved candidate selected by timer/syscall
+  dispatch; IRET-saved candidate selected by cooperative dispatch; first-run
+  candidate through each permitted entry; rollback after queue, CR3, and stack
+  activation failures; frame-kind/tag corruption; and preservation of IF,
+  CR3, TSS RSP0 and stack ownership.
+
+No scheduler source or tests changed in this documentation refinement. The
+production continuation discriminator and unified dispatcher remain
+unimplemented. Scheduler/runqueue remains UP-oriented; no SMP-safety claim is
+made.
