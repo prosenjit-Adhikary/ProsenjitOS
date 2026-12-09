@@ -581,6 +581,33 @@ static void thread_restore_kernel_stack(const struct pros_thread *thread) {
     (void)thread_activate_bootstrap_stack();
 }
 
+/*
+ * Shared address-space/TSS activation transaction for both dispatch paths.
+ * process_set_current() commits current_process only after the CR3 switch
+ * succeeds, so a mismatch leaves the previous address space authoritative.
+ * On every failure restore the predecessor's exact scheduler stack policy;
+ * cooperative and IRET callers retain their own queue and restore semantics.
+ */
+static int thread_activate_dispatch_context(
+    const struct pros_thread *next, const struct pros_thread *previous)
+{
+    if (!next)
+        return -1;
+
+    if (thread_activate_kernel_stack(next) != 0) {
+        thread_restore_kernel_stack(previous);
+        return -1;
+    }
+
+    process_set_current(next->process);
+    if (process_current() != next->process) {
+        thread_restore_kernel_stack(previous);
+        return -1;
+    }
+
+    return 0;
+}
+
 /* Queue membership and thread state must change as one scheduler operation. */
 int thread_is_queued(const struct pros_thread *thread) {
     return thread && (thread == runq_head || thread->next || thread->prev);
@@ -1638,20 +1665,11 @@ int thread_schedule(void) {
         }
     }
 
-    if (thread_activate_kernel_stack(next) != 0) {
-        /* A malformed/unowned stack must never become the CPU's RSP0. */
-        if (prev && prev != next && prev->state == PROS_THREAD_READY &&
-            thread_remove_queued(prev) == 0)
-            prev->state = PROS_THREAD_RUNNING;
-        (void)thread_enqueue(next);
-        return -1;
-    }
-
-    process_set_current(next->process);
-    if (process_current() != next->process) {
-        /* The candidate address-space switch failed. Restore the old RSP0
-         * before rolling the outgoing thread back to RUNNING. */
-        thread_restore_kernel_stack(prev);
+    if (thread_activate_dispatch_context(next, prev) != 0) {
+        /*
+         * The shared TSS/CR3 transaction rolled the predecessor context back.
+         * Restore its queue ownership before returning to the caller.
+         */
         if (prev && prev != next && prev->state == PROS_THREAD_READY &&
             thread_remove_queued(prev) == 0)
             prev->state = PROS_THREAD_RUNNING;
@@ -1884,41 +1902,24 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         }
     }
 
-    if (thread_activate_kernel_stack(next) != 0) {
-        /* Reject a candidate whose supervisor stack cannot safely own RSP0. */
+    if (thread_activate_dispatch_context(next, prev) != 0) {
+        /* Undo predecessor requeue before deciding whether it may IRET-resume. */
         if (prev && prev->state == PROS_THREAD_READY &&
             thread_remove_queued(prev) == 0)
             prev->state = PROS_THREAD_RUNNING;
         (void)thread_enqueue(next);
+
+        /*
+         * Never IRET back into a process that became blocked/quarantined while
+         * running, even if its replacement could not be activated. Keep the
+         * CPU in an interruptible idle loop; a later IRQ can retry scheduling.
+         */
         if (thread_interrupt_should_park_after_switch_failure(prev)) {
             prev->state = thread_ineligible_state(prev);
             current_thread = 0;
             (void)thread_activate_bootstrap_stack();
             for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
         }
-        thread_restore_kernel_stack(prev);
-        return current_frame;
-    }
-
-    process_set_current(next->process);
-    if (process_current() != next->process) {
-        /* If the interrupted thread was requeued, undo that transition before
-         * returning its frame; otherwise it would be both executing and READY. */
-        if (prev && prev->state == PROS_THREAD_READY &&
-            thread_remove_queued(prev) == 0)
-            prev->state = PROS_THREAD_RUNNING;
-        (void)thread_enqueue(next);
-
-        /* Never iret back into a process that became blocked/quarantined while
-         * running, even if switching to its replacement failed. Keep the CPU
-         * in an interruptible idle loop; a later IRQ can retry scheduling. */
-        if (thread_interrupt_should_park_after_switch_failure(prev)) {
-            prev->state = thread_ineligible_state(prev);
-            current_thread = 0;
-            (void)thread_activate_bootstrap_stack();
-            for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
-        }
-        thread_restore_kernel_stack(prev);
         return current_frame;
     }
 
