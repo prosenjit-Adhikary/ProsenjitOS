@@ -5038,21 +5038,28 @@ int thread_kernel_selftest(void) {
         thread_wait_owner_test_release_expected_state =
             PROS_WAIT_REGISTRATION_RETIRED;
         thread_wait_owner_test_release_expected_links = 0u;
-        if (thread_wait_registration_begin_coordinated(&probe, 1u) != 0 ||
-            thread_wait_registration_publish_link_with_ops(
+        if (thread_wait_registration_begin_coordinated(&probe, 1u) != 0)
+            return -1001;
+        if (thread_wait_registration_publish_link_with_ops(
                 &probe, PROS_THREAD_WAIT_EVENT, &coordinated_owner,
-                &thread_wait_primary_test_ops, &coordinated_release) != 0 ||
-            thread_wait_registration_valid(&probe) ||
+                &thread_wait_primary_test_ops, &coordinated_release) != 0)
+            return -1002;
+        if (thread_wait_registration_valid(&probe) ||
             thread_process_termination_preflight(
-                termination_probe_process) == 0 ||
-            probe.wait_registration.link_count != 1u ||
+                termination_probe_process) == 0)
+            return -1003;
+        if (probe.wait_registration.link_count != 1u ||
             thread_wait_owner_test_release_calls != 0u ||
-            thread_wait_owner_test_detach_calls != 0u ||
-            thread_wait_registration_abort_and_drain_coordinated(&probe) != 0 ||
-            !pros_wait_registration_idle(&probe.wait_registration) ||
-            thread_wait_owner_test_release_calls != 1u ||
-            !thread_wait_owner_test_release_state_ok)
-            return -100;
+            thread_wait_owner_test_detach_calls != 0u)
+            return -1004;
+        if (thread_wait_registration_abort_and_drain_coordinated(&probe) != 0)
+            return -1005;
+        if (!pros_wait_registration_idle(&probe.wait_registration))
+            return -1006;
+        if (thread_wait_owner_test_release_calls != 1u)
+            return -1007;
+        if (!thread_wait_owner_test_release_state_ok)
+            return -1008;
         thread_wait_owner_test_release_registration = 0;
     }
 
