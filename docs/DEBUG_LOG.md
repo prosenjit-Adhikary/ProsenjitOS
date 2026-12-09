@@ -2801,3 +2801,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Converted continuation and mixed-dispatch fixtures to embedded USER frame storage, the wait-wakeup fixture to the probe's embedded USER storage, and the KERNEL termination fixture to an in-stack frame. Cross-check found no remaining `wake_frame` references.
 - The immediately preceding exact-head Build/Boot run on `42bef7c081fefba5c993146415a4c38fb9ae8b1e` passed all steps, including warnings-as-errors kernel build, ISO QEMU and Native BIOS QEMU. No workflow run was returned for code commit `00b4b09`; the new code is not yet CI-validated.
 - Next work: common CR3/TSS activation/rollback transaction, followed by mixed-path and injected rollback regressions. SMP and physical hardware remain separate gates. PR #767 remains Draft/Open/Unmerged.
+
+
+## 2026-12-09 — Fix continuation self-test failure (-95)
+
+- Runtime regression report: `thread_kernel_selftest` returned `0xFFFFFFFFFFFFFFA1` (`-95`) immediately after the parent/child lifetime-ordering test passed.
+- Root cause: two synthetic USER IRET fixtures in `thread_kernel_selftest()` populated CS, SS and user RSP but left RFLAGS at zero. The production frame validator correctly requires architectural RFLAGS bit 1 (`0x2`) to be set, so the fixture was invalid and the new saved-frame ownership regression was not being exercised with a valid frame.
+- Fix commit: `692aef1666be27efcd35d539a0fe5217bde57595`. Both the continuation probe and mixed-dispatch IRET probe now initialize `rflags = 0x202u`; production validation was not weakened.
+- Previous exact-head Build/Boot run for `78d08c4` failed. Security Architecture passed. New exact-head CI for `692aef1` has not yet appeared; no PASS is claimed.
+- Next: rerun/observe Build/Boot and Security Architecture on `692aef1`, then validate QEMU self-tests and continue scheduler rollback/mixed-path stress coverage.
