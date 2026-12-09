@@ -29,6 +29,7 @@ struct pros_dml_session_ref {
     uint32_t session_id;
     uint32_t reserved;
     uint64_t generation;
+    uintptr_t runtime_cookie;
 };
 
 /*
