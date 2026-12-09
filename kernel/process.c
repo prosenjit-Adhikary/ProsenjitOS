@@ -179,7 +179,8 @@ static int process_spawn_test_should_fail(
 
 int process_manager_init(void) {
     for (uint32_t i = 0u; i < PROS_PROCESS_EXEC_STAGE_SLOT_COUNT; ++i)
-        if (process_exec_stage_slots[i].state != PROCESS_EXEC_STAGE_FREE)
+        if (process_exec_stage_slots[i].state != PROCESS_EXEC_STAGE_FREE ||
+            process_exec_stage_slots[i].owner_pid != 0u)
             return -1;
     for (uint32_t i = 0u; i < PROS_PROCESS_OWNED_SLOT_COUNT; ++i)
         if (process_owned_slot_used[i])
@@ -195,6 +196,7 @@ int process_manager_init(void) {
         process_exec_stage_slots[i].mount = 0;
         process_exec_stage_slots[i].image = 0;
         process_exec_stage_slots[i].token = 0u;
+        process_exec_stage_slots[i].owner_pid = 0u;
         process_exec_stage_slots[i].state = PROCESS_EXEC_STAGE_FREE;
     }
     return 0;
