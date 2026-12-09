@@ -57,6 +57,14 @@ int main(void)
     CHECK(pros_dml_select(&manager, "xfce") == PROS_DML_OK, 9);
     CHECK(pros_dml_selected(&manager, &output) == PROS_DML_OK, 10);
     CHECK(strcmp(output.id, "xfce") == 0, 11);
+
+    /* get() and selected() return value copies, never mutable registry aliases. */
+    CHECK(pros_dml_get(&manager, "xfce", &output) == PROS_DML_OK, 12);
+    CHECK(strcmp(output.entry_point, "bin/startxfce4") == 0, 12);
+    (void)snprintf(output.entry_point, sizeof(output.entry_point), "%s",
+                   "bin/modified");
+    CHECK(pros_dml_get(&manager, "xfce", &output) == PROS_DML_OK, 12);
+    CHECK(strcmp(output.entry_point, "bin/startxfce4") == 0, 12);
     CHECK(pros_dml_get(&manager, "missing", &output) == PROS_DML_ENOENT, 12);
 
     {
