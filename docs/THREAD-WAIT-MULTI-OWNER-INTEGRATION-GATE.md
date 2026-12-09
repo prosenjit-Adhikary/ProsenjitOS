@@ -1220,3 +1220,30 @@ This checkpoint re-audits the scheduler and deferred queue before any production
 **Decision:** do not implement a worker by adding a polling loop to `thread_bootstrap()` or by treating `hlt` as a complete handoff. First implement and self-test a small scheduler park/wake primitive with an IRQ-safe pending sequence and explicit worker lifecycle. Only after that gate passes should the deferred ring become a production scheduler service and EVENT be migrated. IPC remains unchanged until EVENT passes the same lifetime/retry tests.
 
 **Validation:** exact-head Build/Boot run #13950 and Security Architecture run #13437 both SUCCESS on `cad0084e63746dd2b3edb84498329d9b68c9e761`. These runs validate the current source and tests, not the proposed worker protocol; this audit is documentation-only.
+
+
+### Atomic deferred-worker park gate — implementation checkpoint (2026-12-09)
+
+The previous feasibility audit is now followed by a small protocol primitive and host regression coverage. This is deliberately not a production worker or EVENT/IPC migration.
+
+**Implementation:**
+
+- Added `pros_wait_worker_gate` to `kernel/include/wait_completion.h`: a monotonic 64-bit notification sequence and atomic RUNNING/PARKING/PARKED lifecycle state.
+- Worker ordering is explicit: snapshot the sequence **before** checking/draining the queue; after the queue is empty, with local IRQs disabled, transition RUNNING -> PARKING, compare the sequence, then atomically commit PARKING -> PARKED. The caller may execute only an adjacent `sti; hlt` pair after a successful park result.
+- Producers publish work before signaling. Signal increments the sequence and atomically cancels PARKING/PARKED. Return 1 tells the platform wake path that a wake is required; return 0 means the worker is already active.
+- The state CAS closes the race where a producer signals between the worker's final sequence check and PARKED publication. The sequence snapshot before queue drain closes the earlier queue-empty-check / producer-publication race.
+- Added deterministic lifecycle tests for park/resume, notification after PARKED, notification between observe and park, repeated active notifications, and the PARKING cancellation path.
+- Added a 1,000-round two-thread host race test. It checks that a committed PARKED transition always pairs with a producer wake request and that both sides leave the gate RUNNING after the race.
+- The lifecycle script now asserts the gate API and both new test cases are present.
+
+**Explicit limits / integration gate:**
+
+- This is a lock-free state/sequence handshake only. It does not enqueue work, retain thread references, manage queue-full retries, create a kernel worker, or drain wait registrations.
+- No platform IPI/wakeup backend is implemented. The return-1 wake request must be wired to the correct CPU wake mechanism before any SMP use; current scheduler/run-queue ownership remains UP-oriented.
+- Caller must serialize queue publication before signal, snapshot before queue drain, disable local IRQs for park preparation, and execute adjacent `sti; hlt` after a successful park. No current production caller does this yet.
+- STOPPING/FAILED values are reserved for the upcoming lifecycle controller; no stop/drain API is claimed.
+- Host race tests validate this atomic protocol model only. Kernel/QEMU runtime validation is still required before production integration.
+
+**Next gate:** compile/run the lifecycle test and exact-head Build/Boot + Security Architecture CI. If green, integrate the gate into one statically owned kernel worker and test real interrupt wake/queue drain before migrating EVENT. IPC remains unchanged.
+
+No production wait backend was migrated in this checkpoint. PR #767 remains Draft/Open/Unmerged.
