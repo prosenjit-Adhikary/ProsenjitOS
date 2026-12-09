@@ -551,24 +551,15 @@ int object_event_wait_block(struct pros_event_object *event) {
         return -1;
     }
     ++event->object.refcount; /* Registration owns a strong event reference. */
-    if (thread_block_with_ops(PROS_THREAD_WAIT_EVENT, event,
-                              &event_waiter_ops) != 0) {
+    struct pros_wait_registration_link *published_link = 0;
+    if (thread_block_with_ops_link(PROS_THREAD_WAIT_EVENT, event,
+            &event_waiter_ops, &published_link) != 0 || !published_link) {
         --event->object.refcount;
         object_irq_restore(irq_flags);
         return -1;
     }
-    event->waiters[event->waiter_count] =
-        pros_wait_registration_find_link(&thread->wait_registration,
-                                         PROS_THREAD_WAIT_EVENT, event);
-    if (!event->waiters[event->waiter_count]) {
-        /*
-         * thread_block_with_ops() publishes the primary link before queue
-         * publication. A missing link indicates registration corruption;
-         * do not publish an untracked waiter into the object queue.
-         */
-        object_irq_restore(irq_flags);
-        return -1;
-    }
+    /* The thread API validates and returns this link before BLOCKED state. */
+    event->waiters[event->waiter_count] = published_link;
     event->wake_pending[event->waiter_count] = 0u;
     ++event->waiter_count;
     object_irq_restore(irq_flags);
