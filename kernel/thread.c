@@ -2952,7 +2952,7 @@ static int thread_block_with_ops_internal(
     if (thread_wait_completion_begin(current_thread) != 0) {
         if (thread_wait_registration_unpin(current_thread, wait_kind,
                                             wait_owner) != 0)
-            return -2;
+            return published_link ? -2 : -1;
         return -1;
     }
 
