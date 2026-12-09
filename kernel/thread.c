@@ -4001,7 +4001,8 @@ int thread_kernel_selftest(void) {
         thread_wait_owner_test_lock_depth = 0u;
         thread_wait_owner_test_max_lock_depth = 0u;
         thread_wait_owner_test_detach_calls = 0u;
-        thread_wait_owner_test_fail_detach = 0u;
+        /* Force one detach failure so process teardown must remain retryable. */
+        thread_wait_owner_test_fail_detach = 1u;
         thread_wait_owner_test_release_calls = 0u;
         thread_wait_owner_test_release_state_ok = 1u;
         thread_wait_owner_test_release_registration =
@@ -5504,18 +5505,34 @@ int thread_kernel_selftest(void) {
         /* The synthetic kernel thread becomes a member of this process only
          * after its valid wait is armed; the process object is local to test. */
         termination_probe.process = &termination_process;
+        uint32_t termination_state = PROS_WAIT_COORDINATOR_EMPTY;
+        uint32_t termination_outcome = PROS_WAIT_OUTCOME_NONE;
         if (thread_process_termination_preflight(&termination_process) != 0 ||
-            thread_terminate_process(&termination_process) != 0 ||
+            thread_terminate_process(&termination_process) == 0 ||
+            termination_probe.state != PROS_THREAD_BLOCKED ||
+            termination_probe.wait_registration.link_count != 2u ||
+            termination_probe.wait_registration_pins != 2u ||
+            thread_wait_owner_test_release_calls != 0u ||
+            pros_wait_coordinator_read(
+                &termination_probe.wait_registration.coordinator,
+                termination_probe.wait_generation, &termination_state,
+                &termination_outcome, 0) != 0 ||
+            termination_state != PROS_WAIT_COORDINATOR_DRAINING ||
+            termination_outcome != PROS_WAIT_OUTCOME_CANCELLED)
+            return -129;
+
+        /* The same process teardown must retry the preserved DRAINING links. */
+        if (thread_terminate_process(&termination_process) != 0 ||
             termination_probe.state != PROS_THREAD_DEAD ||
             termination_probe.wait_registration_pins != 0u ||
             !pros_wait_registration_idle(
                 &termination_probe.wait_registration) ||
-            thread_wait_owner_test_detach_calls != 2u ||
+            thread_wait_owner_test_detach_calls != 3u ||
             thread_wait_owner_test_release_calls != 2u ||
             thread_wait_owner_test_lock_depth != 0u ||
             thread_wait_owner_test_max_lock_depth != 1u ||
             !thread_wait_owner_test_release_state_ok)
-            return -129;
+            return -130;
 
         termination_probe.process = 0;
         thread_wait_owner_test_release_registration = 0;
