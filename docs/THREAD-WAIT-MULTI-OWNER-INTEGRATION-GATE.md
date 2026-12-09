@@ -1443,3 +1443,78 @@ authorized by this audit.
 5. Migrate IPC only after the EVENT adapter passes the same lifecycle and QEMU gates.
 
 No production EVENT/IPC migration is included in this checkpoint. PR #767 remains Draft/Open/Unmerged; no merge is authorized by this audit.
+
+
+
+### Exact-head EVENT owner-lock and reference audit — 2026-12-09
+
+Rechecked the production EVENT implementation and the typed attach/publish and
+arm/drain helpers at PR #767 head `2a60a009cdeb0af00e38d51d6860c64897caa98c`.
+This is an implementation-design checkpoint; it does not migrate EVENT.
+
+**Concrete lock identity:**
+
+- `object_event_set()`, EVENT revoke, EVENT waiter validation, retry, cancel,
+  and detach all use `object_irq_save()` / `object_irq_restore()`.
+- `object_irq_save()` disables local interrupts and acquires the single
+  `object_handle_lock`. It is therefore both the handle/object-table lock and
+  the production EVENT owner lock; it is not a separate per-event lock.
+- `object_retain()` and `object_release()` acquire that same global lock.
+  Calling either from a typed EVENT callback while the EVENT owner lock is
+  already held would recursively acquire the non-recursive lock and deadlock.
+- The typed owner-ops contract invokes `retain_owner` from the caller's
+  owner-locked publication transaction. The typed adapter cannot simply point
+  that callback at `object_retain()`.
+
+**Lifetime consequence:**
+
+- The EVENT object has an owner reference. `object_release_owner_deferred()`
+  refuses to drop that owner reference unless the object refcount is exactly
+  one. A published waiter reference must therefore prevent owner teardown from
+  reaching finalization.
+- A future EVENT `retain_owner` callback may increment the validated EVENT
+  refcount directly while the already-held `object_handle_lock` protects it;
+  it must check object type/state and overflow and must not call a helper that
+  reacquires the lock.
+- The matching `release_owner` callback must decrement exactly the waiter
+  reference under that same lock, reject underflow/corrupt state, and preserve
+  the invariant that the owning reference prevents finalization while the
+  registration is attached. It must not dispatch finalizers while locked.
+- This is a candidate callback implementation contract, not code or a
+  completed proof. Before implementation, prove all owner-destruction paths
+  obey the refcount gate and account for failure/teardown paths that can
+  bypass `object_release_owner_deferred()`.
+
+**Queue and scheduler constraints:**
+
+- EVENT's bounded waiter array already stores
+  `pros_wait_registration_link *`, so the queue node representation can be
+  reused; however, `object_event_valid_locked()`, lookup, signal handoff,
+  cancellation, and revocation currently insist on the legacy thread-wide
+  `wait_kind / wait_channel / wait_ops` tuple and BLOCKED state. They must be
+  explicitly generalized to validate typed links without weakening legacy
+  validation.
+- `thread_wait_registration_publish_link_with_ops()` expects the caller to
+  hold the EVENT lock, and the publish callback must be all-or-nothing. Any
+  failed publication must return a deferred owner-release token and unwind
+  queue membership plus registration metadata in reverse order.
+- The generic coordinated arm path rechecks each owner under its lock; the
+  EVENT recheck must observe persistent manual-reset state and preserve
+  auto-reset signal assignment semantics. An auto-reset signal cannot be
+  consumed merely because a different owner wins the coordinator.
+- The generic drain path locks one owner at a time and defers owner release
+  until after unlocking. EVENT callbacks must not call legacy wake helpers
+  that enqueue the thread while holding the global object lock; scheduler
+  READY/runqueue publication remains a separate post-drain operation.
+
+**Implementation gate:** implement the EVENT adapter as a separate, testable
+backend layer first. Add tests for lock recursion avoidance, owner-reference
+balance, final-owner-release rejection while linked, queue rollback, signal
+during ARMING, manual-reset broadcast, auto-reset handoff, revoke/cancel races,
+and stale generations. Only after those tests pass should the production EVENT
+queue accept typed links. IPC remains unchanged until EVENT passes exact-head
+Build/Boot and Security Architecture validation.
+
+No production EVENT adapter, WaitAny/WaitAll API, timeout worker, SMP support,
+or CPL3 wait liveness is claimed by this audit. PR #767 remains Draft/Open/
+Unmerged.
