@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 #define PROS_DML_CATALOG_ABI_VERSION 1u
-#define PROS_DML_CATALOG_DESKTOP_COUNT 4u
+#define PROS_DML_CATALOG_DESKTOP_COUNT 3u
 
 enum pros_dml_profile_status {
     /*
