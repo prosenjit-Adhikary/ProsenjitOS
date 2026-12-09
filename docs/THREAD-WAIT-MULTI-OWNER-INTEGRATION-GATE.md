@@ -1476,14 +1476,25 @@ This is an implementation-design checkpoint; it does not migrate EVENT.
   refcount directly while the already-held `object_handle_lock` protects it;
   it must check object type/state and overflow and must not call a helper that
   reacquires the lock.
-- The matching `release_owner` callback must decrement exactly the waiter
-  reference under that same lock, reject underflow/corrupt state, and preserve
-  the invariant that the owning reference prevents finalization while the
-  registration is attached. It must not dispatch finalizers while locked.
-- This is a candidate callback implementation contract, not code or a
-  completed proof. Before implementation, prove all owner-destruction paths
-  obey the refcount gate and account for failure/teardown paths that can
-  bypass `object_release_owner_deferred()`.
+- There is an additional contract inconsistency that blocks safe adapter
+  implementation: `thread_wait_registration_drain_coordinated()` unlocks the
+  owner and then calls `thread_wait_owner_release_dispatch()`, which invokes
+  `release_owner()` with no owner lock held. In contrast,
+  `thread_wait_registration_attach_link_with_ops()` directly invokes
+  `release_owner()` on attach failure while its caller is still required to
+  hold the owner lock. The header currently describes both retain and release
+  as owner-locked callbacks, which does not match the generic drain path.
+- Therefore a backend release callback cannot safely assume one lock state.
+  Do not implement EVENT release by directly decrementing the non-atomic
+  object refcount under an assumed lock. First normalize the generic API:
+  either make every release dispatch acquire the owner lock (without
+  double-locking callers that already hold it), or split locked and unlocked
+  release callbacks and make every call site explicit. The attach-failure
+  path must use the same normalized rule.
+- This is a source-backed API inconsistency, not a speculative EVENT-only
+  concern. Before implementation, also prove all owner-destruction paths obey
+  the refcount gate and account for failure/teardown paths that can bypass
+  `object_release_owner_deferred()`.
 
 **Queue and scheduler constraints:**
 
