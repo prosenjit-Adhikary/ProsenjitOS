@@ -718,6 +718,8 @@ void thread_bootstrap(struct pros_thread *thread) {
 extern void thread_start_trampoline(void);
 
 int thread_manager_init(void) {
+    uint64_t irq_flags = thread_irq_save();
+
     runq_head = 0;
     runq_tail = 0;
     current_thread = 0;
@@ -725,6 +727,8 @@ int thread_manager_init(void) {
     thread_scheduler_preemption_enabled = 0u;
     for (uint32_t i = 0; i < (PROS_THREAD_STACK_SLOT_COUNT + 63u) / 64u; ++i)
         thread_stack_slots[i] = 0u;
+
+    thread_irq_restore(irq_flags);
     return 0;
 }
 
@@ -1625,17 +1629,26 @@ static int thread_continuation_matches_dispatch(
 static struct pros_thread *thread_dequeue_for_dispatch(
     enum thread_dispatch_path path)
 {
+    uint64_t irq_flags = thread_irq_save();
     uint64_t scan_limit = 0u;
+    struct pros_thread *selected = 0;
+
+    /*
+     * The initial length snapshot, candidate rotation, and dequeue must be
+     * one UP transaction. Nested queue helpers preserve this disabled state.
+     */
     for (struct pros_thread *it = runq_head;
          it && scan_limit < 65536u; it = it->next)
         ++scan_limit;
 
-    if (scan_limit == 65536u)
+    if (scan_limit == 65536u) {
+        thread_irq_restore(irq_flags);
         return 0; /* Corrupt/cyclic queue: fail closed. */
+    }
 
     for (uint64_t scanned = 0u; scanned < scan_limit; ++scanned) {
         struct pros_thread *next = thread_dequeue();
-        if (!next) return 0;
+        if (!next) break;
 
         if (!thread_process_runnable(next)) {
             next->state = thread_ineligible_state(next);
@@ -1668,13 +1681,17 @@ static struct pros_thread *thread_dequeue_for_dispatch(
             continue;
         }
 
-        if (thread_continuation_matches_dispatch(next, path))
-            return next;
+        if (thread_continuation_matches_dispatch(next, path)) {
+            selected = next;
+            break;
+        }
 
         if (thread_requeue_dequeued_candidate(next) != 0)
-            return 0;
+            break;
     }
-    return 0;
+
+    thread_irq_restore(irq_flags);
+    return selected;
 }
 
 int thread_schedule(void) {
