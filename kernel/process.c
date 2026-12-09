@@ -1090,9 +1090,217 @@ static int process_exec_stage_owner_pending(uint64_t owner_pid)
     return 0;
 }
 
+static int process_spawn_blob_string(
+    const uint8_t *blob, uint32_t blob_size, uint32_t offset,
+    uint32_t max_length, const char **string_out, uint32_t *length_out)
+{
+    uint32_t available, length;
+
+    if (!blob || !string_out || !length_out ||
+        offset < sizeof(struct prosenjit_process_spawn_request_v1) ||
+        offset >= blob_size)
+        return PROS_PROCESS_USER_SPAWN_EINVAL;
+
+    available = blob_size - offset;
+    if (available > max_length + 1u)
+        available = max_length + 1u;
+    for (length = 0u; length < available; ++length)
+        if (blob[offset + length] == 0u)
+            break;
+    if (length == available)
+        return available > max_length
+            ? PROS_PROCESS_USER_SPAWN_E2BIG
+            : PROS_PROCESS_USER_SPAWN_EINVAL;
+
+    *string_out = (const char *)(const void *)(blob + offset);
+    *length_out = length;
+    return 0;
+}
+
+static int process_spawn_request_validate(
+    const uint8_t *blob, uint32_t blob_size, const char **path_out,
+    const char **argv_out, const char **envp_out)
+{
+    const struct prosenjit_process_spawn_request_v1 *request;
+    uint32_t path_length, argument_bytes = 0u;
+    int rc;
+
+    if (!blob || !path_out || !argv_out || !envp_out ||
+        blob_size < sizeof(*request))
+        return PROS_PROCESS_USER_SPAWN_EINVAL;
+    if (blob_size > PROSENJIT_PROCESS_SPAWN_MAX_REQUEST_BYTES)
+        return PROS_PROCESS_USER_SPAWN_E2BIG;
+
+    request = (const struct prosenjit_process_spawn_request_v1 *)(const void *)blob;
+    if (request->struct_size != blob_size ||
+        request->abi_version != PROSENJIT_PROCESS_SPAWN_ABI_VERSION)
+        return PROS_PROCESS_USER_SPAWN_EINVAL;
+    if (request->argc == 0u ||
+        request->argc > PROSENJIT_PROCESS_SPAWN_MAX_ARGS ||
+        request->envc > PROSENJIT_PROCESS_SPAWN_MAX_ARGS)
+        return PROS_PROCESS_USER_SPAWN_E2BIG;
+
+    for (uint32_t i = 0u; i < 4u; ++i)
+        if (request->reserved[i] != 0u)
+            return PROS_PROCESS_USER_SPAWN_EINVAL;
+    for (uint32_t i = request->argc;
+         i < PROSENJIT_PROCESS_SPAWN_MAX_ARGS; ++i)
+        if (request->argv_offsets[i] != 0u)
+            return PROS_PROCESS_USER_SPAWN_EINVAL;
+    for (uint32_t i = request->envc;
+         i < PROSENJIT_PROCESS_SPAWN_MAX_ARGS; ++i)
+        if (request->envp_offsets[i] != 0u)
+            return PROS_PROCESS_USER_SPAWN_EINVAL;
+
+    rc = process_spawn_blob_string(
+        blob, blob_size, request->path_offset, PROS_VFS_PATH_MAX - 1u,
+        path_out, &path_length);
+    if (rc != 0)
+        return rc;
+    if (path_length == 0u || (*path_out)[0] != '/')
+        return PROS_PROCESS_USER_SPAWN_EINVAL;
+
+    for (uint32_t i = 0u; i < request->argc; ++i) {
+        uint32_t length;
+        rc = process_spawn_blob_string(
+            blob, blob_size, request->argv_offsets[i], 4096u,
+            &argv_out[i], &length);
+        if (rc != 0)
+            return rc;
+        if (i == 0u && length == 0u)
+            return PROS_PROCESS_USER_SPAWN_EINVAL;
+        if (argument_bytes > PROSENJIT_PROCESS_SPAWN_MAX_STRING_BYTES -
+                                 (length + 1u))
+            return PROS_PROCESS_USER_SPAWN_E2BIG;
+        argument_bytes += length + 1u;
+    }
+    for (uint32_t i = 0u; i < request->envc; ++i) {
+        uint32_t length;
+        rc = process_spawn_blob_string(
+            blob, blob_size, request->envp_offsets[i], 4096u,
+            &envp_out[i], &length);
+        if (rc != 0)
+            return rc;
+        if (argument_bytes > PROSENJIT_PROCESS_SPAWN_MAX_STRING_BYTES -
+                                 (length + 1u))
+            return PROS_PROCESS_USER_SPAWN_E2BIG;
+        argument_bytes += length + 1u;
+    }
+    return 0;
+}
+
+static int process_spawn_request_contract_selftest(void)
+{
+    uint8_t blob[sizeof(struct prosenjit_process_spawn_request_v1) + 64u] = {0};
+    struct prosenjit_process_spawn_request_v1 *request =
+        (struct prosenjit_process_spawn_request_v1 *)(void *)blob;
+    const char *path = 0;
+    const char *argv[PROSENJIT_PROCESS_SPAWN_MAX_ARGS] = {0};
+    const char *envp[PROSENJIT_PROCESS_SPAWN_MAX_ARGS] = {0};
+    uint32_t cursor = (uint32_t)sizeof(*request);
+
+    request->struct_size = (uint32_t)sizeof(blob);
+    request->abi_version = PROSENJIT_PROCESS_SPAWN_ABI_VERSION;
+    request->argc = 1u;
+    request->envc = 1u;
+    request->path_offset = cursor;
+    {
+        static const char value[] = "/bin/desktop";
+        for (uint32_t i = 0u; i < sizeof(value); ++i)
+            blob[cursor + i] = (uint8_t)value[i];
+        cursor += (uint32_t)sizeof(value);
+    }
+    request->argv_offsets[0] = cursor;
+    {
+        static const char value[] = "desktop";
+        for (uint32_t i = 0u; i < sizeof(value); ++i)
+            blob[cursor + i] = (uint8_t)value[i];
+        cursor += (uint32_t)sizeof(value);
+    }
+    request->envp_offsets[0] = cursor;
+    {
+        static const char value[] = "PFS=1";
+        for (uint32_t i = 0u; i < sizeof(value); ++i)
+            blob[cursor + i] = (uint8_t)value[i];
+        cursor += (uint32_t)sizeof(value);
+    }
+    request->struct_size = cursor;
+    if (process_spawn_request_validate(blob, cursor, &path, argv, envp) != 0 ||
+        path[0] != '/' || argv[0][0] != 'd' || envp[0][0] != 'P')
+        return -1;
+
+    request->abi_version++;
+    if (process_spawn_request_validate(blob, cursor, &path, argv, envp) !=
+        PROS_PROCESS_USER_SPAWN_EINVAL)
+        return -2;
+    request->abi_version = PROSENJIT_PROCESS_SPAWN_ABI_VERSION;
+    request->path_offset = 1u;
+    if (process_spawn_request_validate(blob, cursor, &path, argv, envp) !=
+        PROS_PROCESS_USER_SPAWN_EINVAL)
+        return -3;
+    request->path_offset = (uint32_t)sizeof(*request);
+    request->argc = PROSENJIT_PROCESS_SPAWN_MAX_ARGS + 1u;
+    if (process_spawn_request_validate(blob, cursor, &path, argv, envp) !=
+        PROS_PROCESS_USER_SPAWN_E2BIG)
+        return -4;
+    return 0;
+}
+
+int process_spawn_user_request(struct pros_process *parent,
+                               const struct pros_address_space *user_space,
+                               uint64_t user_request,
+                               uint64_t *pid_out,
+                               uint64_t *cleanup_token_out)
+{
+    struct prosenjit_process_spawn_request_v1 header;
+    const char *argv[PROSENJIT_PROCESS_SPAWN_MAX_ARGS] = {0};
+    const char *envp[PROSENJIT_PROCESS_SPAWN_MAX_ARGS] = {0};
+    const char *path = 0;
+    uint8_t *blob;
+    int rc;
+
+    if (pid_out)
+        *pid_out = 0u;
+    if (cleanup_token_out)
+        *cleanup_token_out = 0u;
+    if (!parent || !user_space || user_request == 0u ||
+        !pid_out || !cleanup_token_out)
+        return PROS_PROCESS_USER_SPAWN_EINVAL;
+    if (process_current() != parent || !process_is_active(parent))
+        return PROS_VFS_EPERM;
+    if (copy_from_user(user_space, &header, user_request, sizeof(header)) != 0)
+        return PROS_PROCESS_USER_SPAWN_EFAULT;
+    if (header.struct_size < sizeof(header))
+        return PROS_PROCESS_USER_SPAWN_EINVAL;
+    if (header.struct_size > PROSENJIT_PROCESS_SPAWN_MAX_REQUEST_BYTES)
+        return PROS_PROCESS_USER_SPAWN_E2BIG;
+
+    blob = (uint8_t *)kmalloc(header.struct_size);
+    if (!blob)
+        return PROS_PROCESS_USER_SPAWN_ENOMEM;
+    if (copy_from_user(user_space, blob, user_request, header.struct_size) != 0) {
+        kfree(blob);
+        return PROS_PROCESS_USER_SPAWN_EFAULT;
+    }
+
+    rc = process_spawn_request_validate(blob, header.struct_size,
+                                        &path, argv, envp);
+    if (rc == 0) {
+        const struct prosenjit_process_spawn_request_v1 *request =
+            (const struct prosenjit_process_spawn_request_v1 *)(const void *)blob;
+        rc = process_spawn_path_owned(parent, path, argv, request->argc,
+                                      envp, request->envc, pid_out,
+                                      cleanup_token_out);
+    }
+    kfree(blob);
+    return rc;
+}
+
 int process_spawn_path_contract_selftest(void)
 {
     struct pros_process dummy_parent = {0};
+    if (process_spawn_request_contract_selftest() != 0)
+        return -10;
     uint64_t pid = UINT64_MAX;
     uint64_t token = UINT64_MAX;
     uint32_t free_slots = 0u;
