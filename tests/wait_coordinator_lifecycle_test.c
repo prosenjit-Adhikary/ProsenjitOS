@@ -1349,6 +1349,66 @@ static int deferred_model_producer_idle_race_test(void)
 }
 
 
+
+static int deferred_notification_queue_contract_test(void)
+{
+    static struct pros_wait_deferred_queue queue;
+    static uint32_t identities[PROS_WAIT_DEFERRED_QUEUE_CAPACITY + 2u];
+    struct pros_wait_deferred_token token = {0, 0u};
+
+    if (pros_wait_deferred_queue_init(&queue) != 0 ||
+        pros_wait_deferred_queue_push(&queue, 0, 1u) != -1 ||
+        pros_wait_deferred_queue_push(&queue, &identities[0], 0u) != -1 ||
+        pros_wait_deferred_queue_pop(&queue, &token) != 0)
+        return -1;
+
+    /* Same generation coalesces; a reused thread with a new generation does not. */
+    if (pros_wait_deferred_queue_push(&queue, &identities[0], 41u) != 0 ||
+        pros_wait_deferred_queue_push(&queue, &identities[0], 41u) != 1 ||
+        pros_wait_deferred_queue_push(&queue, &identities[0], 42u) != 0)
+        return -1;
+
+    for (uint32_t i = 1u; i < PROS_WAIT_DEFERRED_QUEUE_CAPACITY; ++i) {
+        if (pros_wait_deferred_queue_push(&queue, &identities[i],
+                (uint64_t)i + 100u) != 0)
+            return -1;
+    }
+    if (queue.count != PROS_WAIT_DEFERRED_QUEUE_CAPACITY ||
+        pros_wait_deferred_queue_push(&queue,
+            &identities[PROS_WAIT_DEFERRED_QUEUE_CAPACITY], 999u) != -2)
+        return -1;
+
+    /* FIFO pop frees capacity; a previously rejected token can then retry. */
+    if (pros_wait_deferred_queue_pop(&queue, &token) != 1 ||
+        token.thread != &identities[0] || token.generation != 41u ||
+        pros_wait_deferred_queue_push(&queue,
+            &identities[PROS_WAIT_DEFERRED_QUEUE_CAPACITY], 999u) != 0)
+        return -1;
+
+    /* The second generation is a distinct token and cannot be coalesced away. */
+    if (pros_wait_deferred_queue_pop(&queue, &token) != 1 ||
+        token.thread != &identities[0] || token.generation != 42u)
+        return -1;
+
+    uint32_t popped = 2u;
+    while (pros_wait_deferred_queue_pop(&queue, &token) == 1) {
+        if (!token.thread || token.generation == 0u)
+            return -1;
+        ++popped;
+    }
+    if (popped != PROS_WAIT_DEFERRED_QUEUE_CAPACITY + 1u ||
+        queue.count != 0u ||
+        pros_wait_deferred_queue_pop(&queue, &token) != 0)
+        return -1;
+
+    /* Queue corruption fails closed rather than indexing outside the ring. */
+    queue.count = PROS_WAIT_DEFERRED_QUEUE_CAPACITY + 1u;
+    if (pros_wait_deferred_queue_push(&queue, &identities[0], 77u) != -1)
+        return -1;
+    return 0;
+}
+
+
 int main(void)
 {
 #define RUN_TEST(test_fn) do { \
@@ -1376,6 +1436,7 @@ int main(void)
     RUN_TEST(deferred_model_interleaving_test);
     RUN_TEST(deferred_model_capacity_and_lifetime_test);
     RUN_TEST(deferred_model_producer_idle_race_test);
+    RUN_TEST(deferred_notification_queue_contract_test);
 #undef RUN_TEST
     puts("wait registration: generation, per-link publish/claim/drain, partial and empty abort, refcount, duplicate-link and capacity invariants PASS");
     printf("wait coordinator lifecycle: ARMING/PENDING/COMPLETED/DRAINING/RETIRED and partial/empty-abort invariants PASS\n");
