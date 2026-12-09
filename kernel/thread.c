@@ -5133,6 +5133,128 @@ int thread_kernel_selftest(void) {
         probe.state = PROS_THREAD_BLOCKED;
     }
 
+    /*
+     * Invalid-frame cleanup must cancel a coordinated multi-owner wait before
+     * publishing DEAD. A failed first owner detach keeps the thread BLOCKED
+     * and all remaining links pinned; retry drains both owners exactly once.
+     */
+    {
+        static struct pros_thread invalid_cleanup_probe;
+        struct pros_wait_owner_release first_release = {
+            0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+        };
+        struct pros_wait_owner_release second_release = {
+            0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+        };
+        uint32_t first_owner = 0xF4u;
+        uint32_t second_owner = 0xF5u;
+        uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+        uint32_t coordinator_outcome = PROS_WAIT_OUTCOME_NONE;
+        uint32_t coordinator_winner = PROS_WAIT_WINNER_NONE;
+
+        if (invalid_cleanup_probe.registry_next ||
+            invalid_cleanup_probe.kernel_stack_base ||
+            thread_init_kernel(&invalid_cleanup_probe, UINT64_MAX - 4u,
+                (uint64_t)(uintptr_t)thread_kernel_selftest_entry) != 0)
+            return -121;
+
+        invalid_cleanup_probe.state = PROS_THREAD_RUNNING;
+        invalid_cleanup_probe.wait_kind = PROS_THREAD_WAIT_NONE;
+        invalid_cleanup_probe.wait_channel = 0;
+        invalid_cleanup_probe.wait_ops = 0;
+        invalid_cleanup_probe.wait_registration_pins = 0u;
+        invalid_cleanup_probe.wait_pin_kind = PROS_THREAD_WAIT_NONE;
+        invalid_cleanup_probe.wait_pin_owner = 0;
+        invalid_cleanup_probe.blocked_syscall = 0x77u;
+        invalid_cleanup_probe.interrupt_frame =
+            &invalid_cleanup_probe.user_interrupt_frame_storage;
+        invalid_cleanup_probe.interrupt_frame_kind =
+            PROS_INTERRUPT_FRAME_USER;
+        invalid_cleanup_probe.continuation_kind =
+            PROS_THREAD_CONTINUATION_INTERRUPT_FRAME;
+        invalid_cleanup_probe.user_interrupt_frame_storage =
+            (struct pros_interrupt_frame){0};
+        invalid_cleanup_probe.user_interrupt_frame_storage.rip = 0x2000u;
+        invalid_cleanup_probe.user_interrupt_frame_storage.cs = 0x08u;
+        invalid_cleanup_probe.user_interrupt_frame_storage.rflags = 0x202u;
+        invalid_cleanup_probe.user_interrupt_frame_storage.user_rsp =
+            0x70000000u;
+        invalid_cleanup_probe.user_interrupt_frame_storage.user_ss = 0x23u;
+
+        thread_wait_owner_test_lock_depth = 0u;
+        thread_wait_owner_test_max_lock_depth = 0u;
+        thread_wait_owner_test_detach_calls = 0u;
+        thread_wait_owner_test_fail_detach = 1u;
+        thread_wait_owner_test_release_calls = 0u;
+        thread_wait_owner_test_release_state_ok = 1u;
+        thread_wait_owner_test_release_registration =
+            &invalid_cleanup_probe.wait_registration;
+        thread_wait_owner_test_release_expected_state =
+            PROS_WAIT_REGISTRATION_RETIRED;
+        thread_wait_owner_test_release_expected_links = 0u;
+        thread_wait_owner_test_recheck_ready = 0u;
+
+        if (thread_wait_registration_begin_coordinated(
+                &invalid_cleanup_probe, 2u) != 0 ||
+            thread_wait_registration_publish_link_with_ops(
+                &invalid_cleanup_probe, PROS_THREAD_WAIT_EVENT,
+                &first_owner, &thread_wait_primary_test_ops,
+                &first_release) != 0 ||
+            thread_wait_registration_publish_link_with_ops(
+                &invalid_cleanup_probe, PROS_THREAD_WAIT_EVENT,
+                &second_owner, &thread_wait_primary_test_ops,
+                &second_release) != 0 ||
+            thread_wait_registration_arm_and_block_coordinated(
+                &invalid_cleanup_probe) != 0 ||
+            invalid_cleanup_probe.state != PROS_THREAD_BLOCKED ||
+            thread_interrupt_frame_valid(
+                &invalid_cleanup_probe.user_interrupt_frame_storage,
+                PROS_INTERRUPT_FRAME_USER))
+            return -122;
+
+        if (thread_invalid_frame_cleanup(&invalid_cleanup_probe) == 0 ||
+            invalid_cleanup_probe.state != PROS_THREAD_BLOCKED ||
+            invalid_cleanup_probe.wait_registration.link_count != 2u ||
+            invalid_cleanup_probe.wait_registration_pins != 2u ||
+            thread_wait_owner_test_release_calls != 0u ||
+            invalid_cleanup_probe.interrupt_frame !=
+                &invalid_cleanup_probe.user_interrupt_frame_storage ||
+            pros_wait_coordinator_read(
+                &invalid_cleanup_probe.wait_registration.coordinator,
+                invalid_cleanup_probe.wait_generation,
+                &coordinator_state, &coordinator_outcome,
+                &coordinator_winner) != 0 ||
+            coordinator_state != PROS_WAIT_COORDINATOR_DRAINING ||
+            coordinator_outcome != PROS_WAIT_OUTCOME_CANCELLED ||
+            coordinator_winner != PROS_WAIT_WINNER_NONE)
+            return -123;
+
+        if (thread_invalid_frame_cleanup(&invalid_cleanup_probe) != 0 ||
+            invalid_cleanup_probe.state != PROS_THREAD_DEAD ||
+            invalid_cleanup_probe.wait_kind != PROS_THREAD_WAIT_NONE ||
+            invalid_cleanup_probe.wait_channel ||
+            invalid_cleanup_probe.wait_ops ||
+            invalid_cleanup_probe.wait_registration_pins != 0u ||
+            invalid_cleanup_probe.blocked_syscall != 0u ||
+            invalid_cleanup_probe.interrupt_frame ||
+            invalid_cleanup_probe.interrupt_frame_kind !=
+                PROS_INTERRUPT_FRAME_NONE ||
+            invalid_cleanup_probe.continuation_kind !=
+                PROS_THREAD_CONTINUATION_NONE ||
+            !pros_wait_registration_idle(
+                &invalid_cleanup_probe.wait_registration) ||
+            thread_wait_owner_test_detach_calls != 3u ||
+            thread_wait_owner_test_release_calls != 2u ||
+            thread_wait_owner_test_lock_depth != 0u ||
+            thread_wait_owner_test_max_lock_depth != 1u ||
+            !thread_wait_owner_test_release_state_ok ||
+            thread_is_queued(&invalid_cleanup_probe) ||
+            thread_reap_kernel(&invalid_cleanup_probe) != 0)
+            return -124;
+
+        thread_wait_owner_test_release_registration = 0;
+    }
+
     return 0;
 }
 
