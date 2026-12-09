@@ -3778,13 +3778,18 @@ int thread_kernel_selftest(void) {
         probe.next = 0;
         probe.prev = 0;
         if (thread_scheduler_selftest_capture_wait_frame(
-                &probe, retry_frame, PROS_INTERRUPT_FRAME_USER) != 0 ||
-            probe.state != PROS_THREAD_READY ||
-            !thread_is_queued(&probe) ||
-            probe.user_interrupt_frame_storage.rax != 0x55u ||
-            probe.user_interrupt_frame_storage.rip != 0x1000u ||
-            probe.blocked_syscall != 0u)
-            return -100;
+                &probe, retry_frame, PROS_INTERRUPT_FRAME_USER) != 0)
+            return -108;
+        if (probe.state != PROS_THREAD_READY)
+            return -109;
+        if (!thread_is_queued(&probe))
+            return -110;
+        if (probe.user_interrupt_frame_storage.rax != 0x55u)
+            return -111;
+        if (probe.user_interrupt_frame_storage.rip != 0x1000u)
+            return -112;
+        if (probe.blocked_syscall != 0u)
+            return -113;
 
         /* A further frame capture must not enqueue the READY thread again. */
         if (thread_scheduler_selftest_capture_wait_frame(
