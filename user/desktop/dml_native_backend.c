@@ -191,7 +191,7 @@ static int native_start(const struct pros_dml_manifest *manifest,
     uint8_t blob[PROS_DML_PROCESS_SPAWN_MAX_REQUEST_BYTES]
         __attribute__((aligned(8)));
     pros_dml_process_spawn_request_v1 *request =
-        (struct prosenjit_process_spawn_request_v1 *)(void *)blob;
+        (pros_dml_process_spawn_request_v1 *)(void *)blob;
     char path[PROS_DML_NATIVE_PATH_MAX];
     uint32_t path_length = 0u;
     uint32_t cursor = (uint32_t)sizeof(*request);
