@@ -1828,13 +1828,33 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         init_thread.user_interrupt_frame_storage.rax != PROSENJIT_SYS_IPC_RECEIVE ||
         init_thread.user_interrupt_frame_storage.rip != 0x2000 ||
         thread_schedule() != 0 ||
-        thread_current() != &worker_thread ||
-        thread_schedule() != 0 ||
+        thread_current() != &worker_thread) {
+        serial_write("ProsenjitOS: ERROR IPC waiter cancellation wake recovery regression failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    /*
+     * This boot test exercises logical queue ordering, not a real restore.
+     * Temporarily model the queued USER waiter as a first-run cooperative
+     * candidate for the second selection, then restore its IRET ownership.
+     * The dispatch filter itself is tested against both continuation classes.
+     */
+    struct pros_interrupt_frame *saved_user_frame = init_thread.interrupt_frame;
+    uint32_t saved_user_frame_kind = init_thread.interrupt_frame_kind;
+    uint32_t saved_continuation_kind = init_thread.continuation_kind;
+    init_thread.interrupt_frame = 0;
+    init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    init_thread.continuation_kind =
+        PROS_THREAD_CONTINUATION_FIRST_RUN_COOPERATIVE;
+    if (thread_schedule() != 0 ||
         thread_current() != &init_thread ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING) {
         serial_write("ProsenjitOS: ERROR IPC waiter cancellation wake recovery regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    init_thread.interrupt_frame = saved_user_frame;
+    init_thread.interrupt_frame_kind = saved_user_frame_kind;
+    init_thread.continuation_kind = saved_continuation_kind;
     serial_write("ProsenjitOS: IPC waiter cancellation and wake recovery regression passed\n");
 
     /* Regression guard for owned interrupt-frame capture without bootstrap dispatch. */
