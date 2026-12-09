@@ -38,7 +38,11 @@ static int runtime_valid(const struct pros_dml_runtime *runtime)
     if (!runtime || runtime->magic != PROS_DML_RUNTIME_MAGIC ||
         !runtime_manager_valid(runtime->manager) ||
         !runtime->ops.start || !runtime->ops.stop ||
-        runtime->active_count > PROS_DML_MAX_DESKTOPS)
+        runtime->active_count > PROS_DML_MAX_DESKTOPS ||
+        (runtime->active_count == 0u &&
+         runtime->active_session_generation != 0u) ||
+        (runtime->active_count != 0u &&
+         runtime->active_session_generation == 0u))
         return 0;
 
     /*
@@ -204,6 +208,8 @@ int pros_dml_runtime_init(struct pros_dml_runtime *runtime,
     runtime->context = context;
     runtime->active_count = 0u;
     runtime->active_root = PROS_DML_NO_SELECTION;
+    runtime->next_session_generation = 1u;
+    runtime->active_session_generation = 0u;
     for (uint32_t i = 0; i < PROS_DML_MAX_DESKTOPS; ++i) {
         runtime->process_handles[i] = 0u;
         runtime->active_order[i] = 0u;
@@ -235,7 +241,11 @@ int pros_dml_runtime_start(struct pros_dml_runtime *runtime,
         return rc;
     if (order_count == 0u)
         return PROS_DML_EINVAL;
+    if (runtime->next_session_generation == 0u)
+        return PROS_DML_ENOSPC;
     root_index = order[order_count - 1u];
+    runtime->active_session_generation = runtime->next_session_generation;
+    ++runtime->next_session_generation;
 
     for (uint32_t i = 0; i < order_count; ++i) {
         uint32_t index = order[i];
@@ -332,6 +342,8 @@ rollback:
         }
     }
     runtime->active_root = PROS_DML_NO_SELECTION;
+    if (runtime->active_count == 0u)
+        runtime->active_session_generation = 0u;
     return rc;
 }
 
@@ -348,6 +360,7 @@ int pros_dml_runtime_stop(struct pros_dml_runtime *runtime)
             return rc;
     }
     runtime->active_root = PROS_DML_NO_SELECTION;
+    runtime->active_session_generation = 0u;
     return PROS_DML_OK;
 }
 
@@ -390,5 +403,59 @@ int pros_dml_runtime_active(const struct pros_dml_runtime *runtime,
             return PROS_DML_ESTATE;
     }
     *desktop_id = runtime->manager->entries[runtime->active_root].manifest.id;
+    return PROS_DML_OK;
+}
+
+
+int pros_dml_runtime_get_session_ref(
+    const struct pros_dml_runtime *runtime,
+    struct pros_dml_session_ref *out_ref)
+{
+    struct pros_dml_session_ref candidate;
+    const char *desktop_id;
+    int rc;
+
+    if (!out_ref || !runtime_valid(runtime))
+        return PROS_DML_EINVAL;
+    if (runtime->active_count == 0u)
+        return PROS_DML_ENOENT;
+    if (runtime->active_session_generation == 0u ||
+        runtime->active_root == PROS_DML_NO_SELECTION)
+        return PROS_DML_ESTATE;
+
+    rc = pros_dml_runtime_active(runtime, &desktop_id);
+    if (rc != PROS_DML_OK)
+        return rc;
+    (void)desktop_id;
+
+    candidate.session_id = runtime->active_root + 1u;
+    candidate.reserved = 0u;
+    candidate.generation = runtime->active_session_generation;
+    *out_ref = candidate;
+    return PROS_DML_OK;
+}
+
+int pros_dml_runtime_validate_session_ref(
+    const struct pros_dml_runtime *runtime,
+    const struct pros_dml_session_ref *session_ref)
+{
+    const char *desktop_id;
+    int rc;
+
+    if (!session_ref || !runtime_valid(runtime) ||
+        session_ref->session_id == 0u || session_ref->reserved != 0u ||
+        session_ref->generation == 0u ||
+        session_ref->session_id > runtime->manager->count)
+        return PROS_DML_EINVAL;
+
+    if (runtime->active_count == 0u ||
+        runtime->active_session_generation != session_ref->generation ||
+        runtime->active_root + 1u != session_ref->session_id)
+        return PROS_DML_ESTALE;
+
+    rc = pros_dml_runtime_active(runtime, &desktop_id);
+    if (rc != PROS_DML_OK)
+        return rc;
+    (void)desktop_id;
     return PROS_DML_OK;
 }
