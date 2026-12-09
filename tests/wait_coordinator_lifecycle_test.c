@@ -1410,8 +1410,14 @@ static int deferred_notification_queue_contract_test(void)
         return -1;
 
     /* Queue corruption fails closed rather than indexing outside the ring. */
+    uint32_t saved_tail = queue.tail;
+    queue.tail = (queue.tail + 1u) % PROS_WAIT_DEFERRED_QUEUE_CAPACITY;
+    if (pros_wait_deferred_queue_push(&queue, &identities[0], 77u) != -1 ||
+        pros_wait_deferred_queue_pop(&queue, &token) != -1)
+        return -1;
+    queue.tail = saved_tail;
     queue.count = PROS_WAIT_DEFERRED_QUEUE_CAPACITY + 1u;
-    if (pros_wait_deferred_queue_push(&queue, &identities[0], 77u) != -1)
+    if (pros_wait_deferred_queue_push(&queue, &identities[0], 78u) != -1)
         return -1;
     return 0;
 }
@@ -1511,6 +1517,16 @@ static int deferred_notification_queue_owned_lifetime_test(void)
     }
     if (queue.count != 0u)
         return -1;
+
+    /* A broken ring cursor must roll back a newly retained owner pin. */
+    uint32_t saved_tail = queue.tail;
+    queue.tail = (queue.tail + 1u) % PROS_WAIT_DEFERRED_QUEUE_CAPACITY;
+    if (pros_wait_deferred_queue_push_owned(&queue,
+            &identities[PROS_WAIT_DEFERRED_QUEUE_CAPACITY + 1u], 999u,
+            deferred_owned_retain, deferred_owned_release) != -1 ||
+        identities[PROS_WAIT_DEFERRED_QUEUE_CAPACITY + 1u].references != 1u)
+        return -1;
+    queue.tail = saved_tail;
 
     /* Corrupt queue state rolls back an owned enqueue reference as well. */
     queue.count = PROS_WAIT_DEFERRED_QUEUE_CAPACITY + 1u;
