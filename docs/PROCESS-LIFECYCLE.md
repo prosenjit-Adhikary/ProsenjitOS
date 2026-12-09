@@ -115,3 +115,27 @@ This audit used GitHub source and workflow records at the baseline above. It did
 The canonical native-spawn contract explicitly states that desktop/session logic does not belong in kernel-core. Therefore, the Phase 3 session orchestrator must extend the existing userspace DML runtime rather than introducing a parallel kernel desktop/session manager. Kernel enforcement remains authoritative for process identity, object/handle lifetime, capabilities, usercopy, and IPC/EVENT authorization; a DML session identifier alone must never grant access.
 
 The Phase 2 object-lifecycle PRs (#759–#761) are still open Drafts and unreviewed. Their latest exact-head Build & Boot-test and Security architecture runs succeeded, but they are not merged. The inspected #759 object implementation protects refcount updates with local interrupt exclusion, not a demonstrated cross-CPU atomic/reference-count protocol; its own comments and current source do not establish SMP-safe object lifetime. The process-wait/reap PR #642 is also still open and unreviewed; newer transactional reap integration PR #749 is open Draft. Native process ABI PRs #773, #776 and #777 are open Drafts and unreviewed, despite their cited exact-head CI runs succeeding. These dependencies must be reviewed and integrated before claiming production DML process lifecycle.
+
+
+## Phase 3 implementation checkpoint — 2026-12-09
+
+### Completed incremental DML slice
+
+- PR #780 extends the existing DML runtime from PR #772 with a runtime-local session reference: one-based root catalog ID, monotonically increasing 64-bit generation, and runtime-address cookie.
+- A reference is issued only for a healthy RUNNING root plus all RUNNING dependencies. Validation rejects malformed, stopped, superseded, and cross-runtime references. Runtime storage is zero-initialized/initialized once; generation exhaustion fails closed rather than wrapping.
+- Exact tested head: `cfc687ec42ae83e84c81a6a5b136ae894e40674c`. Build & Boot-test run #48374962661 passed the selected docs/architecture and DML host-test gates (`desktop manager tests passed`; `desktop runtime tests passed`). Security Architecture run #48374962811 passed on the same head. Kernel build and QEMU boots were skipped by changed-path selection and are not counted as passes.
+
+### Updated native adapter evidence
+
+- PR #778 has advanced to head `27ab58436c47c649b0aa9c85747218441b147a7e`. Its exact-head Build & Boot-test run #48374863951 and Security Architecture run #48374863901 both succeeded.
+- The adapter is still force-stop-only and its own contract says it is not suitable for user-facing graceful desktop logout. It uses injected-syscall host tests; it does not claim an actual CPL3 invocation of the adapter, a boot-time DML service, display/input delivery, or a running desktop session.
+- Earlier PR #778 head `074a3f374cdb809a3bb31f6b4b13c502aa75d969` failed due to a type mismatch between the DML compatibility request alias and a hard-coded canonical struct tag. That historical failure is superseded by the newer head and its passing exact-head workflows; do not report the old failure as the current head's status.
+
+### Remaining Phase 3 blockers
+
+- PRs #759–#761 (object lifecycle/owner release/capability revocation), #642/#749 (transactional process reap), and #773/#776/#777 (native process wait/spawn/termination ABI stack) remain open Draft/unmerged and have no formal reviews. Their earlier exact-head CI passes do not substitute for review/merge or prove integration with the DML runtime.
+- The DML runtime still supports one active root session per runtime and is single-owner/serialized. There is no implemented suspend/resume process API, multi-session concurrency, session-aware kernel IPC/EVENT authorization contract, or session service graceful-shutdown protocol in the audited source.
+- The native adapter is force-stop-only. A graceful service stop protocol and production CPL3 launch path remain necessary before treating session service orchestration as production-ready.
+- The DML session reference is not an authorization capability. Cross-session access must remain enforced by kernel process handles/capabilities and validated IPC/EVENT contracts; the current single-session runtime does not establish multi-session isolation.
+
+**Status:** Phase 3 is **PARTIALLY IMPLEMENTED / BLOCKED**, not complete. The session identity slice has exact-head DML/security test evidence, but process integration, suspend/resume, graceful service lifecycle, session isolation and broader integration/QEMU/SMP verification remain open.
