@@ -1182,7 +1182,8 @@ static int process_spawn_request_validate(
             &envp_out[i], &length);
         if (rc != 0)
             return rc;
-        if (argument_bytes > PROSENJIT_PROCESS_SPAWN_MAX_STRING_BYTES -
+        if (length + 1u > PROSENJIT_PROCESS_SPAWN_MAX_STRING_BYTES ||
+            argument_bytes > PROSENJIT_PROCESS_SPAWN_MAX_STRING_BYTES -
                                  (length + 1u))
             return PROS_PROCESS_USER_SPAWN_E2BIG;
         argument_bytes += length + 1u;
