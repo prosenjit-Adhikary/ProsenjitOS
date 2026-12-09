@@ -3741,7 +3741,7 @@ int thread_kernel_selftest(void) {
         if (!retry_link ||
             pros_wait_registration_claim_link(
                 retry_link, PROS_WAIT_OUTCOME_SIGNALED) != 1)
-            return -97;
+            return -98;
 
         /* Force the first READY enqueue to fail after the owner drain. */
         probe.next = &probe;
@@ -3758,7 +3758,7 @@ int thread_kernel_selftest(void) {
             completion_winner != 0u ||
             probe.user_interrupt_frame_storage.rax != 0u ||
             probe.user_interrupt_frame_storage.rip != 0x1002u)
-            return -97;
+            return -99;
 
         probe.next = 0;
         probe.prev = 0;
@@ -3769,7 +3769,7 @@ int thread_kernel_selftest(void) {
             probe.user_interrupt_frame_storage.rax != 0x55u ||
             probe.user_interrupt_frame_storage.rip != 0x1000u ||
             probe.blocked_syscall != 0u)
-            return -97;
+            return -100;
 
         /* A further frame capture must not enqueue the READY thread again. */
         if (thread_scheduler_selftest_capture_wait_frame(
@@ -3778,7 +3778,7 @@ int thread_kernel_selftest(void) {
             thread_remove_queued(&probe) != 0 ||
             thread_is_queued(&probe) ||
             probe.state != PROS_THREAD_READY)
-            return -97;
+            return -101;
 
         thread_wait_owner_test_release_registration = 0;
         probe.state = PROS_THREAD_NEW;
