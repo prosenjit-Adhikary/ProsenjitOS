@@ -1325,3 +1325,42 @@ machine, not the actual scheduler, interrupt controller, or worker stack.
 PR #767 remains Draft/Open/Unmerged. The next change must be separately
 audited against existing scheduler/process work before implementation; no
 duplicate worker or run-queue subsystem is to be introduced.
+
+
+
+### Parallel kernel scheduler/run-queue audit — 2026-12-09
+
+This is the kernel-side workstream paired with the independent userspace DML
+workstream recorded in the desktop implementation log.
+
+**Direct run-queue mutation audit at PR #767 source head:**
+
+- The queue is represented by global `runq_head`/`runq_tail` and per-thread
+  `next`/`prev` links in `kernel/thread.c`.
+- `thread_enqueue()`, `thread_dequeue()`, `thread_remove_queued()`, and
+  `thread_requeue_dequeued_candidate()` mutate queue links without acquiring
+  an internal IRQ-save guard or scheduler lock.
+- The dispatch scan in `thread_dequeue_for_dispatch()` walks and rotates the
+  same queue; cooperative and interrupt dispatch paths also enqueue rollback
+  candidates and the previous running thread.
+- Process termination contains a separate direct queue-unlink loop while its
+  caller holds local IRQ exclusion. That protection is local to the termination
+  transaction and is not a common queue API guarantee.
+- Scheduler self-tests inspect and manipulate the same queue directly. Any
+  synchronization change must preserve these deterministic test semantics and
+  must not accidentally treat test-only probes as production threads.
+- The existing scheduler is UP-oriented. No SMP safety is claimed.
+
+**Decision for safe parallel implementation:** the next kernel patch must
+centralize queue mutation and inspection under one documented UP critical
+section that saves/restores the caller's interrupt state. It must account for
+nested calls (an inner operation must preserve an already-disabled IF state),
+all direct queue unlink/scan paths, scheduler rollback, and process teardown.
+Do not add a spinlock alone: an interrupt handler spinning on a lock held by
+the interrupted context can deadlock. Do not claim SMP safety; an SMP design
+needs a separate lock/ownership and remote wakeup proof.
+
+The worker gate remains a separate state protocol. It must not be wired to
+run-queue operations until this synchronization boundary and the persistent
+worker lifecycle are implemented and tested. No EVENT/IPC migration is
+authorized by this audit.
