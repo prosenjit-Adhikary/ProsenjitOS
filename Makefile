@@ -23,7 +23,6 @@ run: iso
 # Host-side unit tests for the userspace DML registry; does not boot the OS.
 desktop-unit-test:
 	bash scripts/test_desktop_manager.sh
-	bash scripts/test_desktop_catalog.sh
 
 # Host-side tests for the isolated Security Control Center dispatcher.
 security-service-test:

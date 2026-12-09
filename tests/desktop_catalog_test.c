@@ -19,6 +19,7 @@ int main(void)
         "KDE Plasma", "Windows-compatible shell (ReactOS Explorer reference)", "Xfce"
     };
 
+    CHECK(PROS_DML_CATALOG_ABI_VERSION == 1u, 1);
     CHECK(pros_dml_catalog_count() == PROS_DML_CATALOG_DESKTOP_COUNT, 1);
     CHECK(pros_dml_catalog_at(PROS_DML_CATALOG_DESKTOP_COUNT) == NULL, 2);
     CHECK(pros_dml_catalog_at(UINT32_MAX) == NULL, 3);
@@ -43,7 +44,18 @@ int main(void)
 
         found = pros_dml_catalog_find(expected_ids[i]);
         CHECK(found == profile, 14);
+        CHECK(pros_dml_catalog_at(i) == profile, 15);
+
+        for (uint32_t previous = 0; previous < i; ++previous) {
+            const struct pros_dml_desktop_profile *other =
+                pros_dml_catalog_at(previous);
+            CHECK(strcmp(profile->id, other->id) != 0, 16);
+        }
     }
+
+    /* Catalog lookup is case-sensitive and never aliases a partial ID. */
+    CHECK(pros_dml_catalog_find("Xfce") == NULL, 17);
+    CHECK(pros_dml_catalog_find("xf") == NULL, 18);
 
     (void)puts("desktop catalog tests passed");
     return 0;
