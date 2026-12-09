@@ -1336,13 +1336,19 @@ static inline int pros_wait_registration_idle(
  * Producers enqueue only after claiming a terminal coordinator result and
  * after dropping the owner lock. The token is generation-pinned: consumers
  * must compare it with the thread's current wait generation before draining.
- * This queue deliberately does not own thread/registration references. The
- * caller must retain the blocked-thread lifetime until a token is consumed
- * or explicitly abandoned. A full queue is a retry condition, never success.
- * Callers must exclude local IRQ preemption around each operation; the atomic
- * lock serializes CPUs, while IRQ exclusion prevents same-CPU interrupt
- * re-entry from spinning on a lock held by the interrupted context. An ISR may
- * call these helpers only when local interrupts are already disabled.
+ * The borrowed push path owns no thread reference; its caller must retain
+ * the blocked-thread lifetime until consumption/abandonment. The owned push
+ * path transfers one strong reference into the queue and pop transfers it to
+ * the consumer. A full queue is a retry condition, never success; failed or
+ * duplicate owned insertions release their attempted reference after unlock.
+ * Retain callbacks run before the queue lock and therefore require the caller
+ * to hold an independent lifetime guard while the pointer is stabilized.
+ * Never invoke an owned retain callback while holding an owner lock that is
+ * also used by the object's reference-count implementation (EVENT currently
+ * shares the object lock). Callers must exclude local IRQ preemption around
+ * each queue operation; the atomic lock serializes CPUs, while IRQ exclusion
+ * prevents same-CPU interrupt re-entry from spinning on a lock held by the
+ * interrupted context. An ISR may call these helpers only with IRQs disabled.
  */
 #define PROS_WAIT_DEFERRED_QUEUE_CAPACITY 64u
 
