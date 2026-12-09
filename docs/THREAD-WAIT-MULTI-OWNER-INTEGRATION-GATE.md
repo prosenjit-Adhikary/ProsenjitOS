@@ -1413,3 +1413,33 @@ authorized by this audit.
 - [ ] Persistent worker wake/park integration, EVENT/IPC producer migration,
   queue-full retry ownership, CPL3 wait liveness, and SMP support remain
   pending runtime/design gates.
+
+
+### Exact-head CI and production wait-backend boundary — 2026-12-09
+
+**Exact PR #767 head:** `530c85f32e922571cea9f833e102bc421ab31cd8`.
+
+**Exact-head validation:**
+
+- Build and boot-test workflow run `48258306357`: completed **SUCCESS**.
+- Security architecture workflow run `48258306383`: completed **SUCCESS**.
+- Build job completed the kernel/required boot-artifact build, ISO QEMU boot test, and native BIOS QEMU boot test successfully.
+- These results are exact-head build and boot evidence. They do not establish SMP safety, CPL3 wait liveness, or production multi-owner wait support.
+
+**Production backend cross-check at this head:**
+
+- `kernel/object.c` still registers EVENT waits through the legacy `pros_thread_wait_ops` table (`event_waiter_ops`) and `thread_block_with_ops()`. EVENT links are published in the event's bounded waiter array; signal/revoke retry and detach still run through the legacy callbacks.
+- `kernel/ipc.c` still uses the legacy IPC wait callback path (`thread_block()`, `thread_ipc_wait_ops`) and the channel-owned waiter array. Send/revoke paths wake and detach waiters under the channel lock.
+- `kernel/include/wait_completion.h` contains the typed `pros_wait_owner_ops` contract and coordinator link publish/claim/drain primitives, but the inspected EVENT and IPC production backends do not bind or invoke those typed operations.
+- Therefore the typed coordinator is not yet a production multi-owner wait implementation. Do not expose WaitAny/WaitAll or claim multi-object wait support.
+- The earlier UP run-queue audit/implementation remains limited to local IRQ exclusion. It is not an SMP lock or remote-CPU wakeup proof.
+
+**Next implementation gate:**
+
+1. Design the EVENT adapter against the exact owner-operation contract, including owner retain/release, lock token semantics, publish/validate/claim/recheck, detach/cancel, and retry.
+2. Resolve lock ordering before coding: object lifetime retention must not be attempted while holding an owner lock if it re-enters the same object lock. Owner references must be acquired before queue publication under a separately proven lifetime guard.
+3. Define how the coordinator's deferred drain is actually scheduled. The worker gate remains a protocol primitive only; there is no production worker or platform wake backend.
+4. Add deterministic EVENT backend tests for signal-before-arm, signal-during-arm, duplicate/competing outcomes, revoke, cancellation, failed scheduler publication, and balanced owner references.
+5. Migrate IPC only after the EVENT adapter passes the same lifecycle and QEMU gates.
+
+No production EVENT/IPC migration is included in this checkpoint. PR #767 remains Draft/Open/Unmerged; no merge is authorized by this audit.
