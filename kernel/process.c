@@ -1332,12 +1332,30 @@ int process_spawn_path_contract_selftest(void)
         pid != 0u || token != 0u)
         return -4;
 
+    if (process_exec_stage_slots[0].state != PROCESS_EXEC_STAGE_FREE ||
+        process_exec_stage_slots[0].token != 0u ||
+        process_exec_stage_slots[0].owner_pid != 0u)
+        return -11;
+    process_exec_stage_slots[0].token = 0xD35C001u;
+    process_exec_stage_slots[0].owner_pid = 0x111u;
+    process_exec_stage_slots[0].state = PROCESS_EXEC_STAGE_PENDING_RELEASE;
+    if (process_spawn_path_retry_cleanup_internal(
+            0xD35C001u, 0x222u, 1) != PROS_VFS_EPERM ||
+        process_exec_stage_slots[0].state != PROCESS_EXEC_STAGE_PENDING_RELEASE)
+        return -12;
+    if (process_spawn_path_retry_cleanup_internal(
+            0xD35C001u, 0x111u, 1) != PROS_VFS_OK ||
+        process_exec_stage_slots[0].state != PROCESS_EXEC_STAGE_FREE ||
+        process_exec_stage_slots[0].owner_pid != 0u)
+        return -13;
+
     for (uint32_t i = 0u; i < PROS_PROCESS_EXEC_STAGE_SLOT_COUNT; ++i) {
         if (process_exec_stage_slots[i].state == PROCESS_EXEC_STAGE_FREE &&
             !process_exec_stage_slots[i].file.open &&
             !process_exec_stage_slots[i].mount &&
             !process_exec_stage_slots[i].image &&
-            process_exec_stage_slots[i].token == 0u)
+            process_exec_stage_slots[i].token == 0u &&
+            process_exec_stage_slots[i].owner_pid == 0u)
             ++free_slots;
     }
     return free_slots == PROS_PROCESS_EXEC_STAGE_SLOT_COUNT ? 0 : -5;
