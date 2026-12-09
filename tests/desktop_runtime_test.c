@@ -496,7 +496,7 @@ int main(void)
               PROS_DML_OK, 20);
         CHECK(pros_dml_runtime_validate_session_ref(&runtime,
                                                     &foreign_session_ref) ==
-              PROS_DML_EINVAL, 20);
+              PROS_DML_ESTALE, 20);
         CHECK(pros_dml_runtime_validate_session_ref(&other_runtime,
                                                     &foreign_session_ref) ==
               PROS_DML_OK, 20);
