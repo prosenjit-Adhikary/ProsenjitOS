@@ -1895,6 +1895,52 @@ int thread_scheduler_selftest_capture_wait_frame(
                                                frame_kind);
 }
 
+/*
+ * Retire a thread whose saved continuation cannot safely be resumed. Owner
+ * callbacks run before scheduler metadata is cleared; any failed detach leaves
+ * the thread non-runnable with its registration intact for later recovery.
+ */
+static int thread_invalid_frame_cleanup(struct pros_thread *thread)
+{
+    if (!thread ||
+        (thread->state != PROS_THREAD_RUNNING &&
+         thread->state != PROS_THREAD_BLOCKED) ||
+        thread_is_queued(thread))
+        return -1;
+
+    if (thread->wait_channel) {
+        if (!thread_wait_registration_valid(thread) ||
+            thread->wait_ops->cancel(thread, thread->wait_channel) != 0)
+            return -1;
+    } else if (thread->wait_registration.coordinator_bound) {
+        if (thread_wait_registration_cancel_and_drain_coordinated(thread) != 0)
+            return -1;
+    } else if (!thread_wait_registration_valid(thread)) {
+        return -1;
+    }
+
+    uint64_t flags = thread_irq_save();
+    if (thread->wait_channel || thread->wait_kind != PROS_THREAD_WAIT_NONE ||
+        thread->wait_ops || thread->wait_registration_pins != 0u ||
+        thread->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
+        thread->wait_pin_owner ||
+        !pros_wait_registration_idle(&thread->wait_registration)) {
+        thread_irq_restore(flags);
+        return -1;
+    }
+
+    thread->wait_kind = PROS_THREAD_WAIT_NONE;
+    thread->wait_channel = 0;
+    thread->wait_ops = 0;
+    thread->blocked_syscall = 0u;
+    thread->interrupt_frame = 0;
+    thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    thread->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
+    thread->state = PROS_THREAD_DEAD;
+    thread_irq_restore(flags);
+    return 0;
+}
+
 struct pros_interrupt_frame *thread_schedule_interrupt(
     struct pros_interrupt_frame *current_frame,
     enum pros_interrupt_frame_kind frame_kind) {
@@ -1904,44 +1950,13 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     /* The selector privilege level must agree with the entry stub's tag. */
     if (!thread_interrupt_frame_valid(current_frame, frame_kind)) {
         /*
-         * Never IRET through a frame whose kind/selectors disagree. Returning
-         * it unchanged would turn a failed validation into an unsafe resume.
-         * Detach the thread's typed wait owner when possible, then park on
-         * the bootstrap privilege stack until another eligible thread can be scheduled.
+         * Never IRET through a frame whose kind/selectors disagree. The
+         * cleanup helper retires either the legacy single-owner registration
+         * or every link in a coordinated multi-owner registration. Failure
+         * preserves the blocked thread and all still-owned queue references.
          */
-        if (prev) {
-            int wait_cleanup_ok = 1;
-            if (prev->wait_channel) {
-                if (!thread_wait_registration_valid(prev) ||
-                    prev->wait_ops->cancel(prev, prev->wait_channel) != 0)
-                    wait_cleanup_ok = 0;
-            } else if (!thread_wait_registration_valid(prev)) {
-                /*
-                 * A coordinator-bound wait has no legacy wait_channel tuple.
-                 * Until its cancellation/drain path is integrated, preserve
-                 * every owner link and reference instead of marking it DEAD.
-                 */
-                wait_cleanup_ok = 0;
-            }
-
-            /*
-             * A failed owner detach must not be converted into a DEAD thread:
-             * the owner queue may still contain this thread and hold a strong
-             * reference. Keep the registration intact and quarantine the
-             * blocked thread rather than orphaning the queue entry/reference.
-             * Process teardown will fail closed until the owner can detach it.
-             */
-            if (wait_cleanup_ok) {
-                prev->wait_kind = PROS_THREAD_WAIT_NONE;
-                prev->wait_channel = 0;
-                prev->wait_ops = 0;
-                prev->blocked_syscall = 0;
-                prev->interrupt_frame = 0;
-                prev->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
-                prev->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
-                prev->state = PROS_THREAD_DEAD;
-            }
-        }
+        if (prev)
+            (void)thread_invalid_frame_cleanup(prev);
         current_thread = 0;
         (void)thread_activate_bootstrap_stack();
         for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
@@ -2322,16 +2337,14 @@ int thread_wait_registration_cancel_and_drain_coordinated(
         thread->wait_pin_owner || generation == 0u ||
         !registration->coordinator_bound ||
         registration->generation != generation ||
-        registration->link_count == 0u ||
-        thread->wait_registration_pins != registration->link_count ||
-        registration->references != registration->link_count + 1u ||
         !pros_wait_registration_consistent(registration)) {
         thread_irq_restore(flags);
         return -1;
     }
 
     if (registration->state == PROS_WAIT_REGISTRATION_RETIRED) {
-        int idle = pros_wait_registration_idle(registration);
+        int idle = pros_wait_registration_idle(registration) &&
+                   thread->wait_registration_pins == 0u;
         int retired = pros_wait_coordinator_read(&registration->coordinator,
             generation, &state, &outcome, &winner) == 0 &&
             state == PROS_WAIT_COORDINATOR_RETIRED;
@@ -2340,6 +2353,9 @@ int thread_wait_registration_cancel_and_drain_coordinated(
     }
     if (registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
         registration->thread != thread ||
+        registration->link_count == 0u ||
+        thread->wait_registration_pins != registration->link_count ||
+        registration->references != registration->link_count + 1u ||
         pros_wait_coordinator_read(&registration->coordinator, generation,
             &state, &outcome, &winner) != 0) {
         thread_irq_restore(flags);
