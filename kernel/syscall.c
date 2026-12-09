@@ -588,6 +588,15 @@ int syscall_selftest(struct pros_process *process) {
         }
 
         process->syscall_policy = saved_policy;
+
+        /* PROCESS_WAIT is a CPL3-only ABI operation. */
+        regs[0] = PROSENJIT_SYS_PROCESS_WAIT;
+        regs[5] = 1u;
+        regs[4] = 0u;
+        syscall_dispatch(regs, frame);
+        if (regs[0] != PROSENJIT_SYSCALL_EPERM)
+            return -5;
+
         regs[0] = 0xFFFFFFFFULL;
         syscall_dispatch(regs, frame);
         if (regs[0] != PROSENJIT_SYSCALL_ENOSYS)
