@@ -348,3 +348,31 @@ This section supersedes older statements in this document that describe the EVEN
 ### Validation boundary
 
 At this exact branch head, Security Architecture workflow run 47742969777 and Build/Boot workflow run 47742969772 both completed successfully. This confirms the current checked-in tests/build/ISO QEMU/native BIOS QEMU workflow, but does not validate functionality that is not implemented. SMP and physical hardware remain unvalidated. PR #767 remains Draft/Open/Unmerged and must not be marked ready.
+
+
+## Exact-source refresh — 2026-12-09 (PR #767 branch)
+
+This refresh supersedes older status statements above where they conflict with the current branch source. It is a source audit, not a timeout-support claim.
+
+### Implemented foundations confirmed at branch head `480004e3470891768971df44dbd6624120e2bf8b`
+
+- `pros_thread` embeds a generation-bound wait registration with per-link owner metadata, reference accounting, and a coordinator lifecycle.
+- The thread layer now has coordinated begin/abort, per-owner link attach/publish, arm-and-block with owner-locked condition rechecks, drain, and completion helpers. The arm/block helper verifies every published link, rechecks each owner's persistent condition under that owner's lock, and blocks only while the coordinator remains PENDING.
+- Per-link owner operations include retain/release, lock/unlock, publish/detach, validation, and condition recheck callbacks. This is a stronger primitive than the earlier audit described.
+- `pros_wait_set` provides up to 64-object WaitAny winner-index and WaitAll signal-bitmap aggregation. It is still result aggregation only; it does not atomically reserve/consume auto-reset EVENT state or itself register a production multi-object wait.
+- Timer conversion includes checked millisecond-to-PIT-tick rounding, absolute deadline arithmetic, and Win32 INFINITE decoding.
+
+### Production integration still absent
+
+- Production EVENT `object_event_wait_block()` still registers through the legacy single-owner `thread_block_with_ops()` path. EVENT set/wake still completes through the legacy owner callback path.
+- Production IPC wait registration/wakeup likewise remains on the legacy single-owner callback path. The coordinated multi-link helpers are not yet wired into the EVENT and IPC production queues.
+- The coordinator has no production deadline link or timeout queue. `timer_dispatch()` only increments monotonic ticks and IRQ count; it does not scan deadlines or publish deferred timeout work. No safe deferred timeout worker/idle executor is present.
+- The guest Windows wait syscall, bounded handle-array usercopy, Win32 wait-result/LastError mapping, and CPL3 end-to-end wait tests are not implemented.
+- WaitAny/WaitAll do not yet provide all-or-none auto-reset acquisition. A signal bitmap alone is not a correct wait-all consumption protocol.
+- Scheduler/run-queue and object/process/thread registry synchronization remains UP-oriented. No SMP-safety or physical-hardware claim is made.
+
+### Exact-head validation evidence
+
+- Build/Boot workflow run `48226540703` completed successfully on this exact head. Its job passed the DML unit-test step, warnings-as-errors kernel build, ISO QEMU boot, and Native BIOS QEMU boot.
+- Security Architecture workflow run `48226540710` completed successfully on this exact head, including the wait-coordinator lifecycle and exactly-once completion race tests.
+- These passes validate the implemented source and tests on this head; they do not close the production integration gaps listed above. Keep PR #767 Draft/Open/Unmerged until those gaps and their exact-head tests are complete.
