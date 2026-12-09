@@ -767,6 +767,7 @@ int thread_manager_selftest_reset(void) {
             it->waitable_object.flags != 0u ||
             it->waitable_object.refcount != 1u ||
             it->wait_registration_pins != 0u ||
+            it->wait_completion_deferred != 0u ||
             it->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
             it->wait_pin_owner != 0 ||
             !pros_wait_registration_idle(&it->wait_registration))
@@ -1447,6 +1448,7 @@ int thread_reap_kernel(struct pros_thread *thread) {
         thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_channel ||
         thread->wait_ops || thread_is_queued(thread) ||
         thread->wait_registration_pins != 0u ||
+        thread->wait_completion_deferred != 0u ||
         thread->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
         thread->wait_pin_owner != 0 ||
         !thread_kernel_stack_valid(thread))
@@ -4869,6 +4871,74 @@ int thread_kernel_selftest(void) {
             completion_winner != 0u)
             return -93;
         thread_wait_owner_test_recheck_ready = 0u;
+        probe.state = PROS_THREAD_BLOCKED;
+    }
+
+    /*
+     * A production owner may only mark a completed wait for deferred service
+     * while holding its own lock. The scheduler-side service must run after
+     * that lock is released and preserve the terminal result across a failed
+     * run-queue publication.
+     */
+    {
+        struct pros_wait_owner_release first_release = {
+            0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+        };
+        struct pros_wait_owner_release second_release = {
+            0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+        };
+        uint32_t first_owner = 0xD5u, second_owner = 0xD6u;
+        struct pros_wait_registration_link *winner_link;
+
+        probe.state = PROS_THREAD_RUNNING;
+        probe.wait_kind = PROS_THREAD_WAIT_NONE;
+        probe.wait_channel = 0;
+        probe.wait_ops = 0;
+        probe.wait_registration_pins = 0u;
+        probe.wait_pin_kind = PROS_THREAD_WAIT_NONE;
+        probe.wait_pin_owner = 0;
+        probe.wait_completion_deferred = 0u;
+        probe.next = 0;
+        probe.prev = 0;
+        if (thread_wait_registration_begin_coordinated(&probe, 2u) != 0 ||
+            thread_wait_registration_publish_link_with_ops(
+                &probe, PROS_THREAD_WAIT_EVENT, &first_owner,
+                &thread_wait_primary_test_ops, &first_release) != 0 ||
+            thread_wait_registration_publish_link_with_ops(
+                &probe, 4u, &second_owner,
+                &thread_wait_owner_test_ops, &second_release) != 0 ||
+            thread_wait_registration_arm_and_block_coordinated(&probe) != 0 ||
+            probe.state != PROS_THREAD_BLOCKED)
+            return -95;
+
+        winner_link = pros_wait_registration_find_link(
+            &probe.wait_registration, 4u, &second_owner);
+        if (!winner_link ||
+            pros_wait_registration_claim_link(
+                winner_link, PROS_WAIT_OUTCOME_SIGNALED) != 1 ||
+            thread_wait_registration_defer_completion(&probe) != 0 ||
+            probe.wait_completion_deferred != 1u)
+            return -96;
+
+        /* Simulate a transient scheduler enqueue failure after full drain. */
+        probe.next = &probe;
+        if (thread_wait_registration_service_deferred(&probe) == 0 ||
+            probe.state != PROS_THREAD_BLOCKED ||
+            probe.wait_completion_deferred != 1u ||
+            pros_wait_completion_read(&probe.wait_completion,
+                &completion_outcome, &completion_winner) != 1 ||
+            completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+            completion_winner != 1u)
+            return -97;
+
+        probe.next = 0;
+        probe.prev = 0;
+        if (thread_wait_registration_service_deferred(&probe) != 0 ||
+            probe.state != PROS_THREAD_READY ||
+            probe.wait_completion_deferred != 0u ||
+            !thread_is_queued(&probe) ||
+            thread_remove_queued(&probe) != 0)
+            return -98;
         probe.state = PROS_THREAD_BLOCKED;
     }
 
