@@ -1168,3 +1168,15 @@ A source-level lifetime audit was completed before designing the deferred-queue 
 **Decision:** the existing thread object is the correct lifetime anchor for deferred tokens, but no enqueue/dequeue reference API is added yet. The next implementation must pair object references with generation validation and a bounded, auditable full-queue retry owner. The kernel remains single-CPU for scheduler/run-queue ownership; the host MPMC test is not SMP proof.
 
 **Exact inspected blobs:** `kernel/thread.c` `4619084a7256b8e8ae2bb5d49bd925c980909f90`; `kernel/object.c` SHA captured during this audit; `kernel/include/thread.h` `8d62d50b6c848885c1966b267d864c1d0136e46d`; `kernel/include/wait_completion.h` SHA captured during this audit.
+
+
+### Reference-owning deferred token API — implementation checkpoint (2026-12-09)
+
+- [x] Added `pros_wait_deferred_queue_push_owned()`: it obtains a strong reference through a trusted retain callback before acquiring the queue lock, then transfers that reference to the queue only on successful insertion.
+- [x] Duplicate coalescing and queue-full/corrupt rollback release the attempted reference only after dropping the queue lock. Queue-full remains `-2`; the producer retains its independent retry obligation/reference.
+- [x] Successful pop transfers the token's release callback and strong reference to the consumer. `pros_wait_deferred_token_release()` clears the token before invoking the release callback, preventing accidental double-release through the same token object.
+- [x] The original borrowed-token API remains for host model tests and non-owning uses; production producers must use the owned API after stabilizing the thread pointer under the appropriate owner lock/reference.
+- [x] Added lifecycle coverage for successful ownership transfer, duplicate reference rollback, pop/release, exactly-once token release, full-queue rollback and final reference counts. The test script asserts these new source/test contracts.
+- [ ] This is an ownership primitive, not yet a scheduler worker. No kernel-global deferred queue, worker wakeup/idle handshake, retry list, or production EVENT/IPC producer migration is claimed.
+- [ ] The callback API requires the producer to already possess a valid lifetime guard while calling retain. It does not make arbitrary stale pointers safe and does not make scheduler/registration state SMP-safe.
+- [ ] Exact-head CI is required before acceptance; the repository workflow runner has not yet reported a run for this checkpoint.
