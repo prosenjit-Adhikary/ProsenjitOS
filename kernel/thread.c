@@ -2293,6 +2293,86 @@ int thread_wait_registration_abort_and_drain_coordinated(
     return thread_wait_registration_drain_coordinated(thread);
 }
 
+/*
+ * Cancel a coordinated wait without resuming its thread. Used when a saved
+ * continuation is no longer safe to execute (for example, an invalid IRET
+ * frame). A pending wait claims CANCELLED; an already-completed result is
+ * preserved, but every owner link is still drained before the caller retires
+ * the thread. A failed owner detach leaves the DRAINING registration intact
+ * so cleanup can be retried without losing queue membership or references.
+ */
+int thread_wait_registration_cancel_and_drain_coordinated(
+    struct pros_thread *thread)
+{
+    if (!thread)
+        return -1;
+
+    uint64_t flags = thread_irq_save();
+    struct pros_wait_registration *registration = &thread->wait_registration;
+    uint64_t generation = thread->wait_generation;
+    uint32_t state = PROS_WAIT_COORDINATOR_EMPTY;
+    uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+    uint32_t winner = PROS_WAIT_WINNER_NONE;
+
+    if ((thread->state != PROS_THREAD_RUNNING &&
+         thread->state != PROS_THREAD_BLOCKED) ||
+        thread->wait_kind != PROS_THREAD_WAIT_NONE ||
+        thread->wait_channel || thread->wait_ops ||
+        thread->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
+        thread->wait_pin_owner || generation == 0u ||
+        !registration->coordinator_bound ||
+        registration->generation != generation ||
+        registration->link_count == 0u ||
+        thread->wait_registration_pins != registration->link_count ||
+        registration->references != registration->link_count + 1u ||
+        !pros_wait_registration_consistent(registration)) {
+        thread_irq_restore(flags);
+        return -1;
+    }
+
+    if (registration->state == PROS_WAIT_REGISTRATION_RETIRED) {
+        int idle = pros_wait_registration_idle(registration);
+        int retired = pros_wait_coordinator_read(&registration->coordinator,
+            generation, &state, &outcome, &winner) == 0 &&
+            state == PROS_WAIT_COORDINATOR_RETIRED;
+        thread_irq_restore(flags);
+        return idle && retired ? 0 : -1;
+    }
+    if (registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+        registration->thread != thread ||
+        pros_wait_coordinator_read(&registration->coordinator, generation,
+            &state, &outcome, &winner) != 0) {
+        thread_irq_restore(flags);
+        return -1;
+    }
+
+    if (state == PROS_WAIT_COORDINATOR_ARMING) {
+        if (outcome != PROS_WAIT_OUTCOME_NONE ||
+            winner != PROS_WAIT_WINNER_NONE ||
+            pros_wait_registration_abort_coordinator(
+                registration, generation) != 0) {
+            thread_irq_restore(flags);
+            return -1;
+        }
+    } else if (state == PROS_WAIT_COORDINATOR_PENDING) {
+        if (outcome != PROS_WAIT_OUTCOME_NONE ||
+            winner != PROS_WAIT_WINNER_NONE ||
+            pros_wait_coordinator_claim(&registration->coordinator,
+                generation, PROS_WAIT_OUTCOME_CANCELLED,
+                PROS_WAIT_WINNER_NONE) != 1) {
+            thread_irq_restore(flags);
+            return -1;
+        }
+    } else if (state != PROS_WAIT_COORDINATOR_COMPLETED &&
+               state != PROS_WAIT_COORDINATOR_DRAINING) {
+        thread_irq_restore(flags);
+        return -1;
+    }
+
+    thread_irq_restore(flags);
+    return thread_wait_registration_drain_coordinated(thread);
+}
+
 static int thread_wait_registration_pin(struct pros_thread *thread,
                                          uint32_t wait_kind, void *owner)
 {
