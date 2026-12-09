@@ -179,6 +179,21 @@ int main(void)
         corrupt_runtime.active_root = 3u; /* Registered, but not in this session. */
         CHECK(pros_dml_runtime_active(&corrupt_runtime, &active) ==
               PROS_DML_EINVAL, 7);
+        corrupt_runtime = runtime;
+        corrupt_runtime.active_root = runtime.active_order[0];
+        /* A tracked dependency must never be reported as the desktop root. */
+        CHECK(pros_dml_runtime_active(&corrupt_runtime, &active) ==
+              PROS_DML_EINVAL, 7);
+    }
+    {
+        struct pros_dml_manager corrupt_manager = manager;
+        struct pros_dml_runtime corrupt_runtime = runtime;
+        corrupt_runtime.manager = &corrupt_manager;
+        CHECK(pros_dml_transition(&corrupt_manager, "base",
+                                  PROS_DML_SESSION_FAILED) == PROS_DML_OK, 7);
+        /* A failed dependency means the desktop is not a healthy active session. */
+        CHECK(pros_dml_runtime_active(&corrupt_runtime, &active) ==
+              PROS_DML_ESTATE, 7);
     }
     {
         struct pros_dml_runtime corrupt_runtime = runtime;
