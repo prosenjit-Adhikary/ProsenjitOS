@@ -1182,3 +1182,11 @@ A source-level lifetime audit was completed before designing the deferred-queue 
 - [ ] Exact-head CI is required before acceptance; the repository workflow runner has not yet reported a run for this checkpoint.
 
 - [ ] The latest reference-release hardening commit is `b4843518748bfd5e983d155415d2e6a22404856b`; exact-head CI must include this commit, not only the earlier in-flight run.
+
+
+### CI reconciliation for reference-owning queue checkpoint — 2026-12-09
+
+- Security Architecture run #13434 for commit `500eecb4b032cac21007028cafe71db61e8ff38a`: **SUCCESS**. Its lifecycle job ran the queue lifecycle and exactly-once completion stress steps, including the owned-token API, duplicate/full rollback tests, and source-contract assertions present at that head.
+- Build/Boot run #13947 for that commit: **CANCELLED** during the build job after dependency setup and architecture/documentation/path-map/desktop-script checks had completed. Kernel build and ISO/BIOS QEMU steps did not complete; no boot pass is claimed.
+- Later hardening commits `acafd3c374b6f5ecd9fd93991467a8ad71d5c317`, `b4843518748bfd5e983d155415d2e6a22404856b`, and documentation commit `68dd976146f1526c4dfd3414b0e723e0c004b3b4` are now on the PR head. No workflow run or combined status is currently surfaced for exact head `68dd976146f1526c4dfd3414b0e723e0c004b3b4`.
+- Therefore the most recent security PASS is a prior checkpoint, not exact-head acceptance. The malformed-generation release and corrupt-queue owned-reference rollback additions remain unverified by CI.
