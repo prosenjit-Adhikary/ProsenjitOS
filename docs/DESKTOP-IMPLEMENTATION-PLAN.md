@@ -301,10 +301,10 @@ The third target is a Windows-style shell profile, not a claim that Microsoft's 
 
 The DML now has a source-level CPL3 native process adapter for the current process ABI:
 
-- ID 10 creates a child from the package-root/manifest-entry path using a bounded request blob.
-- ID 11 retries provider/mount cleanup tokens.
-- ID 12 force-stops a direct child; ID 9 reaps its exit status.
+- ID 17 creates a child from the package-root/manifest-entry path using a bounded request blob.
+- ID 18 retries provider/mount cleanup tokens.
+- ID 19 force-stops a direct child; ID 16 reaps its exit status.
 - Runtime handles are opaque DML-owned values, separate from kernel PIDs, and pending cleanup remains tracked through rollback.
 - Host-side injected-syscall tests cover request construction, cleanup retry, terminate/wait retry and DML runtime integration.
 
-This is not yet a production desktop launcher. The backend is deliberately force-stop-only and requires explicit opt-in; it does not implement graceful logout. Do not enable it for a user-facing session manager until a graceful IPC/service-stop contract exists. The current build does not start a DML service at boot, and no real CPL3 ID 10 call, package installer/signature trust path, display server, input event service or graphical session has been verified. All three catalog profiles remain PLANNED.
+This is not yet a production desktop launcher. The backend is deliberately force-stop-only and requires explicit opt-in; it does not implement graceful logout. Do not enable it for a user-facing session manager until a graceful IPC/service-stop contract exists. The current build does not start a DML service at boot, and no real CPL3 ID 17 call, package installer/signature trust path, display server, input event service or graphical session has been verified. All three catalog profiles remain PLANNED.
