@@ -926,7 +926,9 @@ int thread_build_initial_user_frame(struct pros_thread *thread,
         process->user_entry != entry ||
         process->user_stack_top != user_stack_top ||
         (thread->state == PROS_THREAD_NEW &&
-         (thread->interrupt_frame ||
+         (thread->continuation_kind !=
+              PROS_THREAD_CONTINUATION_FIRST_RUN_COOPERATIVE ||
+          thread->interrupt_frame ||
           thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE)) ||
         (current_boot_handoff &&
          ((!thread->interrupt_frame &&
@@ -1817,6 +1819,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     struct pros_interrupt_frame *frame =
         (struct pros_interrupt_frame *)(uintptr_t)(
             kernel_stack_top - kernel_frame_size - cooperative_frame_size);
+    next->continuation_kind = PROS_THREAD_CONTINUATION_FIRST_RUN_IRET;
     frame->rax = frame->rbx = frame->rcx = frame->rdx = 0;
     frame->rsi = frame->rdi = frame->rbp = 0;
     frame->r8 = frame->r9 = frame->r10 = frame->r11 = 0;
