@@ -2879,3 +2879,25 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
   existing empty-ARMING abort/retire contract, publish DEAD only after the
   registration is idle, and release the temporary kernel thread's stack.
 - Test commit: `83ede1d852a0e95a1cd55232e32391d865d24ffa`.
+
+## 2026-12-09 — Coordinated wait validation and process teardown
+
+- Extended `thread_wait_registration_valid()` to recognize a coordinator-bound
+  registration with no legacy primary `wait_channel` tuple. It snapshots
+  generation-bound typed links, then validates each under only its own owner
+  lock; it does not hold the coordinator lock while acquiring owner locks.
+- Process termination preflight now accepts only ARMING/PENDING or already
+  CANCELLED coordinated registrations, validates every owner link and its
+  cancellation preflight, and rejects a competing terminal signal/revoke.
+- Process termination commit now uses the shared coordinated cancel-and-drain
+  transaction before removing scheduler state and publishing DEAD. Legacy
+  single-owner cancellation remains unchanged.
+- Added a two-owner regression with independent owner locks. It arms a blocked
+  coordinator registration, attaches the synthetic thread to a test process,
+  runs termination preflight and commit, and verifies both links detach,
+  both strong references release exactly once, no two owner locks overlap,
+  registration retires, and the thread is safely reaped.
+- Implementation/test commits:
+  `0f018d3d293d2ad455427fc98ea18644a5278304`,
+  `4d621c20a481b4a0908fbae87cdabfd881306de2`.
+- Exact-head CI is pending; no test pass is claimed for this change yet.
