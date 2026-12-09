@@ -2828,3 +2828,35 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
   EVENT/IPC coordinated migration or a real deferred-completion worker.
 - Commit: `187923e97fcf493c79e46d0ee877a2479aebd572`.
 - Exact-head CI is required; no test pass is claimed for this commit yet.
+
+## 2026-12-09 — Coordinated cancellation and invalid-frame cleanup
+
+- Added `thread_wait_registration_cancel_and_drain_coordinated()`: a PENDING
+  coordinator is claimed as CANCELLED; an already-claimed terminal result is
+  preserved; ARMING is aborted; COMPLETED/DRAINING registrations are drained
+  one owner lock at a time. Failed detach leaves the DRAINING registration
+  and remaining owner references intact for retry.
+- Replaced the invalid interrupt-frame branch's legacy-only cleanup with a
+  shared cleanup path. It now dispatches legacy owner cancellation or drains
+  a coordinator-bound multi-owner registration before clearing continuation
+  metadata and publishing DEAD. Failed cleanup leaves the thread blocked and
+  its owner links intact rather than orphaning references.
+- Added a deterministic two-owner regression: force the first detach to fail,
+  verify CANCELLED/DRAINING and retained links, retry, verify both owner
+  references release exactly once, then verify the invalid-frame thread is
+  DEAD and safely reaped.
+- Strengthened the coordinated scheduler retry test to inject a real
+  one-shot `thread_enqueue()` failure and verify saved USER RAX/RIP restoration,
+  preserved syscall retry marker, one successful READY publication, and no
+  duplicate enqueue.
+- Implementation/test commits:
+  `187923e97fcf493c79e46d0ee877a2479aebd572`,
+  `f2e3a3d75c137e639e309157c74c79c8eb5551ed`,
+  `c34f37d3fa685cac282bad1ec25c304bfae92310`,
+  `84af37157b48e50961e5dc7ee6f6c9ca00d64feb`,
+  `d0e9469b90d01c9197a8a053de9ce8afc60a8a06`,
+  `0bc68ecaa1fe26955a2a9fea01b36df77aa23271`,
+  `513e0958db5ca472ec79864e2fcc1a02786dabc2`.
+- These are UP scheduler/lifetime guarantees only. No SMP safety or production
+  EVENT/IPC multi-owner migration is claimed. Exact-head CI is required before
+  treating the regressions as validated.
