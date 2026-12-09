@@ -1409,6 +1409,148 @@ static int deferred_notification_queue_contract_test(void)
 }
 
 
+
+#define DEFERRED_QUEUE_STRESS_PRODUCERS 4u
+#define DEFERRED_QUEUE_STRESS_CONSUMERS 2u
+#define DEFERRED_QUEUE_STRESS_ITEMS 1024u
+
+struct deferred_queue_stress_identity {
+    uint64_t value;
+};
+
+struct deferred_queue_stress_arg {
+    struct pros_wait_deferred_queue *queue;
+    struct deferred_queue_stress_identity (*identities)[DEFERRED_QUEUE_STRESS_ITEMS];
+    uint32_t worker_id;
+};
+
+static volatile uint32_t deferred_queue_stress_producers_done;
+static volatile uint32_t deferred_queue_stress_consumed;
+static volatile uint32_t deferred_queue_stress_failures;
+static volatile uint64_t deferred_queue_stress_sum;
+
+static void *deferred_queue_stress_producer(void *opaque)
+{
+    const struct deferred_queue_stress_arg *arg = opaque;
+    for (uint32_t i = 0u; i < DEFERRED_QUEUE_STRESS_ITEMS; ++i) {
+        struct deferred_queue_stress_identity *identity =
+            &arg->identities[arg->worker_id][i];
+        identity->value = (uint64_t)arg->worker_id *
+                          DEFERRED_QUEUE_STRESS_ITEMS + i + 1u;
+        int rc;
+        do {
+            rc = pros_wait_deferred_queue_push(arg->queue, identity,
+                                                identity->value);
+            if (rc == -2)
+                __asm__ volatile ("pause");
+        } while (rc == -2);
+        if (rc != 0)
+            __atomic_add_fetch(&deferred_queue_stress_failures, 1u,
+                               __ATOMIC_RELAXED);
+    }
+    __atomic_add_fetch(&deferred_queue_stress_producers_done, 1u,
+                       __ATOMIC_RELEASE);
+    return 0;
+}
+
+static void *deferred_queue_stress_consumer(void *opaque)
+{
+    const struct deferred_queue_stress_arg *arg = opaque;
+    const uint32_t total = DEFERRED_QUEUE_STRESS_PRODUCERS *
+                           DEFERRED_QUEUE_STRESS_ITEMS;
+    while (__atomic_load_n(&deferred_queue_stress_consumed,
+                           __ATOMIC_ACQUIRE) < total) {
+        struct pros_wait_deferred_token token = {0, 0u};
+        int rc = pros_wait_deferred_queue_pop(arg->queue, &token);
+        if (rc == 0) {
+            if (__atomic_load_n(&deferred_queue_stress_producers_done,
+                                __ATOMIC_ACQUIRE) ==
+                    DEFERRED_QUEUE_STRESS_PRODUCERS &&
+                __atomic_load_n(&deferred_queue_stress_consumed,
+                                __ATOMIC_ACQUIRE) == total)
+                break;
+            __asm__ volatile ("pause");
+            continue;
+        }
+        if (rc != 1 || !token.thread || token.generation == 0u) {
+            __atomic_add_fetch(&deferred_queue_stress_failures, 1u,
+                               __ATOMIC_RELAXED);
+            continue;
+        }
+        const struct deferred_queue_stress_identity *identity =
+            (const struct deferred_queue_stress_identity *)token.thread;
+        if (identity->value != token.generation)
+            __atomic_add_fetch(&deferred_queue_stress_failures, 1u,
+                               __ATOMIC_RELAXED);
+        __atomic_add_fetch(&deferred_queue_stress_sum, identity->value,
+                           __ATOMIC_RELAXED);
+        __atomic_add_fetch(&deferred_queue_stress_consumed, 1u,
+                           __ATOMIC_RELEASE);
+    }
+    (void)arg;
+    return 0;
+}
+
+static int deferred_notification_queue_concurrency_test(void)
+{
+    static struct pros_wait_deferred_queue queue;
+    static struct deferred_queue_stress_identity
+        identities[DEFERRED_QUEUE_STRESS_PRODUCERS]
+                  [DEFERRED_QUEUE_STRESS_ITEMS];
+    pthread_t producers[DEFERRED_QUEUE_STRESS_PRODUCERS];
+    pthread_t consumers[DEFERRED_QUEUE_STRESS_CONSUMERS];
+    struct deferred_queue_stress_arg producer_args[
+        DEFERRED_QUEUE_STRESS_PRODUCERS];
+    struct deferred_queue_stress_arg consumer_args[
+        DEFERRED_QUEUE_STRESS_CONSUMERS];
+
+    deferred_queue_stress_producers_done = 0u;
+    deferred_queue_stress_consumed = 0u;
+    deferred_queue_stress_failures = 0u;
+    deferred_queue_stress_sum = 0u;
+    if (pros_wait_deferred_queue_init(&queue) != 0)
+        return -1;
+
+    for (uint32_t i = 0u; i < DEFERRED_QUEUE_STRESS_CONSUMERS; ++i) {
+        consumer_args[i] = (struct deferred_queue_stress_arg){
+            &queue, identities, i
+        };
+        if (pthread_create(&consumers[i], 0,
+                deferred_queue_stress_consumer, &consumer_args[i]) != 0)
+            return -1;
+    }
+    for (uint32_t i = 0u; i < DEFERRED_QUEUE_STRESS_PRODUCERS; ++i) {
+        producer_args[i] = (struct deferred_queue_stress_arg){
+            &queue, identities, i
+        };
+        if (pthread_create(&producers[i], 0,
+                deferred_queue_stress_producer, &producer_args[i]) != 0)
+            return -1;
+    }
+    for (uint32_t i = 0u; i < DEFERRED_QUEUE_STRESS_PRODUCERS; ++i)
+        if (pthread_join(producers[i], 0) != 0)
+            return -1;
+    for (uint32_t i = 0u; i < DEFERRED_QUEUE_STRESS_CONSUMERS; ++i)
+        if (pthread_join(consumers[i], 0) != 0)
+            return -1;
+
+    uint64_t expected_sum = 0u;
+    for (uint32_t p = 0u; p < DEFERRED_QUEUE_STRESS_PRODUCERS; ++p)
+        for (uint32_t i = 0u; i < DEFERRED_QUEUE_STRESS_ITEMS; ++i)
+            expected_sum += (uint64_t)p * DEFERRED_QUEUE_STRESS_ITEMS + i + 1u;
+
+    return __atomic_load_n(&deferred_queue_stress_failures,
+                           __ATOMIC_ACQUIRE) == 0u &&
+           __atomic_load_n(&deferred_queue_stress_consumed,
+                           __ATOMIC_ACQUIRE) ==
+               DEFERRED_QUEUE_STRESS_PRODUCERS *
+               DEFERRED_QUEUE_STRESS_ITEMS &&
+           __atomic_load_n(&deferred_queue_stress_sum,
+                           __ATOMIC_ACQUIRE) == expected_sum &&
+           queue.count == 0u ? 0 : -1;
+}
+
+
 int main(void)
 {
 #define RUN_TEST(test_fn) do { \
@@ -1437,6 +1579,7 @@ int main(void)
     RUN_TEST(deferred_model_capacity_and_lifetime_test);
     RUN_TEST(deferred_model_producer_idle_race_test);
     RUN_TEST(deferred_notification_queue_contract_test);
+    RUN_TEST(deferred_notification_queue_concurrency_test);
 #undef RUN_TEST
     puts("wait registration: generation, per-link publish/claim/drain, partial and empty abort, refcount, duplicate-link and capacity invariants PASS");
     printf("wait coordinator lifecycle: ARMING/PENDING/COMPLETED/DRAINING/RETIRED and partial/empty-abort invariants PASS\n");
