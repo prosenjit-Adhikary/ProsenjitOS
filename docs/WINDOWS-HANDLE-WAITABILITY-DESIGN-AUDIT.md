@@ -466,3 +466,17 @@ Audit baseline: PR #767 exact head `5eec886daa978136bc6f042f705f4b01f6dd7bf6`.
 - No kernel source changed in this audit. The next production slice remains the EVENT owner adapter plus registration/wake/drain integration and deterministic race tests; only after it passes should IPC be migrated to the same contract.
 
 Exact-head workflow query at audit time: Security Architecture run `48090627206` completed SUCCESS; Build/Boot run `48090627175` was IN_PROGRESS. The running workflow is not recorded as PASS. The earlier exact-head run status is superseded by this query.
+
+### Superseding correction — EVENT link validation and detach rollback (2026-12-09)
+
+Exact source code head: `cd39e29d386eba45578bc8711e82520ab434373d` (Build/Boot and Security Architecture both passed at that code head).
+
+- Production `object_event_wait_block()` uses `thread_block_with_ops_link()`, which validates and returns the registration link before BLOCKED publication. Missing/corrupt-link result `-2` keeps the EVENT reference as a quarantine pin while the thread remains RUNNING; the old post-block link-lookup gap is closed.
+- Synthetic already-BLOCKED EVENT fixtures use `thread_register_wait_link()` so the validated link is obtained before wait metadata is published.
+- Both link-returning APIs validate the new registration generation, not the previous `thread->wait_generation`; completion begin then commits the same generation to the thread.
+- EVENT detach now unpins registration before removing the waiter queue entry. If unpin validation fails, the queue link and retained EVENT reference remain in place. The new regression test injects a pin-count mismatch and verifies rollback and subsequent clean cancellation.
+- This is hardening of the existing legacy single-owner EVENT backend. It is not typed per-link owner-ops integration and does not enable multi-owner wait sets.
+
+Exact code-head CI: Security Architecture run [48283493627](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/48283493627) **SUCCESS**; Build/Boot run [48283494037](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/48283494037) **SUCCESS**, including kernel build, ProsenjitFS, exFAT, ISO QEMU and native BIOS QEMU.
+
+Remaining gates: production typed EVENT/IPC adapters and coordinated drain, timeout worker, atomic WaitAny/WaitAll, guest wait ABI/usercopy/Win32 mapping, CPL3 liveness, SMP and physical validation. PR remains Draft/Open/Unmerged.
