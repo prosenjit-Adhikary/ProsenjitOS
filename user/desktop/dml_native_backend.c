@@ -315,7 +315,7 @@ static int native_stop(const struct pros_dml_manifest *manifest,
         clear_slot(slot);
         return PROS_DML_OK;
     }
-    if (result != PROSENJIT_SYSCALL_EAGAIN) {
+    if (result != PROS_DML_SYSCALL_EAGAIN) {
         backend->last_syscall_error = (int64_t)result;
         return PROS_DML_EBACKEND;
     }
