@@ -1420,16 +1420,68 @@ int process_owned_spawn_lifecycle_selftest(
         thread_test_stack_slots_in_use() != thread_slots_before + 1u)
         return -2;
 
-    if (process_exit(child, 73) != 0)
+    struct pros_process unrelated_parent = {0};
+    if (process_terminate_child(parent, parent->pid, 73) != PROS_VFS_EPERM ||
+        process_terminate_child(parent, UINT64_MAX, 73) != PROS_VFS_ENOENT ||
+        process_terminate_child(&unrelated_parent, pid, 73) != PROS_VFS_EPERM)
         return -3;
+    if (process_terminate_child(parent, pid, 73) != PROS_VFS_OK ||
+        process_terminate_child(parent, pid, 73) != PROS_VFS_OK)
+        return -4;
     int32_t exit_code = 0;
     if (process_wait(parent, pid, &exit_code) != 0 ||
         exit_code != 73 || process_lookup(pid) != 0 ||
         process_owned_thread_lookup(pid) != 0 ||
         process_owned_slots_in_use() != process_slots_before ||
         thread_test_stack_slots_in_use() != thread_slots_before)
-        return -4;
+        return -5;
     return 0;
+}
+
+int process_terminate_child(struct pros_process *parent, uint64_t pid,
+                            int32_t exit_code)
+{
+    uint64_t irq_flags;
+    struct pros_process *child;
+    int rc = PROS_VFS_EPERM;
+
+    if (!parent || process_current() != parent || !process_is_active(parent) ||
+        pid == 0u || pid == parent->pid)
+        return PROS_VFS_EPERM;
+
+    irq_flags = process_irq_save();
+    if (process_current() != parent || !process_is_active(parent))
+        goto out;
+
+    child = process_lookup(pid);
+    if (!child || child->parent != parent || child->parent_pid != parent->pid) {
+        rc = PROS_VFS_ENOENT;
+        goto out;
+    }
+    /* Natural exit and repeated terminate requests are idempotent. */
+    if (child->state == PROS_PROCESS_ZOMBIE) {
+        rc = PROS_VFS_OK;
+        goto out;
+    }
+    if (!process_is_active(child) || process_has_children(child)) {
+        rc = PROS_VFS_EBUSY;
+        goto out;
+    }
+
+    /*
+     * This is a synchronous forced stop, not a graceful application shutdown.
+     * process_exit() performs the existing waiter/stack/CR3 preflight and
+     * publishes ZOMBIE only after thread termination commits. UP-only.
+     */
+    if (process_exit(child, exit_code) != 0) {
+        rc = PROS_VFS_EBUSY;
+        goto out;
+    }
+    rc = PROS_VFS_OK;
+
+out:
+    process_irq_restore(irq_flags);
+    return rc;
 }
 
 int process_exit(struct pros_process *process, int32_t exit_code) {
