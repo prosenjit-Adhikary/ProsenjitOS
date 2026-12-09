@@ -127,3 +127,14 @@ Not implemented in Stage 1: cooperative save/restore publication of `COOPERATIVE
 - `thread_bootstrap()` rejects entry unless the assembly/IRET path has published COOPERATIVE or INTERRUPT_FRAME. The CPL3 bootstrap self-test asserts the cooperative first-dispatch transition. Kernel self-tests cover continuation-mode compatibility and a mixed queue where the cooperative path skips an IRET head candidate and the interrupt path then selects it. The timer/IRQ source regression script now checks the continuation/assembly contract.
 - Exact-head validation on `577aa2f26fa74b3498a59d7893000fc7bf87174c`: Security Architecture run 13395 SUCCESS; Build/Boot run 13908 SUCCESS. Build/Boot included warnings-as-errors kernel build, timer/IRQ assembly invariants, ProsenjitFS block-init diagnostics, exFAT formatter, ISO QEMU boot and Native BIOS QEMU boot.
 - Remaining: factor the duplicated address-space/TSS activation and rollback into one transaction; return an explicit restore decision to the low-level boundary rather than relying solely on mode-specific entrypoints; harden saved-frame pointer ownership at candidate dispatch; add repeated mixed-path and rollback regressions; then rerun exact-head CI. PR #767 remains Draft/Open/Unmerged.
+
+
+## 2026-12-09 — Saved IRET backing-store ownership validation
+
+- Code commit: `00b4b09fed57763d4b1b97bb248b39e9c6b230b0`.
+- Added a saved-frame ownership predicate distinct from live interrupt-entry validation. A persisted CPL3 frame must point exactly to the thread's embedded `user_interrupt_frame_storage`; a persisted CPL0 frame must fit wholly within that thread's guarded kernel stack.
+- Applied the ownership predicate to the continuation payload gate used by shared-runqueue dispatch and to process-termination preflight. Selector validation remains a separate required check.
+- Updated synthetic continuation, mixed-dispatch, wait-wakeup and termination fixtures to use their thread-owned backing storage. The CPL0 termination fixture now uses a frame inside the initialized probe kernel stack; CPL3 fixtures use the embedded user frame.
+- Source cross-check at the code commit confirms no stale `wake_frame` fixture symbol remains and the mixed-dispatch fixture still distinguishes USER IRET from cooperative continuations.
+- No workflow run was returned for this code commit at the time of this log. Build/Boot and Security Architecture validation are therefore **pending/unverified** for this change; no CI PASS is claimed.
+- Next: unify CR3/TSS activation and rollback without changing the distinct cooperative/IRET restore mechanisms; add failure-injection and repeated mixed-path regressions. PR #767 remains Draft/Open/Unmerged.
