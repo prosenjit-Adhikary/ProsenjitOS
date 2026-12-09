@@ -1557,17 +1557,17 @@ struct pros_wait_deferred_queue {
         PROS_WAIT_DEFERRED_QUEUE_CAPACITY];
 };
 
-static inline void pros_wait_deferred_queue_lock(
+/*
+ * Never spin on this lock: a producer may run in interrupt context after
+ * preempting the worker while it owns the queue. Contention is a retryable
+ * result, not a reason to wait with interrupts disabled.
+ */
+static inline int pros_wait_deferred_queue_try_lock(
     struct pros_wait_deferred_queue *queue)
 {
-    uint32_t expected;
-    do {
-        expected = 0u;
-        if (__atomic_compare_exchange_n(&queue->lock, &expected, 1u, 0,
-                                        __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
-            return;
-        __asm__ volatile ("pause");
-    } while (1);
+    uint32_t expected = 0u;
+    return __atomic_compare_exchange_n(&queue->lock, &expected, 1u, 0,
+                                       __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
 }
 
 static inline void pros_wait_deferred_queue_unlock(
@@ -1608,7 +1608,10 @@ static inline int pros_wait_deferred_queue_push_internal(
             release(thread);
         return -1;
     }
-    pros_wait_deferred_queue_lock(queue);
+    if (!pros_wait_deferred_queue_try_lock(queue)) {
+        if (release) release(thread);
+        return -4; /* retry: queue lock is held by another context */
+    }
     if (queue->head >= PROS_WAIT_DEFERRED_QUEUE_CAPACITY ||
         queue->tail >= PROS_WAIT_DEFERRED_QUEUE_CAPACITY ||
         queue->count > PROS_WAIT_DEFERRED_QUEUE_CAPACITY) {
@@ -1709,7 +1712,7 @@ static inline int pros_wait_deferred_token_release(
     return 0;
 }
 
-/* Returns 1 with a token (and its reference, if owned), 0 when empty, or -1
+/* Returns 1 with a token, 0 when empty, -2 when contended (retry), or -1
  * for invalid/corrupt state. A successful pop transfers ownership to caller.
  */
 static inline int pros_wait_deferred_queue_pop(
@@ -1718,7 +1721,8 @@ static inline int pros_wait_deferred_queue_pop(
 {
     if (!queue || !token_out)
         return -1;
-    pros_wait_deferred_queue_lock(queue);
+    if (!pros_wait_deferred_queue_try_lock(queue))
+        return -2; /* worker retries; never spin behind an interrupt producer */
     if (queue->head >= PROS_WAIT_DEFERRED_QUEUE_CAPACITY ||
         queue->tail >= PROS_WAIT_DEFERRED_QUEUE_CAPACITY ||
         queue->count > PROS_WAIT_DEFERRED_QUEUE_CAPACITY) {
