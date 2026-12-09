@@ -2860,3 +2860,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - These are UP scheduler/lifetime guarantees only. No SMP safety or production
   EVENT/IPC multi-owner migration is claimed. Exact-head CI is required before
   treating the regressions as validated.
+
+- Follow-up edge hardening: invalid-frame cancellation also handles a
+  coordinator-bound ARMING registration before its first owner link is
+  published by delegating to the existing empty-ARMING abort transaction.
+  A BLOCKED zero-link or otherwise inconsistent registration still fails
+  closed.
+- Commit: `bb7163d0b1e10745b2fc98cd504cd2388b0992a2`.
