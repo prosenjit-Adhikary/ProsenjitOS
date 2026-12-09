@@ -2914,9 +2914,13 @@ int thread_wait_registration_unpin(struct pros_thread *thread,
  * condition check, this registration, and publication in its waiter queue.
  * Do not call validate here: owner callbacks may acquire that same lock.
  */
-int thread_block_with_ops(uint32_t wait_kind, void *wait_owner,
-                          const struct pros_thread_wait_ops *wait_ops)
+static int thread_block_with_ops_internal(
+    uint32_t wait_kind, void *wait_owner,
+    const struct pros_thread_wait_ops *wait_ops,
+    struct pros_wait_registration_link **published_link)
 {
+    if (published_link)
+        *published_link = 0;
     if (!current_thread || !wait_owner ||
         (wait_kind != PROS_THREAD_WAIT_IPC &&
          wait_kind != PROS_THREAD_WAIT_EVENT) ||
@@ -2929,6 +2933,22 @@ int thread_block_with_ops(uint32_t wait_kind, void *wait_owner,
     if (thread_wait_registration_pin(current_thread, wait_kind,
                                      wait_owner) != 0)
         return -1;
+
+    /*
+     * Resolve the generation-bound link while the thread is still RUNNING.
+     * A corrupt/missing link can therefore be unwound without stranding a
+     * BLOCKED thread or publishing an untracked owner-queue entry.
+     */
+    struct pros_wait_registration_link *link =
+        pros_wait_registration_find_link(&current_thread->wait_registration,
+                                         wait_kind, wait_owner);
+    if (!link || !pros_wait_registration_link_valid(
+            link, current_thread, current_thread->wait_generation,
+            wait_kind, wait_owner)) {
+        (void)thread_wait_registration_unpin(current_thread, wait_kind,
+                                             wait_owner);
+        return -1;
+    }
     if (thread_wait_completion_begin(current_thread) != 0) {
         (void)thread_wait_registration_unpin(current_thread, wait_kind,
                                              wait_owner);
@@ -2939,7 +2959,26 @@ int thread_block_with_ops(uint32_t wait_kind, void *wait_owner,
     current_thread->wait_channel = wait_owner;
     current_thread->wait_ops = wait_ops;
     current_thread->state = PROS_THREAD_BLOCKED;
+    if (published_link)
+        *published_link = link;
     return 0;
+}
+
+int thread_block_with_ops(uint32_t wait_kind, void *wait_owner,
+                          const struct pros_thread_wait_ops *wait_ops)
+{
+    return thread_block_with_ops_internal(wait_kind, wait_owner, wait_ops, 0);
+}
+
+int thread_block_with_ops_link(
+    uint32_t wait_kind, void *wait_owner,
+    const struct pros_thread_wait_ops *wait_ops,
+    struct pros_wait_registration_link **published_link)
+{
+    if (!published_link)
+        return -1;
+    return thread_block_with_ops_internal(wait_kind, wait_owner, wait_ops,
+                                          published_link);
 }
 
 /*
