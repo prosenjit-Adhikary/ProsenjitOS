@@ -290,6 +290,22 @@ static int thread_wait_owner_test_detach_with_lock(
     return rc;
 }
 
+/* Exercise typed attach/retain under the same owner-lock contract as production. */
+static int thread_wait_owner_test_attach_with_lock(
+    struct pros_thread *thread, uint32_t kind, void *owner,
+    const struct pros_wait_owner_ops *ops)
+{
+    if (!ops || !ops->lock_owner || !ops->unlock_owner || !owner)
+        return -1;
+    uint64_t token = 0u;
+    if (ops->lock_owner(owner, &token) != 0)
+        return -1;
+    int rc = thread_wait_registration_attach_link_with_ops(
+        thread, kind, owner, ops);
+    ops->unlock_owner(owner, token);
+    return rc;
+}
+
 /*
  * Wait-owner callbacks are installed only by trusted kernel subsystems.
  * Validate the complete typed registration before dispatching a callback;
@@ -3690,7 +3706,7 @@ int thread_kernel_selftest(void) {
 
     /* A failed retain must not publish a registration link or pin. */
     thread_wait_owner_test_fail_retain = 1u;
-    if (thread_wait_registration_attach_link_with_ops(
+    if (thread_wait_owner_test_attach_with_lock(
             &probe, 4u, &completion_matrix[0],
             &thread_wait_owner_test_ops) == 0 ||
         thread_wait_owner_test_retain_calls != 1u ||
@@ -3699,7 +3715,7 @@ int thread_kernel_selftest(void) {
         probe.wait_registration.link_count != 2u)
         return -59;
 
-    if (thread_wait_registration_attach_link_with_ops(
+    if (thread_wait_owner_test_attach_with_lock(
             &probe, 4u, &completion_matrix[0],
             &thread_wait_owner_test_ops) != 0 ||
         thread_wait_owner_test_retain_calls != 2u ||
@@ -3790,7 +3806,7 @@ int thread_kernel_selftest(void) {
     thread_wait_owner_test_release_expected_state =
         PROS_WAIT_REGISTRATION_ACTIVE;
     thread_wait_owner_test_release_expected_links = 3u;
-    if (thread_wait_registration_attach_link_with_ops(
+    if (thread_wait_owner_test_attach_with_lock(
             &probe, 4u, &completion_matrix[0],
             &thread_wait_owner_test_ops) == 0 ||
         thread_wait_owner_test_retain_calls != 1u ||
@@ -3926,7 +3942,7 @@ int thread_kernel_selftest(void) {
             thread_wait_registration_abort_coordinated(&probe) == 0 ||
             pros_wait_registration_abort_coordinator(
                 &probe.wait_registration, probe.wait_generation) != 0 ||
-            thread_wait_registration_attach_link_with_ops(
+            thread_wait_owner_test_attach_with_lock(
                 &probe, 5u, &first_owner,
                 &thread_wait_owner_test_ops) == 0)
             return -67;
