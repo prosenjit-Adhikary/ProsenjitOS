@@ -488,6 +488,26 @@ ipc_receive_retry: ;
             return;
         }
 
+        case PROSENJIT_SYS_PROCESS_WAIT: {
+            struct pros_process *process = process_current();
+            if ((cpu_frame[1] & 3ULL) != 3ULL || !process ||
+                registers[5] == 0) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+
+            int wait_rc = process_wait_user(
+                process, registers[5], &process->address_space, registers[4]);
+            if (wait_rc == -2)
+                registers[0] = PROSENJIT_SYSCALL_EAGAIN;
+            else if (wait_rc == -6)
+                registers[0] = PROSENJIT_SYSCALL_EFAULT;
+            else
+                registers[0] = (wait_rc == 0)
+                    ? PROSENJIT_SYSCALL_OK : PROSENJIT_SYSCALL_EPERM;
+            return;
+        }
+
         case PROSENJIT_SYS_PROCESS_EXIT: {
             struct pros_process *process = process_current();
             struct pros_thread *current = thread_current();
