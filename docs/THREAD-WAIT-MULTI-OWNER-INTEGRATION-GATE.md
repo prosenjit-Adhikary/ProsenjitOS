@@ -1583,3 +1583,31 @@ Exact-head validation for this code head:
 - Build/Boot run [48283494037](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/48283494037): **SUCCESS**, including warnings-as-errors kernel build, ProsenjitFS diagnosis, exFAT formatter, ISO QEMU, and native BIOS QEMU.
 
 Remaining production gates: typed EVENT/IPC adapters, coordinated signal/cancel/revoke/termination drain, timeout/deadline worker, atomic WaitAny/WaitAll, guest wait syscall and bounded usercopy, Win32 wait results/LastError, CPL3 liveness, SMP proof, and physical hardware validation. PR #767 remains Draft/Open/Unmerged.
+
+
+### Latest exact-head validation — 2026-12-09
+
+Source head: `d8948c8b972da3a160f9845113930b92624a678a`.
+
+- Security Architecture run `48360187427`: completed **SUCCESS**.
+- Build/Boot run `48360187451`: completed **SUCCESS**.
+- Build job `148504445041`: kernel/required boot artifacts, ProsenjitFS
+  block-init diagnosis, exFAT formatter, ISO QEMU boot, and native BIOS QEMU
+  boot all completed successfully.
+- This validates the current scheduler cancellation/quarantine and retry
+  regressions at the exact PR head. It is not physical hardware, SMP, or
+  CPL3 wait-liveness evidence.
+
+The source audit still finds a strict separation between the coordinator
+foundation and production wait backends: EVENT and IPC queues have not yet
+been migrated to typed multi-owner `pros_wait_owner_ops`; there is no
+deadline queue/worker, no production atomic WaitAny/WaitAll syscall, and no
+Win32 wait result/LastError mapping. Do not count those as completed based
+only on coordinator self-tests.
+
+Next implementation sequence remains: (1) typed EVENT backend and production
+queue integration with lifecycle/race tests; (2) coordinated cancellation
+integration with process/thread teardown; (3) deadline owner/worker and
+timeout races; (4) WaitAny/WaitAll guest syscall plus bounded usercopy and
+Win32 result mapping; (5) CPL3 and SMP validation. Keep IPC migration behind
+the EVENT exact-head gate to avoid simultaneous backend refactors.
