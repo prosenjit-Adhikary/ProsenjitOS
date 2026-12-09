@@ -3066,5 +3066,43 @@ int object_selftest(void)
             return -61;
     }
 
+    /*
+     * A failed registration detach must leave the waiter discoverable and
+     * keep its strong EVENT reference. Corrupt the pin count to force the
+     * unpin preflight to reject the detach, then restore it and cancel cleanly.
+     */
+    {
+        static struct pros_event_object detach_guard_event;
+        static struct pros_thread detach_guard_waiter;
+        struct pros_object_finalize_event finalize = {0, 0, 0};
+        detach_guard_waiter = (struct pros_thread){0};
+        detach_guard_waiter.owner_kind = PROS_THREAD_OWNER_KERNEL;
+        detach_guard_waiter.state = PROS_THREAD_BLOCKED;
+        if (object_event_init(&detach_guard_event, 1, 0) != 0 ||
+            object_event_selftest_register_waiter(&detach_guard_event,
+                                                   &detach_guard_waiter) != 0)
+            return -62;
+        struct pros_wait_registration_link *saved_link =
+            detach_guard_event.waiters[0];
+        detach_guard_waiter.wait_registration_pins = 0u;
+        uint64_t irq_flags = object_irq_save();
+        int detach_rc = event_waiter_detach_locked(
+            &detach_guard_event, 0u, &finalize);
+        object_irq_restore(irq_flags);
+        if (detach_rc == 0 || detach_guard_event.waiter_count != 1u ||
+            detach_guard_event.waiters[0] != saved_link ||
+            detach_guard_event.object.refcount != 2u ||
+            finalize.object || finalize.callback || finalize.context)
+            return -63;
+        detach_guard_waiter.wait_registration_pins = 1u;
+        if (event_waiter_cancel(&detach_guard_waiter,
+                                &detach_guard_event) != 0 ||
+            detach_guard_event.waiter_count != 0u ||
+            detach_guard_event.object.refcount != 1u ||
+            object_release_owner(&detach_guard_event.object) != 0)
+            return -64;
+        detach_guard_waiter.state = PROS_THREAD_DEAD;
+    }
+
     return 0;
 }
