@@ -29,3 +29,5 @@ grep -Fq 'pros_wait_worker_gate_prepare_park' "$ROOT/kernel/include/wait_complet
 grep -Fq 'pros_wait_worker_gate_signal' "$ROOT/kernel/include/wait_completion.h"
 grep -Fq 'deferred_worker_gate_contract_test' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
 grep -Fq 'deferred_worker_gate_race_test' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
+grep -Fq 'pros_wait_worker_gate_stop' "$ROOT/kernel/include/wait_completion.h"
+grep -Fq 'pros_wait_worker_gate_fail' "$ROOT/kernel/include/wait_completion.h"
