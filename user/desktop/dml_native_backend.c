@@ -1,0 +1,363 @@
+#include "dml_native_backend.h"
+
+#include <stddef.h>
+
+#define NATIVE_SLOT_FREE 0u
+#define NATIVE_SLOT_RESERVED 1u
+#define NATIVE_SLOT_ACTIVE 2u
+
+static uint64_t native_int80(uint64_t number, uint64_t arg1,
+                             uint64_t arg2, uint64_t *rdx_out,
+                             void *context)
+{
+    register uint64_t rax __asm__("rax") = number;
+    register uint64_t rdi __asm__("rdi") = arg1;
+    register uint64_t rsi __asm__("rsi") = arg2;
+    register uint64_t rdx __asm__("rdx") = 0u;
+    (void)context;
+    __asm__ volatile ("int $0x80"
+                      : "+a"(rax), "+d"(rdx)
+                      : "D"(rdi), "S"(rsi)
+                      : "rcx", "r8", "r9", "r10", "r11", "memory", "cc");
+    if (rdx_out)
+        *rdx_out = rdx;
+    return rax;
+}
+
+static int syscall_is_error(uint64_t value)
+{
+    return (value & (1ULL << 63)) != 0u;
+}
+
+static int fixed_string_length(const char *value, uint32_t capacity,
+                               uint32_t *length_out)
+{
+    if (!value || !length_out)
+        return 0;
+    for (uint32_t i = 0u; i < capacity; ++i) {
+        if (value[i] == '\0') {
+            *length_out = i;
+            return i != 0u;
+        }
+    }
+    return 0;
+}
+
+static int path_component_valid(const char *path, uint32_t length)
+{
+    uint32_t component_start = 0u;
+    if (!path || length == 0u || path[0] != '/')
+        return 0;
+    for (uint32_t i = 1u; i <= length; ++i) {
+        if (i == length || path[i] == '/') {
+            uint32_t component_length = i - component_start;
+            if (component_length == 0u ||
+                (component_length == 1u && path[component_start] == '.') ||
+                (component_length == 2u && path[component_start] == '.' &&
+                 path[component_start + 1u] == '.'))
+                return 0;
+            component_start = i + 1u;
+        } else if (path[i] == '\\') {
+            return 0;
+        }
+    }
+    return length == 1u || path[length - 1u] != '/';
+}
+
+static int relative_path_valid(const char *path, uint32_t capacity,
+                               uint32_t *length_out)
+{
+    uint32_t length = 0u;
+    uint32_t component_start = 0u;
+    if (!fixed_string_length(path, capacity, &length_out[0]) ||
+        !length_out)
+        return 0;
+    length = *length_out;
+    if (path[0] == '/')
+        return 0;
+    for (uint32_t i = 0u; i <= length; ++i) {
+        if (i == length || path[i] == '/') {
+            uint32_t component_length = i - component_start;
+            if (component_length == 0u ||
+                (component_length == 1u && path[component_start] == '.') ||
+                (component_length == 2u && path[component_start] == '.' &&
+                 path[component_start + 1u] == '.'))
+                return 0;
+            component_start = i + 1u;
+        } else if (path[i] == '\\') {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int backend_valid(const struct pros_dml_native_backend *backend)
+{
+    if (!backend || backend->magic != PROS_DML_NATIVE_BACKEND_MAGIC ||
+        backend->force_stop_enabled != 1u || !backend->invoke ||
+        backend->next_runtime_handle == 0u)
+        return 0;
+    return 1;
+}
+
+static int build_package_path(const struct pros_dml_native_backend *backend,
+                              const struct pros_dml_manifest *manifest,
+                              char output[PROS_DML_NATIVE_PATH_MAX],
+                              uint32_t *length_out)
+{
+    uint32_t root_length, id_length, entry_length;
+    uint32_t cursor = 0u;
+    if (!backend_valid(backend) || !manifest || !output || !length_out ||
+        !fixed_string_length(backend->package_root,
+                             sizeof(backend->package_root), &root_length) ||
+        !path_component_valid(backend->package_root, root_length) ||
+        !fixed_string_length(manifest->id, sizeof(manifest->id), &id_length) ||
+        !relative_path_valid(manifest->entry_point,
+                             sizeof(manifest->entry_point), &entry_length))
+        return 0;
+    for (uint32_t i = 0u; i < id_length; ++i) {
+        char c = manifest->id[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'))
+            return 0;
+    }
+    if ((root_length == 1u ? 0u : root_length) + 1u + id_length +
+        1u + entry_length + 1u > PROS_DML_NATIVE_PATH_MAX)
+        return 0;
+
+    for (uint32_t i = 0u; i < root_length; ++i)
+        output[cursor++] = backend->package_root[i];
+    if (root_length != 1u)
+        output[cursor++] = '/';
+    for (uint32_t i = 0u; i < id_length; ++i)
+        output[cursor++] = manifest->id[i];
+    output[cursor++] = '/';
+    for (uint32_t i = 0u; i < entry_length; ++i)
+        output[cursor++] = manifest->entry_point[i];
+    output[cursor] = '\0';
+    *length_out = cursor;
+    return 1;
+}
+
+static struct pros_dml_native_process_slot *reserve_slot(
+    struct pros_dml_native_backend *backend)
+{
+    for (uint32_t i = 0u; i < PROS_DML_NATIVE_MAX_PROCESSES; ++i) {
+        if (backend->slots[i].state == NATIVE_SLOT_FREE) {
+            backend->slots[i].state = NATIVE_SLOT_RESERVED;
+            return &backend->slots[i];
+        }
+    }
+    return 0;
+}
+
+static void clear_slot(struct pros_dml_native_process_slot *slot)
+{
+    slot->runtime_handle = 0u;
+    slot->pid = 0u;
+    slot->cleanup_token = 0u;
+    slot->state = NATIVE_SLOT_FREE;
+}
+
+static struct pros_dml_native_process_slot *find_slot(
+    struct pros_dml_native_backend *backend, uint64_t runtime_handle)
+{
+    if (!runtime_handle)
+        return 0;
+    for (uint32_t i = 0u; i < PROS_DML_NATIVE_MAX_PROCESSES; ++i) {
+        if (backend->slots[i].state == NATIVE_SLOT_ACTIVE &&
+            backend->slots[i].runtime_handle == runtime_handle)
+            return &backend->slots[i];
+    }
+    return 0;
+}
+
+static int native_start(const struct pros_dml_manifest *manifest,
+                        uint64_t *runtime_handle, void *context)
+{
+    struct pros_dml_native_backend *backend = context;
+    struct pros_dml_native_process_slot *slot;
+    uint8_t blob[PROSENJIT_PROCESS_SPAWN_MAX_REQUEST_BYTES]
+        __attribute__((aligned(8)));
+    struct prosenjit_process_spawn_request_v1 *request =
+        (struct prosenjit_process_spawn_request_v1 *)(void *)blob;
+    char path[PROS_DML_NATIVE_PATH_MAX];
+    uint32_t path_length = 0u;
+    uint32_t cursor = (uint32_t)sizeof(*request);
+    uint64_t cleanup_token = 0u;
+    uint64_t result;
+
+    if (runtime_handle)
+        *runtime_handle = 0u;
+    if (!backend_valid(backend) || !manifest || !runtime_handle ||
+        !build_package_path(backend, manifest, path, &path_length))
+        return PROS_DML_EINVAL;
+
+    slot = reserve_slot(backend);
+    if (!slot)
+        return PROS_DML_ENOSPC;
+    if (backend->next_runtime_handle == UINT64_MAX) {
+        clear_slot(slot);
+        return PROS_DML_ENOSPC;
+    }
+    slot->runtime_handle = backend->next_runtime_handle++;
+
+    for (uint32_t i = 0u; i < sizeof(blob); ++i)
+        blob[i] = 0u;
+    request->struct_size = 0u;
+    request->abi_version = PROSENJIT_PROCESS_SPAWN_ABI_VERSION;
+    request->argc = 1u;
+    request->envc = 0u;
+    request->path_offset = cursor;
+    for (uint32_t i = 0u; i <= path_length; ++i)
+        blob[cursor + i] = (uint8_t)path[i];
+    cursor += path_length + 1u;
+    request->argv_offsets[0] = cursor;
+    for (uint32_t i = 0u; i <= path_length; ++i)
+        blob[cursor + i] = (uint8_t)path[i];
+    cursor += path_length + 1u;
+    request->struct_size = cursor;
+
+    result = backend->invoke(PROSENJIT_SYS_PROCESS_SPAWN,
+        (uint64_t)(uintptr_t)blob, 0u, &cleanup_token,
+        backend->invoke_context);
+    if (syscall_is_error(result) || result == 0u) {
+        backend->last_syscall_error = (int64_t)result;
+        if (cleanup_token == 0u) {
+            clear_slot(slot);
+            return PROS_DML_EBACKEND;
+        }
+        slot->cleanup_token = cleanup_token;
+        slot->state = NATIVE_SLOT_ACTIVE;
+        *runtime_handle = slot->runtime_handle;
+        return PROS_DML_EBACKEND;
+    }
+
+    slot->pid = result;
+    slot->cleanup_token = cleanup_token;
+    slot->state = NATIVE_SLOT_ACTIVE;
+    *runtime_handle = slot->runtime_handle;
+
+    if (slot->cleanup_token != 0u) {
+        uint64_t cleanup_rc = backend->invoke(
+            PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY,
+            slot->cleanup_token, 0u, 0, backend->invoke_context);
+        if (syscall_is_error(cleanup_rc)) {
+            backend->last_syscall_error = (int64_t)cleanup_rc;
+            return PROS_DML_EBACKEND;
+        }
+        slot->cleanup_token = 0u;
+    }
+    return PROS_DML_OK;
+}
+
+static int native_stop(const struct pros_dml_manifest *manifest,
+                       uint64_t runtime_handle, void *context)
+{
+    struct pros_dml_native_backend *backend = context;
+    struct pros_dml_native_process_slot *slot;
+    int32_t exit_code = 0;
+    uint64_t result;
+
+    if (!backend_valid(backend) || !manifest)
+        return PROS_DML_EINVAL;
+    slot = find_slot(backend, runtime_handle);
+    if (!slot)
+        return PROS_DML_EINVAL;
+
+    if (slot->cleanup_token != 0u) {
+        result = backend->invoke(
+            PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY,
+            slot->cleanup_token, 0u, 0, backend->invoke_context);
+        if (syscall_is_error(result)) {
+            backend->last_syscall_error = (int64_t)result;
+            return PROS_DML_EBACKEND;
+        }
+        slot->cleanup_token = 0u;
+    }
+
+    if (slot->pid == 0u) {
+        clear_slot(slot);
+        return PROS_DML_OK;
+    }
+
+    result = backend->invoke(PROSENJIT_SYS_PROCESS_WAIT, slot->pid,
+        (uint64_t)(uintptr_t)&exit_code, 0, backend->invoke_context);
+    if (result == PROSENJIT_SYSCALL_OK) {
+        clear_slot(slot);
+        return PROS_DML_OK;
+    }
+    if (result != PROSENJIT_SYSCALL_EAGAIN) {
+        backend->last_syscall_error = (int64_t)result;
+        return PROS_DML_EBACKEND;
+    }
+
+    result = backend->invoke(PROSENJIT_SYS_PROCESS_TERMINATE, slot->pid,
+        (uint64_t)(int64_t)PROS_DML_NATIVE_EXIT_FORCED, 0,
+        backend->invoke_context);
+    if (syscall_is_error(result)) {
+        backend->last_syscall_error = (int64_t)result;
+        return PROS_DML_EBACKEND;
+    }
+
+    result = backend->invoke(PROSENJIT_SYS_PROCESS_WAIT, slot->pid,
+        (uint64_t)(uintptr_t)&exit_code, 0, backend->invoke_context);
+    if (result != PROSENJIT_SYSCALL_OK) {
+        backend->last_syscall_error = (int64_t)result;
+        return PROS_DML_EBACKEND;
+    }
+
+    clear_slot(slot);
+    return PROS_DML_OK;
+}
+
+int pros_dml_native_backend_init(
+    struct pros_dml_native_backend *backend,
+    const char *package_root,
+    uint32_t force_stop_enabled,
+    pros_dml_native_syscall_fn invoke,
+    void *invoke_context)
+{
+    uint32_t root_length;
+    if (!backend || force_stop_enabled != 1u ||
+        !fixed_string_length(package_root, PROS_DML_NATIVE_ROOT_MAX,
+                             &root_length) ||
+        !path_component_valid(package_root, root_length))
+        return PROS_DML_EINVAL;
+
+    backend->magic = 0u;
+    backend->force_stop_enabled = 1u;
+    backend->reserved[0] = 0u;
+    backend->reserved[1] = 0u;
+    backend->reserved[2] = 0u;
+    for (uint32_t i = 0u; i < sizeof(backend->package_root); ++i)
+        backend->package_root[i] = '\0';
+    for (uint32_t i = 0u; i <= root_length; ++i)
+        backend->package_root[i] = package_root[i];
+    backend->next_runtime_handle = 1u;
+    backend->last_syscall_error = 0;
+    backend->invoke = invoke ? invoke : native_int80;
+    backend->invoke_context = invoke_context;
+    for (uint32_t i = 0u; i < PROS_DML_NATIVE_MAX_PROCESSES; ++i)
+        clear_slot(&backend->slots[i]);
+    backend->magic = PROS_DML_NATIVE_BACKEND_MAGIC;
+    return PROS_DML_OK;
+}
+
+struct pros_dml_runtime_ops pros_dml_native_backend_runtime_ops(void)
+{
+    struct pros_dml_runtime_ops ops = { native_start, native_stop };
+    return ops;
+}
+
+uint32_t pros_dml_native_backend_active_count(
+    const struct pros_dml_native_backend *backend)
+{
+    uint32_t count = 0u;
+    if (!backend_valid(backend))
+        return 0u;
+    for (uint32_t i = 0u; i < PROS_DML_NATIVE_MAX_PROCESSES; ++i)
+        if (backend->slots[i].state == NATIVE_SLOT_ACTIVE)
+            ++count;
+    return count;
+}
