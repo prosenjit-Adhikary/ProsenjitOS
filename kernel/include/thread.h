@@ -194,7 +194,10 @@ int thread_scheduler_selftest_capture_wait_frame(
  */
 int thread_block_with_ops(uint32_t wait_kind, void *wait_owner,
                           const struct pros_thread_wait_ops *wait_ops);
-/* Also returns the validated primary link before BLOCKED publication. */
+/*
+ * Returns the validated primary link before BLOCKED publication. -2 denotes
+ * corrupt registration state; callers must quarantine/preserve the owner ref.
+ */
 int thread_block_with_ops_link(
     uint32_t wait_kind, void *wait_owner,
     const struct pros_thread_wait_ops *wait_ops,
