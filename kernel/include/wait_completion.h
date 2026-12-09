@@ -1350,6 +1350,127 @@ static inline int pros_wait_registration_idle(
  * prevents same-CPU interrupt re-entry from spinning on a lock held by the
  * interrupted context. An ISR may call these helpers only with IRQs disabled.
  */
+/*
+ * Single-worker park gate for the deferred completion service.
+ *
+ * Worker ordering is mandatory:
+ *   observed = pros_wait_worker_gate_observe(gate);
+ *   drain the work queue until empty;
+ *   with local IRQs disabled, call prepare_park(gate, observed);
+ *   if it returns 0, execute STI; HLT as one adjacent instruction pair.
+ *
+ * Producers publish queue state before calling signal(). A return value of
+ * one means a park transition was cancelled and the platform wake path must
+ * ensure the target CPU observes it. Zero means the worker is already active.
+ * This gate does not provide an SMP IPI, queue lock, or thread lifetime pin.
+ */
+#define PROS_WAIT_WORKER_GATE_RUNNING 0u
+#define PROS_WAIT_WORKER_GATE_PARKING 1u
+#define PROS_WAIT_WORKER_GATE_PARKED  2u
+#define PROS_WAIT_WORKER_GATE_STOPPING 3u
+#define PROS_WAIT_WORKER_GATE_FAILED  4u
+
+struct pros_wait_worker_gate {
+    volatile uint64_t sequence;
+    volatile uint32_t state;
+};
+
+/* Initialize before publishing the gate to any producer or worker. */
+static inline int pros_wait_worker_gate_init(
+    struct pros_wait_worker_gate *gate)
+{
+    if (!gate)
+        return -1;
+    __atomic_store_n(&gate->sequence, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&gate->state, PROS_WAIT_WORKER_GATE_RUNNING,
+                     __ATOMIC_RELEASE);
+    return 0;
+}
+
+/* Snapshot BEFORE checking/draining the work queue. */
+static inline uint64_t pros_wait_worker_gate_observe(
+    const struct pros_wait_worker_gate *gate)
+{
+    return gate ? __atomic_load_n(&gate->sequence, __ATOMIC_ACQUIRE) : 0u;
+}
+
+/*
+ * Called by a producer only after it has published work. Returns 1 when it
+ * cancelled PARKING/PARKED and a platform wake is required, 0 when the worker
+ * is already active, and -1 after shutdown/failure.
+ */
+static inline int pros_wait_worker_gate_signal(
+    struct pros_wait_worker_gate *gate)
+{
+    if (!gate)
+        return -1;
+    __atomic_add_fetch(&gate->sequence, 1u, __ATOMIC_RELEASE);
+    for (;;) {
+        uint32_t state = __atomic_load_n(&gate->state, __ATOMIC_ACQUIRE);
+        if (state == PROS_WAIT_WORKER_GATE_RUNNING)
+            return 0;
+        if (state == PROS_WAIT_WORKER_GATE_STOPPING ||
+            state == PROS_WAIT_WORKER_GATE_FAILED)
+            return -1;
+        if (state != PROS_WAIT_WORKER_GATE_PARKING &&
+            state != PROS_WAIT_WORKER_GATE_PARKED)
+            return -1;
+        uint32_t expected = state;
+        if (__atomic_compare_exchange_n(&gate->state, &expected,
+                PROS_WAIT_WORKER_GATE_RUNNING, 0,
+                __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            return 1;
+    }
+}
+
+/*
+ * Called after queue drain with local IRQs disabled. Returns 0 only when the
+ * caller may execute its adjacent STI;HLT pair, 1 when it must keep running,
+ * and -1 for invalid lifecycle state. A producer racing PARKING changes the
+ * state back to RUNNING, causing the final CAS to fail rather than lose wake.
+ */
+static inline int pros_wait_worker_gate_prepare_park(
+    struct pros_wait_worker_gate *gate, uint64_t observed_sequence)
+{
+    uint32_t expected = PROS_WAIT_WORKER_GATE_RUNNING;
+    if (!gate || !__atomic_compare_exchange_n(&gate->state, &expected,
+            PROS_WAIT_WORKER_GATE_PARKING, 0,
+            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        return -1;
+
+    if (__atomic_load_n(&gate->sequence, __ATOMIC_ACQUIRE) !=
+        observed_sequence) {
+        __atomic_store_n(&gate->state, PROS_WAIT_WORKER_GATE_RUNNING,
+                         __ATOMIC_RELEASE);
+        return 1;
+    }
+
+    expected = PROS_WAIT_WORKER_GATE_PARKING;
+    if (!__atomic_compare_exchange_n(&gate->state, &expected,
+            PROS_WAIT_WORKER_GATE_PARKED, 0,
+            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        return expected == PROS_WAIT_WORKER_GATE_RUNNING ? 1 : -1;
+    return 0;
+}
+
+/* The worker calls this immediately after STI;HLT returns from an interrupt. */
+static inline int pros_wait_worker_gate_resume(
+    struct pros_wait_worker_gate *gate)
+{
+    if (!gate)
+        return -1;
+    uint32_t state = __atomic_load_n(&gate->state, __ATOMIC_ACQUIRE);
+    if (state == PROS_WAIT_WORKER_GATE_PARKED) {
+        uint32_t expected = PROS_WAIT_WORKER_GATE_PARKED;
+        if (__atomic_compare_exchange_n(&gate->state, &expected,
+                PROS_WAIT_WORKER_GATE_RUNNING, 0,
+                __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            return 0;
+        state = expected;
+    }
+    return state == PROS_WAIT_WORKER_GATE_RUNNING ? 0 : -1;
+}
+
 #define PROS_WAIT_DEFERRED_QUEUE_CAPACITY 64u
 
 typedef int (*pros_wait_deferred_retain_fn)(void *thread);
