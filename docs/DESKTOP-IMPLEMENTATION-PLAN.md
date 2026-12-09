@@ -44,8 +44,8 @@ Supported window system / graphics stack
   - existing Xorg/X11 or Wayland components, where compatible
         |
 Installable desktop environment
-  - initial target: XFCE
-  - future candidates: KDE Plasma, GNOME, other compatible DEs
+  - first-release targets: KDE Plasma, GNOME, Cinnamon, and Xfce
+  - the target catalog is not a runtime-support claim; each DE remains planned until its own acceptance gates pass
         |
 Desktop applications
 ```
@@ -144,13 +144,13 @@ Before moving code, record its current behavior and callers. For every migration
 ### Phase 4 — First real desktop integration
 - [ ] Select a compatible existing Xorg/X11 or Wayland route based on actual dependency and ABI feasibility.
 - [ ] Integrate the chosen window system as an external userspace component; do not implement a custom window system as a shortcut.
-- [ ] Bring up XFCE as the initial target only after the required window-system and service prerequisites work.
+- [ ] Bring up Xfce as the first integration candidate only after the required window-system and service prerequisites work; this is the first implementation slice, not a reduction of the four first-release targets.
 - [ ] Verify real display presentation, keyboard/pointer events, terminal/application launch, logout, and session shutdown.
 - **Exit gate:** boot-to-session works in a reproducible environment with logs and no kernel-boundary violation.
 
 ### Phase 5 — Additional desktop environments
 - [ ] Document supported versions and dependencies for each candidate desktop.
-- [ ] Add KDE Plasma, GNOME, or other environments only after their runtime, graphics stack, services, and dependencies are supported.
+- [ ] Add KDE Plasma, GNOME, and Cinnamon after the first end-to-end desktop path, only when each runtime, graphics stack, services, and dependencies are supported. All four named targets remain first-release goals.
 - [ ] Test install/remove/update, default-session switching, missing dependencies, failed startup, and recovery.
 - **Exit gate:** each advertised desktop has independent, repeatable acceptance evidence; unsupported environments are clearly reported as unsupported.
 
@@ -190,14 +190,15 @@ Display/input device binding
 -> shared userspace display/input services
 -> DML session orchestration
 -> existing Xorg/X11 or Wayland (compatible route)
--> XFCE initial target
+-> Xfce first integration candidate
+-> KDE Plasma, GNOME and Cinnamon after the same compatibility gates
 -> desktop applications
 
 The chain may be developed in parallel only where dependencies permit; downstream desktop integration must not be declared complete while an upstream gate is missing.
 
 ## 10. Current status
 
-This document defines the target and work plan; it is not proof of a complete desktop implementation. The host-testable DML registry/preflight source exists under `user/desktop/`, with a dedicated unit-test source and `make desktop-unit-test` target. It validates bounded manifests and dependency graphs and selects a default entry; it does not install packages, spawn processes, launch a window system, or run a desktop session. A source audit found and fixed a missing error return in `pros_dml_select()` for an uninitialized/corrupt manager; regression cases for an uninitialized manager and an out-of-range registry count were added to `tests/desktop_manager_test.c` (commits `195f2b7` and `d4d0c47`). The `scripts/desktop_complete.sh` prerequisite gate now runs the DML host unit-test target, treats QEMU timeout as expected only when required boot milestones are present, and explicitly reports that a passing prerequisite gate does not prove GUI runtime. The host unit test and gate have not yet been executed after these changes, so build/runtime verification remains pending. The complete userspace init/service path, end-to-end input route, real window-system runtime, XFCE session, and boot-to-desktop verification still require source and runtime evidence. Treat conflicting status documentation as a reason to audit, not as grounds to assume completion.
+This document defines the target and work plan; it is not proof of a complete desktop implementation. The immutable DML target catalog now lists KDE Plasma, GNOME, Cinnamon, and Xfce. All four are explicitly PLANNED, not installable or runtime-supported, until their individual package, session, graphics, input, lifecycle, security, and QEMU/hardware acceptance gates pass. The host-testable DML registry/preflight source exists under `user/desktop/`, with a dedicated unit-test source and `make desktop-unit-test` target. It validates bounded manifests and dependency graphs and selects a default entry; it does not install packages, spawn processes, launch a window system, or run a desktop session. A source audit found and fixed a missing error return in `pros_dml_select()` for an uninitialized/corrupt manager; regression cases for an uninitialized manager and an out-of-range registry count were added to `tests/desktop_manager_test.c` (commits `195f2b7` and `d4d0c47`). The `scripts/desktop_complete.sh` prerequisite gate now runs the DML host unit-test target, treats QEMU timeout as expected only when required boot milestones are present, and explicitly reports that a passing prerequisite gate does not prove GUI runtime. The host unit test and gate have not yet been executed after these changes, so build/runtime verification remains pending. The complete userspace init/service path, end-to-end input route, real window-system runtime, XFCE session, and boot-to-desktop verification still require source and runtime evidence. Treat conflicting status documentation as a reason to audit, not as grounds to assume completion.
 
 ## 11. Related documentation
 
@@ -278,8 +279,8 @@ A release can be described as **verified for a specific configuration** only whe
 3. Complete process startup, init/service management, permissions, and shared display/input service prerequisites.
 4. Implement DML manifests, dependency resolution, lifecycle supervision, diagnostics, and safe failure behavior.
 5. Add package trust and transactional update/rollback before exposing general install/update operations.
-6. Integrate one compatible window-system route and one desktop (XFCE is the initial candidate) end-to-end.
-7. Establish security, stability, and performance baselines; only then add additional desktop environments.
+6. Integrate one compatible window-system route and Xfce as the first end-to-end candidate.
+7. Establish security, stability, and performance baselines, then integrate KDE Plasma, GNOME, and Cinnamon before claiming the four-DE first-release target.
 8. Make small, reviewable commits. For every migration, preserve unrelated functionality, run focused checks, run relevant regressions, and keep a rollback path.
 9. If the Debian/QEMU environment is unavailable, continue source/documentation work but leave runtime, hardware, and performance gates explicitly pending.
 
