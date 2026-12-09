@@ -552,9 +552,16 @@ int object_event_wait_block(struct pros_event_object *event) {
     }
     ++event->object.refcount; /* Registration owns a strong event reference. */
     struct pros_wait_registration_link *published_link = 0;
-    if (thread_block_with_ops_link(PROS_THREAD_WAIT_EVENT, event,
-            &event_waiter_ops, &published_link) != 0 || !published_link) {
-        --event->object.refcount;
+    int block_rc = thread_block_with_ops_link(PROS_THREAD_WAIT_EVENT, event,
+        &event_waiter_ops, &published_link);
+    if (block_rc != 0 || !published_link) {
+        /*
+         * -2 means registration corruption: retain the EVENT reference as a
+         * quarantine pin because the damaged registration may still name it.
+         * Ordinary failures have fully unwound and may drop the reference.
+         */
+        if (block_rc != -2)
+            --event->object.refcount;
         object_irq_restore(irq_flags);
         return -1;
     }
