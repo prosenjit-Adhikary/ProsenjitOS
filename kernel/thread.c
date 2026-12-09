@@ -633,7 +633,10 @@ static int thread_interrupt_should_park_after_switch_failure(
 }
 
 void thread_bootstrap(struct pros_thread *thread) {
-    if (!thread || !thread->entry) for (;;) __asm__ volatile ("cli; hlt");
+    if (!thread || !thread->entry ||
+        (thread->continuation_kind != PROS_THREAD_CONTINUATION_COOPERATIVE &&
+         thread->continuation_kind != PROS_THREAD_CONTINUATION_INTERRUPT_FRAME))
+        for (;;) __asm__ volatile ("cli; hlt");
     ((void (*)(void))(uintptr_t)thread->entry)();
     thread->interrupt_frame = 0;
     thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
@@ -1554,8 +1557,14 @@ static struct pros_thread *thread_dequeue_for_dispatch(
             continue;
         }
 
-        if (next->state == PROS_THREAD_DEAD ||
-            next->state == PROS_THREAD_BLOCKED)
+        if (next->state == PROS_THREAD_DEAD) {
+            next->interrupt_frame = 0;
+            next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+            next->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
+            next->blocked_syscall = 0u;
+            continue;
+        }
+        if (next->state == PROS_THREAD_BLOCKED)
             continue;
 
         if (!thread_continuation_payload_consistent(next)) {
