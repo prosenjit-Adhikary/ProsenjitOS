@@ -3039,6 +3039,41 @@ int thread_kernel_selftest(void) {
     static struct pros_wait_completion completion_probe;
     static struct pros_wait_completion completion_matrix[
         PROS_WAIT_OUTCOME_REVOKED];
+    static struct pros_interrupt_frame continuation_probe_frame;
+    probe.interrupt_frame = 0;
+    probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    probe.continuation_kind =
+        PROS_THREAD_CONTINUATION_FIRST_RUN_COOPERATIVE;
+    if (!thread_continuation_matches_dispatch(
+            &probe, THREAD_DISPATCH_COOPERATIVE) ||
+        !thread_continuation_matches_dispatch(
+            &probe, THREAD_DISPATCH_INTERRUPT))
+        return -95;
+
+    probe.continuation_kind = PROS_THREAD_CONTINUATION_COOPERATIVE;
+    if (!thread_continuation_matches_dispatch(
+            &probe, THREAD_DISPATCH_COOPERATIVE) ||
+        thread_continuation_matches_dispatch(
+            &probe, THREAD_DISPATCH_INTERRUPT))
+        return -95;
+
+    continuation_probe_frame = (struct pros_interrupt_frame){0};
+    continuation_probe_frame.cs = 0x08u;
+    probe.interrupt_frame = &continuation_probe_frame;
+    probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
+    probe.continuation_kind = PROS_THREAD_CONTINUATION_INTERRUPT_FRAME;
+    if (thread_continuation_matches_dispatch(
+            &probe, THREAD_DISPATCH_COOPERATIVE) ||
+        !thread_continuation_matches_dispatch(
+            &probe, THREAD_DISPATCH_INTERRUPT))
+        return -95;
+
+    probe.interrupt_frame = 0;
+    probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    probe.continuation_kind = PROS_THREAD_CONTINUATION_FIRST_RUN_IRET;
+    if (thread_continuation_payload_consistent(&probe))
+        return -95;
+    probe.continuation_kind = PROS_THREAD_CONTINUATION_NONE;
     pros_wait_registration_init_empty(&probe.wait_registration);
     if (!thread_wait_legacy_handoff_allowed(&probe))
         return -19;
