@@ -2353,11 +2353,19 @@ int thread_wait_registration_cancel_and_drain_coordinated(
     }
     if (registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
         registration->thread != thread ||
-        registration->link_count == 0u ||
-        thread->wait_registration_pins != registration->link_count ||
-        registration->references != registration->link_count + 1u ||
         pros_wait_coordinator_read(&registration->coordinator, generation,
             &state, &outcome, &winner) != 0) {
+        thread_irq_restore(flags);
+        return -1;
+    }
+
+    /* A frame can be lost before the first owner link is published. */
+    if (registration->link_count == 0u) {
+        thread_irq_restore(flags);
+        return thread_wait_registration_abort_coordinated(thread);
+    }
+    if (thread->wait_registration_pins != registration->link_count ||
+        registration->references != registration->link_count + 1u) {
         thread_irq_restore(flags);
         return -1;
     }
