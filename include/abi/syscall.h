@@ -28,7 +28,7 @@ enum pros_syscall_number {
     /* RDI=cleanup token returned by PROCESS_SPAWN; owner process only. */
     PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY = 11,
     /* RDI=direct-child PID; RSI=signed exit status; force-stop then reap via ID 9. */
-    PROSENJIT_SYS_PROCESS_TERMINATE = 12;
+    PROSENJIT_SYS_PROCESS_TERMINATE = 12
 };
 
 #define PROSENJIT_SYSCALL_OK        0ULL
