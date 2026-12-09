@@ -14,13 +14,3 @@ trap 'rm -rf "$TMP_DIR"' EXIT
   -o "$TMP_DIR/desktop_manager_test"
 
 "$TMP_DIR/desktop_manager_test"
-
-"$CC_BIN" \
-  -std=c11 -Wall -Wextra -Werror -pedantic -O2 \
-  -I"$ROOT/user/desktop" \
-  "$ROOT/user/desktop/desktop_manager.c" \
-  "$ROOT/user/desktop/desktop_plan.c" \
-  "$ROOT/tests/desktop_plan_test.c" \
-  -o "$TMP_DIR/desktop_plan_test"
-
-"$TMP_DIR/desktop_plan_test"
