@@ -1145,3 +1145,26 @@ No production wait backend was migrated in this checkpoint. Keep PR #767 Draft/O
 - [ ] This tests the queue's host-side concurrent ring behavior only. It does not establish kernel IRQ exclusion, thread-object reference retention, worker wakeup/idle handoff, or production EVENT/IPC integration.
 - [ ] Exact-head CI for commit `9e3ae7cb439b763fb37785e9b98b9dc6b7700722` is pending/not yet surfaced. Do not claim the new stress test has passed until the workflow result is returned.
 
+
+
+### Thread-object lifetime pin audit — exact source checkpoint (2026-12-09)
+
+A source-level lifetime audit was completed before designing the deferred-queue consumer. This records the existing ownership primitives; it does **not** claim that the queue is now lifetime-safe or that any production backend has been migrated.
+
+- `thread_initialize()` initializes each thread's embedded `waitable_object` with one scheduler/registry-owned reference. For process threads, its finalizer retains the process-object anchor until the thread object's final reference is released.
+- `object_retain()` / `object_release()` provide IRQ-serialized strong-reference accounting. The finalizer is dispatched only after the object lock is released, so the last reference may safely release the process anchor without running under the object lock.
+- `thread_reap_process()` requires the thread to be DEAD, unqueued, with no active wait registration/pins. For externally stored process threads it requires refcount exactly one; for process-owned storage it permits additional strong references. Its final release drops the registry's reference, while a retained thread object keeps the process anchor alive until its finalizer runs.
+- `thread_reap_kernel()` currently requires refcount exactly one before releasing the kernel thread object. A deferred token reference must therefore be consumed/released before kernel-thread reap can succeed.
+- Existing `wait_registration_pins` and `wait_pin_owner` track legacy owner-queue pins; they are not a substitute for a deferred-token strong reference and must not be repurposed without preserving their existing invariants.
+
+**Required consumer contract before implementation:**
+
+1. Acquire a strong reference on `thread->waitable_object` before publishing a token; validate the wait generation and registration while protected against teardown.
+2. Exactly one strong reference must be owned by each successfully published unique token. Duplicate coalescing must release the extra attempted reference; a full queue must leave a retry obligation with an explicit owner (never silently drop the notification or its only lifetime pin).
+3. On pop, the consumer owns the token reference until it has validated generation/state and completed or safely abandoned the notification; then release exactly once on every path.
+4. Teardown must prevent new publication, drain/abandon all tokens for the generation, and prove the token references are gone before caller-owned thread storage can be reclaimed. Kernel-thread reap must remain blocked while a token reference exists.
+5. Keep the queue's IRQ-exclusion requirement explicit. A strong object reference protects storage lifetime; it does not by itself make scheduler state, wait-registration fields, or the run queue SMP-safe.
+
+**Decision:** the existing thread object is the correct lifetime anchor for deferred tokens, but no enqueue/dequeue reference API is added yet. The next implementation must pair object references with generation validation and a bounded, auditable full-queue retry owner. The kernel remains single-CPU for scheduler/run-queue ownership; the host MPMC test is not SMP proof.
+
+**Exact inspected blobs:** `kernel/thread.c` `4619084a7256b8e8ae2bb5d49bd925c980909f90`; `kernel/object.c` SHA captured during this audit; `kernel/include/thread.h` `8d62d50b6c848885c1966b267d864c1d0136e46d`; `kernel/include/wait_completion.h` SHA captured during this audit.
