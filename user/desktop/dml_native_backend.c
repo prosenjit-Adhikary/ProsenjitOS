@@ -45,9 +45,11 @@ static int fixed_string_length(const char *value, uint32_t capacity,
 
 static int path_component_valid(const char *path, uint32_t length)
 {
-    uint32_t component_start = 0u;
+    uint32_t component_start = 1u;
     if (!path || length == 0u || path[0] != '/')
         return 0;
+    if (length == 1u)
+        return 1;
     for (uint32_t i = 1u; i <= length; ++i) {
         if (i == length || path[i] == '/') {
             uint32_t component_length = i - component_start;
@@ -61,9 +63,8 @@ static int path_component_valid(const char *path, uint32_t length)
             return 0;
         }
     }
-    return length == 1u || path[length - 1u] != '/';
+    return path[length - 1u] != '/';
 }
-
 static int relative_path_valid(const char *path, uint32_t capacity,
                                uint32_t *length_out)
 {
