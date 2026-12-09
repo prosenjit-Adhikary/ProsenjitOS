@@ -2221,3 +2221,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Phase 2 exact-head CI evidence: #759 #47394262010/#47394262008 success; #760 #47357560327/#47357560535 success; #761 #47478318436/#47478318480 success; #763 #47479607511/#47479607505 success; #764 #47480846168/#47480846133 success; #766 #47538521822/#47538521811 success. #767 Build/Boot #48375977459 was in progress while Security #48375977469 succeeded.
 - Corrected the earlier Phase 2 concurrency note: PR #759's own implementation used local interrupt exclusion, but later PR #761's current branch includes a cross-CPU atomic object/handle spinlock and deferred finalizer dispatch. This does not establish SMP safety for process registry, scheduler, IPC or service manager, and the lock is not NMI-safe.
 - Recorded the expanded prerequisite gate in docs/PROCESS-LIFECYCLE.md. No PR was merged and no review approval was fabricated. Phase 1/2 remain open prerequisites; Phase 3 is not complete.
+
+
+### 2026-12-09 — Phase 2 PR #767 exact-head QEMU failure
+
+- PR #767 exact head f95033011030250c1765bfc3215f5492be3792a0: Security Architecture #48375977469 passed; Build/Boot #48375977459 failed at ISO QEMU boot verification.
+- The QEMU serial log contains `ERROR thread kernel self-test failed rc=0xFFFFFFFFFFFFFC15` (-1003); the subsequent missing TSS RSP0 cooperative-scheduler marker is a consequence, not an independent marker-only failure.
+- Located the return site in thread_kernel_selftest(): a combined assertion checks that the synthetic EVENT owner callback table is rejected and that process termination preflight rejects the associated probe. The log alone does not identify which subcondition failed. Do not weaken the test or claim a fix until each condition is separately diagnosed and full QEMU is rerun.
+- Updated docs/PROCESS-LIFECYCLE.md with the exact evidence and next diagnostic step. PR #767 remains blocked and Phase 2 is not complete.
