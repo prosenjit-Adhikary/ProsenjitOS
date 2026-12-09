@@ -2191,3 +2191,15 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Updated `docs/NATIVE-SPAWN-CONTRACT.md` to remove stale statements that VFS executable resolution was still future work and to record the current exact-head evidence and remaining trust/ABI/concurrency/hardware boundaries.
 - Remaining limits are deliberate: no public spawn/wait syscall; no authenticated persistent trust provisioning; FatFs/ProsenjitFS UNKNOWN executable trust remains fail-closed; CPL3 timer preemption and SMP lifecycle synchronization remain disabled/out of scope; physical-hardware testing is still required for hardware-specific claims.
 - PR #758 remains Draft/Open/Unmerged. No merge was performed.
+
+
+## 2026-12-09 — Bounded process-registry ownership contract
+
+- Audited the process-registry implementation on the #758 transactional VFS-spawn head and compared the existing process lifecycle/reap work in #673/#718, the VFS-backed owned spawn work in #758, direct-child wait/reap ABI work in #773, and IPC waiter quarantine work in #774.
+- Confirmed the registry is an intrusive singly linked list. A traversal bound or cycle detector alone cannot make a corrupt `next` pointer safe to dereference. The bounded spawn-owned process/thread pool is not, by itself, proof that every process registered through all creation APIs has kernel-controlled storage lifetime.
+- Updated the canonical `docs/PROCESS-LIFECYCLE.md` with a bounded registry ownership contract: trusted fixed-size sidecar metadata, pointer-value membership checks before object dereference, index-based bounded traversal, explicit RESERVED/REGISTERED/REAPING lifecycle, generation rules, atomic publication, retryable two-phase removal, UP-only concurrency boundary, and a 15-case regression matrix.
+- Explicitly kept implementation gated: exact registry capacity must follow `sizeof(struct pros_process)` and static-memory budget measurement; every process allocation/creation path and `process->next` consumer must be inventoried and migrated before the intrusive list can be removed. No source code or test fixture is claimed changed or passed in this documentation slice.
+- No duplicate registry implementation or parallel process table was added. Existing #673/#718 cleanup semantics, #758 spawn rollback/cleanup-token behavior, #773 wait/reap ABI, and #774 IPC waiter lifecycle remain distinct dependencies.
+- Branch: `phase1/process-registry-bounded-ownership-contract-20261209`, based on #758 head `b3d95e41b7237fd373d326493cf183e744428059`. Documentation commit: `057ad6db4db607711d61a53dfc67167af38ae593`.
+- Verification: documentation/source review only. No build, host regression, Security Architecture, ISO QEMU, or BIOS QEMU run was executed for this documentation-only commit. Exact-head CI is required before the design PR can be considered verified.
+- #773 and #774 remain Draft/Open/Unmerged. #758 remains Draft/Open/Unmerged.
