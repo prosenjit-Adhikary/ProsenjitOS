@@ -44,7 +44,7 @@ Supported window system / graphics stack
   - existing Xorg/X11 or Wayland components, where compatible
         |
 Installable desktop environment
-  - first-release targets: KDE Plasma, GNOME, Cinnamon, and Xfce
+  - first-release targets: KDE Plasma, GNOME, Xfce, and a Windows-compatible shell profile (ReactOS Explorer is a research/reference candidate)
   - the target catalog is not a runtime-support claim; each DE remains planned until its own acceptance gates pass
         |
 Desktop applications
@@ -150,7 +150,7 @@ Before moving code, record its current behavior and callers. For every migration
 
 ### Phase 5 — Additional desktop environments
 - [ ] Document supported versions and dependencies for each candidate desktop.
-- [ ] Add KDE Plasma, GNOME, and Cinnamon after the first end-to-end desktop path, only when each runtime, graphics stack, services, and dependencies are supported. All four named targets remain first-release goals.
+- [ ] Add KDE Plasma and GNOME after the first end-to-end Linux/POSIX desktop path, only when each runtime, graphics stack, services, and dependencies are supported. Separately evaluate the Windows-compatible shell against the native PE/Win32/COM runtime; ReactOS Explorer is a reference candidate, not an approved source-code import.
 - [ ] Test install/remove/update, default-session switching, missing dependencies, failed startup, and recovery.
 - **Exit gate:** each advertised desktop has independent, repeatable acceptance evidence; unsupported environments are clearly reported as unsupported.
 
@@ -191,7 +191,7 @@ Display/input device binding
 -> DML session orchestration
 -> existing Xorg/X11 or Wayland (compatible route)
 -> Xfce first integration candidate
--> KDE Plasma, GNOME and Cinnamon after the same compatibility gates
+-> KDE Plasma and GNOME after the same compatibility gates; separately, Windows-compatible shell after PE/Win32/COM readiness
 -> desktop applications
 
 The chain may be developed in parallel only where dependencies permit; downstream desktop integration must not be declared complete while an upstream gate is missing.
@@ -280,7 +280,18 @@ A release can be described as **verified for a specific configuration** only whe
 4. Implement DML manifests, dependency resolution, lifecycle supervision, diagnostics, and safe failure behavior.
 5. Add package trust and transactional update/rollback before exposing general install/update operations.
 6. Integrate one compatible window-system route and Xfce as the first end-to-end candidate.
-7. Establish security, stability, and performance baselines, then integrate KDE Plasma, GNOME, and Cinnamon before claiming the four-DE first-release target.
+7. Establish security, stability, and performance baselines, then integrate KDE Plasma and GNOME, and independently validate the Windows-compatible shell against the PE/Win32/COM compatibility layer, before claiming the four-target first release.
 8. Make small, reviewable commits. For every migration, preserve unrelated functionality, run focused checks, run relevant regressions, and keep a rollback path.
 9. If the Debian/QEMU environment is unavailable, continue source/documentation work but leave runtime, hardware, and performance gates explicitly pending.
 
+
+
+### 16.1 Windows-compatible desktop shell target
+
+The fourth target is a Windows-style shell profile, not a claim that Microsoft's proprietary Windows desktop source is available or may be reused. ReactOS documents its Explorer process and shell DLLs as a Windows-shell-compatible implementation; use that project for architecture and behavior research only at this stage ([ReactOS architecture](https://reactos.org/architecture/), [ReactOS source and license](https://github.com/reactos/reactos)).
+
+- Keep the shell entirely in userspace and dependent on ProsenjitOS native services.
+- The required compatibility surface includes PE process loading plus the Win32, COM, shell, windowing, graphics, input, notification-area, taskbar, Start-menu, and file-dialog APIs actually used by the selected shell version.
+- Do not run a ReactOS kernel, Linux kernel, Wine runtime, or a separate guest OS to host the shell.
+- **License blocker:** ReactOS is primarily GPL-2.0, with individual files/components potentially under other licenses. The project's intended no-sale / permission-required commercial-use policy is not compatible with imposing those restrictions on GPL-covered code. Do not copy, link, or redistribute ReactOS code until a component-by-component license review and an explicit project licensing decision are complete. A clean-room implementation using documented behavior/API contracts remains an alternative if compatible with the project's license.
+- Mark this target PLANNED until its dependency map, license decision, session startup, rendering, input, application launch, and security acceptance tests pass.
