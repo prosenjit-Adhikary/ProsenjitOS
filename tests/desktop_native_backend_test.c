@@ -108,9 +108,12 @@ int main(void)
 {
     struct pros_dml_native_backend backend;
     struct pros_dml_runtime_ops ops = pros_dml_native_backend_runtime_ops();
+    struct pros_dml_manager manager;
+    struct pros_dml_runtime runtime;
     struct mock_syscalls mock = {0};
     struct pros_dml_manifest xfce = make_manifest("xfce", "bin/startxfce4");
     struct pros_dml_manifest wrong = make_manifest("kde-plasma", "bin/startplasma");
+    const char *active = 0;
     uint64_t handle = 0u;
 
     mock.spawn_result = 42u;
@@ -233,6 +236,24 @@ int main(void)
     /* Force-stop is an explicit opt-in; an accidental zero is rejected. */
     CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
                                        mock_invoke, &mock) == PROS_DML_EINVAL, 11);
+
+    /* The native adapter plugs into the existing dependency/session runtime. */
+    mock = (struct mock_syscalls){0};
+    mock.spawn_result = 47u;
+    mock.wait_eagain_count = 1u;
+    CHECK(pros_dml_init(&manager, 0u) == PROS_DML_OK, 12);
+    CHECK(pros_dml_register(&manager, &xfce) == PROS_DML_OK, 12);
+    CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 1u,
+                                       mock_invoke, &mock) == PROS_DML_OK, 12);
+    ops = pros_dml_native_backend_runtime_ops();
+    CHECK(pros_dml_runtime_init(&runtime, &manager, &ops, &backend) ==
+          PROS_DML_OK, 12);
+    CHECK(pros_dml_runtime_start(&runtime, "xfce") == PROS_DML_OK, 12);
+    CHECK(pros_dml_runtime_active(&runtime, &active) == PROS_DML_OK &&
+          strcmp(active, "xfce") == 0, 12);
+    CHECK(pros_dml_runtime_stop(&runtime) == PROS_DML_OK, 12);
+    CHECK(pros_dml_runtime_active(&runtime, &active) == PROS_DML_ENOENT, 12);
+    CHECK(pros_dml_native_backend_active_count(&backend) == 0u, 12);
 
     (void)puts("desktop native process backend tests passed");
     return 0;
