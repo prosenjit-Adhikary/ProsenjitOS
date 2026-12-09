@@ -26,7 +26,7 @@ enum pros_syscall_number {
      * RDX=opaque cleanup token (zero when no retry is required). */
     PROSENJIT_SYS_PROCESS_SPAWN = 10,
     /* RDI=cleanup token returned by PROCESS_SPAWN; owner process only. */
-    PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY = 11;
+    PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY = 11,
 };
 
 #define PROSENJIT_SYSCALL_OK        0ULL
