@@ -130,3 +130,15 @@
 - [ ] Exact-head CI must pass before these tests are marked verified.
 - [ ] These are host-side manifest validation tests only; they do not add
   package installation, launch, synchronization, or desktop-session support.
+
+
+### 2026-12-09 — Native process ABI adapter for DML (source implementation)
+
+- Added user/desktop/dml_native_backend.c and .h, a CPL3 adapter implementing the existing DML runtime start/stop callback contract using native process syscall IDs 17, 18, 19 and 16.
+- Start resolves a trusted configured package root plus the validated manifest ID and relative entry path, builds the bounded pointer-free spawn request v1 blob, and invokes ID 17. argv[0] is the resolved absolute executable path.
+- Opaque runtime handles are kept separate from PIDs. The backend records the desktop ID, child PID and pending VFS cleanup token in a bounded slot table so a partially failed spawn can still be rolled back without losing ownership.
+- Cleanup retry ID 18 is completed before a child is stopped. Stop first tries ID 16 to reap a naturally exited child; if still live, it uses ID 19 and then ID 16. EBUSY or delayed wait completion retains the slot for a later retry.
+- Added host tests for request layout/path resolution, cleanup-token retry, failed-spawn cleanup ownership, terminate EBUSY retry, wait EAGAIN retry, desktop-ID/handle binding, unsafe path rejection, and integration through pros_dml_runtime_start() / pros_dml_runtime_stop().
+- IMPORTANT LIMITATION: this adapter's stop operation is an explicit force-stop, not graceful desktop logout. Initialization requires force-stop opt-in. It is not suitable for a user-facing desktop session until a graceful IPC/service-stop protocol is implemented.
+- The adapter is not yet wired into boot or a running DML service. Package installation/signature trust, a production package-root policy, a real CPL3 spawn-ID-10 invocation, display server, input service and GUI session remain separate gates.
+- Exact-head Build/Boot run 48374863951 and Security Architecture run 48374863901 passed at branch head 27ab58436c47c649b0aa9c85747218441b147a7e. The logs confirm desktop manager, runtime, native process backend and catalog host tests passed. No real CPL3 spawn ID 17 through this adapter is claimed; no claim is made that KDE Plasma, Xfce or the Windows-compatible shell can yet be launched.
