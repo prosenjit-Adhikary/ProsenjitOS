@@ -147,6 +147,16 @@ static int ipc_commit_notice(struct ipc_deferred_notice *notice)
             notice->generation = 0u;
             return 0;
         }
+        /*
+         * A hard commit error leaves both the reservation and pre-retained
+         * thread pin with this caller. Cancel capacity and drop the pin before
+         * returning; the coordinator remains terminal and teardown can still
+         * diagnose/drain it without a leaked temporary reference.
+         */
+        (void)ipc_cancel_reservation_retry(&notice->reservation);
+        thread_wait_deferred_release(notice->thread);
+        notice->thread = 0;
+        notice->generation = 0u;
         return -1;
     }
 }
