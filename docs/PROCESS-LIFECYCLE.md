@@ -284,3 +284,15 @@ Candidate PR #780 head `cdc847b1bd0a970f5a03f761e85e494dc24b6894` has now passed
 - Kernel build, ISO QEMU, and native BIOS QEMU were not selected and therefore were not executed. This pass is not kernel/CPL3 or desktop GUI boot evidence.
 
 The PR remains Draft/Open/Unmerged and still needs the process syscall, IPC control-channel bootstrap, graceful shutdown, and real CPL3 lifecycle integration described above.
+
+
+## 2026-12-10 — Phase 3 DML identity and serialization revalidation
+
+- Refreshed PR #780's base from the earlier PR #772 checkpoint `7d8bade0be8f8cb6194e8c763b559e5e1b565a0d` to the current PR #772 head `5152a0731264daff793680dc800f4e8b55bd82a4`. The stacked PR remains mergeable and its changed-file set is limited to the DML runtime/header/tests/status document.
+- Added a session-reference output-preservation regression: when the runtime retains tracked processes but has no valid root, `get_session_ref()` returns ESTATE and leaves the caller's output unchanged.
+- Exact PR #780 head `1bbe1bfba03beb30481aaf590d1fbf589b7d16f7`: Security Architecture run #48463093242 **SUCCESS**; Build/Boot run #48463093171 **SUCCESS**. The Build job verified the merge checkout, architecture/documentation contracts, DML manager/runtime host tests (including pthread concurrency and session-reference tests), kernel build, exFAT check, and ISO QEMU boot. Native BIOS QEMU was skipped by changed-path policy and is not claimed as passed.
+- This validates the DML-local session identity/serialized-control-plane foundation on the refreshed #772 base. It does not demonstrate a production native DML session, graceful service shutdown, IPC bootstrap, suspend/resume, multi-session isolation, CPL3 adapter launch, or SMP safety.
+
+### IPC control-channel prerequisite clarification
+
+The object-wide finalizer callback in PR #761 is dispatched after the *object lock* is released, but the current `ipc_channel_destroy()` still calls `object_release_owner()` while holding the separate channel lock. Therefore a channel finalizer can still run while that channel lock is held. The earlier audit finding remains valid: teardown must use a deferred-finalizer event and dispatch it only after the channel lock is released. Separately, IPC_SEND/IPC_RECEIVE still dereference the native handle-table entry after an unretained check; a new atomic handle-acquire-and-retain API must pin the object for the complete syscall operation, including the transition from empty RECEIVE to registered waiter. Do not add IPC_CREATE or transfer a session-control handle through spawn until both lifetime gates are tested.
