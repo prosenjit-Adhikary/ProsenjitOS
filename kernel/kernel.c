@@ -689,11 +689,12 @@ void user_mode_test_complete(void) {
         process_current() != cpl3_spawn_parent ||
         process_lookup(cpl3_spawn_child_pid) != cpl3_spawn_child ||
         !cpl3_spawn_child_thread ||
-        cpl3_spawn_child->state != PROS_PROCESS_READY ||
-        cpl3_spawn_child_thread->state != PROS_THREAD_READY) {
-        serial_write("ProsenjitOS: ERROR scheduler child state changed before reaper handoff\n");
+        process_state(cpl3_spawn_child) != PROS_PROCESS_ZOMBIE ||
+        cpl3_spawn_child_thread->state != PROS_THREAD_DEAD) {
+        serial_write("ProsenjitOS: ERROR scheduler child did not exit before reaper handoff\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    serial_write("ProsenjitOS: CPL3 session control STOP/ACK, child exit and both endpoint closes passed\n");
 
     if (thread_enqueue(&cpl3_spawn_reap_worker) != 0) {
         serial_write("ProsenjitOS: ERROR native CPL3 reap worker setup failed\n");
