@@ -401,6 +401,7 @@ static int thread_initialize(struct pros_thread *thread,
     for (size_t i = 0; i < sizeof(thread->user_interrupt_frame_storage) / sizeof(uint64_t); ++i)
         ((uint64_t *)&thread->user_interrupt_frame_storage)[i] = 0;
     thread->wait_channel = 0;
+    thread->wait_kind = PROS_THREAD_WAIT_NONE;
     thread->blocked_syscall = 0;
     thread->context.r15 = 0;
     thread->context.r14 = 0;
@@ -618,8 +619,9 @@ int thread_process_termination_preflight(struct pros_process *process) {
             return -1;
         }
         if (thread->wait_channel &&
-            !ipc_channel_waiter_valid(
-                (struct pros_ipc_channel *)thread->wait_channel, thread)) {
+            (thread->wait_kind != PROS_THREAD_WAIT_IPC ||
+             !ipc_channel_waiter_valid(
+                (struct pros_ipc_channel *)thread->wait_channel, thread))) {
             thread_irq_restore(irq_flags);
             return -1;
         }
@@ -694,13 +696,15 @@ int thread_terminate_process(struct pros_process *process) {
         if (thread == current_thread)
             terminated_current = 1;
         if (thread->wait_channel &&
-            ipc_channel_cancel_waiter(
+            (thread->wait_kind != PROS_THREAD_WAIT_IPC ||
+             ipc_channel_cancel_waiter(
                 (struct pros_ipc_channel *)thread->wait_channel,
-                thread) != PROSENJIT_IPC_OK) {
+                thread) != PROSENJIT_IPC_OK)) {
             thread_irq_restore(irq_flags);
             return -1;
         }
         thread->wait_channel = 0;
+        thread->wait_kind = PROS_THREAD_WAIT_NONE;
         thread->blocked_syscall = 0;
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
@@ -984,10 +988,12 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
          */
         if (prev) {
             if (prev->wait_channel) {
-                (void)ipc_channel_cancel_waiter(
-                    (struct pros_ipc_channel *)prev->wait_channel, prev);
+                if (prev->wait_kind == PROS_THREAD_WAIT_IPC)
+                    (void)ipc_channel_cancel_waiter(
+                        (struct pros_ipc_channel *)prev->wait_channel, prev);
             }
             prev->wait_channel = 0;
+            prev->wait_kind = PROS_THREAD_WAIT_NONE;
             prev->blocked_syscall = 0;
             prev->interrupt_frame = 0;
             prev->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
@@ -1023,6 +1029,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         if (prev->state == PROS_THREAD_BLOCKED &&
             prev->blocked_syscall != 0 &&
             prev->wait_channel != 0 &&
+            prev->wait_kind == PROS_THREAD_WAIT_IPC &&
             frame_kind == PROS_INTERRUPT_FRAME_USER) {
             (void)ipc_channel_wake_one(
                 (struct pros_ipc_channel *)prev->wait_channel);
@@ -1180,13 +1187,20 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     return frame;
 }
 
-int thread_block(void *wait_channel) {
+int thread_block_kind(void *wait_channel, enum pros_thread_wait_kind kind) {
     if (!current_thread || !wait_channel ||
-        current_thread->state != PROS_THREAD_RUNNING)
+        (kind != PROS_THREAD_WAIT_IPC && kind != PROS_THREAD_WAIT_EVENT) ||
+        current_thread->state != PROS_THREAD_RUNNING ||
+        current_thread->wait_channel || current_thread->wait_kind != PROS_THREAD_WAIT_NONE)
         return -1;
     current_thread->wait_channel = wait_channel;
+    current_thread->wait_kind = (uint32_t)kind;
     current_thread->state = PROS_THREAD_BLOCKED;
     return 0;
+}
+
+int thread_block(void *wait_channel) {
+    return thread_block_kind(wait_channel, PROS_THREAD_WAIT_IPC);
 }
 
 int thread_wake(struct pros_thread *thread) {
@@ -1228,6 +1242,7 @@ int thread_wake(struct pros_thread *thread) {
     if (blocked_syscall != 0)
         thread->blocked_syscall = 0;
     thread->wait_channel = 0;
+    thread->wait_kind = PROS_THREAD_WAIT_NONE;
     return 0;
 }
 
