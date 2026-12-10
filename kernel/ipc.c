@@ -439,10 +439,6 @@ int ipc_channel_wait_timeout(struct pros_ipc_channel *channel,
      * channel before publishing the raw pointer in the waiter array.
      */
     uint64_t deadline_tick = ipc_deadline_from_ms(timeout_ms);
-    if (timeout_ms != UINT64_MAX && deadline_tick == UINT64_MAX) {
-        ipc_unlock(channel, irq_flags);
-        return PROSENJIT_IPC_EINVAL;
-    }
     if (object_retain(&channel->object) != 0) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
