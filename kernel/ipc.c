@@ -171,17 +171,24 @@ static int ipc_coordinated_notify_locked(
     if (coordinator_state != PROS_WAIT_COORDINATOR_PENDING ||
         thread_wait_worker_reserve(&notice->reservation) != 0)
         return -1;
+    struct pros_thread *thread = link->registration->thread;
+    /*
+     * IPC's spin lock is distinct from the thread-object reference lock, so
+     * pin before claiming. A retain failure therefore cannot strand a
+     * COMPLETED coordinator without a deferred worker token.
+     */
+    if (thread_wait_deferred_retain(thread) != 0) {
+        (void)thread_wait_worker_cancel_reservation(&notice->reservation);
+        return -1;
+    }
     int claimed = ipc_coordinated_claim_locked(link, outcome);
     if (claimed == 0) {
+        thread_wait_deferred_release(thread);
         (void)thread_wait_worker_cancel_reservation(&notice->reservation);
         return 0;
     }
     if (claimed != 1) {
-        (void)thread_wait_worker_cancel_reservation(&notice->reservation);
-        return -1;
-    }
-    struct pros_thread *thread = link->registration->thread;
-    if (thread_wait_deferred_retain(thread) != 0) {
+        thread_wait_deferred_release(thread);
         (void)thread_wait_worker_cancel_reservation(&notice->reservation);
         return -1;
     }
