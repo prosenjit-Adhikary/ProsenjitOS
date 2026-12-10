@@ -104,6 +104,14 @@ int process_spawn(struct pros_process *parent,
                   const struct pros_file_admission_record *admission,
                   const char *const *argv, uint32_t argc,
                   const char *const *envp, uint32_t envc);
+int process_spawn_with_control_handle(
+    struct pros_process *parent, struct pros_process *child,
+    struct pros_thread *thread, uint64_t pid, uint64_t tid,
+    uint32_t security_level, const uint8_t *image, uint64_t image_size,
+    const struct pros_file_admission_record *admission,
+    const char *const *argv, uint32_t argc,
+    const char *const *envp, uint32_t envc,
+    uint64_t parent_control_handle);
 int process_spawn_abort(struct pros_process *child, struct pros_thread *thread);
 
 /*
