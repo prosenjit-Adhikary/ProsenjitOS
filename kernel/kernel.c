@@ -282,6 +282,7 @@ void debug_tss_descriptor(void) {
     serial_write("\n");
 }
 extern void user_mode_exit_trampoline(void);
+extern void user_mode_exit_idle_safe(void);
 extern char __user_text_start[];
 extern char __user_text_end[];
 extern char __kernel_text_start[];
@@ -653,7 +654,19 @@ static void cpl3_spawn_reap_worker_entry(void) {
         for (;;) __asm__ volatile ("cli; hlt");
     }
     {
-        int parent_exit_rc = process_exit(cpl3_spawn_parent, 0);
+        int parent_exit_rc = -1;
+        for (uint32_t attempt = 0u; attempt < 64u; ++attempt) {
+            parent_exit_rc = process_exit(cpl3_spawn_parent, 0);
+            if (parent_exit_rc == 0)
+                break;
+            /*
+             * The parent callback first returns to the approved idle RIP.
+             * Yielding lets it reach that exact saved kernel continuation;
+             * termination preflight must reject every other CPL0 frame.
+             */
+            if (thread_schedule_preempt() != 0)
+                __asm__ volatile ("sti; hlt");
+        }
         if (parent_exit_rc != 0) {
             serial_write("ProsenjitOS: ERROR bootstrap parent process_exit rc=");
             serial_hex64((uint64_t)(int64_t)parent_exit_rc);
@@ -713,6 +726,11 @@ void user_mode_test_complete(void) {
     }
     serial_write("ProsenjitOS: CPL3 session control STOP/ACK, child exit and both endpoint closes passed\n");
 
+    if (thread_mark_current_termination_safe(
+            (uint64_t)(uintptr_t)user_mode_exit_idle_safe) != 0) {
+        serial_write("ProsenjitOS: ERROR parent did not accept safe kernel idle continuation\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
     if (thread_enqueue(&cpl3_spawn_reap_worker) != 0) {
         serial_write("ProsenjitOS: ERROR native CPL3 reap worker setup failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -743,8 +761,7 @@ void user_mode_test_complete(void) {
         }
     }
 
-    serial_write("ProsenjitOS: native CPL3 children and kernel reap worker queued; parent remains alive until child cleanup\n");
-    for (;;) __asm__ volatile ("sti; hlt");
+    serial_write("ProsenjitOS: native CPL3 children and kernel reap worker queued; parent will remain at the approved idle continuation until reaped\n");
 }
 
 
