@@ -51,7 +51,8 @@ int pros_dml_session_control_poll_with_transport(
 
 /* Native CPL3 wrapper using INT 0x80. */
 int pros_dml_session_control_poll(
-    uint64_t control_handle,
+    uint64_t control_receive_handle,
+    uint64_t control_send_handle,
     struct pros_dml_session_control_state *state,
     pros_dml_session_shutdown_fn shutdown_callback,
     void *shutdown_context);
