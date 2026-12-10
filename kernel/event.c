@@ -334,6 +334,43 @@ int event_selftest(struct pros_process *owner)
         event_reset(event) != PROSENJIT_EVENT_OK ||
         event_state(event, &state) != PROSENJIT_EVENT_OK || state != 0u)
         goto out;
+
+    /*
+     * Force one run-queue admission failure. The waiter must remain registered,
+     * keep its object pin and preserve the signal for the scheduler retry.
+     */
+    static struct pros_thread failed_wake_probe;
+    if (failed_wake_probe.wait_channel || failed_wake_probe.next ||
+        failed_wake_probe.prev || !thread_current())
+        goto out;
+    failed_wake_probe.process = owner;
+    failed_wake_probe.owner_kind = PROS_THREAD_OWNER_PROCESS;
+    failed_wake_probe.state = PROS_THREAD_BLOCKED;
+    failed_wake_probe.wait_channel = event;
+    failed_wake_probe.wait_kind = PROS_THREAD_WAIT_EVENT;
+    failed_wake_probe.blocked_syscall = 0u;
+    if (object_retain(&event->object) != 0)
+        goto out;
+    event->waiters[0] = &failed_wake_probe;
+    event->waiter_count = 1u;
+    thread_test_fail_enqueue_once();
+    if (event_set(event) != PROSENJIT_EVENT_OK ||
+        !event_waiter_valid(event, &failed_wake_probe) ||
+        event_state(event, &state) != PROSENJIT_EVENT_OK || state != 1u ||
+        failed_wake_probe.state != PROS_THREAD_BLOCKED ||
+        event->waiter_count != 1u)
+        goto out;
+    if (event_cancel_waiter(event, &failed_wake_probe) != PROSENJIT_EVENT_OK)
+        goto out;
+    failed_wake_probe.wait_channel = 0;
+    failed_wake_probe.wait_kind = PROS_THREAD_WAIT_NONE;
+    failed_wake_probe.process = 0;
+    failed_wake_probe.owner_kind = PROS_THREAD_OWNER_PROCESS;
+    failed_wake_probe.state = PROS_THREAD_NEW;
+    if (event_reset(event) != PROSENJIT_EVENT_OK ||
+        event_state(event, &state) != PROSENJIT_EVENT_OK || state != 0u)
+        goto out;
+
     rc = 0;
 
 out:
