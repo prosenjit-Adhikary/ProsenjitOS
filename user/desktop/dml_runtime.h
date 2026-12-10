@@ -17,6 +17,7 @@ enum pros_dml_runtime_event_type {
 };
 
 struct pros_dml_runtime_event {
+    uint64_t runtime_cookie;
     uint64_t sequence;
     uint64_t session_generation;
     uint32_t type;
@@ -52,6 +53,7 @@ struct pros_dml_runtime {
     uint32_t active_order[PROS_DML_MAX_DESKTOPS];
     uint32_t active_count;
     uint32_t active_root;
+    uint64_t instance_cookie;
     uint64_t session_generation;
     uint64_t next_event_sequence;
     uint32_t event_head;
