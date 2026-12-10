@@ -1780,4 +1780,95 @@ static inline int pros_wait_deferred_queue_pop(
     return 1;
 }
 
+struct pros_wait_deferred_selftest_ref {
+    uint32_t references;
+};
+
+static inline int pros_wait_deferred_selftest_retain(void *opaque)
+{
+    struct pros_wait_deferred_selftest_ref *ref =
+        (struct pros_wait_deferred_selftest_ref *)opaque;
+    if (!ref || ref->references == 0u || ref->references == UINT32_MAX)
+        return -1;
+    ++ref->references;
+    return 0;
+}
+
+static inline void pros_wait_deferred_selftest_release(void *opaque)
+{
+    struct pros_wait_deferred_selftest_ref *ref =
+        (struct pros_wait_deferred_selftest_ref *)opaque;
+    if (ref && ref->references > 1u)
+        --ref->references;
+}
+
+/*
+ * Exercise the actual bounded ring and reference-transfer implementation in
+ * the boot self-test: duplicate, saturation, interrupt-style contention,
+ * pop ownership, and exactly-once release.
+ */
+static inline int pros_wait_deferred_queue_selftest(void)
+{
+    struct pros_wait_deferred_queue queue;
+    struct pros_wait_deferred_selftest_ref ref = { 1u };
+    struct pros_wait_deferred_token token = { 0, 0u, 0 };
+
+    if (pros_wait_deferred_queue_init(&queue) != 0 ||
+        pros_wait_deferred_queue_push_owned(&queue, &ref, 1u,
+            pros_wait_deferred_selftest_retain,
+            pros_wait_deferred_selftest_release) != 0 ||
+        ref.references != 2u ||
+        pros_wait_deferred_queue_push_owned(&queue, &ref, 1u,
+            pros_wait_deferred_selftest_retain,
+            pros_wait_deferred_selftest_release) != 1 ||
+        ref.references != 2u ||
+        pros_wait_deferred_queue_pop(&queue, &token) != 1 ||
+        token.thread != &ref || token.generation != 1u ||
+        pros_wait_deferred_token_release(&token) != 0 ||
+        token.thread || ref.references != 1u)
+        return -1;
+
+    for (uint64_t generation = 2u;
+         generation < 2u + PROS_WAIT_DEFERRED_QUEUE_CAPACITY;
+         ++generation) {
+        if (pros_wait_deferred_queue_push_owned(&queue, &ref, generation,
+                pros_wait_deferred_selftest_retain,
+                pros_wait_deferred_selftest_release) != 0)
+            return -2;
+    }
+    if (queue.count != PROS_WAIT_DEFERRED_QUEUE_CAPACITY ||
+        ref.references != PROS_WAIT_DEFERRED_QUEUE_CAPACITY + 1u ||
+        pros_wait_deferred_queue_push_owned(&queue, &ref,
+            2u + PROS_WAIT_DEFERRED_QUEUE_CAPACITY,
+            pros_wait_deferred_selftest_retain,
+            pros_wait_deferred_selftest_release) != -2 ||
+        ref.references != PROS_WAIT_DEFERRED_QUEUE_CAPACITY + 1u)
+        return -3;
+
+    for (uint32_t i = 0u; i < PROS_WAIT_DEFERRED_QUEUE_CAPACITY; ++i) {
+        if (pros_wait_deferred_queue_pop(&queue, &token) != 1 ||
+            token.thread != &ref ||
+            pros_wait_deferred_token_release(&token) != 0 ||
+            token.thread)
+            return -4;
+    }
+    if (queue.count != 0u || ref.references != 1u)
+        return -5;
+
+    /* Simulate an IRQ producer preempting a worker that owns the queue lock. */
+    __atomic_store_n(&queue.lock, 1u, __ATOMIC_RELEASE);
+    int contended = pros_wait_deferred_queue_push_owned(&queue, &ref, 99u,
+        pros_wait_deferred_selftest_retain,
+        pros_wait_deferred_selftest_release);
+    __atomic_store_n(&queue.lock, 0u, __ATOMIC_RELEASE);
+    if (contended != -4 || ref.references != 1u ||
+        pros_wait_deferred_queue_push_owned(&queue, &ref, 0u,
+            pros_wait_deferred_selftest_retain,
+            pros_wait_deferred_selftest_release) != -1 ||
+        ref.references != 1u ||
+        !pros_wait_deferred_queue_consistent_locked(&queue))
+        return -6;
+    return 0;
+}
+
 #endif
