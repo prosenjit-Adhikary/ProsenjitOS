@@ -16,6 +16,7 @@ struct pros_process;
 #define PROSENJIT_IPC_EMSGSIZE -4
 #define PROSENJIT_IPC_EALREADY -5
 #define PROSENJIT_IPC_EBUSY -6
+#define PROSENJIT_IPC_ETIMEOUT -7
 
 struct pros_ipc_message {
     uint32_t length;
@@ -50,6 +51,11 @@ uint32_t ipc_channel_count(struct pros_ipc_channel *channel);
 uint32_t ipc_channel_capacity(const struct pros_ipc_channel *channel);
 /* A successful wait owns one channel object reference until wake/cancel/revoke. */
 int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *thread);
+/* timeout_ms == UINT64_MAX means infinite; zero is a nonblocking wait. */
+int ipc_channel_wait_timeout(struct pros_ipc_channel *channel,
+                             struct pros_thread *thread, uint64_t timeout_ms);
+/* Called by the PIT tick and after a fresh USER frame is published. */
+void ipc_timeout_tick(void);
 int ipc_channel_wake_one(struct pros_ipc_channel *channel);
 int ipc_channel_waiter_valid(struct pros_ipc_channel *channel,
                               struct pros_thread *thread);
