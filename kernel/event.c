@@ -446,6 +446,16 @@ int event_selftest(struct pros_process *owner)
         goto out;
     if (!event_waiter_valid(event, &event_failed_wake_probe))
         goto out;
+    /* Duplicate queue links must not consume one retained wait pin twice. */
+    event->waiters[1] = &event_failed_wake_probe;
+    event->waiter_count = 2u;
+    int duplicate_event_waiter_accepted =
+        event_waiter_valid(event, &event_failed_wake_probe);
+    event->waiters[1] = 0;
+    event->waiter_count = 1u;
+    if (duplicate_event_waiter_accepted ||
+        !event_waiter_valid(event, &event_failed_wake_probe))
+        goto out;
     thread_test_fail_enqueue_once();
     if (event_set(event) != PROSENJIT_EVENT_OK ||
         !event_waiter_valid(event, &event_failed_wake_probe) ||
