@@ -29,6 +29,8 @@ static int thread_interrupt_frame_valid(
 extern int cpu_set_kernel_stack(uint64_t stack_top);
 extern uint64_t cpu_get_kernel_stack(void);
 extern char stack_top[];
+extern char __kernel_text_start[];
+extern char __kernel_text_end[];
 
 #define PROS_THREAD_STACK_ARENA_BASE 0xFFFF800800000000ULL
 #define PROS_THREAD_STACK_SLOT_PAGES 6ULL
@@ -629,7 +631,18 @@ int thread_process_termination_preflight(struct pros_process *process) {
 int thread_mark_current_termination_safe(uint64_t safe_rip)
 {
     uint64_t irq_flags;
-    if (safe_rip < 0xFFFF800000000000ULL)
+    /*
+     * The current kernel is linked at 1 MiB and executes through its
+     * identity-mapped text, not a mandatory high-half virtual address.
+     * Validate the continuation against the linker-defined kernel text
+     * interval instead of assuming a high-half layout.
+     */
+    const uint64_t kernel_text_start =
+        (uint64_t)(uintptr_t)__kernel_text_start;
+    const uint64_t kernel_text_end =
+        (uint64_t)(uintptr_t)__kernel_text_end;
+    if (safe_rip == 0u || kernel_text_start >= kernel_text_end ||
+        safe_rip < kernel_text_start || safe_rip >= kernel_text_end)
         return -1;
     irq_flags = thread_irq_save();
     struct pros_thread *thread = current_thread;
