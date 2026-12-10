@@ -49,6 +49,35 @@ _Static_assert(__builtin_offsetof(struct pros_interrupt_frame, user_rsp) == 144,
 _Static_assert(sizeof(struct pros_interrupt_frame) == 160,
                "long-mode interrupt frame must be 20 qwords");
 
+#define PROS_THREAD_WAIT_OBJECTS_MAX 4u
+
+enum pros_wait_mode {
+    PROS_WAIT_MODE_ANY = 0,
+    PROS_WAIT_MODE_ALL = 1,
+};
+
+/*
+ * Per-thread wait transaction. Object-specific waiter queues still own the
+ * retained references; this descriptor records the complete registration set
+ * and its completion outcome. The fixed bound keeps registration allocation-
+ * free and makes teardown validation deterministic.
+ */
+struct pros_wait_registration_entry {
+    void *object;
+    uint32_t kind;
+    uint8_t owns_reference;
+    uint8_t reserved[3];
+};
+
+struct pros_wait_registration {
+    struct pros_wait_registration_entry entries[PROS_THREAD_WAIT_OBJECTS_MAX];
+    uint32_t entry_count;
+    uint32_t mode;
+    uint32_t winner_index;
+    uint32_t completed;
+    uint64_t result;
+};
+
 struct pros_thread {
     uint64_t tid;
     struct pros_process *process;
@@ -70,6 +99,7 @@ struct pros_thread {
     uint32_t blocked_syscall_resume;
     /* Zero means an infinite wait; otherwise an absolute PIT deadline. */
     uint64_t wait_deadline_tick;
+    struct pros_wait_registration wait_registration;
     struct pros_thread *next;
     struct pros_thread *prev;
     struct pros_thread *registry_next;
