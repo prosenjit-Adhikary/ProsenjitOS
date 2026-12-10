@@ -46,6 +46,9 @@ grep -Fq 'fake_waiter.wait_registration.entries[0].owns_reference = 1u' "$ROOT/k
 grep -Fq 'fake_waiter.wait_registration.entries[0].reserved[0] = 1u' "$ROOT/kernel/ipc.c"
 grep -Fq 'ipc_channel_waiter_valid(&channel, &fake_waiter)' "$ROOT/kernel/ipc.c"
 grep -Fq 'duplicate_ipc_waiter_accepted' "$ROOT/kernel/ipc.c"
+grep -Fq 'channel->waiters[j] == waiter' "$ROOT/kernel/ipc.c"
+grep -Fq 'duplicate_event_waiter_accepted' "$ROOT/kernel/event.c"
+grep -Fq 'event->waiters[j] == waiter' "$ROOT/kernel/event.c"
 
 
 
