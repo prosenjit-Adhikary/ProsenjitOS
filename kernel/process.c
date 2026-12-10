@@ -1643,6 +1643,12 @@ static int process_selftest_run(void)
         handle_test_object.refcount != 1u ||
         process_close_handle(&parent, handle_test_value) == 0)
         return -32;
+    handle_test_acquired = 0;
+    if (process_acquire_handle(&parent, handle_test_value,
+                               PROSENJIT_CAP_READ, PROS_OBJECT_FILE,
+                               &handle_test_acquired) == 0 ||
+        handle_test_acquired != 0)
+        return -38;
     if (object_release_owner(&handle_test_object) != 0 ||
         handle_test_object.refcount != 0u ||
         handle_test_object.type != PROS_OBJECT_NONE)
