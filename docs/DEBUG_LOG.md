@@ -2288,3 +2288,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Build/Boot's selected desktop validation step passed, including shell syntax validation, DML unit tests, the pthread concurrent API rejection regression, and malformed/stale session-reference tests.
 - Kernel build, ISO/QEMU, native BIOS/QEMU were skipped by changed-path policy. Do not claim those checks passed.
 - This closes the current DML-local serialization/session-reference candidate gate only. Production process syscalls, IPC endpoint creation/operation pinning, spawn-time capability bootstrap, graceful stop, and CPL3 desktop session execution remain open.
+
+
+### 2026-12-10 — IPC operation pinning stack integration
+
+- PR #781 passed exact-head Security Architecture and kernel/ISO-QEMU Build/Boot. Verified QEMU markers for process-exit waiter cleanup, IPC wait/wakeup, early-wakeup retry, queued-message race, cancellation/wake recovery, native object/handle lifecycle, object-wide revocation and IPC owner lifecycle.
+- Integrated the existing #781 branch as a dependency into the desktop stack using two-parent merge commits and tree overlays; no duplicate PR or copied implementation was created. Merge heads: #770 `078fbc5d...`, #772 `d197ada4...`, #778 `72772a8e...`, #780 `2a49dda5...`.
+- #770 exact-head CI passed. #772/#778/#780 Security Architecture passed; their Build/Boot workflows were still running when this log entry was authored. Recheck those exact SHAs before claiming full stack validation.
+- Phase 3 remains IN PROGRESS. Process syscall dispatch, user-space IPC channel creation, spawn-time capability bootstrap, finalizer-safe channel reclamation, graceful shutdown, and CPL3 desktop session tests remain outstanding.
