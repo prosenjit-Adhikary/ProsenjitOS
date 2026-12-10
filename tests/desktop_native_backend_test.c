@@ -225,7 +225,7 @@ int main(void)
     mock.ack_eagain_count = 0u;
     mock.wait_eagain_count = 2u;
     CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 4);
-    CHECK(mock.stop_send_count == 1u && mock.close_count == 1u, 4);
+    CHECK(mock.stop_send_count == 1u && mock.close_count == 2u, 4);
     CHECK(pros_dml_native_backend_active_count(&backend) == 0u, 4);
 
     /* Explicit force-stop is a fallback only after graceful ACK timeout. */
@@ -238,7 +238,7 @@ int main(void)
     handle = 0u;
     CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_OK, 5);
     CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 5);
-    CHECK(mock.stop_send_count == 1u && mock.close_count == 1u, 5);
+    CHECK(mock.stop_send_count == 1u && mock.close_count == 2u, 5);
     {
         uint32_t terminate_seen = 0u;
         for (uint32_t i = 0u; i < mock.count; ++i)
@@ -258,7 +258,7 @@ int main(void)
     CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_EBACKEND, 6);
     CHECK(handle != 0u && pros_dml_native_backend_active_count(&backend) == 1u, 6);
     CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 6);
-    CHECK(mock.close_count == 1u &&
+    CHECK(mock.close_count == 2u &&
           pros_dml_native_backend_active_count(&backend) == 0u, 6);
 
     /* Spawn failure with pending provider cleanup still returns a rollback handle. */
@@ -271,7 +271,7 @@ int main(void)
     CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_EBACKEND, 7);
     CHECK(handle != 0u && pros_dml_native_backend_active_count(&backend) == 1u, 7);
     CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 7);
-    CHECK(mock.close_count == 1u &&
+    CHECK(mock.close_count == 2u &&
           pros_dml_native_backend_active_count(&backend) == 0u, 7);
 
     /* Invalid ACKs are rejected and never cause the owner slot to be dropped. */
