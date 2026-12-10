@@ -1424,6 +1424,19 @@ int thread_wake(struct pros_thread *thread) {
         !thread_process_runnable(thread))
         return -1;
 
+    /*
+     * The legacy wake path removes exactly one object-queue registration.
+     * Until coordinated multi-queue completion is installed, refusing a
+     * multi-entry descriptor is safer than waking it from only one object
+     * and leaking the other retained references / queue links.
+     */
+    if (thread->wait_registration.entry_count > 1u ||
+        (thread->wait_registration.entry_count == 1u &&
+         !thread_wait_registration_single_valid(
+             &thread->wait_registration, thread->wait_channel,
+             thread->wait_kind)))
+        return -1;
+
     if (thread->blocked_syscall != 0 &&
         (thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
          !thread_interrupt_frame_valid(
