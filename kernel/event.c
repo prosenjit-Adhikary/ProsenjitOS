@@ -279,7 +279,7 @@ int event_set(struct pros_event *event)
         event->reserved[1] != 0u || event->manual_reset > 1u)
         return PROSENJIT_EVENT_EINVAL;
     uint64_t flags = event_lock(event);
-    if (event->signaled > 1u) {
+    if (!event_valid_locked(event)) {
         event_unlock(event, flags);
         return PROSENJIT_EVENT_EINVAL;
     }
@@ -298,7 +298,7 @@ int event_reset(struct pros_event *event)
         event->reserved[1] != 0u || event->manual_reset > 1u)
         return PROSENJIT_EVENT_EINVAL;
     uint64_t flags = event_lock(event);
-    if (event->signaled > 1u) {
+    if (!event_valid_locked(event)) {
         event_unlock(event, flags);
         return PROSENJIT_EVENT_EINVAL;
     }
@@ -318,7 +318,7 @@ int event_state(struct pros_event *event, uint8_t *signaled_out)
         event->reserved[1] != 0u || event->manual_reset > 1u)
         return PROSENJIT_EVENT_EINVAL;
     uint64_t flags = event_lock(event);
-    if (event->signaled > 1u) {
+    if (!event_valid_locked(event)) {
         event_unlock(event, flags);
         return PROSENJIT_EVENT_EINVAL;
     }
