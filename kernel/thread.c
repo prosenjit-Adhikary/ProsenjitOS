@@ -1041,6 +1041,17 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         prev->interrupt_frame = thread_capture_interrupt_frame(
             prev, current_frame, frame_kind);
         if (!prev->interrupt_frame) {
+            if (prev->wait_channel) {
+                if (prev->wait_kind == PROS_THREAD_WAIT_IPC)
+                    (void)ipc_channel_cancel_waiter(
+                        (struct pros_ipc_channel *)prev->wait_channel, prev);
+                else if (prev->wait_kind == PROS_THREAD_WAIT_EVENT)
+                    (void)event_cancel_waiter(
+                        (struct pros_event *)prev->wait_channel, prev);
+            }
+            prev->wait_channel = 0;
+            prev->wait_kind = PROS_THREAD_WAIT_NONE;
+            prev->blocked_syscall = 0;
             prev->state = PROS_THREAD_DEAD;
             current_thread = 0;
             (void)thread_activate_bootstrap_stack();
