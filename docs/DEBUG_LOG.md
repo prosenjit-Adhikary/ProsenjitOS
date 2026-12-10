@@ -2280,3 +2280,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - First atomic-gate candidate failed the DML host test because session-reference validation called the public active() API while already holding the global gate. Replaced that nested public call with the internal locked helper; the valid-token check then passed in the next run.
 - The following run reached the new malformed-reference cases and failed because the test changed the session ID to 1 even though 1 was the valid root ID in this fixture. Corrected the test to select a different in-range catalog ID. This was a test expectation error, not a runtime implementation failure.
 - Current candidate source/test head: `cdc847b1bd0a970f5a03f761e85e494dc24b6894`. Exact-head Build/Boot and Security Architecture results must be checked before calling this work validated. Earlier failures remain recorded; they are not to be hidden or described as passing.
+
+
+### 2026-12-10 — Exact-head DML runtime validation PASS
+
+- PR #780 exact head `cdc847b1bd0a970f5a03f761e85e494dc24b6894`: Security Architecture #48462701885 SUCCESS; Build/Boot #48462701855 SUCCESS.
+- Build/Boot's selected desktop validation step passed, including shell syntax validation, DML unit tests, the pthread concurrent API rejection regression, and malformed/stale session-reference tests.
+- Kernel build, ISO/QEMU, native BIOS/QEMU were skipped by changed-path policy. Do not claim those checks passed.
+- This closes the current DML-local serialization/session-reference candidate gate only. Production process syscalls, IPC endpoint creation/operation pinning, spawn-time capability bootstrap, graceful stop, and CPL3 desktop session execution remain open.
