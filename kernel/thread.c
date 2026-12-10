@@ -1488,7 +1488,28 @@ int thread_kernel_selftest(void) {
         return -2;
     if (probe.process || probe.owner_kind != PROS_THREAD_OWNER_KERNEL ||
         probe.state != PROS_THREAD_NEW ||
-        !thread_kernel_stack_valid(&probe))
+        !thread_kernel_stack_valid(&probe) ||
+        !thread_wait_registration_empty(&probe.wait_registration))
+        return -3;
+
+    /* The generic descriptor accepts one owned wait entry and rejects
+     * inconsistent multi-entry metadata until coordinated queues are active. */
+    probe.wait_registration.entries[0].object = &probe;
+    probe.wait_registration.entries[0].kind = PROS_THREAD_WAIT_EVENT;
+    probe.wait_registration.entries[0].owns_reference = 1u;
+    probe.wait_registration.entry_count = 1u;
+    if (!thread_wait_registration_single_valid(&probe.wait_registration,
+            &probe, PROS_THREAD_WAIT_EVENT) ||
+        thread_wait_registration_empty(&probe.wait_registration))
+        return -3;
+    probe.wait_registration.entries[1].object = &probe;
+    probe.wait_registration.entries[1].kind = PROS_THREAD_WAIT_EVENT;
+    probe.wait_registration.entries[1].owns_reference = 1u;
+    if (thread_wait_registration_single_valid(&probe.wait_registration,
+            &probe, PROS_THREAD_WAIT_EVENT))
+        return -3;
+    thread_wait_registration_reset(&probe);
+    if (!thread_wait_registration_empty(&probe.wait_registration))
         return -3;
 
     /*
