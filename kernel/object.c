@@ -2195,6 +2195,16 @@ int object_selftest(void)
         locked_release_count != 1u || object.refcount != 1u)
         return -4681;
     retain_irq_flags = object_irq_save();
+    int revoked_retain_rc = object_retain_locked(&object);
+    object.flags = PROS_OBJECT_FLAG_REVOKED;
+    int revoked_release_rc =
+        object_release_locked_nonfinalizing(&object);
+    object.flags = 0u;
+    object_irq_restore(retain_irq_flags);
+    if (revoked_retain_rc != 0 || revoked_release_rc != 0 ||
+        object.refcount != 1u)
+        return -4682;
+    retain_irq_flags = object_irq_save();
     object.refcount = UINT32_MAX;
     int overflow_retain_rc = object_retain_locked(&object);
     object.refcount = 1u;
