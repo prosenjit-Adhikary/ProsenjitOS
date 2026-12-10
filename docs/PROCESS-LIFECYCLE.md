@@ -345,3 +345,11 @@ PR #772, #778 and #780 remain Draft/Open/Unmerged; exact-head CI does not substi
 - Native BIOS QEMU was skipped by changed-path policy. This is not a BIOS validation claim.
 - The handle operation pin and waiter-reference lifetime gap is now implemented and ISO-QEMU validated on PR #781's branch. User-space IPC_CREATE, spawn-time capability handoff, finalizer-safe dynamic channel reclamation, graceful STOP/ACK, and SMP scheduler/IPC synchronization remain open.
 - Next integration action: merge the PR #781 dependency into the existing PR #770 → #772 → #778/#780 stack without duplicating source work, then continue with the channel-creation/bootstrap contract.
+
+
+### 2026-12-10 — Verified IPC lifetime prerequisite integrated into DML stack
+
+- PR #781 exact-head `e560365367ee3f9f061f4d5c51814f7d579024e8` passed Security Architecture #48464653074 and Build/Boot #48464653094, including kernel build and ISO QEMU. The process-exit IPC waiter cleanup, block/wakeup, early-wakeup retry, queued-message race, cancellation/wake recovery, object lifecycle and channel owner-lifecycle markers were present in QEMU logs. Native BIOS QEMU was skipped.
+- Integrated PR #781 into the existing desktop dependency stack without duplicating its source: #770 branch merge commit `078fbc5dbc3bcab9fb797e6deba3f0da7e6e5fc2`; #772 branch merge commit `d197ada467afb4fb12e540748aa2722930db7b1b`; #778 branch merge commit `72772a8e3d8ccb66e17c8247967549b88e203132`; #780 branch merge commit `2a49dda5183865fdde695c8c794ef616e4ac3ed8`.
+- PR #770's exact-head Security Architecture #48465215705 and Build/Boot #48465215728 passed. For the integrated DML heads, Security Architecture passed (#772 #48465299506, #778 #48465366759, #780 #48465426870); their Build/Boot runs were still in progress at this log point and must be checked on exact head.
+- The operation-pin prerequisite now sits beneath the DML stack. It does not provide IPC_CREATE, spawn-time capability handoff, dynamic channel finalizer-safe reclamation, graceful STOP/ACK, or real desktop CPL3 execution.
