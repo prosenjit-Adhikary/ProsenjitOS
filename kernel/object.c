@@ -11,6 +11,13 @@
 
 static volatile uint8_t object_handle_lock;
 
+struct event_deferred_notice {
+    struct pros_wait_deferred_reservation reservation;
+    struct pros_thread *thread;
+    uint64_t generation;
+};
+
+
 static uint64_t object_irq_save(void) {
     uint64_t flags;
     __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
@@ -271,12 +278,6 @@ int object_revoke_all(struct pros_object *object) {
 
 static const struct pros_thread_wait_ops event_waiter_ops;
 static const struct pros_wait_owner_ops event_coordinated_wait_ops;
-
-struct event_deferred_notice {
-    struct pros_wait_deferred_reservation reservation;
-    struct pros_thread *thread;
-    uint64_t generation;
-};
 
 static int event_commit_notice(struct event_deferred_notice *notice)
 {
