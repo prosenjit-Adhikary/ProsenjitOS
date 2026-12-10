@@ -1611,3 +1611,21 @@ integration with process/thread teardown; (3) deadline owner/worker and
 timeout races; (4) WaitAny/WaitAll guest syscall plus bounded usercopy and
 Win32 result mapping; (5) CPL3 and SMP validation. Keep IPC migration behind
 the EVENT exact-head gate to avoid simultaneous backend refactors.
+
+
+### Deferred completion worker service — implementation checkpoint (2026-12-10)
+
+The worker service/lifecycle foundation is now implemented on PR #767 code head
+`cedabebbee03845a203ae9d8521498dbe00a51bc`.
+
+- Added `kernel/wait_worker.c` and `kernel/include/wait_worker.h`, compiled and linked by `scripts/build.sh`.
+- The static kernel worker consumes generation-tagged deferred tokens, validates the registration/coordinator state, and calls the coordinated detach-before-READY completion path.
+- The worker keeps a token in its private pending slot through bounded completion retries. If the transaction remains invalid after the retry budget, the worker fails closed and preserves the token reference rather than allowing the target thread to be reaped.
+- Producers use `thread_wait_worker_submit_pre_retained()` only after acquiring a strong thread-object reference while the owner lock still stabilizes the waiter. EVENT's future adapter must use `object_retain_locked()` under the shared object lock; submission happens only after dropping that lock. The submit API consumes the pin on every return path.
+- The worker uses the existing sequence-based gate and an IRQ-disabled final-empty/park handshake followed by adjacent `sti; hlt`. CPL3 timer preemption remains narrow: the worker is selected only when queued/pending deferred work exists (or shutdown needs service), and the interrupted thread's owned kernel stack is validated.
+- Shutdown stops new submissions, drains accepted work, transitions the worker to BLOCKED, and exposes an explicit reap operation after the worker is no longer current and its saved continuation can be retired.
+- Exact-head Security Architecture run #13828 and Build/Boot run #14341 both SUCCESS. Build/Boot included kernel compilation, ISO QEMU and native BIOS QEMU.
+
+**Boundary:** this checkpoint implements the consumer and worker lifecycle, not producer migration. EVENT and IPC still use their legacy single-owner wait callbacks and do not yet call the pre-retained submit API. The service is single-CPU only; no SMP safety, production multi-owner EVENT/IPC wait, timeout/deadline worker, atomic WaitAny/WaitAll, guest wait syscall/usercopy/result mapping, CPL3 wait liveness, or physical-hardware validation is claimed. Keep PR #767 Draft/Open/Unmerged.
+
+**Next implementation order:** migrate EVENT to the typed `pros_wait_owner_ops` contract and connect its terminal claims to the deferred worker; validate signal/revoke/cancel and enqueue-failure retry at exact head. Keep IPC on its legacy path until EVENT passes those gates.
