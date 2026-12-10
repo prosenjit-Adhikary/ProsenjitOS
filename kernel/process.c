@@ -1479,47 +1479,7 @@ int process_spawn_user_request(struct pros_process *parent,
             (const struct prosenjit_process_spawn_request_v1 *)(const void *)blob;
         rc = process_spawn_path_owned(parent, path, argv, request->argc,
                                       envp, request->envc, pid_out,
-                          int process_terminate_child(struct pros_process *parent, uint64_t pid,
-                            int32_t exit_code)
-{
-    uint64_t irq_flags;
-    struct pros_process *child;
-
-    if (!parent || process_current() != parent || !process_is_active(parent) ||
-        pid == 0u || pid == parent->pid)
-        return PROS_VFS_EPERM;
-
-    irq_flags = process_irq_save();
-    if (process_current() != parent || !process_is_active(parent)) {
-        process_irq_restore(irq_flags);
-        return PROS_VFS_EPERM;
-    }
-    child = process_lookup(pid);
-    if (!child || child->parent != parent || child->parent_pid != parent->pid) {
-        process_irq_restore(irq_flags);
-        return PROS_VFS_ENOENT;
-    }
-    if (child->state == PROS_PROCESS_ZOMBIE) {
-        process_irq_restore(irq_flags);
-        return PROS_VFS_OK;
-    }
-    if (!process_is_active(child) || process_has_children(child) ||
-        child->teardown_busy) {
-        process_irq_restore(irq_flags);
-        return PROS_VFS_EBUSY;
-    }
-    process_irq_restore(irq_flags);
-
-    /*
-     * Do not hold process IRQ exclusion across process_exit(): provider close
-     * callbacks must run with interrupts enabled. process_exit revalidates
-     * lifecycle state under its own lock and serializes concurrent terminators.
-     */
-    return process_exit(child, exit_code) == 0
-        ? PROS_VFS_OK : PROS_VFS_EBUSY;
-}
-
-            cleanup_token_out);
+                                      cleanup_token_out);
     }
     if (rc != PROS_VFS_OK)
         *pid_out = 0u;
@@ -1677,6 +1637,46 @@ int process_owned_spawn_lifecycle_selftest(
         thread_test_stack_slots_in_use() != thread_slots_before)
         return -4;
     return 0;
+}
+
+int process_terminate_child(struct pros_process *parent, uint64_t pid,
+                            int32_t exit_code)
+{
+    uint64_t irq_flags;
+    struct pros_process *child;
+
+    if (!parent || process_current() != parent || !process_is_active(parent) ||
+        pid == 0u || pid == parent->pid)
+        return PROS_VFS_EPERM;
+
+    irq_flags = process_irq_save();
+    if (process_current() != parent || !process_is_active(parent)) {
+        process_irq_restore(irq_flags);
+        return PROS_VFS_EPERM;
+    }
+    child = process_lookup(pid);
+    if (!child || child->parent != parent || child->parent_pid != parent->pid) {
+        process_irq_restore(irq_flags);
+        return PROS_VFS_ENOENT;
+    }
+    if (child->state == PROS_PROCESS_ZOMBIE) {
+        process_irq_restore(irq_flags);
+        return PROS_VFS_OK;
+    }
+    if (!process_is_active(child) || process_has_children(child) ||
+        child->teardown_busy) {
+        process_irq_restore(irq_flags);
+        return PROS_VFS_EBUSY;
+    }
+    process_irq_restore(irq_flags);
+
+    /*
+     * Do not hold process IRQ exclusion across process_exit(): provider close
+     * callbacks must run with interrupts enabled. process_exit revalidates
+     * lifecycle state under its own lock and serializes concurrent terminators.
+     */
+    return process_exit(child, exit_code) == 0
+        ? PROS_VFS_OK : PROS_VFS_EBUSY;
 }
 
 int process_exit(struct pros_process *process, int32_t exit_code) {
