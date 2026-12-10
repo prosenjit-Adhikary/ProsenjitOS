@@ -2265,3 +2265,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - PR #778's native stop is deliberately force-stop-only. A graceful stop protocol and its timeout/cancellation/exit-reap semantics must precede user-facing integration.
 - Found stale ID 12/9 syscall-number wording in user/desktop/dml_native_backend.h; actual adapter constants are WAIT/SPAWN/CLEANUP/TERMINATE = 16/17/18/19. Fix that comment as a small correctness/documentation change on the existing adapter PR, without creating another PR.
 - This audit is source evidence only; no kernel/CPL3 execution was performed. Phase 3 remains IN PROGRESS / BLOCKED.
+
+
+### 2026-12-10 — DML atomic operation gate and concurrency regression
+
+- PR #780 now uses an atomic nonblocking gate around all public runtime operations. The gate covers start/stop/init/active/session-reference APIs and remains held across synchronous backend callbacks; concurrent calls fail fast rather than racing state.
+- Added a pthread regression that overlaps a blocked start callback with a second thread's active query and requires ESTATE, then releases and cleanly stops the session.
+- Added the host test's `-pthread` link flag and documented the serialized-control-plane boundary. Manager/catalog mutation during runtime use remains forbidden; this does not claim parallel sessions or kernel SMP safety.
+- Candidate exact head `17559604646b610ab90758407a63e4a3b0e735a7`; CI evidence is pending/ must be checked for this exact SHA.
