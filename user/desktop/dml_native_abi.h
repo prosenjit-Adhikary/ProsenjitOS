@@ -70,7 +70,8 @@ typedef struct pros_dml_process_spawn_request_v1
 typedef struct {
     pros_dml_process_spawn_request_v1 v1;
     uint32_t reserved_alignment;
-    uint64_t bootstrap_control_handle;
+    uint64_t control_to_child_handle;
+    uint64_t control_from_child_handle;
     uint32_t reserved_v2[2];
 } pros_dml_process_spawn_request_v2;
 _Static_assert(sizeof(pros_dml_process_spawn_request_v1) == 548u,
