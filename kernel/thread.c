@@ -422,6 +422,9 @@ int thread_manager_init(void) {
     runq_tail = 0;
     current_thread = 0;
     thread_registry = 0;
+    wait_timeout_completed = 0u;
+    wait_timeout_retries = 0u;
+    wait_timeout_invalid = 0u;
     for (uint32_t i = 0; i < (PROS_THREAD_STACK_SLOT_COUNT + 63u) / 64u; ++i)
         thread_stack_slots[i] = 0u;
     return 0;
@@ -478,6 +481,9 @@ int thread_manager_selftest_reset(void) {
     runq_tail = 0;
     current_thread = 0;
     thread_registry = 0;
+    wait_timeout_completed = 0u;
+    wait_timeout_retries = 0u;
+    wait_timeout_invalid = 0u;
     for (uint32_t i = 0; i < (PROS_THREAD_STACK_SLOT_COUNT + 63u) / 64u; ++i)
         thread_stack_slots[i] = 0u;
     return 0;
