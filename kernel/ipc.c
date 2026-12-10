@@ -842,8 +842,10 @@ static int ipc_channel_wait_coordinated(struct pros_ipc_channel *channel,
 
 int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *thread)
 {
-    if (!thread_wait_worker_is_ready())
+    if (!thread_wait_worker_is_started())
         return ipc_channel_wait_legacy(channel, thread);
+    if (!thread_wait_worker_is_ready())
+        return PROSENJIT_IPC_EBUSY;
     return ipc_channel_wait_coordinated(channel, thread);
 }
 /*
