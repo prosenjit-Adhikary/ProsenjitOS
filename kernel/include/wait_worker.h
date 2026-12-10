@@ -26,5 +26,7 @@ int thread_wait_worker_preemption_allowed(const struct pros_thread *current);
  * remains quiescent on its owned stack; final kernel teardown owns reclamation.
  */
 int thread_wait_worker_shutdown(void);
+/* Reclaim the stopped worker after it has left its own stack. */
+int thread_wait_worker_reap(void);
 
 #endif
