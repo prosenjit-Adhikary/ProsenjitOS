@@ -135,6 +135,9 @@ static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
 static struct pros_thread *current_thread;
 static struct pros_thread *thread_registry;
+static volatile uint64_t wait_timeout_completed;
+static volatile uint64_t wait_timeout_retries;
+static volatile uint64_t wait_timeout_invalid;
 
 static int thread_interrupt_frame_valid(
     const struct pros_interrupt_frame *frame,
@@ -1526,20 +1529,70 @@ void thread_wait_timeout_tick(void)
 {
     uint64_t flags = thread_irq_save();
     uint64_t now = timer_ticks();
+
+    /*
+     * The registry is stable with local interrupts disabled on this UP
+     * scheduler. Validate both the per-thread transaction and its object queue
+     * before dispatch; a corrupt/stale link must never be woken as a timeout.
+     */
     for (struct pros_thread *waiter = thread_registry; waiter;
          waiter = waiter->registry_next) {
         if (waiter->state != PROS_THREAD_BLOCKED ||
             waiter->wait_deadline_tick == 0u ||
             waiter->wait_deadline_tick > now)
             continue;
-        if (waiter->wait_kind == PROS_THREAD_WAIT_IPC)
-            (void)ipc_timeout_waiter(waiter, now);
-        else if (waiter->wait_kind == PROS_THREAD_WAIT_EVENT)
-            (void)event_timeout_waiter(waiter, now);
+
+        if (!waiter->wait_channel ||
+            !thread_wait_registration_single_valid(
+                &waiter->wait_registration, waiter->wait_channel,
+                waiter->wait_kind)) {
+            ++wait_timeout_invalid;
+            continue;
+        }
+
+        int queue_valid = 0;
+        int dispatch_rc = 0;
+        if (waiter->wait_kind == PROS_THREAD_WAIT_IPC) {
+            queue_valid = ipc_channel_waiter_valid(
+                (struct pros_ipc_channel *)waiter->wait_channel, waiter);
+            if (queue_valid)
+                dispatch_rc = ipc_timeout_waiter(waiter, now);
+        } else if (waiter->wait_kind == PROS_THREAD_WAIT_EVENT) {
+            queue_valid = event_waiter_valid(
+                (struct pros_event *)waiter->wait_channel, waiter);
+            if (queue_valid)
+                dispatch_rc = event_timeout_waiter(waiter, now);
+        } else {
+            ++wait_timeout_invalid;
+            continue;
+        }
+
+        if (!queue_valid || dispatch_rc == 0) {
+            ++wait_timeout_invalid;
+        } else if (dispatch_rc < 0) {
+            /* Failed frame publication/enqueue remains queued for next tick. */
+            ++wait_timeout_retries;
+        } else {
+            ++wait_timeout_completed;
+        }
     }
     thread_irq_restore(flags);
 }
 
+uint64_t thread_wait_timeout_completed_count(void)
+{
+    return wait_timeout_completed;
+}
+
+uint64_t thread_wait_timeout_retry_count(void)
+{
+    return wait_timeout_retries;
+}
+
+uint64_t thread_wait_timeout_invalid_count(void)
+{
+    return wait_timeout_invalid;
+}
 static void thread_kernel_selftest_entry(void) { }
 
 int thread_kernel_selftest(void) {
