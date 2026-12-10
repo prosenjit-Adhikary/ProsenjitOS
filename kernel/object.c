@@ -2169,6 +2169,17 @@ int object_selftest(void)
     if (locked_retain_rc != 0 || locked_retain_count != 2u ||
         object_release(&object) != 0 || object.refcount != 1u)
         return -468;
+    retain_irq_flags = object_irq_save();
+    object.refcount = UINT32_MAX;
+    int overflow_retain_rc = object_retain_locked(&object);
+    object.refcount = 1u;
+    object.flags = PROS_OBJECT_FLAG_REVOKED;
+    int revoked_retain_rc = object_retain_locked(&object);
+    object.flags = 0u;
+    object_irq_restore(retain_irq_flags);
+    if (overflow_retain_rc == 0 || revoked_retain_rc == 0 ||
+        object_retain_locked(0) == 0 || object.refcount != 1u)
+        return -469;
     object_init(&final_object, PROS_OBJECT_FILE);
     object_init(&finalizer_object, PROS_OBJECT_FILE);
     handle_table_init(&source);
