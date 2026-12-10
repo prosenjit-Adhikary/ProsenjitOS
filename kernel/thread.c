@@ -5116,6 +5116,17 @@ int thread_kernel_selftest(void) {
     if (cpu_get_kernel_stack() ==
         (uint64_t)(uintptr_t)probe.kernel_stack_base + probe.kernel_stack_size)
         return -7;
+    /*
+     * A deferred token's strong thread-object reference must prevent kernel
+     * descriptor reclamation until the token releases that reference.
+     */
+    if (object_retain(&probe.waitable_object) != 0 ||
+        probe.waitable_object.refcount != 2u ||
+        thread_reap_kernel(&probe) == 0 ||
+        !probe.kernel_stack_base || !probe.registry_next ||
+        object_release(&probe.waitable_object) != 0 ||
+        probe.waitable_object.refcount != 1u)
+        return -81;
     if (thread_reap_kernel(&probe) != 0 ||
         probe.registry_next || probe.kernel_stack_base ||
         probe.kernel_stack_size)
