@@ -237,3 +237,16 @@ A source-level audit of the exact PR #772 base branch (desktop/dml-session-runti
 Required sequence: (1) reconcile and land the canonical native process ABI/dispatcher stack; (2) add a capability-safe session-control endpoint bootstrap to process creation; (3) define graceful-stop request/acknowledgement and timeout/escalation semantics; (4) add CPL3 tests for spawn, control-channel handoff, graceful exit, timeout, authorized force-stop, wait/reap and cleanup retry; (5) only then connect the native adapter to DML startup and shutdown. Keep the backend disabled for interactive sessions until these gates pass.
 
 This is a source audit, not a runtime test. It does not claim the process syscalls are implemented or that IPC bootstrap is impossible in every future design; it records that neither contract is present in the inspected branch. Phase 3 remains IN PROGRESS / BLOCKED.
+
+
+### 2026-12-10 — Session-control IPC bootstrap prerequisite
+
+The IPC source audit narrows the graceful-stop blocker further:
+
+- The kernel has IPC channel send/receive, waiter registration, wakeup, revoke and destroy primitives. The syscall surface sends/receives only through a capability handle already present in the caller's handle table.
+- Current user-space ABI has no IPC_CREATE operation. The inspected boot code creates channels in kernel-owned storage and grants handles to known boot/test processes; DML cannot create an owned session-control channel through the public ABI.
+- PROCESS_SPAWN request v1 contains executable path, argv and envp offsets only. It has no initial-handle transfer list or session-control bootstrap field. HANDLE_TRANSFER targets an already registered process PID and therefore cannot solve the pre-launch bootstrap by itself.
+- Consequently, a graceful stop protocol needs two kernel-owned pieces before user-space DML can use it: a safe IPC endpoint creation/ownership API and an atomic spawn-time capability handoff (or an equivalent race-free bootstrap mechanism). A user-provided numeric handle or PID is not an authorization substitute.
+- The channel must remain owned/referenced until both manager and child references are closed; teardown must revoke/wake waiters and defer reclamation until no active waiter or in-flight operation can retain a raw pointer. Reuse the existing object/IPC lifecycle owners rather than creating a parallel DML channel pool.
+
+This makes the next implementation dependency explicit: extend the existing IPC/object lifecycle stack and the canonical process spawn ABI, then add CPL3 tests for endpoint creation, one-time child handoff, cross-session denial, graceful STOP/ACK, child exit/wait/reap, timeout and channel teardown. No new IPC_CREATE or spawn-handle ABI is claimed by this document. Phase 3 remains IN PROGRESS.
