@@ -279,12 +279,12 @@ int pros_dml_runtime_init(struct pros_dml_runtime *runtime,
             return PROS_DML_ESTATE;
     }
 
+    if (runtime_instance_sequence == UINT64_MAX)
+        return PROS_DML_ENOSPC;
     runtime->magic = 0u;
     runtime->manager = manager;
     runtime->ops = *ops;
     runtime->context = context;
-    if (runtime_instance_sequence == UINT64_MAX)
-        return PROS_DML_ENOSPC;
     runtime->active_count = 0u;
     runtime->active_root = PROS_DML_NO_SELECTION;
     runtime->instance_cookie = ++runtime_instance_sequence;
