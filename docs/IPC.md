@@ -85,7 +85,7 @@ and timeout conversion boundaries.
    wait-registration abstraction, including cross-object ownership.
 3. Implement coordinated IPC/EVENT WaitAny and WaitAll, including duplicate
    object handling and atomic registration/rollback.
-4. Consolidate the bounded PIT-driven EVENT/IPC deadline scans into one shared timeout/deadline worker with common registration and cancellation. (Implementation added; exact-head validation pending.)
+4. Consolidate PIT-driven EVENT/IPC expiration into `thread_wait_timeout_tick()`. The shared worker dispatches per-thread expiration callbacks; IPC and EVENT use one overflow-safe `timer_deadline_after_ms()` conversion helper.
 5. Add the Windows HANDLE wait syscall and its guest-handle translation.
 6. Add full CPL3 IPC/EVENT ABI round-trip tests, timeout races, cancellation,
    teardown, and SMP validation with proper scheduler/object locking.
@@ -94,6 +94,7 @@ and timeout conversion boundaries.
 
 The IPC foundation and typed EVENT foundation previously passed exact-head
 Build/Boot and Security Architecture workflows, including ISO QEMU and native
-BIOS QEMU tests. Typed EVENT waiters, direct completion, and the PIT-driven timeout path are
-under exact-head Build/Boot and Security Architecture validation; do not treat
-older workflow results as validation of later commits.
+BIOS QEMU tests. Typed EVENT waiters, direct completion, the shared deadline worker, and common
+absolute-deadline conversion require exact-head Build/Boot and Security
+Architecture validation; do not treat older workflow results as validation of
+later commits.
