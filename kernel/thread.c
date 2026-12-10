@@ -3589,7 +3589,8 @@ int thread_wake_from_wait_owner(struct pros_thread *thread,
 static void thread_kernel_selftest_entry(void) { }
 
 int thread_kernel_selftest(void) {
-    if (pros_wait_worker_gate_selftest() != 0)
+    if (pros_wait_worker_gate_selftest() != 0 ||
+        pros_wait_deferred_queue_selftest() != 0)
         return -96;
     static struct pros_thread probe;
     static struct pros_interrupt_frame foreign_saved_frame;
