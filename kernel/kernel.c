@@ -1392,15 +1392,34 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     serial_write("ProsenjitOS: kernel-owned thread ownership/queue/CR3 self-test passed\n");
 
-    /* Exercise the real timer worker against a registered EVENT waiter. */
-    if (thread_schedule() != 0 || thread_current() != &worker_thread ||
-        event_timeout_worker_selftest(&init_process, &worker_thread) != 0 ||
-        ipc_timeout_worker_selftest(&worker_thread) != 0 ||
-        thread_schedule() != 0 || thread_current() != &init_thread) {
-        serial_write("ProsenjitOS: ERROR end-to-end EVENT timeout worker regression failed\n");
+    /* Exercise both production timeout dispatch branches on a registered waiter. */
+    int timeout_schedule_rc = thread_schedule();
+    if (timeout_schedule_rc != 0 || thread_current() != &worker_thread) {
+        serial_write("ProsenjitOS: ERROR timeout regression scheduler stage = ");
+        serial_hex64((uint64_t)(int64_t)timeout_schedule_rc);
+        serial_write("\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: registered IPC/EVENT timeout worker regression passed\n");
+    int event_timeout_rc =
+        event_timeout_worker_selftest(&init_process, &worker_thread);
+    if (event_timeout_rc != 0) {
+        serial_write("ProsenjitOS: ERROR EVENT timeout regression rc = ");
+        serial_hex64((uint64_t)(int64_t)event_timeout_rc);
+        serial_write("\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    int ipc_timeout_rc = ipc_timeout_worker_selftest(&worker_thread);
+    if (ipc_timeout_rc != 0) {
+        serial_write("ProsenjitOS: ERROR IPC timeout regression rc = ");
+        serial_hex64((uint64_t)(int64_t)ipc_timeout_rc);
+        serial_write("\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_schedule() != 0 || thread_current() != &init_thread) {
+        serial_write("ProsenjitOS: ERROR timeout regression scheduler restore failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: registered IPC/EVENT timeout worker regression passed\\n");
     for (struct pros_thread *guard_thread = &init_thread;
          guard_thread; guard_thread = (guard_thread == &init_thread ? &worker_thread : 0)) {
         uint64_t stack_base = (uint64_t)(uintptr_t)guard_thread->kernel_stack_base;
