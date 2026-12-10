@@ -130,9 +130,9 @@ static int event_valid_locked(struct pros_event *event)
         return 0;
     for (uint32_t i = 0u; i < event->waiter_count; ++i) {
         struct pros_thread *waiter = event->waiters[i];
-        if (!waiter || waiter->wait_channel != event ||
-            waiter->wait_kind != PROS_THREAD_WAIT_EVENT ||
-            waiter->state != PROS_THREAD_BLOCKED)
+        if (!waiter || waiter->state != PROS_THREAD_BLOCKED ||
+            !thread_wait_registration_matches(
+                waiter, event, PROS_THREAD_WAIT_EVENT))
             return 0;
         for (uint32_t j = i + 1u; j < event->waiter_count; ++j)
             if (event->waiters[j] == waiter) return 0;
