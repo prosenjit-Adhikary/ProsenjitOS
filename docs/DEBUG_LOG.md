@@ -2296,3 +2296,13 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Integrated the existing #781 branch as a dependency into the desktop stack using two-parent merge commits and tree overlays; no duplicate PR or copied implementation was created. Merge heads: #770 `078fbc5d...`, #772 `d197ada4...`, #778 `72772a8e...`, #780 `2a49dda5...`.
 - #770 exact-head CI passed. #772/#778/#780 Security Architecture passed; their Build/Boot workflows were still running when this log entry was authored. Recheck those exact SHAs before claiming full stack validation.
 - Phase 3 remains IN PROGRESS. Process syscall dispatch, user-space IPC channel creation, spawn-time capability bootstrap, finalizer-safe channel reclamation, graceful shutdown, and CPL3 desktop session tests remain outstanding.
+
+
+### 2026-12-10 — DML session-control protocol and kernel IPC bootstrap work
+
+- Implemented the native DML STOP/ACK path on the existing PR #778 branch: independent send/receive endpoints, spawn ABI v2, bounded cooperative polling/yield, wait/reap, endpoint close, timeout ownership retention, and force-stop only when explicitly enabled.
+- Added the child-side event-loop helper with retry state so a successful shutdown callback is not repeated if ACK transmission must be retried. A required manifest feature bit prevents launching non-cooperative legacy entrypoints through this backend.
+- Exact host validation head 059cf48737fc3dc4442f26e268be17d7256e5734 passed Security Architecture and Build/Boot; the newer feature-gate head a3112ce84ee1f1a1c2b7ef13c508c7a303b72b43 is still running its exact-head checks.
+- Kernel PR #781 adds IPC_CREATE, IPC_TRY_RECEIVE, SCHED_YIELD, paired queue ownership, and atomic spawn-v2 capability transfer. A previous QEMU trace isolated IPC_CREATE failure to dropping an owner-only object reference after handle allocation; switched to object_release() so the factory reference is dropped while the process handle remains the live owner. Latest kernel head de9e84503644a19bade3e565b481fd9a3f83c30b has Security Architecture SUCCESS and Build/Boot IN PROGRESS.
+- Earlier QEMU failure at stage 7 is not counted as a pass. The new exact-head QEMU run must show the CPL3 STOP/ACK and reap milestones before this dependency is accepted.
+- Production desktop shell entrypoints have not yet been converted to call the helper; the manifest feature gate currently prevents falsely claiming graceful shutdown support for them. Phase 3 remains IN PROGRESS.
