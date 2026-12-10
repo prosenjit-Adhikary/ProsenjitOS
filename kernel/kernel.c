@@ -523,12 +523,14 @@ static void cpl3_bootstrap_user_thread_entry(void) {
         static const char spawn_arg1[] = "user-abi";
         static const char spawn_env[] = "PROS_PHASE1=1";
         uint8_t spawn_request_blob[
-            sizeof(struct prosenjit_process_spawn_request_v1) + 128u]
+            sizeof(struct prosenjit_process_spawn_request_v2) + 128u]
             __attribute__((aligned(8))) = {0};
-        struct prosenjit_process_spawn_request_v1 *request =
-            (struct prosenjit_process_spawn_request_v1 *)(void *)spawn_request_blob;
-        uint32_t cursor = (uint32_t)sizeof(*request);
-        request->abi_version = PROSENJIT_PROCESS_SPAWN_ABI_VERSION;
+        struct prosenjit_process_spawn_request_v2 *request_v2 =
+            (struct prosenjit_process_spawn_request_v2 *)(void *)spawn_request_blob;
+        struct prosenjit_process_spawn_request_v1 *request = &request_v2->v1;
+        uint32_t cursor = (uint32_t)sizeof(*request_v2);
+        request->abi_version = PROSENJIT_PROCESS_SPAWN_ABI_VERSION_V2;
+        request_v2->bootstrap_control_handle = 0u;
         request->argc = 2u;
         request->envc = 1u;
         request->path_offset = cursor;
@@ -582,7 +584,7 @@ static void cpl3_bootstrap_user_thread_entry(void) {
         uint32_t path_bytes = (uint32_t)sizeof(spawn_probe_path);
         uint32_t cursor = (uint32_t)sizeof(*request);
         request->struct_size = cursor + path_bytes + path_bytes;
-        request->abi_version = PROSENJIT_PROCESS_SPAWN_ABI_VERSION + 1u;
+        request->abi_version = PROSENJIT_PROCESS_SPAWN_ABI_VERSION_V2 + 1u;
         request->argc = 1u;
         request->envc = 0u;
         request->path_offset = cursor;
