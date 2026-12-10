@@ -12,10 +12,10 @@ static uint64_t runtime_instance_sequence;
 
 static int runtime_event_id_valid(const char *id)
 {
-    if (!id || id[0] == '\\0')
+    if (!id || id[0] == '\0')
         return 0;
     for (uint32_t i = 0u; i < PROS_DML_ID_MAX; ++i)
-        if (id[i] == '\\0')
+        if (id[i] == '\0')
             return 1;
     return 0;
 }
@@ -51,7 +51,7 @@ static int runtime_event_push(struct pros_dml_runtime *runtime,
     event->status = status;
     for (uint32_t i = 0u; i < PROS_DML_ID_MAX; ++i) {
         event->desktop_id[i] = desktop_id[i];
-        if (desktop_id[i] == '\\0')
+        if (desktop_id[i] == '\0')
             break;
     }
     runtime->event_tail =
@@ -149,7 +149,7 @@ static int runtime_valid(const struct pros_dml_runtime *runtime)
 
     if (runtime->active_count == 0u) {
         if (runtime->active_root != PROS_DML_NO_SELECTION ||
-            runtime->session_desktop_id[0] != '\\0')
+            runtime->session_desktop_id[0] != '\0')
             return 0;
     } else if (!runtime_event_id_valid(runtime->session_desktop_id)) {
         return 0;
@@ -290,7 +290,7 @@ int pros_dml_runtime_init(struct pros_dml_runtime *runtime,
     runtime->instance_cookie = ++runtime_instance_sequence;
     runtime->session_generation = 0u;
     for (uint32_t i = 0u; i < PROS_DML_ID_MAX; ++i)
-        runtime->session_desktop_id[i] = '\\0';
+        runtime->session_desktop_id[i] = '\0';
     runtime->next_event_sequence = 1u;
     runtime->event_head = 0u;
     runtime->event_tail = 0u;
@@ -335,7 +335,7 @@ int pros_dml_runtime_start(struct pros_dml_runtime *runtime,
     ++runtime->session_generation;
     for (uint32_t i = 0u; i < PROS_DML_ID_MAX; ++i) {
         runtime->session_desktop_id[i] = desktop_id[i];
-        if (desktop_id[i] == '\\0')
+        if (desktop_id[i] == '\0')
             break;
     }
     rc = runtime_event_push(runtime, PROS_DML_EVENT_SESSION_STARTING,
@@ -447,7 +447,7 @@ rollback:
     }
     runtime->active_root = PROS_DML_NO_SELECTION;
     for (uint32_t i = 0u; i < PROS_DML_ID_MAX; ++i)
-        runtime->session_desktop_id[i] = '\\0';
+        runtime->session_desktop_id[i] = '\0';
     (void)runtime_event_push(runtime, PROS_DML_EVENT_SESSION_START_FAILED,
                              rc, desktop_id);
     return rc;
@@ -478,7 +478,7 @@ int pros_dml_runtime_stop(struct pros_dml_runtime *runtime)
     }
     runtime->active_root = PROS_DML_NO_SELECTION;
     for (uint32_t i = 0u; i < PROS_DML_ID_MAX; ++i)
-        runtime->session_desktop_id[i] = '\\0';
+        runtime->session_desktop_id[i] = '\0';
     (void)runtime_event_push(runtime, PROS_DML_EVENT_SESSION_STOPPED,
                              PROS_DML_OK, desktop_id);
     return PROS_DML_OK;
