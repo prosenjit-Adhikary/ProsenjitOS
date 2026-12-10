@@ -598,6 +598,80 @@ user_test_entry:
     jnz .user_halt
     mov r15, 12
 
+    ; Manual-reset EVENT: initially signaled poll succeeds, RESET makes a
+    ; zero-timeout wait fail, SET makes it succeed again, then close the handle.
+    mov rax, 23                 ; PROSENJIT_SYS_EVENT_CREATE
+    mov edi, 1                  ; manual_reset = true
+    mov esi, 1                  ; initially signaled
+    int 0x80
+    test rax, rax
+    jz .user_halt
+    mov r13, rax
+    mov rax, 26                 ; PROSENJIT_SYS_EVENT_WAIT
+    mov rdi, r13
+    xor esi, esi                ; zero-timeout poll
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+    mov rax, 25                 ; PROSENJIT_SYS_EVENT_RESET
+    mov rdi, r13
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+    mov rax, 26
+    mov rdi, r13
+    xor esi, esi
+    int 0x80
+    mov rbx, 0xFFFFFFFFFFFFFF92 ; PROSENJIT_SYSCALL_ETIMEDOUT
+    cmp rax, rbx
+    jne .user_halt
+    mov rax, 24                 ; PROSENJIT_SYS_EVENT_SET
+    mov rdi, r13
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+    mov rax, 26
+    mov rdi, r13
+    xor esi, esi
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+    mov rdi, r13
+    mov rax, 3                  ; PROSENJIT_SYS_HANDLE_CLOSE
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+    mov r15, 13
+
+    ; Auto-reset EVENT consumes exactly one successful poll; the next poll
+    ; must time out. This also checks initial-state and reset-mode ABI fields.
+    mov rax, 23                 ; PROSENJIT_SYS_EVENT_CREATE
+    xor edi, edi                ; manual_reset = false
+    mov esi, 1                  ; initially signaled
+    int 0x80
+    test rax, rax
+    jz .user_halt
+    mov r13, rax
+    mov rax, 26
+    mov rdi, r13
+    xor esi, esi
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+    mov rax, 26
+    mov rdi, r13
+    xor esi, esi
+    int 0x80
+    mov rbx, 0xFFFFFFFFFFFFFF92 ; PROSENJIT_SYSCALL_ETIMEDOUT
+    cmp rax, rbx
+    jne .user_halt
+    mov rdi, r13
+    mov rax, 3                  ; PROSENJIT_SYS_HANDLE_CLOSE
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+    mov r15, 14
+
     ; Ask the kernel to finish the CPL3 test. The kernel validates the
     ; caller privilege and user mapping before returning to its trampoline.
     xor edi, edi
