@@ -12,6 +12,7 @@ struct pros_thread;
 #define PROSENJIT_EVENT_OK 0
 #define PROSENJIT_EVENT_EINVAL -1
 #define PROSENJIT_EVENT_EBUSY -2
+#define PROSENJIT_EVENT_EAGAIN -3
 
 struct pros_event {
     struct pros_object object;
