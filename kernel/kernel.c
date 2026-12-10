@@ -762,6 +762,7 @@ void user_mode_test_complete(void) {
         }
     }
 
+    serial_write("ProsenjitOS: native CPL3 child and kernel reap worker queued; CPL3 timer preemption remains disabled\\n");
     serial_write("ProsenjitOS: native CPL3 children and kernel reap worker queued; parent will remain at the approved idle continuation until reaped\n");
 }
 
