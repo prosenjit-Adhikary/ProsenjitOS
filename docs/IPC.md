@@ -19,6 +19,10 @@ bounded message queue. Each message is limited to 64 bytes.
 - Blocking receive registers a bounded waiter, retains an object reference,
   blocks the thread, and retries the syscall after wakeup. Cancellation,
   process exit and channel revocation remove the waiter and release its pin.
+- `PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT` (27) shares the receive buffer ABI and
+  accepts R8 = timeout milliseconds; zero polls and `UINT64_MAX` is infinite.
+  Finite IPC waits use absolute PIT deadlines and return `ETIMEDOUT` without
+  replaying the receive operation.
 
 The CPL3 `PROSENJIT_SYS_IPC_CREATE` syscall (ABI 20) creates two distinct
 kernel-owned channel objects and returns their handles in RAX and RDX. They
@@ -81,7 +85,7 @@ and timeout conversion boundaries.
    wait-registration abstraction, including cross-object ownership.
 3. Implement coordinated IPC/EVENT WaitAny and WaitAll, including duplicate
    object handling and atomic registration/rollback.
-4. Generalize the current bounded PIT-driven EVENT deadline service into a shared timeout/deadline worker for every waitable object, including IPC.
+4. Consolidate the bounded PIT-driven EVENT/IPC deadline scans into one shared timeout/deadline worker with common registration and cancellation.
 5. Add the Windows HANDLE wait syscall and its guest-handle translation.
 6. Add full CPL3 IPC/EVENT ABI round-trip tests, timeout races, cancellation,
    teardown, and SMP validation with proper scheduler/object locking.
