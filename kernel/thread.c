@@ -1570,6 +1570,59 @@ int thread_kernel_selftest(void) {
     probe.wait_registration.mode = PROS_WAIT_MODE_ALL;
     if (!thread_wait_registration_multi_valid(&probe.wait_registration))
         return -3;
+
+    /*
+     * Reject every malformed transaction field independently. Keep the
+     * baseline valid between probes so one corruption cannot mask another.
+     */
+    probe.wait_registration.mode = 2u;
+    if (thread_wait_registration_multi_valid(&probe.wait_registration))
+        return -3;
+    probe.wait_registration.mode = PROS_WAIT_MODE_ALL;
+    probe.wait_registration.winner_index = 0u;
+    if (thread_wait_registration_multi_valid(&probe.wait_registration))
+        return -3;
+    probe.wait_registration.winner_index = UINT32_MAX;
+    probe.wait_registration.completed = 1u;
+    if (thread_wait_registration_multi_valid(&probe.wait_registration))
+        return -3;
+    probe.wait_registration.completed = 0u;
+    probe.wait_registration.result = 1u;
+    if (thread_wait_registration_multi_valid(&probe.wait_registration))
+        return -3;
+    probe.wait_registration.result = 0u;
+
+    void *saved_object = probe.wait_registration.entries[1].object;
+    uint32_t saved_kind = probe.wait_registration.entries[1].kind;
+    probe.wait_registration.entries[1].object = 0;
+    if (thread_wait_registration_multi_valid(&probe.wait_registration))
+        return -3;
+    probe.wait_registration.entries[1].object = saved_object;
+    probe.wait_registration.entries[1].kind = PROS_THREAD_WAIT_NONE;
+    if (thread_wait_registration_multi_valid(&probe.wait_registration))
+        return -3;
+    probe.wait_registration.entries[1].kind = saved_kind;
+    probe.wait_registration.entries[1].owns_reference = 0u;
+    if (thread_wait_registration_multi_valid(&probe.wait_registration))
+        return -3;
+    probe.wait_registration.entries[1].owns_reference = 1u;
+    probe.wait_registration.entries[1].reserved[2] = 1u;
+    if (thread_wait_registration_multi_valid(&probe.wait_registration))
+        return -3;
+    probe.wait_registration.entries[1].reserved[2] = 0u;
+
+    probe.wait_registration.entry_count = 1u;
+    if (thread_wait_registration_multi_valid(&probe.wait_registration))
+        return -3;
+    probe.wait_registration.entry_count = PROS_THREAD_WAIT_OBJECTS_MAX + 1u;
+    if (thread_wait_registration_multi_valid(&probe.wait_registration))
+        return -3;
+    probe.wait_registration.entry_count = 2u;
+
+    probe.wait_registration.entries[2].kind = PROS_THREAD_WAIT_EVENT;
+    if (thread_wait_registration_multi_valid(&probe.wait_registration))
+        return -3;
+    probe.wait_registration.entries[2].kind = PROS_THREAD_WAIT_NONE;
     probe.wait_registration.entries[1].object =
         probe.wait_registration.entries[0].object;
     if (thread_wait_registration_multi_valid(&probe.wait_registration))
