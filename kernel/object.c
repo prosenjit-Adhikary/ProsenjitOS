@@ -2209,7 +2209,7 @@ int object_selftest(void)
     int overflow_retain_rc = object_retain_locked(&object);
     object.refcount = 1u;
     object.flags = PROS_OBJECT_FLAG_REVOKED;
-    int revoked_retain_rc = object_retain_locked(&object);
+    revoked_retain_rc = object_retain_locked(&object);
     object.flags = 0u;
     int null_retain_rc = object_retain_locked(0);
     object_irq_restore(retain_irq_flags);
