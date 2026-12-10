@@ -190,7 +190,10 @@ static int event_wake_waiters_locked(struct pros_event *event)
     uint32_t index = 0u;
     while (index < event->waiter_count) {
         struct pros_thread *thread = event->waiters[index];
-        if (thread_wake(thread) == 0) {
+        int wake_rc = thread->blocked_syscall != 0u
+            ? thread_wake_complete(thread, 0u)
+            : thread_wake(thread);
+        if (wake_rc == 0) {
             event_remove_waiter_locked(event, index);
             ++woke;
             if (!event->manual_reset) {
