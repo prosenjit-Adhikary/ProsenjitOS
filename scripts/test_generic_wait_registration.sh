@@ -40,6 +40,9 @@ ipc_validation="$(sed -n '/^static int ipc_channel_state_valid(/,/^}/p' "$ROOT/k
 grep -Fq 'thread_wait_registration_matches(' <<<"$ipc_validation"
 grep -Fq 'fake_waiter.wait_registration.entries[0].object = &channel' "$ROOT/kernel/ipc.c"
 grep -Fq 'fake_waiter.wait_registration.entries[0].owns_reference = 1u' "$ROOT/kernel/ipc.c"
+grep -Fq 'fake_waiter.wait_registration.entries[0].reserved[0] = 1u' "$ROOT/kernel/ipc.c"
+grep -Fq 'ipc_channel_waiter_valid(&channel, &fake_waiter)' "$ROOT/kernel/ipc.c"
+
 
 
 grep -Fq 'thread_wait_registration_matches(' "$ROOT/kernel/event.c"
