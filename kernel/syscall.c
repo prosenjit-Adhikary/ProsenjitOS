@@ -758,6 +758,8 @@ ipc_receive_retry: ;
                 process, registers[5], &process->address_space, registers[4]);
             if (wait_rc == -2)
                 registers[0] = PROSENJIT_SYSCALL_EAGAIN;
+            else if (wait_rc == -4)
+                registers[0] = PROSENJIT_SYSCALL_EBUSY;
             else if (wait_rc == -6)
                 registers[0] = PROSENJIT_SYSCALL_EFAULT;
             else
