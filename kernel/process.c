@@ -1982,12 +1982,21 @@ static int process_exit_internal(struct pros_process *process, int32_t exit_code
      */
     uint64_t irq_flags = process_irq_save();
     int rc = -1;
-    if (!process_is_live(process) || process->teardown_busy ||
+    if (!process_is_live(process)) {
+        rc = -10;
+        goto out;
+    }
+    if (process->teardown_busy ||
         (process->termination_reserved && !allow_termination_reservation) ||
         (allow_termination_reservation && !process->termination_reserved) ||
-        process->state == PROS_PROCESS_DEAD ||
-        process_has_children(process))
+        process->state == PROS_PROCESS_DEAD) {
+        rc = -11;
         goto out;
+    }
+    if (process_has_children(process)) {
+        rc = -12;
+        goto out;
+    }
     if (process_exec_stage_owner_pending(process->pid)) {
         rc = -2;
         goto out;
@@ -2007,17 +2016,23 @@ static int process_exit_internal(struct pros_process *process, int32_t exit_code
         if (!process->windows_handles || !process->linux_fds ||
             pros_win_handle_table_can_close_all(process->windows_handles) != 0 ||
             pros_linux_fd_table_can_close_all(process->linux_fds) != 0 ||
-            thread_process_termination_preflight(process) != 0)
+            thread_process_termination_preflight(process) != 0) {
+            rc = -13;
             goto out;
+        }
 
         if (current_process == process || thread_process_is_current(process)) {
-            if (paging_switch_kernel() != 0)
+            if (paging_switch_kernel() != 0) {
+                rc = -14;
                 goto out;
+            }
             current_process = 0;
         }
 
-        if (thread_terminate_process(process) != 0)
+        if (thread_terminate_process(process) != 0) {
+            rc = -15;
             goto out;
+        }
 
         /* Threads are stopped before the terminal state becomes observable. */
         process->exit_code = exit_code;
