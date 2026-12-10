@@ -625,9 +625,15 @@ static int process_spawn_internal(
                   const struct pros_file_admission_record *admission,
                   const char *const *argv, uint32_t argc,
                   const char *const *envp, uint32_t envc,
-                  uint64_t parent_control_handle) {
+                  uint64_t control_to_child_handle,
+                  uint64_t control_from_child_handle) {
     if (!child || !thread || !image || image_size == 0u ||
-        (parent_control_handle != 0u && !parent) ||
+        ((control_to_child_handle != 0u ||
+          control_from_child_handle != 0u) && !parent) ||
+        ((control_to_child_handle == 0u) !=
+         (control_from_child_handle == 0u)) ||
+        (control_to_child_handle != 0u &&
+         control_to_child_handle == control_from_child_handle) ||
         image_size > 0x02000000ULL || !admission ||
         pid == 0u || tid == 0u)
         return -1;
@@ -722,19 +728,32 @@ static int process_spawn_internal(
     }
 
     uint64_t initial_user_argument = 0u;
-    if (parent_control_handle != 0u) {
-        const uint64_t control_rights =
+    uint64_t initial_user_argument1 = 0u;
+    if (control_to_child_handle != 0u) {
+        const uint64_t parent_rights =
             PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE;
-        if (handle_check(&parent->handles, parent_control_handle,
-                         control_rights, PROS_OBJECT_IPC) != 0) {
+        if (handle_check(&parent->handles, control_to_child_handle,
+                         parent_rights, PROS_OBJECT_IPC) != 0 ||
+            handle_check(&parent->handles, control_from_child_handle,
+                         parent_rights, PROS_OBJECT_IPC) != 0) {
             failure_code = -5009;
             goto rollback_process;
         }
+        /* Child receives from the parent->child queue and sends on the
+         * independent child->parent queue; no endpoint can consume its own
+         * outgoing STOP message. */
         initial_user_argument = handle_transfer_copy(
             &parent->handles, &child->handles,
-            parent_control_handle, control_rights);
+            control_to_child_handle, PROSENJIT_CAP_READ);
         if (initial_user_argument == PROSENJIT_HANDLE_INVALID) {
             failure_code = -5010;
+            goto rollback_process;
+        }
+        initial_user_argument1 = handle_transfer_copy(
+            &parent->handles, &child->handles,
+            control_from_child_handle, PROSENJIT_CAP_WRITE);
+        if (initial_user_argument1 == PROSENJIT_HANDLE_INVALID) {
+            failure_code = -5011;
             goto rollback_process;
         }
     }
@@ -775,6 +794,7 @@ static int process_spawn_internal(
         failure_code = -2002;
         goto rollback_process;
     }
+    thread->user_interrupt_frame_storage.rsi = initial_user_argument1;
     if (process_spawn_test_should_fail(
             PROS_PROCESS_SPAWN_FAIL_AFTER_USER_FRAME)) {
         failure_code = -5005;
@@ -835,7 +855,7 @@ int process_spawn(struct pros_process *parent,
         envp, envc, 0u);
 }
 
-int process_spawn_with_control_handle(
+int process_spawn_with_control_channel(
     struct pros_process *parent, struct pros_process *child,
     struct pros_thread *thread, uint64_t pid, uint64_t tid,
     uint32_t security_level, const uint8_t *image, uint64_t image_size,
@@ -1020,7 +1040,7 @@ static int process_spawn_owned_internal(
     process_irq_restore(irq_flags);
 
     rc = parent_control_handle != 0u
-        ? process_spawn_with_control_handle(parent, child, thread, pid, tid,
+        ? process_spawn_with_control_channel(parent, child, thread, pid, tid,
               security_level, image, image_size, admission, argv, argc,
               envp, envc, parent_control_handle)
         : process_spawn(parent, child, thread, pid, tid, security_level,
@@ -1052,7 +1072,7 @@ int process_spawn_owned(struct pros_process *parent, uint32_t security_level,
         image_size, admission, argv, argc, envp, envc, 0u, pid_out);
 }
 
-int process_spawn_owned_with_control_handle(
+int process_spawn_owned_with_control_channel(
                         struct pros_process *parent, uint32_t security_level,
                         const uint8_t *image, uint64_t image_size,
                         const struct pros_file_admission_record *admission,
@@ -1273,7 +1293,7 @@ static int process_spawn_path_owned_internal(
     process_irq_restore(irq_flags);
 
     rc = parent_control_handle != 0u
-        ? process_spawn_owned_with_control_handle(parent, PROS_SECURITY_LIMITED,
+        ? process_spawn_owned_with_control_channel(parent, PROS_SECURITY_LIMITED,
               slot->image, image_size, &admission, argv, argc, envp, envc,
               parent_control_handle, pid_out)
         : process_spawn_owned(parent, PROS_SECURITY_LIMITED, slot->image,
@@ -1300,7 +1320,7 @@ int process_spawn_path_owned(struct pros_process *parent, const char *path,
         envp, envc, 0u, pid_out, cleanup_token_out);
 }
 
-int process_spawn_path_owned_with_control_handle(
+int process_spawn_path_owned_with_control_channel(
                              struct pros_process *parent, const char *path,
                              const char *const *argv, uint32_t argc,
                              const char *const *envp, uint32_t envc,
@@ -1667,7 +1687,7 @@ int process_spawn_user_request(struct pros_process *parent,
             PROSENJIT_PROCESS_SPAWN_ABI_VERSION_V2) {
             const struct prosenjit_process_spawn_request_v2 *request_v2 =
                 (const struct prosenjit_process_spawn_request_v2 *)(const void *)blob;
-            rc = process_spawn_path_owned_with_control_handle(
+            rc = process_spawn_path_owned_with_control_channel(
                 parent, path, argv, request->argc, envp, request->envc,
                 request_v2->control_to_child_handle,
                 request_v2->control_from_child_handle, pid_out,
