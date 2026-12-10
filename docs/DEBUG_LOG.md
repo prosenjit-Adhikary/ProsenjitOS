@@ -2270,3 +2270,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Exact source head: 07b6bd9e9d7ea19ffaeb86841030d63c42cb4983. Build and boot-test #13246 (run 47472224166) passed; kernel/boot artifact build, ProsenjitFS block-init diagnostic, exFAT formatter, ISO QEMU and native BIOS QEMU all passed. Both QEMU logs contain process lifecycle/parent/exit-wait and process unregister/PID ownership guard success markers. Security Architecture #12734 (run 47472224233) passed on the same exact head.
 - Remaining Phase 2 gaps: Windows waitability and full cross-process HANDLE semantics; Linux VFS-backed open-file-description/file-position integration and errno behavior; automatic inheritance wiring into real guest process creation; native/guest cross-process transfer and syscall/usercopy integration; AP/SMP contention stress and physical hardware validation.
 - PR #761 remains Draft/Open/Unmerged.
+
+
+## 2026-12-10 — IPC operation pinning
+
+- Added generic native handle_acquire(): it validates the handle generation, rights, expected object type, object state and refcount, then increments the object reference under the same object lock. The caller must release the returned pin on every path.
+- IPC_SEND and IPC_RECEIVE now acquire an operation pin after the security intent is authorized and release it on all completed/error paths. IPC_RECEIVE releases its temporary pin before returning INTERNAL_BLOCK.
+- Successful ipc_channel_wait() now takes a separate object reference before publishing the channel pointer in the waiter array. The reference is released when the waiter is removed by send/wake, process-thread cancellation, or channel revoke. This keeps a blocked receiver's channel alive after its syscall pin is dropped.
+- Added object self-test coverage proving an acquired pin survives handle close, then releases to the owner reference; added IPC/kernel self-test refcount assertions for waiter registration, wake, revoke and process-exit cancellation.
+- User-space IPC_CREATE, spawn-time capability handoff, finalizer-safe dynamic channel reclamation, and SMP scheduler/IPC synchronization remain out of scope and blocked. No runtime/CI PASS is claimed yet; exact-head Build/Boot must run the kernel and IPC/QEMU paths.
