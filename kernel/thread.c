@@ -395,6 +395,7 @@ static int thread_initialize(struct pros_thread *thread,
     thread->entry = entry;
     thread->interrupt_frame = 0;
     thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    thread->termination_safe_rip = 0u;
     for (size_t i = 0; i < sizeof(thread->user_interrupt_frame_storage) / sizeof(uint64_t); ++i)
         ((uint64_t *)&thread->user_interrupt_frame_storage)[i] = 0;
     thread->wait_channel = 0;
@@ -567,7 +568,7 @@ int thread_process_termination_preflight(struct pros_process *process) {
          thread = thread->registry_next) {
         if (thread->process != process) continue;
         if (thread->state == PROS_THREAD_DEAD) {
-            if (thread->wait_channel) {
+            if (thread->wait_channel || thread->termination_safe_rip != 0u) {
                 thread_irq_restore(irq_flags);
                 return -1;
             }
@@ -580,7 +581,8 @@ int thread_process_termination_preflight(struct pros_process *process) {
          * like a safe USER/NONE continuation and discard kernel resources.
          */
         if (!thread->interrupt_frame) {
-            if (thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE) {
+            if (thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE ||
+                thread->termination_safe_rip != 0u) {
                 thread_irq_restore(irq_flags);
                 return -1;
             }
@@ -591,12 +593,20 @@ int thread_process_termination_preflight(struct pros_process *process) {
                 thread_irq_restore(irq_flags);
                 return -1;
             }
-            /* A valid saved CPL0 continuation must run to completion. */
-            thread_irq_restore(irq_flags);
-            return -1;
+            /*
+             * Ordinary CPL0 continuations must run to completion. Only a
+             * trusted kernel-marked idle continuation at the exact approved
+             * RIP may be terminated by an external reaper.
+             */
+            if (thread->termination_safe_rip == 0u ||
+                thread->interrupt_frame->rip != thread->termination_safe_rip) {
+                thread_irq_restore(irq_flags);
+                return -1;
+            }
         } else if (thread->interrupt_frame_kind ==
                        PROS_INTERRUPT_FRAME_USER) {
-            if (!thread_interrupt_frame_valid(thread->interrupt_frame,
+            if (thread->termination_safe_rip != 0u ||
+                !thread_interrupt_frame_valid(thread->interrupt_frame,
                     PROS_INTERRUPT_FRAME_USER)) {
                 thread_irq_restore(irq_flags);
                 return -1;
@@ -612,6 +622,26 @@ int thread_process_termination_preflight(struct pros_process *process) {
             return -1;
         }
     }
+    thread_irq_restore(irq_flags);
+    return 0;
+}
+
+int thread_mark_current_termination_safe(uint64_t safe_rip)
+{
+    uint64_t irq_flags;
+    if (safe_rip < 0xFFFF800000000000ULL)
+        return -1;
+    irq_flags = thread_irq_save();
+    struct pros_thread *thread = current_thread;
+    if (!thread || !thread->process ||
+        thread->owner_kind != PROS_THREAD_OWNER_PROCESS ||
+        thread->state != PROS_THREAD_RUNNING ||
+        thread->termination_safe_rip != 0u ||
+        thread->wait_channel || thread->blocked_syscall) {
+        thread_irq_restore(irq_flags);
+        return -1;
+    }
+    thread->termination_safe_rip = safe_rip;
     thread_irq_restore(irq_flags);
     return 0;
 }
@@ -661,6 +691,7 @@ int thread_terminate_process(struct pros_process *process) {
         thread->blocked_syscall = 0;
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+        thread->termination_safe_rip = 0u;
         thread->next = 0;
         thread->prev = 0;
         thread->state = PROS_THREAD_DEAD;
@@ -693,7 +724,7 @@ int thread_reap_process(struct pros_process *process) {
         if (thread->process != process) continue;
         uint64_t stack_base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
         if (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
-            thread_is_queued(thread)) {
+            thread->termination_safe_rip != 0u || thread_is_queued(thread)) {
             thread_irq_restore(irq_flags);
             return -1;
         }
@@ -747,6 +778,7 @@ int thread_reap_process(struct pros_process *process) {
         thread->process = 0;
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+        thread->termination_safe_rip = 0u;
         thread->wait_channel = 0;
         thread->blocked_syscall = 0;
     }
