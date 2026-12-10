@@ -455,6 +455,7 @@ int process_init(struct pros_process *process,
     process->quarantined = 0;
     process->quarantine_previous_state = 0;
     process->teardown_busy = 0u;
+    process->termination_reserved = 0u;
     for (uint32_t i = 0u; i < sizeof(process->lifecycle_reserved); ++i)
         process->lifecycle_reserved[i] = 0u;
     process->user_entry = 0;
@@ -1639,6 +1640,9 @@ int process_owned_spawn_lifecycle_selftest(
     return 0;
 }
 
+static int process_exit_internal(struct pros_process *process, int32_t exit_code,
+                                 int allow_termination_reservation);
+
 int process_terminate_child(struct pros_process *parent, uint64_t pid,
                             int32_t exit_code)
 {
@@ -1664,22 +1668,24 @@ int process_terminate_child(struct pros_process *parent, uint64_t pid,
         return PROS_VFS_OK;
     }
     if (!process_is_active(child) || process_has_children(child) ||
-        child->teardown_busy) {
+        child->teardown_busy || child->termination_reserved) {
         process_irq_restore(irq_flags);
         return PROS_VFS_EBUSY;
     }
+    child->termination_reserved = 1u;
     process_irq_restore(irq_flags);
 
     /*
-     * Do not hold process IRQ exclusion across process_exit(): provider close
-     * callbacks must run with interrupts enabled. process_exit revalidates
-     * lifecycle state under its own lock and serializes concurrent terminators.
+     * process_exit_internal consumes the reservation while committing the
+     * zombie transition under IRQ exclusion, then runs provider closes with
+     * interrupts enabled. Other terminators/reapers cannot race this child.
      */
-    return process_exit(child, exit_code) == 0
+    return process_exit_internal(child, exit_code, 1) == 0
         ? PROS_VFS_OK : PROS_VFS_EBUSY;
 }
 
-int process_exit(struct pros_process *process, int32_t exit_code) {
+static int process_exit_internal(struct pros_process *process, int32_t exit_code,
+                                 int allow_termination_reservation) {
     /*
      * Registry, CR3 and thread/IPC waiter transitions are committed under
      * UP IRQ exclusion. Fallible VFS provider closes must run after leaving
@@ -1688,10 +1694,15 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
     uint64_t irq_flags = process_irq_save();
     int rc = -1;
     if (!process_is_live(process) || process->teardown_busy ||
+        (process->termination_reserved && !allow_termination_reservation) ||
+        (allow_termination_reservation && !process->termination_reserved) ||
         process_exec_stage_owner_pending(process->pid) ||
         process->state == PROS_PROCESS_DEAD ||
         process_has_children(process))
         goto out;
+
+    if (allow_termination_reservation)
+        process->termination_reserved = 0u;
 
     if (process->state == PROS_PROCESS_ZOMBIE) {
         /* A prior provider close may have failed; preserve the zombie and retry. */
@@ -1745,6 +1756,12 @@ out:
     process_irq_restore(irq_flags);
     return close_rc;
 }
+
+int process_exit(struct pros_process *process, int32_t exit_code)
+{
+    return process_exit_internal(process, exit_code, 0);
+}
+
 static int process_wait_internal(
     struct pros_process *parent, uint64_t pid, int32_t *exit_code,
     const struct pros_address_space *user_space, uint64_t user_exit_code)
@@ -1770,7 +1787,7 @@ static int process_wait_internal(
         rc = -2;
         goto out;
     }
-    if (child->teardown_busy) {
+    if (child->teardown_busy || child->termination_reserved) {
         rc = -4;
         goto out;
     }
