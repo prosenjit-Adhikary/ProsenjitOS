@@ -6,6 +6,7 @@
 #include "heap.h"
 #include "memory.h"
 #include "paging.h"
+#include "timer.h"
 #include "../../include/abi/syscall.h"
 
 static uint64_t thread_irq_save(void) {
