@@ -687,27 +687,36 @@ uint32_t ipc_channel_capacity(const struct pros_ipc_channel *channel) {
     return channel ? PROSENJIT_IPC_CAPACITY : 0;
 }
 
-int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *thread) {
+int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *thread)
+{
+    struct pros_wait_owner_release release = {
+        0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+    };
     if (!channel || !thread)
         return PROSENJIT_IPC_EINVAL;
+
+    /*
+     * The production receive path uses the same coordinated registration and
+     * deferred completion worker as multi-owner waits. Keep the channel lock
+     * across condition check, owner retain, link publication and queue insert;
+     * the ARMING state prevents a sender from waking a partially published
+     * registration. arm_and_block performs the post-publication recheck.
+     */
     uint64_t irq_flags = ipc_lock(channel);
-    if (!ipc_channel_valid(channel) || thread_current() != thread) {
+    if (!ipc_channel_valid(channel) || thread_current() != thread ||
+        thread->state != PROS_THREAD_RUNNING) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
-    /*
-     * A queued message takes precedence over waiter capacity: callers must
-     * retry receive instead of blocking after a sender has already won.
-     */
-    if (channel->count != 0) {
+    if (channel->count != 0u) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EALREADY;
     }
     if (channel->waiter_count >= PROSENJIT_IPC_CAPACITY) {
         ipc_unlock(channel, irq_flags);
-        return PROSENJIT_IPC_EINVAL;
+        return PROSENJIT_IPC_EBUSY;
     }
-    for (uint32_t i = 0; i < channel->waiter_count; ++i) {
+    for (uint32_t i = 0u; i < channel->waiter_count; ++i) {
         struct pros_wait_registration_link *link = channel->waiters[i];
         if (link && link->registration &&
             link->registration->thread == thread) {
@@ -715,30 +724,52 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
             return PROSENJIT_IPC_EINVAL;
         }
     }
-    if (object_retain(&channel->object) != 0) {
+
+    if (thread_wait_registration_begin_coordinated(thread, 1u) != 0) {
         ipc_unlock(channel, irq_flags);
-        return PROSENJIT_IPC_EINVAL;
+        return PROSENJIT_IPC_EBUSY;
     }
-    if (thread_block(channel) != 0) {
-        (void)object_release(&channel->object);
-        ipc_unlock(channel, irq_flags);
-        return PROSENJIT_IPC_EINVAL;
-    }
-    channel->waiters[channel->waiter_count] =
-        pros_wait_registration_find_link(&thread->wait_registration,
-                                         PROS_THREAD_WAIT_IPC, channel);
-    if (!channel->waiters[channel->waiter_count]) {
-        /*
-         * thread_block() has already attached the typed IPC link. A missing
-         * node is an internal registration invariant failure; fail closed
-         * without publishing a raw thread pointer into the channel queue.
-         */
-        ipc_unlock(channel, irq_flags);
-        return PROSENJIT_IPC_EINVAL;
-    }
-    ++channel->waiter_count;
+    int publish_rc = thread_wait_registration_publish_link_with_ops(
+        thread, PROS_THREAD_WAIT_IPC, channel, &ipc_coordinated_wait_ops,
+        &release);
     ipc_unlock(channel, irq_flags);
-    return PROSENJIT_IPC_OK;
+
+    if (release.state == PROS_WAIT_OWNER_RELEASE_PENDING &&
+        thread_wait_owner_release_dispatch(&release) != 0)
+        return PROSENJIT_IPC_EBUSY;
+
+    if (publish_rc != 0) {
+        /*
+         * A failed retain leaves an empty ARMING transaction; a later
+         * publication failure may leave one owner link to drain. Use the
+         * matching rollback path and never expose a partially linked waiter.
+         */
+        if (!pros_wait_registration_idle(&thread->wait_registration)) {
+            int rollback_rc = thread->wait_registration.link_count == 0u
+                ? thread_wait_registration_abort_coordinated(thread)
+                : thread_wait_registration_abort_and_drain_coordinated(thread);
+            if (rollback_rc != 0)
+                return PROSENJIT_IPC_EBUSY;
+        }
+        return PROSENJIT_IPC_EBUSY;
+    }
+
+    int arm_rc = thread_wait_registration_arm_and_block_coordinated(thread);
+    if (arm_rc == 0)
+        return PROSENJIT_IPC_OK;
+    if (arm_rc == 1) {
+        uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+        if (pros_wait_completion_read(&thread->wait_completion,
+                                      &outcome, 0) != 1)
+            return PROSENJIT_IPC_EBUSY;
+        return outcome == PROS_WAIT_OUTCOME_SIGNALED
+            ? PROSENJIT_IPC_EALREADY : PROSENJIT_IPC_EINVAL;
+    }
+
+    /* Fail closed: retire every published owner link before returning. */
+    if (thread_wait_registration_cancel_and_drain_coordinated(thread) != 0)
+        return PROSENJIT_IPC_EBUSY;
+    return PROSENJIT_IPC_EBUSY;
 }
 /*
  * Read-only gate used by process termination before mutating any thread or
