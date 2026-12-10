@@ -129,6 +129,28 @@ static int mock_stop(const struct pros_dml_manifest *manifest,
     return 0;
 }
 
+static int expect_event(struct pros_dml_runtime *runtime,
+                        uint32_t type, uint64_t sequence,
+                        uint64_t generation, int status,
+                        const char *desktop_id)
+{
+    struct pros_dml_runtime_event event;
+    if (pros_dml_runtime_event_next(runtime, &event) != PROS_DML_OK)
+        return 0;
+    return event.runtime_cookie == runtime->instance_cookie &&
+        event.type == type && event.sequence == sequence &&
+        event.session_generation == generation &&
+        event.status == status &&
+        strcmp(event.desktop_id, desktop_id) == 0;
+}
+
+static void drain_events(struct pros_dml_runtime *runtime)
+{
+    struct pros_dml_runtime_event event;
+    while (pros_dml_runtime_event_next(runtime, &event) == PROS_DML_OK) {
+    }
+}
+
 static struct pros_dml_manifest make_manifest(const char *id,
                                                const char *dependency)
 {
@@ -223,6 +245,14 @@ int main(void)
     CHECK(pros_dml_get_state(&manager, "graphics", &state) == PROS_DML_OK &&
           state == PROS_DML_SESSION_FAILED, 6);
     CHECK(pros_dml_runtime_active(&runtime, &active) == PROS_DML_ENOENT, 6);
+    CHECK(expect_event(&runtime, PROS_DML_EVENT_SESSION_STARTING,
+                       1u, 1u, PROS_DML_OK, "session"), 6);
+    CHECK(expect_event(&runtime, PROS_DML_EVENT_SESSION_START_FAILED,
+                       2u, 1u, -77, "session"), 6);
+    {
+        struct pros_dml_runtime_event event;
+        CHECK(pros_dml_runtime_event_next(&runtime, &event) == PROS_DML_ENOENT, 6);
+    }
 
     /* A cleanly rolled-back launch can be retried. */
     mock.fail_start_id = 0;
@@ -233,6 +263,10 @@ int main(void)
     CHECK(strcmp(mock.starts[4], "session") == 0, 7);
     CHECK(pros_dml_runtime_active(&runtime, &active) == PROS_DML_OK &&
           strcmp(active, "session") == 0, 7);
+    CHECK(expect_event(&runtime, PROS_DML_EVENT_SESSION_STARTING,
+                       3u, 2u, PROS_DML_OK, "session"), 7);
+    CHECK(expect_event(&runtime, PROS_DML_EVENT_SESSION_STARTED,
+                       4u, 2u, PROS_DML_OK, "session"), 7);
     {
         struct pros_dml_manager saved_manager = manager;
 
@@ -293,10 +327,18 @@ int main(void)
     mock.fail_stop_id = "session";
     mock.fail_stop_once = 1;
     CHECK(pros_dml_runtime_stop(&runtime) == -77, 8);
+    CHECK(expect_event(&runtime, PROS_DML_EVENT_SESSION_STOPPING,
+                       5u, 2u, PROS_DML_OK, "session"), 8);
+    CHECK(expect_event(&runtime, PROS_DML_EVENT_SESSION_STOP_FAILED,
+                       6u, 2u, -77, "session"), 8);
     CHECK(pros_dml_get_state(&manager, "session", &state) == PROS_DML_OK &&
           state == PROS_DML_SESSION_FAILED, 8);
     CHECK(pros_dml_runtime_active(&runtime, &active) == PROS_DML_ESTATE, 8);
     CHECK(pros_dml_runtime_stop(&runtime) == PROS_DML_OK, 9);
+    CHECK(expect_event(&runtime, PROS_DML_EVENT_SESSION_STOPPING,
+                       7u, 2u, PROS_DML_OK, "session"), 9);
+    CHECK(expect_event(&runtime, PROS_DML_EVENT_SESSION_STOPPED,
+                       8u, 2u, PROS_DML_OK, "session"), 9);
     CHECK(pros_dml_runtime_active(&runtime, &active) == PROS_DML_ENOENT, 9);
     CHECK(pros_dml_get_state(&manager, "session", &state) == PROS_DML_OK &&
           state == PROS_DML_SESSION_STOPPED, 9);
