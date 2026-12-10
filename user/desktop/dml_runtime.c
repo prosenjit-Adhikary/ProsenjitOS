@@ -455,7 +455,7 @@ rollback:
 
 int pros_dml_runtime_stop(struct pros_dml_runtime *runtime)
 {
-    const char *desktop_id;
+    char desktop_id[PROS_DML_ID_MAX];
     if (runtime_callback_active)
         return PROS_DML_ESTATE;
     if (!runtime_valid(runtime))
@@ -464,13 +464,22 @@ int pros_dml_runtime_stop(struct pros_dml_runtime *runtime)
         return PROS_DML_OK;
     if (!runtime_event_reserve(runtime, 2u))
         return PROS_DML_ENOSPC;
-    desktop_id = runtime->session_desktop_id;
+    for (uint32_t i = 0u; i < PROS_DML_ID_MAX; ++i) {
+        desktop_id[i] = runtime->session_desktop_id[i];
+        if (desktop_id[i] == '\0')
+            break;
+    }
     (void)runtime_event_push(runtime, PROS_DML_EVENT_SESSION_STOPPING,
                              PROS_DML_OK, desktop_id);
     while (runtime->active_count != 0u) {
         uint32_t index = runtime->active_order[runtime->active_count - 1u];
         int rc = runtime_stop_index(runtime, index);
         if (rc != PROS_DML_OK) {
+            if (runtime->active_count == 0u) {
+                runtime->active_root = PROS_DML_NO_SELECTION;
+                for (uint32_t i = 0u; i < PROS_DML_ID_MAX; ++i)
+                    runtime->session_desktop_id[i] = '\0';
+            }
             (void)runtime_event_push(runtime,
                 PROS_DML_EVENT_SESSION_STOP_FAILED, rc, desktop_id);
             return rc;
