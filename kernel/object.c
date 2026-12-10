@@ -233,6 +233,7 @@ int object_release_owner(struct pros_object *object) {
     return rc;
 }
 
+struct event_deferred_notice;
 static int event_wake_waiters_locked(struct pros_event_object *event,
                                       int force_wake,
                                       struct pros_object_finalize_event *finalize);
