@@ -581,7 +581,9 @@ int main(void)
         CHECK(pros_dml_runtime_validate_session_ref(&runtime, &malformed) ==
               PROS_DML_EINVAL, 18);
         malformed = first_session_ref;
-        malformed.session_id = 1u; /* Valid catalog slot, wrong root. */
+        malformed.session_id = first_session_ref.session_id == manager.count
+                                   ? 1u : first_session_ref.session_id + 1u;
+        /* A different but in-range catalog slot must be stale. */
         CHECK(pros_dml_runtime_validate_session_ref(&runtime, &malformed) ==
               PROS_DML_ESTALE, 18);
         malformed = first_session_ref;
