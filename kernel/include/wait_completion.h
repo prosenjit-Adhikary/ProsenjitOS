@@ -2051,12 +2051,21 @@ static inline int pros_wait_deferred_queue_selftest(void)
             return -13;
     }
     if (ref.references != 1u ||
-        pros_wait_deferred_queue_reserve(&queue, &reservation) != 0 ||
+        pros_wait_deferred_queue_reserve(&queue, &reservation) != 0)
+        return -14;
+
+    /* Cancellation contention must preserve the live reservation exactly. */
+    __atomic_store_n(&queue.lock, 1u, __ATOMIC_RELEASE);
+    int cancel_contended =
+        pros_wait_deferred_queue_cancel_reservation(&reservation);
+    __atomic_store_n(&queue.lock, 0u, __ATOMIC_RELEASE);
+    if (cancel_contended != -4 || !reservation.active ||
+        reservation.queue != &queue || queue.reserved_count != 1u ||
         pros_wait_deferred_queue_cancel_reservation(&reservation) != 0 ||
         reservation.active || reservation.queue ||
         pros_wait_deferred_queue_cancel_reservation(&reservation) != -1 ||
         queue.reserved_count != 0u)
-        return -14;
+        return -15;
 
     /* Simulate an IRQ producer preempting a worker that owns the queue lock. */
     __atomic_store_n(&queue.lock, 1u, __ATOMIC_RELEASE);
