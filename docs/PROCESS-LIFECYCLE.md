@@ -273,3 +273,14 @@ A deeper review of the current IPC owner contract found that a dynamic user-spac
 - The safe prerequisite is an atomic handle-acquire-and-retain operation (or equivalent operation pin), followed by guaranteed release on every syscall exit; then redesign channel owner teardown so finalization/reclamation occurs only after the channel lock is no longer held and all waiters/in-flight operations are quiescent. Failed teardown must retain a retryable owner token and must not recycle the slot.
 
 Do not implement IPC_CREATE or a DML session-control channel pool until these object/IPC lifetime rules are enforced and regression-tested. This is the concrete safety reason the session-control bootstrap remains blocked, not merely missing API plumbing.
+
+
+### 2026-12-10 — Atomic runtime gate exact-head validation
+
+Candidate PR #780 head `cdc847b1bd0a970f5a03f761e85e494dc24b6894` has now passed both exact-head workflow gates:
+
+- Security Architecture run `48462701885`: SUCCESS.
+- Build and boot-test run `48462701855`: SUCCESS. The changed-path policy selected architecture/documentation validation and desktop script/DML host unit tests; the pthread concurrency regression and session-reference validation matrix ran in the desktop unit-test step.
+- Kernel build, ISO QEMU, and native BIOS QEMU were not selected and therefore were not executed. This pass is not kernel/CPL3 or desktop GUI boot evidence.
+
+The PR remains Draft/Open/Unmerged and still needs the process syscall, IPC control-channel bootstrap, graceful shutdown, and real CPL3 lifecycle integration described above.
