@@ -497,8 +497,10 @@ user_test_entry:
     int 0x80
     test rax, rax
     jz .user_halt
-    mov [r14 + 200], rax
+    mov [r14 + 200], rax       ; parent->child send endpoint
+    mov [r14 + 208], rdx       ; child->parent receive endpoint
     mov [r14 + 1024 + 552], rax
+    mov [r14 + 1024 + 560], rdx
     mov r15, 9
 
     ; Spawn a trusted VFS-backed child through PROCESS_SPAWN ABI v2.
@@ -529,7 +531,7 @@ user_test_entry:
     ; and exit; the scheduler then resumes this parent.
 .session_wait_ack:
     mov rax, 21                 ; PROSENJIT_SYS_IPC_TRY_RECEIVE
-    mov rdi, [r14 + 200]
+    mov rdi, [r14 + 208]
     lea rsi, [r14 + 240]
     mov rdx, 16
     lea rcx, [r14 + 256]
@@ -779,7 +781,12 @@ user_spawn_lifecycle_test_entry:
     jmp .spawn_lifecycle_halt
 
 .spawn_session_control_entry:
-    mov r12, rdi                ; child-local IPC control capability
+    mov r12, rdi                ; child-local receive capability
+    mov r13, rsi                ; child-local send capability
+    test r12, r12
+    jz .spawn_lifecycle_fail_no_stack
+    test r13, r13
+    jz .spawn_lifecycle_fail_no_stack
     sub rsp, 32
     mov rax, 6                  ; PROSENJIT_SYS_IPC_RECEIVE (blocking)
     mov rdi, r12
@@ -799,7 +806,7 @@ user_spawn_lifecycle_test_entry:
     jne .spawn_lifecycle_fail
     mov word [rsp + 6], 2       ; STOP -> ACK, preserving the session nonce
     mov rax, 5                  ; PROSENJIT_SYS_IPC_SEND
-    mov rdi, r12
+    mov rdi, r13
     mov rsi, rsp
     mov rdx, 16
     int 0x80
