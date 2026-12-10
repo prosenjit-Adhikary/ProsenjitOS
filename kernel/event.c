@@ -2,6 +2,7 @@
 #include "process.h"
 #include "thread.h"
 #include "timer.h"
+#include "../../include/abi/syscall.h"
 
 #define PROS_EVENT_OWNED_SLOTS 16u
 
@@ -419,6 +420,16 @@ int event_selftest(struct pros_process *owner)
         goto out;
 
     struct pros_event *event = (struct pros_event *)object;
+    uint64_t deadline = 0u;
+    uint64_t now = timer_ticks();
+    if (timer_frequency_hz() == 0u ||
+        event_deadline_from_ms(0u, &deadline) != 0 ||
+        deadline <= now ||
+        event_deadline_from_ms(1u, &deadline) != 0 ||
+        deadline <= now ||
+        event_deadline_from_ms(UINT64_MAX, &deadline) != 0 ||
+        deadline != 0u)
+        goto out;
     if (event_state(event, &state) != PROSENJIT_EVENT_OK || state != 0u ||
         event_set(event) != PROSENJIT_EVENT_OK ||
         event_state(event, &state) != PROSENJIT_EVENT_OK || state != 1u ||
