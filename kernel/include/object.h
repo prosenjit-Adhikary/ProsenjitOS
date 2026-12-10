@@ -8,6 +8,9 @@
 #define PROSENJIT_HANDLE_MAX 256u
 #define PROSENJIT_HANDLE_VALUE_MASK 0xFFFFFFULL
 
+#define PROS_OBJECT_FLAG_REVOKED 0x0001u
+#define PROS_OBJECT_FLAGS_ALL PROS_OBJECT_FLAG_REVOKED
+
 #define PROS_OBJECT_NONE PROSENJIT_OBJECT_NONE
 #define PROS_OBJECT_PROCESS PROSENJIT_OBJECT_PROCESS
 #define PROS_OBJECT_THREAD PROSENJIT_OBJECT_THREAD
@@ -17,10 +20,16 @@
 #define PROS_OBJECT_SOCKET PROSENJIT_OBJECT_SOCKET
 #define PROS_OBJECT_IPC PROSENJIT_OBJECT_IPC
 
+struct pros_object;
+typedef void (*pros_object_finalizer_fn)(struct pros_object *object,
+                                         void *context);
+
 struct pros_object {
     uint16_t type;
-    uint16_t reserved;
+    uint16_t flags;
     uint32_t refcount;
+    pros_object_finalizer_fn finalizer;
+    void *finalizer_context;
 };
 
 struct pros_handle_entry {
@@ -34,11 +43,117 @@ struct pros_handle_table {
     struct pros_handle_entry entries[PROSENJIT_HANDLE_MAX];
 };
 
+/*
+ * Guest namespaces are deliberately distinct from native capability tokens.
+ * Windows HANDLE values are 64-bit generation-tagged opaque tokens; Linux
+ * descriptors are small reusable integers whose duplicates share one object.
+ */
+#define PROS_WIN_HANDLE_MAX 128u
+#define PROS_LINUX_FD_MAX 256u
+#define PROS_WIN_HANDLE_INVALID 0ULL
+#define PROS_LINUX_FD_INVALID (-1)
+
+#define PROS_WIN_ACCESS_READ    0x0001u
+#define PROS_WIN_ACCESS_WRITE   0x0002u
+#define PROS_WIN_ACCESS_EXECUTE 0x0004u
+#define PROS_WIN_ACCESS_ADMIN   0x0008u
+#define PROS_WIN_ACCESS_ALL (PROS_WIN_ACCESS_READ | PROS_WIN_ACCESS_WRITE | \
+                             PROS_WIN_ACCESS_EXECUTE | PROS_WIN_ACCESS_ADMIN)
+
+#define PROS_LINUX_FD_CLOEXEC 0x0001u
+#define PROS_LINUX_FD_FLAGS_ALL PROS_LINUX_FD_CLOEXEC
+
+struct pros_win_handle_entry {
+    struct pros_object *object;
+    uint64_t native_rights;
+    uint32_t access;
+    uint32_t generation;
+    uint8_t inheritable;
+    uint8_t reserved[3];
+};
+
+struct pros_win_handle_table {
+    struct pros_win_handle_entry entries[PROS_WIN_HANDLE_MAX];
+};
+
+struct pros_linux_fd_entry {
+    struct pros_object *open_description;
+    uint64_t native_rights;
+    uint32_t descriptor_flags;
+};
+
+struct pros_linux_fd_table {
+    struct pros_linux_fd_entry entries[PROS_LINUX_FD_MAX];
+};
+
+void pros_win_handle_table_init(struct pros_win_handle_table *table);
+uint64_t pros_win_handle_install(struct pros_win_handle_table *table,
+                                 struct pros_object *object,
+                                 uint32_t access, uint64_t native_rights,
+                                 uint8_t inheritable);
+int pros_win_handle_acquire(struct pros_win_handle_table *table,
+                            uint64_t handle, uint32_t required_access,
+                            uint16_t expected_type,
+                            struct pros_object **object_out,
+                            uint64_t *native_rights_out);
+uint64_t pros_win_handle_duplicate(struct pros_win_handle_table *table,
+                                   uint64_t source, uint32_t access,
+                                   uint8_t inheritable);
+int pros_win_handle_close(struct pros_win_handle_table *table,
+                          uint64_t handle);
+int pros_win_handle_table_can_close_all(
+    const struct pros_win_handle_table *table);
+int pros_win_handle_table_close_all(struct pros_win_handle_table *table);
+int pros_win_handle_table_inherit(struct pros_win_handle_table *source,
+                                  struct pros_win_handle_table *target);
+int pros_win_handle_table_empty(const struct pros_win_handle_table *table);
+
+void pros_linux_fd_table_init(struct pros_linux_fd_table *table);
+int32_t pros_linux_fd_install(struct pros_linux_fd_table *table,
+                              struct pros_object *open_description,
+                              uint64_t native_rights,
+                              uint32_t descriptor_flags,
+                              int32_t minimum_fd);
+int pros_linux_fd_acquire(struct pros_linux_fd_table *table, int32_t fd,
+                          uint16_t expected_type,
+                          struct pros_object **object_out,
+                          uint64_t *native_rights_out,
+                          uint32_t *descriptor_flags_out);
+int32_t pros_linux_fd_dup(struct pros_linux_fd_table *table, int32_t old_fd,
+                          int32_t minimum_fd);
+int32_t pros_linux_fd_dup2(struct pros_linux_fd_table *table, int32_t old_fd,
+                           int32_t new_fd);
+int pros_linux_fd_close(struct pros_linux_fd_table *table, int32_t fd);
+int pros_linux_fd_close_on_exec(struct pros_linux_fd_table *table);
+int pros_linux_fd_table_can_close_all(
+    const struct pros_linux_fd_table *table);
+int pros_linux_fd_table_close_all(struct pros_linux_fd_table *table);
+int pros_linux_fd_table_inherit(struct pros_linux_fd_table *source,
+                                struct pros_linux_fd_table *target);
+int pros_linux_fd_table_empty(const struct pros_linux_fd_table *table);
+
 void object_init(struct pros_object *object, uint16_t type);
 int object_selftest(void);
 int object_retain(struct pros_object *object);
+/* Install once before publication; callback runs after the final ref drops. */
+int object_set_finalizer(struct pros_object *object,
+                         pros_object_finalizer_fn finalizer,
+                         void *context);
 int object_release(struct pros_object *object);
+struct pros_object_finalize_event {
+    struct pros_object *object;
+    pros_object_finalizer_fn callback;
+    void *context;
+};
+/* Owner release can detach a finalizer under a subsystem lock and dispatch it
+ * only after that subsystem lock has been released. */
+int object_release_owner_deferred(
+    struct pros_object *object,
+    struct pros_object_finalize_event *event);
+void object_finalize_dispatch(
+    const struct pros_object_finalize_event *event);
 int object_release_owner(struct pros_object *object);
+int object_revoke_all(struct pros_object *object);
 
 void handle_table_init(struct pros_handle_table *table);
 uint64_t handle_alloc(struct pros_handle_table *table,
@@ -48,6 +163,12 @@ int handle_check(const struct pros_handle_table *table,
                  uint64_t handle,
                  uint64_t required_rights,
                  uint16_t expected_type);
+/* Atomically validate and retain a handle's object for an in-flight operation. */
+int handle_acquire(const struct pros_handle_table *table,
+                   uint64_t handle,
+                   uint64_t required_rights,
+                   uint16_t expected_type,
+                   struct pros_object **object_out);
 int handle_close(struct pros_handle_table *table, uint64_t handle);
 int handle_table_can_close_all(const struct pros_handle_table *table);
 int handle_table_close_all(struct pros_handle_table *table);

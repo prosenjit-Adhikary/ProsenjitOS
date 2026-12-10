@@ -1,4 +1,5 @@
 #include "process.h"
+#include "ipc.h"
 #include <stddef.h>
 #include "heap.h"
 #include "../../include/abi/syscall.h"
@@ -257,10 +258,14 @@ int process_unregister(struct pros_process *process) {
     while (*link && *link != process) link = &(*link)->next;
     if (!*link || process->state != PROS_PROCESS_DEAD ||
         process->object.type != PROS_OBJECT_PROCESS ||
-        process->object.reserved != 0u || process->object.refcount != 1u ||
+        (process->object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u || process->object.refcount != 1u ||
         process->address_space.root != 0 ||
         process->address_space.owned_pages != 0 ||
         !process_handle_table_empty(process) ||
+        (process->windows_handles &&
+         pros_win_handle_table_empty(process->windows_handles) != 0) ||
+        (process->linux_fds &&
+         pros_linux_fd_table_empty(process->linux_fds) != 0) ||
         process->root_mount != 0 ||
         process_has_children(process) ||
         thread_process_has_live(process) || thread_process_is_current(process)) {
@@ -293,6 +298,17 @@ int process_unregister(struct pros_process *process) {
      * so no historical score/action can leak into a later lifetime.
      */
     (void)pros_security_monitor_clear(process->pid);
+
+    /* Empty guest namespaces may be reclaimed here even when a caller
+     * performed the address-space teardown directly before unregister. */
+    if (process->windows_handles) {
+        kfree(process->windows_handles);
+        process->windows_handles = 0;
+    }
+    if (process->linux_fds) {
+        kfree(process->linux_fds);
+        process->linux_fds = 0;
+    }
 
     /* Owner release refuses to invalidate process storage with live handles. */
     int rc = object_release_owner(&process->object);
@@ -328,14 +344,29 @@ static int process_has_children(const struct pros_process *process) {
 }
 
 static int process_release_resources(struct pros_process *process) {
-    if (!process) return -1;
-    if (handle_table_close_all(&process->handles) != 0) return -1;
+    if (!process || handle_table_close_all(&process->handles) != 0)
+        return -1;
+    if (process->windows_handles &&
+        pros_win_handle_table_close_all(process->windows_handles) != 0)
+        return -1;
+    if (process->linux_fds &&
+        pros_linux_fd_table_close_all(process->linux_fds) != 0)
+        return -1;
     /* Drop namespace ownership before page-table teardown; a failed later
      * address-space destroy can be retried without double-releasing the mount. */
     if (process->root_mount) {
         if (vfs_mount_release(process->root_mount) != PROS_VFS_OK)
             return -2;
         process->root_mount = 0;
+    }
+    /* Tables remain allocated across a retryable mount-release failure. */
+    if (process->windows_handles) {
+        kfree(process->windows_handles);
+        process->windows_handles = 0;
+    }
+    if (process->linux_fds) {
+        kfree(process->linux_fds);
+        process->linux_fds = 0;
     }
     return address_space_destroy(&process->address_space);
 }
@@ -373,6 +404,8 @@ int process_init(struct pros_process *process,
     process->fs_identity_reserved[1] = 0u;
     process->fs_identity_reserved[2] = 0u;
     process->root_mount = 0;
+    process->windows_handles = 0;
+    process->linux_fds = 0;
     process->state = PROS_PROCESS_NEW;
     process->exit_code = 0;
     process->quarantined = 0;
@@ -386,6 +419,26 @@ int process_init(struct pros_process *process,
         : (PROSENJIT_CAP_RIGHTS_ALL & ~PROSENJIT_CAP_ADMIN);
     process->syscall_policy = PROSENJIT_SYSCALL_POLICY_ALL;
     handle_table_init(&process->handles);
+    process->windows_handles = (struct pros_win_handle_table *)
+        kmalloc(sizeof(*process->windows_handles));
+    if (!process->windows_handles) {
+        (void)address_space_destroy(&process->address_space);
+        (void)object_release_owner(&process->object);
+        process->state = PROS_PROCESS_DEAD;
+        return -1;
+    }
+    process->linux_fds = (struct pros_linux_fd_table *)
+        kmalloc(sizeof(*process->linux_fds));
+    if (!process->linux_fds) {
+        kfree(process->windows_handles);
+        process->windows_handles = 0;
+        (void)address_space_destroy(&process->address_space);
+        (void)object_release_owner(&process->object);
+        process->state = PROS_PROCESS_DEAD;
+        return -1;
+    }
+    pros_win_handle_table_init(process->windows_handles);
+    pros_linux_fd_table_init(process->linux_fds);
     return 0;
 }
 
@@ -401,6 +454,15 @@ int process_create(struct pros_process *parent,
         process_set_root_mount(child, parent->root_mount) != 0) {
         int abort_rc = process_spawn_abort(child, 0);
         return abort_rc == 0 ? -1 : -2;
+    }
+    /*
+     * The lightweight process_create() path follows the same inheritance
+     * contract as ELF spawn. Do this before registry publication so a partial
+     * namespace copy is always reclaimed by the existing abort transaction.
+     */
+    if (parent && process_inherit_guest_namespaces(parent, child) != 0) {
+        int abort_rc = process_spawn_abort(child, 0);
+        return abort_rc == 0 ? -3 : -2;
     }
 
     child->parent_pid = parent ? parent->pid : 0;
@@ -419,6 +481,30 @@ int process_create(struct pros_process *parent,
      */
     (void)pros_security_monitor_clear(child->pid);
     return 0;
+}
+
+int process_inherit_guest_namespaces(struct pros_process *parent,
+                                     struct pros_process *child) {
+    uint64_t irq_flags = process_irq_save();
+    int rc = -1;
+    if (!process_is_active(parent) || !process_is_live(child) ||
+        !parent->windows_handles || !parent->linux_fds ||
+        !child->windows_handles || !child->linux_fds ||
+        parent == child || child->state == PROS_PROCESS_ZOMBIE ||
+        child->state == PROS_PROCESS_DEAD)
+        goto out;
+    if (pros_win_handle_table_inherit(parent->windows_handles,
+                                      child->windows_handles) != 0)
+        goto out;
+    if (pros_linux_fd_table_inherit(parent->linux_fds,
+                                    child->linux_fds) != 0) {
+        (void)pros_win_handle_table_close_all(child->windows_handles);
+        goto out;
+    }
+    rc = 0;
+out:
+    process_irq_restore(irq_flags);
+    return rc;
 }
 
 /* Caller holds process IRQ exclusion when using this registry membership test. */
@@ -525,6 +611,18 @@ int process_spawn(struct pros_process *parent,
         int abort_rc = process_spawn_abort(child, thread);
         process_irq_restore(irq_flags);
         return abort_rc == 0 ? -8 : -4000 + abort_rc;
+    }
+
+    /*
+     * Native process creation inherits guest namespaces as part of the same
+     * unpublished spawn transaction. Windows copies only inheritable HANDLEs;
+     * Linux copies all open descriptors while preserving shared open-file
+     * description identity. Any partial failure is rolled back by
+     * process_spawn_abort() before the child can be scheduled or published.
+     */
+    if (parent && process_inherit_guest_namespaces(parent, child) != 0) {
+        failure_code = -5008;
+        goto rollback_process;
     }
 
     if (process_spawn_test_should_fail(PROS_PROCESS_SPAWN_FAIL_AFTER_ADMISSION)) {
@@ -1164,8 +1262,11 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
         process_has_children(process))
         goto out;
 
-    /* Validate every IPC waiter before changing CR3/current-process state. */
-    if (thread_process_termination_preflight(process) != 0)
+    /* Validate every guest namespace and IPC waiter before termination. */
+    if (!process->windows_handles || !process->linux_fds ||
+        pros_win_handle_table_can_close_all(process->windows_handles) != 0 ||
+        pros_linux_fd_table_can_close_all(process->linux_fds) != 0 ||
+        thread_process_termination_preflight(process) != 0)
         goto out;
 
     if (current_process == process || thread_process_is_current(process)) {
@@ -1177,11 +1278,21 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
     if (thread_terminate_process(process) != 0)
         goto out;
 
-    /* Publish exit only after the complete thread termination commit. */
+    /* Publish terminal state only after threads can no longer use guest FDs. */
     process->exit_code = exit_code;
     process->quarantined = 0u;
     process->quarantine_previous_state = 0u;
     process->state = PROS_PROCESS_ZOMBIE;
+    /*
+     * Guest HANDLE/FD closure belongs to process exit, not parent wait/reap.
+     * If an unexpected reference-integrity failure blocks close-all, preserve
+     * the truthful zombie state; wait/reap will retry resource cleanup.
+     */
+    if (pros_win_handle_table_close_all(process->windows_handles) != 0 ||
+        pros_linux_fd_table_close_all(process->linux_fds) != 0) {
+        rc = -2;
+        goto out;
+    }
     rc = 0;
 
 out:
@@ -1207,11 +1318,15 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
         goto out;
     }
     if (child->object.type != PROS_OBJECT_PROCESS ||
-        child->object.reserved != 0u || child->object.refcount != 1u ||
+        (child->object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u || child->object.refcount != 1u ||
         process_has_children(child) ||
         !thread_process_reapable(child) ||
         !address_space_can_destroy(&child->address_space) ||
-        handle_table_can_close_all(&child->handles) != 0) {
+        handle_table_can_close_all(&child->handles) != 0 ||
+        (child->windows_handles &&
+         pros_win_handle_table_can_close_all(child->windows_handles) != 0) ||
+        (child->linux_fds &&
+         pros_linux_fd_table_can_close_all(child->linux_fds) != 0)) {
         rc = -3;
         goto out;
     }
@@ -1334,21 +1449,60 @@ int process_check_handle(const struct pros_process *process,
     return rc;
 }
 
+int process_acquire_handle(const struct pros_process *process,
+                           uint64_t handle,
+                           uint64_t required_rights,
+                           uint16_t expected_type,
+                           struct pros_object **object_out) {
+    uint64_t irq_flags = process_irq_save();
+    int rc = -1;
+    if (object_out)
+        *object_out = 0;
+    if (process_is_active(process) &&
+        (required_rights & ~process->capability_policy) == 0u)
+        rc = handle_acquire(&process->handles, handle, required_rights,
+                            expected_type, object_out);
+    process_irq_restore(irq_flags);
+    return rc;
+}
+
 int process_handle_type(const struct pros_process *process,
                         uint64_t handle,
                         uint16_t *type_out) {
     uint64_t irq_flags = process_irq_save();
+    struct pros_object *object = 0;
     int rc = -1;
-    if (!process_is_active(process) || !type_out ||
-        handle_check(&process->handles, handle, 0u, PROS_OBJECT_NONE) != 0)
+    if (process_is_active(process) && type_out &&
+        handle_acquire(&process->handles, handle, 0u, PROS_OBJECT_NONE,
+                       &object) == 0) {
+        *type_out = object->type;
+        rc = 0;
+    }
+    process_irq_restore(irq_flags);
+    /* Drop the temporary operation pin only after leaving process context. */
+    if (object)
+        (void)object_release(object);
+    return rc;
+}
+
+int process_revoke_handle(struct pros_process *process, uint64_t handle) {
+    uint64_t irq_flags = process_irq_save();
+    struct pros_object *object = 0;
+    int rc = -1;
+    if (!process_is_active(process) ||
+        (process->capability_policy & PROSENJIT_CAP_ADMIN) == 0u ||
+        handle_acquire(&process->handles, handle, PROSENJIT_CAP_ADMIN,
+                       PROS_OBJECT_NONE, &object) != 0)
         goto out;
 
-    uint32_t slot = (uint32_t)(handle & 0xFFULL);
-    const struct pros_handle_entry *entry = &process->handles.entries[slot];
-    *type_out = entry->object->type;
-    rc = 0;
+    if (object->type == PROS_OBJECT_IPC)
+        rc = ipc_channel_revoke((struct pros_ipc_channel *)object);
+    else
+        rc = object_revoke_all(object);
 out:
     process_irq_restore(irq_flags);
+    if (object)
+        (void)object_release(object);
     return rc;
 }
 
@@ -1438,12 +1592,26 @@ static int process_selftest_run(void)
     struct pros_vfs_mount test_mount = {0};
     struct pros_vfs_mount replacement_mount = {0};
     struct pros_object handle_test_object;
+    struct pros_object *handle_test_acquired = 0;
     struct pros_object transfer_test_object;
+    struct pros_object exit_guest_object;
+    struct pros_ipc_channel revoke_test_channel;
+    uint64_t revoke_source_handle = PROSENJIT_HANDLE_INVALID;
+    uint64_t revoke_read_duplicate = PROSENJIT_HANDLE_INVALID;
+    uint64_t revoke_admin_duplicate = PROSENJIT_HANDLE_INVALID;
+    uint64_t revoke_child_admin_probe = PROSENJIT_HANDLE_INVALID;
+    uint64_t revoke_copy = PROSENJIT_HANDLE_INVALID;
+    uint64_t revoke_move = PROSENJIT_HANDLE_INVALID;
     uint64_t handle_test_value = PROSENJIT_HANDLE_INVALID;
     uint64_t handle_test_duplicate = PROSENJIT_HANDLE_INVALID;
     uint64_t handle_test_copy = PROSENJIT_HANDLE_INVALID;
     uint64_t handle_test_move = PROSENJIT_HANDLE_INVALID;
     uint16_t handle_test_type = PROS_OBJECT_NONE;
+    struct pros_object guest_fd_test_object;
+    struct pros_object *guest_fd_acquired = 0;
+    uint64_t guest_fd_rights = 0u;
+    uint32_t guest_fd_flags = 0u;
+    int32_t guest_fd_test_fd = PROS_LINUX_FD_INVALID;
     int32_t exit_code = 0;
 
     if (process_manager_init() != 0)
@@ -1451,20 +1619,37 @@ static int process_selftest_run(void)
     if (process_create(0, &parent, 1001u, PROS_SECURITY_SUPER) != 0)
         return -2;
 
-    object_init(&handle_test_object, PROS_OBJECT_IPC);
+    object_init(&handle_test_object, PROS_OBJECT_FILE);
     if (process_grant_handle(&parent, &handle_test_object,
                              PROSENJIT_CAP_READ, &handle_test_value) != 0 ||
         process_handle_type(&parent, handle_test_value,
                             &handle_test_type) != 0 ||
-        handle_test_type != PROS_OBJECT_IPC ||
+        handle_test_type != PROS_OBJECT_FILE ||
         process_handle_type(&parent, handle_test_value | (1ULL << 32),
                             &handle_test_type) == 0 ||
         process_check_handle(&parent, handle_test_value,
-                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) != 0 ||
+                             PROSENJIT_CAP_READ, PROS_OBJECT_FILE) != 0 ||
+        process_acquire_handle(&parent, handle_test_value,
+                               PROSENJIT_CAP_WRITE, PROS_OBJECT_FILE,
+                               &handle_test_acquired) == 0 ||
+        handle_test_acquired != 0 ||
+        process_acquire_handle(&parent, handle_test_value,
+                               PROSENJIT_CAP_READ, PROS_OBJECT_FILE,
+                               &handle_test_acquired) != 0 ||
+        handle_test_acquired != &handle_test_object ||
+        handle_test_object.refcount != 3u ||
         process_close_handle(&parent, handle_test_value) != 0 ||
+        handle_test_object.refcount != 2u ||
+        object_release(handle_test_acquired) != 0 ||
         handle_test_object.refcount != 1u ||
         process_close_handle(&parent, handle_test_value) == 0)
         return -32;
+    handle_test_acquired = 0;
+    if (process_acquire_handle(&parent, handle_test_value,
+                               PROSENJIT_CAP_READ, PROS_OBJECT_FILE,
+                               &handle_test_acquired) == 0 ||
+        handle_test_acquired != 0)
+        return -38;
     if (object_release_owner(&handle_test_object) != 0 ||
         handle_test_object.refcount != 0u ||
         handle_test_object.type != PROS_OBJECT_NONE)
@@ -1518,10 +1703,26 @@ static int process_selftest_run(void)
     if (parent.state != PROS_PROCESS_READY ||
         process_lookup(1001u) != &parent)
         return -3;
-    if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) != 0)
+    object_init(&guest_fd_test_object, PROS_OBJECT_FILE);
+    guest_fd_test_fd = pros_linux_fd_install(
+        parent.linux_fds, &guest_fd_test_object,
+        PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE, 0u, 3);
+    if (guest_fd_test_fd != 3 ||
+        process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) != 0)
         return -4;
     if (child.root_mount != &test_mount || test_mount.lifetime_refs != 2u)
         return -21;
+    if (pros_linux_fd_acquire(child.linux_fds, guest_fd_test_fd,
+            PROS_OBJECT_FILE, &guest_fd_acquired, &guest_fd_rights,
+            &guest_fd_flags) != 0 ||
+        guest_fd_acquired != &guest_fd_test_object ||
+        guest_fd_rights != (PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE) ||
+        guest_fd_flags != 0u ||
+        object_release(guest_fd_acquired) != 0 ||
+        pros_linux_fd_close(child.linux_fds, guest_fd_test_fd) != 0 ||
+        pros_linux_fd_close(parent.linux_fds, guest_fd_test_fd) != 0 ||
+        object_release_owner(&guest_fd_test_object) != 0)
+        return -38;
     if (parent.uid != 0u || parent.gid != 0u ||
         child.uid != 1002u || child.gid != 1002u)
         return -30;
@@ -1530,7 +1731,7 @@ static int process_selftest_run(void)
         child.fs_uid != 1002u || child.fs_gid != 1002u)
         return -31;
     /* Process wrappers preserve the native attenuation/transfer contract. */
-    object_init(&transfer_test_object, PROS_OBJECT_IPC);
+    object_init(&transfer_test_object, PROS_OBJECT_FILE);
     if (process_grant_handle(
             &parent, &transfer_test_object,
             PROSENJIT_CAP_READ | PROSENJIT_CAP_DUPLICATE |
@@ -1541,9 +1742,9 @@ static int process_selftest_run(void)
         &parent, handle_test_value, PROSENJIT_CAP_READ);
     if (handle_test_duplicate == PROSENJIT_HANDLE_INVALID ||
         process_check_handle(&parent, handle_test_duplicate,
-                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) != 0 ||
+                             PROSENJIT_CAP_READ, PROS_OBJECT_FILE) != 0 ||
         process_check_handle(&parent, handle_test_duplicate,
-                             PROSENJIT_CAP_DUPLICATE, PROS_OBJECT_IPC) == 0 ||
+                             PROSENJIT_CAP_DUPLICATE, PROS_OBJECT_FILE) == 0 ||
         process_duplicate_handle(&parent, handle_test_value,
                                  PROSENJIT_CAP_WRITE) !=
             PROSENJIT_HANDLE_INVALID)
@@ -1552,9 +1753,9 @@ static int process_selftest_run(void)
         &parent, &child, handle_test_value, PROSENJIT_CAP_READ);
     if (handle_test_copy == PROSENJIT_HANDLE_INVALID ||
         process_check_handle(&parent, handle_test_value,
-                             PROSENJIT_CAP_TRANSFER, PROS_OBJECT_IPC) != 0 ||
+                             PROSENJIT_CAP_TRANSFER, PROS_OBJECT_FILE) != 0 ||
         process_check_handle(&child, handle_test_copy,
-                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) != 0 ||
+                             PROSENJIT_CAP_READ, PROS_OBJECT_FILE) != 0 ||
         process_transfer_handle_copy(&parent, &child, handle_test_value,
                                      PROSENJIT_CAP_ADMIN) !=
             PROSENJIT_HANDLE_INVALID)
@@ -1565,7 +1766,7 @@ static int process_selftest_run(void)
         process_check_handle(&parent, handle_test_value, 0u,
                              PROS_OBJECT_NONE) == 0 ||
         process_check_handle(&child, handle_test_move,
-                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) != 0 ||
+                             PROSENJIT_CAP_READ, PROS_OBJECT_FILE) != 0 ||
         process_close_handle(&parent, handle_test_duplicate) != 0 ||
         process_close_handle(&child, handle_test_copy) != 0 ||
         process_close_handle(&child, handle_test_move) != 0 ||
@@ -1575,6 +1776,69 @@ static int process_selftest_run(void)
         transfer_test_object.refcount != 0u ||
         transfer_test_object.type != PROS_OBJECT_NONE)
         return -38;
+
+    /* ADMIN revocation invalidates every attenuated and transferred copy. */
+    if (ipc_channel_init(&revoke_test_channel) != PROSENJIT_IPC_OK)
+        return -39;
+    if (process_grant_handle(
+            &parent, &revoke_test_channel.object,
+            PROSENJIT_CAP_READ | PROSENJIT_CAP_DUPLICATE |
+                PROSENJIT_CAP_TRANSFER | PROSENJIT_CAP_ADMIN,
+            &revoke_source_handle) != 0)
+        return -39;
+    revoke_read_duplicate = process_duplicate_handle(
+        &parent, revoke_source_handle, PROSENJIT_CAP_READ);
+    revoke_admin_duplicate = process_duplicate_handle(
+        &parent, revoke_source_handle,
+        PROSENJIT_CAP_READ | PROSENJIT_CAP_ADMIN);
+    revoke_copy = process_transfer_handle_copy(
+        &parent, &child, revoke_source_handle, PROSENJIT_CAP_READ);
+    revoke_move = process_transfer_handle_move(
+        &parent, &child, revoke_source_handle, PROSENJIT_CAP_READ);
+    if (revoke_read_duplicate == PROSENJIT_HANDLE_INVALID ||
+        revoke_admin_duplicate == PROSENJIT_HANDLE_INVALID ||
+        revoke_copy == PROSENJIT_HANDLE_INVALID ||
+        revoke_move == PROSENJIT_HANDLE_INVALID ||
+        process_revoke_handle(&parent, revoke_read_duplicate) == 0 ||
+        process_check_handle(&parent, revoke_read_duplicate,
+                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) != 0)
+        return -40;
+    /* A forged ADMIN table entry still cannot bypass a limited process policy. */
+    revoke_child_admin_probe = handle_alloc(
+        &child.handles, &revoke_test_channel.object,
+        PROSENJIT_CAP_READ | PROSENJIT_CAP_ADMIN);
+    if (revoke_child_admin_probe == PROSENJIT_HANDLE_INVALID ||
+        process_revoke_handle(&child, revoke_child_admin_probe) == 0 ||
+        process_check_handle(&parent, revoke_read_duplicate,
+                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) != 0 ||
+        process_close_handle(&child, revoke_child_admin_probe) != 0 ||
+        process_revoke_handle(&parent, revoke_admin_duplicate) != 0 ||
+        process_check_handle(&parent, revoke_read_duplicate,
+                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) == 0 ||
+        process_check_handle(&parent, revoke_admin_duplicate,
+                             PROSENJIT_CAP_ADMIN, PROS_OBJECT_IPC) == 0 ||
+        process_check_handle(&child, revoke_copy,
+                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) == 0 ||
+        process_check_handle(&child, revoke_move,
+                             PROSENJIT_CAP_READ, PROS_OBJECT_IPC) == 0 ||
+        process_duplicate_handle(&parent, revoke_read_duplicate,
+                                 PROSENJIT_CAP_READ) !=
+            PROSENJIT_HANDLE_INVALID ||
+        process_transfer_handle_copy(&parent, &child,
+                                     revoke_read_duplicate,
+                                     PROSENJIT_CAP_READ) !=
+            PROSENJIT_HANDLE_INVALID ||
+        process_revoke_handle(&parent, revoke_admin_duplicate) == 0)
+        return -40;
+    if (process_close_handle(&parent, revoke_read_duplicate) != 0 ||
+        process_close_handle(&parent, revoke_admin_duplicate) != 0 ||
+        process_close_handle(&child, revoke_copy) != 0 ||
+        process_close_handle(&child, revoke_move) != 0 ||
+        revoke_test_channel.object.refcount != 1u ||
+        ipc_channel_destroy(&revoke_test_channel) != PROSENJIT_IPC_OK ||
+        revoke_test_channel.object.refcount != 0u ||
+        revoke_test_channel.object.type != PROS_OBJECT_NONE)
+        return -41;
 
     if (child.parent != &parent || child.parent_pid != parent.pid)
         return -5;
@@ -1597,13 +1861,25 @@ static int process_selftest_run(void)
     if (process_exit(&parent, 7) == 0)
         return -7;
 
-    /* Security quarantine metadata must be cleared when a process exits. */
+    /* Guest HANDLEs and FDs are closed at exit, before parent reap. */
+    object_init(&exit_guest_object, PROS_OBJECT_FILE);
+    if (pros_win_handle_install(child.windows_handles, &exit_guest_object,
+            PROS_WIN_ACCESS_READ, PROSENJIT_CAP_READ, 1u) ==
+            PROS_WIN_HANDLE_INVALID ||
+        pros_linux_fd_install(child.linux_fds, &exit_guest_object,
+            PROSENJIT_CAP_READ, PROS_LINUX_FD_CLOEXEC, 0) != 0)
+        return -8;
+
+    /* Security quarantine metadata and guest namespaces clear at exit. */
     child.quarantined = 1u;
     child.quarantine_previous_state = (uint8_t)PROS_PROCESS_READY + 1u;
     if (process_exit(&child, 42) != 0 ||
         process_state(&child) != PROS_PROCESS_ZOMBIE ||
-        child.quarantined ||
-        child.quarantine_previous_state != 0u)
+        child.quarantined || child.quarantine_previous_state != 0u ||
+        pros_win_handle_table_empty(child.windows_handles) != 0 ||
+        pros_linux_fd_table_empty(child.linux_fds) != 0 ||
+        exit_guest_object.refcount != 1u ||
+        object_release_owner(&exit_guest_object) != 0)
         return -8;
     if (process_wait(&parent, child.pid, &exit_code) != 0 ||
         exit_code != 42 || process_lookup(child.pid) != 0 ||

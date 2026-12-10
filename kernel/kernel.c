@@ -1850,16 +1850,24 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: native object/handle lifecycle self-test passed\n");
+    serial_write("ProsenjitOS: object-wide capability revocation self-test passed\n");
     if (ipc_channel_selftest() != 0) {
         serial_write("ProsenjitOS: ERROR IPC channel owner-lifecycle self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: IPC channel owner-lifecycle self-test passed\n");
-    if (process_selftest() != 0) {
-        serial_write("ProsenjitOS: ERROR process lifecycle self-test failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
+    serial_write("ProsenjitOS: revoked IPC channel teardown self-test passed\n");
+    {
+        int process_test_rc = process_selftest();
+        if (process_test_rc != 0) {
+            serial_write("ProsenjitOS: ERROR process lifecycle self-test failed rc=");
+            serial_hex64((uint64_t)(int64_t)process_test_rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
     }
     serial_write("ProsenjitOS: process lifecycle self-test passed\n");
+    serial_write("ProsenjitOS: process capability revocation self-test passed\n");
     if (process_spawn_path_contract_selftest() != 0) {
         serial_write("ProsenjitOS: ERROR VFS path-spawn contract self-test failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");

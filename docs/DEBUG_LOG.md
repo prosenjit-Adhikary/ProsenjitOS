@@ -2217,3 +2217,56 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Exact tested source head: `66e5b9837b3aed7671c4b8f1cfd2fa00a6d8f5c5`. Build and boot-test #13188 (run `47357111881`) and Security Architecture #12676 (run `47357111830`) completed successfully. Both ISO QEMU and native BIOS QEMU logs contain the native object/handle and IPC channel owner-lifecycle markers. QEMU's configured timeout exit 124 occurs after the required serial milestones and both boot-test steps concluded success.
 - Remaining limits: no generic allocator-backed object finalizer, no SMP-safe object/channel locking, no revocation of already duplicated/transferred capabilities, and no guest Windows HANDLE/Linux FD namespaces.
 - PR #760 remains Draft/Open/Unmerged and is stacked on PR #759. No merge performed.
+
+
+## 2026-12-05 — SMP-safe object and native handle-table serialization
+
+- Replaced object/handle UP-only local IRQ exclusion with one global atomic spinlock. Interrupts are disabled on the local CPU before acquiring the lock and restored after releasing it, preventing local interrupt re-entry while serializing access across CPUs.
+- Added non-recursive internal helpers for object release, handle allocation, handle close and close-all preflight/commit. Duplicate, copy-transfer and move-transfer now call the unlocked allocation helper while holding the global lock; move-transfer closes both entries through the unlocked close helper. This prevents recursive spinlock deadlocks while keeping each multi-step mutation atomic.
+- Protected `object_init()` and `handle_table_init()` with the lock while preserving their initialization-only/unpublished-storage contract. The lock is not NMI-safe.
+- Cross-checked every object/handle public call site. Found and fixed one remaining recursive public `handle_alloc()` call in move-transfer before the accepted exact-head test.
+- Exact tested source head: `686c729fa8cdcde051f50b98cd4c9d5ac3b18df9`. Build and boot-test #13215 (run `47467893844`) and Security Architecture #12703 (run `47467893819`) both completed successfully. Kernel/boot-artifact build, ProsenjitFS block-init diagnostic, exFAT formatter check, ISO QEMU and native BIOS QEMU all passed. Both QEMU logs contain native object/handle lifecycle, object-wide revocation, IPC owner lifecycle, revoked IPC teardown, process lifecycle and process capability revocation success markers. QEMU timeout exit 124 occurred only after the required milestones and was accepted by the workflow.
+- Scope boundary: the object/handle API is now serialized by a cross-CPU atomic lock, but the current QEMU runs do not test simultaneous execution on multiple CPUs. AP startup/SMP scheduler and multi-CPU contention tests remain outstanding. Process registry, `process_exit()`/`process_wait()` and thread teardown remain UP-only. Generic object finalizers and separate Windows HANDLE/Linux FD namespaces remain unimplemented.
+- PR #761 remains Draft/Open/Unmerged. No merge performed.
+
+
+## 2026-12-05 — Generic object finalizer contract
+
+- Added optional finalizer and opaque context to `struct pros_object`, plus `object_set_finalizer()` for one-time registration while the object is live, unrevoked and has exactly its unpublished owner reference.
+- Final reference release detaches the callback/context and marks the object dead under the global object/handle spinlock. Callback execution is deliberately deferred until after unlocking; callbacks may therefore release storage or acquire unrelated subsystem locks without recursive object-lock deadlock.
+- Routed direct release, owner release, handle close, close-all and move-transfer cleanup through the finalizer-event path. Close-all collects at most one event per handle slot and dispatches only after its atomic table-drain transaction commits.
+- Added `object_selftest()` coverage for duplicate finalizer registration rejection, no early finalization while handle references remain, and exactly-once callback invocation after close-all drains the final references.
+- Generic callback infrastructure does not automatically free memory and has not yet been adopted by every object type. Each type must quiesce raw-pointer callers and register its own safe reclamation callback.
+- Validation: source is committed; exact-head Build/Boot is pending. The preceding source build run was cancelled by a newer commit while dependency installation was still in progress, so it is not evidence of success. Security Architecture checks for the new documentation/source head are queued.
+- PR #761 remains Draft/Open/Unmerged.
+
+
+## 2026-12-05 — Generic object finalizer exact-head validation
+
+- Exact source head: `cc795099f06212b4076400eed41747194472600e`.
+- Build and boot-test #13223 (run `47470259637`) completed successfully: dependency verification, architecture/documentation contracts, CI/QEMU timeout tests, desktop/DML tests, Security Control Center, timer IRQ checks, warnings-as-errors kernel/boot artifact build, ProsenjitFS block-init diagnostic, exFAT formatter, ISO QEMU boot and native BIOS QEMU boot all passed.
+- Both ISO and native BIOS serial logs contain `native object/handle lifecycle`, `IPC channel owner-lifecycle`, `revoked IPC channel teardown`, `process lifecycle` and `process capability revocation` success markers. These markers include the new object finalizer regression because it runs inside `object_selftest()` before the native object/handle lifecycle success line. Both QEMU sessions then ended with the configured timeout exit 124 after all required milestones; both workflow boot steps concluded success.
+- Security Architecture #12711 (run `47470259635`) completed successfully on the same exact source head.
+- Scope boundary: generic finalizer infrastructure is tested, but individual heap-backed object types still need safe callback adoption where appropriate. Multi-CPU contention, process-registry/thread-teardown SMP safety, Windows HANDLE and Linux FD namespaces remain outstanding.
+- PR #761 remains Draft/Open/Unmerged; no merge performed.
+
+## 2026-12-05 — Separate guest HANDLE and FD tables
+
+- Added bounded per-process Windows HANDLE and Linux FD table primitives, stored in separately heap-allocated process-owned tables to avoid inflating kernel stack-resident process descriptors.
+- Windows HANDLE tokens use a 64-bit generation/slot encoding distinct from the native 24-bit capability token. Implemented access-mask-to-native-rights validation, retained acquire, attenuating duplicate, inheritable-only table copy, close, structural preflight and close-all.
+- Linux FDs use a separate bounded integer namespace. Implemented install, retained acquire, dup, dup2 replacement, per-descriptor FD_CLOEXEC, close-on-exec, table inheritance and close-all. Duplicate/inherited descriptors share the same referenced native open-description object, preserving the adapter's shared-object identity contract.
+- Added explicit process_inherit_guest_namespaces() for inheritable Windows handles and all Linux descriptors. It rolls back Windows inheritance if Linux FD inheritance fails. No guest syscall/loader path calls it yet.
+- Integrated table allocation and teardown with process initialization, abort, wait/reap and unregister. The first QEMU run exposed a compatibility regression in the existing PID-reuse test: direct process_unregister() after manual address-space teardown expected empty guest table storage to be reclaimable. Fixed unregister to require the guest tables be empty, then free them before final owner release. This also allows retries if object owner release fails.
+- process_release_resources() now tolerates already-freed guest table pointers on retry, while preserving allocated empty tables across retryable mount-release failures.
+- Self-tests cover distinct 64-bit HANDLE encoding, access attenuation, denial of access escalation, inheritable-only Windows table copy, stale handle rejection, Linux integer FD allocation, dup shared-object identity, FD_CLOEXEC behavior, fork-style FD inheritance and final reference drain.
+- Exact tested source head: afbdba1edee8edb113bbb29000976abdddca2f54. Build and boot-test #13243 (run 47471813007) completed successfully: warnings-as-errors kernel/boot artifact build, ProsenjitFS diagnostic, exFAT formatter, ISO QEMU and native BIOS QEMU all passed. Both boot logs include process unregister/PID ownership guard, native object/handle lifecycle and process lifecycle success markers. Security Architecture #12731 (run 47471813003) passed on the same exact head.
+- Remaining Phase 2 gaps: Windows waitability and full cross-process HANDLE semantics; Linux VFS-backed open-file-description/file-position integration and errno behavior; guest namespace close at process-exit rather than reap; automatic inheritance wiring into real guest process creation; native/guest cross-process transfer and syscall/usercopy integration; AP/SMP stress and physical hardware validation.
+- PR #761 remains Draft/Open/Unmerged.
+
+## 2026-12-05 — Guest namespace close at process exit
+
+- Updated process_exit() to preflight both guest tables before changing process execution state, terminate all process threads, publish the zombie state, then close all Windows HANDLEs and Linux FDs before returning. If an unexpected close-all integrity failure occurs after thread termination, the process remains a truthful zombie and parent wait/reap retries resource cleanup.
+- Extended process lifecycle self-test: a child owns one Windows HANDLE and one Linux FD to the same typed object; process_exit() must empty both tables and return the object's reference count to its sole owner before parent wait/reap.
+- Exact source head: 07b6bd9e9d7ea19ffaeb86841030d63c42cb4983. Build and boot-test #13246 (run 47472224166) passed; kernel/boot artifact build, ProsenjitFS block-init diagnostic, exFAT formatter, ISO QEMU and native BIOS QEMU all passed. Both QEMU logs contain process lifecycle/parent/exit-wait and process unregister/PID ownership guard success markers. Security Architecture #12734 (run 47472224233) passed on the same exact head.
+- Remaining Phase 2 gaps: Windows waitability and full cross-process HANDLE semantics; Linux VFS-backed open-file-description/file-position integration and errno behavior; automatic inheritance wiring into real guest process creation; native/guest cross-process transfer and syscall/usercopy integration; AP/SMP contention stress and physical hardware validation.
+- PR #761 remains Draft/Open/Unmerged.

@@ -321,6 +321,7 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
             uint16_t object_type = PROS_OBJECT_NONE;
             struct pros_intent intent;
             uint64_t reason = PROS_REASON_NONE;
+            struct pros_object *operation_object = 0;
 
             int validation_stage = 0;
             if (!process) validation_stage = 1;
@@ -355,12 +356,9 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
                 return;
             }
 
-            uint32_t slot = (uint32_t)(handle & 0xFFULL);
-            uint16_t generation = (uint16_t)(handle >> 8);
-            struct pros_handle_entry *entry = &process->handles.entries[slot];
-            if (slot == 0 || slot >= PROSENJIT_HANDLE_MAX ||
-                generation == 0 || !entry->object ||
-                entry->generation != generation) {
+            if (process_acquire_handle(process, handle,
+                    PROSENJIT_CAP_WRITE, PROS_OBJECT_IPC,
+                    &operation_object) != 0) {
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
@@ -368,11 +366,13 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
             uint8_t message[PROSENJIT_IPC_MESSAGE_MAX];
             if (length != 0 && copy_from_user(&process->address_space, message,
                                               buffer, length) != 0) {
+                (void)object_release(operation_object);
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
-            int rc = ipc_channel_send((struct pros_ipc_channel *)entry->object,
+            int rc = ipc_channel_send((struct pros_ipc_channel *)operation_object,
                                       message, (uint32_t)length);
+            (void)object_release(operation_object);
             registers[0] = (rc == PROSENJIT_IPC_OK) ? PROSENJIT_SYSCALL_OK :
                            (rc == PROSENJIT_IPC_EFULL ? PROSENJIT_SYSCALL_EPERM :
                             PROSENJIT_SYSCALL_EBADF);
@@ -390,6 +390,7 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
             uint16_t object_type = PROS_OBJECT_NONE;
             struct pros_intent intent;
             uint64_t reason = PROS_REASON_NONE;
+            struct pros_object *operation_object = 0;
 
             if (!process || capacity > PROSENJIT_IPC_MESSAGE_MAX ||
                 capacity == 0 ||
@@ -407,12 +408,9 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
                 return;
             }
 
-            uint32_t slot = (uint32_t)(handle & 0xFFULL);
-            uint16_t generation = (uint16_t)(handle >> 8);
-            struct pros_handle_entry *entry = &process->handles.entries[slot];
-            if (slot == 0 || slot >= PROSENJIT_HANDLE_MAX ||
-                generation == 0 || !entry->object ||
-                entry->generation != generation) {
+            if (process_acquire_handle(process, handle,
+                    PROSENJIT_CAP_READ, PROS_OBJECT_IPC,
+                    &operation_object) != 0) {
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
@@ -420,7 +418,7 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
             uint8_t message[PROSENJIT_IPC_MESSAGE_MAX];
             uint32_t received = 0;
 ipc_receive_retry: ;
-            int rc = ipc_channel_receive((struct pros_ipc_channel *)entry->object,
+            int rc = ipc_channel_receive((struct pros_ipc_channel *)operation_object,
                                           message, (uint32_t)capacity, &received);
             if (rc == PROSENJIT_IPC_EEMPTY) {
                 /*
@@ -429,6 +427,7 @@ ipc_receive_retry: ;
                  * safer than suspending the only runnable execution context.
                  */
                 if (!current || !thread_has_runnable()) {
+                    (void)object_release(operation_object);
                     registers[0] = PROSENJIT_SYSCALL_EPERM;
                     return;
                 }
@@ -448,7 +447,7 @@ ipc_receive_retry: ;
                 current->interrupt_frame = 0;
                 current->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
                 current->blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
-                int wait_rc = ipc_channel_wait((struct pros_ipc_channel *)entry->object,
+                int wait_rc = ipc_channel_wait((struct pros_ipc_channel *)operation_object,
                                                current);
                 if (wait_rc == PROSENJIT_IPC_EALREADY) {
                     current->blocked_syscall = 0;
@@ -462,13 +461,17 @@ ipc_receive_retry: ;
                 }
                 if (wait_rc != PROSENJIT_IPC_OK) {
                     current->blocked_syscall = 0;
+                    (void)object_release(operation_object);
                     registers[0] = PROSENJIT_SYSCALL_EPERM;
                     return;
                 }
+                /* The waiter registration now owns its own channel reference. */
+                (void)object_release(operation_object);
                 registers[0] = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
                 return;
             }
             if (rc != PROSENJIT_IPC_OK) {
+                (void)object_release(operation_object);
                 registers[0] = (rc == PROSENJIT_IPC_EMSGSIZE)
                                ? PROSENJIT_SYSCALL_EPERM
                                : PROSENJIT_SYSCALL_EBADF;
@@ -476,14 +479,17 @@ ipc_receive_retry: ;
             }
             if (received != 0 && copy_to_user(&process->address_space,
                                                buffer, message, received) != 0) {
+                (void)object_release(operation_object);
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
             if (copy_to_user(&process->address_space, length_out,
                              &received, sizeof(received)) != 0) {
+                (void)object_release(operation_object);
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
+            (void)object_release(operation_object);
             registers[0] = received;
             return;
         }

@@ -60,6 +60,8 @@ struct pros_process {
     uint64_t user_entry;
     uint64_t user_stack_top;
     struct pros_handle_table handles;
+    struct pros_win_handle_table *windows_handles;
+    struct pros_linux_fd_table *linux_fds;
     struct pros_process *parent;
     struct pros_process *next;
 };
@@ -74,6 +76,9 @@ int process_unregister(struct pros_process *process);
 int process_exit(struct pros_process *process, int32_t exit_code);
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code);
 int process_set_root_mount(struct pros_process *, struct pros_vfs_mount *);
+/* Explicitly inherit only inheritable Windows HANDLEs and all Linux FDs. */
+int process_inherit_guest_namespaces(struct pros_process *parent,
+                                     struct pros_process *child);
 
 int process_create(struct pros_process *parent,
                    struct pros_process *child,
@@ -147,9 +152,17 @@ int process_check_handle(const struct pros_process *process,
                          uint64_t handle,
                          uint64_t required_rights,
                          uint16_t expected_type);
+/* Returns one strong operation reference; caller must object_release() it. */
+int process_acquire_handle(const struct pros_process *process,
+                           uint64_t handle,
+                           uint64_t required_rights,
+                           uint16_t expected_type,
+                           struct pros_object **object_out);
 int process_handle_type(const struct pros_process *process,
                         uint64_t handle,
                         uint16_t *type_out);
+/* Requires ADMIN in both the process policy and the supplied handle. */
+int process_revoke_handle(struct pros_process *process, uint64_t handle);
 int process_close_handle(struct pros_process *process, uint64_t handle);
 uint64_t process_duplicate_handle(struct pros_process *process,
                                   uint64_t source_handle,
