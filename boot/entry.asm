@@ -497,6 +497,10 @@ user_test_entry:
     int 0x80
     test rax, rax
     jz .user_halt
+    test rdx, rdx
+    jz .user_halt
+    cmp rdx, rax
+    je .user_halt
     mov [r14 + 200], rax       ; parent->child send endpoint
     mov [r14 + 208], rdx       ; child->parent receive endpoint
     mov [r14 + 1024 + 552], rax
