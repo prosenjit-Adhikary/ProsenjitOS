@@ -43,5 +43,7 @@ int event_cancel_waiter(struct pros_event *event, struct pros_thread *thread);
 int event_wake_waiters(struct pros_event *event);
 /* Kernel regression for typed object creation, state transitions and teardown. */
 int event_selftest(struct pros_process *owner);
+int event_timeout_worker_selftest(struct pros_process *owner,
+                                  struct pros_thread *waiter);
 
 #endif
