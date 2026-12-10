@@ -228,7 +228,13 @@ int event_wait(struct pros_event *event, struct pros_thread *thread)
         event_unlock(event, flags);
         return PROSENJIT_EVENT_EINVAL;
     }
-    if (event->signaled) {
+    /*
+     * Never let a new caller steal an auto-reset signal from an older waiter
+     * whose wake is pending frame publication or run-queue admission.
+     */
+    if (event->signaled && event->waiter_count != 0u)
+        (void)event_wake_waiters_locked(event);
+    if (event->signaled && event->waiter_count == 0u) {
         if (!event->manual_reset) event->signaled = 0u;
         event_unlock(event, flags);
         return PROSENJIT_EVENT_OK;
