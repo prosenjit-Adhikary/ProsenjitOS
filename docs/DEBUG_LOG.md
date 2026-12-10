@@ -2229,3 +2229,17 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - The QEMU serial log contains `ERROR thread kernel self-test failed rc=0xFFFFFFFFFFFFFC15` (-1003); the subsequent missing TSS RSP0 cooperative-scheduler marker is a consequence, not an independent marker-only failure.
 - Located the return site in thread_kernel_selftest(): a combined assertion checks that the synthetic EVENT owner callback table is rejected and that process termination preflight rejects the associated probe. The log alone does not identify which subcondition failed. Do not weaken the test or claim a fix until each condition is separately diagnosed and full QEMU is rerun.
 - Updated docs/PROCESS-LIFECYCLE.md with the exact evidence and next diagnostic step. PR #767 remains blocked and Phase 2 is not complete.
+
+
+## 2026-12-10 — Phase 3 execution refresh and Phase 2 regression follow-up
+
+- Re-audited the current DML/Phase 1/Phase 2 PR stack and refreshed `docs/PROCESS-LIFECYCLE.md` in commit `ab2386c1b5c9ed83d7862525bc5837aa33adb704`. Updated PR #779's description with the same evidence.
+- Confirmed PR #772's backend-neutral DML orchestration tests and PR #778's injected-syscall native adapter tests pass on their cited exact heads. Neither proves production CPL3 session launch; #778 remains force-stop-only. PR #780's session identity tests pass their selected DML/security gates, but its branch is five commits behind and diverged from the current #772 branch.
+- Confirmed the DML runtime remains one-root-per-runtime and single-owner/serialized. Suspend/resume, graceful service shutdown, multi-session isolation, session-aware IPC/EVENT authorization, production CPL3 launch and SMP-safe synchronization remain unimplemented/unverified.
+- Phase 2 PR #767 exact head `11e48a7d94d5ab9af69bd91efb540ac71a87f78f` failed ISO QEMU at `thread_kernel_selftest()` return `-10032`. Commit `b6f1a9165adbc2d0939ff9a8784563531dde915f` corrected the stale preflight expectation; its QEMU run then reached a second self-test failure `-129`.
+- Commit `00a761e14f0de4a1dbb3e95ca22f4f2df46ddab1` added the missing one-shot detach-failure injection for the retryability test; its QEMU run then reached a later assertion failure `-130`.
+- Commit `89fc32446a321b91acc83bafcac298f4b9b1386b` split that combined assertion into diagnostic return codes. Its Build/Boot run `48450868010` was cancelled when the next source correction superseded it; it is not a pass or a failure result for the latest code.
+- Commit `b386b40d14539c0f66c806f09b2de2540d1fd50c` now checks the expected incremental owner-release progression (ACTIVE with remaining links, then RETIRED with zero links). Exact-head Security Architecture run `48451110494` succeeded. Exact-head Build/Boot run `48451110546` is pending/in progress; no QEMU PASS is claimed.
+- Phase 1/2 dependency PRs remain open/unmerged. No Phase 1, Phase 2 or Phase 3 completion, physical-hardware, or SMP-safety claim is made.
+
+**Next action:** wait for the exact-head Build/Boot result on `b386b40d14539c0f66c806f09b2de2540d1fd50c`; inspect any new QEMU self-test return code and fix the underlying fixture/contract before proceeding to production waitability integration.
