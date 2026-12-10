@@ -652,12 +652,29 @@ static void cpl3_spawn_reap_worker_entry(void) {
         serial_write("ProsenjitOS: ERROR VFS path-spawn fixture mount/provider cleanup failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    if (process_exit(cpl3_spawn_parent, 0) != 0 ||
-        thread_reap_process(cpl3_spawn_parent) != 0 ||
-        process_state(cpl3_spawn_parent) != PROS_PROCESS_ZOMBIE ||
-        process_lookup(cpl3_spawn_parent->pid) != cpl3_spawn_parent) {
-        serial_write("ProsenjitOS: ERROR bootstrap parent exit/reap after child cleanup failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
+    {
+        int parent_exit_rc = process_exit(cpl3_spawn_parent, 0);
+        if (parent_exit_rc != 0) {
+            serial_write("ProsenjitOS: ERROR bootstrap parent process_exit rc=");
+            serial_hex64((uint64_t)(int64_t)parent_exit_rc);
+            serial_write(" state=");
+            serial_hex64((uint64_t)process_state(cpl3_spawn_parent));
+            serial_write(" pid=");
+            serial_hex64(cpl3_spawn_parent->pid);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        int parent_reap_rc = thread_reap_process(cpl3_spawn_parent);
+        if (parent_reap_rc != 0 ||
+            process_state(cpl3_spawn_parent) != PROS_PROCESS_ZOMBIE ||
+            process_lookup(cpl3_spawn_parent->pid) != cpl3_spawn_parent) {
+            serial_write("ProsenjitOS: ERROR bootstrap parent thread reap rc=");
+            serial_hex64((uint64_t)(int64_t)parent_reap_rc);
+            serial_write(" state=");
+            serial_hex64((uint64_t)process_state(cpl3_spawn_parent));
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
     }
     serial_write("ProsenjitOS: VFS-backed path spawn entered CPL3 and validated argc/argv\n");
     serial_write("ProsenjitOS: CPL3 process-exit syscall returned status 37\n");
