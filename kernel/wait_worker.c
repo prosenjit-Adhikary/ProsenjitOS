@@ -1,0 +1,311 @@
+#include "wait_worker.h"
+
+#include "thread.h"
+#include "wait_completion.h"
+
+#define PROS_WAIT_WORKER_TID 0xD0F3u
+#define PROS_WAIT_WORKER_RETRY_LIMIT 64u
+
+enum {
+    WAIT_WORKER_UNINITIALIZED = 0u,
+    WAIT_WORKER_STARTED = 1u,
+    WAIT_WORKER_FAILED = 2u,
+};
+
+static struct pros_wait_deferred_queue wait_worker_queue;
+static struct pros_wait_worker_gate wait_worker_gate;
+static struct pros_thread wait_worker_thread;
+static struct pros_wait_deferred_token wait_worker_pending_token;
+static volatile uint32_t wait_worker_lifecycle;
+static volatile uint32_t wait_worker_pending_valid;
+static volatile uint32_t wait_worker_stopped;
+
+static uint64_t wait_worker_irq_save(void)
+{
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+    return flags;
+}
+
+static void wait_worker_irq_restore(uint64_t flags)
+{
+    __asm__ volatile ("pushq %0; popfq" :: "r"(flags) : "memory", "cc");
+}
+
+/* Caller has local IRQs disabled. Contention is retried by the worker. */
+static int wait_worker_queue_empty(void)
+{
+    if (!pros_wait_deferred_queue_try_lock(&wait_worker_queue))
+        return -1;
+    if (!pros_wait_deferred_queue_consistent_locked(&wait_worker_queue)) {
+        pros_wait_deferred_queue_unlock(&wait_worker_queue);
+        return -1;
+    }
+    int empty = wait_worker_queue.count == 0u;
+    pros_wait_deferred_queue_unlock(&wait_worker_queue);
+    return empty;
+}
+
+static void wait_worker_quarantine(void)
+{
+    __atomic_store_n(&wait_worker_lifecycle, WAIT_WORKER_FAILED,
+                     __ATOMIC_RELEASE);
+    (void)pros_wait_worker_gate_fail(&wait_worker_gate);
+    /* Keep any in-flight token pinned: corrupted ownership is never reaped. */
+    for (;;)
+        __asm__ volatile ("sti; hlt" ::: "memory");
+}
+
+static int wait_worker_load_pending(void)
+{
+    if (__atomic_load_n(&wait_worker_pending_valid, __ATOMIC_ACQUIRE))
+        return 1;
+
+    struct pros_wait_deferred_token token = {0, 0u, 0};
+    uint64_t flags = wait_worker_irq_save();
+    int rc = pros_wait_deferred_queue_pop(&wait_worker_queue, &token);
+    wait_worker_irq_restore(flags);
+    if (rc == 1) {
+        wait_worker_pending_token = token;
+        __atomic_store_n(&wait_worker_pending_valid, 1u, __ATOMIC_RELEASE);
+        return 1;
+    }
+    return rc;
+}
+
+/*
+ * A token remains in the worker's private pending slot until the complete
+ * detach-before-READY transaction succeeds. Transient detach/enqueue failures
+ * are retried without dropping the strong thread reference.
+ */
+static int wait_worker_consume_pending(void)
+{
+    struct pros_wait_deferred_token *token = &wait_worker_pending_token;
+    struct pros_thread *thread = (struct pros_thread *)token->thread;
+    if (!thread || token->generation == 0u || !token->release)
+        return -1;
+
+    if (thread->wait_generation != token->generation) {
+        if (pros_wait_deferred_token_release(token) != 0)
+            return -1;
+        __atomic_store_n(&wait_worker_pending_valid, 0u, __ATOMIC_RELEASE);
+        return 0;
+    }
+
+    uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+    if (!thread->wait_registration.coordinator_bound ||
+        thread->wait_registration.generation != token->generation ||
+        pros_wait_coordinator_read(&thread->wait_registration.coordinator,
+            token->generation, &coordinator_state, 0, 0) != 0)
+        return -1;
+
+    if (thread->state == PROS_THREAD_DEAD) {
+        if (coordinator_state != PROS_WAIT_COORDINATOR_RETIRED ||
+            !pros_wait_registration_idle(&thread->wait_registration))
+            return -1;
+        if (pros_wait_deferred_token_release(token) != 0)
+            return -1;
+        __atomic_store_n(&wait_worker_pending_valid, 0u, __ATOMIC_RELEASE);
+        return 0;
+    }
+
+    if (thread->state != PROS_THREAD_BLOCKED &&
+        thread->state != PROS_THREAD_RUNNING)
+        return -1;
+    if (coordinator_state != PROS_WAIT_COORDINATOR_COMPLETED &&
+        coordinator_state != PROS_WAIT_COORDINATOR_DRAINING &&
+        coordinator_state != PROS_WAIT_COORDINATOR_RETIRED)
+        return -1;
+
+    for (uint32_t attempt = 0u;
+         attempt < PROS_WAIT_WORKER_RETRY_LIMIT; ++attempt) {
+        int rc = thread_wait_registration_complete_coordinated(thread);
+        if (rc == 0 || rc == 1) {
+            if (pros_wait_deferred_token_release(token) != 0)
+                return -1;
+            __atomic_store_n(&wait_worker_pending_valid, 0u,
+                             __ATOMIC_RELEASE);
+            return 0;
+        }
+        __asm__ volatile ("pause");
+    }
+
+    return -1;
+}
+
+static void wait_worker_entry(void)
+{
+    if (thread_current() != &wait_worker_thread ||
+        thread_state(&wait_worker_thread) != PROS_THREAD_RUNNING ||
+        thread_scheduler_enable_preemption() != 0)
+        wait_worker_quarantine();
+
+    for (;;) {
+        uint64_t observed = pros_wait_worker_gate_observe(&wait_worker_gate);
+        int made_progress = 0;
+
+        for (;;) {
+            int loaded = wait_worker_load_pending();
+            if (loaded == 0)
+                break;
+            if (loaded == -2) {
+                __asm__ volatile ("pause");
+                continue;
+            }
+            if (loaded < 0)
+                wait_worker_quarantine();
+            if (wait_worker_consume_pending() != 0)
+                wait_worker_quarantine();
+            made_progress = 1;
+        }
+
+        uint64_t flags = wait_worker_irq_save();
+        int empty = wait_worker_queue_empty();
+        uint32_t gate_state =
+            __atomic_load_n(&wait_worker_gate.state, __ATOMIC_ACQUIRE);
+
+        if (empty < 0) {
+            wait_worker_irq_restore(flags);
+            __asm__ volatile ("pause");
+            continue;
+        }
+
+        if (empty && gate_state == PROS_WAIT_WORKER_GATE_STOPPING) {
+            __atomic_store_n(&wait_worker_stopped, 1u, __ATOMIC_RELEASE);
+            wait_worker_irq_restore(flags);
+            /* Quiescent service thread; final kernel teardown owns its stack. */
+            for (;;)
+                __asm__ volatile ("sti; hlt" ::: "memory");
+        }
+
+        if (empty) {
+            int park_rc = pros_wait_worker_gate_prepare_park(
+                &wait_worker_gate, observed);
+            if (park_rc == 0) {
+                /* Keep STI and HLT adjacent to close the lost-wakeup window. */
+                __asm__ volatile ("sti; hlt" ::: "memory");
+                int resume_rc =
+                    pros_wait_worker_gate_resume(&wait_worker_gate);
+                wait_worker_irq_restore(flags);
+                if (resume_rc < 0)
+                    wait_worker_quarantine();
+                continue;
+            }
+        }
+
+        wait_worker_irq_restore(flags);
+        if (!made_progress)
+            __asm__ volatile ("pause");
+    }
+}
+
+int thread_wait_worker_start(void)
+{
+    uint64_t flags = wait_worker_irq_save();
+    if (__atomic_load_n(&wait_worker_lifecycle, __ATOMIC_ACQUIRE) !=
+        WAIT_WORKER_UNINITIALIZED) {
+        wait_worker_irq_restore(flags);
+        return -1;
+    }
+
+    if (pros_wait_deferred_queue_init(&wait_worker_queue) != 0 ||
+        pros_wait_worker_gate_init(&wait_worker_gate) != 0) {
+        wait_worker_irq_restore(flags);
+        return -1;
+    }
+
+    wait_worker_pending_token =
+        (struct pros_wait_deferred_token){0, 0u, 0};
+    __atomic_store_n(&wait_worker_pending_valid, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&wait_worker_stopped, 0u, __ATOMIC_RELEASE);
+
+    if (thread_init_kernel(&wait_worker_thread, PROS_WAIT_WORKER_TID,
+            (uint64_t)(uintptr_t)wait_worker_entry) != 0) {
+        wait_worker_irq_restore(flags);
+        return -1;
+    }
+    if (thread_set_state(&wait_worker_thread, PROS_THREAD_READY) != 0 ||
+        thread_enqueue(&wait_worker_thread) != 0) {
+        wait_worker_thread.state = PROS_THREAD_DEAD;
+        (void)thread_reap_kernel(&wait_worker_thread);
+        wait_worker_irq_restore(flags);
+        return -1;
+    }
+
+    __atomic_store_n(&wait_worker_lifecycle, WAIT_WORKER_STARTED,
+                     __ATOMIC_RELEASE);
+    wait_worker_irq_restore(flags);
+    return 0;
+}
+
+int thread_wait_worker_submit(struct pros_thread *thread, uint64_t generation)
+{
+    if (!thread || generation == 0u)
+        return -1;
+
+    uint64_t flags = wait_worker_irq_save();
+    if (__atomic_load_n(&wait_worker_lifecycle, __ATOMIC_ACQUIRE) !=
+            WAIT_WORKER_STARTED ||
+        __atomic_load_n(&wait_worker_gate.state, __ATOMIC_ACQUIRE) !=
+            PROS_WAIT_WORKER_GATE_RUNNING) {
+        wait_worker_irq_restore(flags);
+        return -1;
+    }
+
+    int rc = pros_wait_deferred_queue_push_owned(
+        &wait_worker_queue, thread, generation,
+        thread_wait_deferred_retain, thread_wait_deferred_release);
+    if (rc == 0 || rc == 1) {
+        int signal_rc = pros_wait_worker_gate_signal(&wait_worker_gate);
+        if (signal_rc < 0) {
+            (void)pros_wait_worker_gate_fail(&wait_worker_gate);
+            __atomic_store_n(&wait_worker_lifecycle, WAIT_WORKER_FAILED,
+                             __ATOMIC_RELEASE);
+            rc = -1;
+        } else {
+            rc = 0; /* duplicate means an existing token already owns the work */
+        }
+    }
+    wait_worker_irq_restore(flags);
+    return rc;
+}
+
+int thread_wait_worker_preemption_allowed(const struct pros_thread *current)
+{
+    if (!current || current->owner_kind != PROS_THREAD_OWNER_PROCESS ||
+        !current->process ||
+        current->state != PROS_THREAD_RUNNING ||
+        __atomic_load_n(&wait_worker_lifecycle, __ATOMIC_ACQUIRE) !=
+            WAIT_WORKER_STARTED ||
+        __atomic_load_n(&wait_worker_stopped, __ATOMIC_ACQUIRE))
+        return 0;
+
+    uint64_t flags = wait_worker_irq_save();
+    int pending = 0;
+    if (pros_wait_deferred_queue_try_lock(&wait_worker_queue)) {
+        if (pros_wait_deferred_queue_consistent_locked(&wait_worker_queue))
+            pending = wait_worker_queue.count != 0u;
+        pros_wait_deferred_queue_unlock(&wait_worker_queue);
+    }
+    int worker_ready = wait_worker_thread.state == PROS_THREAD_READY &&
+                       thread_is_queued(&wait_worker_thread);
+    uint32_t gate_state =
+        __atomic_load_n(&wait_worker_gate.state, __ATOMIC_ACQUIRE);
+    int allowed = worker_ready &&
+        (pending || gate_state == PROS_WAIT_WORKER_GATE_STOPPING);
+    wait_worker_irq_restore(flags);
+    return allowed;
+}
+
+int thread_wait_worker_shutdown(void)
+{
+    uint64_t flags = wait_worker_irq_save();
+    if (__atomic_load_n(&wait_worker_lifecycle, __ATOMIC_ACQUIRE) !=
+        WAIT_WORKER_STARTED) {
+        wait_worker_irq_restore(flags);
+        return -1;
+    }
+    int rc = pros_wait_worker_gate_stop(&wait_worker_gate);
+    wait_worker_irq_restore(flags);
+    return rc < 0 ? -1 : 0;
+}
