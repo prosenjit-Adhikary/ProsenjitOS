@@ -587,7 +587,10 @@ ipc_receive_retry: ;
                  */
                 current->interrupt_frame = 0;
                 current->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
-                current->blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
+                current->blocked_syscall =
+                    registers[0] == PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT
+                        ? PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT
+                        : PROSENJIT_SYS_IPC_RECEIVE;
                 uint64_t timeout_ms =
                     registers[0] == PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT
                         ? registers[7] : UINT64_MAX;
