@@ -68,6 +68,8 @@ struct pros_thread {
     uint64_t blocked_syscall;
     uint64_t blocked_syscall_result;
     uint32_t blocked_syscall_resume;
+    /* Zero means an infinite wait; otherwise an absolute PIT deadline. */
+    uint64_t wait_deadline_tick;
     struct pros_thread *next;
     struct pros_thread *prev;
     struct pros_thread *registry_next;
