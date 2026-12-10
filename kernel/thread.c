@@ -1489,6 +1489,40 @@ int thread_kernel_selftest(void) {
         !thread_is_queued(&probe) ||
         thread_remove_queued(&probe) != 0)
         return -6;
+    /*
+     * EVENT-style waits complete at the saved USER continuation rather than
+     * replaying INT 0x80 after an auto-reset signal has already been consumed.
+     * A failed enqueue must restore the exact frame and clear the temporary
+     * completion marker so the scheduler can retry safely.
+     */
+    probe.state = PROS_THREAD_BLOCKED;
+    probe.wait_channel = &probe;
+    probe.blocked_syscall = 0x66u;
+    probe.blocked_syscall_result = 0u;
+    probe.blocked_syscall_resume = 0u;
+    wake_frame.rax = 0xA5A5A5A5u;
+    wake_frame.rip = 0x2002u;
+    probe.next = &probe;
+    if (thread_wake_complete(&probe, 0u) == 0 ||
+        probe.state != PROS_THREAD_BLOCKED ||
+        probe.blocked_syscall != 0x66u ||
+        probe.blocked_syscall_resume != 0u ||
+        wake_frame.rax != 0xA5A5A5A5u ||
+        wake_frame.rip != 0x2002u ||
+        probe.wait_channel != &probe)
+        return -6;
+    probe.next = 0;
+    if (thread_wake_complete(&probe, 0u) != 0 ||
+        probe.state != PROS_THREAD_READY ||
+        probe.blocked_syscall != 0u ||
+        probe.blocked_syscall_resume != 0u ||
+        wake_frame.rax != 0u ||
+        wake_frame.rip != 0x2002u ||
+        probe.wait_channel != 0 ||
+        !thread_is_queued(&probe) ||
+        thread_remove_queued(&probe) != 0)
+        return -6;
+
     probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
     probe.process = 0;
     probe.state = PROS_THREAD_BLOCKED;
