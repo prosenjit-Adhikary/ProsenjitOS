@@ -40,6 +40,7 @@
 #include "security_hardening.h"
 #include "security_admission.h"
 #include "../include/abi/syscall.h"
+#include "../include/abi/process.h"
 #include "../include/abi/boot.h"
 
 #define MULTIBOOT2_BOOT_MAGIC 0x36D76289u
@@ -103,6 +104,7 @@ static struct pros_process *cpl3_spawn_parent;
 static struct pros_process *cpl3_spawn_child;
 static struct pros_thread *cpl3_spawn_child_thread;
 static struct pros_thread cpl3_spawn_reap_worker;
+static uint64_t cpl3_terminate_child_pid;
 
 /*
  * The only direct local-trust admission source in this file is a kernel-
@@ -433,6 +435,62 @@ static void cpl3_bootstrap_user_thread_entry(void) {
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
+    /*
+     * Queue a second finite CPL3 child while the parent bootstrap thread is
+     * still running. Local timer interrupts stay disabled until the parent
+     * enters CPL3 and terminates this READY child through the public ABI.
+     */
+    __asm__ volatile ("cli" ::: "memory");
+    {
+        static const char *const terminate_argv[] = {
+            "/terminate-probe", "must-not-run"
+        };
+        static const char *const terminate_envp[] = {
+            "PROS_TERMINATE_PROBE=1"
+        };
+        struct pros_file_admission_record admission;
+        uint64_t pid = 0u;
+        if (kernel_test_admit_embedded_image(
+                cpl3_spawn_elf, cpl3_spawn_elf_size, &admission) != 0 ||
+            process_spawn_owned(cpl3_spawn_parent, PROS_SECURITY_LIMITED,
+                cpl3_spawn_elf, cpl3_spawn_elf_size, &admission,
+                terminate_argv, 2u, terminate_envp, 1u, &pid) != PROS_VFS_OK ||
+            pid == 0u ||
+            copy_to_user(&cpl3_spawn_parent->address_space,
+                         USER_DATA_VA + 128u, &pid, sizeof(pid)) != 0) {
+            serial_write("ProsenjitOS: ERROR CPL3 terminate/wait fixture spawn failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        cpl3_terminate_child_pid = pid;
+    }
+    {
+        static const char spawn_probe_path[] = "/invalid-version-probe";
+        uint8_t spawn_request_blob[
+            sizeof(struct prosenjit_process_spawn_request_v1) + 96u]
+            __attribute__((aligned(8))) = {0};
+        struct prosenjit_process_spawn_request_v1 *request =
+            (struct prosenjit_process_spawn_request_v1 *)(void *)spawn_request_blob;
+        uint32_t path_bytes = (uint32_t)sizeof(spawn_probe_path);
+        uint32_t cursor = (uint32_t)sizeof(*request);
+        request->struct_size = cursor + path_bytes + path_bytes;
+        request->abi_version = PROSENJIT_PROCESS_SPAWN_ABI_VERSION + 1u;
+        request->argc = 1u;
+        request->envc = 0u;
+        request->path_offset = cursor;
+        for (uint32_t i = 0u; i < path_bytes; ++i)
+            spawn_request_blob[cursor + i] = (uint8_t)spawn_probe_path[i];
+        cursor += path_bytes;
+        request->argv_offsets[0] = cursor;
+        for (uint32_t i = 0u; i < path_bytes; ++i)
+            spawn_request_blob[cursor + i] = (uint8_t)spawn_probe_path[i];
+        if (copy_to_user(&cpl3_spawn_parent->address_space,
+                         USER_DATA_VA + 256u, spawn_request_blob,
+                         request->struct_size) != 0) {
+            serial_write("ProsenjitOS: ERROR CPL3 spawn validation fixture copy failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+
     enter_user_mode(cpl3_bootstrap_user_entry,
                     cpl3_bootstrap_user_stack_top,
                     cpl3_bootstrap_user_handle);
@@ -483,6 +541,15 @@ static void cpl3_spawn_reap_worker_entry(void) {
 
 void user_mode_test_complete(void) {
     serial_write("ProsenjitOS: CPL3 user-mode and IPC syscall test passed\n");
+    if (!cpl3_terminate_child_pid ||
+        process_lookup(cpl3_terminate_child_pid) != 0 ||
+        process_owned_thread_lookup(cpl3_terminate_child_pid) != 0) {
+        serial_write("ProsenjitOS: ERROR CPL3 process terminate/wait did not reap child\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    cpl3_terminate_child_pid = 0u;
+    serial_write("ProsenjitOS: CPL3 PROCESS_SPAWN validation syscall passed\n");
+    serial_write("ProsenjitOS: CPL3 PROCESS_TERMINATE + PROCESS_WAIT + REAP syscalls passed\n");
     vga_write("ProsenjitOS: CPL3 user mode online", 0x0F);
 
     static const char *const spawn_argv[] = {
