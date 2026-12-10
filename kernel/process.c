@@ -852,7 +852,7 @@ int process_spawn(struct pros_process *parent,
 {
     return process_spawn_internal(parent, child, thread, pid, tid,
         security_level, image, image_size, admission, argv, argc,
-        envp, envc, 0u);
+        envp, envc, 0u, 0u);
 }
 
 int process_spawn_with_control_channel(
@@ -1072,7 +1072,7 @@ int process_spawn_owned(struct pros_process *parent, uint32_t security_level,
                         uint64_t *pid_out)
 {
     return process_spawn_owned_internal(parent, security_level, image,
-        image_size, admission, argv, argc, envp, envc, 0u, pid_out);
+        image_size, admission, argv, argc, envp, envc, 0u, 0u, pid_out);
 }
 
 int process_spawn_owned_with_control_channel(
@@ -1323,7 +1323,7 @@ int process_spawn_path_owned(struct pros_process *parent, const char *path,
                              uint64_t *cleanup_token_out)
 {
     return process_spawn_path_owned_internal(parent, path, argv, argc,
-        envp, envc, 0u, pid_out, cleanup_token_out);
+        envp, envc, 0u, 0u, pid_out, cleanup_token_out);
 }
 
 int process_spawn_path_owned_with_control_channel(
