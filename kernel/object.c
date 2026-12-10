@@ -785,6 +785,80 @@ uint64_t pros_win_handle_duplicate(struct pros_win_handle_table *table,
     return result;
 }
 
+uint64_t pros_win_handle_transfer(struct pros_win_handle_table *source_table,
+                                  struct pros_win_handle_table *target_table,
+                                  uint64_t source, uint32_t access,
+                                  uint8_t inheritable, uint8_t close_source) {
+    uint32_t slot, generation, required;
+    struct pros_object *source_object = 0;
+    uint64_t result = PROS_WIN_HANDLE_INVALID;
+
+    if (!source_table || !target_table || source_table == target_table ||
+        access == 0u || (access & ~PROS_WIN_ACCESS_ALL) != 0u ||
+        inheritable > 1u || close_source > 1u ||
+        guest_win_handle_decode(source, &slot, &generation) != 0)
+        return result;
+
+    required = guest_access_native_requirements(access);
+    uint64_t flags = guest_namespace_lock_acquire();
+    struct pros_win_handle_entry *src = &source_table->entries[slot];
+    if (!src->object || src->generation != generation ||
+        src->reserved[0] != 0u || src->reserved[1] != 0u ||
+        src->reserved[2] != 0u || src->inheritable > 1u ||
+        src->access == 0u || (src->access & ~PROS_WIN_ACCESS_ALL) != 0u ||
+        src->native_rights == 0u ||
+        (src->native_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+        (((uint64_t)guest_access_native_requirements(src->access) &
+          src->native_rights) !=
+         (uint64_t)guest_access_native_requirements(src->access)) ||
+        (src->native_rights & PROSENJIT_CAP_TRANSFER) == 0u ||
+        (access & ~src->access) != 0u ||
+        (((uint64_t)required & src->native_rights) != required)) {
+        guest_namespace_lock_release(flags);
+        return result;
+    }
+
+    uint32_t target_slot = 0u;
+    for (uint32_t i = 1u; i < PROS_WIN_HANDLE_MAX; ++i) {
+        struct pros_win_handle_entry *dst = &target_table->entries[i];
+        if (!dst->object && dst->native_rights == 0u &&
+            dst->access == 0u && dst->inheritable == 0u &&
+            dst->generation != 0u && dst->generation != UINT32_MAX &&
+            dst->reserved[0] == 0u && dst->reserved[1] == 0u &&
+            dst->reserved[2] == 0u) {
+            target_slot = i;
+            break;
+        }
+    }
+    if (target_slot == 0u || object_retain(src->object) != 0) {
+        guest_namespace_lock_release(flags);
+        return result;
+    }
+
+    source_object = src->object;
+    struct pros_win_handle_entry *dst = &target_table->entries[target_slot];
+    dst->object = source_object;
+    /* Do not propagate hidden native ADMIN/TRANSFER/DUPLICATE authority. */
+    dst->native_rights = required;
+    dst->access = access;
+    dst->inheritable = inheritable;
+    result = guest_win_handle_encode(target_slot, dst->generation);
+
+    if (close_source) {
+        src->object = 0;
+        src->native_rights = 0u;
+        src->access = 0u;
+        src->inheritable = 0u;
+        if (src->generation != UINT32_MAX)
+            ++src->generation;
+    }
+    guest_namespace_lock_release(flags);
+
+    if (close_source)
+        (void)object_release(source_object);
+    return result;
+}
+
 int pros_win_handle_close(struct pros_win_handle_table *table,
                           uint64_t handle) {
     uint32_t slot, generation;
@@ -1315,9 +1389,11 @@ int object_selftest(void)
     static struct pros_object revoke_object;
     static struct pros_handle_table revoke_source, revoke_target;
     struct pros_object object, final_object, finalizer_object, guest_object;
+    struct pros_object transfer_object;
     static struct pros_handle_table finalizer_table;
     static struct pros_handle_table source, target;
     static struct pros_win_handle_table win_source, win_target;
+    static struct pros_win_handle_table win_transfer_source, win_transfer_target;
     static struct pros_linux_fd_table fd_source, fd_target;
     uint64_t handle, duplicate, copied, moved, stale;
     uint64_t revoke_handle, revoke_duplicate, revoke_copy;
@@ -1397,6 +1473,66 @@ int object_selftest(void)
         guest_object.refcount != 1u ||
         object_release_owner(&guest_object) != 0)
         return -31;
+
+    /* Cross-process Windows handle copy/move attenuates native authority. */
+    object_init(&transfer_object, PROS_OBJECT_FILE);
+    pros_win_handle_table_init(&win_transfer_source);
+    pros_win_handle_table_init(&win_transfer_target);
+    uint64_t transfer_source = pros_win_handle_install(
+        &win_transfer_source, &transfer_object,
+        PROS_WIN_ACCESS_READ | PROS_WIN_ACCESS_WRITE,
+        PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE |
+            PROSENJIT_CAP_TRANSFER | PROSENJIT_CAP_ADMIN, 0u);
+    uint64_t transfer_copy = pros_win_handle_transfer(
+        &win_transfer_source, &win_transfer_target, transfer_source,
+        PROS_WIN_ACCESS_READ, 1u, 0u);
+    if (transfer_source == PROS_WIN_HANDLE_INVALID ||
+        transfer_copy == PROS_WIN_HANDLE_INVALID ||
+        pros_win_handle_acquire(&win_transfer_source, transfer_source,
+            PROS_WIN_ACCESS_WRITE, PROS_OBJECT_FILE,
+            &acquired_object, &acquired_rights) != 0 ||
+        object_release(acquired_object) != 0)
+        return -42;
+    if (pros_win_handle_acquire(&win_transfer_target, transfer_copy,
+            PROS_WIN_ACCESS_READ, PROS_OBJECT_FILE,
+            &acquired_object, &acquired_rights) != 0 ||
+        acquired_object != &transfer_object ||
+        acquired_rights != PROSENJIT_CAP_READ ||
+        object_release(acquired_object) != 0)
+        return -42;
+    if (pros_win_handle_acquire(&win_transfer_target, transfer_copy,
+            PROS_WIN_ACCESS_WRITE, PROS_OBJECT_FILE,
+            &acquired_object, &acquired_rights) == 0) {
+        (void)object_release(acquired_object);
+        return -42;
+    }
+    if (acquired_object != 0)
+        return -42;
+
+    uint64_t transfer_move = pros_win_handle_transfer(
+        &win_transfer_source, &win_transfer_target, transfer_source,
+        PROS_WIN_ACCESS_WRITE, 0u, 1u);
+    if (transfer_move == PROS_WIN_HANDLE_INVALID)
+        return -43;
+    if (pros_win_handle_acquire(&win_transfer_source, transfer_source,
+            PROS_WIN_ACCESS_READ, PROS_OBJECT_FILE,
+            &acquired_object, &acquired_rights) == 0) {
+        (void)object_release(acquired_object);
+        return -43;
+    }
+    if (pros_win_handle_acquire(&win_transfer_target, transfer_move,
+            PROS_WIN_ACCESS_WRITE, PROS_OBJECT_FILE,
+            &acquired_object, &acquired_rights) != 0 ||
+        acquired_object != &transfer_object ||
+        acquired_rights != PROSENJIT_CAP_WRITE ||
+        object_release(acquired_object) != 0 ||
+        pros_win_handle_close(&win_transfer_target, transfer_copy) != 0 ||
+        pros_win_handle_close(&win_transfer_target, transfer_move) != 0 ||
+        pros_win_handle_table_empty(&win_transfer_source) != 0 ||
+        pros_win_handle_table_empty(&win_transfer_target) != 0 ||
+        transfer_object.refcount != 1u ||
+        object_release_owner(&transfer_object) != 0)
+        return -43;
 
     /* Linux dup shares one open-description object; CLOEXEC is per descriptor. */
     object_init(&guest_object, PROS_OBJECT_FILE);
