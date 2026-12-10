@@ -391,7 +391,7 @@ int event_timeout_worker_selftest(struct pros_process *owner,
         waiter->wait_registration.mode != PROS_WAIT_MODE_ANY ||
         waiter->wait_registration.winner_index != UINT32_MAX ||
         waiter->wait_registration.completed || waiter->wait_registration.result)
-        return -1;
+        return -11;
     for (uint32_t i = 0u; i < PROS_THREAD_WAIT_OBJECTS_MAX; ++i) {
         const struct pros_wait_registration_entry *entry =
             &waiter->wait_registration.entries[i];
@@ -412,13 +412,14 @@ int event_timeout_worker_selftest(struct pros_process *owner,
     uint32_t saved_frame_kind = waiter->interrupt_frame_kind;
     uint64_t completed_before = thread_wait_timeout_completed_count();
     int registered = 0;
-    int result = -2;
+    int result = -12;
 
     if (event_create_handle(owner, 1u, 0u, &handle) != PROSENJIT_EVENT_OK ||
         process_acquire_handle(owner, handle, PROSENJIT_CAP_READ,
                                PROS_OBJECT_EVENT, &object) != 0)
         goto out;
 
+    result = -13;
     struct pros_event *event = (struct pros_event *)object;
     struct pros_interrupt_frame *frame =
         &waiter->user_interrupt_frame_storage;
@@ -438,8 +439,10 @@ int event_timeout_worker_selftest(struct pros_process *owner,
     if (wait_rc != PROSENJIT_EVENT_EBUSY ||
         waiter->state != PROS_THREAD_BLOCKED ||
         event->waiter_count != 1u ||
-        !event_waiter_valid(event, waiter))
+        !event_waiter_valid(event, waiter)) {
+        result = -14;
         goto out;
+    }
 
     /* Force the registered finite deadline to be due immediately. */
     waiter->wait_deadline_tick = timer_ticks();
@@ -453,8 +456,10 @@ int event_timeout_worker_selftest(struct pros_process *owner,
         frame->rip != 0x4002u ||
         event->waiter_count != 0u ||
         thread_wait_timeout_completed_count() != completed_before + 1u ||
-        !thread_is_queued(waiter))
+        !thread_is_queued(waiter)) {
+        result = -15;
         goto out;
+    }
     registered = 0;
     result = 0;
 
