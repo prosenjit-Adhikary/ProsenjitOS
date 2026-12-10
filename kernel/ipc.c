@@ -513,6 +513,115 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
     return PROSENJIT_IPC_EEMPTY;
 }
 
+
+/*
+ * Exercise the shared PIT worker against a real registered IPC channel waiter.
+ * The caller selects waiter as current before invoking this boot regression.
+ */
+int ipc_timeout_worker_selftest(struct pros_thread *waiter)
+{
+    if (!waiter || thread_current() != waiter ||
+        waiter->state != PROS_THREAD_RUNNING || waiter->wait_channel ||
+        waiter->wait_kind != PROS_THREAD_WAIT_NONE || waiter->blocked_syscall ||
+        waiter->wait_deadline_tick ||
+        waiter->wait_registration.entry_count != 0u ||
+        waiter->wait_registration.mode != PROS_WAIT_MODE_ANY ||
+        waiter->wait_registration.winner_index != UINT32_MAX ||
+        waiter->wait_registration.completed || waiter->wait_registration.result)
+        return -1;
+    for (uint32_t i = 0u; i < PROS_THREAD_WAIT_OBJECTS_MAX; ++i) {
+        const struct pros_wait_registration_entry *entry =
+            &waiter->wait_registration.entries[i];
+        if (entry->object || entry->kind != PROS_THREAD_WAIT_NONE ||
+            entry->owns_reference || entry->reserved[0] ||
+            entry->reserved[1] || entry->reserved[2])
+            return -1;
+    }
+
+    uint64_t irq_flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) :: "memory");
+    struct pros_ipc_channel channel;
+    struct pros_interrupt_frame saved_frame =
+        waiter->user_interrupt_frame_storage;
+    struct pros_interrupt_frame *saved_frame_ptr = waiter->interrupt_frame;
+    uint32_t saved_frame_kind = waiter->interrupt_frame_kind;
+    uint64_t completed_before = thread_wait_timeout_completed_count();
+    int registered = 0;
+    int result = -2;
+
+    if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK)
+        goto out;
+    struct pros_interrupt_frame *frame =
+        &waiter->user_interrupt_frame_storage;
+    *frame = (struct pros_interrupt_frame){0};
+    frame->rip = 0x4002u;
+    frame->cs = 0x1Bu;
+    frame->rflags = 0x202u;
+    frame->user_rsp = 0x70000000u;
+    frame->user_ss = 0x23u;
+    waiter->interrupt_frame = frame;
+    waiter->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    waiter->blocked_syscall = 0x7Eu; /* synthetic blocked IPC receive */
+
+    if (ipc_channel_wait_until(&channel, waiter, timer_ticks() + 1u) !=
+            PROSENJIT_IPC_OK ||
+        waiter->state != PROS_THREAD_BLOCKED ||
+        channel.waiter_count != 1u ||
+        !ipc_channel_waiter_valid(&channel, waiter))
+        goto out;
+    registered = 1;
+
+    /* Force the finite deadline due while keeping the PIT IRQ masked. */
+    waiter->wait_deadline_tick = timer_ticks();
+    thread_wait_timeout_tick();
+
+    if (waiter->state != PROS_THREAD_READY || waiter->wait_channel ||
+        waiter->wait_kind != PROS_THREAD_WAIT_NONE ||
+        waiter->wait_deadline_tick != 0u || waiter->blocked_syscall != 0u ||
+        frame->rax != PROSENJIT_SYSCALL_ETIMEDOUT ||
+        frame->rip != 0x4002u || channel.waiter_count != 0u ||
+        channel.object.refcount != 1u ||
+        thread_wait_timeout_completed_count() != completed_before + 1u ||
+        !thread_is_queued(waiter))
+        goto out;
+    registered = 0;
+    result = 0;
+
+out:
+    if (registered)
+        (void)ipc_channel_cancel_waiter(&channel, waiter);
+    if (thread_is_queued(waiter))
+        (void)thread_remove_queued(waiter);
+    waiter->state = PROS_THREAD_RUNNING;
+    waiter->wait_channel = 0;
+    waiter->wait_kind = PROS_THREAD_WAIT_NONE;
+    waiter->wait_deadline_tick = 0u;
+    waiter->blocked_syscall = 0u;
+    waiter->blocked_syscall_result = 0u;
+    waiter->blocked_syscall_resume = 0u;
+    for (uint32_t i = 0u; i < PROS_THREAD_WAIT_OBJECTS_MAX; ++i) {
+        waiter->wait_registration.entries[i].object = 0;
+        waiter->wait_registration.entries[i].kind = PROS_THREAD_WAIT_NONE;
+        waiter->wait_registration.entries[i].owns_reference = 0u;
+        waiter->wait_registration.entries[i].reserved[0] = 0u;
+        waiter->wait_registration.entries[i].reserved[1] = 0u;
+        waiter->wait_registration.entries[i].reserved[2] = 0u;
+    }
+    waiter->wait_registration.entry_count = 0u;
+    waiter->wait_registration.mode = PROS_WAIT_MODE_ANY;
+    waiter->wait_registration.winner_index = UINT32_MAX;
+    waiter->wait_registration.completed = 0u;
+    waiter->wait_registration.result = 0u;
+    waiter->interrupt_frame = saved_frame_ptr;
+    waiter->interrupt_frame_kind = saved_frame_kind;
+    waiter->user_interrupt_frame_storage = saved_frame;
+    if (channel.object.type != PROS_OBJECT_NONE)
+        (void)object_release(&channel.object);
+    if (irq_flags & (1ULL << 9))
+        __asm__ volatile ("sti" ::: "memory");
+    return result;
+}
+
 int ipc_timeout_waiter(struct pros_thread *waiter, uint64_t now)
 {
     if (!waiter || waiter->wait_kind != PROS_THREAD_WAIT_IPC ||
