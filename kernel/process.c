@@ -862,13 +862,15 @@ int process_spawn_with_control_channel(
     const struct pros_file_admission_record *admission,
     const char *const *argv, uint32_t argc,
     const char *const *envp, uint32_t envc,
-    uint64_t parent_control_handle)
+    uint64_t control_to_child_handle,
+    uint64_t control_from_child_handle)
 {
-    if (parent_control_handle == 0u)
+    if (control_to_child_handle == 0u || control_from_child_handle == 0u ||
+        control_to_child_handle == control_from_child_handle)
         return -1;
     return process_spawn_internal(parent, child, thread, pid, tid,
         security_level, image, image_size, admission, argv, argc,
-        envp, envc, parent_control_handle);
+        envp, envc, control_to_child_handle, control_from_child_handle);
 }
 
 int process_spawn_abort(struct pros_process *child,
@@ -1001,7 +1003,8 @@ static int process_spawn_owned_internal(
                         const struct pros_file_admission_record *admission,
                         const char *const *argv, uint32_t argc,
                         const char *const *envp, uint32_t envc,
-                        uint64_t parent_control_handle,
+                        uint64_t control_to_child_handle,
+                        uint64_t control_from_child_handle,
                         uint64_t *pid_out)
 {
     uint64_t irq_flags;
@@ -1039,10 +1042,10 @@ static int process_spawn_owned_internal(
     *pid_out = pid;
     process_irq_restore(irq_flags);
 
-    rc = parent_control_handle != 0u
+    rc = control_to_child_handle != 0u
         ? process_spawn_with_control_channel(parent, child, thread, pid, tid,
               security_level, image, image_size, admission, argv, argc,
-              envp, envc, parent_control_handle)
+              envp, envc, control_to_child_handle, control_from_child_handle)
         : process_spawn(parent, child, thread, pid, tid, security_level,
               image, image_size, admission, argv, argc, envp, envc);
     if (rc != 0) {
@@ -1078,14 +1081,16 @@ int process_spawn_owned_with_control_channel(
                         const struct pros_file_admission_record *admission,
                         const char *const *argv, uint32_t argc,
                         const char *const *envp, uint32_t envc,
-                        uint64_t parent_control_handle,
+                        uint64_t control_to_child_handle,
+                        uint64_t control_from_child_handle,
                         uint64_t *pid_out)
 {
-    if (parent_control_handle == 0u)
+    if (control_to_child_handle == 0u || control_from_child_handle == 0u ||
+        control_to_child_handle == control_from_child_handle)
         return PROS_VFS_EINVAL;
     return process_spawn_owned_internal(parent, security_level, image,
-        image_size, admission, argv, argc, envp, envc,
-        parent_control_handle, pid_out);
+        image_size, admission, argv, argc, envp, control_to_child_handle,
+        control_from_child_handle, pid_out);
 }
 
 int process_spawn_owned_retry_abort(uint64_t pid)
@@ -1162,7 +1167,8 @@ static int process_spawn_path_owned_internal(
                              struct pros_process *parent, const char *path,
                              const char *const *argv, uint32_t argc,
                              const char *const *envp, uint32_t envc,
-                             uint64_t parent_control_handle,
+                             uint64_t control_to_child_handle,
+                             uint64_t control_from_child_handle,
                              uint64_t *pid_out,
                              uint64_t *cleanup_token_out)
 {
@@ -1292,10 +1298,10 @@ static int process_spawn_path_owned_internal(
     }
     process_irq_restore(irq_flags);
 
-    rc = parent_control_handle != 0u
+    rc = control_to_child_handle != 0u
         ? process_spawn_owned_with_control_channel(parent, PROS_SECURITY_LIMITED,
               slot->image, image_size, &admission, argv, argc, envp, envc,
-              parent_control_handle, pid_out)
+              control_to_child_handle, control_from_child_handle, pid_out)
         : process_spawn_owned(parent, PROS_SECURITY_LIMITED, slot->image,
               image_size, &admission, argv, argc, envp, envc, pid_out);
     release_rc = process_exec_stage_release(slot_index);
@@ -1328,13 +1334,15 @@ int process_spawn_path_owned_with_control_channel(
                              uint64_t *pid_out,
                              uint64_t *cleanup_token_out)
 {
-    if (parent_control_handle == 0u) {
+    if (control_to_child_handle == 0u || control_from_child_handle == 0u ||
+        control_to_child_handle == control_from_child_handle) {
         if (pid_out) *pid_out = 0u;
         if (cleanup_token_out) *cleanup_token_out = 0u;
         return PROS_VFS_EINVAL;
     }
     return process_spawn_path_owned_internal(parent, path, argv, argc,
-        envp, envc, parent_control_handle, pid_out, cleanup_token_out);
+        envp, envc, control_to_child_handle, control_from_child_handle,
+        pid_out, cleanup_token_out);
 }
 
 static int process_spawn_path_retry_cleanup_internal(
