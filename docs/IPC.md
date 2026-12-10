@@ -118,3 +118,15 @@ The migration remains UP-only. It does not claim SMP-safe channel/scheduler
 locking, a timeout/deadline queue, a public WaitAny/WaitAll syscall, Windows
 HANDLE wait-result mapping, or physical-hardware certification. Those remain
 separate integration and validation gates.
+
+### Exact production-path regression added
+
+The boot path now starts the deferred worker before the first CPL3 continuation
+and runs a production-entry regression on the owned bootstrap process thread.
+It calls the public ipc_channel_wait() after worker startup, sends a message,
+yields to the real worker, and verifies the waiter link is detached, the
+receiver returns RUNNING, the coordinator is retired, and both the channel
+reference and thread-object token reference return to their single owner.
+The Build/Boot workflow now requires the corresponding serial milestone in
+both ISO and native BIOS QEMU logs. These checks are pending until the final
+implementation gate authorizes CI.
