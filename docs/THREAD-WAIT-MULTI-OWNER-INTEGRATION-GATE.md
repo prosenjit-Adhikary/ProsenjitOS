@@ -1819,7 +1819,8 @@ worker rather than merely defining an unused operations table:
 The source migration and a source-integration regression are committed
 on the existing Phase 2 branch. The regression checks the single owner-ops
 table, public wait dispatch, coordinator registration sequence, deferred send
-and revoke handoff, worker startup ordering, and one bounded waiter array. It
-does not claim an end-to-end runtime IPC stress pass. Exact-head CI is being
-used to validate the implementation; SMP and physical hardware remain separate
-gates.
+and revoke handoff, worker startup ordering, and one bounded waiter array.
+Exact-head Security Architecture run #13999 and Build/Boot run #14512 both
+passed on commit 29e8342, including kernel build, ISO QEMU and native BIOS QEMU.
+This is not an end-to-end IPC runtime stress pass; SMP and physical hardware
+remain separate gates.
