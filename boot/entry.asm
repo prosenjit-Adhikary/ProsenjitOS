@@ -465,6 +465,15 @@ user_test_entry:
     test rax, rax
     jnz .user_halt
 
+    ; A bad status pointer must fail before the zombie is destructively reaped.
+    mov rax, 16                 ; PROSENJIT_SYS_PROCESS_WAIT
+    mov rdi, [r14 + 128]
+    mov rsi, 0xFFFFFFFFFFFFF000
+    int 0x80
+    mov rbx, 0xFFFFFFFFFFFFFFF2 ; PROSENJIT_SYSCALL_EFAULT
+    cmp rax, rbx
+    jne .user_halt
+
     mov rax, 16                 ; PROSENJIT_SYS_PROCESS_WAIT
     mov rdi, [r14 + 128]
     lea rsi, [r14 + 136]
