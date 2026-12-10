@@ -29,9 +29,11 @@ static uint64_t mock_invoke(uint64_t number, uint64_t arg1, uint64_t arg2,
                             uint64_t arg3, uint64_t arg4, void *opaque)
 {
     struct control_mock *mock = opaque;
-    if (!mock || arg1 != 0x10001u)
+    if (!mock)
         return PROSENJIT_SYSCALL_EBADF;
     if (number == PROS_DML_SYS_IPC_TRY_RECEIVE) {
+        if (arg1 != 0x10001u)
+            return PROSENJIT_SYSCALL_EBADF;
         ++mock->receive_calls;
         if (!mock->message_available)
             return PROS_DML_SYSCALL_EAGAIN;
@@ -44,6 +46,8 @@ static uint64_t mock_invoke(uint64_t number, uint64_t arg1, uint64_t arg2,
         return sizeof(mock->message);
     }
     if (number == PROS_DML_SYS_IPC_SEND) {
+        if (arg1 != 0x10002u)
+            return PROSENJIT_SYSCALL_EBADF;
         ++mock->send_calls;
         if (arg2 == 0u || arg3 != sizeof(mock->ack))
             return PROSENJIT_SYSCALL_EINVAL;
@@ -91,19 +95,19 @@ int main(void)
     struct pros_dml_session_control_state state = {0};
 
     CHECK(pros_dml_session_control_poll_with_transport(
-        0x10001u, &state, shutdown_callback, &shutdown,
+        0x10001u, 0x10002u, &state, shutdown_callback, &shutdown,
         mock_invoke, &transport) == 0, 1);
     CHECK(shutdown.calls == 0u && transport.send_calls == 0u, 1);
 
     mock_set_stop(&transport, 0xABCDEFu);
     CHECK(pros_dml_session_control_poll_with_transport(
-        0x10001u, &state, shutdown_callback, &shutdown,
+        0x10001u, 0x10002u, &state, shutdown_callback, &shutdown,
         mock_invoke, &transport) == 1, 2);
     CHECK(shutdown.calls == 1u && transport.send_calls == 1u, 2);
     CHECK(transport.ack.command == PROS_DML_SESSION_CONTROL_ACK &&
           transport.ack.nonce == 0xABCDEFu, 2);
     CHECK(pros_dml_session_control_poll_with_transport(
-        0x10001u, &state, shutdown_callback, &shutdown,
+        0x10001u, 0x10002u, &state, shutdown_callback, &shutdown,
         mock_invoke, &transport) == 1, 2);
     CHECK(shutdown.calls == 1u && transport.send_calls == 1u, 2);
 
@@ -113,12 +117,12 @@ int main(void)
     transport.send_failures = 1u;
     mock_set_stop(&transport, 0x123456u);
     CHECK(pros_dml_session_control_poll_with_transport(
-        0x10001u, &state, shutdown_callback, &shutdown,
+        0x10001u, 0x10002u, &state, shutdown_callback, &shutdown,
         mock_invoke, &transport) == -4, 3);
     CHECK(state.shutdown_complete == 1u && state.pending_nonce == 0x123456u &&
           shutdown.calls == 1u, 3);
     CHECK(pros_dml_session_control_poll_with_transport(
-        0x10001u, &state, shutdown_callback, &shutdown,
+        0x10001u, 0x10002u, &state, shutdown_callback, &shutdown,
         mock_invoke, &transport) == 1, 3);
     CHECK(shutdown.calls == 1u && transport.send_calls == 2u, 3);
 
@@ -128,12 +132,12 @@ int main(void)
     shutdown.failures = 1u;
     mock_set_stop(&transport, 0x987654u);
     CHECK(pros_dml_session_control_poll_with_transport(
-        0x10001u, &state, shutdown_callback, &shutdown,
+        0x10001u, 0x10002u, &state, shutdown_callback, &shutdown,
         mock_invoke, &transport) == -3, 4);
     CHECK(state.pending_nonce == 0x987654u && shutdown.calls == 1u &&
           transport.send_calls == 0u, 4);
     CHECK(pros_dml_session_control_poll_with_transport(
-        0x10001u, &state, shutdown_callback, &shutdown,
+        0x10001u, 0x10002u, &state, shutdown_callback, &shutdown,
         mock_invoke, &transport) == 1, 4);
     CHECK(shutdown.calls == 2u && transport.send_calls == 1u, 4);
 
@@ -143,7 +147,7 @@ int main(void)
     transport.malformed = 1u;
     mock_set_stop(&transport, 0x111u);
     CHECK(pros_dml_session_control_poll_with_transport(
-        0x10001u, &state, shutdown_callback, &shutdown,
+        0x10001u, 0x10002u, &state, shutdown_callback, &shutdown,
         mock_invoke, &transport) == -2, 5);
     CHECK(shutdown.calls == 0u && transport.send_calls == 0u, 5);
 
