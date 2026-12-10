@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include "object.h"
 struct pros_thread;
+struct pros_wait_owner_ops;
+
 
 #define PROSENJIT_IPC_CAPACITY 8u
 #define PROSENJIT_IPC_MESSAGE_MAX 64u
@@ -33,6 +35,9 @@ struct pros_ipc_channel {
 };
 
 int ipc_channel_init(struct pros_ipc_channel *channel);
+/* Typed owner operations for coordinated WaitAny/WaitAll registrations. */
+const struct pros_wait_owner_ops *ipc_channel_coordinated_wait_ops(void);
+
 /*
  * Owner must first quiesce all raw-pointer callers. Success means the channel
  * has no queued messages, waiters or handle refs and its storage may be freed.

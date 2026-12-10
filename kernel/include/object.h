@@ -24,6 +24,8 @@
 struct pros_object;
 struct pros_thread;
 struct pros_wait_registration_link;
+struct pros_wait_owner_ops;
+
 typedef void (*pros_object_finalizer_fn)(struct pros_object *object,
                                          void *context);
 
@@ -211,6 +213,9 @@ int object_revoke_all(struct pros_object *object);
 /* EVENT state plus a bounded single-object scheduler waiter queue. */
 int object_event_init(struct pros_event_object *event, int manual_reset,
                       int initially_signaled);
+/* Typed owner operations for coordinated WaitAny/WaitAll registrations. */
+const struct pros_wait_owner_ops *object_event_coordinated_wait_ops(void);
+
 int object_event_set(struct pros_event_object *event);
 /* Returns 1 if acquired immediately, 0 if the current thread was blocked. */
 int object_event_wait_block(struct pros_event_object *event);

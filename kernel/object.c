@@ -654,6 +654,12 @@ static const struct pros_wait_owner_ops event_coordinated_wait_ops = {
     .post_detach = event_coordinated_post_detach,
 };
 
+const struct pros_wait_owner_ops *object_event_coordinated_wait_ops(void)
+{
+    return &event_coordinated_wait_ops;
+}
+
+
 static int event_wake_coordinated_locked(
     struct pros_event_object *event, struct event_deferred_notice *notices,
     uint32_t *notice_count)

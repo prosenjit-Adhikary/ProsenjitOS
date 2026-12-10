@@ -336,6 +336,12 @@ static const struct pros_wait_owner_ops ipc_coordinated_wait_ops = {
     .unlock_owner = ipc_coordinated_unlock_owner,
 };
 
+const struct pros_wait_owner_ops *ipc_channel_coordinated_wait_ops(void)
+{
+    return &ipc_coordinated_wait_ops;
+}
+
+
 static int ipc_channel_state_valid(const struct pros_ipc_channel *channel,
                                     int allow_revoked) {
     if (!channel || channel->object.type != PROS_OBJECT_IPC ||
