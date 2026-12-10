@@ -33,6 +33,8 @@ struct pros_ipc_channel {
 };
 
 int ipc_channel_init(struct pros_ipc_channel *channel);
+/* Create a kernel-owned channel and grant its owner a READ|WRITE capability. */
+int ipc_channel_create_handle(struct pros_process *owner, uint64_t *handle_out);
 /*
  * Owner must first quiesce all raw-pointer callers. Success means the channel
  * has no queued messages, waiters or handle refs and its storage may be freed.
