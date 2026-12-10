@@ -1838,6 +1838,134 @@ int process_owned_spawn_selftest(
     return 0;
 }
 
+/*
+ * Verify that the two directional IPC bootstrap endpoints are transferred
+ * into the child before it becomes READY, and that a late spawn failure
+ * rolls both child references back without consuming the parent's handles.
+ * This runs in the parent's kernel context on the current UP implementation.
+ */
+int process_owned_spawn_control_channel_selftest(
+    struct pros_process *parent, const uint8_t *image, uint64_t image_size,
+    const struct pros_file_admission_record *admission)
+{
+    uint64_t to_child = PROSENJIT_HANDLE_INVALID;
+    uint64_t from_child = PROSENJIT_HANDLE_INVALID;
+    uint64_t failed_pid = 0u;
+    uint64_t child_pid = 0u;
+    uint32_t slots_before;
+    struct pros_object *parent_to_child = 0;
+    struct pros_object *parent_from_child = 0;
+    struct pros_object *child_to_child = 0;
+    struct pros_object *child_from_child = 0;
+    int result = -1;
+
+    if (!parent || process_current() != parent || !image ||
+        image_size == 0u || !admission)
+        return -1;
+
+    slots_before = process_owned_slots_in_use();
+    if (ipc_channel_create_handle(parent, &to_child) != PROSENJIT_IPC_OK ||
+        ipc_channel_create_handle(parent, &from_child) != PROSENJIT_IPC_OK ||
+        to_child == PROSENJIT_HANDLE_INVALID ||
+        from_child == PROSENJIT_HANDLE_INVALID || to_child == from_child)
+        goto cleanup;
+
+    if (process_acquire_handle(parent, to_child,
+            PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE,
+            PROS_OBJECT_IPC, &parent_to_child) != 0 ||
+        process_acquire_handle(parent, from_child,
+            PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE,
+            PROS_OBJECT_IPC, &parent_from_child) != 0 ||
+        parent_to_child == parent_from_child)
+        goto cleanup;
+
+    /* Force failure after both endpoint copies and user-frame construction. */
+    process_spawn_test_fail_once(PROS_PROCESS_SPAWN_FAIL_AFTER_USER_FRAME);
+    int fail_rc = process_spawn_owned_with_control_channel(
+        parent, PROS_SECURITY_LIMITED, image, image_size, admission,
+        0, 0u, 0, 0u, to_child, from_child, &failed_pid);
+    if (fail_rc == PROS_VFS_OK || failed_pid == 0u ||
+        process_lookup(failed_pid) != 0 ||
+        process_owned_thread_lookup(failed_pid) != 0 ||
+        process_owned_slots_in_use() != slots_before ||
+        process_check_handle(parent, to_child,
+            PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE,
+            PROS_OBJECT_IPC) != 0 ||
+        process_check_handle(parent, from_child,
+            PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE,
+            PROS_OBJECT_IPC) != 0)
+        goto cleanup;
+
+    if (process_spawn_owned_with_control_channel(
+            parent, PROS_SECURITY_LIMITED, image, image_size, admission,
+            0, 0u, 0, 0u, to_child, from_child, &child_pid) != PROS_VFS_OK ||
+        child_pid == 0u)
+        goto cleanup;
+
+    struct pros_process *child = process_lookup(child_pid);
+    struct pros_thread *child_thread = process_owned_thread_lookup(child_pid);
+    if (!child || !child_thread || child->parent != parent ||
+        child->state != PROS_PROCESS_READY ||
+        child_thread->state != PROS_THREAD_READY ||
+        child_thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
+        child_thread->interrupt_frame !=
+            &child_thread->user_interrupt_frame_storage)
+        goto cleanup;
+
+    uint64_t child_to_child_handle =
+        child_thread->user_interrupt_frame_storage.rdi;
+    uint64_t child_from_child_handle =
+        child_thread->user_interrupt_frame_storage.rsi;
+    if (child_to_child_handle == PROSENJIT_HANDLE_INVALID ||
+        child_from_child_handle == PROSENJIT_HANDLE_INVALID ||
+        child_to_child_handle == child_from_child_handle ||
+        process_acquire_handle(child, child_to_child_handle,
+            PROSENJIT_CAP_READ, PROS_OBJECT_IPC, &child_to_child) != 0 ||
+        process_acquire_handle(child, child_from_child_handle,
+            PROSENJIT_CAP_WRITE, PROS_OBJECT_IPC, &child_from_child) != 0 ||
+        child_to_child != parent_to_child ||
+        child_from_child != parent_from_child ||
+        process_check_handle(child, child_to_child_handle,
+            PROSENJIT_CAP_WRITE, PROS_OBJECT_IPC) == 0 ||
+        process_check_handle(child, child_from_child_handle,
+            PROSENJIT_CAP_READ, PROS_OBJECT_IPC) == 0)
+        goto cleanup;
+
+    result = 0;
+
+cleanup:
+    if (child_to_child)
+        (void)object_release(child_to_child);
+    if (child_from_child)
+        (void)object_release(child_from_child);
+    if (parent_to_child)
+        (void)object_release(parent_to_child);
+    if (parent_from_child)
+        (void)object_release(parent_from_child);
+
+    if (child_pid != 0u) {
+        struct pros_process *child = process_lookup(child_pid);
+        if (child && child->state != PROS_PROCESS_ZOMBIE) {
+            if (process_terminate_child(parent, child_pid, 73) != PROS_VFS_OK)
+                return -2;
+        }
+        int32_t exit_code = 0;
+        if (process_wait(parent, child_pid, &exit_code) != 0 ||
+            exit_code != 73 || process_lookup(child_pid) != 0)
+            return -3;
+    }
+
+    if (to_child != PROSENJIT_HANDLE_INVALID &&
+        process_close_handle(parent, to_child) != 0)
+        return -4;
+    if (from_child != PROSENJIT_HANDLE_INVALID &&
+        process_close_handle(parent, from_child) != 0)
+        return -5;
+    if (process_owned_slots_in_use() != slots_before)
+        return -6;
+    return result;
+}
+
 int process_owned_spawn_lifecycle_selftest(
     struct pros_process *parent, const uint8_t *image, uint64_t image_size,
     const struct pros_file_admission_record *admission,
