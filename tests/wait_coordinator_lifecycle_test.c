@@ -1931,6 +1931,58 @@ static int deferred_worker_gate_race_test(void)
 }
 
 
+
+static int wait_set_aggregation_contract_test(void)
+{
+    struct pros_wait_set set;
+    uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+    uint32_t winner = PROS_WAIT_WINNER_NONE;
+
+    /* WaitAny completes on the first newly signaled object and preserves it. */
+    if (pros_wait_set_init(&set, 0xCC10u, 3u, PROS_WAIT_SET_ANY) != 0 ||
+        pros_wait_set_signal(&set, 2u) != 1 ||
+        pros_wait_completion_read(&set.completion, &outcome, &winner) != 1 ||
+        outcome != PROS_WAIT_OUTCOME_SIGNALED || winner != 2u ||
+        pros_wait_set_signal(&set, 1u) != 0 ||
+        pros_wait_set_signal(&set, 2u) != 0 ||
+        pros_wait_completion_read(&set.completion, &outcome, &winner) != 1 ||
+        outcome != PROS_WAIT_OUTCOME_SIGNALED || winner != 2u ||
+        pros_wait_set_signal(&set, 3u) != -1)
+        return -1;
+
+    /* WaitAll must not complete until every distinct object is reported. */
+    if (pros_wait_set_init(&set, 0xCC11u, 3u, PROS_WAIT_SET_ALL) != 0 ||
+        pros_wait_set_signal(&set, 0u) != 0 ||
+        pros_wait_set_signal(&set, 0u) != 0 ||
+        pros_wait_set_signal(&set, 2u) != 0 ||
+        pros_wait_completion_read(&set.completion, 0, 0) != 0 ||
+        pros_wait_set_signal(&set, 1u) != 1 ||
+        pros_wait_completion_read(&set.completion, &outcome, &winner) != 1 ||
+        outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+        winner != PROS_WAIT_WINNER_NONE ||
+        pros_wait_set_signal(&set, 1u) != 0)
+        return -1;
+
+    /* A terminal timeout wins over later object notifications. */
+    if (pros_wait_set_init(&set, 0xCC12u, 2u, PROS_WAIT_SET_ALL) != 0 ||
+        pros_wait_set_signal(&set, 0u) != 0 ||
+        pros_wait_set_finish(&set, PROS_WAIT_OUTCOME_TIMED_OUT) != 1 ||
+        pros_wait_set_signal(&set, 1u) != 0 ||
+        pros_wait_completion_read(&set.completion, &outcome, &winner) != 1 ||
+        outcome != PROS_WAIT_OUTCOME_TIMED_OUT ||
+        winner != PROS_WAIT_WINNER_NONE)
+        return -1;
+
+    /* The 64th bit is valid; no undefined 1ULL << 64 mask is permitted. */
+    if (pros_wait_set_init(&set, 0xCC13u, 64u, PROS_WAIT_SET_ALL) != 0 ||
+        pros_wait_set_signal(&set, 63u) != 0 ||
+        __atomic_load_n(&set.signaled_mask, __ATOMIC_ACQUIRE) !=
+            (1ULL << 63))
+        return -1;
+
+    return 0;
+}
+
 int main(void)
 {
 #define RUN_TEST(test_fn) do { \
@@ -1940,6 +1992,7 @@ int main(void)
     } \
 } while (0)
     RUN_TEST(completion_winner_contract_test);
+    RUN_TEST(wait_set_aggregation_contract_test);
     RUN_TEST(registration_consistency_test);
     RUN_TEST(registration_owner_ops_test);
     RUN_TEST(registration_link_claim_test);
