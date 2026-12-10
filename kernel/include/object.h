@@ -140,6 +140,18 @@ int object_set_finalizer(struct pros_object *object,
                          pros_object_finalizer_fn finalizer,
                          void *context);
 int object_release(struct pros_object *object);
+struct pros_object_finalize_event {
+    struct pros_object *object;
+    pros_object_finalizer_fn callback;
+    void *context;
+};
+/* Owner release can detach a finalizer under a subsystem lock and dispatch it
+ * only after that subsystem lock has been released. */
+int object_release_owner_deferred(
+    struct pros_object *object,
+    struct pros_object_finalize_event *event);
+void object_finalize_dispatch(
+    const struct pros_object_finalize_event *event);
 int object_release_owner(struct pros_object *object);
 int object_revoke_all(struct pros_object *object);
 
