@@ -72,10 +72,14 @@ int ipc_channel_create_handle(struct pros_process *owner,
     uint64_t handle = PROSENJIT_HANDLE_INVALID;
     if (rc == PROSENJIT_IPC_OK)
         handle = process_grant_handle(owner, &slot->channel.object,
-            PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE);
+            PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE |
+            PROSENJIT_CAP_TRANSFER);
     if (handle == PROSENJIT_HANDLE_INVALID) {
         if (slot->channel.object.type != PROS_OBJECT_NONE)
             (void)object_release_owner(&slot->channel.object);
+        /* A failed finalizer registration has no callback to release the slot. */
+        if (slot->channel.object.type == PROS_OBJECT_NONE && slot->used != 0u)
+            slot->used = 0u;
         if (irq_flags & (1ULL << 9))
             __asm__ volatile ("sti" ::: "memory");
         return PROSENJIT_IPC_EBUSY;
