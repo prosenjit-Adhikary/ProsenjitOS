@@ -171,6 +171,9 @@ int thread_process_termination_preflight(struct pros_process *process);
 int thread_terminate_process(struct pros_process *process);
 int thread_reap_process(struct pros_process *process);
 int thread_reap_kernel(struct pros_thread *thread);
+/* Strong-reference callbacks for generation-tagged deferred wait tokens. */
+int thread_wait_deferred_retain(void *thread);
+void thread_wait_deferred_release(void *thread);
 uint32_t thread_state(const struct pros_thread *thread);
 /* Caller must hold a retained thread-object reference; 1 dead, 0 active, -1 invalid/revoked. */
 int thread_object_is_signaled(const struct pros_thread *thread);
