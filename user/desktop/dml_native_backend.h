@@ -25,8 +25,9 @@ struct pros_dml_native_process_slot {
 /*
  * Single-owner CPL3 adapter for the current native process ABI.
  *
- * Stop is deliberately forceful: ID 12 terminates a direct child and ID 9
- * reaps it. Initialization therefore requires explicit force_stop_enabled=1.
+ * Stop is deliberately forceful: process syscall ID 19 terminates a direct
+ * child and ID 16 reaps it. Initialization therefore requires explicit
+ * force_stop_enabled=1.
  * This is suitable for controlled rollback/testing, not graceful desktop
  * logout. A graceful IPC/service-stop protocol must replace it before a
  * user-facing desktop session manager enables this backend.
