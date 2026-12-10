@@ -616,15 +616,18 @@ static int process_pointer_registered(const struct pros_process *process) {
  * The final publication is protected by the current UP interrupt exclusion.
  * This is not an SMP lock; the API must be upgraded before SMP is enabled.
  */
-int process_spawn(struct pros_process *parent,
+static int process_spawn_internal(
+                  struct pros_process *parent,
                   struct pros_process *child,
                   struct pros_thread *thread,
                   uint64_t pid, uint64_t tid, uint32_t security_level,
                   const uint8_t *image, uint64_t image_size,
                   const struct pros_file_admission_record *admission,
                   const char *const *argv, uint32_t argc,
-                  const char *const *envp, uint32_t envc) {
+                  const char *const *envp, uint32_t envc,
+                  uint64_t parent_control_handle) {
     if (!child || !thread || !image || image_size == 0u ||
+        (parent_control_handle != 0u && !parent) ||
         image_size > 0x02000000ULL || !admission ||
         pid == 0u || tid == 0u)
         return -1;
@@ -718,6 +721,24 @@ int process_spawn(struct pros_process *parent,
         goto rollback_process;
     }
 
+    uint64_t initial_user_argument = 0u;
+    if (parent_control_handle != 0u) {
+        const uint64_t control_rights =
+            PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE;
+        if (handle_check(&parent->handles, parent_control_handle,
+                         control_rights, PROS_OBJECT_IPC) != 0) {
+            failure_code = -5009;
+            goto rollback_process;
+        }
+        initial_user_argument = handle_transfer_copy(
+            &parent->handles, &child->handles,
+            parent_control_handle, control_rights);
+        if (initial_user_argument == PROSENJIT_HANDLE_INVALID) {
+            failure_code = -5010;
+            goto rollback_process;
+        }
+    }
+
     if (process_spawn_test_should_fail(PROS_PROCESS_SPAWN_FAIL_AFTER_ADMISSION)) {
         failure_code = -5002;
         goto rollback_process;
@@ -749,7 +770,8 @@ int process_spawn(struct pros_process *parent,
         goto rollback_process;
     }
     if (thread_build_initial_user_frame(thread, loaded.entry,
-                                        loaded.stack_top, 0u) != 0) {
+                                        loaded.stack_top,
+                                        initial_user_argument) != 0) {
         failure_code = -2002;
         goto rollback_process;
     }
@@ -797,6 +819,36 @@ rollback_process:
         process_irq_restore(irq_flags);
         return abort_rc == 0 ? failure_code : -4000 + abort_rc;
     }
+}
+
+int process_spawn(struct pros_process *parent,
+                  struct pros_process *child,
+                  struct pros_thread *thread,
+                  uint64_t pid, uint64_t tid, uint32_t security_level,
+                  const uint8_t *image, uint64_t image_size,
+                  const struct pros_file_admission_record *admission,
+                  const char *const *argv, uint32_t argc,
+                  const char *const *envp, uint32_t envc)
+{
+    return process_spawn_internal(parent, child, thread, pid, tid,
+        security_level, image, image_size, admission, argv, argc,
+        envp, envc, 0u);
+}
+
+int process_spawn_with_control_handle(
+    struct pros_process *parent, struct pros_process *child,
+    struct pros_thread *thread, uint64_t pid, uint64_t tid,
+    uint32_t security_level, const uint8_t *image, uint64_t image_size,
+    const struct pros_file_admission_record *admission,
+    const char *const *argv, uint32_t argc,
+    const char *const *envp, uint32_t envc,
+    uint64_t parent_control_handle)
+{
+    if (parent_control_handle == 0u)
+        return -1;
+    return process_spawn_internal(parent, child, thread, pid, tid,
+        security_level, image, image_size, admission, argv, argc,
+        envp, envc, parent_control_handle);
 }
 
 int process_spawn_abort(struct pros_process *child,
