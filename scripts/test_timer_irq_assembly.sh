@@ -261,6 +261,36 @@ grep -Fq 'ipc_channel_wake_one(' "$THREAD_C" || {
     echo "scheduler does not retry an early IPC wake after frame publication" >&2
     exit 1
 }
+# Timed IPC receive must use the same absolute deadline through wake/replay,
+# and the PIT path must retry timeout completion when frame publication lags.
+grep -Fq 'int ipc_channel_wait_until(' "$IPC_C" || {
+    echo "IPC absolute-deadline registration is missing" >&2
+    exit 1
+}
+grep -Fq 'void ipc_timeout_tick(void)' "$IPC_C" || {
+    echo "IPC timeout service is missing" >&2
+    exit 1
+}
+grep -Fq 'thread_wake_complete(waiter,' "$IPC_C" || {
+    echo "IPC timeout does not complete the blocked syscall directly" >&2
+    exit 1
+}
+grep -Fq 'ipc_timeout_tick();' "$ROOT/kernel/timer.c" || {
+    echo "PIT does not service IPC deadlines" >&2
+    exit 1
+}
+grep -Fq 'PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT' "$ROOT/include/abi/syscall.h" || {
+    echo "timed IPC receive ABI number is missing" >&2
+    exit 1
+}
+grep -Fq 'registers[7]' "$SYSCALL_C" || {
+    echo "timed IPC receive does not read its R8 timeout argument" >&2
+    exit 1
+}
+grep -Fq 'blocked_syscall != PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT' "$THREAD_C" || {
+    echo "timed IPC absolute deadline is not preserved across replay" >&2
+    exit 1
+}
 grep -Fq 'if (prev && prev->state == PROS_THREAD_RUNNING)' "$THREAD_C" || {
     echo "scheduler may enqueue an IPC-woken predecessor twice" >&2
     exit 1
