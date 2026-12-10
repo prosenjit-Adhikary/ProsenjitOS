@@ -39,6 +39,36 @@ uint32_t timer_frequency_hz(void) {
     return timer_hz;
 }
 
+/*
+ * Convert a millisecond timeout into one absolute PIT deadline. Zero in the
+ * output denotes an infinite wait; finite overflow saturates at UINT64_MAX.
+ */
+int timer_deadline_after_ms(uint64_t timeout_ms, uint64_t *deadline_out)
+{
+    if (!deadline_out) return -1;
+    *deadline_out = 0u;
+    if (timeout_ms == UINT64_MAX) return 0;
+    uint32_t hz = timer_frequency_hz();
+    if (hz == 0u) return -1;
+    uint64_t whole = timeout_ms / 1000u;
+    uint64_t remainder = timeout_ms % 1000u;
+    if (whole > UINT64_MAX / hz) {
+        *deadline_out = UINT64_MAX;
+        return 0;
+    }
+    uint64_t delta = whole * hz;
+    uint64_t fractional = (remainder * (uint64_t)hz + 999u) / 1000u;
+    if (UINT64_MAX - delta < fractional) {
+        *deadline_out = UINT64_MAX;
+        return 0;
+    }
+    delta += fractional;
+    if (delta == 0u) delta = 1u;
+    uint64_t now = timer_ticks();
+    *deadline_out = UINT64_MAX - now < delta ? UINT64_MAX : now + delta;
+    return 0;
+}
+
 uint64_t timer_uptime_ms(void) {
     uint64_t hz = timer_hz;
     if (hz == 0u) return 0u;
