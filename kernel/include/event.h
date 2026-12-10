@@ -5,6 +5,9 @@
 #include "object.h"
 
 struct pros_process;
+struct pros_thread;
+
+#define PROSENJIT_EVENT_WAITERS_MAX 8u
 
 #define PROSENJIT_EVENT_OK 0
 #define PROSENJIT_EVENT_EINVAL -1
@@ -16,6 +19,8 @@ struct pros_event {
     uint8_t manual_reset;
     uint8_t reserved[2];
     volatile uint8_t lock;
+    struct pros_thread *waiters[PROSENJIT_EVENT_WAITERS_MAX];
+    uint32_t waiter_count;
 };
 
 /* Create a process-owned typed EVENT capability. Boolean arguments are 0/1. */
@@ -24,6 +29,11 @@ int event_create_handle(struct pros_process *owner, uint8_t manual_reset,
 int event_set(struct pros_event *event);
 int event_reset(struct pros_event *event);
 int event_state(struct pros_event *event, uint8_t *signaled_out);
+/* A successful wait retains the EVENT object until wake or cancellation. */
+int event_wait(struct pros_event *event, struct pros_thread *thread);
+int event_waiter_valid(struct pros_event *event, struct pros_thread *thread);
+int event_cancel_waiter(struct pros_event *event, struct pros_thread *thread);
+int event_wake_waiters(struct pros_event *event);
 /* Kernel regression for typed object creation, state transitions and teardown. */
 int event_selftest(struct pros_process *owner);
 
