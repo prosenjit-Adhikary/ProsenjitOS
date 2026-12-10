@@ -182,3 +182,31 @@ This refresh expands the Phase 3 gate to include unfinished Phase 1 and Phase 2 
 - The kernel serial log reports `ERROR thread kernel self-test failed rc=0xFFFFFFFFFFFFFC15` (signed -1003). The required cooperative-scheduler TSS RSP0 milestone is therefore absent because the kernel self-test failed earlier; this is not merely a stale CI marker.
 - The failing assertion is in `thread_kernel_selftest()`: after publishing a coordinated EVENT owner link through `thread_wait_primary_test_ops`, it expects `thread_wait_registration_valid(&probe)` to reject the synthetic table and `thread_process_termination_preflight(termination_probe_process)` to reject termination. The combined assertion returns -1003 if either expectation is violated. The exact failing subcondition is not yet isolated; do not guess or weaken the test. Next action is to split the assertion into independently diagnosable checks, confirm registry membership and trusted EVENT-op identity, then fix the production/test contract and rerun full QEMU.
 - PR #767 remains Draft/Open and must not be treated as passing until this exact-head boot regression is fixed and rerun.
+
+
+## Phase 3 execution refresh — 2026-12-10
+
+This refresh supersedes stale head/status references in the 2026-12-09 checkpoint above. It records current GitHub branch heads and exact workflow evidence; it does not declare any phase complete.
+
+### DML workstream
+
+- **PR #772 — DML orchestration:** exact head `5152a0731264daff793680dc800f4e8b55bd82a4`. Build/Boot run #48378264475 and Security Architecture run #48378264514 succeeded. Scope is backend-neutral DML dependency ordering, mock-backed start/stop, rollback and cleanup retry. This is host-side orchestration evidence, not production process launch or kernel session management.
+- **PR #778 — native DML adapter:** exact head `5cf680e0bb720e4a8f6facaa305dd63fd353bc32`. Build/Boot run #48378374211 and Security Architecture run #48378374240 succeeded. The adapter is host-tested through injected syscall transport; it has no demonstrated CPL3 launch through the adapter. Its stop path is force-stop-only and is explicitly not a graceful service/logout protocol.
+- **PR #780 — DML session identity:** exact tested head `cfc687ec42ae83e84c81a6a5b136ae894e40674c`. Build/Boot run #48374962661 and Security Architecture run #48374962811 succeeded. The Build workflow selected documentation/architecture and DML host tests; kernel build and QEMU were skipped. The identity is a DML-local stale-reference token, not an authorization capability. Its branch is 5 commits behind and diverged from the current #772 branch; ancestry/conflict reconciliation is required before integration.
+- **PR #779 — this audit:** documentation-only. It does not add kernel session APIs or production service behavior.
+
+### Phase 1 / Phase 2 prerequisite refresh
+
+- **PR #642:** open, non-draft, unmerged. Exact branch head `a6df5f13d26d30a2f21587ad893b75f8089179ac`; Build/Boot #46412287902 and Security #46412288029 succeeded. The branch is diverged from current `main` (5 commits behind); GitHub reports it non-mergeable. No submitted review was found.
+- **PR #749:** open Draft. Its recorded exact head `869170c4d6619ca5b67db434fd69bd2bbb95fafa` has Build/Boot #47479291852 and Security #47479291849 successful. It remains unmerged and unreviewed.
+- **PR #758:** open Draft. Exact head `156eb5e9a8a35e5383d11e4fef17ddd58afe4d5f`; Build/Boot #48373606602 and Security #48373606574 succeeded. This is a VFS-backed spawn path/ABI integration slice; it does not supply a blocking, lost-wakeup-safe parent wait or graceful child-stop protocol.
+- **PR #766:** open Draft. Exact branch head `2ec2e52dd7fc3b904b54e2aced5f29b233deba7e`; Build/Boot #48377850217 and Security #48377850085 succeeded. The Linux FD/open-file-description baseline does not complete Linux exec or the broader Phase 2 waitability work.
+- **PR #767:** the pre-fix head `11e48a7d94d5ab9af69bd91efb540ac71a87f78f` failed Build/Boot run #48449082581 in ISO QEMU. The serial log reports `thread_kernel_selftest()` return `-10032`; the required cooperative-scheduler TSS RSP0 milestone is absent. A focused self-test expectation correction was committed as `b6f1a9165adbc2d0939ff9a8784563531dde915f`. Security Architecture run #48450092457 succeeded on the fix head; Build/Boot run #48450092461 was still in progress at this refresh. No QEMU PASS is claimed for the fix head.
+
+### Phase 3 exit-gate status
+
+The DML runtime still supports one active root session per runtime and serializes operations through a single-owner callback guard. The existing native adapter cannot gracefully stop services and is not enabled for a user-facing session. No production suspend/resume process API, multi-session concurrency, session-scoped IPC/EVENT authorization, production CPL3 DML launch, or SMP-safe scheduler/process/service synchronization has been demonstrated.
+
+The DML identity token must not be treated as a security boundary. Cross-session authorization must be enforced by kernel-owned handles/capabilities and validated IPC/EVENT contracts. The current evidence supports only a partially implemented DML orchestration/identity foundation.
+
+**Status remains: Phase 3 PARTIALLY IMPLEMENTED / BLOCKED.** Phase 1/2 PRs remain open and unmerged; the #767 fix is awaiting exact-head Build/Boot completion. No completion or SMP-safety claim is made.
