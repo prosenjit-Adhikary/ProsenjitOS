@@ -181,19 +181,10 @@ int event_cancel_waiter(struct pros_event *event, struct pros_thread *thread)
     return PROSENJIT_EVENT_EBUSY;
 }
 
-int event_wake_waiters(struct pros_event *event)
+static int event_wake_waiters_locked(struct pros_event *event)
 {
-    if (!event) return PROSENJIT_EVENT_EINVAL;
-    uint64_t flags = event_lock(event);
-    if (!event_valid_locked(event)) {
-        event_unlock(event, flags);
-        return PROSENJIT_EVENT_EINVAL;
-    }
-    if (!event->signaled || event->waiter_count == 0u) {
-        event_unlock(event, flags);
+    if (!event->signaled || event->waiter_count == 0u)
         return PROSENJIT_EVENT_EBUSY;
-    }
-
     int woke = 0;
     uint32_t index = 0u;
     while (index < event->waiter_count) {
@@ -211,8 +202,20 @@ int event_wake_waiters(struct pros_event *event)
             if (!event->manual_reset) break;
         }
     }
-    event_unlock(event, flags);
     return woke ? PROSENJIT_EVENT_OK : PROSENJIT_EVENT_EBUSY;
+}
+
+int event_wake_waiters(struct pros_event *event)
+{
+    if (!event) return PROSENJIT_EVENT_EINVAL;
+    uint64_t flags = event_lock(event);
+    if (!event_valid_locked(event)) {
+        event_unlock(event, flags);
+        return PROSENJIT_EVENT_EINVAL;
+    }
+    int rc = event_wake_waiters_locked(event);
+    event_unlock(event, flags);
+    return rc;
 }
 
 int event_wait(struct pros_event *event, struct pros_thread *thread)
@@ -266,10 +269,9 @@ int event_set(struct pros_event *event)
         return PROSENJIT_EVENT_EINVAL;
     }
     event->signaled = 1u;
-    uint8_t has_waiters = event->waiter_count != 0u;
+    if (event->waiter_count != 0u)
+        (void)event_wake_waiters_locked(event);
     event_unlock(event, flags);
-    if (has_waiters)
-        (void)event_wake_waiters(event);
     return PROSENJIT_EVENT_OK;
 }
 
