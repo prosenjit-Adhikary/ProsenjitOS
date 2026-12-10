@@ -3596,10 +3596,19 @@ int object_selftest(void)
         arming_waiter = (struct pros_thread){0};
         arming_waiter.owner_kind = PROS_THREAD_OWNER_KERNEL;
         arming_waiter.state = PROS_THREAD_RUNNING;
-        if (object_event_init(&arming_event, 0, 0) != 0 ||
-            thread_wait_registration_begin_coordinated(
-                &arming_waiter, 1u) != 0)
+        /*
+         * Unlike the legacy synthetic wait fixtures above, a coordinated
+         * registration validates the complete canonical registration and
+         * completion records. Initialize both explicitly as thread_init()
+         * would before starting a real wait generation.
+         */
+        pros_wait_registration_init_empty(&arming_waiter.wait_registration);
+        if (pros_wait_completion_init(&arming_waiter.wait_completion, 1u) != 0 ||
+            object_event_init(&arming_event, 0, 0) != 0)
             return -65;
+        if (thread_wait_registration_begin_coordinated(
+                &arming_waiter, 1u) != 0)
+            return -68;
 
         struct pros_wait_owner_release release = {
             0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
