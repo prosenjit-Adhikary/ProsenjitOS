@@ -732,26 +732,44 @@ static int process_spawn_internal(
     if (control_to_child_handle != 0u) {
         const uint64_t parent_rights =
             PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE;
-        if (handle_check(&parent->handles, control_to_child_handle,
-                         parent_rights, PROS_OBJECT_IPC) != 0 ||
-            handle_check(&parent->handles, control_from_child_handle,
-                         parent_rights, PROS_OBJECT_IPC) != 0) {
+        struct pros_object *to_child_object = 0;
+        struct pros_object *from_child_object = 0;
+        if (process_acquire_handle(parent, control_to_child_handle,
+                parent_rights, PROS_OBJECT_IPC, &to_child_object) != 0) {
             failure_code = -5009;
             goto rollback_process;
         }
-        /* Child receives from the parent->child queue and sends on the
-         * independent child->parent queue; no endpoint can consume its own
-         * outgoing STOP message. */
+        if (process_acquire_handle(parent, control_from_child_handle,
+                parent_rights, PROS_OBJECT_IPC, &from_child_object) != 0) {
+            (void)object_release(to_child_object);
+            failure_code = -5009;
+            goto rollback_process;
+        }
+        if (to_child_object == from_child_object) {
+            (void)object_release(from_child_object);
+            (void)object_release(to_child_object);
+            failure_code = -5009;
+            goto rollback_process;
+        }
+        /*
+         * Pin both distinct objects while copying. The child receives from
+         * the parent->child queue and sends on the independent child->parent
+         * queue, so neither endpoint can consume its own outgoing STOP.
+         */
         initial_user_argument = handle_transfer_copy(
             &parent->handles, &child->handles,
             control_to_child_handle, PROSENJIT_CAP_READ);
         if (initial_user_argument == PROSENJIT_HANDLE_INVALID) {
+            (void)object_release(from_child_object);
+            (void)object_release(to_child_object);
             failure_code = -5010;
             goto rollback_process;
         }
         initial_user_argument1 = handle_transfer_copy(
             &parent->handles, &child->handles,
             control_from_child_handle, PROSENJIT_CAP_WRITE);
+        (void)object_release(from_child_object);
+        (void)object_release(to_child_object);
         if (initial_user_argument1 == PROSENJIT_HANDLE_INVALID) {
             failure_code = -5011;
             goto rollback_process;
