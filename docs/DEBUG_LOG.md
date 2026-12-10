@@ -2273,3 +2273,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Added a pthread regression that overlaps a blocked start callback with a second thread's active query and requires ESTATE, then releases and cleanly stops the session.
 - Added the host test's `-pthread` link flag and documented the serialized-control-plane boundary. Manager/catalog mutation during runtime use remains forbidden; this does not claim parallel sessions or kernel SMP safety.
 - Candidate exact head `17559604646b610ab90758407a63e4a3b0e735a7`; CI evidence is pending/ must be checked for this exact SHA.
+
+
+### 2026-12-10 — DML concurrency CI failure-and-fix trace
+
+- First atomic-gate candidate failed the DML host test because session-reference validation called the public active() API while already holding the global gate. Replaced that nested public call with the internal locked helper; the valid-token check then passed in the next run.
+- The following run reached the new malformed-reference cases and failed because the test changed the session ID to 1 even though 1 was the valid root ID in this fixture. Corrected the test to select a different in-range catalog ID. This was a test expectation error, not a runtime implementation failure.
+- Current candidate source/test head: `cdc847b1bd0a970f5a03f761e85e494dc24b6894`. Exact-head Build/Boot and Security Architecture results must be checked before calling this work validated. Earlier failures remain recorded; they are not to be hidden or described as passing.
