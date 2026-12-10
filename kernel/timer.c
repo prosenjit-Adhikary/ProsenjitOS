@@ -40,33 +40,53 @@ uint32_t timer_frequency_hz(void) {
 }
 
 /*
- * Convert a millisecond timeout into one absolute PIT deadline. Zero in the
- * output denotes an infinite wait; finite overflow saturates at UINT64_MAX.
+ * Convert a timeout using an explicit clock snapshot. Keeping this arithmetic
+ * separate makes rounding, infinity and saturation testable without changing
+ * the live PIT clock.
  */
-int timer_deadline_after_ms(uint64_t timeout_ms, uint64_t *deadline_out)
+static int timer_deadline_from_ms(uint64_t now, uint32_t hz,
+                                  uint64_t timeout_ms,
+                                  uint64_t *deadline_out)
 {
-    if (!deadline_out) return -1;
+    if (!deadline_out)
+        return -1;
     *deadline_out = 0u;
-    if (timeout_ms == UINT64_MAX) return 0;
-    uint32_t hz = timer_frequency_hz();
-    if (hz == 0u) return -1;
+    if (timeout_ms == UINT64_MAX)
+        return 0;
+    if (hz == 0u)
+        return -1;
+
     uint64_t whole = timeout_ms / 1000u;
     uint64_t remainder = timeout_ms % 1000u;
     if (whole > UINT64_MAX / hz) {
         *deadline_out = UINT64_MAX;
         return 0;
     }
+
     uint64_t delta = whole * hz;
-    uint64_t fractional = (remainder * (uint64_t)hz + 999u) / 1000u;
+    /* Round every positive fractional tick upward: never expire early. */
+    uint64_t fractional =
+        (remainder * (uint64_t)hz + 999u) / 1000u;
     if (UINT64_MAX - delta < fractional) {
         *deadline_out = UINT64_MAX;
         return 0;
     }
     delta += fractional;
-    if (delta == 0u) delta = 1u;
-    uint64_t now = timer_ticks();
-    *deadline_out = UINT64_MAX - now < delta ? UINT64_MAX : now + delta;
+    if (delta == 0u)
+        delta = 1u;
+    *deadline_out = UINT64_MAX - now < delta
+        ? UINT64_MAX : now + delta;
     return 0;
+}
+
+/*
+ * Convert a millisecond timeout into one absolute PIT deadline. Zero in the
+ * output denotes an infinite wait; finite overflow saturates at UINT64_MAX.
+ */
+int timer_deadline_after_ms(uint64_t timeout_ms, uint64_t *deadline_out)
+{
+    return timer_deadline_from_ms(timer_ticks(), timer_frequency_hz(),
+                                  timeout_ms, deadline_out);
 }
 
 uint64_t timer_uptime_ms(void) {
@@ -78,6 +98,7 @@ uint64_t timer_uptime_ms(void) {
 int timer_selftest(void) {
     uint64_t first;
     uint64_t second;
+    uint64_t deadline;
     if (timer_hz == 0u || timer_divisor == 0u)
         return -1;
     first = timer_ticks();
@@ -86,6 +107,29 @@ int timer_selftest(void) {
         return -1;
     if (timer_uptime_ms() == UINT64_MAX && second != UINT64_MAX)
         return -1;
+
+    deadline = 123u;
+    if (timer_deadline_from_ms(100u, timer_hz, UINT64_MAX,
+                               &deadline) != 0 || deadline != 0u)
+        return -2;
+    if (timer_deadline_from_ms(100u, 0u, 1u, &deadline) == 0)
+        return -3;
+    if (timer_deadline_from_ms(100u, timer_hz, 0u,
+                               &deadline) != 0 || deadline != 101u)
+        return -4;
+    if (timer_deadline_from_ms(100u, 100u, 1u,
+                               &deadline) != 0 || deadline != 101u ||
+        timer_deadline_from_ms(100u, 100u, 11u,
+                               &deadline) != 0 || deadline != 102u)
+        return -5;
+    if (timer_deadline_from_ms(UINT64_MAX - 1u, 1000u, 1u,
+                               &deadline) != 0 || deadline != UINT64_MAX)
+        return -6;
+    if (timer_deadline_from_ms(100u, 1000u, UINT64_MAX - 1u,
+                               &deadline) != 0 || deadline != UINT64_MAX)
+        return -7;
+    if (timer_deadline_from_ms(100u, timer_hz, 1u, 0) == 0)
+        return -8;
     return 0;
 }
 
