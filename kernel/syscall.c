@@ -528,7 +528,8 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
             return;
         }
 
-        case PROSENJIT_SYS_IPC_RECEIVE: {
+        case PROSENJIT_SYS_IPC_RECEIVE:
+        case PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT: {
             struct pros_process *process = process_current();
             uint64_t handle = registers[5];
             uint64_t buffer = registers[4];
@@ -587,8 +588,17 @@ ipc_receive_retry: ;
                 current->interrupt_frame = 0;
                 current->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
                 current->blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
-                int wait_rc = ipc_channel_wait(
-                    (struct pros_ipc_channel *)object, current);
+                uint64_t timeout_ms =
+                    registers[0] == PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT
+                        ? registers[7] : UINT64_MAX;
+                int wait_rc = ipc_channel_wait_timeout(
+                    (struct pros_ipc_channel *)object, current, timeout_ms);
+                if (wait_rc == PROSENJIT_IPC_ETIMEOUT) {
+                    current->blocked_syscall = 0u;
+                    (void)object_release(object);
+                    registers[0] = PROSENJIT_SYSCALL_ETIMEDOUT;
+                    return;
+                }
                 if (wait_rc == PROSENJIT_IPC_EALREADY) {
                     current->blocked_syscall = 0;
                     /* A sender won the empty-check/registration race. */
