@@ -1518,6 +1518,29 @@ int thread_kernel_selftest(void) {
         thread_remove_queued(&probe) != 0)
         return -6;
     /*
+     * A data-bearing timed IPC receive must replay with its original absolute
+     * deadline intact. The deadline is cleared only by terminal completion.
+     */
+    probe.state = PROS_THREAD_BLOCKED;
+    probe.wait_channel = &probe;
+    probe.wait_kind = PROS_THREAD_WAIT_IPC;
+    probe.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT;
+    probe.wait_deadline_tick = 77u;
+    wake_frame.rax = 0x12345678u;
+    wake_frame.rip = 0x3002u;
+    if (thread_wake(&probe) != 0 ||
+        probe.state != PROS_THREAD_READY ||
+        probe.blocked_syscall != 0u ||
+        probe.wait_deadline_tick != 77u ||
+        wake_frame.rax != PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT ||
+        wake_frame.rip != 0x3000u ||
+        probe.wait_channel != 0 ||
+        thread_remove_queued(&probe) != 0)
+        return -6;
+    probe.wait_deadline_tick = 0u;
+    probe.wait_kind = PROS_THREAD_WAIT_NONE;
+
+    /*
      * EVENT-style waits complete at the saved USER continuation rather than
      * replaying INT 0x80 after an auto-reset signal has already been consumed.
      * A failed enqueue must restore the exact frame and clear the temporary
