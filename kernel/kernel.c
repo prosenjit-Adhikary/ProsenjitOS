@@ -699,7 +699,7 @@ static void cpl3_spawn_reap_worker_entry(void) {
 }
 
 void user_mode_test_complete(void) {
-    serial_write("ProsenjitOS: CPL3 user-mode and IPC syscall test passed\n");
+    serial_write("ProsenjitOS: CPL3 user-mode IPC/EVENT syscall test passed\n");
     /*
      * The CPL3 assembly already verified the second VFS-backed child PID,
      * termination result, faulting wait pointer, retry, and exit status. Do
