@@ -59,6 +59,7 @@ int ipc_channel_wait_until(struct pros_ipc_channel *channel,
                            struct pros_thread *thread, uint64_t deadline_tick);
 /* Called by the PIT tick and after a fresh USER frame is published. */
 int ipc_timeout_waiter(struct pros_thread *waiter, uint64_t now);
+int ipc_timeout_worker_selftest(struct pros_thread *waiter);
 int ipc_channel_wake_one(struct pros_ipc_channel *channel);
 int ipc_channel_waiter_valid(struct pros_ipc_channel *channel,
                               struct pros_thread *thread);
