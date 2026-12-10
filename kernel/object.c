@@ -146,6 +146,23 @@ int object_retain_locked(struct pros_object *object) {
 }
 
 /*
+ * Owner callbacks already hold object_handle_lock. Dropping a registration's
+ * strong reference must never run a finalizer under that lock; the owner's
+ * base reference guarantees refcount remains nonzero. Refuse the final drop
+ * rather than silently converting a broken lifetime invariant into UAF.
+ */
+int object_release_locked_nonfinalizing(struct pros_object *object) {
+    if (!object || object->type == PROS_OBJECT_NONE ||
+        object->reserved != 0u ||
+        (object->subtype != PROS_OBJECT_SUBTYPE_GENERIC &&
+         object->subtype != PROS_OBJECT_SUBTYPE_LINUX_VFS_DESCRIPTION) ||
+        object->flags != 0u || object->refcount <= 1u)
+        return -1;
+    --object->refcount;
+    return 0;
+}
+
+/*
  * Finalizer registration is one-shot and must happen before publication:
  * the sole reference must still be the initializing owner's reference.
  */
@@ -2166,9 +2183,16 @@ int object_selftest(void)
     int locked_retain_rc = object_retain_locked(&object);
     uint32_t locked_retain_count = object.refcount;
     object_irq_restore(retain_irq_flags);
-    if (locked_retain_rc != 0 || locked_retain_count != 2u ||
-        object_release(&object) != 0 || object.refcount != 1u)
+    if (locked_retain_rc != 0 || locked_retain_count != 2u)
         return -468;
+    retain_irq_flags = object_irq_save();
+    int locked_release_rc = object_release_locked_nonfinalizing(&object);
+    int final_drop_rejected = object_release_locked_nonfinalizing(&object);
+    uint32_t locked_release_count = object.refcount;
+    object_irq_restore(retain_irq_flags);
+    if (locked_release_rc != 0 || final_drop_rejected == 0 ||
+        locked_release_count != 1u || object.refcount != 1u)
+        return -4681;
     retain_irq_flags = object_irq_save();
     object.refcount = UINT32_MAX;
     int overflow_retain_rc = object_retain_locked(&object);
