@@ -483,6 +483,52 @@ int main(void)
     CHECK(pros_dml_runtime_active(&runtime, &active) == PROS_DML_ENOENT, 15);
     drain_events(&runtime);
 
+    /* A full event queue backpressures new sessions without side effects. */
+    {
+        struct pros_dml_runtime event_runtime;
+        struct mock_backend event_mock = {0};
+        const uint32_t expected_types[4] = {
+            PROS_DML_EVENT_SESSION_STARTING,
+            PROS_DML_EVENT_SESSION_STARTED,
+            PROS_DML_EVENT_SESSION_STOPPING,
+            PROS_DML_EVENT_SESSION_STOPPED
+        };
+        CHECK(pros_dml_runtime_init(&event_runtime, &manager, &ops,
+                                    &event_mock) == PROS_DML_OK, 18);
+        for (uint64_t generation = 1u; generation <= 4u; ++generation) {
+            CHECK(pros_dml_runtime_start(&event_runtime, "session") ==
+                  PROS_DML_OK, 18);
+            CHECK(pros_dml_runtime_stop(&event_runtime) == PROS_DML_OK, 18);
+        }
+        CHECK(event_runtime.event_count == PROS_DML_RUNTIME_EVENT_CAPACITY, 18);
+        uint32_t starts_before = event_mock.start_count;
+        CHECK(pros_dml_runtime_start(&event_runtime, "session") ==
+              PROS_DML_ENOSPC, 18);
+        CHECK(event_mock.start_count == starts_before &&
+              event_runtime.active_count == 0u &&
+              event_runtime.session_generation == 4u, 18);
+        for (uint32_t i = 0u; i < PROS_DML_RUNTIME_EVENT_CAPACITY; ++i) {
+            struct pros_dml_runtime_event event;
+            CHECK(pros_dml_runtime_event_next(&event_runtime, &event) ==
+                  PROS_DML_OK, 18);
+            CHECK(event.runtime_cookie == event_runtime.instance_cookie &&
+                  event.sequence == (uint64_t)i + 1u &&
+                  event.session_generation == (uint64_t)(i / 4u) + 1u &&
+                  event.type == expected_types[i % 4u] &&
+                  event.status == PROS_DML_OK &&
+                  strcmp(event.desktop_id, "session") == 0, 18);
+        }
+        {
+            struct pros_dml_runtime_event event;
+            CHECK(pros_dml_runtime_event_next(&event_runtime, &event) ==
+                  PROS_DML_ENOENT, 18);
+        }
+        CHECK(pros_dml_runtime_start(&event_runtime, "session") ==
+              PROS_DML_OK, 18);
+        CHECK(pros_dml_runtime_stop(&event_runtime) == PROS_DML_OK, 18);
+        drain_events(&event_runtime);
+    }
+
     (void)puts("desktop runtime tests passed");
     return 0;
 }
