@@ -7,7 +7,7 @@
 #define PROS_IPC_OWNED_CHANNEL_SLOTS 16u
 
 struct pros_ipc_owned_channel_slot {
-    struct pros_ipc_channel channel;
+    struct pros_ipc_channel channel = {0};
     uint8_t used;
 };
 
@@ -563,13 +563,15 @@ int ipc_timeout_worker_selftest(struct pros_thread *waiter)
     waiter->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
     waiter->blocked_syscall = 0x7Eu; /* synthetic blocked IPC receive */
 
-    if (ipc_channel_wait_until(&channel, waiter, timer_ticks() + 1u) !=
-            PROSENJIT_IPC_OK ||
+    int wait_rc = ipc_channel_wait_until(
+        &channel, waiter, timer_ticks() + 1u);
+    if (waiter->wait_channel == &channel)
+        registered = 1;
+    if (wait_rc != PROSENJIT_IPC_OK ||
         waiter->state != PROS_THREAD_BLOCKED ||
         channel.waiter_count != 1u ||
         !ipc_channel_waiter_valid(&channel, waiter))
         goto out;
-    registered = 1;
 
     /* Force the finite deadline due while keeping the PIT IRQ masked. */
     waiter->wait_deadline_tick = timer_ticks();
