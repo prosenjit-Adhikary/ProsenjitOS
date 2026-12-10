@@ -528,7 +528,7 @@ int ipc_timeout_worker_selftest(struct pros_thread *waiter)
         waiter->wait_registration.mode != PROS_WAIT_MODE_ANY ||
         waiter->wait_registration.winner_index != UINT32_MAX ||
         waiter->wait_registration.completed || waiter->wait_registration.result)
-        return -1;
+        return -21;
     for (uint32_t i = 0u; i < PROS_THREAD_WAIT_OBJECTS_MAX; ++i) {
         const struct pros_wait_registration_entry *entry =
             &waiter->wait_registration.entries[i];
@@ -547,10 +547,11 @@ int ipc_timeout_worker_selftest(struct pros_thread *waiter)
     uint32_t saved_frame_kind = waiter->interrupt_frame_kind;
     uint64_t completed_before = thread_wait_timeout_completed_count();
     int registered = 0;
-    int result = -2;
+    int result = -22;
 
     if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK)
         goto out;
+    result = -23;
     struct pros_interrupt_frame *frame =
         &waiter->user_interrupt_frame_storage;
     *frame = (struct pros_interrupt_frame){0};
@@ -570,8 +571,10 @@ int ipc_timeout_worker_selftest(struct pros_thread *waiter)
     if (wait_rc != PROSENJIT_IPC_OK ||
         waiter->state != PROS_THREAD_BLOCKED ||
         channel.waiter_count != 1u ||
-        !ipc_channel_waiter_valid(&channel, waiter))
+        !ipc_channel_waiter_valid(&channel, waiter)) {
+        result = -24;
         goto out;
+    }
 
     /* Force the finite deadline due while keeping the PIT IRQ masked. */
     waiter->wait_deadline_tick = timer_ticks();
@@ -584,8 +587,10 @@ int ipc_timeout_worker_selftest(struct pros_thread *waiter)
         frame->rip != 0x4002u || channel.waiter_count != 0u ||
         channel.object.refcount != 1u ||
         thread_wait_timeout_completed_count() != completed_before + 1u ||
-        !thread_is_queued(waiter))
+        !thread_is_queued(waiter)) {
+        result = -25;
         goto out;
+    }
     registered = 0;
     result = 0;
 
