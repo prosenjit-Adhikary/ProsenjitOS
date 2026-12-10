@@ -810,6 +810,7 @@ ipc_receive_retry: ;
         }
 
         case PROSENJIT_SYS_IPC_CREATE: {
+            syscall_serial_write("ProsenjitOS: CPL3 IPC_CREATE entered\\n");
             struct pros_process *process = process_current();
             struct pros_thread *current = thread_current();
             uint64_t handle = PROSENJIT_HANDLE_INVALID;
@@ -958,6 +959,9 @@ ipc_receive_retry: ;
         }
 
         case PROSENJIT_SYS_USER_TEST_COMPLETE: {
+            syscall_serial_write("ProsenjitOS: CPL3 USER_TEST_COMPLETE entered stage=");
+            syscall_serial_hex64(registers[5]);
+            syscall_serial_write("\\n");
             struct pros_process *process = process_current();
             if ((cpu_frame[1] & 3ULL) != 3ULL) {
                 registers[0] = PROSENJIT_SYSCALL_EPERM;
