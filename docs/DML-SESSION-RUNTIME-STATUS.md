@@ -66,3 +66,31 @@ This audit is a source/PR boundary check, not implementation or runtime validati
 - It also checks that `pros_dml_runtime_active()` rejects callback re-entry without modifying the caller's output pointer.
 - These are host-side orchestration tests only. They do not supply a native process adapter, public spawn/wait/terminate ABI, or graphical session support.
 - Exact-head CI status: no workflow run/check-run currently exists for this head. Do not report this as PASS or as a pending job.
+
+
+## Generation-bound session identity slice — 2026-12-09
+
+- Added a runtime-local session reference containing a one-based root catalog ID, a monotonically increasing 64-bit generation for each start attempt, and a runtime-address cookie that rejects cross-runtime token reuse.
+- A reference is returned only for a healthy session whose root and every tracked dependency remain RUNNING. The output is preserved when no active session exists or the runtime is unhealthy.
+- Validation rejects malformed references and returns ESTALE after stop or when a later session generation replaces the earlier instance. The generation counter is exhausted fail-closed rather than wrapping to reuse an old value.
+- The token is scoped to one DML runtime instance. Runtime storage must be zero-initialized and initialized exactly once; reinitialization is rejected so the local generation counter cannot be reset while stale references may exist. It is not a kernel object, a cross-process/global identifier, or an authorization capability; kernel handles/capabilities remain the access-control authority. Production process adapter, suspend/resume, service supervision, and multi-session support remain separate gates.
+- Regression tests cover valid identity, output preservation, stale-after-stop, stale-after-restart, and monotonic generation across repeated starts. Exact-head CI is required before calling this slice tested.
+
+
+## Atomic runtime serialization and exact-head validation (2026-12-10)
+
+- All public DML runtime APIs now use a global atomic nonblocking try-gate. Concurrent calls fail fast with ESTATE; synchronous backend callback re-entry is rejected. This serializes the DML control plane across CPUs but is not parallel multi-session support and does not certify kernel/process/IPC/SMP safety. The manager/catalog must remain immutable while the runtime is active.
+- Added a pthread regression that holds the runtime inside a start callback while a second host thread calls active(); the second call must fail with ESTATE, after which start and stop complete normally.
+- Added negative session-reference cases for reserved bits, zero generation, a different but valid root slot, altered runtime cookie/address, and out-of-range session ID.
+- Exact candidate `cdc847b1bd0a970f5a03f761e85e494dc24b6894`: Security Architecture #48462701885 SUCCESS; Build/Boot #48462701855 SUCCESS. The selected Build/Boot checks included desktop script/DML host tests. Kernel build, ISO/QEMU and native BIOS/QEMU were skipped by changed-path policy.
+
+## Phase 3 production integration gates still open
+
+1. Reconcile the separate Phase-1 native process ABI/dispatcher stack with this DML branch. On the current PR #772 base, syscall IDs 16–19 are reserved but the dispatcher has no corresponding cases.
+2. Add a capability-safe session-control channel bootstrap. Current user-space ABI has no IPC_CREATE, and PROCESS_SPAWN v1 has no initial capability handoff.
+3. Before exposing dynamic IPC channels, add atomic handle acquire-and-retain for in-flight send/receive operations and safe waiter/finalizer teardown. The current syscall paths pass raw IPC object pointers after handle validation; channel destruction must not reclaim storage while a syscall/waiter can still use it.
+4. Define graceful STOP/ACK, timeout/cancel, authorized force escalation, child exit and wait/reap semantics. PR #778 is force-stop-only and its injected transport host tests are not CPL3 launch proof.
+5. Add CPL3 end-to-end tests for process spawn, session-control capability transfer, graceful shutdown, timeout, termination/reap, cleanup retry, and cross-session denial.
+6. Integrate service supervision, crash recovery, and suspend/resume only after the underlying process and IPC contracts are stable.
+
+**Status: Phase 3 IN PROGRESS / NOT COMPLETE.** The exact-head pass validates only DML-local host orchestration, concurrency serialization, and session-reference behavior. It does not demonstrate a bootable or production desktop session.

@@ -1,13 +1,29 @@
 #include "dml_runtime.h"
 
 /*
- * Backend callbacks are synchronous and must not re-enter the runtime. Keep
- * this guard outside the public runtime object so runtime_init() can reject a
- * callback trying to reset the same or another runtime without first reading
- * possibly uninitialized caller-provided storage. The DML control plane is
- * single-owner/serialized, so this guard is intentionally not a lock.
+ * One nonblocking gate serializes every public DML runtime operation. It is
+ * global because manager/runtime storage is caller-owned and may be shared;
+ * an atomic try-enter avoids data races across CPUs and rejects callback
+ * re-entry without spinning while a synchronous backend callback is active.
+ * This is serialized control-plane safety, not concurrent multi-session
+ * support. Catalog/manager mutation remains forbidden while a runtime exists.
  */
-static uint32_t runtime_callback_active;
+static uint32_t runtime_operation_active;
+
+static int runtime_enter(void)
+{
+    uint32_t expected = 0u;
+    return __atomic_compare_exchange_n(&runtime_operation_active, &expected,
+        1u, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+}
+
+static void runtime_leave(void)
+{
+    __atomic_store_n(&runtime_operation_active, 0u, __ATOMIC_RELEASE);
+}
+
+/* Monotonic runtime identity; allocation is serialized by runtime_enter(). */
+static uint64_t runtime_instance_sequence;
 
 /*
  * The manager is public storage. Validate the registry's contiguous-prefix
@@ -38,7 +54,12 @@ static int runtime_valid(const struct pros_dml_runtime *runtime)
     if (!runtime || runtime->magic != PROS_DML_RUNTIME_MAGIC ||
         !runtime_manager_valid(runtime->manager) ||
         !runtime->ops.start || !runtime->ops.stop ||
-        runtime->active_count > PROS_DML_MAX_DESKTOPS)
+        runtime->active_count > PROS_DML_MAX_DESKTOPS ||
+        runtime->instance_cookie == 0u ||
+        (runtime->active_count == 0u &&
+         runtime->active_session_generation != 0u) ||
+        (runtime->active_count != 0u &&
+         runtime->active_session_generation == 0u))
         return 0;
 
     /*
@@ -145,11 +166,9 @@ static int runtime_stop_index(struct pros_dml_runtime *runtime,
     if (rc != PROS_DML_OK)
         return rc;
 
-    runtime_callback_active = 1u;
     rc = backend_status(runtime->ops.stop(&entry->manifest,
                             runtime->process_handles[index],
                             runtime->context));
-    runtime_callback_active = 0u;
     if (rc != PROS_DML_OK) {
         (void)pros_dml_transition(runtime->manager, entry->manifest.id,
                                   PROS_DML_SESSION_FAILED);
@@ -162,24 +181,32 @@ static int runtime_stop_index(struct pros_dml_runtime *runtime,
         /* The process is stopped, but state storage is inconsistent. */
         runtime->process_handles[index] = 0u;
         (void)order_remove(runtime, index);
+        if (runtime->active_count == 0u)
+            runtime->active_session_generation = 0u;
         return rc;
     }
 
     runtime->process_handles[index] = 0u;
     (void)order_remove(runtime, index);
+    if (runtime->active_count == 0u)
+        runtime->active_session_generation = 0u;
     return PROS_DML_OK;
 }
 
-int pros_dml_runtime_init(struct pros_dml_runtime *runtime,
+static int runtime_init_locked(struct pros_dml_runtime *runtime,
                           struct pros_dml_manager *manager,
                           const struct pros_dml_runtime_ops *ops,
                           void *context)
 {
-    if (runtime_callback_active)
-        return PROS_DML_ESTATE;
     if (!runtime || !runtime_manager_valid(manager) ||
         !ops || !ops->start || !ops->stop)
         return PROS_DML_EINVAL;
+    /* Runtime storage is zero-initialized and may be initialized only once. */
+    if (runtime->magic != 0u)
+        return runtime->magic == PROS_DML_RUNTIME_MAGIC
+                   ? PROS_DML_ESTATE : PROS_DML_EINVAL;
+    if (runtime_instance_sequence == UINT64_MAX)
+        return PROS_DML_ENOSPC;
 
     /*
      * A fresh runtime has no trustworthy process handles. Refuse to attach to
@@ -204,6 +231,9 @@ int pros_dml_runtime_init(struct pros_dml_runtime *runtime,
     runtime->context = context;
     runtime->active_count = 0u;
     runtime->active_root = PROS_DML_NO_SELECTION;
+    runtime->next_session_generation = 1u;
+    runtime->instance_cookie = ++runtime_instance_sequence;
+    runtime->active_session_generation = 0u;
     for (uint32_t i = 0; i < PROS_DML_MAX_DESKTOPS; ++i) {
         runtime->process_handles[i] = 0u;
         runtime->active_order[i] = 0u;
@@ -212,7 +242,7 @@ int pros_dml_runtime_init(struct pros_dml_runtime *runtime,
     return PROS_DML_OK;
 }
 
-int pros_dml_runtime_start(struct pros_dml_runtime *runtime,
+static int runtime_start_locked(struct pros_dml_runtime *runtime,
                            const char *desktop_id)
 {
     uint32_t order[PROS_DML_MAX_DESKTOPS];
@@ -222,8 +252,6 @@ int pros_dml_runtime_start(struct pros_dml_runtime *runtime,
     uint32_t started_count = 0u;
     int rc;
 
-    if (runtime_callback_active)
-        return PROS_DML_ESTATE;
     if (!runtime_valid(runtime) || !desktop_id)
         return PROS_DML_EINVAL;
     if (runtime->active_count != 0u)
@@ -235,7 +263,11 @@ int pros_dml_runtime_start(struct pros_dml_runtime *runtime,
         return rc;
     if (order_count == 0u)
         return PROS_DML_EINVAL;
+    if (runtime->next_session_generation == 0u)
+        return PROS_DML_ENOSPC;
     root_index = order[order_count - 1u];
+    runtime->active_session_generation = runtime->next_session_generation;
+    ++runtime->next_session_generation;
 
     for (uint32_t i = 0; i < order_count; ++i) {
         uint32_t index = order[i];
@@ -264,11 +296,9 @@ int pros_dml_runtime_start(struct pros_dml_runtime *runtime,
         if (rc != PROS_DML_OK)
             goto rollback;
 
-        runtime_callback_active = 1u;
         rc = backend_status(runtime->ops.start(&entry->manifest,
                                                 &process_handle,
                                                 runtime->context));
-        runtime_callback_active = 0u;
         if (rc != PROS_DML_OK) {
             (void)pros_dml_transition(runtime->manager, entry->manifest.id,
                                       PROS_DML_SESSION_FAILED);
@@ -332,13 +362,13 @@ rollback:
         }
     }
     runtime->active_root = PROS_DML_NO_SELECTION;
+    if (runtime->active_count == 0u)
+        runtime->active_session_generation = 0u;
     return rc;
 }
 
-int pros_dml_runtime_stop(struct pros_dml_runtime *runtime)
+static int runtime_stop_locked(struct pros_dml_runtime *runtime)
 {
-    if (runtime_callback_active)
-        return PROS_DML_ESTATE;
     if (!runtime_valid(runtime))
         return PROS_DML_EINVAL;
     while (runtime->active_count != 0u) {
@@ -348,14 +378,13 @@ int pros_dml_runtime_stop(struct pros_dml_runtime *runtime)
             return rc;
     }
     runtime->active_root = PROS_DML_NO_SELECTION;
+    runtime->active_session_generation = 0u;
     return PROS_DML_OK;
 }
 
-int pros_dml_runtime_active(const struct pros_dml_runtime *runtime,
-                            const char **desktop_id)
+static int runtime_active_locked(const struct pros_dml_runtime *runtime,
+                                 const char **desktop_id)
 {
-    if (runtime_callback_active)
-        return PROS_DML_ESTATE;
     if (!runtime_valid(runtime) || !desktop_id)
         return PROS_DML_EINVAL;
     /*
@@ -391,4 +420,133 @@ int pros_dml_runtime_active(const struct pros_dml_runtime *runtime,
     }
     *desktop_id = runtime->manager->entries[runtime->active_root].manifest.id;
     return PROS_DML_OK;
+}
+
+
+static int runtime_get_session_ref_locked(
+    const struct pros_dml_runtime *runtime,
+    struct pros_dml_session_ref *out_ref)
+{
+    struct pros_dml_session_ref candidate;
+    const char *desktop_id;
+    int rc;
+
+    if (!out_ref || !runtime_valid(runtime))
+        return PROS_DML_EINVAL;
+    if (runtime->active_count == 0u)
+        return PROS_DML_ENOENT;
+    if (runtime->active_session_generation == 0u ||
+        runtime->active_root == PROS_DML_NO_SELECTION)
+        return PROS_DML_ESTATE;
+
+    rc = runtime_active_locked(runtime, &desktop_id);
+    if (rc != PROS_DML_OK)
+        return rc;
+    (void)desktop_id;
+
+    candidate.session_id = runtime->active_root + 1u;
+    candidate.reserved = 0u;
+    candidate.generation = runtime->active_session_generation;
+    candidate.runtime_cookie = runtime->instance_cookie;
+    candidate.runtime_address = (uintptr_t)runtime;
+    *out_ref = candidate;
+    return PROS_DML_OK;
+}
+
+static int runtime_validate_session_ref_locked(
+    const struct pros_dml_runtime *runtime,
+    const struct pros_dml_session_ref *session_ref)
+{
+    const char *desktop_id;
+    int rc;
+
+    if (!session_ref || !runtime_valid(runtime) ||
+        session_ref->session_id == 0u || session_ref->reserved != 0u ||
+        session_ref->generation == 0u ||
+        session_ref->session_id > runtime->manager->count)
+        return PROS_DML_EINVAL;
+    if (session_ref->runtime_cookie != runtime->instance_cookie ||
+        session_ref->runtime_address != (uintptr_t)runtime)
+        return PROS_DML_ESTALE;
+
+    if (runtime->active_count == 0u ||
+        runtime->active_session_generation != session_ref->generation ||
+        runtime->active_root + 1u != session_ref->session_id)
+        return PROS_DML_ESTALE;
+
+    rc = runtime_active_locked(runtime, &desktop_id);
+    if (rc != PROS_DML_OK)
+        return rc;
+    (void)desktop_id;
+    return PROS_DML_OK;
+}
+
+
+/*
+ * Public entry points all use the same atomic try-gate. A concurrent caller
+ * receives ESTATE and may retry after the in-flight synchronous operation
+ * completes. Backend callbacks execute while the gate is held, so re-entry
+ * remains fail-closed and cannot race session order or generation updates.
+ */
+int pros_dml_runtime_init(struct pros_dml_runtime *runtime,
+                          struct pros_dml_manager *manager,
+                          const struct pros_dml_runtime_ops *ops,
+                          void *context)
+{
+    if (!runtime_enter())
+        return PROS_DML_ESTATE;
+    int rc = runtime_init_locked(runtime, manager, ops, context);
+    runtime_leave();
+    return rc;
+}
+
+int pros_dml_runtime_start(struct pros_dml_runtime *runtime,
+                           const char *desktop_id)
+{
+    if (!runtime_enter())
+        return PROS_DML_ESTATE;
+    int rc = runtime_start_locked(runtime, desktop_id);
+    runtime_leave();
+    return rc;
+}
+
+int pros_dml_runtime_stop(struct pros_dml_runtime *runtime)
+{
+    if (!runtime_enter())
+        return PROS_DML_ESTATE;
+    int rc = runtime_stop_locked(runtime);
+    runtime_leave();
+    return rc;
+}
+
+int pros_dml_runtime_active(const struct pros_dml_runtime *runtime,
+                            const char **desktop_id)
+{
+    if (!runtime_enter())
+        return PROS_DML_ESTATE;
+    int rc = runtime_active_locked(runtime, desktop_id);
+    runtime_leave();
+    return rc;
+}
+
+int pros_dml_runtime_get_session_ref(
+    const struct pros_dml_runtime *runtime,
+    struct pros_dml_session_ref *out_ref)
+{
+    if (!runtime_enter())
+        return PROS_DML_ESTATE;
+    int rc = runtime_get_session_ref_locked(runtime, out_ref);
+    runtime_leave();
+    return rc;
+}
+
+int pros_dml_runtime_validate_session_ref(
+    const struct pros_dml_runtime *runtime,
+    const struct pros_dml_session_ref *session_ref)
+{
+    if (!runtime_enter())
+        return PROS_DML_ESTATE;
+    int rc = runtime_validate_session_ref_locked(runtime, session_ref);
+    runtime_leave();
+    return rc;
 }
