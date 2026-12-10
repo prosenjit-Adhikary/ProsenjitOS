@@ -393,6 +393,9 @@ int event_timeout_worker_selftest(struct pros_process *owner,
         waiter->wait_registration.completed || waiter->wait_registration.result)
         return -1;
 
+    /* Keep the one-tick regression deterministic against the PIT IRQ. */
+    uint64_t irq_flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) :: "memory");
     uint64_t handle = PROSENJIT_HANDLE_INVALID;
     struct pros_object *object = 0;
     struct pros_interrupt_frame saved_frame =
@@ -479,6 +482,8 @@ out:
         (void)object_release(object);
     if (handle != PROSENJIT_HANDLE_INVALID)
         (void)process_close_handle(owner, handle);
+    if (irq_flags & (1ULL << 9))
+        __asm__ volatile ("sti" ::: "memory");
     return result;
 }
 
