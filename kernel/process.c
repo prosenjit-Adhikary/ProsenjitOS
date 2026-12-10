@@ -1438,8 +1438,26 @@ static int process_spawn_request_validate(
 
     request = (const struct prosenjit_process_spawn_request_v1 *)(const void *)blob;
     if (request->struct_size != blob_size ||
-        request->abi_version != PROSENJIT_PROCESS_SPAWN_ABI_VERSION)
+        (request->abi_version != PROSENJIT_PROCESS_SPAWN_ABI_VERSION &&
+         request->abi_version != PROSENJIT_PROCESS_SPAWN_ABI_VERSION_V2))
         return PROS_PROCESS_USER_SPAWN_EINVAL;
+    if (request->abi_version == PROSENJIT_PROCESS_SPAWN_ABI_VERSION_V2) {
+        const struct prosenjit_process_spawn_request_v2 *request_v2 =
+            (const struct prosenjit_process_spawn_request_v2 *)(const void *)blob;
+        if (blob_size < sizeof(*request_v2) ||
+            request_v2->reserved_alignment != 0u ||
+            request_v2->reserved_v2[0] != 0u ||
+            request_v2->reserved_v2[1] != 0u ||
+            request_v2->bootstrap_control_handle == 0u ||
+            request->path_offset < sizeof(*request_v2))
+            return PROS_PROCESS_USER_SPAWN_EINVAL;
+        for (uint32_t i = 0u; i < request->argc; ++i)
+            if (request->argv_offsets[i] < sizeof(*request_v2))
+                return PROS_PROCESS_USER_SPAWN_EINVAL;
+        for (uint32_t i = 0u; i < request->envc; ++i)
+            if (request->envp_offsets[i] < sizeof(*request_v2))
+                return PROS_PROCESS_USER_SPAWN_EINVAL;
+    }
     if (request->argc == 0u ||
         request->argc > PROSENJIT_PROCESS_SPAWN_MAX_ARGS ||
         request->envc > PROSENJIT_PROCESS_SPAWN_MAX_ARGS)
@@ -1595,9 +1613,19 @@ int process_spawn_user_request(struct pros_process *parent,
     if (rc == 0) {
         const struct prosenjit_process_spawn_request_v1 *request =
             (const struct prosenjit_process_spawn_request_v1 *)(const void *)blob;
-        rc = process_spawn_path_owned(parent, path, argv, request->argc,
-                                      envp, request->envc, pid_out,
-                                      cleanup_token_out);
+        if (request->abi_version ==
+            PROSENJIT_PROCESS_SPAWN_ABI_VERSION_V2) {
+            const struct prosenjit_process_spawn_request_v2 *request_v2 =
+                (const struct prosenjit_process_spawn_request_v2 *)(const void *)blob;
+            rc = process_spawn_path_owned_with_control_handle(
+                parent, path, argv, request->argc, envp, request->envc,
+                request_v2->bootstrap_control_handle, pid_out,
+                cleanup_token_out);
+        } else {
+            rc = process_spawn_path_owned(parent, path, argv, request->argc,
+                                          envp, request->envc, pid_out,
+                                          cleanup_token_out);
+        }
     }
     if (rc != PROS_VFS_OK)
         *pid_out = 0u;
