@@ -52,6 +52,8 @@ static void wait_worker_quarantine(void)
                      __ATOMIC_RELEASE);
     (void)pros_wait_worker_gate_fail(&wait_worker_gate);
     /* Keep any in-flight token pinned: corrupted ownership is never reaped. */
+    if (thread_current() == &wait_worker_thread)
+        wait_worker_thread.state = PROS_THREAD_BLOCKED;
     for (;;)
         __asm__ volatile ("sti; hlt" ::: "memory");
 }
@@ -172,8 +174,9 @@ static void wait_worker_entry(void)
 
         if (empty && gate_state == PROS_WAIT_WORKER_GATE_STOPPING) {
             __atomic_store_n(&wait_worker_stopped, 1u, __ATOMIC_RELEASE);
+            wait_worker_thread.state = PROS_THREAD_BLOCKED;
             wait_worker_irq_restore(flags);
-            /* Quiescent service thread; final kernel teardown owns its stack. */
+            /* The next timer IRQ switches away; this thread is now reapable. */
             for (;;)
                 __asm__ volatile ("sti; hlt" ::: "memory");
         }
@@ -309,4 +312,35 @@ int thread_wait_worker_shutdown(void)
     int rc = pros_wait_worker_gate_stop(&wait_worker_gate);
     wait_worker_irq_restore(flags);
     return rc < 0 ? -1 : 0;
+}
+
+/*
+ * Reclaim the stopped worker only after its BLOCKED state proves it has left
+ * its owned stack and every accepted completion token has been consumed.
+ */
+int thread_wait_worker_reap(void)
+{
+    uint64_t flags = wait_worker_irq_save();
+    if (__atomic_load_n(&wait_worker_stopped, __ATOMIC_ACQUIRE) == 0u ||
+        __atomic_load_n(&wait_worker_pending_valid, __ATOMIC_ACQUIRE) != 0u ||
+        thread_current() == &wait_worker_thread ||
+        wait_worker_thread.state != PROS_THREAD_BLOCKED ||
+        thread_is_queued(&wait_worker_thread)) {
+        wait_worker_irq_restore(flags);
+        return -1;
+    }
+
+    int empty = wait_worker_queue_empty();
+    if (empty != 1) {
+        wait_worker_irq_restore(flags);
+        return -1;
+    }
+
+    wait_worker_thread.state = PROS_THREAD_DEAD;
+    int rc = thread_reap_kernel(&wait_worker_thread);
+    if (rc == 0)
+        __atomic_store_n(&wait_worker_lifecycle, WAIT_WORKER_UNINITIALIZED,
+                         __ATOMIC_RELEASE);
+    wait_worker_irq_restore(flags);
+    return rc;
 }
