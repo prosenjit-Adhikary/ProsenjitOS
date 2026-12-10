@@ -22,9 +22,20 @@ static void thread_irq_restore(uint64_t flags) {
 static void thread_wait_registration_reset(struct pros_thread *thread)
 {
     if (!thread) return;
-    thread_wait_registration_reset(thread);
+    for (uint32_t i = 0u; i < PROS_THREAD_WAIT_OBJECTS_MAX; ++i) {
+        thread->wait_registration.entries[i].object = 0;
+        thread->wait_registration.entries[i].kind = PROS_THREAD_WAIT_NONE;
+        thread->wait_registration.entries[i].owns_reference = 0u;
+        thread->wait_registration.entries[i].reserved[0] = 0u;
+        thread->wait_registration.entries[i].reserved[1] = 0u;
+        thread->wait_registration.entries[i].reserved[2] = 0u;
+    }
+    thread->wait_registration.entry_count = 0u;
+    thread->wait_registration.mode = PROS_WAIT_MODE_ANY;
+    thread->wait_registration.winner_index = UINT32_MAX;
+    thread->wait_registration.completed = 0u;
+    thread->wait_registration.result = 0u;
 }
-
 
 static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
@@ -419,19 +430,7 @@ static int thread_initialize(struct pros_thread *thread,
     thread->blocked_syscall_result = 0u;
     thread->blocked_syscall_resume = 0u;
     thread->wait_deadline_tick = 0u;
-    for (uint32_t i = 0u; i < PROS_THREAD_WAIT_OBJECTS_MAX; ++i) {
-        thread->wait_registration.entries[i].object = 0;
-        thread->wait_registration.entries[i].kind = PROS_THREAD_WAIT_NONE;
-        thread->wait_registration.entries[i].owns_reference = 0u;
-        thread->wait_registration.entries[i].reserved[0] = 0u;
-        thread->wait_registration.entries[i].reserved[1] = 0u;
-        thread->wait_registration.entries[i].reserved[2] = 0u;
-    }
-    thread->wait_registration.entry_count = 0u;
-    thread->wait_registration.mode = PROS_WAIT_MODE_ANY;
-    thread->wait_registration.winner_index = UINT32_MAX;
-    thread->wait_registration.completed = 0u;
-    thread->wait_registration.result = 0u;
+    thread_wait_registration_reset(thread);
     thread->context.r15 = 0;
     thread->context.r14 = 0;
     thread->context.r13 = 0;
