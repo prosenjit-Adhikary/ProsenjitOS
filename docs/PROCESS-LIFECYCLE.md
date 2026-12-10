@@ -336,3 +336,12 @@ PR #772, #778 and #780 remain Draft/Open/Unmerged; exact-head CI does not substi
 - Exact-head Security Architecture #48464538037 **SUCCESS** and Build/Boot #48464538052 **SUCCESS**, including kernel build, ISO QEMU and native BIOS QEMU.
 - This closes the specific IPC operation-lifetime and channel-lock/finalizer-order findings on PR #761's tested head. It does not create IPC_CREATE, transfer a session-control handle during spawn, or provide graceful service shutdown. Those are still required before a production DML session-control channel can be used.
 
+
+
+### PR #781 exact-head kernel and ISO QEMU PASS — 2026-12-10
+
+- PR #781 candidate `e560365367ee3f9f061f4d5c51814f7d579024e8`: Security Architecture #48464653074 SUCCESS; Build/Boot #48464653094 SUCCESS.
+- Exact Build/Boot selected kernel/boot-artifact build, timer IRQ invariants, exFAT formatter and ISO QEMU. QEMU logs include successful process-exit IPC waiter cleanup, wait/wakeup, early-wakeup retry, queued-message race, cancellation/wake recovery, native object/handle lifecycle, object-wide revocation and IPC channel owner-lifecycle markers.
+- Native BIOS QEMU was skipped by changed-path policy. This is not a BIOS validation claim.
+- The handle operation pin and waiter-reference lifetime gap is now implemented and ISO-QEMU validated on PR #781's branch. User-space IPC_CREATE, spawn-time capability handoff, finalizer-safe dynamic channel reclamation, graceful STOP/ACK, and SMP scheduler/IPC synchronization remain open.
+- Next integration action: merge the PR #781 dependency into the existing PR #770 → #772 → #778/#780 stack without duplicating source work, then continue with the channel-creation/bootstrap contract.
