@@ -216,7 +216,7 @@ int main(void)
     CHECK(pros_dml_native_backend_active_count(&backend) == 1u &&
           mock.stop_send_count == 1u && mock.close_count == 0u, 4);
     mock.ack_eagain_count = 0u;
-    mock.wait_eagain_count = 1u;
+    mock.wait_eagain_count = 2u;
     CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 4);
     CHECK(mock.stop_send_count == 1u && mock.close_count == 1u, 4);
     CHECK(pros_dml_native_backend_active_count(&backend) == 0u, 4);
