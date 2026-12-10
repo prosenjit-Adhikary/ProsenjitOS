@@ -267,7 +267,7 @@ grep -Fq 'int ipc_channel_wait_until(' "$IPC_C" || {
     echo "IPC absolute-deadline registration is missing" >&2
     exit 1
 }
-grep -Fq 'void ipc_timeout_tick(void)' "$IPC_C" || {
+grep -Fq 'int ipc_timeout_waiter(struct pros_thread *waiter, uint64_t now)' "$IPC_C" || {
     echo "IPC timeout service is missing" >&2
     exit 1
 }
@@ -275,8 +275,8 @@ grep -Fq 'thread_wake_complete(waiter,' "$IPC_C" || {
     echo "IPC timeout does not complete the blocked syscall directly" >&2
     exit 1
 }
-grep -Fq 'ipc_timeout_tick();' "$ROOT/kernel/timer.c" || {
-    echo "PIT does not service IPC deadlines" >&2
+grep -Fq 'thread_wait_timeout_tick();' "$ROOT/kernel/timer.c" || {
+    echo "PIT does not dispatch the shared IPC/EVENT deadline worker" >&2
     exit 1
 }
 grep -Fq 'PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT' "$ROOT/include/abi/syscall.h" || {
