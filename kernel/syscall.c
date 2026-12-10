@@ -819,9 +819,21 @@ ipc_receive_retry: ;
                 registers[0] = PROSENJIT_SYSCALL_EPERM;
                 return;
             }
+            uint64_t receive_handle = PROSENJIT_HANDLE_INVALID;
             int create_rc = ipc_channel_create_handle(process, &handle);
-            registers[0] = create_rc == PROSENJIT_IPC_OK
-                ? handle : PROSENJIT_SYSCALL_EBUSY;
+            if (create_rc == PROSENJIT_IPC_OK)
+                create_rc = ipc_channel_create_handle(process, &receive_handle);
+            if (create_rc != PROSENJIT_IPC_OK ||
+                receive_handle == PROSENJIT_HANDLE_INVALID) {
+                if (handle != PROSENJIT_HANDLE_INVALID)
+                    (void)process_close_handle(process, handle);
+                registers[0] = PROSENJIT_SYSCALL_EBUSY;
+                return;
+            }
+            /* RAX is the parent->child send endpoint; RDX is the
+             * child->parent receive endpoint. Each is a distinct queue. */
+            registers[0] = handle;
+            registers[3] = receive_handle;
             return;
         }
 
