@@ -33,7 +33,11 @@ int pros_dml_session_control_poll_with_transport(
     struct pros_dml_session_control_message message;
     uint64_t result;
 
-    if (control_handle == 0u || !state || !shutdown_callback || !invoke)
+    if (control_handle == 0u || !state || !shutdown_callback || !invoke ||
+        state->shutdown_complete > 1u || state->ack_sent > 1u ||
+        ((state->shutdown_complete != 0u || state->ack_sent != 0u) &&
+         state->pending_nonce == 0u) ||
+        (state->ack_sent != 0u && state->shutdown_complete == 0u))
         return -1;
     for (uint32_t i = 0u; i < sizeof(state->reserved); ++i)
         if (state->reserved[i] != 0u)
