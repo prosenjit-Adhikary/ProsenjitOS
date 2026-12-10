@@ -1611,8 +1611,20 @@ struct pros_wait_deferred_queue {
     uint32_t head;
     uint32_t tail;
     uint32_t count;
+    uint32_t reserved_count;
     struct pros_wait_deferred_token entries[
         PROS_WAIT_DEFERRED_QUEUE_CAPACITY];
+};
+
+/*
+ * A reservation owns one unit of queue capacity, but no thread reference.
+ * The producer acquires its thread pin while the owner lock is held, then
+ * commits the pin after dropping that lock. Contention leaves the reservation
+ * active so the producer can retry without losing a claimed notification.
+ */
+struct pros_wait_deferred_reservation {
+    struct pros_wait_deferred_queue *queue;
+    uint32_t active;
 };
 
 /*
@@ -1643,6 +1655,7 @@ static inline int pros_wait_deferred_queue_init(
     queue->head = 0u;
     queue->tail = 0u;
     queue->count = 0u;
+    queue->reserved_count = 0u;
     for (uint32_t i = 0u; i < PROS_WAIT_DEFERRED_QUEUE_CAPACITY; ++i) {
         queue->entries[i].thread = 0;
         queue->entries[i].generation = 0u;
@@ -1660,6 +1673,8 @@ static inline int pros_wait_deferred_queue_consistent_locked(
            queue->head < PROS_WAIT_DEFERRED_QUEUE_CAPACITY &&
            queue->tail < PROS_WAIT_DEFERRED_QUEUE_CAPACITY &&
            queue->count <= PROS_WAIT_DEFERRED_QUEUE_CAPACITY &&
+           queue->reserved_count <=
+               PROS_WAIT_DEFERRED_QUEUE_CAPACITY - queue->count &&
            queue->tail ==
                (queue->head + queue->count) %
                    PROS_WAIT_DEFERRED_QUEUE_CAPACITY;
@@ -1762,6 +1777,106 @@ static inline int pros_wait_deferred_queue_push_pre_retained(
         return -1;
     return pros_wait_deferred_queue_push_internal(queue, thread, generation,
                                                    release);
+}
+
+/*
+ * Reserve one bounded queue slot before a producer claims a terminal wait
+ * outcome. Returns 0 on success, -2 when all capacity is committed/reserved,
+ * -4 on try-lock contention, and -1 on invalid/corrupt state.
+ */
+static inline int pros_wait_deferred_queue_reserve(
+    struct pros_wait_deferred_queue *queue,
+    struct pros_wait_deferred_reservation *reservation)
+{
+    if (!queue || !reservation || reservation->active ||
+        reservation->queue)
+        return -1;
+    if (!pros_wait_deferred_queue_try_lock(queue))
+        return -4;
+    if (!pros_wait_deferred_queue_consistent_locked(queue)) {
+        pros_wait_deferred_queue_unlock(queue);
+        return -1;
+    }
+    if (queue->count + queue->reserved_count >=
+        PROS_WAIT_DEFERRED_QUEUE_CAPACITY) {
+        pros_wait_deferred_queue_unlock(queue);
+        return -2;
+    }
+    ++queue->reserved_count;
+    reservation->queue = queue;
+    reservation->active = 1u;
+    pros_wait_deferred_queue_unlock(queue);
+    return 0;
+}
+
+/*
+ * Cancel an unused reservation. Contention and corruption leave the token
+ * active so the caller can retry; successful cancellation is exactly once.
+ */
+static inline int pros_wait_deferred_queue_cancel_reservation(
+    struct pros_wait_deferred_reservation *reservation)
+{
+    if (!reservation || !reservation->active || !reservation->queue)
+        return -1;
+    struct pros_wait_deferred_queue *queue = reservation->queue;
+    if (!pros_wait_deferred_queue_try_lock(queue))
+        return -4;
+    if (!pros_wait_deferred_queue_consistent_locked(queue) ||
+        queue->reserved_count == 0u) {
+        pros_wait_deferred_queue_unlock(queue);
+        return -1;
+    }
+    --queue->reserved_count;
+    reservation->queue = 0;
+    reservation->active = 0u;
+    pros_wait_deferred_queue_unlock(queue);
+    return 0;
+}
+
+/*
+ * Commit a pre-retained thread pin into its reserved slot. On lock contention
+ * the reservation and pin remain caller-owned and untouched (-4). On success
+ * the queue takes the pin. A duplicate consumes the reservation and releases
+ * the redundant pin after unlocking. Corruption never consumes either.
+ */
+static inline int pros_wait_deferred_queue_commit_pre_retained(
+    struct pros_wait_deferred_reservation *reservation, void *thread,
+    uint64_t generation, pros_wait_deferred_release_fn release)
+{
+    if (!reservation || !reservation->active || !reservation->queue ||
+        !thread || generation == 0u || !release)
+        return -1;
+    struct pros_wait_deferred_queue *queue = reservation->queue;
+    if (!pros_wait_deferred_queue_try_lock(queue))
+        return -4;
+    if (!pros_wait_deferred_queue_consistent_locked(queue) ||
+        queue->reserved_count == 0u ||
+        queue->count >= PROS_WAIT_DEFERRED_QUEUE_CAPACITY) {
+        pros_wait_deferred_queue_unlock(queue);
+        return -1;
+    }
+    for (uint32_t i = 0u, slot = queue->head; i < queue->count; ++i) {
+        const struct pros_wait_deferred_token *entry = &queue->entries[slot];
+        if (entry->thread == thread && entry->generation == generation) {
+            --queue->reserved_count;
+            reservation->queue = 0;
+            reservation->active = 0u;
+            pros_wait_deferred_queue_unlock(queue);
+            release(thread);
+            return 1;
+        }
+        slot = (slot + 1u) % PROS_WAIT_DEFERRED_QUEUE_CAPACITY;
+    }
+    --queue->reserved_count;
+    queue->entries[queue->tail].thread = thread;
+    queue->entries[queue->tail].generation = generation;
+    queue->entries[queue->tail].release = release;
+    queue->tail = (queue->tail + 1u) % PROS_WAIT_DEFERRED_QUEUE_CAPACITY;
+    ++queue->count;
+    reservation->queue = 0;
+    reservation->active = 0u;
+    pros_wait_deferred_queue_unlock(queue);
+    return 0;
 }
 
 /* Release a popped token's transferred strong reference exactly once. */
@@ -1888,6 +2003,59 @@ static inline int pros_wait_deferred_queue_selftest(void)
     }
     if (queue.count != 0u || ref.references != 1u)
         return -5;
+
+    /*
+     * Reservation guarantees capacity across the owner-unlock handoff:
+     * reserved capacity blocks ordinary pushes, commit is retryable on lock
+     * contention without consuming the pin, and cancellation is exactly once.
+     */
+    struct pros_wait_deferred_reservation reservation = { 0, 0u };
+    for (uint64_t generation = 200u;
+         generation < 200u + PROS_WAIT_DEFERRED_QUEUE_CAPACITY - 1u;
+         ++generation) {
+        if (pros_wait_deferred_queue_push_owned(&queue, &ref, generation,
+                pros_wait_deferred_selftest_retain,
+                pros_wait_deferred_selftest_release) != 0)
+            return -9;
+    }
+    if (pros_wait_deferred_queue_reserve(&queue, &reservation) != 0 ||
+        queue.count + queue.reserved_count !=
+            PROS_WAIT_DEFERRED_QUEUE_CAPACITY ||
+        pros_wait_deferred_queue_push_owned(&queue, &ref, 300u,
+            pros_wait_deferred_selftest_retain,
+            pros_wait_deferred_selftest_release) != -2 ||
+        ref.references != PROS_WAIT_DEFERRED_QUEUE_CAPACITY)
+        return -10;
+
+    if (pros_wait_deferred_selftest_retain(&ref) != 0)
+        return -11;
+    __atomic_store_n(&queue.lock, 1u, __ATOMIC_RELEASE);
+    int commit_contended = pros_wait_deferred_queue_commit_pre_retained(
+        &reservation, &ref, 301u, pros_wait_deferred_selftest_release);
+    __atomic_store_n(&queue.lock, 0u, __ATOMIC_RELEASE);
+    if (commit_contended != -4 || !reservation.active ||
+        reservation.queue != &queue ||
+        ref.references != PROS_WAIT_DEFERRED_QUEUE_CAPACITY + 1u ||
+        pros_wait_deferred_queue_commit_pre_retained(
+            &reservation, &ref, 301u,
+            pros_wait_deferred_selftest_release) != 0 ||
+        reservation.active || reservation.queue ||
+        queue.count != PROS_WAIT_DEFERRED_QUEUE_CAPACITY ||
+        queue.reserved_count != 0u)
+        return -12;
+
+    for (uint32_t i = 0u; i < PROS_WAIT_DEFERRED_QUEUE_CAPACITY; ++i) {
+        if (pros_wait_deferred_queue_pop(&queue, &token) != 1 ||
+            pros_wait_deferred_token_release(&token) != 0)
+            return -13;
+    }
+    if (ref.references != 1u ||
+        pros_wait_deferred_queue_reserve(&queue, &reservation) != 0 ||
+        pros_wait_deferred_queue_cancel_reservation(&reservation) != 0 ||
+        reservation.active || reservation.queue ||
+        pros_wait_deferred_queue_cancel_reservation(&reservation) != -1 ||
+        queue.reserved_count != 0u)
+        return -14;
 
     /* Simulate an IRQ producer preempting a worker that owns the queue lock. */
     __atomic_store_n(&queue.lock, 1u, __ATOMIC_RELEASE);
