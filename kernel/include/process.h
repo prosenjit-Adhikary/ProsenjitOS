@@ -177,6 +177,9 @@ int process_spawn_path_contract_selftest(void);
 int process_owned_spawn_selftest(
     struct pros_process *parent, const uint8_t *image, uint64_t image_size,
     const struct pros_file_admission_record *admission);
+int process_owned_spawn_control_channel_selftest(
+    struct pros_process *parent, const uint8_t *image, uint64_t image_size,
+    const struct pros_file_admission_record *admission);
 int process_owned_spawn_lifecycle_selftest(
     struct pros_process *parent, const uint8_t *image, uint64_t image_size,
     const struct pros_file_admission_record *admission,
