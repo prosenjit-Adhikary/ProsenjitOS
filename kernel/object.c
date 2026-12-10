@@ -840,7 +840,25 @@ static const struct pros_thread_wait_ops event_waiter_ops = {
 
 int thread_event_wait_ops_match(const struct pros_thread *thread)
 {
-    return thread && thread->wait_ops == &event_waiter_ops;
+    if (!thread)
+        return 0;
+    if (thread->wait_ops == &event_waiter_ops)
+        return 1;
+    const struct pros_wait_registration *registration =
+        &thread->wait_registration;
+    if (!registration->coordinator_bound ||
+        registration->thread != thread ||
+        registration->generation != thread->wait_generation)
+        return 0;
+    for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
+        const struct pros_wait_registration_link *link =
+            &registration->links[i];
+        if (link->linked && link->kind == PROS_THREAD_WAIT_EVENT &&
+            link->ops == &event_coordinated_wait_ops &&
+            link->generation == thread->wait_generation)
+            return 1;
+    }
+    return 0;
 }
 
 /* Caller holds object_handle_lock. Failed enqueue leaves the waiter linked. */
