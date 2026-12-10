@@ -2101,7 +2101,10 @@ static int object_event_selftest_register_waiter(
         object_irq_restore(irq_flags);
         return -1;
     }
-    ++event->object.refcount;
+    if (object_retain_locked(&event->object) != 0) {
+        object_irq_restore(irq_flags);
+        return -1;
+    }
     struct pros_wait_registration_link *published_link = 0;
     int register_rc = thread_register_wait_link(
         thread, PROS_THREAD_WAIT_EVENT, event, &event_waiter_ops,
