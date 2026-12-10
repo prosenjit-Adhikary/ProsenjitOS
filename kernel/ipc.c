@@ -1389,6 +1389,48 @@ int ipc_channel_selftest(void) {
         ipc_channel_destroy(&channel) != PROSENJIT_IPC_OK)
         return -28;
 
+    /*
+     * A pending coordinated IPC wait can be cancelled without publishing a
+     * READY transition. Cancellation drains the owner queue link and releases
+     * the retained channel reference exactly once.
+     */
+    if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK)
+        return -29;
+    fake_waiter.state = PROS_THREAD_RUNNING;
+    fake_waiter.owner_kind = PROS_THREAD_OWNER_KERNEL;
+    fake_waiter.process = 0;
+    fake_waiter.wait_kind = PROS_THREAD_WAIT_NONE;
+    fake_waiter.wait_channel = 0;
+    fake_waiter.wait_ops = 0;
+    coordinated_flags = ipc_lock(&channel);
+    if (thread_wait_registration_begin_coordinated(&fake_waiter, 1u) != 0) {
+        ipc_unlock(&channel, coordinated_flags);
+        return -29;
+    }
+    coordinated_release = (struct pros_wait_owner_release){
+        0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+    };
+    coordinated_publish = thread_wait_registration_publish_link_with_ops(
+        &fake_waiter, PROS_THREAD_WAIT_IPC, &channel,
+        &ipc_coordinated_wait_ops, &coordinated_release);
+    ipc_unlock(&channel, coordinated_flags);
+    if (coordinated_release.state == PROS_WAIT_OWNER_RELEASE_PENDING &&
+        thread_wait_owner_release_dispatch(&coordinated_release) != 0)
+        return -29;
+    if (coordinated_publish != 0 ||
+        thread_wait_registration_arm_and_block_coordinated(&fake_waiter) != 0 ||
+        fake_waiter.state != PROS_THREAD_BLOCKED ||
+        channel.waiter_count != 1u || channel.object.refcount != 2u)
+        return -30;
+    if (ipc_channel_cancel_waiter(&channel, &fake_waiter) !=
+            PROSENJIT_IPC_OK ||
+        fake_waiter.state != PROS_THREAD_BLOCKED ||
+        channel.waiter_count != 0u || channel.waiters[0] != 0 ||
+        channel.object.refcount != 1u ||
+        !pros_wait_registration_idle(&fake_waiter.wait_registration) ||
+        ipc_channel_destroy(&channel) != PROSENJIT_IPC_OK)
+        return -31;
+
     fake_waiter.state = PROS_THREAD_DEAD;
     fake_waiter.owner_kind = PROS_THREAD_OWNER_PROCESS;
     return 0;

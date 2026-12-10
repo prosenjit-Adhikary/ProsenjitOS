@@ -119,8 +119,9 @@ struct pros_thread {
      * Count of owner-queue lifetime pins for the active wait registration.
      * wait_pin_kind/owner identify the legacy primary single-owner backend.
      * Additional generation-bound links carry their own owner operations in
-     * wait_registration; EVENT and IPC production queues still use the legacy
-     * primary callback path until their coordinated migration is complete.
+     * wait_registration. IPC and EVENT retain their legacy single-owner
+     * syscall continuation adapters while also exposing coordinated owner
+     * operations for multi-owner waits.
      */
     uint32_t wait_registration_pins;
     uint32_t wait_pin_kind;
