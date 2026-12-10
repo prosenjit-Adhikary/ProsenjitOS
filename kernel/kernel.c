@@ -462,6 +462,18 @@ static void cpl3_bootstrap_user_thread_entry(void) {
             for (;;) __asm__ volatile ("cli; hlt");
         }
         cpl3_terminate_child_pid = pid;
+        {
+            struct pros_process unrelated_parent = {0};
+            unrelated_parent.pid = cpl3_spawn_parent->pid + 1u;
+            struct pros_process *queued_child = process_lookup(pid);
+            if (process_terminate_child(&unrelated_parent, pid, 73) != PROS_VFS_EPERM ||
+                process_terminate_child(cpl3_spawn_parent,
+                                        cpl3_spawn_parent->pid, 73) != PROS_VFS_EPERM ||
+                !queued_child || queued_child->state != PROS_PROCESS_READY) {
+                serial_write("ProsenjitOS: ERROR direct-child terminate authorization regression failed\\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+        }
     }
     {
         static const char spawn_probe_path[] = "/invalid-version-probe";
