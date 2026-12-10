@@ -1727,3 +1727,21 @@ attachments before the producer batch and signal-preservation path are present.
 
 No production EVENT migration is claimed by this audit. PR #767 remains
 Draft/Open/Unmerged.
+
+
+### Follow-up CI disposition — 2026-12-10
+
+The previously observed Build/Boot run for documentation head
+`135ccae05f0ef4f3da0528efa2286b6d9af76b92` has now reached a terminal
+state: **cancelled** (run `48512485658`). Its `build` job was still
+in progress at the last job inspection; no successful exact-head build/boot
+result was produced. Security Architecture run `48512485788` completed
+successfully. The later documentation head
+`9e2d4acc9e7b38b69c7dc2870a29ffd2e50c20df` has no associated pull-request
+workflow run in the queried run list.
+
+This is not a source-code regression result and must not be recorded as a
+Build/Boot pass. The next code-bearing commit must receive fresh exact-head
+Build/Boot and Security Architecture checks; if GitHub does not trigger them
+for the PR head, dispatch/trigger the repository's supported workflow rather
+than reusing an older run.
