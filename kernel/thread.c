@@ -6,6 +6,7 @@
 #include "heap.h"
 #include "memory.h"
 #include "paging.h"
+#include "../../include/abi/syscall.h"
 
 static uint64_t thread_irq_save(void) {
     uint64_t flags;
@@ -1330,7 +1331,13 @@ int thread_wake(struct pros_thread *thread) {
         thread->blocked_syscall = 0;
     thread->blocked_syscall_result = 0u;
     thread->blocked_syscall_resume = 0u;
-    thread->wait_deadline_tick = 0u;
+    /*
+     * A timed IPC receive replays its syscall after data wakeup. Preserve its
+     * absolute deadline across that replay; timeout completion clears it.
+     */
+    if (blocked_syscall != PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT ||
+        thread->blocked_syscall_resume)
+        thread->wait_deadline_tick = 0u;
     thread->wait_channel = 0;
     thread->wait_kind = PROS_THREAD_WAIT_NONE;
     return 0;
