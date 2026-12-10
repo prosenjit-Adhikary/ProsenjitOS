@@ -86,3 +86,12 @@ case parks in an interruptible halt loop with `current_thread` detached; a later
 interrupt can dispatch a newly runnable thread without overwriting the blocked
 thread's saved interrupt frame. This is a single-CPU fallback, not a substitute for
 a proper idle thread and synchronized wakeup semantics.
+
+
+## In-flight operation lifetime pins
+
+The native capability handle layer now exposes an atomic acquire operation that validates slot, generation, rights, object type and object state while incrementing the object's reference count under the same lock. IPC_SEND and IPC_RECEIVE acquire this operation reference after authorization and release it on every completed/error path. A concurrent handle close therefore invalidates the token but cannot reclaim the IPC object while an operation is using its pointer.
+
+A successful IPC waiter registration takes a separate object reference before publishing the channel pointer in the waiter array. The waiter reference is released exactly when the waiter is removed by send/wake, thread cancellation, or channel revocation. IPC_RECEIVE drops its temporary syscall pin before returning the internal block result; the waiter reference protects the channel while the thread is suspended. The scheduler retry reacquires the process handle and a fresh operation pin.
+
+This is an object-lifetime improvement, not a complete dynamic channel owner/finalizer implementation. User-space IPC_CREATE, spawn-time capability handoff, finalizer-safe channel storage reclamation, and SMP-wide scheduler/IPC locking remain unimplemented and must not be inferred from this change.
