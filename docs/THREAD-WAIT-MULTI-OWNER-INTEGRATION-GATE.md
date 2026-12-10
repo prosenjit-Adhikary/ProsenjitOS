@@ -1745,3 +1745,31 @@ Build/Boot pass. The next code-bearing commit must receive fresh exact-head
 Build/Boot and Security Architecture checks; if GitHub does not trigger them
 for the PR head, dispatch/trigger the repository's supported workflow rather
 than reusing an older run.
+
+### Exact source refresh (2026-12-10, PR #767 head 1cf3b60a30cc42a724f6f459aa815fed2086082a)
+
+The implementation was re-read from the PR branch before any EVENT changes. This refresh supersedes earlier statements that the thread-level arm/block and deferred worker foundations were absent.
+
+Confirmed existing thread/scheduler integration:
+
+- `thread_wait_registration_arm_and_block_coordinated()` verifies the active generation and complete typed-link publication, arms the coordinator, locks and rechecks each owner independently, completes synchronously if a condition wins during recheck, and otherwise commits RUNNING to BLOCKED.
+- `thread_wait_registration_drain_coordinated()` transitions COMPLETED to DRAINING, then acquires one owner lock at a time, validates and detaches that owner's queue link, accounts the coordinator drain, unlocks, and only then dispatches the owner-reference release.
+- `thread_wait_registration_complete_coordinated()` retires the coordinator after all links drain, copies the immutable result into the thread completion record, and publishes READY only after drain. If run-queue enqueue fails, it restores BLOCKED and the original syscall frame so the deferred worker can retry.
+- `wait_worker.c` owns a retained thread token until the complete detach-before-READY transaction succeeds. It retries completion a bounded number of times and quarantines rather than dropping an unresolved pin.
+- `thread_wait_deferred_retain_locked()` is available for acquiring the producer-side strong thread pin while the EVENT owner lock stabilizes the registration pointer. The pin must be submitted after dropping the EVENT lock through `thread_wait_worker_submit_pre_retained()`, which consumes the pin on every return path.
+
+Confirmed remaining EVENT production gap:
+
+- `object_event_valid_locked()` currently accepts only BLOCKED waiters whose thread-wide `wait_kind / wait_channel / wait_ops` tuple names the legacy `event_waiter_ops`. It does not validate coordinator-bound typed links.
+- `event_waiter_detach_locked()` uses legacy `thread_wait_registration_unpin()`; this is not the typed coordinator drain protocol and must not be reused for coordinated links.
+- `event_wake_waiters_locked()` calls `thread_wake_from_wait_owner_outcome()` and detaches while the EVENT lock is held. The coordinated path must instead claim the shared coordinator and acquire a strong thread pin under the EVENT lock, then submit the deferred token after unlock. The legacy path must remain unchanged.
+- Auto-reset EVENT signal assignment is represented by `wake_pending[]`. The typed migration must preserve or reassign an assigned signal if another wait-set owner wins; it must not consume the signal merely because this EVENT link attempted a claim.
+- The current code has no EVENT `pros_wait_owner_ops` adapter or coordinated EVENT queue-publication entry point. Do not claim EVENT multi-owner support until both exist and the mixed legacy/typed invariants and regressions pass.
+
+Validation at this exact PR head:
+
+- Security architecture checks: completed SUCCESS.
+- Build and boot-test ProsenjitOS: completed SUCCESS.
+- These exact-head workflows validate the existing code and tests; they do not establish production EVENT/IPC multi-owner integration, timeout support, WaitAny/WaitAll syscalls, or SMP safety.
+
+Next safe implementation slice remains the EVENT adapter as a complete unit: locked retain/release and lock callbacks; all-or-nothing typed queue publication; strict dual-mode queue validation; persistent-condition recheck/claim; detach-only queue removal; cancellation preflight; and a bounded post-unlock notification batch with retained thread pins. Add focused mixed-mode, ARMING recheck, manual-reset fanout, auto-reset handoff, revoke, queue-full, and worker retry tests before migrating IPC. Keep PR #767 Draft/Open/Unmerged until those tests and exact-head CI pass.
