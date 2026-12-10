@@ -309,3 +309,5 @@ The audit-found raw-pointer lifetime gap is now being addressed in a dedicated p
 - This prerequisite does not create user-space IPC channels and does not solve dynamic channel finalizer ordering, spawn-time capability handoff, graceful STOP/ACK, or SMP scheduler locking. Those remain explicit gates before DML can use a session-control channel.
 
 If exact-head kernel/QEMU validation passes, PR #770's base will be moved onto this IPC-lifetime prerequisite so the existing DML PR stack inherits the fix. Do not claim Phase 3 completion before that dependency is integrated and the remaining session-control path is tested.
+
+- Latest PR #781 candidate after moving channel teardown behind all shared-channel regressions: `f80162b3163236ca9a43b497815dc1175f7714fc`. Exact-head Build/Boot is pending and Security Architecture is running; the previous ISO QEMU failure remains open until this head is verified.
