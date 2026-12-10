@@ -14,10 +14,23 @@ static int runtime_event_id_valid(const char *id)
 {
     if (!id || id[0] == '\0')
         return 0;
-    for (uint32_t i = 0u; i < PROS_DML_ID_MAX; ++i)
-        if (id[i] == '\0')
-            return 1;
+    for (uint32_t i = 0u; i < PROS_DML_ID_MAX; ++i) {
+        if (id[i] != '\0')
+            continue;
+        for (uint32_t j = i + 1u; j < PROS_DML_ID_MAX; ++j)
+            if (id[j] != '\0')
+                return 0;
+        return 1;
+    }
     return 0;
+}
+
+static int runtime_event_status_valid(uint32_t type, int32_t status)
+{
+    if (type == PROS_DML_EVENT_SESSION_START_FAILED ||
+        type == PROS_DML_EVENT_SESSION_STOP_FAILED)
+        return status < 0;
+    return status == PROS_DML_OK;
 }
 
 static int runtime_event_reserve(const struct pros_dml_runtime *runtime,
@@ -113,6 +126,7 @@ static int runtime_valid(const struct pros_dml_runtime *runtime)
                 event->session_generation > runtime->session_generation ||
                 event->type < PROS_DML_EVENT_SESSION_STARTING ||
                 event->type > PROS_DML_EVENT_SESSION_STOP_FAILED ||
+                !runtime_event_status_valid(event->type, event->status) ||
                 !runtime_event_id_valid(event->desktop_id))
                 return 0;
             previous_sequence = event->sequence;
