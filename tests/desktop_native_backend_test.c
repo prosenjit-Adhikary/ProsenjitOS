@@ -169,6 +169,7 @@ static struct pros_dml_manifest make_manifest(const char *id,
     struct pros_dml_manifest manifest = {0};
     manifest.struct_size = (uint32_t)sizeof(manifest);
     manifest.abi_version = PROS_DML_ABI_VERSION;
+    manifest.required_features = PROS_DML_FEATURE_SESSION_CONTROL_V1;
     (void)snprintf(manifest.id, sizeof(manifest.id), "%s", id);
     (void)snprintf(manifest.entry_point, sizeof(manifest.entry_point),
                    "%s", entry_point);
@@ -331,7 +332,7 @@ int main(void)
     mock = (struct mock_syscalls){0};
     mock.spawn_result = 48u;
     mock.wait_eagain_count = 1u;
-    CHECK(pros_dml_init(&manager, 0u) == PROS_DML_OK, 12);
+    CHECK(pros_dml_init(&manager, PROS_DML_FEATURE_SESSION_CONTROL_V1) == PROS_DML_OK, 12);
     CHECK(pros_dml_register(&manager, &xfce) == PROS_DML_OK, 12);
     CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
                                        mock_invoke, &mock) == PROS_DML_OK, 12);
