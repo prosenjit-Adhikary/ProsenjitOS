@@ -27,7 +27,7 @@ The current kernel API is exposed to CPL3 through capability-mediated send/recei
 
 The CPL3 `PROSENJIT_SYS_IPC_CREATE` syscall (ABI number 20) now creates two distinct kernel-owned unidirectional channel objects and returns their capability handles in RAX and RDX. The first endpoint is intended for parent-to-child traffic and the second for child-to-parent traffic. Creation is restricted to the current running CPL3 process. The implementation currently draws from a fixed pool of 16 kernel-owned channel slots; finalizer-based reclamation makes a slot reusable only after all handle, in-flight operation, and waiter references have drained. This is bounded allocation, not a dynamic allocator. Pair creation rolls back the first handle if creation of the second endpoint fails.
 
-Important remaining gap: the production spawn/session path does not yet transfer these bootstrap endpoint capabilities into a child as part of an atomic spawn transaction, and a CPL3 end-to-end create/transfer/send/receive/reap regression is still required. The syscall's existence must not be mistaken for complete session IPC.
+The kernel's CPL3 session-control regression currently reports STOP/ACK, child exit, and closure of both endpoints as passed. This is a narrower tested lifecycle path; it does not establish that PROCESS_SPAWN atomically transfers IPC_CREATE endpoint capabilities into an arbitrary child. Spawn-time bootstrap-handle transfer and a dedicated create/transfer/send/receive/reap regression remain open. The syscall's existence must not be mistaken for complete session IPC.
 
 ## Next IPC milestones
 
@@ -118,4 +118,4 @@ This closes the raw handle-operation lifetime and channel-lock/finalizer orderin
 - Coordinated IPC+EVENT wait registration, production WaitAny/WaitAll, and timeout/deadline scheduling are not implemented.
 - A Windows HANDLE wait syscall is not present in the shared syscall ABI.
 - The current channel pool and scheduler/channel synchronization remain single-CPU constrained. SMP validation is not complete.
-- IPC_CREATE is present, but child bootstrap-handle transfer and the complete CPL3 session-control lifecycle test remain open.
+- IPC_CREATE is present, and the CPL3 STOP/ACK + child-exit + both-endpoint-close regression is present. Atomic spawn-time bootstrap-handle transfer and a dedicated end-to-end create/transfer/send/receive/reap regression remain open.
