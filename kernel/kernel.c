@@ -530,7 +530,8 @@ static void cpl3_bootstrap_user_thread_entry(void) {
         struct prosenjit_process_spawn_request_v1 *request = &request_v2->v1;
         uint32_t cursor = (uint32_t)sizeof(*request_v2);
         request->abi_version = PROSENJIT_PROCESS_SPAWN_ABI_VERSION_V2;
-        request_v2->bootstrap_control_handle = 0u;
+        request_v2->control_to_child_handle = 0u;
+        request_v2->control_from_child_handle = 0u;
         request->argc = 2u;
         request->envc = 1u;
         request->path_offset = cursor;
