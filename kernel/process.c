@@ -1568,6 +1568,52 @@ static int process_spawn_request_contract_selftest(void)
     if (process_spawn_request_validate(blob, cursor, &path, argv, envp) !=
         PROS_PROCESS_USER_SPAWN_E2BIG)
         return -4;
+
+    {
+        uint8_t v2_blob[sizeof(struct prosenjit_process_spawn_request_v2) +
+                        32u] = {0};
+        struct prosenjit_process_spawn_request_v2 *v2 =
+            (struct prosenjit_process_spawn_request_v2 *)(void *)v2_blob;
+        struct prosenjit_process_spawn_request_v1 *v2_base = &v2->v1;
+        uint32_t v2_cursor = (uint32_t)sizeof(*v2);
+        static const char v2_path[] = "/bin/session";
+        static const char v2_arg[] = "session";
+        v2_base->struct_size = (uint32_t)sizeof(v2_blob);
+        v2_base->abi_version = PROSENJIT_PROCESS_SPAWN_ABI_VERSION_V2;
+        v2_base->argc = 1u;
+        v2_base->path_offset = v2_cursor;
+        v2->bootstrap_control_handle = 0x10001u;
+        for (uint32_t i = 0u; i < sizeof(v2_path); ++i)
+            v2_blob[v2_cursor + i] = (uint8_t)v2_path[i];
+        v2_cursor += (uint32_t)sizeof(v2_path);
+        v2_base->argv_offsets[0] = v2_cursor;
+        for (uint32_t i = 0u; i < sizeof(v2_arg); ++i)
+            v2_blob[v2_cursor + i] = (uint8_t)v2_arg[i];
+        v2_cursor += (uint32_t)sizeof(v2_arg);
+        v2_base->struct_size = v2_cursor;
+        if (process_spawn_request_validate(v2_blob, v2_cursor,
+                                           &path, argv, envp) != 0 ||
+            path[0] != '/' || argv[0][0] != 's')
+            return -5;
+
+        v2->bootstrap_control_handle = 0u;
+        if (process_spawn_request_validate(v2_blob, v2_cursor,
+                                           &path, argv, envp) !=
+            PROS_PROCESS_USER_SPAWN_EINVAL)
+            return -6;
+        v2->bootstrap_control_handle = 0x10001u;
+        v2->reserved_alignment = 1u;
+        if (process_spawn_request_validate(v2_blob, v2_cursor,
+                                           &path, argv, envp) !=
+            PROS_PROCESS_USER_SPAWN_EINVAL)
+            return -7;
+        v2->reserved_alignment = 0u;
+        v2_base->path_offset = (uint32_t)sizeof(*v2_base);
+        if (process_spawn_request_validate(v2_blob, v2_cursor,
+                                           &path, argv, envp) !=
+            PROS_PROCESS_USER_SPAWN_EINVAL)
+            return -8;
+    }
     return 0;
 }
 
