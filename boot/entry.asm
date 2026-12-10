@@ -585,6 +585,11 @@ user_test_entry:
     int 0x80
     test rax, rax
     jnz .user_halt
+    mov rdi, [r14 + 208]
+    mov rax, 3                  ; PROSENJIT_SYS_HANDLE_CLOSE
+    int 0x80
+    test rax, rax
+    jnz .user_halt
     mov r15, 12
 
     ; Ask the kernel to finish the CPL3 test. The kernel validates the
