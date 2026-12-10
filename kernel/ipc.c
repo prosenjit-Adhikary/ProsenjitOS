@@ -1,5 +1,98 @@
 #include "ipc.h"
 #include "thread.h"
+#include "process.h"
+
+#define PROS_IPC_OWNED_CHANNEL_SLOTS 16u
+
+struct pros_ipc_owned_channel_slot {
+    struct pros_ipc_channel channel;
+    uint8_t used;
+};
+
+static struct pros_ipc_owned_channel_slot
+    ipc_owned_channel_slots[PROS_IPC_OWNED_CHANNEL_SLOTS];
+
+static void ipc_owned_channel_finalizer(struct pros_object *object,
+                                        void *context)
+{
+    struct pros_ipc_owned_channel_slot *slot = context;
+    if (!slot || object != &slot->channel.object ||
+        object->type != PROS_OBJECT_NONE || slot->used != 1u)
+        return;
+
+    /*
+     * The final object reference includes all active syscall pins and waiter
+     * references. The finalizer runs after the object and channel locks have
+     * been released, so the static slot can now be reused safely.
+     */
+    uint64_t irq_flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) :: "memory");
+    slot->used = 0u;
+    slot->channel.head = 0u;
+    slot->channel.tail = 0u;
+    slot->channel.count = 0u;
+    slot->channel.waiter_count = 0u;
+    slot->channel.lock = 0u;
+    for (uint32_t i = 0u; i < PROSENJIT_IPC_CAPACITY; ++i) {
+        slot->channel.messages[i].length = 0u;
+        slot->channel.waiters[i] = 0;
+    }
+    if (irq_flags & (1ULL << 9))
+        __asm__ volatile ("sti" ::: "memory");
+}
+
+int ipc_channel_create_handle(struct pros_process *owner,
+                              uint64_t *handle_out)
+{
+    if (handle_out)
+        *handle_out = PROSENJIT_HANDLE_INVALID;
+    if (!owner || !handle_out || process_current() != owner)
+        return PROSENJIT_IPC_EINVAL;
+
+    uint64_t irq_flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) :: "memory");
+    struct pros_ipc_owned_channel_slot *slot = 0;
+    for (uint32_t i = 0u; i < PROS_IPC_OWNED_CHANNEL_SLOTS; ++i) {
+        if (ipc_owned_channel_slots[i].used == 0u) {
+            slot = &ipc_owned_channel_slots[i];
+            slot->used = 1u;
+            break;
+        }
+    }
+    if (!slot) {
+        if (irq_flags & (1ULL << 9))
+            __asm__ volatile ("sti" ::: "memory");
+        return PROSENJIT_IPC_EBUSY;
+    }
+
+    int rc = ipc_channel_init(&slot->channel);
+    if (rc == PROSENJIT_IPC_OK)
+        rc = object_set_finalizer(&slot->channel.object,
+                                  ipc_owned_channel_finalizer, slot);
+    uint64_t handle = PROSENJIT_HANDLE_INVALID;
+    if (rc == PROSENJIT_IPC_OK)
+        handle = process_grant_handle(owner, &slot->channel.object,
+            PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE);
+    if (handle == PROSENJIT_HANDLE_INVALID) {
+        if (slot->channel.object.type != PROS_OBJECT_NONE)
+            (void)object_release_owner(&slot->channel.object);
+        if (irq_flags & (1ULL << 9))
+            __asm__ volatile ("sti" ::: "memory");
+        return PROSENJIT_IPC_EBUSY;
+    }
+
+    /* The process handle is now the sole owner; final close reclaims the slot. */
+    if (object_release_owner(&slot->channel.object) != 0) {
+        (void)process_close_handle(owner, handle);
+        if (irq_flags & (1ULL << 9))
+            __asm__ volatile ("sti" ::: "memory");
+        return PROSENJIT_IPC_EBUSY;
+    }
+    *handle_out = handle;
+    if (irq_flags & (1ULL << 9))
+        __asm__ volatile ("sti" ::: "memory");
+    return PROSENJIT_IPC_OK;
+}
 
 static int ipc_channel_finalizer_probe_result;
 
