@@ -21,6 +21,9 @@ struct pros_dml_native_process_slot {
     uint64_t cleanup_token;
     uint64_t control_handle;
     uint8_t state;
+    uint8_t stop_sent;
+    uint8_t stop_acknowledged;
+    uint8_t reserved;
     char desktop_id[PROS_DML_ID_MAX];
 };
 
