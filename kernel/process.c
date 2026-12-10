@@ -1533,6 +1533,40 @@ int process_spawn_path_contract_selftest(void)
     }
     if (free_slots != PROS_PROCESS_EXEC_STAGE_SLOT_COUNT)
         return -5;
+
+    /*
+     * A cleanup token is parent-owned. A mismatched owner must not transition
+     * the stage slot to RETRYING or release any resource.
+     */
+    {
+        const uint64_t probe_token = UINT64_MAX - 1u;
+        const uint64_t owner_pid = 0x50524F534F574E45ULL;
+        struct process_exec_stage_slot *slot = &process_exec_stage_slots[0];
+        uint64_t irq_flags = process_irq_save();
+        if (slot->state != PROCESS_EXEC_STAGE_FREE ||
+            slot->owner_pid != 0u || slot->token != 0u) {
+            process_irq_restore(irq_flags);
+            return -6;
+        }
+        slot->token = probe_token;
+        slot->owner_pid = owner_pid;
+        slot->state = PROCESS_EXEC_STAGE_PENDING_CLOSE;
+        process_irq_restore(irq_flags);
+
+        int denied_rc = process_spawn_path_retry_cleanup_internal(
+            probe_token, owner_pid + 1u, 1);
+        int owner_pending = process_exec_stage_owner_pending(owner_pid);
+        int wrong_owner_pending = process_exec_stage_owner_pending(owner_pid + 1u);
+
+        irq_flags = process_irq_save();
+        slot->token = 0u;
+        slot->owner_pid = 0u;
+        slot->state = PROCESS_EXEC_STAGE_FREE;
+        process_irq_restore(irq_flags);
+        if (denied_rc != PROS_VFS_EPERM || !owner_pending ||
+            wrong_owner_pending)
+            return -7;
+    }
     return process_spawn_request_contract_selftest();
 }
 
