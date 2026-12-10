@@ -35,7 +35,8 @@ typedef struct prosenjit_process_spawn_request_v1
 typedef struct {
     pros_dml_process_spawn_request_v1 v1;
     uint32_t reserved_alignment;
-    uint64_t bootstrap_control_handle;
+    uint64_t control_to_child_handle;
+    uint64_t control_from_child_handle;
     uint32_t reserved_v2[2];
 } pros_dml_process_spawn_request_v2;
 #define PROS_DML_PROCESS_SPAWN_ABI_VERSION PROSENJIT_PROCESS_SPAWN_ABI_VERSION
@@ -76,7 +77,7 @@ _Static_assert(sizeof(pros_dml_process_spawn_request_v1) == 548u,
                "DML spawn request compatibility layout changed");
 #endif
 
-_Static_assert(sizeof(pros_dml_process_spawn_request_v2) == 568u,
+_Static_assert(sizeof(pros_dml_process_spawn_request_v2) == 576u,
                "DML spawn request v2 layout changed");
 
 #endif
