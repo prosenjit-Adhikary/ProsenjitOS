@@ -373,7 +373,15 @@ int thread_wait_worker_reap(void)
         return -1;
     }
 
+    /*
+     * The scheduler may have saved the worker's final HLT interrupt frame
+     * after it entered BLOCKED. STOPPING is terminal and the worker is not
+     * resumable, so retire that saved continuation before releasing its stack.
+     */
     wait_worker_thread.state = PROS_THREAD_DEAD;
+    wait_worker_thread.interrupt_frame = 0;
+    wait_worker_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    wait_worker_thread.continuation_kind = PROS_THREAD_CONTINUATION_NONE;
     int rc = thread_reap_kernel(&wait_worker_thread);
     if (rc == 0)
         __atomic_store_n(&wait_worker_lifecycle, WAIT_WORKER_UNINITIALIZED,
