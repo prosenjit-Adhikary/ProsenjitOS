@@ -38,6 +38,9 @@ grep -Fq 'thread_wait_registration_matches(' "$THREAD_C"
 grep -Fq 'thread_wait_registration_matches(' "$ROOT/kernel/ipc.c"
 ipc_validation="$(sed -n '/^static int ipc_channel_state_valid(/,/^}/p' "$ROOT/kernel/ipc.c")"
 grep -Fq 'thread_wait_registration_matches(' <<<"$ipc_validation"
+grep -Fq 'fake_waiter.wait_registration.entries[0].object = &channel' "$ROOT/kernel/ipc.c"
+grep -Fq 'fake_waiter.wait_registration.entries[0].owns_reference = 1u' "$ROOT/kernel/ipc.c"
+
 
 grep -Fq 'thread_wait_registration_matches(' "$ROOT/kernel/event.c"
 grep -Fq 'thread_wait_registration_multi_valid(&probe.wait_registration)' "$THREAD_C"
