@@ -266,9 +266,11 @@ int event_set(struct pros_event *event)
         return PROSENJIT_EVENT_EINVAL;
     }
     event->signaled = 1u;
-    int wake_rc = event->waiter_count ? event_wake_waiters(event) : PROSENJIT_EVENT_OK;
+    uint8_t has_waiters = event->waiter_count != 0u;
     event_unlock(event, flags);
-    return wake_rc == PROSENJIT_EVENT_EINVAL ? wake_rc : PROSENJIT_EVENT_OK;
+    if (has_waiters)
+        (void)event_wake_waiters(event);
+    return PROSENJIT_EVENT_OK;
 }
 
 int event_reset(struct pros_event *event)
