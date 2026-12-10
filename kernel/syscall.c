@@ -859,6 +859,14 @@ ipc_receive_retry: ;
                 return;
             }
 
+            if (registers[5] != 0u) {
+                syscall_serial_write("ProsenjitOS: CPL3 user test stopped at stage=");
+                syscall_serial_hex64(registers[5]);
+                syscall_serial_write("\\n");
+                registers[0] = PROSENJIT_SYSCALL_EIO;
+                return;
+            }
+
             if (!process ||
                 address_space_validate_user_range(&process->address_space,
                                                   PROSENJIT_USER_TEST_VA, 1, 0) != 0) {
