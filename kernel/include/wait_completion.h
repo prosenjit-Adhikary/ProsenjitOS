@@ -1712,7 +1712,8 @@ static inline int pros_wait_deferred_queue_push_internal(
         }
         slot = (slot + 1u) % PROS_WAIT_DEFERRED_QUEUE_CAPACITY;
     }
-    if (queue->count == PROS_WAIT_DEFERRED_QUEUE_CAPACITY) {
+    if (queue->count + queue->reserved_count >=
+        PROS_WAIT_DEFERRED_QUEUE_CAPACITY) {
         pros_wait_deferred_queue_unlock(queue);
         if (release) release(thread);
         return -2;
