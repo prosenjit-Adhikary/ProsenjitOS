@@ -437,6 +437,43 @@ user_test_entry:
     cmp rax, rbx
     jne .user_halt
 
+    ; Exercise public PROCESS_SPAWN ID 17 from CPL3. The first request has
+    ; a bounded blob with a deliberately wrong ABI version; the second pointer
+    ; is nonzero but outside the user address space.
+    lea rdi, [r14 + 256]
+    mov rax, 17                 ; PROSENJIT_SYS_PROCESS_SPAWN
+    int 0x80
+    mov rbx, 0xFFFFFFFFFFFFFFEA ; PROSENJIT_SYSCALL_EINVAL
+    cmp rax, rbx
+    jne .user_halt
+
+    mov rdi, 0xFFFFFFFFFFFFF000
+    mov rax, 17
+    int 0x80
+    mov rbx, 0xFFFFFFFFFFFFFFF2 ; PROSENJIT_SYSCALL_EFAULT
+    cmp rax, rbx
+    jne .user_halt
+
+    ; The kernel queued a READY direct child and published its PID in our
+    ; private test page. Terminate it through CPL3, then reap and verify status.
+    mov rdi, [r14 + 128]
+    test rdi, rdi
+    jz .user_halt
+    mov rax, 19                 ; PROSENJIT_SYS_PROCESS_TERMINATE
+    mov rsi, 73
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
+    mov rax, 16                 ; PROSENJIT_SYS_PROCESS_WAIT
+    mov rdi, [r14 + 128]
+    lea rsi, [r14 + 136]
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+    cmp dword [r14 + 136], 73
+    jne .user_halt
+
     ; Ask the kernel to finish the CPL3 test. The kernel validates the
     ; caller privilege and user mapping before returning to its trampoline.
     mov rax, 2
