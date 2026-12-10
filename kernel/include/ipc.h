@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "object.h"
 struct pros_thread;
+struct pros_process;
 
 #define PROSENJIT_IPC_CAPACITY 8u
 #define PROSENJIT_IPC_MESSAGE_MAX 64u
