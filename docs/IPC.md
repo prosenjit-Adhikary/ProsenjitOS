@@ -23,7 +23,11 @@ An IPC channel can already use the existing capability-handle system.
 - DUPLICATE allows attenuated capability duplication.
 - TRANSFER allows the existing copy/move capability-transfer primitives.
 
-The current kernel API is exposed to CPL3 through capability-mediated send/receive syscalls. The syscall layer validates user ranges before copying data and checks READ/WRITE authority through the security intent pipeline. Blocking receive, scheduler handoff/wakeup, concurrency locking, fault-recoverable user-copy, and per-CPU fault state are implemented. User-space channel creation/lifecycle ownership remains outside this milestone.
+The current kernel API is exposed to CPL3 through capability-mediated send/receive syscalls. The syscall layer validates user ranges before copying data and checks READ/WRITE authority through the security intent pipeline. Blocking receive, scheduler handoff/wakeup, channel locking, and fault-recoverable user-copy are implemented for the current single-CPU design.
+
+The CPL3 `PROSENJIT_SYS_IPC_CREATE` syscall (ABI number 20) now creates two distinct kernel-owned unidirectional channel objects and returns their capability handles in RAX and RDX. The first endpoint is intended for parent-to-child traffic and the second for child-to-parent traffic. Creation is restricted to the current running CPL3 process. The implementation currently draws from a fixed pool of 16 kernel-owned channel slots; finalizer-based reclamation makes a slot reusable only after all handle, in-flight operation, and waiter references have drained. This is bounded allocation, not a dynamic allocator. Pair creation rolls back the first handle if creation of the second endpoint fails.
+
+Important remaining gap: the production spawn/session path does not yet transfer these bootstrap endpoint capabilities into a child as part of an atomic spawn transaction, and a CPL3 end-to-end create/transfer/send/receive/reap regression is still required. The syscall's existence must not be mistaken for complete session IPC.
 
 ## Next IPC milestones
 
@@ -106,3 +110,12 @@ IPC_SEND/RECEIVE use this process-level operation pin after security authorizati
 Owner teardown now has a two-stage API: `object_release_owner_deferred()` detaches the finalizer event under the object lock without running it, and `object_finalize_dispatch()` invokes it later. `ipc_channel_destroy()` uses this while holding the channel lock, clears channel state, releases the channel lock, and only then dispatches the finalizer. A regression finalizer re-enters `ipc_channel_count()` to prove that callback dispatch does not occur under the channel lock.
 
 This closes the raw handle-operation lifetime and channel-lock/finalizer ordering gaps. It does not provide a dynamic IPC channel allocator, IPC_CREATE syscall, spawn-time bootstrap-handle transfer, graceful STOP/ACK protocol, or SMP-wide scheduler/IPC synchronization.
+
+
+## Current Phase 2 gaps (verified against the syscall and object headers)
+
+- Typed EVENT objects and event wait/signal/reset integration are not present yet. The native object type enum currently exposes IPC but no EVENT object.
+- Coordinated IPC+EVENT wait registration, production WaitAny/WaitAll, and timeout/deadline scheduling are not implemented.
+- A Windows HANDLE wait syscall is not present in the shared syscall ABI.
+- The current channel pool and scheduler/channel synchronization remain single-CPU constrained. SMP validation is not complete.
+- IPC_CREATE is present, but child bootstrap-handle transfer and the complete CPL3 session-control lifecycle test remain open.
