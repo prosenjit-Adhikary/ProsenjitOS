@@ -10,8 +10,11 @@ grep -Fq 'void thread_wait_timeout_tick(void)' "$THREAD"
 grep -Fq 'ipc_timeout_waiter(waiter, now)' "$THREAD"
 grep -Fq 'event_timeout_waiter(waiter, now)' "$THREAD"
 grep -Fq 'thread_wait_timeout_tick();' "$TIMER"
+grep -Fq 'int timer_deadline_after_ms(uint64_t timeout_ms, uint64_t *deadline_out)' "$TIMER"
 grep -Fq 'int ipc_timeout_waiter(struct pros_thread *waiter, uint64_t now)' "$IPC"
 grep -Fq 'int event_timeout_waiter(struct pros_thread *waiter, uint64_t now)' "$EVENT"
+grep -Fq 'timer_deadline_after_ms(timeout_ms, &deadline_tick)' "$IPC"
+grep -Fq 'timer_deadline_after_ms(timeout_ms, &deadline_tick)' "$EVENT"
 
 timer_dispatch="$(sed -n '/^void timer_dispatch(/,/^}/p' "$TIMER")"
 if grep -Eq 'ipc_timeout_tick|event_timeout_tick' <<<"$timer_dispatch"; then
