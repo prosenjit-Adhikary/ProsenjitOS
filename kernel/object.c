@@ -3630,13 +3630,26 @@ int object_selftest(void)
         int recheck_rc = event_coordinated_recheck_locked(link);
         int signal_preserved = arming_event.signaled == 1u;
         object_irq_restore(flags);
-        int drain_rc =
-            thread_wait_registration_abort_and_drain_coordinated(
-                &arming_waiter);
-        if (recheck_rc != 0 || !signal_preserved || drain_rc != 0 ||
+
+        /*
+         * Once the complete link set is armed, the same persistent signal
+         * must win and be consumed exactly once by this auto-reset waiter.
+         */
+        int arm_rc = pros_wait_coordinator_arm(
+            &arming_waiter.wait_registration.coordinator,
+            arming_waiter.wait_generation);
+        flags = object_irq_save();
+        int armed_recheck_rc = arm_rc == 0 ?
+            event_coordinated_recheck_locked(link) : -1;
+        int signal_consumed = arming_event.signaled == 0u;
+        object_irq_restore(flags);
+        int drain_rc = armed_recheck_rc == 1 ?
+            thread_wait_registration_drain_coordinated(&arming_waiter) : -1;
+        if (recheck_rc != 0 || !signal_preserved || arm_rc != 0 ||
+            armed_recheck_rc != 1 || !signal_consumed || drain_rc != 0 ||
             arming_event.waiter_count != 0u ||
             arming_event.object.refcount != 1u ||
-            arming_event.signaled != 1u ||
+            arming_event.signaled != 0u ||
             object_release_owner(&arming_event.object) != 0)
             return -67;
         arming_waiter.state = PROS_THREAD_DEAD;
