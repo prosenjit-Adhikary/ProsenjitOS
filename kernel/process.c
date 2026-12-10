@@ -1470,17 +1470,18 @@ int process_handle_type(const struct pros_process *process,
                         uint64_t handle,
                         uint16_t *type_out) {
     uint64_t irq_flags = process_irq_save();
+    struct pros_object *object = 0;
     int rc = -1;
-    if (!process_is_active(process) || !type_out ||
-        handle_check(&process->handles, handle, 0u, PROS_OBJECT_NONE) != 0)
-        goto out;
-
-    uint32_t slot = (uint32_t)(handle & 0xFFULL);
-    const struct pros_handle_entry *entry = &process->handles.entries[slot];
-    *type_out = entry->object->type;
-    rc = 0;
-out:
+    if (process_is_active(process) && type_out &&
+        handle_acquire(&process->handles, handle, 0u, PROS_OBJECT_NONE,
+                       &object) == 0) {
+        *type_out = object->type;
+        rc = 0;
+    }
     process_irq_restore(irq_flags);
+    /* Drop the temporary operation pin only after leaving process context. */
+    if (object)
+        (void)object_release(object);
     return rc;
 }
 
