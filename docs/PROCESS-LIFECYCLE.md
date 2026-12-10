@@ -325,3 +325,14 @@ If exact-head kernel/QEMU validation passes, PR #770's base will be moved onto t
 **Phase boundary:** This completes the Phase 3 *session-orchestration foundation*, not a production desktop session. A DML session reference is not a kernel capability or authorization grant. The following remain separate production-integration gates and must not be claimed complete: real CPL3 process launch through the reviewed ABI, spawn-time IPC/bootstrap-handle transfer, safe IPC operation pinning and channel finalizer ordering (being hardened on the existing Phase 2 object branch), graceful service stop/timeout/cancellation, suspend/resume, multi-session isolation/concurrency, session-aware IPC/EVENT authorization, display/input/compositor integration, physical hardware and SMP validation. The native DML adapter in PR #778 remains force-stop-only and host-tested through an injected syscall transport; it has no demonstrated CPL3 launch.
 
 PR #772, #778 and #780 remain Draft/Open/Unmerged; exact-head CI does not substitute for formal review, dependency-stack reconciliation or merge approval. No merge was performed.
+
+
+### 2026-12-10 — IPC operation pin and channel-finalizer prerequisite verification
+
+- PR #761 exact head `6d833d77f04342e6d0fada585786ecc34b7675c6` adds atomic native `handle_acquire()` and `process_acquire_handle()` operations. The handle-table slot/generation/rights/type check and strong object reference increment happen under the same global object/handle lock.
+- IPC_SEND and IPC_RECEIVE now hold that operation reference across usercopy and channel access. RECEIVE keeps the pin until either the message is consumed or the waiter registration has taken its own channel reference; all return paths release the operation pin.
+- `process_handle_type()` and `process_revoke_handle()` no longer dereference a raw native handle-table object pointer after a separate unretained check.
+- `object_release_owner_deferred()` now separates finalizer detachment from callback dispatch. `ipc_channel_destroy()` dispatches its finalizer only after releasing the channel lock. Regression coverage re-enters the channel lock from the finalizer and verifies an operation pin prevents destroy after handle close.
+- Exact-head Security Architecture #48464538037 **SUCCESS** and Build/Boot #48464538052 **SUCCESS**, including kernel build, ISO QEMU and native BIOS QEMU.
+- This closes the specific IPC operation-lifetime and channel-lock/finalizer-order findings on PR #761's tested head. It does not create IPC_CREATE, transfer a session-control handle during spawn, or provide graceful service shutdown. Those are still required before a production DML session-control channel can be used.
+
