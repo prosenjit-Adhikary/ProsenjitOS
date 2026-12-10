@@ -470,7 +470,7 @@ static void cpl3_bootstrap_user_thread_entry(void) {
                 process_terminate_child(cpl3_spawn_parent,
                                         cpl3_spawn_parent->pid, 73) != PROS_VFS_EPERM ||
                 !queued_child || queued_child->state != PROS_PROCESS_READY) {
-                serial_write("ProsenjitOS: ERROR direct-child terminate authorization regression failed\\n");
+                serial_write("ProsenjitOS: ERROR direct-child terminate authorization regression failed\n");
                 for (;;) __asm__ volatile ("cli; hlt");
             }
         }
