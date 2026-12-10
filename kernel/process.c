@@ -1629,41 +1629,59 @@ int process_check_handle(const struct pros_process *process,
     return rc;
 }
 
+int process_acquire_handle(const struct pros_process *process,
+                           uint64_t handle,
+                           uint64_t required_rights,
+                           uint16_t expected_type,
+                           struct pros_object **object_out) {
+    uint64_t irq_flags = process_irq_save();
+    int rc = -1;
+    if (object_out)
+        *object_out = 0;
+    if (process_is_active(process) &&
+        (required_rights & ~process->capability_policy) == 0u)
+        rc = handle_acquire(&process->handles, handle, required_rights,
+                            expected_type, object_out);
+    process_irq_restore(irq_flags);
+    return rc;
+}
+
 int process_handle_type(const struct pros_process *process,
                         uint64_t handle,
                         uint16_t *type_out) {
     uint64_t irq_flags = process_irq_save();
+    struct pros_object *object = 0;
     int rc = -1;
-    if (!process_is_active(process) || !type_out ||
-        handle_check(&process->handles, handle, 0u, PROS_OBJECT_NONE) != 0)
-        goto out;
-
-    uint32_t slot = (uint32_t)(handle & 0xFFULL);
-    const struct pros_handle_entry *entry = &process->handles.entries[slot];
-    *type_out = entry->object->type;
-    rc = 0;
-out:
+    if (process_is_active(process) && type_out &&
+        handle_acquire(&process->handles, handle, 0u, PROS_OBJECT_NONE,
+                       &object) == 0) {
+        *type_out = object->type;
+        rc = 0;
+    }
     process_irq_restore(irq_flags);
+    if (object)
+        (void)object_release(object);
     return rc;
 }
 
 int process_revoke_handle(struct pros_process *process, uint64_t handle) {
     uint64_t irq_flags = process_irq_save();
+    struct pros_object *object = 0;
     int rc = -1;
     if (!process_is_active(process) ||
         (process->capability_policy & PROSENJIT_CAP_ADMIN) == 0u ||
-        handle_check(&process->handles, handle, PROSENJIT_CAP_ADMIN,
-                     PROS_OBJECT_NONE) != 0)
+        handle_acquire(&process->handles, handle, PROSENJIT_CAP_ADMIN,
+                       PROS_OBJECT_NONE, &object) != 0)
         goto out;
 
-    uint32_t slot = (uint32_t)(handle & 0xFFULL);
-    struct pros_object *object = process->handles.entries[slot].object;
     if (object->type == PROS_OBJECT_IPC)
         rc = ipc_channel_revoke((struct pros_ipc_channel *)object);
     else
         rc = object_revoke_all(object);
 out:
     process_irq_restore(irq_flags);
+    if (object)
+        (void)object_release(object);
     return rc;
 }
 
