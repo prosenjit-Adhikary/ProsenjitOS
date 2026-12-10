@@ -1890,6 +1890,28 @@ static inline int pros_wait_deferred_queue_selftest(void)
         ref.references != 1u ||
         !pros_wait_deferred_queue_consistent_locked(&queue))
         return -6;
+
+    /*
+     * A malformed head token must fail closed without consuming the entry
+     * or leaving the queue lock held; repairing the token must permit retry.
+     */
+    uint32_t saved_head = queue.head;
+    queue.entries[saved_head].thread = &ref;
+    queue.entries[saved_head].generation = 0u;
+    queue.entries[saved_head].release = 0;
+    queue.tail = (saved_head + 1u) % PROS_WAIT_DEFERRED_QUEUE_CAPACITY;
+    queue.count = 1u;
+    if (pros_wait_deferred_queue_pop(&queue, &token) != -1 ||
+        queue.head != saved_head || queue.count != 1u ||
+        __atomic_load_n(&queue.lock, __ATOMIC_ACQUIRE) != 0u)
+        return -7;
+    queue.entries[saved_head].generation = 100u;
+    if (pros_wait_deferred_queue_pop(&queue, &token) != 1 ||
+        token.thread != &ref || token.generation != 100u ||
+        pros_wait_deferred_token_release(&token) != 0 ||
+        queue.count != 0u ||
+        !pros_wait_deferred_queue_consistent_locked(&queue))
+        return -8;
     return 0;
 }
 
