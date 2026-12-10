@@ -9,6 +9,9 @@
  */
 static uint32_t runtime_callback_active;
 
+/* Monotonic runtime identity; DML callers serialize this control plane. */
+static uint64_t runtime_instance_sequence;
+
 /*
  * The manager is public storage. Validate the registry's contiguous-prefix
  * invariant here too: runtime init/stop must not accept a manager with holes
@@ -39,6 +42,7 @@ static int runtime_valid(const struct pros_dml_runtime *runtime)
         !runtime_manager_valid(runtime->manager) ||
         !runtime->ops.start || !runtime->ops.stop ||
         runtime->active_count > PROS_DML_MAX_DESKTOPS ||
+        runtime->instance_cookie == 0u ||
         (runtime->active_count == 0u &&
          runtime->active_session_generation != 0u) ||
         (runtime->active_count != 0u &&
@@ -192,6 +196,8 @@ int pros_dml_runtime_init(struct pros_dml_runtime *runtime,
     if (runtime->magic != 0u)
         return runtime->magic == PROS_DML_RUNTIME_MAGIC
                    ? PROS_DML_ESTATE : PROS_DML_EINVAL;
+    if (runtime_instance_sequence == UINT64_MAX)
+        return PROS_DML_ENOSPC;
 
     /*
      * A fresh runtime has no trustworthy process handles. Refuse to attach to
@@ -217,6 +223,7 @@ int pros_dml_runtime_init(struct pros_dml_runtime *runtime,
     runtime->active_count = 0u;
     runtime->active_root = PROS_DML_NO_SELECTION;
     runtime->next_session_generation = 1u;
+    runtime->instance_cookie = ++runtime_instance_sequence;
     runtime->active_session_generation = 0u;
     for (uint32_t i = 0; i < PROS_DML_MAX_DESKTOPS; ++i) {
         runtime->process_handles[i] = 0u;
@@ -439,7 +446,7 @@ int pros_dml_runtime_get_session_ref(
     candidate.session_id = runtime->active_root + 1u;
     candidate.reserved = 0u;
     candidate.generation = runtime->active_session_generation;
-    candidate.runtime_cookie = (uintptr_t)runtime;
+    candidate.runtime_cookie = runtime->instance_cookie;
     *out_ref = candidate;
     return PROS_DML_OK;
 }
@@ -456,7 +463,7 @@ int pros_dml_runtime_validate_session_ref(
         session_ref->generation == 0u ||
         session_ref->session_id > runtime->manager->count)
         return PROS_DML_EINVAL;
-    if (session_ref->runtime_cookie != (uintptr_t)runtime)
+    if (session_ref->runtime_cookie != runtime->instance_cookie)
         return PROS_DML_ESTALE;
 
     if (runtime->active_count == 0u ||
