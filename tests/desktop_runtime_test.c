@@ -521,6 +521,33 @@ int main(void)
         CHECK(memcmp(&runtime, &before_reinit, sizeof(runtime)) == 0, 19);
     }
 
+    /*
+     * Reusing the same zeroed storage must not revive a token from the prior
+     * runtime lifetime, even when the per-runtime generation restarts at one.
+     */
+    {
+        struct pros_dml_session_ref old_lifetime_ref = second_session_ref;
+        struct pros_dml_session_ref new_lifetime_ref;
+
+        memset(&runtime, 0, sizeof(runtime));
+        CHECK(pros_dml_runtime_init(&runtime, &manager, &ops, &mock) ==
+              PROS_DML_OK, 22);
+        CHECK(pros_dml_runtime_start(&runtime, "session") == PROS_DML_OK, 22);
+        CHECK(pros_dml_runtime_get_session_ref(&runtime,
+                                               &new_lifetime_ref) ==
+              PROS_DML_OK, 22);
+        CHECK(new_lifetime_ref.generation == 1u, 22);
+        CHECK(new_lifetime_ref.runtime_cookie !=
+              old_lifetime_ref.runtime_cookie, 22);
+        CHECK(pros_dml_runtime_validate_session_ref(&runtime,
+                                                    &old_lifetime_ref) ==
+              PROS_DML_ESTALE, 22);
+        CHECK(pros_dml_runtime_validate_session_ref(&runtime,
+                                                    &new_lifetime_ref) ==
+              PROS_DML_OK, 22);
+        CHECK(pros_dml_runtime_stop(&runtime) == PROS_DML_OK, 22);
+    }
+
     (void)puts("desktop runtime tests passed");
     return 0;
 }
