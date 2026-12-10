@@ -27,7 +27,8 @@ struct mock_syscalls {
     uint32_t count;
     uint64_t spawn_result;
     uint64_t spawn_cleanup_token;
-    uint64_t control_handle;
+    uint64_t control_send_handle;
+    uint64_t control_receive_handle;
     uint32_t cleanup_failures;
     uint32_t wait_eagain_count;
     uint32_t ack_eagain_count;
@@ -53,9 +54,13 @@ static uint64_t mock_invoke(uint64_t number, uint64_t arg1, uint64_t arg2,
 
     switch (number) {
     case PROS_DML_SYS_IPC_CREATE:
-        if (mock->control_handle == 0u)
-            mock->control_handle = 0x10001u;
-        return mock->control_handle;
+        if (mock->control_send_handle == 0u) {
+            mock->control_send_handle = 0x10001u;
+            mock->control_receive_handle = 0x10002u;
+        }
+        if (rdx_out)
+            *rdx_out = mock->control_receive_handle;
+        return mock->control_send_handle;
     case PROS_DML_SYS_PROCESS_SPAWN: {
         const uint8_t *blob = (const uint8_t *)(uintptr_t)arg1;
         const pros_dml_process_spawn_request_v2 *request_v2 =
@@ -72,7 +77,8 @@ static uint64_t mock_invoke(uint64_t number, uint64_t arg1, uint64_t arg2,
             request_v2->reserved_alignment != 0u ||
             request_v2->reserved_v2[0] != 0u ||
             request_v2->reserved_v2[1] != 0u ||
-            request_v2->bootstrap_control_handle != mock->control_handle)
+            request_v2->control_to_child_handle != mock->control_send_handle ||
+            request_v2->control_from_child_handle != mock->control_receive_handle)
             return PROSENJIT_SYSCALL_EINVAL;
         const char *path = (const char *)(const void *)(blob + request->path_offset);
         const char *argv0 = (const char *)(const void *)(blob + request->argv_offsets[0]);
@@ -115,7 +121,7 @@ static uint64_t mock_invoke(uint64_t number, uint64_t arg1, uint64_t arg2,
         }
         return PROSENJIT_SYSCALL_OK;
     case PROS_DML_SYS_IPC_SEND: {
-        if (arg1 != mock->control_handle || arg2 == 0u ||
+        if (arg1 != mock->control_send_handle || arg2 == 0u ||
             arg3 != sizeof(struct mock_control_message))
             return PROSENJIT_SYSCALL_EINVAL;
         const struct mock_control_message *message =
@@ -128,7 +134,7 @@ static uint64_t mock_invoke(uint64_t number, uint64_t arg1, uint64_t arg2,
         return PROSENJIT_SYSCALL_OK;
     }
     case PROS_DML_SYS_IPC_TRY_RECEIVE: {
-        if (arg1 != mock->control_handle || arg2 == 0u ||
+        if (arg1 != mock->control_receive_handle || arg2 == 0u ||
             arg3 < sizeof(struct mock_control_message) || arg4 == 0u)
             return PROSENJIT_SYSCALL_EINVAL;
         if (mock->ack_eagain_count != 0u) {
@@ -147,7 +153,8 @@ static uint64_t mock_invoke(uint64_t number, uint64_t arg1, uint64_t arg2,
     case PROS_DML_SYS_SCHED_YIELD:
         return 0xFFFFFFFFFFFFFF01ULL;
     case PROS_DML_SYS_HANDLE_CLOSE:
-        if (arg1 != mock->control_handle)
+        if (arg1 != mock->control_send_handle &&
+            arg1 != mock->control_receive_handle)
             return PROSENJIT_SYSCALL_EBADF;
         ++mock->close_count;
         return PROSENJIT_SYSCALL_OK;
@@ -197,7 +204,7 @@ int main(void)
     CHECK(mock.numbers[0] == PROS_DML_SYS_IPC_CREATE &&
           mock.numbers[1] == PROS_DML_SYS_PROCESS_SPAWN, 2);
     CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 3);
-    CHECK(mock.stop_send_count == 1u && mock.close_count == 1u, 3);
+    CHECK(mock.stop_send_count == 1u && mock.close_count == 2u, 3);
     CHECK(pros_dml_native_backend_active_count(&backend) == 0u, 3);
     for (uint32_t i = 0u; i < mock.count; ++i)
         CHECK(mock.numbers[i] != PROS_DML_SYS_PROCESS_TERMINATE, 3);
