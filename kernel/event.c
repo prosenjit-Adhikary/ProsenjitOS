@@ -239,6 +239,10 @@ int event_wait(struct pros_event *event, struct pros_thread *thread)
         event_unlock(event, flags);
         return PROSENJIT_EVENT_OK;
     }
+    if (!thread_has_runnable()) {
+        event_unlock(event, flags);
+        return PROSENJIT_EVENT_EAGAIN;
+    }
     if (event->waiter_count >= PROSENJIT_EVENT_WAITERS_MAX) {
         event_unlock(event, flags);
         return PROSENJIT_EVENT_EBUSY;
