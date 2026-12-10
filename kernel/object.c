@@ -1,6 +1,7 @@
 #include "object.h"
 #include "linux_vfs_fd.h"
 #include "thread.h"
+#include "wait_worker.h"
 
 #define HANDLE_SLOT_BITS 8u
 #define HANDLE_SLOT_MASK 0xFFULL
@@ -235,6 +236,10 @@ int object_release_owner(struct pros_object *object) {
 static int event_wake_waiters_locked(struct pros_event_object *event,
                                       int force_wake,
                                       struct pros_object_finalize_event *finalize);
+static int event_wake_coordinated_locked(struct pros_event_object *event,
+    struct event_deferred_notice *notices, uint32_t *notice_count);
+static int event_commit_notices(struct event_deferred_notice *notices,
+                                uint32_t count);
 
 /*
  * Object-wide revocation is irreversible for this object instance. Existing
@@ -243,6 +248,8 @@ static int event_wake_waiters_locked(struct pros_event_object *event,
  */
 int object_revoke_all(struct pros_object *object) {
     struct pros_object_finalize_event finalize = {0, 0, 0};
+    struct event_deferred_notice notices[PROS_EVENT_WAITERS_MAX] = { 0 };
+    uint32_t notice_count = 0u;
     uint64_t irq_flags = object_irq_save();
     if (!object || object->type == PROS_OBJECT_NONE ||
         object->flags != 0u || object->refcount == 0u) {
@@ -250,15 +257,45 @@ int object_revoke_all(struct pros_object *object) {
         return -1;
     }
     object->flags = PROS_OBJECT_FLAG_REVOKED;
-    if (object->type == PROS_OBJECT_EVENT)
-        (void)event_wake_waiters_locked((struct pros_event_object *)object,
-                                        1, &finalize);
+    if (object->type == PROS_OBJECT_EVENT) {
+        struct pros_event_object *event = (struct pros_event_object *)object;
+        (void)event_wake_waiters_locked(event, 1, &finalize);
+        (void)event_wake_coordinated_locked(event, notices, &notice_count);
+    }
     object_irq_restore(irq_flags);
     object_finalize_dispatch(&finalize);
+    (void)event_commit_notices(notices, notice_count);
     return 0;
 }
 
 static const struct pros_thread_wait_ops event_waiter_ops;
+static const struct pros_wait_owner_ops event_coordinated_wait_ops;
+
+struct event_deferred_notice {
+    struct pros_wait_deferred_reservation reservation;
+    struct pros_thread *thread;
+    uint64_t generation;
+};
+
+static int event_commit_notice(struct event_deferred_notice *notice)
+{
+    if (!notice || !notice->thread || notice->generation == 0u)
+        return -1;
+    for (;;) {
+        int rc = thread_wait_worker_commit_pre_retained(
+            &notice->reservation, notice->thread, notice->generation);
+        if (rc == -4) {
+            __asm__ volatile ("pause");
+            continue;
+        }
+        if (rc == 0 || rc == 1 || rc == -2) {
+            notice->thread = 0;
+            notice->generation = 0u;
+            return rc == -2 ? -1 : 0;
+        }
+        return -1;
+    }
+}
 
 static int object_event_valid_locked(const struct pros_event_object *event) {
     if (!event || event->object.type != PROS_OBJECT_EVENT ||
@@ -268,23 +305,32 @@ static int object_event_valid_locked(const struct pros_event_object *event) {
         event->manual_reset > 1u || event->signaled > 1u ||
         event->waiter_count > PROS_EVENT_WAITERS_MAX)
         return 0;
-    for (uint32_t i = 0u; i < sizeof(event->reserved); ++i) {
-        if (event->reserved[i] != 0u)
-            return 0;
-    }
+    if (event->reserved[0] > 1u || event->reserved[1] != 0u)
+        return 0;
     for (uint32_t i = 0u; i < event->waiter_count; ++i) {
         struct pros_wait_registration_link *link = event->waiters[i];
         struct pros_thread *waiter =
             (link && link->registration) ? link->registration->thread : 0;
+        int coordinated = link && link->ops == &event_coordinated_wait_ops;
+        int legacy = link && link->ops == 0;
         if (!link || !waiter ||
             !pros_wait_registration_link_valid(link, waiter,
                 waiter->wait_generation, PROS_THREAD_WAIT_EVENT, event) ||
-            waiter->state != PROS_THREAD_BLOCKED ||
-            waiter->wait_kind != PROS_THREAD_WAIT_EVENT ||
-            waiter->wait_channel != event ||
-            waiter->wait_ops != &event_waiter_ops ||
-            !waiter->wait_ops->validate || !waiter->wait_ops->retry ||
-            !waiter->wait_ops->cancel || event->wake_pending[i] > 1u)
+            (!coordinated && !legacy) ||
+            (coordinated &&
+             ((waiter->state != PROS_THREAD_RUNNING &&
+               waiter->state != PROS_THREAD_BLOCKED) ||
+              waiter->wait_kind != PROS_THREAD_WAIT_NONE ||
+              waiter->wait_channel || waiter->wait_ops ||
+              !link->registration->coordinator_bound)) ||
+            (legacy && (waiter->state != PROS_THREAD_BLOCKED ||
+                        waiter->wait_kind != PROS_THREAD_WAIT_EVENT ||
+                        waiter->wait_channel != event ||
+                        waiter->wait_ops != &event_waiter_ops ||
+                        !waiter->wait_ops->validate ||
+                        !waiter->wait_ops->retry ||
+                        !waiter->wait_ops->cancel)) ||
+            event->wake_pending[i] > 1u)
             return 0;
         for (uint32_t j = i + 1u; j < event->waiter_count; ++j) {
             if (event->waiters[j] == link)
@@ -319,6 +365,301 @@ static int event_waiter_find_locked(const struct pros_event_object *event,
     if (index_out)
         *index_out = found;
     return 0;
+}
+
+static int event_coordinated_publish_locked(
+    struct pros_wait_registration_link *link)
+{
+    struct pros_event_object *event =
+        link ? (struct pros_event_object *)link->owner : 0;
+    if (!event || !object_event_valid_locked(event) ||
+        event->waiter_count >= PROS_EVENT_WAITERS_MAX)
+        return -1;
+    for (uint32_t i = 0u; i < event->waiter_count; ++i)
+        if (event->waiters[i] == link)
+            return -1;
+    event->waiters[event->waiter_count] = link;
+    event->wake_pending[event->waiter_count] = 0u;
+    ++event->waiter_count;
+    return 0;
+}
+
+static int event_coordinated_validate_locked(
+    const struct pros_wait_registration_link *link)
+{
+    struct pros_event_object *event =
+        link ? (struct pros_event_object *)link->owner : 0;
+    struct pros_thread *thread =
+        (link && link->registration) ? link->registration->thread : 0;
+    uint32_t index = 0u;
+    return event && thread && link->ops == &event_coordinated_wait_ops &&
+           object_event_valid_locked(event) &&
+           pros_wait_registration_link_valid(link, thread, link->generation,
+               PROS_THREAD_WAIT_EVENT, event) &&
+           thread->wait_generation == link->generation &&
+           thread->wait_kind == PROS_THREAD_WAIT_NONE &&
+           !thread->wait_channel && !thread->wait_ops &&
+           event_waiter_find_locked(event, thread, &index) == 0 ? 0 : -1;
+}
+
+static int event_coordinated_claim_locked(
+    struct pros_wait_registration_link *link, uint32_t outcome)
+{
+    if (event_coordinated_validate_locked(link) != 0)
+        return -1;
+    return pros_wait_coordinator_claim(&link->registration->coordinator,
+        link->generation, outcome, PROS_WAIT_WINNER_NONE);
+}
+
+static int event_coordinated_recheck_locked(
+    struct pros_wait_registration_link *link)
+{
+    struct pros_event_object *event =
+        link ? (struct pros_event_object *)link->owner : 0;
+    uint32_t index = 0u;
+    if (!event || event_coordinated_validate_locked(link) != 0 ||
+        event_waiter_find_locked(event, link->registration->thread,
+                                 &index) != 0)
+        return -1;
+    uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+    if (event->object.flags & PROS_OBJECT_FLAG_REVOKED)
+        outcome = PROS_WAIT_OUTCOME_REVOKED;
+    else if (event->wake_pending[index] || event->signaled)
+        outcome = PROS_WAIT_OUTCOME_SIGNALED;
+    else
+        return 0;
+    if (outcome == PROS_WAIT_OUTCOME_SIGNALED &&
+        !event->manual_reset && event->signaled)
+        event->signaled = 0u;
+    int rc = event_coordinated_claim_locked(link, outcome);
+    if (rc == 1)
+        return 1;
+    uint32_t state = PROS_WAIT_COORDINATOR_EMPTY;
+    if (pros_wait_coordinator_read(&link->registration->coordinator,
+            link->generation, &state, 0, 0) == 0 &&
+        state >= PROS_WAIT_COORDINATOR_COMPLETED)
+        return 1;
+    return rc < 0 ? -1 : 0;
+}
+
+static int event_coordinated_preflight_cancel(
+    struct pros_wait_registration_link *link)
+{
+    struct pros_event_object *event =
+        link ? (struct pros_event_object *)link->owner : 0;
+    uint32_t index = 0u;
+    if (!event || event_coordinated_validate_locked(link) != 0 ||
+        event_waiter_find_locked(event, link->registration->thread,
+                                 &index) != 0)
+        return -1;
+    return (!event->manual_reset && event->wake_pending[index] &&
+            !(event->object.flags & PROS_OBJECT_FLAG_REVOKED)) ? -1 : 0;
+}
+
+static int event_coordinated_detach_locked(
+    struct pros_wait_registration_link *link)
+{
+    struct pros_event_object *event =
+        link ? (struct pros_event_object *)link->owner : 0;
+    uint32_t index = 0u;
+    if (!event || event_coordinated_validate_locked(link) != 0 ||
+        event_waiter_find_locked(event, link->registration->thread,
+                                 &index) != 0)
+        return -1;
+    if (!event->manual_reset && event->wake_pending[index] &&
+        !(event->object.flags & PROS_OBJECT_FLAG_REVOKED))
+        event->reserved[0] = 1u;
+    for (uint32_t i = index + 1u; i < event->waiter_count; ++i) {
+        event->waiters[i - 1u] = event->waiters[i];
+        event->wake_pending[i - 1u] = event->wake_pending[i];
+    }
+    --event->waiter_count;
+    event->waiters[event->waiter_count] = 0;
+    event->wake_pending[event->waiter_count] = 0u;
+    return 0;
+}
+
+static int event_coordinated_cancel_locked(
+    struct pros_wait_registration_link *link)
+{
+    return event_coordinated_detach_locked(link);
+}
+
+static int event_coordinated_lock_owner(void *owner, uint64_t *token)
+{
+    if (!owner || !token)
+        return -1;
+    *token = object_irq_save();
+    return 0;
+}
+
+static void event_coordinated_unlock_owner(void *owner, uint64_t token)
+{
+    (void)owner;
+    object_irq_restore(token);
+}
+
+static int event_coordinated_retain_owner(void *owner)
+{
+    struct pros_event_object *event = (struct pros_event_object *)owner;
+    return event ? object_retain_locked(&event->object) : -1;
+}
+
+static int event_coordinated_release_owner(void *owner)
+{
+    struct pros_event_object *event = (struct pros_event_object *)owner;
+    return event ? object_release_locked_nonfinalizing(&event->object) : -1;
+}
+
+static int event_coordinated_notify_locked(
+    struct pros_wait_registration_link *link, uint32_t outcome,
+    struct event_deferred_notice *notice)
+{
+    if (!notice || event_coordinated_validate_locked(link) != 0)
+        return -1;
+    notice->reservation.queue = 0;
+    notice->reservation.active = 0u;
+    notice->thread = 0;
+    notice->generation = 0u;
+    if (thread_wait_worker_reserve(&notice->reservation) != 0)
+        return -1;
+    int claimed = event_coordinated_claim_locked(link, outcome);
+    if (claimed == 0)
+        return thread_wait_worker_cancel_reservation(
+            &notice->reservation) == 0 ? 0 : -1;
+    if (claimed != 1) {
+        (void)thread_wait_worker_cancel_reservation(&notice->reservation);
+        return -1;
+    }
+    struct pros_thread *thread = link->registration->thread;
+    if (thread_wait_deferred_retain_locked(thread) != 0) {
+        (void)thread_wait_worker_cancel_reservation(&notice->reservation);
+        return -1;
+    }
+    notice->thread = thread;
+    notice->generation = link->generation;
+    return 1;
+}
+
+static int event_coordinated_retry(struct pros_wait_registration_link *link)
+{
+    struct pros_event_object *event =
+        link ? (struct pros_event_object *)link->owner : 0;
+    struct event_deferred_notice notice = { { 0, 0u }, 0, 0u };
+    if (!event)
+        return -1;
+    uint64_t flags = object_irq_save();
+    if (event_coordinated_validate_locked(link) != 0) {
+        object_irq_restore(flags);
+        return -1;
+    }
+    uint32_t index = 0u;
+    if (event_waiter_find_locked(event, link->registration->thread,
+                                 &index) != 0) {
+        object_irq_restore(flags);
+        return -1;
+    }
+    uint32_t outcome =
+        (event->object.flags & PROS_OBJECT_FLAG_REVOKED) ?
+            PROS_WAIT_OUTCOME_REVOKED :
+        (event->wake_pending[index] || event->signaled) ?
+            PROS_WAIT_OUTCOME_SIGNALED : PROS_WAIT_OUTCOME_NONE;
+    int rc = outcome == PROS_WAIT_OUTCOME_NONE ? 0 :
+        event_coordinated_notify_locked(link, outcome, &notice);
+    object_irq_restore(flags);
+    return rc > 0 ? event_commit_notice(&notice) : rc;
+}
+
+static void event_coordinated_post_detach(
+    void *owner, struct pros_thread *thread, uint64_t generation,
+    uint32_t kind, uint32_t link_index, uint32_t outcome,
+    uint32_t winner_index)
+{
+    (void)thread;
+    (void)generation;
+    (void)kind;
+    (void)link_index;
+    (void)winner_index;
+    struct pros_event_object *event = (struct pros_event_object *)owner;
+    struct event_deferred_notice notice = { { 0, 0u }, 0, 0u };
+    struct pros_object_finalize_event finalize = { 0, 0, 0 };
+    uint64_t flags = object_irq_save();
+    if (event && event->reserved[0]) {
+        event->reserved[0] = 0u;
+        if (outcome != PROS_WAIT_OUTCOME_SIGNALED &&
+            !(event->object.flags & PROS_OBJECT_FLAG_REVOKED)) {
+            if (event->waiter_count == 0u) {
+                event->signaled = 1u;
+            } else {
+                event->wake_pending[0] = 1u;
+                struct pros_wait_registration_link *next = event->waiters[0];
+                if (next && next->ops == &event_coordinated_wait_ops) {
+                    (void)event_coordinated_notify_locked(
+                        next, PROS_WAIT_OUTCOME_SIGNALED, &notice);
+                } else {
+                    (void)event_wake_waiters_locked(event, 0, &finalize);
+                }
+            }
+        }
+    }
+    object_irq_restore(flags);
+    if (notice.thread)
+        (void)event_commit_notice(&notice);
+    object_finalize_dispatch(&finalize);
+}
+
+static const struct pros_wait_owner_ops event_coordinated_wait_ops = {
+    .kind = PROS_THREAD_WAIT_EVENT,
+    .retain_owner = event_coordinated_retain_owner,
+    .release_owner = event_coordinated_release_owner,
+    .publish_locked = event_coordinated_publish_locked,
+    .validate_locked = event_coordinated_validate_locked,
+    .claim_locked = event_coordinated_claim_locked,
+    .recheck_locked = event_coordinated_recheck_locked,
+    .retry = event_coordinated_retry,
+    .preflight_cancel = event_coordinated_preflight_cancel,
+    .detach_locked = event_coordinated_detach_locked,
+    .cancel_locked = event_coordinated_cancel_locked,
+    .lock_owner = event_coordinated_lock_owner,
+    .unlock_owner = event_coordinated_unlock_owner,
+    .post_detach = event_coordinated_post_detach,
+};
+
+static int event_wake_coordinated_locked(
+    struct pros_event_object *event, struct event_deferred_notice *notices,
+    uint32_t *notice_count)
+{
+    if (!event || !notices || !notice_count)
+        return -1;
+    for (uint32_t i = 0u; i < event->waiter_count; ++i) {
+        struct pros_wait_registration_link *link = event->waiters[i];
+        if (!link || link->ops != &event_coordinated_wait_ops)
+            continue;
+        if (!(event->object.flags & PROS_OBJECT_FLAG_REVOKED) &&
+            !event->wake_pending[i])
+            continue;
+        if (*notice_count >= PROS_EVENT_WAITERS_MAX)
+            return -1;
+        int rc = event_coordinated_notify_locked(link,
+            (event->object.flags & PROS_OBJECT_FLAG_REVOKED) ?
+                PROS_WAIT_OUTCOME_REVOKED : PROS_WAIT_OUTCOME_SIGNALED,
+            &notices[*notice_count]);
+        if (rc < 0)
+            return -1;
+        if (rc > 0)
+            ++*notice_count;
+    }
+    return 0;
+}
+
+static int event_commit_notices(struct event_deferred_notice *notices,
+                                uint32_t count)
+{
+    int rc = 0;
+    for (uint32_t i = 0u; i < count; ++i)
+        if (event_commit_notice(&notices[i]) != 0)
+            rc = -1;
+    return rc;
 }
 
 static int event_waiter_detach_locked(struct pros_event_object *event,
@@ -516,6 +857,10 @@ static int event_wake_waiters_locked(struct pros_event_object *event,
             !pros_wait_registration_link_valid(link, thread,
                 thread->wait_generation, PROS_THREAD_WAIT_EVENT, event))
             return -1;
+        if (link->ops == &event_coordinated_wait_ops) {
+            ++i;
+            continue;
+        }
         if (!force_wake && !revoked && !event->wake_pending[i]) {
             ++i;
             continue;
@@ -584,34 +929,34 @@ int object_event_wait_block(struct pros_event_object *event) {
         object_irq_restore(irq_flags);
         return -1;
     }
-    if (object_retain_locked(&event->object) != 0) {
-        object_irq_restore(irq_flags);
-        return -1;
-    } /* Registration owns a strong event reference. */
-    struct pros_wait_registration_link *published_link = 0;
-    int block_rc = thread_block_with_ops_link(PROS_THREAD_WAIT_EVENT, event,
-        &event_waiter_ops, &published_link);
-    if (block_rc != 0 || !published_link) {
-        /*
-         * -2 means registration corruption: retain the EVENT reference as a
-         * quarantine pin because the damaged registration may still name it.
-         * Ordinary failures have fully unwound and may drop the reference.
-         */
-        if (block_rc != -2)
-            --event->object.refcount;
+    if (thread_wait_registration_begin_coordinated(thread, 1u) != 0) {
         object_irq_restore(irq_flags);
         return -1;
     }
-    /* The thread API validates and returns this link before BLOCKED state. */
-    event->waiters[event->waiter_count] = published_link;
-    event->wake_pending[event->waiter_count] = 0u;
-    ++event->waiter_count;
+    struct pros_wait_owner_release release = {
+        0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+    };
+    int publish_rc = thread_wait_registration_publish_link_with_ops(
+        thread, PROS_THREAD_WAIT_EVENT, event,
+        &event_coordinated_wait_ops, &release);
     object_irq_restore(irq_flags);
-    return 0;
+    if (publish_rc != 0) {
+        if (release.state == PROS_WAIT_OWNER_RELEASE_PENDING)
+            (void)thread_wait_owner_release_dispatch(&release);
+        (void)thread_wait_registration_abort_and_drain_coordinated(thread);
+        return -1;
+    }
+    int arm_rc = thread_wait_registration_arm_and_block_coordinated(thread);
+    if (arm_rc == 0 || arm_rc == 1)
+        return arm_rc;
+    (void)thread_wait_registration_cancel_and_drain_coordinated(thread);
+    return -1;
 }
 
 int object_event_set(struct pros_event_object *event) {
     struct pros_object_finalize_event finalize = {0, 0, 0};
+    struct event_deferred_notice notices[PROS_EVENT_WAITERS_MAX] = { 0 };
+    uint32_t notice_count = 0u;
     uint64_t irq_flags = object_irq_save();
     if (!object_event_valid_locked(event) ||
         (event->object.flags & PROS_OBJECT_FLAG_REVOKED) != 0u) {
@@ -628,8 +973,12 @@ int object_event_set(struct pros_event_object *event) {
             event->wake_pending[i] = 1u;
     }
     int rc = event_wake_waiters_locked(event, 0, &finalize);
+    if (event_wake_coordinated_locked(event, notices, &notice_count) != 0)
+        rc = -1;
     object_irq_restore(irq_flags);
     object_finalize_dispatch(&finalize);
+    if (event_commit_notices(notices, notice_count) != 0)
+        rc = -1;
     return rc;
 }
 
