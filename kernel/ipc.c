@@ -492,6 +492,7 @@ int ipc_channel_selftest(void) {
             PROSENJIT_IPC_EINVAL ||
         channel.count != 0u || channel.head != channel.tail ||
         channel.waiter_count != 0u || channel.waiters[0] != 0 ||
+        channel.object.refcount != 2u ||
         fake_waiter.state != PROS_THREAD_READY ||
         fake_waiter.wait_channel != 0 ||
         !thread_is_queued(&fake_waiter) ||
