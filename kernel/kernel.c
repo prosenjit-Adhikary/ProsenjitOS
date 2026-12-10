@@ -1613,6 +1613,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: IPC waiter cancellation and wake recovery regression passed\n");
+    /* Keep the shared channel alive until every queued-message/cancel test ends. */
     if (ipc_channel_revoke(&ipc_wait_test) != PROSENJIT_IPC_OK ||
         ipc_channel_destroy(&ipc_wait_test) != PROSENJIT_IPC_OK ||
         ipc_wait_test.object.refcount != 0u) {
