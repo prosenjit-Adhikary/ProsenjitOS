@@ -1629,3 +1629,26 @@ The worker service/lifecycle foundation is now implemented on PR #767 code head
 **Boundary:** this checkpoint implements the consumer and worker lifecycle, not producer migration. EVENT and IPC still use their legacy single-owner wait callbacks and do not yet call the pre-retained submit API. The service is single-CPU only; no SMP safety, production multi-owner EVENT/IPC wait, timeout/deadline worker, atomic WaitAny/WaitAll, guest wait syscall/usercopy/result mapping, CPL3 wait liveness, or physical-hardware validation is claimed. Keep PR #767 Draft/Open/Unmerged.
 
 **Next implementation order:** migrate EVENT to the typed `pros_wait_owner_ops` contract and connect its terminal claims to the deferred worker; validate signal/revoke/cancel and enqueue-failure retry at exact head. Keep IPC on its legacy path until EVENT passes those gates.
+
+
+### EVENT adapter implementation audit — 2026-12-10 (follow-up)
+
+The latest source audit confirms the remaining EVENT boundary is not solved by the worker service alone:
+
+- `object_event_wait_block()` still uses the legacy `thread_block_with_ops_link()` path and publishes the legacy primary wait tuple.
+- `event_waiter_ops` is the legacy `pros_thread_wait_ops` table. It does not implement the typed `pros_wait_owner_ops` callbacks.
+- `object_event_valid_locked()` currently assumes every queue member is BLOCKED and has the legacy `wait_kind/wait_channel/wait_ops` tuple. It must be extended to validate both legacy entries and typed coordinated links without weakening either invariant.
+- The current `event_wake_waiters_locked()` calls `thread_wake_from_wait_owner_outcome()` and immediately detaches one EVENT entry. That is correct only for the legacy single-owner path. A coordinated link must claim the shared coordinator, retain the target thread while the EVENT lock stabilizes the registration pointer, then defer worker submission until after the EVENT lock is released. It must not detach itself or publish READY while another owner link may still be attached.
+- The worker submission pin cannot be acquired by calling `thread_wait_deferred_retain()` under the EVENT lock: that callback reacquires the shared object lock. Add/use a lock-held retain primitive (`object_retain_locked()` through a narrowly scoped thread helper) and transfer that pre-retained pin to the worker only after unlocking.
+- The generic drain already acquires one owner lock at a time, calls typed `validate_locked/detach_locked`, then clears registration metadata and dispatches the retained-owner release. EVENT's typed `detach_locked` must therefore remove only its queue node; it must not call the legacy `thread_wait_registration_unpin()` path.
+- Auto-reset EVENT needs explicit reservation semantics across mixed legacy/coordinated queue members. A claimed auto-reset signal is consumed once; if the first candidate has already lost the coordinator race, continue to the next eligible waiter without duplicating the signal. Manual-reset/revoke can notify every eligible coordinated waiter.
+
+**Implementation sequence (do not skip):**
+
+1. Add the EVENT typed owner-ops table and callbacks: lock/unlock, locked retain/release, all-or-nothing queue publication, strict dual-mode validation, condition recheck/claim, detach-only queue removal, and cancellation preflight.
+2. Add a bounded stack-local post-unlock notification batch for EVENT set/revoke/retry paths. Under the EVENT lock, claim the coordinator and acquire a strong thread pin; after unlocking, submit each `(thread,generation)` to `thread_wait_worker_submit_pre_retained()`. On batch overflow or retain failure, preserve the event/wait state and fail closed; never drop a claimed notification pin.
+3. Add a coordinated EVENT attach entry point that requires an already-started thread registration and uses `thread_wait_registration_publish_link_with_ops()`. Keep `object_event_wait_block()` unchanged for legacy callers.
+4. Add boot/host regressions for: ARMING signal recheck; manual-reset fanout; auto-reset exactly-one reservation across legacy and typed waiters; revoke; owner release after detach; queue-full/retain failure; duplicate notification; enqueue failure/retry; and two-owner drain proving EVENT is detached before READY.
+5. Run Security Architecture and Build/Boot on the exact new head. Do not mark the EVENT adapter production-ready until both workflows and all regression cases pass.
+
+**Current status:** this is a source-audit/design checkpoint only. No EVENT typed adapter or producer migration is claimed by the worker-service commits. PR #767 remains Draft/Open/Unmerged.
