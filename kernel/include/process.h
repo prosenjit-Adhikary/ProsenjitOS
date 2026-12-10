@@ -124,6 +124,13 @@ int process_spawn_owned(struct pros_process *parent, uint32_t security_level,
                         const char *const *argv, uint32_t argc,
                         const char *const *envp, uint32_t envc,
                         uint64_t *pid_out);
+int process_spawn_owned_with_control_handle(
+    struct pros_process *parent, uint32_t security_level,
+    const uint8_t *image, uint64_t image_size,
+    const struct pros_file_admission_record *admission,
+    const char *const *argv, uint32_t argc,
+    const char *const *envp, uint32_t envc,
+    uint64_t parent_control_handle, uint64_t *pid_out);
 int process_spawn_owned_retry_abort(uint64_t pid);
 uint32_t process_owned_slots_in_use(void);
 /* Read-only lookup of a published kernel-owned process/thread pair. */
