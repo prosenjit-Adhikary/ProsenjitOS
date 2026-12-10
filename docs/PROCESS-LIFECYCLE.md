@@ -353,3 +353,16 @@ PR #772, #778 and #780 remain Draft/Open/Unmerged; exact-head CI does not substi
 - Integrated PR #781 into the existing desktop dependency stack without duplicating its source: #770 branch merge commit `078fbc5dbc3bcab9fb797e6deba3f0da7e6e5fc2`; #772 branch merge commit `d197ada467afb4fb12e540748aa2722930db7b1b`; #778 branch merge commit `72772a8e3d8ccb66e17c8247967549b88e203132`; #780 branch merge commit `2a49dda5183865fdde695c8c794ef616e4ac3ed8`.
 - PR #770's exact-head Security Architecture #48465215705 and Build/Boot #48465215728 passed. For the integrated DML heads, Security Architecture passed (#772 #48465299506, #778 #48465366759, #780 #48465426870); their Build/Boot runs were still in progress at this log point and must be checked on exact head.
 - The operation-pin prerequisite now sits beneath the DML stack. It does not provide IPC_CREATE, spawn-time capability handoff, dynamic channel finalizer-safe reclamation, graceful STOP/ACK, or real desktop CPL3 execution.
+
+
+### 2026-12-10 — refreshed DM stack snapshot after session-identity CI
+
+Latest branch snapshots after concurrent integration updates:
+
+- PR #770 catalog head `078fbc5dbc3bcab9fb797e6deba3f0da7e6e5fc2`: Build/Boot #48465215728 and Security #48465215705 SUCCESS. Its base currently points at IPC-pin head `390c7ba1c56cce93c7d0266397cef6aa08fe21e3`; the IPC-pin branch has since advanced, so the stack still needs one final source-head sync after that branch settles.
+- PR #772 DML orchestration head `d197ada467afb4fb12e540748aa2722930db7b1b`: Build/Boot #48465299513 and Security #48465299506 SUCCESS.
+- PR #778 native process adapter head `72772a8e3d8ccb66e17c8247967549b88e203132`: Build/Boot #48465366761 and Security #48465366759 SUCCESS.
+- PR #780 session identity head `2a49dda5183865fdde695c8c794ef616e4ac3ed8`: Build/Boot #48465426846 and Security #48465426870 SUCCESS. Build included DML runtime/manager tests, kernel build and ISO QEMU boot; native BIOS was skipped by changed-path policy.
+- PR #781 IPC/process prerequisite is actively advancing. Current head `f2970b3b2fe0148227390fdd1ec02fb88ff51d7d` includes a new copy-before-reap user-wait implementation; Security #48466906176 SUCCESS and Build/Boot #48466906224 IN PROGRESS. Do not treat the new process-wait work as passed until that exact-head run completes.
+
+The DML session-orchestration foundation remains complete at its defined backend-neutral boundary. The broader production desktop stack is not yet fully synchronized: wait for PR #781's current head to stabilize, sync the latest IPC/process base into the catalog/DML stack, then rerun exact-head checks. No merge or hardware/SMP claim is made.
