@@ -28,9 +28,9 @@ wake_fn="$(sed -n '/^int thread_wake(/,/^}/p' "$THREAD_C")"
 grep -Fq 'thread_wait_registration_reset(thread)' <<<"$wake_fn"
 
 preflight="$(sed -n '/^int thread_process_termination_preflight(/,/^}/p' "$THREAD_C")"
-grep -Fq 'registration->entry_count != 1u' <<<"$preflight"
-grep -Fq 'registration->entries[0].object != thread->wait_channel' <<<"$preflight"
-grep -Fq 'registration->entries[0].owns_reference != 1u' <<<"$preflight"
+grep -Fq 'thread_wait_registration_single_valid(' <<<"$preflight"
+grep -Fq 'thread_wait_registration_empty(' <<<"$preflight"
+grep -Fq 'entry->owns_reference != 1u' "$THREAD_C"
 grep -Fq 'thread_wait_registration_reset(thread)' "$THREAD_C"
 
 echo "ProsenjitOS: generic wait-registration lifecycle invariants passed"
