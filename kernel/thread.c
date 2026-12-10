@@ -1604,6 +1604,38 @@ int thread_kernel_selftest(void) {
         return -3;
 
     /*
+     * Exercise the full fixed-capacity descriptor, including mixed IPC/EVENT
+     * entries. This is still descriptor validation only: no queue links or
+     * multi-object wake semantics are implied by this fixture.
+     */
+    probe.wait_registration.entries[2].object = &probe.context;
+    probe.wait_registration.entries[2].kind = PROS_THREAD_WAIT_IPC;
+    probe.wait_registration.entries[2].owns_reference = 1u;
+    probe.wait_registration.entries[3].object =
+        &probe.user_interrupt_frame_storage;
+    probe.wait_registration.entries[3].kind = PROS_THREAD_WAIT_EVENT;
+    probe.wait_registration.entries[3].owns_reference = 1u;
+    probe.wait_registration.entry_count = PROS_THREAD_WAIT_OBJECTS_MAX;
+    probe.wait_registration.mode = PROS_WAIT_MODE_ANY;
+    if (!thread_wait_registration_multi_valid(&probe.wait_registration))
+        return -3;
+    probe.wait_registration.mode = PROS_WAIT_MODE_ALL;
+    if (!thread_wait_registration_multi_valid(&probe.wait_registration))
+        return -3;
+    thread_wait_registration_reset(&probe);
+    if (!thread_wait_registration_empty(&probe.wait_registration))
+        return -3;
+    probe.wait_registration.entries[0].object = &probe;
+    probe.wait_registration.entries[0].kind = PROS_THREAD_WAIT_IPC;
+    probe.wait_registration.entries[0].owns_reference = 1u;
+    probe.wait_registration.entries[1].object = &probe.wait_registration;
+    probe.wait_registration.entries[1].kind = PROS_THREAD_WAIT_EVENT;
+    probe.wait_registration.entries[1].owns_reference = 1u;
+    probe.wait_registration.entry_count = 2u;
+    probe.wait_registration.mode = PROS_WAIT_MODE_ALL;
+    probe.wait_registration.winner_index = UINT32_MAX;
+
+    /*
      * The legacy single-object wake path must not publish a multi-object
      * registration as READY: it cannot unlink the other object queues.
      */
