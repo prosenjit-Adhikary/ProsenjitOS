@@ -330,14 +330,14 @@ out:
  * returned pointer between validation and retain. Caller must object_release()
  * the returned reference on every exit path.
  */
-int handle_acquire(struct pros_handle_table *table, uint64_t handle,
+int handle_acquire(const struct pros_handle_table *table, uint64_t handle,
                    uint64_t required_rights, uint16_t expected_type,
                    struct pros_object **object_out)
 {
     uint64_t irq_flags;
     uint32_t slot;
     uint16_t generation;
-    struct pros_handle_entry *entry;
+    const struct pros_handle_entry *entry;
     struct pros_object *object;
 
     if (!object_out)
