@@ -28,7 +28,7 @@ static void object_irq_restore(uint64_t flags) {
  * Keeping nested operations inside one critical section avoids recursive
  * spin-lock acquisition during duplicate, transfer, close-all and teardown.
  */
-struct object_finalize_event {
+struct pros_object_finalize_event {
     struct pros_object *object;
     pros_object_finalizer_fn callback;
     void *context;
@@ -39,19 +39,19 @@ struct object_finalize_event {
  * locks. Never invoke them while object_handle_lock is held: each caller
  * detaches the callback under the lock and dispatches it only after unlock.
  */
-static void object_finalize_dispatch(
-    const struct object_finalize_event *event) {
+void object_finalize_dispatch(
+    const struct pros_object_finalize_event *event) {
     if (event && event->callback)
         event->callback(event->object, event->context);
 }
 
 static int handle_close_unlocked(struct pros_handle_table *table,
                                  uint64_t handle,
-                                 struct object_finalize_event *event);
+                                 struct pros_object_finalize_event *event);
 
 static int object_release_unlocked(
     struct pros_object *object,
-    struct object_finalize_event *event) {
+    struct pros_object_finalize_event *event) {
     if (event) {
         event->object = 0;
         event->callback = 0;
@@ -162,7 +162,7 @@ int object_set_finalizer(struct pros_object *object,
 }
 
 int object_release(struct pros_object *object) {
-    struct object_finalize_event event = {0, 0, 0};
+    struct pros_object_finalize_event event = {0, 0, 0};
     uint64_t irq_flags = object_irq_save();
     int rc = object_release_unlocked(object, &event);
     object_irq_restore(irq_flags);
@@ -174,20 +174,34 @@ int object_release(struct pros_object *object) {
  * Owners may relinquish storage only when the owner reference is the final
  * reference. A busy result leaves the object and its storage fully live.
  */
-int object_release_owner(struct pros_object *object) {
-    struct object_finalize_event event = {0, 0, 0};
+int object_release_owner_deferred(
+    struct pros_object *object,
+    struct pros_object_finalize_event *event) {
+    if (!event)
+        return -1;
+    event->object = 0;
+    event->callback = 0;
+    event->context = 0;
     uint64_t irq_flags = object_irq_save();
     if (!object || object->type == PROS_OBJECT_NONE ||
         object->reserved != 0u ||
         (object->subtype != PROS_OBJECT_SUBTYPE_GENERIC &&
          object->subtype != PROS_OBJECT_SUBTYPE_LINUX_VFS_DESCRIPTION) ||
-        (object->flags & ~PROS_OBJECT_FLAGS_ALL) != 0u || object->refcount != 1u) {
+        (object->flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
+        object->refcount != 1u) {
         object_irq_restore(irq_flags);
         return -1;
     }
-    int rc = object_release_unlocked(object, &event);
+    int rc = object_release_unlocked(object, event);
     object_irq_restore(irq_flags);
-    object_finalize_dispatch(&event);
+    return rc;
+}
+
+int object_release_owner(struct pros_object *object) {
+    struct pros_object_finalize_event event = {0, 0, 0};
+    int rc = object_release_owner_deferred(object, &event);
+    if (rc == 0)
+        object_finalize_dispatch(&event);
     return rc;
 }
 
@@ -435,7 +449,7 @@ out:
 }
 
 int handle_table_close_all(struct pros_handle_table *table) {
-    struct object_finalize_event events[PROSENJIT_HANDLE_MAX];
+    struct pros_object_finalize_event events[PROSENJIT_HANDLE_MAX];
     uint32_t event_count = 0u;
     uint64_t irq_flags = object_irq_save();
     if (handle_table_can_close_all_unlocked(table) != 0) {
@@ -447,7 +461,7 @@ int handle_table_close_all(struct pros_handle_table *table) {
     for (uint32_t i = 1; i < PROSENJIT_HANDLE_MAX; ++i) {
         if (table->entries[i].object) {
             uint64_t handle = make_handle(i, table->entries[i].generation);
-            struct object_finalize_event event = {0, 0, 0};
+            struct pros_object_finalize_event event = {0, 0, 0};
             if (handle_close_unlocked(table, handle, &event) != 0) {
                 object_irq_restore(irq_flags);
                 return -1;
@@ -464,7 +478,7 @@ int handle_table_close_all(struct pros_handle_table *table) {
 
 static int handle_close_unlocked(struct pros_handle_table *table,
                                  uint64_t handle,
-                                 struct object_finalize_event *event) {
+                                 struct pros_object_finalize_event *event) {
     uint32_t slot;
     uint16_t generation;
     if (!table || handle_decode(handle, &slot, &generation) != 0)
@@ -494,7 +508,7 @@ static int handle_close_unlocked(struct pros_handle_table *table,
 }
 
 int handle_close(struct pros_handle_table *table, uint64_t handle) {
-    struct object_finalize_event event = {0, 0, 0};
+    struct pros_object_finalize_event event = {0, 0, 0};
     uint64_t irq_flags = object_irq_save();
     int rc = handle_close_unlocked(table, handle, &event);
     object_irq_restore(irq_flags);
@@ -569,7 +583,7 @@ uint64_t handle_transfer_move(struct pros_handle_table *source_table,
                               struct pros_handle_table *target_table,
                               uint64_t source_handle,
                               uint64_t requested_rights) {
-    struct object_finalize_event events[2] = {{0, 0, 0}, {0, 0, 0}};
+    struct pros_object_finalize_event events[2] = {{0, 0, 0}, {0, 0, 0}};
     uint32_t event_count = 0u;
     uint64_t irq_flags = object_irq_save();
     uint32_t slot;
