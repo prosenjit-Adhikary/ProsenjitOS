@@ -36,6 +36,15 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 "$TMP_DIR/desktop_native_backend_test"
 
+"$CC_BIN" \
+  -std=c11 -Wall -Wextra -Werror -pedantic -O2 \
+  -I"$ROOT/user/desktop" \
+  "$ROOT/user/desktop/dml_session_control.c" \
+  "$ROOT/tests/dml_session_control_test.c" \
+  -o "$TMP_DIR/dml_session_control_test"
+
+"$TMP_DIR/dml_session_control_test"
+
 # Catalog consistency remains part of the same desktop-only CI entry point.
 bash -n "$ROOT/scripts/test_desktop_catalog.sh"
 bash "$ROOT/scripts/test_desktop_catalog.sh"
