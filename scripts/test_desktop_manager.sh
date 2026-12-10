@@ -15,6 +15,16 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 "$TMP_DIR/desktop_manager_test"
 
-# Keep all host-side DML tests under the existing desktop-only CI entry point.
+"$CC_BIN" \
+  -std=c11 -Wall -Wextra -Werror -pedantic -O2 \
+  -I"$ROOT/user/desktop" \
+  "$ROOT/user/desktop/desktop_manager.c" \
+  "$ROOT/user/desktop/dml_runtime.c" \
+  "$ROOT/tests/desktop_runtime_test.c" \
+  -o "$TMP_DIR/desktop_runtime_test"
+
+"$TMP_DIR/desktop_runtime_test"
+
+# Catalog consistency remains part of the same desktop-only CI entry point.
 bash -n "$ROOT/scripts/test_desktop_catalog.sh"
 bash "$ROOT/scripts/test_desktop_catalog.sh"
