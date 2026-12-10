@@ -5056,10 +5056,11 @@ int thread_kernel_selftest(void) {
                 &probe, PROS_THREAD_WAIT_EVENT, &coordinated_owner,
                 &thread_wait_primary_test_ops, &coordinated_release) != 0)
             return -1002;
-        if (!thread_wait_registration_valid(&probe) ||
-            thread_process_termination_preflight(
+        if (!thread_wait_registration_valid(&probe))
+            return -10031;
+        if (thread_process_termination_preflight(
                 termination_probe_process) == 0)
-            return -1003;
+            return -10032;
         if (probe.wait_registration.link_count != 1u ||
             thread_wait_owner_test_release_calls != 0u ||
             thread_wait_owner_test_detach_calls != 0u)
