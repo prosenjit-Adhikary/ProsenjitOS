@@ -350,6 +350,8 @@ int thread_manager_selftest_reset(void) {
         it->wait_channel = 0;
         it->wait_kind = PROS_THREAD_WAIT_NONE;
         it->blocked_syscall = 0;
+        it->blocked_syscall_result = 0u;
+        it->blocked_syscall_resume = 0u;
         it->process = 0;
         it->state = PROS_THREAD_DEAD;
         it = next;
@@ -1031,6 +1033,8 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             prev->wait_channel = 0;
             prev->wait_kind = PROS_THREAD_WAIT_NONE;
             prev->blocked_syscall = 0;
+            prev->blocked_syscall_result = 0u;
+            prev->blocked_syscall_resume = 0u;
             prev->interrupt_frame = 0;
             prev->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
             prev->state = PROS_THREAD_DEAD;
@@ -1131,6 +1135,8 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             next->interrupt_frame = 0;
             next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
             next->blocked_syscall = 0;
+            next->blocked_syscall_result = 0u;
+            next->blocked_syscall_resume = 0u;
             next->state = PROS_THREAD_DEAD;
         }
     } while (next->state == PROS_THREAD_DEAD ||
