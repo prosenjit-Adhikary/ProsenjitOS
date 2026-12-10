@@ -1676,3 +1676,54 @@ callbacks, and the deferred worker still has no EVENT producer integration.
 The next implementation remains the typed EVENT owner adapter plus
 post-unlock notification batch and coordinated attach path. Keep PR #767
 Draft/Open/Unmerged until those production gates and their tests pass.
+
+
+### Coordinated arm/recheck call-graph audit — 2026-12-10
+
+Rechecked the thread lifecycle and EVENT queue after the deferred-worker
+foundation. This audit narrows the adapter boundary before production edits:
+
+- `thread_wait_registration_arm_and_block_coordinated()` transitions ARMING
+  to PENDING, then visits each published link, acquires exactly that owner's
+  lock, validates the link, and invokes `recheck_locked()`. If a recheck
+  claims completion, it calls the coordinated completion/drain path without
+  sleeping. Otherwise it commits RUNNING to BLOCKED only while the coordinator
+  remains PENDING.
+- The generic production arm path does not call `claim_locked()` directly;
+  the owner-specific `recheck_locked()` must claim through
+  `pros_wait_registration_claim_link()`. The typed owner callback matrix in
+  `thread.c` exercises callback shape, but it is not an EVENT queue integration
+  test.
+- The EVENT queue validator currently rejects any registration that does not
+  carry the legacy BLOCKED + `wait_kind/wait_channel/wait_ops` tuple. Therefore
+  merely adding an EVENT `pros_wait_owner_ops` table or attaching typed links
+  would make existing EVENT validation fail. Dual-mode validation must
+  distinguish legacy links from typed coordinator-bound links and verify each
+  mode's separate invariants.
+- Existing `event_wake_waiters_locked()` immediately calls the legacy
+  scheduler wake path and detaches the queue node. A typed link must instead
+  claim the shared coordinator and acquire a strong thread pin while the
+  global object lock stabilizes the registration. It may submit the worker
+  token only after dropping that lock. It must not be detached by the signal
+  producer: generic coordinated drain owns detach-before-READY.
+- The hardest unresolved EVENT invariant is auto-reset signal ownership when a
+  different wait-set member wins. The EVENT adapter must preserve/reassign an
+  already-reserved signal if this EVENT link loses the coordinator race;
+  consuming it at claim time or dropping it during detach would lose a valid
+  signal. Mixed legacy and typed waiters must retain exactly-one assignment.
+- The typed `retry` callback is used by legacy scheduler retry only when a
+  thread has a primary `wait_channel/wait_ops` tuple. A coordinated registration
+  intentionally has no such tuple, so its retry/republication contract must
+  be driven by the deferred worker and owner notification path, not by
+  pretending it is a legacy wait.
+
+**Safe implementation order:** first implement typed EVENT queue validation,
+locked owner lifetime callbacks, all-or-nothing publish, and detach-only queue
+removal; then add the bounded post-unlock notification batch and auto-reset
+reservation transfer; finally expose the coordinated EVENT attach wrapper and
+test signal-during-ARMING, signal-vs-other-owner winner, manual broadcast,
+auto-reset handoff, revoke, and worker enqueue retry. Do not enable typed
+attachments before the producer batch and signal-preservation path are present.
+
+No production EVENT migration is claimed by this audit. PR #767 remains
+Draft/Open/Unmerged.
