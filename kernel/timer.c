@@ -1,7 +1,6 @@
 #include "timer.h"
 #include "pic.h"
-#include "event.h"
-#include "ipc.h"
+#include "thread.h"
 
 #define PROSENJIT_PIT_BASE_HZ 1193182u
 
@@ -64,8 +63,7 @@ void timer_dispatch(uint64_t *frame) {
     (void)frame;
     ++ticks;
     ++irq_count;
-    event_timeout_tick();
-    ipc_timeout_tick();
+    thread_wait_timeout_tick();
 
     /*
      * The timer is the real kernel heartbeat. The health watchdog is checked
