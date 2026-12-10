@@ -392,6 +392,14 @@ int event_timeout_worker_selftest(struct pros_process *owner,
         waiter->wait_registration.winner_index != UINT32_MAX ||
         waiter->wait_registration.completed || waiter->wait_registration.result)
         return -1;
+    for (uint32_t i = 0u; i < PROS_THREAD_WAIT_OBJECTS_MAX; ++i) {
+        const struct pros_wait_registration_entry *entry =
+            &waiter->wait_registration.entries[i];
+        if (entry->object || entry->kind != PROS_THREAD_WAIT_NONE ||
+            entry->owns_reference || entry->reserved[0] ||
+            entry->reserved[1] || entry->reserved[2])
+            return -1;
+    }
 
     /* Keep the one-tick regression deterministic against the PIT IRQ. */
     uint64_t irq_flags;
