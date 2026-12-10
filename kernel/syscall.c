@@ -872,6 +872,60 @@ ipc_receive_retry: ;
             return;
         }
 
+        case PROSENJIT_SYS_EVENT_WAIT: {
+            struct pros_process *process = process_current();
+            struct pros_thread *current = thread_current();
+            uint64_t handle = registers[5];
+            uint16_t object_type = PROS_OBJECT_NONE;
+            struct pros_intent intent;
+            uint64_t reason = PROS_REASON_NONE;
+            struct pros_object *object = 0;
+            if ((cpu_frame[1] & 3ULL) != 3ULL || !process || !current ||
+                current->process != process ||
+                current->state != PROS_THREAD_RUNNING ||
+                process_handle_type(process, handle, &object_type) != 0 ||
+                object_type != PROS_OBJECT_EVENT ||
+                security_make_intent(&intent, PROS_INTENT_READ,
+                    PROS_OBJECT_EVENT, handle, PROSENJIT_CAP_READ) != 0 ||
+                security_authorize(process, &intent, current->tid, &reason) !=
+                    PROS_DECISION_ALLOW ||
+                process_acquire_handle(process, handle, PROSENJIT_CAP_READ,
+                    PROS_OBJECT_EVENT, &object) != 0) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            if (!thread_has_runnable()) {
+                (void)object_release(object);
+                registers[0] = PROSENJIT_SYSCALL_EAGAIN;
+                return;
+            }
+
+            /* The next USER interrupt publishes a fresh resumable frame. */
+            current->interrupt_frame = 0;
+            current->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+            current->blocked_syscall = PROSENJIT_SYS_EVENT_WAIT;
+            int wait_rc = event_wait((struct pros_event *)object, current);
+            if (wait_rc == PROSENJIT_EVENT_OK) {
+                current->blocked_syscall = 0;
+                (void)object_release(object);
+                registers[0] = PROSENJIT_SYSCALL_OK;
+                return;
+            }
+            if (wait_rc == PROSENJIT_EVENT_EBUSY &&
+                current->state == PROS_THREAD_BLOCKED &&
+                current->wait_kind == PROS_THREAD_WAIT_EVENT) {
+                /* The waiter owns an independent EVENT reference. */
+                (void)object_release(object);
+                registers[0] = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
+                return;
+            }
+            current->blocked_syscall = 0;
+            (void)object_release(object);
+            registers[0] = wait_rc == PROSENJIT_EVENT_EBUSY
+                ? PROSENJIT_SYSCALL_EAGAIN : PROSENJIT_SYSCALL_EBADF;
+            return;
+        }
+
         case PROSENJIT_SYS_IPC_CREATE: {
             syscall_serial_write("ProsenjitOS: CPL3 IPC_CREATE entered\\n");
             struct pros_process *process = process_current();
