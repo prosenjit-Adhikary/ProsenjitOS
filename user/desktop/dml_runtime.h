@@ -55,6 +55,7 @@ struct pros_dml_runtime {
     uint32_t active_root;
     uint64_t instance_cookie;
     uint64_t session_generation;
+    char session_desktop_id[PROS_DML_ID_MAX];
     uint64_t next_event_sequence;
     uint32_t event_head;
     uint32_t event_tail;
