@@ -1441,7 +1441,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         if (process_wait(&init_process, ipc_exit_process.pid, &waited_exit) != 0 ||
             waited_exit != 22 ||
             ipc_exit_thread.kernel_stack_base != 0 ||
-            ipc_exit_thread.registry_next != 0) {
+            ipc_exit_thread.registry_next != 0 ||
+            ipc_channel_destroy(&ipc_exit_channel) != PROSENJIT_IPC_OK ||
+            ipc_exit_channel.object.refcount != 0u) {
             serial_write("ProsenjitOS: ERROR process-exit IPC waiter reap failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
@@ -1542,6 +1544,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     serial_write("ProsenjitOS: IPC wait-queue block/wakeup test passed\n");
     serial_write("ProsenjitOS: IPC early-wakeup stale-frame retry regression passed\n");
+    if (ipc_channel_revoke(&ipc_wait_test) != PROSENJIT_IPC_OK ||
+        ipc_channel_destroy(&ipc_wait_test) != PROSENJIT_IPC_OK ||
+        ipc_wait_test.object.refcount != 0u) {
+        serial_write("ProsenjitOS: ERROR IPC wait-test owner cleanup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
 
     /*
      * Regression: if a message is already queued when a receiver tries to
