@@ -92,3 +92,20 @@ parent reap, and final endpoint close on the exact tested head.
 This ABI is a foundation for the DML session manager. Every production desktop
 entrypoint must integrate the polling helper (or an equivalent event-loop
 adapter) before graceful logout can be claimed complete for that desktop.
+
+
+## Session lifecycle events
+
+The DML runtime also exposes a bounded, per-runtime lifecycle event queue.
+Each event carries the runtime instance cookie, monotonic event sequence,
+session generation, desktop ID, event type, and status. The event types are
+SESSION_STARTING, SESSION_STARTED, SESSION_START_FAILED, SESSION_STOPPING,
+SESSION_STOPPED, and SESSION_STOP_FAILED.
+
+The queue has 16 fixed slots and never overwrites an unread event. A start or
+stop reserves the two events it may emit before changing manager state or
+calling a backend. If there is insufficient queue capacity, the operation
+returns ENOSPC without starting or stopping a process. Consumers drain events
+with pros_dml_runtime_event_next(); an empty queue returns ENOENT. A runtime
+reinitialization gets a new monotonic instance cookie, so events from an old
+runtime storage lifetime cannot be confused with events from its replacement.
