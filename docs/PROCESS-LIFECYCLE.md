@@ -259,3 +259,5 @@ This makes the next implementation dependency explicit: extend the existing IPC/
 - Added a pthread host regression: one thread blocks inside the start callback while another calls the active query; the concurrent query must return ESTATE, then the first thread is released and the session stops cleanly.
 - The DML manager/catalog is required to remain immutable while the runtime is active. This is serialized DML control-plane access, not parallel multi-session support and not kernel/process/IPC/scheduler SMP certification.
 - Candidate PR #780 branch head after the source/test/header changes: `17559604646b610ab90758407a63e4a3b0e735a7`. Build/Boot workflow status must be checked against this exact head before claiming validation.
+
+- Extended the session-reference regression matrix to reject nonzero reserved fields, zero generations, wrong-but-in-range root IDs, altered runtime cookies, altered runtime addresses, and out-of-range catalog IDs with the appropriate EINVAL/ESTALE results. Candidate source/test head is now `cc6f874884c1b1069c81f7cc702830f6cccb0f0e`; exact-head CI must be checked separately.
