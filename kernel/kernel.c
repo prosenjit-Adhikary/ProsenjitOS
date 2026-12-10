@@ -105,6 +105,7 @@ static struct pros_process *cpl3_spawn_child;
 static struct pros_thread *cpl3_spawn_child_thread;
 static struct pros_thread cpl3_spawn_reap_worker;
 static uint64_t cpl3_terminate_child_pid;
+static void cpl3_spawn_reap_worker_entry(void);
 
 /*
  * The only direct local-trust admission source in this file is a kernel-
