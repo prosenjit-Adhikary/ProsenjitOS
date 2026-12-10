@@ -1301,6 +1301,7 @@ int thread_wake(struct pros_thread *thread) {
      * blocked receiver's frame and wake state unchanged.
      */
     uint64_t blocked_syscall = thread->blocked_syscall;
+    uint32_t completed_syscall = thread->blocked_syscall_resume;
     uint64_t original_rax = 0;
     uint64_t original_rip = 0;
     if (blocked_syscall != 0) {
@@ -1336,7 +1337,7 @@ int thread_wake(struct pros_thread *thread) {
      * absolute deadline across that replay; timeout completion clears it.
      */
     if (blocked_syscall != PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT ||
-        thread->blocked_syscall_resume)
+        completed_syscall)
         thread->wait_deadline_tick = 0u;
     thread->wait_channel = 0;
     thread->wait_kind = PROS_THREAD_WAIT_NONE;
