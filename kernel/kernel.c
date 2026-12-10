@@ -633,7 +633,7 @@ static void cpl3_spawn_reap_worker_entry(void) {
     serial_hex64((uint64_t)process_state(cpl3_spawn_child));
     serial_write(" exit=");
     serial_hex64((uint64_t)(int64_t)exit_code);
-    serial_write("\\n");
+    serial_write("\n");
 
     if (wait_rc != 0 || exit_code != 37 ||
         process_lookup(cpl3_spawn_child_pid) != 0 ||
@@ -1397,7 +1397,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     if (timeout_schedule_rc != 0 || thread_current() != &worker_thread) {
         serial_write("ProsenjitOS: ERROR timeout regression scheduler stage = ");
         serial_hex64((uint64_t)(int64_t)timeout_schedule_rc);
-        serial_write("\\n");
+        serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     int event_timeout_rc =
@@ -1405,14 +1405,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     if (event_timeout_rc != 0) {
         serial_write("ProsenjitOS: ERROR EVENT timeout regression rc = ");
         serial_hex64((uint64_t)(int64_t)event_timeout_rc);
-        serial_write("\\n");
+        serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     int ipc_timeout_rc = ipc_timeout_worker_selftest(&worker_thread);
     if (ipc_timeout_rc != 0) {
         serial_write("ProsenjitOS: ERROR IPC timeout regression rc = ");
         serial_hex64((uint64_t)(int64_t)ipc_timeout_rc);
-        serial_write("\\n");
+        serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (thread_schedule() != 0 || thread_current() != &init_thread) {
