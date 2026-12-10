@@ -1097,10 +1097,11 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             prev->blocked_syscall != 0 &&
             prev->wait_channel != 0 &&
             frame_kind == PROS_INTERRUPT_FRAME_USER) {
-            if (prev->wait_kind == PROS_THREAD_WAIT_IPC)
+            if (prev->wait_kind == PROS_THREAD_WAIT_IPC) {
                 (void)ipc_channel_wake_one(
                     (struct pros_ipc_channel *)prev->wait_channel);
-            else if (prev->wait_kind == PROS_THREAD_WAIT_EVENT) {
+                ipc_timeout_tick();
+            } else if (prev->wait_kind == PROS_THREAD_WAIT_EVENT) {
                 (void)event_wake_waiters(
                     (struct pros_event *)prev->wait_channel);
                 /* Retry a timeout whose first tick arrived before frame save. */
