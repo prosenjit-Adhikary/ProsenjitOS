@@ -2302,6 +2302,8 @@ int object_selftest(void)
                      PROS_OBJECT_FILE) == 0 ||
         handle_check(&revoke_target, revoke_copy, PROSENJIT_CAP_READ,
                      PROS_OBJECT_FILE) == 0 ||
+        handle_acquire(&revoke_source, revoke_handle, PROSENJIT_CAP_READ,
+                       PROS_OBJECT_FILE, &pinned_object) == 0 ||
         object_retain(&revoke_object) == 0 ||
         handle_alloc(&revoke_target, &revoke_object,
                      PROSENJIT_CAP_READ) != PROSENJIT_HANDLE_INVALID ||
