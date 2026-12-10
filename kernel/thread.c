@@ -347,6 +347,7 @@ int thread_manager_selftest_reset(void) {
         it->interrupt_frame = 0;
         it->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
         it->wait_channel = 0;
+        it->wait_kind = PROS_THREAD_WAIT_NONE;
         it->blocked_syscall = 0;
         it->process = 0;
         it->state = PROS_THREAD_DEAD;
@@ -540,6 +541,7 @@ int thread_process_reapable(const struct pros_process *process) {
          thread = thread->registry_next) {
         if (thread->process != process) continue;
         if (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
+            thread->wait_kind != PROS_THREAD_WAIT_NONE ||
             thread_is_queued(thread)) return 0;
 
         if (thread->kernel_stack_base) {
@@ -571,7 +573,9 @@ int thread_process_termination_preflight(struct pros_process *process) {
          thread = thread->registry_next) {
         if (thread->process != process) continue;
         if (thread->state == PROS_THREAD_DEAD) {
-            if (thread->wait_channel || thread->termination_safe_rip != 0u) {
+            if (thread->wait_channel ||
+                thread->wait_kind != PROS_THREAD_WAIT_NONE ||
+                thread->termination_safe_rip != 0u) {
                 thread_irq_restore(irq_flags);
                 return -1;
             }
@@ -741,6 +745,7 @@ int thread_reap_process(struct pros_process *process) {
         if (thread->process != process) continue;
         uint64_t stack_base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
         if (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
+            thread->wait_kind != PROS_THREAD_WAIT_NONE ||
             thread->termination_safe_rip != 0u || thread_is_queued(thread)) {
             thread_irq_restore(irq_flags);
             return -1;
@@ -797,6 +802,7 @@ int thread_reap_process(struct pros_process *process) {
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
         thread->termination_safe_rip = 0u;
         thread->wait_channel = 0;
+        thread->wait_kind = PROS_THREAD_WAIT_NONE;
         thread->blocked_syscall = 0;
     }
     thread_irq_restore(irq_flags);
@@ -828,6 +834,7 @@ int thread_reap_kernel(struct pros_thread *thread) {
     thread->interrupt_frame = 0;
     thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     thread->wait_channel = 0;
+    thread->wait_kind = PROS_THREAD_WAIT_NONE;
     thread->blocked_syscall = 0;
     return 0;
 }
