@@ -975,11 +975,13 @@ int process_set_root_mount(struct pros_process *process,
  * Reserve stable kernel-owned process/thread descriptors and delegate all
  * admission, ELF mapping, frame construction and publication to process_spawn.
  */
-int process_spawn_owned(struct pros_process *parent, uint32_t security_level,
+static int process_spawn_owned_internal(
+                        struct pros_process *parent, uint32_t security_level,
                         const uint8_t *image, uint64_t image_size,
                         const struct pros_file_admission_record *admission,
                         const char *const *argv, uint32_t argc,
                         const char *const *envp, uint32_t envc,
+                        uint64_t parent_control_handle,
                         uint64_t *pid_out)
 {
     uint64_t irq_flags;
@@ -1017,8 +1019,12 @@ int process_spawn_owned(struct pros_process *parent, uint32_t security_level,
     *pid_out = pid;
     process_irq_restore(irq_flags);
 
-    rc = process_spawn(parent, child, thread, pid, tid, security_level,
-                       image, image_size, admission, argv, argc, envp, envc);
+    rc = parent_control_handle != 0u
+        ? process_spawn_with_control_handle(parent, child, thread, pid, tid,
+              security_level, image, image_size, admission, argv, argc,
+              envp, envc, parent_control_handle)
+        : process_spawn(parent, child, thread, pid, tid, security_level,
+              image, image_size, admission, argv, argc, envp, envc);
     if (rc != 0) {
         irq_flags = process_irq_save();
         /*
@@ -1033,6 +1039,33 @@ int process_spawn_owned(struct pros_process *parent, uint32_t security_level,
         return rc;
     }
     return PROS_VFS_OK;
+}
+
+int process_spawn_owned(struct pros_process *parent, uint32_t security_level,
+                        const uint8_t *image, uint64_t image_size,
+                        const struct pros_file_admission_record *admission,
+                        const char *const *argv, uint32_t argc,
+                        const char *const *envp, uint32_t envc,
+                        uint64_t *pid_out)
+{
+    return process_spawn_owned_internal(parent, security_level, image,
+        image_size, admission, argv, argc, envp, envc, 0u, pid_out);
+}
+
+int process_spawn_owned_with_control_handle(
+                        struct pros_process *parent, uint32_t security_level,
+                        const uint8_t *image, uint64_t image_size,
+                        const struct pros_file_admission_record *admission,
+                        const char *const *argv, uint32_t argc,
+                        const char *const *envp, uint32_t envc,
+                        uint64_t parent_control_handle,
+                        uint64_t *pid_out)
+{
+    if (parent_control_handle == 0u)
+        return PROS_VFS_EINVAL;
+    return process_spawn_owned_internal(parent, security_level, image,
+        image_size, admission, argv, argc, envp, envc,
+        parent_control_handle, pid_out);
 }
 
 int process_spawn_owned_retry_abort(uint64_t pid)
