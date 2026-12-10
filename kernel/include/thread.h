@@ -165,6 +165,10 @@ int thread_wake(struct pros_thread *thread);
 int thread_wake_complete(struct pros_thread *thread, uint64_t result);
 /* Shared PIT/scheduler deadline worker for all typed wait registrations. */
 void thread_wait_timeout_tick(void);
+/* Monotonic diagnostics for timeout completion, retry and invalid registration. */
+uint64_t thread_wait_timeout_completed_count(void);
+uint64_t thread_wait_timeout_retry_count(void);
+uint64_t thread_wait_timeout_invalid_count(void);
 int thread_has_runnable(void);
 
 /* Read-only scheduler population counters for observability. */
