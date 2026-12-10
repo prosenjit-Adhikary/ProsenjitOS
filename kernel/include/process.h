@@ -104,14 +104,15 @@ int process_spawn(struct pros_process *parent,
                   const struct pros_file_admission_record *admission,
                   const char *const *argv, uint32_t argc,
                   const char *const *envp, uint32_t envc);
-int process_spawn_with_control_handle(
+int process_spawn_with_control_channel(
     struct pros_process *parent, struct pros_process *child,
     struct pros_thread *thread, uint64_t pid, uint64_t tid,
     uint32_t security_level, const uint8_t *image, uint64_t image_size,
     const struct pros_file_admission_record *admission,
     const char *const *argv, uint32_t argc,
     const char *const *envp, uint32_t envc,
-    uint64_t parent_control_handle);
+    uint64_t control_to_child_handle,
+    uint64_t control_from_child_handle);
 int process_spawn_abort(struct pros_process *child, struct pros_thread *thread);
 
 /*
@@ -124,13 +125,14 @@ int process_spawn_owned(struct pros_process *parent, uint32_t security_level,
                         const char *const *argv, uint32_t argc,
                         const char *const *envp, uint32_t envc,
                         uint64_t *pid_out);
-int process_spawn_owned_with_control_handle(
+int process_spawn_owned_with_control_channel(
     struct pros_process *parent, uint32_t security_level,
     const uint8_t *image, uint64_t image_size,
     const struct pros_file_admission_record *admission,
     const char *const *argv, uint32_t argc,
     const char *const *envp, uint32_t envc,
-    uint64_t parent_control_handle, uint64_t *pid_out);
+    uint64_t control_to_child_handle, uint64_t control_from_child_handle,
+    uint64_t *pid_out);
 int process_spawn_owned_retry_abort(uint64_t pid);
 uint32_t process_owned_slots_in_use(void);
 /* Read-only lookup of a published kernel-owned process/thread pair. */
@@ -147,11 +149,12 @@ int process_spawn_path_owned(struct pros_process *parent, const char *path,
                              const char *const *envp, uint32_t envc,
                              uint64_t *pid_out,
                              uint64_t *cleanup_token_out);
-int process_spawn_path_owned_with_control_handle(
+int process_spawn_path_owned_with_control_channel(
                              struct pros_process *parent, const char *path,
                              const char *const *argv, uint32_t argc,
                              const char *const *envp, uint32_t envc,
-                             uint64_t parent_control_handle,
+                             uint64_t control_to_child_handle,
+                             uint64_t control_from_child_handle,
                              uint64_t *pid_out,
                              uint64_t *cleanup_token_out);
 int process_spawn_path_retry_cleanup(uint64_t cleanup_token);
