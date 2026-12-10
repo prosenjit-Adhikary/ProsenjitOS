@@ -422,6 +422,7 @@ int ipc_channel_selftest(void) {
     static struct pros_handle_table handles;
     static struct pros_thread fake_waiter;
     static const uint8_t message[] = { 0x51u, 0x52u, 0x53u };
+    struct pros_object *operation_pin = 0;
     uint8_t received[sizeof(message)] = {0};
     uint32_t received_length = 0u;
     uint64_t handle;
@@ -436,13 +437,19 @@ int ipc_channel_selftest(void) {
                           PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE);
     if (handle == PROSENJIT_HANDLE_INVALID ||
         channel.object.refcount != 2u ||
+        handle_acquire(&handles, handle,
+            PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE, PROS_OBJECT_IPC,
+            &operation_pin) != 0 ||
+        operation_pin != &channel.object ||
+        channel.object.refcount != 3u ||
+        handle_close(&handles, handle) != 0 ||
+        channel.object.refcount != 2u ||
         ipc_channel_destroy(&channel) != PROSENJIT_IPC_EBUSY ||
         channel.object.refcount != 2u ||
-        ipc_channel_finalizer_probe_result != 0)
-        return -2;
-    if (handle_close(&handles, handle) != 0 ||
+        ipc_channel_finalizer_probe_result != 0 ||
+        object_release(operation_pin) != 0 ||
         channel.object.refcount != 1u)
-        return -3;
+        return -2;
 
     if (ipc_channel_send(&channel, message, sizeof(message)) !=
             PROSENJIT_IPC_OK ||
