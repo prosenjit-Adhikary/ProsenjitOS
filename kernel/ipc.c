@@ -712,6 +712,14 @@ int ipc_channel_selftest(void) {
         return -11;
     channel.waiters[0] = &fake_waiter;
     channel.waiter_count = 1u;
+    if (!ipc_channel_waiter_valid(&channel, &fake_waiter))
+        return -11;
+    fake_waiter.wait_registration.entries[0].reserved[0] = 1u;
+    if (ipc_channel_waiter_valid(&channel, &fake_waiter))
+        return -11;
+    fake_waiter.wait_registration.entries[0].reserved[0] = 0u;
+    if (!ipc_channel_waiter_valid(&channel, &fake_waiter))
+        return -11;
 
     if (ipc_channel_revoke(&channel) != PROSENJIT_IPC_OK ||
         ipc_channel_send(&channel, message, sizeof(message)) !=
