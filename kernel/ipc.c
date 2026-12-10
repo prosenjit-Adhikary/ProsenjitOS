@@ -145,6 +145,21 @@ static int ipc_commit_notice(struct ipc_deferred_notice *notice)
     }
 }
 
+static int ipc_cancel_reservation_retry(
+    struct pros_wait_deferred_reservation *reservation)
+{
+    if (!reservation)
+        return -1;
+    for (;;) {
+        int rc = thread_wait_worker_cancel_reservation(reservation);
+        if (rc == -4) {
+            __asm__ volatile ("pause");
+            continue;
+        }
+        return rc;
+    }
+}
+
 /* Caller holds channel->lock; a successful claim transfers a pinned token. */
 static int ipc_coordinated_notify_locked(
     struct pros_wait_registration_link *link, uint32_t outcome,
@@ -178,7 +193,7 @@ static int ipc_coordinated_notify_locked(
      * COMPLETED coordinator without a deferred worker token.
      */
     if (thread_wait_deferred_retain(thread) != 0) {
-        (void)thread_wait_worker_cancel_reservation(&notice->reservation);
+        (void)ipc_cancel_reservation_retry(&notice->reservation);
         return -1;
     }
     int claimed = ipc_coordinated_claim_locked(link, outcome);
