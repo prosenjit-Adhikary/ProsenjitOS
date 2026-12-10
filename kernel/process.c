@@ -1745,7 +1745,10 @@ out:
     process_irq_restore(irq_flags);
     return close_rc;
 }
-int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) {
+static int process_wait_internal(
+    struct pros_process *parent, uint64_t pid, int32_t *exit_code,
+    const struct pros_address_space *user_space, uint64_t user_exit_code)
+{
     /*
      * First pin the zombie's registry identity under UP IRQ exclusion, then
      * run retryable provider closes outside that region. The current kernel
@@ -1756,7 +1759,8 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
     int rc = -1;
     int teardown_claimed = 0;
     struct pros_process *child = 0;
-    if (!process_is_active(parent) || !exit_code || pid == 0)
+    if (!process_is_active(parent) || pid == 0 ||
+        (!exit_code && !user_space) || (exit_code && user_space))
         goto out;
 
     child = process_lookup(pid);
@@ -1820,6 +1824,14 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
     }
 
     int32_t child_exit_code = child->exit_code;
+    if (user_space &&
+        (address_space_validate_user_range(user_space, user_exit_code,
+                                           sizeof(child_exit_code), 1) != 0 ||
+         copy_to_user(user_space, user_exit_code, &child_exit_code,
+                      sizeof(child_exit_code)) != 0)) {
+        rc = -6;
+        goto out;
+    }
     if (thread_reap_process(child) != 0) {
         rc = -4;
         goto out;
@@ -1835,7 +1847,8 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
         rc = -5;
         goto out;
     }
-    *exit_code = child_exit_code;
+    if (exit_code)
+        *exit_code = child_exit_code;
     rc = 0;
 
 out:
@@ -1843,6 +1856,18 @@ out:
         child->teardown_busy = 0u;
     process_irq_restore(irq_flags);
     return rc;
+}
+
+int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code)
+{
+    return process_wait_internal(parent, pid, exit_code, 0, 0u);
+}
+
+int process_wait_user(struct pros_process *parent, uint64_t pid,
+                      const struct pros_address_space *user_space,
+                      uint64_t user_exit_code)
+{
+    return process_wait_internal(parent, pid, 0, user_space, user_exit_code);
 }
 
 int process_set_state(struct pros_process *process, uint32_t state) {
