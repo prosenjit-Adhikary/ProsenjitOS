@@ -443,6 +443,7 @@ int ipc_channel_waiter_valid(struct pros_ipc_channel *channel,
         for (uint32_t i = 0u; i < channel->waiter_count; ++i) {
             struct pros_thread *waiter = channel->waiters[i];
             if (!waiter || waiter->wait_channel != channel ||
+                waiter->wait_kind != PROS_THREAD_WAIT_IPC ||
                 waiter->state != PROS_THREAD_BLOCKED) {
                 valid = 0;
                 break;
@@ -458,6 +459,7 @@ int ipc_channel_waiter_valid(struct pros_ipc_channel *channel,
         }
     }
     valid = valid && matches == 1u && thread->wait_channel == channel &&
+            thread->wait_kind == PROS_THREAD_WAIT_IPC &&
             thread->state == PROS_THREAD_BLOCKED;
     ipc_unlock(channel, irq_flags);
     return valid;
@@ -644,5 +646,6 @@ int ipc_channel_selftest(void) {
     fake_waiter.state = PROS_THREAD_DEAD;
     fake_waiter.owner_kind = PROS_THREAD_OWNER_PROCESS;
     fake_waiter.wait_channel = 0;
+    fake_waiter.wait_kind = PROS_THREAD_WAIT_NONE;
     return 0;
 }
