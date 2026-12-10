@@ -418,7 +418,7 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
-    if (thread_block(channel) != 0) {
+    if (thread_block_kind(channel, PROS_THREAD_WAIT_IPC) != 0) {
         (void)object_release(&channel->object);
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
@@ -616,6 +616,7 @@ int ipc_channel_selftest(void) {
     fake_waiter.interrupt_frame = 0;
     fake_waiter.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     fake_waiter.wait_channel = &channel;
+    fake_waiter.wait_kind = PROS_THREAD_WAIT_IPC;
     fake_waiter.next = 0;
     fake_waiter.prev = 0;
     if (object_retain(&channel.object) != 0)
