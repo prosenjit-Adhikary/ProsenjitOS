@@ -164,6 +164,10 @@ static int ipc_channel_state_valid(const struct pros_ipc_channel *channel,
                 !thread_wait_registration_matches(
                     waiter, channel, PROS_THREAD_WAIT_IPC))
                 return 0;
+            /* A thread may own at most one queue link per object. */
+            for (uint32_t j = 0u; j < i; ++j)
+                if (channel->waiters[j] == waiter)
+                    return 0;
         } else if (channel->waiters[i]) {
             return 0;
         }
@@ -721,6 +725,16 @@ int ipc_channel_selftest(void) {
     if (malformed_ipc_waiter_accepted)
         return -11;
     if (!ipc_channel_waiter_valid(&channel, &fake_waiter))
+        return -11;
+    /* Duplicate queue links would otherwise release the same wait pin twice. */
+    channel.waiters[1] = &fake_waiter;
+    channel.waiter_count = 2u;
+    int duplicate_ipc_waiter_accepted =
+        ipc_channel_waiter_valid(&channel, &fake_waiter);
+    channel.waiters[1] = 0;
+    channel.waiter_count = 1u;
+    if (duplicate_ipc_waiter_accepted ||
+        !ipc_channel_waiter_valid(&channel, &fake_waiter))
         return -11;
 
     if (ipc_channel_revoke(&channel) != PROSENJIT_IPC_OK ||
