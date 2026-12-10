@@ -69,7 +69,8 @@ are not implemented until the generic wait layer is integrated.
 
 1. Replace the thread's IPC-specific wait pointer with a generic wait
    registration that safely represents multiple waitable objects.
-2. Add EVENT waiter registration, signal-to-wakeup and auto-reset consumption.
+2. Generalize the current typed IPC/EVENT waiter metadata into a shared
+   wait-registration abstraction, including cross-object ownership.
 3. Implement coordinated IPC/EVENT WaitAny and WaitAll, including duplicate
    object handling and atomic registration/rollback.
 4. Add a timeout/deadline queue and cancellation-safe timeout worker.
@@ -79,7 +80,8 @@ are not implemented until the generic wait layer is integrated.
 
 ## Verification
 
-Commit `fb9485c` passed exact-head Build/Boot and Security Architecture
-workflows, including ISO QEMU and native BIOS QEMU tests. The typed EVENT
-foundation at `a721db1` also passed both workflows and both QEMU boot paths.
-Subsequent event-lock hardening is being revalidated separately.
+The IPC foundation and typed EVENT foundation previously passed exact-head
+Build/Boot and Security Architecture workflows, including ISO QEMU and native
+BIOS QEMU tests. EVENT waiter integration and its lock-order changes are under
+exact-head CI validation; do not treat earlier workflow results as validation
+of this newer code.
