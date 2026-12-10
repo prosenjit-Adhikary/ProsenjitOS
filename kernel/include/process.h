@@ -147,6 +147,13 @@ int process_spawn_path_owned(struct pros_process *parent, const char *path,
                              const char *const *envp, uint32_t envc,
                              uint64_t *pid_out,
                              uint64_t *cleanup_token_out);
+int process_spawn_path_owned_with_control_handle(
+                             struct pros_process *parent, const char *path,
+                             const char *const *argv, uint32_t argc,
+                             const char *const *envp, uint32_t envc,
+                             uint64_t parent_control_handle,
+                             uint64_t *pid_out,
+                             uint64_t *cleanup_token_out);
 int process_spawn_path_retry_cleanup(uint64_t cleanup_token);
 /* Userspace retry is bound to the active parent process that owns the token. */
 int process_spawn_path_retry_cleanup_owned(struct pros_process *parent,
