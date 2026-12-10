@@ -530,8 +530,15 @@ int kernel_cpl3_timer_preemption_test_allowed(void) {
      * kernel service handoff when a retained deferred-completion token is
      * waiting. The worker is selected only while it is READY and queued.
      */
-    if (thread_wait_worker_preemption_allowed(current))
+    if (thread_wait_worker_preemption_allowed(current)) {
+        if (!current || !current->kernel_stack_base ||
+            current->kernel_stack_size != PROS_THREAD_KERNEL_STACK_SIZE ||
+            cpu_get_kernel_stack() !=
+                (uint64_t)(uintptr_t)current->kernel_stack_base +
+                    current->kernel_stack_size)
+            return 0;
         return 1;
+    }
 
     if (!cpl3_spawn_timer_preemption_armed ||
         !cpl3_spawn_child_thread ||
