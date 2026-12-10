@@ -5,6 +5,24 @@
 
 #define PROS_DML_RUNTIME_MAGIC 0x44524D31u
 #define PROS_DML_INVALID_PROCESS_HANDLE 0u
+#define PROS_DML_RUNTIME_EVENT_CAPACITY 16u
+
+enum pros_dml_runtime_event_type {
+    PROS_DML_EVENT_SESSION_STARTING = 1,
+    PROS_DML_EVENT_SESSION_STARTED = 2,
+    PROS_DML_EVENT_SESSION_START_FAILED = 3,
+    PROS_DML_EVENT_SESSION_STOPPING = 4,
+    PROS_DML_EVENT_SESSION_STOPPED = 5,
+    PROS_DML_EVENT_SESSION_STOP_FAILED = 6
+};
+
+struct pros_dml_runtime_event {
+    uint64_t sequence;
+    uint64_t session_generation;
+    uint32_t type;
+    int32_t status;
+    char desktop_id[PROS_DML_ID_MAX];
+};
 
 /*
  * Platform adapter for real process operations. start() must return zero only
@@ -34,6 +52,12 @@ struct pros_dml_runtime {
     uint32_t active_order[PROS_DML_MAX_DESKTOPS];
     uint32_t active_count;
     uint32_t active_root;
+    uint64_t session_generation;
+    uint64_t next_event_sequence;
+    uint32_t event_head;
+    uint32_t event_tail;
+    uint32_t event_count;
+    struct pros_dml_runtime_event events[PROS_DML_RUNTIME_EVENT_CAPACITY];
 };
 
 int pros_dml_runtime_init(struct pros_dml_runtime *runtime,
@@ -45,5 +69,8 @@ int pros_dml_runtime_start(struct pros_dml_runtime *runtime,
 int pros_dml_runtime_stop(struct pros_dml_runtime *runtime);
 int pros_dml_runtime_active(const struct pros_dml_runtime *runtime,
                             const char **desktop_id);
+int pros_dml_runtime_event_next(
+    struct pros_dml_runtime *runtime,
+    struct pros_dml_runtime_event *event_out);
 
 #endif
