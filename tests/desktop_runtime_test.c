@@ -572,6 +572,22 @@ int main(void)
                                                 &first_session_ref) ==
           PROS_DML_OK, 18);
     {
+        struct pros_dml_session_ref preserved_output = {
+            0xA5u, 0x5Au, 0x1234u, 0x5678u, 0x9ABCu
+        };
+        const struct pros_dml_session_ref expected_output = preserved_output;
+        uint32_t saved_root = runtime.active_root;
+
+        /* An unhealthy/incomplete runtime must not publish a partial token. */
+        runtime.active_root = PROS_DML_NO_SELECTION;
+        CHECK(pros_dml_runtime_get_session_ref(&runtime,
+                                               &preserved_output) ==
+              PROS_DML_ESTATE, 18);
+        CHECK(memcmp(&preserved_output, &expected_output,
+                     sizeof(expected_output)) == 0, 18);
+        runtime.active_root = saved_root;
+    }
+    {
         struct pros_dml_session_ref malformed = first_session_ref;
         malformed.reserved = 1u;
         CHECK(pros_dml_runtime_validate_session_ref(&runtime, &malformed) ==
