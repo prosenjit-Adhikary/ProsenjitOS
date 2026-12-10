@@ -430,12 +430,18 @@ static int event_coordinated_recheck_locked(
         outcome = PROS_WAIT_OUTCOME_SIGNALED;
     else
         return 0;
-    if (outcome == PROS_WAIT_OUTCOME_SIGNALED &&
-        !event->manual_reset && event->signaled)
-        event->signaled = 0u;
     int rc = event_coordinated_claim_locked(link, outcome);
-    if (rc == 1)
+    if (rc == 1) {
+        /*
+         * An auto-reset signal is consumed only by the waiter that actually
+         * wins the coordinator. During ARMING, claim returns 0 and the
+         * arming thread must be able to observe the condition on its recheck.
+         */
+        if (outcome == PROS_WAIT_OUTCOME_SIGNALED &&
+            !event->manual_reset && event->signaled)
+            event->signaled = 0u;
         return 1;
+    }
     uint32_t state = PROS_WAIT_COORDINATOR_EMPTY;
     if (pros_wait_coordinator_read(&link->registration->coordinator,
             link->generation, &state, 0, 0) == 0 &&
@@ -3576,6 +3582,64 @@ int object_selftest(void)
             object_release_owner(&detach_guard_event.object) != 0)
             return -64;
         detach_guard_waiter.state = PROS_THREAD_DEAD;
+    }
+
+    /*
+     * A signal observed while a coordinated registration is still ARMING
+     * must remain available for the arming recheck. In particular, an
+     * auto-reset EVENT must not consume the signal when coordinator_claim()
+     * deliberately declines an early notification.
+     */
+    {
+        static struct pros_event_object arming_event;
+        static struct pros_thread arming_waiter;
+        arming_waiter = (struct pros_thread){0};
+        arming_waiter.owner_kind = PROS_THREAD_OWNER_KERNEL;
+        arming_waiter.state = PROS_THREAD_RUNNING;
+        if (object_event_init(&arming_event, 0, 0) != 0 ||
+            thread_wait_registration_begin_coordinated(
+                &arming_waiter, 1u) != 0)
+            return -65;
+
+        struct pros_wait_owner_release release = {
+            0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+        };
+        uint64_t flags = object_irq_save();
+        int publish_rc = thread_wait_registration_publish_link_with_ops(
+            &arming_waiter, PROS_THREAD_WAIT_EVENT, &arming_event,
+            &event_coordinated_wait_ops, &release);
+        object_irq_restore(flags);
+        if (publish_rc != 0) {
+            if (release.state == PROS_WAIT_OWNER_RELEASE_PENDING)
+                (void)thread_wait_owner_release_dispatch(&release);
+            if (arming_waiter.wait_registration.link_count != 0u)
+                (void)thread_wait_registration_abort_and_drain_coordinated(
+                    &arming_waiter);
+            else
+                (void)thread_wait_registration_abort_coordinated(
+                    &arming_waiter);
+            return -66;
+        }
+
+        struct pros_wait_registration_link *link =
+            pros_wait_registration_find_link(
+                &arming_waiter.wait_registration,
+                PROS_THREAD_WAIT_EVENT, &arming_event);
+        flags = object_irq_save();
+        arming_event.signaled = 1u;
+        int recheck_rc = event_coordinated_recheck_locked(link);
+        int signal_preserved = arming_event.signaled == 1u;
+        object_irq_restore(flags);
+        int drain_rc =
+            thread_wait_registration_abort_and_drain_coordinated(
+                &arming_waiter);
+        if (recheck_rc != 0 || !signal_preserved || drain_rc != 0 ||
+            arming_event.waiter_count != 0u ||
+            arming_event.object.refcount != 1u ||
+            arming_event.signaled != 1u ||
+            object_release_owner(&arming_event.object) != 0)
+            return -67;
+        arming_waiter.state = PROS_THREAD_DEAD;
     }
 
     return 0;
