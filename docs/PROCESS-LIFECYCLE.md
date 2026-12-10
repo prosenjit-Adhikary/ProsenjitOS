@@ -311,3 +311,17 @@ The audit-found raw-pointer lifetime gap is now being addressed in a dedicated p
 If exact-head kernel/QEMU validation passes, PR #770's base will be moved onto this IPC-lifetime prerequisite so the existing DML PR stack inherits the fix. Do not claim Phase 3 completion before that dependency is integrated and the remaining session-control path is tested.
 
 - Latest PR #781 candidate after moving channel teardown behind all shared-channel regressions: `f80162b3163236ca9a43b497815dc1175f7714fc`. Exact-head Build/Boot is pending and Security Architecture is running; the previous ISO QEMU failure remains open until this head is verified.
+
+
+## 2026-12-10 — Phase 3 DML session-orchestration foundation gate
+
+**Foundation status: COMPLETE at the DML/userspace orchestration boundary.** This supersedes earlier audit checkpoints that predate the refreshed #772/#780 heads; it does not waive the separate production integration gates below.
+
+- PR #772 current head `5152a0731264daff793680dc800f4e8b55bd82a4`: Build/Boot #48378264475 and Security Architecture #48378264514 succeeded. The tested scope is the backend-neutral DML dependency/session orchestrator and its host regression suite.
+- PR #780 is now based on that exact #772 head. Exact PR #780 head `1bbe1bfba03beb30481aaf590d1fbf589b7d16f7`: Build/Boot #48463093171 and Security Architecture #48463093242 succeeded. The Build job verified the PR merge checkout, architecture/documentation contracts, DML manager/runtime tests (including pthread concurrency and session-reference regressions), warnings-as-errors kernel build, exFAT check and ISO QEMU boot. Native BIOS QEMU was skipped by changed-path policy.
+- The completed DML foundation now includes dependency-first start, reverse-order stop, rollback and retryable cleanup, single-root session health reporting, runtime-local session references, monotonically increasing 64-bit generations and runtime-instance cookies, stale-after-stop/restart and cross-runtime/storage-reuse rejection, fail-closed generation exhaustion, and an atomic nonblocking gate across all public runtime APIs. Concurrent callers fail fast with ESTATE; backend callback re-entry is rejected.
+- Regression coverage also proves that an unhealthy/incomplete runtime does not overwrite the caller's session-reference output, and that the serialized runtime gate rejects a concurrent query while start is blocked in a backend callback.
+
+**Phase boundary:** This completes the Phase 3 *session-orchestration foundation*, not a production desktop session. A DML session reference is not a kernel capability or authorization grant. The following remain separate production-integration gates and must not be claimed complete: real CPL3 process launch through the reviewed ABI, spawn-time IPC/bootstrap-handle transfer, safe IPC operation pinning and channel finalizer ordering (being hardened on the existing Phase 2 object branch), graceful service stop/timeout/cancellation, suspend/resume, multi-session isolation/concurrency, session-aware IPC/EVENT authorization, display/input/compositor integration, physical hardware and SMP validation. The native DML adapter in PR #778 remains force-stop-only and host-tested through an injected syscall transport; it has no demonstrated CPL3 launch.
+
+PR #772, #778 and #780 remain Draft/Open/Unmerged; exact-head CI does not substitute for formal review, dependency-stack reconciliation or merge approval. No merge was performed.
