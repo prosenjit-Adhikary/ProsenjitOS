@@ -1676,6 +1676,7 @@ int object_selftest(void)
     struct pros_object transfer_object, pin_object;
     struct pros_handle_table pin_table;
     struct pros_object *pinned_object = 0;
+    struct pros_object *pinned_ref = 0;
     uint64_t pin_handle;
     static struct pros_handle_table finalizer_table;
     static struct pros_handle_table source, target;
@@ -1721,12 +1722,13 @@ int object_selftest(void)
         handle_acquire(&pin_table, pin_handle, PROSENJIT_CAP_WRITE,
                        PROS_OBJECT_IPC, &pinned_object) != 0 ||
         pinned_object != &pin_object || pin_object.refcount != 3u ||
+        (pinned_ref = pinned_object) == 0 ||
         handle_close(&pin_table, pin_handle) != 0 ||
         pin_object.refcount != 2u ||
         pin_object.type != PROS_OBJECT_IPC ||
         handle_acquire(&pin_table, pin_handle, PROSENJIT_CAP_READ,
                        PROS_OBJECT_IPC, &pinned_object) == 0 ||
-        object_release(pinned_object) != 0 ||
+        object_release(pinned_ref) != 0 ||
         pin_object.refcount != 1u ||
         object_release_owner(&pin_object) != 0 ||
         pin_object.refcount != 0u ||
