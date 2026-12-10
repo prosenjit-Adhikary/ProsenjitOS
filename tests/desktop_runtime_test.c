@@ -527,6 +527,15 @@ int main(void)
               PROS_DML_OK, 18);
         CHECK(pros_dml_runtime_stop(&event_runtime) == PROS_DML_OK, 18);
         drain_events(&event_runtime);
+        {
+            uint64_t previous_cookie = event_runtime.instance_cookie;
+            memset(&event_runtime, 0, sizeof(event_runtime));
+            CHECK(pros_dml_runtime_init(&event_runtime, &manager, &ops,
+                                        &event_mock) == PROS_DML_OK, 18);
+            CHECK(event_runtime.instance_cookie != previous_cookie &&
+                  event_runtime.session_generation == 0u &&
+                  event_runtime.next_event_sequence == 1u, 18);
+        }
     }
 
     (void)puts("desktop runtime tests passed");
