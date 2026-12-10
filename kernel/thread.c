@@ -82,6 +82,46 @@ static int thread_wait_registration_single_valid(
     return 1;
 }
 
+static int thread_wait_registration_multi_valid(
+    const struct pros_wait_registration *registration)
+{
+    if (!registration || registration->entry_count < 2u ||
+        registration->entry_count > PROS_THREAD_WAIT_OBJECTS_MAX ||
+        (registration->mode != PROS_WAIT_MODE_ANY &&
+         registration->mode != PROS_WAIT_MODE_ALL) ||
+        registration->winner_index != UINT32_MAX ||
+        registration->completed != 0u || registration->result != 0u)
+        return 0;
+
+    for (uint32_t i = 0u; i < registration->entry_count; ++i) {
+        const struct pros_wait_registration_entry *entry =
+            &registration->entries[i];
+        if (!entry->object ||
+            (entry->kind != PROS_THREAD_WAIT_IPC &&
+             entry->kind != PROS_THREAD_WAIT_EVENT) ||
+            entry->owns_reference != 1u || entry->reserved[0] ||
+            entry->reserved[1] || entry->reserved[2])
+            return 0;
+        for (uint32_t j = i + 1u; j < registration->entry_count; ++j) {
+            const struct pros_wait_registration_entry *other =
+                &registration->entries[j];
+            if (entry->object == other->object)
+                return 0;
+        }
+    }
+
+    for (uint32_t i = registration->entry_count;
+         i < PROS_THREAD_WAIT_OBJECTS_MAX; ++i) {
+        const struct pros_wait_registration_entry *unused =
+            &registration->entries[i];
+        if (unused->object || unused->kind != PROS_THREAD_WAIT_NONE ||
+            unused->owns_reference || unused->reserved[0] ||
+            unused->reserved[1] || unused->reserved[2])
+            return 0;
+    }
+    return 1;
+}
+
 static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
 static struct pros_thread *current_thread;
@@ -1507,6 +1547,32 @@ int thread_kernel_selftest(void) {
     probe.wait_registration.entries[1].owns_reference = 1u;
     if (thread_wait_registration_single_valid(&probe.wait_registration,
             &probe, PROS_THREAD_WAIT_EVENT))
+        return -3;
+    thread_wait_registration_reset(&probe);
+    if (!thread_wait_registration_empty(&probe.wait_registration))
+        return -3;
+
+    /*
+     * Descriptor-only contract for coordinated multi-object waits. This does
+     * not claim that IPC/EVENT queues are linked yet; it validates the bounded
+     * registration set before queue integration is introduced.
+     */
+    probe.wait_registration.entries[0].object = &probe;
+    probe.wait_registration.entries[0].kind = PROS_THREAD_WAIT_IPC;
+    probe.wait_registration.entries[0].owns_reference = 1u;
+    probe.wait_registration.entries[1].object = &probe.wait_registration;
+    probe.wait_registration.entries[1].kind = PROS_THREAD_WAIT_EVENT;
+    probe.wait_registration.entries[1].owns_reference = 1u;
+    probe.wait_registration.entry_count = 2u;
+    probe.wait_registration.mode = PROS_WAIT_MODE_ANY;
+    if (!thread_wait_registration_multi_valid(&probe.wait_registration))
+        return -3;
+    probe.wait_registration.mode = PROS_WAIT_MODE_ALL;
+    if (!thread_wait_registration_multi_valid(&probe.wait_registration))
+        return -3;
+    probe.wait_registration.entries[1].object =
+        probe.wait_registration.entries[0].object;
+    if (thread_wait_registration_multi_valid(&probe.wait_registration))
         return -3;
     thread_wait_registration_reset(&probe);
     if (!thread_wait_registration_empty(&probe.wait_registration))
