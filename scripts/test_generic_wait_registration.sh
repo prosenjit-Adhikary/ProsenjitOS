@@ -4,6 +4,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 THREAD_H="$ROOT/kernel/include/thread.h"
 THREAD_C="$ROOT/kernel/thread.c"
 KERNEL_C="$ROOT/kernel/kernel.c"
+TIMER_C="$ROOT/kernel/timer.c"
 
 grep -Fq '#define PROS_THREAD_WAIT_OBJECTS_MAX 4u' "$THREAD_H"
 grep -Fq 'enum pros_wait_mode' "$THREAD_H"
@@ -72,5 +73,30 @@ grep -Fq 'thread_wait_registration_single_valid(' <<<"$preflight"
 grep -Fq 'thread_wait_registration_empty(' <<<"$preflight"
 grep -Fq 'entry->owns_reference != 1u' "$THREAD_C"
 grep -Fq 'thread_wait_registration_reset(thread)' "$THREAD_C"
+
+
+# Deadline worker must validate descriptor + object-queue membership before
+# dispatch, and retain failed wakeups for a later tick.
+timeout_worker="$(sed -n '/^void thread_wait_timeout_tick(void)/,/^}/p' "$THREAD_C")"
+grep -Fq 'thread_wait_registration_single_valid(' <<<"$timeout_worker"
+grep -Fq 'ipc_channel_waiter_valid(' <<<"$timeout_worker"
+grep -Fq 'event_waiter_valid(' <<<"$timeout_worker"
+grep -Fq 'ipc_timeout_waiter(waiter, now)' <<<"$timeout_worker"
+grep -Fq 'event_timeout_waiter(waiter, now)' <<<"$timeout_worker"
+grep -Fq 'dispatch_rc < 0' <<<"$timeout_worker"
+grep -Fq 'wait_timeout_retries' <<<"$timeout_worker"
+grep -Fq 'wait_timeout_invalid' <<<"$timeout_worker"
+grep -Fq 'thread_wait_timeout_completed_count' "$THREAD_C"
+grep -Fq 'thread_wait_timeout_retry_count' "$THREAD_C"
+grep -Fq 'thread_wait_timeout_invalid_count' "$THREAD_C"
+
+# Deadline arithmetic is isolated and covered for infinity, zero, ceil-rounding
+# and overflow saturation by the in-kernel timer self-test.
+grep -Fq 'timer_deadline_from_ms(' "$TIMER_C"
+grep -Fq 'timer_deadline_from_ms(100u, timer_hz, UINT64_MAX' "$TIMER_C"
+grep -Fq 'timer_deadline_from_ms(100u, timer_hz, 0u' "$TIMER_C"
+grep -Fq 'timer_deadline_from_ms(100u, 100u, 1u' "$TIMER_C"
+grep -Fq 'timer_deadline_from_ms(UINT64_MAX - 1u, 1000u, 1u' "$TIMER_C"
+grep -Fq 'timer_deadline_from_ms(100u, 1000u, UINT64_MAX - 1u' "$TIMER_C"
 
 echo "ProsenjitOS: generic wait-registration lifecycle invariants passed"
