@@ -471,8 +471,8 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
              * concurrent close/revoke between the earlier type check and this
              * acquire must fail without exposing a stale object pointer.
              */
-            if (handle_acquire(&process->handles, handle, PROSENJIT_CAP_WRITE,
-                               PROS_OBJECT_IPC, &object) != 0) {
+            if (process_acquire_handle(process, handle, PROSENJIT_CAP_WRITE,
+                                               PROS_OBJECT_IPC, &object) != 0) {
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
@@ -522,8 +522,8 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
                 return;
             }
 
-            if (handle_acquire(&process->handles, handle, PROSENJIT_CAP_READ,
-                               PROS_OBJECT_IPC, &object) != 0) {
+            if (process_acquire_handle(process, handle, PROSENJIT_CAP_READ,
+                                               PROS_OBJECT_IPC, &object) != 0) {
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
