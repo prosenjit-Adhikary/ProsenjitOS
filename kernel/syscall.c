@@ -898,11 +898,18 @@ ipc_receive_retry: ;
             current->interrupt_frame = 0;
             current->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
             current->blocked_syscall = PROSENJIT_SYS_EVENT_WAIT;
-            int wait_rc = event_wait((struct pros_event *)object, current);
+            int wait_rc = event_wait_timeout((struct pros_event *)object, current,
+                registers[4]);
             if (wait_rc == PROSENJIT_EVENT_OK) {
                 current->blocked_syscall = 0;
                 (void)object_release(object);
                 registers[0] = PROSENJIT_SYSCALL_OK;
+                return;
+            }
+            if (wait_rc == PROSENJIT_EVENT_ETIMEDOUT) {
+                current->blocked_syscall = 0u;
+                (void)object_release(object);
+                registers[0] = PROSENJIT_SYSCALL_ETIMEDOUT;
                 return;
             }
             if (wait_rc == PROSENJIT_EVENT_EBUSY &&
