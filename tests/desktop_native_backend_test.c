@@ -313,6 +313,9 @@ int main(void)
     unsafe = make_manifest("xfce", "../bin/evil");
     CHECK(ops.start(&unsafe, &handle, &backend) == PROS_DML_EINVAL, 10);
     unsafe = xfce;
+    unsafe.required_features = 0u;
+    CHECK(ops.start(&unsafe, &handle, &backend) == PROS_DML_EFEATURE, 10);
+    unsafe = xfce;
     unsafe.abi_version++;
     CHECK(ops.start(&unsafe, &handle, &backend) == PROS_DML_EINVAL, 10);
     unsafe = xfce;
