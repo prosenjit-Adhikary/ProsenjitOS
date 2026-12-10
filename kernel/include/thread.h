@@ -156,6 +156,8 @@ enum pros_thread_wait_kind {
     PROS_THREAD_WAIT_IPC = 1,
     PROS_THREAD_WAIT_EVENT = 2
 };
+int thread_wait_registration_matches(const struct pros_thread *thread,
+                                      const void *object, uint32_t kind);
 int thread_block(void *wait_channel);
 int thread_block_kind(void *wait_channel, enum pros_thread_wait_kind kind);
 int thread_wake(struct pros_thread *thread);
