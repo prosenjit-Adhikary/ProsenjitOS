@@ -30,8 +30,9 @@ typedef uint64_t (*pros_dml_session_control_invoke_fn)(
 typedef int (*pros_dml_session_shutdown_fn)(void *context);
 
 /*
- * Call from the desktop application's event loop. Returns 0 when no STOP is
- * pending, 1 after the shutdown callback and ACK have completed, and a
+ * Call from the desktop application's event loop with its receive endpoint
+ * (RDI at process entry) and send endpoint (RSI at process entry). Returns 0
+ * when no STOP is pending, 1 after shutdown and ACK, and a
  * negative value on malformed protocol or syscall/callback failure.
  *
  * State must be zero-initialized and retained across calls. If ACK delivery
