@@ -326,7 +326,7 @@ int handle_acquire(const struct pros_handle_table *table,
         handle_decode(handle, &slot, &generation) != 0)
         goto out;
 
-    struct pros_handle_entry *entry = (struct pros_handle_entry *)&table->entries[slot];
+    const struct pros_handle_entry *entry = &table->entries[slot];
     if (!entry->object || entry->generation != generation ||
         entry->reserved != 0u || entry->rights == 0u ||
         (entry->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
