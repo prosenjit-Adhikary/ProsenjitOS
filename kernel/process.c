@@ -1590,6 +1590,7 @@ static int process_selftest_run(void)
     struct pros_vfs_mount test_mount = {0};
     struct pros_vfs_mount replacement_mount = {0};
     struct pros_object handle_test_object;
+    struct pros_object *handle_test_acquired = 0;
     struct pros_object transfer_test_object;
     struct pros_object exit_guest_object;
     struct pros_ipc_channel revoke_test_channel;
@@ -1626,7 +1627,18 @@ static int process_selftest_run(void)
                             &handle_test_type) == 0 ||
         process_check_handle(&parent, handle_test_value,
                              PROSENJIT_CAP_READ, PROS_OBJECT_FILE) != 0 ||
+        process_acquire_handle(&parent, handle_test_value,
+                               PROSENJIT_CAP_WRITE, PROS_OBJECT_FILE,
+                               &handle_test_acquired) == 0 ||
+        handle_test_acquired != 0 ||
+        process_acquire_handle(&parent, handle_test_value,
+                               PROSENJIT_CAP_READ, PROS_OBJECT_FILE,
+                               &handle_test_acquired) != 0 ||
+        handle_test_acquired != &handle_test_object ||
+        handle_test_object.refcount != 3u ||
         process_close_handle(&parent, handle_test_value) != 0 ||
+        handle_test_object.refcount != 2u ||
+        object_release(handle_test_acquired) != 0 ||
         handle_test_object.refcount != 1u ||
         process_close_handle(&parent, handle_test_value) == 0)
         return -32;
