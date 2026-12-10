@@ -223,22 +223,31 @@ int event_wake_waiters(struct pros_event *event)
     return rc;
 }
 
-static uint64_t event_deadline_from_ms(uint64_t timeout_ms)
+static int event_deadline_from_ms(uint64_t timeout_ms,
+                                    uint64_t *deadline_out)
 {
-    if (timeout_ms == UINT64_MAX) return 0u;
+    if (!deadline_out) return -1;
+    *deadline_out = 0u;
+    if (timeout_ms == UINT64_MAX) return 0;
     uint32_t hz = timer_frequency_hz();
-    if (hz == 0u) return UINT64_MAX;
+    if (hz == 0u) return -1;
     uint64_t whole = timeout_ms / 1000u;
     uint64_t remainder = timeout_ms % 1000u;
-    if (whole > UINT64_MAX / hz) return UINT64_MAX;
+    if (whole > UINT64_MAX / hz) {
+        *deadline_out = UINT64_MAX;
+        return 0;
+    }
     uint64_t delta = whole * hz;
     uint64_t fractional = (remainder * (uint64_t)hz + 999u) / 1000u;
-    if (UINT64_MAX - delta < fractional) return UINT64_MAX;
+    if (UINT64_MAX - delta < fractional) {
+        *deadline_out = UINT64_MAX;
+        return 0;
+    }
     delta += fractional;
     if (delta == 0u) delta = 1u;
     uint64_t now = timer_ticks();
-    if (UINT64_MAX - now < delta) return UINT64_MAX;
-    return now + delta;
+    *deadline_out = UINT64_MAX - now < delta ? UINT64_MAX : now + delta;
+    return 0;
 }
 
 int event_wait_timeout(struct pros_event *event, struct pros_thread *thread,
@@ -281,6 +290,11 @@ int event_wait_timeout(struct pros_event *event, struct pros_thread *thread,
             return PROSENJIT_EVENT_EINVAL;
         }
     }
+    uint64_t deadline_tick = 0u;
+    if (event_deadline_from_ms(timeout_ms, &deadline_tick) != 0) {
+        event_unlock(event, flags);
+        return PROSENJIT_EVENT_EINVAL;
+    }
     if (object_retain(&event->object) != 0) {
         event_unlock(event, flags);
         return PROSENJIT_EVENT_EINVAL;
@@ -290,15 +304,7 @@ int event_wait_timeout(struct pros_event *event, struct pros_thread *thread,
         event_unlock(event, flags);
         return PROSENJIT_EVENT_EINVAL;
     }
-    thread->wait_deadline_tick = event_deadline_from_ms(timeout_ms);
-    if (timeout_ms != UINT64_MAX && thread->wait_deadline_tick == UINT64_MAX) {
-        (void)event_cancel_waiter(event, thread);
-        thread->wait_channel = 0;
-        thread->wait_kind = PROS_THREAD_WAIT_NONE;
-        thread->state = PROS_THREAD_RUNNING;
-        event_unlock(event, flags);
-        return PROSENJIT_EVENT_EINVAL;
-    }
+    thread->wait_deadline_tick = deadline_tick;
     event->waiters[event->waiter_count++] = thread;
     event_unlock(event, flags);
     return PROSENJIT_EVENT_EBUSY; /* registered and blocked */
