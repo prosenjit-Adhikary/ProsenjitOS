@@ -11,6 +11,8 @@ struct pros_thread;
  * manager reset and before entering the first CPL3 continuation.
  */
 int thread_wait_worker_start(void);
+/* True only while the deferred completion worker accepts new submissions. */
+int thread_wait_worker_is_ready(void);
 
 /*
  * Submit after dropping the owner lock. The caller must already have acquired
