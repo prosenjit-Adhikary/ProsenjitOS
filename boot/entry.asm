@@ -490,7 +490,18 @@ user_test_entry:
     jne .user_halt
     mov r15, 7
 
-    ; Spawn a real trusted VFS-backed child through the versioned CPL3 ABI.
+    ; Create a session-scoped IPC capability, then place it in the v2
+    ; spawn request. The kernel transfers a child-local READ|WRITE handle
+    ; before publishing the child's initial user frame.
+    mov rax, 20                 ; PROSENJIT_SYS_IPC_CREATE
+    int 0x80
+    test rax, rax
+    jz .user_halt
+    mov [r14 + 200], rax
+    mov [r14 + 1024 + 552], rax
+    mov r15, 9
+
+    ; Spawn a trusted VFS-backed child through PROCESS_SPAWN ABI v2.
     lea rdi, [r14 + 1024]
     mov rax, 17                 ; PROSENJIT_SYS_PROCESS_SPAWN
     int 0x80
@@ -499,32 +510,76 @@ user_test_entry:
     test rdx, rdx               ; successful stage cleanup must be complete
     jnz .user_halt
     mov [r14 + 144], rax
+    mov r15, 10
 
-    mov rdi, [r14 + 144]
-    mov rsi, 74
-    mov rax, 19                 ; PROSENJIT_SYS_PROCESS_TERMINATE
+    ; Send a STOP message on this session's private control channel.
+    mov dword [r14 + 224], 0x444D4C43
+    mov word [r14 + 228], 1
+    mov word [r14 + 230], 1
+    mov qword [r14 + 232], 0x1234
+    mov rax, 5                  ; PROSENJIT_SYS_IPC_SEND
+    mov rdi, [r14 + 200]
+    lea rsi, [r14 + 224]
+    mov rdx, 16
     int 0x80
     test rax, rax
     jnz .user_halt
 
-    ; Again prove a bad output pointer does not reap the child prematurely.
-    mov rax, 16                 ; PROSENJIT_SYS_PROCESS_WAIT
-    mov rdi, [r14 + 144]
-    mov rsi, 0xFFFFFFFFFFFFF000
+    ; Poll for ACK. Cooperative yield lets the child consume STOP, reply,
+    ; and exit; the scheduler then resumes this parent.
+.session_wait_ack:
+    mov rax, 21                 ; PROSENJIT_SYS_IPC_TRY_RECEIVE
+    mov rdi, [r14 + 200]
+    lea rsi, [r14 + 240]
+    mov rdx, 16
+    lea rcx, [r14 + 256]
     int 0x80
-    mov rbx, 0xFFFFFFFFFFFFFFF2 ; PROSENJIT_SYSCALL_EFAULT
+    cmp rax, 16
+    je .session_ack_received
+    mov rbx, 0xFFFFFFFFFFFFFFF5 ; PROSENJIT_SYSCALL_EAGAIN
     cmp rax, rbx
     jne .user_halt
+    mov rax, 22                 ; PROSENJIT_SYS_SCHED_YIELD
+    int 0x80
+    jmp .session_wait_ack
 
+.session_ack_received:
+    cmp dword [r14 + 240], 0x444D4C43
+    jne .user_halt
+    cmp word [r14 + 244], 1
+    jne .user_halt
+    cmp word [r14 + 246], 2
+    jne .user_halt
+    cmp qword [r14 + 248], 0x1234
+    jne .user_halt
+    cmp dword [r14 + 256], 16
+    jne .user_halt
+    mov r15, 11
+
+    ; Reap the cooperative child after its ACK and verify its exit status.
+.session_wait_exit:
     mov rax, 16                 ; PROSENJIT_SYS_PROCESS_WAIT
     mov rdi, [r14 + 144]
-    lea rsi, [r14 + 160]
+    lea rsi, [r14 + 264]
+    int 0x80
+    test rax, rax
+    jz .session_child_reaped
+    mov rbx, 0xFFFFFFFFFFFFFFF5 ; PROSENJIT_SYSCALL_EAGAIN
+    cmp rax, rbx
+    jne .user_halt
+    mov rax, 22                 ; PROSENJIT_SYS_SCHED_YIELD
+    int 0x80
+    jmp .session_wait_exit
+
+.session_child_reaped:
+    cmp dword [r14 + 264], 38
+    jne .user_halt
+    mov rdi, [r14 + 200]
+    mov rax, 3                  ; PROSENJIT_SYS_HANDLE_CLOSE
     int 0x80
     test rax, rax
     jnz .user_halt
-    cmp dword [r14 + 160], 74
-    jne .user_halt
-    mov r15, 8
+    mov r15, 12
 
     ; Ask the kernel to finish the CPL3 test. The kernel validates the
     ; caller privilege and user mapping before returning to its trampoline.
@@ -543,7 +598,7 @@ align 16
 global user_spawn_lifecycle_test_entry
 user_spawn_lifecycle_test_entry:
     test rdi, rdi
-    jnz .spawn_lifecycle_fail_no_stack
+    jnz .spawn_session_control_entry
     cmp qword [rsp], 2
     jne .spawn_lifecycle_fail_no_stack
     mov rax, [rsp + 8]
@@ -722,6 +777,38 @@ user_spawn_lifecycle_test_entry:
     int 0x80
 .spawn_lifecycle_halt:
     jmp .spawn_lifecycle_halt
+
+.spawn_session_control_entry:
+    mov r12, rdi                ; child-local IPC control capability
+    sub rsp, 32
+    mov rax, 6                  ; PROSENJIT_SYS_IPC_RECEIVE (blocking)
+    mov rdi, r12
+    lea rsi, [rsp]
+    mov rdx, 16
+    lea rcx, [rsp + 16]
+    int 0x80
+    cmp rax, 16
+    jne .spawn_lifecycle_fail
+    cmp dword [rsp], 0x444D4C43
+    jne .spawn_lifecycle_fail
+    cmp word [rsp + 4], 1
+    jne .spawn_lifecycle_fail
+    cmp word [rsp + 6], 1
+    jne .spawn_lifecycle_fail
+    cmp dword [rsp + 16], 16
+    jne .spawn_lifecycle_fail
+    mov word [rsp + 6], 2       ; STOP -> ACK, preserving the session nonce
+    mov rax, 5                  ; PROSENJIT_SYS_IPC_SEND
+    mov rdi, r12
+    mov rsi, rsp
+    mov rdx, 16
+    int 0x80
+    test rax, rax
+    jnz .spawn_lifecycle_fail
+    mov rdi, 38
+    mov rax, 8                  ; PROSENJIT_SYS_PROCESS_EXIT
+    int 0x80
+    jmp .spawn_lifecycle_fail
 
 .spawn_lifecycle_fail_no_stack:
     mov rax, 8
