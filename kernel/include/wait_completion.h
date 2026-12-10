@@ -1548,14 +1548,36 @@ static inline int pros_wait_worker_gate_selftest(void)
 
     if (pros_wait_worker_gate_init(&gate) != 0)
         return -1;
+
+    /*
+     * A producer publishes work after the worker snapshots the sequence but
+     * before it enters PARKING. The stale snapshot must reject the park.
+     */
     observed = pros_wait_worker_gate_observe(&gate);
     if (observed != 0u ||
+        pros_wait_worker_gate_signal(&gate) != 0 ||
+        pros_wait_worker_gate_prepare_park(&gate, observed) != 1 ||
+        __atomic_load_n(&gate.state, __ATOMIC_ACQUIRE) !=
+            PROS_WAIT_WORKER_GATE_RUNNING)
+        return -1;
+
+    /* With a fresh snapshot, parking is allowed; a parked producer wakes it. */
+    observed = pros_wait_worker_gate_observe(&gate);
+    if (observed != 1u ||
         pros_wait_worker_gate_prepare_park(&gate, observed) != 0 ||
         __atomic_load_n(&gate.state, __ATOMIC_ACQUIRE) !=
             PROS_WAIT_WORKER_GATE_PARKED ||
-        pros_wait_worker_gate_resume(&gate) != 0 ||
+        pros_wait_worker_gate_signal(&gate) != 1 ||
         __atomic_load_n(&gate.state, __ATOMIC_ACQUIRE) !=
-            PROS_WAIT_WORKER_GATE_RUNNING)
+            PROS_WAIT_WORKER_GATE_RUNNING ||
+        pros_wait_worker_gate_resume(&gate) != 0)
+        return -1;
+
+    /* Shutdown/failure are terminal and cannot be mistaken for a wake. */
+    if (pros_wait_worker_gate_stop(&gate) != 0 ||
+        pros_wait_worker_gate_resume(&gate) != 1 ||
+        pros_wait_worker_gate_fail(&gate) != 0 ||
+        pros_wait_worker_gate_signal(&gate) != -1)
         return -1;
     return 0;
 }
