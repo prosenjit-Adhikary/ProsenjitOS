@@ -1100,9 +1100,12 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             if (prev->wait_kind == PROS_THREAD_WAIT_IPC)
                 (void)ipc_channel_wake_one(
                     (struct pros_ipc_channel *)prev->wait_channel);
-            else if (prev->wait_kind == PROS_THREAD_WAIT_EVENT)
+            else if (prev->wait_kind == PROS_THREAD_WAIT_EVENT) {
                 (void)event_wake_waiters(
                     (struct pros_event *)prev->wait_channel);
+                /* Retry a timeout whose first tick arrived before frame save. */
+                event_timeout_tick();
+            }
         }
     }
     struct pros_thread *next;
