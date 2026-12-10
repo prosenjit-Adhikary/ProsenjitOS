@@ -483,6 +483,41 @@ user_test_entry:
     cmp dword [r14 + 136], 73
     jne .user_halt
 
+    ; Spawn a real trusted VFS-backed child through the versioned CPL3 ABI.
+    lea rdi, [r14 + 1024]
+    mov rax, 17                 ; PROSENJIT_SYS_PROCESS_SPAWN
+    int 0x80
+    test rax, rax
+    jz .user_halt
+    test rdx, rdx               ; successful stage cleanup must be complete
+    jnz .user_halt
+    mov [r14 + 144], rax
+
+    mov rdi, [r14 + 144]
+    mov rsi, 74
+    mov rax, 19                 ; PROSENJIT_SYS_PROCESS_TERMINATE
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
+    ; Again prove a bad output pointer does not reap the child prematurely.
+    mov rax, 16                 ; PROSENJIT_SYS_PROCESS_WAIT
+    mov rdi, [r14 + 144]
+    mov rsi, 0xFFFFFFFFFFFFF000
+    int 0x80
+    mov rbx, 0xFFFFFFFFFFFFFFF2 ; PROSENJIT_SYSCALL_EFAULT
+    cmp rax, rbx
+    jne .user_halt
+
+    mov rax, 16                 ; PROSENJIT_SYS_PROCESS_WAIT
+    mov rdi, [r14 + 144]
+    lea rsi, [r14 + 160]
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+    cmp dword [r14 + 160], 74
+    jne .user_halt
+
     ; Ask the kernel to finish the CPL3 test. The kernel validates the
     ; caller privilege and user mapping before returning to its trampoline.
     mov rax, 2
