@@ -1,6 +1,8 @@
 #include "ipc.h"
 #include "thread.h"
 #include "process.h"
+#include "timer.h"
+#include "../../include/abi/syscall.h"
 
 #define PROS_IPC_OWNED_CHANNEL_SLOTS 16u
 
@@ -384,7 +386,25 @@ uint32_t ipc_channel_capacity(const struct pros_ipc_channel *channel) {
     return channel ? PROSENJIT_IPC_CAPACITY : 0;
 }
 
-int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *thread) {
+static uint64_t ipc_deadline_from_ms(uint64_t timeout_ms)
+{
+    if (timeout_ms == UINT64_MAX) return 0u;
+    uint32_t hz = timer_frequency_hz();
+    if (hz == 0u) return UINT64_MAX;
+    uint64_t whole = timeout_ms / 1000u;
+    uint64_t remainder = timeout_ms % 1000u;
+    if (whole > UINT64_MAX / hz) return UINT64_MAX;
+    uint64_t delta = whole * hz;
+    uint64_t fractional = (remainder * (uint64_t)hz + 999u) / 1000u;
+    if (UINT64_MAX - delta < fractional) return UINT64_MAX;
+    delta += fractional;
+    if (delta == 0u) delta = 1u;
+    uint64_t now = timer_ticks();
+    return UINT64_MAX - now < delta ? UINT64_MAX : now + delta;
+}
+
+int ipc_channel_wait_timeout(struct pros_ipc_channel *channel,
+                             struct pros_thread *thread, uint64_t timeout_ms) {
     if (!channel || !thread)
         return PROSENJIT_IPC_EINVAL;
     uint64_t irq_flags = ipc_lock(channel);
@@ -400,6 +420,10 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EALREADY;
     }
+    if (timeout_ms == 0u) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_ETIMEOUT;
+    }
     if (channel->waiter_count >= PROSENJIT_IPC_CAPACITY) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
@@ -414,6 +438,11 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
      * The waiter can outlive the syscall's temporary handle pin. Retain the
      * channel before publishing the raw pointer in the waiter array.
      */
+    uint64_t deadline_tick = ipc_deadline_from_ms(timeout_ms);
+    if (timeout_ms != UINT64_MAX && deadline_tick == UINT64_MAX) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
     if (object_retain(&channel->object) != 0) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
@@ -423,9 +452,15 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
+    thread->wait_deadline_tick = deadline_tick;
     channel->waiters[channel->waiter_count++] = thread;
     ipc_unlock(channel, irq_flags);
     return PROSENJIT_IPC_OK;
+}
+
+int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *thread)
+{
+    return ipc_channel_wait_timeout(channel, thread, UINT64_MAX);
 }
 
 /*
@@ -485,6 +520,44 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
     }
     ipc_unlock(channel, irq_flags);
     return PROSENJIT_IPC_EEMPTY;
+}
+
+void ipc_timeout_tick(void)
+{
+    uint64_t now = timer_ticks();
+    for (uint32_t slot_index = 0u; slot_index < PROS_IPC_OWNED_CHANNEL_SLOTS;
+         ++slot_index) {
+        struct pros_ipc_owned_channel_slot *slot =
+            &ipc_owned_channel_slots[slot_index];
+        if (slot->used != 1u) continue;
+        struct pros_ipc_channel *channel = &slot->channel;
+        uint64_t irq_flags = ipc_lock(channel);
+        if (!ipc_channel_valid(channel)) {
+            ipc_unlock(channel, irq_flags);
+            continue;
+        }
+        uint32_t index = 0u;
+        while (index < channel->waiter_count) {
+            struct pros_thread *waiter = channel->waiters[index];
+            uint64_t deadline = waiter->wait_deadline_tick;
+            if (deadline == 0u || deadline > now) {
+                ++index;
+                continue;
+            }
+            if (thread_wake_complete(waiter,
+                    PROSENJIT_SYSCALL_ETIMEDOUT) == 0) {
+                for (uint32_t j = index + 1u;
+                     j < channel->waiter_count; ++j)
+                    channel->waiters[j - 1u] = channel->waiters[j];
+                --channel->waiter_count;
+                channel->waiters[channel->waiter_count] = 0;
+                (void)object_release(&channel->object);
+                continue;
+            }
+            ++index;
+        }
+        ipc_unlock(channel, irq_flags);
+    }
 }
 
 int ipc_channel_wake_one(struct pros_ipc_channel *channel) {
