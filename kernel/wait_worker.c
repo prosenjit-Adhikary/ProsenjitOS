@@ -231,6 +231,12 @@ static void wait_worker_entry(void)
     }
 }
 
+int thread_wait_worker_is_started(void)
+{
+    return __atomic_load_n(&wait_worker_lifecycle, __ATOMIC_ACQUIRE) !=
+           WAIT_WORKER_UNINITIALIZED;
+}
+
 int thread_wait_worker_is_ready(void)
 {
     return __atomic_load_n(&wait_worker_lifecycle, __ATOMIC_ACQUIRE) ==
