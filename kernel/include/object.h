@@ -188,6 +188,8 @@ int object_selftest(void);
 int object_retain(struct pros_object *object);
 /* Trusted owner-lock path: caller must already hold object_handle_lock. */
 int object_retain_locked(struct pros_object *object);
+/* Owner-lock path; refuses to drop the final object reference. */
+int object_release_locked_nonfinalizing(struct pros_object *object);
 /* Finalization payload may be dispatched after an owner-specific lock drops. */
 struct pros_object_finalize_event {
     struct pros_object *object;
