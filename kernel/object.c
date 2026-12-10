@@ -1673,7 +1673,10 @@ int object_selftest(void)
     static struct pros_object revoke_object;
     static struct pros_handle_table revoke_source, revoke_target;
     struct pros_object object, final_object, finalizer_object, guest_object;
-    struct pros_object transfer_object;
+    struct pros_object transfer_object, pin_object;
+    struct pros_handle_table pin_table;
+    struct pros_object *pinned_object = 0;
+    uint64_t pin_handle;
     static struct pros_handle_table finalizer_table;
     static struct pros_handle_table source, target;
     static struct pros_win_handle_table win_source, win_target;
@@ -1698,6 +1701,37 @@ int object_selftest(void)
     handle_table_init(&target);
     handle_table_init(&finalizer_table);
     object_finalizer_test_count = 0u;
+
+    /*
+     * An in-flight operation pin survives a concurrent handle close. The
+     * handle is invalidated immediately, but object storage remains referenced
+     * until the caller releases the acquired operation reference.
+     */
+    object_init(&pin_object, PROS_OBJECT_IPC);
+    handle_table_init(&pin_table);
+    pin_handle = handle_alloc(&pin_table, &pin_object,
+        PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE);
+    if (pin_handle == PROSENJIT_HANDLE_INVALID ||
+        pin_object.refcount != 2u ||
+        handle_acquire(&pin_table, pin_handle, PROSENJIT_CAP_ADMIN,
+                       PROS_OBJECT_IPC, &pinned_object) == 0 ||
+        handle_acquire(&pin_table, pin_handle, PROSENJIT_CAP_READ,
+                       PROS_OBJECT_FILE, &pinned_object) == 0 ||
+        pin_object.refcount != 2u ||
+        handle_acquire(&pin_table, pin_handle, PROSENJIT_CAP_WRITE,
+                       PROS_OBJECT_IPC, &pinned_object) != 0 ||
+        pinned_object != &pin_object || pin_object.refcount != 3u ||
+        handle_close(&pin_table, pin_handle) != 0 ||
+        pin_object.refcount != 2u ||
+        pin_object.type != PROS_OBJECT_IPC ||
+        handle_acquire(&pin_table, pin_handle, PROSENJIT_CAP_READ,
+                       PROS_OBJECT_IPC, &pinned_object) == 0 ||
+        object_release(pinned_object) != 0 ||
+        pin_object.refcount != 1u ||
+        object_release_owner(&pin_object) != 0 ||
+        pin_object.refcount != 0u ||
+        pin_object.type != PROS_OBJECT_NONE)
+        return -60;
     if (object_set_finalizer(&finalizer_object,
                              object_finalizer_test_callback,
                              &object_finalizer_test_count) != 0 ||
