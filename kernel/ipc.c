@@ -605,11 +605,8 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
-    /*
-     * A queued message takes precedence over waiter capacity: callers must
-     * retry receive instead of blocking after a sender has already won.
-     */
-    if (channel->count != 0) {
+    /* A queued message wins before a waiter registration is published. */
+    if (channel->count != 0u) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EALREADY;
     }
@@ -617,7 +614,7 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
-    for (uint32_t i = 0; i < channel->waiter_count; ++i) {
+    for (uint32_t i = 0u; i < channel->waiter_count; ++i) {
         struct pros_wait_registration_link *link = channel->waiters[i];
         if (link && link->registration &&
             link->registration->thread == thread) {
@@ -625,30 +622,35 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
             return PROSENJIT_IPC_EINVAL;
         }
     }
-    if (object_retain(&channel->object) != 0) {
+
+    if (thread_wait_registration_begin_coordinated(thread, 1u) != 0) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
-    if (thread_block(channel) != 0) {
-        (void)object_release(&channel->object);
-        ipc_unlock(channel, irq_flags);
-        return PROSENJIT_IPC_EINVAL;
-    }
-    channel->waiters[channel->waiter_count] =
-        pros_wait_registration_find_link(&thread->wait_registration,
-                                         PROS_THREAD_WAIT_IPC, channel);
-    if (!channel->waiters[channel->waiter_count]) {
-        /*
-         * thread_block() has already attached the typed IPC link. A missing
-         * node is an internal registration invariant failure; fail closed
-         * without publishing a raw thread pointer into the channel queue.
-         */
-        ipc_unlock(channel, irq_flags);
-        return PROSENJIT_IPC_EINVAL;
-    }
-    ++channel->waiter_count;
+    struct pros_wait_owner_release release = {
+        0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+    };
+    int publish_rc = thread_wait_registration_publish_link_with_ops(
+        thread, PROS_THREAD_WAIT_IPC, channel,
+        &ipc_coordinated_wait_ops, &release);
     ipc_unlock(channel, irq_flags);
-    return PROSENJIT_IPC_OK;
+    if (release.state == PROS_WAIT_OWNER_RELEASE_PENDING &&
+        thread_wait_owner_release_dispatch(&release) != 0)
+        return PROSENJIT_IPC_EBUSY;
+    if (publish_rc != 0) {
+        (void)thread_wait_registration_abort_coordinated(thread);
+        return PROSENJIT_IPC_EINVAL;
+    }
+
+    int arm_rc = thread_wait_registration_arm_and_block_coordinated(thread);
+    if (arm_rc < 0) {
+        /* Preserve any already-won result while retryably draining the link. */
+        if (thread_wait_registration_cancel_and_drain_coordinated(thread) != 0)
+            return PROSENJIT_IPC_EBUSY;
+        return PROSENJIT_IPC_EINVAL;
+    }
+    /* A message/revoke raced publication; caller should retry receive. */
+    return arm_rc == 1 ? PROSENJIT_IPC_EALREADY : PROSENJIT_IPC_OK;
 }
 
 /*
@@ -673,10 +675,14 @@ static int ipc_channel_waiter_valid_locked(
             struct pros_wait_registration_link *link = channel->waiters[i];
             struct pros_thread *waiter =
                 (link && link->registration) ? link->registration->thread : 0;
-            if (!ipc_waiter_tuple_valid(channel, waiter) ||
-                !pros_wait_registration_link_valid(link, waiter,
-                    waiter ? waiter->wait_generation : 0u,
-                    PROS_THREAD_WAIT_IPC, channel)) {
+            if (!waiter ||
+                (link->ops == &ipc_coordinated_wait_ops
+                    ? ipc_coordinated_validate_locked(link) != 0
+                    : (link->ops != 0 ||
+                       !ipc_waiter_tuple_valid(channel, waiter) ||
+                       !pros_wait_registration_link_valid(link, waiter,
+                           waiter->wait_generation,
+                           PROS_THREAD_WAIT_IPC, channel)))) {
                 valid = 0;
                 break;
             }
@@ -692,9 +698,15 @@ static int ipc_channel_waiter_valid_locked(
             if (waiter == thread) ++matches;
         }
     }
-    return valid && matches == 1u &&
-           thread->state == PROS_THREAD_BLOCKED &&
-           thread->wait_kind == PROS_THREAD_WAIT_IPC &&
+    if (!valid || matches != 1u || thread->state != PROS_THREAD_BLOCKED)
+        return 0;
+    struct pros_wait_registration_link *target = 0;
+    if (ipc_coordinated_find_locked(channel, thread, &target) != 0)
+        return 0;
+    if (target->ops == &ipc_coordinated_wait_ops)
+        return thread->wait_kind == PROS_THREAD_WAIT_NONE &&
+               !thread->wait_channel && !thread->wait_ops;
+    return thread->wait_kind == PROS_THREAD_WAIT_IPC &&
            thread->wait_channel == channel &&
            thread_ipc_wait_ops_match(thread) && thread->wait_ops &&
            thread->wait_ops->validate && thread->wait_ops->retry &&
@@ -751,6 +763,18 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
 {
     if (!channel || !thread)
         return PROSENJIT_IPC_EINVAL;
+    if (thread->wait_registration.coordinator_bound) {
+        uint64_t irq_flags = ipc_lock(channel);
+        struct pros_wait_registration_link *link = 0;
+        int coordinated =
+            ipc_coordinated_find_locked(channel, thread, &link) == 0 &&
+            link && link->ops == &ipc_coordinated_wait_ops &&
+            ipc_coordinated_validate_locked(link) == 0;
+        ipc_unlock(channel, irq_flags);
+        if (coordinated)
+            return thread_wait_registration_cancel_and_drain_coordinated(
+                thread) == 0 ? PROSENJIT_IPC_OK : PROSENJIT_IPC_EBUSY;
+    }
     uint64_t irq_flags = ipc_lock(channel);
     int rc = ipc_channel_cancel_waiter_locked(channel, thread);
     ipc_unlock(channel, irq_flags);
