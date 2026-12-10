@@ -296,3 +296,16 @@ The PR remains Draft/Open/Unmerged and still needs the process syscall, IPC cont
 ### IPC control-channel prerequisite clarification
 
 The object-wide finalizer callback in PR #761 is dispatched after the *object lock* is released, but the current `ipc_channel_destroy()` still calls `object_release_owner()` while holding the separate channel lock. Therefore a channel finalizer can still run while that channel lock is held. The earlier audit finding remains valid: teardown must use a deferred-finalizer event and dispatch it only after the channel lock is released. Separately, IPC_SEND/IPC_RECEIVE still dereference the native handle-table entry after an unretained check; a new atomic handle-acquire-and-retain API must pin the object for the complete syscall operation, including the transition from empty RECEIVE to registered waiter. Do not add IPC_CREATE or transfer a session-control handle through spawn until both lifetime gates are tested.
+
+
+### PR #781 — IPC operation-lifetime prerequisite (2026-12-10)
+
+The audit-found raw-pointer lifetime gap is now being addressed in a dedicated prerequisite branch/PR, without duplicating the existing DML or IPC owner work:
+
+- `handle_acquire()` atomically validates the native handle token, generation, rights, object type/state and retains the object under the object lock.
+- IPC_SEND/IPC_RECEIVE now hold an operation reference for every direct channel pointer use; IPC_RECEIVE drops that pin only after a successful waiter registration has taken its own reference.
+- Each IPC waiter owns one channel reference until send/wake, thread cancellation, or revoke removes it. Self-tests now assert reference counts through those paths and clean up the kernel test channel owners.
+- PR #781 is Draft/Open on top of the existing Phase-2 open-description branch. Candidate head at this audit point: `bb1e4e54ff3b3b3f8e3b174f2f47a6b3e58c7b74`; Security Architecture is SUCCESS and Build/Boot is still running. No exact-head kernel/QEMU pass is claimed yet.
+- This prerequisite does not create user-space IPC channels and does not solve dynamic channel finalizer ordering, spawn-time capability handoff, graceful STOP/ACK, or SMP scheduler locking. Those remain explicit gates before DML can use a session-control channel.
+
+If exact-head kernel/QEMU validation passes, PR #770's base will be moved onto this IPC-lifetime prerequisite so the existing DML PR stack inherits the fix. Do not claim Phase 3 completion before that dependency is integrated and the remaining session-control path is tested.
