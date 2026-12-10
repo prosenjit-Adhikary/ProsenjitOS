@@ -11,6 +11,7 @@
 extern uint64_t cpu_get_kernel_stack(void);
 #include "intent.h"
 #include "ipc.h"
+#include "event.h"
 #include "usercopy.h"
 #include "../include/abi/syscall.h"
 
@@ -816,6 +817,58 @@ ipc_receive_retry: ;
             }
             (void)object_release(object);
             registers[0] = received;
+            return;
+        }
+
+        case PROSENJIT_SYS_EVENT_CREATE: {
+            struct pros_process *process = process_current();
+            struct pros_thread *current = thread_current();
+            uint64_t handle = PROSENJIT_HANDLE_INVALID;
+            uint64_t manual_reset = registers[5];
+            uint64_t initial_state = registers[4];
+            if ((cpu_frame[1] & 3ULL) != 3ULL || !process || !current ||
+                current->process != process ||
+                current->state != PROS_THREAD_RUNNING ||
+                manual_reset > 1u || initial_state > 1u) {
+                registers[0] = PROSENJIT_SYSCALL_EINVAL;
+                return;
+            }
+            int create_rc = event_create_handle(process,
+                (uint8_t)manual_reset, (uint8_t)initial_state, &handle);
+            registers[0] = create_rc == PROSENJIT_EVENT_OK
+                ? handle : PROSENJIT_SYSCALL_EBUSY;
+            return;
+        }
+
+        case PROSENJIT_SYS_EVENT_SET:
+        case PROSENJIT_SYS_EVENT_RESET: {
+            struct pros_process *process = process_current();
+            struct pros_thread *current = thread_current();
+            uint64_t handle = registers[5];
+            uint16_t object_type = PROS_OBJECT_NONE;
+            struct pros_intent intent;
+            uint64_t reason = PROS_REASON_NONE;
+            struct pros_object *object = 0;
+            if ((cpu_frame[1] & 3ULL) != 3ULL || !process || !current ||
+                current->process != process ||
+                current->state != PROS_THREAD_RUNNING ||
+                process_handle_type(process, handle, &object_type) != 0 ||
+                object_type != PROS_OBJECT_EVENT ||
+                security_make_intent(&intent, PROS_INTENT_WRITE,
+                    PROS_OBJECT_EVENT, handle, PROSENJIT_CAP_WRITE) != 0 ||
+                security_authorize(process, &intent, current->tid, &reason) !=
+                    PROS_DECISION_ALLOW ||
+                process_acquire_handle(process, handle, PROSENJIT_CAP_WRITE,
+                    PROS_OBJECT_EVENT, &object) != 0) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            int event_rc = (registers[0] == PROSENJIT_SYS_EVENT_SET)
+                ? event_set((struct pros_event *)object)
+                : event_reset((struct pros_event *)object);
+            (void)object_release(object);
+            registers[0] = event_rc == PROSENJIT_EVENT_OK
+                ? PROSENJIT_SYSCALL_OK : PROSENJIT_SYSCALL_EBADF;
             return;
         }
 
