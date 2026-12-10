@@ -715,9 +715,11 @@ int ipc_channel_selftest(void) {
     if (!ipc_channel_waiter_valid(&channel, &fake_waiter))
         return -11;
     fake_waiter.wait_registration.entries[0].reserved[0] = 1u;
-    if (ipc_channel_waiter_valid(&channel, &fake_waiter))
-        return -11;
+    int malformed_ipc_waiter_accepted =
+        ipc_channel_waiter_valid(&channel, &fake_waiter);
     fake_waiter.wait_registration.entries[0].reserved[0] = 0u;
+    if (malformed_ipc_waiter_accepted)
+        return -11;
     if (!ipc_channel_waiter_valid(&channel, &fake_waiter))
         return -11;
 
