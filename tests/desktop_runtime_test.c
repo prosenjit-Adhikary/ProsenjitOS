@@ -571,6 +571,32 @@ int main(void)
     CHECK(pros_dml_runtime_validate_session_ref(&runtime,
                                                 &first_session_ref) ==
           PROS_DML_OK, 18);
+    {
+        struct pros_dml_session_ref malformed = first_session_ref;
+        malformed.reserved = 1u;
+        CHECK(pros_dml_runtime_validate_session_ref(&runtime, &malformed) ==
+              PROS_DML_EINVAL, 18);
+        malformed = first_session_ref;
+        malformed.generation = 0u;
+        CHECK(pros_dml_runtime_validate_session_ref(&runtime, &malformed) ==
+              PROS_DML_EINVAL, 18);
+        malformed = first_session_ref;
+        malformed.session_id = 1u; /* Valid catalog slot, wrong root. */
+        CHECK(pros_dml_runtime_validate_session_ref(&runtime, &malformed) ==
+              PROS_DML_ESTALE, 18);
+        malformed = first_session_ref;
+        malformed.runtime_cookie ^= 1u;
+        CHECK(pros_dml_runtime_validate_session_ref(&runtime, &malformed) ==
+              PROS_DML_ESTALE, 18);
+        malformed = first_session_ref;
+        malformed.runtime_address += 1u;
+        CHECK(pros_dml_runtime_validate_session_ref(&runtime, &malformed) ==
+              PROS_DML_ESTALE, 18);
+        malformed = first_session_ref;
+        malformed.session_id = manager.count + 1u;
+        CHECK(pros_dml_runtime_validate_session_ref(&runtime, &malformed) ==
+              PROS_DML_EINVAL, 18);
+    }
     CHECK(pros_dml_runtime_stop(&runtime) == PROS_DML_OK, 18);
     CHECK(pros_dml_runtime_validate_session_ref(&runtime,
                                                 &first_session_ref) ==
