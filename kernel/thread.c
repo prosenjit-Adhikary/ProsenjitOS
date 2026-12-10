@@ -412,6 +412,19 @@ static int thread_initialize(struct pros_thread *thread,
     thread->blocked_syscall_result = 0u;
     thread->blocked_syscall_resume = 0u;
     thread->wait_deadline_tick = 0u;
+    for (uint32_t i = 0u; i < PROS_THREAD_WAIT_OBJECTS_MAX; ++i) {
+        thread->wait_registration.entries[i].object = 0;
+        thread->wait_registration.entries[i].kind = PROS_THREAD_WAIT_NONE;
+        thread->wait_registration.entries[i].owns_reference = 0u;
+        thread->wait_registration.entries[i].reserved[0] = 0u;
+        thread->wait_registration.entries[i].reserved[1] = 0u;
+        thread->wait_registration.entries[i].reserved[2] = 0u;
+    }
+    thread->wait_registration.entry_count = 0u;
+    thread->wait_registration.mode = PROS_WAIT_MODE_ANY;
+    thread->wait_registration.winner_index = UINT32_MAX;
+    thread->wait_registration.completed = 0u;
+    thread->wait_registration.result = 0u;
     thread->context.r15 = 0;
     thread->context.r14 = 0;
     thread->context.r13 = 0;
@@ -635,6 +648,21 @@ int thread_process_termination_preflight(struct pros_process *process) {
             return -1;
         }
         if (thread->wait_channel) {
+            struct pros_wait_registration *registration =
+                &thread->wait_registration;
+            if (registration->entry_count != 1u ||
+                registration->mode != PROS_WAIT_MODE_ANY ||
+                registration->winner_index != UINT32_MAX ||
+                registration->completed != 0u ||
+                registration->entries[0].object != thread->wait_channel ||
+                registration->entries[0].kind != thread->wait_kind ||
+                registration->entries[0].owns_reference != 1u ||
+                registration->entries[0].reserved[0] != 0u ||
+                registration->entries[0].reserved[1] != 0u ||
+                registration->entries[0].reserved[2] != 0u) {
+                thread_irq_restore(irq_flags);
+                return -1;
+            }
             int waiter_valid = 0;
             if (thread->wait_kind == PROS_THREAD_WAIT_IPC)
                 waiter_valid = ipc_channel_waiter_valid(
@@ -646,7 +674,11 @@ int thread_process_termination_preflight(struct pros_process *process) {
                 thread_irq_restore(irq_flags);
                 return -1;
             }
-        } else if (thread->wait_kind != PROS_THREAD_WAIT_NONE) {
+        } else if (thread->wait_kind != PROS_THREAD_WAIT_NONE ||
+                   thread->wait_registration.entry_count != 0u ||
+                   thread->wait_registration.completed != 0u ||
+                   thread->wait_registration.result != 0u ||
+                   thread->wait_registration.winner_index != UINT32_MAX) {
             thread_irq_restore(irq_flags);
             return -1;
         }
@@ -1272,6 +1304,24 @@ int thread_block_kind(void *wait_channel, enum pros_thread_wait_kind kind) {
         return -1;
     current_thread->wait_channel = wait_channel;
     current_thread->wait_kind = (uint32_t)kind;
+    /*
+     * Legacy IPC/EVENT waits are represented as one-entry ANY registrations.
+     * This is the compatibility bridge to multi-object wait sets: the object
+     * queue owns the retained reference, while the thread owns this descriptor.
+     */
+    struct pros_wait_registration *registration =
+        &current_thread->wait_registration;
+    if (registration->entry_count != 0u ||
+        registration->completed != 0u)
+        return -1;
+    registration->entries[0].object = wait_channel;
+    registration->entries[0].kind = (uint32_t)kind;
+    registration->entries[0].owns_reference = 1u;
+    registration->entry_count = 1u;
+    registration->mode = PROS_WAIT_MODE_ANY;
+    registration->winner_index = UINT32_MAX;
+    registration->completed = 0u;
+    registration->result = 0u;
     current_thread->blocked_syscall_result = 0u;
     current_thread->blocked_syscall_resume = 0u;
     current_thread->wait_deadline_tick = 0u;
@@ -1341,6 +1391,14 @@ int thread_wake(struct pros_thread *thread) {
         thread->wait_deadline_tick = 0u;
     thread->wait_channel = 0;
     thread->wait_kind = PROS_THREAD_WAIT_NONE;
+    thread->wait_registration.entries[0].object = 0;
+    thread->wait_registration.entries[0].kind = PROS_THREAD_WAIT_NONE;
+    thread->wait_registration.entries[0].owns_reference = 0u;
+    thread->wait_registration.entry_count = 0u;
+    thread->wait_registration.mode = PROS_WAIT_MODE_ANY;
+    thread->wait_registration.winner_index = UINT32_MAX;
+    thread->wait_registration.completed = 0u;
+    thread->wait_registration.result = 0u;
     return 0;
 }
 
