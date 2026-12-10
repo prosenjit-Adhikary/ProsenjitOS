@@ -316,36 +316,33 @@ int event_wait(struct pros_event *event, struct pros_thread *thread)
     return event_wait_timeout(event, thread, UINT64_MAX);
 }
 
-void event_timeout_tick(void)
+int event_timeout_waiter(struct pros_thread *waiter, uint64_t now)
 {
-    uint64_t now = timer_ticks();
-    for (uint32_t slot_index = 0u; slot_index < PROS_EVENT_OWNED_SLOTS;
-         ++slot_index) {
-        struct pros_event_slot *slot = &event_slots[slot_index];
-        if (slot->used != 1u) continue;
-        struct pros_event *event = &slot->event;
-        uint64_t flags = event_lock(event);
-        if (!event_valid_locked(event)) {
-            event_unlock(event, flags);
-            continue;
-        }
-        uint32_t index = 0u;
-        while (index < event->waiter_count) {
-            struct pros_thread *waiter = event->waiters[index];
-            uint64_t deadline = waiter->wait_deadline_tick;
-            if (deadline == 0u || deadline > now) {
-                ++index;
-                continue;
-            }
-            if (thread_wake_complete(waiter, PROSENJIT_SYSCALL_ETIMEDOUT) == 0) {
-                event_remove_waiter_locked(event, index);
-                continue;
-            }
-            /* Frame publication or run-queue admission can be retried next tick. */
-            ++index;
-        }
+    if (!waiter || waiter->wait_kind != PROS_THREAD_WAIT_EVENT ||
+        !waiter->wait_channel || waiter->wait_deadline_tick == 0u ||
+        waiter->wait_deadline_tick > now)
+        return 0;
+    struct pros_event *event = (struct pros_event *)waiter->wait_channel;
+    uint64_t flags = event_lock(event);
+    if (!event_valid_locked(event) || waiter->wait_channel != event ||
+        waiter->wait_kind != PROS_THREAD_WAIT_EVENT ||
+        waiter->wait_deadline_tick == 0u ||
+        waiter->wait_deadline_tick > now) {
         event_unlock(event, flags);
+        return 0;
     }
+    for (uint32_t index = 0u; index < event->waiter_count; ++index) {
+        if (event->waiters[index] != waiter) continue;
+        if (thread_wake_complete(waiter, PROSENJIT_SYSCALL_ETIMEDOUT) != 0) {
+            event_unlock(event, flags);
+            return -1; /* retry after frame publication or enqueue recovery */
+        }
+        event_remove_waiter_locked(event, index);
+        event_unlock(event, flags);
+        return 1;
+    }
+    event_unlock(event, flags);
+    return 0;
 }
 
 int event_set(struct pros_event *event)
