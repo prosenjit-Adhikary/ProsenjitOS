@@ -250,3 +250,12 @@ The IPC source audit narrows the graceful-stop blocker further:
 - The channel must remain owned/referenced until both manager and child references are closed; teardown must revoke/wake waiters and defer reclamation until no active waiter or in-flight operation can retain a raw pointer. Reuse the existing object/IPC lifecycle owners rather than creating a parallel DML channel pool.
 
 This makes the next implementation dependency explicit: extend the existing IPC/object lifecycle stack and the canonical process spawn ABI, then add CPL3 tests for endpoint creation, one-time child handoff, cross-session denial, graceful STOP/ACK, child exit/wait/reap, timeout and channel teardown. No new IPC_CREATE or spawn-handle ABI is claimed by this document. Phase 3 remains IN PROGRESS.
+
+
+### 2026-12-10 — Atomic DML control-plane serialization
+
+- Continued the existing PR #780 session-identity workstream; no duplicate PR or runtime implementation was created.
+- Replaced the non-atomic callback-only guard with a GCC atomic try-gate around every public DML runtime API. Concurrent runtime calls fail fast with ESTATE; callbacks execute while the gate is held, so same-runtime and cross-runtime re-entry cannot race lifecycle state, active order, or session-generation updates.
+- Added a pthread host regression: one thread blocks inside the start callback while another calls the active query; the concurrent query must return ESTATE, then the first thread is released and the session stops cleanly.
+- The DML manager/catalog is required to remain immutable while the runtime is active. This is serialized DML control-plane access, not parallel multi-session support and not kernel/process/IPC/scheduler SMP certification.
+- Candidate PR #780 branch head after the source/test/header changes: `17559604646b610ab90758407a63e4a3b0e735a7`. Build/Boot workflow status must be checked against this exact head before claiming validation.
