@@ -747,6 +747,68 @@ ipc_receive_retry: ;
             return;
         }
 
+        case PROSENJIT_SYS_IPC_TRY_RECEIVE: {
+            struct pros_process *process = process_current();
+            uint64_t handle = registers[5];
+            uint64_t buffer = registers[4];
+            uint64_t capacity = registers[3];
+            uint64_t length_out = registers[2];
+            struct pros_thread *current = thread_current();
+            uint64_t tid = current ? current->tid : 0u;
+            uint16_t object_type = PROS_OBJECT_NONE;
+            struct pros_intent intent;
+            uint64_t reason = PROS_REASON_NONE;
+            struct pros_object *object = 0;
+            if ((cpu_frame[1] & 3ULL) != 3ULL || !process || !current ||
+                current->process != process ||
+                capacity == 0u || capacity > PROSENJIT_IPC_MESSAGE_MAX ||
+                address_space_validate_user_range(&process->address_space,
+                                                   buffer, capacity, 1) != 0 ||
+                address_space_validate_user_range(&process->address_space,
+                                                   length_out,
+                                                   sizeof(uint32_t), 1) != 0 ||
+                process_handle_type(process, handle, &object_type) != 0 ||
+                object_type != PROS_OBJECT_IPC ||
+                security_make_intent(&intent, PROS_INTENT_READ,
+                                     PROS_OBJECT_IPC, handle,
+                                     PROSENJIT_CAP_READ) != 0 ||
+                security_authorize(process, &intent, tid, &reason) !=
+                    PROS_DECISION_ALLOW ||
+                process_acquire_handle(process, handle, PROSENJIT_CAP_READ,
+                                        PROS_OBJECT_IPC, &object) != 0) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            uint8_t message[PROSENJIT_IPC_MESSAGE_MAX];
+            uint32_t received = 0u;
+            int receive_rc = ipc_channel_receive(
+                (struct pros_ipc_channel *)object, message,
+                (uint32_t)capacity, &received);
+            if (receive_rc == PROSENJIT_IPC_EEMPTY) {
+                (void)object_release(object);
+                registers[0] = PROSENJIT_SYSCALL_EAGAIN;
+                return;
+            }
+            if (receive_rc != PROSENJIT_IPC_OK) {
+                (void)object_release(object);
+                registers[0] = receive_rc == PROSENJIT_IPC_EMSGSIZE
+                    ? PROSENJIT_SYSCALL_E2BIG : PROSENJIT_SYSCALL_EBADF;
+                return;
+            }
+            if ((received != 0u &&
+                 copy_to_user(&process->address_space, buffer,
+                              message, received) != 0) ||
+                copy_to_user(&process->address_space, length_out,
+                             &received, sizeof(received)) != 0) {
+                (void)object_release(object);
+                registers[0] = PROSENJIT_SYSCALL_EFAULT;
+                return;
+            }
+            (void)object_release(object);
+            registers[0] = received;
+            return;
+        }
+
         case PROSENJIT_SYS_IPC_CREATE: {
             struct pros_process *process = process_current();
             struct pros_thread *current = thread_current();
@@ -760,6 +822,21 @@ ipc_receive_retry: ;
             int create_rc = ipc_channel_create_handle(process, &handle);
             registers[0] = create_rc == PROSENJIT_IPC_OK
                 ? handle : PROSENJIT_SYSCALL_EBUSY;
+            return;
+        }
+
+        case PROSENJIT_SYS_SCHED_YIELD: {
+            struct pros_process *process = process_current();
+            struct pros_thread *current = thread_current();
+            if ((cpu_frame[1] & 3ULL) != 3ULL || !process || !current ||
+                current->process != process ||
+                current->state != PROS_THREAD_RUNNING) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            /* INTERNAL_BLOCK asks the common interrupt-return path to rotate
+             * the READY queue; a running caller is re-enqueued by the scheduler. */
+            registers[0] = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
             return;
         }
 
