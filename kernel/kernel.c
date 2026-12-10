@@ -1395,6 +1395,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     /* Exercise the real timer worker against a registered EVENT waiter. */
     if (thread_schedule() != 0 || thread_current() != &worker_thread ||
         event_timeout_worker_selftest(&init_process, &worker_thread) != 0 ||
+        ipc_timeout_worker_selftest(&worker_thread) != 0 ||
         thread_schedule() != 0 || thread_current() != &init_thread) {
         serial_write("ProsenjitOS: ERROR end-to-end EVENT timeout worker regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
