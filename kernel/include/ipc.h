@@ -54,6 +54,9 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
 /* timeout_ms == UINT64_MAX means infinite; zero is a nonblocking wait. */
 int ipc_channel_wait_timeout(struct pros_ipc_channel *channel,
                              struct pros_thread *thread, uint64_t timeout_ms);
+/* Re-register a timed receive using its original absolute deadline. */
+int ipc_channel_wait_until(struct pros_ipc_channel *channel,
+                           struct pros_thread *thread, uint64_t deadline_tick);
 /* Called by the PIT tick and after a fresh USER frame is published. */
 void ipc_timeout_tick(void);
 int ipc_channel_wake_one(struct pros_ipc_channel *channel);
