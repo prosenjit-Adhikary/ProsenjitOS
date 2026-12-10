@@ -109,3 +109,5 @@ returns ENOSPC without starting or stopping a process. Consumers drain events
 with pros_dml_runtime_event_next(); an empty queue returns ENOENT. A runtime
 reinitialization gets a new monotonic instance cookie, so events from an old
 runtime storage lifetime cannot be confused with events from its replacement.
+Host regression coverage reuses the same storage address and verifies that the
+new cookie differs.
