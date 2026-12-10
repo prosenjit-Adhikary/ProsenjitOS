@@ -482,6 +482,8 @@ int ipc_channel_selftest(void) {
     fake_waiter.wait_channel = &channel;
     fake_waiter.next = 0;
     fake_waiter.prev = 0;
+    if (object_retain(&channel.object) != 0)
+        return -11;
     channel.waiters[0] = &fake_waiter;
     channel.waiter_count = 1u;
 
