@@ -1,6 +1,7 @@
 #include "timer.h"
 #include "pic.h"
 #include "event.h"
+#include "ipc.h"
 
 #define PROSENJIT_PIT_BASE_HZ 1193182u
 
