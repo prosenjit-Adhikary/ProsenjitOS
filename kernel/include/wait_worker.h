@@ -12,11 +12,13 @@ struct pros_thread;
 int thread_wait_worker_start(void);
 
 /*
- * Submit a terminal coordinated wait after dropping its owner lock. The
- * owner's still-published registration link must keep the thread alive until
- * this function acquires the queue's strong reference.
+ * Submit after dropping the owner lock. The caller must already have acquired
+ * one strong thread-object reference while the owner lock stabilized the
+ * waiter pointer (use object_retain_locked for EVENT's shared object lock).
+ * This function consumes that reference on every return path.
  */
-int thread_wait_worker_submit(struct pros_thread *thread, uint64_t generation);
+int thread_wait_worker_submit_pre_retained(struct pros_thread *thread,
+                                           uint64_t generation);
 
 /* Narrow CPL3 timer-preemption gate: true only when queued work needs service. */
 int thread_wait_worker_preemption_allowed(const struct pros_thread *current);
