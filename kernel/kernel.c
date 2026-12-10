@@ -511,6 +511,55 @@ static void cpl3_bootstrap_user_thread_entry(void) {
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
+    /*
+     * Exercise the actual production IPC wait entry after the deferred worker
+     * is live. This uses the bootstrap process thread as the waiter, then
+     * yields to the worker so the test covers owner detach, READY publication,
+     * and the strong channel/thread reference handoff end to end.
+     */
+    {
+        struct pros_ipc_channel worker_ipc_test;
+        static const uint8_t worker_ipc_message[] = { 'I', 'P', 'C', 'W' };
+        uint8_t worker_ipc_received[sizeof(worker_ipc_message)] = {0};
+        uint32_t worker_ipc_received_length = 0u;
+        if (!thread_wait_worker_is_started() ||
+            !thread_wait_worker_is_ready() ||
+            ipc_channel_init(&worker_ipc_test) != PROSENJIT_IPC_OK ||
+            ipc_channel_wait(&worker_ipc_test,
+                             &cpl3_bootstrap_thread) != PROSENJIT_IPC_OK ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+            cpl3_bootstrap_thread.wait_kind != PROS_THREAD_WAIT_NONE ||
+            cpl3_bootstrap_thread.wait_channel != 0 ||
+            !cpl3_bootstrap_thread.wait_registration.coordinator_bound ||
+            worker_ipc_test.waiter_count != 1u ||
+            worker_ipc_test.object.refcount != 2u ||
+            ipc_channel_send(&worker_ipc_test, worker_ipc_message,
+                             sizeof(worker_ipc_message)) != PROSENJIT_IPC_OK ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+            worker_ipc_test.waiter_count != 1u ||
+            thread_schedule_preempt() != 0 ||
+            thread_current() != &cpl3_bootstrap_thread ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+            worker_ipc_test.waiter_count != 0u ||
+            worker_ipc_test.waiters[0] != 0 ||
+            worker_ipc_test.object.refcount != 1u ||
+            !pros_wait_registration_idle(
+                &cpl3_bootstrap_thread.wait_registration) ||
+            ipc_channel_receive(&worker_ipc_test, worker_ipc_received,
+                sizeof(worker_ipc_received),
+                &worker_ipc_received_length) != PROSENJIT_IPC_OK ||
+            worker_ipc_received_length != sizeof(worker_ipc_message) ||
+            worker_ipc_received[0] != worker_ipc_message[0] ||
+            worker_ipc_received[1] != worker_ipc_message[1] ||
+            worker_ipc_received[2] != worker_ipc_message[2] ||
+            worker_ipc_received[3] != worker_ipc_message[3] ||
+            ipc_channel_destroy(&worker_ipc_test) != PROSENJIT_IPC_OK) {
+            serial_write("ProsenjitOS: ERROR IPC coordinated production wait/worker self-test failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        serial_write("ProsenjitOS: IPC coordinated production wait/worker migration self-test passed\\n");
+    }
+
     enter_user_mode(cpl3_bootstrap_user_entry,
                     cpl3_bootstrap_user_stack_top,
                     cpl3_bootstrap_user_handle);
