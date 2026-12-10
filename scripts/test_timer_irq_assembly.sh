@@ -220,22 +220,24 @@ ipc_wait_block="$(sed -n '/ipc_receive_retry:/,/if (rc != PROSENJIT_IPC_OK)/p' "
 awk '
     /current->interrupt_frame = 0;/ { frame_invalidate = NR }
     /current->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;/ { frame_kind_clear = NR }
-    /current->blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;/ { resume_publish = NR }
-    /ipc_channel_wait\(/ { wait_register = NR }
-    /current->blocked_syscall = 0;/ {
+    /current->blocked_syscall =$/ { resume_publish = NR }
+    /ipc_channel_wait_(timeout|until)\(/ { wait_register = NR }
+    /current->blocked_syscall = 0/ {
         clear_count++
-        if (clear_count == 1) already_clear = NR
-        if (clear_count == 2) error_clear = NR
+        if (clear_count == 1) timeout_clear = NR
+        if (clear_count == 2) retry_clear = NR
+        if (clear_count == 3) error_clear = NR
     }
     END {
-        if (clear_count != 2 ||
+        if (clear_count < 3 ||
             !frame_invalidate || !frame_kind_clear || !resume_publish || !wait_register ||
             !(frame_invalidate < frame_kind_clear &&
               frame_kind_clear < resume_publish &&
               resume_publish < wait_register &&
-              wait_register < already_clear &&
-              already_clear < error_clear)) {
-            print "IPC wait must invalidate stale frame before publication and clear resume state on retry/error" > "/dev/stderr"
+              wait_register < timeout_clear &&
+              timeout_clear < retry_clear &&
+              retry_clear < error_clear)) {
+            print "IPC wait must publish typed resume state before timed registration and clear it on timeout/retry/error" > "/dev/stderr"
             exit 1
         }
     }
