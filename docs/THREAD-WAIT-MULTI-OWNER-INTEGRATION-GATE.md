@@ -1773,3 +1773,23 @@ Validation at this exact PR head:
 - These exact-head workflows validate the existing code and tests; they do not establish production EVENT/IPC multi-owner integration, timeout support, WaitAny/WaitAll syscalls, or SMP safety.
 
 Next safe implementation slice remains the EVENT adapter as a complete unit: locked retain/release and lock callbacks; all-or-nothing typed queue publication; strict dual-mode queue validation; persistent-condition recheck/claim; detach-only queue removal; cancellation preflight; and a bounded post-unlock notification batch with retained thread pins. Add focused mixed-mode, ARMING recheck, manual-reset fanout, auto-reset handoff, revoke, queue-full, and worker retry tests before migrating IPC. Keep PR #767 Draft/Open/Unmerged until those tests and exact-head CI pass.
+
+### EVENT self-test coverage audit (same source refresh)
+
+The existing `object_selftest()` already covers substantial legacy EVENT behavior and these tests must be preserved:
+
+- Manual-reset persistence and explicit reset; auto-reset single-consumption.
+- Scheduler-backed legacy waiters, enqueue-failure rollback, retry of the same assigned auto-reset waiter, and prevention of cancellation while an auto-reset signal is assigned.
+- Manual-reset wake retry after reset; revocation wake; malformed/foreign legacy wait-ops rejection.
+- Duplicate waiter registration, bounded queue capacity, retained EVENT reference accounting, and fail-closed detach corruption.
+
+The test fixture `object_event_selftest_register_waiter()` builds legacy single-owner registrations. The current tests therefore do **not** establish any of the following typed/coordinated cases:
+
+- EVENT owner-ops publication/rollback and typed link lifetime.
+- A single thread linked to EVENT plus another owner, with one winner and detach-before-READY ordering.
+- EVENT notification claiming a shared coordinator while preserving the retained thread pin until the worker consumes it.
+- Auto-reset reservation transfer when a different wait-set member wins.
+- Mixed legacy and typed waiters in one EVENT queue, including manual-reset fanout and revocation.
+- Queue-batch overflow or worker-submit failure with a claimed coordinator and retained pin.
+
+Implementation guard: do not replace or weaken the existing legacy tests. Add separate coordinated fixtures using a real active coordinated registration and generation-bound typed links. Until these tests exist and execute on the exact PR head, retain the current legacy-only production EVENT path.
