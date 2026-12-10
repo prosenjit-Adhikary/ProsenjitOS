@@ -12,12 +12,14 @@
 
 typedef uint64_t (*pros_dml_native_syscall_fn)(
     uint64_t number, uint64_t arg1, uint64_t arg2,
+    uint64_t arg3, uint64_t arg4,
     uint64_t *rdx_out, void *context);
 
 struct pros_dml_native_process_slot {
     uint64_t runtime_handle;
     uint64_t pid;
     uint64_t cleanup_token;
+    uint64_t control_handle;
     uint8_t state;
     char desktop_id[PROS_DML_ID_MAX];
 };
@@ -25,12 +27,10 @@ struct pros_dml_native_process_slot {
 /*
  * Single-owner CPL3 adapter for the current native process ABI.
  *
- * Stop is deliberately forceful: process syscall ID 19 terminates a direct
- * child and ID 16 reaps it. Initialization therefore requires explicit
- * force_stop_enabled=1.
- * This is suitable for controlled rollback/testing, not graceful desktop
- * logout. A graceful IPC/service-stop protocol must replace it before a
- * user-facing desktop session manager enables this backend.
+ * Stop uses a per-process IPC control capability for STOP/ACK and then waits
+ * for process exit. Force termination is a separately opted-in fallback only.
+ * The child receives its control-channel handle in RDI at entry and must
+ * acknowledge STOP before exiting. A timeout retains the owner slot for retry.
  *
  * package_root is a trusted absolute directory; each manifest resolves to
  * package_root/<manifest-id>/<entry_point>. The caller remains responsible
