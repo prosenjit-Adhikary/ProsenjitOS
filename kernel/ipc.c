@@ -1,6 +1,22 @@
 #include "ipc.h"
 #include "thread.h"
 
+static int ipc_channel_finalizer_probe_result;
+
+static void ipc_channel_finalizer_probe(struct pros_object *object,
+                                        void *context) {
+    struct pros_ipc_channel *channel = context;
+    if (!channel || object != &channel->object ||
+        object->type != PROS_OBJECT_NONE) {
+        ipc_channel_finalizer_probe_result = -1;
+        return;
+    }
+    /* Re-enter the channel lock; this deadlocks if dispatch occurs too early. */
+    ipc_channel_finalizer_probe_result =
+        (ipc_channel_count(channel) == 0u &&
+         channel->waiter_count == 0u) ? 1 : -1;
+}
+
 /*
  * Prevent the local timer interrupt from scheduling another thread while
  * this CPU owns the channel lock.  The atomic flag still serializes access
@@ -410,15 +426,19 @@ int ipc_channel_selftest(void) {
     uint32_t received_length = 0u;
     uint64_t handle;
 
-    if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK)
+    if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK ||
+        object_set_finalizer(&channel.object,
+                             ipc_channel_finalizer_probe, &channel) != 0)
         return -1;
+    ipc_channel_finalizer_probe_result = 0;
     handle_table_init(&handles);
     handle = handle_alloc(&handles, &channel.object,
                           PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE);
     if (handle == PROSENJIT_HANDLE_INVALID ||
         channel.object.refcount != 2u ||
         ipc_channel_destroy(&channel) != PROSENJIT_IPC_EBUSY ||
-        channel.object.refcount != 2u)
+        channel.object.refcount != 2u ||
+        ipc_channel_finalizer_probe_result != 0)
         return -2;
     if (handle_close(&handles, handle) != 0 ||
         channel.object.refcount != 1u)
@@ -457,6 +477,7 @@ int ipc_channel_selftest(void) {
     if (ipc_channel_destroy(&channel) != PROSENJIT_IPC_OK ||
         channel.object.type != PROS_OBJECT_NONE ||
         channel.object.refcount != 0u ||
+        ipc_channel_finalizer_probe_result != 1 ||
         ipc_channel_send(&channel, message, sizeof(message)) !=
             PROSENJIT_IPC_EINVAL ||
         ipc_channel_destroy(&channel) != PROSENJIT_IPC_EINVAL)
