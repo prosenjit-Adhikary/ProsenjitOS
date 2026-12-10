@@ -19,7 +19,8 @@ struct pros_dml_native_process_slot {
     uint64_t runtime_handle;
     uint64_t pid;
     uint64_t cleanup_token;
-    uint64_t control_handle;
+    uint64_t control_send_handle;
+    uint64_t control_receive_handle;
     uint8_t state;
     uint8_t stop_sent;
     uint8_t stop_acknowledged;
