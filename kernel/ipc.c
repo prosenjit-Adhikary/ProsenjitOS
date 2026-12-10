@@ -44,6 +44,8 @@ struct ipc_deferred_notice {
 };
 
 static const struct pros_wait_owner_ops ipc_coordinated_wait_ops;
+static int ipc_cancel_reservation_retry(
+    struct pros_wait_deferred_reservation *reservation);
 
 static int ipc_coordinated_find_locked(
     struct pros_ipc_channel *channel,
