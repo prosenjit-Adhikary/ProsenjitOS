@@ -77,7 +77,7 @@ int ipc_channel_create_handle(struct pros_process *owner,
         handle = PROSENJIT_HANDLE_INVALID;
     if (handle == PROSENJIT_HANDLE_INVALID) {
         if (slot->channel.object.type != PROS_OBJECT_NONE)
-            (void)object_release_owner(&slot->channel.object);
+            (void)object_release(&slot->channel.object);
         /* A failed finalizer registration has no callback to release the slot. */
         if (slot->channel.object.type == PROS_OBJECT_NONE && slot->used != 0u)
             slot->used = 0u;
@@ -86,8 +86,12 @@ int ipc_channel_create_handle(struct pros_process *owner,
         return PROSENJIT_IPC_EBUSY;
     }
 
-    /* The process handle is now the sole owner; final close reclaims the slot. */
-    if (object_release_owner(&slot->channel.object) != 0) {
+    /*
+     * Drop the factory's initial reference while retaining the process
+     * handle reference(s). object_release_owner intentionally requires a
+     * sole reference; this factory transfers ownership to a live handle.
+     */
+    if (object_release(&slot->channel.object) != 0) {
         (void)process_close_handle(owner, handle);
         if (irq_flags & (1ULL << 9))
             __asm__ volatile ("sti" ::: "memory");
