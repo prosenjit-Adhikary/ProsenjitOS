@@ -90,3 +90,31 @@ case parks in an interruptible halt loop with `current_thread` detached; a later
 interrupt can dispatch a newly runnable thread without overwriting the blocked
 thread's saved interrupt frame. This is a single-CPU fallback, not a substitute for
 a proper idle thread and synchronized wakeup semantics.
+
+## Production wait-owner migration — 2026-12-10
+
+The IPC channel backend now exposes a typed coordinated wait-owner operations
+table and uses it for CPL3 receive waits after the deferred wait worker has
+started. The production path performs condition check, strong channel retain,
+generation-tagged owner-link publication and waiter-queue insertion under the
+channel lock. It then releases the owner lock and arms/rechecks the wait set.
+A sender that races the ARMING interval leaves the message queued for the
+arming recheck; a sender after PENDING claims the shared completion and submits
+a pre-retained thread token to the deferred worker after dropping the channel
+lock.
+
+The worker drains the IPC owner link before publishing the receiver READY and
+releases the link's channel reference only after detach. Revocation and
+explicit cancellation use the same typed detach/reference accounting. The
+existing channel waiter array is reused; there is no parallel IPC wait queue
+or second thread refcount.
+
+A narrow legacy registration path remains only for boot-time scheduler
+regressions that execute before the worker is initialized. Once the worker
+reports READY, ipc_channel_wait() selects the coordinated production path.
+This compatibility path is not used by the CPL3 runtime after worker startup.
+
+The migration remains UP-only. It does not claim SMP-safe channel/scheduler
+locking, a timeout/deadline queue, a public WaitAny/WaitAll syscall, Windows
+HANDLE wait-result mapping, or physical-hardware certification. Those remain
+separate integration and validation gates.
