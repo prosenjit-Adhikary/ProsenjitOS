@@ -3,11 +3,15 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 THREAD_H="$ROOT/kernel/include/thread.h"
 THREAD_C="$ROOT/kernel/thread.c"
+KERNEL_C="$ROOT/kernel/kernel.c"
 
 grep -Fq '#define PROS_THREAD_WAIT_OBJECTS_MAX 4u' "$THREAD_H"
 grep -Fq 'enum pros_wait_mode' "$THREAD_H"
 grep -Fq 'struct pros_wait_registration_entry' "$THREAD_H"
 grep -Fq 'struct pros_wait_registration wait_registration;' "$THREAD_H"
+grep -Fq 'ipc_exit_thread.wait_registration.entries[0].object' "$KERNEL_C"
+grep -Fq 'ipc_exit_thread.wait_registration.entry_count = 1u' "$KERNEL_C"
+grep -Fq 'ipc_exit_thread.wait_registration.entries[0].owns_reference = 1u' "$KERNEL_C"
 
 reset_fn="$(sed -n '/^static void thread_wait_registration_reset(/,/^}/p' "$THREAD_C")"
 grep -Fq 'entries[i].object = 0' <<<"$reset_fn"
