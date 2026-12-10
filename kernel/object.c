@@ -2154,6 +2154,18 @@ int object_selftest(void)
     uint32_t access = 0u;
 
     object_init(&object, PROS_OBJECT_FILE);
+    /*
+     * EVENT owner transactions already hold object_handle_lock. The locked
+     * retain variant must pin a live object without recursively acquiring it;
+     * the matching release is deliberately performed after dropping the lock.
+     */
+    uint64_t retain_irq_flags = object_irq_save();
+    int locked_retain_rc = object_retain_locked(&object);
+    uint32_t locked_retain_count = object.refcount;
+    object_irq_restore(retain_irq_flags);
+    if (locked_retain_rc != 0 || locked_retain_count != 2u ||
+        object_release(&object) != 0 || object.refcount != 1u)
+        return -468;
     object_init(&final_object, PROS_OBJECT_FILE);
     object_init(&finalizer_object, PROS_OBJECT_FILE);
     handle_table_init(&source);
