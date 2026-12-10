@@ -1604,6 +1604,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
         ipc_exit_thread.wait_channel = &ipc_exit_channel;
         ipc_exit_thread.wait_kind = PROS_THREAD_WAIT_IPC;
+        ipc_exit_thread.wait_registration.entries[0].object =
+            &ipc_exit_channel;
+        ipc_exit_thread.wait_registration.entries[0].kind =
+            PROS_THREAD_WAIT_IPC;
+        ipc_exit_thread.wait_registration.entries[0].owns_reference = 1u;
+        ipc_exit_thread.wait_registration.entry_count = 1u;
+        ipc_exit_thread.wait_registration.mode = PROS_WAIT_MODE_ANY;
+        ipc_exit_thread.wait_registration.winner_index = UINT32_MAX;
         ipc_exit_thread.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
         if (object_retain(&ipc_exit_channel.object) != 0) {
             serial_write("ProsenjitOS: ERROR IPC waiter reference retain failed\n");
@@ -1630,6 +1638,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             ipc_exit_channel.waiters[0] != 0 ||
             ipc_exit_channel.object.refcount != 1u ||
             ipc_exit_thread.wait_channel != 0 ||
+            ipc_exit_thread.wait_registration.entry_count != 0u ||
+            ipc_exit_thread.wait_registration.entries[0].object != 0 ||
             ipc_exit_thread.blocked_syscall != 0) {
             serial_write("ProsenjitOS: ERROR process-exit IPC waiter cleanup failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
