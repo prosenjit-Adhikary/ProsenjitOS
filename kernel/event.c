@@ -423,10 +423,10 @@ int event_timeout_worker_selftest(struct pros_process *owner,
     struct pros_interrupt_frame *frame =
         &waiter->user_interrupt_frame_storage;
     *frame = (struct pros_interrupt_frame){0};
-    frame->rip = owner->user_entry + 2u;
+    frame->rip = 0x4002u;
     frame->cs = 0x1Bu;
     frame->rflags = 0x202u;
-    frame->user_rsp = owner->user_stack_top;
+    frame->user_rsp = 0x70000000u;
     frame->user_ss = 0x23u;
     waiter->interrupt_frame = frame;
     waiter->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
@@ -450,7 +450,7 @@ int event_timeout_worker_selftest(struct pros_process *owner,
         waiter->wait_deadline_tick != 0u ||
         waiter->blocked_syscall != 0u ||
         frame->rax != PROSENJIT_SYSCALL_ETIMEDOUT ||
-        frame->rip != owner->user_entry + 2u ||
+        frame->rip != 0x4002u ||
         event->waiter_count != 0u ||
         thread_wait_timeout_completed_count() != completed_before + 1u ||
         !thread_is_queued(waiter))
