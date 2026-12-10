@@ -31,6 +31,8 @@ grep -Fq 'registration->mode = PROS_WAIT_MODE_ANY' <<<"$block_fn"
 
 wake_fn="$(sed -n '/^int thread_wake(/,/^}/p' "$THREAD_C")"
 grep -Fq 'thread_wait_registration_reset(thread)' <<<"$wake_fn"
+grep -Fq 'thread->wait_registration.entry_count > 1u' <<<"$wake_fn"
+grep -Fq 'thread_wait_registration_single_valid(' <<<"$wake_fn"
 grep -Fq 'thread_wait_registration_multi_valid(&probe.wait_registration)' "$THREAD_C"
 grep -Fq 'winner_index = 0u' "$THREAD_C"
 grep -Fq 'completed = 1u' "$THREAD_C"
