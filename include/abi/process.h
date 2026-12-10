@@ -36,11 +36,12 @@ _Static_assert(sizeof(struct prosenjit_process_spawn_request_v1) == 548u,
 struct prosenjit_process_spawn_request_v2 {
     struct prosenjit_process_spawn_request_v1 v1;
     uint32_t reserved_alignment;
-    uint64_t bootstrap_control_handle;
+    uint64_t control_to_child_handle;
+    uint64_t control_from_child_handle;
     uint32_t reserved_v2[2];
 };
 
-_Static_assert(sizeof(struct prosenjit_process_spawn_request_v2) == 568u,
+_Static_assert(sizeof(struct prosenjit_process_spawn_request_v2) == 576u,
                "process spawn request v2 ABI size changed");
 
 #endif
