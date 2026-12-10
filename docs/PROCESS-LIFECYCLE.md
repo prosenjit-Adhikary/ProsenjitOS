@@ -261,3 +261,15 @@ This makes the next implementation dependency explicit: extend the existing IPC/
 - Candidate PR #780 branch head after the source/test/header changes: `17559604646b610ab90758407a63e4a3b0e735a7`. Build/Boot workflow status must be checked against this exact head before claiming validation.
 
 - Extended the session-reference regression matrix to reject nonzero reserved fields, zero generations, wrong-but-in-range root IDs, altered runtime cookies, altered runtime addresses, and out-of-range catalog IDs with the appropriate EINVAL/ESTALE results. Candidate source/test head is now `cc6f874884c1b1069c81f7cc702830f6cccb0f0e`; exact-head CI must be checked separately.
+
+
+### IPC channel lifetime audit — in-flight operation pinning
+
+A deeper review of the current IPC owner contract found that a dynamic user-space channel cannot safely be exposed by merely allocating a channel and installing a handle:
+
+- The IPC_SEND/IPC_RECEIVE syscall paths validate the handle-table entry and then pass its raw object pointer into channel operations. The inspected paths do not acquire an object reference that pins the IPC object for the duration of the operation.
+- A concurrent HANDLE_CLOSE can therefore race an in-flight syscall unless the syscall acquires an operation reference atomically with handle validation. The owner-side channel destroy API explicitly requires quiescing raw-pointer callers, but the public IPC syscall path does not currently demonstrate that quiescence.
+- object finalizers run synchronously after the object lock is released. However, ipc_channel_destroy currently invokes object_release_owner while still holding the channel lock and then continues to touch/unlock the channel. A finalizer that frees or recycles dynamically allocated channel storage at that point would create a use-after-free/reuse race.
+- The safe prerequisite is an atomic handle-acquire-and-retain operation (or equivalent operation pin), followed by guaranteed release on every syscall exit; then redesign channel owner teardown so finalization/reclamation occurs only after the channel lock is no longer held and all waiters/in-flight operations are quiescent. Failed teardown must retain a retryable owner token and must not recycle the slot.
+
+Do not implement IPC_CREATE or a DML session-control channel pool until these object/IPC lifetime rules are enforced and regression-tested. This is the concrete safety reason the session-control bootstrap remains blocked, not merely missing API plumbing.
