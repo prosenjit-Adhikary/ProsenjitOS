@@ -10,6 +10,12 @@ acknowledging and exiting.
 
 ## Spawn contract
 
+A native desktop manifest must explicitly include
+PROS_DML_FEATURE_SESSION_CONTROL_V1 in required_features. The native backend
+rejects a manifest that does not opt in before issuing any syscall. This
+prevents legacy or non-cooperative entrypoints from being launched under a
+false graceful-shutdown guarantee.
+
 PROSENJIT_PROCESS_SPAWN_ABI_VERSION_V2 appends two parent-owned IPC handles
 to the v1 path-spawn request:
 
