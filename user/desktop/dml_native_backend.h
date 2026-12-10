@@ -33,8 +33,9 @@ struct pros_dml_native_process_slot {
  *
  * Stop uses a per-process IPC control capability for STOP/ACK and then waits
  * for process exit. Force termination is a separately opted-in fallback only.
- * The child receives its control-channel handle in RDI at entry and must
- * acknowledge STOP before exiting. A timeout retains the owner slot for retry.
+ * The child receives the parent->child receive endpoint in RDI and the
+ * child->parent send endpoint in RSI. It must acknowledge STOP before exit.
+ * A timeout retains the owner slot for retry.
  *
  * package_root is a trusted absolute directory; each manifest resolves to
  * package_root/<manifest-id>/<entry_point>. The caller remains responsible
