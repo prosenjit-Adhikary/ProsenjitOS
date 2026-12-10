@@ -281,10 +281,11 @@ int thread_wait_worker_preemption_allowed(const struct pros_thread *current)
         return 0;
 
     uint64_t flags = wait_worker_irq_save();
-    int pending = 0;
+    int pending = __atomic_load_n(&wait_worker_pending_valid,
+                                    __ATOMIC_ACQUIRE) != 0u;
     if (pros_wait_deferred_queue_try_lock(&wait_worker_queue)) {
         if (pros_wait_deferred_queue_consistent_locked(&wait_worker_queue))
-            pending = wait_worker_queue.count != 0u;
+            pending = pending || wait_worker_queue.count != 0u;
         pros_wait_deferred_queue_unlock(&wait_worker_queue);
     }
     int worker_ready = wait_worker_thread.state == PROS_THREAD_READY &&
