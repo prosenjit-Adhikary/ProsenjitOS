@@ -343,36 +343,36 @@ int event_selftest(struct pros_process *owner)
         goto out;
 
     /*
-     * Force one run-queue admission failure. The waiter must remain registered,
-     * keep its object pin and preserve the signal for the scheduler retry.
+     * This self-test runs before thread_manager_init(). Use a kernel-owned
+     * waiter fixture so the scheduler's enqueue-failure path is independent
+     * of process/thread registry publication.
      */
-    if (event_event_failed_wake_probe.wait_channel || event_failed_wake_probe.next ||
-        event_failed_wake_probe.prev)
+    if (event_failed_wake_probe.wait_channel ||
+        event_failed_wake_probe.next || event_failed_wake_probe.prev)
         goto out;
-    failed_wake_probe.process = owner;
-    failed_wake_probe.owner_kind = PROS_THREAD_OWNER_PROCESS;
-    failed_wake_probe.state = PROS_THREAD_BLOCKED;
-    failed_wake_probe.wait_channel = event;
-    failed_wake_probe.wait_kind = PROS_THREAD_WAIT_EVENT;
-    failed_wake_probe.blocked_syscall = 0u;
+    event_failed_wake_probe.process = 0;
+    event_failed_wake_probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
+    event_failed_wake_probe.state = PROS_THREAD_BLOCKED;
+    event_failed_wake_probe.wait_channel = event;
+    event_failed_wake_probe.wait_kind = PROS_THREAD_WAIT_EVENT;
+    event_failed_wake_probe.blocked_syscall = 0u;
     if (object_retain(&event->object) != 0)
         goto out;
     event->waiters[0] = &event_failed_wake_probe;
     event->waiter_count = 1u;
     thread_test_fail_enqueue_once();
     if (event_set(event) != PROSENJIT_EVENT_OK ||
-        !event_waiter_valid(event, &failed_wake_probe) ||
+        !event_waiter_valid(event, &event_failed_wake_probe) ||
         event_state(event, &state) != PROSENJIT_EVENT_OK || state != 1u ||
-        failed_wake_probe.state != PROS_THREAD_BLOCKED ||
+        event_failed_wake_probe.state != PROS_THREAD_BLOCKED ||
         event->waiter_count != 1u)
         goto out;
-    if (event_cancel_waiter(event, &failed_wake_probe) != PROSENJIT_EVENT_OK)
+    if (event_cancel_waiter(event, &event_failed_wake_probe) !=
+        PROSENJIT_EVENT_OK)
         goto out;
-    failed_wake_probe.wait_channel = 0;
-    failed_wake_probe.wait_kind = PROS_THREAD_WAIT_NONE;
-    failed_wake_probe.process = 0;
-    failed_wake_probe.owner_kind = PROS_THREAD_OWNER_PROCESS;
-    failed_wake_probe.state = PROS_THREAD_NEW;
+    event_failed_wake_probe.wait_channel = 0;
+    event_failed_wake_probe.wait_kind = PROS_THREAD_WAIT_NONE;
+    event_failed_wake_probe.state = PROS_THREAD_NEW;
     if (event_reset(event) != PROSENJIT_EVENT_OK ||
         event_state(event, &state) != PROSENJIT_EVENT_OK || state != 0u)
         goto out;
@@ -387,6 +387,7 @@ out:
         event_failed_wake_probe.wait_channel = 0;
         event_failed_wake_probe.wait_kind = PROS_THREAD_WAIT_NONE;
         event_failed_wake_probe.process = 0;
+        event_failed_wake_probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
         event_failed_wake_probe.state = PROS_THREAD_NEW;
     }
     if (object)
