@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+THREAD_H="$ROOT/kernel/include/thread.h"
+THREAD_C="$ROOT/kernel/thread.c"
+
+grep -Fq '#define PROS_THREAD_WAIT_OBJECTS_MAX 4u' "$THREAD_H"
+grep -Fq 'enum pros_wait_mode' "$THREAD_H"
+grep -Fq 'struct pros_wait_registration_entry' "$THREAD_H"
+grep -Fq 'struct pros_wait_registration wait_registration;' "$THREAD_H"
+
+reset_fn="$(sed -n '/^static void thread_wait_registration_reset(/,/^}/p' "$THREAD_C")"
+grep -Fq 'entries[i].object = 0' <<<"$reset_fn"
+grep -Fq 'entry_count = 0u' <<<"$reset_fn"
+grep -Fq 'winner_index = UINT32_MAX' <<<"$reset_fn"
+if grep -Fq 'thread_wait_registration_reset(thread);' <<<"$(sed -n '2,6p' <<<"$reset_fn")"; then
+    echo "wait registration reset helper recurses" >&2
+    exit 1
+fi
+
+block_fn="$(sed -n '/^int thread_block_kind(/,/^}/p' "$THREAD_C")"
+grep -Fq 'registration->entries[0].object = wait_channel' <<<"$block_fn"
+grep -Fq 'registration->entries[0].kind = (uint32_t)kind' <<<"$block_fn"
+grep -Fq 'registration->entries[0].owns_reference = 1u' <<<"$block_fn"
+grep -Fq 'registration->mode = PROS_WAIT_MODE_ANY' <<<"$block_fn"
+
+wake_fn="$(sed -n '/^int thread_wake(/,/^}/p' "$THREAD_C")"
+grep -Fq 'thread_wait_registration_reset(thread)' <<<"$wake_fn"
+
+preflight="$(sed -n '/^int thread_process_termination_preflight(/,/^}/p' "$THREAD_C")"
+grep -Fq 'registration->entry_count != 1u' <<<"$preflight"
+grep -Fq 'registration->entries[0].object != thread->wait_channel' <<<"$preflight"
+grep -Fq 'registration->entries[0].owns_reference != 1u' <<<"$preflight"
+grep -Fq 'thread_wait_registration_reset(thread)' "$THREAD_C"
+
+echo "ProsenjitOS: generic wait-registration lifecycle invariants passed"
