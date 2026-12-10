@@ -5067,6 +5067,15 @@ int thread_kernel_selftest(void) {
             return -1002;
         if (!thread_wait_registration_valid(&probe))
             return -10031;
+
+        /*
+         * The preflight walks the authoritative thread registry. This static
+         * fixture is deliberately not initialized through thread_init(), so
+         * publish it temporarily while testing the process-scoped contract.
+         */
+        struct pros_thread *saved_registry = thread_registry;
+        probe.registry_next = saved_registry;
+        thread_registry = &probe;
         if (thread_process_termination_preflight(
                 termination_probe_process) != 0)
             return -10032;
@@ -5076,6 +5085,8 @@ int thread_kernel_selftest(void) {
             return -1004;
         if (thread_wait_registration_abort_and_drain_coordinated(&probe) != 0)
             return -1005;
+        thread_registry = saved_registry;
+        probe.registry_next = 0;
         if (!pros_wait_registration_idle(&probe.wait_registration))
             return -1006;
         if (thread_wait_owner_test_release_calls != 1u)
