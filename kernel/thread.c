@@ -547,7 +547,8 @@ int thread_process_reapable(const struct pros_process *process) {
         if (thread->process != process) continue;
         if (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
             thread->wait_kind != PROS_THREAD_WAIT_NONE ||
-            thread_is_queued(thread)) return 0;
+            thread->blocked_syscall || thread->blocked_syscall_result ||
+            thread->blocked_syscall_resume || thread_is_queued(thread)) return 0;
 
         if (thread->kernel_stack_base) {
             uint64_t stack_base =
@@ -580,6 +581,8 @@ int thread_process_termination_preflight(struct pros_process *process) {
         if (thread->state == PROS_THREAD_DEAD) {
             if (thread->wait_channel ||
                 thread->wait_kind != PROS_THREAD_WAIT_NONE ||
+                thread->blocked_syscall || thread->blocked_syscall_result ||
+                thread->blocked_syscall_resume ||
                 thread->termination_safe_rip != 0u) {
                 thread_irq_restore(irq_flags);
                 return -1;
@@ -770,6 +773,8 @@ int thread_reap_process(struct pros_process *process) {
         uint64_t stack_base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
         if (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
             thread->wait_kind != PROS_THREAD_WAIT_NONE ||
+            thread->blocked_syscall || thread->blocked_syscall_result ||
+            thread->blocked_syscall_resume ||
             thread->termination_safe_rip != 0u || thread_is_queued(thread)) {
             thread_irq_restore(irq_flags);
             return -1;
@@ -838,7 +843,9 @@ int thread_reap_kernel(struct pros_thread *thread) {
     if (!thread || thread->owner_kind != PROS_THREAD_OWNER_KERNEL ||
         thread->process || thread == current_thread ||
         thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
-        thread_is_queued(thread) || !thread_kernel_stack_valid(thread))
+        thread->blocked_syscall || thread->blocked_syscall_result ||
+        thread->blocked_syscall_resume || thread_is_queued(thread) ||
+        !thread_kernel_stack_valid(thread))
         return -1;
 
     uint64_t rsp;
