@@ -16,7 +16,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 "$TMP_DIR/desktop_manager_test"
 
 "$CC_BIN" \
-  -std=c11 -Wall -Wextra -Werror -pedantic -O2 \
+  -std=c11 -Wall -Wextra -Werror -pedantic -O2 -pthread \
   -I"$ROOT/user/desktop" \
   "$ROOT/user/desktop/desktop_manager.c" \
   "$ROOT/user/desktop/dml_runtime.c" \
