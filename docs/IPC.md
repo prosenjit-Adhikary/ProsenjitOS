@@ -95,3 +95,14 @@ The native capability handle layer now exposes an atomic acquire operation that 
 A successful IPC waiter registration takes a separate object reference before publishing the channel pointer in the waiter array. The waiter reference is released exactly when the waiter is removed by send/wake, thread cancellation, or channel revocation. IPC_RECEIVE drops its temporary syscall pin before returning the internal block result; the waiter reference protects the channel while the thread is suspended. The scheduler retry reacquires the process handle and a fresh operation pin.
 
 This is an object-lifetime improvement, not a complete dynamic channel owner/finalizer implementation. User-space IPC_CREATE, spawn-time capability handoff, finalizer-safe channel storage reclamation, and SMP-wide scheduler/IPC locking remain unimplemented and must not be inferred from this change.
+
+
+## Deferred owner finalization and process-handle pinning
+
+The native process API now exposes `process_acquire_handle()`, which enforces the process capability policy and delegates to the atomic handle-table acquire. `process_handle_type()` and `process_revoke_handle()` also take temporary strong references before reading or operating on an object; they do not dereference a raw table entry after a separate validation step.
+
+IPC_SEND/RECEIVE use this process-level operation pin after security authorization. RECEIVE holds the temporary pin until `ipc_channel_wait()` has published its own waiter reference, then drops it before returning INTERNAL_BLOCK. Wake, cancellation and revoke remove the waiter and release that waiter-owned reference.
+
+Owner teardown now has a two-stage API: `object_release_owner_deferred()` detaches the finalizer event under the object lock without running it, and `object_finalize_dispatch()` invokes it later. `ipc_channel_destroy()` uses this while holding the channel lock, clears channel state, releases the channel lock, and only then dispatches the finalizer. A regression finalizer re-enters `ipc_channel_count()` to prove that callback dispatch does not occur under the channel lock.
+
+This closes the raw handle-operation lifetime and channel-lock/finalizer ordering gaps. It does not provide a dynamic IPC channel allocator, IPC_CREATE syscall, spawn-time bootstrap-handle transfer, graceful STOP/ACK protocol, or SMP-wide scheduler/IPC synchronization.
