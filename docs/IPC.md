@@ -53,17 +53,25 @@ The native object ABI now defines `PROSENJIT_OBJECT_EVENT`. A fixed pool of
 16 kernel-owned EVENT slots supports generation-tagged process handles and
 finalizer-based slot reuse. EVENT handles carry READ, WRITE and TRANSFER rights.
 
-The CPL3 ABI currently exposes:
+The CPL3 ABI exposes:
 - `PROSENJIT_SYS_EVENT_CREATE` (23): RDI = manual-reset flag, RSI = initial
   signaled state; RAX returns the new handle.
 - `PROSENJIT_SYS_EVENT_SET` (24): RDI = EVENT handle.
 - `PROSENJIT_SYS_EVENT_RESET` (25): RDI = EVENT handle.
+- `PROSENJIT_SYS_EVENT_WAIT` (26): RDI = EVENT handle, RSI = timeout in
+  milliseconds; zero performs a poll and `UINT64_MAX` waits indefinitely.
 
-SET and RESET require WRITE authority and pass through the security intent
-authorization path. Kernel boot self-tests create an EVENT handle, inspect its
-initial state, set it, reset it, close it and verify finalizer cleanup. The
-manual-reset metadata is stored, but auto-reset consumption and waiter wakeup
-are not implemented until the generic wait layer is integrated.
+SET and RESET require WRITE authority; WAIT requires READ authority. All pass
+through the security intent authorization path. Manual-reset SET wakes all
+registered waiters and leaves the event signaled. Auto-reset SET wakes at most
+one waiter and consumes the signal only after successful run-queue admission.
+A blocked waiter holds an independent object reference until wake or
+cancellation. Finite EVENT waits use absolute PIT deadlines and return
+`ETIMEDOUT` directly through the saved USER frame. The PIT tick services
+expired deadlines, and the scheduler retries an expiration after publishing a
+fresh USER frame if the first attempt arrived too early. Kernel boot
+self-tests cover object lifecycle, signal transitions, failed wake retention,
+and timeout conversion boundaries.
 
 ## Remaining Phase 2 work
 
@@ -73,7 +81,7 @@ are not implemented until the generic wait layer is integrated.
    wait-registration abstraction, including cross-object ownership.
 3. Implement coordinated IPC/EVENT WaitAny and WaitAll, including duplicate
    object handling and atomic registration/rollback.
-4. Add a timeout/deadline queue and cancellation-safe timeout worker.
+4. Generalize the current bounded PIT-driven EVENT deadline service into a shared timeout/deadline worker for every waitable object, including IPC.
 5. Add the Windows HANDLE wait syscall and its guest-handle translation.
 6. Add full CPL3 IPC/EVENT ABI round-trip tests, timeout races, cancellation,
    teardown, and SMP validation with proper scheduler/object locking.
@@ -82,6 +90,6 @@ are not implemented until the generic wait layer is integrated.
 
 The IPC foundation and typed EVENT foundation previously passed exact-head
 Build/Boot and Security Architecture workflows, including ISO QEMU and native
-BIOS QEMU tests. EVENT waiter integration and its lock-order changes are under
-exact-head CI validation; do not treat earlier workflow results as validation
-of this newer code.
+BIOS QEMU tests. Typed EVENT waiters, direct completion, and the PIT-driven timeout path are
+under exact-head Build/Boot and Security Architecture validation; do not treat
+older workflow results as validation of later commits.
