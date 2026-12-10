@@ -1680,8 +1680,14 @@ int process_terminate_child(struct pros_process *parent, uint64_t pid,
      * zombie transition under IRQ exclusion, then runs provider closes with
      * interrupts enabled. Other terminators/reapers cannot race this child.
      */
-    return process_exit_internal(child, exit_code, 1) == 0
-        ? PROS_VFS_OK : PROS_VFS_EBUSY;
+    int exit_rc = process_exit_internal(child, exit_code, 1);
+    if (exit_rc != 0) {
+        irq_flags = process_irq_save();
+        if (child->termination_reserved)
+            child->termination_reserved = 0u;
+        process_irq_restore(irq_flags);
+    }
+    return exit_rc == 0 ? PROS_VFS_OK : PROS_VFS_EBUSY;
 }
 
 static int process_exit_internal(struct pros_process *process, int32_t exit_code,
