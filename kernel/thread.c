@@ -1101,13 +1101,12 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             if (prev->wait_kind == PROS_THREAD_WAIT_IPC) {
                 (void)ipc_channel_wake_one(
                     (struct pros_ipc_channel *)prev->wait_channel);
-                ipc_timeout_tick();
             } else if (prev->wait_kind == PROS_THREAD_WAIT_EVENT) {
                 (void)event_wake_waiters(
                     (struct pros_event *)prev->wait_channel);
-                /* Retry a timeout whose first tick arrived before frame save. */
-                event_timeout_tick();
             }
+            /* Shared retry after a fresh USER frame has been published. */
+            thread_wait_timeout_tick();
         }
     }
     struct pros_thread *next;
@@ -1356,6 +1355,29 @@ int thread_wake_complete(struct pros_thread *thread, uint64_t result)
     thread->blocked_syscall_result = 0u;
     thread->blocked_syscall_resume = 0u;
     return -1;
+}
+
+/*
+ * One deadline worker owns timeout dispatch for every typed wait. The
+ * registry is stable while interrupts are disabled; wait-kind-specific code
+ * performs the object-locked unlink and drops the waiter's object reference.
+ */
+void thread_wait_timeout_tick(void)
+{
+    uint64_t flags = thread_irq_save();
+    uint64_t now = timer_ticks();
+    for (struct pros_thread *waiter = thread_registry; waiter;
+         waiter = waiter->registry_next) {
+        if (waiter->state != PROS_THREAD_BLOCKED ||
+            waiter->wait_deadline_tick == 0u ||
+            waiter->wait_deadline_tick > now)
+            continue;
+        if (waiter->wait_kind == PROS_THREAD_WAIT_IPC)
+            (void)ipc_timeout_waiter(waiter, now);
+        else if (waiter->wait_kind == PROS_THREAD_WAIT_EVENT)
+            (void)event_timeout_waiter(waiter, now);
+    }
+    thread_irq_restore(flags);
 }
 
 static void thread_kernel_selftest_entry(void) { }
