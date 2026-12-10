@@ -2243,3 +2243,14 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Phase 1/2 dependency PRs remain open/unmerged. No Phase 1, Phase 2 or Phase 3 completion, physical-hardware, or SMP-safety claim is made.
 
 **Next action:** wait for the exact-head Build/Boot result on `b386b40d14539c0f66c806f09b2de2540d1fd50c`; inspect any new QEMU self-test return code and fix the underlying fixture/contract before proceeding to production waitability integration.
+
+
+### 2026-12-10 — DML session identity lifetime hardening
+
+- Continued implementation in the existing Phase 3 session-identity PR #780; no duplicate orchestrator or new parallel PR was created.
+- Source review found that using only a runtime object's address as the session-reference cookie could allow an old reference to become valid if zero-initialized storage were later reused at the same address and its per-runtime generation restarted.
+- Added a monotonically allocated runtime-instance cookie, fail-closed on sequence exhaustion, and retained the runtime-address binding so copied runtime storage at a different address is rejected.
+- Added a host regression that stops a session, zeroes and reinitializes the same runtime storage, starts a new session with generation 1, and requires the previous lifetime's reference to return ESTALE.
+- Exact candidate head: b6fdfc25aebf613e0d01dc82d5603e708dde82f6. Security Architecture run #48457686736: SUCCESS. Build/Boot run #48457686752: IN PROGRESS at the time of this record; DML host tests and remaining selected gates have not yet been confirmed on this exact head. No PASS is claimed for the build workflow until it completes.
+- PR #780 remains Draft/Open/Unmerged. Its base is the current PR #772 branch; compare reports 26 commits ahead and 5 behind/diverged. GitHub currently reports mergeable=true, but the dependency must be reconciled/revalidated before Phase 3 acceptance.
+- This hardening completes only the DML-local token lifetime gap. It does not provide kernel authorization, SMP-safe concurrent DML, multi-session isolation, production process launch, graceful service shutdown, suspend/resume, or GUI boot.
