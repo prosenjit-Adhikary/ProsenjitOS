@@ -156,7 +156,8 @@ int object_release_locked_nonfinalizing(struct pros_object *object) {
         object->reserved != 0u ||
         (object->subtype != PROS_OBJECT_SUBTYPE_GENERIC &&
          object->subtype != PROS_OBJECT_SUBTYPE_LINUX_VFS_DESCRIPTION) ||
-        object->flags != 0u || object->refcount <= 1u)
+        (object->flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
+        object->refcount <= 1u)
         return -1;
     --object->refcount;
     return 0;
