@@ -113,10 +113,13 @@ int event_set(struct pros_event *event)
     if (!event || event->object.type != PROS_OBJECT_EVENT ||
         event->object.flags != 0u || event->object.refcount == 0u ||
         event->object.reserved != 0u || event->reserved[0] != 0u ||
-        event->reserved[1] != 0u || event->manual_reset > 1u ||
-        event->signaled > 1u)
+        event->reserved[1] != 0u || event->manual_reset > 1u)
         return PROSENJIT_EVENT_EINVAL;
     uint64_t flags = event_lock(event);
+    if (event->signaled > 1u) {
+        event_unlock(event, flags);
+        return PROSENJIT_EVENT_EINVAL;
+    }
     event->signaled = 1u;
     event_unlock(event, flags);
     return PROSENJIT_EVENT_OK;
@@ -127,10 +130,13 @@ int event_reset(struct pros_event *event)
     if (!event || event->object.type != PROS_OBJECT_EVENT ||
         event->object.flags != 0u || event->object.refcount == 0u ||
         event->object.reserved != 0u || event->reserved[0] != 0u ||
-        event->reserved[1] != 0u || event->manual_reset > 1u ||
-        event->signaled > 1u)
+        event->reserved[1] != 0u || event->manual_reset > 1u)
         return PROSENJIT_EVENT_EINVAL;
     uint64_t flags = event_lock(event);
+    if (event->signaled > 1u) {
+        event_unlock(event, flags);
+        return PROSENJIT_EVENT_EINVAL;
+    }
     event->signaled = 0u;
     event_unlock(event, flags);
     return PROSENJIT_EVENT_OK;
@@ -144,10 +150,13 @@ int event_state(struct pros_event *event, uint8_t *signaled_out)
         event->object.type != PROS_OBJECT_EVENT ||
         event->object.flags != 0u || event->object.refcount == 0u ||
         event->object.reserved != 0u || event->reserved[0] != 0u ||
-        event->reserved[1] != 0u || event->manual_reset > 1u ||
-        event->signaled > 1u)
+        event->reserved[1] != 0u || event->manual_reset > 1u)
         return PROSENJIT_EVENT_EINVAL;
     uint64_t flags = event_lock(event);
+    if (event->signaled > 1u) {
+        event_unlock(event, flags);
+        return PROSENJIT_EVENT_EINVAL;
+    }
     *signaled_out = event->signaled;
     event_unlock(event, flags);
     return PROSENJIT_EVENT_OK;
