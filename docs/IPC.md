@@ -87,6 +87,18 @@ one successful poll consumes the initial signal and the next poll times out.
 These are nonblocking ABI round-trips; they do not claim blocked multi-object
 WaitAny/WaitAll semantics.
 
+### Generic wait-registration transaction foundation
+
+Each thread now carries a fixed-capacity, allocation-free wait-registration
+descriptor (up to four object entries), a wait mode, winner/result fields and
+per-entry reference-ownership metadata. Existing IPC and EVENT blocking paths
+are represented as one-entry ANY registrations. Process-termination preflight
+checks that this descriptor agrees with the legacy object waiter queue before
+teardown; successful wake clears the descriptor only after run-queue admission.
+This is an integration foundation, not multi-object WaitAny/WaitAll: the
+current object queues still register one thread on one object, and coordinated
+multi-object enqueue/rollback remains unimplemented.
+
 ## Remaining Phase 2 work
 
 1. Replace the thread's IPC-specific wait pointer with a generic wait
