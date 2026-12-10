@@ -374,6 +374,114 @@ int event_state(struct pros_event *event, uint8_t *signaled_out)
     return PROSENJIT_EVENT_OK;
 }
 
+
+/*
+ * Exercise the real PIT timeout dispatcher with a registered scheduler thread.
+ * The caller must have selected waiter as current; this is a boot regression,
+ * not a second production timeout path.
+ */
+int event_timeout_worker_selftest(struct pros_process *owner,
+                                  struct pros_thread *waiter)
+{
+    if (!owner || !waiter || process_current() != owner ||
+        thread_current() != waiter || waiter->state != PROS_THREAD_RUNNING ||
+        waiter->wait_channel || waiter->wait_kind != PROS_THREAD_WAIT_NONE ||
+        waiter->blocked_syscall || waiter->wait_deadline_tick ||
+        waiter->wait_registration.entry_count != 0u ||
+        waiter->wait_registration.mode != PROS_WAIT_MODE_ANY ||
+        waiter->wait_registration.winner_index != UINT32_MAX ||
+        waiter->wait_registration.completed || waiter->wait_registration.result)
+        return -1;
+
+    uint64_t handle = PROSENJIT_HANDLE_INVALID;
+    struct pros_object *object = 0;
+    struct pros_interrupt_frame saved_frame =
+        waiter->user_interrupt_frame_storage;
+    struct pros_interrupt_frame *saved_frame_ptr = waiter->interrupt_frame;
+    uint32_t saved_frame_kind = waiter->interrupt_frame_kind;
+    uint64_t completed_before = thread_wait_timeout_completed_count();
+    int registered = 0;
+    int result = -2;
+
+    if (event_create_handle(owner, 1u, 0u, &handle) != PROSENJIT_EVENT_OK ||
+        process_acquire_handle(owner, handle, PROSENJIT_CAP_READ,
+                               PROS_OBJECT_EVENT, &object) != 0)
+        goto out;
+
+    struct pros_event *event = (struct pros_event *)object;
+    struct pros_interrupt_frame *frame =
+        &waiter->user_interrupt_frame_storage;
+    *frame = (struct pros_interrupt_frame){0};
+    frame->rip = owner->user_entry + 2u;
+    frame->cs = 0x1Bu;
+    frame->rflags = 0x202u;
+    frame->user_rsp = owner->user_stack_top;
+    frame->user_ss = 0x23u;
+    waiter->interrupt_frame = frame;
+    waiter->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    waiter->blocked_syscall = 0x7Fu; /* synthetic blocked EVENT syscall */
+
+    int wait_rc = event_wait_timeout(event, waiter, 1u);
+    if (waiter->wait_channel == event)
+        registered = 1;
+    if (wait_rc != PROSENJIT_EVENT_EBUSY ||
+        waiter->state != PROS_THREAD_BLOCKED ||
+        event->waiter_count != 1u ||
+        !event_waiter_valid(event, waiter))
+        goto out;
+
+    /* Force the registered finite deadline to be due immediately. */
+    waiter->wait_deadline_tick = timer_ticks();
+    thread_wait_timeout_tick();
+
+    if (waiter->state != PROS_THREAD_READY ||
+        waiter->wait_channel || waiter->wait_kind != PROS_THREAD_WAIT_NONE ||
+        waiter->wait_deadline_tick != 0u ||
+        waiter->blocked_syscall != 0u ||
+        frame->rax != PROSENJIT_SYSCALL_ETIMEDOUT ||
+        frame->rip != owner->user_entry + 2u ||
+        event->waiter_count != 0u ||
+        thread_wait_timeout_completed_count() != completed_before + 1u ||
+        !thread_is_queued(waiter))
+        goto out;
+    registered = 0;
+    result = 0;
+
+out:
+    if (registered && object)
+        (void)event_cancel_waiter((struct pros_event *)object, waiter);
+    if (thread_is_queued(waiter))
+        (void)thread_remove_queued(waiter);
+    waiter->state = PROS_THREAD_RUNNING;
+    waiter->wait_channel = 0;
+    waiter->wait_kind = PROS_THREAD_WAIT_NONE;
+    waiter->wait_deadline_tick = 0u;
+    waiter->blocked_syscall = 0u;
+    waiter->blocked_syscall_result = 0u;
+    waiter->blocked_syscall_resume = 0u;
+    for (uint32_t i = 0u; i < PROS_THREAD_WAIT_OBJECTS_MAX; ++i) {
+        waiter->wait_registration.entries[i].object = 0;
+        waiter->wait_registration.entries[i].kind = PROS_THREAD_WAIT_NONE;
+        waiter->wait_registration.entries[i].owns_reference = 0u;
+        waiter->wait_registration.entries[i].reserved[0] = 0u;
+        waiter->wait_registration.entries[i].reserved[1] = 0u;
+        waiter->wait_registration.entries[i].reserved[2] = 0u;
+    }
+    waiter->wait_registration.entry_count = 0u;
+    waiter->wait_registration.mode = PROS_WAIT_MODE_ANY;
+    waiter->wait_registration.winner_index = UINT32_MAX;
+    waiter->wait_registration.completed = 0u;
+    waiter->wait_registration.result = 0u;
+    waiter->interrupt_frame = saved_frame_ptr;
+    waiter->interrupt_frame_kind = saved_frame_kind;
+    waiter->user_interrupt_frame_storage = saved_frame;
+    if (object)
+        (void)object_release(object);
+    if (handle != PROSENJIT_HANDLE_INVALID)
+        (void)process_close_handle(owner, handle);
+    return result;
+}
+
 int event_selftest(struct pros_process *owner)
 {
     uint64_t handle = PROSENJIT_HANDLE_INVALID;
