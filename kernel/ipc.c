@@ -1323,5 +1323,69 @@ int ipc_channel_selftest(void) {
 
     fake_waiter.state = PROS_THREAD_DEAD;
     fake_waiter.owner_kind = PROS_THREAD_OWNER_PROCESS;
+
+    /*
+     * Coordinated IPC publication must tolerate a sender racing the ARMING
+     * window. The sender leaves the message queued (no worker token is needed);
+     * the arming recheck claims it, drains the typed owner link and completes
+     * synchronously without ever publishing the waiter as BLOCKED.
+     */
+    if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK)
+        return -25;
+    fake_waiter.process = 0;
+    fake_waiter.owner_kind = PROS_THREAD_OWNER_KERNEL;
+    fake_waiter.state = PROS_THREAD_RUNNING;
+    fake_waiter.wait_kind = PROS_THREAD_WAIT_NONE;
+    fake_waiter.wait_channel = 0;
+    fake_waiter.wait_ops = 0;
+    fake_waiter.blocked_syscall = 0u;
+    fake_waiter.next = 0;
+    fake_waiter.prev = 0;
+    uint64_t coordinated_flags = ipc_lock(&channel);
+    if (thread_wait_registration_begin_coordinated(&fake_waiter, 1u) != 0) {
+        ipc_unlock(&channel, coordinated_flags);
+        return -25;
+    }
+    struct pros_wait_owner_release coordinated_release = {
+        0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+    };
+    int coordinated_publish =
+        thread_wait_registration_publish_link_with_ops(
+            &fake_waiter, PROS_THREAD_WAIT_IPC, &channel,
+            &ipc_coordinated_wait_ops, &coordinated_release);
+    ipc_unlock(&channel, coordinated_flags);
+    if (coordinated_release.state == PROS_WAIT_OWNER_RELEASE_PENDING &&
+        thread_wait_owner_release_dispatch(&coordinated_release) != 0)
+        return -25;
+    if (coordinated_publish != 0 ||
+        channel.waiter_count != 1u ||
+        channel.object.refcount != 2u ||
+        !channel.waiters[0] ||
+        channel.waiters[0]->ops != &ipc_coordinated_wait_ops)
+        return -25;
+    if (ipc_channel_send(&channel, message, sizeof(message)) !=
+            PROSENJIT_IPC_OK ||
+        channel.count != 1u || channel.waiter_count != 1u ||
+        fake_waiter.state != PROS_THREAD_RUNNING)
+        return -26;
+    if (thread_wait_registration_arm_and_block_coordinated(&fake_waiter) != 1 ||
+        fake_waiter.state != PROS_THREAD_RUNNING ||
+        channel.waiter_count != 0u || channel.waiters[0] != 0 ||
+        channel.object.refcount != 1u ||
+        !pros_wait_registration_idle(&fake_waiter.wait_registration) ||
+        pros_wait_completion_read(&fake_waiter.wait_completion,
+            &completion_outcome, 0) != 1 ||
+        completion_outcome != PROS_WAIT_OUTCOME_SIGNALED)
+        return -27;
+    if (ipc_channel_receive(&channel, received, sizeof(received),
+            &received_length) != PROSENJIT_IPC_OK ||
+        received_length != sizeof(message) ||
+        received[0] != message[0] || received[1] != message[1] ||
+        received[2] != message[2] ||
+        ipc_channel_destroy(&channel) != PROSENJIT_IPC_OK)
+        return -28;
+
+    fake_waiter.state = PROS_THREAD_DEAD;
+    fake_waiter.owner_kind = PROS_THREAD_OWNER_PROCESS;
     return 0;
 }
