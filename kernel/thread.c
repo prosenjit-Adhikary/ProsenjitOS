@@ -1126,6 +1126,26 @@ int thread_init_kernel(struct pros_thread *thread, uint64_t tid,
 }
 
 /*
+ * Deferred wait tokens own the same refcounted identity used by thread
+ * HANDLEs. The queue may therefore outlive registry unlink/reap without
+ * retaining a raw pointer into a released process slot or kernel descriptor.
+ * Call retain only while the producer already holds a lifetime guard.
+ */
+int thread_wait_deferred_retain(void *opaque) {
+    struct pros_thread *thread = (struct pros_thread *)opaque;
+    if (!thread || thread->waitable_object.type != PROS_OBJECT_THREAD)
+        return -1;
+    return object_retain(&thread->waitable_object);
+}
+
+void thread_wait_deferred_release(void *opaque) {
+    struct pros_thread *thread = (struct pros_thread *)opaque;
+    if (!thread || thread->waitable_object.type != PROS_OBJECT_THREAD)
+        return;
+    (void)object_release(&thread->waitable_object);
+}
+
+/*
  * Build the first user-mode IRET frame without publishing the thread runnable.
  * The caller owns the later process/run-queue publication transaction.
  */
@@ -4206,6 +4226,13 @@ int thread_kernel_selftest(void) {
     alias_probe.continuation_kind = PROS_THREAD_CONTINUATION_NONE;
     if (!thread_kernel_stack_valid(&probe) ||
         !thread_kernel_stack_valid(&alias_probe) ||
+        thread_wait_deferred_retain(&alias_probe) != 0 ||
+        alias_probe.waitable_object.refcount != 2u ||
+        thread_reap_kernel(&alias_probe) == 0 ||
+        !alias_probe.kernel_stack_base || !alias_probe.registry_next)
+        return -3;
+    thread_wait_deferred_release(&alias_probe);
+    if (alias_probe.waitable_object.refcount != 1u ||
         thread_reap_kernel(&alias_probe) != 0 ||
         alias_probe.kernel_stack_base || alias_probe.registry_next)
         return -3;
