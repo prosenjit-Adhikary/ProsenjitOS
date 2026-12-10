@@ -64,6 +64,7 @@ void timer_dispatch(uint64_t *frame) {
     ++ticks;
     ++irq_count;
     event_timeout_tick();
+    ipc_timeout_tick();
 
     /*
      * The timer is the real kernel heartbeat. The health watchdog is checked
