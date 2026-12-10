@@ -5535,6 +5535,8 @@ int thread_kernel_selftest(void) {
         termination_probe.process = &termination_process;
         uint32_t termination_state = PROS_WAIT_COORDINATOR_EMPTY;
         uint32_t termination_outcome = PROS_WAIT_OUTCOME_NONE;
+        /* Force the first owner detach to fail so retryability is exercised. */
+        thread_wait_owner_test_fail_detach = 1u;
         if (thread_process_termination_preflight(&termination_process) != 0 ||
             thread_terminate_process(&termination_process) == 0 ||
             termination_probe.state != PROS_THREAD_BLOCKED ||
