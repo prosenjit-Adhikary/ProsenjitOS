@@ -101,9 +101,26 @@ static int wait_worker_consume_pending(void)
             token->generation, &coordinator_state, 0, 0) != 0)
         return -1;
 
-    if (thread->state == PROS_THREAD_DEAD) {
-        if (coordinator_state != PROS_WAIT_COORDINATOR_RETIRED ||
-            !pros_wait_registration_idle(&thread->wait_registration))
+    if (coordinator_state == PROS_WAIT_COORDINATOR_RETIRED &&
+        pros_wait_registration_idle(&thread->wait_registration) &&
+        (thread->state == PROS_THREAD_DEAD ||
+         thread->state == PROS_THREAD_READY ||
+         thread->state == PROS_THREAD_RUNNING)) {
+        uint32_t coordinator_outcome = PROS_WAIT_OUTCOME_NONE;
+        uint32_t coordinator_winner = PROS_WAIT_WINNER_NONE;
+        uint32_t completion_outcome = PROS_WAIT_OUTCOME_NONE;
+        uint32_t completion_winner = PROS_WAIT_WINNER_NONE;
+        int completion_read = pros_wait_completion_read(
+            &thread->wait_completion, &completion_outcome,
+            &completion_winner);
+        if (pros_wait_coordinator_read(
+                &thread->wait_registration.coordinator, token->generation,
+                0, &coordinator_outcome, &coordinator_winner) != 0 ||
+            completion_read != 1 ||
+            completion_outcome != coordinator_outcome ||
+            completion_winner != coordinator_winner ||
+            (thread->state == PROS_THREAD_READY &&
+             !thread_is_queued(thread)))
             return -1;
         if (pros_wait_deferred_token_release(token) != 0)
             return -1;
