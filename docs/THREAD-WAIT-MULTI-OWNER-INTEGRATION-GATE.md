@@ -1793,3 +1793,32 @@ The test fixture `object_event_selftest_register_waiter()` builds legacy single-
 - Queue-batch overflow or worker-submit failure with a claimed coordinator and retained pin.
 
 Implementation guard: do not replace or weaken the existing legacy tests. Add separate coordinated fixtures using a real active coordinated registration and generation-bound typed links. Until these tests exist and execute on the exact PR head, retain the current legacy-only production EVENT path.
+
+## IPC production adapter migration checkpoint — 2026-12-10
+
+The IPC backend has now been connected to the existing coordinator and deferred
+worker rather than merely defining an unused operations table:
+
+- ipc_channel_wait() selects the coordinated registration path whenever
+  thread_wait_worker_is_ready() confirms the worker lifecycle and gate are
+  RUNNING. CPL3 entry is reached only after the kernel starts that worker.
+- The production registration reuses the existing channel->waiters[] array
+  and pros_wait_registration_link records. It does not create a second queue
+  or parallel reference counter.
+- Owner condition check, object retain, typed link attachment, coordinator
+  publication, and channel queue insertion are one channel-lock transaction.
+  The ARMING state suppresses premature worker submission; the arming pass
+  rechecks the channel condition before BLOCKED publication.
+- IPC send, revoke, retry, cancellation, and worker drain route coordinated
+  links through the IPC owner-ops table. Thread pins and channel references
+  are released only after the corresponding detach/worker transaction.
+- A legacy single-owner path remains only for boot-time scheduler regressions
+  that execute before worker initialization. It shares the same waiter array
+  and is bypassed by runtime CPL3 waits after worker startup.
+
+The source migration is committed on the existing Phase 2 branch; no CI was
+started during this implementation pass. Static source cross-check is not a
+build or runtime pass. The exact-head warnings-as-errors, Security Architecture,
+ISO QEMU and native BIOS QEMU gates remain deferred until the remaining Phase 2
+implementation and hardening are complete. SMP and physical hardware remain
+separate gates.
