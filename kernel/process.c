@@ -1448,7 +1448,10 @@ static int process_spawn_request_validate(
             request_v2->reserved_alignment != 0u ||
             request_v2->reserved_v2[0] != 0u ||
             request_v2->reserved_v2[1] != 0u ||
-            request_v2->bootstrap_control_handle == 0u ||
+            request_v2->control_to_child_handle == 0u ||
+            request_v2->control_from_child_handle == 0u ||
+            request_v2->control_to_child_handle ==
+                request_v2->control_from_child_handle ||
             request->path_offset < sizeof(*request_v2))
             return PROS_PROCESS_USER_SPAWN_EINVAL;
         for (uint32_t i = 0u; i < request->argc; ++i)
@@ -1582,7 +1585,8 @@ static int process_spawn_request_contract_selftest(void)
         v2_base->abi_version = PROSENJIT_PROCESS_SPAWN_ABI_VERSION_V2;
         v2_base->argc = 1u;
         v2_base->path_offset = v2_cursor;
-        v2->bootstrap_control_handle = 0x10001u;
+        v2->control_to_child_handle = 0x10001u;
+        v2->control_from_child_handle = 0x10002u;
         for (uint32_t i = 0u; i < sizeof(v2_path); ++i)
             v2_blob[v2_cursor + i] = (uint8_t)v2_path[i];
         v2_cursor += (uint32_t)sizeof(v2_path);
@@ -1596,12 +1600,12 @@ static int process_spawn_request_contract_selftest(void)
             path[0] != '/' || argv[0][0] != 's')
             return -5;
 
-        v2->bootstrap_control_handle = 0u;
+        v2->control_to_child_handle = 0u;
         if (process_spawn_request_validate(v2_blob, v2_cursor,
                                            &path, argv, envp) !=
             PROS_PROCESS_USER_SPAWN_EINVAL)
             return -6;
-        v2->bootstrap_control_handle = 0x10001u;
+        v2->control_to_child_handle = 0x10001u;
         v2->reserved_alignment = 1u;
         if (process_spawn_request_validate(v2_blob, v2_cursor,
                                            &path, argv, envp) !=
@@ -1665,7 +1669,8 @@ int process_spawn_user_request(struct pros_process *parent,
                 (const struct prosenjit_process_spawn_request_v2 *)(const void *)blob;
             rc = process_spawn_path_owned_with_control_handle(
                 parent, path, argv, request->argc, envp, request->envc,
-                request_v2->bootstrap_control_handle, pid_out,
+                request_v2->control_to_child_handle,
+                request_v2->control_from_child_handle, pid_out,
                 cleanup_token_out);
         } else {
             rc = process_spawn_path_owned(parent, path, argv, request->argc,
