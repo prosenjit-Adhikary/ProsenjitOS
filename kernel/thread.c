@@ -649,10 +649,7 @@ int thread_process_termination_preflight(struct pros_process *process) {
         if (thread->state == PROS_THREAD_DEAD) {
             if (thread->wait_channel ||
                 thread->wait_kind != PROS_THREAD_WAIT_NONE ||
-                thread->wait_registration.entry_count != 0u ||
-                thread->wait_registration.completed != 0u ||
-                thread->wait_registration.result != 0u ||
-                thread->wait_registration.winner_index != UINT32_MAX ||
+                !thread_wait_registration_empty(&thread->wait_registration) ||
                 thread->blocked_syscall || thread->blocked_syscall_result ||
                 thread->blocked_syscall_resume || thread->wait_deadline_tick ||
                 thread->termination_safe_rip != 0u) {
