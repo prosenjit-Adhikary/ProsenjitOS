@@ -159,7 +159,10 @@ static int ipc_channel_state_valid(const struct pros_ipc_channel *channel,
         if (channel->messages[i].length > PROSENJIT_IPC_MESSAGE_MAX)
             return 0;
         if (i < channel->waiter_count) {
-            if (!channel->waiters[i])
+            struct pros_thread *waiter = channel->waiters[i];
+            if (!waiter || waiter->state != PROS_THREAD_BLOCKED ||
+                !thread_wait_registration_matches(
+                    waiter, channel, PROS_THREAD_WAIT_IPC))
                 return 0;
         } else if (channel->waiters[i]) {
             return 0;
