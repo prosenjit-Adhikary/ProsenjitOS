@@ -306,7 +306,9 @@ align 16
 global user_test_entry
 user_test_entry:
     ; Preserve the initial IPC capability before exercising syscall arguments.
+    ; R15 carries a monotonically advanced test-stage marker for failure reports.
     mov r12, rdi
+    mov r15, 1
 
     ; Write a marker through the isolated user mapping.
     mov rdx, 0x0000008000001000
@@ -388,6 +390,7 @@ user_test_entry:
     int 0x80
     test rax, rax
     jnz .user_halt
+    mov r15, 3
 
     ; Receive it back and have the kernel write the message length to user memory.
     mov rax, 6
@@ -406,6 +409,7 @@ user_test_entry:
     jne .user_halt
     cmp byte [r14 + 34], 'C'
     jne .user_halt
+    mov r15, 4
 
     ; Close the duplicated READ-only capability.
     mov rdi, r13
@@ -436,6 +440,7 @@ user_test_entry:
     mov rbx, 0xFFFFFFFFFFFFFFF6
     cmp rax, rbx
     jne .user_halt
+    mov r15, 5
 
     ; Exercise public PROCESS_SPAWN ID 17 from CPL3. The first request has
     ; a bounded blob with a deliberately wrong ABI version; the second pointer
@@ -453,6 +458,7 @@ user_test_entry:
     mov rbx, 0xFFFFFFFFFFFFFFF2 ; PROSENJIT_SYSCALL_EFAULT
     cmp rax, rbx
     jne .user_halt
+    mov r15, 6
 
     ; The kernel queued a READY direct child and published its PID in our
     ; private test page. Terminate it through CPL3, then reap and verify status.
@@ -482,6 +488,7 @@ user_test_entry:
     jnz .user_halt
     cmp dword [r14 + 136], 73
     jne .user_halt
+    mov r15, 7
 
     ; Spawn a real trusted VFS-backed child through the versioned CPL3 ABI.
     lea rdi, [r14 + 1024]
@@ -517,12 +524,17 @@ user_test_entry:
     jnz .user_halt
     cmp dword [r14 + 160], 74
     jne .user_halt
+    mov r15, 8
 
     ; Ask the kernel to finish the CPL3 test. The kernel validates the
     ; caller privilege and user mapping before returning to its trampoline.
+    xor edi, edi
     mov rax, 2
     int 0x80
 .user_halt:
+    mov rdi, r15
+    mov rax, 2                 ; USER_TEST_COMPLETE reports failure stage
+    int 0x80
     jmp .user_halt
 
 ; A separate finite native process used by the Phase 1 scheduler lifecycle test.
