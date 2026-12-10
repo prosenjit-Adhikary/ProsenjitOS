@@ -132,6 +132,19 @@ int object_retain(struct pros_object *object) {
     return 0;
 }
 
+/* Caller already owns object_handle_lock; do not recurse into its spinlock. */
+int object_retain_locked(struct pros_object *object) {
+    if (!object || object->type == PROS_OBJECT_NONE ||
+        object->reserved != 0u ||
+        (object->subtype != PROS_OBJECT_SUBTYPE_GENERIC &&
+         object->subtype != PROS_OBJECT_SUBTYPE_LINUX_VFS_DESCRIPTION) ||
+        object->flags != 0u || object->refcount == 0u ||
+        object->refcount == UINT32_MAX)
+        return -1;
+    ++object->refcount;
+    return 0;
+}
+
 /*
  * Finalizer registration is one-shot and must happen before publication:
  * the sole reference must still be the initializing owner's reference.
@@ -553,7 +566,10 @@ int object_event_wait_block(struct pros_event_object *event) {
         object_irq_restore(irq_flags);
         return -1;
     }
-    ++event->object.refcount; /* Registration owns a strong event reference. */
+    if (object_retain_locked(&event->object) != 0) {
+        object_irq_restore(irq_flags);
+        return -1;
+    } /* Registration owns a strong event reference. */
     struct pros_wait_registration_link *published_link = 0;
     int block_rc = thread_block_with_ops_link(PROS_THREAD_WAIT_EVENT, event,
         &event_waiter_ops, &published_link);
