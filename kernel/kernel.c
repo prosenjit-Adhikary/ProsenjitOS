@@ -16,6 +16,7 @@
 #include "timer.h"
 #include "intent.h"
 #include "ipc.h"
+#include "event.h"
 #include "usercopy.h"
 #include "pci.h"
 #include "usb_msc.h"
@@ -1318,6 +1319,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR parent address-space restore failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    if (event_selftest(&init_process) != 0) {
+        serial_write("ProsenjitOS: ERROR typed EVENT object self-test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: typed EVENT object create/set/reset/close self-test passed\\n");
     if (process_wait(&init_process, as_switch_child.pid, &waited_exit) != 0 ||
         waited_exit != 17 || as_switch_child.address_space.root != 0) {
         serial_write("ProsenjitOS: ERROR address-space switch/reap regression failed\n");
