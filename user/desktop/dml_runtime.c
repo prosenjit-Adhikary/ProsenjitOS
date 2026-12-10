@@ -447,6 +447,7 @@ int pros_dml_runtime_get_session_ref(
     candidate.reserved = 0u;
     candidate.generation = runtime->active_session_generation;
     candidate.runtime_cookie = runtime->instance_cookie;
+    candidate.runtime_address = (uintptr_t)runtime;
     *out_ref = candidate;
     return PROS_DML_OK;
 }
@@ -463,7 +464,8 @@ int pros_dml_runtime_validate_session_ref(
         session_ref->generation == 0u ||
         session_ref->session_id > runtime->manager->count)
         return PROS_DML_EINVAL;
-    if (session_ref->runtime_cookie != runtime->instance_cookie)
+    if (session_ref->runtime_cookie != runtime->instance_cookie ||
+        session_ref->runtime_address != (uintptr_t)runtime)
         return PROS_DML_ESTALE;
 
     if (runtime->active_count == 0u ||
