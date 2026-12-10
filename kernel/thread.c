@@ -5123,7 +5123,7 @@ int thread_kernel_selftest(void) {
     if (object_retain(&probe.waitable_object) != 0 ||
         probe.waitable_object.refcount != 2u ||
         thread_reap_kernel(&probe) == 0 ||
-        !probe.kernel_stack_base || !probe.registry_next ||
+        !probe.kernel_stack_base || thread_registry != &probe ||
         object_release(&probe.waitable_object) != 0 ||
         probe.waitable_object.refcount != 1u)
         return -81;
