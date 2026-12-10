@@ -1,0 +1,152 @@
+#include "dml_session_control.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#define CHECK(condition, code) do { \
+    if (!(condition)) { \
+        (void)fprintf(stderr, "FAIL line %d: %s\\n", __LINE__, #condition); \
+        return (code); \
+    } \
+} while (0)
+
+struct control_mock {
+    uint32_t message_available;
+    uint32_t malformed;
+    uint32_t send_failures;
+    uint32_t receive_calls;
+    uint32_t send_calls;
+    struct pros_dml_session_control_message message;
+    struct pros_dml_session_control_message ack;
+};
+
+struct shutdown_mock {
+    uint32_t calls;
+    uint32_t failures;
+};
+
+static uint64_t mock_invoke(uint64_t number, uint64_t arg1, uint64_t arg2,
+                            uint64_t arg3, uint64_t arg4, void *opaque)
+{
+    struct control_mock *mock = opaque;
+    if (!mock || arg1 != 0x10001u)
+        return PROSENJIT_SYSCALL_EBADF;
+    if (number == PROS_DML_SYS_IPC_TRY_RECEIVE) {
+        ++mock->receive_calls;
+        if (!mock->message_available)
+            return PROS_DML_SYSCALL_EAGAIN;
+        if (arg2 == 0u || arg3 < sizeof(mock->message) || arg4 == 0u)
+            return PROSENJIT_SYSCALL_EINVAL;
+        *(struct pros_dml_session_control_message *)(uintptr_t)arg2 =
+            mock->message;
+        *(uint32_t *)(uintptr_t)arg4 = (uint32_t)sizeof(mock->message);
+        mock->message_available = 0u;
+        return sizeof(mock->message);
+    }
+    if (number == PROS_DML_SYS_IPC_SEND) {
+        ++mock->send_calls;
+        if (arg2 == 0u || arg3 != sizeof(mock->ack))
+            return PROSENJIT_SYSCALL_EINVAL;
+        mock->ack =
+            *(const struct pros_dml_session_control_message *)(uintptr_t)arg2;
+        if (mock->send_failures != 0u) {
+            --mock->send_failures;
+            return PROSENJIT_SYSCALL_EBUSY;
+        }
+        return PROSENJIT_SYSCALL_OK;
+    }
+    return PROSENJIT_SYSCALL_ENOSYS;
+}
+
+static int shutdown_callback(void *opaque)
+{
+    struct shutdown_mock *mock = opaque;
+    if (!mock)
+        return -1;
+    ++mock->calls;
+    if (mock->failures != 0u) {
+        --mock->failures;
+        return -1;
+    }
+    return 0;
+}
+
+static void mock_set_stop(struct control_mock *mock, uint64_t nonce)
+{
+    mock->message = (struct pros_dml_session_control_message){
+        PROS_DML_SESSION_CONTROL_MAGIC,
+        PROS_DML_SESSION_CONTROL_VERSION,
+        PROS_DML_SESSION_CONTROL_STOP,
+        nonce
+    };
+    if (mock->malformed)
+        mock->message.magic++;
+    mock->message_available = 1u;
+}
+
+int main(void)
+{
+    struct control_mock transport = {0};
+    struct shutdown_mock shutdown = {0};
+    struct pros_dml_session_control_state state = {0};
+
+    CHECK(pros_dml_session_control_poll_with_transport(
+        0x10001u, &state, shutdown_callback, &shutdown,
+        mock_invoke, &transport) == 0, 1);
+    CHECK(shutdown.calls == 0u && transport.send_calls == 0u, 1);
+
+    mock_set_stop(&transport, 0xABCDEFu);
+    CHECK(pros_dml_session_control_poll_with_transport(
+        0x10001u, &state, shutdown_callback, &shutdown,
+        mock_invoke, &transport) == 1, 2);
+    CHECK(shutdown.calls == 1u && transport.send_calls == 1u, 2);
+    CHECK(transport.ack.command == PROS_DML_SESSION_CONTROL_ACK &&
+          transport.ack.nonce == 0xABCDEFu, 2);
+    CHECK(pros_dml_session_control_poll_with_transport(
+        0x10001u, &state, shutdown_callback, &shutdown,
+        mock_invoke, &transport) == 1, 2);
+    CHECK(shutdown.calls == 1u && transport.send_calls == 1u, 2);
+
+    transport = (struct control_mock){0};
+    shutdown = (struct shutdown_mock){0};
+    state = (struct pros_dml_session_control_state){0};
+    transport.send_failures = 1u;
+    mock_set_stop(&transport, 0x123456u);
+    CHECK(pros_dml_session_control_poll_with_transport(
+        0x10001u, &state, shutdown_callback, &shutdown,
+        mock_invoke, &transport) == -4, 3);
+    CHECK(state.shutdown_complete == 1u && state.pending_nonce == 0x123456u &&
+          shutdown.calls == 1u, 3);
+    CHECK(pros_dml_session_control_poll_with_transport(
+        0x10001u, &state, shutdown_callback, &shutdown,
+        mock_invoke, &transport) == 1, 3);
+    CHECK(shutdown.calls == 1u && transport.send_calls == 2u, 3);
+
+    transport = (struct control_mock){0};
+    shutdown = (struct shutdown_mock){0};
+    state = (struct pros_dml_session_control_state){0};
+    shutdown.failures = 1u;
+    mock_set_stop(&transport, 0x987654u);
+    CHECK(pros_dml_session_control_poll_with_transport(
+        0x10001u, &state, shutdown_callback, &shutdown,
+        mock_invoke, &transport) == -3, 4);
+    CHECK(state.pending_nonce == 0x987654u && shutdown.calls == 1u &&
+          transport.send_calls == 0u, 4);
+    CHECK(pros_dml_session_control_poll_with_transport(
+        0x10001u, &state, shutdown_callback, &shutdown,
+        mock_invoke, &transport) == 1, 4);
+    CHECK(shutdown.calls == 2u && transport.send_calls == 1u, 4);
+
+    transport = (struct control_mock){0};
+    shutdown = (struct shutdown_mock){0};
+    state = (struct pros_dml_session_control_state){0};
+    transport.malformed = 1u;
+    mock_set_stop(&transport, 0x111u);
+    CHECK(pros_dml_session_control_poll_with_transport(
+        0x10001u, &state, shutdown_callback, &shutdown,
+        mock_invoke, &transport) == -2, 5);
+    CHECK(shutdown.calls == 0u && transport.send_calls == 0u, 5);
+
+    (void)puts("DML session control protocol tests passed");
+    return 0;
+}
