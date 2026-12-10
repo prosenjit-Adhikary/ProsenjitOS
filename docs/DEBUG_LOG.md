@@ -2255,3 +2255,13 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Result: the DML-local, single-owner session-orchestration foundation (dependency-first start, reverse stop, rollback/retry, health query, generation-bound session references, cross-runtime and storage-reuse stale-token rejection) is implemented and its selected exact-head host CI gates pass. This is Phase 3 implementation progress, not a production desktop session or kernel/SMP validation claim.
 - PR #780 remains Draft/Open/Unmerged. Its base is the current PR #772 branch; compare reports 26 commits ahead and 5 behind/diverged. GitHub currently reports mergeable=true, but the dependency must be reconciled/revalidated before Phase 3 acceptance.
 - This hardening completes only the DML-local token lifetime gap. It does not provide kernel authorization, SMP-safe concurrent DML, multi-session isolation, production process launch, graceful service shutdown, suspend/resume, or GUI boot.
+
+
+### 2026-12-10 — Native DML production integration blocker confirmed
+
+- Audited kernel/syscall.c and include/abi/syscall.h on PR #772's current DML base branch. The ABI header reserves process syscall IDs 16–19, but the dispatcher has no corresponding cases and returns ENOSYS through its default branch. Do not interpret PR #778's injected-syscall host tests as proof of real CPL3 launch/wait/terminate.
+- The inspected base does not contain include/abi/process.h; PR #778 currently compiles through its explicitly documented compatibility layout.
+- IPC send/receive operate on an existing IPC handle. No reviewed process-spawn contract hands a session-scoped control capability to the child and retains the matching manager capability. Graceful service shutdown therefore has no end-to-end bootstrap contract yet.
+- PR #778's native stop is deliberately force-stop-only. A graceful stop protocol and its timeout/cancellation/exit-reap semantics must precede user-facing integration.
+- Found stale ID 12/9 syscall-number wording in user/desktop/dml_native_backend.h; actual adapter constants are WAIT/SPAWN/CLEANUP/TERMINATE = 16/17/18/19. Fix that comment as a small correctness/documentation change on the existing adapter PR, without creating another PR.
+- This audit is source evidence only; no kernel/CPL3 execution was performed. Phase 3 remains IN PROGRESS / BLOCKED.
