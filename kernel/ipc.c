@@ -70,10 +70,11 @@ int ipc_channel_create_handle(struct pros_process *owner,
         rc = object_set_finalizer(&slot->channel.object,
                                   ipc_owned_channel_finalizer, slot);
     uint64_t handle = PROSENJIT_HANDLE_INVALID;
-    if (rc == PROSENJIT_IPC_OK)
-        handle = process_grant_handle(owner, &slot->channel.object,
+    if (rc == PROSENJIT_IPC_OK &&
+        process_grant_handle(owner, &slot->channel.object,
             PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE |
-            PROSENJIT_CAP_TRANSFER);
+            PROSENJIT_CAP_TRANSFER, &handle) != 0)
+        handle = PROSENJIT_HANDLE_INVALID;
     if (handle == PROSENJIT_HANDLE_INVALID) {
         if (slot->channel.object.type != PROS_OBJECT_NONE)
             (void)object_release_owner(&slot->channel.object);
