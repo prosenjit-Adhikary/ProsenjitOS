@@ -78,7 +78,7 @@ static uint64_t mock_invoke(uint64_t number, uint64_t arg1, uint64_t arg2,
         const char *argv0 = (const char *)(const void *)(blob + request->argv_offsets[0]);
         size_t path_max = size - request->path_offset;
         size_t argv_max = size - request->argv_offsets[0];
-        if (!memchr(path, '\\0', path_max) || !memchr(argv0, '\\0', argv_max))
+        if (!memchr(path, '\0', path_max) || !memchr(argv0, '\0', argv_max))
             return PROSENJIT_SYSCALL_EINVAL;
         (void)snprintf(mock->observed_path, sizeof(mock->observed_path),
                        "%s", path);
