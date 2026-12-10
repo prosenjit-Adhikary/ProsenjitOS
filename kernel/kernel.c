@@ -1391,6 +1391,15 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: kernel-owned thread ownership/queue/CR3 self-test passed\n");
+
+    /* Exercise the real timer worker against a registered EVENT waiter. */
+    if (thread_schedule() != 0 || thread_current() != &worker_thread ||
+        event_timeout_worker_selftest(&init_process, &worker_thread) != 0 ||
+        thread_schedule() != 0 || thread_current() != &init_thread) {
+        serial_write("ProsenjitOS: ERROR end-to-end EVENT timeout worker regression failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: registered EVENT timeout worker regression passed\\n");
     for (struct pros_thread *guard_thread = &init_thread;
          guard_thread; guard_thread = (guard_thread == &init_thread ? &worker_thread : 0)) {
         uint64_t stack_base = (uint64_t)(uintptr_t)guard_thread->kernel_stack_base;
