@@ -1647,6 +1647,12 @@ static int process_spawn_request_contract_selftest(void)
             path[0] != '/' || argv[0][0] != 's')
             return -5;
 
+        v2->control_from_child_handle = v2->control_to_child_handle;
+        if (process_spawn_request_validate(v2_blob, v2_cursor,
+                                           &path, argv, envp) !=
+            PROS_PROCESS_USER_SPAWN_EINVAL)
+            return -9;
+        v2->control_from_child_handle = 0x10002u;
         v2->control_to_child_handle = 0u;
         if (process_spawn_request_validate(v2_blob, v2_cursor,
                                            &path, argv, envp) !=
