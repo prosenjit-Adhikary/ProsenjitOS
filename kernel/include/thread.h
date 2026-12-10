@@ -131,6 +131,8 @@ int thread_block_kind(void *wait_channel, enum pros_thread_wait_kind kind);
 int thread_wake(struct pros_thread *thread);
 /* Complete a blocked syscall without replaying its INT 0x80 instruction. */
 int thread_wake_complete(struct pros_thread *thread, uint64_t result);
+/* Shared PIT/scheduler deadline worker for all typed wait registrations. */
+void thread_wait_timeout_tick(void);
 int thread_has_runnable(void);
 
 /* Read-only scheduler population counters for observability. */
