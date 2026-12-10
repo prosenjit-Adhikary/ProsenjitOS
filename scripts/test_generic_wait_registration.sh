@@ -53,6 +53,7 @@ grep -Fq 'thread_wait_registration_matches(' "$ROOT/kernel/event.c"
 grep -Fq 'event_failed_wake_probe.wait_registration.entries[0].object = event' "$ROOT/kernel/event.c"
 grep -Fq 'event_failed_wake_probe.wait_registration.entries[0].reserved[0] = 1u' "$ROOT/kernel/event.c"
 grep -Fq 'event_waiter_valid(event, &event_failed_wake_probe)' "$ROOT/kernel/event.c"
+grep -Fq 'duplicate_event_waiter_accepted' "$ROOT/kernel/event.c"
 
 grep -Fq 'thread_wait_registration_multi_valid(&probe.wait_registration)' "$THREAD_C"
 grep -Fq 'winner_index = 0u' "$THREAD_C"
