@@ -4,6 +4,7 @@ section .text
 global _start
 global enter_user_mode
 global user_mode_exit_trampoline
+global user_mode_exit_idle_safe
 global cpu_load_tss
 global stack_top
 extern kernel_main
@@ -208,7 +209,11 @@ user_mode_exit_trampoline:
     call paging_switch_kernel
     call user_mode_test_complete
 .user_halt:
-    jmp .user_halt
+    sti
+.user_halt_wait:
+    hlt
+user_mode_exit_idle_safe:
+    jmp .user_halt_wait
 
 cpu_security_init:
     xor eax, eax
