@@ -64,6 +64,7 @@ struct pros_thread {
     /* Exact CPL0 idle continuation that trusted kernel code marked safe to reap. */
     uint64_t termination_safe_rip;
     void *wait_channel;
+    uint32_t wait_kind;
     uint64_t blocked_syscall;
     struct pros_thread *next;
     struct pros_thread *prev;
@@ -116,7 +117,13 @@ struct pros_thread *thread_dequeue(void);
 struct pros_thread *thread_current(void);
 int thread_schedule(void);
 int thread_schedule_preempt(void);
+enum pros_thread_wait_kind {
+    PROS_THREAD_WAIT_NONE = 0,
+    PROS_THREAD_WAIT_IPC = 1,
+    PROS_THREAD_WAIT_EVENT = 2
+};
 int thread_block(void *wait_channel);
+int thread_block_kind(void *wait_channel, enum pros_thread_wait_kind kind);
 int thread_wake(struct pros_thread *thread);
 int thread_has_runnable(void);
 
