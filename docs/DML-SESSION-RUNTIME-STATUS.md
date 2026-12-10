@@ -1,0 +1,68 @@
+# DML Session Runtime — Reconciled Status
+
+## Scope of this milestone
+
+This change selectively reconciles the existing DML dependency-order/session-orchestration implementation from the historical DML work with the current desktop catalog branch. It does not copy the historical branch wholesale and does not touch kernel, syscall, display, input, or boot code.
+
+## Implemented in this change
+
+- Restored deterministic dependency-first resolution into the current registry API.
+- Preserved bounded traversal, shared-dependency de-duplication, cycle/missing-dependency rejection, and all-or-nothing output publication.
+- Added explicit per-profile lifecycle states: STOPPED, STARTING, RUNNING, STOPPING, FAILED.
+- Restored the single-owner session orchestrator with reverse-order shutdown, start-failure rollback, retained handles after stop failure, cleanup retry, runtime-storage validation, and callback re-entry rejection.
+- Reused the existing runtime regression suite and connected it to the existing desktop-only test entry point.
+- Kept the catalog consistency test in that same entry point.
+
+## Important boundary
+
+The runtime's start/stop callbacks are an abstraction. The current tests use a mock backend. This milestone does **not** provide a production native process adapter and does not claim that any desktop process, Xfce session, KDE session, or Windows-compatible shell can be launched.
+
+A production adapter remains blocked on the reviewed public process spawn/wait/termination contract and its executable-trust, usercopy, ownership, and failure-rollback gates. Do not wire the mock backend into boot.
+
+## Validation status
+
+- Source changes are committed on this branch.
+- The host regression suite is wired into `scripts/test_desktop_manager.sh`.
+- Exact-head CI is required before treating the restored runtime as verified.
+- Kernel/QEMU, physical hardware, display/input delivery, and boot-to-desktop runtime are outside this milestone and remain unclaimed.
+
+## Next dependency
+
+Complete and verify the native process-launch ABI and lifecycle contract, then implement a real adapter that returns a stable process handle only after successful launch and reports stop success only after termination and reap have completed.
+
+## Native adapter blocker audit (2026-12-09)
+
+The current source was re-checked against the DML adapter requirements. The following are distinct interfaces and must not be conflated:
+
+| Required operation | Current source evidence | DML consequence |
+|---|---|---|
+| Spawn an executable by path | Kernel-internal `process_spawn_path_owned()` exists and resolves through the parent's retained root mount. | Not callable by a normal userspace DML service; no public spawn syscall is present in the inspected dispatcher/header. |
+| Wait/reap a child | Kernel-internal `process_wait(parent, pid, exit_code)` exists and requires a zombie child. | No public userspace wait syscall; this is not itself a blocking wait operation. |
+| Terminate a child | `process_exit()` is the child's own exit path. | No reviewed parent-authorized terminate/stop API was found. A production stop adapter cannot safely kill a desktop process yet. |
+| Admit executable bytes | Path spawn checks execute permission and exact-byte admission. Digest-bound local grants are kernel-owned and volatile. | This does not make FatFs or ProsenjitFS production-trusted; caller-provided metadata or a filename must never grant trust. |
+| Waitable process notification | The Windows HANDLE waitability work is in a separate Phase 2 PR and its own public wait syscall is still listed as pending. | Do not reuse an incomplete Windows guest HANDLE wait path as the native DML process API. |
+
+### Integration sequence (do not bypass)
+
+1. Review and land the native userspace process ABI contract: bounded usercopy for path/argv/envp, caller/root-mount ownership, execute capability, exact-byte trust admission, PID/handle publication, and failure cleanup.
+2. Add parent-authorized graceful-stop/termination semantics and a wait/reap contract with explicit blocking/nonblocking behavior, exit status, timeout/cancellation, and exactly-once cleanup.
+3. Add CPL3 tests for spawn success/failure, invalid pointers, permission denial, untrusted executable rejection, child exit, wait/reap, and resource baselines.
+4. Only then implement the DML native adapter. It must retain a stable process identity, send a graceful stop request first, escalate only through an authorized termination API, and report stop success only after exit and reap.
+5. Keep the adapter unavailable for filesystems whose executable trust remains UNKNOWN.
+
+### Cross-PR ownership
+
+- PR #758 owns the kernel-internal transactional VFS path-spawn chain; do not duplicate it.
+- PR #751 owns digest-bound kernel-local executable trust; it does not provide persistent authenticated trust provisioning.
+- PR #767 owns Windows HANDLE waitability; its remaining wait syscall/queue work is not the native POSIX process ABI.
+- PR #772 owns DML dependency/session orchestration only. It must not implement a parallel process manager or fake public syscall wrappers.
+
+This audit is a source/PR boundary check, not implementation or runtime validation. The latest exact head is `5e9549fa2486e161baff6eb2c59bc5ee8982a644`. At the time of this update, GitHub Actions reports zero workflow runs for this PR branch/head and the exact-head check-runs list is empty. There is no running or pending job, and no CI pass is claimed. The host regression suite has not been executed in this environment.
+
+
+## Latest DML regression follow-up (2026-12-09)
+
+- Commit `5e9549fa2486e161baff6eb2c59bc5ee8982a644` extends callback re-entry coverage to a second, zero-initialized runtime object and verifies rejected initialization leaves that object byte-for-byte unchanged.
+- It also checks that `pros_dml_runtime_active()` rejects callback re-entry without modifying the caller's output pointer.
+- These are host-side orchestration tests only. They do not supply a native process adapter, public spawn/wait/terminate ABI, or graphical session support.
+- Exact-head CI status: no workflow run/check-run currently exists for this head. Do not report this as PASS or as a pending job.
