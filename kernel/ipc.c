@@ -386,23 +386,6 @@ uint32_t ipc_channel_capacity(const struct pros_ipc_channel *channel) {
     return channel ? PROSENJIT_IPC_CAPACITY : 0;
 }
 
-static uint64_t ipc_deadline_from_ms(uint64_t timeout_ms)
-{
-    if (timeout_ms == UINT64_MAX) return 0u;
-    uint32_t hz = timer_frequency_hz();
-    if (hz == 0u) return UINT64_MAX;
-    uint64_t whole = timeout_ms / 1000u;
-    uint64_t remainder = timeout_ms % 1000u;
-    if (whole > UINT64_MAX / hz) return UINT64_MAX;
-    uint64_t delta = whole * hz;
-    uint64_t fractional = (remainder * (uint64_t)hz + 999u) / 1000u;
-    if (UINT64_MAX - delta < fractional) return UINT64_MAX;
-    delta += fractional;
-    if (delta == 0u) delta = 1u;
-    uint64_t now = timer_ticks();
-    return UINT64_MAX - now < delta ? UINT64_MAX : now + delta;
-}
-
 int ipc_channel_wait_until(struct pros_ipc_channel *channel,
                            struct pros_thread *thread, uint64_t deadline_tick)
 {
@@ -453,8 +436,8 @@ int ipc_channel_wait_timeout(struct pros_ipc_channel *channel,
         return ipc_channel_wait_until(channel, thread, 0u);
     if (timeout_ms == 0u)
         return ipc_channel_wait_until(channel, thread, timer_ticks());
-    uint64_t deadline_tick = ipc_deadline_from_ms(timeout_ms);
-    if (timer_frequency_hz() == 0u)
+    uint64_t deadline_tick = 0u;
+    if (timer_deadline_after_ms(timeout_ms, &deadline_tick) != 0)
         return PROSENJIT_IPC_EINVAL;
     return ipc_channel_wait_until(channel, thread, deadline_tick);
 }
