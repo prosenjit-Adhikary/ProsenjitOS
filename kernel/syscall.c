@@ -594,8 +594,13 @@ ipc_receive_retry: ;
                 uint64_t timeout_ms =
                     registers[0] == PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT
                         ? registers[7] : UINT64_MAX;
-                int wait_rc = ipc_channel_wait_timeout(
-                    (struct pros_ipc_channel *)object, current, timeout_ms);
+                int wait_rc = current->wait_deadline_tick != 0u
+                    ? ipc_channel_wait_until(
+                        (struct pros_ipc_channel *)object, current,
+                        current->wait_deadline_tick)
+                    : ipc_channel_wait_timeout(
+                        (struct pros_ipc_channel *)object, current,
+                        timeout_ms);
                 if (wait_rc == PROSENJIT_IPC_ETIMEOUT) {
                     current->blocked_syscall = 0u;
                     (void)object_release(object);
