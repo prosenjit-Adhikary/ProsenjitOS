@@ -347,7 +347,7 @@ int event_selftest(struct pros_process *owner)
      * keep its object pin and preserve the signal for the scheduler retry.
      */
     if (event_event_failed_wake_probe.wait_channel || event_failed_wake_probe.next ||
-        event_failed_wake_probe.prev || !thread_current())
+        event_failed_wake_probe.prev)
         goto out;
     failed_wake_probe.process = owner;
     failed_wake_probe.owner_kind = PROS_THREAD_OWNER_PROCESS;
