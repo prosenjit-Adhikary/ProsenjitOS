@@ -224,33 +224,6 @@ int event_wake_waiters(struct pros_event *event)
     return rc;
 }
 
-static int event_deadline_from_ms(uint64_t timeout_ms,
-                                    uint64_t *deadline_out)
-{
-    if (!deadline_out) return -1;
-    *deadline_out = 0u;
-    if (timeout_ms == UINT64_MAX) return 0;
-    uint32_t hz = timer_frequency_hz();
-    if (hz == 0u) return -1;
-    uint64_t whole = timeout_ms / 1000u;
-    uint64_t remainder = timeout_ms % 1000u;
-    if (whole > UINT64_MAX / hz) {
-        *deadline_out = UINT64_MAX;
-        return 0;
-    }
-    uint64_t delta = whole * hz;
-    uint64_t fractional = (remainder * (uint64_t)hz + 999u) / 1000u;
-    if (UINT64_MAX - delta < fractional) {
-        *deadline_out = UINT64_MAX;
-        return 0;
-    }
-    delta += fractional;
-    if (delta == 0u) delta = 1u;
-    uint64_t now = timer_ticks();
-    *deadline_out = UINT64_MAX - now < delta ? UINT64_MAX : now + delta;
-    return 0;
-}
-
 int event_wait_timeout(struct pros_event *event, struct pros_thread *thread,
                        uint64_t timeout_ms)
 {
@@ -292,7 +265,7 @@ int event_wait_timeout(struct pros_event *event, struct pros_thread *thread,
         }
     }
     uint64_t deadline_tick = 0u;
-    if (event_deadline_from_ms(timeout_ms, &deadline_tick) != 0) {
+    if (timer_deadline_after_ms(timeout_ms, &deadline_tick) != 0) {
         event_unlock(event, flags);
         return PROSENJIT_EVENT_EINVAL;
     }
@@ -420,11 +393,11 @@ int event_selftest(struct pros_process *owner)
     uint64_t deadline = 0u;
     uint64_t now = timer_ticks();
     if (timer_frequency_hz() == 0u ||
-        event_deadline_from_ms(0u, &deadline) != 0 ||
+        timer_deadline_after_ms(0u, &deadline) != 0 ||
         deadline <= now ||
-        event_deadline_from_ms(1u, &deadline) != 0 ||
+        timer_deadline_after_ms(1u, &deadline) != 0 ||
         deadline <= now ||
-        event_deadline_from_ms(UINT64_MAX, &deadline) != 0 ||
+        timer_deadline_after_ms(UINT64_MAX, &deadline) != 0 ||
         deadline != 0u)
         goto out;
     if (event_state(event, &state) != PROSENJIT_EVENT_OK || state != 0u ||
