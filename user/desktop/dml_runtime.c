@@ -474,7 +474,7 @@ static int runtime_validate_session_ref_locked(
         runtime->active_root + 1u != session_ref->session_id)
         return PROS_DML_ESTALE;
 
-    rc = pros_dml_runtime_active(runtime, &desktop_id);
+    rc = runtime_active_locked(runtime, &desktop_id);
     if (rc != PROS_DML_OK)
         return rc;
     (void)desktop_id;
