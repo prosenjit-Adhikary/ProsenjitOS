@@ -366,3 +366,16 @@ Latest branch snapshots after concurrent integration updates:
 - PR #781 IPC/process prerequisite is actively advancing. Current head `f2970b3b2fe0148227390fdd1ec02fb88ff51d7d` includes a new copy-before-reap user-wait implementation; Security #48466906176 SUCCESS and Build/Boot #48466906224 IN PROGRESS. Do not treat the new process-wait work as passed until that exact-head run completes.
 
 The DML session-orchestration foundation remains complete at its defined backend-neutral boundary. The broader production desktop stack is not yet fully synchronized: wait for PR #781's current head to stabilize, sync the latest IPC/process base into the catalog/DML stack, then rerun exact-head checks. No merge or hardware/SMP claim is made.
+
+
+### 2026-12-10 — DML graceful session-control implementation (validation in progress)
+
+- PR #781 kernel candidate adds IPC_CREATE (syscall 20) with two independent kernel-owned IPC queues, IPC_TRY_RECEIVE (21), cooperative SCHED_YIELD (22), and spawn request ABI v2. The parent-to-child queue is transferred to the child with READ-only rights; the child-to-parent queue is transferred with WRITE-only rights. The child receives these local handles in RDI/RSI before its initial frame is published.
+- The kernel rejects missing, equal, aliased, wrong-type, or insufficient-rights control endpoints. Both objects are pinned and checked for distinct identity before transfer; partial transfer failure is rolled back with the unpublished child.
+- Kernel IPC_CREATE uses bounded static channel slots with object finalizers. The factory reference is dropped with object_release() so the remaining process handles own the object; the last handle close reclaims the slot.
+- PR #778 native DML candidate uses spawn ABI v2, sends STOP on the parent-to-child endpoint, polls ACK on the separate child-to-parent endpoint, yields cooperatively, waits/reaps, then closes both endpoints. Timeout retains the backend slot for retry. Force termination is opt-in only.
+- Added a reusable event-loop helper and a required manifest feature bit, PROS_DML_FEATURE_SESSION_CONTROL_V1. The native backend refuses to launch a manifest that does not explicitly opt into this control contract.
+- DML host test head 059cf48737fc3dc4442f26e268be17d7256e5734 passed Security Architecture and Build/Boot, including the selected DML host regression suite. The newer feature-gate/doc head a3112ce84ee1f1a1c2b7ef13c508c7a303b72b43 has CI IN PROGRESS.
+- Kernel head de9e84503644a19bade3e565b481fd9a3f83c30b: Security Architecture #48493014267 SUCCESS; Build/Boot #48493014327 IN PROGRESS. An earlier QEMU attempt exposed IPC_CREATE factory-reference handling; the reference-release path was corrected, and the exact latest head must be rechecked before accepting the CPL3 STOP/ACK milestone.
+
+Phase 3 remains IN PROGRESS. Do not mark complete until exact-head kernel QEMU proves endpoint creation, spawn-v2 transfer, CPL3 STOP/ACK, process exit/reap and both endpoint closes; PR #778 exact-head host tests pass; the DML stack is reconciled onto the current kernel base; and production desktop entrypoints actually integrate the event-loop helper. SMP/multi-session synchronization and real GUI boot remain separate validation gates.
