@@ -2176,9 +2176,10 @@ int object_selftest(void)
     object.flags = PROS_OBJECT_FLAG_REVOKED;
     int revoked_retain_rc = object_retain_locked(&object);
     object.flags = 0u;
+    int null_retain_rc = object_retain_locked(0);
     object_irq_restore(retain_irq_flags);
     if (overflow_retain_rc == 0 || revoked_retain_rc == 0 ||
-        object_retain_locked(0) == 0 || object.refcount != 1u)
+        null_retain_rc == 0 || object.refcount != 1u)
         return -469;
     object_init(&final_object, PROS_OBJECT_FILE);
     object_init(&finalizer_object, PROS_OBJECT_FILE);
