@@ -58,7 +58,8 @@ struct pros_process {
     uint8_t security_reserved[6];
     /* UP teardown token held while retryable provider cleanup runs unlocked. */
     uint8_t teardown_busy;
-    uint8_t lifecycle_reserved[7];
+    uint8_t termination_reserved;
+    uint8_t lifecycle_reserved[6];
     struct pros_address_space address_space;
     uint64_t user_entry;
     uint64_t user_stack_top;
