@@ -1560,8 +1560,14 @@ int thread_kernel_selftest(void) {
     probe.wait_registration.entries[0].kind = PROS_THREAD_WAIT_EVENT;
     probe.wait_registration.entries[0].owns_reference = 1u;
     probe.wait_registration.entry_count = 1u;
+    probe.wait_channel = &probe;
+    probe.wait_kind = PROS_THREAD_WAIT_EVENT;
     if (!thread_wait_registration_single_valid(&probe.wait_registration,
             &probe, PROS_THREAD_WAIT_EVENT) ||
+        !thread_wait_registration_matches(
+            &probe, &probe, PROS_THREAD_WAIT_EVENT) ||
+        thread_wait_registration_matches(
+            &probe, &probe, PROS_THREAD_WAIT_IPC) ||
         thread_wait_registration_empty(&probe.wait_registration))
         return -3;
     probe.wait_registration.entries[1].object = &probe;
@@ -1571,7 +1577,11 @@ int thread_kernel_selftest(void) {
             &probe, PROS_THREAD_WAIT_EVENT))
         return -3;
     thread_wait_registration_reset(&probe);
-    if (!thread_wait_registration_empty(&probe.wait_registration))
+    probe.wait_channel = 0;
+    probe.wait_kind = PROS_THREAD_WAIT_NONE;
+    if (!thread_wait_registration_empty(&probe.wait_registration) ||
+        thread_wait_registration_matches(
+            &probe, &probe, PROS_THREAD_WAIT_EVENT))
         return -3;
 
     /*
