@@ -1089,8 +1089,8 @@ int process_spawn_owned_with_control_channel(
         control_to_child_handle == control_from_child_handle)
         return PROS_VFS_EINVAL;
     return process_spawn_owned_internal(parent, security_level, image,
-        image_size, admission, argv, argc, envp, control_to_child_handle,
-        control_from_child_handle, pid_out);
+        image_size, admission, argv, argc, envp, envc,
+        control_to_child_handle, control_from_child_handle, pid_out);
 }
 
 int process_spawn_owned_retry_abort(uint64_t pid)
@@ -1330,7 +1330,8 @@ int process_spawn_path_owned_with_control_channel(
                              struct pros_process *parent, const char *path,
                              const char *const *argv, uint32_t argc,
                              const char *const *envp, uint32_t envc,
-                             uint64_t parent_control_handle,
+                             uint64_t control_to_child_handle,
+                             uint64_t control_from_child_handle,
                              uint64_t *pid_out,
                              uint64_t *cleanup_token_out)
 {
