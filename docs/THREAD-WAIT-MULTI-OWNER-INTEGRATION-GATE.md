@@ -1816,9 +1816,10 @@ worker rather than merely defining an unused operations table:
   that execute before worker initialization. It shares the same waiter array
   and is bypassed by runtime CPL3 waits after worker startup.
 
-The source migration is committed on the existing Phase 2 branch; no CI was
-started during this implementation pass. Static source cross-check is not a
-build or runtime pass. The exact-head warnings-as-errors, Security Architecture,
-ISO QEMU and native BIOS QEMU gates remain deferred until the remaining Phase 2
-implementation and hardening are complete. SMP and physical hardware remain
-separate gates.
+The source migration and a source-integration regression are committed
+on the existing Phase 2 branch. The regression checks the single owner-ops
+table, public wait dispatch, coordinator registration sequence, deferred send
+and revoke handoff, worker startup ordering, and one bounded waiter array. It
+does not claim an end-to-end runtime IPC stress pass. Exact-head CI is being
+used to validate the implementation; SMP and physical hardware remain separate
+gates.
