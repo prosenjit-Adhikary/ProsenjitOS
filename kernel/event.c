@@ -398,7 +398,9 @@ int event_selftest(struct pros_process *owner)
         timer_deadline_after_ms(1u, &deadline) != 0 ||
         deadline <= now ||
         timer_deadline_after_ms(UINT64_MAX, &deadline) != 0 ||
-        deadline != 0u)
+        deadline != 0u ||
+        timer_deadline_after_ms(UINT64_MAX - 1u, &deadline) != 0 ||
+        deadline != UINT64_MAX)
         goto out;
     if (event_state(event, &state) != PROSENJIT_EVENT_OK || state != 0u ||
         event_set(event) != PROSENJIT_EVENT_OK ||
