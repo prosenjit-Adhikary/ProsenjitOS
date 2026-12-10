@@ -61,6 +61,8 @@ struct pros_thread {
     /* Stable per-thread backing for a saved CPL3 IRET frame. */
     struct pros_interrupt_frame user_interrupt_frame_storage;
     uint32_t interrupt_frame_kind;
+    /* Exact CPL0 idle continuation that trusted kernel code marked safe to reap. */
+    uint64_t termination_safe_rip;
     void *wait_channel;
     uint64_t blocked_syscall;
     struct pros_thread *next;
@@ -102,6 +104,7 @@ int thread_process_is_current(const struct pros_process *process);
 int thread_process_has_live(const struct pros_process *process);
 int thread_process_reapable(const struct pros_process *process);
 int thread_process_termination_preflight(struct pros_process *process);
+int thread_mark_current_termination_safe(uint64_t safe_rip);
 int thread_terminate_process(struct pros_process *process);
 int thread_reap_process(struct pros_process *process);
 int thread_reap_kernel(struct pros_thread *thread);
