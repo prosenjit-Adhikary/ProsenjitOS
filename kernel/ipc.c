@@ -403,8 +403,9 @@ static uint64_t ipc_deadline_from_ms(uint64_t timeout_ms)
     return UINT64_MAX - now < delta ? UINT64_MAX : now + delta;
 }
 
-int ipc_channel_wait_timeout(struct pros_ipc_channel *channel,
-                             struct pros_thread *thread, uint64_t timeout_ms) {
+int ipc_channel_wait_until(struct pros_ipc_channel *channel,
+                           struct pros_thread *thread, uint64_t deadline_tick)
+{
     if (!channel || !thread)
         return PROSENJIT_IPC_EINVAL;
     uint64_t irq_flags = ipc_lock(channel);
@@ -412,15 +413,11 @@ int ipc_channel_wait_timeout(struct pros_ipc_channel *channel,
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
-    /*
-     * A queued message takes precedence over waiter capacity: callers must
-     * retry receive instead of blocking after a sender has already won.
-     */
-    if (channel->count != 0) {
+    if (channel->count != 0u) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EALREADY;
     }
-    if (timeout_ms == 0u) {
+    if (deadline_tick != 0u && deadline_tick <= timer_ticks()) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_ETIMEOUT;
     }
@@ -428,17 +425,12 @@ int ipc_channel_wait_timeout(struct pros_ipc_channel *channel,
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
-    for (uint32_t i = 0; i < channel->waiter_count; ++i) {
+    for (uint32_t i = 0u; i < channel->waiter_count; ++i) {
         if (channel->waiters[i] == thread) {
             ipc_unlock(channel, irq_flags);
             return PROSENJIT_IPC_EINVAL;
         }
     }
-    /*
-     * The waiter can outlive the syscall's temporary handle pin. Retain the
-     * channel before publishing the raw pointer in the waiter array.
-     */
-    uint64_t deadline_tick = ipc_deadline_from_ms(timeout_ms);
     if (object_retain(&channel->object) != 0) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
@@ -452,6 +444,19 @@ int ipc_channel_wait_timeout(struct pros_ipc_channel *channel,
     channel->waiters[channel->waiter_count++] = thread;
     ipc_unlock(channel, irq_flags);
     return PROSENJIT_IPC_OK;
+}
+
+int ipc_channel_wait_timeout(struct pros_ipc_channel *channel,
+                             struct pros_thread *thread, uint64_t timeout_ms)
+{
+    if (timeout_ms == UINT64_MAX)
+        return ipc_channel_wait_until(channel, thread, 0u);
+    if (timeout_ms == 0u)
+        return ipc_channel_wait_until(channel, thread, timer_ticks());
+    uint64_t deadline_tick = ipc_deadline_from_ms(timeout_ms);
+    if (timer_frequency_hz() == 0u)
+        return PROSENJIT_IPC_EINVAL;
+    return ipc_channel_wait_until(channel, thread, deadline_tick);
 }
 
 int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *thread)
