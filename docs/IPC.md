@@ -85,7 +85,7 @@ and timeout conversion boundaries.
    wait-registration abstraction, including cross-object ownership.
 3. Implement coordinated IPC/EVENT WaitAny and WaitAll, including duplicate
    object handling and atomic registration/rollback.
-4. Consolidate the bounded PIT-driven EVENT/IPC deadline scans into one shared timeout/deadline worker with common registration and cancellation.
+4. Consolidate the bounded PIT-driven EVENT/IPC deadline scans into one shared timeout/deadline worker with common registration and cancellation. (Implementation added; exact-head validation pending.)
 5. Add the Windows HANDLE wait syscall and its guest-handle translation.
 6. Add full CPL3 IPC/EVENT ABI round-trip tests, timeout races, cancellation,
    teardown, and SMP validation with proper scheduler/object locking.
