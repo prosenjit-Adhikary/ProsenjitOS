@@ -19,6 +19,12 @@ static void thread_irq_restore(uint64_t flags) {
     __asm__ volatile ("pushq %0; popfq" :: "r"(flags) : "memory", "cc");
 }
 
+static void thread_wait_registration_reset(struct pros_thread *thread)
+{
+    if (!thread) return;
+    thread_wait_registration_reset(thread);
+}
+
 
 static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
@@ -351,6 +357,7 @@ int thread_manager_selftest_reset(void) {
         it->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
         it->wait_channel = 0;
         it->wait_kind = PROS_THREAD_WAIT_NONE;
+        thread_wait_registration_reset(it);
         it->blocked_syscall = 0;
         it->blocked_syscall_result = 0u;
         it->blocked_syscall_resume = 0u;
@@ -598,6 +605,10 @@ int thread_process_termination_preflight(struct pros_process *process) {
         if (thread->state == PROS_THREAD_DEAD) {
             if (thread->wait_channel ||
                 thread->wait_kind != PROS_THREAD_WAIT_NONE ||
+                thread->wait_registration.entry_count != 0u ||
+                thread->wait_registration.completed != 0u ||
+                thread->wait_registration.result != 0u ||
+                thread->wait_registration.winner_index != UINT32_MAX ||
                 thread->blocked_syscall || thread->blocked_syscall_result ||
                 thread->blocked_syscall_resume || thread->wait_deadline_tick ||
                 thread->termination_safe_rip != 0u) {
@@ -770,6 +781,7 @@ int thread_terminate_process(struct pros_process *process) {
         }
         thread->wait_channel = 0;
         thread->wait_kind = PROS_THREAD_WAIT_NONE;
+        thread_wait_registration_reset(thread);
         thread->blocked_syscall = 0;
         thread->blocked_syscall_result = 0u;
         thread->blocked_syscall_resume = 0u;
@@ -869,6 +881,7 @@ int thread_reap_process(struct pros_process *process) {
         thread->termination_safe_rip = 0u;
         thread->wait_channel = 0;
         thread->wait_kind = PROS_THREAD_WAIT_NONE;
+        thread_wait_registration_reset(thread);
         thread->blocked_syscall = 0;
         thread->blocked_syscall_result = 0u;
         thread->blocked_syscall_resume = 0u;
@@ -1078,6 +1091,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             }
             prev->wait_channel = 0;
             prev->wait_kind = PROS_THREAD_WAIT_NONE;
+            thread_wait_registration_reset(prev);
             prev->blocked_syscall = 0;
             prev->blocked_syscall_result = 0u;
             prev->blocked_syscall_resume = 0u;
@@ -1110,6 +1124,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             }
             prev->wait_channel = 0;
             prev->wait_kind = PROS_THREAD_WAIT_NONE;
+            thread_wait_registration_reset(prev);
             prev->blocked_syscall = 0;
             prev->blocked_syscall_result = 0u;
             prev->blocked_syscall_resume = 0u;
@@ -1302,18 +1317,17 @@ int thread_block_kind(void *wait_channel, enum pros_thread_wait_kind kind) {
         current_thread->state != PROS_THREAD_RUNNING ||
         current_thread->wait_channel || current_thread->wait_kind != PROS_THREAD_WAIT_NONE)
         return -1;
-    current_thread->wait_channel = wait_channel;
-    current_thread->wait_kind = (uint32_t)kind;
     /*
      * Legacy IPC/EVENT waits are represented as one-entry ANY registrations.
-     * This is the compatibility bridge to multi-object wait sets: the object
-     * queue owns the retained reference, while the thread owns this descriptor.
+     * Check the descriptor before publishing any blocked-thread metadata.
      */
     struct pros_wait_registration *registration =
         &current_thread->wait_registration;
     if (registration->entry_count != 0u ||
         registration->completed != 0u)
         return -1;
+    current_thread->wait_channel = wait_channel;
+    current_thread->wait_kind = (uint32_t)kind;
     registration->entries[0].object = wait_channel;
     registration->entries[0].kind = (uint32_t)kind;
     registration->entries[0].owns_reference = 1u;
@@ -1391,14 +1405,7 @@ int thread_wake(struct pros_thread *thread) {
         thread->wait_deadline_tick = 0u;
     thread->wait_channel = 0;
     thread->wait_kind = PROS_THREAD_WAIT_NONE;
-    thread->wait_registration.entries[0].object = 0;
-    thread->wait_registration.entries[0].kind = PROS_THREAD_WAIT_NONE;
-    thread->wait_registration.entries[0].owns_reference = 0u;
-    thread->wait_registration.entry_count = 0u;
-    thread->wait_registration.mode = PROS_WAIT_MODE_ANY;
-    thread->wait_registration.winner_index = UINT32_MAX;
-    thread->wait_registration.completed = 0u;
-    thread->wait_registration.result = 0u;
+    thread_wait_registration_reset(thread);
     return 0;
 }
 
@@ -1661,6 +1668,7 @@ int thread_kernel_selftest(void) {
     probe.interrupt_frame = 0;
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     probe.wait_channel = 0;
+    thread_wait_registration_reset(&probe);
     probe.blocked_syscall = 0;
 
     /*
