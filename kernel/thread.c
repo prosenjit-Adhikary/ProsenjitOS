@@ -409,6 +409,7 @@ static int thread_initialize(struct pros_thread *thread,
     thread->blocked_syscall = 0;
     thread->blocked_syscall_result = 0u;
     thread->blocked_syscall_resume = 0u;
+    thread->wait_deadline_tick = 0u;
     thread->context.r15 = 0;
     thread->context.r14 = 0;
     thread->context.r13 = 0;
@@ -548,7 +549,8 @@ int thread_process_reapable(const struct pros_process *process) {
         if (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
             thread->wait_kind != PROS_THREAD_WAIT_NONE ||
             thread->blocked_syscall || thread->blocked_syscall_result ||
-            thread->blocked_syscall_resume || thread_is_queued(thread)) return 0;
+            thread->blocked_syscall_resume || thread->wait_deadline_tick ||
+            thread_is_queued(thread)) return 0;
 
         if (thread->kernel_stack_base) {
             uint64_t stack_base =
@@ -582,7 +584,7 @@ int thread_process_termination_preflight(struct pros_process *process) {
             if (thread->wait_channel ||
                 thread->wait_kind != PROS_THREAD_WAIT_NONE ||
                 thread->blocked_syscall || thread->blocked_syscall_result ||
-                thread->blocked_syscall_resume ||
+                thread->blocked_syscall_resume || thread->wait_deadline_tick ||
                 thread->termination_safe_rip != 0u) {
                 thread_irq_restore(irq_flags);
                 return -1;
@@ -737,6 +739,7 @@ int thread_terminate_process(struct pros_process *process) {
         thread->blocked_syscall = 0;
         thread->blocked_syscall_result = 0u;
         thread->blocked_syscall_resume = 0u;
+        thread->wait_deadline_tick = 0u;
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
         thread->termination_safe_rip = 0u;
@@ -774,7 +777,7 @@ int thread_reap_process(struct pros_process *process) {
         if (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
             thread->wait_kind != PROS_THREAD_WAIT_NONE ||
             thread->blocked_syscall || thread->blocked_syscall_result ||
-            thread->blocked_syscall_resume ||
+            thread->blocked_syscall_resume || thread->wait_deadline_tick ||
             thread->termination_safe_rip != 0u || thread_is_queued(thread)) {
             thread_irq_restore(irq_flags);
             return -1;
@@ -844,7 +847,8 @@ int thread_reap_kernel(struct pros_thread *thread) {
         thread->process || thread == current_thread ||
         thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
         thread->blocked_syscall || thread->blocked_syscall_result ||
-        thread->blocked_syscall_resume || thread_is_queued(thread) ||
+        thread->blocked_syscall_resume || thread->wait_deadline_tick ||
+        thread_is_queued(thread) ||
         !thread_kernel_stack_valid(thread))
         return -1;
 
@@ -871,6 +875,7 @@ int thread_reap_kernel(struct pros_thread *thread) {
     thread->blocked_syscall = 0;
     thread->blocked_syscall_result = 0u;
     thread->blocked_syscall_resume = 0u;
+    thread->wait_deadline_tick = 0u;
     return 0;
 }
 
@@ -1042,6 +1047,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             prev->blocked_syscall = 0;
             prev->blocked_syscall_result = 0u;
             prev->blocked_syscall_resume = 0u;
+            prev->wait_deadline_tick = 0u;
             prev->interrupt_frame = 0;
             prev->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
             prev->state = PROS_THREAD_DEAD;
@@ -1073,6 +1079,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             prev->blocked_syscall = 0;
             prev->blocked_syscall_result = 0u;
             prev->blocked_syscall_resume = 0u;
+            prev->wait_deadline_tick = 0u;
             prev->state = PROS_THREAD_DEAD;
             current_thread = 0;
             (void)thread_activate_bootstrap_stack();
@@ -1262,6 +1269,7 @@ int thread_block_kind(void *wait_channel, enum pros_thread_wait_kind kind) {
     current_thread->wait_kind = (uint32_t)kind;
     current_thread->blocked_syscall_result = 0u;
     current_thread->blocked_syscall_resume = 0u;
+    current_thread->wait_deadline_tick = 0u;
     current_thread->state = PROS_THREAD_BLOCKED;
     return 0;
 }
@@ -1318,6 +1326,7 @@ int thread_wake(struct pros_thread *thread) {
         thread->blocked_syscall = 0;
     thread->blocked_syscall_result = 0u;
     thread->blocked_syscall_resume = 0u;
+    thread->wait_deadline_tick = 0u;
     thread->wait_channel = 0;
     thread->wait_kind = PROS_THREAD_WAIT_NONE;
     return 0;
