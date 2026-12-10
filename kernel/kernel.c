@@ -1544,12 +1544,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     serial_write("ProsenjitOS: IPC wait-queue block/wakeup test passed\n");
     serial_write("ProsenjitOS: IPC early-wakeup stale-frame retry regression passed\n");
-    if (ipc_channel_revoke(&ipc_wait_test) != PROSENJIT_IPC_OK ||
-        ipc_channel_destroy(&ipc_wait_test) != PROSENJIT_IPC_OK ||
-        ipc_wait_test.object.refcount != 0u) {
-        serial_write("ProsenjitOS: ERROR IPC wait-test owner cleanup failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
 
     /*
      * Regression: if a message is already queued when a receiver tries to
@@ -1597,6 +1591,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         ipc_wait_test.waiter_count != 1 ||
         ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_OK ||
         ipc_wait_test.waiter_count != 0 ||
+        ipc_wait_test.object.refcount != 1u ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
         init_thread.wait_channel != &ipc_wait_test ||
         ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EEMPTY) {
@@ -1618,6 +1613,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: IPC waiter cancellation and wake recovery regression passed\n");
+    if (ipc_channel_revoke(&ipc_wait_test) != PROSENJIT_IPC_OK ||
+        ipc_channel_destroy(&ipc_wait_test) != PROSENJIT_IPC_OK ||
+        ipc_wait_test.object.refcount != 0u) {
+        serial_write("ProsenjitOS: ERROR IPC wait-test owner cleanup failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
 
     /* Regression guard for interrupt-driven scheduler frame save/restore. */
     scheduler_init_frame.rax = 0x1111111111111111ULL;
