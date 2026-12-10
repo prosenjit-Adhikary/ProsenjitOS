@@ -156,7 +156,20 @@ static int ipc_coordinated_notify_locked(
     notice->reservation.active = 0u;
     notice->thread = 0;
     notice->generation = 0u;
-    if (thread_wait_worker_reserve(&notice->reservation) != 0)
+    uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+    if (pros_wait_coordinator_read(&link->registration->coordinator,
+            link->generation, &coordinator_state, 0, 0) != 0)
+        return -1;
+    /*
+     * An ARMING waiter will recheck the channel condition before it can
+     * transition to BLOCKED. Do not require a worker slot for that case.
+     * Likewise, a terminal result already belongs to another notifier.
+     */
+    if (coordinator_state == PROS_WAIT_COORDINATOR_ARMING ||
+        coordinator_state >= PROS_WAIT_COORDINATOR_COMPLETED)
+        return 0;
+    if (coordinator_state != PROS_WAIT_COORDINATOR_PENDING ||
+        thread_wait_worker_reserve(&notice->reservation) != 0)
         return -1;
     int claimed = ipc_coordinated_claim_locked(link, outcome);
     if (claimed == 0) {
