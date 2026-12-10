@@ -37,7 +37,7 @@ int event_wait(struct pros_event *event, struct pros_thread *thread);
 int event_wait_timeout(struct pros_event *event, struct pros_thread *thread,
                        uint64_t timeout_ms);
 /* Called from the PIT tick and after a fresh USER frame is published. */
-void event_timeout_tick(void);
+int event_timeout_waiter(struct pros_thread *waiter, uint64_t now);
 int event_waiter_valid(struct pros_event *event, struct pros_thread *thread);
 int event_cancel_waiter(struct pros_event *event, struct pros_thread *thread);
 int event_wake_waiters(struct pros_event *event);
