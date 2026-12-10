@@ -1487,21 +1487,22 @@ int process_handle_type(const struct pros_process *process,
 
 int process_revoke_handle(struct pros_process *process, uint64_t handle) {
     uint64_t irq_flags = process_irq_save();
+    struct pros_object *object = 0;
     int rc = -1;
     if (!process_is_active(process) ||
         (process->capability_policy & PROSENJIT_CAP_ADMIN) == 0u ||
-        handle_check(&process->handles, handle, PROSENJIT_CAP_ADMIN,
-                     PROS_OBJECT_NONE) != 0)
+        handle_acquire(&process->handles, handle, PROSENJIT_CAP_ADMIN,
+                       PROS_OBJECT_NONE, &object) != 0)
         goto out;
 
-    uint32_t slot = (uint32_t)(handle & 0xFFULL);
-    struct pros_object *object = process->handles.entries[slot].object;
     if (object->type == PROS_OBJECT_IPC)
         rc = ipc_channel_revoke((struct pros_ipc_channel *)object);
     else
         rc = object_revoke_all(object);
 out:
     process_irq_restore(irq_flags);
+    if (object)
+        (void)object_release(object);
     return rc;
 }
 
