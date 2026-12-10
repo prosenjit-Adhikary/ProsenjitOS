@@ -461,9 +461,9 @@ int ipc_channel_waiter_valid(struct pros_ipc_channel *channel,
     if (valid) {
         for (uint32_t i = 0u; i < channel->waiter_count; ++i) {
             struct pros_thread *waiter = channel->waiters[i];
-            if (!waiter || waiter->wait_channel != channel ||
-                waiter->wait_kind != PROS_THREAD_WAIT_IPC ||
-                waiter->state != PROS_THREAD_BLOCKED) {
+            if (!waiter || waiter->state != PROS_THREAD_BLOCKED ||
+                !thread_wait_registration_matches(
+                    waiter, channel, PROS_THREAD_WAIT_IPC)) {
                 valid = 0;
                 break;
             }
