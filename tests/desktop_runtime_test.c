@@ -366,11 +366,13 @@ int main(void)
 
     /* Cleanup retries the retained handle; a subsequent full launch is safe. */
     CHECK(pros_dml_runtime_stop(&runtime) == PROS_DML_OK, 11);
+    drain_events(&runtime);
     CHECK(pros_dml_runtime_active(&runtime, &active) == PROS_DML_ENOENT, 11);
     mock.fail_start_id = 0;
     mock.fail_stop_id = 0;
     CHECK(pros_dml_runtime_start(&runtime, "session") == PROS_DML_OK, 12);
     CHECK(pros_dml_runtime_stop(&runtime) == PROS_DML_OK, 12);
+    drain_events(&runtime);
     CHECK(pros_dml_get_state(&manager, "base", &state) == PROS_DML_OK &&
           state == PROS_DML_SESSION_STOPPED, 12);
     CHECK(pros_dml_get_state(&manager, "graphics", &state) == PROS_DML_OK &&
@@ -382,10 +384,12 @@ int main(void)
     mock.return_zero_handle_once = 1;
     CHECK(pros_dml_runtime_start(&runtime, "session") == PROS_DML_EBACKEND, 13);
     CHECK(pros_dml_runtime_active(&runtime, &active) == PROS_DML_ENOENT, 13);
+    drain_events(&runtime);
     CHECK(pros_dml_get_state(&manager, "base", &state) == PROS_DML_OK &&
           state == PROS_DML_SESSION_FAILED, 13);
     CHECK(pros_dml_runtime_start(&runtime, "session") == PROS_DML_OK, 14);
     CHECK(pros_dml_runtime_stop(&runtime) == PROS_DML_OK, 14);
+    drain_events(&runtime);
     {
         struct pros_dml_runtime corrupt_runtime = runtime;
         corrupt_runtime.active_root = 0u; /* Root must clear with the last handle. */
@@ -415,6 +419,7 @@ int main(void)
         CHECK(pros_dml_get_state(&manager, "base", &state) == PROS_DML_OK &&
               state == PROS_DML_SESSION_STOPPED, 16);
         mock.fail_start_id = 0;
+        drain_events(&runtime);
     }
 
     /*
@@ -447,10 +452,11 @@ int main(void)
               state == PROS_DML_SESSION_STOPPED, 17);
         mock.fail_start_id = 0;
         mock.fail_stop_id = 0;
+        drain_events(&runtime);
     }
 
     /*
-     * The backend contract is synchronous and non-reentrant. Verify a backend
+     * The backend contract is synchronous and non-reentrant, Verify a backend
      * that accidentally calls back into the orchestrator cannot corrupt the
      * active order or reset the runtime while a callback is in flight.
      */
@@ -475,6 +481,7 @@ int main(void)
     CHECK(pros_dml_runtime_stop(&runtime) == PROS_DML_OK, 15);
     CHECK(mock.reentry_stop_result == PROS_DML_ESTATE, 15);
     CHECK(pros_dml_runtime_active(&runtime, &active) == PROS_DML_ENOENT, 15);
+    drain_events(&runtime);
 
     (void)puts("desktop runtime tests passed");
     return 0;
