@@ -1138,9 +1138,11 @@ struct pros_thread *process_owned_thread_lookup(uint64_t pid)
  * and successful provider close. Close/mount-release failures retain a
  * kernel-owned cleanup slot and token for retry.
  */
-int process_spawn_path_owned(struct pros_process *parent, const char *path,
+static int process_spawn_path_owned_internal(
+                             struct pros_process *parent, const char *path,
                              const char *const *argv, uint32_t argc,
                              const char *const *envp, uint32_t envc,
+                             uint64_t parent_control_handle,
                              uint64_t *pid_out,
                              uint64_t *cleanup_token_out)
 {
@@ -1270,9 +1272,12 @@ int process_spawn_path_owned(struct pros_process *parent, const char *path,
     }
     process_irq_restore(irq_flags);
 
-    rc = process_spawn_owned(parent, PROS_SECURITY_LIMITED, slot->image,
-                             image_size, &admission, argv, argc,
-                             envp, envc, pid_out);
+    rc = parent_control_handle != 0u
+        ? process_spawn_owned_with_control_handle(parent, PROS_SECURITY_LIMITED,
+              slot->image, image_size, &admission, argv, argc, envp, envc,
+              parent_control_handle, pid_out)
+        : process_spawn_owned(parent, PROS_SECURITY_LIMITED, slot->image,
+              image_size, &admission, argv, argc, envp, envc, pid_out);
     release_rc = process_exec_stage_release(slot_index);
     if (release_rc != PROS_VFS_OK) {
         irq_flags = process_irq_save();
@@ -1283,6 +1288,33 @@ int process_spawn_path_owned(struct pros_process *parent, const char *path,
         return rc == PROS_VFS_OK ? PROS_VFS_OK : release_rc;
     }
     return rc;
+}
+
+int process_spawn_path_owned(struct pros_process *parent, const char *path,
+                             const char *const *argv, uint32_t argc,
+                             const char *const *envp, uint32_t envc,
+                             uint64_t *pid_out,
+                             uint64_t *cleanup_token_out)
+{
+    return process_spawn_path_owned_internal(parent, path, argv, argc,
+        envp, envc, 0u, pid_out, cleanup_token_out);
+}
+
+int process_spawn_path_owned_with_control_handle(
+                             struct pros_process *parent, const char *path,
+                             const char *const *argv, uint32_t argc,
+                             const char *const *envp, uint32_t envc,
+                             uint64_t parent_control_handle,
+                             uint64_t *pid_out,
+                             uint64_t *cleanup_token_out)
+{
+    if (parent_control_handle == 0u) {
+        if (pid_out) *pid_out = 0u;
+        if (cleanup_token_out) *cleanup_token_out = 0u;
+        return PROS_VFS_EINVAL;
+    }
+    return process_spawn_path_owned_internal(parent, path, argv, argc,
+        envp, envc, parent_control_handle, pid_out, cleanup_token_out);
 }
 
 static int process_spawn_path_retry_cleanup_internal(
