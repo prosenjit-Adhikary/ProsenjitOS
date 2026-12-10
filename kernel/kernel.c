@@ -1603,6 +1603,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
         ipc_exit_thread.wait_channel = &ipc_exit_channel;
+        ipc_exit_thread.wait_kind = PROS_THREAD_WAIT_IPC;
         ipc_exit_thread.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
         if (object_retain(&ipc_exit_channel.object) != 0) {
             serial_write("ProsenjitOS: ERROR IPC waiter reference retain failed\n");
