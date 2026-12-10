@@ -137,9 +137,15 @@ static int ipc_commit_notice(struct ipc_deferred_notice *notice)
             continue;
         }
         if (rc == 0 || rc == 1 || rc == -2) {
+            /*
+             * -2 means the queue owns the token but the worker gate failed
+             * and quarantined the worker. The IPC message/terminal outcome
+             * is already committed, so report the completed owner operation
+             * rather than inviting a duplicate send.
+             */
             notice->thread = 0;
             notice->generation = 0u;
-            return rc == -2 ? -1 : 0;
+            return 0;
         }
         return -1;
     }
@@ -198,14 +204,14 @@ static int ipc_coordinated_notify_locked(
     }
     int claimed = ipc_coordinated_claim_locked(link, outcome);
     if (claimed == 0) {
+        int cancel_rc = ipc_cancel_reservation_retry(&notice->reservation);
         thread_wait_deferred_release(thread);
-        (void)thread_wait_worker_cancel_reservation(&notice->reservation);
-        return 0;
+        return cancel_rc == 0 ? 0 : -1;
     }
     if (claimed != 1) {
+        int cancel_rc = ipc_cancel_reservation_retry(&notice->reservation);
         thread_wait_deferred_release(thread);
-        (void)thread_wait_worker_cancel_reservation(&notice->reservation);
-        return -1;
+        return cancel_rc == 0 ? -1 : -1;
     }
     notice->thread = thread;
     notice->generation = link->generation;
@@ -631,6 +637,21 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
                 return PROSENJIT_IPC_EINVAL;
             }
         }
+    }
+    if (notify_rc < 0) {
+        /*
+         * No coordinator claim or worker token was committed. Roll back the
+         * just-published tail message while the channel lock still excludes
+         * receivers/senders, so EBUSY never means that the payload was sent.
+         */
+        --channel->count;
+        channel->tail = (channel->tail + PROSENJIT_IPC_CAPACITY - 1u) %
+                        PROSENJIT_IPC_CAPACITY;
+        struct pros_ipc_message *rollback =
+            &channel->messages[channel->tail];
+        rollback->length = 0u;
+        for (uint32_t i = 0u; i < PROSENJIT_IPC_MESSAGE_MAX; ++i)
+            rollback->data[i] = 0u;
     }
     ipc_unlock(channel, irq_flags);
     if (notify_rc < 0)
