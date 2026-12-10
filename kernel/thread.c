@@ -101,6 +101,11 @@ static uint8_t thread_wait_owner_test_release_state_ok;
 static uint32_t thread_wait_owner_test_lock_depth;
 static uint32_t thread_wait_owner_test_max_lock_depth;
 static uint32_t thread_wait_owner_test_detach_calls;
+static uint32_t thread_wait_owner_test_post_detach_calls;
+static uint32_t thread_wait_owner_test_post_detach_last_index;
+static uint32_t thread_wait_owner_test_post_detach_last_outcome;
+static uint32_t thread_wait_owner_test_post_detach_last_winner;
+static uint8_t thread_wait_owner_test_post_detach_state_ok;
 static uint8_t thread_wait_owner_test_fail_detach;
 static uint8_t thread_wait_owner_test_recheck_ready;
 
@@ -125,6 +130,22 @@ static void thread_wait_owner_test_unlock(void *owner, uint64_t lock_token)
         return;
     }
     --thread_wait_owner_test_lock_depth;
+}
+
+static void thread_wait_owner_test_post_detach(
+    void *owner, struct pros_thread *thread, uint64_t generation,
+    uint32_t kind, uint32_t link_index, uint32_t outcome,
+    uint32_t winner_index)
+{
+    if (!owner || !thread || generation == 0u || kind == 0u ||
+        thread_wait_owner_test_lock_depth != 0u ||
+        thread_wait_owner_test_release_calls !=
+            thread_wait_owner_test_post_detach_calls)
+        thread_wait_owner_test_post_detach_state_ok = 0u;
+    thread_wait_owner_test_post_detach_last_index = link_index;
+    thread_wait_owner_test_post_detach_last_outcome = outcome;
+    thread_wait_owner_test_post_detach_last_winner = winner_index;
+    ++thread_wait_owner_test_post_detach_calls;
 }
 
 static int thread_wait_owner_test_retain(void *owner)
@@ -266,6 +287,7 @@ static const struct pros_wait_owner_ops thread_wait_owner_test_ops = {
     .cancel_locked = thread_wait_owner_test_cancel,
     .lock_owner = thread_wait_owner_test_lock,
     .unlock_owner = thread_wait_owner_test_unlock,
+    .post_detach = thread_wait_owner_test_post_detach,
 };
 
 static const struct pros_wait_owner_ops thread_wait_primary_test_ops = {
@@ -282,6 +304,7 @@ static const struct pros_wait_owner_ops thread_wait_primary_test_ops = {
     .cancel_locked = thread_wait_owner_test_cancel,
     .lock_owner = thread_wait_owner_test_lock,
     .unlock_owner = thread_wait_owner_test_unlock,
+    .post_detach = thread_wait_owner_test_post_detach,
 };
 
 /* Invoke a test owner's lock-held detach callback through its lock contract. */
@@ -2986,6 +3009,13 @@ int thread_wait_registration_drain_coordinated(struct pros_thread *thread)
         const struct pros_wait_owner_ops *ops = link->ops;
         void *owner = link->owner;
         uint32_t kind = link->kind;
+        uint32_t link_index = PROS_WAIT_WINNER_NONE;
+        for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
+            if (&registration->links[i] == link) {
+                link_index = i;
+                break;
+            }
+        }
         thread_irq_restore(flags);
 
         uint64_t owner_lock_token = 0u;
@@ -3006,8 +3036,18 @@ int thread_wait_registration_drain_coordinated(struct pros_thread *thread)
         struct pros_wait_owner_release release = {
             0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
         };
+        uint32_t terminal_outcome = PROS_WAIT_OUTCOME_NONE;
+        uint32_t winner_index = PROS_WAIT_WINNER_NONE;
+        uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+        int coordinator_rc = pros_wait_coordinator_read(
+            &registration->coordinator, generation, &coordinator_state,
+            &terminal_outcome, &winner_index);
         int detach_rc = -1;
-        if (still_current && ops->validate_locked(link) == 0 &&
+        if (still_current && link_index != PROS_WAIT_WINNER_NONE &&
+            coordinator_rc == 0 &&
+            (coordinator_state == PROS_WAIT_COORDINATOR_DRAINING ||
+             coordinator_state == PROS_WAIT_COORDINATOR_RETIRED) &&
+            ops->validate_locked(link) == 0 &&
             ops->detach_locked(link) == 0)
             detach_rc = thread_wait_registration_detach_link_deferred(
                 thread, kind, owner, &release);
@@ -3015,6 +3055,14 @@ int thread_wait_registration_drain_coordinated(struct pros_thread *thread)
         ops->unlock_owner(owner, owner_lock_token);
         if (detach_rc != 0)
             return -1;
+        /*
+         * The registration link is detached, but its strong owner reference
+         * is still held by release. This is the safe window for owner-specific
+         * handoff that must run after unlock (EVENT signal reassignment).
+         */
+        if (ops->post_detach)
+            ops->post_detach(owner, thread, generation, kind, link_index,
+                             terminal_outcome, winner_index);
         if (release.state == PROS_WAIT_OWNER_RELEASE_PENDING &&
             thread_wait_owner_release_dispatch(&release) != 0)
             return -1;
@@ -5194,6 +5242,11 @@ int thread_kernel_selftest(void) {
         thread_wait_owner_test_lock_depth = 0u;
         thread_wait_owner_test_max_lock_depth = 0u;
         thread_wait_owner_test_detach_calls = 0u;
+        thread_wait_owner_test_post_detach_calls = 0u;
+        thread_wait_owner_test_post_detach_last_index = PROS_WAIT_WINNER_NONE;
+        thread_wait_owner_test_post_detach_last_outcome = PROS_WAIT_OUTCOME_NONE;
+        thread_wait_owner_test_post_detach_last_winner = PROS_WAIT_WINNER_NONE;
+        thread_wait_owner_test_post_detach_state_ok = 1u;
         thread_wait_owner_test_fail_detach = 0u;
         thread_wait_owner_test_recheck_ready = 0u;
         thread_wait_owner_test_release_calls = 0u;
@@ -5229,6 +5282,12 @@ int thread_kernel_selftest(void) {
             thread_wait_owner_test_detach_calls != 3u ||
             thread_wait_owner_test_release_calls != 2u ||
             !thread_wait_owner_test_release_state_ok ||
+            thread_wait_owner_test_post_detach_calls != 2u ||
+            !thread_wait_owner_test_post_detach_state_ok ||
+            thread_wait_owner_test_post_detach_last_index != 1u ||
+            thread_wait_owner_test_post_detach_last_outcome !=
+                PROS_WAIT_OUTCOME_SIGNALED ||
+            thread_wait_owner_test_post_detach_last_winner != 0u ||
             !pros_wait_registration_idle(&probe.wait_registration) ||
             probe.state != PROS_THREAD_RUNNING || thread_is_queued(&probe))
             return -88;

@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
+struct pros_thread;
+
 /*
  * Shared single-winner completion primitive.
  *
@@ -667,6 +669,16 @@ struct pros_wait_owner_ops {
      */
     int (*lock_owner)(void *owner, uint64_t *lock_token);
     void (*unlock_owner)(void *owner, uint64_t lock_token);
+    /*
+     * Optional post-detach handoff. Called after this owner lock is released
+     * but before its retained owner reference is dropped. The callback may
+     * reacquire only this owner lock and must not publish the waiting thread
+     * READY; it may enqueue a separately retained deferred notification.
+     */
+    void (*post_detach)(void *owner, struct pros_thread *thread,
+                        uint64_t generation, uint32_t kind,
+                        uint32_t link_index, uint32_t outcome,
+                        uint32_t winner_index);
 };
 
 static inline int pros_wait_owner_ops_valid(
