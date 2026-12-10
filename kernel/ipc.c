@@ -380,11 +380,29 @@ int ipc_channel_init(struct pros_ipc_channel *channel) {
  * Waking a waiter resumes it with a revoked channel; the caller must quiesce
  * those registration-link users before reclaiming the channel storage.
  */
-static int ipc_channel_drain_revoked_locked(struct pros_ipc_channel *channel) {
-    while (channel->waiter_count != 0u) {
-        struct pros_wait_registration_link *link = channel->waiters[0];
+static int ipc_channel_drain_revoked_locked(
+    struct pros_ipc_channel *channel,
+    struct ipc_deferred_notice *notices, uint32_t *notice_count)
+{
+    uint32_t i = 0u;
+    if (!channel || !notices || !notice_count)
+        return PROSENJIT_IPC_EINVAL;
+    while (i < channel->waiter_count) {
+        struct pros_wait_registration_link *link = channel->waiters[i];
         struct pros_thread *thread =
             (link && link->registration) ? link->registration->thread : 0;
+        if (link && link->ops == &ipc_coordinated_wait_ops) {
+            if (*notice_count >= PROSENJIT_IPC_CAPACITY)
+                return PROSENJIT_IPC_EBUSY;
+            int notify_rc = ipc_coordinated_notify_locked(
+                link, PROS_WAIT_OUTCOME_REVOKED, &notices[*notice_count]);
+            if (notify_rc < 0)
+                return PROSENJIT_IPC_EBUSY;
+            if (notify_rc > 0)
+                ++*notice_count;
+            ++i; /* The worker owns coordinated detach and reference release. */
+            continue;
+        }
         if (!ipc_waiter_tuple_valid(channel, thread) ||
             !pros_wait_registration_link_valid(link, thread,
                 thread ? thread->wait_generation : 0u,
@@ -393,8 +411,8 @@ static int ipc_channel_drain_revoked_locked(struct pros_ipc_channel *channel) {
                 thread, PROS_THREAD_WAIT_IPC, channel,
                 PROS_WAIT_OUTCOME_REVOKED) != 0)
             return PROSENJIT_IPC_EBUSY;
-        for (uint32_t i = 1u; i < channel->waiter_count; ++i)
-            channel->waiters[i - 1u] = channel->waiters[i];
+        for (uint32_t j = i + 1u; j < channel->waiter_count; ++j)
+            channel->waiters[j - 1u] = channel->waiters[j];
         --channel->waiter_count;
         channel->waiters[channel->waiter_count] = 0;
         if (thread_wait_registration_unpin(thread, PROS_THREAD_WAIT_IPC,
@@ -406,15 +424,27 @@ static int ipc_channel_drain_revoked_locked(struct pros_ipc_channel *channel) {
     channel->head = 0u;
     channel->tail = 0u;
     channel->count = 0u;
-    for (uint32_t i = 0u; i < PROSENJIT_IPC_CAPACITY; ++i) {
-        channel->messages[i].length = 0u;
+    for (uint32_t slot = 0u; slot < PROSENJIT_IPC_CAPACITY; ++slot) {
+        channel->messages[slot].length = 0u;
         for (uint32_t j = 0u; j < PROSENJIT_IPC_MESSAGE_MAX; ++j)
-            channel->messages[i].data[j] = 0u;
+            channel->messages[slot].data[j] = 0u;
     }
     return PROSENJIT_IPC_OK;
 }
 
+static int ipc_commit_notices(struct ipc_deferred_notice *notices,
+                              uint32_t count)
+{
+    int rc = PROSENJIT_IPC_OK;
+    for (uint32_t i = 0u; i < count; ++i)
+        if (ipc_commit_notice(&notices[i]) != 0)
+            rc = PROSENJIT_IPC_EBUSY;
+    return rc;
+}
+
 int ipc_channel_revoke(struct pros_ipc_channel *channel) {
+    struct ipc_deferred_notice notices[PROSENJIT_IPC_CAPACITY] = {0};
+    uint32_t notice_count = 0u;
     if (!channel)
         return PROSENJIT_IPC_EINVAL;
     uint64_t irq_flags = ipc_lock(channel);
@@ -427,9 +457,12 @@ int ipc_channel_revoke(struct pros_ipc_channel *channel) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
-    int rc = ipc_channel_drain_revoked_locked(channel);
+    int rc = ipc_channel_drain_revoked_locked(
+        channel, notices, &notice_count);
     ipc_unlock(channel, irq_flags);
-    return rc;
+    if (rc != PROSENJIT_IPC_OK)
+        return rc;
+    return ipc_commit_notices(notices, notice_count);
 }
 
 /*
@@ -456,8 +489,17 @@ int ipc_channel_destroy(struct pros_ipc_channel *channel) {
     }
 
     if (revoked) {
-        if (ipc_channel_drain_revoked_locked(channel) != PROSENJIT_IPC_OK) {
+        struct ipc_deferred_notice notices[PROSENJIT_IPC_CAPACITY] = {0};
+        uint32_t notice_count = 0u;
+        if (ipc_channel_drain_revoked_locked(
+                channel, notices, &notice_count) != PROSENJIT_IPC_OK) {
             ipc_unlock(channel, irq_flags);
+            (void)ipc_commit_notices(notices, notice_count);
+            return PROSENJIT_IPC_EBUSY;
+        }
+        if (channel->waiter_count != 0u) {
+            ipc_unlock(channel, irq_flags);
+            (void)ipc_commit_notices(notices, notice_count);
             return PROSENJIT_IPC_EBUSY;
         }
     } else {
@@ -521,19 +563,24 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
      * removing a receiver waiter are one atomic state transition.  The
      * wake path does not touch IPC state, so it is safe to run here.
      */
-    if (channel->waiter_count != 0) {
+    struct ipc_deferred_notice notice = { { 0, 0u }, 0, 0u };
+    int notify_rc = 0;
+    if (channel->waiter_count != 0u) {
         struct pros_wait_registration_link *link = channel->waiters[0];
         struct pros_thread *thread =
             (link && link->registration) ? link->registration->thread : 0;
-        if (ipc_waiter_tuple_valid(channel, thread) &&
+        if (link && link->ops == &ipc_coordinated_wait_ops) {
+            notify_rc = ipc_coordinated_notify_locked(
+                link, PROS_WAIT_OUTCOME_SIGNALED, &notice);
+        } else if (ipc_waiter_tuple_valid(channel, thread) &&
             pros_wait_registration_link_valid(link, thread,
                 thread ? thread->wait_generation : 0u,
                 PROS_THREAD_WAIT_IPC, channel) &&
             thread_wake_from_wait_owner_outcome(
                 thread, PROS_THREAD_WAIT_IPC, channel,
                 PROS_WAIT_OUTCOME_SIGNALED) == 0) {
-            for (uint32_t i = 1; i < channel->waiter_count; ++i)
-                channel->waiters[i - 1] = channel->waiters[i];
+            for (uint32_t i = 1u; i < channel->waiter_count; ++i)
+                channel->waiters[i - 1u] = channel->waiters[i];
             --channel->waiter_count;
             channel->waiters[channel->waiter_count] = 0;
             if (thread_wait_registration_unpin(thread, PROS_THREAD_WAIT_IPC,
@@ -545,7 +592,9 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
         }
     }
     ipc_unlock(channel, irq_flags);
-    return PROSENJIT_IPC_OK;
+    if (notify_rc < 0)
+        return PROSENJIT_IPC_EBUSY;
+    return notify_rc > 0 ? ipc_commit_notice(&notice) : PROSENJIT_IPC_OK;
 }
 
 int ipc_channel_receive(struct pros_ipc_channel *channel,
@@ -791,6 +840,8 @@ static int ipc_channel_wake_one_locked(struct pros_ipc_channel *channel)
     struct pros_wait_registration_link *link = channel->waiters[0];
     struct pros_thread *thread =
         (link && link->registration) ? link->registration->thread : 0;
+    if (link && link->ops == &ipc_coordinated_wait_ops)
+        return PROSENJIT_IPC_OK;
     if (!ipc_waiter_tuple_valid(channel, thread) ||
         !pros_wait_registration_link_valid(link, thread,
             thread ? thread->wait_generation : 0u,
@@ -814,9 +865,22 @@ static int ipc_channel_wake_one_locked(struct pros_ipc_channel *channel)
 
 int ipc_channel_wake_one(struct pros_ipc_channel *channel)
 {
+    struct ipc_deferred_notice notice = { { 0, 0u }, 0, 0u };
+    int notify_rc = 0;
     if (!channel)
         return PROSENJIT_IPC_EINVAL;
     uint64_t irq_flags = ipc_lock(channel);
+    if (ipc_channel_valid(channel) && channel->waiter_count != 0u &&
+        channel->count != 0u &&
+        channel->waiters[0] &&
+        channel->waiters[0]->ops == &ipc_coordinated_wait_ops) {
+        notify_rc = ipc_coordinated_notify_locked(
+            channel->waiters[0], PROS_WAIT_OUTCOME_SIGNALED, &notice);
+        ipc_unlock(channel, irq_flags);
+        if (notify_rc < 0)
+            return PROSENJIT_IPC_EBUSY;
+        return notify_rc > 0 ? ipc_commit_notice(&notice) : PROSENJIT_IPC_OK;
+    }
     int rc = ipc_channel_wake_one_locked(channel);
     ipc_unlock(channel, irq_flags);
     return rc;
