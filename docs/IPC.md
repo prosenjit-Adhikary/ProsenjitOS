@@ -118,3 +118,10 @@ The migration remains UP-only. It does not claim SMP-safe channel/scheduler
 locking, a timeout/deadline queue, a public WaitAny/WaitAll syscall, Windows
 HANDLE wait-result mapping, or physical-hardware certification. Those remain
 separate integration and validation gates.
+
+The Security Architecture workflow also runs a source-integration guard that
+checks the single IPC owner-ops table, public wait dispatcher, coordinator
+begin/publish/arm sequence, send/revoke deferred notification handoff, worker
+startup ordering, and uniqueness of the existing bounded waiter array. This
+is a source contract check, not a substitute for a production IPC runtime
+stress test.
