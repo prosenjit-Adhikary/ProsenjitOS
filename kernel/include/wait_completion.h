@@ -1546,13 +1546,13 @@ static inline int pros_wait_worker_gate_selftest(void)
     struct pros_wait_worker_gate gate;
     uint64_t observed;
 
-    if (pros_wait_worker_gate_init(0) == 0 ||
+    if (pros_wait_worker_gate_init(0) != -1 ||
         pros_wait_worker_gate_observe(0) != 0 ||
-        pros_wait_worker_gate_prepare_park(0, 0) == 0 ||
-        pros_wait_worker_gate_resume(0) == 0 ||
-        pros_wait_worker_gate_signal(0) == 0 ||
-        pros_wait_worker_gate_stop(0) == 0 ||
-        pros_wait_worker_gate_fail(0) == 0)
+        pros_wait_worker_gate_prepare_park(0, 0) != -1 ||
+        pros_wait_worker_gate_resume(0) != -1 ||
+        pros_wait_worker_gate_signal(0) != -1 ||
+        pros_wait_worker_gate_stop(0) != -1 ||
+        pros_wait_worker_gate_fail(0) != -1)
         return -1;
 
     if (pros_wait_worker_gate_init(&gate) != 0)
@@ -1586,7 +1586,7 @@ static inline int pros_wait_worker_gate_selftest(void)
 
     if (pros_wait_worker_gate_init(&gate) != 0 ||
         pros_wait_worker_gate_fail(&gate) != 0 ||
-        pros_wait_worker_gate_signal(&gate) == 0)
+        pros_wait_worker_gate_signal(&gate) != -1)
         return -1;
 
     if (pros_wait_worker_gate_init(&gate) != 0)
@@ -1594,7 +1594,7 @@ static inline int pros_wait_worker_gate_selftest(void)
     observed = pros_wait_worker_gate_observe(&gate);
     if (pros_wait_worker_gate_prepare_park(&gate, observed) != 0 ||
         pros_wait_worker_gate_fail(&gate) != 1 ||
-        pros_wait_worker_gate_resume(&gate) == 0)
+        pros_wait_worker_gate_resume(&gate) != -1)
         return -1;
 
     return 0;
