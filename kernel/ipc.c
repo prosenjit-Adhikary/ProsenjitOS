@@ -517,9 +517,14 @@ int ipc_channel_revoke(struct pros_ipc_channel *channel) {
     int rc = ipc_channel_drain_revoked_locked(
         channel, notices, &notice_count);
     ipc_unlock(channel, irq_flags);
-    if (rc != PROSENJIT_IPC_OK)
-        return rc;
-    return ipc_commit_notices(notices, notice_count);
+
+    /*
+     * A bounded drain may stop after earlier waiters have already claimed
+     * completion and reserved worker capacity. Always hand those notices to
+     * the worker after unlock, even when a later waiter forces a retry.
+     */
+    int commit_rc = ipc_commit_notices(notices, notice_count);
+    return rc != PROSENJIT_IPC_OK ? rc : commit_rc;
 }
 
 /*
