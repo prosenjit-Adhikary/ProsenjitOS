@@ -222,3 +222,18 @@ The DML identity token must not be treated as a security boundary. Cross-session
 - Result: the DML-local, single-owner session-orchestration foundation (dependency-first start, reverse stop, rollback/retry, health query, generation-bound session references, cross-runtime and storage-reuse stale-token rejection) is implemented and its selected exact-head host CI gates pass. This is Phase 3 implementation progress, not a production desktop session or kernel/SMP validation claim.
 - PR #780 remains Draft/Open/Unmerged. Its base is the current PR #772 branch; compare reports 26 commits ahead and 5 behind/diverged. GitHub currently reports mergeable=true, but the dependency must be reconciled/revalidated before Phase 3 acceptance.
 - This hardening completes only the DML-local token lifetime gap. It does not provide kernel authorization, SMP-safe concurrent DML, multi-session isolation, production process launch, graceful service shutdown, suspend/resume, or GUI boot.
+
+
+### 2026-12-10 — Native DML adapter syscall/IPC integration audit
+
+A source-level audit of the exact PR #772 base branch (desktop/dml-session-runtime-reconcile-20261209) found an additional production integration blocker that host-injected adapter tests cannot cover:
+
+- include/abi/syscall.h reserves process syscall numbers 16–19, but kernel/syscall.c on this branch has no dispatcher cases for WAIT, SPAWN, SPAWN_CLEANUP_RETRY, or TERMINATE. The dispatcher falls through to PROSENJIT_SYSCALL_ENOSYS. Therefore PR #778's injected transport tests do not demonstrate that its real int 0x80 backend can launch, wait for, or stop a process on this base.
+- The process ABI compatibility declaration in user/desktop/dml_native_abi.h is explicitly a compile-time fallback. The canonical include/abi/process.h was not present on the inspected base ref.
+- The current IPC syscall surface exposes send/receive against an already-held IPC handle. The inspected DML/process ABI does not yet establish a trusted bootstrap path that gives a newly spawned desktop service a session-scoped control endpoint and gives the session manager the corresponding owner capability.
+- PR #778's stop callback is force-stop-only. It cannot be enabled for user-facing session shutdown until a kernel-authorized graceful-stop handshake, timeout/cancel behavior, and post-exit wait/reap contract are implemented and tested.
+- The adapter's source comments also contain stale syscall-number wording (ID 12/9) in dml_native_backend.h; the actual constants in dml_native_abi.h are 16/17/18/19. Correct this documentation before treating the adapter as review-ready.
+
+Required sequence: (1) reconcile and land the canonical native process ABI/dispatcher stack; (2) add a capability-safe session-control endpoint bootstrap to process creation; (3) define graceful-stop request/acknowledgement and timeout/escalation semantics; (4) add CPL3 tests for spawn, control-channel handoff, graceful exit, timeout, authorized force-stop, wait/reap and cleanup retry; (5) only then connect the native adapter to DML startup and shutdown. Keep the backend disabled for interactive sessions until these gates pass.
+
+This is a source audit, not a runtime test. It does not claim the process syscalls are implemented or that IPC bootstrap is impossible in every future design; it records that neither contract is present in the inspected branch. Phase 3 remains IN PROGRESS / BLOCKED.
