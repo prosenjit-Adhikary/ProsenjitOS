@@ -81,6 +81,9 @@ static int ipc_channel_drain_revoked_locked(struct pros_ipc_channel *channel) {
             channel->waiters[i - 1u] = channel->waiters[i];
         --channel->waiter_count;
         channel->waiters[channel->waiter_count] = 0;
+        /* The waiter held one object reference from registration. */
+        if (object_release(&channel->object) != 0)
+            return PROSENJIT_IPC_EBUSY;
     }
 
     channel->head = 0u;
@@ -200,6 +203,8 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
                 channel->waiters[i - 1] = channel->waiters[i];
             --channel->waiter_count;
             channel->waiters[channel->waiter_count] = 0;
+            /* The awakened waiter no longer owns a channel reference. */
+            (void)object_release(&channel->object);
         }
     }
     ipc_unlock(channel, irq_flags);
@@ -281,7 +286,16 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
             return PROSENJIT_IPC_EINVAL;
         }
     }
+    /*
+     * The waiter can outlive the syscall's temporary handle pin. Retain the
+     * channel before publishing the raw pointer in the waiter array.
+     */
+    if (object_retain(&channel->object) != 0) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
     if (thread_block(channel) != 0) {
+        (void)object_release(&channel->object);
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
@@ -339,6 +353,7 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
             channel->waiters[j - 1] = channel->waiters[j];
         --channel->waiter_count;
         channel->waiters[channel->waiter_count] = 0;
+        (void)object_release(&channel->object);
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_OK;
     }
@@ -369,6 +384,7 @@ int ipc_channel_wake_one(struct pros_ipc_channel *channel) {
             channel->waiters[i - 1] = channel->waiters[i];
         --channel->waiter_count;
         channel->waiters[channel->waiter_count] = 0;
+        (void)object_release(&channel->object);
     }
     ipc_unlock(channel, irq_flags);
     return rc == 0 ? PROSENJIT_IPC_OK : PROSENJIT_IPC_EINVAL;
@@ -466,6 +482,8 @@ int ipc_channel_selftest(void) {
     fake_waiter.wait_channel = &channel;
     fake_waiter.next = 0;
     fake_waiter.prev = 0;
+    if (object_retain(&channel.object) != 0)
+        return -11;
     channel.waiters[0] = &fake_waiter;
     channel.waiter_count = 1u;
 
@@ -474,6 +492,7 @@ int ipc_channel_selftest(void) {
             PROSENJIT_IPC_EINVAL ||
         channel.count != 0u || channel.head != channel.tail ||
         channel.waiter_count != 0u || channel.waiters[0] != 0 ||
+        channel.object.refcount != 2u ||
         fake_waiter.state != PROS_THREAD_READY ||
         fake_waiter.wait_channel != 0 ||
         !thread_is_queued(&fake_waiter) ||

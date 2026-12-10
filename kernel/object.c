@@ -309,6 +309,57 @@ out:
     return rc;
 }
 
+/*
+ * Atomically validate a handle and pin its object for the full duration of an
+ * operation. The handle-table entry and object refcount are checked/updated
+ * under the same object lock, so a concurrent close cannot invalidate the
+ * returned pointer between validation and retain. Caller must object_release()
+ * the returned reference on every exit path.
+ */
+int handle_acquire(struct pros_handle_table *table, uint64_t handle,
+                   uint64_t required_rights, uint16_t expected_type,
+                   struct pros_object **object_out)
+{
+    uint64_t irq_flags;
+    uint32_t slot;
+    uint16_t generation;
+    struct pros_handle_entry *entry;
+    struct pros_object *object;
+
+    if (!object_out)
+        return -1;
+    *object_out = 0;
+    irq_flags = object_irq_save();
+    if (!table ||
+        (required_rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+        handle_decode(handle, &slot, &generation) != 0) {
+        object_irq_restore(irq_flags);
+        return -1;
+    }
+
+    entry = &table->entries[slot];
+    object = entry->object;
+    if (!object || entry->generation != generation ||
+        entry->reserved != 0u || entry->rights == 0u ||
+        (entry->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u ||
+        (entry->rights & required_rights) != required_rights ||
+        object->type == PROS_OBJECT_NONE || object->flags != 0u ||
+        object->reserved != 0u ||
+        (object->subtype != PROS_OBJECT_SUBTYPE_GENERIC &&
+         object->subtype != PROS_OBJECT_SUBTYPE_LINUX_VFS_DESCRIPTION) ||
+        object->refcount == 0u || object->refcount == UINT32_MAX ||
+        (expected_type != PROS_OBJECT_NONE &&
+         object->type != expected_type)) {
+        object_irq_restore(irq_flags);
+        return -1;
+    }
+
+    ++object->refcount;
+    *object_out = object;
+    object_irq_restore(irq_flags);
+    return 0;
+}
+
 static int handle_table_can_close_all_unlocked(
     const struct pros_handle_table *table) {
     if (!table)
@@ -1622,7 +1673,11 @@ int object_selftest(void)
     static struct pros_object revoke_object;
     static struct pros_handle_table revoke_source, revoke_target;
     struct pros_object object, final_object, finalizer_object, guest_object;
-    struct pros_object transfer_object;
+    struct pros_object transfer_object, pin_object;
+    struct pros_handle_table pin_table;
+    struct pros_object *pinned_object = 0;
+    struct pros_object *pinned_ref = 0;
+    uint64_t pin_handle;
     static struct pros_handle_table finalizer_table;
     static struct pros_handle_table source, target;
     static struct pros_win_handle_table win_source, win_target;
@@ -1647,6 +1702,38 @@ int object_selftest(void)
     handle_table_init(&target);
     handle_table_init(&finalizer_table);
     object_finalizer_test_count = 0u;
+
+    /*
+     * An in-flight operation pin survives a concurrent handle close. The
+     * handle is invalidated immediately, but object storage remains referenced
+     * until the caller releases the acquired operation reference.
+     */
+    object_init(&pin_object, PROS_OBJECT_IPC);
+    handle_table_init(&pin_table);
+    pin_handle = handle_alloc(&pin_table, &pin_object,
+        PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE);
+    if (pin_handle == PROSENJIT_HANDLE_INVALID ||
+        pin_object.refcount != 2u ||
+        handle_acquire(&pin_table, pin_handle, PROSENJIT_CAP_ADMIN,
+                       PROS_OBJECT_IPC, &pinned_object) == 0 ||
+        handle_acquire(&pin_table, pin_handle, PROSENJIT_CAP_READ,
+                       PROS_OBJECT_FILE, &pinned_object) == 0 ||
+        pin_object.refcount != 2u ||
+        handle_acquire(&pin_table, pin_handle, PROSENJIT_CAP_WRITE,
+                       PROS_OBJECT_IPC, &pinned_object) != 0 ||
+        pinned_object != &pin_object || pin_object.refcount != 3u ||
+        (pinned_ref = pinned_object) == 0 ||
+        handle_close(&pin_table, pin_handle) != 0 ||
+        pin_object.refcount != 2u ||
+        pin_object.type != PROS_OBJECT_IPC ||
+        handle_acquire(&pin_table, pin_handle, PROSENJIT_CAP_READ,
+                       PROS_OBJECT_IPC, &pinned_object) == 0 ||
+        object_release(pinned_ref) != 0 ||
+        pin_object.refcount != 1u ||
+        object_release_owner(&pin_object) != 0 ||
+        pin_object.refcount != 0u ||
+        pin_object.type != PROS_OBJECT_NONE)
+        return -60;
     if (object_set_finalizer(&finalizer_object,
                              object_finalizer_test_callback,
                              &object_finalizer_test_count) != 0 ||
@@ -2215,6 +2302,8 @@ int object_selftest(void)
                      PROS_OBJECT_FILE) == 0 ||
         handle_check(&revoke_target, revoke_copy, PROSENJIT_CAP_READ,
                      PROS_OBJECT_FILE) == 0 ||
+        handle_acquire(&revoke_source, revoke_handle, PROSENJIT_CAP_READ,
+                       PROS_OBJECT_FILE, &pinned_object) == 0 ||
         object_retain(&revoke_object) == 0 ||
         handle_alloc(&revoke_target, &revoke_object,
                      PROSENJIT_CAP_READ) != PROSENJIT_HANDLE_INVALID ||

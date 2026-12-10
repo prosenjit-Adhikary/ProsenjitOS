@@ -182,6 +182,10 @@ int handle_check(const struct pros_handle_table *table,
                  uint64_t handle,
                  uint64_t required_rights,
                  uint16_t expected_type);
+/* Atomically validate a native handle and retain its object for an in-flight operation. */
+int handle_acquire(struct pros_handle_table *table, uint64_t handle,
+                   uint64_t required_rights, uint16_t expected_type,
+                   struct pros_object **object_out);
 int handle_close(struct pros_handle_table *table, uint64_t handle);
 int handle_table_can_close_all(const struct pros_handle_table *table);
 int handle_table_close_all(struct pros_handle_table *table);
