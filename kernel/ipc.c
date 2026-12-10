@@ -7,7 +7,7 @@
 #define PROS_IPC_OWNED_CHANNEL_SLOTS 16u
 
 struct pros_ipc_owned_channel_slot {
-    struct pros_ipc_channel channel = {0};
+    struct pros_ipc_channel channel;
     uint8_t used;
 };
 
@@ -540,7 +540,7 @@ int ipc_timeout_worker_selftest(struct pros_thread *waiter)
 
     uint64_t irq_flags;
     __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) :: "memory");
-    struct pros_ipc_channel channel;
+    struct pros_ipc_channel channel = {0};
     struct pros_interrupt_frame saved_frame =
         waiter->user_interrupt_frame_storage;
     struct pros_interrupt_frame *saved_frame_ptr = waiter->interrupt_frame;
