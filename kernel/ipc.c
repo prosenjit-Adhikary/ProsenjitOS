@@ -209,9 +209,9 @@ static int ipc_coordinated_notify_locked(
         return cancel_rc == 0 ? 0 : -1;
     }
     if (claimed != 1) {
-        int cancel_rc = ipc_cancel_reservation_retry(&notice->reservation);
+        (void)ipc_cancel_reservation_retry(&notice->reservation);
         thread_wait_deferred_release(thread);
-        return cancel_rc == 0 ? -1 : -1;
+        return -1;
     }
     notice->thread = thread;
     notice->generation = link->generation;
@@ -606,9 +606,9 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
     ++channel->count;
 
     /*
-     * Wake while holding the channel lock so publishing the message and
-     * removing a receiver waiter are one atomic state transition.  The
-     * wake path does not touch IPC state, so it is safe to run here.
+     * Publish the message and claim a coordinated receiver outcome under
+     * the same owner lock. Worker submission is deferred until after unlock;
+     * the legacy compatibility path retains its existing direct wake rules.
      */
     struct ipc_deferred_notice notice = { { 0, 0u }, 0, 0u };
     int notify_rc = 0;
