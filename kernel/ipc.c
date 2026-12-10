@@ -635,12 +635,34 @@ int ipc_channel_selftest(void) {
         return -7;
     channel.waiters[0] = 0;
     channel.waiter_count = 1u;
+    fake_waiter.process = 0;
+    fake_waiter.owner_kind = PROS_THREAD_OWNER_KERNEL;
+    fake_waiter.state = PROS_THREAD_BLOCKED;
+    fake_waiter.wait_channel = &channel;
+    fake_waiter.wait_kind = PROS_THREAD_WAIT_IPC;
+    fake_waiter.wait_registration.entries[0].object = &channel;
+    fake_waiter.wait_registration.entries[0].kind = PROS_THREAD_WAIT_IPC;
+    fake_waiter.wait_registration.entries[0].owns_reference = 1u;
+    fake_waiter.wait_registration.entry_count = 1u;
+    fake_waiter.wait_registration.mode = PROS_WAIT_MODE_ANY;
+    fake_waiter.wait_registration.winner_index = UINT32_MAX;
+    fake_waiter.wait_registration.completed = 0u;
+    fake_waiter.wait_registration.result = 0u;
     channel.waiters[0] = &fake_waiter;
     if (ipc_channel_destroy(&channel) != PROSENJIT_IPC_EBUSY ||
         channel.object.refcount != 1u)
         return -8;
     channel.waiter_count = 0u;
     channel.waiters[0] = 0;
+    fake_waiter.state = PROS_THREAD_DEAD;
+    fake_waiter.wait_channel = 0;
+    fake_waiter.wait_kind = PROS_THREAD_WAIT_NONE;
+    fake_waiter.wait_registration.entries[0].object = 0;
+    fake_waiter.wait_registration.entries[0].kind = PROS_THREAD_WAIT_NONE;
+    fake_waiter.wait_registration.entries[0].owns_reference = 0u;
+    fake_waiter.wait_registration.entry_count = 0u;
+    fake_waiter.wait_registration.mode = PROS_WAIT_MODE_ANY;
+    fake_waiter.wait_registration.winner_index = UINT32_MAX;
 
     if (ipc_channel_destroy(&channel) != PROSENJIT_IPC_OK ||
         channel.object.type != PROS_OBJECT_NONE ||
@@ -676,6 +698,14 @@ int ipc_channel_selftest(void) {
     fake_waiter.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     fake_waiter.wait_channel = &channel;
     fake_waiter.wait_kind = PROS_THREAD_WAIT_IPC;
+    fake_waiter.wait_registration.entries[0].object = &channel;
+    fake_waiter.wait_registration.entries[0].kind = PROS_THREAD_WAIT_IPC;
+    fake_waiter.wait_registration.entries[0].owns_reference = 1u;
+    fake_waiter.wait_registration.entry_count = 1u;
+    fake_waiter.wait_registration.mode = PROS_WAIT_MODE_ANY;
+    fake_waiter.wait_registration.winner_index = UINT32_MAX;
+    fake_waiter.wait_registration.completed = 0u;
+    fake_waiter.wait_registration.result = 0u;
     fake_waiter.next = 0;
     fake_waiter.prev = 0;
     if (object_retain(&channel.object) != 0)
