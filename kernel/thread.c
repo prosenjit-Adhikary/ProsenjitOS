@@ -1138,6 +1138,20 @@ int thread_wait_deferred_retain(void *opaque) {
     return object_retain(&thread->waitable_object);
 }
 
+/*
+ * EVENT's queue lock is object_handle_lock itself. The producer must acquire
+ * its worker token pin before dropping that lock, but the ordinary retain
+ * helper would recursively acquire it. This variant is intentionally narrow:
+ * callers must already hold object_handle_lock and have proved the thread
+ * pointer is protected by an owner registration.
+ */
+int thread_wait_deferred_retain_locked(void *opaque) {
+    struct pros_thread *thread = (struct pros_thread *)opaque;
+    if (!thread || thread->waitable_object.type != PROS_OBJECT_THREAD)
+        return -1;
+    return object_retain_locked(&thread->waitable_object);
+}
+
 void thread_wait_deferred_release(void *opaque) {
     struct pros_thread *thread = (struct pros_thread *)opaque;
     if (!thread || thread->waitable_object.type != PROS_OBJECT_THREAD)
