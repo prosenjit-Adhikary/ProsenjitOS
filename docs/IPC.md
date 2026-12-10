@@ -77,6 +77,16 @@ fresh USER frame if the first attempt arrived too early. Kernel boot
 self-tests cover object lifecycle, signal transitions, failed wake retention,
 and timeout conversion boundaries.
 
+### CPL3 EVENT ABI regression coverage
+
+The boot-time CPL3 user test now exercises the public EVENT ABI end to end:
+manual-reset creation with an initially signaled state, successful poll,
+RESET followed by an expected zero-timeout ETIMEDOUT, SET followed by a
+successful poll, and handle close. A separate auto-reset event verifies that
+one successful poll consumes the initial signal and the next poll times out.
+These are nonblocking ABI round-trips; they do not claim blocked multi-object
+WaitAny/WaitAll semantics.
+
 ## Remaining Phase 2 work
 
 1. Replace the thread's IPC-specific wait pointer with a generic wait
