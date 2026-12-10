@@ -747,6 +747,22 @@ ipc_receive_retry: ;
             return;
         }
 
+        case PROSENJIT_SYS_IPC_CREATE: {
+            struct pros_process *process = process_current();
+            struct pros_thread *current = thread_current();
+            uint64_t handle = PROSENJIT_HANDLE_INVALID;
+            if ((cpu_frame[1] & 3ULL) != 3ULL || !process || !current ||
+                current->process != process ||
+                current->state != PROS_THREAD_RUNNING) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            int create_rc = ipc_channel_create_handle(process, &handle);
+            registers[0] = create_rc == PROSENJIT_IPC_OK
+                ? handle : PROSENJIT_SYSCALL_EBUSY;
+            return;
+        }
+
         case PROSENJIT_SYS_PROCESS_WAIT: {
             struct pros_process *process = process_current();
             if ((cpu_frame[1] & 3ULL) != 3ULL || !process ||
