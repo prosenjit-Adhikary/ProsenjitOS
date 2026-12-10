@@ -31,3 +31,30 @@ grep -Fq 'deferred_worker_gate_contract_test' "$ROOT/tests/wait_coordinator_life
 grep -Fq 'deferred_worker_gate_race_test' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
 grep -Fq 'pros_wait_worker_gate_stop' "$ROOT/kernel/include/wait_completion.h"
 grep -Fq 'pros_wait_worker_gate_fail' "$ROOT/kernel/include/wait_completion.h"
+
+grep -Fq 'thread_wait_worker_is_started' "$ROOT/kernel/include/wait_worker.h"
+grep -Fq 'thread_wait_worker_is_ready' "$ROOT/kernel/include/wait_worker.h"
+grep -Fq 'thread_wait_worker_is_started(void)' "$ROOT/kernel/wait_worker.c"
+grep -Fq 'thread_wait_worker_is_ready(void)' "$ROOT/kernel/wait_worker.c"
+
+IPC_SOURCE="$ROOT/kernel/ipc.c"
+IPC_HEADER="$ROOT/kernel/include/ipc.h"
+KERNEL_SOURCE="$ROOT/kernel/kernel.c"
+test "$(grep -c '^int ipc_channel_wait(' "$IPC_SOURCE")" -eq 1
+test "$(grep -c '^static int ipc_channel_wait_coordinated(' "$IPC_SOURCE")" -eq 1
+test "$(grep -c '^static const struct pros_wait_owner_ops ipc_coordinated_wait_ops =' "$IPC_SOURCE")" -eq 1
+grep -Fq 'thread_wait_registration_begin_coordinated(thread, 1u)' "$IPC_SOURCE"
+grep -Fq 'thread_wait_registration_publish_link_with_ops(' "$IPC_SOURCE"
+grep -Fq 'thread_wait_registration_arm_and_block_coordinated(thread)' "$IPC_SOURCE"
+grep -Fq 'ipc_coordinated_notify_locked(' "$IPC_SOURCE"
+grep -Fq 'ipc_commit_notice(&notice)' "$IPC_SOURCE"
+grep -Fq 'int commit_rc = ipc_commit_notices(notices, notice_count);' "$IPC_SOURCE"
+grep -Fq 'channel->tail = (channel->tail + PROSENJIT_IPC_CAPACITY - 1u)' "$IPC_SOURCE"
+grep -Fq 'if (!thread_wait_worker_is_started())' "$IPC_SOURCE"
+grep -Fq 'if (!thread_wait_worker_is_ready())' "$IPC_SOURCE"
+grep -Fq 'thread_wait_worker_start() != 0' "$KERNEL_SOURCE"
+if grep -Fq 'ipc_coordinated_waiters' "$IPC_SOURCE"; then
+  echo "Duplicate IPC coordinated waiter queue detected" >&2
+  exit 1
+fi
+test "$(grep -c 'waiters\[PROSENJIT_IPC_CAPACITY\]' "$IPC_HEADER")" -eq 1
