@@ -2,9 +2,9 @@
 #define PROSENJIT_WAIT_WORKER_H
 
 #include <stdint.h>
+#include "wait_completion.h"
 
 struct pros_thread;
-struct pros_wait_deferred_reservation;
 
 /*
  * Start the single-CPU deferred wait completion worker. Call after the thread
