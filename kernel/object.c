@@ -526,9 +526,25 @@ static int event_coordinated_notify_locked(
     if (thread_wait_worker_reserve(&notice->reservation) != 0)
         return -1;
     int claimed = event_coordinated_claim_locked(link, outcome);
-    if (claimed == 0)
+    if (claimed == 0) {
+        uint32_t state = PROS_WAIT_COORDINATOR_EMPTY;
+        if (outcome == PROS_WAIT_OUTCOME_SIGNALED &&
+            !((struct pros_event_object *)link->owner)->manual_reset &&
+            pros_wait_coordinator_read(&link->registration->coordinator,
+                link->generation, &state, 0, 0) == 0 &&
+            state >= PROS_WAIT_COORDINATOR_COMPLETED) {
+            struct pros_event_object *event =
+                (struct pros_event_object *)link->owner;
+            uint32_t index = 0u;
+            if (event_waiter_find_locked(event, link->registration->thread,
+                                         &index) == 0) {
+                event->wake_pending[index] = 0u;
+                event->signaled = 1u;
+            }
+        }
         return thread_wait_worker_cancel_reservation(
             &notice->reservation) == 0 ? 0 : -1;
+    }
     if (claimed != 1) {
         (void)thread_wait_worker_cancel_reservation(&notice->reservation);
         return -1;
@@ -586,13 +602,18 @@ static void event_coordinated_post_detach(
     struct event_deferred_notice notice = { { 0, 0u }, 0, 0u };
     struct pros_object_finalize_event finalize = { 0, 0, 0 };
     uint64_t flags = object_irq_save();
-    if (event && event->reserved[0]) {
+    if (event) {
+        int assigned_signal_cancelled = event->reserved[0] != 0u &&
+            outcome != PROS_WAIT_OUTCOME_SIGNALED;
+        int queued_signal_waiting = outcome == PROS_WAIT_OUTCOME_SIGNALED &&
+            !event->manual_reset && event->signaled != 0u;
         event->reserved[0] = 0u;
-        if (outcome != PROS_WAIT_OUTCOME_SIGNALED &&
+        if ((assigned_signal_cancelled || queued_signal_waiting) &&
             !(event->object.flags & PROS_OBJECT_FLAG_REVOKED)) {
             if (event->waiter_count == 0u) {
                 event->signaled = 1u;
             } else {
+                event->signaled = 0u;
                 event->wake_pending[0] = 1u;
                 struct pros_wait_registration_link *next = event->waiters[0];
                 if (next && next->ops == &event_coordinated_wait_ops) {
