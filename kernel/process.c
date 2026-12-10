@@ -1702,10 +1702,13 @@ static int process_exit_internal(struct pros_process *process, int32_t exit_code
     if (!process_is_live(process) || process->teardown_busy ||
         (process->termination_reserved && !allow_termination_reservation) ||
         (allow_termination_reservation && !process->termination_reserved) ||
-        process_exec_stage_owner_pending(process->pid) ||
         process->state == PROS_PROCESS_DEAD ||
         process_has_children(process))
         goto out;
+    if (process_exec_stage_owner_pending(process->pid)) {
+        rc = -2;
+        goto out;
+    }
 
     if (allow_termination_reservation)
         process->termination_reserved = 0u;
