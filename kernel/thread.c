@@ -5019,10 +5019,9 @@ int thread_kernel_selftest(void) {
         return -6;
 
     /*
-     * Until coordinated cancellation is implemented, process teardown must
-     * reject an active coordinator before any thread/owner mutation. The
-     * registration and retained owner reference must remain available for a
-     * later safe drain rather than being orphaned by a partial termination.
+     * A valid active coordinator is accepted by the read-only termination
+     * preflight. The termination commit owns cancellation and draining;
+     * preflight must not detach owner links or release their references.
      */
     {
         struct pros_wait_owner_release coordinated_release = {
@@ -5059,7 +5058,7 @@ int thread_kernel_selftest(void) {
         if (!thread_wait_registration_valid(&probe))
             return -10031;
         if (thread_process_termination_preflight(
-                termination_probe_process) == 0)
+                termination_probe_process) != 0)
             return -10032;
         if (probe.wait_registration.link_count != 1u ||
             thread_wait_owner_test_release_calls != 0u ||
