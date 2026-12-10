@@ -23,7 +23,8 @@ static uint64_t native_session_invoke(uint64_t number, uint64_t arg1,
 }
 
 int pros_dml_session_control_poll_with_transport(
-    uint64_t control_handle,
+    uint64_t control_receive_handle,
+    uint64_t control_send_handle,
     struct pros_dml_session_control_state *state,
     pros_dml_session_shutdown_fn shutdown_callback,
     void *shutdown_context,
@@ -33,7 +34,9 @@ int pros_dml_session_control_poll_with_transport(
     struct pros_dml_session_control_message message;
     uint64_t result;
 
-    if (control_handle == 0u || !state || !shutdown_callback || !invoke ||
+    if (control_receive_handle == 0u || control_send_handle == 0u ||
+        control_receive_handle == control_send_handle ||
+        !state || !shutdown_callback || !invoke ||
         state->shutdown_complete > 1u || state->ack_sent > 1u ||
         ((state->shutdown_complete != 0u || state->ack_sent != 0u) &&
          state->pending_nonce == 0u) ||
@@ -48,7 +51,7 @@ int pros_dml_session_control_poll_with_transport(
     if (state->pending_nonce == 0u) {
         uint32_t received = 0u;
         result = invoke(PROS_DML_SYS_IPC_TRY_RECEIVE,
-            control_handle, (uint64_t)(uintptr_t)&message,
+            control_receive_handle, (uint64_t)(uintptr_t)&message,
             (uint64_t)sizeof(message), (uint64_t)(uintptr_t)&received,
             invoke_context);
         if (result == PROS_DML_SYSCALL_EAGAIN)
@@ -73,7 +76,7 @@ int pros_dml_session_control_poll_with_transport(
     message.version = PROS_DML_SESSION_CONTROL_VERSION;
     message.command = PROS_DML_SESSION_CONTROL_ACK;
     message.nonce = state->pending_nonce;
-    result = invoke(PROS_DML_SYS_IPC_SEND, control_handle,
+    result = invoke(PROS_DML_SYS_IPC_SEND, control_send_handle,
         (uint64_t)(uintptr_t)&message, (uint64_t)sizeof(message), 0u,
         invoke_context);
     if (syscall_error(result))
@@ -83,12 +86,14 @@ int pros_dml_session_control_poll_with_transport(
 }
 
 int pros_dml_session_control_poll(
-    uint64_t control_handle,
+    uint64_t control_receive_handle,
+    uint64_t control_send_handle,
     struct pros_dml_session_control_state *state,
     pros_dml_session_shutdown_fn shutdown_callback,
     void *shutdown_context)
 {
     return pros_dml_session_control_poll_with_transport(
-        control_handle, state, shutdown_callback, shutdown_context,
+        control_receive_handle, control_send_handle, state,
+        shutdown_callback, shutdown_context,
         native_session_invoke, 0);
 }
