@@ -234,7 +234,8 @@ int event_wait(struct pros_event *event, struct pros_thread *thread)
      */
     if (event->signaled && event->waiter_count != 0u)
         (void)event_wake_waiters_locked(event);
-    if (event->signaled && event->waiter_count == 0u) {
+    if (event->signaled &&
+        (event->manual_reset || event->waiter_count == 0u)) {
         if (!event->manual_reset) event->signaled = 0u;
         event_unlock(event, flags);
         return PROSENJIT_EVENT_OK;
