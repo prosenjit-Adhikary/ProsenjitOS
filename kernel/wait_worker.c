@@ -241,10 +241,19 @@ int thread_wait_worker_start(void)
     return 0;
 }
 
-int thread_wait_worker_submit(struct pros_thread *thread, uint64_t generation)
+int thread_wait_worker_submit_pre_retained(struct pros_thread *thread,
+                                              uint64_t generation)
 {
-    if (!thread || generation == 0u)
+    /*
+     * The producer must acquire this strong reference while its owner lock
+     * still stabilizes the waiter pointer. This function consumes the pin on
+     * every path and never calls object_retain under an owner lock.
+     */
+    if (!thread || generation == 0u) {
+        if (thread)
+            thread_wait_deferred_release(thread);
         return -1;
+    }
 
     uint64_t flags = wait_worker_irq_save();
     if (__atomic_load_n(&wait_worker_lifecycle, __ATOMIC_ACQUIRE) !=
@@ -252,12 +261,12 @@ int thread_wait_worker_submit(struct pros_thread *thread, uint64_t generation)
         __atomic_load_n(&wait_worker_gate.state, __ATOMIC_ACQUIRE) !=
             PROS_WAIT_WORKER_GATE_RUNNING) {
         wait_worker_irq_restore(flags);
+        thread_wait_deferred_release(thread);
         return -1;
     }
 
-    int rc = pros_wait_deferred_queue_push_owned(
-        &wait_worker_queue, thread, generation,
-        thread_wait_deferred_retain, thread_wait_deferred_release);
+    int rc = pros_wait_deferred_queue_push_pre_retained(
+        &wait_worker_queue, thread, generation, thread_wait_deferred_release);
     if (rc == 0 || rc == 1) {
         int signal_rc = pros_wait_worker_gate_signal(&wait_worker_gate);
         if (signal_rc < 0) {
