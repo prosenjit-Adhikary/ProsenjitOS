@@ -13,7 +13,7 @@ reset_fn="$(sed -n '/^static void thread_wait_registration_reset(/,/^}/p' "$THRE
 grep -Fq 'entries[i].object = 0' <<<"$reset_fn"
 grep -Fq 'entry_count = 0u' <<<"$reset_fn"
 grep -Fq 'winner_index = UINT32_MAX' <<<"$reset_fn"
-if grep -Fq 'thread_wait_registration_reset(thread);' <<<"$(sed -n '2,6p' <<<"$reset_fn")"; then
+if grep -Fq 'thread_wait_registration_reset(thread);' <<<"$reset_fn"; then
     echo "wait registration reset helper recurses" >&2
     exit 1
 fi
