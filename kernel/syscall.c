@@ -6,6 +6,7 @@
 #include "thread.h"
 #include "heap.h"
 #include "linux_vfs_fd.h"
+#include "vfs.h"
 
 extern uint64_t cpu_get_kernel_stack(void);
 #include "intent.h"
@@ -226,6 +227,29 @@ static uint64_t syscall_fd_read_write(struct pros_process *process,
         return usercopy_failed ? PROSENJIT_SYSCALL_EFAULT :
                                  PROSENJIT_SYSCALL_EIO;
     return transferred;
+}
+
+static uint64_t syscall_process_spawn_error(int rc)
+{
+    if (rc == PROS_VFS_OK)
+        return PROSENJIT_SYSCALL_OK;
+    if (rc == PROS_VFS_ENOENT)
+        return PROSENJIT_SYSCALL_ENOENT;
+    if (rc == PROS_VFS_EINVAL || rc == PROS_PROCESS_USER_SPAWN_EINVAL)
+        return PROSENJIT_SYSCALL_EINVAL;
+    if (rc == PROS_VFS_ENOSPC || rc == PROS_PROCESS_USER_SPAWN_ENOMEM)
+        return PROSENJIT_SYSCALL_ENOMEM;
+    if (rc == PROS_VFS_EOVERFLOW || rc == PROS_PROCESS_USER_SPAWN_E2BIG)
+        return PROSENJIT_SYSCALL_E2BIG;
+    if (rc == PROS_VFS_EBUSY)
+        return PROSENJIT_SYSCALL_EBUSY;
+    if (rc == PROS_VFS_ESTALE)
+        return PROSENJIT_SYSCALL_EAGAIN;
+    if (rc == PROS_PROCESS_USER_SPAWN_EFAULT)
+        return PROSENJIT_SYSCALL_EFAULT;
+    if (rc == PROS_VFS_EIO)
+        return PROSENJIT_SYSCALL_EIO;
+    return PROSENJIT_SYSCALL_EPERM;
 }
 
 void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame) {
@@ -720,6 +744,83 @@ ipc_receive_retry: ;
             int pin_rc = pros_linux_vfs_description_operation_end(description);
             registers[0] = (rc == PROS_VFS_OK && pin_rc == PROS_VFS_OK) ?
                 PROSENJIT_SYSCALL_OK : PROSENJIT_SYSCALL_EIO;
+            return;
+        }
+
+        case PROSENJIT_SYS_PROCESS_WAIT: {
+            struct pros_process *process = process_current();
+            if ((cpu_frame[1] & 3ULL) != 3ULL || !process ||
+                registers[5] == 0u) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            int wait_rc = process_wait_user(
+                process, registers[5], &process->address_space, registers[4]);
+            if (wait_rc == -2)
+                registers[0] = PROSENJIT_SYSCALL_EAGAIN;
+            else if (wait_rc == -6)
+                registers[0] = PROSENJIT_SYSCALL_EFAULT;
+            else
+                registers[0] = wait_rc == 0
+                    ? PROSENJIT_SYSCALL_OK : PROSENJIT_SYSCALL_EPERM;
+            return;
+        }
+
+        case PROSENJIT_SYS_PROCESS_SPAWN: {
+            struct pros_process *process = process_current();
+            struct pros_thread *current = thread_current();
+            uint64_t pid = 0u, cleanup_token = 0u;
+            if ((cpu_frame[1] & 3ULL) != 3ULL || !process || !current ||
+                current->process != process ||
+                current->state != PROS_THREAD_RUNNING ||
+                registers[5] == 0u) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                registers[3] = 0u;
+                return;
+            }
+            int spawn_rc = process_spawn_user_request(
+                process, &process->address_space, registers[5],
+                &pid, &cleanup_token);
+            registers[3] = cleanup_token;
+            if (spawn_rc == PROS_VFS_OK && pid != 0u) {
+                registers[0] = pid;
+                return;
+            }
+            registers[0] = syscall_process_spawn_error(spawn_rc);
+            return;
+        }
+
+        case PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY: {
+            struct pros_process *process = process_current();
+            struct pros_thread *current = thread_current();
+            if ((cpu_frame[1] & 3ULL) != 3ULL || !process || !current ||
+                current->process != process ||
+                current->state != PROS_THREAD_RUNNING) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            int cleanup_rc = process_spawn_path_retry_cleanup_owned(
+                process, registers[5]);
+            registers[0] = cleanup_rc == PROS_VFS_OK
+                ? PROSENJIT_SYSCALL_OK
+                : syscall_process_spawn_error(cleanup_rc);
+            return;
+        }
+
+        case PROSENJIT_SYS_PROCESS_TERMINATE: {
+            struct pros_process *process = process_current();
+            struct pros_thread *current = thread_current();
+            if ((cpu_frame[1] & 3ULL) != 3ULL || !process || !current ||
+                current->process != process ||
+                current->state != PROS_THREAD_RUNNING) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            int terminate_rc = process_terminate_child(
+                process, registers[5], (int32_t)registers[4]);
+            registers[0] = terminate_rc == PROS_VFS_OK
+                ? PROSENJIT_SYSCALL_OK
+                : syscall_process_spawn_error(terminate_rc);
             return;
         }
 
