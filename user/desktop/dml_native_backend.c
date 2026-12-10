@@ -221,6 +221,9 @@ static int native_start(const struct pros_dml_manifest *manifest,
     if (!backend_valid(backend) || !manifest || !runtime_handle ||
         !build_package_path(backend, manifest, path, &path_length))
         return PROS_DML_EINVAL;
+    if ((manifest->required_features &
+         PROS_DML_FEATURE_SESSION_CONTROL_V1) == 0u)
+        return PROS_DML_EFEATURE;
 
     slot = reserve_slot(backend);
     if (!slot)
