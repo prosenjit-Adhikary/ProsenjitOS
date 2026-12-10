@@ -27,4 +27,20 @@ struct prosenjit_process_spawn_request_v1 {
 _Static_assert(sizeof(struct prosenjit_process_spawn_request_v1) == 548u,
                "process spawn request v1 ABI size changed");
 
+/*
+ * Version 2 appends a parent-owned IPC control capability. The kernel copies
+ * that capability into the child before its initial user frame is published;
+ * RDI on the child entry is the newly generated child-local handle.
+ */
+#define PROSENJIT_PROCESS_SPAWN_ABI_VERSION_V2 2u
+struct prosenjit_process_spawn_request_v2 {
+    struct prosenjit_process_spawn_request_v1 v1;
+    uint32_t reserved_alignment;
+    uint64_t bootstrap_control_handle;
+    uint32_t reserved_v2[2];
+};
+
+_Static_assert(sizeof(struct prosenjit_process_spawn_request_v2) == 568u,
+               "process spawn request v2 ABI size changed");
+
 #endif
