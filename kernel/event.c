@@ -422,11 +422,28 @@ int event_selftest(struct pros_process *owner)
     event_failed_wake_probe.state = PROS_THREAD_BLOCKED;
     event_failed_wake_probe.wait_channel = event;
     event_failed_wake_probe.wait_kind = PROS_THREAD_WAIT_EVENT;
+    event_failed_wake_probe.wait_registration.entries[0].object = event;
+    event_failed_wake_probe.wait_registration.entries[0].kind =
+        PROS_THREAD_WAIT_EVENT;
+    event_failed_wake_probe.wait_registration.entries[0].owns_reference = 1u;
+    event_failed_wake_probe.wait_registration.entry_count = 1u;
+    event_failed_wake_probe.wait_registration.mode = PROS_WAIT_MODE_ANY;
+    event_failed_wake_probe.wait_registration.winner_index = UINT32_MAX;
+    event_failed_wake_probe.wait_registration.completed = 0u;
+    event_failed_wake_probe.wait_registration.result = 0u;
     event_failed_wake_probe.blocked_syscall = 0u;
     if (object_retain(&event->object) != 0)
         goto out;
     event->waiters[0] = &event_failed_wake_probe;
     event->waiter_count = 1u;
+    if (!event_waiter_valid(event, &event_failed_wake_probe))
+        goto out;
+    event_failed_wake_probe.wait_registration.entries[0].reserved[0] = 1u;
+    if (event_waiter_valid(event, &event_failed_wake_probe))
+        goto out;
+    event_failed_wake_probe.wait_registration.entries[0].reserved[0] = 0u;
+    if (!event_waiter_valid(event, &event_failed_wake_probe))
+        goto out;
     thread_test_fail_enqueue_once();
     if (event_set(event) != PROSENJIT_EVENT_OK ||
         !event_waiter_valid(event, &event_failed_wake_probe) ||
@@ -439,6 +456,16 @@ int event_selftest(struct pros_process *owner)
         goto out;
     event_failed_wake_probe.wait_channel = 0;
     event_failed_wake_probe.wait_kind = PROS_THREAD_WAIT_NONE;
+    event_failed_wake_probe.wait_registration.entries[0].object = 0;
+    event_failed_wake_probe.wait_registration.entries[0].kind =
+        PROS_THREAD_WAIT_NONE;
+    event_failed_wake_probe.wait_registration.entries[0].owns_reference = 0u;
+    event_failed_wake_probe.wait_registration.entries[0].reserved[0] = 0u;
+    event_failed_wake_probe.wait_registration.entry_count = 0u;
+    event_failed_wake_probe.wait_registration.mode = PROS_WAIT_MODE_ANY;
+    event_failed_wake_probe.wait_registration.winner_index = UINT32_MAX;
+    event_failed_wake_probe.wait_registration.completed = 0u;
+    event_failed_wake_probe.wait_registration.result = 0u;
     event_failed_wake_probe.state = PROS_THREAD_NEW;
     if (event_reset(event) != PROSENJIT_EVENT_OK ||
         event_state(event, &state) != PROSENJIT_EVENT_OK || state != 0u)
@@ -453,6 +480,16 @@ out:
         (void)event_cancel_waiter(pending, &event_failed_wake_probe);
         event_failed_wake_probe.wait_channel = 0;
         event_failed_wake_probe.wait_kind = PROS_THREAD_WAIT_NONE;
+        event_failed_wake_probe.wait_registration.entries[0].object = 0;
+        event_failed_wake_probe.wait_registration.entries[0].kind =
+            PROS_THREAD_WAIT_NONE;
+        event_failed_wake_probe.wait_registration.entries[0].owns_reference = 0u;
+        event_failed_wake_probe.wait_registration.entries[0].reserved[0] = 0u;
+        event_failed_wake_probe.wait_registration.entry_count = 0u;
+        event_failed_wake_probe.wait_registration.mode = PROS_WAIT_MODE_ANY;
+        event_failed_wake_probe.wait_registration.winner_index = UINT32_MAX;
+        event_failed_wake_probe.wait_registration.completed = 0u;
+        event_failed_wake_probe.wait_registration.result = 0u;
         event_failed_wake_probe.process = 0;
         event_failed_wake_probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
         event_failed_wake_probe.state = PROS_THREAD_NEW;
