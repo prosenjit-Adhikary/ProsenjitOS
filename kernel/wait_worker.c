@@ -231,6 +231,15 @@ static void wait_worker_entry(void)
     }
 }
 
+int thread_wait_worker_is_ready(void)
+{
+    return __atomic_load_n(&wait_worker_lifecycle, __ATOMIC_ACQUIRE) ==
+               WAIT_WORKER_STARTED &&
+           __atomic_load_n(&wait_worker_stopped, __ATOMIC_ACQUIRE) == 0u &&
+           __atomic_load_n(&wait_worker_gate.state, __ATOMIC_ACQUIRE) ==
+               PROS_WAIT_WORKER_GATE_RUNNING;
+}
+
 int thread_wait_worker_start(void)
 {
     uint64_t flags = wait_worker_irq_save();
