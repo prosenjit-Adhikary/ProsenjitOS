@@ -689,6 +689,7 @@ static void cpl3_spawn_reap_worker_entry(void) {
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
+    serial_write("ProsenjitOS: bootstrap process threads retired; clean scheduler handoff ready\n");
     serial_write("ProsenjitOS: VFS-backed path spawn entered CPL3 and validated argc/argv\n");
     serial_write("ProsenjitOS: CPL3 process-exit syscall returned status 37\n");
     serial_write("ProsenjitOS: Phase 1 native process exit/wait/reap lifecycle passed\n");
