@@ -13,6 +13,7 @@
 #include "object.h"
 #include "process.h"
 #include "thread.h"
+#include "wait_worker.h"
 #include "timer.h"
 #include "intent.h"
 #include "ipc.h"
@@ -523,6 +524,15 @@ static void cpl3_bootstrap_user_thread_entry(void) {
  */
 int kernel_cpl3_timer_preemption_test_allowed(void) {
     struct pros_thread *current = thread_current();
+
+    /*
+     * Keep general CPL3 preemption fail-closed, but permit the one bounded
+     * kernel service handoff when a retained deferred-completion token is
+     * waiting. The worker is selected only while it is READY and queued.
+     */
+    if (thread_wait_worker_preemption_allowed(current))
+        return 1;
+
     if (!cpl3_spawn_timer_preemption_armed ||
         !cpl3_spawn_child_thread ||
         current != cpl3_spawn_child_thread)
@@ -3420,6 +3430,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         thread_init(&cpl3_bootstrap_thread, &init_process, 0xD0C2u,
                     (uint64_t)(uintptr_t)cpl3_bootstrap_user_thread_entry) != 0 ||
         thread_enqueue(&cpl3_bootstrap_thread) != 0 ||
+        thread_wait_worker_start() != 0 ||
         thread_schedule() != 0 ||
         thread_current() != &cpl3_bootstrap_thread ||
         thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
