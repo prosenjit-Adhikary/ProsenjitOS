@@ -37,6 +37,14 @@ struct pros_object {
     void *finalizer_context;
 };
 
+/* A finalizer detached under the object lock may be dispatched after an
+ * enclosing subsystem lock has also been released. */
+struct pros_object_finalize_event {
+    struct pros_object *object;
+    pros_object_finalizer_fn callback;
+    void *context;
+};
+
 struct pros_handle_entry {
     struct pros_object *object;
     uint16_t generation;
@@ -171,6 +179,11 @@ int object_set_finalizer(struct pros_object *object,
                          pros_object_finalizer_fn finalizer,
                          void *context);
 int object_release(struct pros_object *object);
+int object_release_owner_deferred(
+    struct pros_object *object,
+    struct pros_object_finalize_event *event);
+void object_finalize_dispatch(
+    const struct pros_object_finalize_event *event);
 int object_release_owner(struct pros_object *object);
 int object_revoke_all(struct pros_object *object);
 
