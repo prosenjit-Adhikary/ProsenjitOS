@@ -95,7 +95,10 @@ per-entry reference-ownership metadata. Existing IPC and EVENT blocking paths
 are represented as one-entry ANY registrations. Process-termination preflight
 checks that this descriptor agrees with the legacy object waiter queue before
 teardown; successful wake clears the descriptor only after run-queue admission.
-This is an integration foundation, not multi-object WaitAny/WaitAll: the
+The kernel thread self-test exercises empty, valid single-entry, inconsistent
+multi-entry rejection, and reset transitions; CI also checks the lifecycle
+contracts statically. This is an integration foundation, not multi-object
+WaitAny/WaitAll: the
 current object queues still register one thread on one object, and coordinated
 multi-object enqueue/rollback remains unimplemented.
 
