@@ -383,8 +383,9 @@ int event_state(struct pros_event *event, uint8_t *signaled_out)
 int event_timeout_worker_selftest(struct pros_process *owner,
                                   struct pros_thread *waiter)
 {
-    if (!owner || !waiter || process_current() != owner ||
-        thread_current() != waiter || waiter->state != PROS_THREAD_RUNNING ||
+    /* worker_thread is kernel-owned, so process_current() is NULL here. */
+    if (!owner || !waiter || thread_current() != waiter ||
+        waiter->state != PROS_THREAD_RUNNING ||
         waiter->wait_channel || waiter->wait_kind != PROS_THREAD_WAIT_NONE ||
         waiter->blocked_syscall || waiter->wait_deadline_tick ||
         waiter->wait_registration.entry_count != 0u ||
