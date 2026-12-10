@@ -439,9 +439,11 @@ int event_selftest(struct pros_process *owner)
     if (!event_waiter_valid(event, &event_failed_wake_probe))
         goto out;
     event_failed_wake_probe.wait_registration.entries[0].reserved[0] = 1u;
-    if (event_waiter_valid(event, &event_failed_wake_probe))
-        goto out;
+    int malformed_event_waiter_accepted =
+        event_waiter_valid(event, &event_failed_wake_probe);
     event_failed_wake_probe.wait_registration.entries[0].reserved[0] = 0u;
+    if (malformed_event_waiter_accepted)
+        goto out;
     if (!event_waiter_valid(event, &event_failed_wake_probe))
         goto out;
     thread_test_fail_enqueue_once();
