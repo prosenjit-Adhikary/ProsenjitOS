@@ -984,7 +984,13 @@ int object_event_wait_block(struct pros_event_object *event) {
     if (publish_rc != 0) {
         if (release.state == PROS_WAIT_OWNER_RELEASE_PENDING)
             (void)thread_wait_owner_release_dispatch(&release);
-        (void)thread_wait_registration_abort_and_drain_coordinated(thread);
+        if (thread->wait_registration.link_count == 0u) {
+            if (thread->wait_registration.state ==
+                PROS_WAIT_REGISTRATION_ACTIVE)
+                (void)thread_wait_registration_abort_coordinated(thread);
+        } else {
+            (void)thread_wait_registration_abort_and_drain_coordinated(thread);
+        }
         return -1;
     }
     int arm_rc = thread_wait_registration_arm_and_block_coordinated(thread);
