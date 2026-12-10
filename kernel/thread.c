@@ -37,6 +37,51 @@ static void thread_wait_registration_reset(struct pros_thread *thread)
     thread->wait_registration.result = 0u;
 }
 
+static int thread_wait_registration_empty(
+    const struct pros_wait_registration *registration)
+{
+    if (!registration || registration->entry_count != 0u ||
+        registration->mode != PROS_WAIT_MODE_ANY ||
+        registration->winner_index != UINT32_MAX ||
+        registration->completed != 0u || registration->result != 0u)
+        return 0;
+    for (uint32_t i = 0u; i < PROS_THREAD_WAIT_OBJECTS_MAX; ++i) {
+        const struct pros_wait_registration_entry *entry =
+            &registration->entries[i];
+        if (entry->object || entry->kind != PROS_THREAD_WAIT_NONE ||
+            entry->owns_reference || entry->reserved[0] ||
+            entry->reserved[1] || entry->reserved[2])
+            return 0;
+    }
+    return 1;
+}
+
+static int thread_wait_registration_single_valid(
+    const struct pros_wait_registration *registration,
+    const void *object, uint32_t kind)
+{
+    if (!registration || !object || registration->entry_count != 1u ||
+        registration->mode != PROS_WAIT_MODE_ANY ||
+        registration->winner_index != UINT32_MAX ||
+        registration->completed != 0u || registration->result != 0u)
+        return 0;
+    const struct pros_wait_registration_entry *entry =
+        &registration->entries[0];
+    if (entry->object != object || entry->kind != kind ||
+        entry->owns_reference != 1u || entry->reserved[0] ||
+        entry->reserved[1] || entry->reserved[2])
+        return 0;
+    for (uint32_t i = 1u; i < PROS_THREAD_WAIT_OBJECTS_MAX; ++i) {
+        const struct pros_wait_registration_entry *unused =
+            &registration->entries[i];
+        if (unused->object || unused->kind != PROS_THREAD_WAIT_NONE ||
+            unused->owns_reference || unused->reserved[0] ||
+            unused->reserved[1] || unused->reserved[2])
+            return 0;
+    }
+    return 1;
+}
+
 static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
 static struct pros_thread *current_thread;
@@ -660,16 +705,9 @@ int thread_process_termination_preflight(struct pros_process *process) {
         if (thread->wait_channel) {
             struct pros_wait_registration *registration =
                 &thread->wait_registration;
-            if (registration->entry_count != 1u ||
-                registration->mode != PROS_WAIT_MODE_ANY ||
-                registration->winner_index != UINT32_MAX ||
-                registration->completed != 0u ||
-                registration->entries[0].object != thread->wait_channel ||
-                registration->entries[0].kind != thread->wait_kind ||
-                registration->entries[0].owns_reference != 1u ||
-                registration->entries[0].reserved[0] != 0u ||
-                registration->entries[0].reserved[1] != 0u ||
-                registration->entries[0].reserved[2] != 0u) {
+            if (!thread_wait_registration_single_valid(
+                    registration, thread->wait_channel,
+                    thread->wait_kind)) {
                 thread_irq_restore(irq_flags);
                 return -1;
             }
@@ -685,10 +723,8 @@ int thread_process_termination_preflight(struct pros_process *process) {
                 return -1;
             }
         } else if (thread->wait_kind != PROS_THREAD_WAIT_NONE ||
-                   thread->wait_registration.entry_count != 0u ||
-                   thread->wait_registration.completed != 0u ||
-                   thread->wait_registration.result != 0u ||
-                   thread->wait_registration.winner_index != UINT32_MAX) {
+                   !thread_wait_registration_empty(
+                       &thread->wait_registration)) {
             thread_irq_restore(irq_flags);
             return -1;
         }
@@ -1323,8 +1359,7 @@ int thread_block_kind(void *wait_channel, enum pros_thread_wait_kind kind) {
      */
     struct pros_wait_registration *registration =
         &current_thread->wait_registration;
-    if (registration->entry_count != 0u ||
-        registration->completed != 0u)
+    if (!thread_wait_registration_empty(registration))
         return -1;
     current_thread->wait_channel = wait_channel;
     current_thread->wait_kind = (uint32_t)kind;
