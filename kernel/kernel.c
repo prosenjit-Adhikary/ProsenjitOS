@@ -543,8 +543,11 @@ static void cpl3_bootstrap_user_thread_entry(void) {
             worker_ipc_test.waiter_count != 0u ||
             worker_ipc_test.waiters[0] != 0 ||
             worker_ipc_test.object.refcount != 1u ||
+            cpl3_bootstrap_thread.wait_registration_pins != 0u ||
+            cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
             !pros_wait_registration_idle(
                 &cpl3_bootstrap_thread.wait_registration) ||
+            !thread_wait_worker_is_ready() ||
             ipc_channel_receive(&worker_ipc_test, worker_ipc_received,
                 sizeof(worker_ipc_received),
                 &worker_ipc_received_length) != PROSENJIT_IPC_OK ||
