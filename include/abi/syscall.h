@@ -29,9 +29,9 @@ enum pros_syscall_number {
     PROSENJIT_SYS_FD_OPEN = 15,
 
     /*
-     * Reserved process lifecycle range. Implementations are supplied by the
-     * Phase-1 process ABI stack; keeping these numbers here prevents the
-     * Phase-2 FD ABI from colliding when the branches are integrated.
+     * Native process lifecycle ABI. WAIT polls a direct child; SPAWN accepts
+     * a versioned pointer-free request blob; cleanup retry is parent-owned;
+     * TERMINATE is an authorized direct-child force-stop, not graceful exit.
      */
     PROSENJIT_SYS_PROCESS_WAIT = 16,
     PROSENJIT_SYS_PROCESS_SPAWN = 17,
@@ -49,6 +49,8 @@ enum pros_syscall_number {
 #define PROSENJIT_SYSCALL_ENOMEM    0xFFFFFFFFFFFFFFF4ULL
 #define PROSENJIT_SYSCALL_EBUSY     0xFFFFFFFFFFFFFFF0ULL
 #define PROSENJIT_SYSCALL_EAGAIN    0xFFFFFFFFFFFFFFF5ULL
+#define PROSENJIT_SYSCALL_E2BIG     0xFFFFFFFFFFFFFFF9ULL
+#define PROSENJIT_SYSCALL_ENOENT    0xFFFFFFFFFFFFFFFEULL
 
 #define PROSENJIT_FD_OPEN_READ   0x0001u
 #define PROSENJIT_FD_OPEN_WRITE  0x0002u
