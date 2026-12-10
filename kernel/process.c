@@ -1449,6 +1449,23 @@ int process_check_handle(const struct pros_process *process,
     return rc;
 }
 
+int process_acquire_handle(const struct pros_process *process,
+                           uint64_t handle,
+                           uint64_t required_rights,
+                           uint16_t expected_type,
+                           struct pros_object **object_out) {
+    uint64_t irq_flags = process_irq_save();
+    int rc = -1;
+    if (object_out)
+        *object_out = 0;
+    if (process_is_active(process) &&
+        (required_rights & ~process->capability_policy) == 0u)
+        rc = handle_acquire(&process->handles, handle, required_rights,
+                            expected_type, object_out);
+    process_irq_restore(irq_flags);
+    return rc;
+}
+
 int process_handle_type(const struct pros_process *process,
                         uint64_t handle,
                         uint16_t *type_out) {
