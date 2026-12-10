@@ -149,12 +149,22 @@ static int thread_wait_owner_test_release(void *owner)
     if (thread_wait_owner_test_release_registration) {
         const struct pros_wait_registration *registration =
             thread_wait_owner_test_release_registration;
-        if (!pros_wait_registration_consistent(registration) ||
-            registration->state !=
-                thread_wait_owner_test_release_expected_state ||
-            registration->link_count !=
-                thread_wait_owner_test_release_expected_links)
+        if (!pros_wait_registration_consistent(registration)) {
             thread_wait_owner_test_release_state_ok = 0u;
+        } else if (thread_wait_owner_test_release_expected_state == UINT32_MAX) {
+            /* A multi-link drain releases refs after each detach: ACTIVE with
+             * remaining links, then RETIRED only after the final link. */
+            if (!((registration->state == PROS_WAIT_REGISTRATION_ACTIVE &&
+                   registration->link_count != 0u) ||
+                  (registration->state == PROS_WAIT_REGISTRATION_RETIRED &&
+                   registration->link_count == 0u)))
+                thread_wait_owner_test_release_state_ok = 0u;
+        } else if (registration->state !=
+                       thread_wait_owner_test_release_expected_state ||
+                   registration->link_count !=
+                       thread_wait_owner_test_release_expected_links) {
+            thread_wait_owner_test_release_state_ok = 0u;
+        }
     }
     if (thread_wait_owner_test_fail_release) {
         thread_wait_owner_test_fail_release = 0u;
@@ -5513,8 +5523,9 @@ int thread_kernel_selftest(void) {
         thread_wait_owner_test_release_state_ok = 1u;
         thread_wait_owner_test_release_registration =
             &termination_probe.wait_registration;
-        thread_wait_owner_test_release_expected_state =
-            PROS_WAIT_REGISTRATION_RETIRED;
+        /* Accept the expected ACTIVE->RETIRED state progression as each
+         * independent owner reference is released during the drain. */
+        thread_wait_owner_test_release_expected_state = UINT32_MAX;
         thread_wait_owner_test_release_expected_links = 0u;
 
         if (thread_wait_registration_begin_coordinated(
