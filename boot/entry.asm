@@ -5,6 +5,7 @@ global _start
 global enter_user_mode
 global user_mode_exit_trampoline
 global user_mode_exit_idle_safe
+global user_mode_exit_idle_wait
 global cpu_load_tss
 global stack_top
 extern kernel_main
@@ -210,10 +211,10 @@ user_mode_exit_trampoline:
     call user_mode_test_complete
 .user_halt:
     sti
-.user_halt_wait:
+user_mode_exit_idle_wait:
     hlt
 user_mode_exit_idle_safe:
-    jmp .user_halt_wait
+    jmp user_mode_exit_idle_wait
 
 cpu_security_init:
     xor eax, eax
