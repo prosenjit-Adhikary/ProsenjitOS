@@ -30,7 +30,7 @@ struct pros_dml_session_ref {
     uint32_t session_id;
     uint32_t reserved;
     uint64_t generation;
-    uintptr_t runtime_cookie;
+    uint64_t runtime_cookie;
 };
 
 /*
@@ -52,6 +52,7 @@ struct pros_dml_runtime {
     uint32_t active_root;
     uint64_t next_session_generation;
     uint64_t active_session_generation;
+    uint64_t instance_cookie;
 };
 
 int pros_dml_runtime_init(struct pros_dml_runtime *runtime,
