@@ -5552,17 +5552,25 @@ int thread_kernel_selftest(void) {
             return -129;
 
         /* The same process teardown must retry the preserved DRAINING links. */
-        if (thread_terminate_process(&termination_process) != 0 ||
-            termination_probe.state != PROS_THREAD_DEAD ||
-            termination_probe.wait_registration_pins != 0u ||
-            !pros_wait_registration_idle(
-                &termination_probe.wait_registration) ||
-            thread_wait_owner_test_detach_calls != 3u ||
-            thread_wait_owner_test_release_calls != 2u ||
-            thread_wait_owner_test_lock_depth != 0u ||
-            thread_wait_owner_test_max_lock_depth != 1u ||
-            !thread_wait_owner_test_release_state_ok)
-            return -130;
+        if (thread_terminate_process(&termination_process) != 0)
+            return -131;
+        if (termination_probe.state != PROS_THREAD_DEAD)
+            return -132;
+        if (termination_probe.wait_registration_pins != 0u)
+            return -133;
+        if (!pros_wait_registration_idle(
+                &termination_probe.wait_registration))
+            return -134;
+        if (thread_wait_owner_test_detach_calls != 3u)
+            return -135;
+        if (thread_wait_owner_test_release_calls != 2u)
+            return -136;
+        if (thread_wait_owner_test_lock_depth != 0u)
+            return -137;
+        if (thread_wait_owner_test_max_lock_depth != 1u)
+            return -138;
+        if (!thread_wait_owner_test_release_state_ok)
+            return -139;
 
         termination_probe.process = 0;
         thread_wait_owner_test_release_registration = 0;
