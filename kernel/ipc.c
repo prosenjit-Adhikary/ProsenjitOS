@@ -523,42 +523,39 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
     return PROSENJIT_IPC_EEMPTY;
 }
 
-void ipc_timeout_tick(void)
+int ipc_timeout_waiter(struct pros_thread *waiter, uint64_t now)
 {
-    uint64_t now = timer_ticks();
-    for (uint32_t slot_index = 0u; slot_index < PROS_IPC_OWNED_CHANNEL_SLOTS;
-         ++slot_index) {
-        struct pros_ipc_owned_channel_slot *slot =
-            &ipc_owned_channel_slots[slot_index];
-        if (slot->used != 1u) continue;
-        struct pros_ipc_channel *channel = &slot->channel;
-        uint64_t irq_flags = ipc_lock(channel);
-        if (!ipc_channel_valid(channel)) {
-            ipc_unlock(channel, irq_flags);
-            continue;
-        }
-        uint32_t index = 0u;
-        while (index < channel->waiter_count) {
-            struct pros_thread *waiter = channel->waiters[index];
-            uint64_t deadline = waiter->wait_deadline_tick;
-            if (deadline == 0u || deadline > now) {
-                ++index;
-                continue;
-            }
-            if (thread_wake_complete(waiter,
-                    PROSENJIT_SYSCALL_ETIMEDOUT) == 0) {
-                for (uint32_t j = index + 1u;
-                     j < channel->waiter_count; ++j)
-                    channel->waiters[j - 1u] = channel->waiters[j];
-                --channel->waiter_count;
-                channel->waiters[channel->waiter_count] = 0;
-                (void)object_release(&channel->object);
-                continue;
-            }
-            ++index;
-        }
+    if (!waiter || waiter->wait_kind != PROS_THREAD_WAIT_IPC ||
+        !waiter->wait_channel || waiter->wait_deadline_tick == 0u ||
+        waiter->wait_deadline_tick > now)
+        return 0;
+    struct pros_ipc_channel *channel =
+        (struct pros_ipc_channel *)waiter->wait_channel;
+    uint64_t irq_flags = ipc_lock(channel);
+    if (!ipc_channel_valid(channel) || waiter->wait_channel != channel ||
+        waiter->wait_kind != PROS_THREAD_WAIT_IPC ||
+        waiter->wait_deadline_tick == 0u ||
+        waiter->wait_deadline_tick > now) {
         ipc_unlock(channel, irq_flags);
+        return 0;
     }
+    for (uint32_t index = 0u; index < channel->waiter_count; ++index) {
+        if (channel->waiters[index] != waiter) continue;
+        if (thread_wake_complete(waiter,
+                PROSENJIT_SYSCALL_ETIMEDOUT) != 0) {
+            ipc_unlock(channel, irq_flags);
+            return -1; /* retry after frame publication or enqueue recovery */
+        }
+        for (uint32_t j = index + 1u; j < channel->waiter_count; ++j)
+            channel->waiters[j - 1u] = channel->waiters[j];
+        --channel->waiter_count;
+        channel->waiters[channel->waiter_count] = 0;
+        (void)object_release(&channel->object);
+        ipc_unlock(channel, irq_flags);
+        return 1;
+    }
+    ipc_unlock(channel, irq_flags);
+    return 0;
 }
 
 int ipc_channel_wake_one(struct pros_ipc_channel *channel) {
