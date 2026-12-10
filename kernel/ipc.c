@@ -1,5 +1,6 @@
 #include "ipc.h"
 #include "thread.h"
+#include "wait_worker.h"
 
 /*
  * Prevent the local timer interrupt from scheduling another thread while
@@ -35,6 +36,271 @@ static void ipc_unlock(struct pros_ipc_channel *channel, uint64_t irq_flags) {
         __asm__ volatile ("sti" ::: "memory");
 }
 
+ 
+struct ipc_deferred_notice {
+    struct pros_wait_deferred_reservation reservation;
+    struct pros_thread *thread;
+    uint64_t generation;
+};
+
+static const struct pros_wait_owner_ops ipc_coordinated_wait_ops;
+
+static int ipc_coordinated_find_locked(
+    struct pros_ipc_channel *channel,
+    struct pros_thread *thread,
+    struct pros_wait_registration_link **link_out)
+{
+    uint32_t matches = 0u;
+    struct pros_wait_registration_link *found = 0;
+    if (!channel || !thread)
+        return -1;
+    for (uint32_t i = 0u; i < channel->waiter_count; ++i) {
+        struct pros_wait_registration_link *link = channel->waiters[i];
+        if (!link || !link->registration || !link->registration->thread)
+            return -1;
+        if (link->registration->thread == thread) {
+            found = link;
+            ++matches;
+        }
+    }
+    if (matches != 1u)
+        return -1;
+    if (link_out)
+        *link_out = found;
+    return 0;
+}
+
+static int ipc_coordinated_validate_locked(
+    const struct pros_wait_registration_link *link)
+{
+    struct pros_ipc_channel *channel =
+        link ? (struct pros_ipc_channel *)link->owner : 0;
+    struct pros_thread *thread =
+        (link && link->registration) ? link->registration->thread : 0;
+    struct pros_wait_registration_link *found = 0;
+    if (!channel || !thread || link->ops != &ipc_coordinated_wait_ops ||
+        channel->object.type != PROS_OBJECT_IPC ||
+        channel->object.refcount == 0u ||
+        (channel->object.flags & ~PROS_OBJECT_FLAG_REVOKED) != 0u ||
+        channel->waiter_count > PROSENJIT_IPC_CAPACITY ||
+        !pros_wait_registration_link_valid(link, thread, link->generation,
+            PROS_THREAD_WAIT_IPC, channel) ||
+        !link->registration->coordinator_bound ||
+        (thread->state != PROS_THREAD_RUNNING &&
+         thread->state != PROS_THREAD_BLOCKED) ||
+        thread->wait_kind != PROS_THREAD_WAIT_NONE ||
+        thread->wait_channel || thread->wait_ops ||
+        ipc_coordinated_find_locked(channel, thread, &found) != 0 ||
+        found != link)
+        return -1;
+    return 0;
+}
+
+static int ipc_coordinated_publish_locked(
+    struct pros_wait_registration_link *link)
+{
+    struct pros_ipc_channel *channel =
+        link ? (struct pros_ipc_channel *)link->owner : 0;
+    if (!channel || !link->registration ||
+        !link->registration->thread ||
+        channel->waiter_count >= PROSENJIT_IPC_CAPACITY ||
+        !link->linked || link->ops != &ipc_coordinated_wait_ops)
+        return -1;
+    for (uint32_t i = 0u; i < channel->waiter_count; ++i)
+        if (channel->waiters[i] == link ||
+            (channel->waiters[i] && channel->waiters[i]->registration &&
+             channel->waiters[i]->registration->thread ==
+                 link->registration->thread))
+            return -1;
+    channel->waiters[channel->waiter_count++] = link;
+    return 0;
+}
+
+static int ipc_coordinated_claim_locked(
+    struct pros_wait_registration_link *link, uint32_t outcome)
+{
+    if (ipc_coordinated_validate_locked(link) != 0)
+        return -1;
+    return pros_wait_coordinator_claim(&link->registration->coordinator,
+        link->generation, outcome, PROS_WAIT_WINNER_NONE);
+}
+
+static int ipc_commit_notice(struct ipc_deferred_notice *notice)
+{
+    if (!notice || !notice->thread || notice->generation == 0u)
+        return -1;
+    for (;;) {
+        int rc = thread_wait_worker_commit_pre_retained(
+            &notice->reservation, notice->thread, notice->generation);
+        if (rc == -4) {
+            __asm__ volatile ("pause");
+            continue;
+        }
+        if (rc == 0 || rc == 1 || rc == -2) {
+            notice->thread = 0;
+            notice->generation = 0u;
+            return rc == -2 ? -1 : 0;
+        }
+        return -1;
+    }
+}
+
+/* Caller holds channel->lock; a successful claim transfers a pinned token. */
+static int ipc_coordinated_notify_locked(
+    struct pros_wait_registration_link *link, uint32_t outcome,
+    struct ipc_deferred_notice *notice)
+{
+    if (!notice || ipc_coordinated_validate_locked(link) != 0)
+        return -1;
+    notice->reservation.queue = 0;
+    notice->reservation.active = 0u;
+    notice->thread = 0;
+    notice->generation = 0u;
+    if (thread_wait_worker_reserve(&notice->reservation) != 0)
+        return -1;
+    int claimed = ipc_coordinated_claim_locked(link, outcome);
+    if (claimed == 0) {
+        (void)thread_wait_worker_cancel_reservation(&notice->reservation);
+        return 0;
+    }
+    if (claimed != 1) {
+        (void)thread_wait_worker_cancel_reservation(&notice->reservation);
+        return -1;
+    }
+    struct pros_thread *thread = link->registration->thread;
+    if (thread_wait_deferred_retain(thread) != 0) {
+        (void)thread_wait_worker_cancel_reservation(&notice->reservation);
+        return -1;
+    }
+    notice->thread = thread;
+    notice->generation = link->generation;
+    return 1;
+}
+
+static int ipc_coordinated_recheck_locked(
+    struct pros_wait_registration_link *link)
+{
+    struct pros_ipc_channel *channel =
+        link ? (struct pros_ipc_channel *)link->owner : 0;
+    if (!channel || ipc_coordinated_validate_locked(link) != 0)
+        return -1;
+    uint32_t outcome =
+        (channel->object.flags & PROS_OBJECT_FLAG_REVOKED) ?
+            PROS_WAIT_OUTCOME_REVOKED :
+        channel->count != 0u ? PROS_WAIT_OUTCOME_SIGNALED :
+            PROS_WAIT_OUTCOME_NONE;
+    if (outcome == PROS_WAIT_OUTCOME_NONE)
+        return 0;
+    int rc = ipc_coordinated_claim_locked(link, outcome);
+    if (rc == 1)
+        return 1;
+    uint32_t state = PROS_WAIT_COORDINATOR_EMPTY;
+    if (pros_wait_coordinator_read(&link->registration->coordinator,
+            link->generation, &state, 0, 0) == 0 &&
+        state >= PROS_WAIT_COORDINATOR_COMPLETED)
+        return 1;
+    return rc < 0 ? -1 : 0;
+}
+
+static int ipc_coordinated_retry(struct pros_wait_registration_link *link)
+{
+    struct pros_ipc_channel *channel =
+        link ? (struct pros_ipc_channel *)link->owner : 0;
+    struct ipc_deferred_notice notice = { { 0, 0u }, 0, 0u };
+    if (!channel)
+        return -1;
+    uint64_t flags = ipc_lock(channel);
+    if (ipc_coordinated_validate_locked(link) != 0) {
+        ipc_unlock(channel, flags);
+        return -1;
+    }
+    uint32_t outcome =
+        (channel->object.flags & PROS_OBJECT_FLAG_REVOKED) ?
+            PROS_WAIT_OUTCOME_REVOKED :
+        channel->count != 0u ? PROS_WAIT_OUTCOME_SIGNALED :
+            PROS_WAIT_OUTCOME_NONE;
+    int rc = outcome == PROS_WAIT_OUTCOME_NONE ? 0 :
+        ipc_coordinated_notify_locked(link, outcome, &notice);
+    ipc_unlock(channel, flags);
+    return rc > 0 ? ipc_commit_notice(&notice) : rc;
+}
+
+static int ipc_coordinated_preflight_cancel(
+    struct pros_wait_registration_link *link)
+{
+    return ipc_coordinated_validate_locked(link);
+}
+
+static int ipc_coordinated_detach_locked(
+    struct pros_wait_registration_link *link)
+{
+    struct pros_ipc_channel *channel =
+        link ? (struct pros_ipc_channel *)link->owner : 0;
+    struct pros_thread *thread =
+        (link && link->registration) ? link->registration->thread : 0;
+    uint32_t index = 0u;
+    if (!channel || !thread || ipc_coordinated_validate_locked(link) != 0)
+        return -1;
+    for (; index < channel->waiter_count; ++index)
+        if (channel->waiters[index] == link)
+            break;
+    if (index == channel->waiter_count)
+        return -1;
+    for (uint32_t i = index + 1u; i < channel->waiter_count; ++i)
+        channel->waiters[i - 1u] = channel->waiters[i];
+    --channel->waiter_count;
+    channel->waiters[channel->waiter_count] = 0;
+    return 0;
+}
+
+static int ipc_coordinated_cancel_locked(
+    struct pros_wait_registration_link *link)
+{
+    return ipc_coordinated_detach_locked(link);
+}
+
+static int ipc_coordinated_lock_owner(void *owner, uint64_t *token)
+{
+    if (!owner || !token)
+        return -1;
+    *token = ipc_lock((struct pros_ipc_channel *)owner);
+    return 0;
+}
+
+static void ipc_coordinated_unlock_owner(void *owner, uint64_t token)
+{
+    if (owner)
+        ipc_unlock((struct pros_ipc_channel *)owner, token);
+}
+
+static int ipc_coordinated_retain_owner(void *owner)
+{
+    struct pros_ipc_channel *channel = (struct pros_ipc_channel *)owner;
+    return channel ? object_retain(&channel->object) : -1;
+}
+
+static int ipc_coordinated_release_owner(void *owner)
+{
+    struct pros_ipc_channel *channel = (struct pros_ipc_channel *)owner;
+    return channel ? object_release(&channel->object) : -1;
+}
+
+static const struct pros_wait_owner_ops ipc_coordinated_wait_ops = {
+    .kind = PROS_THREAD_WAIT_IPC,
+    .retain_owner = ipc_coordinated_retain_owner,
+    .release_owner = ipc_coordinated_release_owner,
+    .publish_locked = ipc_coordinated_publish_locked,
+    .validate_locked = ipc_coordinated_validate_locked,
+    .claim_locked = ipc_coordinated_claim_locked,
+    .recheck_locked = ipc_coordinated_recheck_locked,
+    .retry = ipc_coordinated_retry,
+    .preflight_cancel = ipc_coordinated_preflight_cancel,
+    .detach_locked = ipc_coordinated_detach_locked,
+    .cancel_locked = ipc_coordinated_cancel_locked,
+    .lock_owner = ipc_coordinated_lock_owner,
+    .unlock_owner = ipc_coordinated_unlock_owner,
+};
+
 static int ipc_channel_state_valid(const struct pros_ipc_channel *channel,
                                     int allow_revoked) {
     if (!channel || channel->object.type != PROS_OBJECT_IPC ||
@@ -55,7 +321,12 @@ static int ipc_channel_state_valid(const struct pros_ipc_channel *channel,
             struct pros_wait_registration_link *link = channel->waiters[i];
             struct pros_thread *thread =
                 (link && link->registration) ? link->registration->thread : 0;
-            if (!thread ||
+            if (!thread)
+                return 0;
+            if (link->ops == &ipc_coordinated_wait_ops) {
+                if (ipc_coordinated_validate_locked(link) != 0)
+                    return 0;
+            } else if (link->ops != 0 ||
                 !pros_wait_registration_link_valid(link, thread,
                     thread->wait_generation, PROS_THREAD_WAIT_IPC, channel) ||
                 thread->state != PROS_THREAD_BLOCKED ||
@@ -63,8 +334,9 @@ static int ipc_channel_state_valid(const struct pros_ipc_channel *channel,
                 thread->wait_channel != channel ||
                 !thread_ipc_wait_ops_match(thread) || !thread->wait_ops ||
                 !thread->wait_ops->validate || !thread->wait_ops->retry ||
-                !thread->wait_ops->cancel)
+                !thread->wait_ops->cancel) {
                 return 0;
+            }
         } else if (channel->waiters[i]) {
             return 0;
         }
