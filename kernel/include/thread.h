@@ -66,6 +66,8 @@ struct pros_thread {
     void *wait_channel;
     uint32_t wait_kind;
     uint64_t blocked_syscall;
+    uint64_t blocked_syscall_result;
+    uint32_t blocked_syscall_resume;
     struct pros_thread *next;
     struct pros_thread *prev;
     struct pros_thread *registry_next;
@@ -125,6 +127,8 @@ enum pros_thread_wait_kind {
 int thread_block(void *wait_channel);
 int thread_block_kind(void *wait_channel, enum pros_thread_wait_kind kind);
 int thread_wake(struct pros_thread *thread);
+/* Complete a blocked syscall without replaying its INT 0x80 instruction. */
+int thread_wake_complete(struct pros_thread *thread, uint64_t result);
 int thread_has_runnable(void);
 
 /* Read-only scheduler population counters for observability. */
