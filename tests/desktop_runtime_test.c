@@ -2,6 +2,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <pthread.h>
 
 #define CHECK(condition, code) do { \
     if (!(condition)) { \
@@ -145,6 +146,115 @@ static struct pros_dml_manifest make_manifest(const char *id,
                        sizeof(manifest.dependencies[0]), "%s", dependency);
     }
     return manifest;
+}
+
+
+struct runtime_concurrency_probe {
+    pthread_mutex_t mutex;
+    pthread_cond_t condition;
+    int callback_entered;
+    int release_callback;
+    struct pros_dml_runtime *runtime;
+    int start_result;
+    int query_result;
+};
+
+static int concurrency_blocking_start(
+    const struct pros_dml_manifest *manifest, uint64_t *handle, void *opaque)
+{
+    struct runtime_concurrency_probe *probe = opaque;
+    if (!manifest || !handle || !probe)
+        return PROS_DML_EINVAL;
+    if (pthread_mutex_lock(&probe->mutex) != 0)
+        return PROS_DML_EBACKEND;
+    probe->callback_entered = 1;
+    (void)pthread_cond_broadcast(&probe->condition);
+    while (!probe->release_callback) {
+        if (pthread_cond_wait(&probe->condition, &probe->mutex) != 0) {
+            (void)pthread_mutex_unlock(&probe->mutex);
+            return PROS_DML_EBACKEND;
+        }
+    }
+    (void)pthread_mutex_unlock(&probe->mutex);
+    *handle = 1u;
+    return PROS_DML_OK;
+}
+
+static int concurrency_blocking_stop(
+    const struct pros_dml_manifest *manifest, uint64_t handle, void *opaque)
+{
+    (void)opaque;
+    return manifest && handle != 0u ? PROS_DML_OK : PROS_DML_EINVAL;
+}
+
+static void *concurrency_start_thread(void *opaque)
+{
+    struct runtime_concurrency_probe *probe = opaque;
+    probe->start_result = pros_dml_runtime_start(probe->runtime, "session");
+    return 0;
+}
+
+static void *concurrency_query_thread(void *opaque)
+{
+    struct runtime_concurrency_probe *probe = opaque;
+    const char *active = 0;
+    probe->query_result = pros_dml_runtime_active(probe->runtime, &active);
+    return 0;
+}
+
+static int run_runtime_concurrency_regression(void)
+{
+    struct pros_dml_manager manager;
+    struct pros_dml_runtime runtime = {0};
+    struct pros_dml_manifest manifest = make_manifest("session", 0);
+    struct pros_dml_runtime_ops ops = {
+        concurrency_blocking_start, concurrency_blocking_stop
+    };
+    struct runtime_concurrency_probe probe = {
+        PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER,
+        0, 0, &runtime, PROS_DML_ESTATE, PROS_DML_OK
+    };
+    pthread_t starter, querier;
+
+    if (pros_dml_init(&manager, 0u) != PROS_DML_OK ||
+        pros_dml_register(&manager, &manifest) != PROS_DML_OK ||
+        pros_dml_runtime_init(&runtime, &manager, &ops, &probe) != PROS_DML_OK)
+        return 1;
+    if (pthread_create(&starter, 0, concurrency_start_thread, &probe) != 0)
+        return 2;
+
+    if (pthread_mutex_lock(&probe.mutex) != 0)
+        return 3;
+    while (!probe.callback_entered) {
+        if (pthread_cond_wait(&probe.condition, &probe.mutex) != 0) {
+            (void)pthread_mutex_unlock(&probe.mutex);
+            return 4;
+        }
+    }
+    (void)pthread_mutex_unlock(&probe.mutex);
+
+    if (pthread_create(&querier, 0, concurrency_query_thread, &probe) != 0) {
+        (void)pthread_mutex_lock(&probe.mutex);
+        probe.release_callback = 1;
+        (void)pthread_cond_broadcast(&probe.condition);
+        (void)pthread_mutex_unlock(&probe.mutex);
+        (void)pthread_join(starter, 0);
+        return 5;
+    }
+    (void)pthread_join(querier, 0);
+    if (pthread_mutex_lock(&probe.mutex) != 0)
+        return 6;
+    probe.release_callback = 1;
+    (void)pthread_cond_broadcast(&probe.condition);
+    (void)pthread_mutex_unlock(&probe.mutex);
+    (void)pthread_join(starter, 0);
+
+    int result = (probe.start_result == PROS_DML_OK &&
+                  probe.query_result == PROS_DML_ESTATE &&
+                  pros_dml_runtime_stop(&runtime) == PROS_DML_OK) ? 0 : 7;
+    (void)pthread_cond_destroy(&probe.condition);
+    (void)pthread_mutex_destroy(&probe.mutex);
+    return result;
 }
 
 int main(void)
@@ -550,6 +660,8 @@ int main(void)
               PROS_DML_OK, 22);
         CHECK(pros_dml_runtime_stop(&runtime) == PROS_DML_OK, 22);
     }
+
+    CHECK(run_runtime_concurrency_regression() == 0, 23);
 
     (void)puts("desktop runtime tests passed");
     return 0;
