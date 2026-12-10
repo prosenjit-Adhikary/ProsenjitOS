@@ -608,6 +608,7 @@ static void cpl3_bootstrap_user_thread_entry(void) {
 
 static void cpl3_spawn_reap_worker_entry(void) {
     int32_t exit_code = -1;
+    serial_write("ProsenjitOS: DML prerequisite reap worker entered\\n");
     if (!cpl3_spawn_parent || !cpl3_spawn_child_pid ||
         process_current() != 0) {
         serial_write("ProsenjitOS: ERROR native spawn reap worker context invalid\n");
@@ -621,6 +622,13 @@ static void cpl3_spawn_reap_worker_entry(void) {
         if (wait_rc == -2)
             __asm__ volatile ("pause");
     } while (wait_rc == -2);
+    serial_write("ProsenjitOS: DML prerequisite child wait rc=");
+    serial_hex64((uint64_t)(int64_t)wait_rc);
+    serial_write(" state=");
+    serial_hex64((uint64_t)process_state(cpl3_spawn_child));
+    serial_write(" exit=");
+    serial_hex64((uint64_t)(int64_t)exit_code);
+    serial_write("\\n");
 
     if (wait_rc != 0 || exit_code != 37 ||
         process_lookup(cpl3_spawn_child_pid) != 0 ||
