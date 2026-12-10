@@ -1400,7 +1400,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR end-to-end EVENT timeout worker regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: registered EVENT timeout worker regression passed\n");
+    serial_write("ProsenjitOS: registered IPC/EVENT timeout worker regression passed\n");
     for (struct pros_thread *guard_thread = &init_thread;
          guard_thread; guard_thread = (guard_thread == &init_thread ? &worker_thread : 0)) {
         uint64_t stack_base = (uint64_t)(uintptr_t)guard_thread->kernel_stack_base;
