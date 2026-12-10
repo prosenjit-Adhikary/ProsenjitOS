@@ -122,6 +122,15 @@ static int thread_wait_registration_multi_valid(
     return 1;
 }
 
+int thread_wait_registration_matches(const struct pros_thread *thread,
+                                      const void *object, uint32_t kind)
+{
+    return thread && thread->wait_channel == object &&
+           thread->wait_kind == kind &&
+           thread_wait_registration_single_valid(
+               &thread->wait_registration, object, kind);
+}
+
 static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
 static struct pros_thread *current_thread;
