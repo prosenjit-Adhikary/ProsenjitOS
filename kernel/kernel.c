@@ -2914,6 +2914,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             process_owned_spawn_selftest(
                 &init_process, boot_user_elf,
                 boot_elf_offset + user_text_size, &spawn_admission) != 0 ||
+            process_owned_spawn_control_channel_selftest(
+                &init_process, boot_user_elf,
+                boot_elf_offset + user_text_size, &spawn_admission) != 0 ||
             process_owned_spawn_lifecycle_selftest(
                 &init_process, boot_user_elf,
                 boot_elf_offset + user_text_size, &spawn_admission,
