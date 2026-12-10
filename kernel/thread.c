@@ -1604,6 +1604,16 @@ int thread_kernel_selftest(void) {
         return -3;
 
     /*
+     * The legacy single-object wake path must not publish a multi-object
+     * registration as READY: it cannot unlink the other object queues.
+     */
+    probe.state = PROS_THREAD_BLOCKED;
+    if (thread_wake(&probe) == 0 ||
+        probe.state != PROS_THREAD_BLOCKED || thread_is_queued(&probe))
+        return -3;
+    probe.state = PROS_THREAD_NEW;
+
+    /*
      * Reject every malformed transaction field independently. Keep the
      * baseline valid between probes so one corruption cannot mask another.
      */
