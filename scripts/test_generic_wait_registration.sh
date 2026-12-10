@@ -64,6 +64,8 @@ grep -Fq 'completed = 1u' "$THREAD_C"
 grep -Fq 'entries[1].reserved[2] = 1u' "$THREAD_C"
 grep -Fq 'entry_count = PROS_THREAD_WAIT_OBJECTS_MAX + 1u' "$THREAD_C"
 grep -Fq 'entries[2].kind = PROS_THREAD_WAIT_EVENT' "$THREAD_C"
+grep -Fq 'entries[3].object =' "$THREAD_C"
+grep -Fq 'entry_count = PROS_THREAD_WAIT_OBJECTS_MAX' "$THREAD_C"
 
 preflight="$(sed -n '/^int thread_process_termination_preflight(/,/^}/p' "$THREAD_C")"
 grep -Fq 'thread_wait_registration_single_valid(' <<<"$preflight"
