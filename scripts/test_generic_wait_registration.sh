@@ -98,5 +98,7 @@ grep -Fq 'timer_deadline_from_ms(100u, timer_hz, 0u' "$TIMER_C"
 grep -Fq 'timer_deadline_from_ms(100u, 100u, 1u' "$TIMER_C"
 grep -Fq 'timer_deadline_from_ms(UINT64_MAX - 1u, 1000u, 1u' "$TIMER_C"
 grep -Fq 'timer_deadline_from_ms(100u, 1000u, UINT64_MAX - 1u' "$TIMER_C"
+grep -Fq 'if (timer_selftest() != 0)' "$KERNEL_C"
+grep -Fq 'PIT timer and deadline self-test passed' "$KERNEL_C"
 
 echo "ProsenjitOS: generic wait-registration lifecycle invariants passed"
