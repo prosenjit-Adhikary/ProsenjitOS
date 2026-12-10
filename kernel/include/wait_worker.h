@@ -20,6 +20,23 @@ int thread_wait_worker_start(void);
 int thread_wait_worker_submit_pre_retained(struct pros_thread *thread,
                                            uint64_t generation);
 
+/*
+ * Capacity reservation protocol for owner-locked completion producers.
+ * Initialize reservation as {0, 0}. Reserve before claiming the wait outcome;
+ * acquire the thread pin under the owner lock; then commit after unlocking.
+ * Commit returns -4 on retryable contention without consuming reservation or
+ * pin. Returns 0/1 consume the reservation and pin; -2 means committed but
+ * worker-gate failure (the queue still owns the pin). Other errors preserve
+ * caller ownership. Shutdown refuses to stop while reservations are active.
+ */
+int thread_wait_worker_reserve(
+    struct pros_wait_deferred_reservation *reservation);
+int thread_wait_worker_cancel_reservation(
+    struct pros_wait_deferred_reservation *reservation);
+int thread_wait_worker_commit_pre_retained(
+    struct pros_wait_deferred_reservation *reservation,
+    struct pros_thread *thread, uint64_t generation);
+
 /* Narrow CPL3 timer-preemption gate: true only when queued work needs service. */
 int thread_wait_worker_preemption_allowed(const struct pros_thread *current);
 

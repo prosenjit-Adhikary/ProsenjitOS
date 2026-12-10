@@ -41,7 +41,8 @@ static int wait_worker_queue_empty(void)
         pros_wait_deferred_queue_unlock(&wait_worker_queue);
         return -1;
     }
-    int empty = wait_worker_queue.count == 0u;
+    int empty = wait_worker_queue.count == 0u &&
+                 wait_worker_queue.reserved_count == 0u;
     pros_wait_deferred_queue_unlock(&wait_worker_queue);
     return empty;
 }
@@ -269,6 +270,85 @@ int thread_wait_worker_start(void)
     return 0;
 }
 
+/*
+ * Reserve completion-queue capacity before an owner claims a terminal wait
+ * result. This lets EVENT/IPC producers guarantee that a claimed completion
+ * can be handed to the worker after releasing the owner lock.
+ *
+ * Initialize the caller's reservation to {0, 0}. A successful reservation
+ * owns capacity only; the caller must still acquire the thread's strong
+ * reference while its owner lock protects the waiter pointer.
+ */
+int thread_wait_worker_reserve(struct pros_wait_deferred_reservation *reservation)
+{
+    if (!reservation || reservation->active || reservation->queue)
+        return -1;
+
+    uint64_t flags = wait_worker_irq_save();
+    if (__atomic_load_n(&wait_worker_lifecycle, __ATOMIC_ACQUIRE) !=
+            WAIT_WORKER_STARTED ||
+        __atomic_load_n(&wait_worker_gate.state, __ATOMIC_ACQUIRE) !=
+            PROS_WAIT_WORKER_GATE_RUNNING) {
+        wait_worker_irq_restore(flags);
+        return -1;
+    }
+    int rc = pros_wait_deferred_queue_reserve(&wait_worker_queue,
+                                               reservation);
+    wait_worker_irq_restore(flags);
+    return rc;
+}
+
+/* Cancellation is retryable on queue-lock contention (-4). */
+int thread_wait_worker_cancel_reservation(
+    struct pros_wait_deferred_reservation *reservation)
+{
+    if (!reservation)
+        return -1;
+    uint64_t flags = wait_worker_irq_save();
+    int rc = pros_wait_deferred_queue_cancel_reservation(reservation);
+    wait_worker_irq_restore(flags);
+    return rc;
+}
+
+/*
+ * Commit a previously reserved slot with a thread pin acquired under the
+ * backend owner lock. Return 0 for queued, 1 for duplicate (pin released),
+ * -4 for retryable queue contention, -1 for invalid/corrupt state (ownership
+ * remains with caller), and -2 if the token was committed but the worker gate
+ * failed. On -2 the queue owns the pin; callers must not release it.
+ */
+int thread_wait_worker_commit_pre_retained(
+    struct pros_wait_deferred_reservation *reservation,
+    struct pros_thread *thread, uint64_t generation)
+{
+    if (!reservation || !reservation->active || !reservation->queue ||
+        !thread || generation == 0u)
+        return -1;
+
+    uint64_t flags = wait_worker_irq_save();
+    if (__atomic_load_n(&wait_worker_lifecycle, __ATOMIC_ACQUIRE) !=
+            WAIT_WORKER_STARTED ||
+        __atomic_load_n(&wait_worker_gate.state, __ATOMIC_ACQUIRE) !=
+            PROS_WAIT_WORKER_GATE_RUNNING) {
+        wait_worker_irq_restore(flags);
+        return -1;
+    }
+
+    int rc = pros_wait_deferred_queue_commit_pre_retained(
+        reservation, thread, generation, thread_wait_deferred_release);
+    if (rc == 0 || rc == 1) {
+        int signal_rc = pros_wait_worker_gate_signal(&wait_worker_gate);
+        if (signal_rc < 0) {
+            (void)pros_wait_worker_gate_fail(&wait_worker_gate);
+            __atomic_store_n(&wait_worker_lifecycle, WAIT_WORKER_FAILED,
+                             __ATOMIC_RELEASE);
+            rc = -2; /* queue owns the pin; worker is quarantined */
+        }
+    }
+    wait_worker_irq_restore(flags);
+    return rc;
+}
+
 int thread_wait_worker_submit_pre_retained(struct pros_thread *thread,
                                               uint64_t generation)
 {
@@ -343,6 +423,24 @@ int thread_wait_worker_shutdown(void)
     uint64_t flags = wait_worker_irq_save();
     if (__atomic_load_n(&wait_worker_lifecycle, __ATOMIC_ACQUIRE) !=
         WAIT_WORKER_STARTED) {
+        wait_worker_irq_restore(flags);
+        return -1;
+    }
+    /*
+     * Do not enter STOPPING while a producer owns a capacity reservation.
+     * Such a producer may already have claimed a wait result and must still
+     * be able to commit its token. The caller may retry shutdown after all
+     * reservations have been committed or cancelled.
+     */
+    if (!pros_wait_deferred_queue_try_lock(&wait_worker_queue)) {
+        wait_worker_irq_restore(flags);
+        return -1;
+    }
+    int reservations_clear =
+        pros_wait_deferred_queue_consistent_locked(&wait_worker_queue) &&
+        wait_worker_queue.reserved_count == 0u;
+    pros_wait_deferred_queue_unlock(&wait_worker_queue);
+    if (!reservations_clear) {
         wait_worker_irq_restore(flags);
         return -1;
     }
