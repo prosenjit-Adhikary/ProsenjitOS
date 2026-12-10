@@ -894,12 +894,6 @@ ipc_receive_retry: ;
                 registers[0] = PROSENJIT_SYSCALL_EPERM;
                 return;
             }
-            if (!thread_has_runnable()) {
-                (void)object_release(object);
-                registers[0] = PROSENJIT_SYSCALL_EAGAIN;
-                return;
-            }
-
             /* The next USER interrupt publishes a fresh resumable frame. */
             current->interrupt_frame = 0;
             current->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
@@ -921,7 +915,8 @@ ipc_receive_retry: ;
             }
             current->blocked_syscall = 0;
             (void)object_release(object);
-            registers[0] = wait_rc == PROSENJIT_EVENT_EBUSY
+            registers[0] = (wait_rc == PROSENJIT_EVENT_EBUSY ||
+                             wait_rc == PROSENJIT_EVENT_EAGAIN)
                 ? PROSENJIT_SYSCALL_EAGAIN : PROSENJIT_SYSCALL_EBADF;
             return;
         }
