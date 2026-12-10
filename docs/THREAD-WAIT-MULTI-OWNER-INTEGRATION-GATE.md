@@ -1652,3 +1652,27 @@ The latest source audit confirms the remaining EVENT boundary is not solved by t
 5. Run Security Architecture and Build/Boot on the exact new head. Do not mark the EVENT adapter production-ready until both workflows and all regression cases pass.
 
 **Current status:** this is a source-audit/design checkpoint only. No EVENT typed adapter or producer migration is claimed by the worker-service commits. PR #767 remains Draft/Open/Unmerged.
+
+
+### Exact-head compile regression correction — 2026-12-10
+
+The self-test extension for locked object retain/release introduced a duplicate
+local declaration of `revoked_retain_rc`. Exact-head Build/Boot run
+`48505833123` exposed the compiler error in `kernel/object.c`; this was a
+C compile failure, not a runtime EVENT failure. The duplicate declaration was
+removed and the existing variable is reused.
+
+Corrected source head:
+`1d2a75a479a8e9f87e4b965e2189c52402d228a9`.
+
+Exact-head validation for that corrected commit:
+- Build and boot-test ProsenjitOS run `48508573710`: completed **SUCCESS**.
+- Security architecture checks run `48508573731`: completed **SUCCESS**.
+
+This validates compilation and the configured Build/Boot and Security
+Architecture checks for the corrected head. It does not validate a production
+typed EVENT adapter: the EVENT queue still uses the legacy primary wait
+callbacks, and the deferred worker still has no EVENT producer integration.
+The next implementation remains the typed EVENT owner adapter plus
+post-unlock notification batch and coordinated attach path. Keep PR #767
+Draft/Open/Unmerged until those production gates and their tests pass.
