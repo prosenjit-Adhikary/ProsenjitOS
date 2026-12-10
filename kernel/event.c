@@ -1,6 +1,7 @@
 #include "event.h"
 #include "process.h"
 #include "thread.h"
+#include "timer.h"
 
 #define PROS_EVENT_OWNED_SLOTS 16u
 
@@ -222,7 +223,26 @@ int event_wake_waiters(struct pros_event *event)
     return rc;
 }
 
-int event_wait(struct pros_event *event, struct pros_thread *thread)
+static uint64_t event_deadline_from_ms(uint64_t timeout_ms)
+{
+    if (timeout_ms == UINT64_MAX) return 0u;
+    uint32_t hz = timer_frequency_hz();
+    if (hz == 0u) return UINT64_MAX;
+    uint64_t whole = timeout_ms / 1000u;
+    uint64_t remainder = timeout_ms % 1000u;
+    if (whole > UINT64_MAX / hz) return UINT64_MAX;
+    uint64_t delta = whole * hz;
+    uint64_t fractional = (remainder * (uint64_t)hz + 999u) / 1000u;
+    if (UINT64_MAX - delta < fractional) return UINT64_MAX;
+    delta += fractional;
+    if (delta == 0u) delta = 1u;
+    uint64_t now = timer_ticks();
+    if (UINT64_MAX - now < delta) return UINT64_MAX;
+    return now + delta;
+}
+
+int event_wait_timeout(struct pros_event *event, struct pros_thread *thread,
+                       uint64_t timeout_ms)
 {
     if (!event || !thread || thread_current() != thread)
         return PROSENJIT_EVENT_EINVAL;
@@ -242,6 +262,10 @@ int event_wait(struct pros_event *event, struct pros_thread *thread)
         if (!event->manual_reset) event->signaled = 0u;
         event_unlock(event, flags);
         return PROSENJIT_EVENT_OK;
+    }
+    if (timeout_ms == 0u) {
+        event_unlock(event, flags);
+        return PROSENJIT_EVENT_ETIMEDOUT;
     }
     if (!thread_has_runnable()) {
         event_unlock(event, flags);
@@ -266,9 +290,55 @@ int event_wait(struct pros_event *event, struct pros_thread *thread)
         event_unlock(event, flags);
         return PROSENJIT_EVENT_EINVAL;
     }
+    thread->wait_deadline_tick = event_deadline_from_ms(timeout_ms);
+    if (timeout_ms != UINT64_MAX && thread->wait_deadline_tick == UINT64_MAX) {
+        (void)event_cancel_waiter(event, thread);
+        thread->wait_channel = 0;
+        thread->wait_kind = PROS_THREAD_WAIT_NONE;
+        thread->state = PROS_THREAD_RUNNING;
+        event_unlock(event, flags);
+        return PROSENJIT_EVENT_EINVAL;
+    }
     event->waiters[event->waiter_count++] = thread;
     event_unlock(event, flags);
     return PROSENJIT_EVENT_EBUSY; /* registered and blocked */
+}
+
+int event_wait(struct pros_event *event, struct pros_thread *thread)
+{
+    return event_wait_timeout(event, thread, UINT64_MAX);
+}
+
+void event_timeout_tick(void)
+{
+    uint64_t now = timer_ticks();
+    for (uint32_t slot_index = 0u; slot_index < PROS_EVENT_OWNED_SLOTS;
+         ++slot_index) {
+        struct pros_event_slot *slot = &event_slots[slot_index];
+        if (slot->used != 1u) continue;
+        struct pros_event *event = &slot->event;
+        uint64_t flags = event_lock(event);
+        if (!event_valid_locked(event)) {
+            event_unlock(event, flags);
+            continue;
+        }
+        uint32_t index = 0u;
+        while (index < event->waiter_count) {
+            struct pros_thread *waiter = event->waiters[index];
+            uint64_t deadline = waiter->wait_deadline_tick;
+            if (deadline == 0u || deadline > now) {
+                ++index;
+                continue;
+            }
+            if (thread_wake_complete(waiter, PROSENJIT_SYSCALL_ETIMEDOUT) == 0) {
+                event_remove_waiter_locked(event, index);
+                continue;
+            }
+            /* Frame publication or run-queue admission can be retried next tick. */
+            ++index;
+        }
+        event_unlock(event, flags);
+    }
 }
 
 int event_set(struct pros_event *event)
