@@ -152,6 +152,12 @@ int process_check_handle(const struct pros_process *process,
                          uint64_t handle,
                          uint64_t required_rights,
                          uint16_t expected_type);
+/* Returns one strong operation reference; caller must object_release() it. */
+int process_acquire_handle(const struct pros_process *process,
+                           uint64_t handle,
+                           uint64_t required_rights,
+                           uint16_t expected_type,
+                           struct pros_object **object_out);
 int process_handle_type(const struct pros_process *process,
                         uint64_t handle,
                         uint16_t *type_out);
