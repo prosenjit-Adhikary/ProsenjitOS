@@ -603,6 +603,7 @@ ipc_receive_retry: ;
                         timeout_ms);
                 if (wait_rc == PROSENJIT_IPC_ETIMEOUT) {
                     current->blocked_syscall = 0u;
+                    current->wait_deadline_tick = 0u;
                     (void)object_release(object);
                     registers[0] = PROSENJIT_SYSCALL_ETIMEDOUT;
                     return;
@@ -614,6 +615,7 @@ ipc_receive_retry: ;
                 }
                 if (wait_rc != PROSENJIT_IPC_OK) {
                     current->blocked_syscall = 0;
+                    current->wait_deadline_tick = 0u;
                     (void)object_release(object);
                     registers[0] = PROSENJIT_SYSCALL_EPERM;
                     return;
@@ -624,6 +626,7 @@ ipc_receive_retry: ;
                 return;
             }
             if (rc != PROSENJIT_IPC_OK) {
+                if (current) current->wait_deadline_tick = 0u;
                 (void)object_release(object);
                 registers[0] = (rc == PROSENJIT_IPC_EMSGSIZE)
                                ? PROSENJIT_SYSCALL_EPERM
@@ -643,6 +646,7 @@ ipc_receive_retry: ;
                 return;
             }
             (void)object_release(object);
+            if (current) current->wait_deadline_tick = 0u;
             registers[0] = received;
             return;
         }
