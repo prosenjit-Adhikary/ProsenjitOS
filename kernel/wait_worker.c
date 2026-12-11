@@ -110,6 +110,28 @@ static void wait_deadline_unlock_owner(void *owner, uint64_t lock_token)
     wait_worker_irq_restore(lock_token);
 }
 
+/* Caller holds the deadline queue lock. */
+static int wait_deadline_queue_consistent_locked(void)
+{
+    if (wait_deadline_queue.count > PROS_WAIT_DEADLINE_CAPACITY ||
+        __atomic_load_n(&wait_deadline_count, __ATOMIC_ACQUIRE) !=
+            wait_deadline_queue.count)
+        return 0;
+    for (uint32_t i = 0u; i < wait_deadline_queue.count; ++i) {
+        if (!wait_deadline_queue.links[i])
+            return 0;
+        for (uint32_t j = i + 1u; j < wait_deadline_queue.count; ++j)
+            if (wait_deadline_queue.links[i] ==
+                wait_deadline_queue.links[j])
+                return 0;
+    }
+    for (uint32_t i = wait_deadline_queue.count;
+         i < PROS_WAIT_DEADLINE_CAPACITY; ++i)
+        if (wait_deadline_queue.links[i])
+            return 0;
+    return 1;
+}
+
 static int wait_deadline_retain_owner(void *owner)
 {
     return owner == &wait_deadline_queue ? 0 : -1;
@@ -127,7 +149,8 @@ static int wait_deadline_validate_locked(
     struct pros_thread *thread =
         (link && link->registration) ? link->registration->thread : 0;
     uint32_t matches = 0u;
-    if (!link || !thread || link->owner != &wait_deadline_queue ||
+    if (!wait_deadline_queue_consistent_locked() ||
+        !link || !thread || link->owner != &wait_deadline_queue ||
         link->ops != &wait_deadline_owner_ops ||
         link->kind != PROS_THREAD_WAIT_TIMEOUT ||
         !link->registration->coordinator_bound ||
@@ -154,6 +177,7 @@ static int wait_deadline_publish_locked(
         link->owner != &wait_deadline_queue ||
         link->kind != PROS_THREAD_WAIT_TIMEOUT ||
         !link->linked ||
+        !wait_deadline_queue_consistent_locked() ||
         wait_deadline_queue.count >= PROS_WAIT_DEADLINE_CAPACITY ||
         link->registration->thread->wait_deadline_active != 1u)
         return -1;
@@ -230,6 +254,8 @@ static int wait_deadline_detach_locked(
     --wait_deadline_queue.count;
     wait_deadline_queue.links[wait_deadline_queue.count] = 0;
     __atomic_sub_fetch(&wait_deadline_count, 1u, __ATOMIC_RELEASE);
+    if (!wait_deadline_queue_consistent_locked())
+        return -1;
     thread->wait_deadline_active = 0u;
     thread->wait_deadline_tick = 0u;
     return 0;
@@ -325,6 +351,11 @@ static int wait_worker_expire_due_deadline(void)
         return -1;
     }
 
+    if (!wait_deadline_queue_consistent_locked()) {
+        wait_deadline_unlock_owner(&wait_deadline_queue, lock_token);
+        (void)wait_worker_cancel_reservation_retry(&reservation);
+        return -1;
+    }
     uint64_t now = timer_ticks();
     for (uint32_t i = 0u; i < wait_deadline_queue.count; ++i) {
         struct pros_wait_registration_link *link =
