@@ -31,6 +31,9 @@ struct pros_ipc_channel {
     struct pros_ipc_message messages[PROSENJIT_IPC_CAPACITY];
     struct pros_thread *waiters[PROSENJIT_IPC_CAPACITY];
     uint32_t waiter_count;
+    uint64_t receive_reservation_generation;
+    uint64_t receive_reservation_token;
+    uint32_t receive_reserved;
     volatile uint8_t lock;
 };
 
@@ -47,6 +50,14 @@ int ipc_channel_destroy(struct pros_ipc_channel *channel);
 int ipc_channel_selftest(void);
 int ipc_channel_send(struct pros_ipc_channel *channel, const void *data, uint32_t length);
 int ipc_channel_receive(struct pros_ipc_channel *channel, void *data, uint32_t capacity, uint32_t *length_out);
+/* Reserve the head message until commit/cancel; token remains kernel-private. */
+int ipc_channel_receive_reserve(struct pros_ipc_channel *channel, void *data,
+                                uint32_t capacity, uint32_t *length_out,
+                                uint64_t *token_out);
+int ipc_channel_receive_commit(struct pros_ipc_channel *channel,
+                               uint64_t token);
+int ipc_channel_receive_cancel(struct pros_ipc_channel *channel,
+                               uint64_t token);
 uint32_t ipc_channel_count(struct pros_ipc_channel *channel);
 uint32_t ipc_channel_capacity(const struct pros_ipc_channel *channel);
 /* A successful wait owns one channel object reference until wake/cancel/revoke. */
