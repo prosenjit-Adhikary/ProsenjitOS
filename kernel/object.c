@@ -560,6 +560,17 @@ static int event_coordinated_notify_locked(
     notice->generation = 0u;
     if (thread_wait_worker_reserve(&notice->reservation) != 0)
         return -1;
+    struct pros_thread *thread = link->registration->thread;
+    /*
+     * Pin the waiter before claiming a terminal outcome. If reference
+     * acquisition fails, the coordinator must remain claimable by a later
+     * retry; never leave COMPLETED without an owned worker token.
+     */
+    if (thread_wait_deferred_retain_locked(thread) != 0) {
+        (void)thread_wait_worker_cancel_reservation(&notice->reservation);
+        return -1;
+    }
+
     int claimed = event_coordinated_claim_locked(link, outcome);
     if (claimed == 0) {
         uint32_t state = PROS_WAIT_COORDINATOR_EMPTY;
@@ -577,17 +588,16 @@ static int event_coordinated_notify_locked(
                 event->signaled = 1u;
             }
         }
-        return thread_wait_worker_cancel_reservation(
-            &notice->reservation) == 0 ? 0 : -1;
+        int release_rc = thread_wait_deferred_release_locked(thread);
+        int cancel_rc = thread_wait_worker_cancel_reservation(
+            &notice->reservation);
+        return release_rc == 0 && cancel_rc == 0 ? 0 : -1;
     }
     if (claimed != 1) {
-        (void)thread_wait_worker_cancel_reservation(&notice->reservation);
-        return -1;
-    }
-    struct pros_thread *thread = link->registration->thread;
-    if (thread_wait_deferred_retain_locked(thread) != 0) {
-        (void)thread_wait_worker_cancel_reservation(&notice->reservation);
-        return -1;
+        int release_rc = thread_wait_deferred_release_locked(thread);
+        int cancel_rc = thread_wait_worker_cancel_reservation(
+            &notice->reservation);
+        return release_rc == 0 && cancel_rc == 0 ? -1 : -1;
     }
     notice->thread = thread;
     notice->generation = link->generation;
