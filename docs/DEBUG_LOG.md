@@ -2970,3 +2970,30 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
   guard now checks both setter and active-registration count constraints.
 - Commits: 22864ccd29a5599e19447145ceb9044b267afebe,
   108337e46b816b53439e83d0fd4ab29956de414e. No tests or CI have been run.
+
+
+## 2026-12-11 — PROCESS/THREAD coordinator regression strengthening
+
+- Updated the mixed PROCESS+THREAD WaitAll boot regression to start with both
+  owners unsignaled, arm and block the waiter, signal only the PROCESS owner,
+  and assert that the coordinator remains PENDING with the waiter still
+  BLOCKED. The THREAD owner is then signaled; only then may WaitAll complete.
+- The mixed-owner fixture asserts both adapters use the same owner-lock
+  callbacks, verifies both queue registrations and strong references drain,
+  checks the terminal completion result, and removes the synthetic READY
+  waiter from the run queue before releasing its owner objects.
+- Replaced the one-element PROCESS WaitAny fixture with two independently
+  registered PROCESS owners. Signaling only the second owner must preserve
+  winner index 1 through coordinator completion and cleanup.
+- Both tests inject a one-shot scheduler enqueue failure after the terminal
+  result has been claimed. The waiter must remain BLOCKED with the immutable
+  completion result retained; retry must enqueue it exactly once without
+  changing the outcome or winner index.
+- Exact-source checks confirm the required coordinated-wait APIs are declared
+  and defined and the edited C file has balanced braces. These are source
+  inspections only, not compilation or runtime validation.
+- Commit: `648920e63f9a1ad37f788e7051e5de550ac118dd` (regression scenarios),
+  followed by `e7f6496de2b25c95f21e3c9d75611ca6e2edb161` (enqueue-failure retry).
+- No build, test, QEMU or CI was run. SMP remains an explicit whole-kernel
+  gate: scheduler/process/thread registries are UP-oriented. Do not mark SMP
+  verified or claim the full waitability phase complete.
