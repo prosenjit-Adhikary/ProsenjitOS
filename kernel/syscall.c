@@ -280,6 +280,7 @@ static uint64_t syscall_event_create(
     }
     if (object_release_owner(&event->object) != 0) {
         (void)pros_win_handle_close(process->windows_handles, handle);
+        (void)object_release_owner(&event->object);
         return PROSENJIT_SYSCALL_EIO;
     }
     return handle;
