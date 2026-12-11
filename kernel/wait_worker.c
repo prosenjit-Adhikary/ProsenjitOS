@@ -264,7 +264,8 @@ int thread_wait_worker_deadline_publish(struct pros_thread *thread,
         0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
     };
     uint64_t lock_token = 0u;
-    if (!thread || !thread_wait_worker_is_ready() ||
+    if (!thread || deadline_tick == UINT64_MAX ||
+        !thread_wait_worker_is_ready() ||
         thread->state != PROS_THREAD_RUNNING ||
         !thread->wait_registration.coordinator_bound ||
         thread->wait_registration.state != PROS_WAIT_REGISTRATION_ACTIVE ||
@@ -296,6 +297,18 @@ int thread_wait_worker_deadline_publish(struct pros_thread *thread,
  * deferred capacity and retain the thread before claiming TIMED_OUT; a full
  * queue leaves the coordinator PENDING and the deadline linked for retry.
  */
+static int wait_worker_cancel_reservation_retry(
+    struct pros_wait_deferred_reservation *reservation)
+{
+    int rc;
+    do {
+        rc = thread_wait_worker_cancel_reservation(reservation);
+        if (rc == -4)
+            __asm__ volatile ("pause");
+    } while (rc == -4);
+    return rc;
+}
+
 static int wait_worker_expire_due_deadline(void)
 {
     struct pros_wait_deferred_reservation reservation = {0, 0u};
@@ -308,7 +321,7 @@ static int wait_worker_expire_due_deadline(void)
     if (reserve_rc != 0)
         return 0;
     if (wait_deadline_lock_owner(&wait_deadline_queue, &lock_token) != 0) {
-        (void)thread_wait_worker_cancel_reservation(&reservation);
+        (void)wait_worker_cancel_reservation_retry(&reservation);
         return -1;
     }
 
@@ -318,7 +331,7 @@ static int wait_worker_expire_due_deadline(void)
             wait_deadline_queue.links[i];
         if (wait_deadline_validate_locked(link) != 0) {
             wait_deadline_unlock_owner(&wait_deadline_queue, lock_token);
-            (void)thread_wait_worker_cancel_reservation(&reservation);
+            (void)wait_worker_cancel_reservation_retry(&reservation);
             return -1;
         }
         thread = link->registration->thread;
@@ -349,20 +362,14 @@ static int wait_worker_expire_due_deadline(void)
     if (!thread || !generation || claim_rc == 0) {
         if (retained)
             thread_wait_deferred_release(thread);
-        int cancel_rc;
-        do {
-            cancel_rc = thread_wait_worker_cancel_reservation(&reservation);
-        } while (cancel_rc == -4);
+        int cancel_rc = wait_worker_cancel_reservation_retry(&reservation);
         return cancel_rc == 0 ? 0 : -1;
     }
     if (claim_rc != 1) {
         if (retained)
             thread_wait_deferred_release(thread);
-        int cancel_rc;
-        do {
-            cancel_rc = thread_wait_worker_cancel_reservation(&reservation);
-        } while (cancel_rc == -4);
-        return -1;
+        int cancel_rc = wait_worker_cancel_reservation_retry(&reservation);
+        return cancel_rc == 0 ? -1 : -1;
     }
 
     for (;;) {
@@ -376,10 +383,7 @@ static int wait_worker_expire_due_deadline(void)
             return 1;
         if (commit_rc == -2)
             return -1; /* The queue owns the pin; quarantine the failed gate. */
-        int cancel_rc;
-        do {
-            cancel_rc = thread_wait_worker_cancel_reservation(&reservation);
-        } while (cancel_rc == -4);
+        int cancel_rc = wait_worker_cancel_reservation_retry(&reservation);
         if (cancel_rc == 0)
             thread_wait_deferred_release(thread);
         return -1;
