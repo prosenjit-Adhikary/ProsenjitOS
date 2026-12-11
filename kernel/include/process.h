@@ -20,6 +20,7 @@ enum pros_security_level {
 };
 
 struct pros_thread;
+struct pros_wait_registration_link;
 struct pros_vfs_mount;
 struct pros_file_admission_record;
 
@@ -33,6 +34,8 @@ enum pros_process_spawn_test_failpoint {
     PROS_PROCESS_SPAWN_FAIL_BEFORE_ENQUEUE = 6,
     PROS_PROCESS_SPAWN_FAIL_AFTER_ENQUEUE = 7,
 };
+
+#define PROS_PROCESS_WAITERS_MAX 32u
 
 struct pros_process {
     struct pros_object object;
@@ -70,6 +73,9 @@ struct pros_process {
     struct pros_linux_fd_table *linux_fds;
     struct pros_process *parent;
     struct pros_process *next;
+    /* Bounded generation-tagged PROCESS HANDLE wait registrations. */
+    uint32_t wait_registration_count;
+    struct pros_wait_registration_link *waiters[PROS_PROCESS_WAITERS_MAX];
 };
 
 int process_init(struct pros_process *process,
