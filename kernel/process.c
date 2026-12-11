@@ -1757,6 +1757,8 @@ int process_set_state(struct pros_process *process, uint32_t state) {
     }
     process->state = state;
     object_wait_owner_unlock(process, wait_lock_token);
+    if (state == PROS_PROCESS_ZOMBIE || state == PROS_PROCESS_DEAD)
+        return object_process_notify_waiters(process);
     return 0;
 }
 
