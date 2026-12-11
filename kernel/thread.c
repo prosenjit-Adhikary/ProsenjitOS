@@ -1704,6 +1704,9 @@ int thread_reap_process(struct pros_process *process) {
             thread->waitable_object.reserved != 0u ||
             (thread->waitable_object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
             thread->waitable_object.refcount == 0u ||
+            thread->waitable_waiter_count != 0u ||
+            thread->wait_notification_pending != 0u ||
+            thread->wait_notification_next != 0 ||
             (!process->owned_storage &&
              thread->waitable_object.refcount != 1u) ||
             thread->waitable_object.finalizer != thread_process_anchor_finalizer ||
