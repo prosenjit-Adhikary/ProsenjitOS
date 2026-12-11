@@ -1,6 +1,6 @@
 # Windows HANDLE waitability contract
 
-Status: architecture contract plus typed scheduler wait-owner integration, a production single-object EVENT waiter queue, manual-reset/auto-reset signal and wake semantics, retained process/thread object lifetimes, process/thread signal-state queries, and a generation-tagged per-thread exactly-once completion record. EVENT/IPC signal, revoke, and cancellation paths now preserve the first terminal result across scheduler enqueue retries. The result aggregator supports up to 64 object indexes, and thread registration records support independent link detach with capacity for 64 object links plus one deadline link. Production multi-object registration, atomic WaitAny/WaitAll object consumption, timeout queue/deferred expiry, guest wait syscalls, Win32 result/LastError mapping, and CPL3 end-to-end waits remain unimplemented.
+Status: production coordinated EVENT WaitAny/WaitAll registration and atomic auto-reset consumption are now present, with timeout/deadline links and regression coverage. Guest EVENT HANDLE create/set/reset/close and a bounded EVENT-only wait syscall are also present. The wait syscall validates and copies up to 64 guest HANDLEs, checks SYNCHRONIZE access and generations, and supports finite/INFINITE timeouts. Blocking waits on PROCESS/THREAD HANDLEs, complete Win32 LastError translation, a real-IRET CPL3 guest wait fixture, SMP scheduler/object lifetime conversion, and exact-head CI remain incomplete.
 
 This contract defines the next Windows HANDLE milestone on top of the existing
 object lifetime, process-owned HANDLE namespace, attenuating cross-process
@@ -345,3 +345,50 @@ model. Current EVENT and IPC owner queues retain raw thread pointers; a
 registration-owned thread pin and common detach/reclaim protocol must be
 implemented and tested before timeout queue integration or multi-object wait
 sets. See the design audit's lifetime gate.
+
+
+## 11. Production EVENT wait-set and guest syscall update (2026-12-11)
+
+The working branch `phase2/waitability-finalization-20261211` now contains the
+following source changes:
+
+- Coordinated registrations carry an explicit WaitAny/WaitAll mode and bounded
+  object count. WaitAll scans all published EVENT links under the shared
+  object/EVENT lock, claims the single coordinator result, and only then
+  consumes auto-reset signal reservations. Manual-reset state remains set.
+- Added `object_event_wait_all_block()` and its absolute-deadline variant.
+  The EVENT regression covers partial auto-reset readiness, atomic success,
+  manual-reset persistence, and returning a partially reserved auto-reset
+  signal when timeout wins.
+- Added guest ABI calls for EVENT create, set, reset, close, and HANDLE wait.
+  EVENT creation installs a finalizer-backed object in the process Windows
+  HANDLE table; wait copies a bounded HANDLE array into kernel storage and
+  retains every validated EVENT while it publishes the wait registration.
+- Wait syscall arguments are: `rdi` = user pointer to a 64-bit HANDLE array,
+  `rsi` = count (1–64), `rdx` = wait-all flag (0/1), `rcx` = timeout in
+  milliseconds (`UINT32_MAX` means INFINITE), and `rbx` = reserved zero.
+  WaitAny returns the original zero-based index; WaitAll returns
+  `WAIT_OBJECT_0`; finite expiry returns `WAIT_TIMEOUT` (258). Invalid
+  operations return the kernel's errno-style failure values for the Win32
+  compatibility layer to map.
+- EVENT create arguments are `rdi` = manual-reset flag, `rsi` = initial
+  state, `rdx` = access mask (SYNCHRONIZE and/or EVENT_MODIFY_STATE),
+  `rcx` = inheritable flag, and `rbx` = reserved zero. Set/reset/close take
+  the HANDLE in `rdi`; remaining argument registers must be zero.
+- A syscall-dispatch regression exercises bounded usercopy, WaitAny index
+  selection, WaitAll auto-reset consumption, event set/reset, and zero-timeout
+  behavior using a CPL3-shaped frame on the owned kernel stack. It is not yet
+  a real IRET-to-CPL3 guest integration test.
+
+**Explicit limitations:** the wait syscall currently accepts EVENT HANDLEs
+only. PROCESS and THREAD objects have retained HANDLE lifetimes and
+nonblocking signaled-state queries, but their blocking wait-owner queues are
+not wired into this wait set; they are rejected rather than approximated as
+EVENTs. The kernel-side timeout worker exists, but the complete Win32
+LastError/WAIT_FAILED mapping and true CPL3 blocking/resume fixture remain
+open. The scheduler and process/thread registries are still UP-oriented;
+the shared EVENT lock alone does not establish whole-kernel SMP safety.
+
+No CI was run for these changes. Per the implementation gate, exact-head
+Build/Boot and Security Architecture CI must run only after the remaining
+implementation and hardening work is complete.
