@@ -392,3 +392,45 @@ the shared EVENT lock alone does not establish whole-kernel SMP safety.
 No CI was run for these changes. Per the implementation gate, exact-head
 Build/Boot and Security Architecture CI must run only after the remaining
 implementation and hardening work is complete.
+
+## 12. EVENT WaitAll implementation and regression hardening (2026-12-11)
+
+The working branch now includes production WaitAll mode in the shared coordinated
+registration, rather than relying on the standalone pros_wait_set bitmap helper.
+
+- pros_wait_registration records wait_mode and the expected event-object
+  count. The mode is selected only after the coordinator is bound and before
+  the first owner link is published; consistency checks validate the metadata.
+- object_event_wait_all_block() and
+  object_event_wait_all_block_until() share the existing coordinated EVENT
+  owner queue and timeout link. The all-ready check is performed under the
+  shared object/EVENT lock. Auto-reset reservations are consumed only after
+  the coordinator commits SIGNALED; partial readiness remains reserved and is
+  returned on timeout/revocation/cancellation detach. Manual-reset events
+  remain signaled.
+- Boot regressions now cover two-auto-reset partial readiness and atomic
+  completion, initially signaled auto-reset consumption, manual-reset
+  persistence, duplicate-handle rejection without state changes, timeout
+  rollback of a partial auto-reset reservation, and revocation rollback.
+- Existing guest syscall ABI supports bounded EVENT HANDLE WaitAny/WaitAll,
+  usercopy, synchronize-right validation, finite/infinite timeout conversion,
+  and Win32 WAIT_OBJECT_0 / WAIT_TIMEOUT values. This syscall still accepts
+  EVENT HANDLEs only; PROCESS and THREAD HANDLE blocking wait queues are not
+  implemented. Full Win32 WAIT_FAILED/LastError translation and a true
+  CPL3 blocking/resume fixture remain open.
+- The scheduler, process registry and thread registry remain UP-oriented.
+  The global EVENT/object spinlock serializes EVENT state across CPUs, but it
+  does not prove whole-kernel SMP safety. No SMP stress or hardware validation
+  is claimed.
+
+Implementation commits on phase2/waitability-finalization-20261211:
+a8a0eeb2be150b36c366914e7227ce0ff8bd4418,
+14a832cee87ddfb1c28ad50fa76365f33fce9278,
+60555f742d5760e294a79dcecc25030c663c9847,
+c5808242de02e3fbd1c71c6978262a4becd57fbe,
+91b81ca7c4a5dd36c2739268b95b16a1837a9673,
+877ff8392829d903999f21c61ab8278706299dd1.
+
+No CI was run. The final exact-head Build/Boot and Security Architecture
+workflows remain deferred until the remaining implementation and hardening
+gates are closed.
