@@ -1817,17 +1817,17 @@ int object_wait_set_block_internal(struct pros_object *const *objects, uint32_t 
         int ready = 0;
         if (object->type == PROS_OBJECT_EVENT) {
             struct pros_event_object *event = (struct pros_event_object *)object;
-            if (!object_event_valid_locked(event) || event->waiter_count >= PROS_EVENT_WAITERS_MAX) { object_irq_restore(flags); return -1; }
+            if (!object_event_valid_locked(event)) { object_irq_restore(flags); return -1; }
             ops[i] = &event_coordinated_wait_ops; kinds[i] = PROS_THREAD_WAIT_EVENT;
             ready = event->signaled != 0u;
         } else if (object->type == PROS_OBJECT_PROCESS) {
             struct pros_process *process = (struct pros_process *)object;
-            if (process->state > PROS_PROCESS_DEAD || process->wait_registration_count >= PROS_PROCESS_WAITERS_MAX) { object_irq_restore(flags); return -1; }
+            if (process->state > PROS_PROCESS_DEAD) { object_irq_restore(flags); return -1; }
             ops[i] = &process_coordinated_wait_ops; kinds[i] = PROS_THREAD_WAIT_PROCESS;
             ready = process->state == PROS_PROCESS_ZOMBIE || process->state == PROS_PROCESS_DEAD;
         } else if (object->type == PROS_OBJECT_THREAD) {
             struct pros_thread *owner = (struct pros_thread *)((uint8_t *)object - __builtin_offsetof(struct pros_thread, waitable_object));
-            if (owner == thread || owner->state > PROS_THREAD_DEAD || owner->waitable_waiter_count >= PROS_THREAD_WAITERS_MAX) { object_irq_restore(flags); return -1; }
+            if (owner == thread || owner->state > PROS_THREAD_DEAD) { object_irq_restore(flags); return -1; }
             ops[i] = &thread_coordinated_wait_ops; kinds[i] = PROS_THREAD_WAIT_THREAD;
             ready = owner->state == PROS_THREAD_DEAD;
         } else { object_irq_restore(flags); return -1; }
@@ -1849,6 +1849,17 @@ int object_wait_set_block_internal(struct pros_object *const *objects, uint32_t 
         }
         *winner_index_out = immediate_winner;
         object_irq_restore(flags); return 1;
+    }
+    /* Queue capacity is required only for a blocking registration, not an immediate success. */
+    for (uint32_t i = 0u; i < count; ++i) {
+        if ((objects[i]->type == PROS_OBJECT_EVENT &&
+             ((struct pros_event_object *)objects[i])->waiter_count >= PROS_EVENT_WAITERS_MAX) ||
+            (objects[i]->type == PROS_OBJECT_PROCESS &&
+             ((struct pros_process *)objects[i])->wait_registration_count >= PROS_PROCESS_WAITERS_MAX) ||
+            (objects[i]->type == PROS_OBJECT_THREAD &&
+             ((struct pros_thread *)((uint8_t *)objects[i] - __builtin_offsetof(struct pros_thread, waitable_object)))->waitable_waiter_count >= PROS_THREAD_WAITERS_MAX)) {
+            object_irq_restore(flags); return -1;
+        }
     }
     if (!thread_wait_worker_is_started() || !thread_wait_worker_is_ready() || !thread_has_runnable()) {
         object_irq_restore(flags); return -1;
