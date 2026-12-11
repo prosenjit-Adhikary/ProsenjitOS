@@ -2024,3 +2024,15 @@ It does not exercise kernel run queues, process/thread registries, IRQ
 exclusion, owner queue lifetime, or AP startup. Whole-kernel SMP remains
 unverified and blocked on a per-CPU scheduler/registry synchronization design.
 The host test has not yet been compiled or run.
+ 
+### Timeout-versus-signal concurrency gate
+
+A second host stress scenario races four independent object signals against
+the timeout completion source for both WaitAny and WaitAll, across 10,000
+generations per mode. It requires exactly one successful terminal claimant
+and validates that the immutable outcome and winner index match that claimant.
+The lifecycle script checks that this regression remains present.
+
+This remains a host test of atomic coordinator primitives. It does not close
+the kernel SMP gate or establish scheduler/registry safety. It has not yet
+been compiled or executed.
