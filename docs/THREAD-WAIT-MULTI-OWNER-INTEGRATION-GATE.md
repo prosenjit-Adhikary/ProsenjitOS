@@ -6,7 +6,7 @@ Status: historical integration gate plus current branch checkpoint. This documen
 
 Audited branch: `phase2/waitability-finalization-20261211`
 Implementation source baseline: `ca70d98bb48626f97994a8ee670ccc60d3835ed6`
-Subsequent branch commits update only the source comments and audit/checkpoint documentation; consult the branch ref for the live HEAD.
+Subsequent branch commits also add shared Win32 syscall-error translation constants/helper, correct internal wait failure reporting, and add an unexecuted host ABI test; consult the branch ref for the live HEAD.
 
 The following implementation is present in this branch's source and must not be described as still absent:
 
@@ -19,7 +19,7 @@ The following implementation is present in this branch's source and must not be 
 
 The following are still separate, unclosed gates:
 
-- User-mode Win32 wrapper semantics remain absent: no WaitForSingleObject/WaitForMultipleObjects wrapper, TEB LastErrorValue storage, GetLastError, or SetLastError implementation exists in the current user tree. The shared ABI now supplies a tested-in-source syscall-status-to-Win32-error translation helper and constants, but the wrapper must still return WAIT_FAILED and set the calling thread's TEB LastErrorValue.
+- User-mode Win32 wrapper semantics remain absent: no WaitForSingleObject/WaitForMultipleObjects wrapper, TEB LastErrorValue storage, GetLastError, or SetLastError implementation exists in the current user tree. The shared ABI now supplies a syscall-status-to-Win32-error translation helper and constants, with host test source added but not executed, but the wrapper must still return WAIT_FAILED and set the calling thread's TEB LastErrorValue.
 - Exact-head CPL3 blocking/resume validation for mixed EVENT/PROCESS/THREAD WaitAny/WaitAll and timeout paths.
 - Whole-kernel SMP conversion and validation. Scheduler run queue/current-thread/registry and process registry/current-process state remain UP-oriented; atomic coordinator/object locks do not make those global structures SMP-safe.
 - Exact-head build, host lifecycle execution, ISO/native BIOS QEMU, and Security Architecture CI for this branch's latest unvalidated commits.
