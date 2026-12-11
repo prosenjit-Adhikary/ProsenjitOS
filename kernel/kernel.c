@@ -731,10 +731,21 @@ void user_mode_test_complete(void) {
         for (;;) __asm__ volatile ("cli; hlt");
     }
     process_set_current(0);
-    if (process_current() != 0 ||
-        thread_reap_process(cpl3_spawn_parent) != 0 ||
+    if (process_current() != 0) {
+        serial_write("ProsenjitOS: ERROR bootstrap process context before thread reap failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    uint32_t slots_before_parent_reap = thread_test_stack_slots_in_use();
+    int parent_reap_rc = thread_reap_process(cpl3_spawn_parent);
+    uint32_t slots_after_parent_reap = thread_test_stack_slots_in_use();
+    int64_t slot_delta = (int64_t)slots_after_parent_reap -
+                         (int64_t)slots_before_parent_reap;
+    if (parent_reap_rc != 0 || slot_delta < INT32_MIN ||
+        slot_delta > INT32_MAX ||
+        vfs_spawn_path_scheduler_test_adjust_thread_slots(
+            (int32_t)slot_delta) != PROS_VFS_OK ||
         process_lookup(cpl3_spawn_parent->pid) != cpl3_spawn_parent) {
-        serial_write("ProsenjitOS: ERROR bootstrap process thread reap before native spawn failed\n");
+        serial_write("ProsenjitOS: ERROR bootstrap process thread reap/baseline adjustment failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: bootstrap process threads retired; clean scheduler handoff ready\n");
