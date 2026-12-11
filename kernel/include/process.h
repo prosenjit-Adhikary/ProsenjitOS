@@ -76,6 +76,8 @@ struct pros_process {
     /* Bounded generation-tagged PROCESS HANDLE wait registrations. */
     uint32_t wait_registration_count;
     struct pros_wait_registration_link *waiters[PROS_PROCESS_WAITERS_MAX];
+    uint32_t wait_notification_pending;
+    void *wait_notification_next;
 };
 
 int process_init(struct pros_process *process,

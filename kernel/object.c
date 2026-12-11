@@ -11,6 +11,11 @@
 #define HANDLE_VALUE_MASK PROSENJIT_HANDLE_VALUE_MASK
 
 static volatile uint8_t object_handle_lock;
+static struct pros_process *process_notify_pending_head;
+static struct pros_process *process_notify_pending_tail;
+static struct pros_thread *thread_notify_pending_head;
+static struct pros_thread *thread_notify_pending_tail;
+static uint32_t wait_notification_pending_count;
 
 struct event_deferred_notice {
     struct pros_wait_deferred_reservation reservation;
@@ -1026,6 +1031,43 @@ static const struct pros_wait_owner_ops process_coordinated_wait_ops = {
 
 const struct pros_wait_owner_ops *object_process_coordinated_wait_ops(void) { return &process_coordinated_wait_ops; }
 
+/* Durable retry queues own a strong owner reference until worker retry completes. */
+static int process_notify_pending_enqueue_locked(struct pros_process *process)
+{
+    if (!process || process->wait_notification_pending > 1u) return -1;
+    if (process->wait_notification_pending) return 0;
+    struct pros_object *object = &process->object;
+    if (object->type != PROS_OBJECT_PROCESS || object->subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
+        object->reserved != 0u || object->refcount == 0u || object->refcount == UINT32_MAX ||
+        (object->flags & ~PROS_OBJECT_FLAGS_ALL) != 0u || wait_notification_pending_count == UINT32_MAX) return -1;
+    ++object->refcount;
+    process->wait_notification_pending = 1u;
+    process->wait_notification_next = 0;
+    if (process_notify_pending_tail) process_notify_pending_tail->wait_notification_next = process;
+    else process_notify_pending_head = process;
+    process_notify_pending_tail = process;
+    ++wait_notification_pending_count;
+    return 1;
+}
+
+static int thread_notify_pending_enqueue_locked(struct pros_thread *thread)
+{
+    if (!thread || thread->wait_notification_pending > 1u) return -1;
+    if (thread->wait_notification_pending) return 0;
+    struct pros_object *object = &thread->waitable_object;
+    if (object->type != PROS_OBJECT_THREAD || object->subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
+        object->reserved != 0u || object->refcount == 0u || object->refcount == UINT32_MAX ||
+        (object->flags & ~PROS_OBJECT_FLAGS_ALL) != 0u || wait_notification_pending_count == UINT32_MAX) return -1;
+    ++object->refcount;
+    thread->wait_notification_pending = 1u;
+    thread->wait_notification_next = 0;
+    if (thread_notify_pending_tail) thread_notify_pending_tail->wait_notification_next = thread;
+    else thread_notify_pending_head = thread;
+    thread_notify_pending_tail = thread;
+    ++wait_notification_pending_count;
+    return 1;
+}
+
 
 /* THREAD owner adapter. THREAD completion is terminal and non-consumable. */
 static const struct pros_wait_owner_ops thread_coordinated_wait_ops;
@@ -1169,7 +1211,7 @@ const struct pros_wait_owner_ops *object_thread_coordinated_wait_ops(void) { ret
 int object_thread_notify_waiters(struct pros_thread *owner)
 {
     struct event_deferred_notice notices[PROS_THREAD_WAITERS_MAX] = { 0 };
-    uint32_t notice_count = 0u; int rc = 0;
+    uint32_t notice_count = 0u; int rc = 0; int retry_pending = 0;
     uint64_t flags = object_irq_save();
     if (!owner || owner->waitable_object.type != PROS_OBJECT_THREAD || owner->waitable_waiter_count > PROS_THREAD_WAITERS_MAX) { object_irq_restore(flags); return -1; }
     uint32_t outcome = (owner->waitable_object.flags & PROS_OBJECT_FLAG_REVOKED) ? PROS_WAIT_OUTCOME_REVOKED :
@@ -1179,17 +1221,66 @@ int object_thread_notify_waiters(struct pros_thread *owner)
         struct pros_wait_registration_link *link = owner->waitable_waiters[i];
         if (!link || link->ops != &thread_coordinated_wait_ops) { rc = -1; continue; }
         int nrc = thread_coordinated_notify_locked(link, outcome, &notices[notice_count]);
-        if (nrc > 0) ++notice_count; else if (nrc < 0) rc = -1;
+        if (nrc > 0) ++notice_count;
+        else if (nrc == -2) {
+            if (thread_notify_pending_enqueue_locked(owner) < 0) rc = -1;
+            else retry_pending = 1;
+        } else if (nrc < 0) rc = -1;
     }
     object_irq_restore(flags);
     for (uint32_t i = 0u; i < notice_count; ++i) if (event_commit_notice(&notices[i]) != 0) rc = -1;
+    if (retry_pending && thread_wait_worker_kick() != 0) rc = -1;
     return rc;
+}
+
+int object_wait_retry_pending_notifications(void)
+{
+    struct pros_process *process = 0;
+    struct pros_thread *thread = 0;
+    uint64_t flags = object_irq_save();
+    if (process_notify_pending_head) {
+        process = process_notify_pending_head;
+        process_notify_pending_head = (struct pros_process *)process->wait_notification_next;
+        if (!process_notify_pending_head) process_notify_pending_tail = 0;
+        process->wait_notification_next = 0;
+        process->wait_notification_pending = 0u;
+    } else if (thread_notify_pending_head) {
+        thread = thread_notify_pending_head;
+        thread_notify_pending_head = (struct pros_thread *)thread->wait_notification_next;
+        if (!thread_notify_pending_head) thread_notify_pending_tail = 0;
+        thread->wait_notification_next = 0;
+        thread->wait_notification_pending = 0u;
+    }
+    if (process || thread) {
+        if (wait_notification_pending_count == 0u) { object_irq_restore(flags); return -1; }
+        --wait_notification_pending_count;
+    }
+    object_irq_restore(flags);
+    if (process) {
+        int rc = object_process_notify_waiters(process);
+        (void)object_release(&process->object);
+        return rc == 0 ? 1 : -1;
+    }
+    if (thread) {
+        int rc = object_thread_notify_waiters(thread);
+        (void)object_release(&thread->waitable_object);
+        return rc == 0 ? 1 : -1;
+    }
+    return 0;
+}
+
+uint32_t object_wait_pending_notifications(void)
+{
+    uint64_t flags = object_irq_save();
+    uint32_t count = wait_notification_pending_count;
+    object_irq_restore(flags);
+    return count;
 }
 
 int object_process_notify_waiters(struct pros_process *process)
 {
     struct event_deferred_notice notices[PROS_PROCESS_WAITERS_MAX] = { 0 };
-    uint32_t notice_count = 0u; int rc = 0;
+    uint32_t notice_count = 0u; int rc = 0; int retry_pending = 0;
     uint64_t flags = object_irq_save();
     if (!process || process->object.type != PROS_OBJECT_PROCESS || process->wait_registration_count > PROS_PROCESS_WAITERS_MAX) { object_irq_restore(flags); return -1; }
     uint32_t outcome = (process->object.flags & PROS_OBJECT_FLAG_REVOKED) ? PROS_WAIT_OUTCOME_REVOKED :
@@ -1199,10 +1290,15 @@ int object_process_notify_waiters(struct pros_process *process)
         struct pros_wait_registration_link *link = process->waiters[i];
         if (!link || link->ops != &process_coordinated_wait_ops) { rc = -1; continue; }
         int nrc = process_coordinated_notify_locked(link, outcome, &notices[notice_count]);
-        if (nrc > 0) ++notice_count; else if (nrc < 0) rc = -1;
+        if (nrc > 0) ++notice_count;
+        else if (nrc == -2) {
+            if (process_notify_pending_enqueue_locked(process) < 0) rc = -1;
+            else retry_pending = 1;
+        } else if (nrc < 0) rc = -1;
     }
     object_irq_restore(flags);
     for (uint32_t i = 0u; i < notice_count; ++i) if (event_commit_notice(&notices[i]) != 0) rc = -1;
+    if (retry_pending && thread_wait_worker_kick() != 0) rc = -1;
     return rc;
 }
 

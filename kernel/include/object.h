@@ -221,6 +221,8 @@ const struct pros_wait_owner_ops *object_process_coordinated_wait_ops(void);
 int object_process_notify_waiters(struct pros_process *process);
 const struct pros_wait_owner_ops *object_thread_coordinated_wait_ops(void);
 int object_thread_notify_waiters(struct pros_thread *thread);
+int object_wait_retry_pending_notifications(void);
+uint32_t object_wait_pending_notifications(void);
 /* Shared SMP-safe owner lock used by coordinated EVENT/PROCESS/THREAD waits. */
 int object_wait_owner_lock(void *owner, uint64_t *token);
 void object_wait_owner_unlock(void *owner, uint64_t token);

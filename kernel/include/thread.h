@@ -141,6 +141,8 @@ struct pros_thread {
     /* Bounded THREAD HANDLE wait registrations; appended after ABI fields. */
     uint32_t waitable_waiter_count;
     struct pros_wait_registration_link *waitable_waiters[PROS_THREAD_WAITERS_MAX];
+    uint32_t wait_notification_pending;
+    void *wait_notification_next;
 };
 
 _Static_assert(__builtin_offsetof(struct pros_thread, context) +

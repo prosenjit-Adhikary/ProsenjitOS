@@ -1,6 +1,7 @@
 #include "wait_worker.h"
 
 #include "thread.h"
+#include "object.h"
 #include "wait_completion.h"
 #include "timer.h"
 
@@ -542,6 +543,12 @@ static void wait_worker_entry(void)
             made_progress = 1;
         }
 
+        int owner_retry = object_wait_retry_pending_notifications();
+        if (owner_retry < 0)
+            wait_worker_quarantine();
+        if (owner_retry > 0)
+            made_progress = 1;
+
         /*
          * Yield before preparing the park handshake. Otherwise the empty
          * queue path reaches STI;HLT and continues on the next IRQ, bypassing
@@ -564,7 +571,8 @@ static void wait_worker_entry(void)
         }
 
         if (empty && gate_state == PROS_WAIT_WORKER_GATE_STOPPING &&
-            __atomic_load_n(&wait_deadline_count, __ATOMIC_ACQUIRE) == 0u) {
+            __atomic_load_n(&wait_deadline_count, __ATOMIC_ACQUIRE) == 0u &&
+            object_wait_pending_notifications() == 0u) {
             __atomic_store_n(&wait_worker_stopped, 1u, __ATOMIC_RELEASE);
             wait_worker_thread.state = PROS_THREAD_BLOCKED;
             wait_worker_irq_restore(flags);
@@ -607,6 +615,19 @@ uint32_t thread_wait_worker_debug_state(void)
 uint32_t thread_wait_worker_debug_pending(void)
 {
     return __atomic_load_n(&wait_worker_queue.count, __ATOMIC_ACQUIRE);
+}
+
+int thread_wait_worker_kick(void)
+{
+    uint64_t flags = wait_worker_irq_save();
+    if (__atomic_load_n(&wait_worker_lifecycle, __ATOMIC_ACQUIRE) != WAIT_WORKER_STARTED ||
+        __atomic_load_n(&wait_worker_gate.state, __ATOMIC_ACQUIRE) != PROS_WAIT_WORKER_GATE_RUNNING) {
+        wait_worker_irq_restore(flags);
+        return -1;
+    }
+    int rc = pros_wait_worker_gate_signal(&wait_worker_gate);
+    wait_worker_irq_restore(flags);
+    return rc < 0 ? -1 : 0;
 }
 
 int thread_wait_worker_is_ready(void)
@@ -829,7 +850,9 @@ int thread_wait_worker_shutdown(void)
         wait_worker_queue.reserved_count == 0u;
     pros_wait_deferred_queue_unlock(&wait_worker_queue);
     if (!reservations_clear ||
-        __atomic_load_n(&wait_deadline_count, __ATOMIC_ACQUIRE) != 0u) {
+        __atomic_load_n(&wait_deadline_count, __ATOMIC_ACQUIRE) != 0u ||
+        object_wait_pending_notifications() != 0u ||
+        object_wait_pending_notifications() != 0u) {
         wait_worker_irq_restore(flags);
         return -1;
     }

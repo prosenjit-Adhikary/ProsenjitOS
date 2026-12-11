@@ -1173,6 +1173,8 @@ static int thread_initialize(struct pros_thread *thread,
     thread->waitable_waiter_count = 0u;
     for (uint32_t i = 0u; i < PROS_THREAD_WAITERS_MAX; ++i)
         thread->waitable_waiters[i] = 0;
+    thread->wait_notification_pending = 0u;
+    thread->wait_notification_next = 0;
     pros_wait_registration_init_empty(&thread->wait_registration);
     (void)pros_wait_completion_init(&thread->wait_completion, 1u);
     thread->blocked_syscall = 0;

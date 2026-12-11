@@ -547,6 +547,8 @@ int process_init(struct pros_process *process,
     process->wait_registration_count = 0u;
     for (uint32_t i = 0u; i < PROS_PROCESS_WAITERS_MAX; ++i)
         process->waiters[i] = 0;
+    process->wait_notification_pending = 0u;
+    process->wait_notification_next = 0;
     for (uint32_t i = 0u; i < sizeof(process->lifecycle_reserved); ++i)
         process->lifecycle_reserved[i] = 0u;
     process->user_entry = 0;
