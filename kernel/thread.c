@@ -4150,7 +4150,10 @@ int thread_kernel_selftest(void) {
      * creating an owner link that has no per-link dispatch operations.
      */
     probe.state = PROS_THREAD_RUNNING;
-    if (thread_wait_registration_begin_coordinated(&probe, 1u) != 0)
+    if (thread_wait_registration_begin_coordinated_mode(
+            &probe, 1u, PROS_WAIT_SET_ALL, 1u) != 0 ||
+        probe.wait_registration.coordinator.wait_mode != PROS_WAIT_SET_ALL ||
+        probe.wait_registration.coordinator.wait_object_count != 1u)
         return -19;
     if (thread_wait_registration_attach_link(
             &probe, PROS_THREAD_WAIT_EVENT,
