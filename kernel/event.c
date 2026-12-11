@@ -455,9 +455,13 @@ int event_timeout_worker_selftest(struct pros_process *owner,
         goto out;
     }
 
-    /* Force the registered finite deadline to be due immediately. */
-    waiter->wait_deadline_tick = timer_ticks();
-    thread_wait_timeout_tick();
+    /*
+     * Drive one deterministic synthetic PIT dispatch. A zero-valued timer
+     * tick is also the sentinel for an infinite wait, so assigning the current
+     * tick directly would silently clear the finite deadline during early boot.
+     */
+    waiter->wait_deadline_tick = timer_ticks() + 1u;
+    timer_dispatch(0);
 
     if (waiter->state != PROS_THREAD_READY ||
         waiter->wait_channel || waiter->wait_kind != PROS_THREAD_WAIT_NONE ||
