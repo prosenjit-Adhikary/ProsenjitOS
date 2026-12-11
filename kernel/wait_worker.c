@@ -349,7 +349,7 @@ static int wait_worker_expire_due_deadline(void)
         generation = link->generation;
         if (thread_wait_deferred_retain(thread) != 0) {
             wait_deadline_unlock_owner(&wait_deadline_queue, lock_token);
-            (void)thread_wait_worker_cancel_reservation(&reservation);
+            (void)wait_worker_cancel_reservation_retry(&reservation);
             return -1;
         }
         retained = 1;
@@ -368,7 +368,7 @@ static int wait_worker_expire_due_deadline(void)
     if (claim_rc != 1) {
         if (retained)
             thread_wait_deferred_release(thread);
-        int cancel_rc = wait_worker_cancel_reservation_retry(&reservation);
+        (void)wait_worker_cancel_reservation_retry(&reservation);
         return -1;
     }
 
