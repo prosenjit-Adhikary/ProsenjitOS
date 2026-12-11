@@ -754,6 +754,7 @@ ipc_receive_retry: ;
         }
 
         case PROSENJIT_SYS_USER_TEST_COMPLETE: {
+            syscall_serial_write("ProsenjitOS: USER_TEST_COMPLETE entered\\n");
             struct pros_process *process = process_current();
             if ((cpu_frame[1] & 3ULL) != 3ULL) {
                 syscall_serial_write("ProsenjitOS: ERROR USER_TEST_COMPLETE rejected non-CPL3 caller\\n");
@@ -792,6 +793,7 @@ ipc_receive_retry: ;
              * path converts this internal sentinel into a direct jump
              * to the kernel trampoline.
              */
+            syscall_serial_write("ProsenjitOS: USER_TEST_COMPLETE accepted; internal exit sentinel set\\n");
             registers[0] = PROSENJIT_SYSCALL_INTERNAL_EXIT;
             return;
         }
