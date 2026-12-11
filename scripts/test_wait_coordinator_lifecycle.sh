@@ -31,6 +31,12 @@ grep -Fq 'deferred_worker_gate_contract_test' "$ROOT/tests/wait_coordinator_life
 grep -Fq 'deferred_worker_gate_race_test' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
 grep -Fq 'wait_set_concurrent_signal_test' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
 grep -Fq 'wait_set_finish_signal_race_test' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
+
+# A failed enqueue must leave the syscall continuation untouched; a successful
+# wake must publish the one-shot re-entry marker only after frame repair.
+grep -Fq 'probe.wait_resume_pending != 0u' "$ROOT/kernel/thread.c"
+grep -Fq 'probe.wait_resume_pending != 1u' "$ROOT/kernel/thread.c"
+grep -Fq '__atomic_store_n(&thread->wait_resume_pending, 1u, __ATOMIC_RELEASE)' "$ROOT/kernel/thread.c"
 grep -Fq 'WAIT_SET_CONCURRENCY_ROUNDS' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
 grep -Fq 'pros_wait_worker_gate_stop' "$ROOT/kernel/include/wait_completion.h"
 grep -Fq 'pros_wait_worker_gate_fail' "$ROOT/kernel/include/wait_completion.h"
