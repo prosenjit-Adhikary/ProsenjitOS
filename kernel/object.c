@@ -423,6 +423,39 @@ static int event_coordinated_publish_locked(
     return 0;
 }
 
+/*
+ * A pre-existing auto-reset signal becomes owned by the oldest queued waiter
+ * as soon as the first waiter is published. Leaving it in signaled would let
+ * a later immediate acquire steal a signal already observed by a WaitAll set.
+ * The caller holds the shared object lock and commits deferred notices later.
+ */
+static int event_assign_queued_signal_locked(
+    struct pros_event_object *event,
+    struct event_deferred_notice *notice,
+    struct pros_object_finalize_event *finalize)
+{
+    if (!event || !notice || !finalize ||
+        !object_event_valid_locked(event))
+        return -1;
+    if (event->manual_reset || !event->signaled ||
+        event->waiter_count == 0u)
+        return 0;
+
+    struct pros_wait_registration_link *first = event->waiters[0];
+    if (!first || !first->registration)
+        return -1;
+    event->signaled = 0u;
+    event->wake_pending[0] = 1u;
+    if (first->ops == &event_coordinated_wait_ops) {
+        int rc = event_coordinated_notify_locked(
+            first, PROS_WAIT_OUTCOME_SIGNALED, notice);
+        return rc < 0 ? -1 : 0;
+    }
+    if (first->ops == 0)
+        return event_wake_waiters_locked(event, 0, finalize);
+    return -1;
+}
+
 static int event_coordinated_validate_locked(
     const struct pros_wait_registration_link *link)
 {
@@ -1192,6 +1225,10 @@ static int object_event_wait_any_internal(
     struct pros_wait_owner_release failed_release = {
         0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
     };
+    struct event_deferred_notice publish_notices[PROS_WAIT_SET_MAX_OBJECTS] = { 0 };
+    struct pros_object_finalize_event publish_finalizers[PROS_WAIT_SET_MAX_OBJECTS] = { 0 };
+    uint32_t publish_notice_count = 0u;
+    uint32_t publish_finalize_count = 0u;
     uint32_t immediate_winner = PROS_WAIT_WINNER_NONE;
     uint32_t signaled_count = 0u;
     uint64_t flags;
@@ -1285,9 +1322,33 @@ static int object_event_wait_any_internal(
             break;
         }
     }
+    if (publish_rc == 0) {
+        for (uint32_t i = 0u; i < count; ++i) {
+            struct pros_event_object *event = events[i];
+            if (!event->manual_reset && event->signaled &&
+                event->waiter_count != 0u) {
+                struct pros_object_finalize_event *finalize =
+                    &publish_finalizers[publish_finalize_count];
+                if (event_assign_queued_signal_locked(event,
+                        &publish_notices[publish_notice_count],
+                        finalize) != 0) {
+                    publish_rc = -1;
+                    break;
+                }
+                if (publish_notices[publish_notice_count].thread)
+                    ++publish_notice_count;
+                if (finalize->callback)
+                    ++publish_finalize_count;
+            }
+        }
+    }
     object_irq_restore(flags);
 
-    int release_rc = 0;
+    int publish_notify_rc = event_commit_notices(
+        publish_notices, publish_notice_count);
+    for (uint32_t i = 0u; i < publish_finalize_count; ++i)
+        object_finalize_dispatch(&publish_finalizers[i]);
+    int release_rc = publish_notify_rc;
     if (failed_release.state == PROS_WAIT_OWNER_RELEASE_PENDING)
         release_rc = thread_wait_owner_release_dispatch(&failed_release);
     if (publish_rc != 0) {
