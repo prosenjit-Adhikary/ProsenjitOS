@@ -1038,6 +1038,8 @@ event_retry_done:
             any_second.object.refcount != 2u ||
             object_event_set(&any_second) != 0 ||
             object_event_set(&any_first) != 0 ||
+            /* Losing signal stays reserved until its registration detaches. */
+            object_event_try_acquire(&any_first) != 0 ||
             thread_schedule_preempt() != 0 ||
             thread_current() != &cpl3_bootstrap_thread ||
             thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
