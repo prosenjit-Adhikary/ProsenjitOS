@@ -3059,6 +3059,24 @@ void vfs_spawn_path_scheduler_test_thread_slots(uint32_t *baseline,
         *current = thread_test_stack_slots_in_use();
 }
 
+int vfs_spawn_path_scheduler_test_adjust_thread_slots(int32_t delta)
+{
+    if (!vfs_spawn_sched_fixture_active)
+        return PROS_VFS_EINVAL;
+    if (delta < 0) {
+        uint32_t released = (uint32_t)(-(int64_t)delta);
+        if (released > vfs_spawn_sched_thread_slots_before)
+            return PROS_VFS_EOVERFLOW;
+        vfs_spawn_sched_thread_slots_before -= released;
+    } else {
+        uint32_t added = (uint32_t)delta;
+        if (added > UINT32_MAX - vfs_spawn_sched_thread_slots_before)
+            return PROS_VFS_EOVERFLOW;
+        vfs_spawn_sched_thread_slots_before += added;
+    }
+    return PROS_VFS_OK;
+}
+
 int vfs_spawn_path_scheduler_test_cleanup(void)
 {
     int rc;
