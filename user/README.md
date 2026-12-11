@@ -38,3 +38,15 @@ make desktop-unit-test
 The test target compiles only the DML registry and its unit tests; it does not
 build the kernel, create an ISO, or run QEMU. Until it has actually been run,
 its results remain unverified.
+
+
+## Win32 compatibility boundary
+
+The current user tree does not yet contain a Win32 API runtime, a TEB
+implementation, or `GetLastError`/`SetLastError`. The kernel's HANDLE wait
+syscall and the shared ABI error translation helper are lower-level contracts;
+they are not a complete `WaitForSingleObject` or
+`WaitForMultipleObjects` implementation. A future userspace compatibility
+layer must own the per-thread TEB `LastErrorValue`, translate syscall errors
+with `pros_win32_error_from_syscall()`, return `WAIT_FAILED` on failure, and
+preserve `WAIT_TIMEOUT` and successful wait indices unchanged.
