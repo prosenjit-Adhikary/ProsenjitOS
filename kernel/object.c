@@ -1093,6 +1093,117 @@ int object_event_wait_block(struct pros_event_object *event) {
     return -1;
 }
 
+/*
+ * Register one thread against a bounded set of EVENT objects. The owner lock
+ * spans validation, all queue publications, and the final condition snapshot;
+ * no object can disappear or change signal state between those steps.
+ * Returns 1 for an immediate completion, 0 when blocked, and -1 on failure.
+ */
+int object_event_wait_many(struct pros_event_object *const *events,
+                           uint32_t count, uint32_t wait_mode,
+                           uint32_t *winner_index_out)
+{
+    struct pros_thread *thread;
+    uint64_t irq_flags;
+    int all_signaled = 1;
+    if (winner_index_out)
+        *winner_index_out = PROS_WAIT_WINNER_NONE;
+    if (!events || count == 0u || count > PROS_WAIT_SET_MAX_OBJECTS ||
+        (wait_mode != PROS_WAIT_SET_ANY && wait_mode != PROS_WAIT_SET_ALL))
+        return -1;
+
+    irq_flags = object_irq_save();
+    thread = thread_current();
+    if (!thread) {
+        object_irq_restore(irq_flags);
+        return -1;
+    }
+
+    for (uint32_t i = 0u; i < count; ++i) {
+        struct pros_event_object *event = events[i];
+        if (!object_event_valid_locked(event) ||
+            (event->object.flags & PROS_OBJECT_FLAG_REVOKED) != 0u ||
+            event->waiter_count >= PROS_EVENT_WAITERS_MAX ||
+            event->object.refcount == UINT32_MAX) {
+            object_irq_restore(irq_flags);
+            return -1;
+        }
+        for (uint32_t j = 0u; j < i; ++j) {
+            if (events[j] == event) {
+                object_irq_restore(irq_flags);
+                return -1;
+            }
+        }
+        if (event->signaled) {
+            if (wait_mode == PROS_WAIT_SET_ANY) {
+                if (!event->manual_reset)
+                    event->signaled = 0u;
+                if (winner_index_out)
+                    *winner_index_out = i;
+                object_irq_restore(irq_flags);
+                return 1;
+            }
+        } else {
+            all_signaled = 0;
+        }
+    }
+    if (wait_mode == PROS_WAIT_SET_ALL && all_signaled) {
+        for (uint32_t i = 0u; i < count; ++i)
+            if (!events[i]->manual_reset)
+                events[i]->signaled = 0u;
+        object_irq_restore(irq_flags);
+        return 1;
+    }
+    if (!thread_wait_worker_is_started() || !thread_wait_worker_is_ready()) {
+        object_irq_restore(irq_flags);
+        return -1;
+    }
+    if (thread_wait_registration_begin_coordinated_mode(
+            thread, count, wait_mode, count) != 0) {
+        object_irq_restore(irq_flags);
+        return -1;
+    }
+
+    uint32_t published = 0u;
+    struct pros_wait_owner_release pending_release = {
+        0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+    };
+    for (; published < count; ++published) {
+        if (thread_wait_registration_publish_link_with_ops(
+                thread, PROS_THREAD_WAIT_EVENT, events[published],
+                &event_coordinated_wait_ops, &pending_release) != 0)
+            break;
+    }
+    object_irq_restore(irq_flags);
+
+    if (published != count) {
+        if (pending_release.state == PROS_WAIT_OWNER_RELEASE_PENDING)
+            (void)thread_wait_owner_release_dispatch(&pending_release);
+        if (thread->wait_registration.link_count == 0u)
+            (void)thread_wait_registration_abort_coordinated(thread);
+        else
+            (void)thread_wait_registration_abort_and_drain_coordinated(thread);
+        return -1;
+    }
+
+    int arm_rc = thread_wait_registration_arm_and_block_coordinated(thread);
+    if (arm_rc < 0) {
+        (void)thread_wait_registration_cancel_and_drain_coordinated(thread);
+        return -1;
+    }
+    if (arm_rc == 1 && winner_index_out &&
+        wait_mode == PROS_WAIT_SET_ANY) {
+        uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+        uint32_t winner = PROS_WAIT_WINNER_NONE;
+        if (pros_wait_completion_read(&thread->wait_completion,
+                &outcome, &winner) != 1 ||
+            outcome != PROS_WAIT_OUTCOME_SIGNALED || winner >= count)
+            return -1;
+        *winner_index_out = winner;
+    }
+    return arm_rc;
+}
+
 int object_event_set(struct pros_event_object *event) {
     struct pros_object_finalize_event finalize = {0, 0, 0};
     struct event_deferred_notice notices[PROS_EVENT_WAITERS_MAX] = { 0 };
