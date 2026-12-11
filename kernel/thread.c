@@ -990,6 +990,9 @@ int thread_manager_selftest_reset(void) {
             it->wait_resume_pending != 0u ||
             it->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
             it->wait_pin_owner != 0 ||
+            it->waitable_waiter_count != 0u ||
+            it->wait_notification_pending != 0u ||
+            it->wait_notification_next != 0 ||
             !pros_wait_registration_idle(&it->wait_registration))
             return -1;
         if (it->process &&
@@ -1791,6 +1794,9 @@ int thread_reap_kernel(struct pros_thread *thread) {
         thread->wait_pin_owner != 0 ||
         thread->wait_deadline_active != 0u ||
         thread->wait_deadline_tick != 0u ||
+        thread->waitable_waiter_count != 0u ||
+        thread->wait_notification_pending != 0u ||
+        thread->wait_notification_next != 0 ||
         !pros_wait_registration_idle(&thread->wait_registration) ||
         !thread_kernel_stack_valid(thread))
         return -1;
