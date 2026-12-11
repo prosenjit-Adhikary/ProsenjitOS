@@ -3013,3 +3013,33 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
   claimant and verifies that the terminal outcome/winner index matches the
   claimant. The lifecycle script now guards this test's presence. Source-only;
   not yet compiled or executed.
+
+
+## 2026-12-11 — Wait-owner lock audit and HANDLE ABI source reconciliation
+
+A fresh exact-branch audit compared the syscall dispatcher with the shared
+wait-set implementation. The source already accepts EVENT, PROCESS, and THREAD
+objects in `object_wait_set_block_internal()`, and
+`syscall_windows_handle_wait()` acquires SYNCHRONIZE-capable EVENT/PROCESS/
+THREAD handles before routing the set into that coordinator. PROCESS terminal
+state (ZOMBIE/DEAD) and THREAD terminal state (DEAD) are represented by typed
+owner adapters and bounded waiter queues.
+
+The syscall and ABI comments still described PROCESS/THREAD as immediate-only
+and EVENT-only. Those stale comments have been corrected; no duplicate owner
+adapter or second wait queue was added.
+
+Added `docs/WAIT-COORDINATOR-LOCK-ORDER-AUDIT.md` to record the actual
+synchronization domains and their limits: local-IRQ-only scheduler/process
+state, the global object-owner spinlock, coordinator arbitration, deferred
+queue ownership, and the owner-to-coordinator lock direction. It explicitly
+blocks a naive global spinlock conversion and records the required per-CPU,
+scheduler, process-registry, and lock-order work before any SMP claim.
+
+Refreshed the integration gate's current checkpoint so the historical
+2026-12-08 snapshots cannot be mistaken for current source status. Remaining
+gates are user-mode WAIT_FAILED/LastError semantics and exact-head CPL3
+WaitAny/WaitAll/timeout resume validation, plus whole-kernel SMP.
+
+No compilation, host lifecycle test, kernel boot, QEMU, or CI was run. These
+documentation/comment changes do not establish runtime correctness.
