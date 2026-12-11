@@ -14,6 +14,9 @@ int thread_wait_worker_start(void);
 /* True only while the deferred completion worker accepts new submissions. */
 int thread_wait_worker_is_started(void);
 int thread_wait_worker_is_ready(void);
+/* Publish one absolute PIT-tick deadline as an owner link in an active wait. */
+int thread_wait_worker_deadline_publish(struct pros_thread *thread,
+                                        uint64_t deadline_tick);
 uint32_t thread_wait_worker_debug_state(void);
 uint32_t thread_wait_worker_debug_pending(void);
 
