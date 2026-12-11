@@ -1106,6 +1106,7 @@ int object_event_wait_many(struct pros_event_object *const *events,
     struct pros_thread *thread;
     uint64_t irq_flags;
     int all_signaled = 1;
+    uint32_t first_signaled = PROS_WAIT_WINNER_NONE;
     if (winner_index_out)
         *winner_index_out = PROS_WAIT_WINNER_NONE;
     if (!events || count == 0u || count > PROS_WAIT_SET_MAX_OBJECTS ||
@@ -1133,17 +1134,21 @@ int object_event_wait_many(struct pros_event_object *const *events,
             }
         }
         if (event->signaled) {
-            if (wait_mode == PROS_WAIT_SET_ANY) {
-                if (!event->manual_reset)
-                    event->signaled = 0u;
-                if (winner_index_out)
-                    *winner_index_out = i;
-                object_irq_restore(irq_flags);
-                return 1;
-            }
+            if (first_signaled == PROS_WAIT_WINNER_NONE)
+                first_signaled = i;
         } else {
             all_signaled = 0;
         }
+    }
+    if (wait_mode == PROS_WAIT_SET_ANY &&
+        first_signaled != PROS_WAIT_WINNER_NONE) {
+        struct pros_event_object *event = events[first_signaled];
+        if (!event->manual_reset)
+            event->signaled = 0u;
+        if (winner_index_out)
+            *winner_index_out = first_signaled;
+        object_irq_restore(irq_flags);
+        return 1;
     }
     if (wait_mode == PROS_WAIT_SET_ALL && all_signaled) {
         for (uint32_t i = 0u; i < count; ++i)
