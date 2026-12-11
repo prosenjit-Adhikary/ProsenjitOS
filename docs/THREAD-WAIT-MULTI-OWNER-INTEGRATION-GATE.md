@@ -1864,6 +1864,13 @@ Implementation changes on the current Phase 2 branch:
   regression marker. Build/Boot now requires the runtime marker in both ISO
   and native BIOS QEMU logs.
 
+Added a deterministic object self-test for mixed legacy/coordinated auto-reset
+handoff: a coordinated waiter receives an assigned signal, loses to
+cancellation before worker completion, and its signal is transferred exactly
+once to the next legacy waiter. The test checks both registrations detach,
+the EVENT owner reference returns to baseline, and the legacy waiter is
+published READY exactly once.
+
 The source is committed, but this new runtime regression has not yet been
 executed. Exact-head Security Architecture and Build/Boot (including both QEMU
 paths) remain deferred until the EVENT implementation and cross-check are
