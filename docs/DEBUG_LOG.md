@@ -2950,3 +2950,15 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
   `48695081780` passed on the pre-fix head. Exact-head Build/Boot and Security
   Architecture must be rerun after the remaining waitability implementation
   and hardening batch. PR #767 remains Draft/Open/Unmerged.
+
+
+- Follow-up review widened the retired-registration validator to cover the
+  READY state as well as RUNNING/BLOCKED. The deferred worker publishes READY
+  only after all owner links are detached; process teardown may race before
+  that thread executes its resumed syscall. READY is accepted only when the
+  thread is actually present on the run queue.
+- Added a kernel self-test that enqueues a completed thread and verifies both
+  generic registration validation and termination preflight before removing
+  it from the run queue.
+- Follow-up code commit: `8406e705e0e044815ace8a08f36c5738ebd71ec9`.
+- Still not built or boot-tested.
