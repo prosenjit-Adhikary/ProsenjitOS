@@ -11,15 +11,15 @@ The following implementation is present in this branch's source and must not be 
 
 - Coordinated registration begin, typed link publication, arm/recheck/block, drain, and completion-to-READY retry lifecycle.
 - Production EVENT and IPC coordinated owner adapters using their existing bounded waiter arrays and deferred-worker handoff.
-- Shared timeout/deadline links and deferred-worker processing for coordinated EVENT/IPC waits.
+- Shared timeout/deadline links and deferred-worker processing for coordinated wait sets.
 - Production EVENT WaitAll readiness aggregation and auto-reset reservation handling.
-- PROCESS/THREAD typed owner adapters and direct coordinator regression fixtures, including mixed PROCESS+THREAD WaitAll and PROCESS WaitAny winner-index coverage.
+- PROCESS and THREAD typed owner adapters, bounded owner queues, terminal-state notification, and dispatch through `object_wait_set_block_internal()`.
+- The guest `PROSENJIT_SYS_HANDLE_WAIT` dispatcher accepts EVENT/PROCESS/THREAD HANDLEs, validates SYNCHRONIZE access, and routes blocking waits through the shared coordinator. Mixed PROCESS+THREAD WaitAll and PROCESS WaitAny winner-index regression fixtures are present.
 
 The following are still separate, unclosed gates:
 
-- Guest Win32 HANDLE wait syscall entry and complete WAIT_OBJECT_0 / WAIT_TIMEOUT / WAIT_FAILED plus LastError mapping.
-- End-to-end CPL3 blocking/resume and guest ABI validation for WaitAny/WaitAll and timeout paths.
-- Production PROCESS/THREAD HANDLE wait dispatch and queue lifecycle beyond the current owner-adapter/direct regression coverage.
+- User-mode Win32 wrapper semantics, including mapping kernel syscall errors to `WAIT_FAILED` and setting the correct thread LastError; the kernel ABI currently exposes wait-object and timeout results plus syscall error codes.
+- Exact-head CPL3 blocking/resume validation for mixed EVENT/PROCESS/THREAD WaitAny/WaitAll and timeout paths.
 - Whole-kernel SMP conversion and validation. Scheduler run queue/current-thread/registry and process registry/current-process state remain UP-oriented; atomic coordinator/object locks do not make those global structures SMP-safe.
 - Exact-head build, host lifecycle execution, ISO/native BIOS QEMU, and Security Architecture CI for this branch's latest unvalidated commits.
 
