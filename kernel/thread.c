@@ -370,6 +370,7 @@ static int thread_wait_registration_coordinated_valid(
     uint32_t timeout_links = 0u;
     uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
     uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+    uint32_t coordinator_winner = PROS_WAIT_WINNER_NONE;
     uint64_t flags = thread_irq_save();
 
     if (thread->wait_kind != PROS_THREAD_WAIT_NONE ||
@@ -382,7 +383,8 @@ static int thread_wait_registration_coordinated_valid(
         registration->generation == 0u ||
         registration->generation != thread->wait_generation ||
         pros_wait_coordinator_read(&registration->coordinator,
-            thread->wait_generation, &coordinator_state, &outcome, 0) != 0) {
+            thread->wait_generation, &coordinator_state, &outcome,
+            &coordinator_winner) != 0) {
         thread_irq_restore(flags);
         return 0;
     }
@@ -405,12 +407,18 @@ static int thread_wait_registration_coordinated_valid(
             pros_wait_completion_read(&thread->wait_completion,
                 &completion_outcome, &completion_winner) == 1 &&
             completion_outcome == outcome &&
-            completion_winner == registration->coordinator.winner_index;
+            completion_winner == coordinator_winner;
         thread_irq_restore(flags);
         return retired_valid;
     }
 
-    if (registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+    if ((outcome == PROS_WAIT_OUTCOME_SIGNALED &&
+         (coordinator_winner >= registration->link_count ||
+          registration->links[coordinator_winner].kind ==
+              PROS_THREAD_WAIT_TIMEOUT)) ||
+        (outcome != PROS_WAIT_OUTCOME_SIGNALED &&
+         coordinator_winner != PROS_WAIT_WINNER_NONE) ||
+        registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
         registration->thread != thread ||
         registration->references != registration->link_count + 1u ||
         thread->wait_registration_pins != registration->link_count ||
