@@ -42,14 +42,16 @@ enum pros_thread_continuation_kind {
 /*
  * A wait-channel pointer is never self-describing. Keep its owner type beside
  * it so scheduler retry and teardown cannot reinterpret an EVENT registration
- * as an IPC channel (or vice versa). IPC, EVENT, and TIMEOUT are typed
- * production owners; their callbacks validate queue membership and lifetime.
+ * as an IPC channel (or vice versa). IPC, EVENT, PROCESS, THREAD, and
+ * TIMEOUT are typed owners; callbacks validate queue membership and lifetime.
  */
 enum pros_thread_wait_kind {
     PROS_THREAD_WAIT_NONE = 0,
     PROS_THREAD_WAIT_IPC = 1,
     PROS_THREAD_WAIT_EVENT = 2,
     PROS_THREAD_WAIT_TIMEOUT = 3,
+    PROS_THREAD_WAIT_PROCESS = 4,
+    PROS_THREAD_WAIT_THREAD = 5,
 };
 
 struct pros_cpu_context {
@@ -133,7 +135,12 @@ struct pros_thread {
     uint64_t wait_deadline_tick;
     uint32_t wait_deadline_active;
     /* A completed coordinated syscall must consume its result on re-entry. */
+#define PROS_THREAD_WAITERS_MAX 32u
+
     uint32_t wait_resume_pending;
+    /* Bounded THREAD HANDLE wait registrations; appended after ABI fields. */
+    uint32_t waitable_waiter_count;
+    struct pros_wait_registration_link *waitable_waiters[PROS_THREAD_WAITERS_MAX];
 };
 
 _Static_assert(__builtin_offsetof(struct pros_thread, context) +
