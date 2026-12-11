@@ -802,6 +802,7 @@ event_retry_done:
             any_first.object.refcount != 2u ||
             any_second.object.refcount != 2u ||
             object_event_set(&any_second) != 0 ||
+            object_event_set(&any_first) != 0 ||
             thread_schedule_preempt() != 0 ||
             thread_current() != &cpl3_bootstrap_thread ||
             thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
@@ -817,7 +818,7 @@ event_retry_done:
             cpl3_bootstrap_thread.wait_registration_pins != 0u ||
             !pros_wait_registration_idle(
                 &cpl3_bootstrap_thread.wait_registration) ||
-            object_event_try_acquire(&any_first) != 0 ||
+            object_event_try_acquire(&any_first) != 1 ||
             object_event_try_acquire(&any_second) != 0 ||
             object_release_owner(&any_first.object) != 0 ||
             object_release_owner(&any_second.object) != 0) {
