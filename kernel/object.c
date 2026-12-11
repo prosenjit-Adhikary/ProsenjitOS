@@ -271,8 +271,11 @@ int object_revoke_all(struct pros_object *object) {
     uint64_t irq_flags = object_irq_save();
     int retry_event_revoke = object && object->type == PROS_OBJECT_EVENT &&
         object->flags == PROS_OBJECT_FLAG_REVOKED;
+    int retry_typed_revoke = object &&
+        (object->type == PROS_OBJECT_PROCESS || object->type == PROS_OBJECT_THREAD) &&
+        object->flags == PROS_OBJECT_FLAG_REVOKED;
     if (!object || object->type == PROS_OBJECT_NONE ||
-        (object->flags != 0u && !retry_event_revoke) ||
+        (object->flags != 0u && !retry_event_revoke && !retry_typed_revoke) ||
         object->refcount == 0u) {
         object_irq_restore(irq_flags);
         return -1;
@@ -1219,7 +1222,10 @@ int object_thread_notify_waiters(struct pros_thread *owner)
     struct event_deferred_notice notices[PROS_THREAD_WAITERS_MAX] = { 0 };
     uint32_t notice_count = 0u; int rc = 0; int retry_pending = 0;
     uint64_t flags = object_irq_save();
-    if (!owner || owner->waitable_object.type != PROS_OBJECT_THREAD || owner->waitable_waiter_count > PROS_THREAD_WAITERS_MAX) { object_irq_restore(flags); return -1; }
+    if (!owner || owner->waitable_object.type != PROS_OBJECT_THREAD ||
+        owner->waitable_object.subtype != PROS_OBJECT_SUBTYPE_GENERIC || owner->waitable_object.reserved != 0u ||
+        owner->waitable_object.refcount == 0u || (owner->waitable_object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
+        owner->state > PROS_THREAD_DEAD || owner->waitable_waiter_count > PROS_THREAD_WAITERS_MAX) { object_irq_restore(flags); return -1; }
     uint32_t outcome = (owner->waitable_object.flags & PROS_OBJECT_FLAG_REVOKED) ? PROS_WAIT_OUTCOME_REVOKED :
         (owner->state == PROS_THREAD_DEAD ? PROS_WAIT_OUTCOME_SIGNALED : PROS_WAIT_OUTCOME_NONE);
     if (outcome == PROS_WAIT_OUTCOME_NONE) { object_irq_restore(flags); return 0; }
@@ -1246,12 +1252,14 @@ int object_wait_retry_pending_notifications(void)
     uint64_t flags = object_irq_save();
     if (process_notify_pending_head) {
         process = process_notify_pending_head;
+        if (process->wait_notification_pending != 1u) { object_irq_restore(flags); return -1; }
         process_notify_pending_head = (struct pros_process *)process->wait_notification_next;
         if (!process_notify_pending_head) process_notify_pending_tail = 0;
         process->wait_notification_next = 0;
         process->wait_notification_pending = 0u;
     } else if (thread_notify_pending_head) {
         thread = thread_notify_pending_head;
+        if (thread->wait_notification_pending != 1u) { object_irq_restore(flags); return -1; }
         thread_notify_pending_head = (struct pros_thread *)thread->wait_notification_next;
         if (!thread_notify_pending_head) thread_notify_pending_tail = 0;
         thread->wait_notification_next = 0;
@@ -1260,6 +1268,9 @@ int object_wait_retry_pending_notifications(void)
     if (process || thread) {
         if (wait_notification_pending_count == 0u) { object_irq_restore(flags); return -1; }
         --wait_notification_pending_count;
+    } else if (wait_notification_pending_count != 0u) {
+        object_irq_restore(flags);
+        return -1;
     }
     object_irq_restore(flags);
     if (process) {
@@ -1288,7 +1299,10 @@ int object_process_notify_waiters(struct pros_process *process)
     struct event_deferred_notice notices[PROS_PROCESS_WAITERS_MAX] = { 0 };
     uint32_t notice_count = 0u; int rc = 0; int retry_pending = 0;
     uint64_t flags = object_irq_save();
-    if (!process || process->object.type != PROS_OBJECT_PROCESS || process->wait_registration_count > PROS_PROCESS_WAITERS_MAX) { object_irq_restore(flags); return -1; }
+    if (!process || process->object.type != PROS_OBJECT_PROCESS ||
+        process->object.subtype != PROS_OBJECT_SUBTYPE_GENERIC || process->object.reserved != 0u ||
+        process->object.refcount == 0u || (process->object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
+        process->state > PROS_PROCESS_DEAD || process->wait_registration_count > PROS_PROCESS_WAITERS_MAX) { object_irq_restore(flags); return -1; }
     uint32_t outcome = (process->object.flags & PROS_OBJECT_FLAG_REVOKED) ? PROS_WAIT_OUTCOME_REVOKED :
         ((process->state == PROS_PROCESS_ZOMBIE || process->state == PROS_PROCESS_DEAD) ? PROS_WAIT_OUTCOME_SIGNALED : PROS_WAIT_OUTCOME_NONE);
     if (outcome == PROS_WAIT_OUTCOME_NONE) { object_irq_restore(flags); return 0; }
