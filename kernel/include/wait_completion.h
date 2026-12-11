@@ -312,6 +312,7 @@ static inline int pros_wait_coordinator_consistent_locked(
     const struct pros_wait_coordinator *coordinator)
 {
     uint32_t state, outcome, winner;
+    uint64_t object_mask;
     if (!coordinator || coordinator->generation == 0u ||
         coordinator->expected_links == 0u ||
         coordinator->expected_links > PROS_WAIT_REGISTRATION_MAX_LINKS ||
@@ -319,9 +320,18 @@ static inline int pros_wait_coordinator_consistent_locked(
         coordinator->drained_links > coordinator->published_links ||
         (coordinator->wait_mode != PROS_WAIT_SET_ANY &&
          coordinator->wait_mode != PROS_WAIT_SET_ALL) ||
-        (coordinator->wait_object_count != 0u &&
-         (coordinator->wait_object_count > PROS_WAIT_SET_MAX_OBJECTS ||
-          coordinator->wait_object_count > coordinator->expected_links)))
+        coordinator->wait_object_count == 0u ||
+        coordinator->wait_object_count > PROS_WAIT_SET_MAX_OBJECTS ||
+        coordinator->wait_object_count > coordinator->expected_links)
+        return 0;
+    object_mask = coordinator->wait_object_count == 64u ? UINT64_MAX :
+        ((1ULL << coordinator->wait_object_count) - 1ULL);
+    if ((coordinator->signaled_mask & ~object_mask) != 0u ||
+        (coordinator->wait_mode == PROS_WAIT_SET_ANY &&
+         coordinator->signaled_mask != 0u) ||
+        (coordinator->state == PROS_WAIT_COORDINATOR_PENDING &&
+         coordinator->wait_mode == PROS_WAIT_SET_ALL &&
+         coordinator->signaled_mask == object_mask))
         return 0;
     state = coordinator->state;
     outcome = coordinator->outcome;
