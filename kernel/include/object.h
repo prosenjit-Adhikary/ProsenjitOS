@@ -43,6 +43,7 @@ struct pros_object {
 };
 
 #define PROS_EVENT_WAITERS_MAX 32u
+#define PROS_OBJECT_WAIT_TIMED_OUT 2
 
 /* Event objects provide signal state and a bounded scheduler waiter queue. */
 struct pros_event_object {
@@ -219,6 +220,9 @@ const struct pros_wait_owner_ops *object_event_coordinated_wait_ops(void);
 int object_event_set(struct pros_event_object *event);
 /* Returns 1 if acquired immediately, 0 if the current thread was blocked. */
 int object_event_wait_block(struct pros_event_object *event);
+/* Returns 2 for timeout; finite deadline is an absolute monotonic PIT tick. */
+int object_event_wait_block_until(struct pros_event_object *event,
+                                  uint64_t deadline_tick);
 int object_event_reset(struct pros_event_object *event);
 /* Returns 1 when acquired, 0 when unsignaled, and -1 for invalid/revoked. */
 int object_event_try_acquire(struct pros_event_object *event);
