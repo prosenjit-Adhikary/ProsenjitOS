@@ -3087,3 +3087,10 @@ Cleanup now records the release failure diagnostically and preserves all
 committed wait outcomes; only a still-failing syscall result is normalized to
 EIO. The Win32 ABI test script now has source guards for this invariant. This
 change is source-only and has not been built or executed.
+
+## 2026-12-11 — HANDLE wait syscall continuation handoff audit
+
+- Traced the production wake path from saved USER-frame publication through the blocked-syscall repair, READY/run-queue publication, and the release-store of `wait_resume_pending`.
+- Traced HANDLE WAIT syscall re-entry: it validates the retired/idle registration and matching completion generation, consumes the immutable outcome once, and maps signal index / timeout / revoke without re-registering or consuming an auto-reset EVENT twice.
+- Strengthened the scheduler self-test: failed enqueue must leave `wait_resume_pending` clear and preserve the original frame; successful retry must publish the marker and rewind RIP/RAX to the original two-byte INT syscall.
+- Added source guards for both marker invariants. No tests, build, QEMU, or CI were run; exact-head CPL3 runtime validation remains open.
