@@ -349,7 +349,7 @@ static uint64_t syscall_windows_handle_wait(
      * instruction. Consume the immutable coordinator result exactly once;
      * never re-register after an auto-reset EVENT has already been consumed.
      */
-    if (current->wait_resume_pending) {
+    if (__atomic_load_n(&current->wait_resume_pending, __ATOMIC_ACQUIRE)) {
         uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
         uint32_t winner = PROS_WAIT_WINNER_NONE;
         if (current->blocked_syscall != 0u ||
@@ -364,7 +364,7 @@ static uint64_t syscall_windows_handle_wait(
             pros_wait_completion_read(&current->wait_completion,
                 &outcome, &winner) != 1)
             return PROSENJIT_SYSCALL_EIO;
-        current->wait_resume_pending = 0u;
+        __atomic_store_n(&current->wait_resume_pending, 0u, __ATOMIC_RELEASE);
         if (outcome == PROS_WAIT_OUTCOME_SIGNALED) {
             if (wait_all_raw)
                 return winner == PROS_WAIT_WINNER_NONE
