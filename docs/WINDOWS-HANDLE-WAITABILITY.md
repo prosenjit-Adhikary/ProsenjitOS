@@ -19,9 +19,13 @@ wrapper, TEB implementation, `GetLastError`, or `SetLastError`; this gate
 remains open. The kernel thread structure also has no Win32 LastError field,
 and the kernel must not substitute a kernel-global or process-global value.
 
-The exact-head host ABI test is added as `make win32-wait-abi-test`, but it has
-not been run. CPL3 wait/resume validation, whole-kernel SMP conversion, and
-final exact-head CI/QEMU remain open.
+The host ABI mapping test is added as `make win32-wait-abi-test`, and
+`make cpl3-handle-wait-fixture-test` guards a real CPL3 assembly fixture for
+initially-signaled WaitAny/WaitAll, zero-timeout, EVENT reset/set, invalid
+user-array pointer, and HANDLE close. Neither target has been run. The CPL3
+fixture covers only immediate/nonblocking outcomes; a genuine blocked CPL3
+waiter resumed by a separate signaler, whole-kernel SMP conversion, and final
+exact-head CI/QEMU remain open.
 
 Historical design and implementation snapshots follow. They must not override
 this current checkpoint.
