@@ -741,6 +741,151 @@ event_retry_fail:
 event_retry_done:
         ;
     }
+
+    /*
+     * Exercise the public production IPC wait path after the deferred worker
+     * is online. Sending publishes the payload and claims the coordinator
+     * under the channel lock; the worker must detach the typed IPC link before
+     * the blocked bootstrap continuation resumes.
+     */
+    {
+        static struct pros_ipc_channel ipc_handoff_channel;
+        uint8_t payload[4] = { 0x50u, 0x52u, 0x4Fu, 0x53u };
+        uint8_t received_payload[4] = { 0u, 0u, 0u, 0u };
+        uint32_t received_length = 0u;
+        if (ipc_channel_init(&ipc_handoff_channel) != PROSENJIT_IPC_OK ||
+            ipc_channel_wait(&ipc_handoff_channel,
+                             &cpl3_bootstrap_thread) != PROSENJIT_IPC_OK ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+            ipc_handoff_channel.waiter_count != 1u ||
+            ipc_handoff_channel.object.refcount != 2u ||
+            !cpl3_bootstrap_thread.wait_registration.coordinator_bound ||
+            ipc_channel_send(&ipc_handoff_channel, payload,
+                             sizeof(payload)) != PROSENJIT_IPC_OK ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+            ipc_handoff_channel.waiter_count != 1u ||
+            thread_schedule_preempt() != 0 ||
+            thread_current() != &cpl3_bootstrap_thread ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+            ipc_handoff_channel.waiter_count != 0u ||
+            ipc_handoff_channel.waiters[0] != 0 ||
+            ipc_handoff_channel.object.refcount != 1u ||
+            cpl3_bootstrap_thread.wait_registration_pins != 0u ||
+            cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
+            !pros_wait_registration_idle(
+                &cpl3_bootstrap_thread.wait_registration) ||
+            ipc_channel_receive(&ipc_handoff_channel, received_payload,
+                sizeof(received_payload), &received_length) !=
+                    PROSENJIT_IPC_OK ||
+            received_length != sizeof(payload))
+            goto ipc_handoff_fail;
+        for (uint32_t i = 0u; i < sizeof(payload); ++i)
+            if (received_payload[i] != payload[i])
+                goto ipc_handoff_fail;
+        if (ipc_channel_destroy(&ipc_handoff_channel) != PROSENJIT_IPC_OK)
+            goto ipc_handoff_fail;
+        goto ipc_handoff_done;
+ipc_handoff_fail:
+        serial_write("ProsenjitOS: ERROR coordinated IPC production signal/worker handoff failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+ipc_handoff_done:
+        ;
+    }
+
+    /*
+     * Saturate every deferred-worker reservation slot before IPC send. A
+     * failed notification must roll back the just-published message and leave
+     * the waiter/coordinator untouched; after capacity is released, retrying
+     * the send must commit exactly once and complete through the same worker.
+     */
+    {
+        static struct pros_ipc_channel ipc_retry_channel;
+        static struct pros_wait_deferred_reservation
+            ipc_reservations[PROS_WAIT_DEFERRED_QUEUE_CAPACITY];
+        uint32_t ipc_reserved_count = 0u;
+        uint8_t payload[3] = { 0x49u, 0x50u, 0x43u };
+        uint8_t received_payload[3] = { 0u, 0u, 0u };
+        uint32_t received_length = 0u;
+        uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+        if (ipc_channel_init(&ipc_retry_channel) != PROSENJIT_IPC_OK ||
+            ipc_channel_wait(&ipc_retry_channel,
+                             &cpl3_bootstrap_thread) != PROSENJIT_IPC_OK ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED)
+            goto ipc_retry_fail;
+        for (; ipc_reserved_count < PROS_WAIT_DEFERRED_QUEUE_CAPACITY;
+             ++ipc_reserved_count) {
+            if (thread_wait_worker_reserve(
+                    &ipc_reservations[ipc_reserved_count]) != 0)
+                goto ipc_retry_fail;
+        }
+        if (ipc_channel_send(&ipc_retry_channel, payload,
+                             sizeof(payload)) != PROSENJIT_IPC_EBUSY ||
+            ipc_retry_channel.count != 0u ||
+            ipc_retry_channel.waiter_count != 1u ||
+            ipc_retry_channel.object.refcount != 2u ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+            pros_wait_coordinator_read(
+                &cpl3_bootstrap_thread.wait_registration.coordinator,
+                cpl3_bootstrap_thread.wait_generation,
+                &coordinator_state, 0, 0) != 0 ||
+            coordinator_state != PROS_WAIT_COORDINATOR_PENDING)
+            goto ipc_retry_fail;
+        while (ipc_reserved_count != 0u) {
+            uint32_t index = ipc_reserved_count - 1u;
+            int cancel_rc;
+            do {
+                cancel_rc = thread_wait_worker_cancel_reservation(
+                    &ipc_reservations[index]);
+            } while (cancel_rc == -4);
+            if (cancel_rc != 0)
+                goto ipc_retry_fail;
+            ipc_reserved_count = index;
+        }
+        if (ipc_channel_send(&ipc_retry_channel, payload,
+                             sizeof(payload)) != PROSENJIT_IPC_OK ||
+            thread_schedule_preempt() != 0 ||
+            thread_current() != &cpl3_bootstrap_thread ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+            ipc_retry_channel.waiter_count != 0u ||
+            ipc_retry_channel.waiters[0] != 0 ||
+            ipc_retry_channel.count != 1u ||
+            ipc_retry_channel.object.refcount != 1u ||
+            cpl3_bootstrap_thread.wait_registration_pins != 0u ||
+            cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
+            !pros_wait_registration_idle(
+                &cpl3_bootstrap_thread.wait_registration) ||
+            ipc_channel_receive(&ipc_retry_channel, received_payload,
+                sizeof(received_payload), &received_length) !=
+                    PROSENJIT_IPC_OK ||
+            received_length != sizeof(payload))
+            goto ipc_retry_fail;
+        for (uint32_t i = 0u; i < sizeof(payload); ++i)
+            if (received_payload[i] != payload[i])
+                goto ipc_retry_fail;
+        if (ipc_channel_destroy(&ipc_retry_channel) != PROSENJIT_IPC_OK)
+            goto ipc_retry_fail;
+        goto ipc_retry_done;
+
+ipc_retry_fail:
+        while (ipc_reserved_count != 0u) {
+            uint32_t index = ipc_reserved_count - 1u;
+            int cancel_rc;
+            do {
+                cancel_rc = thread_wait_worker_cancel_reservation(
+                    &ipc_reservations[index]);
+            } while (cancel_rc == -4);
+            if (cancel_rc != 0)
+                break;
+            ipc_reserved_count = index;
+        }
+        serial_write("ProsenjitOS: ERROR coordinated IPC send queue-saturation retry failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+ipc_retry_done:
+        ;
+    }
+    serial_write("ProsenjitOS: coordinated IPC production signal/worker handoff passed\\n");
+    serial_write("ProsenjitOS: coordinated IPC send queue-saturation retry passed\\n");
+
     serial_write("ProsenjitOS: coordinated EVENT revoke queue-saturation retry passed\\n");
     serial_write("ProsenjitOS: coordinated EVENT signal queue-saturation retry passed\\n");
 
