@@ -591,24 +591,33 @@ static void kernel_event_worker_handoff_selftest(void)
     if (object_release_owner(&signal_event.object) != 0)
         kernel_event_worker_handoff_fail(17u, &signal_event);
 
-    if (object_event_init(&revoked_event, 1, 0) != 0 ||
-        object_event_wait_block(&revoked_event) != 0 ||
-        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
-        object_revoke_all(&revoked_event.object) != 0 ||
-        thread_schedule_preempt() != 0 ||
-        thread_current() != &cpl3_bootstrap_thread ||
-        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
-        revoked_event.waiter_count != 0u ||
-        revoked_event.waiters[0] != 0 ||
-        revoked_event.object.refcount != 1u ||
-        cpl3_bootstrap_thread.wait_registration_pins != 0u ||
-        cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
-        !pros_wait_registration_idle(
-            &cpl3_bootstrap_thread.wait_registration) ||
-        object_event_is_signaled(&revoked_event) != -1) {
-        serial_write("ProsenjitOS: ERROR coordinated EVENT revoke/worker handoff self-test failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
+    if (object_event_init(&revoked_event, 1, 0) != 0)
+        kernel_event_worker_handoff_fail(18u, &revoked_event);
+    if (object_event_wait_block(&revoked_event) != 0)
+        kernel_event_worker_handoff_fail(19u, &revoked_event);
+    if (thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED)
+        kernel_event_worker_handoff_fail(20u, &revoked_event);
+    if (object_revoke_all(&revoked_event.object) != 0)
+        kernel_event_worker_handoff_fail(21u, &revoked_event);
+    if (thread_schedule_preempt() != 0)
+        kernel_event_worker_handoff_fail(22u, &revoked_event);
+    if (thread_current() != &cpl3_bootstrap_thread)
+        kernel_event_worker_handoff_fail(23u, &revoked_event);
+    if (thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING)
+        kernel_event_worker_handoff_fail(24u, &revoked_event);
+    if (revoked_event.waiter_count != 0u || revoked_event.waiters[0] != 0)
+        kernel_event_worker_handoff_fail(25u, &revoked_event);
+    if (revoked_event.object.refcount != 1u)
+        kernel_event_worker_handoff_fail(26u, &revoked_event);
+    if (cpl3_bootstrap_thread.wait_registration_pins != 0u)
+        kernel_event_worker_handoff_fail(27u, &revoked_event);
+    if (cpl3_bootstrap_thread.waitable_object.refcount != 1u)
+        kernel_event_worker_handoff_fail(28u, &revoked_event);
+    if (!pros_wait_registration_idle(
+            &cpl3_bootstrap_thread.wait_registration))
+        kernel_event_worker_handoff_fail(29u, &revoked_event);
+    if (object_event_is_signaled(&revoked_event) != -1)
+        kernel_event_worker_handoff_fail(30u, &revoked_event);
 
     serial_write("ProsenjitOS: coordinated EVENT production signal/revoke worker handoff passed\n");
 
