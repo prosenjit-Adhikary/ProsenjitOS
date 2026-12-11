@@ -343,6 +343,43 @@ static uint64_t syscall_windows_handle_wait(
         return PROSENJIT_SYSCALL_EINVAL;
     count = (uint32_t)count_raw;
     timeout_ms = (uint32_t)timeout_raw;
+
+    /*
+     * The scheduler rewinds a completed blocking syscall to its INT
+     * instruction. Consume the immutable coordinator result exactly once;
+     * never re-register after an auto-reset EVENT has already been consumed.
+     */
+    if (current->wait_resume_pending) {
+        uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+        uint32_t winner = PROS_WAIT_WINNER_NONE;
+        if (current->blocked_syscall != 0u ||
+            current->wait_registration.state !=
+                PROS_WAIT_REGISTRATION_RETIRED ||
+            current->wait_registration_pins != 0u ||
+            current->wait_deadline_active != 0u ||
+            current->wait_kind != PROS_THREAD_WAIT_NONE ||
+            current->wait_channel || current->wait_ops ||
+            current->wait_completion.generation != current->wait_generation ||
+            !pros_wait_registration_idle(&current->wait_registration) ||
+            pros_wait_completion_read(&current->wait_completion,
+                &outcome, &winner) != 1)
+            return PROSENJIT_SYSCALL_EIO;
+        current->wait_resume_pending = 0u;
+        if (outcome == PROS_WAIT_OUTCOME_SIGNALED) {
+            if (wait_all_raw)
+                return winner == PROS_WAIT_WINNER_NONE
+                    ? PROSENJIT_WIN32_WAIT_OBJECT_0
+                    : PROSENJIT_SYSCALL_EIO;
+            return winner < count
+                ? PROSENJIT_WIN32_WAIT_OBJECT_0 + winner
+                : PROSENJIT_SYSCALL_EIO;
+        }
+        if (outcome == PROS_WAIT_OUTCOME_TIMED_OUT)
+            return PROSENJIT_WIN32_WAIT_TIMEOUT;
+        return outcome == PROS_WAIT_OUTCOME_REVOKED
+            ? PROSENJIT_SYSCALL_EBADF : PROSENJIT_SYSCALL_EPERM;
+    }
+
     if (user_handles == 0u ||
         address_space_validate_user_range(&process->address_space,
             user_handles, (uint64_t)count * sizeof(uint64_t), 1) != 0 ||
