@@ -780,6 +780,52 @@ event_retry_done:
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
+
+    /*
+     * WaitAny publishes one shared registration across both EVENT owners,
+     * preserves the winning handle index, and detaches the losing event.
+     */
+    {
+        static struct pros_event_object any_first;
+        static struct pros_event_object any_second;
+        struct pros_event_object *any_events[2] = {
+            &any_first, &any_second
+        };
+        uint32_t any_winner = PROS_WAIT_WINNER_NONE;
+        uint32_t any_outcome = PROS_WAIT_OUTCOME_NONE;
+        if (object_event_init(&any_first, 0, 0) != 0 ||
+            object_event_init(&any_second, 0, 0) != 0 ||
+            object_event_wait_any_block(any_events, 2u, &any_winner) != 0 ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+            any_first.waiter_count != 1u ||
+            any_second.waiter_count != 1u ||
+            any_first.object.refcount != 2u ||
+            any_second.object.refcount != 2u ||
+            object_event_set(&any_second) != 0 ||
+            thread_schedule_preempt() != 0 ||
+            thread_current() != &cpl3_bootstrap_thread ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+            pros_wait_completion_read(
+                &cpl3_bootstrap_thread.wait_completion,
+                &any_outcome, &any_winner) != 1 ||
+            any_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+            any_winner != 1u ||
+            any_first.waiter_count != 0u ||
+            any_second.waiter_count != 0u ||
+            any_first.object.refcount != 1u ||
+            any_second.object.refcount != 1u ||
+            cpl3_bootstrap_thread.wait_registration_pins != 0u ||
+            !pros_wait_registration_idle(
+                &cpl3_bootstrap_thread.wait_registration) ||
+            object_event_try_acquire(&any_first) != 0 ||
+            object_event_try_acquire(&any_second) != 0 ||
+            object_release_owner(&any_first.object) != 0 ||
+            object_release_owner(&any_second.object) != 0) {
+            serial_write("ProsenjitOS: ERROR coordinated EVENT WaitAny winner-index handoff failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: coordinated EVENT WaitAny winner-index handoff passed\n");
     serial_write("ProsenjitOS: coordinated timeout/deadline worker handoff passed\n");
 
 }
