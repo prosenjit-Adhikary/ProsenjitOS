@@ -283,7 +283,7 @@ static int run_runtime_concurrency_regression(void)
 int main(void)
 {
     struct pros_dml_manager manager;
-    struct pros_dml_runtime runtime;
+    struct pros_dml_runtime runtime = {0};
     struct pros_dml_runtime other_runtime = {0};
     struct pros_dml_runtime_ops ops = { mock_start, mock_stop };
     struct mock_backend mock = {0};
@@ -294,7 +294,7 @@ int main(void)
     CHECK(pros_dml_init(&manager, 0u) == PROS_DML_OK, 1);
     {
         struct pros_dml_manager malformed_manager = manager;
-        struct pros_dml_runtime malformed_runtime;
+        struct pros_dml_runtime malformed_runtime = {0};
 
         /* A claimed registry slot must actually be registered. */
         malformed_manager.count = 1u;
@@ -430,7 +430,7 @@ int main(void)
         CHECK(mock.stop_count == stops_before, 7);
     }
     {
-        struct pros_dml_runtime second_runtime;
+        struct pros_dml_runtime second_runtime = {0};
         CHECK(pros_dml_runtime_init(&second_runtime, &manager, &ops, &mock) ==
               PROS_DML_ESTATE, 7);
     }
@@ -597,7 +597,7 @@ int main(void)
 
     /* A full event queue backpressures new sessions without side effects. */
     {
-        struct pros_dml_runtime event_runtime;
+        struct pros_dml_runtime event_runtime = {0};
         struct mock_backend event_mock = {0};
         const uint32_t expected_types[4] = {
             PROS_DML_EVENT_SESSION_STARTING,
