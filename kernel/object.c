@@ -708,21 +708,13 @@ static int event_coordinated_notify_locked(
 
     int claimed = event_coordinated_claim_locked(link, outcome);
     if (claimed == 0) {
-        uint32_t state = PROS_WAIT_COORDINATOR_EMPTY;
-        if (outcome == PROS_WAIT_OUTCOME_SIGNALED &&
-            !((struct pros_event_object *)link->owner)->manual_reset &&
-            pros_wait_coordinator_read(&link->registration->coordinator,
-                link->generation, &state, 0, 0) == 0 &&
-            state >= PROS_WAIT_COORDINATOR_COMPLETED) {
-            struct pros_event_object *event =
-                (struct pros_event_object *)link->owner;
-            uint32_t index = 0u;
-            if (event_waiter_find_locked(event, link->registration->thread,
-                                         &index) == 0) {
-                event->wake_pending[index] = 0u;
-                event->signaled = 1u;
-            }
-        }
+        /*
+         * Keep an assigned auto-reset signal attached to this queue link
+         * until detach. post_detach either consumes the winning link's signal
+         * or hands a losing link's signal to the next waiter. Publishing it
+         * back into event->signaled here would let an immediate acquirer steal
+         * it in the completion-to-drain window.
+         */
         int release_rc = thread_wait_deferred_release_locked(thread);
         int cancel_rc = event_cancel_reservation(
             &notice->reservation);
