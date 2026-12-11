@@ -556,6 +556,7 @@ static void kernel_event_worker_handoff_selftest(void)
      */
     {
         static struct pros_event_object retry_event;
+        static struct pros_event_object signal_retry_event;
         static struct pros_wait_deferred_reservation
             reservations[PROS_WAIT_DEFERRED_QUEUE_CAPACITY];
         uint32_t reserved_count = 0u;
@@ -607,6 +608,54 @@ static void kernel_event_worker_handoff_selftest(void)
             cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
             !pros_wait_registration_idle(
                 &cpl3_bootstrap_thread.wait_registration))
+            goto event_retry_fail;
+
+        if (object_event_init(&signal_retry_event, 0, 0) != 0 ||
+            object_event_wait_block(&signal_retry_event) != 0 ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED)
+            goto event_retry_fail;
+        for (; reserved_count < PROS_WAIT_DEFERRED_QUEUE_CAPACITY;
+             ++reserved_count) {
+            if (thread_wait_worker_reserve(
+                    &reservations[reserved_count]) != 0)
+                goto event_retry_fail;
+        }
+        retry_coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+        if (object_event_set(&signal_retry_event) != -1 ||
+            signal_retry_event.waiter_count != 1u ||
+            signal_retry_event.wake_pending[0] != 1u ||
+            signal_retry_event.signaled != 0u ||
+            signal_retry_event.object.refcount != 2u ||
+            pros_wait_coordinator_read(
+                &cpl3_bootstrap_thread.wait_registration.coordinator,
+                cpl3_bootstrap_thread.wait_generation,
+                &retry_coordinator_state, 0, 0) != 0 ||
+            retry_coordinator_state != PROS_WAIT_COORDINATOR_PENDING)
+            goto event_retry_fail;
+        while (reserved_count != 0u) {
+            uint32_t index = reserved_count - 1u;
+            int cancel_rc;
+            do {
+                cancel_rc = thread_wait_worker_cancel_reservation(
+                    &reservations[index]);
+            } while (cancel_rc == -4);
+            if (cancel_rc != 0)
+                goto event_retry_fail;
+            reserved_count = index;
+        }
+        if (object_event_set(&signal_retry_event) != 0 ||
+            thread_schedule() != 0 ||
+            thread_current() != &cpl3_bootstrap_thread ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+            signal_retry_event.waiter_count != 0u ||
+            signal_retry_event.waiters[0] != 0 ||
+            signal_retry_event.object.refcount != 1u ||
+            cpl3_bootstrap_thread.wait_registration_pins != 0u ||
+            cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
+            !pros_wait_registration_idle(
+                &cpl3_bootstrap_thread.wait_registration) ||
+            object_event_try_acquire(&signal_retry_event) != 0 ||
+            object_release_owner(&signal_retry_event.object) != 0)
             goto event_retry_fail;
         goto event_retry_done;
 
