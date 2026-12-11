@@ -2497,6 +2497,7 @@ int thread_wait_registration_begin_coordinated(struct pros_thread *thread,
         thread->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
         thread->wait_pin_owner || thread->wait_deadline_active != 0u ||
         thread->wait_deadline_tick != 0u ||
+        thread->wait_resume_pending != 0u ||
         !pros_wait_registration_idle(&thread->wait_registration)) {
         thread_irq_restore(flags);
         return -1;
@@ -4272,7 +4273,8 @@ int thread_kernel_selftest(void) {
             return -111;
         if (probe.user_interrupt_frame_storage.rip != 0x1000u)
             return -112;
-        if (probe.blocked_syscall != 0u)
+        if (probe.blocked_syscall != 0u ||
+            probe.wait_resume_pending != 1u)
             return -113;
 
         /* A further frame capture must not enqueue the READY thread again. */
@@ -4295,6 +4297,8 @@ int thread_kernel_selftest(void) {
          */
         if (!pros_wait_registration_idle(&probe.wait_registration))
             return -114;
+        /* The synthetic syscall re-entry consumes the pending completion. */
+        probe.wait_resume_pending = 0u;
         pros_wait_registration_init_empty(&probe.wait_registration);
         probe.state = PROS_THREAD_NEW;
         probe.interrupt_frame = 0;
