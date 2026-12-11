@@ -2286,3 +2286,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Exact-head run #48464054361 built the kernel successfully and passed earlier process/IPC waiter cleanup and wakeup markers, but ISO QEMU failed at `IPC queued-message waiter race regression`.
 - Root cause was the new test cleanup being placed too early: it revoked/destroyed the shared `ipc_wait_test` channel before the subsequent queued-message and cancellation regressions reused it. This was a self-test ordering defect, not a production IPC failure.
 - Moved revoke/destroy cleanup to after the final waiter-cancellation/wake-recovery test and added an explicit refcount==1 assertion after cancellation. Candidate source head is now `8161e66b23b6eab1f7a16f57a8ae22df24fb15b5`; exact-head Build/Boot must be checked again. The failed QEMU run remains recorded and is not counted as PASS.
+
+
+## 2026-12-11 — Phase 2 IPC receive copy-out transaction
+
+- Audited the Phase 2 IPC syscall implementation and confirmed that blocking and nonblocking receive paths dequeued a channel message into a kernel buffer before performing CPL3 copy-out. A late usercopy fault could lose a message; output buffer and length pointer could also overlap and corrupt the payload.
+- Added channel-private receive reservation generation/token state plus reserve/commit/cancel APIs. A reservation snapshots but does not dequeue the queue head. Commit removes only the currently reserved head; cancel preserves it. Concurrent receiver attempts return EBUSY; revoke/destroy refuse to invalidate a reservation. The existing kernel receive helper is now reserve+commit.
+- Updated blocking and nonblocking receive syscalls to reject overlapping/overflowing user output ranges before queue mutation, copy both outputs while reserved, cancel on copy failure, and commit only after both copies succeed. EBUSY is reported distinctly.
+- Extended `ipc_channel_selftest()` for reservation persistence, cancellation, stale token rejection, concurrent receive rejection, and revoke/destroy behavior. Extended `syscall_selftest()` for exact alias, partial overlap in both directions, adjacent non-overlap, overflow, and zero-size range rejection.
+- No test/build PASS is claimed until exact-head CI completes on the new stacked PR.
