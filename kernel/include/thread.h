@@ -132,6 +132,8 @@ struct pros_thread {
     /* Absolute PIT deadline owned by the coordinated timeout-link backend. */
     uint64_t wait_deadline_tick;
     uint32_t wait_deadline_active;
+    /* A completed coordinated syscall must consume its result on re-entry. */
+    uint32_t wait_resume_pending;
 };
 
 _Static_assert(__builtin_offsetof(struct pros_thread, context) +
