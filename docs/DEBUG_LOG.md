@@ -3043,3 +3043,10 @@ WaitAny/WaitAll/timeout resume validation, plus whole-kernel SMP.
 
 No compilation, host lifecycle test, kernel boot, QEMU, or CI was run. These
 documentation/comment changes do not establish runtime correctness.
+
+
+The branch comparison after the source/comment and audit updates is 23 commits
+ahead of baseline `1d10705decf6dd24bd1b57af6acffc09067e2b21` and zero behind.
+The syscall dispatch switch contains `PROSENJIT_SYS_HANDLE_WAIT` and enforces
+CPL3 entry before calling the shared wait-set path. This is source inspection
+only; exact-head CPL3 resume behavior remains unverified.
