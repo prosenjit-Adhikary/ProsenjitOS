@@ -996,12 +996,6 @@ int object_event_init(struct pros_event_object *event, int manual_reset,
 
 int object_event_wait_block(struct pros_event_object *event) {
     struct pros_thread *thread;
-    /*
-     * A coordinated registration is only safe when its deferred completion
-     * consumer is accepting work. Fail before publishing any owner link.
-     */
-    if (!thread_wait_worker_is_started() || !thread_wait_worker_is_ready())
-        return -1;
     uint64_t irq_flags = object_irq_save();
     /* Disable preemption before sampling current_thread and keep it stable
      * through condition check, reference retain, and BLOCKED publication. */
@@ -1020,6 +1014,14 @@ int object_event_wait_block(struct pros_event_object *event) {
             event->signaled = 0u;
         object_irq_restore(irq_flags);
         return 1;
+    }
+    /*
+     * An already-signaled EVENT can be acquired without a worker. A blocking
+     * registration, however, requires the deferred completion consumer.
+     */
+    if (!thread_wait_worker_is_started() || !thread_wait_worker_is_ready()) {
+        object_irq_restore(irq_flags);
+        return -1;
     }
     if (event->waiter_count >= PROS_EVENT_WAITERS_MAX ||
         event->object.refcount == UINT32_MAX) {
