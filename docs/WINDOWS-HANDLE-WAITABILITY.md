@@ -345,3 +345,34 @@ model. Current EVENT and IPC owner queues retain raw thread pointers; a
 registration-owned thread pin and common detach/reclaim protocol must be
 implemented and tested before timeout queue integration or multi-object wait
 sets. See the design audit's lifetime gate.
+
+
+## 18. Retired coordinated-wait teardown validation (2026-12-11)
+
+The latest ISO QEMU failure exposed a lifecycle gap after a coordinated wait
+had already completed successfully. The completion worker detached every
+owner link and retired the registration, but the thread retained the immutable
+coordinator/completion result for syscall return and diagnostics. Generic
+process teardown validation previously accepted only active registrations and
+CANCELLED terminal outcomes, so it rejected a fully detached SIGNALED wait.
+
+The validator now distinguishes:
+
+- **Active registration:** every generation-bound owner link is validated
+  under its own lock; process termination may cancel only a still-pending
+  registration or one whose CANCELLED result already won.
+- **Retired registration:** the owner-link count and references are zero, the
+  registration is idle/RETIRED, the coordinator is RETIRED, the thread and
+  completion generations match, and the immutable completion outcome/winner
+  exactly matches the coordinator. Any valid terminal result is then safe for
+  later teardown because no owner queue or deferred link remains attached.
+
+The in-kernel ARMING/recheck regression now asserts that a synchronously
+completed SIGNALED registration passes both generic validation and process
+termination completion preflight. This is a teardown-lifecycle correction; it
+does not implement multi-object WaitAny/WaitAll, deadlines, or guest wait
+syscalls.
+
+Implementation commit: `88555c81d76a82860cffdaf66659d2e4b64090e4`.
+The fix has not yet been built or boot-tested. Exact-head validation remains
+pending after the remaining waitability implementation/hardening batch.
