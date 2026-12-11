@@ -219,6 +219,10 @@ const struct pros_wait_owner_ops *object_event_coordinated_wait_ops(void);
 int object_event_set(struct pros_event_object *event);
 /* Returns 1 if acquired immediately, 0 if the current thread was blocked. */
 int object_event_wait_block(struct pros_event_object *event);
+/* WaitAny/WaitAll across distinct EVENT objects; returns 1 immediate, 0 blocked. */
+int object_event_wait_many(struct pros_event_object *const *events,
+                           uint32_t count, uint32_t wait_mode,
+                           uint32_t *winner_index_out);
 int object_event_reset(struct pros_event_object *event);
 /* Returns 1 when acquired, 0 when unsignaled, and -1 for invalid/revoked. */
 int object_event_try_acquire(struct pros_event_object *event);
