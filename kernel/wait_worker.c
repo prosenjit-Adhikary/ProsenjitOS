@@ -196,7 +196,7 @@ static void wait_worker_entry(void)
          * the cooperative yield that must resume kernel continuations.
          */
         if (made_progress) {
-            (void)thread_schedule();
+            (void)thread_schedule_preempt();
             continue;
         }
 
