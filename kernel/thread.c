@@ -354,7 +354,8 @@ static int thread_wait_registration_coordinated_valid(
 {
     if (!thread ||
         (thread->state != PROS_THREAD_RUNNING &&
-         thread->state != PROS_THREAD_BLOCKED))
+         thread->state != PROS_THREAD_BLOCKED &&
+         thread->state != PROS_THREAD_READY))
         return 0;
 
     struct pros_wait_registration *registration =
@@ -481,6 +482,7 @@ static int thread_wait_registration_coordinated_retired_valid(
         registration->generation == thread->wait_generation &&
         registration->state == PROS_WAIT_REGISTRATION_RETIRED &&
         pros_wait_registration_idle(registration) &&
+        (thread->state != PROS_THREAD_READY || thread_is_queued(thread)) &&
         thread->wait_completion.generation == thread->wait_generation &&
         pros_wait_coordinator_read(&registration->coordinator,
             thread->wait_generation, &coordinator_state,
@@ -5505,6 +5507,14 @@ int thread_kernel_selftest(void) {
             completion_winner != 0u)
             return -93;
         thread_wait_owner_test_recheck_ready = 0u;
+
+        /* A completed wait may already be READY when process teardown starts. */
+        probe.state = PROS_THREAD_READY;
+        if (thread_enqueue(&probe) != 0 ||
+            !thread_wait_registration_valid(&probe) ||
+            !thread_wait_termination_completion_valid(&probe) ||
+            thread_remove_queued(&probe) != 0)
+            return -94;
         probe.state = PROS_THREAD_BLOCKED;
     }
 
