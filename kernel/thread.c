@@ -2466,7 +2466,8 @@ int thread_wait_registration_begin_coordinated(struct pros_thread *thread,
         thread->wait_channel || thread->wait_ops ||
         thread->wait_registration_pins != 0u ||
         thread->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
-        thread->wait_pin_owner ||
+        thread->wait_pin_owner || thread->wait_deadline_active != 0u ||
+        thread->wait_deadline_tick != 0u ||
         !pros_wait_registration_idle(&thread->wait_registration)) {
         thread_irq_restore(flags);
         return -1;
