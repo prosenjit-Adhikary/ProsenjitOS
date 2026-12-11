@@ -131,6 +131,74 @@ static int registration_consistency_test(void)
     return 0;
 }
 
+static int registration_wait_mode_test(void)
+{
+    struct pros_wait_registration registration;
+    struct pros_thread *thread = (struct pros_thread *)(uintptr_t)1u;
+    void *event_a = (void *)(uintptr_t)0xA800u;
+    void *event_b = (void *)(uintptr_t)0xA900u;
+
+    /* Two object links, no deadline: production WaitAll metadata. */
+    pros_wait_registration_init_empty(&registration);
+    if (pros_wait_registration_begin_coordinated(
+            &registration, thread, 0x7780u, 2u) != 0 ||
+        pros_wait_registration_set_wait_set(&registration, 0x7780u,
+            2u, PROS_WAIT_SET_ALL) != 0 ||
+        registration.wait_mode != PROS_WAIT_SET_ALL ||
+        registration.wait_object_count != 2u ||
+        !pros_wait_registration_consistent(&registration))
+        return -1;
+
+    /* One extra link is permitted only for the deadline owner. */
+    pros_wait_registration_init_empty(&registration);
+    if (pros_wait_registration_begin_coordinated(
+            &registration, thread, 0x7781u, 3u) != 0 ||
+        pros_wait_registration_set_wait_set(&registration, 0x7781u,
+            2u, PROS_WAIT_SET_ALL) != 0 ||
+        registration.wait_mode != PROS_WAIT_SET_ALL ||
+        registration.wait_object_count != 2u ||
+        !pros_wait_registration_consistent(&registration))
+        return -1;
+
+    /* A mismatched expected-link count must fail closed. */
+    pros_wait_registration_init_empty(&registration);
+    if (pros_wait_registration_begin_coordinated(
+            &registration, thread, 0x7782u, 1u) != 0 ||
+        pros_wait_registration_set_wait_set(&registration, 0x7782u,
+            2u, PROS_WAIT_SET_ALL) == 0 ||
+        registration.wait_mode != PROS_WAIT_SET_ANY ||
+        registration.wait_object_count != 0u)
+        return -1;
+
+    /* WaitAny accepts multi-object registrations but records no all-count. */
+    pros_wait_registration_init_empty(&registration);
+    if (pros_wait_registration_begin_coordinated(
+            &registration, thread, 0x7783u, 3u) != 0 ||
+        pros_wait_registration_set_wait_set(&registration, 0x7783u,
+            2u, PROS_WAIT_SET_ANY) != 0 ||
+        registration.wait_mode != PROS_WAIT_SET_ANY ||
+        registration.wait_object_count != 0u ||
+        !pros_wait_registration_consistent(&registration))
+        return -1;
+
+    /* The mode becomes immutable once any owner link is attached. */
+    pros_wait_registration_init_empty(&registration);
+    if (pros_wait_registration_begin_coordinated(
+            &registration, thread, 0x7784u, 2u) != 0 ||
+        pros_wait_registration_set_wait_set(&registration, 0x7784u,
+            2u, PROS_WAIT_SET_ALL) != 0 ||
+        pros_wait_registration_attach_with_ops(&registration, 2u, event_a,
+            &test_event_owner_ops) != 0 ||
+        pros_wait_registration_set_wait_set(&registration, 0x7784u,
+            2u, PROS_WAIT_SET_ANY) == 0 ||
+        registration.wait_mode != PROS_WAIT_SET_ALL ||
+        registration.wait_object_count != 2u ||
+        !pros_wait_registration_consistent(&registration))
+        return -1;
+    (void)event_b;
+    return 0;
+}
+
 static uint32_t test_owner_retain_count;
 static uint32_t test_owner_release_count;
 static uint8_t test_owner_fail_publish;
