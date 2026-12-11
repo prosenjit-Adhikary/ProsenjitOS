@@ -862,6 +862,52 @@ event_retry_done:
     serial_write("ProsenjitOS: coordinated EVENT WaitAll atomic auto/manual-reset regressions passed\n");
 
     /*
+     * A timeout that wins after one auto-reset member is assigned must return
+     * that reservation to the EVENT instead of consuming or losing it.
+     */
+    {
+        static struct pros_event_object timeout_all_first;
+        static struct pros_event_object timeout_all_second;
+        struct pros_event_object *timeout_all_events[2] = {
+            &timeout_all_first, &timeout_all_second
+        };
+        uint64_t now = timer_ticks();
+        uint32_t timeout_all_outcome = PROS_WAIT_OUTCOME_NONE;
+        if (now > UINT64_MAX - 2u ||
+            object_event_init(&timeout_all_first, 0, 0) != 0 ||
+            object_event_init(&timeout_all_second, 0, 0) != 0 ||
+            object_event_wait_all_block_until(
+                timeout_all_events, 2u, now + 2u) != 0 ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+            object_event_set(&timeout_all_first) != 0 ||
+            timeout_all_first.wake_pending[0] != 1u ||
+            timeout_all_second.wake_pending[0] != 0u ||
+            thread_schedule_preempt() != 0 ||
+            thread_current() != &cpl3_bootstrap_thread ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+            pros_wait_completion_read(
+                &cpl3_bootstrap_thread.wait_completion,
+                &timeout_all_outcome, 0) != 1 ||
+            timeout_all_outcome != PROS_WAIT_OUTCOME_TIMED_OUT ||
+            timeout_all_first.waiter_count != 0u ||
+            timeout_all_second.waiter_count != 0u ||
+            timeout_all_first.object.refcount != 1u ||
+            timeout_all_second.object.refcount != 1u ||
+            cpl3_bootstrap_thread.wait_registration_pins != 0u ||
+            cpl3_bootstrap_thread.wait_deadline_active != 0u ||
+            !pros_wait_registration_idle(
+                &cpl3_bootstrap_thread.wait_registration) ||
+            object_event_try_acquire(&timeout_all_first) != 1 ||
+            object_event_try_acquire(&timeout_all_second) != 0 ||
+            object_release_owner(&timeout_all_first.object) != 0 ||
+            object_release_owner(&timeout_all_second.object) != 0) {
+            serial_write("ProsenjitOS: ERROR coordinated EVENT WaitAll timeout signal-return regression failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: coordinated EVENT WaitAll timeout signal-return regression passed\n");
+
+    /*
      * WaitAny publishes one shared registration across both EVENT owners,
      * preserves the winning handle index, and detaches the losing event.
      */
