@@ -1193,6 +1193,15 @@ int syscall_selftest(struct pros_process *process) {
     uint64_t saved_policy = process ? process->syscall_policy : 0;
     int32_t checked_fd = -1;
 
+    /* Exact alias, partial overlap, and overflow must fail before dequeue. */
+    if (syscall_user_ranges_disjoint(0x1000u, 64u, 0x1000u, 4u) ||
+        syscall_user_ranges_disjoint(0x1000u, 64u, 0x103Fu, 4u) ||
+        syscall_user_ranges_disjoint(0x1001u, 4u, 0x1000u, 64u) ||
+        !syscall_user_ranges_disjoint(0x1000u, 64u, 0x1040u, 4u) ||
+        syscall_user_ranges_disjoint(UINT64_MAX - 1u, 4u, 0x1000u, 4u) ||
+        syscall_user_ranges_disjoint(0x1000u, 0u, 0x2000u, 4u))
+        return -8;
+
     if (syscall_fd_number(0u, &checked_fd) != 0 || checked_fd != 0 ||
         syscall_fd_number(PROS_LINUX_FD_MAX, &checked_fd) == 0 ||
         syscall_fd_number(UINT64_MAX, &checked_fd) == 0)
