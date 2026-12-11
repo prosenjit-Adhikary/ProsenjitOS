@@ -70,6 +70,9 @@ grep -Fq 'event_wake_coordinated_locked(event, notices, &notice_count)' "$EVENT_
 grep -Fq 'event_coordinated_post_detach' "$EVENT_SOURCE"
 grep -Fq 'int retry_event_revoke' "$EVENT_SOURCE"
 grep -Fq 'thread_wait_deferred_release(notice->thread)' "$EVENT_SOURCE"
+grep -Fq 'thread_wait_deferred_retain_locked(thread)' "$EVENT_SOURCE"
+grep -Fq 'thread_wait_deferred_release_locked(thread)' "$EVENT_SOURCE"
+grep -Fq 'int thread_wait_deferred_release_locked(void *thread);' "$ROOT/kernel/include/thread.h"
 grep -Fq 'kernel_event_worker_handoff_selftest' "$ROOT/kernel/kernel.c"
 grep -Fq 'coordinated EVENT production signal/revoke worker handoff passed' "$ROOT/kernel/kernel.c"
 test "$(grep -Fc 'waiters[PROS_EVENT_WAITERS_MAX]' "$EVENT_HEADER")" -eq 1
