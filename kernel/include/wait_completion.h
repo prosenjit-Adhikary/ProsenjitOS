@@ -911,6 +911,8 @@ static inline int pros_wait_registration_set_wait_set(
         registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
         !registration->coordinator_bound ||
         registration->generation != generation ||
+        registration->coordinator.expected_links < object_count ||
+        registration->coordinator.expected_links > object_count + 1u ||
         registration->link_count != 0u || registration->references != 1u)
         return -1;
     registration->wait_mode = mode;
