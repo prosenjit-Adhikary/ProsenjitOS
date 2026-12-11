@@ -1002,7 +1002,9 @@ int object_event_init(struct pros_event_object *event, int manual_reset,
     return 0;
 }
 
-int object_event_wait_block(struct pros_event_object *event) {
+static int object_event_wait_block_internal(
+    struct pros_event_object *event, int has_deadline,
+    uint64_t deadline_tick) {
     struct pros_thread *thread;
     uint64_t irq_flags = object_irq_save();
     /* Disable preemption before sampling current_thread and keep it stable
@@ -1036,7 +1038,8 @@ int object_event_wait_block(struct pros_event_object *event) {
         object_irq_restore(irq_flags);
         return -1;
     }
-    if (thread_wait_registration_begin_coordinated(thread, 1u) != 0) {
+    if (thread_wait_registration_begin_coordinated(
+            thread, has_deadline ? 2u : 1u) != 0) {
         object_irq_restore(irq_flags);
         return -1;
     }
@@ -1059,11 +1062,39 @@ int object_event_wait_block(struct pros_event_object *event) {
         }
         return -1;
     }
+    if (has_deadline &&
+        thread_wait_worker_deadline_publish(thread, deadline_tick) != 0) {
+        if (thread_wait_registration_abort_and_drain_coordinated(thread) != 0)
+            return -1;
+        return -1;
+    }
     int arm_rc = thread_wait_registration_arm_and_block_coordinated(thread);
-    if (arm_rc == 0 || arm_rc == 1)
-        return arm_rc;
+    if (arm_rc == 0)
+        return 0;
+    if (arm_rc == 1) {
+        uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+        if (pros_wait_completion_read(&thread->wait_completion,
+                                      &outcome, 0) != 1)
+            return -1;
+        if (outcome == PROS_WAIT_OUTCOME_SIGNALED)
+            return 1;
+        if (outcome == PROS_WAIT_OUTCOME_TIMED_OUT)
+            return PROS_OBJECT_WAIT_TIMED_OUT;
+        return -1;
+    }
     (void)thread_wait_registration_cancel_and_drain_coordinated(thread);
     return -1;
+}
+
+int object_event_wait_block(struct pros_event_object *event)
+{
+    return object_event_wait_block_internal(event, 0, 0u);
+}
+
+int object_event_wait_block_until(struct pros_event_object *event,
+                                  uint64_t deadline_tick)
+{
+    return object_event_wait_block_internal(event, 1, deadline_tick);
 }
 
 int object_event_set(struct pros_event_object *event) {
