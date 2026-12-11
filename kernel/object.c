@@ -1119,12 +1119,6 @@ int object_event_wait_many(struct pros_event_object *const *events,
         return -1;
 
     irq_flags = object_irq_save();
-    thread = thread_current();
-    if (!thread) {
-        object_irq_restore(irq_flags);
-        return -1;
-    }
-
     for (uint32_t i = 0u; i < count; ++i) {
         struct pros_event_object *event = events[i];
         if (!object_event_valid_locked(event) ||
@@ -1161,6 +1155,11 @@ int object_event_wait_many(struct pros_event_object *const *events,
                 events[i]->signaled = 0u;
         object_irq_restore(irq_flags);
         return 1;
+    }
+    thread = thread_current();
+    if (!thread) {
+        object_irq_restore(irq_flags);
+        return -1;
     }
     for (uint32_t i = 0u; i < count; ++i) {
         if (events[i]->waiter_count >= PROS_EVENT_WAITERS_MAX ||
@@ -3532,6 +3531,47 @@ int object_selftest(void)
         object.refcount != 0u || object.type != PROS_OBJECT_NONE)
         return -24;
 
+
+    /* Multi-event immediate WaitAny/WaitAll validates the entire set first. */
+    {
+        static struct pros_event_object wait_many_a, wait_many_b, invalid_event;
+        struct pros_event_object *wait_many[2] = {
+            &wait_many_a, &wait_many_b
+        };
+        uint32_t wait_many_winner = PROS_WAIT_WINNER_NONE;
+        if (object_event_init(&wait_many_a, 0, 0) != 0 ||
+            object_event_init(&wait_many_b, 0, 0) != 0 ||
+            object_event_set(&wait_many_a) != 0 ||
+            object_event_set(&wait_many_b) != 0 ||
+            object_event_wait_many(wait_many, 2u, PROS_WAIT_SET_ANY,
+                                   &wait_many_winner) != 1 ||
+            wait_many_winner != 0u ||
+            object_event_is_signaled(&wait_many_a) != 0 ||
+            object_event_is_signaled(&wait_many_b) != 1)
+            return -28;
+        if (object_event_wait_many(wait_many, 2u, PROS_WAIT_SET_ALL, 0) != -1)
+            return -28; /* no current thread: the remaining set is not ready */
+        if (object_event_set(&wait_many_a) != 0 ||
+            object_event_wait_many(wait_many, 2u, PROS_WAIT_SET_ALL, 0) != 1 ||
+            object_event_is_signaled(&wait_many_a) != 0 ||
+            object_event_is_signaled(&wait_many_b) != 0)
+            return -28;
+        if (object_event_set(&wait_many_a) != 0 ||
+            object_event_wait_many(
+                (struct pros_event_object *const[2]){
+                    &wait_many_a, &invalid_event
+                }, 2u, PROS_WAIT_SET_ANY, &wait_many_winner) != -1 ||
+            object_event_is_signaled(&wait_many_a) != 1 ||
+            object_event_wait_many(
+                (struct pros_event_object *const[2]){
+                    &wait_many_a, &wait_many_a
+                }, 2u, PROS_WAIT_SET_ANY, 0) != -1 ||
+            object_event_is_signaled(&wait_many_a) != 1)
+            return -28;
+        if (object_release_owner(&wait_many_a.object) != 0 ||
+            object_release_owner(&wait_many_b.object) != 0)
+            return -28;
+    }
 
     /* Manual-reset events stay signaled until explicitly reset. */
     {
