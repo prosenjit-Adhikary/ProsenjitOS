@@ -701,7 +701,9 @@ static inline int pros_wait_owner_ops_valid(
            ops->publish_locked && ops->validate_locked && ops->claim_locked &&
            ops->recheck_locked && ops->retry &&
            ops->preflight_cancel && ops->detach_locked && ops->cancel_locked &&
-           ops->lock_owner && ops->unlock_owner;
+           ops->lock_owner && ops->unlock_owner &&
+           ((ops->wait_all_ready_locked == 0) ==
+            (ops->wait_all_consume_locked == 0));
 }
 
 struct pros_wait_registration_link {
