@@ -320,6 +320,28 @@ static uint64_t syscall_event_modify(
  * ABI registers: rdi=user HANDLE array, rsi=count, rdx=waitAll,
  * rcx=DWORD timeout_ms, rbx=reserved (must be zero).
  */
+/*
+ * Keep the embedded THREAD object-to-owner conversion out of callers that
+ * may also pass PROCESS objects. Going through uintptr_t in a noinline helper
+ * avoids GCC's interprocedural array-bounds false positive for a PROCESS
+ * object while retaining an explicit round-trip member-address check.
+ */
+static __attribute__((noinline)) int
+syscall_thread_object_is_signaled(struct pros_object *object)
+{
+    uintptr_t address = (uintptr_t)object;
+    uintptr_t offset =
+        (uintptr_t)__builtin_offsetof(struct pros_thread, waitable_object);
+    const struct pros_thread *thread;
+
+    if (!object || address < offset)
+        return -1;
+    thread = (const struct pros_thread *)(uintptr_t)(address - offset);
+    if ((uintptr_t)&thread->waitable_object != address)
+        return -1;
+    return thread_object_is_signaled(thread);
+}
+
 static int syscall_wait_object_is_signaled(struct pros_object *object)
 {
     if (!object)
@@ -329,9 +351,7 @@ static int syscall_wait_object_is_signaled(struct pros_object *object)
     if (object->type == PROS_OBJECT_PROCESS)
         return process_object_is_signaled((const struct pros_process *)object);
     if (object->type == PROS_OBJECT_THREAD)
-        return thread_object_is_signaled(
-            (const struct pros_thread *)((uint8_t *)object -
-                __builtin_offsetof(struct pros_thread, waitable_object)));
+        return syscall_thread_object_is_signaled(object);
     return -1;
 }
 
