@@ -1,88 +1,125 @@
-# ProsenjitOS IPC foundation
+# ProsenjitOS IPC and synchronization foundation
 
-The current IPC layer provides a kernel-owned message/channel object with a
-bounded, non-blocking ring buffer.
+This document records the implemented Phase 2 primitives and the remaining
+production integration work. The current scheduler, channel locks and owned
+object pools are single-CPU foundations; SMP safety is not claimed.
 
-## Channel object
+## IPC channels
 
-The IPC channel is a first-class kernel object of type PROS_OBJECT_IPC.
-Each channel has eight message slots, and each message is limited to 64 bytes.
+The IPC layer provides a kernel-owned channel object with an eight-entry
+bounded message queue. Each message is limited to 64 bytes.
 
-- ipc_channel_send() enqueues one message.
-- ipc_channel_receive() dequeues the oldest message.
-- PROSENJIT_IPC_EFULL reports a full queue.
-- PROSENJIT_IPC_EEMPTY reports an empty queue.
-- A receive with an undersized buffer does not consume the queued message.
+- `ipc_channel_send()` enqueues a message; `ipc_channel_receive()` dequeues
+  the oldest message.
+- A full queue returns `PROSENJIT_IPC_EFULL`; an empty queue returns
+  `PROSENJIT_IPC_EEMPTY`.
+- An undersized receive buffer does not consume the queued message.
+- READ authorizes receiving, WRITE authorizes sending, and TRANSFER permits
+  capability copy/move operations.
+- Blocking receive registers a bounded waiter, retains an object reference,
+  blocks the thread, and retries the syscall after wakeup. Cancellation,
+  process exit and channel revocation remove the waiter and release its pin.
+- `PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT` (27) shares the receive buffer ABI and
+  accepts R8 = timeout milliseconds; zero polls and `UINT64_MAX` is infinite.
+  Finite IPC waits use absolute PIT deadlines and return `ETIMEDOUT` without
+  replaying the receive operation.
 
-## Capability model
+The CPL3 `PROSENJIT_SYS_IPC_CREATE` syscall (ABI 20) creates two distinct
+kernel-owned channel objects and returns their handles in RAX and RDX. They
+represent parent-to-child and child-to-parent queues. Creation uses a fixed
+pool of 16 channel slots; finalizer-based reuse waits until handle, active
+operation and waiter references have drained. Pair creation rolls back the
+first endpoint if the second cannot be created.
 
-An IPC channel can already use the existing capability-handle system.
+## Spawn-time IPC bootstrap handoff
 
-- READ authorizes receiving.
-- WRITE authorizes sending.
-- DUPLICATE allows attenuated capability duplication.
-- TRANSFER allows the existing copy/move capability-transfer primitives.
+The native spawn transaction accepts two optional control-channel handles.
+Before the child is made READY or published, it pins both distinct source
+objects, transfers an attenuated READ handle and WRITE handle into the child,
+and places the child handles in its initial RDI and RSI registers. The parent
+retains its original handles.
 
-The current kernel API is exposed to CPL3 through capability-mediated send/receive syscalls. The syscall layer validates user ranges before copying data and checks READ/WRITE authority through the security intent pipeline. Blocking receive, scheduler handoff/wakeup, concurrency locking, fault-recoverable user-copy, and per-CPU fault state are implemented. User-space channel creation/lifecycle ownership remains outside this milestone.
+If later ELF loading, frame preparation, queue admission or process
+registration fails, spawn rollback closes the child's copied handles along
+with its other resources. The process-owned spawn regression now exercises
+both a forced late failure (parent handles survive and child slot is reclaimed)
+and a successful spawn (child handles refer to the exact same two objects and
+cannot use the opposite endpoint rights). The child is then terminated and
+reaped, and the parent's endpoints are closed.
 
-## Next IPC milestones
+The separate CPL3 session-control test also validates STOP/ACK, child exit and
+both endpoint closes. A full user-space create/transfer/send/receive/reap
+round-trip using the public ABI remains a follow-up test.
 
-1. Add user-space IPC channel creation and lifecycle ownership.
-2. Add broader multi-process endpoint-transfer integration tests and production lifecycle handling.
-3. Continue hardening SMP/process-lifecycle interactions around IPC.
+## Typed EVENT objects
 
+The native object ABI now defines `PROSENJIT_OBJECT_EVENT`. A fixed pool of
+16 kernel-owned EVENT slots supports generation-tagged process handles and
+finalizer-based slot reuse. EVENT handles carry READ, WRITE and TRANSFER rights.
 
-## Blocking foundation
+The CPL3 ABI exposes:
+- `PROSENJIT_SYS_EVENT_CREATE` (23): RDI = manual-reset flag, RSI = initial
+  signaled state; RAX returns the new handle.
+- `PROSENJIT_SYS_EVENT_SET` (24): RDI = EVENT handle.
+- `PROSENJIT_SYS_EVENT_RESET` (25): RDI = EVENT handle.
+- `PROSENJIT_SYS_EVENT_WAIT` (26): RDI = EVENT handle, RSI = timeout in
+  milliseconds; zero performs a poll and `UINT64_MAX` waits indefinitely.
 
-The kernel now has a bounded receiver wait queue. A receiver can associate its
-thread with a channel and enter `PROS_THREAD_BLOCKED`; a later send wakes one
-waiting receiver and returns it to the scheduler run queue. The CPL3 receive syscall now uses an internal block sentinel, switches to a runnable
-thread through the interrupt-frame scheduler path, and retries the receive syscall
-when a receiver is woken. Until an idle thread exists, receive refuses to block if
-there is no runnable successor.
+SET and RESET require WRITE authority; WAIT requires READ authority. All pass
+through the security intent authorization path. Manual-reset SET wakes all
+registered waiters and leaves the event signaled. Auto-reset SET wakes at most
+one waiter and consumes the signal only after successful run-queue admission.
+A blocked waiter holds an independent object reference until wake or
+cancellation. Finite EVENT waits use absolute PIT deadlines and return
+`ETIMEDOUT` directly through the saved USER frame. The PIT tick services
+expired deadlines, and the scheduler retries an expiration after publishing a
+fresh USER frame if the first attempt arrived too early. Kernel boot
+self-tests cover object lifecycle, signal transitions, failed wake retention,
+and timeout conversion boundaries.
 
+### CPL3 EVENT ABI regression coverage
 
-## Concurrency protection
+The boot-time CPL3 user test now exercises the public EVENT ABI end to end:
+manual-reset creation with an initially signaled state, successful poll,
+RESET followed by an expected zero-timeout ETIMEDOUT, SET followed by a
+successful poll, and handle close. A separate auto-reset event verifies that
+one successful poll consumes the initial signal and the next poll times out.
+These are nonblocking ABI round-trips; they do not claim blocked multi-object
+WaitAny/WaitAll semantics.
 
-Channel queue indices, message count, and receiver wait-list mutations are protected
-by a small atomic lock. The current send and explicit wake paths call `thread_wake()`
-while holding the channel lock; this means scheduler/run-queue mutation occurs inside
-the channel critical section. Lock ordering and the saved interrupt-frame publication
-protocol are not proven safe for SMP. Treat this as a single-CPU foundation, not as
-an SMP-safe IPC implementation.
-User-buffer copying still depends on the existing address-range validation and does not
-yet provide a fault-safe copy-from/to-user primitive.
+### Generic wait-registration transaction foundation
 
+Each thread now carries a fixed-capacity, allocation-free wait-registration
+descriptor (up to four object entries), a wait mode, winner/result fields and
+per-entry reference-ownership metadata. Existing IPC and EVENT blocking paths
+are represented as one-entry ANY registrations. Process-termination preflight
+checks that this descriptor agrees with the legacy object waiter queue before
+teardown; successful wake clears the descriptor only after run-queue admission.
+The kernel thread self-test exercises empty, valid single-entry, inconsistent
+multi-entry rejection, and reset transitions; CI also checks the lifecycle
+contracts statically. This is an integration foundation, not multi-object
+WaitAny/WaitAll: the
+current object queues still register one thread on one object, and coordinated
+multi-object enqueue/rollback remains unimplemented.
 
-## Validated user-copy layer
+## Remaining Phase 2 work
 
-IPC syscall payloads now pass through shared `copy_from_user` and `copy_to_user`
-helpers. Each helper validates the complete user range and required permissions before
-performing the copy, and IPC queue locks are not held during user-memory access.
-This reduces duplicated raw user-pointer dereferences. It is not yet fault-recoverable:
-a concurrent unmap or page fault after validation still requires a page-fault fixup path.
+1. Replace the thread's IPC-specific wait pointer with a generic wait
+   registration that safely represents multiple waitable objects.
+2. Generalize the current typed IPC/EVENT waiter metadata into a shared
+   wait-registration abstraction, including cross-object ownership.
+3. Implement coordinated IPC/EVENT WaitAny and WaitAll, including duplicate
+   object handling and atomic registration/rollback.
+4. Consolidate PIT-driven EVENT/IPC expiration into `thread_wait_timeout_tick()`. The shared worker dispatches per-thread expiration callbacks; IPC and EVENT use one overflow-safe `timer_deadline_after_ms()` conversion helper.
+5. Add the Windows HANDLE wait syscall and its guest-handle translation.
+6. Add full CPL3 IPC/EVENT ABI round-trip tests, timeout races, cancellation,
+   teardown, and SMP validation with proper scheduler/object locking.
 
+## Verification
 
-## Fault-recoverable user copy
-
-The shared user-copy layer now uses a small assembly backend with a page-fault fixup
-address. While a copy is active, a kernel page fault redirects the saved RIP to the
-copy's recovery path, which returns an error instead of halting the kernel. A regression
-probe exercises an intentionally unmapped kernel-mode source address. The design is
-currently single-copy-at-a-time and should be extended with per-CPU fault state before
-SMP support.
-
-
-CI verification target: build workflow must execute both ISO and native BIOS QEMU boot tests for this milestone.
-
-## Scheduler eligibility and no-successor handling
-
-A queued thread whose owner becomes blocked or quarantined is retired from the
-runnable queue as `PROS_THREAD_BLOCKED`, not misclassified as dead. The interrupt
-scheduler also checks the currently interrupted thread before returning its saved
-frame: it must not resume a thread whose process is no longer scheduler-eligible.
-Because a dedicated idle thread is not implemented yet, this exceptional no-successor
-case parks in an interruptible halt loop with `current_thread` detached; a later
-interrupt can dispatch a newly runnable thread without overwriting the blocked
-thread's saved interrupt frame. This is a single-CPU fallback, not a substitute for
-a proper idle thread and synchronized wakeup semantics.
+The IPC foundation and typed EVENT foundation previously passed exact-head
+Build/Boot and Security Architecture workflows, including ISO QEMU and native
+BIOS QEMU tests. Typed EVENT waiters, direct completion, the shared deadline worker, and common
+absolute-deadline conversion require exact-head Build/Boot and Security
+Architecture validation; do not treat older workflow results as validation of
+later commits.

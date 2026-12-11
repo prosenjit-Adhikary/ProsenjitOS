@@ -1,5 +1,125 @@
 #include "ipc.h"
 #include "thread.h"
+#include "process.h"
+#include "timer.h"
+#include "../../include/abi/syscall.h"
+
+#define PROS_IPC_OWNED_CHANNEL_SLOTS 16u
+
+struct pros_ipc_owned_channel_slot {
+    struct pros_ipc_channel channel;
+    uint8_t used;
+};
+
+static struct pros_ipc_owned_channel_slot
+    ipc_owned_channel_slots[PROS_IPC_OWNED_CHANNEL_SLOTS];
+
+static void ipc_owned_channel_finalizer(struct pros_object *object,
+                                        void *context)
+{
+    struct pros_ipc_owned_channel_slot *slot = context;
+    if (!slot || object != &slot->channel.object ||
+        object->type != PROS_OBJECT_NONE || slot->used != 1u)
+        return;
+
+    /*
+     * The final object reference includes all active syscall pins and waiter
+     * references. The finalizer runs after the object and channel locks have
+     * been released, so the static slot can now be reused safely.
+     */
+    uint64_t irq_flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) :: "memory");
+    slot->used = 0u;
+    slot->channel.head = 0u;
+    slot->channel.tail = 0u;
+    slot->channel.count = 0u;
+    slot->channel.waiter_count = 0u;
+    slot->channel.lock = 0u;
+    for (uint32_t i = 0u; i < PROSENJIT_IPC_CAPACITY; ++i) {
+        slot->channel.messages[i].length = 0u;
+        slot->channel.waiters[i] = 0;
+    }
+    if (irq_flags & (1ULL << 9))
+        __asm__ volatile ("sti" ::: "memory");
+}
+
+int ipc_channel_create_handle(struct pros_process *owner,
+                              uint64_t *handle_out)
+{
+    if (handle_out)
+        *handle_out = PROSENJIT_HANDLE_INVALID;
+    if (!owner || !handle_out || process_current() != owner)
+        return PROSENJIT_IPC_EINVAL;
+
+    uint64_t irq_flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) :: "memory");
+    struct pros_ipc_owned_channel_slot *slot = 0;
+    for (uint32_t i = 0u; i < PROS_IPC_OWNED_CHANNEL_SLOTS; ++i) {
+        if (ipc_owned_channel_slots[i].used == 0u) {
+            slot = &ipc_owned_channel_slots[i];
+            slot->used = 1u;
+            break;
+        }
+    }
+    if (!slot) {
+        if (irq_flags & (1ULL << 9))
+            __asm__ volatile ("sti" ::: "memory");
+        return PROSENJIT_IPC_EBUSY;
+    }
+
+    int rc = ipc_channel_init(&slot->channel);
+    if (rc == PROSENJIT_IPC_OK)
+        rc = object_set_finalizer(&slot->channel.object,
+                                  ipc_owned_channel_finalizer, slot);
+    uint64_t handle = PROSENJIT_HANDLE_INVALID;
+    if (rc == PROSENJIT_IPC_OK &&
+        process_grant_handle(owner, &slot->channel.object,
+            PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE |
+            PROSENJIT_CAP_TRANSFER, &handle) != 0)
+        handle = PROSENJIT_HANDLE_INVALID;
+    if (handle == PROSENJIT_HANDLE_INVALID) {
+        if (slot->channel.object.type != PROS_OBJECT_NONE)
+            (void)object_release(&slot->channel.object);
+        /* A failed finalizer registration has no callback to release the slot. */
+        if (slot->channel.object.type == PROS_OBJECT_NONE && slot->used != 0u)
+            slot->used = 0u;
+        if (irq_flags & (1ULL << 9))
+            __asm__ volatile ("sti" ::: "memory");
+        return PROSENJIT_IPC_EBUSY;
+    }
+
+    /*
+     * Drop the factory's initial reference while retaining the process
+     * handle reference(s). object_release_owner intentionally requires a
+     * sole reference; this factory transfers ownership to a live handle.
+     */
+    if (object_release(&slot->channel.object) != 0) {
+        (void)process_close_handle(owner, handle);
+        if (irq_flags & (1ULL << 9))
+            __asm__ volatile ("sti" ::: "memory");
+        return PROSENJIT_IPC_EBUSY;
+    }
+    *handle_out = handle;
+    if (irq_flags & (1ULL << 9))
+        __asm__ volatile ("sti" ::: "memory");
+    return PROSENJIT_IPC_OK;
+}
+
+static int ipc_channel_finalizer_probe_result;
+
+static void ipc_channel_finalizer_probe(struct pros_object *object,
+                                        void *context) {
+    struct pros_ipc_channel *channel = context;
+    if (!channel || object != &channel->object ||
+        object->type != PROS_OBJECT_NONE) {
+        ipc_channel_finalizer_probe_result = -1;
+        return;
+    }
+    /* Re-enter the channel lock; this deadlocks if dispatch occurs too early. */
+    ipc_channel_finalizer_probe_result =
+        (ipc_channel_count(channel) == 0u &&
+         channel->waiter_count == 0u) ? 1 : -1;
+}
 
 /*
  * Prevent the local timer interrupt from scheduling another thread while
@@ -39,8 +159,15 @@ static int ipc_channel_state_valid(const struct pros_ipc_channel *channel,
         if (channel->messages[i].length > PROSENJIT_IPC_MESSAGE_MAX)
             return 0;
         if (i < channel->waiter_count) {
-            if (!channel->waiters[i])
+            struct pros_thread *waiter = channel->waiters[i];
+            if (!waiter || waiter->state != PROS_THREAD_BLOCKED ||
+                !thread_wait_registration_matches(
+                    waiter, channel, PROS_THREAD_WAIT_IPC))
                 return 0;
+            /* A thread may own at most one queue link per object. */
+            for (uint32_t j = 0u; j < i; ++j)
+                if (channel->waiters[j] == waiter)
+                    return 0;
         } else if (channel->waiters[i]) {
             return 0;
         }
@@ -81,6 +208,9 @@ static int ipc_channel_drain_revoked_locked(struct pros_ipc_channel *channel) {
             channel->waiters[i - 1u] = channel->waiters[i];
         --channel->waiter_count;
         channel->waiters[channel->waiter_count] = 0;
+        /* The waiter held one object reference from registration. */
+        if (object_release(&channel->object) != 0)
+            return PROSENJIT_IPC_EBUSY;
     }
 
     channel->head = 0u;
@@ -118,6 +248,7 @@ int ipc_channel_revoke(struct pros_ipc_channel *channel) {
  * until this function returns successfully.
  */
 int ipc_channel_destroy(struct pros_ipc_channel *channel) {
+    struct pros_object_finalize_event finalize = {0, 0, 0};
     if (!channel)
         return PROSENJIT_IPC_EINVAL;
     uint64_t irq_flags = ipc_lock(channel);
@@ -147,7 +278,11 @@ int ipc_channel_destroy(struct pros_ipc_channel *channel) {
             }
         }
     }
-    if (object_release_owner(&channel->object) != 0) {
+    /*
+     * Detach the finalizer while channel state is locked, but do not dispatch
+     * it until after ipc_unlock(): a channel finalizer may reclaim this storage.
+     */
+    if (object_release_owner_deferred(&channel->object, &finalize) != 0) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EBUSY;
     }
@@ -161,6 +296,7 @@ int ipc_channel_destroy(struct pros_ipc_channel *channel) {
         channel->waiters[i] = 0;
     }
     ipc_unlock(channel, irq_flags);
+    object_finalize_dispatch(&finalize);
     return PROSENJIT_IPC_OK;
 }
 
@@ -200,6 +336,8 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
                 channel->waiters[i - 1] = channel->waiters[i];
             --channel->waiter_count;
             channel->waiters[channel->waiter_count] = 0;
+            /* The awakened waiter no longer owns a channel reference. */
+            (void)object_release(&channel->object);
         }
     }
     ipc_unlock(channel, irq_flags);
@@ -255,7 +393,9 @@ uint32_t ipc_channel_capacity(const struct pros_ipc_channel *channel) {
     return channel ? PROSENJIT_IPC_CAPACITY : 0;
 }
 
-int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *thread) {
+int ipc_channel_wait_until(struct pros_ipc_channel *channel,
+                           struct pros_thread *thread, uint64_t deadline_tick)
+{
     if (!channel || !thread)
         return PROSENJIT_IPC_EINVAL;
     uint64_t irq_flags = ipc_lock(channel);
@@ -263,31 +403,55 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
-    /*
-     * A queued message takes precedence over waiter capacity: callers must
-     * retry receive instead of blocking after a sender has already won.
-     */
-    if (channel->count != 0) {
+    if (channel->count != 0u) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EALREADY;
+    }
+    if (deadline_tick != 0u && deadline_tick <= timer_ticks()) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_ETIMEOUT;
     }
     if (channel->waiter_count >= PROSENJIT_IPC_CAPACITY) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
-    for (uint32_t i = 0; i < channel->waiter_count; ++i) {
+    for (uint32_t i = 0u; i < channel->waiter_count; ++i) {
         if (channel->waiters[i] == thread) {
             ipc_unlock(channel, irq_flags);
             return PROSENJIT_IPC_EINVAL;
         }
     }
-    if (thread_block(channel) != 0) {
+    if (object_retain(&channel->object) != 0) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
+    if (thread_block_kind(channel, PROS_THREAD_WAIT_IPC) != 0) {
+        (void)object_release(&channel->object);
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
+    thread->wait_deadline_tick = deadline_tick;
     channel->waiters[channel->waiter_count++] = thread;
     ipc_unlock(channel, irq_flags);
     return PROSENJIT_IPC_OK;
+}
+
+int ipc_channel_wait_timeout(struct pros_ipc_channel *channel,
+                             struct pros_thread *thread, uint64_t timeout_ms)
+{
+    if (timeout_ms == UINT64_MAX)
+        return ipc_channel_wait_until(channel, thread, 0u);
+    if (timeout_ms == 0u)
+        return ipc_channel_wait_until(channel, thread, timer_ticks());
+    uint64_t deadline_tick = 0u;
+    if (timer_deadline_after_ms(timeout_ms, &deadline_tick) != 0)
+        return PROSENJIT_IPC_EINVAL;
+    return ipc_channel_wait_until(channel, thread, deadline_tick);
+}
+
+int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *thread)
+{
+    return ipc_channel_wait_timeout(channel, thread, UINT64_MAX);
 }
 
 /*
@@ -304,8 +468,9 @@ int ipc_channel_waiter_valid(struct pros_ipc_channel *channel,
     if (valid) {
         for (uint32_t i = 0u; i < channel->waiter_count; ++i) {
             struct pros_thread *waiter = channel->waiters[i];
-            if (!waiter || waiter->wait_channel != channel ||
-                waiter->state != PROS_THREAD_BLOCKED) {
+            if (!waiter || waiter->state != PROS_THREAD_BLOCKED ||
+                !thread_wait_registration_matches(
+                    waiter, channel, PROS_THREAD_WAIT_IPC)) {
                 valid = 0;
                 break;
             }
@@ -320,6 +485,7 @@ int ipc_channel_waiter_valid(struct pros_ipc_channel *channel,
         }
     }
     valid = valid && matches == 1u && thread->wait_channel == channel &&
+            thread->wait_kind == PROS_THREAD_WAIT_IPC &&
             thread->state == PROS_THREAD_BLOCKED;
     ipc_unlock(channel, irq_flags);
     return valid;
@@ -339,11 +505,168 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
             channel->waiters[j - 1] = channel->waiters[j];
         --channel->waiter_count;
         channel->waiters[channel->waiter_count] = 0;
+        (void)object_release(&channel->object);
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_OK;
     }
     ipc_unlock(channel, irq_flags);
     return PROSENJIT_IPC_EEMPTY;
+}
+
+
+/*
+ * Exercise the shared PIT worker against a real registered IPC channel waiter.
+ * The caller selects waiter as current before invoking this boot regression.
+ */
+int ipc_timeout_worker_selftest(struct pros_thread *waiter)
+{
+    if (!waiter) return -211;
+    if (thread_current() != waiter) return -212;
+    if (waiter->state != PROS_THREAD_RUNNING) return -213;
+    if (waiter->wait_channel ||
+        waiter->wait_kind != PROS_THREAD_WAIT_NONE) return -214;
+    if (waiter->blocked_syscall || waiter->wait_deadline_tick) return -215;
+    if (waiter->wait_registration.entry_count != 0u) return -216;
+    if (waiter->wait_registration.mode != PROS_WAIT_MODE_ANY) return -217;
+    if (waiter->wait_registration.winner_index != UINT32_MAX) return -218;
+    if (waiter->wait_registration.completed ||
+        waiter->wait_registration.result) return -219;
+    for (uint32_t i = 0u; i < PROS_THREAD_WAIT_OBJECTS_MAX; ++i) {
+        const struct pros_wait_registration_entry *entry =
+            &waiter->wait_registration.entries[i];
+        if (entry->object || entry->kind != PROS_THREAD_WAIT_NONE ||
+            entry->owns_reference || entry->reserved[0] ||
+            entry->reserved[1] || entry->reserved[2])
+            return -1;
+    }
+
+    uint64_t irq_flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) :: "memory");
+    struct pros_ipc_channel channel = {0};
+    struct pros_interrupt_frame saved_frame =
+        waiter->user_interrupt_frame_storage;
+    struct pros_interrupt_frame *saved_frame_ptr = waiter->interrupt_frame;
+    uint32_t saved_frame_kind = waiter->interrupt_frame_kind;
+    uint64_t completed_before = thread_wait_timeout_completed_count();
+    int registered = 0;
+    int result = -22;
+
+    if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK)
+        goto out;
+    result = -23;
+    struct pros_interrupt_frame *frame =
+        &waiter->user_interrupt_frame_storage;
+    *frame = (struct pros_interrupt_frame){0};
+    frame->rip = 0x4002u;
+    frame->cs = 0x1Bu;
+    frame->rflags = 0x202u;
+    frame->user_rsp = 0x70000000u;
+    frame->user_ss = 0x23u;
+    waiter->interrupt_frame = frame;
+    waiter->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    waiter->blocked_syscall = 0x7Eu; /* synthetic blocked IPC receive */
+
+    int wait_rc = ipc_channel_wait_until(
+        &channel, waiter, timer_ticks() + 1u);
+    if (waiter->wait_channel == &channel)
+        registered = 1;
+    if (wait_rc != PROSENJIT_IPC_OK ||
+        waiter->state != PROS_THREAD_BLOCKED ||
+        channel.waiter_count != 1u ||
+        !ipc_channel_waiter_valid(&channel, waiter)) {
+        result = -24;
+        goto out;
+    }
+
+    /* Force the finite deadline due while keeping the PIT IRQ masked. */
+    waiter->wait_deadline_tick = timer_ticks();
+    thread_wait_timeout_tick();
+
+    if (waiter->state != PROS_THREAD_READY) { result = -251; goto out; }
+    if (waiter->wait_channel ||
+        waiter->wait_kind != PROS_THREAD_WAIT_NONE) { result = -252; goto out; }
+    if (waiter->wait_deadline_tick != 0u) { result = -253; goto out; }
+    if (waiter->blocked_syscall != 0u) { result = -254; goto out; }
+    if (frame->rax != PROSENJIT_SYSCALL_ETIMEDOUT) { result = -255; goto out; }
+    if (frame->rip != 0x4002u) { result = -256; goto out; }
+    if (channel.waiter_count != 0u) { result = -257; goto out; }
+    if (channel.object.refcount != 1u) { result = -258; goto out; }
+    if (thread_wait_timeout_completed_count() != completed_before + 1u) {
+        result = -259;
+        goto out;
+    }
+    if (!thread_is_queued(waiter)) { result = -260; goto out; }
+    registered = 0;
+    result = 0;
+
+out:
+    if (registered)
+        (void)ipc_channel_cancel_waiter(&channel, waiter);
+    if (thread_is_queued(waiter))
+        (void)thread_remove_queued(waiter);
+    waiter->state = PROS_THREAD_RUNNING;
+    waiter->wait_channel = 0;
+    waiter->wait_kind = PROS_THREAD_WAIT_NONE;
+    waiter->wait_deadline_tick = 0u;
+    waiter->blocked_syscall = 0u;
+    waiter->blocked_syscall_result = 0u;
+    waiter->blocked_syscall_resume = 0u;
+    for (uint32_t i = 0u; i < PROS_THREAD_WAIT_OBJECTS_MAX; ++i) {
+        waiter->wait_registration.entries[i].object = 0;
+        waiter->wait_registration.entries[i].kind = PROS_THREAD_WAIT_NONE;
+        waiter->wait_registration.entries[i].owns_reference = 0u;
+        waiter->wait_registration.entries[i].reserved[0] = 0u;
+        waiter->wait_registration.entries[i].reserved[1] = 0u;
+        waiter->wait_registration.entries[i].reserved[2] = 0u;
+    }
+    waiter->wait_registration.entry_count = 0u;
+    waiter->wait_registration.mode = PROS_WAIT_MODE_ANY;
+    waiter->wait_registration.winner_index = UINT32_MAX;
+    waiter->wait_registration.completed = 0u;
+    waiter->wait_registration.result = 0u;
+    waiter->interrupt_frame = saved_frame_ptr;
+    waiter->interrupt_frame_kind = saved_frame_kind;
+    waiter->user_interrupt_frame_storage = saved_frame;
+    if (channel.object.type != PROS_OBJECT_NONE)
+        (void)object_release(&channel.object);
+    if (irq_flags & (1ULL << 9))
+        __asm__ volatile ("sti" ::: "memory");
+    return result;
+}
+
+int ipc_timeout_waiter(struct pros_thread *waiter, uint64_t now)
+{
+    if (!waiter || waiter->wait_kind != PROS_THREAD_WAIT_IPC ||
+        !waiter->wait_channel || waiter->wait_deadline_tick == 0u ||
+        waiter->wait_deadline_tick > now)
+        return 0;
+    struct pros_ipc_channel *channel =
+        (struct pros_ipc_channel *)waiter->wait_channel;
+    uint64_t irq_flags = ipc_lock(channel);
+    if (!ipc_channel_valid(channel) || waiter->wait_channel != channel ||
+        waiter->wait_kind != PROS_THREAD_WAIT_IPC ||
+        waiter->wait_deadline_tick == 0u ||
+        waiter->wait_deadline_tick > now) {
+        ipc_unlock(channel, irq_flags);
+        return 0;
+    }
+    for (uint32_t index = 0u; index < channel->waiter_count; ++index) {
+        if (channel->waiters[index] != waiter) continue;
+        if (thread_wake_complete(waiter,
+                PROSENJIT_SYSCALL_ETIMEDOUT) != 0) {
+            ipc_unlock(channel, irq_flags);
+            return -1; /* retry after frame publication or enqueue recovery */
+        }
+        for (uint32_t j = index + 1u; j < channel->waiter_count; ++j)
+            channel->waiters[j - 1u] = channel->waiters[j];
+        --channel->waiter_count;
+        channel->waiters[channel->waiter_count] = 0;
+        (void)object_release(&channel->object);
+        ipc_unlock(channel, irq_flags);
+        return 1;
+    }
+    ipc_unlock(channel, irq_flags);
+    return 0;
 }
 
 int ipc_channel_wake_one(struct pros_ipc_channel *channel) {
@@ -369,6 +692,7 @@ int ipc_channel_wake_one(struct pros_ipc_channel *channel) {
             channel->waiters[i - 1] = channel->waiters[i];
         --channel->waiter_count;
         channel->waiters[channel->waiter_count] = 0;
+        (void)object_release(&channel->object);
     }
     ipc_unlock(channel, irq_flags);
     return rc == 0 ? PROSENJIT_IPC_OK : PROSENJIT_IPC_EINVAL;
@@ -384,23 +708,34 @@ int ipc_channel_selftest(void) {
     static struct pros_handle_table handles;
     static struct pros_thread fake_waiter;
     static const uint8_t message[] = { 0x51u, 0x52u, 0x53u };
+    struct pros_object *operation_pin = 0;
     uint8_t received[sizeof(message)] = {0};
     uint32_t received_length = 0u;
     uint64_t handle;
 
-    if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK)
+    if (ipc_channel_init(&channel) != PROSENJIT_IPC_OK ||
+        object_set_finalizer(&channel.object,
+                             ipc_channel_finalizer_probe, &channel) != 0)
         return -1;
+    ipc_channel_finalizer_probe_result = 0;
     handle_table_init(&handles);
     handle = handle_alloc(&handles, &channel.object,
                           PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE);
     if (handle == PROSENJIT_HANDLE_INVALID ||
         channel.object.refcount != 2u ||
+        handle_acquire(&handles, handle,
+            PROSENJIT_CAP_READ | PROSENJIT_CAP_WRITE, PROS_OBJECT_IPC,
+            &operation_pin) != 0 ||
+        operation_pin != &channel.object ||
+        channel.object.refcount != 3u ||
+        handle_close(&handles, handle) != 0 ||
+        channel.object.refcount != 2u ||
         ipc_channel_destroy(&channel) != PROSENJIT_IPC_EBUSY ||
-        channel.object.refcount != 2u)
-        return -2;
-    if (handle_close(&handles, handle) != 0 ||
+        channel.object.refcount != 2u ||
+        ipc_channel_finalizer_probe_result != 0 ||
+        object_release(operation_pin) != 0 ||
         channel.object.refcount != 1u)
-        return -3;
+        return -2;
 
     if (ipc_channel_send(&channel, message, sizeof(message)) !=
             PROSENJIT_IPC_OK ||
@@ -425,16 +760,39 @@ int ipc_channel_selftest(void) {
         return -7;
     channel.waiters[0] = 0;
     channel.waiter_count = 1u;
+    fake_waiter.process = 0;
+    fake_waiter.owner_kind = PROS_THREAD_OWNER_KERNEL;
+    fake_waiter.state = PROS_THREAD_BLOCKED;
+    fake_waiter.wait_channel = &channel;
+    fake_waiter.wait_kind = PROS_THREAD_WAIT_IPC;
+    fake_waiter.wait_registration.entries[0].object = &channel;
+    fake_waiter.wait_registration.entries[0].kind = PROS_THREAD_WAIT_IPC;
+    fake_waiter.wait_registration.entries[0].owns_reference = 1u;
+    fake_waiter.wait_registration.entry_count = 1u;
+    fake_waiter.wait_registration.mode = PROS_WAIT_MODE_ANY;
+    fake_waiter.wait_registration.winner_index = UINT32_MAX;
+    fake_waiter.wait_registration.completed = 0u;
+    fake_waiter.wait_registration.result = 0u;
     channel.waiters[0] = &fake_waiter;
     if (ipc_channel_destroy(&channel) != PROSENJIT_IPC_EBUSY ||
         channel.object.refcount != 1u)
         return -8;
     channel.waiter_count = 0u;
     channel.waiters[0] = 0;
+    fake_waiter.state = PROS_THREAD_DEAD;
+    fake_waiter.wait_channel = 0;
+    fake_waiter.wait_kind = PROS_THREAD_WAIT_NONE;
+    fake_waiter.wait_registration.entries[0].object = 0;
+    fake_waiter.wait_registration.entries[0].kind = PROS_THREAD_WAIT_NONE;
+    fake_waiter.wait_registration.entries[0].owns_reference = 0u;
+    fake_waiter.wait_registration.entry_count = 0u;
+    fake_waiter.wait_registration.mode = PROS_WAIT_MODE_ANY;
+    fake_waiter.wait_registration.winner_index = UINT32_MAX;
 
     if (ipc_channel_destroy(&channel) != PROSENJIT_IPC_OK ||
         channel.object.type != PROS_OBJECT_NONE ||
         channel.object.refcount != 0u ||
+        ipc_channel_finalizer_probe_result != 1 ||
         ipc_channel_send(&channel, message, sizeof(message)) !=
             PROSENJIT_IPC_EINVAL ||
         ipc_channel_destroy(&channel) != PROSENJIT_IPC_EINVAL)
@@ -464,16 +822,48 @@ int ipc_channel_selftest(void) {
     fake_waiter.interrupt_frame = 0;
     fake_waiter.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     fake_waiter.wait_channel = &channel;
+    fake_waiter.wait_kind = PROS_THREAD_WAIT_IPC;
+    fake_waiter.wait_registration.entries[0].object = &channel;
+    fake_waiter.wait_registration.entries[0].kind = PROS_THREAD_WAIT_IPC;
+    fake_waiter.wait_registration.entries[0].owns_reference = 1u;
+    fake_waiter.wait_registration.entry_count = 1u;
+    fake_waiter.wait_registration.mode = PROS_WAIT_MODE_ANY;
+    fake_waiter.wait_registration.winner_index = UINT32_MAX;
+    fake_waiter.wait_registration.completed = 0u;
+    fake_waiter.wait_registration.result = 0u;
     fake_waiter.next = 0;
     fake_waiter.prev = 0;
+    if (object_retain(&channel.object) != 0)
+        return -11;
     channel.waiters[0] = &fake_waiter;
     channel.waiter_count = 1u;
+    if (!ipc_channel_waiter_valid(&channel, &fake_waiter))
+        return -11;
+    fake_waiter.wait_registration.entries[0].reserved[0] = 1u;
+    int malformed_ipc_waiter_accepted =
+        ipc_channel_waiter_valid(&channel, &fake_waiter);
+    fake_waiter.wait_registration.entries[0].reserved[0] = 0u;
+    if (malformed_ipc_waiter_accepted)
+        return -11;
+    if (!ipc_channel_waiter_valid(&channel, &fake_waiter))
+        return -11;
+    /* Duplicate queue links would otherwise release the same wait pin twice. */
+    channel.waiters[1] = &fake_waiter;
+    channel.waiter_count = 2u;
+    int duplicate_ipc_waiter_accepted =
+        ipc_channel_waiter_valid(&channel, &fake_waiter);
+    channel.waiters[1] = 0;
+    channel.waiter_count = 1u;
+    if (duplicate_ipc_waiter_accepted ||
+        !ipc_channel_waiter_valid(&channel, &fake_waiter))
+        return -11;
 
     if (ipc_channel_revoke(&channel) != PROSENJIT_IPC_OK ||
         ipc_channel_send(&channel, message, sizeof(message)) !=
             PROSENJIT_IPC_EINVAL ||
         channel.count != 0u || channel.head != channel.tail ||
         channel.waiter_count != 0u || channel.waiters[0] != 0 ||
+        channel.object.refcount != 2u ||
         fake_waiter.state != PROS_THREAD_READY ||
         fake_waiter.wait_channel != 0 ||
         !thread_is_queued(&fake_waiter) ||
@@ -488,5 +878,6 @@ int ipc_channel_selftest(void) {
     fake_waiter.state = PROS_THREAD_DEAD;
     fake_waiter.owner_kind = PROS_THREAD_OWNER_PROCESS;
     fake_waiter.wait_channel = 0;
+    fake_waiter.wait_kind = PROS_THREAD_WAIT_NONE;
     return 0;
 }

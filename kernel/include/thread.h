@@ -49,6 +49,35 @@ _Static_assert(__builtin_offsetof(struct pros_interrupt_frame, user_rsp) == 144,
 _Static_assert(sizeof(struct pros_interrupt_frame) == 160,
                "long-mode interrupt frame must be 20 qwords");
 
+#define PROS_THREAD_WAIT_OBJECTS_MAX 4u
+
+enum pros_wait_mode {
+    PROS_WAIT_MODE_ANY = 0,
+    PROS_WAIT_MODE_ALL = 1,
+};
+
+/*
+ * Per-thread wait transaction. Object-specific waiter queues still own the
+ * retained references; this descriptor records the complete registration set
+ * and its completion outcome. The fixed bound keeps registration allocation-
+ * free and makes teardown validation deterministic.
+ */
+struct pros_wait_registration_entry {
+    void *object;
+    uint32_t kind;
+    uint8_t owns_reference;
+    uint8_t reserved[3];
+};
+
+struct pros_wait_registration {
+    struct pros_wait_registration_entry entries[PROS_THREAD_WAIT_OBJECTS_MAX];
+    uint32_t entry_count;
+    uint32_t mode;
+    uint32_t winner_index;
+    uint32_t completed;
+    uint64_t result;
+};
+
 struct pros_thread {
     uint64_t tid;
     struct pros_process *process;
@@ -61,8 +90,16 @@ struct pros_thread {
     /* Stable per-thread backing for a saved CPL3 IRET frame. */
     struct pros_interrupt_frame user_interrupt_frame_storage;
     uint32_t interrupt_frame_kind;
+    /* Exact CPL0 idle continuation that trusted kernel code marked safe to reap. */
+    uint64_t termination_safe_rip;
     void *wait_channel;
+    uint32_t wait_kind;
     uint64_t blocked_syscall;
+    uint64_t blocked_syscall_result;
+    uint32_t blocked_syscall_resume;
+    /* Zero means an infinite wait; otherwise an absolute PIT deadline. */
+    uint64_t wait_deadline_tick;
+    struct pros_wait_registration wait_registration;
     struct pros_thread *next;
     struct pros_thread *prev;
     struct pros_thread *registry_next;
@@ -102,6 +139,7 @@ int thread_process_is_current(const struct pros_process *process);
 int thread_process_has_live(const struct pros_process *process);
 int thread_process_reapable(const struct pros_process *process);
 int thread_process_termination_preflight(struct pros_process *process);
+int thread_mark_current_termination_safe(uint64_t safe_rip);
 int thread_terminate_process(struct pros_process *process);
 int thread_reap_process(struct pros_process *process);
 int thread_reap_kernel(struct pros_thread *thread);
@@ -113,8 +151,24 @@ struct pros_thread *thread_dequeue(void);
 struct pros_thread *thread_current(void);
 int thread_schedule(void);
 int thread_schedule_preempt(void);
+enum pros_thread_wait_kind {
+    PROS_THREAD_WAIT_NONE = 0,
+    PROS_THREAD_WAIT_IPC = 1,
+    PROS_THREAD_WAIT_EVENT = 2
+};
+int thread_wait_registration_matches(const struct pros_thread *thread,
+                                      const void *object, uint32_t kind);
 int thread_block(void *wait_channel);
+int thread_block_kind(void *wait_channel, enum pros_thread_wait_kind kind);
 int thread_wake(struct pros_thread *thread);
+/* Complete a blocked syscall without replaying its INT 0x80 instruction. */
+int thread_wake_complete(struct pros_thread *thread, uint64_t result);
+/* Shared PIT/scheduler deadline worker for all typed wait registrations. */
+void thread_wait_timeout_tick(void);
+/* Monotonic diagnostics for timeout completion, retry and invalid registration. */
+uint64_t thread_wait_timeout_completed_count(void);
+uint64_t thread_wait_timeout_retry_count(void);
+uint64_t thread_wait_timeout_invalid_count(void);
 int thread_has_runnable(void);
 
 /* Read-only scheduler population counters for observability. */

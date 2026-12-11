@@ -7,6 +7,8 @@ uint64_t timer_ticks(void);
 uint32_t timer_frequency_hz(void);
 /* Monotonic uptime derived from timer_ticks(), rounded down to milliseconds. */
 uint64_t timer_uptime_ms(void);
+/* Convert a timeout to an absolute PIT deadline; zero means infinite. */
+int timer_deadline_after_ms(uint64_t timeout_ms, uint64_t *deadline_out);
 /* Validate the monotonic time source contract after timer initialization. */
 int timer_selftest(void);
 void timer_dispatch(uint64_t *frame);

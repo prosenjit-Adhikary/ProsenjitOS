@@ -2,9 +2,12 @@
 #include "thread.h"
 #include "syscall.h"
 #include "ipc.h"
+#include "event.h"
 #include "heap.h"
 #include "memory.h"
 #include "paging.h"
+#include "timer.h"
+#include "../../include/abi/syscall.h"
 
 static uint64_t thread_irq_save(void) {
     uint64_t flags;
@@ -16,11 +19,125 @@ static void thread_irq_restore(uint64_t flags) {
     __asm__ volatile ("pushq %0; popfq" :: "r"(flags) : "memory", "cc");
 }
 
+static void thread_wait_registration_reset(struct pros_thread *thread)
+{
+    if (!thread) return;
+    for (uint32_t i = 0u; i < PROS_THREAD_WAIT_OBJECTS_MAX; ++i) {
+        thread->wait_registration.entries[i].object = 0;
+        thread->wait_registration.entries[i].kind = PROS_THREAD_WAIT_NONE;
+        thread->wait_registration.entries[i].owns_reference = 0u;
+        thread->wait_registration.entries[i].reserved[0] = 0u;
+        thread->wait_registration.entries[i].reserved[1] = 0u;
+        thread->wait_registration.entries[i].reserved[2] = 0u;
+    }
+    thread->wait_registration.entry_count = 0u;
+    thread->wait_registration.mode = PROS_WAIT_MODE_ANY;
+    thread->wait_registration.winner_index = UINT32_MAX;
+    thread->wait_registration.completed = 0u;
+    thread->wait_registration.result = 0u;
+}
+
+static int thread_wait_registration_empty(
+    const struct pros_wait_registration *registration)
+{
+    if (!registration || registration->entry_count != 0u ||
+        registration->mode != PROS_WAIT_MODE_ANY ||
+        registration->winner_index != UINT32_MAX ||
+        registration->completed != 0u || registration->result != 0u)
+        return 0;
+    for (uint32_t i = 0u; i < PROS_THREAD_WAIT_OBJECTS_MAX; ++i) {
+        const struct pros_wait_registration_entry *entry =
+            &registration->entries[i];
+        if (entry->object || entry->kind != PROS_THREAD_WAIT_NONE ||
+            entry->owns_reference || entry->reserved[0] ||
+            entry->reserved[1] || entry->reserved[2])
+            return 0;
+    }
+    return 1;
+}
+
+static int thread_wait_registration_single_valid(
+    const struct pros_wait_registration *registration,
+    const void *object, uint32_t kind)
+{
+    if (!registration || !object || registration->entry_count != 1u ||
+        registration->mode != PROS_WAIT_MODE_ANY ||
+        registration->winner_index != UINT32_MAX ||
+        registration->completed != 0u || registration->result != 0u)
+        return 0;
+    const struct pros_wait_registration_entry *entry =
+        &registration->entries[0];
+    if (entry->object != object || entry->kind != kind ||
+        entry->owns_reference != 1u || entry->reserved[0] ||
+        entry->reserved[1] || entry->reserved[2])
+        return 0;
+    for (uint32_t i = 1u; i < PROS_THREAD_WAIT_OBJECTS_MAX; ++i) {
+        const struct pros_wait_registration_entry *unused =
+            &registration->entries[i];
+        if (unused->object || unused->kind != PROS_THREAD_WAIT_NONE ||
+            unused->owns_reference || unused->reserved[0] ||
+            unused->reserved[1] || unused->reserved[2])
+            return 0;
+    }
+    return 1;
+}
+
+static int thread_wait_registration_multi_valid(
+    const struct pros_wait_registration *registration)
+{
+    if (!registration || registration->entry_count < 2u ||
+        registration->entry_count > PROS_THREAD_WAIT_OBJECTS_MAX ||
+        (registration->mode != PROS_WAIT_MODE_ANY &&
+         registration->mode != PROS_WAIT_MODE_ALL) ||
+        registration->winner_index != UINT32_MAX ||
+        registration->completed != 0u || registration->result != 0u)
+        return 0;
+
+    for (uint32_t i = 0u; i < registration->entry_count; ++i) {
+        const struct pros_wait_registration_entry *entry =
+            &registration->entries[i];
+        if (!entry->object ||
+            (entry->kind != PROS_THREAD_WAIT_IPC &&
+             entry->kind != PROS_THREAD_WAIT_EVENT) ||
+            entry->owns_reference != 1u || entry->reserved[0] ||
+            entry->reserved[1] || entry->reserved[2])
+            return 0;
+        for (uint32_t j = i + 1u; j < registration->entry_count; ++j) {
+            const struct pros_wait_registration_entry *other =
+                &registration->entries[j];
+            if (entry->object == other->object)
+                return 0;
+        }
+    }
+
+    for (uint32_t i = registration->entry_count;
+         i < PROS_THREAD_WAIT_OBJECTS_MAX; ++i) {
+        const struct pros_wait_registration_entry *unused =
+            &registration->entries[i];
+        if (unused->object || unused->kind != PROS_THREAD_WAIT_NONE ||
+            unused->owns_reference || unused->reserved[0] ||
+            unused->reserved[1] || unused->reserved[2])
+            return 0;
+    }
+    return 1;
+}
+
+int thread_wait_registration_matches(const struct pros_thread *thread,
+                                      const void *object, uint32_t kind)
+{
+    return thread && thread->wait_channel == object &&
+           thread->wait_kind == kind &&
+           thread_wait_registration_single_valid(
+               &thread->wait_registration, object, kind);
+}
 
 static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
 static struct pros_thread *current_thread;
 static struct pros_thread *thread_registry;
+static volatile uint64_t wait_timeout_completed;
+static volatile uint64_t wait_timeout_retries;
+static volatile uint64_t wait_timeout_invalid;
 
 static int thread_interrupt_frame_valid(
     const struct pros_interrupt_frame *frame,
@@ -29,6 +146,8 @@ static int thread_interrupt_frame_valid(
 extern int cpu_set_kernel_stack(uint64_t stack_top);
 extern uint64_t cpu_get_kernel_stack(void);
 extern char stack_top[];
+extern char __kernel_text_start[];
+extern char __kernel_text_end[];
 
 #define PROS_THREAD_STACK_ARENA_BASE 0xFFFF800800000000ULL
 #define PROS_THREAD_STACK_SLOT_PAGES 6ULL
@@ -303,6 +422,9 @@ int thread_manager_init(void) {
     runq_tail = 0;
     current_thread = 0;
     thread_registry = 0;
+    wait_timeout_completed = 0u;
+    wait_timeout_retries = 0u;
+    wait_timeout_invalid = 0u;
     for (uint32_t i = 0; i < (PROS_THREAD_STACK_SLOT_COUNT + 63u) / 64u; ++i)
         thread_stack_slots[i] = 0u;
     return 0;
@@ -345,7 +467,11 @@ int thread_manager_selftest_reset(void) {
         it->interrupt_frame = 0;
         it->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
         it->wait_channel = 0;
+        it->wait_kind = PROS_THREAD_WAIT_NONE;
+        thread_wait_registration_reset(it);
         it->blocked_syscall = 0;
+        it->blocked_syscall_result = 0u;
+        it->blocked_syscall_resume = 0u;
         it->process = 0;
         it->state = PROS_THREAD_DEAD;
         it = next;
@@ -355,6 +481,9 @@ int thread_manager_selftest_reset(void) {
     runq_tail = 0;
     current_thread = 0;
     thread_registry = 0;
+    wait_timeout_completed = 0u;
+    wait_timeout_retries = 0u;
+    wait_timeout_invalid = 0u;
     for (uint32_t i = 0; i < (PROS_THREAD_STACK_SLOT_COUNT + 63u) / 64u; ++i)
         thread_stack_slots[i] = 0u;
     return 0;
@@ -395,10 +524,16 @@ static int thread_initialize(struct pros_thread *thread,
     thread->entry = entry;
     thread->interrupt_frame = 0;
     thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    thread->termination_safe_rip = 0u;
     for (size_t i = 0; i < sizeof(thread->user_interrupt_frame_storage) / sizeof(uint64_t); ++i)
         ((uint64_t *)&thread->user_interrupt_frame_storage)[i] = 0;
     thread->wait_channel = 0;
+    thread->wait_kind = PROS_THREAD_WAIT_NONE;
     thread->blocked_syscall = 0;
+    thread->blocked_syscall_result = 0u;
+    thread->blocked_syscall_resume = 0u;
+    thread->wait_deadline_tick = 0u;
+    thread_wait_registration_reset(thread);
     thread->context.r15 = 0;
     thread->context.r14 = 0;
     thread->context.r13 = 0;
@@ -536,6 +671,9 @@ int thread_process_reapable(const struct pros_process *process) {
          thread = thread->registry_next) {
         if (thread->process != process) continue;
         if (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
+            thread->wait_kind != PROS_THREAD_WAIT_NONE ||
+            thread->blocked_syscall || thread->blocked_syscall_result ||
+            thread->blocked_syscall_resume || thread->wait_deadline_tick ||
             thread_is_queued(thread)) return 0;
 
         if (thread->kernel_stack_base) {
@@ -567,7 +705,12 @@ int thread_process_termination_preflight(struct pros_process *process) {
          thread = thread->registry_next) {
         if (thread->process != process) continue;
         if (thread->state == PROS_THREAD_DEAD) {
-            if (thread->wait_channel) {
+            if (thread->wait_channel ||
+                thread->wait_kind != PROS_THREAD_WAIT_NONE ||
+                !thread_wait_registration_empty(&thread->wait_registration) ||
+                thread->blocked_syscall || thread->blocked_syscall_result ||
+                thread->blocked_syscall_resume || thread->wait_deadline_tick ||
+                thread->termination_safe_rip != 0u) {
                 thread_irq_restore(irq_flags);
                 return -1;
             }
@@ -580,7 +723,8 @@ int thread_process_termination_preflight(struct pros_process *process) {
          * like a safe USER/NONE continuation and discard kernel resources.
          */
         if (!thread->interrupt_frame) {
-            if (thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE) {
+            if (thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE ||
+                thread->termination_safe_rip != 0u) {
                 thread_irq_restore(irq_flags);
                 return -1;
             }
@@ -591,12 +735,20 @@ int thread_process_termination_preflight(struct pros_process *process) {
                 thread_irq_restore(irq_flags);
                 return -1;
             }
-            /* A valid saved CPL0 continuation must run to completion. */
-            thread_irq_restore(irq_flags);
-            return -1;
+            /*
+             * Ordinary CPL0 continuations must run to completion. Only a
+             * trusted kernel-marked idle continuation at the exact approved
+             * RIP may be terminated by an external reaper.
+             */
+            if (thread->termination_safe_rip == 0u ||
+                thread->interrupt_frame->rip != thread->termination_safe_rip) {
+                thread_irq_restore(irq_flags);
+                return -1;
+            }
         } else if (thread->interrupt_frame_kind ==
                        PROS_INTERRUPT_FRAME_USER) {
-            if (!thread_interrupt_frame_valid(thread->interrupt_frame,
+            if (thread->termination_safe_rip != 0u ||
+                !thread_interrupt_frame_valid(thread->interrupt_frame,
                     PROS_INTERRUPT_FRAME_USER)) {
                 thread_irq_restore(irq_flags);
                 return -1;
@@ -605,13 +757,64 @@ int thread_process_termination_preflight(struct pros_process *process) {
             thread_irq_restore(irq_flags);
             return -1;
         }
-        if (thread->wait_channel &&
-            !ipc_channel_waiter_valid(
-                (struct pros_ipc_channel *)thread->wait_channel, thread)) {
+        if (thread->wait_channel) {
+            struct pros_wait_registration *registration =
+                &thread->wait_registration;
+            if (!thread_wait_registration_single_valid(
+                    registration, thread->wait_channel,
+                    thread->wait_kind)) {
+                thread_irq_restore(irq_flags);
+                return -1;
+            }
+            int waiter_valid = 0;
+            if (thread->wait_kind == PROS_THREAD_WAIT_IPC)
+                waiter_valid = ipc_channel_waiter_valid(
+                    (struct pros_ipc_channel *)thread->wait_channel, thread);
+            else if (thread->wait_kind == PROS_THREAD_WAIT_EVENT)
+                waiter_valid = event_waiter_valid(
+                    (struct pros_event *)thread->wait_channel, thread);
+            if (!waiter_valid) {
+                thread_irq_restore(irq_flags);
+                return -1;
+            }
+        } else if (thread->wait_kind != PROS_THREAD_WAIT_NONE ||
+                   !thread_wait_registration_empty(
+                       &thread->wait_registration)) {
             thread_irq_restore(irq_flags);
             return -1;
         }
     }
+    thread_irq_restore(irq_flags);
+    return 0;
+}
+
+int thread_mark_current_termination_safe(uint64_t safe_rip)
+{
+    uint64_t irq_flags;
+    /*
+     * The current kernel is linked at 1 MiB and executes through its
+     * identity-mapped text, not a mandatory high-half virtual address.
+     * Validate the continuation against the linker-defined kernel text
+     * interval instead of assuming a high-half layout.
+     */
+    const uint64_t kernel_text_start =
+        (uint64_t)(uintptr_t)__kernel_text_start;
+    const uint64_t kernel_text_end =
+        (uint64_t)(uintptr_t)__kernel_text_end;
+    if (safe_rip == 0u || kernel_text_start >= kernel_text_end ||
+        safe_rip < kernel_text_start || safe_rip >= kernel_text_end)
+        return -1;
+    irq_flags = thread_irq_save();
+    struct pros_thread *thread = current_thread;
+    if (!thread || !thread->process ||
+        thread->owner_kind != PROS_THREAD_OWNER_PROCESS ||
+        thread->state != PROS_THREAD_RUNNING ||
+        thread->termination_safe_rip != 0u ||
+        thread->wait_channel || thread->blocked_syscall) {
+        thread_irq_restore(irq_flags);
+        return -1;
+    }
+    thread->termination_safe_rip = safe_rip;
     thread_irq_restore(irq_flags);
     return 0;
 }
@@ -650,17 +853,32 @@ int thread_terminate_process(struct pros_process *process) {
             continue;
         if (thread == current_thread)
             terminated_current = 1;
-        if (thread->wait_channel &&
-            ipc_channel_cancel_waiter(
-                (struct pros_ipc_channel *)thread->wait_channel,
-                thread) != PROSENJIT_IPC_OK) {
+        if (thread->wait_channel) {
+            int cancel_rc = -1;
+            if (thread->wait_kind == PROS_THREAD_WAIT_IPC)
+                cancel_rc = ipc_channel_cancel_waiter(
+                    (struct pros_ipc_channel *)thread->wait_channel, thread);
+            else if (thread->wait_kind == PROS_THREAD_WAIT_EVENT)
+                cancel_rc = event_cancel_waiter(
+                    (struct pros_event *)thread->wait_channel, thread);
+            if (cancel_rc != 0) {
+                thread_irq_restore(irq_flags);
+                return -1;
+            }
+        } else if (thread->wait_kind != PROS_THREAD_WAIT_NONE) {
             thread_irq_restore(irq_flags);
             return -1;
         }
         thread->wait_channel = 0;
+        thread->wait_kind = PROS_THREAD_WAIT_NONE;
+        thread_wait_registration_reset(thread);
         thread->blocked_syscall = 0;
+        thread->blocked_syscall_result = 0u;
+        thread->blocked_syscall_resume = 0u;
+        thread->wait_deadline_tick = 0u;
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+        thread->termination_safe_rip = 0u;
         thread->next = 0;
         thread->prev = 0;
         thread->state = PROS_THREAD_DEAD;
@@ -693,7 +911,10 @@ int thread_reap_process(struct pros_process *process) {
         if (thread->process != process) continue;
         uint64_t stack_base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
         if (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
-            thread_is_queued(thread)) {
+            thread->wait_kind != PROS_THREAD_WAIT_NONE ||
+            thread->blocked_syscall || thread->blocked_syscall_result ||
+            thread->blocked_syscall_resume || thread->wait_deadline_tick ||
+            thread->termination_safe_rip != 0u || thread_is_queued(thread)) {
             thread_irq_restore(irq_flags);
             return -1;
         }
@@ -747,8 +968,13 @@ int thread_reap_process(struct pros_process *process) {
         thread->process = 0;
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+        thread->termination_safe_rip = 0u;
         thread->wait_channel = 0;
+        thread->wait_kind = PROS_THREAD_WAIT_NONE;
+        thread_wait_registration_reset(thread);
         thread->blocked_syscall = 0;
+        thread->blocked_syscall_result = 0u;
+        thread->blocked_syscall_resume = 0u;
     }
     thread_irq_restore(irq_flags);
     return 0;
@@ -757,7 +983,10 @@ int thread_reap_kernel(struct pros_thread *thread) {
     if (!thread || thread->owner_kind != PROS_THREAD_OWNER_KERNEL ||
         thread->process || thread == current_thread ||
         thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
-        thread_is_queued(thread) || !thread_kernel_stack_valid(thread))
+        thread->blocked_syscall || thread->blocked_syscall_result ||
+        thread->blocked_syscall_resume || thread->wait_deadline_tick ||
+        thread_is_queued(thread) ||
+        !thread_kernel_stack_valid(thread))
         return -1;
 
     uint64_t rsp;
@@ -779,7 +1008,12 @@ int thread_reap_kernel(struct pros_thread *thread) {
     thread->interrupt_frame = 0;
     thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     thread->wait_channel = 0;
+    thread->wait_kind = PROS_THREAD_WAIT_NONE;
+    thread_wait_registration_reset(thread);
     thread->blocked_syscall = 0;
+    thread->blocked_syscall_result = 0u;
+    thread->blocked_syscall_resume = 0u;
+    thread->wait_deadline_tick = 0u;
     return 0;
 }
 
@@ -939,11 +1173,20 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
          */
         if (prev) {
             if (prev->wait_channel) {
-                (void)ipc_channel_cancel_waiter(
-                    (struct pros_ipc_channel *)prev->wait_channel, prev);
+                if (prev->wait_kind == PROS_THREAD_WAIT_IPC)
+                    (void)ipc_channel_cancel_waiter(
+                        (struct pros_ipc_channel *)prev->wait_channel, prev);
+                else if (prev->wait_kind == PROS_THREAD_WAIT_EVENT)
+                    (void)event_cancel_waiter(
+                        (struct pros_event *)prev->wait_channel, prev);
             }
             prev->wait_channel = 0;
+            prev->wait_kind = PROS_THREAD_WAIT_NONE;
+            thread_wait_registration_reset(prev);
             prev->blocked_syscall = 0;
+            prev->blocked_syscall_result = 0u;
+            prev->blocked_syscall_resume = 0u;
+            prev->wait_deadline_tick = 0u;
             prev->interrupt_frame = 0;
             prev->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
             prev->state = PROS_THREAD_DEAD;
@@ -962,6 +1205,21 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         prev->interrupt_frame = thread_capture_interrupt_frame(
             prev, current_frame, frame_kind);
         if (!prev->interrupt_frame) {
+            if (prev->wait_channel) {
+                if (prev->wait_kind == PROS_THREAD_WAIT_IPC)
+                    (void)ipc_channel_cancel_waiter(
+                        (struct pros_ipc_channel *)prev->wait_channel, prev);
+                else if (prev->wait_kind == PROS_THREAD_WAIT_EVENT)
+                    (void)event_cancel_waiter(
+                        (struct pros_event *)prev->wait_channel, prev);
+            }
+            prev->wait_channel = 0;
+            prev->wait_kind = PROS_THREAD_WAIT_NONE;
+            thread_wait_registration_reset(prev);
+            prev->blocked_syscall = 0;
+            prev->blocked_syscall_result = 0u;
+            prev->blocked_syscall_resume = 0u;
+            prev->wait_deadline_tick = 0u;
             prev->state = PROS_THREAD_DEAD;
             current_thread = 0;
             (void)thread_activate_bootstrap_stack();
@@ -979,8 +1237,15 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             prev->blocked_syscall != 0 &&
             prev->wait_channel != 0 &&
             frame_kind == PROS_INTERRUPT_FRAME_USER) {
-            (void)ipc_channel_wake_one(
-                (struct pros_ipc_channel *)prev->wait_channel);
+            if (prev->wait_kind == PROS_THREAD_WAIT_IPC) {
+                (void)ipc_channel_wake_one(
+                    (struct pros_ipc_channel *)prev->wait_channel);
+            } else if (prev->wait_kind == PROS_THREAD_WAIT_EVENT) {
+                (void)event_wake_waiters(
+                    (struct pros_event *)prev->wait_channel);
+            }
+            /* Shared retry after a fresh USER frame has been published. */
+            thread_wait_timeout_tick();
         }
     }
     struct pros_thread *next;
@@ -1027,6 +1292,8 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             next->interrupt_frame = 0;
             next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
             next->blocked_syscall = 0;
+            next->blocked_syscall_result = 0u;
+            next->blocked_syscall_resume = 0u;
             next->state = PROS_THREAD_DEAD;
         }
     } while (next->state == PROS_THREAD_DEAD ||
@@ -1135,18 +1402,57 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     return frame;
 }
 
-int thread_block(void *wait_channel) {
+int thread_block_kind(void *wait_channel, enum pros_thread_wait_kind kind) {
     if (!current_thread || !wait_channel ||
-        current_thread->state != PROS_THREAD_RUNNING)
+        (kind != PROS_THREAD_WAIT_IPC && kind != PROS_THREAD_WAIT_EVENT) ||
+        current_thread->state != PROS_THREAD_RUNNING ||
+        current_thread->wait_channel || current_thread->wait_kind != PROS_THREAD_WAIT_NONE)
+        return -1;
+    /*
+     * Legacy IPC/EVENT waits are represented as one-entry ANY registrations.
+     * Check the descriptor before publishing any blocked-thread metadata.
+     */
+    struct pros_wait_registration *registration =
+        &current_thread->wait_registration;
+    if (!thread_wait_registration_empty(registration))
         return -1;
     current_thread->wait_channel = wait_channel;
+    current_thread->wait_kind = (uint32_t)kind;
+    registration->entries[0].object = wait_channel;
+    registration->entries[0].kind = (uint32_t)kind;
+    registration->entries[0].owns_reference = 1u;
+    registration->entry_count = 1u;
+    registration->mode = PROS_WAIT_MODE_ANY;
+    registration->winner_index = UINT32_MAX;
+    registration->completed = 0u;
+    registration->result = 0u;
+    current_thread->blocked_syscall_result = 0u;
+    current_thread->blocked_syscall_resume = 0u;
+    current_thread->wait_deadline_tick = 0u;
     current_thread->state = PROS_THREAD_BLOCKED;
     return 0;
+}
+
+int thread_block(void *wait_channel) {
+    return thread_block_kind(wait_channel, PROS_THREAD_WAIT_IPC);
 }
 
 int thread_wake(struct pros_thread *thread) {
     if (!thread || thread->state != PROS_THREAD_BLOCKED ||
         !thread_process_runnable(thread))
+        return -1;
+
+    /*
+     * The legacy wake path removes exactly one object-queue registration.
+     * Until coordinated multi-queue completion is installed, refusing a
+     * multi-entry descriptor is safer than waking it from only one object
+     * and leaking the other retained references / queue links.
+     */
+    if (thread->wait_registration.entry_count > 1u ||
+        (thread->wait_registration.entry_count == 1u &&
+         !thread_wait_registration_single_valid(
+             &thread->wait_registration, thread->wait_channel,
+             thread->wait_kind)))
         return -1;
 
     if (thread->blocked_syscall != 0 &&
@@ -1162,13 +1468,22 @@ int thread_wake(struct pros_thread *thread) {
      * blocked receiver's frame and wake state unchanged.
      */
     uint64_t blocked_syscall = thread->blocked_syscall;
+    uint32_t completed_syscall = thread->blocked_syscall_resume;
     uint64_t original_rax = 0;
     uint64_t original_rip = 0;
     if (blocked_syscall != 0) {
         original_rax = thread->interrupt_frame->rax;
         original_rip = thread->interrupt_frame->rip;
-        thread->interrupt_frame->rax = blocked_syscall;
-        thread->interrupt_frame->rip = original_rip - 2u;
+        if (thread->blocked_syscall_resume) {
+            /* The wait condition itself completed; return directly to CPL3. */
+            thread->interrupt_frame->rax = thread->blocked_syscall_result;
+        } else {
+            /* Data-bearing waits such as IPC must replay the syscall. */
+            thread->interrupt_frame->rax = blocked_syscall;
+            thread->interrupt_frame->rip = original_rip - 2u;
+        }
+    } else if (thread->blocked_syscall_resume) {
+        return -1;
     }
 
     thread->state = PROS_THREAD_READY;
@@ -1182,10 +1497,108 @@ int thread_wake(struct pros_thread *thread) {
     }
     if (blocked_syscall != 0)
         thread->blocked_syscall = 0;
+    thread->blocked_syscall_result = 0u;
+    thread->blocked_syscall_resume = 0u;
+    /*
+     * A timed IPC receive replays its syscall after data wakeup. Preserve its
+     * absolute deadline across that replay; timeout completion clears it.
+     */
+    if (blocked_syscall != PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT ||
+        completed_syscall)
+        thread->wait_deadline_tick = 0u;
     thread->wait_channel = 0;
+    thread->wait_kind = PROS_THREAD_WAIT_NONE;
+    thread_wait_registration_reset(thread);
     return 0;
 }
 
+int thread_wake_complete(struct pros_thread *thread, uint64_t result)
+{
+    if (!thread || thread->blocked_syscall == 0u ||
+        thread->blocked_syscall_resume)
+        return -1;
+    thread->blocked_syscall_result = result;
+    thread->blocked_syscall_resume = 1u;
+    if (thread_wake(thread) == 0)
+        return 0;
+    thread->blocked_syscall_result = 0u;
+    thread->blocked_syscall_resume = 0u;
+    return -1;
+}
+
+/*
+ * One deadline worker owns timeout dispatch for every typed wait. The
+ * registry is stable while interrupts are disabled; wait-kind-specific code
+ * performs the object-locked unlink and drops the waiter's object reference.
+ */
+void thread_wait_timeout_tick(void)
+{
+    uint64_t flags = thread_irq_save();
+    uint64_t now = timer_ticks();
+
+    /*
+     * The registry is stable with local interrupts disabled on this UP
+     * scheduler. Validate both the per-thread transaction and its object queue
+     * before dispatch; a corrupt/stale link must never be woken as a timeout.
+     */
+    for (struct pros_thread *waiter = thread_registry; waiter;
+         waiter = waiter->registry_next) {
+        if (waiter->state != PROS_THREAD_BLOCKED ||
+            waiter->wait_deadline_tick == 0u ||
+            waiter->wait_deadline_tick > now)
+            continue;
+
+        if (!waiter->wait_channel ||
+            !thread_wait_registration_single_valid(
+                &waiter->wait_registration, waiter->wait_channel,
+                waiter->wait_kind)) {
+            ++wait_timeout_invalid;
+            continue;
+        }
+
+        int queue_valid = 0;
+        int dispatch_rc = 0;
+        if (waiter->wait_kind == PROS_THREAD_WAIT_IPC) {
+            queue_valid = ipc_channel_waiter_valid(
+                (struct pros_ipc_channel *)waiter->wait_channel, waiter);
+            if (queue_valid)
+                dispatch_rc = ipc_timeout_waiter(waiter, now);
+        } else if (waiter->wait_kind == PROS_THREAD_WAIT_EVENT) {
+            queue_valid = event_waiter_valid(
+                (struct pros_event *)waiter->wait_channel, waiter);
+            if (queue_valid)
+                dispatch_rc = event_timeout_waiter(waiter, now);
+        } else {
+            ++wait_timeout_invalid;
+            continue;
+        }
+
+        if (!queue_valid || dispatch_rc == 0) {
+            ++wait_timeout_invalid;
+        } else if (dispatch_rc < 0) {
+            /* Failed frame publication/enqueue remains queued for next tick. */
+            ++wait_timeout_retries;
+        } else {
+            ++wait_timeout_completed;
+        }
+    }
+    thread_irq_restore(flags);
+}
+
+uint64_t thread_wait_timeout_completed_count(void)
+{
+    return wait_timeout_completed;
+}
+
+uint64_t thread_wait_timeout_retry_count(void)
+{
+    return wait_timeout_retries;
+}
+
+uint64_t thread_wait_timeout_invalid_count(void)
+{
+    return wait_timeout_invalid;
+}
 static void thread_kernel_selftest_entry(void) { }
 
 int thread_kernel_selftest(void) {
@@ -1196,7 +1609,159 @@ int thread_kernel_selftest(void) {
         return -2;
     if (probe.process || probe.owner_kind != PROS_THREAD_OWNER_KERNEL ||
         probe.state != PROS_THREAD_NEW ||
-        !thread_kernel_stack_valid(&probe))
+        !thread_kernel_stack_valid(&probe) ||
+        !thread_wait_registration_empty(&probe.wait_registration))
+        return -3;
+
+    /* The generic descriptor accepts one owned wait entry and rejects
+     * inconsistent multi-entry metadata until coordinated queues are active. */
+    probe.wait_registration.entries[0].object = &probe;
+    probe.wait_registration.entries[0].kind = PROS_THREAD_WAIT_EVENT;
+    probe.wait_registration.entries[0].owns_reference = 1u;
+    probe.wait_registration.entry_count = 1u;
+    probe.wait_channel = &probe;
+    probe.wait_kind = PROS_THREAD_WAIT_EVENT;
+    if (!thread_wait_registration_single_valid(&probe.wait_registration,
+            &probe, PROS_THREAD_WAIT_EVENT) ||
+        !thread_wait_registration_matches(
+            &probe, &probe, PROS_THREAD_WAIT_EVENT) ||
+        thread_wait_registration_matches(
+            &probe, &probe, PROS_THREAD_WAIT_IPC) ||
+        thread_wait_registration_empty(&probe.wait_registration))
+        return -3;
+    probe.wait_registration.entries[1].object = &probe;
+    probe.wait_registration.entries[1].kind = PROS_THREAD_WAIT_EVENT;
+    probe.wait_registration.entries[1].owns_reference = 1u;
+    if (thread_wait_registration_single_valid(&probe.wait_registration,
+            &probe, PROS_THREAD_WAIT_EVENT))
+        return -3;
+    thread_wait_registration_reset(&probe);
+    probe.wait_channel = 0;
+    probe.wait_kind = PROS_THREAD_WAIT_NONE;
+    if (!thread_wait_registration_empty(&probe.wait_registration) ||
+        thread_wait_registration_matches(
+            &probe, &probe, PROS_THREAD_WAIT_EVENT))
+        return -3;
+
+    /*
+     * Descriptor-only contract for coordinated multi-object waits. This does
+     * not claim that IPC/EVENT queues are linked yet; it validates the bounded
+     * registration set before queue integration is introduced.
+     */
+    probe.wait_registration.entries[0].object = &probe;
+    probe.wait_registration.entries[0].kind = PROS_THREAD_WAIT_IPC;
+    probe.wait_registration.entries[0].owns_reference = 1u;
+    probe.wait_registration.entries[1].object = &probe.wait_registration;
+    probe.wait_registration.entries[1].kind = PROS_THREAD_WAIT_EVENT;
+    probe.wait_registration.entries[1].owns_reference = 1u;
+    probe.wait_registration.entry_count = 2u;
+    probe.wait_registration.mode = PROS_WAIT_MODE_ANY;
+    if (!thread_wait_registration_multi_valid(&probe.wait_registration))
+        return -3;
+    probe.wait_registration.mode = PROS_WAIT_MODE_ALL;
+    if (!thread_wait_registration_multi_valid(&probe.wait_registration))
+        return -3;
+
+    /*
+     * Exercise the full fixed-capacity descriptor, including mixed IPC/EVENT
+     * entries. This is still descriptor validation only: no queue links or
+     * multi-object wake semantics are implied by this fixture.
+     */
+    probe.wait_registration.entries[2].object = &probe.context;
+    probe.wait_registration.entries[2].kind = PROS_THREAD_WAIT_IPC;
+    probe.wait_registration.entries[2].owns_reference = 1u;
+    probe.wait_registration.entries[3].object =
+        &probe.user_interrupt_frame_storage;
+    probe.wait_registration.entries[3].kind = PROS_THREAD_WAIT_EVENT;
+    probe.wait_registration.entries[3].owns_reference = 1u;
+    probe.wait_registration.entry_count = PROS_THREAD_WAIT_OBJECTS_MAX;
+    probe.wait_registration.mode = PROS_WAIT_MODE_ANY;
+    if (!thread_wait_registration_multi_valid(&probe.wait_registration))
+        return -3;
+    probe.wait_registration.mode = PROS_WAIT_MODE_ALL;
+    if (!thread_wait_registration_multi_valid(&probe.wait_registration))
+        return -3;
+    thread_wait_registration_reset(&probe);
+    if (!thread_wait_registration_empty(&probe.wait_registration))
+        return -3;
+    probe.wait_registration.entries[0].object = &probe;
+    probe.wait_registration.entries[0].kind = PROS_THREAD_WAIT_IPC;
+    probe.wait_registration.entries[0].owns_reference = 1u;
+    probe.wait_registration.entries[1].object = &probe.wait_registration;
+    probe.wait_registration.entries[1].kind = PROS_THREAD_WAIT_EVENT;
+    probe.wait_registration.entries[1].owns_reference = 1u;
+    probe.wait_registration.entry_count = 2u;
+    probe.wait_registration.mode = PROS_WAIT_MODE_ALL;
+    probe.wait_registration.winner_index = UINT32_MAX;
+
+    /*
+     * The legacy single-object wake path must not publish a multi-object
+     * registration as READY: it cannot unlink the other object queues.
+     */
+    probe.state = PROS_THREAD_BLOCKED;
+    if (thread_wake(&probe) == 0 ||
+        probe.state != PROS_THREAD_BLOCKED || thread_is_queued(&probe))
+        return -3;
+    probe.state = PROS_THREAD_NEW;
+
+    /*
+     * Reject every malformed transaction field independently. Keep the
+     * baseline valid between probes so one corruption cannot mask another.
+     */
+    probe.wait_registration.mode = 2u;
+    if (thread_wait_registration_multi_valid(&probe.wait_registration))
+        return -3;
+    probe.wait_registration.mode = PROS_WAIT_MODE_ALL;
+    probe.wait_registration.winner_index = 0u;
+    if (thread_wait_registration_multi_valid(&probe.wait_registration))
+        return -3;
+    probe.wait_registration.winner_index = UINT32_MAX;
+    probe.wait_registration.completed = 1u;
+    if (thread_wait_registration_multi_valid(&probe.wait_registration))
+        return -3;
+    probe.wait_registration.completed = 0u;
+    probe.wait_registration.result = 1u;
+    if (thread_wait_registration_multi_valid(&probe.wait_registration))
+        return -3;
+    probe.wait_registration.result = 0u;
+
+    void *saved_object = probe.wait_registration.entries[1].object;
+    uint32_t saved_kind = probe.wait_registration.entries[1].kind;
+    probe.wait_registration.entries[1].object = 0;
+    if (thread_wait_registration_multi_valid(&probe.wait_registration))
+        return -3;
+    probe.wait_registration.entries[1].object = saved_object;
+    probe.wait_registration.entries[1].kind = PROS_THREAD_WAIT_NONE;
+    if (thread_wait_registration_multi_valid(&probe.wait_registration))
+        return -3;
+    probe.wait_registration.entries[1].kind = saved_kind;
+    probe.wait_registration.entries[1].owns_reference = 0u;
+    if (thread_wait_registration_multi_valid(&probe.wait_registration))
+        return -3;
+    probe.wait_registration.entries[1].owns_reference = 1u;
+    probe.wait_registration.entries[1].reserved[2] = 1u;
+    if (thread_wait_registration_multi_valid(&probe.wait_registration))
+        return -3;
+    probe.wait_registration.entries[1].reserved[2] = 0u;
+
+    probe.wait_registration.entry_count = 1u;
+    if (thread_wait_registration_multi_valid(&probe.wait_registration))
+        return -3;
+    probe.wait_registration.entry_count = PROS_THREAD_WAIT_OBJECTS_MAX + 1u;
+    if (thread_wait_registration_multi_valid(&probe.wait_registration))
+        return -3;
+    probe.wait_registration.entry_count = 2u;
+
+    probe.wait_registration.entries[2].kind = PROS_THREAD_WAIT_EVENT;
+    if (thread_wait_registration_multi_valid(&probe.wait_registration))
+        return -3;
+    probe.wait_registration.entries[2].kind = PROS_THREAD_WAIT_NONE;
+    probe.wait_registration.entries[1].object =
+        probe.wait_registration.entries[0].object;
+    if (thread_wait_registration_multi_valid(&probe.wait_registration))
+        return -3;
+    thread_wait_registration_reset(&probe);
+    if (!thread_wait_registration_empty(&probe.wait_registration))
         return -3;
 
     /*
@@ -1345,12 +1910,70 @@ int thread_kernel_selftest(void) {
         !thread_is_queued(&probe) ||
         thread_remove_queued(&probe) != 0)
         return -6;
+    /*
+     * A data-bearing timed IPC receive must replay with its original absolute
+     * deadline intact. The deadline is cleared only by terminal completion.
+     */
+    probe.state = PROS_THREAD_BLOCKED;
+    probe.wait_channel = &probe;
+    probe.wait_kind = PROS_THREAD_WAIT_IPC;
+    probe.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT;
+    probe.wait_deadline_tick = 77u;
+    wake_frame.rax = 0x12345678u;
+    wake_frame.rip = 0x3002u;
+    if (thread_wake(&probe) != 0 ||
+        probe.state != PROS_THREAD_READY ||
+        probe.blocked_syscall != 0u ||
+        probe.wait_deadline_tick != 77u ||
+        wake_frame.rax != PROSENJIT_SYS_IPC_RECEIVE_TIMEOUT ||
+        wake_frame.rip != 0x3000u ||
+        probe.wait_channel != 0 ||
+        thread_remove_queued(&probe) != 0)
+        return -6;
+    probe.wait_deadline_tick = 0u;
+    probe.wait_kind = PROS_THREAD_WAIT_NONE;
+
+    /*
+     * EVENT-style waits complete at the saved USER continuation rather than
+     * replaying INT 0x80 after an auto-reset signal has already been consumed.
+     * A failed enqueue must restore the exact frame and clear the temporary
+     * completion marker so the scheduler can retry safely.
+     */
+    probe.state = PROS_THREAD_BLOCKED;
+    probe.wait_channel = &probe;
+    probe.blocked_syscall = 0x66u;
+    probe.blocked_syscall_result = 0u;
+    probe.blocked_syscall_resume = 0u;
+    wake_frame.rax = 0xA5A5A5A5u;
+    wake_frame.rip = 0x2002u;
+    probe.next = &probe;
+    if (thread_wake_complete(&probe, 0u) == 0 ||
+        probe.state != PROS_THREAD_BLOCKED ||
+        probe.blocked_syscall != 0x66u ||
+        probe.blocked_syscall_resume != 0u ||
+        wake_frame.rax != 0xA5A5A5A5u ||
+        wake_frame.rip != 0x2002u ||
+        probe.wait_channel != &probe)
+        return -6;
+    probe.next = 0;
+    if (thread_wake_complete(&probe, 0u) != 0 ||
+        probe.state != PROS_THREAD_READY ||
+        probe.blocked_syscall != 0u ||
+        probe.blocked_syscall_resume != 0u ||
+        wake_frame.rax != 0u ||
+        wake_frame.rip != 0x2002u ||
+        probe.wait_channel != 0 ||
+        !thread_is_queued(&probe) ||
+        thread_remove_queued(&probe) != 0)
+        return -6;
+
     probe.owner_kind = PROS_THREAD_OWNER_KERNEL;
     probe.process = 0;
     probe.state = PROS_THREAD_BLOCKED;
     probe.interrupt_frame = 0;
     probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     probe.wait_channel = 0;
+    thread_wait_registration_reset(&probe);
     probe.blocked_syscall = 0;
 
     /*

@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "object.h"
 struct pros_thread;
+struct pros_process;
 
 #define PROSENJIT_IPC_CAPACITY 8u
 #define PROSENJIT_IPC_MESSAGE_MAX 64u
@@ -15,6 +16,7 @@ struct pros_thread;
 #define PROSENJIT_IPC_EMSGSIZE -4
 #define PROSENJIT_IPC_EALREADY -5
 #define PROSENJIT_IPC_EBUSY -6
+#define PROSENJIT_IPC_ETIMEOUT -7
 
 struct pros_ipc_message {
     uint32_t length;
@@ -33,6 +35,8 @@ struct pros_ipc_channel {
 };
 
 int ipc_channel_init(struct pros_ipc_channel *channel);
+/* Create a kernel-owned channel and grant its owner a READ|WRITE capability. */
+int ipc_channel_create_handle(struct pros_process *owner, uint64_t *handle_out);
 /*
  * Owner must first quiesce all raw-pointer callers. Success means the channel
  * has no queued messages, waiters or handle refs and its storage may be freed.
@@ -45,7 +49,17 @@ int ipc_channel_send(struct pros_ipc_channel *channel, const void *data, uint32_
 int ipc_channel_receive(struct pros_ipc_channel *channel, void *data, uint32_t capacity, uint32_t *length_out);
 uint32_t ipc_channel_count(struct pros_ipc_channel *channel);
 uint32_t ipc_channel_capacity(const struct pros_ipc_channel *channel);
+/* A successful wait owns one channel object reference until wake/cancel/revoke. */
 int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *thread);
+/* timeout_ms == UINT64_MAX means infinite; zero is a nonblocking wait. */
+int ipc_channel_wait_timeout(struct pros_ipc_channel *channel,
+                             struct pros_thread *thread, uint64_t timeout_ms);
+/* Re-register a timed receive using its original absolute deadline. */
+int ipc_channel_wait_until(struct pros_ipc_channel *channel,
+                           struct pros_thread *thread, uint64_t deadline_tick);
+/* Called by the PIT tick and after a fresh USER frame is published. */
+int ipc_timeout_waiter(struct pros_thread *waiter, uint64_t now);
+int ipc_timeout_worker_selftest(struct pros_thread *waiter);
 int ipc_channel_wake_one(struct pros_ipc_channel *channel);
 int ipc_channel_waiter_valid(struct pros_ipc_channel *channel,
                               struct pros_thread *thread);

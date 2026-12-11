@@ -4,6 +4,8 @@ section .text
 global _start
 global enter_user_mode
 global user_mode_exit_trampoline
+global user_mode_exit_idle_safe
+global user_mode_exit_idle_wait
 global cpu_load_tss
 global stack_top
 extern kernel_main
@@ -208,7 +210,11 @@ user_mode_exit_trampoline:
     call paging_switch_kernel
     call user_mode_test_complete
 .user_halt:
-    jmp .user_halt
+    sti
+user_mode_exit_idle_wait:
+    hlt
+user_mode_exit_idle_safe:
+    jmp user_mode_exit_idle_wait
 
 cpu_security_init:
     xor eax, eax
@@ -306,7 +312,9 @@ align 16
 global user_test_entry
 user_test_entry:
     ; Preserve the initial IPC capability before exercising syscall arguments.
+    ; R15 carries a monotonically advanced test-stage marker for failure reports.
     mov r12, rdi
+    mov r15, 1
 
     ; Write a marker through the isolated user mapping.
     mov rdx, 0x0000008000001000
@@ -388,6 +396,7 @@ user_test_entry:
     int 0x80
     test rax, rax
     jnz .user_halt
+    mov r15, 3
 
     ; Receive it back and have the kernel write the message length to user memory.
     mov rax, 6
@@ -406,6 +415,7 @@ user_test_entry:
     jne .user_halt
     cmp byte [r14 + 34], 'C'
     jne .user_halt
+    mov r15, 4
 
     ; Close the duplicated READ-only capability.
     mov rdi, r13
@@ -436,12 +446,241 @@ user_test_entry:
     mov rbx, 0xFFFFFFFFFFFFFFF6
     cmp rax, rbx
     jne .user_halt
+    mov r15, 5
+
+    ; Exercise public PROCESS_SPAWN ID 17 from CPL3. The first request has
+    ; a bounded blob with a deliberately wrong ABI version; the second pointer
+    ; is nonzero but outside the user address space.
+    lea rdi, [r14 + 256]
+    mov rax, 17                 ; PROSENJIT_SYS_PROCESS_SPAWN
+    int 0x80
+    mov rbx, 0xFFFFFFFFFFFFFFEA ; PROSENJIT_SYSCALL_EINVAL
+    cmp rax, rbx
+    jne .user_halt
+
+    mov rdi, 0xFFFFFFFFFFFFF000
+    mov rax, 17
+    int 0x80
+    mov rbx, 0xFFFFFFFFFFFFFFF2 ; PROSENJIT_SYSCALL_EFAULT
+    cmp rax, rbx
+    jne .user_halt
+    mov r15, 6
+
+    ; The kernel queued a READY direct child and published its PID in our
+    ; private test page. Terminate it through CPL3, then reap and verify status.
+    mov rdi, [r14 + 128]
+    test rdi, rdi
+    jz .user_halt
+    mov rax, 19                 ; PROSENJIT_SYS_PROCESS_TERMINATE
+    mov rsi, 73
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
+    ; A bad status pointer must fail before the zombie is destructively reaped.
+    mov rax, 16                 ; PROSENJIT_SYS_PROCESS_WAIT
+    mov rdi, [r14 + 128]
+    mov rsi, 0xFFFFFFFFFFFFF000
+    int 0x80
+    mov rbx, 0xFFFFFFFFFFFFFFF2 ; PROSENJIT_SYSCALL_EFAULT
+    cmp rax, rbx
+    jne .user_halt
+
+    mov rax, 16                 ; PROSENJIT_SYS_PROCESS_WAIT
+    mov rdi, [r14 + 128]
+    lea rsi, [r14 + 136]
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+    cmp dword [r14 + 136], 73
+    jne .user_halt
+    mov r15, 7
+
+    ; Create a session-scoped IPC capability, then place it in the v2
+    ; spawn request. The kernel transfers a child-local READ|WRITE handle
+    ; before publishing the child's initial user frame.
+    mov rax, 20                 ; PROSENJIT_SYS_IPC_CREATE
+    int 0x80
+    test rax, rax
+    jz .user_halt
+    test rdx, rdx
+    jz .user_halt
+    cmp rdx, rax
+    je .user_halt
+    mov [r14 + 200], rax       ; parent->child send endpoint
+    mov [r14 + 208], rdx       ; child->parent receive endpoint
+    mov [r14 + 1024 + 552], rax
+    mov [r14 + 1024 + 560], rdx
+    mov r15, 9
+
+    ; Spawn a trusted VFS-backed child through PROCESS_SPAWN ABI v2.
+    lea rdi, [r14 + 1024]
+    mov rax, 17                 ; PROSENJIT_SYS_PROCESS_SPAWN
+    int 0x80
+    test rax, rax
+    jz .user_halt
+    test rdx, rdx               ; successful stage cleanup must be complete
+    jnz .user_halt
+    mov [r14 + 144], rax
+    mov r15, 10
+
+    ; Send a STOP message on this session's private control channel.
+    mov dword [r14 + 224], 0x444D4C43
+    mov word [r14 + 228], 1
+    mov word [r14 + 230], 1
+    mov qword [r14 + 232], 0x1234
+    mov rax, 5                  ; PROSENJIT_SYS_IPC_SEND
+    mov rdi, [r14 + 200]
+    lea rsi, [r14 + 224]
+    mov rdx, 16
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
+    ; Poll for ACK. Cooperative yield lets the child consume STOP, reply,
+    ; and exit; the scheduler then resumes this parent.
+.session_wait_ack:
+    mov rax, 21                 ; PROSENJIT_SYS_IPC_TRY_RECEIVE
+    mov rdi, [r14 + 208]
+    lea rsi, [r14 + 240]
+    mov rdx, 16
+    lea rcx, [r14 + 256]
+    int 0x80
+    cmp rax, 16
+    je .session_ack_received
+    mov rbx, 0xFFFFFFFFFFFFFFF5 ; PROSENJIT_SYSCALL_EAGAIN
+    cmp rax, rbx
+    jne .user_halt
+    mov rax, 22                 ; PROSENJIT_SYS_SCHED_YIELD
+    int 0x80
+    jmp .session_wait_ack
+
+.session_ack_received:
+    cmp dword [r14 + 240], 0x444D4C43
+    jne .user_halt
+    cmp word [r14 + 244], 1
+    jne .user_halt
+    cmp word [r14 + 246], 2
+    jne .user_halt
+    cmp qword [r14 + 248], 0x1234
+    jne .user_halt
+    cmp dword [r14 + 256], 16
+    jne .user_halt
+    mov r15, 11
+
+    ; Reap the cooperative child after its ACK and verify its exit status.
+.session_wait_exit:
+    mov rax, 16                 ; PROSENJIT_SYS_PROCESS_WAIT
+    mov rdi, [r14 + 144]
+    lea rsi, [r14 + 264]
+    int 0x80
+    test rax, rax
+    jz .session_child_reaped
+    mov rbx, 0xFFFFFFFFFFFFFFF5 ; PROSENJIT_SYSCALL_EAGAIN
+    cmp rax, rbx
+    jne .user_halt
+    mov rax, 22                 ; PROSENJIT_SYS_SCHED_YIELD
+    int 0x80
+    jmp .session_wait_exit
+
+.session_child_reaped:
+    cmp dword [r14 + 264], 38
+    jne .user_halt
+    mov rdi, [r14 + 200]
+    mov rax, 3                  ; PROSENJIT_SYS_HANDLE_CLOSE
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+    mov rdi, [r14 + 208]
+    mov rax, 3                  ; PROSENJIT_SYS_HANDLE_CLOSE
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+    mov r15, 12
+
+    ; Manual-reset EVENT: initially signaled poll succeeds, RESET makes a
+    ; zero-timeout wait fail, SET makes it succeed again, then close the handle.
+    mov rax, 23                 ; PROSENJIT_SYS_EVENT_CREATE
+    mov edi, 1                  ; manual_reset = true
+    mov esi, 1                  ; initially signaled
+    int 0x80
+    test rax, rax
+    jz .user_halt
+    mov r13, rax
+    mov rax, 26                 ; PROSENJIT_SYS_EVENT_WAIT
+    mov rdi, r13
+    xor esi, esi                ; zero-timeout poll
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+    mov rax, 25                 ; PROSENJIT_SYS_EVENT_RESET
+    mov rdi, r13
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+    mov rax, 26
+    mov rdi, r13
+    xor esi, esi
+    int 0x80
+    mov rbx, 0xFFFFFFFFFFFFFF92 ; PROSENJIT_SYSCALL_ETIMEDOUT
+    cmp rax, rbx
+    jne .user_halt
+    mov rax, 24                 ; PROSENJIT_SYS_EVENT_SET
+    mov rdi, r13
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+    mov rax, 26
+    mov rdi, r13
+    xor esi, esi
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+    mov rdi, r13
+    mov rax, 3                  ; PROSENJIT_SYS_HANDLE_CLOSE
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+    mov r15, 13
+
+    ; Auto-reset EVENT consumes exactly one successful poll; the next poll
+    ; must time out. This also checks initial-state and reset-mode ABI fields.
+    mov rax, 23                 ; PROSENJIT_SYS_EVENT_CREATE
+    xor edi, edi                ; manual_reset = false
+    mov esi, 1                  ; initially signaled
+    int 0x80
+    test rax, rax
+    jz .user_halt
+    mov r13, rax
+    mov rax, 26
+    mov rdi, r13
+    xor esi, esi
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+    mov rax, 26
+    mov rdi, r13
+    xor esi, esi
+    int 0x80
+    mov rbx, 0xFFFFFFFFFFFFFF92 ; PROSENJIT_SYSCALL_ETIMEDOUT
+    cmp rax, rbx
+    jne .user_halt
+    mov rdi, r13
+    mov rax, 3                  ; PROSENJIT_SYS_HANDLE_CLOSE
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+    mov r15, 14
 
     ; Ask the kernel to finish the CPL3 test. The kernel validates the
     ; caller privilege and user mapping before returning to its trampoline.
+    xor edi, edi
     mov rax, 2
     int 0x80
 .user_halt:
+    mov rdi, r15
+    mov rax, 2                 ; USER_TEST_COMPLETE reports failure stage
+    int 0x80
     jmp .user_halt
 
 ; A separate finite native process used by the Phase 1 scheduler lifecycle test.
@@ -450,7 +689,7 @@ align 16
 global user_spawn_lifecycle_test_entry
 user_spawn_lifecycle_test_entry:
     test rdi, rdi
-    jnz .spawn_lifecycle_fail_no_stack
+    jnz .spawn_session_control_entry
     cmp qword [rsp], 2
     jne .spawn_lifecycle_fail_no_stack
     mov rax, [rsp + 8]
@@ -629,6 +868,43 @@ user_spawn_lifecycle_test_entry:
     int 0x80
 .spawn_lifecycle_halt:
     jmp .spawn_lifecycle_halt
+
+.spawn_session_control_entry:
+    mov r12, rdi                ; child-local receive capability
+    mov r13, rsi                ; child-local send capability
+    test r12, r12
+    jz .spawn_lifecycle_fail_no_stack
+    test r13, r13
+    jz .spawn_lifecycle_fail_no_stack
+    sub rsp, 32
+    mov rax, 6                  ; PROSENJIT_SYS_IPC_RECEIVE (blocking)
+    mov rdi, r12
+    lea rsi, [rsp]
+    mov rdx, 16
+    lea rcx, [rsp + 16]
+    int 0x80
+    cmp rax, 16
+    jne .spawn_lifecycle_fail
+    cmp dword [rsp], 0x444D4C43
+    jne .spawn_lifecycle_fail
+    cmp word [rsp + 4], 1
+    jne .spawn_lifecycle_fail
+    cmp word [rsp + 6], 1
+    jne .spawn_lifecycle_fail
+    cmp dword [rsp + 16], 16
+    jne .spawn_lifecycle_fail
+    mov word [rsp + 6], 2       ; STOP -> ACK, preserving the session nonce
+    mov rax, 5                  ; PROSENJIT_SYS_IPC_SEND
+    mov rdi, r13
+    mov rsi, rsp
+    mov rdx, 16
+    int 0x80
+    test rax, rax
+    jnz .spawn_lifecycle_fail
+    mov rdi, 38
+    mov rax, 8                  ; PROSENJIT_SYS_PROCESS_EXIT
+    int 0x80
+    jmp .spawn_lifecycle_fail
 
 .spawn_lifecycle_fail_no_stack:
     mov rax, 8
