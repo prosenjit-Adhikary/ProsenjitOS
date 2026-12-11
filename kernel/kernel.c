@@ -886,6 +886,86 @@ ipc_retry_done:
     serial_write("ProsenjitOS: coordinated IPC production signal/worker handoff passed\\n");
     serial_write("ProsenjitOS: coordinated IPC send queue-saturation retry passed\\n");
 
+    /*
+     * Revocation is a terminal IPC wait outcome and uses the same deferred
+     * detach path. Queue saturation must leave the revoked waiter linked and
+     * retryable; the second revoke drains it once capacity is available.
+     */
+    {
+        static struct pros_ipc_channel ipc_revoke_channel;
+        static struct pros_wait_deferred_reservation
+            ipc_revoke_reservations[PROS_WAIT_DEFERRED_QUEUE_CAPACITY];
+        uint32_t revoke_reserved_count = 0u;
+        uint32_t revoke_state = PROS_WAIT_COORDINATOR_EMPTY;
+        if (ipc_channel_init(&ipc_revoke_channel) != PROSENJIT_IPC_OK ||
+            ipc_channel_wait(&ipc_revoke_channel,
+                             &cpl3_bootstrap_thread) != PROSENJIT_IPC_OK ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED)
+            goto ipc_revoke_fail;
+        for (; revoke_reserved_count < PROS_WAIT_DEFERRED_QUEUE_CAPACITY;
+             ++revoke_reserved_count) {
+            if (thread_wait_worker_reserve(
+                    &ipc_revoke_reservations[revoke_reserved_count]) != 0)
+                goto ipc_revoke_fail;
+        }
+        if (ipc_channel_revoke(&ipc_revoke_channel) != PROSENJIT_IPC_EBUSY ||
+            ipc_revoke_channel.waiter_count != 1u ||
+            ipc_revoke_channel.object.refcount != 2u ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+            pros_wait_coordinator_read(
+                &cpl3_bootstrap_thread.wait_registration.coordinator,
+                cpl3_bootstrap_thread.wait_generation,
+                &revoke_state, 0, 0) != 0 ||
+            revoke_state != PROS_WAIT_COORDINATOR_PENDING)
+            goto ipc_revoke_fail;
+        while (revoke_reserved_count != 0u) {
+            uint32_t index = revoke_reserved_count - 1u;
+            int cancel_rc;
+            do {
+                cancel_rc = thread_wait_worker_cancel_reservation(
+                    &ipc_revoke_reservations[index]);
+            } while (cancel_rc == -4);
+            if (cancel_rc != 0)
+                goto ipc_revoke_fail;
+            revoke_reserved_count = index;
+        }
+        if (ipc_channel_revoke(&ipc_revoke_channel) != PROSENJIT_IPC_OK ||
+            thread_schedule_preempt() != 0 ||
+            thread_current() != &cpl3_bootstrap_thread ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+            ipc_revoke_channel.waiter_count != 0u ||
+            ipc_revoke_channel.waiters[0] != 0 ||
+            ipc_revoke_channel.object.refcount != 1u ||
+            cpl3_bootstrap_thread.wait_registration_pins != 0u ||
+            cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
+            !pros_wait_registration_idle(
+                &cpl3_bootstrap_thread.wait_registration) ||
+            ipc_channel_send(&ipc_revoke_channel, 0, 0u) !=
+                PROSENJIT_IPC_EINVAL ||
+            ipc_channel_destroy(&ipc_revoke_channel) != PROSENJIT_IPC_OK)
+            goto ipc_revoke_fail;
+        goto ipc_revoke_done;
+
+ipc_revoke_fail:
+        while (revoke_reserved_count != 0u) {
+            uint32_t index = revoke_reserved_count - 1u;
+            int cancel_rc;
+            do {
+                cancel_rc = thread_wait_worker_cancel_reservation(
+                    &ipc_revoke_reservations[index]);
+            } while (cancel_rc == -4);
+            if (cancel_rc != 0)
+                break;
+            revoke_reserved_count = index;
+        }
+        serial_write("ProsenjitOS: ERROR coordinated IPC revoke queue-saturation retry failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+ipc_revoke_done:
+        ;
+    }
+    serial_write("ProsenjitOS: coordinated IPC revoke queue-saturation retry passed\\n");
+
+
     serial_write("ProsenjitOS: coordinated EVENT revoke queue-saturation retry passed\\n");
     serial_write("ProsenjitOS: coordinated EVENT signal queue-saturation retry passed\\n");
 
