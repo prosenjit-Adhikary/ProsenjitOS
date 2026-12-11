@@ -375,15 +375,42 @@ static int thread_wait_registration_coordinated_valid(
         thread->wait_channel || thread->wait_ops ||
         thread->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
         thread->wait_pin_owner || !registration->coordinator_bound ||
-        registration->thread != thread ||
+        !pros_wait_registration_consistent(registration) ||
         registration->generation == 0u ||
         registration->generation != thread->wait_generation ||
-        registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
-        !pros_wait_registration_consistent(registration) ||
+        pros_wait_coordinator_read(&registration->coordinator,
+            thread->wait_generation, &coordinator_state, &outcome, 0) != 0) {
+        thread_irq_restore(flags);
+        return 0;
+    }
+
+    /*
+     * A completed coordinated wait has already detached every owner and
+     * retired its registration. Keep that terminal generation valid for
+     * process teardown and thread reaping; do not try to revalidate owner
+     * queue links that no longer exist.
+     */
+    if (registration->state == PROS_WAIT_REGISTRATION_RETIRED) {
+        uint32_t completion_outcome = PROS_WAIT_OUTCOME_NONE;
+        uint32_t completion_winner = PROS_WAIT_WINNER_NONE;
+        int retired_valid =
+            pros_wait_registration_idle(registration) &&
+            thread->wait_registration_pins == 0u &&
+            coordinator_state == PROS_WAIT_COORDINATOR_RETIRED &&
+            outcome >= PROS_WAIT_OUTCOME_SIGNALED &&
+            outcome <= PROS_WAIT_OUTCOME_REVOKED &&
+            pros_wait_completion_read(&thread->wait_completion,
+                &completion_outcome, &completion_winner) == 1 &&
+            completion_outcome == outcome &&
+            completion_winner == registration->coordinator.winner_index;
+        thread_irq_restore(flags);
+        return retired_valid;
+    }
+
+    if (registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+        registration->thread != thread ||
         registration->references != registration->link_count + 1u ||
         thread->wait_registration_pins != registration->link_count ||
-        pros_wait_coordinator_read(&registration->coordinator,
-            thread->wait_generation, &coordinator_state, &outcome, 0) != 0 ||
         (coordinator_state != PROS_WAIT_COORDINATOR_ARMING &&
          coordinator_state != PROS_WAIT_COORDINATOR_PENDING &&
          coordinator_state != PROS_WAIT_COORDINATOR_COMPLETED &&
@@ -1342,6 +1369,19 @@ static int thread_wait_termination_completion_valid(
                 thread->wait_generation, &coordinator_state,
                 &coordinator_outcome, 0) != 0)
             return 0;
+        if (coordinator_state == PROS_WAIT_COORDINATOR_RETIRED) {
+            uint32_t completion_outcome = PROS_WAIT_OUTCOME_NONE;
+            uint32_t completion_winner = PROS_WAIT_WINNER_NONE;
+            return pros_wait_registration_idle(&thread->wait_registration) &&
+                   thread->wait_registration_pins == 0u &&
+                   coordinator_outcome >= PROS_WAIT_OUTCOME_SIGNALED &&
+                   coordinator_outcome <= PROS_WAIT_OUTCOME_REVOKED &&
+                   pros_wait_completion_read(&thread->wait_completion,
+                       &completion_outcome, &completion_winner) == 1 &&
+                   completion_outcome == coordinator_outcome &&
+                   completion_winner ==
+                       thread->wait_registration.coordinator.winner_index;
+        }
         if (coordinator_state == PROS_WAIT_COORDINATOR_ARMING ||
             coordinator_state == PROS_WAIT_COORDINATOR_PENDING ||
             (coordinator_state == PROS_WAIT_COORDINATOR_DRAINING &&
@@ -5188,6 +5228,39 @@ int thread_kernel_selftest(void) {
             return -1007;
         if (!thread_wait_owner_test_release_state_ok)
             return -1008;
+
+        /*
+         * A signal-winning coordinated wait is fully detached and retired,
+         * then the owning process may exit normally. The terminal result is
+         * immutable history, not a still-pending owner that must block
+         * process teardown.
+         */
+        thread_wait_owner_test_release_calls = 0u;
+        thread_wait_owner_test_detach_calls = 0u;
+        thread_wait_owner_test_release_state_ok = 1u;
+        thread_wait_owner_test_release_expected_state =
+            PROS_WAIT_REGISTRATION_RETIRED;
+        thread_wait_owner_test_release_expected_links = 0u;
+        if (thread_wait_registration_begin_coordinated(&probe, 1u) != 0)
+            return -1009;
+        if (thread_wait_registration_publish_link_with_ops(
+                &probe, PROS_THREAD_WAIT_EVENT, &coordinated_owner,
+                &thread_wait_primary_test_ops, &coordinated_release) != 0)
+            return -1010;
+        if (pros_wait_coordinator_claim(&probe.wait_registration.coordinator,
+                probe.wait_generation, PROS_WAIT_OUTCOME_SIGNALED,
+                PROS_WAIT_WINNER_NONE) != 1 ||
+            thread_wait_registration_drain_coordinated(&probe) != 0 ||
+            thread_wait_registration_complete_coordinated(&probe) != 1)
+            return -1011;
+        if (!thread_wait_registration_valid(&probe) ||
+            !thread_wait_termination_completion_valid(&probe) ||
+            thread_process_termination_preflight(
+                termination_probe_process) != 0 ||
+            !pros_wait_registration_idle(&probe.wait_registration) ||
+            thread_wait_owner_test_release_calls != 1u ||
+            !thread_wait_owner_test_release_state_ok)
+            return -1012;
         thread_wait_owner_test_release_registration = 0;
     }
 
