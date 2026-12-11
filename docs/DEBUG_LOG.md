@@ -3050,3 +3050,28 @@ ahead of baseline `1d10705decf6dd24bd1b57af6acffc09067e2b21` and zero behind.
 The syscall dispatch switch contains `PROSENJIT_SYS_HANDLE_WAIT` and enforces
 CPL3 entry before calling the shared wait-set path. This is source inspection
 only; exact-head CPL3 resume behavior remains unverified.
+
+
+## 2026-12-11 — Win32 wait error translation ABI foundation
+
+The current source tree has no Win32 userspace API layer, TEB implementation,
+or GetLastError/SetLastError symbols. Therefore LastError cannot be correctly
+stored by adding an arbitrary kernel-global or process-global variable. The
+shared ABI now defines the Win32 error constants and
+`pros_win32_error_from_syscall()`, translating known syscall errors
+(ENOSYS, EPERM, EBADF, EFAULT, EINVAL, EIO, ENOMEM, EBUSY, EAGAIN) to their
+documented Win32 error values and failing unknown statuses to
+ERROR_GEN_FAILURE. The future userspace wrapper must call this only on a
+failed syscall, return WAIT_FAILED, and set the calling thread's TEB
+LastErrorValue.
+
+The HANDLE wait syscall previously collapsed any failure from the already
+validated/retained coordinator path into EBADF. It now reports EIO for that
+internal failure, avoiding a false ERROR_INVALID_HANDLE mapping. Validation
+errors found before coordinator entry retain their specific EINVAL, EFAULT,
+EBADF, and EPERM statuses.
+
+Added `tests/win32_wait_abi_test.c`, `scripts/test_win32_wait_abi.sh`, and
+the `make win32-wait-abi-test` target to cover the translation table. These
+are source additions only and have not been compiled or executed. No build,
+host test, QEMU, or CI was run.
