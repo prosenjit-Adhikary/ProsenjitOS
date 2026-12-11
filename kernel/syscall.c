@@ -981,6 +981,12 @@ int syscall_selftest(struct pros_process *process) {
                 return -6;
             }
         }
+        regs[0] = PROSENJIT_SYS_HANDLE_WAIT;
+        syscall_dispatch(regs, frame);
+        if (regs[0] != PROSENJIT_SYSCALL_EPERM) {
+            process->syscall_policy = saved_policy;
+            return -8;
+        }
 
         process->syscall_policy = saved_policy;
 
