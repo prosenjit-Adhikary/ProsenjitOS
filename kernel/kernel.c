@@ -100,6 +100,8 @@ struct boot_elf_phdr {
 static uint8_t cpl3_spawn_elf[BOOT_ELF_IMAGE_CAP] __attribute__((aligned(16)));
 static uint64_t cpl3_spawn_elf_size;
 static struct pros_process *cpl3_spawn_parent;
+static uint64_t cpl3_user_spawn_pid;
+static int32_t cpl3_user_spawn_exit_code = -1;
 static struct pros_process *cpl3_spawn_child;
 static struct pros_thread *cpl3_spawn_child_thread;
 static struct pros_thread cpl3_spawn_reap_worker;
@@ -633,6 +635,29 @@ static void cpl3_spawn_reap_worker_entry(void) {
     for (;;) __asm__ volatile ("cli; hlt");
 }
 
+int syscall_capture_user_test_results(struct pros_process *process)
+{
+    uint64_t spawned_pid = 0u;
+    int32_t spawned_exit_code = -1;
+
+    if (!process || process != cpl3_spawn_parent)
+        return -1;
+    /*
+     * Capture user-owned results while syscall entry still has the caller's
+     * address space active. The later kernel trampoline must not dereference
+     * user virtual addresses after dispatch context changes.
+     */
+    if (copy_from_user(&process->address_space, &spawned_pid,
+                       USER_DATA_VA + 160u, sizeof(spawned_pid)) != 0 ||
+        copy_from_user(&process->address_space, &spawned_exit_code,
+                       USER_DATA_VA + 168u, sizeof(spawned_exit_code)) != 0)
+        return -1;
+
+    cpl3_user_spawn_pid = spawned_pid;
+    cpl3_user_spawn_exit_code = spawned_exit_code;
+    return 0;
+}
+
 void user_mode_test_complete(void) {
     if (cpl3_terminate_child_pid == 0u ||
         process_lookup(cpl3_terminate_child_pid) != 0 ||
@@ -641,26 +666,16 @@ void user_mode_test_complete(void) {
         for (;;) __asm__ volatile ("cli; hlt");
     }
     {
-        uint64_t spawned_pid = 0u;
-        int32_t spawned_exit_code = -1;
-        struct pros_process *spawned_process;
-        struct pros_thread *spawned_thread;
-        if (copy_from_user(&cpl3_spawn_parent->address_space, &spawned_pid,
-                           USER_DATA_VA + 160u, sizeof(spawned_pid)) != 0 ||
-            copy_from_user(&cpl3_spawn_parent->address_space,
-                           &spawned_exit_code, USER_DATA_VA + 168u,
-                           sizeof(spawned_exit_code)) != 0) {
-            serial_write("ProsenjitOS: ERROR CPL3 positive spawn result usercopy failed\\n");
-            for (;;) __asm__ volatile ("cli; hlt");
-        }
-        spawned_process = process_lookup(spawned_pid);
-        spawned_thread = process_owned_thread_lookup(spawned_pid);
-        if (spawned_pid == 0u || spawned_exit_code != 37 ||
+        struct pros_process *spawned_process =
+            process_lookup(cpl3_user_spawn_pid);
+        struct pros_thread *spawned_thread =
+            process_owned_thread_lookup(cpl3_user_spawn_pid);
+        if (cpl3_user_spawn_pid == 0u || cpl3_user_spawn_exit_code != 37 ||
             spawned_process != 0 || spawned_thread != 0) {
             serial_write("ProsenjitOS: CPL3 positive spawn reap diagnostic pid=");
-            serial_hex64(spawned_pid);
+            serial_hex64(cpl3_user_spawn_pid);
             serial_write(" exit=");
-            serial_hex64((uint64_t)(int64_t)spawned_exit_code);
+            serial_hex64((uint64_t)(int64_t)cpl3_user_spawn_exit_code);
             serial_write(" process=");
             serial_hex64((uint64_t)(uintptr_t)spawned_process);
             serial_write(" process_state=");
@@ -671,8 +686,8 @@ void user_mode_test_complete(void) {
             serial_write(" thread_state=");
             serial_hex64(spawned_thread ?
                 thread_state(spawned_thread) : UINT64_MAX);
-            serial_write("\\n");
-            serial_write("ProsenjitOS: ERROR CPL3 positive PROCESS_SPAWN + terminate/wait/reap failed\\n");
+            serial_write("\n");
+            serial_write("ProsenjitOS: ERROR CPL3 positive PROCESS_SPAWN + terminate/wait/reap failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
         serial_write("ProsenjitOS: CPL3 positive VFS PROCESS_SPAWN + PROCESS_TERMINATE + PROCESS_WAIT + REAP passed\n");
