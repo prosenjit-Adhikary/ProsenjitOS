@@ -312,10 +312,10 @@ static uint64_t syscall_event_modify(
 }
 
 /*
- * Guest wait syscall: EVENT HANDLEs support coordinated blocking waits.
- * PROCESS/THREAD HANDLEs support terminal-state observation, including mixed
- * sets when already satisfied; unsignaled PROCESS/THREAD owners are not yet
- * linked into the blocking coordinator and therefore fail closed.
+ * Guest wait syscall: EVENT, PROCESS, and THREAD HANDLEs participate in the
+ * coordinated blocking wait-set path. PROCESS becomes signaled at ZOMBIE/DEAD;
+ * THREAD becomes signaled at DEAD. Mixed owner sets use the same generation,
+ * winner arbitration, deferred drain, and optional deadline lifecycle.
  *
  * ABI registers: rdi=user HANDLE array, rsi=count, rdx=waitAll,
  * rcx=DWORD timeout_ms, rbx=reserved (must be zero).
