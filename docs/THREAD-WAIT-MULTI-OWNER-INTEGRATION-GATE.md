@@ -1886,3 +1886,45 @@ paths) remain deferred until the EVENT implementation and cross-check are
 complete. EVENT mixed legacy/coordinated auto-reset handoff stress, worker
 queue saturation/revoke retry, WaitAny/WaitAll, timeout/deadline worker,
 Windows HANDLE wait syscall/result mapping, and SMP validation remain open.
+
+
+### IPC production runtime handoff and teardown regression repair — 2026-12-11
+
+A follow-up exact-source review found that the IPC coordinated adapter was
+wired into the production queue but did not yet have the same CPL3-bootstrap
+worker handoff coverage that had been added for EVENT. Added a boot regression
+through the public `ipc_channel_wait()` path using the existing
+`channel->waiters[]` array and generation-bound registration links.
+
+The new regression covers:
+
+- IPC receive readiness notification through `ipc_channel_send()`, with the
+  message remaining queued until the receiver calls `ipc_channel_receive()`;
+- IPC channel revocation and deferred worker detach;
+- complete deferred-worker queue saturation during send, proving the message
+  is rolled back and the coordinator remains PENDING until capacity is freed;
+- complete deferred-worker queue saturation during revoke, followed by a
+  successful retry after capacity is freed;
+- waiter-link removal, owner/thread reference balance, and registration
+  retirement after each completion.
+
+The ISO and native BIOS QEMU workflows now require both IPC production
+handoff markers, and the wait-coordinator source guard checks the runtime
+fixture and retry assertions. No second IPC queue or waiter representation was
+introduced.
+
+The latest prior exact-head Build/Boot run exposed a separate teardown defect:
+a fully completed coordinated registration was retired with a terminal
+SIGNALED result, but generic process termination validation treated the
+retired registration as invalid and only accepted CANCELLED. The thread
+registration validator now recognizes a retired, idle generation only when
+the coordinator and completion records agree on the same terminal outcome and
+winner. Process termination preflight accepts that already-detached terminal
+generation, while still rejecting active/undrained non-cancelled waits. A
+kernel scheduler self-test now exercises signal completion, drain, retirement,
+and process termination preflight.
+
+These changes are on the finalization work branch and have not yet been
+validated by exact-head CI. The current branch remains UP-only; SMP safety,
+physical hardware, timeout/deadline worker, production atomic WaitAny/WaitAll,
+and the Windows HANDLE wait syscall/result mapping remain open gates.
