@@ -17,6 +17,7 @@ struct pros_wait_owner_ops;
 #define PROSENJIT_IPC_EMSGSIZE -4
 #define PROSENJIT_IPC_EALREADY -5
 #define PROSENJIT_IPC_EBUSY -6
+#define PROSENJIT_IPC_ETIMEDOUT -7
 
 struct pros_ipc_message {
     uint32_t length;
@@ -51,6 +52,10 @@ int ipc_channel_receive(struct pros_ipc_channel *channel, void *data, uint32_t c
 uint32_t ipc_channel_count(struct pros_ipc_channel *channel);
 uint32_t ipc_channel_capacity(const struct pros_ipc_channel *channel);
 int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *thread);
+/* Coordinated wait with an absolute monotonic PIT-tick deadline. */
+int ipc_channel_wait_until(struct pros_ipc_channel *channel,
+                           struct pros_thread *thread,
+                           uint64_t deadline_tick);
 int ipc_channel_wake_one(struct pros_ipc_channel *channel);
 int ipc_channel_waiter_valid(struct pros_ipc_channel *channel,
                               struct pros_thread *thread);
