@@ -20,11 +20,18 @@ Scope: userspace Desktop Management Layer (DML) session orchestration and native
 - The DML session reference is not a kernel object, capability, or cross-process authorization token. Kernel process handles/capabilities and IPC authorization remain authoritative.
 - DML lifecycle events are userspace runtime notifications. They do not replace the kernel EVENT object subsystem or establish kernel session-scoped EVENT authorization.
 - The native backend's host tests use a mock syscall transport. They verify request construction, ownership, STOP/ACK sequencing, timeout retry, cleanup retry, and failure handling; they do not prove that a real CPL3 desktop process has launched or shut down under QEMU.
-- The DML branch's current base contains PROCESS_SPAWN V2, PROCESS_WAIT, and PROCESS_TERMINATE ABI work, but does not yet contain the IPC_CREATE (20), IPC_TRY_RECEIVE (21), and SCHED_YIELD (22) syscall implementation used by the native backend. Those implementations are present on Phase 2 PR #781's branch. The branches must be integrated in dependency order before claiming a working production adapter.
+- The integrated Phase 3 branch is now stacked on the Phase 2 IPC operation-pinning/receive-transaction branch. Its ancestry contains the canonical PROCESS_SPAWN V2, PROCESS_WAIT, PROCESS_TERMINATE, IPC_CREATE, IPC_TRY_RECEIVE, and SCHED_YIELD kernel ABI implementation. `dml_native_abi.h` now aliases `include/abi/process.h` and `include/abi/syscall.h` directly; the previous compatibility fallback and locally duplicated syscall-number values have been removed. This source integration still requires exact-head CI and a real CPL3 DML process launch/stop smoke test before production integration can be claimed.
 - The runtime supports one active root session per instance. Parallel multi-session orchestration is not implemented.
 - Suspend/resume is not implemented: the current native process ABI has no process suspend/resume contract, and the DML backend operations expose only start/stop.
 - Session-associated processes are dependency-ordered by DML. Full registration/ownership inside the kernel service manager, service restart policy, and service-health supervision are not implemented.
 - The native adapter's package root and manifest path are inputs, not proof of package authenticity. It must remain unavailable for filesystems/packages whose executable trust state is UNKNOWN.
+
+## Integrated Phase 3 branch checkpoint
+
+- Integration branch: `phase3/dml-kernel-integration-20261211`, stacked on Phase 2 IPC receive transaction PR #783.
+- The branch imports the DML catalog, dependency manager, runtime, native process adapter, STOP/ACK helper, host tests, and scripts into the same ancestry as the Phase 1 process ABI and Phase 2 IPC syscall implementation.
+- The DML native ABI now consumes the canonical shared ABI headers with no local syscall number table or fallback process request layout.
+- The mandatory executable verifier from PR #782 remains required; it is an injected package-manager trust decision, not in-adapter cryptographic verification.
 
 ## Exact-head verification evidence
 
@@ -49,4 +56,4 @@ These are separate branch heads. No single combined commit currently proves the 
 6. Add kernel EVENT integration only where a kernel consumer needs it; the DML event queue remains a separate userspace notification mechanism.
 7. Complete Windows waitability (wait-any/wait-all, timeout, guest syscall/result mapping, CPL3 tests) on its own Phase 2 branch before claiming cross-platform wait compatibility.
 
-**Status: Phase 3 IN PROGRESS / NOT COMPLETE.** The exact-head DML host and build checks pass, but cross-branch kernel integration, real CPL3 session launch/stop, suspend/resume, and service supervision remain unverified or unimplemented.
+**Status: Phase 3 IN PROGRESS / NOT COMPLETE.** DML and kernel ABI source integration is now present on a stacked branch; exact-head validation and a real CPL3 DML session launch/stop remain required. The exact-head DML host and build checks pass, but cross-branch kernel integration, real CPL3 session launch/stop, suspend/resume, and service supervision remain unverified or unimplemented.
