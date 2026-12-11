@@ -337,6 +337,8 @@ static int wait_worker_cancel_reservation_retry(
 
 static int wait_worker_expire_due_deadline(void)
 {
+    if (__atomic_load_n(&wait_deadline_count, __ATOMIC_ACQUIRE) == 0u)
+        return 0;
     struct pros_wait_deferred_reservation reservation = {0, 0u};
     uint64_t lock_token = 0u;
     struct pros_thread *thread = 0;
