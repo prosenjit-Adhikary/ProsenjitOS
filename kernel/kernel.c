@@ -745,6 +745,192 @@ event_retry_done:
     serial_write("ProsenjitOS: coordinated EVENT signal queue-saturation retry passed\\n");
 }
 
+/*
+ * Exercise the real IPC coordinated registration/notification path after the
+ * deferred worker is online. These checks intentionally reuse the channel's
+ * single waiter array and the shared thread registration; no test-only queue
+ * or parallel waiter bookkeeping is introduced.
+ */
+static void kernel_ipc_worker_handoff_selftest(void)
+{
+    static struct pros_ipc_channel signal_channel;
+    static struct pros_ipc_channel revoke_channel;
+    static struct pros_ipc_channel retry_send_channel;
+    static struct pros_ipc_channel retry_revoke_channel;
+    static struct pros_wait_deferred_reservation
+        reservations[PROS_WAIT_DEFERRED_QUEUE_CAPACITY];
+    static const uint8_t payload[] = { 0x49u, 0x50u, 0x43u, 0x21u };
+    uint8_t received[sizeof(payload)] = {0};
+    uint32_t received_length = 0u;
+    uint32_t reserved_count = 0u;
+
+    if (!thread_wait_worker_is_ready() ||
+        ipc_channel_init(&signal_channel) != PROSENJIT_IPC_OK ||
+        ipc_channel_wait(&signal_channel, &cpl3_bootstrap_thread) !=
+            PROSENJIT_IPC_OK ||
+        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+        signal_channel.waiter_count != 1u ||
+        signal_channel.object.refcount != 2u ||
+        ipc_channel_send(&signal_channel, payload, sizeof(payload)) !=
+            PROSENJIT_IPC_OK ||
+        signal_channel.count != 1u ||
+        thread_schedule_preempt() != 0 ||
+        thread_current() != &cpl3_bootstrap_thread ||
+        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+        signal_channel.waiter_count != 0u ||
+        signal_channel.waiters[0] != 0 ||
+        signal_channel.object.refcount != 1u ||
+        cpl3_bootstrap_thread.wait_registration_pins != 0u ||
+        cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
+        !pros_wait_registration_idle(
+            &cpl3_bootstrap_thread.wait_registration) ||
+        signal_channel.count != 1u ||
+        ipc_channel_receive(&signal_channel, received, sizeof(received),
+                            &received_length) != PROSENJIT_IPC_OK ||
+        received_length != sizeof(payload))
+        goto ipc_handoff_fail;
+    for (uint32_t i = 0u; i < sizeof(payload); ++i)
+        if (received[i] != payload[i])
+            goto ipc_handoff_fail;
+    if (ipc_channel_destroy(&signal_channel) != PROSENJIT_IPC_OK)
+        goto ipc_handoff_fail;
+
+    if (ipc_channel_init(&revoke_channel) != PROSENJIT_IPC_OK ||
+        ipc_channel_wait(&revoke_channel, &cpl3_bootstrap_thread) !=
+            PROSENJIT_IPC_OK ||
+        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+        ipc_channel_revoke(&revoke_channel) != PROSENJIT_IPC_OK ||
+        thread_schedule_preempt() != 0 ||
+        thread_current() != &cpl3_bootstrap_thread ||
+        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+        revoke_channel.waiter_count != 0u ||
+        revoke_channel.waiters[0] != 0 ||
+        revoke_channel.object.refcount != 1u ||
+        cpl3_bootstrap_thread.wait_registration_pins != 0u ||
+        cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
+        !pros_wait_registration_idle(
+            &cpl3_bootstrap_thread.wait_registration) ||
+        ipc_channel_destroy(&revoke_channel) != PROSENJIT_IPC_OK)
+        goto ipc_handoff_fail;
+
+    if (ipc_channel_init(&retry_send_channel) != PROSENJIT_IPC_OK ||
+        ipc_channel_wait(&retry_send_channel, &cpl3_bootstrap_thread) !=
+            PROSENJIT_IPC_OK ||
+        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED)
+        goto ipc_handoff_fail;
+    for (; reserved_count < PROS_WAIT_DEFERRED_QUEUE_CAPACITY;
+         ++reserved_count) {
+        if (thread_wait_worker_reserve(&reservations[reserved_count]) != 0)
+            goto ipc_handoff_fail;
+    }
+    {
+        uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+        if (ipc_channel_send(&retry_send_channel, payload,
+                             sizeof(payload)) != PROSENJIT_IPC_EBUSY ||
+            retry_send_channel.count != 0u ||
+            retry_send_channel.waiter_count != 1u ||
+            retry_send_channel.object.refcount != 2u ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+            pros_wait_coordinator_read(
+                &cpl3_bootstrap_thread.wait_registration.coordinator,
+                cpl3_bootstrap_thread.wait_generation,
+                &coordinator_state, 0, 0) != 0 ||
+            coordinator_state != PROS_WAIT_COORDINATOR_PENDING)
+            goto ipc_handoff_fail;
+    }
+    while (reserved_count != 0u) {
+        uint32_t index = reserved_count - 1u;
+        int cancel_rc;
+        do {
+            cancel_rc = thread_wait_worker_cancel_reservation(
+                &reservations[index]);
+        } while (cancel_rc == -4);
+        if (cancel_rc != 0)
+            goto ipc_handoff_fail;
+        reserved_count = index;
+    }
+    if (ipc_channel_send(&retry_send_channel, payload, sizeof(payload)) !=
+            PROSENJIT_IPC_OK ||
+        retry_send_channel.count != 1u ||
+        thread_schedule_preempt() != 0 ||
+        thread_current() != &cpl3_bootstrap_thread ||
+        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+        retry_send_channel.waiter_count != 0u ||
+        retry_send_channel.object.refcount != 1u ||
+        !pros_wait_registration_idle(
+            &cpl3_bootstrap_thread.wait_registration) ||
+        ipc_channel_receive(&retry_send_channel, received, sizeof(received),
+                            &received_length) != PROSENJIT_IPC_OK ||
+        received_length != sizeof(payload) ||
+        ipc_channel_destroy(&retry_send_channel) != PROSENJIT_IPC_OK)
+        goto ipc_handoff_fail;
+
+    if (ipc_channel_init(&retry_revoke_channel) != PROSENJIT_IPC_OK ||
+        ipc_channel_wait(&retry_revoke_channel, &cpl3_bootstrap_thread) !=
+            PROSENJIT_IPC_OK ||
+        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED)
+        goto ipc_handoff_fail;
+    for (; reserved_count < PROS_WAIT_DEFERRED_QUEUE_CAPACITY;
+         ++reserved_count) {
+        if (thread_wait_worker_reserve(&reservations[reserved_count]) != 0)
+            goto ipc_handoff_fail;
+    }
+    {
+        uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+        if (ipc_channel_revoke(&retry_revoke_channel) !=
+                PROSENJIT_IPC_EBUSY ||
+            retry_revoke_channel.waiter_count != 1u ||
+            retry_revoke_channel.object.refcount != 2u ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+            pros_wait_coordinator_read(
+                &cpl3_bootstrap_thread.wait_registration.coordinator,
+                cpl3_bootstrap_thread.wait_generation,
+                &coordinator_state, 0, 0) != 0 ||
+            coordinator_state != PROS_WAIT_COORDINATOR_PENDING)
+            goto ipc_handoff_fail;
+    }
+    while (reserved_count != 0u) {
+        uint32_t index = reserved_count - 1u;
+        int cancel_rc;
+        do {
+            cancel_rc = thread_wait_worker_cancel_reservation(
+                &reservations[index]);
+        } while (cancel_rc == -4);
+        if (cancel_rc != 0)
+            goto ipc_handoff_fail;
+        reserved_count = index;
+    }
+    if (ipc_channel_revoke(&retry_revoke_channel) != PROSENJIT_IPC_OK ||
+        thread_schedule_preempt() != 0 ||
+        thread_current() != &cpl3_bootstrap_thread ||
+        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+        retry_revoke_channel.waiter_count != 0u ||
+        retry_revoke_channel.object.refcount != 1u ||
+        !pros_wait_registration_idle(
+            &cpl3_bootstrap_thread.wait_registration) ||
+        ipc_channel_destroy(&retry_revoke_channel) != PROSENJIT_IPC_OK)
+        goto ipc_handoff_fail;
+
+    serial_write("ProsenjitOS: coordinated IPC production signal/revoke worker handoff passed\\n");
+    serial_write("ProsenjitOS: coordinated IPC send/revoke queue-saturation retry passed\\n");
+    return;
+
+ipc_handoff_fail:
+    while (reserved_count != 0u) {
+        uint32_t index = reserved_count - 1u;
+        int cancel_rc;
+        do {
+            cancel_rc = thread_wait_worker_cancel_reservation(
+                &reservations[index]);
+        } while (cancel_rc == -4);
+        if (cancel_rc != 0)
+            break;
+        reserved_count = index;
+    }
+    serial_write("ProsenjitOS: ERROR coordinated IPC production worker handoff regression failed\\n");
+    for (;;) __asm__ volatile ("cli; hlt");
+}
+
 static void cpl3_bootstrap_user_thread_entry(void) {
     uint64_t rsp = 0u;
     __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
@@ -771,6 +957,7 @@ static void cpl3_bootstrap_user_thread_entry(void) {
     }
 
     kernel_event_worker_handoff_selftest();
+    kernel_ipc_worker_handoff_selftest();
 
     enter_user_mode(cpl3_bootstrap_user_entry,
                     cpl3_bootstrap_user_stack_top,
