@@ -229,6 +229,82 @@ static uint64_t syscall_fd_read_write(struct pros_process *process,
     return transferred;
 }
 
+static void syscall_event_object_finalizer(
+    struct pros_object *object, void *context)
+{
+    (void)object;
+    if (context)
+        kfree(context);
+}
+
+static uint64_t syscall_event_create(
+    struct pros_process *process, uint64_t manual_reset_raw,
+    uint64_t initially_signaled_raw, uint64_t access_raw,
+    uint64_t inheritable_raw, uint64_t reserved_raw)
+{
+    if (!process || !process->windows_handles ||
+        manual_reset_raw > 1u || initially_signaled_raw > 1u ||
+        access_raw == 0u ||
+        (access_raw & ~(uint64_t)(PROS_WIN_ACCESS_SYNCHRONIZE |
+                                 PROS_WIN_ACCESS_EVENT_MODIFY_STATE)) != 0u ||
+        inheritable_raw > 1u || reserved_raw != 0u)
+        return PROSENJIT_SYSCALL_EINVAL;
+
+    struct pros_event_object *event =
+        (struct pros_event_object *)kmalloc(sizeof(*event));
+    if (!event)
+        return PROSENJIT_SYSCALL_ENOMEM;
+    if (object_event_init(event, (int)manual_reset_raw,
+                          (int)initially_signaled_raw) != 0) {
+        kfree(event);
+        return PROSENJIT_SYSCALL_EINVAL;
+    }
+    if (object_set_finalizer(&event->object,
+            syscall_event_object_finalizer, event) != 0) {
+        (void)object_release_owner(&event->object);
+        kfree(event);
+        return PROSENJIT_SYSCALL_EIO;
+    }
+
+    uint64_t native_rights = 0u;
+    if (access_raw & PROS_WIN_ACCESS_SYNCHRONIZE)
+        native_rights |= PROSENJIT_CAP_READ;
+    if (access_raw & PROS_WIN_ACCESS_EVENT_MODIFY_STATE)
+        native_rights |= PROSENJIT_CAP_WRITE;
+    uint64_t handle = pros_win_handle_install(process->windows_handles,
+        &event->object, (uint32_t)access_raw, native_rights,
+        (uint8_t)inheritable_raw);
+    if (handle == PROS_WIN_HANDLE_INVALID) {
+        (void)object_release_owner(&event->object);
+        return PROSENJIT_SYSCALL_ENOMEM;
+    }
+    if (object_release_owner(&event->object) != 0) {
+        (void)pros_win_handle_close(process->windows_handles, handle);
+        return PROSENJIT_SYSCALL_EIO;
+    }
+    return handle;
+}
+
+static uint64_t syscall_event_modify(
+    struct pros_process *process, uint64_t handle, int set_event)
+{
+    struct pros_object *object = 0;
+    uint64_t native_rights = 0u;
+    if (!process || !process->windows_handles ||
+        pros_win_handle_acquire(process->windows_handles, handle,
+            PROS_WIN_ACCESS_EVENT_MODIFY_STATE, PROS_OBJECT_EVENT,
+            &object, &native_rights) != 0)
+        return PROSENJIT_SYSCALL_EBADF;
+    (void)native_rights;
+    int rc = set_event
+        ? object_event_set((struct pros_event_object *)object)
+        : object_event_reset((struct pros_event_object *)object);
+    int release_rc = object_release(object);
+    if (release_rc != 0)
+        return PROSENJIT_SYSCALL_EIO;
+    return rc == 0 ? PROSENJIT_SYSCALL_OK : PROSENJIT_SYSCALL_EPERM;
+}
+
 /*
  * First guest wait syscall slice: EVENT HANDLEs only. Process/thread HANDLE
  * state queries exist, but their blocking owner queues are not yet integrated;
@@ -523,6 +599,46 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
                 : process_transfer_handle_move(source, target, source_handle, requested_rights);
             registers[0] = (new_handle == PROSENJIT_HANDLE_INVALID)
                 ? PROSENJIT_SYSCALL_EPERM : new_handle;
+            return;
+        }
+
+        case PROSENJIT_SYS_EVENT_CREATE: {
+            struct pros_process *process = process_current();
+            if ((cpu_frame[1] & 3u) != 3u) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            registers[0] = syscall_event_create(process, registers[5],
+                registers[4], registers[3], registers[2], registers[1]);
+            return;
+        }
+
+        case PROSENJIT_SYS_EVENT_SET:
+        case PROSENJIT_SYS_EVENT_RESET: {
+            struct pros_process *process = process_current();
+            if ((cpu_frame[1] & 3u) != 3u ||
+                registers[4] != 0u || registers[3] != 0u ||
+                registers[2] != 0u || registers[1] != 0u) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            registers[0] = syscall_event_modify(process, registers[5],
+                registers[0] == PROSENJIT_SYS_EVENT_SET);
+            return;
+        }
+
+        case PROSENJIT_SYS_WIN_HANDLE_CLOSE: {
+            struct pros_process *process = process_current();
+            if ((cpu_frame[1] & 3u) != 3u ||
+                registers[4] != 0u || registers[3] != 0u ||
+                registers[2] != 0u || registers[1] != 0u) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            registers[0] = process && process->windows_handles &&
+                pros_win_handle_close(process->windows_handles,
+                                      registers[5]) == 0
+                ? PROSENJIT_SYSCALL_OK : PROSENJIT_SYSCALL_EBADF;
             return;
         }
 
