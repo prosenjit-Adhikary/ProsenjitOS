@@ -486,6 +486,69 @@ void exception_dispatch(uint64_t *frame) {
     for (;;) __asm__ volatile ("cli; hlt");
 }
 
+static void kernel_event_worker_handoff_selftest(void)
+{
+    static struct pros_event_object signal_event;
+    static struct pros_event_object revoked_event;
+
+    if (!thread_wait_worker_is_started() ||
+        !thread_wait_worker_is_ready() ||
+        object_event_init(&signal_event, 0, 0) != 0) {
+        serial_write("ProsenjitOS: ERROR coordinated EVENT worker self-test setup failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    /*
+     * Exercise the public production EVENT wait entry on a real scheduler
+     * thread. The deferred worker must detach the owner link and then yield
+     * cooperatively so this blocked kernel continuation can resume.
+     */
+    if (object_event_wait_block(&signal_event) != 0 ||
+        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+        !cpl3_bootstrap_thread.wait_registration.coordinator_bound ||
+        signal_event.waiter_count != 1u ||
+        signal_event.object.refcount != 2u ||
+        object_event_set(&signal_event) != 0 ||
+        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+        signal_event.waiter_count != 1u ||
+        thread_schedule() != 0 ||
+        thread_current() != &cpl3_bootstrap_thread ||
+        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+        signal_event.waiter_count != 0u ||
+        signal_event.waiters[0] != 0 ||
+        signal_event.object.refcount != 1u ||
+        cpl3_bootstrap_thread.wait_registration_pins != 0u ||
+        cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
+        !pros_wait_registration_idle(
+            &cpl3_bootstrap_thread.wait_registration) ||
+        object_event_try_acquire(&signal_event) != 0 ||
+        object_release_owner(&signal_event.object) != 0) {
+        serial_write("ProsenjitOS: ERROR coordinated EVENT signal/worker handoff self-test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    if (object_event_init(&revoked_event, 1, 0) != 0 ||
+        object_event_wait_block(&revoked_event) != 0 ||
+        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+        object_revoke_all(&revoked_event.object) != 0 ||
+        thread_schedule() != 0 ||
+        thread_current() != &cpl3_bootstrap_thread ||
+        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+        revoked_event.waiter_count != 0u ||
+        revoked_event.waiters[0] != 0 ||
+        revoked_event.object.refcount != 1u ||
+        cpl3_bootstrap_thread.wait_registration_pins != 0u ||
+        cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
+        !pros_wait_registration_idle(
+            &cpl3_bootstrap_thread.wait_registration) ||
+        object_event_is_signaled(&revoked_event) != -1) {
+        serial_write("ProsenjitOS: ERROR coordinated EVENT revoke/worker handoff self-test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    serial_write("ProsenjitOS: coordinated EVENT production signal/revoke worker handoff passed\\n");
+}
+
 static void cpl3_bootstrap_user_thread_entry(void) {
     uint64_t rsp = 0u;
     __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
@@ -510,6 +573,8 @@ static void cpl3_bootstrap_user_thread_entry(void) {
         serial_write("ProsenjitOS: ERROR scheduler preemption enable rejected unowned bootstrap stack\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+
+    kernel_event_worker_handoff_selftest();
 
     enter_user_mode(cpl3_bootstrap_user_entry,
                     cpl3_bootstrap_user_stack_top,
