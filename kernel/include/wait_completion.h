@@ -761,10 +761,10 @@ static inline int pros_wait_registration_consistent(
         registration->state == PROS_WAIT_REGISTRATION_RETIRED) {
         if (registration->thread || registration->references != 0u ||
             registration->link_count != 0u ||
-            registration->wait_mode != PROS_WAIT_SET_ANY ||
-            registration->wait_object_count != 0u ||
             (registration->state == PROS_WAIT_REGISTRATION_EMPTY &&
-             registration->generation != 0u))
+             (registration->generation != 0u ||
+              registration->wait_mode != PROS_WAIT_SET_ANY ||
+              registration->wait_object_count != 0u)))
             return 0;
         for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
             const struct pros_wait_registration_link *link =
@@ -861,6 +861,8 @@ static inline int pros_wait_registration_reset(
     registration->references = 0u;
     registration->state = PROS_WAIT_REGISTRATION_EMPTY;
     registration->link_count = 0u;
+    registration->wait_mode = PROS_WAIT_SET_ANY;
+    registration->wait_object_count = 0u;
     registration->coordinator_bound = 0u;
     registration->reserved = 0u;
     pros_wait_coordinator_init_empty(&registration->coordinator);
