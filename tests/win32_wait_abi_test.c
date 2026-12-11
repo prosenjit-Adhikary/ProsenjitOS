@@ -5,7 +5,7 @@
 #define CHECK_STATUS(status, expected) do { \
     uint32_t actual = pros_win32_error_from_syscall((status)); \
     if (actual != (expected)) { \
-        fprintf(stderr, "status 0x%016llx: expected %u, got %u\\n", \
+        fprintf(stderr, "status 0x%016llx: expected %u, got %u\n", \
                 (unsigned long long)(status), (unsigned)(expected), \
                 (unsigned)actual); \
         return 1; \
