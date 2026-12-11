@@ -571,7 +571,7 @@ static void kernel_event_worker_handoff_selftest(void)
         kernel_event_worker_handoff_fail(8u, &signal_event);
     if (signal_event.waiter_count != 1u)
         kernel_event_worker_handoff_fail(9u, &signal_event);
-    if (thread_schedule() != 0)
+    if (thread_schedule_preempt() != 0)
         kernel_event_worker_handoff_fail(10u, &signal_event);
     if (thread_current() != &cpl3_bootstrap_thread)
         kernel_event_worker_handoff_fail(11u, &signal_event);
@@ -595,7 +595,7 @@ static void kernel_event_worker_handoff_selftest(void)
         object_event_wait_block(&revoked_event) != 0 ||
         thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
         object_revoke_all(&revoked_event.object) != 0 ||
-        thread_schedule() != 0 ||
+        thread_schedule_preempt() != 0 ||
         thread_current() != &cpl3_bootstrap_thread ||
         thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
         revoked_event.waiter_count != 0u ||
@@ -662,7 +662,7 @@ static void kernel_event_worker_handoff_selftest(void)
         }
 
         if (object_revoke_all(&retry_event.object) != 0 ||
-            thread_schedule() != 0 ||
+            thread_schedule_preempt() != 0 ||
             thread_current() != &cpl3_bootstrap_thread ||
             thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
             retry_event.waiter_count != 0u ||
@@ -708,7 +708,7 @@ static void kernel_event_worker_handoff_selftest(void)
             reserved_count = index;
         }
         if (object_event_set(&signal_retry_event) != 0 ||
-            thread_schedule() != 0 ||
+            thread_schedule_preempt() != 0 ||
             thread_current() != &cpl3_bootstrap_thread ||
             thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
             signal_retry_event.waiter_count != 0u ||
