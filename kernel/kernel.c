@@ -816,11 +816,11 @@ event_retry_done:
                 &cpl3_bootstrap_thread.wait_registration) ||
             object_release_owner(&presignaled_first.object) != 0 ||
             object_release_owner(&presignaled_second.object) != 0) {
-            serial_write("ProsenjitOS: ERROR WaitAll pre-signaled auto-reset reservation regression failed\\n");
+            serial_write("ProsenjitOS: ERROR WaitAll pre-signaled auto-reset reservation regression failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
-    serial_write("ProsenjitOS: WaitAll pre-signaled auto-reset reservation regression passed\\n");
+    serial_write("ProsenjitOS: WaitAll pre-signaled auto-reset reservation regression passed\n");
 
     /*
      * WaitAll must retain the first auto-reset signal while another EVENT is
@@ -923,11 +923,11 @@ event_retry_done:
             object_event_is_signaled(&immediate_first) != 0 ||
             object_release_owner(&immediate_first.object) != 0 ||
             object_release_owner(&immediate_second.object) != 0) {
-            serial_write("ProsenjitOS: ERROR EVENT WaitAll immediate/duplicate validation regression failed\\n");
+            serial_write("ProsenjitOS: ERROR EVENT WaitAll immediate/duplicate validation regression failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
-    serial_write("ProsenjitOS: coordinated EVENT WaitAll immediate/duplicate regressions passed\\n");
+    serial_write("ProsenjitOS: coordinated EVENT WaitAll immediate/duplicate regressions passed\n");
 
     /*
      * Revocation wins over an incomplete WaitAll, but the earlier auto-reset
@@ -963,11 +963,11 @@ event_retry_done:
             object_event_try_acquire(&revoke_all_first) != 1 ||
             object_release_owner(&revoke_all_first.object) != 0 ||
             object_release_owner(&revoke_all_second.object) != 0) {
-            serial_write("ProsenjitOS: ERROR EVENT WaitAll revoke/auto-reset rollback regression failed\\n");
+            serial_write("ProsenjitOS: ERROR EVENT WaitAll revoke/auto-reset rollback regression failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
-    serial_write("ProsenjitOS: coordinated EVENT WaitAll revoke rollback regression passed\\n");
+    serial_write("ProsenjitOS: coordinated EVENT WaitAll revoke rollback regression passed\n");
 
 
     /*
@@ -1437,7 +1437,7 @@ static void cpl3_bootstrap_user_thread_entry(void) {
         serial_write("ProsenjitOS: ERROR Windows EVENT HANDLE wait syscall regression failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: Windows EVENT HANDLE create/set/reset/close/WaitAny/WaitAll syscall regressions passed\\n");
+    serial_write("ProsenjitOS: Windows EVENT HANDLE create/set/reset/close/WaitAny/WaitAll syscall regressions passed\n");
 
     enter_user_mode(cpl3_bootstrap_user_entry,
                     cpl3_bootstrap_user_stack_top,
