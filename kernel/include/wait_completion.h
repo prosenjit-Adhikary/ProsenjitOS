@@ -243,6 +243,9 @@ struct pros_wait_coordinator {
     uint32_t drained_links;
     uint32_t outcome;
     uint32_t winner_index;
+    uint32_t wait_mode;
+    uint32_t wait_object_count;
+    uint64_t signaled_mask;
 };
 
 /* An unbound registration carries a canonical, all-zero EMPTY coordinator. */
@@ -259,6 +262,9 @@ static inline void pros_wait_coordinator_init_empty(
     coordinator->drained_links = 0u;
     coordinator->outcome = PROS_WAIT_OUTCOME_NONE;
     coordinator->winner_index = PROS_WAIT_WINNER_NONE;
+    coordinator->wait_mode = PROS_WAIT_SET_ANY;
+    coordinator->wait_object_count = 0u;
+    coordinator->signaled_mask = 0u;
 }
 
 static inline int pros_wait_coordinator_is_empty(
@@ -272,7 +278,10 @@ static inline int pros_wait_coordinator_is_empty(
            coordinator->published_links == 0u &&
            coordinator->drained_links == 0u &&
            coordinator->outcome == PROS_WAIT_OUTCOME_NONE &&
-           coordinator->winner_index == PROS_WAIT_WINNER_NONE;
+           coordinator->winner_index == PROS_WAIT_WINNER_NONE &&
+           coordinator->wait_mode == PROS_WAIT_SET_ANY &&
+           coordinator->wait_object_count == 0u &&
+           coordinator->signaled_mask == 0u;
 }
 
 static inline void pros_wait_coordinator_lock(
@@ -307,7 +316,12 @@ static inline int pros_wait_coordinator_consistent_locked(
         coordinator->expected_links == 0u ||
         coordinator->expected_links > PROS_WAIT_REGISTRATION_MAX_LINKS ||
         coordinator->published_links > coordinator->expected_links ||
-        coordinator->drained_links > coordinator->published_links)
+        coordinator->drained_links > coordinator->published_links ||
+        (coordinator->wait_mode != PROS_WAIT_SET_ANY &&
+         coordinator->wait_mode != PROS_WAIT_SET_ALL) ||
+        (coordinator->wait_object_count != 0u &&
+         (coordinator->wait_object_count > PROS_WAIT_SET_MAX_OBJECTS ||
+          coordinator->wait_object_count > coordinator->expected_links)))
         return 0;
     state = coordinator->state;
     outcome = coordinator->outcome;
@@ -369,8 +383,105 @@ static inline int pros_wait_coordinator_init(
     coordinator->drained_links = 0u;
     coordinator->outcome = PROS_WAIT_OUTCOME_NONE;
     coordinator->winner_index = PROS_WAIT_WINNER_NONE;
+    coordinator->wait_mode = PROS_WAIT_SET_ANY;
+    coordinator->wait_object_count = expected_links;
+    coordinator->signaled_mask = 0u;
     coordinator->state = PROS_WAIT_COORDINATOR_ARMING;
     return 0;
+}
+
+/* Select the wait-set contract before any owner link is published. */
+static inline int pros_wait_coordinator_set_mode(
+    struct pros_wait_coordinator *coordinator, uint64_t generation,
+    uint32_t mode, uint32_t object_count)
+{
+    int rc = -1;
+    if (!coordinator || generation == 0u ||
+        (mode != PROS_WAIT_SET_ANY && mode != PROS_WAIT_SET_ALL) ||
+        object_count == 0u || object_count > PROS_WAIT_SET_MAX_OBJECTS)
+        return -1;
+    pros_wait_coordinator_lock(coordinator);
+    if (pros_wait_coordinator_consistent_locked(coordinator) &&
+        coordinator->generation == generation &&
+        coordinator->state == PROS_WAIT_COORDINATOR_ARMING &&
+        coordinator->published_links == 0u &&
+        object_count <= coordinator->expected_links) {
+        coordinator->wait_mode = mode;
+        coordinator->wait_object_count = object_count;
+        coordinator->signaled_mask = 0u;
+        rc = 0;
+    }
+    pros_wait_coordinator_unlock(coordinator);
+    return rc;
+}
+
+/* Signal one object index. ALL remains pending until every object is ready. */
+static inline int pros_wait_coordinator_claim_object(
+    struct pros_wait_coordinator *coordinator, uint64_t generation,
+    uint32_t object_index)
+{
+    int rc = 0;
+    uint64_t bit, mask, observed;
+    if (!coordinator || generation == 0u)
+        return -1;
+    pros_wait_coordinator_lock(coordinator);
+    if (!pros_wait_coordinator_consistent_locked(coordinator) ||
+        coordinator->generation != generation ||
+        object_index >= coordinator->wait_object_count ||
+        coordinator->state < PROS_WAIT_COORDINATOR_ARMING ||
+        coordinator->state > PROS_WAIT_COORDINATOR_RETIRED) {
+        rc = -1;
+    } else if (coordinator->state == PROS_WAIT_COORDINATOR_ARMING) {
+        rc = 0;
+    } else if (coordinator->state != PROS_WAIT_COORDINATOR_PENDING) {
+        rc = 0;
+    } else {
+        bit = 1ULL << object_index;
+        observed = coordinator->signaled_mask;
+        if (coordinator->wait_mode == PROS_WAIT_SET_ANY) {
+            coordinator->state = PROS_WAIT_COORDINATOR_COMPLETING;
+            coordinator->outcome = PROS_WAIT_OUTCOME_SIGNALED;
+            coordinator->winner_index = object_index;
+            coordinator->state = PROS_WAIT_COORDINATOR_COMPLETED;
+            rc = 1;
+        } else {
+            coordinator->signaled_mask = observed | bit;
+            mask = coordinator->wait_object_count == 64u ? UINT64_MAX :
+                ((1ULL << coordinator->wait_object_count) - 1ULL);
+            if ((coordinator->signaled_mask & mask) == mask) {
+                coordinator->state = PROS_WAIT_COORDINATOR_COMPLETING;
+                coordinator->outcome = PROS_WAIT_OUTCOME_SIGNALED;
+                coordinator->winner_index = PROS_WAIT_WINNER_NONE;
+                coordinator->state = PROS_WAIT_COORDINATOR_COMPLETED;
+                rc = 1;
+            } else {
+                rc = (observed & bit) ? 0 : 2;
+            }
+        }
+    }
+    pros_wait_coordinator_unlock(coordinator);
+    return rc;
+}
+
+/* Retract partial ALL readiness when a manual-reset event is reset. */
+static inline int pros_wait_coordinator_clear_object(
+    struct pros_wait_coordinator *coordinator, uint64_t generation,
+    uint32_t object_index)
+{
+    int rc = -1;
+    if (!coordinator || generation == 0u)
+        return -1;
+    pros_wait_coordinator_lock(coordinator);
+    if (pros_wait_coordinator_consistent_locked(coordinator) &&
+        coordinator->generation == generation &&
+        coordinator->state == PROS_WAIT_COORDINATOR_PENDING &&
+        coordinator->wait_mode == PROS_WAIT_SET_ALL &&
+        object_index < coordinator->wait_object_count) {
+        coordinator->signaled_mask &= ~(1ULL << object_index);
+        rc = 0;
+    }
+    pros_wait_coordinator_unlock(coordinator);
+    return rc;
 }
 
 /* Called after one owner link is fully published under that owner's lock. */
