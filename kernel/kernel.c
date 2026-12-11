@@ -967,6 +967,7 @@ static void kernel_ipc_worker_handoff_selftest(void)
 
     serial_write("ProsenjitOS: coordinated IPC production signal/revoke worker handoff passed\n");
     serial_write("ProsenjitOS: coordinated IPC send/revoke queue-saturation retry passed\n");
+    serial_write("ProsenjitOS: coordinated IPC immediate timeout registration passed\n");
     return;
 
 ipc_handoff_fail:
