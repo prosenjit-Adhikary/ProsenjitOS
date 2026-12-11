@@ -3995,6 +3995,25 @@ int thread_kernel_selftest(void) {
         wait_set_winner != PROS_WAIT_WINNER_NONE)
         return -20;
 
+    /* Timeout must remain the sole terminal winner after partial WaitAll. */
+    static struct pros_wait_coordinator wait_all_timeout_probe;
+    if (pros_wait_coordinator_init(&wait_all_timeout_probe, 113u, 2u) != 0 ||
+        pros_wait_coordinator_set_mode(&wait_all_timeout_probe, 113u,
+            PROS_WAIT_SET_ALL, 2u) != 0 ||
+        pros_wait_coordinator_publish_link(&wait_all_timeout_probe, 113u) != 0 ||
+        pros_wait_coordinator_publish_link(&wait_all_timeout_probe, 113u) != 0 ||
+        pros_wait_coordinator_arm(&wait_all_timeout_probe, 113u) != 0 ||
+        pros_wait_coordinator_claim_object(&wait_all_timeout_probe, 113u, 0u) != 2 ||
+        pros_wait_coordinator_claim(&wait_all_timeout_probe, 113u,
+            PROS_WAIT_OUTCOME_TIMED_OUT, PROS_WAIT_WINNER_NONE) != 1 ||
+        pros_wait_coordinator_claim_object(&wait_all_timeout_probe, 113u, 1u) != 0 ||
+        pros_wait_coordinator_read(&wait_all_timeout_probe, 113u,
+            &wait_coordinator_state, &wait_set_outcome, &wait_set_winner) != 0 ||
+        wait_coordinator_state != PROS_WAIT_COORDINATOR_COMPLETED ||
+        wait_set_outcome != PROS_WAIT_OUTCOME_TIMED_OUT ||
+        wait_set_winner != PROS_WAIT_WINNER_NONE)
+        return -21;
+
     /* Shared registration owns one base reference plus every published link. */
     static struct pros_wait_registration registration_probe;
     static uint32_t registration_owner_tokens[PROS_WAIT_REGISTRATION_MAX_LINKS + 1u];
