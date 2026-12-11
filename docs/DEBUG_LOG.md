@@ -2916,3 +2916,30 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
   publish DEAD. This verifies retryable teardown rather than only the success
   path.
 - Test commit: `97a8a8174df3bbdef7dcee3912bbe0755d33d81f`.
+
+## 2026-12-11 — Production EVENT WaitAll implementation
+
+- Working branch: phase2/waitability-finalization-20261211.
+- Added WaitAny/WaitAll mode and bounded object-count metadata to the shared
+  wait registration. The mode is selected before any owner link is published.
+- Added production object_event_wait_all_block() and timed counterpart.
+  Readiness is checked under the shared EVENT/object lock; the coordinator
+  commits once, and auto-reset events are consumed only after all members are
+  ready. Manual-reset events remain signaled.
+- Added boot regression coverage for partial auto-reset readiness, atomic
+  completion, initial auto-reset consumption, manual-reset persistence,
+  duplicate object rejection, timeout rollback, and revocation rollback.
+- Commits:
+  a8a0eeb2be150b36c366914e7227ce0ff8bd4418,
+  14a832cee87ddfb1c28ad50fa76365f33fce9278,
+  60555f742d5760e294a79dcecc25030c663c9847,
+  c5808242de02e3fbd1c71c6978262a4becd57fbe,
+  91b81ca7c4a5dd36c2739268b95b16a1837a9673,
+  877ff8392829d903999f21c61ab8278706299dd1.
+- Existing Windows HANDLE wait syscall remains EVENT-only. Blocking PROCESS
+  and THREAD HANDLE wait queues, complete Win32 LastError mapping, and a real
+  CPL3 block/resume fixture are still incomplete. Scheduler/process/thread
+  registries remain UP-oriented; whole-kernel SMP safety is not established.
+- No CI was run, as requested. Final exact-head Build/Boot and Security
+  Architecture workflows remain deferred until implementation and hardening
+  gates are complete.
