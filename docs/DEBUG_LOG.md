@@ -2306,3 +2306,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Added a mandatory `pros_dml_native_verify_executable_fn` callback to native backend initialization. The callback receives the normalized absolute executable path and the manifest. Missing verifier rejects backend initialization; verifier results other than exactly `1` reject launch with `PROS_DML_EUNTRUSTED` before any syscall or backend slot reservation.
 - Added host regression coverage for untrusted package rejection, no syscall side effects, no process slot publication, and missing-verifier rejection. Updated all native backend test initializers to use a mock verifier.
 - This delegates signature/content authenticity to the package-manager verifier and does not claim cryptographic verification is implemented inside DML. Exact-head CI is pending on the new PR head.
+
+
+### Exact-head verification — executable trust gate
+
+- PR #782 exact head `e37cb8704850817c9c84f122b647d49239a4bee9`: Build/Boot workflow `48696491345` SUCCESS; Security Architecture workflow `48696491349` SUCCESS.
+- The build job executed `bash scripts/test_desktop_manager.sh`; log confirms `desktop manager tests passed`, `desktop runtime tests passed`, and `desktop native process backend tests passed`.
+- Because this is a stacked feature-branch PR, the workflow skipped kernel build and QEMU boot steps under its branch-selection policy. These PASS results apply to the host DML suite and security architecture workflow only; no combined CPL3/QEMU integration is claimed.
+- Updated `docs/DML-SESSION-RUNTIME-STATUS.md` with the exact tested SHA and evidence boundary. PR #782 remains Draft pending dependency integration and review.
