@@ -49,6 +49,22 @@ enum pros_syscall_number {
 #define PROSENJIT_WIN32_WAIT_TIMEOUT  258ULL
 #define PROSENJIT_WIN32_WAIT_FAILED   0xFFFFFFFFULL
 
+/*
+ * Win32 error values used by the future userspace wait wrapper. The kernel
+ * syscall returns the PROSENJIT_SYSCALL_E* status; the wrapper must translate
+ * that status, store the result in the calling thread's TEB LastErrorValue,
+ * and return PROSENJIT_WIN32_WAIT_FAILED. The kernel does not own TEB state.
+ */
+#define PROSENJIT_WIN32_ERROR_ACCESS_DENIED          5u
+#define PROSENJIT_WIN32_ERROR_INVALID_HANDLE         6u
+#define PROSENJIT_WIN32_ERROR_NOT_ENOUGH_MEMORY      8u
+#define PROSENJIT_WIN32_ERROR_GEN_FAILURE           31u
+#define PROSENJIT_WIN32_ERROR_INVALID_PARAMETER     87u
+#define PROSENJIT_WIN32_ERROR_CALL_NOT_IMPLEMENTED  120u
+#define PROSENJIT_WIN32_ERROR_BUSY                 170u
+#define PROSENJIT_WIN32_ERROR_NOACCESS             998u
+#define PROSENJIT_WIN32_ERROR_RETRY               1237u
+
 #define PROSENJIT_SYSCALL_OK        0ULL
 #define PROSENJIT_SYSCALL_ENOSYS    0xFFFFFFFFFFFFFFDAULL
 #define PROSENJIT_SYSCALL_EPERM     0xFFFFFFFFFFFFFFF3ULL
@@ -59,6 +75,37 @@ enum pros_syscall_number {
 #define PROSENJIT_SYSCALL_ENOMEM    0xFFFFFFFFFFFFFFF4ULL
 #define PROSENJIT_SYSCALL_EBUSY     0xFFFFFFFFFFFFFFF0ULL
 #define PROSENJIT_SYSCALL_EAGAIN    0xFFFFFFFFFFFFFFF5ULL
+
+/*
+ * Translate a failed kernel wait syscall to the Win32 error value expected by
+ * SetLastError(). Call only when the syscall returned an error status; WAIT
+ * success/timeout values are not errno values. Unknown failures are fail-safe.
+ */
+static inline uint32_t pros_win32_error_from_syscall(uint64_t status)
+{
+    switch (status) {
+    case PROSENJIT_SYSCALL_ENOSYS:
+        return PROSENJIT_WIN32_ERROR_CALL_NOT_IMPLEMENTED;
+    case PROSENJIT_SYSCALL_EPERM:
+        return PROSENJIT_WIN32_ERROR_ACCESS_DENIED;
+    case PROSENJIT_SYSCALL_EBADF:
+        return PROSENJIT_WIN32_ERROR_INVALID_HANDLE;
+    case PROSENJIT_SYSCALL_EFAULT:
+        return PROSENJIT_WIN32_ERROR_NOACCESS;
+    case PROSENJIT_SYSCALL_EINVAL:
+        return PROSENJIT_WIN32_ERROR_INVALID_PARAMETER;
+    case PROSENJIT_SYSCALL_EIO:
+        return PROSENJIT_WIN32_ERROR_GEN_FAILURE;
+    case PROSENJIT_SYSCALL_ENOMEM:
+        return PROSENJIT_WIN32_ERROR_NOT_ENOUGH_MEMORY;
+    case PROSENJIT_SYSCALL_EBUSY:
+        return PROSENJIT_WIN32_ERROR_BUSY;
+    case PROSENJIT_SYSCALL_EAGAIN:
+        return PROSENJIT_WIN32_ERROR_RETRY;
+    default:
+        return PROSENJIT_WIN32_ERROR_GEN_FAILURE;
+    }
+}
 
 #define PROSENJIT_FD_OPEN_READ   0x0001u
 #define PROSENJIT_FD_OPEN_WRITE  0x0002u
