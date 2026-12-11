@@ -743,6 +743,82 @@ event_retry_done:
     }
     serial_write("ProsenjitOS: coordinated EVENT revoke queue-saturation retry passed\\n");
     serial_write("ProsenjitOS: coordinated EVENT signal queue-saturation retry passed\\n");
+
+    /*
+     * Exercise production multi-owner WaitAll through real EVENT queues and
+     * the deferred completion worker. A partial auto-reset signal must remain
+     * reserved without waking the thread; the final member completes once,
+     * consumes both signals, and retires every owner link before resumption.
+     */
+    {
+        static struct pros_event_object wait_all_first;
+        static struct pros_event_object wait_all_second;
+        struct pros_event_object *wait_all_events[2] = {
+            &wait_all_first, &wait_all_second
+        };
+        uint32_t winner = PROS_WAIT_WINNER_NONE;
+        uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+        uint32_t completion_winner = PROS_WAIT_WINNER_NONE;
+        uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+
+        if (object_event_init(&wait_all_first, 0, 0) != 0 ||
+            object_event_init(&wait_all_second, 0, 0) != 0 ||
+            object_event_wait_many(wait_all_events, 2u, PROS_WAIT_SET_ALL,
+                                   &winner) != 0 ||
+            winner != PROS_WAIT_WINNER_NONE ||
+            thread_current() != &cpl3_bootstrap_thread ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+            wait_all_first.waiter_count != 1u ||
+            wait_all_second.waiter_count != 1u)
+            goto wait_all_fail;
+
+        if (object_event_set(&wait_all_first) != 0 ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+            wait_all_first.waiter_count != 1u ||
+            wait_all_second.waiter_count != 1u ||
+            wait_all_first.reserved[0] != 1u ||
+            pros_wait_coordinator_read(
+                &cpl3_bootstrap_thread.wait_registration.coordinator,
+                cpl3_bootstrap_thread.wait_generation,
+                &coordinator_state, 0, 0) != 0 ||
+            coordinator_state != PROS_WAIT_COORDINATOR_PENDING)
+            goto wait_all_fail;
+
+        if (object_event_set(&wait_all_second) != 0 ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+            pros_wait_coordinator_read(
+                &cpl3_bootstrap_thread.wait_registration.coordinator,
+                cpl3_bootstrap_thread.wait_generation,
+                &coordinator_state, 0, 0) != 0 ||
+            coordinator_state != PROS_WAIT_COORDINATOR_COMPLETED ||
+            thread_schedule_preempt() != 0 ||
+            thread_current() != &cpl3_bootstrap_thread ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+            wait_all_first.waiter_count != 0u ||
+            wait_all_second.waiter_count != 0u ||
+            wait_all_first.reserved[0] != 0u ||
+            wait_all_second.reserved[0] != 0u ||
+            wait_all_first.signaled != 0u ||
+            wait_all_second.signaled != 0u ||
+            cpl3_bootstrap_thread.wait_registration_pins != 0u ||
+            !pros_wait_registration_idle(
+                &cpl3_bootstrap_thread.wait_registration) ||
+            pros_wait_completion_read(&cpl3_bootstrap_thread.wait_completion,
+                &outcome, &completion_winner) != 1 ||
+            outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+            completion_winner != PROS_WAIT_WINNER_NONE ||
+            object_release_owner(&wait_all_first.object) != 0 ||
+            object_release_owner(&wait_all_second.object) != 0)
+            goto wait_all_fail;
+        goto wait_all_done;
+
+wait_all_fail:
+        serial_write("ProsenjitOS: ERROR production EVENT WaitAll handoff regression failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+wait_all_done:
+        ;
+    }
+    serial_write("ProsenjitOS: production EVENT WaitAll partial/reservation handoff passed\\n");
 }
 
 static void cpl3_bootstrap_user_thread_entry(void) {
