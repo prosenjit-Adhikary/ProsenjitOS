@@ -305,6 +305,7 @@ int vfs_spawn_path_scheduler_test_prepare(
 int vfs_spawn_path_scheduler_test_cleanup(void);
 void vfs_spawn_path_scheduler_test_thread_slots(uint32_t *baseline,
                                                 uint32_t *current);
+int vfs_spawn_path_scheduler_test_adjust_thread_slots(int32_t delta);
 
 /* Filesystem/VFS observability counters consumed by the health monitor. */
 uint64_t vfs_health_mount_count(void);
