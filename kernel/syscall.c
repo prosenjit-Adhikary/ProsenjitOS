@@ -495,12 +495,6 @@ static uint64_t syscall_windows_handle_wait(
         result = PROSENJIT_SYSCALL_ENOSYS;
         goto cleanup;
     }
-    if (timeout_ms == 0u) {
-        /* EVENT-only zero-time waits still use the atomic EVENT backend. */
-        result = PROSENJIT_WIN32_WAIT_TIMEOUT;
-        goto cleanup;
-    }
-
     /* Do not suspend the only runnable context on this UP scheduler. */
     if (!thread_has_runnable()) {
         result = PROSENJIT_SYSCALL_EBUSY;
