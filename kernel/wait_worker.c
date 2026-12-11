@@ -226,8 +226,18 @@ static void wait_worker_entry(void)
         }
 
         wait_worker_irq_restore(flags);
-        if (!made_progress)
-            __asm__ volatile ("pause");
+
+        /*
+         * Completion may have made a cooperative waiter READY. Yield through
+         * the cooperative dispatcher before parking so kernel continuations
+         * (including the bootstrap EVENT/IPC regression waiter) are not left
+         * waiting for an interrupt-frame-only dispatch path.
+         */
+        if (made_progress) {
+            (void)thread_schedule();
+            continue;
+        }
+        __asm__ volatile ("pause");
     }
 }
 
