@@ -624,18 +624,8 @@ static void cpl3_spawn_reap_worker_entry(void) {
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
-    int cleanup_rc = vfs_spawn_path_scheduler_test_cleanup();
-    if (cleanup_rc != PROS_VFS_OK) {
-        uint32_t stack_baseline = 0u, stack_current = 0u;
-        vfs_spawn_path_scheduler_test_thread_slots(&stack_baseline,
-                                                   &stack_current);
-        serial_write("ProsenjitOS: ERROR VFS path-spawn fixture mount/provider cleanup failed rc=");
-        serial_hex64((uint64_t)(int64_t)cleanup_rc);
-        serial_write(" stack_baseline=");
-        serial_hex64(stack_baseline);
-        serial_write(" stack_current=");
-        serial_hex64(stack_current);
-        serial_write("\n");
+    if (vfs_spawn_path_scheduler_test_cleanup() != PROS_VFS_OK) {
+        serial_write("ProsenjitOS: ERROR VFS path-spawn fixture mount/provider cleanup failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: VFS-backed path spawn entered CPL3 and validated argc/argv\n");
@@ -708,26 +698,9 @@ void user_mode_test_complete(void) {
     vga_write("ProsenjitOS: CPL3 user mode online", 0x0F);
 
     if (!cpl3_spawn_parent || !cpl3_spawn_elf_size ||
-        process_current() != cpl3_spawn_parent) {
-        serial_write("ProsenjitOS: ERROR bootstrap process context before native spawn failed\\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-    int bootstrap_terminate_rc = thread_terminate_process(cpl3_spawn_parent);
-    if (bootstrap_terminate_rc != 0) {
-        struct pros_thread *failed_thread = thread_current();
-        serial_write("ProsenjitOS: ERROR bootstrap process thread termination before native spawn failed rc=");
-        serial_hex64((uint64_t)(int64_t)bootstrap_terminate_rc);
-        serial_write(" thread=");
-        serial_hex64((uint64_t)(uintptr_t)failed_thread);
-        serial_write(" state=");
-        serial_hex64(failed_thread ? failed_thread->state : UINT64_MAX);
-        serial_write(" wait_channel=");
-        serial_hex64(failed_thread ? (uint64_t)(uintptr_t)failed_thread->wait_channel : UINT64_MAX);
-        serial_write(" blocked_syscall=");
-        serial_hex64(failed_thread ? failed_thread->blocked_syscall : UINT64_MAX);
-        serial_write(" frame_kind=");
-        serial_hex64(failed_thread ? failed_thread->interrupt_frame_kind : UINT64_MAX);
-        serial_write("\\n");
+        process_current() != cpl3_spawn_parent ||
+        thread_terminate_process(cpl3_spawn_parent) != 0) {
+        serial_write("ProsenjitOS: ERROR bootstrap process thread termination before native spawn failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     process_set_current(0);
