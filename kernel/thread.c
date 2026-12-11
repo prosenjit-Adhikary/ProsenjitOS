@@ -5161,6 +5161,7 @@ int thread_kernel_selftest(void) {
             PROS_WAIT_OUTCOME_SIGNALED, 63u) == 0 ||
         probe.state != PROS_THREAD_BLOCKED ||
         probe.blocked_syscall != 0x55u ||
+        probe.wait_resume_pending != 0u ||
         probe.user_interrupt_frame_storage.rax != 0xDEADBEEFu ||
         probe.user_interrupt_frame_storage.rip != 0x1002u ||
         probe.wait_channel != &probe ||
@@ -5187,6 +5188,7 @@ int thread_kernel_selftest(void) {
         completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
         completion_winner != 63u ||
         probe.blocked_syscall != 0 ||
+        probe.wait_resume_pending != 1u ||
         probe.user_interrupt_frame_storage.rax != 0x55u ||
         probe.user_interrupt_frame_storage.rip != 0x1000u ||
         probe.wait_channel != 0 ||
