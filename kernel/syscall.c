@@ -756,6 +756,7 @@ ipc_receive_retry: ;
         case PROSENJIT_SYS_USER_TEST_COMPLETE: {
             struct pros_process *process = process_current();
             if ((cpu_frame[1] & 3ULL) != 3ULL) {
+                serial_write("ProsenjitOS: ERROR USER_TEST_COMPLETE rejected non-CPL3 caller\\n");
                 registers[0] = PROSENJIT_SYSCALL_EPERM;
                 return;
             }
@@ -763,11 +764,23 @@ ipc_receive_retry: ;
             if (!process ||
                 address_space_validate_user_range(&process->address_space,
                                                   PROSENJIT_USER_TEST_VA, 1, 0) != 0) {
+                serial_write("ProsenjitOS: ERROR USER_TEST_COMPLETE process/user mapping invalid process=");
+                serial_hex64((uint64_t)(uintptr_t)process);
+                serial_write(" current_thread=");
+                serial_hex64((uint64_t)(uintptr_t)thread_current());
+                serial_write(" thread_process=");
+                serial_hex64((uint64_t)(uintptr_t)(thread_current() ? thread_current()->process : 0));
+                serial_write("\\n");
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
 
             if (((volatile uint8_t *)(uintptr_t)PROSENJIT_USER_TEST_VA)[0] != 0x5A) {
+                serial_write("ProsenjitOS: ERROR USER_TEST_COMPLETE marker mismatch value=");
+                serial_hex64(((volatile uint8_t *)(uintptr_t)PROSENJIT_USER_TEST_VA)[0]);
+                serial_write(" process=");
+                serial_hex64((uint64_t)(uintptr_t)process);
+                serial_write("\\n");
                 registers[0] = PROSENJIT_SYSCALL_EPERM;
                 return;
             }
