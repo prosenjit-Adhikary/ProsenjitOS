@@ -4,6 +4,13 @@ Status: historical integration gate plus current branch checkpoint. This documen
 
 ## Current branch checkpoint — 2026-12-11
 
+Kernel thread termination handoff update (source commit pending at this checkpoint):
+
+- `thread_bootstrap()` now publishes the terminal state and attempts a normal cooperative scheduler handoff through `thread_schedule_preempt()`. This allows an already-runnable cooperative kernel worker to run without returning through the dead thread's entry function.
+- The cooperative dispatch selector intentionally does not consume saved interrupt-frame continuations. If no cooperative successor is available, the dead thread is detached as current, TSS RSP0 returns to the bootstrap stack, and the CPU enters `sti; hlt`. A later timer IRQ can select a READY IRET-frame continuation through `thread_schedule_interrupt()`.
+- This is a scheduler source-level handoff improvement, not proof of a live blocked CPL3 waiter being signaled and resumed. The separate-signal CPL3 fixture and exact-head runtime validation remain open.
+
+
 Audited branch: `phase2/waitability-finalization-20261211`
 Implementation source baseline: `ca70d98bb48626f97994a8ee670ccc60d3835ed6`
 Subsequent branch commits also add shared Win32 syscall-error translation constants/helper, correct internal wait failure reporting, preserve committed wait results across retained-reference cleanup failures, and add an unexecuted host ABI test; consult the branch ref for the live HEAD.

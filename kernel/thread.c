@@ -949,9 +949,24 @@ void thread_bootstrap(struct pros_thread *thread) {
     thread->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
     if (thread_publish_dead_state(thread) != 0)
         for (;;) __asm__ volatile ("cli; hlt");
+
+    /*
+     * A returned kernel entry is terminal. Prefer a cooperative handoff so a
+     * runnable kernel worker can run immediately. The cooperative selector
+     * deliberately skips saved IRET-frame continuations; those remain queued
+     * for the interrupt scheduler and must never be restored with this path.
+     *
+     * thread_schedule_preempt() switches stacks and does not return on
+     * success. If no cooperative successor is available (including a failed
+     * activation transaction), park on the bootstrap stack with interrupts
+     * enabled. A later timer IRQ can then dispatch a READY IRET continuation.
+     */
+    if (thread_schedule_preempt() == 0)
+        for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
+
     current_thread = 0;
     (void)thread_activate_bootstrap_stack();
-    for (;;) __asm__ volatile ("cli; hlt");
+    for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
 }
 extern void thread_start_trampoline(void);
 

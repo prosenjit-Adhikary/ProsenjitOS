@@ -146,3 +146,11 @@ grep -Fq 'WaitAll atomic auto-reset regression' "$KERNEL_SOURCE"
 grep -Fq 'WaitAll manual-reset regression' "$KERNEL_SOURCE"
 grep -Fq 'WaitAll immediate/duplicate validation regression' "$KERNEL_SOURCE"
 grep -Fq 'WaitAll revoke/auto-reset rollback regression' "$KERNEL_SOURCE"
+
+
+# A terminated kernel entry must hand off only through the cooperative
+# scheduler, then leave an interruptible bootstrap idle path for IRET waiters.
+grep -Fq 'if (thread_schedule_preempt() == 0)' "$ROOT/kernel/thread.c"
+grep -Fq 'thread_schedule_preempt() switches stacks and does not return on' "$ROOT/kernel/thread.c"
+grep -Fq 'current_thread = 0;' "$ROOT/kernel/thread.c"
+grep -Fq 'for (;;) __asm__ volatile ("sti; hlt" ::: "memory");' "$ROOT/kernel/thread.c"

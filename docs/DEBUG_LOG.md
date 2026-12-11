@@ -3102,3 +3102,11 @@ change is source-only and has not been built or executed.
 - Added `scripts/test_cpl3_handle_wait_fixture.sh` and `make cpl3-handle-wait-fixture-test` source guards. The guard deliberately documents that this is immediate/nonblocking coverage, not proof of a blocked CPL3 wake/resume.
 - Updated both waitability gate documents to distinguish the new CPL3 ABI fixture from the still-open true blocking/resume, Win32 TEB/runtime, SMP, and exact-head validation gates.
 - No build, host tests, QEMU, or CI were run.
+
+
+## 2026-12-11 — Kernel thread termination handoff
+
+- Fixed the terminal path in `thread_bootstrap()`: after publishing DEAD, it attempts a cooperative scheduler/context-switch handoff via `thread_schedule_preempt()`.
+- The cooperative selector remains authoritative for cooperative continuations only. Saved interrupt-frame (including CPL3) continuations are not passed through `thread_context_switch()`; when no cooperative successor exists, the terminal path parks on the bootstrap stack with interrupts enabled so a later timer IRQ can dispatch the IRET frame.
+- Added source-contract assertions to `scripts/test_wait_coordinator_lifecycle.sh`.
+- No build, host test, QEMU, or CI was run for this change. A real CPL3 blocked-waiter/separate-signaler/resume test is still required.
