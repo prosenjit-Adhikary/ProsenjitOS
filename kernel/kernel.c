@@ -546,6 +546,8 @@ static void kernel_event_worker_handoff_selftest(void)
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
+    serial_write("ProsenjitOS: coordinated EVENT production signal/revoke worker handoff passed\\n");
+
     /*
      * Saturate every deferred queue slot with reservations, then revoke an
      * EVENT. The first revoke must leave its coordinator PENDING and the
