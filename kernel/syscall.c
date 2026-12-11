@@ -463,9 +463,23 @@ static uint64_t syscall_windows_handle_wait(
     }
 
 cleanup:
-    for (uint32_t i = 0u; i < retained_count; ++i)
-        if (retained[i] && object_release(retained[i]) != 0)
-            result = PROSENJIT_SYSCALL_EIO;
+    for (uint32_t i = 0u; i < retained_count; ++i) {
+        if (retained[i] && object_release(retained[i]) != 0) {
+            /*
+             * A wait result may already be committed (including the internal
+             * block handoff). Never turn that result into an error here:
+             * doing so after INTERNAL_BLOCK would return to CPL3 while the
+             * thread is BLOCKED, and doing so after WAIT_OBJECT_0 could make
+             * userspace retry an auto-reset signal that was already consumed.
+             */
+            syscall_serial_write(
+                "ProsenjitOS: HANDLE WAIT retained-reference release failed\\n");
+            if (result != PROSENJIT_SYSCALL_INTERNAL_BLOCK &&
+                result != PROSENJIT_WIN32_WAIT_TIMEOUT &&
+                result >= count)
+                result = PROSENJIT_SYSCALL_EIO;
+        }
+    }
     return result;
 }
 
