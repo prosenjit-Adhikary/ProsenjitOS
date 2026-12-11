@@ -2452,11 +2452,15 @@ static int thread_wait_completion_begin(struct pros_thread *thread)
  * being attached. Callers must still hold the relevant owner lock for each
  * individual retain/attach/queue-publication transaction.
  */
-int thread_wait_registration_begin_coordinated(struct pros_thread *thread,
-                                                uint32_t expected_links)
+int thread_wait_registration_begin_coordinated_mode(
+    struct pros_thread *thread, uint32_t expected_links,
+    uint32_t wait_mode, uint32_t object_count)
 {
     if (!thread || expected_links == 0u ||
-        expected_links > PROS_WAIT_REGISTRATION_MAX_LINKS)
+        expected_links > PROS_WAIT_REGISTRATION_MAX_LINKS ||
+        (wait_mode != PROS_WAIT_SET_ANY && wait_mode != PROS_WAIT_SET_ALL) ||
+        object_count == 0u || object_count > PROS_WAIT_SET_MAX_OBJECTS ||
+        object_count > expected_links)
         return -1;
 
     uint64_t flags = thread_irq_save();
@@ -2475,13 +2479,21 @@ int thread_wait_registration_begin_coordinated(struct pros_thread *thread,
     uint64_t generation = thread->wait_generation + 1u;
     if (pros_wait_registration_begin_coordinated(
             &thread->wait_registration, thread, generation,
-            expected_links) != 0) {
+            expected_links) != 0 ||
+        pros_wait_coordinator_set_mode(&thread->wait_registration.coordinator,
+            generation, wait_mode, object_count) != 0) {
+        if (thread->wait_registration.state == PROS_WAIT_REGISTRATION_ACTIVE) {
+            if (pros_wait_registration_abort_coordinator(
+                    &thread->wait_registration, generation) == 0 &&
+                pros_wait_registration_retire_coordinator(
+                    &thread->wait_registration, generation) == 0)
+                (void)pros_wait_registration_retire(
+                    &thread->wait_registration);
+        }
         thread_irq_restore(flags);
         return -1;
     }
-    if (pros_wait_completion_init(&thread->wait_completion,
-                                  generation) != 0) {
-        /* No links have been exposed; retire the empty ARMING transaction. */
+    if (pros_wait_completion_init(&thread->wait_completion, generation) != 0) {
         if (pros_wait_registration_abort_coordinator(
                 &thread->wait_registration, generation) == 0 &&
             pros_wait_registration_retire_coordinator(
@@ -2495,6 +2507,13 @@ int thread_wait_registration_begin_coordinated(struct pros_thread *thread,
     thread->wait_generation = generation;
     thread_irq_restore(flags);
     return 0;
+}
+
+int thread_wait_registration_begin_coordinated(struct pros_thread *thread,
+                                                uint32_t expected_links)
+{
+    return thread_wait_registration_begin_coordinated_mode(
+        thread, expected_links, PROS_WAIT_SET_ANY, expected_links);
 }
 
 /*
