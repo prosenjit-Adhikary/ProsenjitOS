@@ -6,7 +6,7 @@ Status: historical integration gate plus current branch checkpoint. This documen
 
 Audited branch: `phase2/waitability-finalization-20261211`
 Implementation source baseline: `ca70d98bb48626f97994a8ee670ccc60d3835ed6`
-Subsequent branch commits also add shared Win32 syscall-error translation constants/helper, correct internal wait failure reporting, and add an unexecuted host ABI test; consult the branch ref for the live HEAD.
+Subsequent branch commits also add shared Win32 syscall-error translation constants/helper, correct internal wait failure reporting, preserve committed wait results across retained-reference cleanup failures, and add an unexecuted host ABI test; consult the branch ref for the live HEAD.
 
 The following implementation is present in this branch's source and must not be described as still absent:
 
