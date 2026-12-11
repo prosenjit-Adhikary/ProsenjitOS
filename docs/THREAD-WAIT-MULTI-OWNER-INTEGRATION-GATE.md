@@ -1847,6 +1847,10 @@ Implementation changes on the current Phase 2 branch:
   continuation resumes.
 - EVENT deferred-notice commit now rolls back its reserved queue slot and
   pre-retained thread pin on non-retryable commit errors.
+- The EVENT producer now acquires the thread-object pin before claiming the
+  coordinator outcome. A failed pin acquisition therefore cannot leave a
+  terminal COMPLETED coordinator without a deferred worker token. Losing
+  claims release the pin through a lock-aware non-finalizing reference path.
 - EVENT revocation is retryable after its persistent revoked flag is set. If
   bounded notification capacity is temporarily unavailable, a repeated revoke
   can process remaining waiters; the API now reports wake/commit failures
