@@ -4957,9 +4957,16 @@ int object_selftest(void)
             thread_owner.waitable_waiter_count != 0u ||
             process_owner.object.refcount != 1u ||
             thread_owner.waitable_object.refcount != 1u ||
-            !pros_wait_registration_idle(&waiter.wait_registration) ||
-            thread_remove_queued(&waiter) != 0 ||
-            object_release_owner(&process_owner.object) != 0 ||
+            !pros_wait_registration_idle(&waiter.wait_registration)) {
+            (void)object_wait_selftest_cleanup(&waiter);
+            return -80;
+        }
+        if (thread_remove_queued(&waiter) != 0) {
+            (void)object_wait_selftest_cleanup(&waiter);
+            return -80;
+        }
+        waiter.state = PROS_THREAD_RUNNING;
+        if (object_release_owner(&process_owner.object) != 0 ||
             object_release_owner(&thread_owner.waitable_object) != 0) {
             (void)object_wait_selftest_cleanup(&waiter);
             return -80;
@@ -5035,9 +5042,16 @@ int object_selftest(void)
             second_process.wait_registration_count != 0u ||
             first_process.object.refcount != 1u ||
             second_process.object.refcount != 1u ||
-            !pros_wait_registration_idle(&waiter.wait_registration) ||
-            thread_remove_queued(&waiter) != 0 ||
-            object_release_owner(&first_process.object) != 0 ||
+            !pros_wait_registration_idle(&waiter.wait_registration)) {
+            (void)object_wait_selftest_cleanup(&waiter);
+            return -85;
+        }
+        if (thread_remove_queued(&waiter) != 0) {
+            (void)object_wait_selftest_cleanup(&waiter);
+            return -85;
+        }
+        waiter.state = PROS_THREAD_RUNNING;
+        if (object_release_owner(&first_process.object) != 0 ||
             object_release_owner(&second_process.object) != 0) {
             (void)object_wait_selftest_cleanup(&waiter);
             return -85;
