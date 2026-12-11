@@ -782,6 +782,47 @@ event_retry_done:
     }
 
     /*
+     * An initially-signaled auto-reset EVENT is reserved for the first
+     * published waiter; an unrelated immediate acquire must not steal it.
+     */
+    {
+        static struct pros_event_object presignaled_first;
+        static struct pros_event_object presignaled_second;
+        struct pros_event_object *presignaled_events[2] = {
+            &presignaled_first, &presignaled_second
+        };
+        uint32_t presignaled_outcome = PROS_WAIT_OUTCOME_NONE;
+        if (object_event_init(&presignaled_first, 0, 1) != 0 ||
+            object_event_init(&presignaled_second, 0, 0) != 0 ||
+            object_event_wait_all_block(presignaled_events, 2u) != 0 ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+            presignaled_first.signaled != 0u ||
+            presignaled_first.waiter_count != 1u ||
+            presignaled_first.wake_pending[0] != 1u ||
+            object_event_try_acquire(&presignaled_first) != 0 ||
+            object_event_set(&presignaled_second) != 0 ||
+            thread_schedule_preempt() != 0 ||
+            thread_current() != &cpl3_bootstrap_thread ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+            pros_wait_completion_read(
+                &cpl3_bootstrap_thread.wait_completion,
+                &presignaled_outcome, 0) != 1 ||
+            presignaled_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+            presignaled_first.waiter_count != 0u ||
+            presignaled_second.waiter_count != 0u ||
+            object_event_try_acquire(&presignaled_first) != 0 ||
+            object_event_try_acquire(&presignaled_second) != 0 ||
+            !pros_wait_registration_idle(
+                &cpl3_bootstrap_thread.wait_registration) ||
+            object_release_owner(&presignaled_first.object) != 0 ||
+            object_release_owner(&presignaled_second.object) != 0) {
+            serial_write("ProsenjitOS: ERROR WaitAll pre-signaled auto-reset reservation regression failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: WaitAll pre-signaled auto-reset reservation regression passed\\n");
+
+    /*
      * WaitAll must retain the first auto-reset signal while another EVENT is
      * pending, then consume both signals only after the shared claim succeeds.
      */
