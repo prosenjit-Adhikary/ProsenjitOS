@@ -1,5 +1,29 @@
 # Windows HANDLE waitability contract
 
+## Current source checkpoint — 2026-12-11
+
+The kernel syscall path currently accepts EVENT, PROCESS, and THREAD HANDLEs,
+validates SYNCHRONIZE rights, and routes blocking waits through the shared
+coordinator. WaitAny/WaitAll, finite/INFINITE timeout handling, and typed
+terminal-state owner adapters are present in source. This is source status,
+not a runtime PASS.
+
+The shared ABI now defines the Win32 error values and
+`pros_win32_error_from_syscall()` mapping for syscall failures. The kernel
+returns syscall status codes; a future Win32 userspace wrapper must translate
+those codes, return `WAIT_FAILED`, and store the mapped value in the calling
+thread's TEB `LastErrorValue`. The repository currently has no Win32 API
+wrapper, TEB implementation, `GetLastError`, or `SetLastError`; this gate
+remains open. The kernel thread structure also has no Win32 LastError field,
+and the kernel must not substitute a kernel-global or process-global value.
+
+The exact-head host ABI test is added as `make win32-wait-abi-test`, but it has
+not been run. CPL3 wait/resume validation, whole-kernel SMP conversion, and
+final exact-head CI/QEMU remain open.
+
+Historical design and implementation snapshots follow. They must not override
+this current checkpoint.
+
 Status: production coordinated EVENT WaitAny/WaitAll registration and atomic auto-reset consumption are now present, with timeout/deadline links and regression coverage. Guest EVENT HANDLE create/set/reset/close and a bounded wait syscall are also present; terminal PROCESS/THREAD handles can satisfy already-ready waits, but their blocking queues remain unintegrated. The wait syscall validates and copies up to 64 guest HANDLEs, checks SYNCHRONIZE access and generations, and supports finite/INFINITE timeouts. Blocking waits on PROCESS/THREAD HANDLEs, complete Win32 LastError translation, a real-IRET CPL3 guest wait fixture, SMP scheduler/object lifetime conversion, and exact-head CI remain incomplete.
 
 This contract defines the next Windows HANDLE milestone on top of the existing
