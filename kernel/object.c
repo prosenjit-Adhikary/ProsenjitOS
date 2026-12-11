@@ -496,8 +496,11 @@ static int event_coordinated_preflight_cancel(
         event_waiter_find_locked(event, link->registration->thread,
                                  &index) != 0)
         return -1;
-    return (!event->manual_reset && event->wake_pending[index] &&
-            !(event->object.flags & PROS_OBJECT_FLAG_REVOKED)) ? -1 : 0;
+    if (!event->manual_reset && event->wake_pending[index] &&
+        !(event->object.flags & PROS_OBJECT_FLAG_REVOKED) &&
+        link->registration->coordinator.wait_mode != PROS_WAIT_SET_ALL)
+        return -1;
+    return 0;
 }
 
 static int event_coordinated_detach_locked(
@@ -579,6 +582,16 @@ static int event_coordinated_notify_locked(
     }
 
     int claimed = event_coordinated_claim_locked(link, outcome);
+    if (claimed == 2) {
+        /*
+         * WaitAll has reserved this auto-reset signal for one member of the
+         * set, but other objects are not ready yet. Keep wake_pending attached
+         * to this link; detach consumes it on success or restores it on abort.
+         */
+        int release_rc = thread_wait_deferred_release_locked(thread);
+        int cancel_rc = event_cancel_reservation(&notice->reservation);
+        return release_rc == 0 && cancel_rc == 0 ? 0 : -1;
+    }
     if (claimed == 0) {
         uint32_t state = PROS_WAIT_COORDINATOR_EMPTY;
         if (outcome == PROS_WAIT_OUTCOME_SIGNALED &&
@@ -1100,6 +1113,31 @@ int object_event_reset(struct pros_event_object *event) {
         (event->object.flags & PROS_OBJECT_FLAG_REVOKED) != 0u) {
         object_irq_restore(irq_flags);
         return -1;
+    }
+    /*
+     * A manual-reset event may have contributed a partial WaitAll signal.
+     * Reset retracts that readiness while the shared coordinator is pending;
+     * completed waits are immutable and are left untouched.
+     */
+    if (event->manual_reset) {
+        for (uint32_t i = 0u; i < event->waiter_count; ++i) {
+            struct pros_wait_registration_link *link = event->waiters[i];
+            uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+            if (!link || link->ops != &event_coordinated_wait_ops)
+                continue;
+            if (pros_wait_coordinator_read(&link->registration->coordinator,
+                    link->generation, &coordinator_state, 0, 0) != 0) {
+                object_irq_restore(irq_flags);
+                return -1;
+            }
+            if (coordinator_state == PROS_WAIT_COORDINATOR_PENDING &&
+                link->registration->coordinator.wait_mode ==
+                    PROS_WAIT_SET_ALL &&
+                pros_wait_registration_clear_link_signal(link) != 0) {
+                object_irq_restore(irq_flags);
+                return -1;
+            }
+        }
     }
     event->signaled = 0u;
     object_irq_restore(irq_flags);
