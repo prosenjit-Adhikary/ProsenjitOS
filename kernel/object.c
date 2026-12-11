@@ -594,10 +594,9 @@ static int event_coordinated_notify_locked(
         return release_rc == 0 && cancel_rc == 0 ? 0 : -1;
     }
     if (claimed != 1) {
-        int release_rc = thread_wait_deferred_release_locked(thread);
-        int cancel_rc = thread_wait_worker_cancel_reservation(
-            &notice->reservation);
-        return release_rc == 0 && cancel_rc == 0 ? -1 : -1;
+        (void)thread_wait_deferred_release_locked(thread);
+        (void)thread_wait_worker_cancel_reservation(&notice->reservation);
+        return -1;
     }
     notice->thread = thread;
     notice->generation = link->generation;
