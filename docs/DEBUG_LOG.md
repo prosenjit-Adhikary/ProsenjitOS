@@ -2963,3 +2963,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
   not been executed in this environment, and no Build/Boot or Security
   Architecture CI was run. Remaining HANDLE/SMP/CPL3 limitations recorded
   above are unchanged.
+
+- Follow-up invariant hardening: active coordinated WaitAll registrations now
+  revalidate the object-count versus expected-owner-count relation on every
+  consistency check, not only when the mode setter first runs. The source
+  guard now checks both setter and active-registration count constraints.
+- Commits: 22864ccd29a5599e19447145ceb9044b267afebe,
+  108337e46b816b53439e83d0fd4ab29956de414e. No tests or CI have been run.
