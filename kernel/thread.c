@@ -30,6 +30,10 @@ static int thread_publish_dead_state(struct pros_thread *thread)
         return -1;
     thread->state = PROS_THREAD_DEAD;
     object_wait_owner_unlock(thread, token);
+    /* Self-test reset may already have released this unpublished object. */
+    if (thread->waitable_object.type != PROS_OBJECT_THREAD ||
+        thread->waitable_object.refcount == 0u)
+        return thread->waitable_waiter_count == 0u ? 0 : -1;
     return object_thread_notify_waiters(thread);
 }
 
