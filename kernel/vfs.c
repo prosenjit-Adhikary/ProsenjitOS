@@ -5,6 +5,8 @@
 #include "health.h"
 #include "process.h"
 #include "thread.h"
+#include "usercopy.h"
+#include "../../include/abi/process.h"
 
 #define PROS_VFS_PROBE_SECTOR_MAX 4096u
 
@@ -3048,6 +3050,24 @@ static uint8_t vfs_spawn_sched_fixture_active;
 static uint32_t vfs_spawn_sched_process_slots_before;
 static uint32_t vfs_spawn_sched_thread_slots_before;
 
+int vfs_spawn_path_scheduler_test_adjust_thread_slots(int32_t delta)
+{
+    if (!vfs_spawn_sched_fixture_active)
+        return PROS_VFS_EINVAL;
+    if (delta < 0) {
+        uint32_t released = (uint32_t)(-(int64_t)delta);
+        if (released > vfs_spawn_sched_thread_slots_before)
+            return PROS_VFS_EOVERFLOW;
+        vfs_spawn_sched_thread_slots_before -= released;
+    } else {
+        uint32_t added = (uint32_t)delta;
+        if (added > UINT32_MAX - vfs_spawn_sched_thread_slots_before)
+            return PROS_VFS_EOVERFLOW;
+        vfs_spawn_sched_thread_slots_before += added;
+    }
+    return PROS_VFS_OK;
+}
+
 int vfs_spawn_path_scheduler_test_cleanup(void)
 {
     int rc;
@@ -3463,15 +3483,119 @@ fixture_restore:
         }
     }
 
+    /*
+     * Exercise the same pointer-free request path used by PROCESS_SPAWN.
+     * The fixture mount is attached to parent and the test image is trusted;
+     * keep interrupts disabled from publication through terminate/reap so the
+     * READY child cannot race this deterministic ownership assertion.
+     */
+    {
+        static const char request_path[] = "/spawn-test.elf";
+        static const char request_arg0[] = "/phase1-spawn";
+        static const char request_arg1[] = "abi-request";
+        static const char request_env0[] = "PROS_PHASE1=1";
+        uint8_t request_blob[
+            sizeof(struct prosenjit_process_spawn_request_v1) +
+            sizeof(request_path) + sizeof(request_arg0) +
+            sizeof(request_arg1) + sizeof(request_env0)]
+            __attribute__((aligned(8))) = {0};
+        struct prosenjit_process_spawn_request_v1 *request =
+            (struct prosenjit_process_spawn_request_v1 *)(void *)request_blob;
+        uint32_t cursor = (uint32_t)sizeof(*request);
+        uint64_t user_request = 0u;
+        uint64_t abi_pid = 0u, abi_cleanup_token = 0u;
+        uint64_t irq_flags = 0u;
+        uint32_t process_slots_before = process_owned_slots_in_use();
+        uint32_t thread_slots_before = thread_test_stack_slots_in_use();
+        uint64_t mount_refs_before = __atomic_load_n(
+            &vfs_spawn_sched_mount.lifetime_refs, __ATOMIC_ACQUIRE);
+        int abi_rc = PROS_VFS_EIO;
+        int32_t abi_exit_code = -1;
+
+        request->abi_version = PROSENJIT_PROCESS_SPAWN_ABI_VERSION;
+        request->argc = 2u;
+        request->envc = 1u;
+        request->path_offset = cursor;
+        for (uint32_t i = 0u; i < sizeof(request_path); ++i)
+            request_blob[cursor + i] = (uint8_t)request_path[i];
+        cursor += (uint32_t)sizeof(request_path);
+        request->argv_offsets[0] = cursor;
+        for (uint32_t i = 0u; i < sizeof(request_arg0); ++i)
+            request_blob[cursor + i] = (uint8_t)request_arg0[i];
+        cursor += (uint32_t)sizeof(request_arg0);
+        request->argv_offsets[1] = cursor;
+        for (uint32_t i = 0u; i < sizeof(request_arg1); ++i)
+            request_blob[cursor + i] = (uint8_t)request_arg1[i];
+        cursor += (uint32_t)sizeof(request_arg1);
+        request->envp_offsets[0] = cursor;
+        for (uint32_t i = 0u; i < sizeof(request_env0); ++i)
+            request_blob[cursor + i] = (uint8_t)request_env0[i];
+        cursor += (uint32_t)sizeof(request_env0);
+        request->struct_size = cursor;
+
+        if (parent->user_stack_top > sizeof(request_blob) + 64u) {
+            user_request = (parent->user_stack_top -
+                            sizeof(request_blob) - 64u) & ~7ULL;
+            if (copy_to_user(&parent->address_space, user_request,
+                             request_blob, cursor) == 0) {
+                __asm__ volatile ("pushfq; popq %0; cli"
+                                  : "=r"(irq_flags) :: "memory");
+                abi_rc = process_spawn_user_request(
+                    parent, &parent->address_space, user_request,
+                    &abi_pid, &abi_cleanup_token);
+                if (abi_rc == PROS_VFS_OK && abi_pid != 0u &&
+                    abi_cleanup_token == 0u) {
+                    struct pros_process *abi_child = process_lookup(abi_pid);
+                    struct pros_thread *abi_child_thread =
+                        process_owned_thread_lookup(abi_pid);
+                    if (!abi_child || abi_child->parent != parent ||
+                        abi_child->state != PROS_PROCESS_READY ||
+                        !abi_child_thread ||
+                        abi_child_thread->process != abi_child ||
+                        abi_child_thread->state != PROS_THREAD_READY ||
+                        process_terminate_child(parent, abi_pid, 43) !=
+                            PROS_VFS_OK ||
+                        process_wait(parent, abi_pid, &abi_exit_code) != 0 ||
+                        abi_exit_code != 43 ||
+                        process_lookup(abi_pid) != 0 ||
+                        process_owned_thread_lookup(abi_pid) != 0 ||
+                        process_owned_slots_in_use() != process_slots_before ||
+                        thread_test_stack_slots_in_use() != thread_slots_before ||
+                        __atomic_load_n(&vfs_spawn_sched_mount.lifetime_refs,
+                                        __ATOMIC_ACQUIRE) != mount_refs_before)
+                        abi_rc = PROS_VFS_EIO;
+                } else {
+                    abi_rc = PROS_VFS_EIO;
+                }
+
+                if (abi_rc != PROS_VFS_OK) {
+                    if (abi_cleanup_token != 0u)
+                        (void)process_spawn_path_retry_cleanup_owned(
+                            parent, abi_cleanup_token);
+                    if (abi_pid != 0u && process_lookup(abi_pid)) {
+                        (void)process_terminate_child(parent, abi_pid, 43);
+                        (void)process_wait(parent, abi_pid, &abi_exit_code);
+                    }
+                }
+                if (irq_flags & (1ULL << 9))
+                    __asm__ volatile ("sti" ::: "memory");
+            }
+        }
+        if (abi_rc != PROS_VFS_OK) {
+            process_set_current(previous_process);
+            rc = PROS_VFS_EIO;
+            goto fail;
+        }
+    }
+
     rc = process_spawn_path_owned(parent, "/spawn-test.elf",
                                   argv, argc, envp, envc,
                                   &pid, &cleanup_token);
-    if (process_set_root_mount(parent,
-                               vfs_spawn_sched_parent_old_mount) != 0) {
-        process_set_current(previous_process);
-        rc = PROS_VFS_EIO;
-        goto fail;
-    }
+    /*
+     * Keep the fixture mount attached to parent through the CPL3 PROCESS_SPAWN
+     * regression. The reaper worker's cleanup restores the old mount only
+     * after both the kernel-spawned and CPL3-spawned children are gone.
+     */
     process_set_current(previous_process);
     if (rc != PROS_VFS_OK || pid == 0u || cleanup_token != 0u) {
         if (cleanup_token != 0u)
@@ -3485,7 +3609,7 @@ fixture_restore:
         thread_test_stack_slots_in_use() !=
             vfs_spawn_sched_thread_slots_before + 1u ||
         __atomic_load_n(&vfs_spawn_sched_mount.lifetime_refs,
-                        __ATOMIC_ACQUIRE) != 1u) {
+                        __ATOMIC_ACQUIRE) != 2u) {
         rc = PROS_VFS_EIO;
         goto fail;
     }

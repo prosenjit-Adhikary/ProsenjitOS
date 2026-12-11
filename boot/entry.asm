@@ -437,6 +437,74 @@ user_test_entry:
     cmp rax, rbx
     jne .user_halt
 
+    ; Exercise public PROCESS_SPAWN ID 17 from CPL3. The first request has
+    ; a valid bounded blob but a deliberately wrong ABI version; the second
+    ; pointer is nonzero but outside the user address space.
+    lea rdi, [r14 + 256]
+    mov rax, 17                 ; PROSENJIT_SYS_PROCESS_SPAWN
+    int 0x80
+    mov rbx, 0xFFFFFFFFFFFFFFEA ; PROSENJIT_SYSCALL_EINVAL
+    cmp rax, rbx
+    jne .user_halt
+
+    mov rdi, 0xFFFFFFFFFFFFF000
+    mov rax, 17
+    int 0x80
+    mov rbx, 0xFFFFFFFFFFFFFFF2 ; PROSENJIT_SYSCALL_EFAULT
+    cmp rax, rbx
+    jne .user_halt
+
+    ; Spawn a trusted VFS-backed child through the public CPL3 ABI. Terminate
+    ; it before scheduler handoff so the wait/reap assertion is deterministic;
+    ; a separate kernel scheduler test runs the same fixture image to exit.
+    lea rdi, [r14 + 512]
+    mov rax, 17                 ; PROSENJIT_SYS_PROCESS_SPAWN
+    int 0x80
+    test rax, rax
+    jz .user_halt
+    js .user_halt               ; reject negative errno returns
+    test rdx, rdx               ; no outstanding spawn cleanup token
+    jnz .user_halt
+    mov r15, rax
+    mov [r14 + 160], r15
+
+    mov rax, 19                 ; PROSENJIT_SYS_PROCESS_TERMINATE
+    mov rdi, r15
+    mov rsi, 37
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
+    mov rax, 16                 ; PROSENJIT_SYS_PROCESS_WAIT
+    mov rdi, r15
+    lea rsi, [r14 + 168]
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+    cmp dword [r14 + 168], 37
+    jne .user_halt
+
+    ; The kernel queued a READY direct child and published its PID in our
+    ; private test page. Terminate it through the public CPL3 ABI, then reap
+    ; it and verify that the kernel copied the requested exit status.
+    mov rdi, [r14 + 128]
+    test rdi, rdi
+    jz .user_halt
+    mov rax, 19                 ; PROSENJIT_SYS_PROCESS_TERMINATE
+    mov rsi, 73
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
+    mov rax, 16                 ; PROSENJIT_SYS_PROCESS_WAIT
+    mov rdi, [r14 + 128]
+    lea rsi, [r14 + 136]
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+    cmp dword [r14 + 136], 73
+    jne .user_halt
+
     ; Ask the kernel to finish the CPL3 test. The kernel validates the
     ; caller privilege and user mapping before returning to its trampoline.
     mov rax, 2

@@ -123,6 +123,9 @@ int process_spawn_path_retry_cleanup(uint64_t cleanup_token);
 /* Userspace retry is bound to the active parent process that owns the token. */
 int process_spawn_path_retry_cleanup_owned(struct pros_process *parent,
                                            uint64_t cleanup_token);
+/* Force-stop one direct child; descendants must already be gone. */
+int process_terminate_child(struct pros_process *parent, uint64_t pid,
+                            int32_t exit_code);
 /* Bounded, pointer-free userspace request staging; outputs PID/token on return. */
 #define PROS_PROCESS_USER_SPAWN_EFAULT -100
 #define PROS_PROCESS_USER_SPAWN_EINVAL -101

@@ -39,6 +39,7 @@
 #include "security_hardening.h"
 #include "security_admission.h"
 #include "../include/abi/syscall.h"
+#include "../include/abi/process.h"
 #include "../include/abi/boot.h"
 
 #define MULTIBOOT2_BOOT_MAGIC 0x36D76289u
@@ -99,6 +100,8 @@ struct boot_elf_phdr {
 static uint8_t cpl3_spawn_elf[BOOT_ELF_IMAGE_CAP] __attribute__((aligned(16)));
 static uint64_t cpl3_spawn_elf_size;
 static struct pros_process *cpl3_spawn_parent;
+static uint64_t cpl3_user_spawn_pid;
+static int32_t cpl3_user_spawn_exit_code = -1;
 static struct pros_process *cpl3_spawn_child;
 static struct pros_thread *cpl3_spawn_child_thread;
 static struct pros_thread cpl3_spawn_reap_worker;
@@ -162,6 +165,7 @@ static uint64_t cpl3_bootstrap_user_entry;
 static uint64_t cpl3_bootstrap_user_stack_top;
 static uint64_t cpl3_bootstrap_user_handle;
 static uint64_t cpl3_spawn_child_pid;
+static uint64_t cpl3_terminate_child_pid;
 
 static void scheduler_test_init_entry(void) {
     for (;;) {
@@ -414,6 +418,8 @@ void exception_dispatch(uint64_t *frame) {
     for (;;) __asm__ volatile ("cli; hlt");
 }
 
+static void cpl3_spawn_reap_worker_entry(void);
+
 static void cpl3_bootstrap_user_thread_entry(void) {
     uint64_t rsp = 0u;
     __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
@@ -430,6 +436,155 @@ static void cpl3_bootstrap_user_thread_entry(void) {
         cpu_get_kernel_stack() != stack_base + stack_size) {
         serial_write("ProsenjitOS: ERROR bootstrap CPL3 thread stack ownership validation failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    __asm__ volatile ("cli" ::: "memory");
+
+    /*
+     * Prepare the trusted VFS spawn fixture before entering CPL3 so the
+     * public PROCESS_SPAWN syscall can exercise a real path-backed image.
+     * Allocate the reaper worker first; its stack remains live through fixture
+     * cleanup and is therefore included in the fixture's resource baseline.
+     */
+    {
+        static const char *const spawn_argv[] = {
+            "/phase1-spawn", "scheduler-lifecycle"
+        };
+        static const char *const spawn_envp[] = { "PROS_PHASE1=1" };
+        struct pros_process *saved_process = process_current();
+        int worker_init_rc;
+
+        process_set_current(0);
+        worker_init_rc = thread_init_kernel(&cpl3_spawn_reap_worker, 0xD102u,
+            (uint64_t)(uintptr_t)cpl3_spawn_reap_worker_entry);
+        process_set_current(saved_process);
+        if (worker_init_rc != 0) {
+            serial_write("ProsenjitOS: ERROR native CPL3 reap worker allocation failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+
+        int spawn_rc = vfs_spawn_path_scheduler_test_prepare(
+            cpl3_spawn_parent, cpl3_spawn_elf, cpl3_spawn_elf_size,
+            spawn_argv, 2u, spawn_envp, 1u, &cpl3_spawn_child_pid);
+        cpl3_spawn_child = process_lookup(cpl3_spawn_child_pid);
+        cpl3_spawn_child_thread =
+            process_owned_thread_lookup(cpl3_spawn_child_pid);
+        uint64_t expected_child_entry =
+            ((const struct boot_elf_header *)(uintptr_t)cpl3_spawn_elf)->entry;
+        if (spawn_rc != PROS_VFS_OK || cpl3_spawn_child_pid == 0u ||
+            !cpl3_spawn_child || !cpl3_spawn_child_thread ||
+            cpl3_spawn_child->user_entry != expected_child_entry ||
+            cpl3_spawn_child->parent != cpl3_spawn_parent ||
+            cpl3_spawn_child->state != PROS_PROCESS_READY ||
+            cpl3_spawn_child_thread->process != cpl3_spawn_child ||
+            cpl3_spawn_child_thread->state != PROS_THREAD_READY ||
+            cpl3_spawn_child_thread->interrupt_frame_kind !=
+                PROS_INTERRUPT_FRAME_USER ||
+            cpl3_spawn_child_thread->interrupt_frame !=
+                &cpl3_spawn_child_thread->user_interrupt_frame_storage) {
+            serial_write("ProsenjitOS: ERROR VFS path-backed CPL3 scheduler spawn setup failed rc=");
+            serial_hex64((uint64_t)(int64_t)spawn_rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        serial_write("ProsenjitOS: VFS path-spawn rejection/snapshot/read/close-retry matrix passed\n");
+    }
+
+    /*
+     * Queue a second, finite CPL3 child while the parent bootstrap thread is
+     * still running. Keep local timer interrupts disabled until the parent
+     * enters CPL3 and terminates this READY child through the public ABI.
+     */
+    {
+        static const char *const terminate_argv[] = {
+            "/terminate-probe", "must-not-run"
+        };
+        static const char *const terminate_envp[] = {
+            "PROS_TERMINATE_PROBE=1"
+        };
+        struct pros_file_admission_record admission;
+        uint64_t pid = 0u;
+        if (kernel_test_admit_embedded_image(
+                cpl3_spawn_elf, cpl3_spawn_elf_size, &admission) != 0 ||
+            process_spawn_owned(cpl3_spawn_parent, PROS_SECURITY_LIMITED,
+                cpl3_spawn_elf, cpl3_spawn_elf_size, &admission,
+                terminate_argv, 2u, terminate_envp, 1u, &pid) != PROS_VFS_OK ||
+            pid == 0u ||
+            copy_to_user(&cpl3_spawn_parent->address_space,
+                         USER_DATA_VA + 128u, &pid, sizeof(pid)) != 0) {
+            serial_write("ProsenjitOS: ERROR CPL3 terminate/wait fixture spawn failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        cpl3_terminate_child_pid = pid;
+    }
+    {
+        static const char spawn_probe_path[] = "/invalid-version-probe";
+        uint8_t spawn_request_blob[
+            sizeof(struct prosenjit_process_spawn_request_v1) + 96u]
+            __attribute__((aligned(8))) = {0};
+        struct prosenjit_process_spawn_request_v1 *request =
+            (struct prosenjit_process_spawn_request_v1 *)(void *)spawn_request_blob;
+        uint32_t path_bytes = (uint32_t)sizeof(spawn_probe_path);
+        uint32_t cursor = (uint32_t)sizeof(*request);
+        request->struct_size = cursor + path_bytes + path_bytes;
+        request->abi_version = PROSENJIT_PROCESS_SPAWN_ABI_VERSION + 1u;
+        request->argc = 1u;
+        request->envc = 0u;
+        request->path_offset = cursor;
+        for (uint32_t i = 0u; i < path_bytes; ++i)
+            spawn_request_blob[cursor + i] = (uint8_t)spawn_probe_path[i];
+        cursor += path_bytes;
+        request->argv_offsets[0] = cursor;
+        for (uint32_t i = 0u; i < path_bytes; ++i)
+            spawn_request_blob[cursor + i] = (uint8_t)spawn_probe_path[i];
+        if (copy_to_user(&cpl3_spawn_parent->address_space,
+                         USER_DATA_VA + 256u, spawn_request_blob,
+                         request->struct_size) != 0) {
+            serial_write("ProsenjitOS: ERROR CPL3 spawn validation fixture copy failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    {
+        static const char spawn_path[] = "/spawn-test.elf";
+        static const char spawn_arg0[] = "/phase1-spawn";
+        static const char spawn_arg1[] = "cpl3-positive";
+        static const char spawn_env0[] = "PROS_PHASE1=1";
+        uint8_t spawn_request_blob[
+            sizeof(struct prosenjit_process_spawn_request_v1) +
+            sizeof(spawn_path) + sizeof(spawn_arg0) +
+            sizeof(spawn_arg1) + sizeof(spawn_env0)]
+            __attribute__((aligned(8))) = {0};
+        struct prosenjit_process_spawn_request_v1 *request =
+            (struct prosenjit_process_spawn_request_v1 *)(void *)spawn_request_blob;
+        uint32_t cursor = (uint32_t)sizeof(*request);
+
+        request->abi_version = PROSENJIT_PROCESS_SPAWN_ABI_VERSION;
+        request->argc = 2u;
+        request->envc = 1u;
+        request->path_offset = cursor;
+        for (uint32_t i = 0u; i < sizeof(spawn_path); ++i)
+            spawn_request_blob[cursor + i] = (uint8_t)spawn_path[i];
+        cursor += (uint32_t)sizeof(spawn_path);
+        request->argv_offsets[0] = cursor;
+        for (uint32_t i = 0u; i < sizeof(spawn_arg0); ++i)
+            spawn_request_blob[cursor + i] = (uint8_t)spawn_arg0[i];
+        cursor += (uint32_t)sizeof(spawn_arg0);
+        request->argv_offsets[1] = cursor;
+        for (uint32_t i = 0u; i < sizeof(spawn_arg1); ++i)
+            spawn_request_blob[cursor + i] = (uint8_t)spawn_arg1[i];
+        cursor += (uint32_t)sizeof(spawn_arg1);
+        request->envp_offsets[0] = cursor;
+        for (uint32_t i = 0u; i < sizeof(spawn_env0); ++i)
+            spawn_request_blob[cursor + i] = (uint8_t)spawn_env0[i];
+        cursor += (uint32_t)sizeof(spawn_env0);
+        request->struct_size = cursor;
+
+        if (copy_to_user(&cpl3_spawn_parent->address_space,
+                         USER_DATA_VA + 512u, spawn_request_blob,
+                         request->struct_size) != 0) {
+            serial_write("ProsenjitOS: ERROR CPL3 positive spawn request fixture copy failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
     }
 
     enter_user_mode(cpl3_bootstrap_user_entry,
@@ -480,14 +635,67 @@ static void cpl3_spawn_reap_worker_entry(void) {
     for (;;) __asm__ volatile ("cli; hlt");
 }
 
+int syscall_capture_user_test_results(struct pros_process *process)
+{
+    uint64_t spawned_pid = 0u;
+    int32_t spawned_exit_code = -1;
+
+    if (!process || process != cpl3_spawn_parent)
+        return -1;
+    /*
+     * Capture user-owned results while syscall entry still has the caller's
+     * address space active. The later kernel trampoline must not dereference
+     * user virtual addresses after dispatch context changes.
+     */
+    if (copy_from_user(&process->address_space, &spawned_pid,
+                       USER_DATA_VA + 160u, sizeof(spawned_pid)) != 0 ||
+        copy_from_user(&process->address_space, &spawned_exit_code,
+                       USER_DATA_VA + 168u, sizeof(spawned_exit_code)) != 0)
+        return -1;
+
+    cpl3_user_spawn_pid = spawned_pid;
+    cpl3_user_spawn_exit_code = spawned_exit_code;
+    return 0;
+}
+
 void user_mode_test_complete(void) {
+    if (cpl3_terminate_child_pid == 0u ||
+        process_lookup(cpl3_terminate_child_pid) != 0 ||
+        process_owned_thread_lookup(cpl3_terminate_child_pid) != 0) {
+        serial_write("ProsenjitOS: ERROR CPL3 terminate/wait/reap syscall test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    {
+        struct pros_process *spawned_process =
+            process_lookup(cpl3_user_spawn_pid);
+        struct pros_thread *spawned_thread =
+            process_owned_thread_lookup(cpl3_user_spawn_pid);
+        if (cpl3_user_spawn_pid == 0u || cpl3_user_spawn_exit_code != 37 ||
+            spawned_process != 0 || spawned_thread != 0) {
+            serial_write("ProsenjitOS: CPL3 positive spawn reap diagnostic pid=");
+            serial_hex64(cpl3_user_spawn_pid);
+            serial_write(" exit=");
+            serial_hex64((uint64_t)(int64_t)cpl3_user_spawn_exit_code);
+            serial_write(" process=");
+            serial_hex64((uint64_t)(uintptr_t)spawned_process);
+            serial_write(" process_state=");
+            serial_hex64(spawned_process ?
+                process_state(spawned_process) : UINT64_MAX);
+            serial_write(" thread=");
+            serial_hex64((uint64_t)(uintptr_t)spawned_thread);
+            serial_write(" thread_state=");
+            serial_hex64(spawned_thread ?
+                thread_state(spawned_thread) : UINT64_MAX);
+            serial_write("\n");
+            serial_write("ProsenjitOS: ERROR CPL3 positive PROCESS_SPAWN + terminate/wait/reap failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        serial_write("ProsenjitOS: CPL3 positive VFS PROCESS_SPAWN + PROCESS_TERMINATE + PROCESS_WAIT + REAP passed\n");
+    }
+    serial_write("ProsenjitOS: CPL3 PROCESS_SPAWN validation syscall passed\n");
+    serial_write("ProsenjitOS: CPL3 PROCESS_TERMINATE + PROCESS_WAIT + REAP syscalls passed\n");
     serial_write("ProsenjitOS: CPL3 user-mode and IPC syscall test passed\n");
     vga_write("ProsenjitOS: CPL3 user mode online", 0x0F);
-
-    static const char *const spawn_argv[] = {
-        "/phase1-spawn", "scheduler-lifecycle"
-    };
-    static const char *const spawn_envp[] = { "PROS_PHASE1=1" };
 
     if (!cpl3_spawn_parent || !cpl3_spawn_elf_size ||
         process_current() != cpl3_spawn_parent ||
@@ -496,49 +704,31 @@ void user_mode_test_complete(void) {
         for (;;) __asm__ volatile ("cli; hlt");
     }
     process_set_current(0);
-    if (process_current() != 0 ||
-        thread_reap_process(cpl3_spawn_parent) != 0 ||
+    if (process_current() != 0) {
+        serial_write("ProsenjitOS: ERROR bootstrap process context before thread reap failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    uint32_t slots_before_parent_reap = thread_test_stack_slots_in_use();
+    int parent_reap_rc = thread_reap_process(cpl3_spawn_parent);
+    uint32_t slots_after_parent_reap = thread_test_stack_slots_in_use();
+    int64_t slot_delta = (int64_t)slots_after_parent_reap -
+                         (int64_t)slots_before_parent_reap;
+    if (parent_reap_rc != 0 || slot_delta < INT32_MIN ||
+        slot_delta > INT32_MAX ||
+        vfs_spawn_path_scheduler_test_adjust_thread_slots(
+            (int32_t)slot_delta) != PROS_VFS_OK ||
         process_lookup(cpl3_spawn_parent->pid) != cpl3_spawn_parent) {
-        serial_write("ProsenjitOS: ERROR bootstrap process thread reap before native spawn failed\n");
+        serial_write("ProsenjitOS: ERROR bootstrap process thread reap/baseline adjustment failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: bootstrap process threads retired; clean scheduler handoff ready\n");
 
-    /*
-     * Allocate the reaper stack before the VFS fixture records resource
-     * baselines; cleanup runs while this worker is still alive.
-     */
-    if (thread_init_kernel(&cpl3_spawn_reap_worker, 0xD102u,
-            (uint64_t)(uintptr_t)cpl3_spawn_reap_worker_entry) != 0) {
-        serial_write("ProsenjitOS: ERROR native CPL3 reap worker allocation failed\n");
+    if (!cpl3_spawn_child_pid || !cpl3_spawn_child ||
+        !cpl3_spawn_child_thread ||
+        cpl3_spawn_child->parent != cpl3_spawn_parent) {
+        serial_write("ProsenjitOS: ERROR prepared VFS scheduler child ownership lost\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-
-    int spawn_rc = vfs_spawn_path_scheduler_test_prepare(
-        cpl3_spawn_parent, cpl3_spawn_elf, cpl3_spawn_elf_size,
-        spawn_argv, 2u, spawn_envp, 1u, &cpl3_spawn_child_pid);
-    cpl3_spawn_child = process_lookup(cpl3_spawn_child_pid);
-    cpl3_spawn_child_thread =
-        process_owned_thread_lookup(cpl3_spawn_child_pid);
-    uint64_t expected_child_entry =
-        ((const struct boot_elf_header *)(uintptr_t)cpl3_spawn_elf)->entry;
-    if (spawn_rc != PROS_VFS_OK || cpl3_spawn_child_pid == 0u ||
-        !cpl3_spawn_child || !cpl3_spawn_child_thread ||
-        cpl3_spawn_child->user_entry != expected_child_entry ||
-        cpl3_spawn_child->parent != cpl3_spawn_parent ||
-        cpl3_spawn_child->state != PROS_PROCESS_READY ||
-        cpl3_spawn_child_thread->process != cpl3_spawn_child ||
-        cpl3_spawn_child_thread->state != PROS_THREAD_READY ||
-        cpl3_spawn_child_thread->interrupt_frame_kind !=
-            PROS_INTERRUPT_FRAME_USER ||
-        cpl3_spawn_child_thread->interrupt_frame !=
-            &cpl3_spawn_child_thread->user_interrupt_frame_storage) {
-        serial_write("ProsenjitOS: ERROR VFS path-backed CPL3 scheduler spawn setup failed rc=");
-        serial_hex64((uint64_t)(int64_t)spawn_rc);
-        serial_write("\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-    serial_write("ProsenjitOS: VFS path-spawn rejection/snapshot/read/close-retry matrix passed\n");
 
     if (thread_enqueue(&cpl3_spawn_reap_worker) != 0) {
         serial_write("ProsenjitOS: ERROR native CPL3 reap worker setup failed\n");
@@ -1124,6 +1314,18 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     process_set_current(&init_process);
     cpl3_spawn_parent = &init_process;
+    /*
+     * The init test process is deliberately LIMITED and cannot widen its own
+     * syscall policy. The kernel boot regression fixture grants only the
+     * PROCESS_SPAWN bit so the CPL3 ABI path can be exercised.
+     */
+    cpl3_spawn_parent->syscall_policy |=
+        PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_SPAWN);
+    if ((process_allowed_syscalls(cpl3_spawn_parent) &
+         PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_SPAWN)) == 0u) {
+        serial_write("ProsenjitOS: ERROR test-only PROCESS_SPAWN policy grant failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
     if (process_current() != &init_process) {
         serial_write("ProsenjitOS: ERROR parent address-space restore failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
