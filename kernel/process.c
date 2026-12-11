@@ -1753,7 +1753,13 @@ int process_set_state(struct pros_process *process, uint32_t state) {
 }
 
 uint32_t process_state(const struct pros_process *process) {
-    return process_is_live(process) ? process->state : PROS_PROCESS_DEAD;
+    uint64_t token = 0u;
+    if (!process || object_wait_owner_lock((void *)process, &token) != 0)
+        return PROS_PROCESS_DEAD;
+    uint32_t state = process_is_live(process) ? process->state :
+                     PROS_PROCESS_DEAD;
+    object_wait_owner_unlock((void *)process, token);
+    return state;
 }
 
 /*
