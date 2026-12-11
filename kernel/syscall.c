@@ -1196,14 +1196,19 @@ int syscall_selftest(struct pros_process *process) {
     object_init(&wait_thread_probe.waitable_object, PROS_OBJECT_THREAD);
     wait_thread_probe.state = PROS_THREAD_READY;
     if (syscall_wait_object_is_signaled(&wait_process_probe.object) != 0 ||
-        syscall_wait_object_is_signaled(&wait_thread_probe.waitable_object) != 0)
+        syscall_wait_object_is_signaled(&wait_thread_probe.waitable_object) != 0) {
+        (void)object_release_owner(&wait_process_probe.object);
+        (void)object_release_owner(&wait_thread_probe.waitable_object);
         return -10;
+    }
     wait_process_probe.state = PROS_PROCESS_ZOMBIE;
     wait_thread_probe.state = PROS_THREAD_DEAD;
-    if (syscall_wait_object_is_signaled(&wait_process_probe.object) != 1 ||
-        syscall_wait_object_is_signaled(&wait_thread_probe.waitable_object) != 1 ||
-        object_release_owner(&wait_process_probe.object) != 0 ||
-        object_release_owner(&wait_thread_probe.waitable_object) != 0)
+    int process_done = syscall_wait_object_is_signaled(&wait_process_probe.object);
+    int thread_done = syscall_wait_object_is_signaled(&wait_thread_probe.waitable_object);
+    int process_release = object_release_owner(&wait_process_probe.object);
+    int thread_release = object_release_owner(&wait_thread_probe.waitable_object);
+    if (process_done != 1 || thread_done != 1 ||
+        process_release != 0 || thread_release != 0)
         return -11;
 
     if (syscall_fd_number(0u, &checked_fd) != 0 || checked_fd != 0 ||
