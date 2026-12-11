@@ -454,7 +454,12 @@ static uint64_t syscall_windows_handle_wait(
         else if (wait_rc == PROS_OBJECT_WAIT_TIMED_OUT)
             result = PROSENJIT_WIN32_WAIT_TIMEOUT;
         else
-            result = PROSENJIT_SYSCALL_EBADF;
+            /*
+             * Handles and object types were already validated and retained
+             * above. A coordinator failure here is not evidence of a bad
+             * HANDLE; preserve an internal failure for Win32 error translation.
+             */
+            result = PROSENJIT_SYSCALL_EIO;
     }
 
 cleanup:
