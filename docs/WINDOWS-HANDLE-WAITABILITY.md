@@ -447,3 +447,34 @@ mode mutation. The source guard requires these cases and the production
 WaitAll APIs/regression markers.
 
 This is not a test result: the host suite and final CI have not been run.
+
+
+## 14. Auto-reset reservation race hardening (2026-12-11)
+
+A second source audit found two signal-ownership races around coordinated wait sets:
+
+- If an auto-reset EVENT was already signaled before the first waiter was
+  published, leaving `signaled` set allowed a later immediate acquire to steal
+  a signal that the queued WaitAll had already observed. Publication now
+  assigns that signal to the oldest waiter (`wake_pending`) under the shared
+  object lock and commits any deferred wake only after releasing the lock.
+- If another wait source had already won the coordinator, a losing EVENT link
+  must keep its assigned auto-reset signal attached to that link until detach.
+  It must not publish the signal back to `event->signaled` during the
+  completion-to-drain window, where a new immediate waiter could steal it.
+  The post-detach handoff now decides whether the signal is consumed by the
+  winning link or returned to the next waiter.
+- WaitAll cancellation preflight now accepts partial auto-reset reservations:
+  the coordinated detach/post-detach path records and returns those signals,
+  so process/thread teardown is not blocked indefinitely by an incomplete
+  WaitAll set.
+
+A boot regression now covers an initially-signaled auto-reset member in a
+partially-ready WaitAll and verifies that a non-waiting acquire cannot steal
+the reserved signal. Existing timeout and revocation rollback regressions
+continue to cover returning partial reservations.
+
+These are source changes only. No host tests, Build/Boot CI, Security
+Architecture CI, QEMU run, SMP stress, or physical-hardware validation has
+been performed for this updated head. The exact-head validation gate remains
+open.
