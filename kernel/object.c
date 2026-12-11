@@ -652,8 +652,6 @@ static void event_coordinated_post_detach(
     (void)thread;
     (void)generation;
     (void)kind;
-    (void)link_index;
-    (void)winner_index;
     struct pros_event_object *event = (struct pros_event_object *)owner;
     struct event_deferred_notice notice = { { 0, 0u }, 0, 0u };
     struct pros_object_finalize_event finalize = { 0, 0, 0 };
@@ -1192,14 +1190,20 @@ static int object_event_wait_any_internal(
     }
     object_irq_restore(flags);
 
-    if (failed_release.state == PROS_WAIT_OWNER_RELEASE_PENDING &&
-        thread_wait_owner_release_dispatch(&failed_release) != 0)
-        return -1;
+    int release_rc = 0;
+    if (failed_release.state == PROS_WAIT_OWNER_RELEASE_PENDING)
+        release_rc = thread_wait_owner_release_dispatch(&failed_release);
     if (publish_rc != 0) {
         int rollback_rc = thread->wait_registration.link_count == 0u
             ? thread_wait_registration_abort_coordinated(thread)
             : thread_wait_registration_abort_and_drain_coordinated(thread);
-        return rollback_rc == 0 ? -1 : -1;
+        (void)release_rc;
+        (void)rollback_rc;
+        return -1;
+    }
+    if (release_rc != 0) {
+        (void)thread_wait_registration_abort_and_drain_coordinated(thread);
+        return -1;
     }
 
     if (has_deadline &&
