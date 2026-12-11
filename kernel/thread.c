@@ -454,6 +454,48 @@ static int thread_wait_registration_coordinated_valid(
     return 1;
 }
 
+static int thread_wait_registration_coordinated_retired_valid(
+    const struct pros_thread *thread)
+{
+    if (!thread ||
+        (thread->state != PROS_THREAD_RUNNING &&
+         thread->state != PROS_THREAD_BLOCKED))
+        return 0;
+
+    struct pros_wait_registration *registration =
+        (struct pros_wait_registration *)&thread->wait_registration;
+    uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+    uint32_t coordinator_outcome = PROS_WAIT_OUTCOME_NONE;
+    uint32_t coordinator_winner = PROS_WAIT_WINNER_NONE;
+    uint32_t completion_outcome = PROS_WAIT_OUTCOME_NONE;
+    uint32_t completion_winner = PROS_WAIT_WINNER_NONE;
+    uint64_t flags = thread_irq_save();
+
+    int valid = thread->wait_kind == PROS_THREAD_WAIT_NONE &&
+        !thread->wait_channel && !thread->wait_ops &&
+        thread->wait_registration_pins == 0u &&
+        thread->wait_pin_kind == PROS_THREAD_WAIT_NONE &&
+        thread->wait_pin_owner == 0 &&
+        registration->coordinator_bound == 1u &&
+        registration->generation != 0u &&
+        registration->generation == thread->wait_generation &&
+        registration->state == PROS_WAIT_REGISTRATION_RETIRED &&
+        pros_wait_registration_idle(registration) &&
+        thread->wait_completion.generation == thread->wait_generation &&
+        pros_wait_coordinator_read(&registration->coordinator,
+            thread->wait_generation, &coordinator_state,
+            &coordinator_outcome, &coordinator_winner) == 0 &&
+        coordinator_state == PROS_WAIT_COORDINATOR_RETIRED &&
+        coordinator_outcome >= PROS_WAIT_OUTCOME_SIGNALED &&
+        coordinator_outcome <= PROS_WAIT_OUTCOME_REVOKED &&
+        pros_wait_completion_read(&thread->wait_completion,
+            &completion_outcome, &completion_winner) == 1 &&
+        completion_outcome == coordinator_outcome &&
+        completion_winner == coordinator_winner;
+    thread_irq_restore(flags);
+    return valid;
+}
+
 static int thread_wait_registration_valid(const struct pros_thread *thread)
 {
     if (!thread) return 0;
@@ -462,7 +504,8 @@ static int thread_wait_registration_valid(const struct pros_thread *thread)
             thread->wait_ops != 0)
             return 0;
         if (thread->wait_registration.coordinator_bound)
-            return thread_wait_registration_coordinated_valid(thread);
+            return thread_wait_registration_coordinated_valid(thread) ||
+                   thread_wait_registration_coordinated_retired_valid(thread);
         return thread->wait_registration_pins == 0u &&
                thread->wait_pin_kind == PROS_THREAD_WAIT_NONE &&
                thread->wait_pin_owner == 0 &&
@@ -1342,6 +1385,8 @@ static int thread_wait_termination_completion_valid(
                 thread->wait_generation, &coordinator_state,
                 &coordinator_outcome, 0) != 0)
             return 0;
+        if (coordinator_state == PROS_WAIT_COORDINATOR_RETIRED)
+            return thread_wait_registration_coordinated_retired_valid(thread);
         if (coordinator_state == PROS_WAIT_COORDINATOR_ARMING ||
             coordinator_state == PROS_WAIT_COORDINATOR_PENDING ||
             (coordinator_state == PROS_WAIT_COORDINATOR_DRAINING &&
@@ -5452,6 +5497,8 @@ int thread_kernel_selftest(void) {
             probe.state != PROS_THREAD_RUNNING ||
             thread_is_queued(&probe) ||
             !pros_wait_registration_idle(&probe.wait_registration) ||
+            !thread_wait_registration_valid(&probe) ||
+            !thread_wait_termination_completion_valid(&probe) ||
             pros_wait_completion_read(&probe.wait_completion,
                 &completion_outcome, &completion_winner) != 1 ||
             completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
