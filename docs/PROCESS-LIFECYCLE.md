@@ -64,3 +64,12 @@ Any future process-manager change should preserve:
 - a parent cannot exit while a direct child remains live or zombie;
 - process objects are unregistered only after their final object reference is released.
 
+
+
+## IPC receive copy-out transaction — Phase 2 follow-up (2026-12-11)
+
+The IPC syscall receive path previously removed the queue head before copying both the message bytes and the returned length to CPL3 memory. A late usercopy fault could therefore lose a message even though the syscall returned EFAULT. The two output ranges were also independently validated without rejecting overlap, allowing the length write to overwrite payload bytes after dequeue.
+
+The follow-up API adds a kernel-private, monotonically generated single-message reservation. `ipc_channel_receive_reserve()` snapshots the current head without dequeuing and returns an opaque token; `ipc_channel_receive_commit()` removes that exact reserved head only after both user outputs have copied successfully; `ipc_channel_receive_cancel()` releases the reservation while preserving the queued message. Competing receivers fail with EBUSY while a reservation is outstanding. Channel revoke/destroy refuse to invalidate an in-flight reservation. The existing kernel-buffer `ipc_channel_receive()` is implemented as reserve+commit.
+
+Both blocking and nonblocking CPL3 receive syscalls now reject overlapping or overflowed output ranges before acquiring/dequeuing, perform both copy-outs while the message remains reserved, cancel on any copy fault, and commit only after both writes succeed. Tests cover reservation persistence, cancellation, stale/mismatched tokens, second receiver rejection, revoke/destroy rejection while reserved, and half-open output-range alias/overlap/adjacency/overflow cases. Exact-head kernel/QEMU CI is required before this implementation is considered verified.
