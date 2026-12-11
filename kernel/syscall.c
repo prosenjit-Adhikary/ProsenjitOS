@@ -639,6 +639,12 @@ ipc_receive_retry: ;
                 return;
             }
 
+            if (syscall_capture_user_test_results(process) != 0) {
+                syscall_serial_write("ProsenjitOS: ERROR USER_TEST_COMPLETE result capture failed\\n");
+                registers[0] = PROSENJIT_SYSCALL_EFAULT;
+                return;
+            }
+
             /*
              * INT 0x80 entered from CPL3. Do not rewrite its IRET
              * frame to a CPL0 CS: IRET is a return mechanism, not a
