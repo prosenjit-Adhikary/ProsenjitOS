@@ -626,8 +626,15 @@ static void cpl3_spawn_reap_worker_entry(void) {
 
     int cleanup_rc = vfs_spawn_path_scheduler_test_cleanup();
     if (cleanup_rc != PROS_VFS_OK) {
+        uint32_t stack_baseline = 0u, stack_current = 0u;
+        vfs_spawn_path_scheduler_test_thread_slots(&stack_baseline,
+                                                   &stack_current);
         serial_write("ProsenjitOS: ERROR VFS path-spawn fixture mount/provider cleanup failed rc=");
         serial_hex64((uint64_t)(int64_t)cleanup_rc);
+        serial_write(" stack_baseline=");
+        serial_hex64(stack_baseline);
+        serial_write(" stack_current=");
+        serial_hex64(stack_current);
         serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
