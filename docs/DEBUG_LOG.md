@@ -2295,3 +2295,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Updated blocking and nonblocking receive syscalls to reject overlapping/overflowing user output ranges before queue mutation, copy both outputs while reserved, cancel on copy failure, and commit only after both copies succeed. EBUSY is reported distinctly.
 - Extended `ipc_channel_selftest()` for reservation persistence, cancellation, stale token rejection, concurrent receive rejection, and revoke/destroy behavior. Extended `syscall_selftest()` for exact alias, partial overlap in both directions, adjacent non-overlap, overflow, and zero-size range rejection.
 - No test/build PASS is claimed until exact-head CI completes on the new stacked PR.
+
+
+### Exact-head verification — transactional IPC receive
+
+- Build/Boot run `48696970384` and Security Architecture run `48696970344` completed SUCCESS on exact source head `0cb337f3a7930b387a14b5e00707a9bd973c4d41`.
+- Kernel build and ISO QEMU boot passed. Native BIOS QEMU was skipped under the workflow's selected-path policy.
+- Serial log confirms IPC channel owner-lifecycle and revoked teardown tests, IPC wait-queue/cancellation regressions, and CPL3 IPC/EVENT syscall smoke test passed. The new reservation and range-overlap checks run through the kernel IPC/syscall self-test entry points.
+- A real CPL3 usercopy fault injected between the two output copies is not yet directly simulated; the API cancellation test plus kernel boot tests are evidence, but not a substitute for that dedicated fault-injection case.
