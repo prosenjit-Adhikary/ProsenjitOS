@@ -496,3 +496,23 @@ completion with both manual-reset events remaining signaled.
 This change has not been built or executed. The final Build/Boot and Security
 Architecture workflows remain deferred until implementation and hardening are
 complete; SMP and hardware validation remain open.
+
+
+## 16. PROCESS/THREAD HANDLE immediate wait semantics (2026-12-11)
+
+The guest HANDLE wait syscall now accepts EVENT, PROCESS, and THREAD objects
+with SYNCHRONIZE access. PROCESS and THREAD terminal states are observed via
+their existing retained-object state queries. Already-satisfied mixed WaitAny
+and WaitAll sets can complete immediately; a mixed WaitAll consumes its EVENT
+subset through the existing atomic EVENT WaitAll backend, honoring the
+original timeout deadline during recheck. A WaitAny that selects an auto-reset
+EVENT consumes that EVENT exactly once.
+
+Blocking waits that include an unsignaled PROCESS or THREAD remain unsupported:
+zero timeout returns WAIT_TIMEOUT, while nonzero or INFINITE timeout returns
+ENOSYS rather than registering an EVENT-only wait that could miss process or
+thread termination. EVENT-only blocking waits continue through the coordinated
+EVENT backend. This is a deliberate fail-closed intermediate step, not full
+PROCESS/THREAD blocking wait integration.
+
+Source changes only; no build, boot, QEMU, or CI validation has been run.
