@@ -775,8 +775,9 @@ int main(void)
     {
         struct pros_dml_session_ref old_lifetime_ref = preserved_ref_for_reinit;
         struct pros_dml_session_ref new_lifetime_ref;
+        struct mock_backend reinit_mock = {0};
         memset(&runtime, 0, sizeof(runtime));
-        CHECK(pros_dml_runtime_init(&runtime, &manager, &ops, &mock) ==
+        CHECK(pros_dml_runtime_init(&runtime, &manager, &ops, &reinit_mock) ==
               PROS_DML_OK, 27);
         CHECK(pros_dml_runtime_start(&runtime, "session") == PROS_DML_OK, 27);
         CHECK(pros_dml_runtime_get_session_ref(&runtime, &new_lifetime_ref) ==
