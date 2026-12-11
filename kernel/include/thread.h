@@ -42,8 +42,8 @@ enum pros_thread_continuation_kind {
 /*
  * A wait-channel pointer is never self-describing. Keep its owner type beside
  * it so scheduler retry and teardown cannot reinterpret an EVENT registration
- * as an IPC channel (or vice versa). IPC and EVENT are typed production
- * backends; their owner callbacks validate queue membership and lifetime.
+ * as an IPC channel (or vice versa). IPC, EVENT, and TIMEOUT are typed
+ * production owners; their callbacks validate queue membership and lifetime.
  */
 enum pros_thread_wait_kind {
     PROS_THREAD_WAIT_NONE = 0,
