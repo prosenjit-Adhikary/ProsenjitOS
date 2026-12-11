@@ -2311,3 +2311,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - This ancestry contains the canonical Phase 1 process ABI v2 and Phase 2 IPC_CREATE/IPC_TRY_RECEIVE/SCHED_YIELD implementation. Replaced DML's conditional fallback ABI and local syscall-number constants with aliases to `include/abi/process.h` and `include/abi/syscall.h`.
 - Retained the mandatory package-manager executable verifier; this is an explicit trust boundary, not a claim that DML itself implements signature verification.
 - Updated the DML status report. The source integration is not yet verified on this combined head. Real CPL3 DML launch/STOP/ACK/reap via the native adapter, negative CPL3 cases, suspend/resume contract, and service supervision remain open verification/implementation gates.
+
+
+### Exact-head CI — DML/kernel ABI source integration
+
+- PR #784 combined source head `f5abe6256934f8624c332e30eb373abba05b8257`: Build/Boot run `48697652774` SUCCESS; Security Architecture run `48697652792` SUCCESS.
+- DML host log confirms manager, runtime, native backend, session-control protocol, and catalog test executables all passed with warnings-as-errors host compilation.
+- Kernel source was unchanged from PR #783 exact head `ed84a255983283b867ce0ffa7687f7327d89e89f`; its Build/Boot run `48697198051` and Security run `48697198027` succeeded, including kernel build and ISO QEMU. Native BIOS QEMU was skipped.
+- Explicit remaining gate: no real CPL3 DML app has yet called the integrated native backend to spawn a trusted fixture, exchange STOP/ACK, wait/reap, and prove process/handle/channel counts return to baseline. Suspend/resume and kernel service-manager ownership are also not implemented.
