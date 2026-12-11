@@ -421,6 +421,107 @@ user_test_entry:
     test rax, rax
     jnz .user_halt
 
+    ; Exercise the real CPL3 Windows HANDLE wait syscall with an
+    ; initially-signaled manual-reset EVENT. Keep the HANDLE array in the
+    ; writable user data page; the kernel must copy it before any wait.
+    mov rax, 21                 ; PROSENJIT_SYS_EVENT_CREATE
+    mov rdi, 1                  ; manual-reset
+    mov rsi, 1                  ; initially signaled
+    mov rdx, 0x20               ; PROS_WIN_ACCESS_SYNCHRONIZE
+    xor ecx, ecx                ; not inheritable
+    xor ebx, ebx                ; reserved
+    int 0x80
+    test rax, rax
+    js .user_halt
+    mov [r14 + 64], rax         ; user HANDLE array[0]
+
+    ; WaitAny must return the original input index (zero).
+    mov rax, 20                 ; PROSENJIT_SYS_HANDLE_WAIT
+    lea rdi, [r14 + 64]
+    mov esi, 1
+    xor edx, edx                ; wait-any
+    mov ecx, -1                 ; INFINITE; already signaled, must not block
+    xor ebx, ebx
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
+    ; WaitAll on the same one-element set must also return WAIT_OBJECT_0.
+    mov rax, 20
+    lea rdi, [r14 + 64]
+    mov esi, 1
+    mov edx, 1                  ; wait-all
+    mov ecx, -1
+    xor ebx, ebx
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
+    ; Reset the manual event, then verify a zero timeout returns WAIT_TIMEOUT.
+    mov rax, 23                 ; PROSENJIT_SYS_EVENT_RESET
+    mov rdi, [r14 + 64]
+    xor ebx, ebx
+    xor ecx, ecx
+    xor edx, edx
+    xor esi, esi
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
+    mov rax, 20
+    lea rdi, [r14 + 64]
+    mov esi, 1
+    xor edx, edx
+    xor ecx, ecx                ; timeout = 0
+    xor ebx, ebx
+    int 0x80
+    cmp rax, 258                ; PROSENJIT_WIN32_WAIT_TIMEOUT
+    jne .user_halt
+
+    ; Set and wait again to verify the EVENT mutation and wait rights boundary.
+    mov rax, 22                 ; PROSENJIT_SYS_EVENT_SET
+    mov rdi, [r14 + 64]
+    xor ebx, ebx
+    xor ecx, ecx
+    xor edx, edx
+    xor esi, esi
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
+    mov rax, 20
+    lea rdi, [r14 + 64]
+    mov esi, 1
+    xor edx, edx
+    mov ecx, -1
+    xor ebx, ebx
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
+    ; Invalid user HANDLE-array pointers must fail before registration.
+    mov rax, 20
+    xor edi, edi
+    mov esi, 1
+    xor edx, edx
+    xor ecx, ecx
+    xor ebx, ebx
+    int 0x80
+    mov rbx, -14                ; PROSENJIT_SYSCALL_EFAULT
+    cmp rax, rbx
+    jne .user_halt
+
+    ; Close the EVENT through the Windows HANDLE namespace.
+    mov rax, 24                 ; PROSENJIT_SYS_WIN_HANDLE_CLOSE
+    mov rdi, [r14 + 64]
+    xor ebx, ebx
+    xor ecx, ecx
+    xor edx, edx
+    xor esi, esi
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
     ; The original handle is now stale. Exercise both syscall failure
     ; paths explicitly so an invalid handle can never be reused as a live one.
     mov rax, 4
