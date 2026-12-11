@@ -904,9 +904,42 @@ void user_mode_test_complete(void) {
     static const char *const spawn_envp[] = { "PROS_PHASE1=1" };
 
     if (!cpl3_spawn_parent || !cpl3_spawn_elf_size ||
-        process_current() != cpl3_spawn_parent ||
-        thread_terminate_process(cpl3_spawn_parent) != 0) {
-        serial_write("ProsenjitOS: ERROR bootstrap process thread termination before native spawn failed\n");
+        process_current() != cpl3_spawn_parent) {
+        serial_write("ProsenjitOS: ERROR bootstrap process context before native spawn failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    int bootstrap_terminate_rc = thread_terminate_process(cpl3_spawn_parent);
+    if (bootstrap_terminate_rc != 0) {
+        struct pros_thread *failed_thread = thread_current();
+        serial_write("ProsenjitOS: ERROR bootstrap process thread termination before native spawn failed rc=");
+        serial_hex64((uint64_t)(int64_t)bootstrap_terminate_rc);
+        serial_write(" thread=");
+        serial_hex64((uint64_t)(uintptr_t)failed_thread);
+        serial_write(" state=");
+        serial_hex64(failed_thread ? failed_thread->state : UINT64_MAX);
+        serial_write(" wait_kind=");
+        serial_hex64(failed_thread ? failed_thread->wait_kind : UINT64_MAX);
+        serial_write(" wait_channel=");
+        serial_hex64(failed_thread ? (uint64_t)(uintptr_t)failed_thread->wait_channel : UINT64_MAX);
+        serial_write(" wait_ops=");
+        serial_hex64(failed_thread ? (uint64_t)(uintptr_t)failed_thread->wait_ops : UINT64_MAX);
+        serial_write(" coordinator_bound=");
+        serial_hex64(failed_thread ? failed_thread->wait_registration.coordinator_bound : UINT64_MAX);
+        serial_write(" registration_pins=");
+        serial_hex64(failed_thread ? failed_thread->wait_registration_pins : UINT64_MAX);
+        serial_write(" pin_kind=");
+        serial_hex64(failed_thread ? failed_thread->wait_pin_kind : UINT64_MAX);
+        serial_write(" pin_owner=");
+        serial_hex64(failed_thread ? (uint64_t)(uintptr_t)failed_thread->wait_pin_owner : UINT64_MAX);
+        serial_write(" generation=");
+        serial_hex64(failed_thread ? failed_thread->wait_generation : UINT64_MAX);
+        serial_write(" completion_state=");
+        serial_hex64(failed_thread ? failed_thread->wait_completion.state : UINT64_MAX);
+        serial_write(" continuation=");
+        serial_hex64(failed_thread ? failed_thread->continuation_kind : UINT64_MAX);
+        serial_write(" frame_kind=");
+        serial_hex64(failed_thread ? failed_thread->interrupt_frame_kind : UINT64_MAX);
+        serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     process_set_current(0);
