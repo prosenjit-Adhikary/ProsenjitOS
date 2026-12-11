@@ -1159,6 +1159,144 @@ ipc_handoff_fail:
     for (;;) __asm__ volatile ("cli; hlt");
 }
 
+/*
+ * Exercise the guest-facing EVENT HANDLE ABI through a CPL3-shaped syscall
+ * frame while running on the real owned kernel stack. The wait path performs
+ * bounded usercopy from the mapped user data page; this is not a substitute
+ * for a separate real-IRET guest fixture.
+ */
+static int kernel_windows_event_wait_syscall_selftest(void)
+{
+    struct pros_process *process = process_current();
+    struct pros_thread *current = thread_current();
+    uint64_t cpu_frame[5] = { 0u, 0x1Bu, 0u, 0x400000u, 0x23u };
+    volatile uint64_t registers[6] = { 0u, 0u, 0u, 0u, 0u, 0u };
+    uint64_t handles[4] = { 0u, 0u, 0u, 0u };
+    uint32_t handle_count = 0u;
+    uint8_t user_marker = 0x5Au;
+    const uint32_t access =
+        PROS_WIN_ACCESS_SYNCHRONIZE | PROS_WIN_ACCESS_EVENT_MODIFY_STATE;
+
+    if (!process || !current || current->process != process ||
+        current->state != PROS_THREAD_RUNNING)
+        return -1;
+
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        registers[0] = PROSENJIT_SYS_EVENT_CREATE;
+        registers[5] = 0u; /* auto-reset */
+        registers[4] = i == 1u || i >= 2u ? 1u : 0u;
+        registers[3] = access;
+        registers[2] = 0u;
+        registers[1] = 0u;
+        syscall_dispatch(registers, cpu_frame);
+        handles[i] = registers[0];
+        if (handles[i] == PROS_WIN_HANDLE_INVALID ||
+            handles[i] == PROSENJIT_SYSCALL_EINVAL ||
+            handles[i] == PROSENJIT_SYSCALL_ENOMEM ||
+            handles[i] == PROSENJIT_SYSCALL_EIO ||
+            handles[i] == PROSENJIT_SYSCALL_EPERM)
+            goto fail;
+        ++handle_count;
+    }
+
+    /* WaitAny must return the original array index, not queue order. */
+    if (copy_to_user(&process->address_space, PROSENJIT_USER_TEST_VA,
+            handles, 2u * sizeof(handles[0])) != 0)
+        goto fail;
+    registers[0] = PROSENJIT_SYS_HANDLE_WAIT;
+    registers[5] = PROSENJIT_USER_TEST_VA;
+    registers[4] = 2u;
+    registers[3] = 0u;
+    registers[2] = 0u;
+    registers[1] = 0u;
+    syscall_dispatch(registers, cpu_frame);
+    if (registers[0] != PROSENJIT_WIN32_WAIT_OBJECT_0 + 1u)
+        goto fail;
+
+    /* Set/reset rights and zero-timeout behavior share the same HANDLE. */
+    registers[0] = PROSENJIT_SYS_EVENT_SET;
+    registers[5] = handles[0];
+    registers[4] = registers[3] = registers[2] = registers[1] = 0u;
+    syscall_dispatch(registers, cpu_frame);
+    if (registers[0] != PROSENJIT_SYSCALL_OK)
+        goto fail;
+    if (copy_to_user(&process->address_space, PROSENJIT_USER_TEST_VA,
+            handles, sizeof(handles[0])) != 0)
+        goto fail;
+    registers[0] = PROSENJIT_SYS_HANDLE_WAIT;
+    registers[5] = PROSENJIT_USER_TEST_VA;
+    registers[4] = 1u;
+    registers[3] = 0u;
+    registers[2] = 0u;
+    registers[1] = 0u;
+    syscall_dispatch(registers, cpu_frame);
+    if (registers[0] != PROSENJIT_WIN32_WAIT_OBJECT_0)
+        goto fail;
+
+    registers[0] = PROSENJIT_SYS_EVENT_RESET;
+    registers[5] = handles[0];
+    registers[4] = registers[3] = registers[2] = registers[1] = 0u;
+    syscall_dispatch(registers, cpu_frame);
+    if (registers[0] != PROSENJIT_SYSCALL_OK)
+        goto fail;
+    registers[0] = PROSENJIT_SYS_HANDLE_WAIT;
+    registers[5] = PROSENJIT_USER_TEST_VA;
+    registers[4] = 1u;
+    registers[3] = 0u;
+    registers[2] = 0u;
+    registers[1] = 0u;
+    syscall_dispatch(registers, cpu_frame);
+    if (registers[0] != PROSENJIT_WIN32_WAIT_TIMEOUT)
+        goto fail;
+
+    /* WaitAll consumes both auto-reset signals atomically. */
+    if (copy_to_user(&process->address_space, PROSENJIT_USER_TEST_VA,
+            &handles[2], 2u * sizeof(handles[0])) != 0)
+        goto fail;
+    registers[0] = PROSENJIT_SYS_HANDLE_WAIT;
+    registers[5] = PROSENJIT_USER_TEST_VA;
+    registers[4] = 2u;
+    registers[3] = 1u;
+    registers[2] = 0u;
+    registers[1] = 0u;
+    syscall_dispatch(registers, cpu_frame);
+    if (registers[0] != PROSENJIT_WIN32_WAIT_OBJECT_0)
+        goto fail;
+    registers[0] = PROSENJIT_SYS_HANDLE_WAIT;
+    registers[5] = PROSENJIT_USER_TEST_VA;
+    registers[4] = 2u;
+    registers[3] = 0u;
+    registers[2] = 0u;
+    registers[1] = 0u;
+    syscall_dispatch(registers, cpu_frame);
+    if (registers[0] != PROSENJIT_WIN32_WAIT_TIMEOUT)
+        goto fail;
+
+    for (uint32_t i = 0u; i < handle_count; ++i) {
+        registers[0] = PROSENJIT_SYS_WIN_HANDLE_CLOSE;
+        registers[5] = handles[i];
+        registers[4] = registers[3] = registers[2] = registers[1] = 0u;
+        syscall_dispatch(registers, cpu_frame);
+        if (registers[0] != PROSENJIT_SYSCALL_OK)
+            return -1;
+    }
+    if (copy_to_user(&process->address_space, PROSENJIT_USER_TEST_VA,
+            &user_marker, sizeof(user_marker)) != 0)
+        return -1;
+    return 0;
+
+fail:
+    for (uint32_t i = 0u; i < handle_count; ++i) {
+        registers[0] = PROSENJIT_SYS_WIN_HANDLE_CLOSE;
+        registers[5] = handles[i];
+        registers[4] = registers[3] = registers[2] = registers[1] = 0u;
+        syscall_dispatch(registers, cpu_frame);
+    }
+    (void)copy_to_user(&process->address_space, PROSENJIT_USER_TEST_VA,
+        &user_marker, sizeof(user_marker));
+    return -1;
+}
+
 static void cpl3_bootstrap_user_thread_entry(void) {
     uint64_t rsp = 0u;
     __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
@@ -1186,6 +1324,11 @@ static void cpl3_bootstrap_user_thread_entry(void) {
 
     kernel_event_worker_handoff_selftest();
     kernel_ipc_worker_handoff_selftest();
+    if (kernel_windows_event_wait_syscall_selftest() != 0) {
+        serial_write("ProsenjitOS: ERROR Windows EVENT HANDLE wait syscall regression failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: Windows EVENT HANDLE create/set/reset/close/WaitAny/WaitAll syscall regressions passed\\n");
 
     enter_user_mode(cpl3_bootstrap_user_entry,
                     cpl3_bootstrap_user_stack_top,
