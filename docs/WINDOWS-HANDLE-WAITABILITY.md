@@ -1,6 +1,6 @@
 # Windows HANDLE waitability contract
 
-Status: production coordinated EVENT WaitAny/WaitAll registration and atomic auto-reset consumption are now present, with timeout/deadline links and regression coverage. Guest EVENT HANDLE create/set/reset/close and a bounded EVENT-only wait syscall are also present. The wait syscall validates and copies up to 64 guest HANDLEs, checks SYNCHRONIZE access and generations, and supports finite/INFINITE timeouts. Blocking waits on PROCESS/THREAD HANDLEs, complete Win32 LastError translation, a real-IRET CPL3 guest wait fixture, SMP scheduler/object lifetime conversion, and exact-head CI remain incomplete.
+Status: production coordinated EVENT WaitAny/WaitAll registration and atomic auto-reset consumption are now present, with timeout/deadline links and regression coverage. Guest EVENT HANDLE create/set/reset/close and a bounded wait syscall are also present; terminal PROCESS/THREAD handles can satisfy already-ready waits, but their blocking queues remain unintegrated. The wait syscall validates and copies up to 64 guest HANDLEs, checks SYNCHRONIZE access and generations, and supports finite/INFINITE timeouts. Blocking waits on PROCESS/THREAD HANDLEs, complete Win32 LastError translation, a real-IRET CPL3 guest wait fixture, SMP scheduler/object lifetime conversion, and exact-head CI remain incomplete.
 
 This contract defines the next Windows HANDLE milestone on top of the existing
 object lifetime, process-owned HANDLE namespace, attenuating cross-process
@@ -516,3 +516,10 @@ EVENT backend. This is a deliberate fail-closed intermediate step, not full
 PROCESS/THREAD blocking wait integration.
 
 Source changes only; no build, boot, QEMU, or CI validation has been run.
+
+
+The 2026-12-11 immediate PROCESS/THREAD HANDLE support does not change the
+UP-only scheduler or claim blocking PROCESS/THREAD wakeup support. Mixed WaitAll
+reuses the EVENT coordinator for its EVENT subset only after all PROCESS/THREAD
+members are already terminal; an unsignaled PROCESS/THREAD member fails closed
+rather than creating a wait that could miss its terminal transition.
