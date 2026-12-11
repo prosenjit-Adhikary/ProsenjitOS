@@ -743,6 +743,45 @@ event_retry_done:
     }
     serial_write("ProsenjitOS: coordinated EVENT revoke queue-saturation retry passed\\n");
     serial_write("ProsenjitOS: coordinated EVENT signal queue-saturation retry passed\\n");
+
+    /*
+     * A finite deadline is a registration-owned queue link. The worker must
+     * expire it in thread context, detach it with the EVENT link, and publish
+     * the blocked continuation only after both links are retired.
+     */
+    {
+        static struct pros_event_object timeout_event;
+        uint64_t now = timer_ticks();
+        uint32_t timeout_outcome = PROS_WAIT_OUTCOME_NONE;
+        if (now > UINT64_MAX - 2u ||
+            object_event_init(&timeout_event, 0, 0) != 0 ||
+            object_event_wait_block_until(&timeout_event, now + 2u) != 0 ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+            cpl3_bootstrap_thread.wait_deadline_active != 1u ||
+            thread_schedule_preempt() != 0 ||
+            thread_current() != &cpl3_bootstrap_thread ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+            pros_wait_completion_read(
+                &cpl3_bootstrap_thread.wait_completion,
+                &timeout_outcome, 0) != 1 ||
+            timeout_outcome != PROS_WAIT_OUTCOME_TIMED_OUT ||
+            timeout_event.waiter_count != 0u ||
+            timeout_event.waiters[0] != 0 ||
+            timeout_event.object.refcount != 1u ||
+            cpl3_bootstrap_thread.wait_registration_pins != 0u ||
+            cpl3_bootstrap_thread.wait_deadline_active != 0u ||
+            cpl3_bootstrap_thread.wait_deadline_tick != 0u ||
+            cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
+            !pros_wait_registration_idle(
+                &cpl3_bootstrap_thread.wait_registration) ||
+            object_event_try_acquire(&timeout_event) != 0 ||
+            object_release_owner(&timeout_event.object) != 0) {
+            serial_write("ProsenjitOS: ERROR coordinated EVENT timeout worker handoff failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: coordinated timeout/deadline worker handoff passed\n");
+
 }
 
 /*
@@ -910,6 +949,21 @@ static void kernel_ipc_worker_handoff_selftest(void)
             &cpl3_bootstrap_thread.wait_registration) ||
         ipc_channel_destroy(&retry_revoke_channel) != PROSENJIT_IPC_OK)
         goto ipc_handoff_fail;
+
+    {
+        static struct pros_ipc_channel timeout_channel;
+        if (ipc_channel_init(&timeout_channel) != PROSENJIT_IPC_OK ||
+            ipc_channel_wait_until(&timeout_channel, &cpl3_bootstrap_thread,
+                                   timer_ticks()) != PROSENJIT_IPC_ETIMEDOUT ||
+            timeout_channel.waiter_count != 0u ||
+            timeout_channel.object.refcount != 1u ||
+            cpl3_bootstrap_thread.wait_deadline_active != 0u ||
+            cpl3_bootstrap_thread.wait_deadline_tick != 0u ||
+            !pros_wait_registration_idle(
+                &cpl3_bootstrap_thread.wait_registration) ||
+            ipc_channel_destroy(&timeout_channel) != PROSENJIT_IPC_OK)
+            goto ipc_handoff_fail;
+    }
 
     serial_write("ProsenjitOS: coordinated IPC production signal/revoke worker handoff passed\\n");
     serial_write("ProsenjitOS: coordinated IPC send/revoke queue-saturation retry passed\\n");
