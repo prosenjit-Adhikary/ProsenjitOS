@@ -4878,8 +4878,10 @@ int object_selftest(void)
         if (pros_wait_completion_init(&waiter.wait_completion, 1u) != 0 ||
             thread_wait_registration_begin_coordinated(&waiter, 2u) != 0 ||
             pros_wait_registration_set_wait_set(&waiter.wait_registration,
-                waiter.wait_generation, 2u, PROS_WAIT_SET_ALL) != 0)
-            (void)object_wait_selftest_cleanup(&waiter); return -76;
+                waiter.wait_generation, 2u, PROS_WAIT_SET_ALL) != 0) {
+            (void)object_wait_selftest_cleanup(&waiter);
+            return -76;
+        }
 
         uint64_t flags = object_irq_save();
         int process_publish = thread_wait_registration_publish_link_with_ops(
@@ -4899,8 +4901,10 @@ int object_selftest(void)
             (void)object_wait_selftest_cleanup(&waiter); return -77;
         }
         if (thread_wait_registration_arm_and_block_coordinated(&waiter) != 0 ||
-            waiter.state != PROS_THREAD_BLOCKED)
-            (void)object_wait_selftest_cleanup(&waiter); return -78;
+            waiter.state != PROS_THREAD_BLOCKED) {
+            (void)object_wait_selftest_cleanup(&waiter);
+            return -78;
+        }
 
         flags = object_irq_save();
         struct pros_wait_registration_link *process_link =
@@ -4922,8 +4926,10 @@ int object_selftest(void)
             coordinator_outcome != PROS_WAIT_OUTCOME_NONE ||
             coordinator_winner != PROS_WAIT_WINNER_NONE ||
             waiter.state != PROS_THREAD_BLOCKED ||
-            waiter.wait_registration.link_count != 2u)
-            (void)object_wait_selftest_cleanup(&waiter); return -79;
+            waiter.wait_registration.link_count != 2u) {
+            (void)object_wait_selftest_cleanup(&waiter);
+            return -79;
+        }
 
         flags = object_irq_save();
         thread_owner.state = PROS_THREAD_DEAD;
@@ -4945,8 +4951,10 @@ int object_selftest(void)
             !pros_wait_registration_idle(&waiter.wait_registration) ||
             thread_remove_queued(&waiter) != 0 ||
             object_release_owner(&process_owner.object) != 0 ||
-            object_release_owner(&thread_owner.waitable_object) != 0)
-            (void)object_wait_selftest_cleanup(&waiter); return -80;
+            object_release_owner(&thread_owner.waitable_object) != 0) {
+            (void)object_wait_selftest_cleanup(&waiter);
+            return -80;
+        }
         waiter.state = PROS_THREAD_DEAD;
     }
 
@@ -4972,8 +4980,10 @@ int object_selftest(void)
         if (pros_wait_completion_init(&waiter.wait_completion, 1u) != 0 ||
             thread_wait_registration_begin_coordinated(&waiter, 2u) != 0 ||
             pros_wait_registration_set_wait_set(&waiter.wait_registration,
-                waiter.wait_generation, 2u, PROS_WAIT_SET_ANY) != 0)
-            (void)object_wait_selftest_cleanup(&waiter); return -82;
+                waiter.wait_generation, 2u, PROS_WAIT_SET_ANY) != 0) {
+            (void)object_wait_selftest_cleanup(&waiter);
+            return -82;
+        }
 
         uint64_t flags = object_irq_save();
         int first_publish = thread_wait_registration_publish_link_with_ops(
@@ -4993,8 +5003,10 @@ int object_selftest(void)
             (void)object_wait_selftest_cleanup(&waiter); return -83;
         }
         if (thread_wait_registration_arm_and_block_coordinated(&waiter) != 0 ||
-            waiter.state != PROS_THREAD_BLOCKED)
-            (void)object_wait_selftest_cleanup(&waiter); return -84;
+            waiter.state != PROS_THREAD_BLOCKED) {
+            (void)object_wait_selftest_cleanup(&waiter);
+            return -84;
+        }
 
         flags = object_irq_save();
         struct pros_wait_registration_link *second_link =
@@ -5017,8 +5029,10 @@ int object_selftest(void)
             !pros_wait_registration_idle(&waiter.wait_registration) ||
             thread_remove_queued(&waiter) != 0 ||
             object_release_owner(&first_process.object) != 0 ||
-            object_release_owner(&second_process.object) != 0)
-            (void)object_wait_selftest_cleanup(&waiter); return -85;
+            object_release_owner(&second_process.object) != 0) {
+            (void)object_wait_selftest_cleanup(&waiter);
+            return -85;
+        }
         waiter.state = PROS_THREAD_DEAD;
     }
 
