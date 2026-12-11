@@ -3058,19 +3058,20 @@ int vfs_spawn_path_scheduler_test_cleanup(void)
         vfs_spawn_sched_parent->root_mount == &vfs_spawn_sched_mount) {
         if (process_set_root_mount(vfs_spawn_sched_parent,
                                    vfs_spawn_sched_parent_old_mount) != 0)
-            return PROS_VFS_EBUSY;
+            return -100;
     }
     if (vfs_spawn_test_snapshot_active)
-        return PROS_VFS_EBUSY;
+        return -101;
     if (vfs_spawn_sched_mount_initialized &&
         __atomic_load_n(&vfs_spawn_sched_mount.lifetime_refs,
                         __ATOMIC_ACQUIRE) != 0u)
-        return PROS_VFS_EBUSY;
+        return -102;
     if (process_owned_slots_in_use() !=
-            vfs_spawn_sched_process_slots_before ||
-        thread_test_stack_slots_in_use() !=
+            vfs_spawn_sched_process_slots_before)
+        return -103;
+    if (thread_test_stack_slots_in_use() !=
             vfs_spawn_sched_thread_slots_before)
-        return PROS_VFS_EBUSY;
+        return -104;
 
     if (vfs_spawn_sched_file.initialized) {
         rc = vfs_vnode_put(&vfs_spawn_sched_file);
