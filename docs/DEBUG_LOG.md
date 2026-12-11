@@ -2184,3 +2184,132 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - QEMU was terminated by the workflow's configured timeout after the expected kernel regression markers had completed; the native BIOS boot-test step and overall workflow job concluded **success**. This is a bounded boot/regression test, not a claim that the OS ran indefinitely.
 - Conditional tests excluded by the changed-path policy remain skipped, not passed. The passing native BIOS test specifically covers the v1 handoff and persistent ProsenjitFS mount path described above.
 - This supersedes earlier entries that said no native BIOS v1 producer or v1 QEMU handoff test existed. Those entries describe earlier branch states only.
+
+
+## 2026-12-09 — Phase 3 session orchestration initial audit
+
+- Audited default-branch `main` at `6c1a1db354a6c57a0fb5d0d345f3d96e024eb420`, including process/thread headers and lifecycle code, scheduler assumptions, IPC, kernel service manager, DML implementation, and canonical lifecycle/desktop documentation.
+- Confirmed the kernel has process and thread lifecycle/ownership primitives but no session identity/generation fields, kernel session registry, or session lifecycle API in the audited tree. Process PID and generation-encoded capability handles are not session identity substitutes.
+- Confirmed the scheduler allocator still documents a single-CPU assumption pending run-queue locking, and the service manager explicitly requires single-owner serialization. No SMP-safe session concurrency claim is justified.
+- Audited existing DML PR #772: backend-neutral userspace lifecycle/orchestration and mock tests exist; exact head `7d8bade0be8f8cb6194e8c763b559e5e1b565a0d` Build & Boot-test #48362615659 and Security Architecture #48362615703 succeeded. This does not implement kernel session authority or production launch.
+- Audited dependent native DML adapter PR #778: exact head `a67a166fce1fa7d5ab19f1acf1e42e163af771ca` Build & Boot-test #48372424055 failed because `include/abi/process.h` is absent from the PR's checkout; the existing DML host tests passed before this compile failure. Security Architecture #48372424270 succeeded. The adapter is not verified.
+- Recorded the findings, evidence boundary, and dependency-ordered implementation sequence in `docs/PROCESS-LIFECYCLE.md` on branch `phase3/session-orchestration-foundation-20261209`.
+- No kernel code changed and no local compiler/QEMU/physical/SMP test was run in this audit checkpoint. Phase 3 is not complete. Next: reconcile the native process ABI dependency stack, specify the session contract, and only then implement the kernel-owned session primitive with matching regression coverage.
+
+
+### Session orchestration architecture and dependency cross-check — 2026-12-09
+
+- Re-read docs/NATIVE-SPAWN-CONTRACT.md and confirmed its explicit architecture rule: desktop/session logic remains outside kernel-core. Corrected the Phase 3 sequence to extend the existing userspace DML runtime, not create a competing kernel session manager. Kernel capabilities/handles and IPC/EVENT checks remain the authorization authority; a DML session ID is not a capability.
+- Inspected the Phase 2 object-lifecycle branch: PR #759's object retain/release path uses local interrupt exclusion, not evidence of cross-CPU atomic reference counting. PRs #759–#761 remain open Drafts, unreviewed, and unmerged. Their recorded exact-head Build/Boot and Security runs succeeded, but this is not a completed merge/review gate.
+- Rechecked process lifecycle dependencies: PR #642 remains open/unmerged/unreviewed; newer process reap PR #749 is also open Draft. Native process ABI PRs #773, #776 and #777 remain open Drafts and unreviewed. Their exact-head workflow runs succeeded, but production DML integration must wait for the complete reviewed ABI dependency stack.
+- Updated docs/PROCESS-LIFECYCLE.md to preserve the existing architecture boundary and dependency order. No kernel session API or duplicate orchestrator was added.
+
+
+## 2026-12-09 — Phase 3 DML session identity implementation checkpoint
+
+- Implemented generation-bound session references on the follow-up branch/PR #780 stacked on PR #772. Tokens carry a one-based root catalog slot, monotonically increasing 64-bit generation and runtime-address cookie; they are runtime-local identifiers only, not authorization capabilities.
+- Added stale-after-stop, stale-after-restart, cross-runtime, reinitialization, output-preservation and generation-exhaustion regression coverage. Generation wrap is rejected fail-closed.
+- Exact tested head `cfc687ec42ae83e84c81a6a5b136ae894e40674c`: Build & Boot-test #48374962661 passed documentation/architecture and DML host-test selected steps; both desktop manager and desktop runtime tests passed. Kernel build/QEMU suites were skipped by changed-path selection. Security Architecture #48374962811 passed on the same exact head.
+- Rechecked PR #778 after its branch advanced: current head `27ab58436c47c649b0aa9c85747218441b147a7e` has Build & Boot-test #48374863951 and Security Architecture #48374863901 success. Its native adapter remains force-stop-only and has no actual CPL3 adapter invocation or graceful logout/service protocol.
+- Session lifecycle and dependency-order startup/shutdown exist in the DML layer, but suspend/resume, multi-session concurrency, session-aware IPC/EVENT authorization and production native process integration remain incomplete. Phase 3 is not complete.
+
+
+### 2026-12-09 — Phase 1/2 prerequisite gate refresh
+
+- Expanded the Phase 3 audit to include the unfinished Phase 1 and Phase 2 stacks per the execution directive. The current open PRs #642, #749, #758, #759–#761, #763–#764, #766–#767, #773, #776 and #777 were checked for state, head SHA, base branch and review submissions. No submitted reviews were present in the inspected review lists.
+- Phase 1 exact-head CI evidence: #642 Build/Boot #46412287902 and Security #46412288029 success, but GitHub reports mergeable=false; #749 #47479291852/#47479291849 success; #758 #48373606602/#48373606574 success. The process ABI PRs #773/#776/#777 remain open Draft and unreviewed.
+- Phase 2 exact-head CI evidence: #759 #47394262010/#47394262008 success; #760 #47357560327/#47357560535 success; #761 #47478318436/#47478318480 success; #763 #47479607511/#47479607505 success; #764 #47480846168/#47480846133 success; #766 #47538521822/#47538521811 success. #767 Build/Boot #48375977459 was in progress while Security #48375977469 succeeded.
+- Corrected the earlier Phase 2 concurrency note: PR #759's own implementation used local interrupt exclusion, but later PR #761's current branch includes a cross-CPU atomic object/handle spinlock and deferred finalizer dispatch. This does not establish SMP safety for process registry, scheduler, IPC or service manager, and the lock is not NMI-safe.
+- Recorded the expanded prerequisite gate in docs/PROCESS-LIFECYCLE.md. No PR was merged and no review approval was fabricated. Phase 1/2 remain open prerequisites; Phase 3 is not complete.
+
+
+### 2026-12-09 — Phase 2 PR #767 exact-head QEMU failure
+
+- PR #767 exact head f95033011030250c1765bfc3215f5492be3792a0: Security Architecture #48375977469 passed; Build/Boot #48375977459 failed at ISO QEMU boot verification.
+- The QEMU serial log contains `ERROR thread kernel self-test failed rc=0xFFFFFFFFFFFFFC15` (-1003); the subsequent missing TSS RSP0 cooperative-scheduler marker is a consequence, not an independent marker-only failure.
+- Located the return site in thread_kernel_selftest(): a combined assertion checks that the synthetic EVENT owner callback table is rejected and that process termination preflight rejects the associated probe. The log alone does not identify which subcondition failed. Do not weaken the test or claim a fix until each condition is separately diagnosed and full QEMU is rerun.
+- Updated docs/PROCESS-LIFECYCLE.md with the exact evidence and next diagnostic step. PR #767 remains blocked and Phase 2 is not complete.
+
+
+## 2026-12-10 — Phase 3 execution refresh and Phase 2 regression follow-up
+
+- Re-audited the current DML/Phase 1/Phase 2 PR stack and refreshed `docs/PROCESS-LIFECYCLE.md` in commit `ab2386c1b5c9ed83d7862525bc5837aa33adb704`. Updated PR #779's description with the same evidence.
+- Confirmed PR #772's backend-neutral DML orchestration tests and PR #778's injected-syscall native adapter tests pass on their cited exact heads. Neither proves production CPL3 session launch; #778 remains force-stop-only. PR #780's session identity tests pass their selected DML/security gates, but its branch is five commits behind and diverged from the current #772 branch.
+- Confirmed the DML runtime remains one-root-per-runtime and single-owner/serialized. Suspend/resume, graceful service shutdown, multi-session isolation, session-aware IPC/EVENT authorization, production CPL3 launch and SMP-safe synchronization remain unimplemented/unverified.
+- Phase 2 PR #767 exact head `11e48a7d94d5ab9af69bd91efb540ac71a87f78f` failed ISO QEMU at `thread_kernel_selftest()` return `-10032`. Commit `b6f1a9165adbc2d0939ff9a8784563531dde915f` corrected the stale preflight expectation; its QEMU run then reached a second self-test failure `-129`.
+- Commit `00a761e14f0de4a1dbb3e95ca22f4f2df46ddab1` added the missing one-shot detach-failure injection for the retryability test; its QEMU run then reached a later assertion failure `-130`.
+- Commit `89fc32446a321b91acc83bafcac298f4b9b1386b` split that combined assertion into diagnostic return codes. Its Build/Boot run `48450868010` was cancelled when the next source correction superseded it; it is not a pass or a failure result for the latest code.
+- Commit `b386b40d14539c0f66c806f09b2de2540d1fd50c` now checks the expected incremental owner-release progression (ACTIVE with remaining links, then RETIRED with zero links). Exact-head Security Architecture run `48451110494` succeeded. Exact-head Build/Boot run `48451110546` is pending/in progress; no QEMU PASS is claimed.
+- Phase 1/2 dependency PRs remain open/unmerged. No Phase 1, Phase 2 or Phase 3 completion, physical-hardware, or SMP-safety claim is made.
+
+**Next action:** wait for the exact-head Build/Boot result on `b386b40d14539c0f66c806f09b2de2540d1fd50c`; inspect any new QEMU self-test return code and fix the underlying fixture/contract before proceeding to production waitability integration.
+
+
+### 2026-12-10 — DML session identity lifetime hardening
+
+- Continued implementation in the existing Phase 3 session-identity PR #780; no duplicate orchestrator or new parallel PR was created.
+- Source review found that using only a runtime object's address as the session-reference cookie could allow an old reference to become valid if zero-initialized storage were later reused at the same address and its per-runtime generation restarted.
+- Added a monotonically allocated runtime-instance cookie, fail-closed on sequence exhaustion, and retained the runtime-address binding so copied runtime storage at a different address is rejected.
+- Added a host regression that stops a session, zeroes and reinitializes the same runtime storage, starts a new session with generation 1, and requires the previous lifetime's reference to return ESTALE.
+- Exact candidate head: `b6fdfc25aebf613e0d01dc82d5603e708dde82f6`. Security Architecture run #48457686736: **SUCCESS**. Build/Boot run #48457686752: **SUCCESS**. Its exact-head job verified the PR merge checkout and completed architecture/documentation validation plus `Validate desktop scripts and run DML unit tests` successfully. Kernel build, ISO QEMU, native BIOS QEMU, and unrelated suites were **skipped by changed-path policy**, not passed.
+- Result: the DML-local, single-owner session-orchestration foundation (dependency-first start, reverse stop, rollback/retry, health query, generation-bound session references, cross-runtime and storage-reuse stale-token rejection) is implemented and its selected exact-head host CI gates pass. This is Phase 3 implementation progress, not a production desktop session or kernel/SMP validation claim.
+- PR #780 remains Draft/Open/Unmerged. Its base is the current PR #772 branch; compare reports 26 commits ahead and 5 behind/diverged. GitHub currently reports mergeable=true, but the dependency must be reconciled/revalidated before Phase 3 acceptance.
+- This hardening completes only the DML-local token lifetime gap. It does not provide kernel authorization, SMP-safe concurrent DML, multi-session isolation, production process launch, graceful service shutdown, suspend/resume, or GUI boot.
+
+
+### 2026-12-10 — Native DML production integration blocker confirmed
+
+- Audited kernel/syscall.c and include/abi/syscall.h on PR #772's current DML base branch. The ABI header reserves process syscall IDs 16–19, but the dispatcher has no corresponding cases and returns ENOSYS through its default branch. Do not interpret PR #778's injected-syscall host tests as proof of real CPL3 launch/wait/terminate.
+- The inspected base does not contain include/abi/process.h; PR #778 currently compiles through its explicitly documented compatibility layout.
+- IPC send/receive operate on an existing IPC handle. No reviewed process-spawn contract hands a session-scoped control capability to the child and retains the matching manager capability. Graceful service shutdown therefore has no end-to-end bootstrap contract yet.
+- PR #778's native stop is deliberately force-stop-only. A graceful stop protocol and its timeout/cancellation/exit-reap semantics must precede user-facing integration.
+- Found stale ID 12/9 syscall-number wording in user/desktop/dml_native_backend.h; actual adapter constants are WAIT/SPAWN/CLEANUP/TERMINATE = 16/17/18/19. Fix that comment as a small correctness/documentation change on the existing adapter PR, without creating another PR.
+- This audit is source evidence only; no kernel/CPL3 execution was performed. Phase 3 remains IN PROGRESS / BLOCKED.
+
+
+### 2026-12-10 — DML atomic operation gate and concurrency regression
+
+- PR #780 now uses an atomic nonblocking gate around all public runtime operations. The gate covers start/stop/init/active/session-reference APIs and remains held across synchronous backend callbacks; concurrent calls fail fast rather than racing state.
+- Added a pthread regression that overlaps a blocked start callback with a second thread's active query and requires ESTATE, then releases and cleanly stops the session.
+- Added the host test's `-pthread` link flag and documented the serialized-control-plane boundary. Manager/catalog mutation during runtime use remains forbidden; this does not claim parallel sessions or kernel SMP safety.
+- Candidate exact head `17559604646b610ab90758407a63e4a3b0e735a7`; CI evidence is pending/ must be checked for this exact SHA.
+
+
+### 2026-12-10 — DML concurrency CI failure-and-fix trace
+
+- First atomic-gate candidate failed the DML host test because session-reference validation called the public active() API while already holding the global gate. Replaced that nested public call with the internal locked helper; the valid-token check then passed in the next run.
+- The following run reached the new malformed-reference cases and failed because the test changed the session ID to 1 even though 1 was the valid root ID in this fixture. Corrected the test to select a different in-range catalog ID. This was a test expectation error, not a runtime implementation failure.
+- Current candidate source/test head: `cdc847b1bd0a970f5a03f761e85e494dc24b6894`. Exact-head Build/Boot and Security Architecture results must be checked before calling this work validated. Earlier failures remain recorded; they are not to be hidden or described as passing.
+
+
+### 2026-12-10 — Exact-head DML runtime validation PASS
+
+- PR #780 exact head `cdc847b1bd0a970f5a03f761e85e494dc24b6894`: Security Architecture #48462701885 SUCCESS; Build/Boot #48462701855 SUCCESS.
+- Build/Boot's selected desktop validation step passed, including shell syntax validation, DML unit tests, the pthread concurrent API rejection regression, and malformed/stale session-reference tests.
+- Kernel build, ISO/QEMU, native BIOS/QEMU were skipped by changed-path policy. Do not claim those checks passed.
+- This closes the current DML-local serialization/session-reference candidate gate only. Production process syscalls, IPC endpoint creation/operation pinning, spawn-time capability bootstrap, graceful stop, and CPL3 desktop session execution remain open.
+
+
+### 2026-12-10 — IPC operation pinning stack integration
+
+- PR #781 passed exact-head Security Architecture and kernel/ISO-QEMU Build/Boot. Verified QEMU markers for process-exit waiter cleanup, IPC wait/wakeup, early-wakeup retry, queued-message race, cancellation/wake recovery, native object/handle lifecycle, object-wide revocation and IPC owner lifecycle.
+- Integrated the existing #781 branch as a dependency into the desktop stack using two-parent merge commits and tree overlays; no duplicate PR or copied implementation was created. Merge heads: #770 `078fbc5d...`, #772 `d197ada4...`, #778 `72772a8e...`, #780 `2a49dda5...`.
+- #770 exact-head CI passed. #772/#778/#780 Security Architecture passed; their Build/Boot workflows were still running when this log entry was authored. Recheck those exact SHAs before claiming full stack validation.
+- Phase 3 remains IN PROGRESS. Process syscall dispatch, user-space IPC channel creation, spawn-time capability bootstrap, finalizer-safe channel reclamation, graceful shutdown, and CPL3 desktop session tests remain outstanding.
+
+
+### 2026-12-10 — DML session-control protocol and kernel IPC bootstrap work
+
+- Implemented the native DML STOP/ACK path on the existing PR #778 branch: independent send/receive endpoints, spawn ABI v2, bounded cooperative polling/yield, wait/reap, endpoint close, timeout ownership retention, and force-stop only when explicitly enabled.
+- Added the child-side event-loop helper with retry state so a successful shutdown callback is not repeated if ACK transmission must be retried. A required manifest feature bit prevents launching non-cooperative legacy entrypoints through this backend.
+- Exact host validation head 059cf48737fc3dc4442f26e268be17d7256e5734 passed Security Architecture and Build/Boot; the newer feature-gate head a3112ce84ee1f1a1c2b7ef13c508c7a303b72b43 is still running its exact-head checks.
+- Kernel PR #781 adds IPC_CREATE, IPC_TRY_RECEIVE, SCHED_YIELD, paired queue ownership, and atomic spawn-v2 capability transfer. A previous QEMU trace isolated IPC_CREATE failure to dropping an owner-only object reference after handle allocation; switched to object_release() so the factory reference is dropped while the process handle remains the live owner. Latest kernel head de9e84503644a19bade3e565b481fd9a3f83c30b has Security Architecture SUCCESS and Build/Boot IN PROGRESS.
+- Earlier QEMU failure at stage 7 is not counted as a pass. The new exact-head QEMU run must show the CPL3 STOP/ACK and reap milestones before this dependency is accepted.
+- Production desktop shell entrypoints have not yet been converted to call the helper; the manifest feature gate currently prevents falsely claiming graceful shutdown support for them. Phase 3 remains IN PROGRESS.
+
+
+### 2026-12-11 — Phase 2 waitability and IPC receive regression follow-up
+
+- PR #767 exact diagnostic head `cac54e5aba41d1d91246c20ef04802495b3ce2f9`: Security Architecture passed; Build/Boot failed at ISO QEMU. The new staged diagnostic isolated the failure to the single-object IPC completion winner assertion (step 21): coordinator outcome was SIGNALED and the actual winner index was `0`. The implementation correctly records the registered link index for a signaled object; the test incorrectly expected `PROS_WAIT_WINNER_NONE`. Updated both single-object IPC signal tests on the existing PR #767 branch to expect winner index zero. Exact-head Build/Boot and Security runs for `5db79b994f325fd84e8175c2f3aeb6ac532afd94` are pending; no pass is claimed.
+- PR #783 exact head `bba34290a2f3db2b9c9a2c8f8ea3401d1d66a271`: Build/Boot failed before kernel/QEMU stages in `scripts/test_timer_irq_assembly.sh`. The production `ipc_channel_wake_one_locked()` correctly checks `if (channel->waiter_count == 0u || channel->count == 0u)`; the script expected the obsolete spelling without typed unsigned suffixes. Updated the static invariant to match the exact current source expression on the existing PR #783 branch. Exact-head CI for `7c60e6ace818e41a3d6a783798ebef9abcf19fa9` is pending; no pass is claimed.
+- Phase 3 review of PR #784's DML runtime confirms it currently exposes start/stop and generation-bound identity only. No suspend/resume callback or process/thread suspend/resume ABI was found in the audited integration branch. This remains an explicit Phase 3 requirement gap; do not report it complete or simulate it by relabeling a still-running process.
