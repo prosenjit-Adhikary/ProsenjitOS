@@ -76,5 +76,8 @@ test "$(grep -nF 'thread_wait_deferred_retain_locked(thread)' "$EVENT_SOURCE" | 
 grep -Fq 'object_release_locked_nonfinalizing(&thread->waitable_object)' "$ROOT/kernel/thread.c"
 grep -Fq 'int thread_wait_deferred_release_locked(void *thread);' "$ROOT/kernel/include/thread.h"
 grep -Fq 'kernel_event_worker_handoff_selftest' "$ROOT/kernel/kernel.c"
+WORKER_SOURCE="$ROOT/kernel/wait_worker.c"
+test "$(grep -nF 'if (made_progress)' "$WORKER_SOURCE" | head -n1 | cut -d: -f1)" -lt "$(grep -nF 'pros_wait_worker_gate_prepare_park' "$WORKER_SOURCE" | head -n1 | cut -d: -f1)"
+grep -Fq '(void)thread_schedule();' "$WORKER_SOURCE"
 grep -Fq 'coordinated EVENT production signal/revoke worker handoff passed' "$ROOT/kernel/kernel.c"
 test "$(grep -Fc 'waiters[PROS_EVENT_WAITERS_MAX]' "$EVENT_HEADER")" -eq 1
