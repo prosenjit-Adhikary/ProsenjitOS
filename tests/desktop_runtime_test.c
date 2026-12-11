@@ -234,16 +234,8 @@ int main(void)
     /* A failed middle dependency must roll back already-started prerequisites. */
     mock.fail_start_id = "graphics";
     mock.fail_start_once = 1;
-    {
-        int start_rc = pros_dml_runtime_start(&runtime, "session");
-        if (start_rc != -77)
-            (void)fprintf(stderr,
-                "unexpected rollback result=%d starts=%u stops=%u active=%u events=%u generation=%llu\\n",
-                start_rc, mock.start_count, mock.stop_count,
-                runtime.active_count, runtime.event_count,
-                (unsigned long long)runtime.session_generation);
-        CHECK(start_rc == -77, 6);
-    }
+    /* A string literal is a valid NUL-terminated ID; do not read past it. */
+    CHECK(pros_dml_runtime_start(&runtime, "session") == -77, 6);
     CHECK(mock.start_count == 2u, 6);
     CHECK(strcmp(mock.starts[0], "base") == 0, 6);
     CHECK(strcmp(mock.starts[1], "graphics") == 0, 6);
