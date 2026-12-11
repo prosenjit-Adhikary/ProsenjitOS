@@ -468,15 +468,24 @@ static int event_coordinated_recheck_locked(
         return 0;
     int rc = event_coordinated_claim_locked(link, outcome);
     if (rc == 1) {
-        /*
-         * An auto-reset signal is consumed only by the waiter that actually
-         * wins the coordinator. During ARMING, claim returns 0 and the
-         * arming thread must be able to observe the condition on its recheck.
-         */
         if (outcome == PROS_WAIT_OUTCOME_SIGNALED &&
             !event->manual_reset && event->signaled)
             event->signaled = 0u;
         return 1;
+    }
+    if (rc == 2 && outcome == PROS_WAIT_OUTCOME_SIGNALED) {
+        /*
+         * A partial WaitAll member is reserved, not consumed. Manual-reset
+         * readiness is represented by the event state; auto-reset readiness
+         * is moved from the shared signaled bit to this waiter's wake_pending.
+         */
+        if (event->manual_reset) {
+            event->wake_pending[index] = 0u;
+        } else if (event->signaled) {
+            event->signaled = 0u;
+            event->wake_pending[index] = 1u;
+        }
+        return 0;
     }
     uint32_t state = PROS_WAIT_COORDINATOR_EMPTY;
     if (pros_wait_coordinator_read(&link->registration->coordinator,
@@ -584,10 +593,16 @@ static int event_coordinated_notify_locked(
     int claimed = event_coordinated_claim_locked(link, outcome);
     if (claimed == 2) {
         /*
-         * WaitAll has reserved this auto-reset signal for one member of the
-         * set, but other objects are not ready yet. Keep wake_pending attached
-         * to this link; detach consumes it on success or restores it on abort.
+         * WaitAll has reserved this signal for one member of the set. Manual
+         * reset is level-triggered, so its wake_pending marker is unnecessary;
+         * auto reset remains reserved on the link until terminal detach.
          */
+        if (event->manual_reset) {
+            uint32_t index = 0u;
+            if (event_waiter_find_locked(event, thread, &index) != 0)
+                return -1;
+            event->wake_pending[index] = 0u;
+        }
         int release_rc = thread_wait_deferred_release_locked(thread);
         int cancel_rc = event_cancel_reservation(&notice->reservation);
         return release_rc == 0 && cancel_rc == 0 ? 0 : -1;
