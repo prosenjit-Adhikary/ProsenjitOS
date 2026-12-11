@@ -2180,7 +2180,7 @@ int main(void)
     printf("wait coordinator lifecycle: ARMING/PENDING/COMPLETED/DRAINING/RETIRED and partial/empty-abort invariants PASS\n");
     puts("deferred worker model: producer/idle interleavings, delayed EVENT signal, queue saturation, coalescing, stale generation and teardown pin PASS");
     printf("deferred worker model producer/idle race: %u rounds: PASS\n", DEFERRED_MODEL_RACE_ROUNDS);
-    printf("wait-set concurrent signal: %u rounds per mode, 4 workers: PASS\\n",
+    printf("wait-set concurrent signal: %u rounds per mode, 4 workers: PASS\nn",
            WAIT_SET_CONCURRENCY_ROUNDS);
     printf("wait coordinator race: %u rounds, %u competing completion sources: PASS\n",
            ROUNDS, CLAIMERS);
