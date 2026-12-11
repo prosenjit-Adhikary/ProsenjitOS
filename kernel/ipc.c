@@ -123,8 +123,7 @@ static int ipc_coordinated_claim_locked(
 {
     if (ipc_coordinated_validate_locked(link) != 0)
         return -1;
-    return pros_wait_coordinator_claim(&link->registration->coordinator,
-        link->generation, outcome, PROS_WAIT_WINNER_NONE);
+    return pros_wait_registration_claim_link(link, outcome);
 }
 
 static int ipc_commit_notice(struct ipc_deferred_notice *notice)
