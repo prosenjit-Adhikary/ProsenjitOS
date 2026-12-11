@@ -879,7 +879,9 @@ int ipc_channel_wait_until(struct pros_ipc_channel *channel,
                            struct pros_thread *thread,
                            uint64_t deadline_tick)
 {
-    if (!channel || !thread || !thread_wait_worker_is_ready())
+    if (!channel || !thread)
+        return PROSENJIT_IPC_EINVAL;
+    if (!thread_wait_worker_is_ready())
         return PROSENJIT_IPC_EBUSY;
     return ipc_channel_wait_coordinated_internal(
         channel, thread, 1, deadline_tick);
