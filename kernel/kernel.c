@@ -755,35 +755,36 @@ event_retry_done:
         uint32_t received_length = 0u;
         uint32_t ipc_outcome = PROS_WAIT_OUTCOME_NONE;
         uint32_t ipc_winner = PROS_WAIT_WINNER_NONE;
-        if (ipc_channel_init(&ipc_handoff_channel) != PROSENJIT_IPC_OK ||
-            ipc_channel_wait(&ipc_handoff_channel,
-                             &cpl3_bootstrap_thread) != PROSENJIT_IPC_OK ||
+        uint32_t ipc_handoff_step = 0u;
+        if ((ipc_handoff_step = 1u, ipc_channel_init(&ipc_handoff_channel) != PROSENJIT_IPC_OK) ||
+            (ipc_handoff_step = 2u, ipc_channel_wait(&ipc_handoff_channel,
+                             &cpl3_bootstrap_thread) != PROSENJIT_IPC_OK) ||
+            (ipc_handoff_step = 3u, (ipc_handoff_step = 8u, thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED)) ||
+            (ipc_handoff_step = 4u, (ipc_handoff_step = 9u, ipc_handoff_channel.waiter_count != 1u)) ||
+            (ipc_handoff_step = 5u, ipc_handoff_channel.object.refcount != 2u) ||
+            (ipc_handoff_step = 6u, !cpl3_bootstrap_thread.wait_registration.coordinator_bound) ||
+            (ipc_handoff_step = 7u, ipc_channel_send(&ipc_handoff_channel, payload,
+                             sizeof(payload)) != PROSENJIT_IPC_OK) ||
             thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
             ipc_handoff_channel.waiter_count != 1u ||
-            ipc_handoff_channel.object.refcount != 2u ||
-            !cpl3_bootstrap_thread.wait_registration.coordinator_bound ||
-            ipc_channel_send(&ipc_handoff_channel, payload,
-                             sizeof(payload)) != PROSENJIT_IPC_OK ||
-            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
-            ipc_handoff_channel.waiter_count != 1u ||
-            thread_schedule_preempt() != 0 ||
-            thread_current() != &cpl3_bootstrap_thread ||
-            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
-            ipc_handoff_channel.waiter_count != 0u ||
-            ipc_handoff_channel.waiters[0] != 0 ||
-            ipc_handoff_channel.object.refcount != 1u ||
-            cpl3_bootstrap_thread.wait_registration_pins != 0u ||
-            cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
-            !pros_wait_registration_idle(
-                &cpl3_bootstrap_thread.wait_registration) ||
-            pros_wait_completion_read(&cpl3_bootstrap_thread.wait_completion,
-                &ipc_outcome, &ipc_winner) != 1 ||
-            ipc_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
-            ipc_winner != PROS_WAIT_WINNER_NONE ||
-            ipc_channel_receive(&ipc_handoff_channel, received_payload,
+            (ipc_handoff_step = 10u, thread_schedule_preempt() != 0) ||
+            (ipc_handoff_step = 11u, thread_current() != &cpl3_bootstrap_thread) ||
+            (ipc_handoff_step = 12u, thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING) ||
+            (ipc_handoff_step = 13u, ipc_handoff_channel.waiter_count != 0u) ||
+            (ipc_handoff_step = 14u, ipc_handoff_channel.waiters[0] != 0) ||
+            (ipc_handoff_step = 15u, ipc_handoff_channel.object.refcount != 1u) ||
+            (ipc_handoff_step = 16u, cpl3_bootstrap_thread.wait_registration_pins != 0u) ||
+            (ipc_handoff_step = 17u, cpl3_bootstrap_thread.waitable_object.refcount != 1u) ||
+            (ipc_handoff_step = 18u, !pros_wait_registration_idle(
+                &cpl3_bootstrap_thread.wait_registration)) ||
+            (ipc_handoff_step = 19u, pros_wait_completion_read(&cpl3_bootstrap_thread.wait_completion,
+                &ipc_outcome, &ipc_winner) != 1) ||
+            (ipc_handoff_step = 20u, ipc_outcome != PROS_WAIT_OUTCOME_SIGNALED) ||
+            (ipc_handoff_step = 21u, ipc_winner != PROS_WAIT_WINNER_NONE) ||
+            (ipc_handoff_step = 22u, ipc_channel_receive(&ipc_handoff_channel, received_payload,
                 sizeof(received_payload), &received_length) !=
-                    PROSENJIT_IPC_OK ||
-            received_length != sizeof(payload))
+                    PROSENJIT_IPC_OK) ||
+            (ipc_handoff_step = 23u, received_length != sizeof(payload)))
             goto ipc_handoff_fail;
         for (uint32_t i = 0u; i < sizeof(payload); ++i)
             if (received_payload[i] != payload[i])
@@ -792,6 +793,35 @@ event_retry_done:
             goto ipc_handoff_fail;
         goto ipc_handoff_done;
 ipc_handoff_fail:
+        serial_write("ProsenjitOS: IPC handoff diagnostic step=");
+        serial_hex64(ipc_handoff_step);
+        serial_write(" current=");
+        serial_hex64((uint64_t)(uintptr_t)thread_current());
+        serial_write(" worker_state=");
+        serial_hex64(thread_wait_worker_debug_state());
+        serial_write(" pending=");
+        serial_hex64(thread_wait_worker_debug_pending());
+        serial_write(" waiter_count=");
+        serial_hex64(ipc_handoff_channel.waiter_count);
+        serial_write(" channel_refs=");
+        serial_hex64(ipc_handoff_channel.object.refcount);
+        serial_write(" bootstrap_state=");
+        serial_hex64(thread_state(&cpl3_bootstrap_thread));
+        serial_write(" reg_state=");
+        serial_hex64(cpl3_bootstrap_thread.wait_registration.state);
+        serial_write(" reg_links=");
+        serial_hex64(cpl3_bootstrap_thread.wait_registration.link_count);
+        serial_write(" reg_pins=");
+        serial_hex64(cpl3_bootstrap_thread.wait_registration_pins);
+        serial_write(" thread_refs=");
+        serial_hex64(cpl3_bootstrap_thread.waitable_object.refcount);
+        serial_write(" completion=");
+        serial_hex64(pros_wait_completion_read(&cpl3_bootstrap_thread.wait_completion, &ipc_outcome, &ipc_winner));
+        serial_write(" outcome=");
+        serial_hex64(ipc_outcome);
+        serial_write(" winner=");
+        serial_hex64(ipc_winner);
+        serial_write("\\n");
         serial_write("ProsenjitOS: ERROR coordinated IPC production signal/worker handoff failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
 ipc_handoff_done:
