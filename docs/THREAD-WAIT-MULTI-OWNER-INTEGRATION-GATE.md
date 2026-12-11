@@ -1871,12 +1871,14 @@ once to the next legacy waiter. The test checks both registrations detach,
 the EVENT owner reference returns to baseline, and the legacy waiter is
 published READY exactly once.
 
-Added a production worker-queue saturation regression. It reserves every
-bounded deferred-queue slot, verifies the first EVENT revoke returns failure
-without claiming or detaching the waiter, releases the reservations, retries
-the already-persistent revoke, and verifies worker completion and reference
-retirement. Both the mixed auto-reset and saturation-retry regressions are
-required by the ISO and native BIOS QEMU serial-log gates.
+Added production worker-queue saturation regressions for both EVENT
+operations. They reserve every bounded deferred-queue slot, verify the first
+revoke or SetEvent returns failure without claiming or detaching the waiter,
+release the reservations, retry the persistent operation, and verify worker
+completion and reference retirement. Both paths check that the coordinator
+remains PENDING until a token can be reserved. The mixed auto-reset,
+SetEvent-retry, and revoke-retry regressions are required by the ISO and native
+BIOS QEMU serial-log gates.
 
 The source is committed, but this new runtime regression has not yet been
 executed. Exact-head Security Architecture and Build/Boot (including both QEMU
