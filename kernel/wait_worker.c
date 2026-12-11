@@ -526,7 +526,8 @@ static void wait_worker_entry(void)
             continue;
         }
 
-        if (empty && gate_state == PROS_WAIT_WORKER_GATE_STOPPING) {
+        if (empty && gate_state == PROS_WAIT_WORKER_GATE_STOPPING &&
+            __atomic_load_n(&wait_deadline_count, __ATOMIC_ACQUIRE) == 0u) {
             __atomic_store_n(&wait_worker_stopped, 1u, __ATOMIC_RELEASE);
             wait_worker_thread.state = PROS_THREAD_BLOCKED;
             wait_worker_irq_restore(flags);
@@ -790,7 +791,8 @@ int thread_wait_worker_shutdown(void)
         pros_wait_deferred_queue_consistent_locked(&wait_worker_queue) &&
         wait_worker_queue.reserved_count == 0u;
     pros_wait_deferred_queue_unlock(&wait_worker_queue);
-    if (!reservations_clear) {
+    if (!reservations_clear ||
+        __atomic_load_n(&wait_deadline_count, __ATOMIC_ACQUIRE) != 0u) {
         wait_worker_irq_restore(flags);
         return -1;
     }
@@ -808,6 +810,7 @@ int thread_wait_worker_reap(void)
     uint64_t flags = wait_worker_irq_save();
     if (__atomic_load_n(&wait_worker_stopped, __ATOMIC_ACQUIRE) == 0u ||
         __atomic_load_n(&wait_worker_pending_valid, __ATOMIC_ACQUIRE) != 0u ||
+        __atomic_load_n(&wait_deadline_count, __ATOMIC_ACQUIRE) != 0u ||
         thread_current() == &wait_worker_thread ||
         wait_worker_thread.state != PROS_THREAD_BLOCKED ||
         thread_is_queued(&wait_worker_thread)) {
