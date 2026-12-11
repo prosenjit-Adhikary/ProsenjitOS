@@ -571,7 +571,9 @@ static int event_coordinated_notify_locked(
     struct pros_wait_registration_link *link, uint32_t outcome,
     struct event_deferred_notice *notice)
 {
-    if (!notice || event_coordinated_validate_locked(link) != 0)
+    struct pros_event_object *event =
+        link ? (struct pros_event_object *)link->owner : 0;
+    if (!notice || !event || event_coordinated_validate_locked(link) != 0)
         return -1;
     notice->reservation.queue = 0;
     notice->reservation.active = 0u;
@@ -599,8 +601,11 @@ static int event_coordinated_notify_locked(
          */
         if (event->manual_reset) {
             uint32_t index = 0u;
-            if (event_waiter_find_locked(event, thread, &index) != 0)
-                return -1;
+            if (event_waiter_find_locked(event, thread, &index) != 0) {
+                int release_rc = thread_wait_deferred_release_locked(thread);
+                int cancel_rc = event_cancel_reservation(&notice->reservation);
+                return release_rc == 0 && cancel_rc == 0 ? -1 : -1;
+            }
             event->wake_pending[index] = 0u;
         }
         int release_rc = thread_wait_deferred_release_locked(thread);
