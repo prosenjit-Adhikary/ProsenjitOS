@@ -478,3 +478,21 @@ These are source changes only. No host tests, Build/Boot CI, Security
 Architecture CI, QEMU run, SMP stress, or physical-hardware validation has
 been performed for this updated head. The exact-head validation gate remains
 open.
+
+
+## 15. Manual-reset WaitAll readiness correction (2026-12-11)
+
+The WaitAll readiness scan now treats manual-reset and auto-reset events
+separately. A manual-reset event contributes readiness only while its current
+`signaled` state is set; a stale `wake_pending` notification left by an earlier
+SET cannot satisfy WaitAll after RESET. Auto-reset events continue to use the
+per-waiter reservation bit so a signal assigned to this registration is not
+lost before the whole set becomes ready.
+
+A boot regression now performs SET(first), RESET(first), SET(second), verifies
+that WaitAll remains pending, then SET(first) again and verifies successful
+completion with both manual-reset events remaining signaled.
+
+This change has not been built or executed. The final Build/Boot and Security
+Architecture workflows remain deferred until implementation and hardening are
+complete; SMP and hardware validation remain open.
