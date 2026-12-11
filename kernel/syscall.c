@@ -11,6 +11,7 @@ extern uint64_t cpu_get_kernel_stack(void);
 #include "intent.h"
 #include "ipc.h"
 #include "usercopy.h"
+#include "timer.h"
 #include "../include/abi/syscall.h"
 
 #define COM1_PORT 0x3F8u
@@ -228,6 +229,131 @@ static uint64_t syscall_fd_read_write(struct pros_process *process,
     return transferred;
 }
 
+/*
+ * First guest wait syscall slice: EVENT HANDLEs only. Process/thread HANDLE
+ * state queries exist, but their blocking owner queues are not yet integrated;
+ * reject those types instead of treating them as EVENTs.
+ *
+ * ABI registers: rdi=user HANDLE array, rsi=count, rdx=waitAll,
+ * rcx=DWORD timeout_ms, rbx=reserved (must be zero).
+ */
+static uint64_t syscall_windows_handle_wait(
+    struct pros_process *process, struct pros_thread *current,
+    uint64_t user_handles, uint64_t count_raw, uint64_t wait_all_raw,
+    uint64_t timeout_raw, uint64_t reserved_raw)
+{
+    uint64_t handles[PROS_WAIT_SET_MAX_OBJECTS];
+    struct pros_object *retained[PROS_WAIT_SET_MAX_OBJECTS] = { 0 };
+    struct pros_event_object *events[PROS_WAIT_SET_MAX_OBJECTS];
+    uint64_t deadline_tick = 0u;
+    uint32_t count;
+    uint32_t timeout_ms;
+    uint32_t winner = PROS_WAIT_WINNER_NONE;
+    uint32_t retained_count = 0u;
+    int has_deadline;
+    uint64_t result = PROSENJIT_SYSCALL_EBADF;
+
+    if (!process || !process->windows_handles || !current ||
+        current->process != process || current->state != PROS_THREAD_RUNNING)
+        return PROSENJIT_SYSCALL_EPERM;
+    if (count_raw == 0u || count_raw > PROS_WAIT_SET_MAX_OBJECTS ||
+        wait_all_raw > 1u || timeout_raw > UINT32_MAX || reserved_raw != 0u)
+        return PROSENJIT_SYSCALL_EINVAL;
+    count = (uint32_t)count_raw;
+    timeout_ms = (uint32_t)timeout_raw;
+    if (user_handles == 0u ||
+        address_space_validate_user_range(&process->address_space,
+            user_handles, (uint64_t)count * sizeof(uint64_t), 1) != 0 ||
+        copy_from_user(&process->address_space, handles, user_handles,
+            (uint64_t)count * sizeof(uint64_t)) != 0)
+        return PROSENJIT_SYSCALL_EFAULT;
+
+    int deadline_rc = timer_win32_timeout_deadline(timeout_ms, &deadline_tick);
+    if (deadline_rc < 0)
+        return PROSENJIT_SYSCALL_EINVAL;
+    has_deadline = deadline_rc == 0;
+
+    for (uint32_t i = 0u; i < count; ++i) {
+        if (handles[i] == PROS_WIN_HANDLE_INVALID)
+            goto cleanup;
+        for (uint32_t j = 0u; j < i; ++j)
+            if (handles[j] == handles[i]) {
+                result = PROSENJIT_SYSCALL_EINVAL;
+                goto cleanup;
+            }
+        uint64_t native_rights = 0u;
+        if (pros_win_handle_acquire(process->windows_handles, handles[i],
+                PROS_WIN_ACCESS_SYNCHRONIZE, PROS_OBJECT_EVENT,
+                &retained[i], &native_rights) != 0)
+            goto cleanup;
+        ++retained_count;
+        if ((native_rights & PROSENJIT_CAP_READ) == 0u) {
+            result = PROSENJIT_SYSCALL_EPERM;
+            goto cleanup;
+        }
+        events[i] = (struct pros_event_object *)retained[i];
+        for (uint32_t j = 0u; j < i; ++j)
+            if (events[j] == events[i]) {
+                result = PROSENJIT_SYSCALL_EINVAL;
+                goto cleanup;
+            }
+    }
+
+    /* Do not suspend the only runnable context on this UP scheduler. */
+    uint32_t ready_count = 0u;
+    for (uint32_t i = 0u; i < count; ++i) {
+        int signaled = object_event_is_signaled(events[i]);
+        if (signaled < 0)
+            goto cleanup;
+        if (signaled)
+            ++ready_count;
+    }
+    if ((wait_all_raw ? ready_count != count : ready_count == 0u) &&
+        !thread_has_runnable()) {
+        result = PROSENJIT_SYSCALL_EBUSY;
+        goto cleanup;
+    }
+
+    /*
+     * Publish the resume identity before registering any owner link. The
+     * coordinated EVENT registration retains every event independently, so
+     * the temporary HANDLE-acquire references can be dropped after return.
+     */
+    current->interrupt_frame = 0;
+    current->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    current->blocked_syscall = PROSENJIT_SYS_HANDLE_WAIT;
+    int wait_rc;
+    if (wait_all_raw) {
+        wait_rc = has_deadline
+            ? object_event_wait_all_block_until(events, count, deadline_tick)
+            : object_event_wait_all_block(events, count);
+    } else {
+        wait_rc = has_deadline
+            ? object_event_wait_any_block_until(events, count, deadline_tick,
+                                                &winner)
+            : object_event_wait_any_block(events, count, &winner);
+    }
+
+    if (wait_rc == 0) {
+        result = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
+    } else {
+        current->blocked_syscall = 0u;
+        if (wait_rc == 1)
+            result = wait_all_raw ? PROSENJIT_WIN32_WAIT_OBJECT_0 :
+                                    PROSENJIT_WIN32_WAIT_OBJECT_0 + winner;
+        else if (wait_rc == PROS_OBJECT_WAIT_TIMED_OUT)
+            result = PROSENJIT_WIN32_WAIT_TIMEOUT;
+        else
+            result = PROSENJIT_SYSCALL_EBADF;
+    }
+
+cleanup:
+    for (uint32_t i = 0u; i < retained_count; ++i)
+        if (retained[i] && object_release(retained[i]) != 0)
+            result = PROSENJIT_SYSCALL_EIO;
+    return result;
+}
+
 void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame) {
     if (!registers || !cpu_frame) return;
 
@@ -397,6 +523,19 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
                 : process_transfer_handle_move(source, target, source_handle, requested_rights);
             registers[0] = (new_handle == PROSENJIT_HANDLE_INVALID)
                 ? PROSENJIT_SYSCALL_EPERM : new_handle;
+            return;
+        }
+
+        case PROSENJIT_SYS_HANDLE_WAIT: {
+            struct pros_process *process = process_current();
+            struct pros_thread *current = thread_current();
+            if ((cpu_frame[1] & 3u) != 3u) {
+                registers[0] = PROSENJIT_SYSCALL_EPERM;
+                return;
+            }
+            registers[0] = syscall_windows_handle_wait(
+                process, current, registers[5], registers[4],
+                registers[3], registers[2], registers[1]);
             return;
         }
 
