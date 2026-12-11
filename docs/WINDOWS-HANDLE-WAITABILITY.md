@@ -376,3 +376,13 @@ syscalls.
 Implementation commit: `88555c81d76a82860cffdaf66659d2e4b64090e4`.
 The fix has not yet been built or boot-tested. Exact-head validation remains
 pending after the remaining waitability implementation/hardening batch.
+
+
+### READY-thread teardown follow-up
+
+The retired-registration validator also accepts a READY thread, but only when
+that thread is present on the run queue. This covers process teardown racing
+with the deferred worker after owner-link retirement and READY publication but
+before the resumed syscall executes. The in-kernel regression exercises this
+state. Code commit: `8406e705e0e044815ace8a08f36c5738ebd71ec9`.
+This follow-up has not yet been built or boot-tested.
