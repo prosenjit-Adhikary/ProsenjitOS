@@ -603,7 +603,7 @@ static int event_coordinated_notify_locked(
     }
     if (claimed != 1) {
         (void)thread_wait_deferred_release_locked(thread);
-        (void)thread_wait_worker_cancel_reservation(&notice->reservation);
+        (void)event_cancel_reservation(&notice->reservation);
         return -1;
     }
     notice->thread = thread;
