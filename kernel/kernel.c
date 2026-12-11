@@ -860,6 +860,74 @@ event_retry_done:
         }
     }
     serial_write("ProsenjitOS: coordinated EVENT WaitAll atomic auto/manual-reset regressions passed\n");
+    /*
+     * Immediate WaitAll consumes all initially-signaled auto-reset events;
+     * duplicate sets are rejected before any event state is changed.
+     */
+    {
+        static struct pros_event_object immediate_first;
+        static struct pros_event_object immediate_second;
+        struct pros_event_object *immediate_events[2] = {
+            &immediate_first, &immediate_second
+        };
+        struct pros_event_object *duplicate_events[2] = {
+            &immediate_first, &immediate_first
+        };
+        if (object_event_init(&immediate_first, 0, 1) != 0 ||
+            object_event_init(&immediate_second, 0, 1) != 0 ||
+            object_event_wait_all_block(immediate_events, 2u) != 1 ||
+            object_event_is_signaled(&immediate_first) != 0 ||
+            object_event_is_signaled(&immediate_second) != 0 ||
+            object_event_wait_all_block(duplicate_events, 2u) != -1 ||
+            object_event_is_signaled(&immediate_first) != 0 ||
+            object_release_owner(&immediate_first.object) != 0 ||
+            object_release_owner(&immediate_second.object) != 0) {
+            serial_write("ProsenjitOS: ERROR EVENT WaitAll immediate/duplicate validation regression failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: coordinated EVENT WaitAll immediate/duplicate regressions passed\\n");
+
+    /*
+     * Revocation wins over an incomplete WaitAll, but the earlier auto-reset
+     * reservation must be returned instead of lost.
+     */
+    {
+        static struct pros_event_object revoke_all_first;
+        static struct pros_event_object revoke_all_second;
+        struct pros_event_object *revoke_all_events[2] = {
+            &revoke_all_first, &revoke_all_second
+        };
+        uint32_t revoke_outcome = PROS_WAIT_OUTCOME_NONE;
+        if (object_event_init(&revoke_all_first, 0, 0) != 0 ||
+            object_event_init(&revoke_all_second, 1, 0) != 0 ||
+            object_event_wait_all_block(revoke_all_events, 2u) != 0 ||
+            object_event_set(&revoke_all_first) != 0 ||
+            revoke_all_first.wake_pending[0] != 1u ||
+            object_revoke_all(&revoke_all_second.object) != 0 ||
+            thread_schedule_preempt() != 0 ||
+            thread_current() != &cpl3_bootstrap_thread ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+            pros_wait_completion_read(
+                &cpl3_bootstrap_thread.wait_completion,
+                &revoke_outcome, 0) != 1 ||
+            revoke_outcome != PROS_WAIT_OUTCOME_REVOKED ||
+            revoke_all_first.waiter_count != 0u ||
+            revoke_all_second.waiter_count != 0u ||
+            revoke_all_first.object.refcount != 1u ||
+            revoke_all_second.object.refcount != 1u ||
+            cpl3_bootstrap_thread.wait_registration_pins != 0u ||
+            !pros_wait_registration_idle(
+                &cpl3_bootstrap_thread.wait_registration) ||
+            object_event_try_acquire(&revoke_all_first) != 1 ||
+            object_release_owner(&revoke_all_first.object) != 0 ||
+            object_release_owner(&revoke_all_second.object) != 0) {
+            serial_write("ProsenjitOS: ERROR EVENT WaitAll revoke/auto-reset rollback regression failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: coordinated EVENT WaitAll revoke rollback regression passed\\n");
+
 
     /*
      * A timeout that wins after one auto-reset member is assigned must return
