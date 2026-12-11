@@ -374,7 +374,9 @@ static int thread_wait_registration_coordinated_valid(
     if (thread->wait_kind != PROS_THREAD_WAIT_NONE ||
         thread->wait_channel || thread->wait_ops ||
         thread->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
-        thread->wait_pin_owner || !registration->coordinator_bound ||
+        thread->wait_pin_owner || thread->wait_deadline_active > 1u ||
+        (!thread->wait_deadline_active && thread->wait_deadline_tick != 0u) ||
+        !registration->coordinator_bound ||
         !pros_wait_registration_consistent(registration) ||
         registration->generation == 0u ||
         registration->generation != thread->wait_generation ||
@@ -1132,6 +1134,8 @@ static int thread_initialize(struct pros_thread *thread,
     thread->wait_registration_pins = 0u;
     thread->wait_pin_kind = PROS_THREAD_WAIT_NONE;
     thread->wait_pin_owner = 0;
+    thread->wait_deadline_tick = 0u;
+    thread->wait_deadline_active = 0u;
     pros_wait_registration_init_empty(&thread->wait_registration);
     (void)pros_wait_completion_init(&thread->wait_completion, 1u);
     thread->blocked_syscall = 0;
@@ -1624,6 +1628,8 @@ int thread_reap_process(struct pros_process *process) {
             thread->wait_registration_pins != 0u ||
             thread->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
             thread->wait_pin_owner != 0 ||
+            thread->wait_deadline_active != 0u ||
+            thread->wait_deadline_tick != 0u ||
             !pros_wait_registration_idle(&thread->wait_registration) ||
             thread->waitable_object.type != PROS_OBJECT_THREAD ||
             thread->waitable_object.subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
@@ -2190,7 +2196,8 @@ static int thread_invalid_frame_cleanup(struct pros_thread *thread)
     if (thread->wait_channel || thread->wait_kind != PROS_THREAD_WAIT_NONE ||
         thread->wait_ops || thread->wait_registration_pins != 0u ||
         thread->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
-        thread->wait_pin_owner ||
+        thread->wait_pin_owner || thread->wait_deadline_active != 0u ||
+        thread->wait_deadline_tick != 0u ||
         !pros_wait_registration_idle(&thread->wait_registration)) {
         thread_irq_restore(flags);
         return -1;
