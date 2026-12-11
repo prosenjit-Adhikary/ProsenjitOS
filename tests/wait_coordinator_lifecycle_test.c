@@ -2070,7 +2070,8 @@ static int wait_set_barrier(pthread_barrier_t *barrier)
 static void *wait_set_concurrency_worker(void *opaque)
 {
     struct wait_set_concurrency_arg *arg = opaque;
-    for (uint32_t round = 0u; round < WAIT_SET_CONCURRENCY_ROUNDS; ++round) {
+    for (uint32_t round = 0u;
+         round < WAIT_SET_CONCURRENCY_ROUNDS * 2u; ++round) {
         if (!wait_set_barrier(arg->barrier))
             return (void *)(uintptr_t)1u;
         arg->result = pros_wait_set_signal(arg->set, arg->index);
@@ -2100,12 +2101,8 @@ static int wait_set_concurrent_signal_test(void)
             .set = &set, .barrier = &barrier, .index = i, .result = -2
         };
         if (pthread_create(&workers[i], 0,
-                wait_set_concurrency_worker, &args[i]) != 0) {
-            for (uint32_t j = 0u; j < i; ++j)
-                (void)pthread_join(workers[j], 0);
-            (void)pthread_barrier_destroy(&barrier);
-            return -1;
-        }
+                wait_set_concurrency_worker, &args[i]) != 0)
+            return -1; /* Process exit terminates any workers already started. */
     }
 
     for (uint32_t mode = PROS_WAIT_SET_ANY; mode <= PROS_WAIT_SET_ALL; ++mode) {
@@ -2116,21 +2113,13 @@ static int wait_set_concurrent_signal_test(void)
             if (pros_wait_set_init(&set, ((uint64_t)mode << 32) + round + 1u,
                                    4u, mode) != 0 ||
                 !wait_set_barrier(&barrier) ||
-                !wait_set_barrier(&barrier)) {
-                for (uint32_t i = 0u; i < 4u; ++i)
-                    (void)pthread_join(workers[i], 0);
-                (void)pthread_barrier_destroy(&barrier);
+                !wait_set_barrier(&barrier))
                 return -1;
-            }
             for (uint32_t i = 0u; i < 4u; ++i) {
                 if (args[i].result == 1)
                     ++winners;
-                else if (args[i].result != 0) {
-                    for (uint32_t j = 0u; j < 4u; ++j)
-                        (void)pthread_join(workers[j], 0);
-                    (void)pthread_barrier_destroy(&barrier);
+                else if (args[i].result != 0)
                     return -1;
-                }
             }
             if (winners != 1u ||
                 pros_wait_completion_read(&set.completion,
@@ -2139,20 +2128,14 @@ static int wait_set_concurrent_signal_test(void)
                 (mode == PROS_WAIT_SET_ANY &&
                  (winner >= 4u || args[winner].result != 1)) ||
                 (mode == PROS_WAIT_SET_ALL &&
-                 winner != PROS_WAIT_WINNER_NONE)) {
-                for (uint32_t i = 0u; i < 4u; ++i)
-                    (void)pthread_join(workers[i], 0);
-                (void)pthread_barrier_destroy(&barrier);
+                 winner != PROS_WAIT_WINNER_NONE))
                 return -1;
-            }
         }
     }
 
     for (uint32_t i = 0u; i < 4u; ++i)
-        if (pthread_join(workers[i], &worker_result) != 0 || worker_result) {
-            (void)pthread_barrier_destroy(&barrier);
+        if (pthread_join(workers[i], &worker_result) != 0 || worker_result)
             return -1;
-        }
     (void)pthread_barrier_destroy(&barrier);
     return 0;
 }
@@ -2166,7 +2149,8 @@ int main(void)
     } \
 } while (0)
     RUN_TEST(completion_winner_contract_test);
-    RUN_TEST(wait_set_aggregation_contract_test);\n    RUN_TEST(wait_set_concurrent_signal_test);
+    RUN_TEST(wait_set_aggregation_contract_test);
+    RUN_TEST(wait_set_concurrent_signal_test);
     RUN_TEST(registration_consistency_test);
     RUN_TEST(registration_wait_mode_test);
     RUN_TEST(registration_owner_ops_test);
@@ -2196,6 +2180,8 @@ int main(void)
     printf("wait coordinator lifecycle: ARMING/PENDING/COMPLETED/DRAINING/RETIRED and partial/empty-abort invariants PASS\n");
     puts("deferred worker model: producer/idle interleavings, delayed EVENT signal, queue saturation, coalescing, stale generation and teardown pin PASS");
     printf("deferred worker model producer/idle race: %u rounds: PASS\n", DEFERRED_MODEL_RACE_ROUNDS);
+    printf("wait-set concurrent signal: %u rounds per mode, 4 workers: PASS\\n",
+           WAIT_SET_CONCURRENCY_ROUNDS);
     printf("wait coordinator race: %u rounds, %u competing completion sources: PASS\n",
            ROUNDS, CLAIMERS);
     return 0;
