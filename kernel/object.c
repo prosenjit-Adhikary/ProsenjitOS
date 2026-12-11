@@ -4882,5 +4882,51 @@ int object_selftest(void)
         waiter.state = PROS_THREAD_DEAD;
     }
 
+    /* PROCESS WaitAny must preserve the link's original set index. */
+    {
+        struct pros_process process_owner = {0};
+        struct pros_thread waiter = {0};
+        const struct pros_wait_owner_ops *ops = object_process_coordinated_wait_ops();
+        struct pros_wait_owner_release release = {0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY};
+        uint32_t outcome = PROS_WAIT_OUTCOME_NONE, winner = PROS_WAIT_WINNER_NONE;
+        object_init(&process_owner.object, PROS_OBJECT_PROCESS);
+        process_owner.state = PROS_PROCESS_DEAD;
+        waiter.owner_kind = PROS_THREAD_OWNER_KERNEL;
+        waiter.state = PROS_THREAD_RUNNING;
+        pros_wait_registration_init_empty(&waiter.wait_registration);
+        if (!ops || thread_wait_registration_begin_coordinated(&waiter, 1u) != 0 ||
+            pros_wait_registration_set_wait_set(&waiter.wait_registration,
+                waiter.wait_generation, 1u, PROS_WAIT_SET_ANY) != 0) return -80;
+        uint64_t flags = object_irq_save();
+        int publish_rc = thread_wait_registration_publish_link_with_ops(
+            &waiter, PROS_THREAD_WAIT_PROCESS, &process_owner, ops, &release);
+        object_irq_restore(flags);
+        if (publish_rc != 0) {
+            if (release.state == PROS_WAIT_OWNER_RELEASE_PENDING)
+                (void)thread_wait_owner_release_dispatch(&release);
+            (void)thread_wait_registration_abort_and_drain_coordinated(&waiter);
+            return -81;
+        }
+        if (pros_wait_coordinator_arm(&waiter.wait_registration.coordinator,
+                waiter.wait_generation) != 0) return -82;
+        flags = object_irq_save();
+        struct pros_wait_registration_link *link =
+            pros_wait_registration_find_link(&waiter.wait_registration,
+                PROS_THREAD_WAIT_PROCESS, &process_owner);
+        int recheck_rc = link ? ops->recheck_locked(link) : -1;
+        object_irq_restore(flags);
+        int complete_rc = recheck_rc == 1 ?
+            thread_wait_registration_complete_coordinated(&waiter) : -1;
+        int completion_rc = pros_wait_completion_read(&waiter.wait_completion,
+            &outcome, &winner);
+        if (recheck_rc != 1 || complete_rc != 1 || completion_rc != 1 ||
+            outcome != PROS_WAIT_OUTCOME_SIGNALED || winner != 0u ||
+            process_owner.wait_registration_count != 0u ||
+            process_owner.object.refcount != 1u ||
+            !pros_wait_registration_idle(&waiter.wait_registration) ||
+            object_release_owner(&process_owner.object) != 0) return -83;
+        waiter.state = PROS_THREAD_DEAD;
+    }
+
     return 0;
 }
