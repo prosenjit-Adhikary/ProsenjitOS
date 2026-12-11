@@ -753,6 +753,8 @@ event_retry_done:
         uint8_t payload[4] = { 0x50u, 0x52u, 0x4Fu, 0x53u };
         uint8_t received_payload[4] = { 0u, 0u, 0u, 0u };
         uint32_t received_length = 0u;
+        uint32_t ipc_outcome = PROS_WAIT_OUTCOME_NONE;
+        uint32_t ipc_winner = PROS_WAIT_WINNER_NONE;
         if (ipc_channel_init(&ipc_handoff_channel) != PROSENJIT_IPC_OK ||
             ipc_channel_wait(&ipc_handoff_channel,
                              &cpl3_bootstrap_thread) != PROSENJIT_IPC_OK ||
@@ -774,6 +776,10 @@ event_retry_done:
             cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
             !pros_wait_registration_idle(
                 &cpl3_bootstrap_thread.wait_registration) ||
+            pros_wait_completion_read(&cpl3_bootstrap_thread.wait_completion,
+                &ipc_outcome, &ipc_winner) != 1 ||
+            ipc_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+            ipc_winner != PROS_WAIT_WINNER_NONE ||
             ipc_channel_receive(&ipc_handoff_channel, received_payload,
                 sizeof(received_payload), &received_length) !=
                     PROSENJIT_IPC_OK ||
@@ -806,6 +812,8 @@ ipc_handoff_done:
         uint8_t payload[3] = { 0x49u, 0x50u, 0x43u };
         uint8_t received_payload[3] = { 0u, 0u, 0u };
         uint32_t received_length = 0u;
+        uint32_t ipc_outcome = PROS_WAIT_OUTCOME_NONE;
+        uint32_t ipc_winner = PROS_WAIT_WINNER_NONE;
         uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
         if (ipc_channel_init(&ipc_retry_channel) != PROSENJIT_IPC_OK ||
             ipc_channel_wait(&ipc_retry_channel,
@@ -854,6 +862,10 @@ ipc_handoff_done:
             cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
             !pros_wait_registration_idle(
                 &cpl3_bootstrap_thread.wait_registration) ||
+            pros_wait_completion_read(&cpl3_bootstrap_thread.wait_completion,
+                &ipc_outcome, &ipc_winner) != 1 ||
+            ipc_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+            ipc_winner != PROS_WAIT_WINNER_NONE ||
             ipc_channel_receive(&ipc_retry_channel, received_payload,
                 sizeof(received_payload), &received_length) !=
                     PROSENJIT_IPC_OK ||
@@ -897,6 +909,8 @@ ipc_retry_done:
             ipc_revoke_reservations[PROS_WAIT_DEFERRED_QUEUE_CAPACITY];
         uint32_t revoke_reserved_count = 0u;
         uint32_t revoke_state = PROS_WAIT_COORDINATOR_EMPTY;
+        uint32_t revoke_outcome = PROS_WAIT_OUTCOME_NONE;
+        uint32_t revoke_winner = PROS_WAIT_WINNER_NONE;
         if (ipc_channel_init(&ipc_revoke_channel) != PROSENJIT_IPC_OK ||
             ipc_channel_wait(&ipc_revoke_channel,
                              &cpl3_bootstrap_thread) != PROSENJIT_IPC_OK ||
@@ -940,6 +954,10 @@ ipc_retry_done:
             cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
             !pros_wait_registration_idle(
                 &cpl3_bootstrap_thread.wait_registration) ||
+            pros_wait_completion_read(&cpl3_bootstrap_thread.wait_completion,
+                &revoke_outcome, &revoke_winner) != 1 ||
+            revoke_outcome != PROS_WAIT_OUTCOME_REVOKED ||
+            revoke_winner != PROS_WAIT_WINNER_NONE ||
             ipc_channel_send(&ipc_revoke_channel, 0, 0u) !=
                 PROSENJIT_IPC_EINVAL ||
             ipc_channel_destroy(&ipc_revoke_channel) != PROSENJIT_IPC_OK)
