@@ -180,7 +180,7 @@ jobs:
           echo "Selected runner OS: ${RUNNER_OS:-unknown}"
 
       - name: Validate architecture and documentation contracts
-        if: steps.changes.outputs.doc_check == 'true'
+        if: steps.changes.outputs.doc_check == 'true' || steps.changes.outputs.kernel_build == 'true'
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -199,10 +199,18 @@ jobs:
           import sys
           paths = [Path(p) for p in sys.argv[1].splitlines() if p.endswith((".md", ".markdown"))]
           if not paths:
-              raise SystemExit("Documentation validation was selected but no Markdown file was found")
+              # Kernel changes also validate the architecture/documentation
+              # contracts that describe the kernel's ownership and wait model.
+              paths = [
+                  Path("docs/ARCHITECTURE.md"),
+                  Path("docs/UNIFIED-OS-ARCHITECTURE.md"),
+                  Path("docs/CI-VALIDATION-POLICY.md"),
+                  Path("docs/WAIT-OWNER-OPERATIONS-CONTRACT.md"),
+                  Path("docs/WAIT-COORDINATOR-LOCKING-DESIGN.md"),
+              ]
           for path in paths:
               if not path.is_file():
-                  continue
+                  raise SystemExit(f"Required documentation contract is missing: {path}")
               content = path.read_text(encoding="utf-8")
               if content.count("```") % 2:
                   raise SystemExit(f"Unclosed Markdown code fence: {path}")
@@ -213,7 +221,7 @@ jobs:
                   resolved = (path.parent / destination).resolve()
                   if not resolved.exists():
                       raise SystemExit(f"Broken local Markdown link in {path}: {destination}")
-          print("Changed Markdown files: code fences and local links validated.")
+          print(f"Architecture/documentation contracts validated: {len(paths)} Markdown files.")
           PY
 
       - name: Test CI path mapping and QEMU timeout policy
