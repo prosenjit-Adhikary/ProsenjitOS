@@ -1928,3 +1928,20 @@ These changes are on the finalization work branch and have not yet been
 validated by exact-head CI. The current branch remains UP-only; SMP safety,
 physical hardware, timeout/deadline worker, production atomic WaitAny/WaitAll,
 and the Windows HANDLE wait syscall/result mapping remain open gates.
+
+
+### Shared registration deadline worker implementation — 2026-12-11
+
+The finalization branch now implements a typed TIMEOUT owner link and bounded
+deadline queue in the existing deferred worker. EVENT and IPC timed-wait
+entry points publish the timeout link as part of the same coordinated ARMING
+generation; immediate expiry is rechecked before BLOCKED publication. The
+worker claims TIMED_OUT only after reserving queue capacity and retaining the
+thread, then drains every owner link before READY publication. A full deferred
+queue leaves the registration PENDING and retryable. Worker shutdown is
+blocked while deadline links remain.
+
+Boot regressions cover asynchronous EVENT timeout completion and immediate
+IPC timeout registration. Exact-head CI has not yet been run for this work
+branch. Windows HANDLE syscall/result mapping, atomic production WaitAny/All,
+process/thread wait owner queues, SMP and physical hardware remain open.
