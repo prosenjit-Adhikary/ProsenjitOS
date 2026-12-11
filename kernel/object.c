@@ -3716,5 +3716,98 @@ int object_selftest(void)
         arming_waiter.state = PROS_THREAD_DEAD;
     }
 
+    /*
+     * An auto-reset signal assigned to a coordinated waiter must be handed
+     * exactly once to the next legacy waiter if the coordinated wait is
+     * cancelled before its worker completion commits.
+     */
+    {
+        static struct pros_event_object mixed_event;
+        static struct pros_thread mixed_coordinated_waiter;
+        static struct pros_thread mixed_legacy_waiter;
+        mixed_coordinated_waiter = (struct pros_thread){0};
+        mixed_legacy_waiter = (struct pros_thread){0};
+        mixed_coordinated_waiter.owner_kind = PROS_THREAD_OWNER_KERNEL;
+        mixed_coordinated_waiter.state = PROS_THREAD_RUNNING;
+        mixed_legacy_waiter.owner_kind = PROS_THREAD_OWNER_KERNEL;
+        mixed_legacy_waiter.state = PROS_THREAD_BLOCKED;
+        pros_wait_registration_init_empty(
+            &mixed_coordinated_waiter.wait_registration);
+
+        if (pros_wait_completion_init(
+                &mixed_coordinated_waiter.wait_completion, 1u) != 0 ||
+            object_event_init(&mixed_event, 0, 0) != 0 ||
+            thread_wait_registration_begin_coordinated(
+                &mixed_coordinated_waiter, 1u) != 0)
+            return -69;
+
+        struct pros_wait_owner_release mixed_release = {
+            0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+        };
+        uint64_t mixed_flags = object_irq_save();
+        int mixed_publish_rc = thread_wait_registration_publish_link_with_ops(
+            &mixed_coordinated_waiter, PROS_THREAD_WAIT_EVENT, &mixed_event,
+            &event_coordinated_wait_ops, &mixed_release);
+        object_irq_restore(mixed_flags);
+        if (mixed_publish_rc != 0) {
+            if (mixed_release.state == PROS_WAIT_OWNER_RELEASE_PENDING)
+                (void)thread_wait_owner_release_dispatch(&mixed_release);
+            if (mixed_coordinated_waiter.wait_registration.link_count != 0u)
+                (void)thread_wait_registration_abort_and_drain_coordinated(
+                    &mixed_coordinated_waiter);
+            else
+                (void)thread_wait_registration_abort_coordinated(
+                    &mixed_coordinated_waiter);
+            return -70;
+        }
+
+        if (pros_wait_coordinator_arm(
+                &mixed_coordinated_waiter.wait_registration.coordinator,
+                mixed_coordinated_waiter.wait_generation) != 0 ||
+            object_event_selftest_register_waiter(
+                &mixed_event, &mixed_legacy_waiter) != 0)
+            return -71;
+
+        mixed_flags = object_irq_save();
+        if (!object_event_valid_locked(&mixed_event) ||
+            mixed_event.waiter_count != 2u ||
+            mixed_event.waiters[0] != pros_wait_registration_find_link(
+                &mixed_coordinated_waiter.wait_registration,
+                PROS_THREAD_WAIT_EVENT, &mixed_event) ||
+            mixed_event.waiters[1] != pros_wait_registration_find_link(
+                &mixed_legacy_waiter.wait_registration,
+                PROS_THREAD_WAIT_EVENT, &mixed_event)) {
+            object_irq_restore(mixed_flags);
+            return -72;
+        }
+        mixed_event.wake_pending[0] = 1u;
+        mixed_event.signaled = 0u;
+        object_irq_restore(mixed_flags);
+
+        if (pros_wait_coordinator_claim(
+                &mixed_coordinated_waiter.wait_registration.coordinator,
+                mixed_coordinated_waiter.wait_generation,
+                PROS_WAIT_OUTCOME_CANCELLED, PROS_WAIT_WINNER_NONE) != 1 ||
+            thread_wait_registration_drain_coordinated(
+                &mixed_coordinated_waiter) != 0 ||
+            mixed_event.waiter_count != 0u ||
+            mixed_event.waiters[0] != 0 ||
+            mixed_event.wake_pending[0] != 0u ||
+            mixed_event.reserved[0] != 0u ||
+            mixed_event.signaled != 0u ||
+            mixed_event.object.refcount != 1u ||
+            mixed_legacy_waiter.state != PROS_THREAD_READY ||
+            !thread_is_queued(&mixed_legacy_waiter) ||
+            !pros_wait_registration_idle(
+                &mixed_coordinated_waiter.wait_registration) ||
+            mixed_coordinated_waiter.wait_registration_pins != 0u ||
+            thread_remove_queued(&mixed_legacy_waiter) != 0 ||
+            object_release_owner(&mixed_event.object) != 0)
+            return -73;
+
+        mixed_coordinated_waiter.state = PROS_THREAD_DEAD;
+        mixed_legacy_waiter.state = PROS_THREAD_DEAD;
+    }
+
     return 0;
 }
