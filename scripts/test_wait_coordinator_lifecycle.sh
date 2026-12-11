@@ -58,3 +58,18 @@ if grep -Fq 'ipc_coordinated_waiters' "$IPC_SOURCE"; then
   exit 1
 fi
 test "$(grep -c 'waiters\[PROSENJIT_IPC_CAPACITY\]' "$IPC_HEADER")" -eq 1
+
+EVENT_SOURCE="$ROOT/kernel/object.c"
+EVENT_HEADER="$ROOT/kernel/include/object.h"
+test "$(grep -c '^static const struct pros_wait_owner_ops event_coordinated_wait_ops =' "$EVENT_SOURCE")" -eq 1
+test "$(grep -c '^int object_event_wait_block(' "$EVENT_SOURCE")" -eq 1
+grep -Fq 'thread_wait_registration_begin_coordinated(thread, 1u)' "$EVENT_SOURCE"
+grep -Fq '&event_coordinated_wait_ops, &release' "$EVENT_SOURCE"
+grep -Fq 'thread_wait_registration_arm_and_block_coordinated(thread)' "$EVENT_SOURCE"
+grep -Fq 'event_wake_coordinated_locked(event, notices, &notice_count)' "$EVENT_SOURCE"
+grep -Fq 'event_coordinated_post_detach' "$EVENT_SOURCE"
+grep -Fq 'int retry_event_revoke' "$EVENT_SOURCE"
+grep -Fq 'thread_wait_deferred_release(notice->thread)' "$EVENT_SOURCE"
+grep -Fq 'kernel_event_worker_handoff_selftest' "$ROOT/kernel/kernel.c"
+grep -Fq 'coordinated EVENT production signal/revoke worker handoff passed' "$ROOT/kernel/kernel.c"
+test "$(grep -c 'waiters\\[PROS_EVENT_WAITERS_MAX\\]' "$EVENT_HEADER")" -eq 1
