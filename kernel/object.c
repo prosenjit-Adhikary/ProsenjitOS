@@ -290,10 +290,16 @@ int object_revoke_all(struct pros_object *object) {
         if (event_wake_coordinated_locked(event, notices, &notice_count) != 0)
             wake_rc = -1;
     }
+    uint16_t revoked_type = object->type;
     object_irq_restore(irq_flags);
     object_finalize_dispatch(&finalize);
     int commit_rc = event_commit_notices(notices, notice_count);
-    return wake_rc != 0 || commit_rc != 0 ? -1 : 0;
+    int typed_rc = 0;
+    if (revoked_type == PROS_OBJECT_PROCESS)
+        typed_rc = object_process_notify_waiters((struct pros_process *)object);
+    else if (revoked_type == PROS_OBJECT_THREAD)
+        typed_rc = object_thread_notify_waiters((struct pros_thread *)((uint8_t *)object - __builtin_offsetof(struct pros_thread, waitable_object)));
+    return wake_rc != 0 || commit_rc != 0 || typed_rc != 0 ? -1 : 0;
 }
 
 static const struct pros_thread_wait_ops event_waiter_ops;
