@@ -720,6 +720,8 @@ struct pros_wait_registration {
     volatile uint32_t references;
     uint32_t state;
     uint32_t link_count;
+    uint32_t wait_mode;
+    uint32_t wait_object_count;
     uint32_t coordinator_bound;
     uint32_t reserved;
     struct pros_wait_coordinator coordinator;
@@ -736,7 +738,14 @@ static inline int pros_wait_registration_consistent(
 {
     uint32_t observed_links = 0u;
     if (!registration || registration->reserved != 0u ||
-        registration->coordinator_bound > 1u)
+        registration->coordinator_bound > 1u ||
+        (registration->wait_mode != PROS_WAIT_SET_ANY &&
+         registration->wait_mode != PROS_WAIT_SET_ALL) ||
+        registration->wait_object_count > PROS_WAIT_SET_MAX_OBJECTS ||
+        (registration->wait_mode == PROS_WAIT_SET_ALL &&
+         registration->wait_object_count == 0u) ||
+        (registration->wait_mode == PROS_WAIT_SET_ANY &&
+         registration->wait_object_count != 0u))
         return 0;
     if (registration->coordinator_bound) {
         uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
@@ -752,6 +761,8 @@ static inline int pros_wait_registration_consistent(
         registration->state == PROS_WAIT_REGISTRATION_RETIRED) {
         if (registration->thread || registration->references != 0u ||
             registration->link_count != 0u ||
+            registration->wait_mode != PROS_WAIT_SET_ANY ||
+            registration->wait_object_count != 0u ||
             (registration->state == PROS_WAIT_REGISTRATION_EMPTY &&
              registration->generation != 0u))
             return 0;
@@ -814,6 +825,8 @@ static inline void pros_wait_registration_init_empty(
     registration->references = 0u;
     registration->state = PROS_WAIT_REGISTRATION_EMPTY;
     registration->link_count = 0u;
+    registration->wait_mode = PROS_WAIT_SET_ANY;
+    registration->wait_object_count = 0u;
     registration->coordinator_bound = 0u;
     registration->reserved = 0u;
     pros_wait_coordinator_init_empty(&registration->coordinator);
@@ -879,6 +892,29 @@ static inline int pros_wait_registration_begin(
     registration->generation = generation;
     registration->references = 1u; /* blocked-thread/base ownership */
     registration->state = PROS_WAIT_REGISTRATION_ACTIVE;
+    registration->wait_mode = PROS_WAIT_SET_ANY;
+    registration->wait_object_count = 0u;
+    return 0;
+}
+
+/* Select WaitAny/WaitAll before publishing the first owner link. */
+static inline int pros_wait_registration_set_wait_set(
+    struct pros_wait_registration *registration, uint64_t generation,
+    uint32_t object_count, uint32_t mode)
+{
+    if (!registration || generation == 0u || object_count == 0u ||
+        object_count > PROS_WAIT_SET_MAX_OBJECTS ||
+        (mode != PROS_WAIT_SET_ANY && mode != PROS_WAIT_SET_ALL) ||
+        (mode == PROS_WAIT_SET_ANY && object_count != 1u) ||
+        !pros_wait_registration_consistent(registration) ||
+        registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
+        !registration->coordinator_bound ||
+        registration->generation != generation ||
+        registration->link_count != 0u || registration->references != 1u)
+        return -1;
+    registration->wait_mode = mode;
+    registration->wait_object_count =
+        mode == PROS_WAIT_SET_ALL ? object_count : 0u;
     return 0;
 }
 
