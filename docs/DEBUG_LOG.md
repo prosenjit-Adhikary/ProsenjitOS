@@ -3097,7 +3097,7 @@ change is source-only and has not been built or executed.
 
 ## 2026-12-11 — CPL3 HANDLE wait ABI fixture
 
-- Extended the existing `.user_text` CPL3 fixture to create a synchronize-only, initially-signaled manual-reset EVENT and call the real `PROSENJIT_SYS_HANDLE_WAIT` syscall with a user-memory HANDLE array.
+- Extended the existing `.user_text` CPL3 fixture to create an initially-signaled manual-reset EVENT with explicit SYNCHRONIZE and EVENT_MODIFY_STATE rights and call the real `PROSENJIT_SYS_HANDLE_WAIT` syscall with a user-memory HANDLE array.
 - Covered WaitAny index zero, one-element WaitAll, EVENT reset followed by zero-timeout `WAIT_TIMEOUT`, EVENT set followed by a successful wait, invalid user-array pointer `EFAULT`, and Windows HANDLE close.
 - Added `scripts/test_cpl3_handle_wait_fixture.sh` and `make cpl3-handle-wait-fixture-test` source guards. The guard deliberately documents that this is immediate/nonblocking coverage, not proof of a blocked CPL3 wake/resume.
 - Updated both waitability gate documents to distinguish the new CPL3 ABI fixture from the still-open true blocking/resume, Win32 TEB/runtime, SMP, and exact-head validation gates.
