@@ -628,7 +628,7 @@ static void cpl3_spawn_reap_worker_entry(void) {
     if (cleanup_rc != PROS_VFS_OK) {
         serial_write("ProsenjitOS: ERROR VFS path-spawn fixture mount/provider cleanup failed rc=");
         serial_hex64((uint64_t)(int64_t)cleanup_rc);
-        serial_write("\\n");
+        serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: VFS-backed path spawn entered CPL3 and validated argc/argv\n");
