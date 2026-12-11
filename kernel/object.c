@@ -1096,12 +1096,6 @@ int object_event_wait_block(struct pros_event_object *event) {
         }
         return -1;
     }
-    if (has_deadline &&
-        thread_wait_worker_deadline_publish(thread, deadline_tick) != 0) {
-        (void)thread_wait_registration_abort_and_drain_coordinated(thread);
-        return -1;
-    }
-
     int arm_rc = thread_wait_registration_arm_and_block_coordinated(thread);
     if (arm_rc == 0 || arm_rc == 1)
         return arm_rc;
@@ -1115,10 +1109,9 @@ int object_event_wait_block(struct pros_event_object *event) {
  * no object can disappear or change signal state between those steps.
  * Returns 1 for an immediate completion, 0 when blocked, and -1 on failure.
  */
-static int object_event_wait_many_internal(
-    struct pros_event_object *const *events, uint32_t count,
-    uint32_t wait_mode, int has_deadline, uint64_t deadline_tick,
-    uint32_t *winner_index_out)
+int object_event_wait_many(struct pros_event_object *const *events,
+                           uint32_t count, uint32_t wait_mode,
+                           uint32_t *winner_index_out)
 {
     struct pros_thread *thread;
     uint64_t irq_flags;
@@ -1127,8 +1120,7 @@ static int object_event_wait_many_internal(
     if (winner_index_out)
         *winner_index_out = PROS_WAIT_WINNER_NONE;
     if (!events || count == 0u || count > PROS_WAIT_SET_MAX_OBJECTS ||
-        (wait_mode != PROS_WAIT_SET_ANY && wait_mode != PROS_WAIT_SET_ALL) ||
-        (has_deadline && deadline_tick == UINT64_MAX))
+        (wait_mode != PROS_WAIT_SET_ANY && wait_mode != PROS_WAIT_SET_ALL))
         return -1;
 
     irq_flags = object_irq_save();
@@ -1186,7 +1178,7 @@ static int object_event_wait_many_internal(
         return -1;
     }
     if (thread_wait_registration_begin_coordinated_mode(
-            thread, count + (has_deadline ? 1u : 0u), wait_mode, count) != 0) {
+            thread, count, wait_mode, count) != 0) {
         object_irq_restore(irq_flags);
         return -1;
     }
@@ -1229,23 +1221,6 @@ static int object_event_wait_many_internal(
         *winner_index_out = winner;
     }
     return arm_rc;
-}
-
-int object_event_wait_many(struct pros_event_object *const *events,
-                           uint32_t count, uint32_t wait_mode,
-                           uint32_t *winner_index_out)
-{
-    return object_event_wait_many_internal(
-        events, count, wait_mode, 0, 0u, winner_index_out);
-}
-
-int object_event_wait_many_until(struct pros_event_object *const *events,
-                                 uint32_t count, uint32_t wait_mode,
-                                 uint64_t deadline_tick,
-                                 uint32_t *winner_index_out)
-{
-    return object_event_wait_many_internal(
-        events, count, wait_mode, 1, deadline_tick, winner_index_out);
 }
 
 int object_event_set(struct pros_event_object *event) {
