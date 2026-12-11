@@ -427,7 +427,7 @@ user_test_entry:
     mov rax, 21                 ; PROSENJIT_SYS_EVENT_CREATE
     mov rdi, 1                  ; manual-reset
     mov rsi, 1                  ; initially signaled
-    mov rdx, 0x20               ; PROS_WIN_ACCESS_SYNCHRONIZE
+    mov rdx, 0x60               ; SYNCHRONIZE | EVENT_MODIFY_STATE
     xor ecx, ecx                ; not inheritable
     xor ebx, ebx                ; reserved
     int 0x80
