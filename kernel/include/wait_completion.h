@@ -428,7 +428,9 @@ static inline int pros_wait_coordinator_claim(
     if (!pros_wait_coordinator_consistent_locked(coordinator) ||
         coordinator->generation != generation) {
         rc = -1;
-    } else if (coordinator->state == PROS_WAIT_COORDINATOR_PENDING) {
+    } else if (coordinator->state == PROS_WAIT_COORDINATOR_PENDING &&
+               (winner_index == PROS_WAIT_WINNER_NONE ||
+                winner_index < coordinator->expected_links)) {
         coordinator->state = PROS_WAIT_COORDINATOR_COMPLETING;
         coordinator->outcome = outcome;
         coordinator->winner_index = winner_index;
