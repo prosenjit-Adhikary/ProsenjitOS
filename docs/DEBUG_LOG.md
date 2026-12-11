@@ -2303,3 +2303,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Kernel build and ISO QEMU boot passed. Native BIOS QEMU was skipped under the workflow's selected-path policy.
 - Serial log confirms IPC channel owner-lifecycle and revoked teardown tests, IPC wait-queue/cancellation regressions, and CPL3 IPC/EVENT syscall smoke test passed. The new reservation and range-overlap checks run through the kernel IPC/syscall self-test entry points.
 - A real CPL3 usercopy fault injected between the two output copies is not yet directly simulated; the API cancellation test plus kernel boot tests are evidence, but not a substitute for that dedicated fault-injection case.
+
+
+## 2026-12-11 — Phase 3 DML/kernel ABI integration checkpoint
+
+- Created `phase3/dml-kernel-integration-20261211` stacked on the Phase 2 IPC receive transaction branch. Imported the current DML catalog, dependency manager, runtime, native process adapter, session-control helper, tests, and host test scripts from the exact PR #782 head.
+- This ancestry contains the canonical Phase 1 process ABI v2 and Phase 2 IPC_CREATE/IPC_TRY_RECEIVE/SCHED_YIELD implementation. Replaced DML's conditional fallback ABI and local syscall-number constants with aliases to `include/abi/process.h` and `include/abi/syscall.h`.
+- Retained the mandatory package-manager executable verifier; this is an explicit trust boundary, not a claim that DML itself implements signature verification.
+- Updated the DML status report. The source integration is not yet verified on this combined head. Real CPL3 DML launch/STOP/ACK/reap via the native adapter, negative CPL3 cases, suspend/resume contract, and service supervision remain open verification/implementation gates.
