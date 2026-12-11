@@ -462,6 +462,7 @@ user_test_entry:
     int 0x80
     test rax, rax
     jz .user_halt
+    js .user_halt               ; reject negative errno returns
     test rdx, rdx               ; no outstanding spawn cleanup token
     jnz .user_halt
     mov r15, rax
