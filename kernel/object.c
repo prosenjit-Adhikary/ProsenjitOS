@@ -441,11 +441,89 @@ static int event_coordinated_validate_locked(
            event_waiter_find_locked(event, thread, &index) == 0 ? 0 : -1;
 }
 
+/*
+ * WaitAll is committed under the shared EVENT/object lock. Readiness is
+ * collected without consuming auto-reset state; only after the coordinator
+ * wins against timeout/revoke/cancel are all auto-reset reservations consumed.
+ */
+static int event_coordinated_claim_all_locked(
+    struct pros_wait_registration_link *claim_link)
+{
+    struct pros_wait_registration *registration =
+        claim_link ? claim_link->registration : 0;
+    struct pros_thread *thread = registration ? registration->thread : 0;
+    uint32_t observed = 0u;
+    if (!registration || !thread ||
+        registration->wait_mode != PROS_WAIT_SET_ALL ||
+        registration->wait_object_count == 0u ||
+        registration->wait_object_count > PROS_WAIT_SET_MAX_OBJECTS)
+        return -1;
+
+    for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
+        struct pros_wait_registration_link *link = &registration->links[i];
+        if (!link->linked || link->kind == PROS_THREAD_WAIT_TIMEOUT)
+            continue;
+        if (link->kind != PROS_THREAD_WAIT_EVENT ||
+            link->ops != &event_coordinated_wait_ops ||
+            link->generation != claim_link->generation ||
+            event_coordinated_validate_locked(link) != 0)
+            return -1;
+        struct pros_event_object *event =
+            (struct pros_event_object *)link->owner;
+        uint32_t waiter_index = 0u;
+        if (!event || event_waiter_find_locked(event, thread,
+                &waiter_index) != 0)
+            return -1;
+        ++observed;
+        if (event->object.flags & PROS_OBJECT_FLAG_REVOKED)
+            return pros_wait_coordinator_claim(&registration->coordinator,
+                claim_link->generation, PROS_WAIT_OUTCOME_REVOKED,
+                PROS_WAIT_WINNER_NONE);
+        if (!event->signaled && !event->wake_pending[waiter_index])
+            return 0;
+    }
+    if (observed != registration->wait_object_count)
+        return -1;
+
+    int rc = pros_wait_coordinator_claim(&registration->coordinator,
+        claim_link->generation, PROS_WAIT_OUTCOME_SIGNALED,
+        PROS_WAIT_WINNER_NONE);
+    if (rc != 1)
+        return rc;
+
+    /* All events are ready and this registration won: consume as one set. */
+    for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
+        struct pros_wait_registration_link *link = &registration->links[i];
+        if (!link->linked || link->kind == PROS_THREAD_WAIT_TIMEOUT)
+            continue;
+        struct pros_event_object *event =
+            (struct pros_event_object *)link->owner;
+        uint32_t waiter_index = 0u;
+        if (!event || event_waiter_find_locked(event, thread,
+                &waiter_index) != 0)
+            return -1; /* invariant failure; coordinator remains terminal */
+        if (!event->manual_reset) {
+            event->wake_pending[waiter_index] = 0u;
+            event->signaled = 0u;
+        }
+    }
+    return 1;
+}
+
 static int event_coordinated_claim_locked(
     struct pros_wait_registration_link *link, uint32_t outcome)
 {
     if (event_coordinated_validate_locked(link) != 0)
         return -1;
+    if (link->registration->wait_mode == PROS_WAIT_SET_ALL) {
+        if (outcome == PROS_WAIT_OUTCOME_REVOKED)
+            return pros_wait_coordinator_claim(
+                &link->registration->coordinator, link->generation,
+                outcome, PROS_WAIT_WINNER_NONE);
+        if (outcome != PROS_WAIT_OUTCOME_SIGNALED)
+            return -1;
+        return event_coordinated_claim_all_locked(link);
+    }
     uint32_t winner_index =
         (uint32_t)(link - link->registration->links);
     if (winner_index >= PROS_WAIT_SET_MAX_OBJECTS)
@@ -1107,7 +1185,7 @@ int object_event_wait_block_until(struct pros_event_object *event,
  */
 static int object_event_wait_any_internal(
     struct pros_event_object *const *events, uint32_t count,
-    int has_deadline, uint64_t deadline_tick,
+    uint32_t wait_mode, int has_deadline, uint64_t deadline_tick,
     uint32_t *winner_index_out)
 {
     struct pros_thread *thread = thread_current();
@@ -1115,11 +1193,14 @@ static int object_event_wait_any_internal(
         0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
     };
     uint32_t immediate_winner = PROS_WAIT_WINNER_NONE;
+    uint32_t signaled_count = 0u;
     uint64_t flags;
     if (winner_index_out)
         *winner_index_out = PROS_WAIT_WINNER_NONE;
     if (!thread || !events || !winner_index_out || count == 0u ||
         count > PROS_WAIT_SET_MAX_OBJECTS ||
+        (wait_mode != PROS_WAIT_SET_ANY &&
+         wait_mode != PROS_WAIT_SET_ALL) ||
         (has_deadline && deadline_tick == UINT64_MAX))
         return -1;
 
@@ -1144,11 +1225,21 @@ static int object_event_wait_any_internal(
                 return -1;
             }
         }
-        if (immediate_winner == PROS_WAIT_WINNER_NONE &&
-            events[i]->signaled)
-            immediate_winner = i;
+        if (events[i]->signaled) {
+            ++signaled_count;
+            if (immediate_winner == PROS_WAIT_WINNER_NONE)
+                immediate_winner = i;
+        }
     }
-    if (immediate_winner != PROS_WAIT_WINNER_NONE) {
+    if (wait_mode == PROS_WAIT_SET_ALL && signaled_count == count) {
+        for (uint32_t i = 0u; i < count; ++i)
+            if (!events[i]->manual_reset)
+                events[i]->signaled = 0u;
+        object_irq_restore(flags);
+        return 1;
+    }
+    if (wait_mode == PROS_WAIT_SET_ANY &&
+        immediate_winner != PROS_WAIT_WINNER_NONE) {
         struct pros_event_object *event = events[immediate_winner];
         if (!event->manual_reset)
             event->signaled = 0u;
@@ -1171,6 +1262,12 @@ static int object_event_wait_any_internal(
 
     if (thread_wait_registration_begin_coordinated(
             thread, count + (has_deadline ? 1u : 0u)) != 0) {
+        object_irq_restore(flags);
+        return -1;
+    }
+    if (pros_wait_registration_set_wait_set(&thread->wait_registration,
+            thread->wait_generation, count, wait_mode) != 0) {
+        (void)thread_wait_registration_abort_coordinated(thread);
         object_irq_restore(flags);
         return -1;
     }
@@ -1223,8 +1320,11 @@ static int object_event_wait_any_internal(
                 &outcome, &winner) != 1)
             return -1;
         if (outcome == PROS_WAIT_OUTCOME_SIGNALED &&
-            winner < count) {
-            *winner_index_out = winner;
+            ((wait_mode == PROS_WAIT_SET_ANY && winner < count) ||
+             (wait_mode == PROS_WAIT_SET_ALL &&
+              winner == PROS_WAIT_WINNER_NONE))) {
+            if (wait_mode == PROS_WAIT_SET_ANY)
+                *winner_index_out = winner;
             return 1;
         }
         if (outcome == PROS_WAIT_OUTCOME_TIMED_OUT)
@@ -1240,7 +1340,7 @@ int object_event_wait_any_block(
     uint32_t *winner_index_out)
 {
     return object_event_wait_any_internal(
-        events, count, 0, 0u, winner_index_out);
+        events, count, PROS_WAIT_SET_ANY, 0, 0u, winner_index_out);
 }
 
 int object_event_wait_any_block_until(
@@ -1248,7 +1348,25 @@ int object_event_wait_any_block_until(
     uint64_t deadline_tick, uint32_t *winner_index_out)
 {
     return object_event_wait_any_internal(
-        events, count, 1, deadline_tick, winner_index_out);
+        events, count, PROS_WAIT_SET_ANY, 1, deadline_tick, winner_index_out);
+}
+
+int object_event_wait_all_block(
+    struct pros_event_object *const *events, uint32_t count)
+{
+    uint32_t unused_winner = PROS_WAIT_WINNER_NONE;
+    return object_event_wait_any_internal(
+        events, count, PROS_WAIT_SET_ALL, 0, 0u, &unused_winner);
+}
+
+int object_event_wait_all_block_until(
+    struct pros_event_object *const *events, uint32_t count,
+    uint64_t deadline_tick)
+{
+    uint32_t unused_winner = PROS_WAIT_WINNER_NONE;
+    return object_event_wait_any_internal(
+        events, count, PROS_WAIT_SET_ALL, 1, deadline_tick,
+        &unused_winner);
 }
 
 int object_event_set(struct pros_event_object *event) {
