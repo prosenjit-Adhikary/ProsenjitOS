@@ -246,6 +246,9 @@ static int event_wake_waiters_locked(struct pros_event_object *event,
                                       struct pros_object_finalize_event *finalize);
 static int event_wake_coordinated_locked(struct pros_event_object *event,
     struct event_deferred_notice *notices, uint32_t *notice_count);
+static int event_coordinated_notify_locked(
+    struct pros_wait_registration_link *link, uint32_t outcome,
+    struct event_deferred_notice *notice);
 static int event_commit_notices(struct event_deferred_notice *notices,
                                 uint32_t count);
 
