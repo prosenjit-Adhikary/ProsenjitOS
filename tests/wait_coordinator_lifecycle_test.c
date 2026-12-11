@@ -131,6 +131,8 @@ static int registration_consistency_test(void)
     return 0;
 }
 
+static const struct pros_wait_owner_ops test_event_owner_ops;
+
 static int registration_wait_mode_test(void)
 {
     struct pros_wait_registration registration;
@@ -2062,6 +2064,7 @@ int main(void)
     RUN_TEST(completion_winner_contract_test);
     RUN_TEST(wait_set_aggregation_contract_test);
     RUN_TEST(registration_consistency_test);
+    RUN_TEST(registration_wait_mode_test);
     RUN_TEST(registration_owner_ops_test);
     RUN_TEST(registration_link_claim_test);
     RUN_TEST(registration_partial_publish_abort_test);
