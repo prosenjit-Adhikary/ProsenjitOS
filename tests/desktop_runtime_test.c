@@ -674,6 +674,18 @@ int main(void)
         CHECK(pros_dml_runtime_validate_session_ref(&runtime, &first_ref) ==
               PROS_DML_OK, 24);
         {
+            struct pros_dml_session_ref preserved = {
+                0xA5u, 0x5Au, 0x1234u, 0x5678u, 0x9ABCu
+            };
+            const struct pros_dml_session_ref before = preserved;
+            uint32_t saved_root = runtime.active_root;
+            runtime.active_root = PROS_DML_NO_SELECTION;
+            CHECK(pros_dml_runtime_get_session_ref(&runtime, &preserved) ==
+                  PROS_DML_ESTATE, 24);
+            CHECK(memcmp(&preserved, &before, sizeof(preserved)) == 0, 24);
+            runtime.active_root = saved_root;
+        }
+        {
             struct pros_dml_session_ref malformed = first_ref;
             malformed.reserved = 1u;
             CHECK(pros_dml_runtime_validate_session_ref(&runtime, &malformed) ==
@@ -682,6 +694,11 @@ int main(void)
             malformed.generation = 0u;
             CHECK(pros_dml_runtime_validate_session_ref(&runtime, &malformed) ==
                   PROS_DML_EINVAL, 24);
+            malformed = first_ref;
+            malformed.session_id = first_ref.session_id == manager.count
+                                      ? 1u : first_ref.session_id + 1u;
+            CHECK(pros_dml_runtime_validate_session_ref(&runtime, &malformed) ==
+                  PROS_DML_ESTALE, 24);
             malformed = first_ref;
             malformed.runtime_cookie ^= 1u;
             CHECK(pros_dml_runtime_validate_session_ref(&runtime, &malformed) ==
@@ -742,7 +759,37 @@ int main(void)
         CHECK(pros_dml_runtime_start(&runtime, "session") == PROS_DML_ENOSPC, 26);
         CHECK(mock.start_count == starts_before && runtime.active_count == 0u, 26);
     }
-    CHECK(run_runtime_concurrency_regression() == 0, 27);
+    {
+        struct pros_dml_runtime before_reinit = runtime;
+        CHECK(pros_dml_runtime_init(&runtime, &manager, &ops, &mock) ==
+              PROS_DML_ESTATE, 27);
+        CHECK(memcmp(&runtime, &before_reinit, sizeof(runtime)) == 0, 27);
+    }
+    /*
+     * Reusing zeroed storage at the same address must not revive a reference
+     * from the previous runtime lifetime, even though generation restarts.
+     */
+    {
+        struct pros_dml_session_ref old_lifetime_ref = second_ref;
+        struct pros_dml_session_ref new_lifetime_ref;
+        memset(&runtime, 0, sizeof(runtime));
+        CHECK(pros_dml_runtime_init(&runtime, &manager, &ops, &mock) ==
+              PROS_DML_OK, 27);
+        CHECK(pros_dml_runtime_start(&runtime, "session") == PROS_DML_OK, 27);
+        CHECK(pros_dml_runtime_get_session_ref(&runtime, &new_lifetime_ref) ==
+              PROS_DML_OK, 27);
+        CHECK(new_lifetime_ref.generation == 1u &&
+              new_lifetime_ref.runtime_cookie != old_lifetime_ref.runtime_cookie &&
+              new_lifetime_ref.runtime_address == (uintptr_t)&runtime, 27);
+        CHECK(pros_dml_runtime_validate_session_ref(&runtime,
+                                                    &old_lifetime_ref) ==
+              PROS_DML_ESTALE, 27);
+        CHECK(pros_dml_runtime_validate_session_ref(&runtime,
+                                                    &new_lifetime_ref) ==
+              PROS_DML_OK, 27);
+        CHECK(pros_dml_runtime_stop(&runtime) == PROS_DML_OK, 27);
+    }
+    CHECK(run_runtime_concurrency_regression() == 0, 28);
 
     (void)puts("desktop runtime tests passed");
     return 0;
