@@ -515,8 +515,15 @@ static int event_coordinated_claim_all_locked(
             return pros_wait_coordinator_claim(&registration->coordinator,
                 claim_link->generation, PROS_WAIT_OUTCOME_REVOKED,
                 PROS_WAIT_WINNER_NONE);
-        if (!event->signaled && !event->wake_pending[waiter_index])
+        if (event->manual_reset) {
+            /* A prior SET notification is not readiness after RESET. */
+            if (!event->signaled)
+                return 0;
+        } else if (!event->signaled &&
+                   !event->wake_pending[waiter_index]) {
+            /* Auto-reset readiness may be reserved to this exact waiter. */
             return 0;
+        }
     }
     if (observed != registration->wait_object_count)
         return -1;
