@@ -675,7 +675,6 @@ void user_mode_test_complete(void) {
             serial_write("ProsenjitOS: ERROR CPL3 positive PROCESS_SPAWN + terminate/wait/reap failed\\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
-    }
         serial_write("ProsenjitOS: CPL3 positive VFS PROCESS_SPAWN + PROCESS_TERMINATE + PROCESS_WAIT + REAP passed\n");
     }
     serial_write("ProsenjitOS: CPL3 PROCESS_SPAWN validation syscall passed\n");
