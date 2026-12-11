@@ -216,6 +216,12 @@ int object_event_init(struct pros_event_object *event, int manual_reset,
                       int initially_signaled);
 /* Typed owner operations for coordinated WaitAny/WaitAll registrations. */
 const struct pros_wait_owner_ops *object_event_coordinated_wait_ops(void);
+/*
+ * Shared atomic WaitAll transaction. Caller must hold the common object-owner
+ * lock used by every link's lock_owner/unlock_owner pair.
+ */
+int object_coordinated_wait_all_claim_locked(
+    struct pros_wait_registration_link *claim_link);
 
 int object_event_set(struct pros_event_object *event);
 /* Returns 1 if acquired immediately, 0 if the current thread was blocked. */

@@ -527,7 +527,7 @@ static int event_wait_all_consume_locked(
  * This admits mixed owner kinds without allowing any owner to consume its
  * state until the entire set has won the coordinator.
  */
-static int event_coordinated_claim_all_locked(
+int object_coordinated_wait_all_claim_locked(
     struct pros_wait_registration_link *claim_link)
 {
     struct pros_wait_registration *registration =
@@ -537,7 +537,7 @@ static int event_coordinated_claim_all_locked(
         registration->wait_mode != PROS_WAIT_SET_ALL ||
         registration->wait_object_count == 0u ||
         registration->wait_object_count > PROS_WAIT_SET_MAX_OBJECTS ||
-        !claim_link->linked ||
+        !claim_link || !claim_link->ops || !claim_link->linked ||
         claim_link->generation != registration->generation)
         return -1;
 
@@ -603,7 +603,7 @@ static int event_coordinated_claim_locked(
                 outcome, PROS_WAIT_WINNER_NONE);
         if (outcome != PROS_WAIT_OUTCOME_SIGNALED)
             return -1;
-        return event_coordinated_claim_all_locked(link);
+        return object_coordinated_wait_all_claim_locked(link);
     }
     uint32_t winner_index =
         (uint32_t)(link - link->registration->links);
