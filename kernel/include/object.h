@@ -216,6 +216,9 @@ int object_event_init(struct pros_event_object *event, int manual_reset,
                       int initially_signaled);
 /* Typed owner operations for coordinated WaitAny/WaitAll registrations. */
 const struct pros_wait_owner_ops *object_event_coordinated_wait_ops(void);
+/* Shared SMP-safe owner lock used by coordinated EVENT/PROCESS/THREAD waits. */
+int object_wait_owner_lock(void *owner, uint64_t *token);
+void object_wait_owner_unlock(void *owner, uint64_t token);
 /*
  * Shared atomic WaitAll transaction. Caller must hold the common object-owner
  * lock used by every link's lock_owner/unlock_owner pair.

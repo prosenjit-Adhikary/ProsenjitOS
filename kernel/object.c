@@ -339,6 +339,25 @@ static int event_commit_notice(struct event_deferred_notice *notice)
     }
 }
 
+/*
+ * Export the one lock domain used by all waitable object owners. PROCESS and
+ * THREAD adapters must use this pair for queue mutation and terminal-state
+ * publication; IRQ exclusion alone is not an SMP lock.
+ */
+int object_wait_owner_lock(void *owner, uint64_t *token)
+{
+    if (!owner || !token)
+        return -1;
+    *token = object_irq_save();
+    return 0;
+}
+
+void object_wait_owner_unlock(void *owner, uint64_t token)
+{
+    (void)owner;
+    object_irq_restore(token);
+}
+
 static int object_event_valid_locked(const struct pros_event_object *event) {
     if (!event || event->object.type != PROS_OBJECT_EVENT ||
         event->object.subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
