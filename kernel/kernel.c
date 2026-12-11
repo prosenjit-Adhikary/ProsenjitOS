@@ -818,7 +818,85 @@ wait_all_fail:
 wait_all_done:
         ;
     }
+
+    /*
+     * Manual-reset WaitAll readiness is level-triggered: ResetEvent must
+     * retract a partial bit, and only a later SetEvent may complete the set.
+     */
+    {
+        static struct pros_event_object reset_first;
+        static struct pros_event_object reset_second;
+        struct pros_event_object *reset_events[2] = {
+            &reset_first, &reset_second
+        };
+        uint32_t winner = PROS_WAIT_WINNER_NONE;
+        uint32_t state = PROS_WAIT_COORDINATOR_EMPTY;
+
+        if (object_event_init(&reset_first, 1, 0) != 0 ||
+            object_event_init(&reset_second, 1, 0) != 0 ||
+            object_event_wait_many(reset_events, 2u, PROS_WAIT_SET_ALL,
+                                   &winner) != 0 ||
+            object_event_set(&reset_first) != 0 ||
+            pros_wait_coordinator_read(
+                &cpl3_bootstrap_thread.wait_registration.coordinator,
+                cpl3_bootstrap_thread.wait_generation,
+                &state, 0, 0) != 0 ||
+            state != PROS_WAIT_COORDINATOR_PENDING ||
+            cpl3_bootstrap_thread.wait_registration.coordinator.signaled_mask != 1u ||
+            object_event_reset(&reset_first) != 0 ||
+            cpl3_bootstrap_thread.wait_registration.coordinator.signaled_mask != 0u ||
+            object_event_set(&reset_second) != 0 ||
+            cpl3_bootstrap_thread.wait_registration.coordinator.signaled_mask != 2u ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+            object_event_set(&reset_first) != 0 ||
+            thread_schedule_preempt() != 0 ||
+            thread_current() != &cpl3_bootstrap_thread ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+            reset_first.waiter_count != 0u || reset_second.waiter_count != 0u ||
+            !pros_wait_registration_idle(
+                &cpl3_bootstrap_thread.wait_registration) ||
+            object_release_owner(&reset_first.object) != 0 ||
+            object_release_owner(&reset_second.object) != 0) {
+            serial_write("ProsenjitOS: ERROR manual-reset WaitAll reset/rearm regression failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+
+    /*
+     * WaitAny must preserve the production owner-link index through deferred
+     * completion, not merely exercise the coordinator's standalone helper.
+     */
+    {
+        static struct pros_event_object any_first;
+        static struct pros_event_object any_second;
+        struct pros_event_object *any_events[2] = { &any_first, &any_second };
+        uint32_t winner = PROS_WAIT_WINNER_NONE;
+        uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+        uint32_t completion_winner = PROS_WAIT_WINNER_NONE;
+
+        if (object_event_init(&any_first, 1, 0) != 0 ||
+            object_event_init(&any_second, 1, 0) != 0 ||
+            object_event_wait_many(any_events, 2u, PROS_WAIT_SET_ANY,
+                                   &winner) != 0 ||
+            object_event_set(&any_second) != 0 ||
+            thread_schedule_preempt() != 0 ||
+            thread_current() != &cpl3_bootstrap_thread ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+            any_first.waiter_count != 0u || any_second.waiter_count != 0u ||
+            !pros_wait_registration_idle(
+                &cpl3_bootstrap_thread.wait_registration) ||
+            pros_wait_completion_read(&cpl3_bootstrap_thread.wait_completion,
+                &outcome, &completion_winner) != 1 ||
+            outcome != PROS_WAIT_OUTCOME_SIGNALED || completion_winner != 1u ||
+            object_release_owner(&any_first.object) != 0 ||
+            object_release_owner(&any_second.object) != 0) {
+            serial_write("ProsenjitOS: ERROR production EVENT WaitAny winner regression failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
     serial_write("ProsenjitOS: production EVENT WaitAll partial/reservation handoff passed\\n");
+    serial_write("ProsenjitOS: production EVENT WaitAll reset/rearm passed\\n");
+    serial_write("ProsenjitOS: production EVENT WaitAny winner handoff passed\\n");
 }
 
 static void cpl3_bootstrap_user_thread_entry(void) {
