@@ -1768,6 +1768,35 @@ uint32_t process_state(const struct pros_process *process) {
  * a process HANDLE remains valid after process_wait() unlinks the descriptor.
  * Returns 1 for committed exit, 0 while active, and -1 for invalid/revoked.
  */
+/*
+ * Coordinated PROCESS wait owner references. Owner callbacks are invoked with
+ * object_handle_lock held, so these helpers deliberately use the locked,
+ * non-finalizing object primitives and never recurse into the owner lock.
+ */
+int process_wait_owner_retain_locked(void *opaque)
+{
+    struct pros_process *process = (struct pros_process *)opaque;
+    if (!process || process->object.type != PROS_OBJECT_PROCESS ||
+        process->object.subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
+        process->object.reserved != 0u ||
+        (process->object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
+        (process->object.flags & PROS_OBJECT_FLAG_REVOKED) != 0u)
+        return -1;
+    return object_retain_locked(&process->object);
+}
+
+int process_wait_owner_release_locked(void *opaque)
+{
+    struct pros_process *process = (struct pros_process *)opaque;
+    if (!process || process->object.type != PROS_OBJECT_PROCESS ||
+        process->object.subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
+        process->object.reserved != 0u ||
+        (process->object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
+        process->object.refcount <= 1u)
+        return -1;
+    return object_release_locked_nonfinalizing(&process->object);
+}
+
 int process_object_is_signaled(const struct pros_process *process)
 {
     uint64_t wait_lock_token = 0u;

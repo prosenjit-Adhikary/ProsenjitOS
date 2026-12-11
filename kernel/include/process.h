@@ -158,6 +158,9 @@ int process_set_state(struct pros_process *process, uint32_t state);
 uint32_t process_state(const struct pros_process *process);
 /* Caller must hold a retained process-object reference; 1 signaled, 0 active, -1 invalid/revoked. */
 int process_object_is_signaled(const struct pros_process *process);
+/* Owner callbacks call these with object_handle_lock already held. */
+int process_wait_owner_retain_locked(void *process);
+int process_wait_owner_release_locked(void *process);
 uint64_t process_allowed_capabilities(const struct pros_process *process);
 uint64_t process_allowed_syscalls(const struct pros_process *process);
 int process_set_syscall_policy(struct pros_process *process, uint64_t policy);
