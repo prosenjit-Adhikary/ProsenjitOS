@@ -661,6 +661,16 @@ struct pros_wait_owner_ops {
                         uint32_t outcome);
     /* Recheck condition under owner lock; 1=claimed/ready, 0=not ready. */
     int (*recheck_locked)(struct pros_wait_registration_link *link);
+    /*
+     * Optional WaitAll hooks. Called while the shared object-owner lock is
+     * held; 1=ready, 0=pending, 2=revoked, -1=invalid. Every non-timeout
+     * owner in a WaitAll set must provide both hooks. Readiness must not
+     * consume state; consume_locked runs only after the coordinator wins.
+     */
+    int (*wait_all_ready_locked)(
+        const struct pros_wait_registration_link *link);
+    int (*wait_all_consume_locked)(
+        struct pros_wait_registration_link *link);
     int (*retry)(struct pros_wait_registration_link *link);
     int (*preflight_cancel)(struct pros_wait_registration_link *link);
     int (*detach_locked)(struct pros_wait_registration_link *link);

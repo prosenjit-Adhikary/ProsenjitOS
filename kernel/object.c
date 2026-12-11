@@ -478,52 +478,90 @@ static int event_coordinated_validate_locked(
 }
 
 /*
- * WaitAll is committed under the shared EVENT/object lock. Readiness is
- * collected without consuming auto-reset state; only after the coordinator
- * wins against timeout/revoke/cancel are all auto-reset reservations consumed.
+ * EVENT WaitAll hooks participate in the generic owner contract. Readiness
+ * is observed without consuming an auto-reset assignment; consumption is a
+ * separate post-claim operation performed under the same shared object lock.
+ */
+static int event_wait_all_ready_locked(
+    const struct pros_wait_registration_link *link)
+{
+    struct pros_event_object *event =
+        link ? (struct pros_event_object *)link->owner : 0;
+    struct pros_thread *thread =
+        (link && link->registration) ? link->registration->thread : 0;
+    uint32_t index = 0u;
+    if (!event || !thread ||
+        event_coordinated_validate_locked(link) != 0 ||
+        event_waiter_find_locked(event, thread, &index) != 0)
+        return -1;
+    if (event->object.flags & PROS_OBJECT_FLAG_REVOKED)
+        return 2;
+    if (event->manual_reset)
+        return event->signaled ? 1 : 0;
+    return (event->signaled || event->wake_pending[index]) ? 1 : 0;
+}
+
+static int event_wait_all_consume_locked(
+    struct pros_wait_registration_link *link)
+{
+    struct pros_event_object *event =
+        link ? (struct pros_event_object *)link->owner : 0;
+    struct pros_thread *thread =
+        (link && link->registration) ? link->registration->thread : 0;
+    uint32_t index = 0u;
+    if (!event || !thread ||
+        event_coordinated_validate_locked(link) != 0 ||
+        event_waiter_find_locked(event, thread, &index) != 0)
+        return -1;
+    if (event->object.flags & PROS_OBJECT_FLAG_REVOKED)
+        return -1;
+    if (!event->manual_reset) {
+        event->wake_pending[index] = 0u;
+        event->signaled = 0u;
+    }
+    return 0;
+}
+
+/*
+ * WaitAll's owner hooks are evaluated while the shared object lock is held.
+ * This admits mixed owner kinds without allowing any owner to consume its
+ * state until the entire set has won the coordinator.
  */
 static int event_coordinated_claim_all_locked(
     struct pros_wait_registration_link *claim_link)
 {
     struct pros_wait_registration *registration =
         claim_link ? claim_link->registration : 0;
-    struct pros_thread *thread = registration ? registration->thread : 0;
     uint32_t observed = 0u;
-    if (!registration || !thread ||
+    if (!registration || !registration->thread ||
         registration->wait_mode != PROS_WAIT_SET_ALL ||
         registration->wait_object_count == 0u ||
-        registration->wait_object_count > PROS_WAIT_SET_MAX_OBJECTS)
+        registration->wait_object_count > PROS_WAIT_SET_MAX_OBJECTS ||
+        !claim_link->linked ||
+        claim_link->generation != registration->generation)
         return -1;
 
     for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
         struct pros_wait_registration_link *link = &registration->links[i];
         if (!link->linked || link->kind == PROS_THREAD_WAIT_TIMEOUT)
             continue;
-        if (link->kind != PROS_THREAD_WAIT_EVENT ||
-            link->ops != &event_coordinated_wait_ops ||
-            link->generation != claim_link->generation ||
-            event_coordinated_validate_locked(link) != 0)
-            return -1;
-        struct pros_event_object *event =
-            (struct pros_event_object *)link->owner;
-        uint32_t waiter_index = 0u;
-        if (!event || event_waiter_find_locked(event, thread,
-                &waiter_index) != 0)
+        if (link->generation != claim_link->generation || !link->ops ||
+            !link->ops->wait_all_ready_locked ||
+            !link->ops->wait_all_consume_locked ||
+            link->ops->validate_locked(link) != 0)
             return -1;
         ++observed;
-        if (event->object.flags & PROS_OBJECT_FLAG_REVOKED)
+        int ready = link->ops->wait_all_ready_locked(link);
+        if (ready == 2)
             return pros_wait_coordinator_claim(&registration->coordinator,
                 claim_link->generation, PROS_WAIT_OUTCOME_REVOKED,
                 PROS_WAIT_WINNER_NONE);
-        if (event->manual_reset) {
-            /* A prior SET notification is not readiness after RESET. */
-            if (!event->signaled)
-                return 0;
-        } else if (!event->signaled &&
-                   !event->wake_pending[waiter_index]) {
-            /* Auto-reset readiness may be reserved to this exact waiter. */
+        if (ready < 0)
+            return -1;
+        if (ready == 0)
             return 0;
-        }
+        if (ready != 1)
+            return -1;
     }
     if (observed != registration->wait_object_count)
         return -1;
@@ -534,21 +572,13 @@ static int event_coordinated_claim_all_locked(
     if (rc != 1)
         return rc;
 
-    /* All events are ready and this registration won: consume as one set. */
+    /* The whole set won: now consume every owner's reserved state. */
     for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
         struct pros_wait_registration_link *link = &registration->links[i];
         if (!link->linked || link->kind == PROS_THREAD_WAIT_TIMEOUT)
             continue;
-        struct pros_event_object *event =
-            (struct pros_event_object *)link->owner;
-        uint32_t waiter_index = 0u;
-        if (!event || event_waiter_find_locked(event, thread,
-                &waiter_index) != 0)
-            return -1; /* invariant failure; coordinator remains terminal */
-        if (!event->manual_reset) {
-            event->wake_pending[waiter_index] = 0u;
-            event->signaled = 0u;
-        }
+        if (link->ops->wait_all_consume_locked(link) != 0)
+            return -1; /* terminal coordinator; invariant failure is fatal */
     }
     return 1;
 }
@@ -816,6 +846,8 @@ static const struct pros_wait_owner_ops event_coordinated_wait_ops = {
     .validate_locked = event_coordinated_validate_locked,
     .claim_locked = event_coordinated_claim_locked,
     .recheck_locked = event_coordinated_recheck_locked,
+    .wait_all_ready_locked = event_wait_all_ready_locked,
+    .wait_all_consume_locked = event_wait_all_consume_locked,
     .retry = event_coordinated_retry,
     .preflight_cancel = event_coordinated_preflight_cancel,
     .detach_locked = event_coordinated_detach_locked,
