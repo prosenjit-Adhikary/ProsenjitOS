@@ -546,7 +546,67 @@ static void kernel_event_worker_handoff_selftest(void)
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
+    /*
+     * Saturate every deferred queue slot with reservations, then revoke an
+     * EVENT. The first revoke must leave its coordinator PENDING and the
+     * waiter linked; after capacity is released, a repeated revoke must
+     * publish exactly one worker token and complete the wait.
+     */
+    {
+        static struct pros_event_object retry_event;
+        static struct pros_wait_deferred_reservation
+            reservations[PROS_WAIT_DEFERRED_QUEUE_CAPACITY];
+        uint32_t reserved_count = 0u;
+        if (object_event_init(&retry_event, 1, 0) != 0 ||
+            object_event_wait_block(&retry_event) != 0 ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED)
+            goto event_retry_fail;
+
+        for (; reserved_count < PROS_WAIT_DEFERRED_QUEUE_CAPACITY;
+             ++reserved_count) {
+            if (thread_wait_worker_reserve(
+                    &reservations[reserved_count]) != 0)
+                goto event_retry_fail;
+        }
+
+        if (object_revoke_all(&retry_event.object) != -1 ||
+            retry_event.waiter_count != 1u ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+            !cpl3_bootstrap_thread.wait_registration.coordinator_bound)
+            goto event_retry_fail;
+
+        while (reserved_count != 0u) {
+            --reserved_count;
+            if (thread_wait_worker_cancel_reservation(
+                    &reservations[reserved_count]) != 0)
+                goto event_retry_fail;
+        }
+
+        if (object_revoke_all(&retry_event.object) != 0 ||
+            thread_schedule() != 0 ||
+            thread_current() != &cpl3_bootstrap_thread ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+            retry_event.waiter_count != 0u ||
+            retry_event.waiters[0] != 0 ||
+            retry_event.object.refcount != 1u ||
+            cpl3_bootstrap_thread.wait_registration_pins != 0u ||
+            cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
+            !pros_wait_registration_idle(
+                &cpl3_bootstrap_thread.wait_registration))
+            goto event_retry_fail;
+    }
     serial_write("ProsenjitOS: coordinated EVENT production signal/revoke worker handoff passed\\n");
+    serial_write("ProsenjitOS: coordinated EVENT revoke queue-saturation retry passed\\n");
+    return;
+
+event_retry_fail:
+    while (reserved_count != 0u) {
+        --reserved_count;
+        (void)thread_wait_worker_cancel_reservation(
+            &reservations[reserved_count]);
+    }
+    serial_write("ProsenjitOS: ERROR coordinated EVENT revoke queue-saturation retry failed\\n");
+    for (;;) __asm__ volatile ("cli; hlt");
 }
 
 static void cpl3_bootstrap_user_thread_entry(void) {
