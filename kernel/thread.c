@@ -1424,7 +1424,8 @@ int thread_process_termination_preflight(struct pros_process *process) {
                 thread->interrupt_frame ||
                 thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE ||
                 thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_channel ||
-                thread->wait_ops) {
+                thread->wait_ops || thread->wait_deadline_active != 0u ||
+                thread->wait_deadline_tick != 0u) {
                 thread_irq_restore(irq_flags);
                 return -1;
             }
@@ -1727,6 +1728,9 @@ int thread_reap_kernel(struct pros_thread *thread) {
         thread->wait_registration_pins != 0u ||
         thread->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
         thread->wait_pin_owner != 0 ||
+        thread->wait_deadline_active != 0u ||
+        thread->wait_deadline_tick != 0u ||
+        !pros_wait_registration_idle(&thread->wait_registration) ||
         !thread_kernel_stack_valid(thread))
         return -1;
 
