@@ -278,7 +278,12 @@ static uint64_t syscall_event_create(
         (void)object_release_owner(&event->object);
         return PROSENJIT_SYSCALL_ENOMEM;
     }
-    if (object_release_owner(&event->object) != 0) {
+    /*
+     * The installed HANDLE now owns a second reference. Drop the creator's
+     * reference with object_release(); owner-release is reserved for the
+     * final sole reference and must not be used here.
+     */
+    if (object_release(&event->object) != 0) {
         (void)pros_win_handle_close(process->windows_handles, handle);
         (void)object_release_owner(&event->object);
         return PROSENJIT_SYSCALL_EIO;
