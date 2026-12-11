@@ -73,3 +73,11 @@ The IPC syscall receive path previously removed the queue head before copying bo
 The follow-up API adds a kernel-private, monotonically generated single-message reservation. `ipc_channel_receive_reserve()` snapshots the current head without dequeuing and returns an opaque token; `ipc_channel_receive_commit()` removes that exact reserved head only after both user outputs have copied successfully; `ipc_channel_receive_cancel()` releases the reservation while preserving the queued message. Competing receivers fail with EBUSY while a reservation is outstanding. Channel revoke/destroy refuse to invalidate an in-flight reservation. The existing kernel-buffer `ipc_channel_receive()` is implemented as reserve+commit.
 
 Both blocking and nonblocking CPL3 receive syscalls now reject overlapping or overflowed output ranges before acquiring/dequeuing, perform both copy-outs while the message remains reserved, cancel on any copy fault, and commit only after both writes succeed. Tests cover reservation persistence, cancellation, stale/mismatched tokens, second receiver rejection, revoke/destroy rejection while reserved, and half-open output-range alias/overlap/adjacency/overflow cases. Exact-head kernel/QEMU CI is required before this implementation is considered verified.
+
+
+### Exact-head verification — transactional IPC receive
+
+- Tested source head `0cb337f3a7930b387a14b5e00707a9bd973c4d41` in Build/Boot workflow `48696970384` and Security Architecture workflow `48696970344`; both completed successfully.
+- Build job compiled the kernel and ISO QEMU boot test passed. Native BIOS QEMU was skipped by the dependency-aware workflow for this PR's selected path.
+- QEMU serial output contained the IPC channel owner-lifecycle, revoked-channel teardown, IPC wait-queue, cancellation/recovery, and CPL3 IPC/EVENT syscall PASS markers. The new receive reservation self-test is executed as part of `ipc_channel_selftest()` during kernel startup.
+- This does not yet constitute a CPL3 injected usercopy-fault test of the new transactional syscall path; that remains an explicit follow-up verification gate.
