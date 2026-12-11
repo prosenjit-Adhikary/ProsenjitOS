@@ -446,8 +446,12 @@ static int event_coordinated_claim_locked(
 {
     if (event_coordinated_validate_locked(link) != 0)
         return -1;
+    uint32_t winner_index =
+        (uint32_t)(link - link->registration->links);
+    if (winner_index >= PROS_WAIT_SET_MAX_OBJECTS)
+        return -1;
     return pros_wait_coordinator_claim(&link->registration->coordinator,
-        link->generation, outcome, PROS_WAIT_WINNER_NONE);
+        link->generation, outcome, winner_index);
 }
 
 static int event_coordinated_recheck_locked(
@@ -656,7 +660,8 @@ static void event_coordinated_post_detach(
     uint64_t flags = object_irq_save();
     if (event) {
         int assigned_signal_cancelled = event->reserved[0] != 0u &&
-            outcome != PROS_WAIT_OUTCOME_SIGNALED;
+            (outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+             link_index != winner_index);
         int queued_signal_waiting = outcome == PROS_WAIT_OUTCOME_SIGNALED &&
             !event->manual_reset && event->signaled != 0u;
         event->reserved[0] = 0u;
@@ -1095,6 +1100,151 @@ int object_event_wait_block_until(struct pros_event_object *event,
                                   uint64_t deadline_tick)
 {
     return object_event_wait_block_internal(event, 1, deadline_tick);
+}
+
+/*
+ * Register one generation-bound link per distinct EVENT. ARMING lets producers
+ * publish signals while the complete set is assembled; the final arm pass
+ * rechecks every event under its own lock and commits exactly one winner.
+ */
+static int object_event_wait_any_internal(
+    struct pros_event_object *const *events, uint32_t count,
+    int has_deadline, uint64_t deadline_tick,
+    uint32_t *winner_index_out)
+{
+    struct pros_thread *thread = thread_current();
+    struct pros_wait_owner_release failed_release = {
+        0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+    };
+    uint32_t immediate_winner = PROS_WAIT_WINNER_NONE;
+    uint64_t flags;
+    if (winner_index_out)
+        *winner_index_out = PROS_WAIT_WINNER_NONE;
+    if (!thread || !events || !winner_index_out || count == 0u ||
+        count > PROS_WAIT_SET_MAX_OBJECTS ||
+        (has_deadline && deadline_tick == UINT64_MAX))
+        return -1;
+
+    flags = object_irq_save();
+    if (thread->state != PROS_THREAD_RUNNING ||
+        thread->wait_kind != PROS_THREAD_WAIT_NONE ||
+        thread->wait_channel || thread->wait_ops ||
+        !pros_wait_registration_idle(&thread->wait_registration)) {
+        object_irq_restore(flags);
+        return -1;
+    }
+
+    for (uint32_t i = 0u; i < count; ++i) {
+        if (!events[i] || !object_event_valid_locked(events[i]) ||
+            (events[i]->object.flags & PROS_OBJECT_FLAG_REVOKED) != 0u) {
+            object_irq_restore(flags);
+            return -1;
+        }
+        for (uint32_t j = 0u; j < i; ++j) {
+            if (events[j] == events[i]) {
+                object_irq_restore(flags);
+                return -1;
+            }
+        }
+        if (immediate_winner == PROS_WAIT_WINNER_NONE &&
+            events[i]->signaled)
+            immediate_winner = i;
+    }
+    if (immediate_winner != PROS_WAIT_WINNER_NONE) {
+        struct pros_event_object *event = events[immediate_winner];
+        if (!event->manual_reset)
+            event->signaled = 0u;
+        *winner_index_out = immediate_winner;
+        object_irq_restore(flags);
+        return 1;
+    }
+
+    if (!thread_wait_worker_is_started() || !thread_wait_worker_is_ready()) {
+        object_irq_restore(flags);
+        return -1;
+    }
+    for (uint32_t i = 0u; i < count; ++i) {
+        if (events[i]->waiter_count >= PROS_EVENT_WAITERS_MAX ||
+            events[i]->object.refcount == UINT32_MAX) {
+            object_irq_restore(flags);
+            return -1;
+        }
+    }
+
+    if (thread_wait_registration_begin_coordinated(
+            thread, count + (has_deadline ? 1u : 0u)) != 0) {
+        object_irq_restore(flags);
+        return -1;
+    }
+
+    int publish_rc = 0;
+    for (uint32_t i = 0u; i < count; ++i) {
+        struct pros_wait_owner_release release = {
+            0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+        };
+        publish_rc = thread_wait_registration_publish_link_with_ops(
+            thread, PROS_THREAD_WAIT_EVENT, events[i],
+            &event_coordinated_wait_ops, &release);
+        if (publish_rc != 0) {
+            failed_release = release;
+            break;
+        }
+    }
+    object_irq_restore(flags);
+
+    if (failed_release.state == PROS_WAIT_OWNER_RELEASE_PENDING &&
+        thread_wait_owner_release_dispatch(&failed_release) != 0)
+        return -1;
+    if (publish_rc != 0) {
+        int rollback_rc = thread->wait_registration.link_count == 0u
+            ? thread_wait_registration_abort_coordinated(thread)
+            : thread_wait_registration_abort_and_drain_coordinated(thread);
+        return rollback_rc == 0 ? -1 : -1;
+    }
+
+    if (has_deadline &&
+        thread_wait_worker_deadline_publish(thread, deadline_tick) != 0) {
+        if (thread_wait_registration_abort_and_drain_coordinated(thread) != 0)
+            return -1;
+        return -1;
+    }
+
+    int arm_rc = thread_wait_registration_arm_and_block_coordinated(thread);
+    if (arm_rc == 0)
+        return 0;
+    if (arm_rc == 1) {
+        uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+        uint32_t winner = PROS_WAIT_WINNER_NONE;
+        if (pros_wait_completion_read(&thread->wait_completion,
+                &outcome, &winner) != 1)
+            return -1;
+        if (outcome == PROS_WAIT_OUTCOME_SIGNALED &&
+            winner < count) {
+            *winner_index_out = winner;
+            return 1;
+        }
+        if (outcome == PROS_WAIT_OUTCOME_TIMED_OUT)
+            return PROS_OBJECT_WAIT_TIMED_OUT;
+        return -1;
+    }
+    (void)thread_wait_registration_cancel_and_drain_coordinated(thread);
+    return -1;
+}
+
+int object_event_wait_any_block(
+    struct pros_event_object *const *events, uint32_t count,
+    uint32_t *winner_index_out)
+{
+    return object_event_wait_any_internal(
+        events, count, 0, 0u, winner_index_out);
+}
+
+int object_event_wait_any_block_until(
+    struct pros_event_object *const *events, uint32_t count,
+    uint64_t deadline_tick, uint32_t *winner_index_out)
+{
+    return object_event_wait_any_internal(
+        events, count, 1, deadline_tick, winner_index_out);
 }
 
 int object_event_set(struct pros_event_object *event) {
