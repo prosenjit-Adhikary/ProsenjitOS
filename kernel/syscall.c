@@ -473,7 +473,7 @@ cleanup:
              * userspace retry an auto-reset signal that was already consumed.
              */
             syscall_serial_write(
-                "ProsenjitOS: HANDLE WAIT retained-reference release failed\\n");
+                "ProsenjitOS: HANDLE WAIT retained-reference release failed\n");
             if (result != PROSENJIT_SYSCALL_INTERNAL_BLOCK &&
                 result != PROSENJIT_WIN32_WAIT_TIMEOUT &&
                 result >= count)
