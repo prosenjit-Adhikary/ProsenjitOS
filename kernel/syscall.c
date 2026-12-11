@@ -320,6 +320,21 @@ static uint64_t syscall_event_modify(
  * ABI registers: rdi=user HANDLE array, rsi=count, rdx=waitAll,
  * rcx=DWORD timeout_ms, rbx=reserved (must be zero).
  */
+static int syscall_wait_object_is_signaled(struct pros_object *object)
+{
+    if (!object)
+        return -1;
+    if (object->type == PROS_OBJECT_EVENT)
+        return object_event_is_signaled((struct pros_event_object *)object);
+    if (object->type == PROS_OBJECT_PROCESS)
+        return process_object_is_signaled((const struct pros_process *)object);
+    if (object->type == PROS_OBJECT_THREAD)
+        return thread_object_is_signaled(
+            (const struct pros_thread *)((uint8_t *)object -
+                __builtin_offsetof(struct pros_thread, waitable_object)));
+    return -1;
+}
+
 static uint64_t syscall_windows_handle_wait(
     struct pros_process *process, struct pros_thread *current,
     uint64_t user_handles, uint64_t count_raw, uint64_t wait_all_raw,
@@ -441,16 +456,7 @@ static uint64_t syscall_windows_handle_wait(
     uint32_t ready_winner = PROS_WAIT_WINNER_NONE;
     int contains_non_event = 0;
     for (uint32_t i = 0u; i < count; ++i) {
-        int signaled;
-        if (object_types[i] == PROS_OBJECT_EVENT) {
-            signaled = object_event_is_signaled(events[i]);
-        } else if (object_types[i] == PROS_OBJECT_PROCESS) {
-            signaled = process_object_is_signaled(
-                (const struct pros_process *)retained[i]);
-        } else {
-            signaled = thread_object_is_signaled(
-                (const struct pros_thread *)retained[i]);
-        }
+        int signaled = syscall_wait_object_is_signaled(retained[i]);
         if (signaled < 0)
             goto cleanup;
         if (object_types[i] != PROS_OBJECT_EVENT)
@@ -1178,10 +1184,27 @@ ipc_receive_retry: ;
 
 
 int syscall_selftest(struct pros_process *process) {
+    static struct pros_process wait_process_probe;
+    static struct pros_thread wait_thread_probe;
     volatile uint64_t regs[6] = { 0, 0, 0, 0, 0, 0 };
     volatile uint64_t frame[7] = { 0, 0, 0, 0, 0, 0, 0 };
     uint64_t saved_policy = process ? process->syscall_policy : 0;
     int32_t checked_fd = -1;
+
+    object_init(&wait_process_probe.object, PROS_OBJECT_PROCESS);
+    wait_process_probe.state = PROS_PROCESS_READY;
+    object_init(&wait_thread_probe.waitable_object, PROS_OBJECT_THREAD);
+    wait_thread_probe.state = PROS_THREAD_READY;
+    if (syscall_wait_object_is_signaled(&wait_process_probe.object) != 0 ||
+        syscall_wait_object_is_signaled(&wait_thread_probe.waitable_object) != 0)
+        return -10;
+    wait_process_probe.state = PROS_PROCESS_ZOMBIE;
+    wait_thread_probe.state = PROS_THREAD_DEAD;
+    if (syscall_wait_object_is_signaled(&wait_process_probe.object) != 1 ||
+        syscall_wait_object_is_signaled(&wait_thread_probe.waitable_object) != 1 ||
+        object_release_owner(&wait_process_probe.object) != 0 ||
+        object_release_owner(&wait_thread_probe.waitable_object) != 0)
+        return -11;
 
     if (syscall_fd_number(0u, &checked_fd) != 0 || checked_fd != 0 ||
         syscall_fd_number(PROS_LINUX_FD_MAX, &checked_fd) == 0 ||
