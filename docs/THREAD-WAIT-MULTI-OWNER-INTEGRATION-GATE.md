@@ -1824,3 +1824,41 @@ Exact-head Security Architecture run #13999 and Build/Boot run #14512 both
 passed on commit 29e8342, including kernel build, ISO QEMU and native BIOS QEMU.
 This is not an end-to-end IPC runtime stress pass; SMP and physical hardware
 remain separate gates.
+
+### Production EVENT worker handoff integration — 2026-12-11
+
+The existing EVENT backend already contains the typed `pros_wait_owner_ops`
+adapter and routes `object_event_wait_block()` through coordinated
+begin/publish/arm. This checkpoint avoids adding a second EVENT waiter queue:
+it retains the existing bounded `pros_event_object.waiters[]` array and
+`wake_pending[]` state.
+
+Implementation changes on the current Phase 2 branch:
+
+- The deferred worker now cooperatively yields after completing queued work.
+  This allows a kernel continuation made READY by the worker to resume through
+  the cooperative dispatcher instead of waiting for an interrupt-frame dispatch.
+- Added a boot regression that blocks the real bootstrap scheduler thread
+  through the public EVENT wait entry, signals the EVENT, schedules the
+  deferred worker, and checks queue detach, coordinator retirement, channel
+  reference release, thread-object pin release, and auto-reset consumption.
+- Added a second production-path regression for EVENT revocation and worker
+  completion, checking that the waiter is detached before the bootstrap
+  continuation resumes.
+- EVENT deferred-notice commit now rolls back its reserved queue slot and
+  pre-retained thread pin on non-retryable commit errors.
+- EVENT revocation is retryable after its persistent revoked flag is set. If
+  bounded notification capacity is temporarily unavailable, a repeated revoke
+  can process remaining waiters; the API now reports wake/commit failures
+  rather than silently returning success.
+- Security source guards check the single typed EVENT owner table, public
+  coordinated wait path, existing bounded queue, revoke retry path, and boot
+  regression marker. Build/Boot now requires the runtime marker in both ISO
+  and native BIOS QEMU logs.
+
+The source is committed, but this new runtime regression has not yet been
+executed. Exact-head Security Architecture and Build/Boot (including both QEMU
+paths) remain deferred until the EVENT implementation and cross-check are
+complete. EVENT mixed legacy/coordinated auto-reset handoff stress, worker
+queue saturation/revoke retry, WaitAny/WaitAll, timeout/deadline worker,
+Windows HANDLE wait syscall/result mapping, and SMP validation remain open.
