@@ -907,7 +907,6 @@ static inline int pros_wait_registration_set_wait_set(
     if (!registration || generation == 0u || object_count == 0u ||
         object_count > PROS_WAIT_SET_MAX_OBJECTS ||
         (mode != PROS_WAIT_SET_ANY && mode != PROS_WAIT_SET_ALL) ||
-        (mode == PROS_WAIT_SET_ANY && object_count != 1u) ||
         !pros_wait_registration_consistent(registration) ||
         registration->state != PROS_WAIT_REGISTRATION_ACTIVE ||
         !registration->coordinator_bound ||
