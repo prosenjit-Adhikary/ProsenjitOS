@@ -21,6 +21,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
   "$ROOT/user/desktop/desktop_manager.c" \
   "$ROOT/user/desktop/dml_runtime.c" \
   "$ROOT/tests/desktop_runtime_test.c" \
+  -pthread \
   -o "$TMP_DIR/desktop_runtime_test"
 
 "$TMP_DIR/desktop_runtime_test"
