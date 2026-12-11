@@ -327,12 +327,14 @@ static uint64_t syscall_windows_handle_wait(
     uint64_t handles[PROS_WAIT_SET_MAX_OBJECTS];
     struct pros_object *retained[PROS_WAIT_SET_MAX_OBJECTS] = { 0 };
     struct pros_event_object *events[PROS_WAIT_SET_MAX_OBJECTS];
+    struct pros_event_object *event_subset[PROS_WAIT_SET_MAX_OBJECTS];
     uint16_t object_types[PROS_WAIT_SET_MAX_OBJECTS] = { 0 };
     uint64_t deadline_tick = 0u;
     uint32_t count;
     uint32_t timeout_ms;
     uint32_t winner = PROS_WAIT_WINNER_NONE;
     uint32_t retained_count = 0u;
+    uint32_t event_count = 0u;
     int has_deadline;
     uint64_t result = PROSENJIT_SYSCALL_EBADF;
 
@@ -414,6 +416,7 @@ static uint64_t syscall_windows_handle_wait(
         object_types[i] = retained[i]->type;
         if (object_types[i] == PROS_OBJECT_EVENT) {
             events[i] = (struct pros_event_object *)retained[i];
+            event_subset[event_count++] = events[i];
         } else if (object_types[i] != PROS_OBJECT_PROCESS &&
                    object_types[i] != PROS_OBJECT_THREAD) {
             result = PROSENJIT_SYSCALL_EBADF;
@@ -456,18 +459,45 @@ static uint64_t syscall_windows_handle_wait(
             ++ready_count;
         }
     }
-    if ((wait_all_raw && ready_count == count) ||
-        (!wait_all_raw && ready_count != 0u)) {
-        result = wait_all_raw ? PROSENJIT_WIN32_WAIT_OBJECT_0 :
-            PROSENJIT_WIN32_WAIT_OBJECT_0 + ready_winner;
+    if (contains_non_event) {
+        if ((wait_all_raw && ready_count == count) ||
+            (!wait_all_raw && ready_count != 0u)) {
+            /*
+             * Process/thread termination is monotonic. For a mixed WaitAll,
+             * atomically consume the already-ready EVENT subset before
+             * reporting success. For WaitAny, consume an EVENT winner exactly
+             * once; PROCESS/THREAD winners have no consumable state.
+             */
+            if (wait_all_raw && event_count != 0u) {
+                int event_wait_rc = object_event_wait_all_block(
+                    event_subset, event_count);
+                if (event_wait_rc != 1) {
+                    result = PROSENJIT_SYSCALL_EBUSY;
+                    goto cleanup;
+                }
+            } else if (!wait_all_raw &&
+                       object_types[ready_winner] == PROS_OBJECT_EVENT) {
+                int event_acquired = object_event_try_acquire(
+                    events[ready_winner]);
+                if (event_acquired != 1) {
+                    result = PROSENJIT_SYSCALL_EBUSY;
+                    goto cleanup;
+                }
+            }
+            result = wait_all_raw ? PROSENJIT_WIN32_WAIT_OBJECT_0 :
+                PROSENJIT_WIN32_WAIT_OBJECT_0 + ready_winner;
+            goto cleanup;
+        }
+        if (timeout_ms == 0u) {
+            result = PROSENJIT_WIN32_WAIT_TIMEOUT;
+            goto cleanup;
+        }
+        result = PROSENJIT_SYSCALL_ENOSYS;
         goto cleanup;
     }
     if (timeout_ms == 0u) {
+        /* EVENT-only zero-time waits still use the atomic EVENT backend. */
         result = PROSENJIT_WIN32_WAIT_TIMEOUT;
-        goto cleanup;
-    }
-    if (contains_non_event) {
-        result = PROSENJIT_SYSCALL_ENOSYS;
         goto cleanup;
     }
 
