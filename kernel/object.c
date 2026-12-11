@@ -615,6 +615,15 @@ static int event_coordinated_preflight_cancel(
         event_waiter_find_locked(event, link->registration->thread,
                                  &index) != 0)
         return -1;
+    /*
+     * WaitAll may legitimately hold one auto-reset assignment while waiting
+     * for the remaining members. Its detach/post_detach transaction records
+     * and returns that assignment, so it is safe to cancel or terminate.
+     * WaitAny with an assigned signal must instead finish its already-won
+     * signal handoff before generic cancellation may proceed.
+     */
+    if (link->registration->wait_mode == PROS_WAIT_SET_ALL)
+        return 0;
     return (!event->manual_reset && event->wake_pending[index] &&
             !(event->object.flags & PROS_OBJECT_FLAG_REVOKED)) ? -1 : 0;
 }
