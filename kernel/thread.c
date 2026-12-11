@@ -1153,6 +1153,9 @@ static int thread_initialize(struct pros_thread *thread,
     thread->wait_deadline_tick = 0u;
     thread->wait_deadline_active = 0u;
     thread->wait_resume_pending = 0u;
+    thread->waitable_waiter_count = 0u;
+    for (uint32_t i = 0u; i < PROS_THREAD_WAITERS_MAX; ++i)
+        thread->waitable_waiters[i] = 0;
     pros_wait_registration_init_empty(&thread->wait_registration);
     (void)pros_wait_completion_init(&thread->wait_completion, 1u);
     thread->blocked_syscall = 0;
@@ -1343,7 +1346,8 @@ int thread_process_reapable(const struct pros_process *process) {
             thread->interrupt_frame ||
             thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE ||
             thread->wait_kind != PROS_THREAD_WAIT_NONE ||
-            thread->wait_ops || thread_is_queued(thread)) return 0;
+            thread->wait_ops || thread_is_queued(thread) ||
+            thread->waitable_waiter_count != 0u) return 0;
 
         if (thread->kernel_stack_base) {
             uint64_t stack_base =
