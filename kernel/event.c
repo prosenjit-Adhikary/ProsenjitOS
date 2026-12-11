@@ -383,7 +383,7 @@ int event_state(struct pros_event *event, uint8_t *signaled_out)
 int event_timeout_worker_selftest(struct pros_process *owner,
                                   struct pros_thread *waiter)
 {
-    /* worker_thread is kernel-owned, so process_current() is NULL here. */
+    /* The caller selects the process-associated scheduler worker before entry. */
     if (!owner || !waiter)
         return -111;
     if (thread_current() != waiter)
@@ -463,16 +463,41 @@ int event_timeout_worker_selftest(struct pros_process *owner,
     waiter->wait_deadline_tick = timer_ticks() + 1u;
     timer_dispatch(0);
 
-    if (waiter->state != PROS_THREAD_READY ||
-        waiter->wait_channel || waiter->wait_kind != PROS_THREAD_WAIT_NONE ||
-        waiter->wait_deadline_tick != 0u ||
-        waiter->blocked_syscall != 0u ||
-        frame->rax != PROSENJIT_SYSCALL_ETIMEDOUT ||
-        frame->rip != 0x4002u ||
-        event->waiter_count != 0u ||
-        thread_wait_timeout_completed_count() != completed_before + 1u ||
-        !thread_is_queued(waiter)) {
-        result = -15;
+    if (waiter->state != PROS_THREAD_READY) {
+        result = -151;
+        goto out;
+    }
+    if (waiter->wait_channel ||
+        waiter->wait_kind != PROS_THREAD_WAIT_NONE) {
+        result = -152;
+        goto out;
+    }
+    if (waiter->wait_deadline_tick != 0u) {
+        result = -153;
+        goto out;
+    }
+    if (waiter->blocked_syscall != 0u) {
+        result = -154;
+        goto out;
+    }
+    if (frame->rax != PROSENJIT_SYSCALL_ETIMEDOUT) {
+        result = -155;
+        goto out;
+    }
+    if (frame->rip != 0x4002u) {
+        result = -156;
+        goto out;
+    }
+    if (event->waiter_count != 0u) {
+        result = -157;
+        goto out;
+    }
+    if (thread_wait_timeout_completed_count() != completed_before + 1u) {
+        result = -158;
+        goto out;
+    }
+    if (!thread_is_queued(waiter)) {
+        result = -159;
         goto out;
     }
     registered = 0;
