@@ -809,7 +809,8 @@ int thread_wait_worker_preemption_allowed(const struct pros_thread *current)
         return 0;
 
     uint64_t flags = wait_worker_irq_save();
-    int pending = __atomic_load_n(&wait_worker_pending_valid,
+    int pending = object_wait_pending_notifications() != 0u ||
+        __atomic_load_n(&wait_worker_pending_valid,
                                     __ATOMIC_ACQUIRE) != 0u ||
         __atomic_load_n(&wait_deadline_count, __ATOMIC_ACQUIRE) != 0u;
     if (pros_wait_deferred_queue_try_lock(&wait_worker_queue)) {
@@ -851,6 +852,7 @@ int thread_wait_worker_shutdown(void)
     pros_wait_deferred_queue_unlock(&wait_worker_queue);
     if (!reservations_clear ||
         __atomic_load_n(&wait_deadline_count, __ATOMIC_ACQUIRE) != 0u ||
+        object_wait_pending_notifications() != 0u ||
         object_wait_pending_notifications() != 0u ||
         object_wait_pending_notifications() != 0u) {
         wait_worker_irq_restore(flags);

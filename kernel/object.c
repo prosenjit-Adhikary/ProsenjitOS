@@ -986,7 +986,7 @@ static int process_coordinated_notify_locked(struct pros_wait_registration_link 
 {
     if (!notice || process_coordinated_validate_locked(link) != 0) return -1;
     notice->reservation.queue = 0; notice->reservation.active = 0u; notice->thread = 0; notice->generation = 0u;
-    if (thread_wait_worker_reserve(&notice->reservation) != 0) return -1;
+    if (thread_wait_worker_reserve(&notice->reservation) != 0) return -2;
     struct pros_thread *thread = link->registration->thread;
     if (thread_wait_deferred_retain_locked(thread) != 0) { (void)event_cancel_reservation(&notice->reservation); return -1; }
     int claimed = process_coordinated_claim_locked(link, outcome);
@@ -1163,7 +1163,7 @@ static int thread_coordinated_notify_locked(struct pros_wait_registration_link *
 {
     if (!notice || thread_coordinated_validate_locked(link) != 0) return -1;
     notice->reservation.queue = 0; notice->reservation.active = 0u; notice->thread = 0; notice->generation = 0u;
-    if (thread_wait_worker_reserve(&notice->reservation) != 0) return -1;
+    if (thread_wait_worker_reserve(&notice->reservation) != 0) return -2;
     struct pros_thread *waiter = link->registration->thread;
     if (thread_wait_deferred_retain_locked(waiter) != 0) { (void)event_cancel_reservation(&notice->reservation); return -1; }
     int claimed = thread_coordinated_claim_locked(link, outcome);
