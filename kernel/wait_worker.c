@@ -88,6 +88,7 @@ struct wait_deadline_queue {
 
 static struct wait_deadline_queue wait_deadline_queue;
 static volatile uint32_t wait_deadline_count;
+static const struct pros_wait_owner_ops wait_deadline_owner_ops;
 
 static int wait_deadline_lock_owner(void *owner, uint64_t *lock_token)
 {
@@ -127,7 +128,8 @@ static int wait_deadline_validate_locked(
         (link && link->registration) ? link->registration->thread : 0;
     uint32_t matches = 0u;
     if (!link || !thread || link->owner != &wait_deadline_queue ||
-        link->ops == 0 || link->kind != PROS_THREAD_WAIT_TIMEOUT ||
+        link->ops != &wait_deadline_owner_ops ||
+        link->kind != PROS_THREAD_WAIT_TIMEOUT ||
         !link->registration->coordinator_bound ||
         !pros_wait_registration_link_valid(link, thread, link->generation,
             PROS_THREAD_WAIT_TIMEOUT, &wait_deadline_queue) ||
@@ -360,7 +362,7 @@ static int wait_worker_expire_due_deadline(void)
         do {
             cancel_rc = thread_wait_worker_cancel_reservation(&reservation);
         } while (cancel_rc == -4);
-        return cancel_rc == 0 ? -1 : -1;
+        return -1;
     }
 
     for (;;) {
