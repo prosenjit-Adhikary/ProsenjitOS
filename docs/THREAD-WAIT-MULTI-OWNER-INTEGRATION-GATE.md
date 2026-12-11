@@ -6,7 +6,7 @@ Status: historical integration gate plus current branch checkpoint. This documen
 
 Audited branch: `phase2/waitability-finalization-20261211`
 Implementation source baseline: `ca70d98bb48626f97994a8ee670ccc60d3835ed6`
-Current branch HEAD after documentation reconciliation: `c8e3b51bc9894d151fb8886623be102d855c02ab`
+Subsequent branch commits update only the source comments and audit/checkpoint documentation; consult the branch ref for the live HEAD.
 
 The following implementation is present in this branch's source and must not be described as still absent:
 
