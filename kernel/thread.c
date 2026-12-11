@@ -22,6 +22,17 @@ static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
 static struct pros_thread *current_thread;
 static struct pros_thread *thread_registry;
+/* Publish terminal thread state in the same SMP lock domain used by wait owners. */
+static int thread_publish_dead_state(struct pros_thread *thread)
+{
+    uint64_t token = 0u;
+    if (!thread || object_wait_owner_lock(thread, &token) != 0)
+        return -1;
+    thread->state = PROS_THREAD_DEAD;
+    object_wait_owner_unlock(thread, token);
+    return 0;
+}
+
 static volatile uint8_t thread_scheduler_preemption_enabled;
 
 static void thread_process_anchor_finalizer(struct pros_object *object,
@@ -932,7 +943,8 @@ void thread_bootstrap(struct pros_thread *thread) {
     thread->interrupt_frame = 0;
     thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     thread->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
-    thread->state = PROS_THREAD_DEAD;
+    if (thread_publish_dead_state(thread) != 0)
+        for (;;) __asm__ volatile ("cli; hlt");
     current_thread = 0;
     (void)thread_activate_bootstrap_stack();
     for (;;) __asm__ volatile ("cli; hlt");
@@ -1014,7 +1026,8 @@ int thread_manager_selftest_reset(void) {
         it->blocked_syscall = 0;
         it->wait_resume_pending = 0u;
         it->process = 0;
-        it->state = PROS_THREAD_DEAD;
+        if (thread_publish_dead_state(it) != 0)
+            return -1;
         it = next;
     }
 
@@ -1613,7 +1626,10 @@ int thread_terminate_process(struct pros_process *process) {
         thread->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
         thread->next = 0;
         thread->prev = 0;
-        thread->state = PROS_THREAD_DEAD;
+        if (thread_publish_dead_state(thread) != 0) {
+            thread_irq_restore(irq_flags);
+            return -1;
+        }
     }
 
     if (terminated_current) {
@@ -1796,7 +1812,15 @@ int thread_set_state(struct pros_thread *thread, uint32_t state) {
      * Callers must use the scheduler/wait/termination paths to unlink it first. */
     if (state != thread->state && thread_is_queued(thread))
         return -1;
-    thread->state = state;
+    if (state == PROS_THREAD_DEAD) {
+        uint64_t token = 0u;
+        if (object_wait_owner_lock(thread, &token) != 0)
+            return -1;
+        thread->state = state;
+        object_wait_owner_unlock(thread, token);
+    } else {
+        thread->state = state;
+    }
     return 0;
 }
 
@@ -1811,10 +1835,13 @@ uint32_t thread_state(const struct pros_thread *thread) {
  */
 int thread_object_is_signaled(const struct pros_thread *thread)
 {
-    uint64_t irq_flags = thread_irq_save();
+    uint64_t wait_lock_token = 0u;
+    if (!thread || object_wait_owner_lock((void *)thread,
+                                          &wait_lock_token) != 0)
+        return -1;
     int result = -1;
 
-    if (thread && thread->waitable_object.type == PROS_OBJECT_THREAD &&
+    if (thread->waitable_object.type == PROS_OBJECT_THREAD &&
         thread->waitable_object.subtype == PROS_OBJECT_SUBTYPE_GENERIC &&
         thread->waitable_object.reserved == 0u &&
         thread->waitable_object.refcount != 0u &&
@@ -1823,7 +1850,7 @@ int thread_object_is_signaled(const struct pros_thread *thread)
         thread->state <= PROS_THREAD_DEAD)
         result = thread->state == PROS_THREAD_DEAD ? 1 : 0;
 
-    thread_irq_restore(irq_flags);
+    object_wait_owner_unlock((void *)thread, wait_lock_token);
     return result;
 }
 
@@ -2005,7 +2032,8 @@ static struct pros_thread *thread_dequeue_for_dispatch(
             next->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
             next->blocked_syscall = 0u;
             next->wait_resume_pending = 0u;
-            next->state = PROS_THREAD_DEAD;
+            if (thread_publish_dead_state(next) != 0)
+                break;
             continue;
         }
 
@@ -2243,7 +2271,10 @@ static int thread_invalid_frame_cleanup(struct pros_thread *thread)
     thread->interrupt_frame = 0;
     thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     thread->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
-    thread->state = PROS_THREAD_DEAD;
+    if (thread_publish_dead_state(thread) != 0) {
+        thread_irq_restore(flags);
+        return -1;
+    }
     thread_irq_restore(flags);
     return 0;
 }
@@ -2313,7 +2344,8 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         prev->interrupt_frame = 0;
         prev->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
         prev->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
-        prev->state = PROS_THREAD_DEAD;
+        if (thread_publish_dead_state(prev) != 0)
+            for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
         current_thread = 0;
         (void)thread_activate_bootstrap_stack();
         for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
