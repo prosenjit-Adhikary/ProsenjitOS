@@ -1852,6 +1852,9 @@ Implementation changes on the current Phase 2 branch:
   coordinator outcome. A failed pin acquisition therefore cannot leave a
   terminal COMPLETED coordinator without a deferred worker token. Losing
   claims release the pin through a lock-aware non-finalizing reference path.
+- Blocking EVENT registration now fails before publication unless the deferred
+  worker is started and accepting work. The already-signaled fast path remains
+  available before worker startup because it does not require a worker.
 - EVENT revocation is retryable after its persistent revoked flag is set. If
   bounded notification capacity is temporarily unavailable, a repeated revoke
   can process remaining waiters; the API now reports wake/commit failures
