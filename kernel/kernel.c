@@ -714,16 +714,12 @@ void user_mode_test_complete(void) {
         serial_hex64((uint64_t)(uintptr_t)failed_thread);
         serial_write(" state=");
         serial_hex64(failed_thread ? failed_thread->state : UINT64_MAX);
-        serial_write(" wait_kind=");
-        serial_hex64(failed_thread ? failed_thread->wait_kind : UINT64_MAX);
         serial_write(" wait_channel=");
         serial_hex64(failed_thread ? (uint64_t)(uintptr_t)failed_thread->wait_channel : UINT64_MAX);
         serial_write(" blocked_syscall=");
         serial_hex64(failed_thread ? failed_thread->blocked_syscall : UINT64_MAX);
         serial_write(" frame_kind=");
         serial_hex64(failed_thread ? failed_thread->interrupt_frame_kind : UINT64_MAX);
-        serial_write(" queued=");
-        serial_hex64(failed_thread ? (uint64_t)thread_is_queued(failed_thread) : UINT64_MAX);
         serial_write("\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
