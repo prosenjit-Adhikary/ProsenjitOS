@@ -64,6 +64,7 @@ EVENT_HEADER="$ROOT/kernel/include/object.h"
 test "$(grep -c '^static const struct pros_wait_owner_ops event_coordinated_wait_ops =' "$EVENT_SOURCE")" -eq 1
 test "$(grep -c '^int object_event_wait_block(' "$EVENT_SOURCE")" -eq 1
 grep -Fq 'thread_wait_registration_begin_coordinated(thread, 1u)' "$EVENT_SOURCE"
+grep -Fq 'if (!thread_wait_worker_is_started() || !thread_wait_worker_is_ready())' "$EVENT_SOURCE"
 grep -Fq '&event_coordinated_wait_ops, &release' "$EVENT_SOURCE"
 grep -Fq 'thread_wait_registration_arm_and_block_coordinated(thread)' "$EVENT_SOURCE"
 grep -Fq 'event_wake_coordinated_locked(event, notices, &notice_count)' "$EVENT_SOURCE"
