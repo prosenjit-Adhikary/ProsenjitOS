@@ -2298,3 +2298,19 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Cross-branch audit found the native backend uses IPC_CREATE=20, IPC_TRY_RECEIVE=21 and SCHED_YIELD=22. These syscalls are implemented on Phase 2 PR #781 head `939623848940ca1c716c672533102c5ff4267fc6`, but are not in PR #778's current base tree. The host backend test uses a mock syscall transport; there is no combined CPL3/QEMU DML launch/STOP/ACK/wait test yet.
 - Updated `docs/DML-SESSION-RUNTIME-STATUS.md` with exact evidence and explicit unsupported boundaries: suspend/resume, kernel service-manager ownership, multi-session support, and cross-branch process/IPC integration.
 - Phase 3 remains IN PROGRESS. Do not claim the native backend is production-verified until the Phase 1/2 branches share one tested ancestry and a real CPL3 session lifecycle regression passes.
+
+
+## 2026-12-11 — Phase 3 native executable trust gate
+
+- Audited the existing DML native backend against its documented package trust boundary. Before this change, `package_root` was described as trusted and the caller was said to own package verification, but the backend API did not require or invoke any verifier; it could proceed to IPC handle creation and PROCESS_SPAWN without an enforceable trust decision.
+- Added a mandatory `pros_dml_native_verify_executable_fn` callback to native backend initialization. The callback receives the normalized absolute executable path and the manifest. Missing verifier rejects backend initialization; verifier results other than exactly `1` reject launch with `PROS_DML_EUNTRUSTED` before any syscall or backend slot reservation.
+- Added host regression coverage for untrusted package rejection, no syscall side effects, no process slot publication, and missing-verifier rejection. Updated all native backend test initializers to use a mock verifier.
+- This delegates signature/content authenticity to the package-manager verifier and does not claim cryptographic verification is implemented inside DML. Exact-head CI is pending on the new PR head.
+
+
+### Exact-head verification — executable trust gate
+
+- PR #782 exact head `e37cb8704850817c9c84f122b647d49239a4bee9`: Build/Boot workflow `48696491345` SUCCESS; Security Architecture workflow `48696491349` SUCCESS.
+- The build job executed `bash scripts/test_desktop_manager.sh`; log confirms `desktop manager tests passed`, `desktop runtime tests passed`, and `desktop native process backend tests passed`.
+- Because this is a stacked feature-branch PR, the workflow skipped kernel build and QEMU boot steps under its branch-selection policy. These PASS results apply to the host DML suite and security architecture workflow only; no combined CPL3/QEMU integration is claimed.
+- Updated `docs/DML-SESSION-RUNTIME-STATUS.md` with the exact tested SHA and evidence boundary. PR #782 remains Draft pending dependency integration and review.

@@ -12,6 +12,7 @@ Scope: userspace Desktop Management Layer (DML) session orchestration and native
 - Runtime-local session references bind root slot + generation + runtime cookie + runtime address. Stop/restart and runtime-lifetime changes invalidate stale references. These tokens are identity only, never authorization capabilities.
 - One global atomic nonblocking operation gate serializes init/start/stop/query/event/session-reference APIs. Concurrent operations and backend callback re-entry fail closed with ESTATE; a deterministic pthread regression covers this behavior.
 - Native DML backend adapter constructs the versioned PROCESS_SPAWN V2 request, creates per-child IPC control endpoints, sends STOP/ACK, polls process wait, supports an explicitly opted-in force-termination fallback, and retains ownership for retry after timeout or provider-cleanup failure.
+- Native backend initialization now requires a package-manager executable-verification callback. The callback receives the exact normalized executable path and manifest and must attest package authenticity/content trust; missing or rejecting callbacks fail closed before IPC handles or process creation. Cryptographic verification remains the package manager's responsibility, not an implementation claim of this adapter.
 - Session-control child helper validates STOP/ACK messages and makes ACK retry idempotent if shutdown has already completed.
 
 ## Architecture and security boundaries
@@ -27,9 +28,12 @@ Scope: userspace Desktop Management Layer (DML) session orchestration and native
 
 ## Exact-head verification evidence
 
+The executable trust-gate implementation is at exact PR #782 head `e37cb8704850817c9c84f122b647d49239a4bee9`. Build and boot-test run `48696491345` completed successfully; its host DML test step ran `scripts/test_desktop_manager.sh` and reported `desktop manager tests passed`, `desktop runtime tests passed`, and `desktop native process backend tests passed`. Security architecture run `48696491349` completed successfully. The PR targets the DML adapter branch, so kernel build/ISO QEMU/native BIOS QEMU steps were skipped by the workflow's base-branch selection; these results are not a combined kernel+DML integration or real CPL3 launch.
+
 | Scope | Exact commit | Build/Boot | Security Architecture | What the evidence covers |
 |---|---|---|---|---|
-| DML runtime, event queue, native adapter, session refs, atomic gate | `7ea0ef3b76c4c1567108fc78147d45ed37be1e5b` | Run `48690291563` PASS | Run `48690291579` PASS | Warnings-as-errors build and DML host tests, including mocked native adapter; not a real DML CPL3 launch |
+| DML runtime, event queue, native adapter, session refs, atomic gate | `90809abd55e5a1ec580d26cb4ea5cc168ebe1e2d` | Run `48692840244` PASS | Run `48692840192` PASS | DML host tests and security checks; not a real DML CPL3 launch |
+| Native executable trust verifier gate | `e37cb8704850817c9c84f122b647d49239a4bee9` | Run `48696491345` PASS | Run `48696491349` PASS | DML host tests include verifier-denial/no-syscall regression; kernel/QEMU jobs skipped for this feature-branch target |
 | Phase 1 process ABI positive request/reap regression | `4bffbb05858c67dbce0b386f4c494bcb04993492` | Run `48689633646` PASS | Run `48689633625` PASS | Kernel build/boot test and process request regression on that exact Phase 1 stack |
 | Phase 2 IPC object pinning/control syscalls and EVENT timeout regression | `939623848940ca1c716c672533102c5ff4267fc6` | Run `48689801617` PASS | Run `48689801410` PASS | Kernel build/ISO QEMU/native BIOS QEMU and security checks on that exact Phase 2 stack |
 

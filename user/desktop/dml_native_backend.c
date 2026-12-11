@@ -110,7 +110,7 @@ static int relative_path_valid(const char *path, uint32_t capacity,
 static int backend_valid(const struct pros_dml_native_backend *backend)
 {
     if (!backend || backend->magic != PROS_DML_NATIVE_BACKEND_MAGIC ||
-        backend->force_stop_enabled > 1u || !backend->invoke ||
+        backend->force_stop_enabled > 1u || !backend->invoke || !backend->verify_executable ||
         backend->next_runtime_handle == 0u)
         return 0;
     return 1;
@@ -224,6 +224,10 @@ static int native_start(const struct pros_dml_manifest *manifest,
     if ((manifest->required_features &
          PROS_DML_FEATURE_SESSION_CONTROL_V1) == 0u)
         return PROS_DML_EFEATURE;
+    /* Package authenticity is checked before allocating handles or spawning. */
+    if (backend->verify_executable(path, manifest,
+                                   backend->verify_context) != 1)
+        return PROS_DML_EUNTRUSTED;
 
     slot = reserve_slot(backend);
     if (!slot)
@@ -526,11 +530,13 @@ int pros_dml_native_backend_init(
     struct pros_dml_native_backend *backend,
     const char *package_root,
     uint32_t force_stop_enabled,
+    pros_dml_native_verify_executable_fn verify_executable,
+    void *verify_context,
     pros_dml_native_syscall_fn invoke,
     void *invoke_context)
 {
     uint32_t root_length;
-    if (!backend || force_stop_enabled > 1u ||
+    if (!backend || force_stop_enabled > 1u || !verify_executable ||
         !fixed_string_length(package_root, PROS_DML_NATIVE_ROOT_MAX,
                              &root_length) ||
         !path_component_valid(package_root, root_length))
@@ -547,6 +553,8 @@ int pros_dml_native_backend_init(
         backend->package_root[i] = package_root[i];
     backend->next_runtime_handle = 1u;
     backend->last_syscall_error = 0;
+    backend->verify_executable = verify_executable;
+    backend->verify_context = verify_context;
     backend->invoke = invoke ? invoke : native_int80;
     backend->invoke_context = invoke_context;
     for (uint32_t i = 0u; i < PROS_DML_NATIVE_MAX_PROCESSES; ++i)
