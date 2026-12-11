@@ -1173,7 +1173,7 @@ static int kernel_windows_event_wait_syscall_selftest(void)
     volatile uint64_t registers[6] = { 0u, 0u, 0u, 0u, 0u, 0u };
     uint64_t handles[4] = { 0u, 0u, 0u, 0u };
     uint32_t handle_count = 0u;
-    uint8_t user_marker = 0x5Au;
+    uint64_t clean_user_words[4] = { 0u, 0u, 0u, 0u };
     const uint32_t access =
         PROS_WIN_ACCESS_SYNCHRONIZE | PROS_WIN_ACCESS_EVENT_MODIFY_STATE;
 
@@ -1281,7 +1281,7 @@ static int kernel_windows_event_wait_syscall_selftest(void)
             return -1;
     }
     if (copy_to_user(&process->address_space, PROSENJIT_USER_TEST_VA,
-            &user_marker, sizeof(user_marker)) != 0)
+            clean_user_words, sizeof(clean_user_words)) != 0)
         return -1;
     return 0;
 
@@ -1293,7 +1293,7 @@ fail:
         syscall_dispatch(registers, cpu_frame);
     }
     (void)copy_to_user(&process->address_space, PROSENJIT_USER_TEST_VA,
-        &user_marker, sizeof(user_marker));
+        clean_user_words, sizeof(clean_user_words));
     return -1;
 }
 
