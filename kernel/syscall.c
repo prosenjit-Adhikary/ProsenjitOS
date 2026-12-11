@@ -648,7 +648,9 @@ ipc_receive_retry: ;
                 (void)object_release(object);
                 registers[0] = (rc == PROSENJIT_IPC_EMSGSIZE)
                                ? PROSENJIT_SYSCALL_EPERM
-                               : PROSENJIT_SYSCALL_EBADF;
+                               : (rc == PROSENJIT_IPC_EBUSY
+                                      ? PROSENJIT_SYSCALL_EBUSY
+                                      : PROSENJIT_SYSCALL_EBADF);
                 return;
             }
             if ((received != 0u &&
@@ -854,7 +856,10 @@ ipc_receive_retry: ;
             if (receive_rc != PROSENJIT_IPC_OK) {
                 (void)object_release(object);
                 registers[0] = receive_rc == PROSENJIT_IPC_EMSGSIZE
-                    ? PROSENJIT_SYSCALL_E2BIG : PROSENJIT_SYSCALL_EBADF;
+                    ? PROSENJIT_SYSCALL_E2BIG
+                    : (receive_rc == PROSENJIT_IPC_EBUSY
+                           ? PROSENJIT_SYSCALL_EBUSY
+                           : PROSENJIT_SYSCALL_EBADF);
                 return;
             }
             if ((received != 0u &&
