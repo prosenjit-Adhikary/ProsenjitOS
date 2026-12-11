@@ -2225,7 +2225,7 @@ static int thread_invalid_frame_cleanup(struct pros_thread *thread)
         thread->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
         thread->wait_pin_owner || thread->wait_deadline_active != 0u ||
         thread->wait_deadline_tick != 0u ||
-        thread->wait_resume_pending != 0u ||
+        __atomic_load_n(&thread->wait_resume_pending, __ATOMIC_ACQUIRE) != 0u ||
         !pros_wait_registration_idle(&thread->wait_registration)) {
         thread_irq_restore(flags);
         return -1;
@@ -3392,7 +3392,7 @@ int thread_wait_registration_complete_coordinated(struct pros_thread *thread)
     }
     if (blocked_syscall != 0u) {
         thread->blocked_syscall = 0u;
-        thread->wait_resume_pending = 1u;
+        __atomic_store_n(&thread->wait_resume_pending, 1u, __ATOMIC_RELEASE);
     }
 
     return 0;
