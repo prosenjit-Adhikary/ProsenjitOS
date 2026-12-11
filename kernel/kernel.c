@@ -571,10 +571,17 @@ static void kernel_event_worker_handoff_selftest(void)
                 goto event_retry_fail;
         }
 
+        uint32_t retry_coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
         if (object_revoke_all(&retry_event.object) != -1 ||
             retry_event.waiter_count != 1u ||
+            retry_event.object.refcount != 2u ||
             thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
-            !cpl3_bootstrap_thread.wait_registration.coordinator_bound)
+            !cpl3_bootstrap_thread.wait_registration.coordinator_bound ||
+            pros_wait_coordinator_read(
+                &cpl3_bootstrap_thread.wait_registration.coordinator,
+                cpl3_bootstrap_thread.wait_generation,
+                &retry_coordinator_state, 0, 0) != 0 ||
+            retry_coordinator_state != PROS_WAIT_COORDINATOR_PENDING)
             goto event_retry_fail;
 
         while (reserved_count != 0u) {
