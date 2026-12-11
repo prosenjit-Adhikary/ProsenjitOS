@@ -486,6 +486,46 @@ void exception_dispatch(uint64_t *frame) {
     for (;;) __asm__ volatile ("cli; hlt");
 }
 
+static void kernel_event_worker_handoff_fail(
+    uint32_t step, const struct pros_event_object *event)
+{
+    uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+    uint32_t coordinator_outcome = PROS_WAIT_OUTCOME_NONE;
+    uint32_t coordinator_winner = PROS_WAIT_WINNER_NONE;
+    (void)pros_wait_coordinator_read(
+        &cpl3_bootstrap_thread.wait_registration.coordinator,
+        cpl3_bootstrap_thread.wait_generation, &coordinator_state,
+        &coordinator_outcome, &coordinator_winner);
+    serial_write("ProsenjitOS: EVENT handoff diagnostic step=");
+    serial_hex64(step);
+    serial_write(" current=");
+    serial_hex64((uint64_t)(uintptr_t)thread_current());
+    serial_write(" bootstrap_state=");
+    serial_hex64(thread_state(&cpl3_bootstrap_thread));
+    serial_write(" waiters=");
+    serial_hex64(event ? event->waiter_count : UINT64_MAX);
+    serial_write(" object_refs=");
+    serial_hex64(event ? event->object.refcount : UINT64_MAX);
+    serial_write(" wait_pins=");
+    serial_hex64(cpl3_bootstrap_thread.wait_registration_pins);
+    serial_write(" thread_refs=");
+    serial_hex64(cpl3_bootstrap_thread.waitable_object.refcount);
+    serial_write(" coordinator_state=");
+    serial_hex64(coordinator_state);
+    serial_write(" outcome=");
+    serial_hex64(coordinator_outcome);
+    serial_write(" winner=");
+    serial_hex64(coordinator_winner);
+    serial_write(" worker_ready=");
+    serial_hex64((uint64_t)thread_wait_worker_is_ready());
+    serial_write(" registration_idle=");
+    serial_hex64((uint64_t)pros_wait_registration_idle(
+        &cpl3_bootstrap_thread.wait_registration));
+    serial_write("\\n");
+    for (;;)
+        __asm__ volatile ("cli; hlt");
+}
+
 static void kernel_event_worker_handoff_selftest(void)
 {
     static struct pros_event_object signal_event;
@@ -493,39 +533,49 @@ static void kernel_event_worker_handoff_selftest(void)
 
     if (!thread_wait_worker_is_started() ||
         !thread_wait_worker_is_ready() ||
-        object_event_init(&signal_event, 0, 0) != 0) {
-        serial_write("ProsenjitOS: ERROR coordinated EVENT worker self-test setup failed\\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
+        object_event_init(&signal_event, 0, 0) != 0)
+        kernel_event_worker_handoff_fail(1u, &signal_event);
 
     /*
      * Exercise the public production EVENT wait entry on a real scheduler
      * thread. The deferred worker must detach the owner link and then yield
      * cooperatively so this blocked kernel continuation can resume.
      */
-    if (object_event_wait_block(&signal_event) != 0 ||
-        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
-        !cpl3_bootstrap_thread.wait_registration.coordinator_bound ||
-        signal_event.waiter_count != 1u ||
-        signal_event.object.refcount != 2u ||
-        object_event_set(&signal_event) != 0 ||
-        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
-        signal_event.waiter_count != 1u ||
-        thread_schedule() != 0 ||
-        thread_current() != &cpl3_bootstrap_thread ||
-        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
-        signal_event.waiter_count != 0u ||
-        signal_event.waiters[0] != 0 ||
-        signal_event.object.refcount != 1u ||
+    if (object_event_wait_block(&signal_event) != 0)
+        kernel_event_worker_handoff_fail(2u, &signal_event);
+    if (thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED)
+        kernel_event_worker_handoff_fail(3u, &signal_event);
+    if (!cpl3_bootstrap_thread.wait_registration.coordinator_bound)
+        kernel_event_worker_handoff_fail(4u, &signal_event);
+    if (signal_event.waiter_count != 1u)
+        kernel_event_worker_handoff_fail(5u, &signal_event);
+    if (signal_event.object.refcount != 2u)
+        kernel_event_worker_handoff_fail(6u, &signal_event);
+    if (object_event_set(&signal_event) != 0)
+        kernel_event_worker_handoff_fail(7u, &signal_event);
+    if (thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED)
+        kernel_event_worker_handoff_fail(8u, &signal_event);
+    if (signal_event.waiter_count != 1u)
+        kernel_event_worker_handoff_fail(9u, &signal_event);
+    if (thread_schedule() != 0)
+        kernel_event_worker_handoff_fail(10u, &signal_event);
+    if (thread_current() != &cpl3_bootstrap_thread)
+        kernel_event_worker_handoff_fail(11u, &signal_event);
+    if (thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING)
+        kernel_event_worker_handoff_fail(12u, &signal_event);
+    if (signal_event.waiter_count != 0u || signal_event.waiters[0] != 0)
+        kernel_event_worker_handoff_fail(13u, &signal_event);
+    if (signal_event.object.refcount != 1u ||
         cpl3_bootstrap_thread.wait_registration_pins != 0u ||
-        cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
-        !pros_wait_registration_idle(
-            &cpl3_bootstrap_thread.wait_registration) ||
-        object_event_try_acquire(&signal_event) != 0 ||
-        object_release_owner(&signal_event.object) != 0) {
-        serial_write("ProsenjitOS: ERROR coordinated EVENT signal/worker handoff self-test failed\\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
+        cpl3_bootstrap_thread.waitable_object.refcount != 1u)
+        kernel_event_worker_handoff_fail(14u, &signal_event);
+    if (!pros_wait_registration_idle(
+            &cpl3_bootstrap_thread.wait_registration))
+        kernel_event_worker_handoff_fail(15u, &signal_event);
+    if (object_event_try_acquire(&signal_event) != 0)
+        kernel_event_worker_handoff_fail(16u, &signal_event);
+    if (object_release_owner(&signal_event.object) != 0)
+        kernel_event_worker_handoff_fail(17u, &signal_event);
 
     if (object_event_init(&revoked_event, 1, 0) != 0 ||
         object_event_wait_block(&revoked_event) != 0 ||
