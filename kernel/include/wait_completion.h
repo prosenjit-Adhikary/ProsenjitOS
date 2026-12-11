@@ -1168,9 +1168,41 @@ static inline int pros_wait_registration_claim_link(
             return -1;
     }
 
+    if (outcome == PROS_WAIT_OUTCOME_SIGNALED)
+        return pros_wait_coordinator_claim_object(
+            &registration->coordinator, link->generation, winner_index);
     return pros_wait_coordinator_claim(&registration->coordinator,
                                        link->generation, outcome,
-                                       winner_index);
+                                       PROS_WAIT_WINNER_NONE);
+}
+
+/* Clear this object's partial WaitAll readiness after a manual-reset reset. */
+static inline int pros_wait_registration_clear_link_signal(
+    struct pros_wait_registration_link *link)
+{
+    struct pros_wait_registration *registration;
+    uint32_t link_index = PROS_WAIT_WINNER_NONE;
+    uint32_t matches = 0u;
+    if (!link || !link->linked || !link->registration)
+        return -1;
+    registration = link->registration;
+    if (!registration->coordinator_bound || !link->ops ||
+        !pros_wait_owner_ops_valid(link->ops, link->kind) ||
+        link->generation == 0u ||
+        registration->generation != link->generation ||
+        !pros_wait_registration_consistent(registration))
+        return -1;
+    for (uint32_t i = 0u; i < registration->link_count; ++i) {
+        if (&registration->links[i] == link) {
+            link_index = i;
+            ++matches;
+        }
+    }
+    if (matches != 1u ||
+        link_index >= registration->coordinator.wait_object_count)
+        return -1;
+    return pros_wait_coordinator_clear_object(&registration->coordinator,
+        link->generation, link_index);
 }
 
 /*
