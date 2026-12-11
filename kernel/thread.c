@@ -1844,9 +1844,12 @@ int thread_set_state(struct pros_thread *thread, uint32_t state) {
             return -1;
         thread->state = state;
         object_wait_owner_unlock(thread, token);
-    } else {
-        thread->state = state;
+        if (thread->waitable_object.type == PROS_OBJECT_THREAD &&
+            thread->waitable_object.refcount != 0u)
+            return object_thread_notify_waiters(thread);
+        return thread->waitable_waiter_count == 0u ? 0 : -1;
     }
+    thread->state = state;
     return 0;
 }
 

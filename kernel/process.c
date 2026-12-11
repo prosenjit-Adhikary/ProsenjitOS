@@ -342,6 +342,7 @@ int process_unregister(struct pros_process *process) {
     if (!*link || process->teardown_busy ||
         process->state != PROS_PROCESS_DEAD ||
         process->wait_registration_count != 0u ||
+        process->wait_notification_pending != 0u ||
         !process_object_reap_refs_valid(process) ||
         process->object.type != PROS_OBJECT_PROCESS ||
         process->object.subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
