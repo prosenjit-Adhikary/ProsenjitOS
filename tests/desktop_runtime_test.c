@@ -223,6 +223,8 @@ static void *concurrency_query_thread(void *opaque)
     return 0;
 }
 
+static struct pros_dml_session_ref preserved_ref_for_reinit;
+
 static int run_runtime_concurrency_regression(void)
 {
     struct pros_dml_manager manager;
@@ -724,6 +726,7 @@ int main(void)
               PROS_DML_ESTALE, 24);
         CHECK(pros_dml_runtime_validate_session_ref(&runtime, &second_ref) ==
               PROS_DML_OK, 24);
+        preserved_ref_for_reinit = second_ref;
         CHECK(pros_dml_runtime_stop(&runtime) == PROS_DML_OK, 24);
         CHECK(pros_dml_runtime_validate_session_ref(&runtime, &second_ref) ==
               PROS_DML_ESTALE, 24);
@@ -770,7 +773,7 @@ int main(void)
      * from the previous runtime lifetime, even though generation restarts.
      */
     {
-        struct pros_dml_session_ref old_lifetime_ref = second_ref;
+        struct pros_dml_session_ref old_lifetime_ref = preserved_ref_for_reinit;
         struct pros_dml_session_ref new_lifetime_ref;
         memset(&runtime, 0, sizeof(runtime));
         CHECK(pros_dml_runtime_init(&runtime, &manager, &ops, &mock) ==
