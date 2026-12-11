@@ -1616,6 +1616,14 @@ out:
     if (rc != 1)
         return rc;
 
+    /* A failed bounded notification submission leaves the zombie retryable. */
+    if (object_process_notify_waiters(process) != 0) {
+        irq_flags = process_irq_save();
+        process->teardown_busy = 0u;
+        process_irq_restore(irq_flags);
+        return -3;
+    }
+
     int close_rc = 0;
     if (pros_win_handle_table_close_all(process->windows_handles) != 0 ||
         pros_linux_fd_table_close_all(process->linux_fds) != 0)
