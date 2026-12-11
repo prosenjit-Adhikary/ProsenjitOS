@@ -4907,7 +4907,7 @@ int object_selftest(void)
             if (thread_release.state == PROS_WAIT_OWNER_RELEASE_PENDING)
                 (void)thread_wait_owner_release_dispatch(&thread_release);
             (void)thread_wait_registration_abort_and_drain_coordinated(&waiter);
-            (void)object_wait_selftest_cleanup(&waiter); return -77;
+            (void)object_wait_selftest_cleanup(&waiter);\n            return -77;
         }
         if (thread_wait_registration_arm_and_block_coordinated(&waiter) != 0 ||
             waiter.state != PROS_THREAD_BLOCKED) {
@@ -5016,7 +5016,7 @@ int object_selftest(void)
             if (second_release.state == PROS_WAIT_OWNER_RELEASE_PENDING)
                 (void)thread_wait_owner_release_dispatch(&second_release);
             (void)thread_wait_registration_abort_and_drain_coordinated(&waiter);
-            (void)object_wait_selftest_cleanup(&waiter); return -83;
+            (void)object_wait_selftest_cleanup(&waiter);\n            return -83;
         }
         if (thread_wait_registration_arm_and_block_coordinated(&waiter) != 0 ||
             waiter.state != PROS_THREAD_BLOCKED) {
@@ -5031,11 +5031,22 @@ int object_selftest(void)
         second_process.state = PROS_PROCESS_DEAD;
         int recheck_rc = second_link ? ops->recheck_locked(second_link) : -1;
         object_irq_restore(flags);
-        int complete_rc = recheck_rc == 1 ?
+        thread_test_fail_enqueue_once();
+        int enqueue_fail_rc = recheck_rc == 1 ?
             thread_wait_registration_complete_coordinated(&waiter) : -1;
+        int retry_state = waiter.state;
+        int retry_completion_rc = pros_wait_completion_read(
+            &waiter.wait_completion, &outcome, &winner);
+        int complete_rc = enqueue_fail_rc == -1 &&
+            retry_state == PROS_THREAD_BLOCKED &&
+            retry_completion_rc == 1 &&
+            outcome == PROS_WAIT_OUTCOME_SIGNALED && winner == 1u
+            ? thread_wait_registration_complete_coordinated(&waiter) : -1;
         int completion_rc = pros_wait_completion_read(&waiter.wait_completion,
             &outcome, &winner);
-        if (recheck_rc != 1 || complete_rc != 0 || completion_rc != 1 ||
+        if (recheck_rc != 1 || enqueue_fail_rc != -1 ||
+            retry_state != PROS_THREAD_BLOCKED || retry_completion_rc != 1 ||
+            complete_rc != 0 || completion_rc != 1 ||
             outcome != PROS_WAIT_OUTCOME_SIGNALED || winner != 1u ||
             waiter.state != PROS_THREAD_READY ||
             first_process.wait_registration_count != 0u ||
