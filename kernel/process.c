@@ -1597,7 +1597,11 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
         process->exit_code = exit_code;
         process->quarantined = 0u;
         process->quarantine_previous_state = 0u;
+        uint64_t wait_lock_token = 0u;
+        if (object_wait_owner_lock(process, &wait_lock_token) != 0)
+            goto out;
         process->state = PROS_PROCESS_ZOMBIE;
+        object_wait_owner_unlock(process, wait_lock_token);
     }
 
     /*
@@ -1704,7 +1708,13 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
         rc = -4;
         goto out;
     }
+    uint64_t wait_lock_token = 0u;
+    if (object_wait_owner_lock(child, &wait_lock_token) != 0) {
+        rc = -5;
+        goto out;
+    }
     child->state = PROS_PROCESS_DEAD;
+    object_wait_owner_unlock(child, wait_lock_token);
     child->teardown_busy = 0u;
     teardown_claimed = 0;
     if (process_unregister(child) != 0) {
@@ -1722,14 +1732,23 @@ out:
 }
 
 int process_set_state(struct pros_process *process, uint32_t state) {
-    if (!process_is_live(process) || state > PROS_PROCESS_DEAD) return -1;
-    if (process->state == PROS_PROCESS_DEAD &&
-        state != PROS_PROCESS_DEAD) return -1;
+    uint64_t wait_lock_token = 0u;
+    if (!process || state > PROS_PROCESS_DEAD ||
+        object_wait_owner_lock(process, &wait_lock_token) != 0)
+        return -1;
+    if (!process_is_live(process) ||
+        (process->state == PROS_PROCESS_DEAD && state != PROS_PROCESS_DEAD)) {
+        object_wait_owner_unlock(process, wait_lock_token);
+        return -1;
+    }
     /* A quarantined process must remain scheduler-blocked until the security
      * quarantine is explicitly cleared. */
-    if (process->quarantined && state != PROS_PROCESS_BLOCKED)
+    if (process->quarantined && state != PROS_PROCESS_BLOCKED) {
+        object_wait_owner_unlock(process, wait_lock_token);
         return -1;
+    }
     process->state = state;
+    object_wait_owner_unlock(process, wait_lock_token);
     return 0;
 }
 
@@ -1745,7 +1764,10 @@ uint32_t process_state(const struct pros_process *process) {
  */
 int process_object_is_signaled(const struct pros_process *process)
 {
-    uint64_t irq_flags = process_irq_save();
+    uint64_t wait_lock_token = 0u;
+    if (!process || object_wait_owner_lock((void *)process,
+                                           &wait_lock_token) != 0)
+        return -1;
     int result = -1;
 
     if (process && process->object.type == PROS_OBJECT_PROCESS &&
@@ -1759,7 +1781,7 @@ int process_object_is_signaled(const struct pros_process *process)
                   process->state == PROS_PROCESS_DEAD) ? 1 : 0;
     }
 
-    process_irq_restore(irq_flags);
+    object_wait_owner_unlock((void *)process, wait_lock_token);
     return result;
 }
 
