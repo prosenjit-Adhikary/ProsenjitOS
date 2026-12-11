@@ -3050,15 +3050,6 @@ static uint8_t vfs_spawn_sched_fixture_active;
 static uint32_t vfs_spawn_sched_process_slots_before;
 static uint32_t vfs_spawn_sched_thread_slots_before;
 
-void vfs_spawn_path_scheduler_test_thread_slots(uint32_t *baseline,
-                                                uint32_t *current)
-{
-    if (baseline)
-        *baseline = vfs_spawn_sched_thread_slots_before;
-    if (current)
-        *current = thread_test_stack_slots_in_use();
-}
-
 int vfs_spawn_path_scheduler_test_adjust_thread_slots(int32_t delta)
 {
     if (!vfs_spawn_sched_fixture_active)
@@ -3088,17 +3079,16 @@ int vfs_spawn_path_scheduler_test_cleanup(void)
             return -100;
     }
     if (vfs_spawn_test_snapshot_active)
-        return -101;
+        return PROS_VFS_EBUSY;
     if (vfs_spawn_sched_mount_initialized &&
         __atomic_load_n(&vfs_spawn_sched_mount.lifetime_refs,
                         __ATOMIC_ACQUIRE) != 0u)
-        return -102;
+        return PROS_VFS_EBUSY;
     if (process_owned_slots_in_use() !=
-            vfs_spawn_sched_process_slots_before)
-        return -103;
-    if (thread_test_stack_slots_in_use() !=
+            vfs_spawn_sched_process_slots_before ||
+        thread_test_stack_slots_in_use() !=
             vfs_spawn_sched_thread_slots_before)
-        return -104;
+        return PROS_VFS_EBUSY;
 
     if (vfs_spawn_sched_file.initialized) {
         rc = vfs_vnode_put(&vfs_spawn_sched_file);
