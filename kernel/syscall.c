@@ -1132,6 +1132,40 @@ int syscall_selftest(struct pros_process *process) {
             return -4;
     }
 
+    if (process && process->windows_handles) {
+        uint64_t event_handle = syscall_event_create(
+            process, 0u, 0u,
+            PROS_WIN_ACCESS_SYNCHRONIZE |
+                PROS_WIN_ACCESS_EVENT_MODIFY_STATE,
+            0u, 0u);
+        struct pros_object *event_object = 0;
+        uint64_t native_rights = 0u;
+        if (event_handle == PROSENJIT_SYSCALL_EINVAL ||
+            event_handle == PROSENJIT_SYSCALL_ENOMEM ||
+            event_handle == PROSENJIT_SYSCALL_EIO ||
+            event_handle == PROSENJIT_SYSCALL_EPERM ||
+            pros_win_handle_acquire(process->windows_handles, event_handle,
+                PROS_WIN_ACCESS_SYNCHRONIZE, PROS_OBJECT_EVENT,
+                &event_object, &native_rights) != 0 ||
+            (native_rights & PROSENJIT_CAP_READ) == 0u ||
+            object_event_is_signaled(
+                (struct pros_event_object *)event_object) != 0 ||
+            object_release(event_object) != 0 ||
+            syscall_event_modify(process, event_handle, 1) !=
+                PROSENJIT_SYSCALL_OK ||
+            pros_win_handle_acquire(process->windows_handles, event_handle,
+                PROS_WIN_ACCESS_SYNCHRONIZE, PROS_OBJECT_EVENT,
+                &event_object, &native_rights) != 0 ||
+            object_event_is_signaled(
+                (struct pros_event_object *)event_object) != 1 ||
+            object_release(event_object) != 0 ||
+            syscall_event_modify(process, event_handle, 0) !=
+                PROSENJIT_SYSCALL_OK ||
+            pros_win_handle_close(process->windows_handles,
+                                  event_handle) != 0)
+            return -9;
+    }
+
     syscall_dispatch(0, frame);
     syscall_dispatch(regs, 0);
     return 0;
