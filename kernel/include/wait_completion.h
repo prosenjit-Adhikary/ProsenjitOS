@@ -394,7 +394,8 @@ static inline int pros_wait_coordinator_init(
     coordinator->outcome = PROS_WAIT_OUTCOME_NONE;
     coordinator->winner_index = PROS_WAIT_WINNER_NONE;
     coordinator->wait_mode = PROS_WAIT_SET_ANY;
-    coordinator->wait_object_count = expected_links;
+    coordinator->wait_object_count = expected_links > PROS_WAIT_SET_MAX_OBJECTS
+        ? PROS_WAIT_SET_MAX_OBJECTS : expected_links;
     coordinator->signaled_mask = 0u;
     coordinator->state = PROS_WAIT_COORDINATOR_ARMING;
     return 0;
