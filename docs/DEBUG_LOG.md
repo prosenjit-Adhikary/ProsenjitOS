@@ -2916,3 +2916,37 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
   publish DEAD. This verifies retryable teardown rather than only the success
   path.
 - Test commit: `97a8a8174df3bbdef7dcee3912bbe0755d33d81f`.
+
+
+## 2026-12-11 — Retired coordinated wait and process teardown regression
+
+- The exact-head Build/Boot run for pre-fix head
+  `23351b92034b2f16a4c9990cb66af879f7ecbc75` failed in the ISO QEMU
+  boot milestone `bootstrap process thread termination before native spawn`.
+  The preceding `CLOSE failed: invalid/stale handle=0x101` diagnostic is
+  emitted by the CPL3 negative stale-handle test; it is not itself the
+  termination failure.
+- Source tracing found that a normally signaled coordinated wait drains all
+  owner links and retires its registration, but leaves the immutable
+  coordinator/completion result attached to the thread until the next wait
+  generation. The generic registration validator and process-termination
+  completion preflight accepted only active coordinated registrations or
+  CANCELLED terminal outcomes. They therefore rejected a fully detached,
+  correctly completed SIGNALED registration during later process teardown.
+- Added a strict retired-registration validator. It requires no primary wait
+  tuple, zero owner pins, an idle RETIRED registration, matching wait and
+  completion generations, a RETIRED coordinator with a valid terminal outcome,
+  and an exactly matching immutable completion outcome/winner index.
+- Generic wait validation now accepts either a valid active registration or
+  this fully detached retired state. Process termination accepts a retired
+  terminal result only after the same complete validation; active competing
+  SIGNALLED/REVOKED results remain rejected until their owner links are drained.
+- Extended the in-kernel ARMING/recheck regression to verify that a synchronously
+  completed, retired SIGNALED wait passes both generic registration validation
+  and process-termination completion preflight.
+- Implementation commit: `88555c81d76a82860cffdaf66659d2e4b64090e4`.
+- This fix has **not yet been built or boot-tested**. The preceding exact-head
+  Build/Boot run `48695081691` failed; Security Architecture run
+  `48695081780` passed on the pre-fix head. Exact-head Build/Boot and Security
+  Architecture must be rerun after the remaining waitability implementation
+  and hardening batch. PR #767 remains Draft/Open/Unmerged.
