@@ -312,9 +312,10 @@ static uint64_t syscall_event_modify(
 }
 
 /*
- * First guest wait syscall slice: EVENT HANDLEs only. Process/thread HANDLE
- * state queries exist, but their blocking owner queues are not yet integrated;
- * reject those types instead of treating them as EVENTs.
+ * Guest wait syscall: EVENT HANDLEs support coordinated blocking waits.
+ * PROCESS/THREAD HANDLEs support terminal-state observation, including mixed
+ * sets when already satisfied; unsignaled PROCESS/THREAD owners are not yet
+ * linked into the blocking coordinator and therefore fail closed.
  *
  * ABI registers: rdi=user HANDLE array, rsi=count, rdx=waitAll,
  * rcx=DWORD timeout_ms, rbx=reserved (must be zero).
@@ -430,10 +431,11 @@ static uint64_t syscall_windows_handle_wait(
     }
 
     /*
-     * PROCESS and THREAD handles are currently waitable for zero-time
-     * observation only. Their blocking owner queues are not yet wired into
-     * the multi-owner coordinator. Never cast them to EVENT or silently omit
-     * them from a blocking wait set.
+     * PROCESS and THREAD terminal states are monotonic and can satisfy a
+     * wait immediately, including mixed sets. If any such owner is still
+     * unsignaled, a zero timeout returns WAIT_TIMEOUT; a nonzero/INFINITE
+     * timeout is rejected until those owners have blocking coordinator links.
+     * Never cast them to EVENT or silently omit them from a blocking set.
      */
     uint32_t ready_count = 0u;
     uint32_t ready_winner = PROS_WAIT_WINNER_NONE;
