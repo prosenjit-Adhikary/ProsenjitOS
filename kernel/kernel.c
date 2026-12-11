@@ -678,6 +678,7 @@ event_retry_done:
         ;
     }
     serial_write("ProsenjitOS: coordinated EVENT revoke queue-saturation retry passed\\n");
+    serial_write("ProsenjitOS: coordinated EVENT signal queue-saturation retry passed\\n");
 }
 
 static void cpl3_bootstrap_user_thread_entry(void) {
