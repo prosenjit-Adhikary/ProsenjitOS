@@ -376,3 +376,48 @@ This refresh supersedes older status statements above where they conflict with t
 - Build/Boot workflow run `48226540703` completed successfully on this exact head. Its job passed the DML unit-test step, warnings-as-errors kernel build, ISO QEMU boot, and Native BIOS QEMU boot.
 - Security Architecture workflow run `48226540710` completed successfully on this exact head, including the wait-coordinator lifecycle and exactly-once completion race tests.
 - These passes validate the implemented source and tests on this head; they do not close the production integration gaps listed above. Keep PR #767 Draft/Open/Unmerged until those gaps and their exact-head tests are complete.
+
+
+### Production deadline owner and deferred timeout worker — 2026-12-11
+
+The previous audit described only timeout conversion. The finalization branch
+now adds a production deadline owner link to the shared generation-bound wait
+registration:
+
+- `PROS_THREAD_WAIT_TIMEOUT` is a typed owner kind with a single bounded
+  deadline queue owned by the existing deferred wait worker. Each thread has
+  one active absolute PIT deadline; the deadline is represented by a normal
+  registration link, not a parallel per-thread waiter queue.
+- The queue has bounded capacity, validates count/slot uniqueness and exact
+  registration generation, and rejects duplicate or stale links. The
+  registration's link count and the thread's deadline-active bit are cross
+  checked by the scheduler validator.
+- Deadline publication is part of the coordinated ARMING transaction.
+  `thread_wait_registration_arm_and_block_coordinated()` rechecks the
+  deadline under the deadline-owner lock, so an already-expired finite
+  timeout completes synchronously without a lost wake.
+- The worker scans absolute deadlines in thread context after each idle HLT
+  wake. IRQ0 remains bounded: it only advances the monotonic tick source and
+  never acquires owner locks, releases references, or invokes callbacks.
+- For a due deadline, the worker reserves deferred completion capacity and
+  retains the thread before claiming TIMED_OUT. If capacity is unavailable,
+  the coordinator remains PENDING and the deadline stays linked for retry.
+  Signal, timeout, cancellation, process termination, and revocation still
+  arbitrate through the one registration coordinator.
+- A finite deadline keeps the worker eligible for timer-driven service while
+  a CPL3 thread is running. Worker shutdown/reap is rejected while deadline
+  links remain.
+- Added timed EVENT and IPC kernel entry points. The boot regressions require
+  asynchronous EVENT timeout completion through the worker and immediate IPC
+  timeout registration/retirement; ISO and native BIOS QEMU must emit the
+  corresponding markers.
+
+The branch is not yet exact-head validated. The new deadline queue and tests
+must pass warnings-as-errors, Security Architecture, ISO QEMU and native BIOS
+QEMU before the implementation can be called complete.
+
+**Remaining gates:** Windows HANDLE wait syscall and usercopy/result mapping;
+production multi-object WaitAny/WaitAll with all-or-none auto-reset acquisition;
+process/thread wait owner queues; repeated timeout/signal/cancel/revoke stress;
+SMP synchronization proof and physical hardware validation. The current
+scheduler/object locking remains UP-only.
