@@ -54,6 +54,8 @@ enum pros_thread_wait_kind {
     PROS_THREAD_WAIT_THREAD = 5,
 };
 
+#define PROS_THREAD_WAITERS_MAX 32u
+
 struct pros_cpu_context {
     uint64_t r15, r14, r13, r12;
     uint64_t rbx, rbp;
@@ -135,8 +137,6 @@ struct pros_thread {
     uint64_t wait_deadline_tick;
     uint32_t wait_deadline_active;
     /* A completed coordinated syscall must consume its result on re-entry. */
-#define PROS_THREAD_WAITERS_MAX 32u
-
     uint32_t wait_resume_pending;
     /* Bounded THREAD HANDLE wait registrations; appended after ABI fields. */
     uint32_t waitable_waiter_count;
