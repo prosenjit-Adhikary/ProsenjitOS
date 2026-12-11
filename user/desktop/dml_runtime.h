@@ -39,10 +39,29 @@ struct pros_dml_runtime_ops {
 };
 
 /*
+ * Runtime-local identity for one started desktop session. The root slot and
+ * generation distinguish successive sessions; the cookie and address bind
+ * the reference to one initialized runtime lifetime. This is not an
+ * authorization capability or a cross-process/global identifier.
+ */
+struct pros_dml_session_ref {
+    uint32_t session_id;
+    uint32_t reserved;
+    uint64_t generation;
+    uint64_t runtime_cookie;
+    uintptr_t runtime_address;
+};
+
+/*
  * Single-owner session orchestrator. One root desktop session may be active
  * at a time. Dependencies are started in dependency-first order and stopped
- * in reverse order. This module does not itself implement process creation;
- * the adapter must use a real, permission-checked OS process API.
+ * in reverse order. A global atomic try-gate rejects concurrent operations
+ * and backend callback re-entry; callers may retry ESTATE. This is serialized
+ * control-plane safety, not multi-session or kernel/process SMP safety. The
+ * manager/catalog must remain immutable while a runtime is in use. Runtime
+ * storage must be zero-initialized and initialized exactly once. This module
+ * does not itself implement process creation; the adapter must use a real,
+ * permission-checked OS process API.
  */
 struct pros_dml_runtime {
     uint32_t magic;
@@ -75,5 +94,11 @@ int pros_dml_runtime_active(const struct pros_dml_runtime *runtime,
 int pros_dml_runtime_event_next(
     struct pros_dml_runtime *runtime,
     struct pros_dml_runtime_event *event_out);
+int pros_dml_runtime_get_session_ref(
+    const struct pros_dml_runtime *runtime,
+    struct pros_dml_session_ref *out_ref);
+int pros_dml_runtime_validate_session_ref(
+    const struct pros_dml_runtime *runtime,
+    const struct pros_dml_session_ref *session_ref);
 
 #endif
