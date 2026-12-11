@@ -3094,3 +3094,11 @@ change is source-only and has not been built or executed.
 - Traced HANDLE WAIT syscall re-entry: it validates the retired/idle registration and matching completion generation, consumes the immutable outcome once, and maps signal index / timeout / revoke without re-registering or consuming an auto-reset EVENT twice.
 - Strengthened the scheduler self-test: failed enqueue must leave `wait_resume_pending` clear and preserve the original frame; successful retry must publish the marker and rewind RIP/RAX to the original two-byte INT syscall.
 - Added source guards for both marker invariants. No tests, build, QEMU, or CI were run; exact-head CPL3 runtime validation remains open.
+
+## 2026-12-11 — CPL3 HANDLE wait ABI fixture
+
+- Extended the existing `.user_text` CPL3 fixture to create a synchronize-only, initially-signaled manual-reset EVENT and call the real `PROSENJIT_SYS_HANDLE_WAIT` syscall with a user-memory HANDLE array.
+- Covered WaitAny index zero, one-element WaitAll, EVENT reset followed by zero-timeout `WAIT_TIMEOUT`, EVENT set followed by a successful wait, invalid user-array pointer `EFAULT`, and Windows HANDLE close.
+- Added `scripts/test_cpl3_handle_wait_fixture.sh` and `make cpl3-handle-wait-fixture-test` source guards. The guard deliberately documents that this is immediate/nonblocking coverage, not proof of a blocked CPL3 wake/resume.
+- Updated both waitability gate documents to distinguish the new CPL3 ABI fixture from the still-open true blocking/resume, Win32 TEB/runtime, SMP, and exact-head validation gates.
+- No build, host tests, QEMU, or CI were run.
