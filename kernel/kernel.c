@@ -643,17 +643,39 @@ void user_mode_test_complete(void) {
     {
         uint64_t spawned_pid = 0u;
         int32_t spawned_exit_code = -1;
+        struct pros_process *spawned_process;
+        struct pros_thread *spawned_thread;
         if (copy_from_user(&cpl3_spawn_parent->address_space, &spawned_pid,
                            USER_DATA_VA + 160u, sizeof(spawned_pid)) != 0 ||
             copy_from_user(&cpl3_spawn_parent->address_space,
                            &spawned_exit_code, USER_DATA_VA + 168u,
-                           sizeof(spawned_exit_code)) != 0 ||
-            spawned_pid == 0u || spawned_exit_code != 37 ||
-            process_lookup(spawned_pid) != 0 ||
-            process_owned_thread_lookup(spawned_pid) != 0) {
-            serial_write("ProsenjitOS: ERROR CPL3 positive PROCESS_SPAWN + terminate/wait/reap failed\n");
+                           sizeof(spawned_exit_code)) != 0) {
+            serial_write("ProsenjitOS: ERROR CPL3 positive spawn result usercopy failed\\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
+        spawned_process = process_lookup(spawned_pid);
+        spawned_thread = process_owned_thread_lookup(spawned_pid);
+        if (spawned_pid == 0u || spawned_exit_code != 37 ||
+            spawned_process != 0 || spawned_thread != 0) {
+            serial_write("ProsenjitOS: CPL3 positive spawn reap diagnostic pid=");
+            serial_hex64(spawned_pid);
+            serial_write(" exit=");
+            serial_hex64((uint64_t)(int64_t)spawned_exit_code);
+            serial_write(" process=");
+            serial_hex64((uint64_t)(uintptr_t)spawned_process);
+            serial_write(" process_state=");
+            serial_hex64(spawned_process ?
+                process_state(spawned_process) : UINT64_MAX);
+            serial_write(" thread=");
+            serial_hex64((uint64_t)(uintptr_t)spawned_thread);
+            serial_write(" thread_state=");
+            serial_hex64(spawned_thread ?
+                thread_state(spawned_thread) : UINT64_MAX);
+            serial_write("\\n");
+            serial_write("ProsenjitOS: ERROR CPL3 positive PROCESS_SPAWN + terminate/wait/reap failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
         serial_write("ProsenjitOS: CPL3 positive VFS PROCESS_SPAWN + PROCESS_TERMINATE + PROCESS_WAIT + REAP passed\n");
     }
     serial_write("ProsenjitOS: CPL3 PROCESS_SPAWN validation syscall passed\n");
