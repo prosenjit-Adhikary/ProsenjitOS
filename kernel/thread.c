@@ -2003,7 +2003,13 @@ static struct pros_thread *thread_dequeue_for_dispatch(
         if (!next) break;
 
         if (!thread_process_runnable(next)) {
-            next->state = thread_ineligible_state(next);
+            uint32_t ineligible_state = thread_ineligible_state(next);
+            if (ineligible_state == PROS_THREAD_DEAD) {
+                if (thread_publish_dead_state(next) != 0)
+                    break;
+            } else {
+                next->state = ineligible_state;
+            }
             if (next->state == PROS_THREAD_DEAD) {
                 next->interrupt_frame = 0;
                 next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
