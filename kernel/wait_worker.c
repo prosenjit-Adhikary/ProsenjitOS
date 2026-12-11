@@ -246,6 +246,16 @@ int thread_wait_worker_is_started(void)
            WAIT_WORKER_UNINITIALIZED;
 }
 
+uint32_t thread_wait_worker_debug_state(void)
+{
+    return (uint32_t)thread_state(&wait_worker_thread);
+}
+
+uint32_t thread_wait_worker_debug_pending(void)
+{
+    return __atomic_load_n(&wait_worker_queue.count, __ATOMIC_ACQUIRE);
+}
+
 int thread_wait_worker_is_ready(void)
 {
     return __atomic_load_n(&wait_worker_lifecycle, __ATOMIC_ACQUIRE) ==
