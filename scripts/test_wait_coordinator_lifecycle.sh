@@ -84,4 +84,7 @@ WORKER_SOURCE="$ROOT/kernel/wait_worker.c"
 test "$(grep -nF 'if (made_progress)' "$WORKER_SOURCE" | head -n1 | cut -d: -f1)" -lt "$(grep -nF 'pros_wait_worker_gate_prepare_park' "$WORKER_SOURCE" | head -n1 | cut -d: -f1)"
 grep -Fq '(void)thread_schedule();' "$WORKER_SOURCE"
 grep -Fq 'coordinated EVENT production signal/revoke worker handoff passed' "$ROOT/kernel/kernel.c"
+grep -Fq 'PROS_WAIT_DEFERRED_QUEUE_CAPACITY' "$ROOT/kernel/kernel.c"
+grep -Fq 'object_revoke_all(&retry_event.object) != -1' "$ROOT/kernel/kernel.c"
+grep -Fq 'coordinated EVENT revoke queue-saturation retry passed' "$ROOT/kernel/kernel.c"
 test "$(grep -Fc 'waiters[PROS_EVENT_WAITERS_MAX]' "$EVENT_HEADER")" -eq 1
