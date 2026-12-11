@@ -3006,3 +3006,10 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
   lifecycle suite. This exercises atomic coordinator primitives under real
   host parallelism, not kernel scheduler SMP safety. The test has not yet
   been compiled or executed.
+
+- Added a second host-parallel stress scenario racing four independent object
+  signals against a timeout completion source for both WaitAny and WaitAll.
+  Across 10,000 generations per mode it asserts exactly one successful
+  claimant and verifies that the terminal outcome/winner index matches the
+  claimant. The lifecycle script now guards this test's presence. Source-only;
+  not yet compiled or executed.
