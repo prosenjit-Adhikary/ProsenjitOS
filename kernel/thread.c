@@ -3950,6 +3950,51 @@ int thread_kernel_selftest(void) {
         wait_set_winner != PROS_WAIT_WINNER_NONE)
         return -14;
 
+    /*
+     * Production coordinator arbitration contract. Exercise mode selection
+     * before publication, partial ALL readiness, reset retraction, duplicate
+     * notifications, and final all-object completion.
+     */
+    static struct pros_wait_coordinator wait_any_coordinator_probe;
+    static struct pros_wait_coordinator wait_all_coordinator_probe;
+    uint32_t wait_coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+    if (pros_wait_coordinator_init(&wait_any_coordinator_probe, 111u, 3u) != 0 ||
+        pros_wait_coordinator_set_mode(&wait_any_coordinator_probe, 111u,
+            PROS_WAIT_SET_ANY, 3u) != 0 ||
+        pros_wait_coordinator_publish_link(&wait_any_coordinator_probe, 111u) != 0 ||
+        pros_wait_coordinator_publish_link(&wait_any_coordinator_probe, 111u) != 0 ||
+        pros_wait_coordinator_publish_link(&wait_any_coordinator_probe, 111u) != 0 ||
+        pros_wait_coordinator_arm(&wait_any_coordinator_probe, 111u) != 0 ||
+        pros_wait_coordinator_claim_object(&wait_any_coordinator_probe, 111u, 2u) != 1 ||
+        pros_wait_coordinator_read(&wait_any_coordinator_probe, 111u,
+            &wait_coordinator_state, &wait_set_outcome, &wait_set_winner) != 0 ||
+        wait_coordinator_state != PROS_WAIT_COORDINATOR_COMPLETED ||
+        wait_set_outcome != PROS_WAIT_OUTCOME_SIGNALED || wait_set_winner != 2u)
+        return -19;
+
+    if (pros_wait_coordinator_init(&wait_all_coordinator_probe, 112u, 3u) != 0 ||
+        pros_wait_coordinator_set_mode(&wait_all_coordinator_probe, 112u,
+            PROS_WAIT_SET_ALL, 3u) != 0 ||
+        pros_wait_coordinator_publish_link(&wait_all_coordinator_probe, 112u) != 0 ||
+        pros_wait_coordinator_publish_link(&wait_all_coordinator_probe, 112u) != 0 ||
+        pros_wait_coordinator_publish_link(&wait_all_coordinator_probe, 112u) != 0 ||
+        pros_wait_coordinator_arm(&wait_all_coordinator_probe, 112u) != 0 ||
+        pros_wait_coordinator_claim_object(&wait_all_coordinator_probe, 112u, 0u) != 2 ||
+        pros_wait_coordinator_claim_object(&wait_all_coordinator_probe, 112u, 0u) != 0 ||
+        pros_wait_coordinator_clear_object(&wait_all_coordinator_probe, 112u, 0u) != 0 ||
+        pros_wait_coordinator_claim_object(&wait_all_coordinator_probe, 112u, 1u) != 2 ||
+        pros_wait_coordinator_read(&wait_all_coordinator_probe, 112u,
+            &wait_coordinator_state, 0, 0) != 0 ||
+        wait_coordinator_state != PROS_WAIT_COORDINATOR_PENDING ||
+        pros_wait_coordinator_claim_object(&wait_all_coordinator_probe, 112u, 0u) != 2 ||
+        pros_wait_coordinator_claim_object(&wait_all_coordinator_probe, 112u, 2u) != 1 ||
+        pros_wait_coordinator_read(&wait_all_coordinator_probe, 112u,
+            &wait_coordinator_state, &wait_set_outcome, &wait_set_winner) != 0 ||
+        wait_coordinator_state != PROS_WAIT_COORDINATOR_COMPLETED ||
+        wait_set_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+        wait_set_winner != PROS_WAIT_WINNER_NONE)
+        return -20;
+
     /* Shared registration owns one base reference plus every published link. */
     static struct pros_wait_registration registration_probe;
     static uint32_t registration_owner_tokens[PROS_WAIT_REGISTRATION_MAX_LINKS + 1u];
