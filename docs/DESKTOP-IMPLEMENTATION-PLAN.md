@@ -44,8 +44,8 @@ Supported window system / graphics stack
   - existing Xorg/X11 or Wayland components, where compatible
         |
 Installable desktop environment
-  - initial target: XFCE
-  - future candidates: KDE Plasma, GNOME, other compatible DEs
+  - first-release targets: KDE Plasma, Xfce, and a Windows-compatible shell profile (ReactOS Explorer is a research/reference candidate)
+  - the target catalog is not a runtime-support claim; each DE remains planned until its own acceptance gates pass
         |
 Desktop applications
 ```
@@ -144,13 +144,13 @@ Before moving code, record its current behavior and callers. For every migration
 ### Phase 4 — First real desktop integration
 - [ ] Select a compatible existing Xorg/X11 or Wayland route based on actual dependency and ABI feasibility.
 - [ ] Integrate the chosen window system as an external userspace component; do not implement a custom window system as a shortcut.
-- [ ] Bring up XFCE as the initial target only after the required window-system and service prerequisites work.
+- [ ] Bring up Xfce as the first integration candidate only after the required window-system and service prerequisites work; this is the first implementation slice, not a reduction of the three first-release targets.
 - [ ] Verify real display presentation, keyboard/pointer events, terminal/application launch, logout, and session shutdown.
 - **Exit gate:** boot-to-session works in a reproducible environment with logs and no kernel-boundary violation.
 
 ### Phase 5 — Additional desktop environments
 - [ ] Document supported versions and dependencies for each candidate desktop.
-- [ ] Add KDE Plasma, GNOME, or other environments only after their runtime, graphics stack, services, and dependencies are supported.
+- [ ] Add KDE Plasma after the first end-to-end Xfce/Linux-POSIX desktop path, only when its runtime, graphics stack, services, and dependencies are supported. Separately evaluate the Windows-compatible shell against the native PE/Win32/COM runtime; ReactOS Explorer is a reference candidate, not an approved source-code import.
 - [ ] Test install/remove/update, default-session switching, missing dependencies, failed startup, and recovery.
 - **Exit gate:** each advertised desktop has independent, repeatable acceptance evidence; unsupported environments are clearly reported as unsupported.
 
@@ -190,14 +190,15 @@ Display/input device binding
 -> shared userspace display/input services
 -> DML session orchestration
 -> existing Xorg/X11 or Wayland (compatible route)
--> XFCE initial target
+-> Xfce first integration candidate
+-> KDE Plasma after the same compatibility gates; separately, Windows-compatible shell after PE/Win32/COM readiness
 -> desktop applications
 
 The chain may be developed in parallel only where dependencies permit; downstream desktop integration must not be declared complete while an upstream gate is missing.
 
 ## 10. Current status
 
-This document defines the target and work plan; it is not proof of a complete desktop implementation. The host-testable DML registry/preflight source exists under `user/desktop/`, with a dedicated unit-test source and `make desktop-unit-test` target. It validates bounded manifests and dependency graphs and selects a default entry; it does not install packages, spawn processes, launch a window system, or run a desktop session. A source audit found and fixed a missing error return in `pros_dml_select()` for an uninitialized/corrupt manager; regression cases for an uninitialized manager and an out-of-range registry count were added to `tests/desktop_manager_test.c` (commits `195f2b7` and `d4d0c47`). The `scripts/desktop_complete.sh` prerequisite gate now runs the DML host unit-test target, treats QEMU timeout as expected only when required boot milestones are present, and explicitly reports that a passing prerequisite gate does not prove GUI runtime. The host unit test and gate have not yet been executed after these changes, so build/runtime verification remains pending. The complete userspace init/service path, end-to-end input route, real window-system runtime, XFCE session, and boot-to-desktop verification still require source and runtime evidence. Treat conflicting status documentation as a reason to audit, not as grounds to assume completion.
+This document defines the target and work plan; it is not proof of a complete desktop implementation. The immutable DML target catalog now lists KDE Plasma, Xfce, and a Windows-compatible shell profile. All three are explicitly PLANNED, not installable or runtime-supported, until their individual package, session, graphics, input, lifecycle, security, and QEMU/hardware acceptance gates pass. The host-testable DML registry/preflight source exists under `user/desktop/`, with a dedicated unit-test source and `make desktop-unit-test` target. It validates bounded manifests and dependency graphs and selects a default entry; it does not install packages, spawn processes, launch a window system, or run a desktop session. A source audit found and fixed a missing error return in `pros_dml_select()` for an uninitialized/corrupt manager; regression cases for an uninitialized manager and an out-of-range registry count were added to `tests/desktop_manager_test.c` (commits `195f2b7` and `d4d0c47`). The `scripts/desktop_complete.sh` prerequisite gate now runs the DML host unit-test target, treats QEMU timeout as expected only when required boot milestones are present, and explicitly reports that a passing prerequisite gate does not prove GUI runtime. The host unit test and desktop prerequisite gate passed in exact-head Build/Boot workflow run #13925 (PR #770, commit `8360e157dcaaa42b9e9bb507081c103fab44a3af`), including the step “Validate desktop scripts and run DML unit tests.” This verifies host-side DML registry/preflight tests and script checks only; it does not verify userspace service launch, display/input delivery, a window system, an Xfce session, or boot-to-desktop runtime. The complete userspace init/service path, end-to-end input route, real window-system runtime, XFCE session, and boot-to-desktop verification still require source and runtime evidence. Treat conflicting status documentation as a reason to audit, not as grounds to assume completion.
 
 ## 11. Related documentation
 
@@ -278,8 +279,19 @@ A release can be described as **verified for a specific configuration** only whe
 3. Complete process startup, init/service management, permissions, and shared display/input service prerequisites.
 4. Implement DML manifests, dependency resolution, lifecycle supervision, diagnostics, and safe failure behavior.
 5. Add package trust and transactional update/rollback before exposing general install/update operations.
-6. Integrate one compatible window-system route and one desktop (XFCE is the initial candidate) end-to-end.
-7. Establish security, stability, and performance baselines; only then add additional desktop environments.
+6. Integrate one compatible window-system route and Xfce as the first end-to-end candidate.
+7. Establish security, stability, and performance baselines, then integrate KDE Plasma, and independently validate the Windows-compatible shell against the PE/Win32/COM compatibility layer, before claiming the three-target first release.
 8. Make small, reviewable commits. For every migration, preserve unrelated functionality, run focused checks, run relevant regressions, and keep a rollback path.
 9. If the Debian/QEMU environment is unavailable, continue source/documentation work but leave runtime, hardware, and performance gates explicitly pending.
 
+
+
+### 16.1 Windows-compatible desktop shell target
+
+The third target is a Windows-style shell profile, not a claim that Microsoft's proprietary Windows desktop source is available or may be reused. ReactOS documents its Explorer process and shell DLLs as a Windows-shell-compatible implementation; use that project for architecture and behavior research only at this stage ([ReactOS architecture](https://reactos.org/architecture/), [ReactOS source and license](https://github.com/reactos/reactos)).
+
+- Keep the shell entirely in userspace and dependent on ProsenjitOS native services.
+- The required compatibility surface includes PE process loading plus the Win32, COM, shell, windowing, graphics, input, notification-area, taskbar, Start-menu, and file-dialog APIs actually used by the selected shell version.
+- Do not run a ReactOS kernel, Linux kernel, Wine runtime, or a separate guest OS to host the shell.
+- **License blocker:** ReactOS is primarily GPL-2.0, with individual files/components potentially under other licenses. The project's intended no-sale / permission-required commercial-use policy is not compatible with imposing those restrictions on GPL-covered code. Do not copy, link, or redistribute ReactOS code until a component-by-component license review and an explicit project licensing decision are complete. A clean-room implementation using documented behavior/API contracts remains an alternative if compatible with the project's license.
+- Mark this target PLANNED until its dependency map, license decision, session startup, rendering, input, application launch, and security acceptance tests pass.
