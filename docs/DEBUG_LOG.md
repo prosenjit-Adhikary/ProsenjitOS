@@ -2997,3 +2997,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - No build, test, QEMU or CI was run. SMP remains an explicit whole-kernel
   gate: scheduler/process/thread registries are UP-oriented. Do not mark SMP
   verified or claim the full waitability phase complete.
+
+
+- Added a host-side pthread stress test for concurrent WaitAny and WaitAll
+  signal aggregation: four simultaneous signalers, 10,000 generations per
+  mode, one completion winner per generation, and immutable winner/outcome
+  verification. The source guard now requires this test to remain in the
+  lifecycle suite. This exercises atomic coordinator primitives under real
+  host parallelism, not kernel scheduler SMP safety. The test has not yet
+  been compiled or executed.
