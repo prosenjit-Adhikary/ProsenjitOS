@@ -460,7 +460,8 @@ static int thread_wait_registration_coordinated_retired_valid(
 {
     if (!thread ||
         (thread->state != PROS_THREAD_RUNNING &&
-         thread->state != PROS_THREAD_BLOCKED))
+         thread->state != PROS_THREAD_BLOCKED &&
+         thread->state != PROS_THREAD_READY))
         return 0;
 
     struct pros_wait_registration *registration =
