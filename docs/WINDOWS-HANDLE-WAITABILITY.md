@@ -515,6 +515,10 @@ thread termination. EVENT-only blocking waits continue through the coordinated
 EVENT backend. This is a deliberate fail-closed intermediate step, not full
 PROCESS/THREAD blocking wait integration.
 
+The syscall self-test now exercises the shared object-type dispatch for
+active and terminal PROCESS/THREAD objects and releases its probe references.
+This is test code only; it has not been executed on this branch yet.
+
 Source changes only; no build, boot, QEMU, or CI validation has been run.
 
 
