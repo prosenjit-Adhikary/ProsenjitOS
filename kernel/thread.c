@@ -5265,7 +5265,9 @@ int thread_kernel_selftest(void) {
                 &probe, PROS_THREAD_WAIT_EVENT, &coordinated_owner,
                 &thread_wait_primary_test_ops, &coordinated_release) != 0)
             return -1010;
-        if (pros_wait_coordinator_claim(&probe.wait_registration.coordinator,
+        if (pros_wait_coordinator_arm(&probe.wait_registration.coordinator,
+                probe.wait_generation) != 0 ||
+            pros_wait_coordinator_claim(&probe.wait_registration.coordinator,
                 probe.wait_generation, PROS_WAIT_OUTCOME_SIGNALED,
                 PROS_WAIT_WINNER_NONE) != 1 ||
             thread_wait_registration_drain_coordinated(&probe) != 0 ||
@@ -5277,6 +5279,7 @@ int thread_kernel_selftest(void) {
                 termination_probe_process) != 0 ||
             !pros_wait_registration_idle(&probe.wait_registration) ||
             thread_wait_owner_test_release_calls != 1u ||
+            thread_wait_owner_test_detach_calls != 1u ||
             !thread_wait_owner_test_release_state_ok)
             return -1012;
         thread_wait_owner_test_release_registration = 0;
