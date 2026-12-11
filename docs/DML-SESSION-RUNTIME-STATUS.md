@@ -12,6 +12,7 @@ Scope: userspace Desktop Management Layer (DML) session orchestration and native
 - Runtime-local session references bind root slot + generation + runtime cookie + runtime address. Stop/restart and runtime-lifetime changes invalidate stale references. These tokens are identity only, never authorization capabilities.
 - One global atomic nonblocking operation gate serializes init/start/stop/query/event/session-reference APIs. Concurrent operations and backend callback re-entry fail closed with ESTATE; a deterministic pthread regression covers this behavior.
 - Native DML backend adapter constructs the versioned PROCESS_SPAWN V2 request, creates per-child IPC control endpoints, sends STOP/ACK, polls process wait, supports an explicitly opted-in force-termination fallback, and retains ownership for retry after timeout or provider-cleanup failure.
+- Native backend initialization now requires a package-manager executable-verification callback. The callback receives the exact normalized executable path and manifest and must attest package authenticity/content trust; missing or rejecting callbacks fail closed before IPC handles or process creation. Cryptographic verification remains the package manager's responsibility, not an implementation claim of this adapter.
 - Session-control child helper validates STOP/ACK messages and makes ACK retry idempotent if shutdown has already completed.
 
 ## Architecture and security boundaries
@@ -26,6 +27,8 @@ Scope: userspace Desktop Management Layer (DML) session orchestration and native
 - The native adapter's package root and manifest path are inputs, not proof of package authenticity. It must remain unavailable for filesystems/packages whose executable trust state is UNKNOWN.
 
 ## Exact-head verification evidence
+
+The following PR branch includes the latest session-runtime code at `90809abd55e5a1ec580d26cb4ea5cc168ebe1e2d`; the executable trust-gate patch is being validated in a dependent PR and has no CI result until its new exact head completes.
 
 | Scope | Exact commit | Build/Boot | Security Architecture | What the evidence covers |
 |---|---|---|---|---|
