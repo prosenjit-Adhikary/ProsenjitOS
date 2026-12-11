@@ -296,6 +296,16 @@ static int runtime_init_locked(struct pros_dml_runtime *runtime,
     if (!runtime || !runtime_manager_valid(manager) ||
         !ops || !ops->start || !ops->stop)
         return PROS_DML_EINVAL;
+    /*
+     * Runtime storage is required to be zero-initialized. Reject reinitializing
+     * a live runtime object in place: doing so would discard generation and
+     * process-handle ownership even if the manager currently reports STOPPED.
+     * A deliberately reset, zeroed storage instance receives a new cookie.
+     */
+    if (runtime->magic == PROS_DML_RUNTIME_MAGIC)
+        return PROS_DML_ESTATE;
+    if (runtime->magic != 0u)
+        return PROS_DML_EINVAL;
 
     /*
      * A fresh runtime has no trustworthy process handles. Refuse to attach to
