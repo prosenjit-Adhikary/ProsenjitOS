@@ -434,3 +434,16 @@ c5808242de02e3fbd1c71c6978262a4becd57fbe,
 No CI was run. The final exact-head Build/Boot and Security Architecture
 workflows remain deferred until the remaining implementation and hardening
 gates are closed.
+
+## 13. Wait-set registration validation hardening (2026-12-11)
+
+The registration mode setter now checks the coordinator's expected link count:
+it must match the object count, or object count plus one optional deadline
+link. The mode cannot be changed after the first owner link is attached.
+
+The host lifecycle suite now contains focused cases for timed/untimed WaitAll,
+multi-object WaitAny, mismatched expected-link counts, and post-attachment
+mode mutation. The source guard requires these cases and the production
+WaitAll APIs/regression markers.
+
+This is not a test result: the host suite and final CI have not been run.
