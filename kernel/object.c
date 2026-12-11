@@ -545,9 +545,17 @@ static int event_coordinated_claim_all_locked(
         struct pros_wait_registration_link *link = &registration->links[i];
         if (!link->linked || link->kind == PROS_THREAD_WAIT_TIMEOUT)
             continue;
+        /*
+         * Atomic mixed WaitAll is only valid when every owner participates
+         * in the same lock domain. Matching lock callbacks make a different
+         * lock implementation fail closed instead of silently weakening the
+         * all-ready snapshot into a sequence of unrelated observations.
+         */
         if (link->generation != claim_link->generation || !link->ops ||
             !link->ops->wait_all_ready_locked ||
             !link->ops->wait_all_consume_locked ||
+            link->ops->lock_owner != claim_link->ops->lock_owner ||
+            link->ops->unlock_owner != claim_link->ops->unlock_owner ||
             link->ops->validate_locked(link) != 0)
             return -1;
         ++observed;
