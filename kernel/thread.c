@@ -5455,23 +5455,28 @@ int thread_kernel_selftest(void) {
         thread_wait_owner_test_fail_detach = 1u;
         thread_wait_owner_test_release_calls = 0u;
         thread_wait_owner_test_release_state_ok = 1u;
-        if (thread_wait_registration_begin_coordinated(&probe, 2u) != 0 ||
-            thread_wait_registration_publish_link_with_ops(
+        if (thread_wait_registration_begin_coordinated(&probe, 2u) != 0)
+            return -141;
+        if (thread_wait_registration_publish_link_with_ops(
                 &probe, PROS_THREAD_WAIT_EVENT, &first_owner,
-                &thread_wait_primary_test_ops, &abort_release) != 0 ||
-            thread_wait_registration_abort_and_drain_coordinated(&probe) == 0 ||
-            thread_wait_owner_test_lock_depth != 0u ||
+                &thread_wait_primary_test_ops, &abort_release) != 0)
+            return -142;
+        if (thread_wait_registration_abort_and_drain_coordinated(&probe) == 0)
+            return -143;
+        if (thread_wait_owner_test_lock_depth != 0u ||
             thread_wait_owner_test_release_calls != 0u ||
             probe.wait_registration.link_count != 1u ||
-            !probe.wait_registration.coordinator_bound ||
-            thread_wait_registration_abort_and_drain_coordinated(&probe) != 0 ||
-            thread_wait_owner_test_lock_depth != 0u ||
+            !probe.wait_registration.coordinator_bound)
+            return -144;
+        if (thread_wait_registration_abort_and_drain_coordinated(&probe) != 0)
+            return -145;
+        if (thread_wait_owner_test_lock_depth != 0u ||
             thread_wait_owner_test_max_lock_depth != 1u ||
             thread_wait_owner_test_detach_calls != 2u ||
             thread_wait_owner_test_release_calls != 1u ||
             !pros_wait_registration_idle(&probe.wait_registration) ||
             probe.state != PROS_THREAD_RUNNING || thread_is_queued(&probe))
-            return -94;
+            return -146;
 
         }
 
@@ -5596,11 +5601,14 @@ int thread_kernel_selftest(void) {
 
         /* A completed wait may already be READY when process teardown starts. */
         probe.state = PROS_THREAD_READY;
-        if (thread_enqueue(&probe) != 0 ||
-            !thread_wait_registration_valid(&probe) ||
-            !thread_wait_termination_completion_valid(&probe) ||
-            thread_remove_queued(&probe) != 0)
-            return -94;
+        if (thread_enqueue(&probe) != 0)
+            return -147;
+        if (!thread_wait_registration_valid(&probe))
+            return -148;
+        if (!thread_wait_termination_completion_valid(&probe))
+            return -149;
+        if (thread_remove_queued(&probe) != 0)
+            return -150;
         probe.state = PROS_THREAD_BLOCKED;
     }
 
