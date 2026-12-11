@@ -782,6 +782,86 @@ event_retry_done:
     }
 
     /*
+     * WaitAll must retain the first auto-reset signal while another EVENT is
+     * pending, then consume both signals only after the shared claim succeeds.
+     */
+    {
+        static struct pros_event_object all_first;
+        static struct pros_event_object all_second;
+        static struct pros_event_object manual_first;
+        static struct pros_event_object manual_second;
+        struct pros_event_object *all_events[2] = {
+            &all_first, &all_second
+        };
+        uint32_t all_state = PROS_WAIT_COORDINATOR_EMPTY;
+        uint32_t all_outcome = PROS_WAIT_OUTCOME_NONE;
+        uint32_t all_winner = PROS_WAIT_WINNER_NONE;
+        if (object_event_init(&all_first, 0, 0) != 0 ||
+            object_event_init(&all_second, 0, 0) != 0 ||
+            object_event_wait_all_block(all_events, 2u) != 0 ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+            all_first.waiter_count != 1u || all_second.waiter_count != 1u ||
+            pros_wait_coordinator_read(
+                &cpl3_bootstrap_thread.wait_registration.coordinator,
+                cpl3_bootstrap_thread.wait_generation,
+                &all_state, 0, 0) != 0 ||
+            all_state != PROS_WAIT_COORDINATOR_PENDING ||
+            object_event_set(&all_first) != 0 ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+            all_first.signaled != 0u || all_first.wake_pending[0] != 1u ||
+            all_second.signaled != 0u || all_second.wake_pending[0] != 0u ||
+            pros_wait_coordinator_read(
+                &cpl3_bootstrap_thread.wait_registration.coordinator,
+                cpl3_bootstrap_thread.wait_generation,
+                &all_state, 0, 0) != 0 ||
+            all_state != PROS_WAIT_COORDINATOR_PENDING ||
+            object_event_set(&all_second) != 0 ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+            all_first.wake_pending[0] != 0u ||
+            all_second.wake_pending[0] != 0u ||
+            all_first.signaled != 0u || all_second.signaled != 0u ||
+            pros_wait_coordinator_read(
+                &cpl3_bootstrap_thread.wait_registration.coordinator,
+                cpl3_bootstrap_thread.wait_generation,
+                &all_state, &all_outcome, &all_winner) != 0 ||
+            all_state != PROS_WAIT_COORDINATOR_COMPLETED ||
+            all_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+            all_winner != PROS_WAIT_WINNER_NONE ||
+            thread_schedule_preempt() != 0 ||
+            thread_current() != &cpl3_bootstrap_thread ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+            all_first.waiter_count != 0u || all_second.waiter_count != 0u ||
+            all_first.object.refcount != 1u ||
+            all_second.object.refcount != 1u ||
+            cpl3_bootstrap_thread.wait_registration_pins != 0u ||
+            cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
+            !pros_wait_registration_idle(
+                &cpl3_bootstrap_thread.wait_registration) ||
+            object_event_try_acquire(&all_first) != 0 ||
+            object_event_try_acquire(&all_second) != 0 ||
+            object_release_owner(&all_first.object) != 0 ||
+            object_release_owner(&all_second.object) != 0) {
+            serial_write("ProsenjitOS: ERROR coordinated EVENT WaitAll atomic auto-reset regression failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+
+        struct pros_event_object *manual_events[2] = {
+            &manual_first, &manual_second
+        };
+        if (object_event_init(&manual_first, 1, 1) != 0 ||
+            object_event_init(&manual_second, 1, 1) != 0 ||
+            object_event_wait_all_block(manual_events, 2u) != 1 ||
+            object_event_is_signaled(&manual_first) != 1 ||
+            object_event_is_signaled(&manual_second) != 1 ||
+            object_release_owner(&manual_first.object) != 0 ||
+            object_release_owner(&manual_second.object) != 0) {
+            serial_write("ProsenjitOS: ERROR coordinated EVENT WaitAll manual-reset regression failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: coordinated EVENT WaitAll atomic auto/manual-reset regressions passed\n");
+
+    /*
      * WaitAny publishes one shared registration across both EVENT owners,
      * preserves the winning handle index, and detaches the losing event.
      */
