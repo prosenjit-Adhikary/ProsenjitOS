@@ -469,10 +469,14 @@ static uint64_t syscall_windows_handle_wait(
              * once; PROCESS/THREAD winners have no consumable state.
              */
             if (wait_all_raw && event_count != 0u) {
-                int event_wait_rc = object_event_wait_all_block(
-                    event_subset, event_count);
+                int event_wait_rc = has_deadline
+                    ? object_event_wait_all_block_until(
+                        event_subset, event_count, deadline_tick)
+                    : object_event_wait_all_block(event_subset, event_count);
                 if (event_wait_rc != 1) {
-                    result = PROSENJIT_SYSCALL_EBUSY;
+                    result = event_wait_rc == PROS_OBJECT_WAIT_TIMED_OUT
+                        ? PROSENJIT_WIN32_WAIT_TIMEOUT
+                        : PROSENJIT_SYSCALL_EBUSY;
                     goto cleanup;
                 }
             } else if (!wait_all_raw &&
