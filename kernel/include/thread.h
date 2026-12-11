@@ -49,6 +49,7 @@ enum pros_thread_wait_kind {
     PROS_THREAD_WAIT_NONE = 0,
     PROS_THREAD_WAIT_IPC = 1,
     PROS_THREAD_WAIT_EVENT = 2,
+    PROS_THREAD_WAIT_TIMEOUT = 3,
 };
 
 struct pros_cpu_context {
@@ -128,6 +129,9 @@ struct pros_thread {
     void *wait_pin_owner;
     /* Shared lifetime owner for all queue/deadline links in this wait. */
     struct pros_wait_registration wait_registration;
+    /* Absolute PIT deadline owned by the coordinated timeout-link backend. */
+    uint64_t wait_deadline_tick;
+    uint32_t wait_deadline_active;
 };
 
 _Static_assert(__builtin_offsetof(struct pros_thread, context) +
