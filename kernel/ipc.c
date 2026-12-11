@@ -779,8 +779,9 @@ static int ipc_channel_wait_legacy(struct pros_ipc_channel *channel,
     return PROSENJIT_IPC_OK;
 }
 
-static int ipc_channel_wait_coordinated(struct pros_ipc_channel *channel,
-                                        struct pros_thread *thread)
+static static int ipc_channel_wait_coordinated_internal(
+    struct pros_ipc_channel *channel, struct pros_thread *thread,
+    int has_deadline, uint64_t deadline_tick)
 {
     struct pros_wait_owner_release release = {
         0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
@@ -816,7 +817,8 @@ static int ipc_channel_wait_coordinated(struct pros_ipc_channel *channel,
         }
     }
 
-    if (thread_wait_registration_begin_coordinated(thread, 1u) != 0) {
+    if (thread_wait_registration_begin_coordinated(
+            thread, has_deadline ? 2u : 1u) != 0) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EBUSY;
     }
@@ -840,6 +842,13 @@ static int ipc_channel_wait_coordinated(struct pros_ipc_channel *channel,
         return PROSENJIT_IPC_EBUSY;
     }
 
+    if (has_deadline &&
+        thread_wait_worker_deadline_publish(thread, deadline_tick) != 0) {
+        if (thread_wait_registration_abort_and_drain_coordinated(thread) != 0)
+            return PROSENJIT_IPC_EBUSY;
+        return PROSENJIT_IPC_EBUSY;
+    }
+
     int arm_rc = thread_wait_registration_arm_and_block_coordinated(thread);
     if (arm_rc == 0)
         return PROSENJIT_IPC_OK;
@@ -848,13 +857,32 @@ static int ipc_channel_wait_coordinated(struct pros_ipc_channel *channel,
         if (pros_wait_completion_read(&thread->wait_completion,
                                       &outcome, 0) != 1)
             return PROSENJIT_IPC_EBUSY;
-        return outcome == PROS_WAIT_OUTCOME_SIGNALED
-            ? PROSENJIT_IPC_EALREADY : PROSENJIT_IPC_EINVAL;
+        if (outcome == PROS_WAIT_OUTCOME_SIGNALED)
+            return PROSENJIT_IPC_EALREADY;
+        if (outcome == PROS_WAIT_OUTCOME_TIMED_OUT)
+            return PROSENJIT_IPC_ETIMEDOUT;
+        return PROSENJIT_IPC_EINVAL;
     }
 
     if (thread_wait_registration_cancel_and_drain_coordinated(thread) != 0)
         return PROSENJIT_IPC_EBUSY;
     return PROSENJIT_IPC_EBUSY;
+}
+
+static int ipc_channel_wait_coordinated(
+    struct pros_ipc_channel *channel, struct pros_thread *thread)
+{
+    return ipc_channel_wait_coordinated_internal(channel, thread, 0, 0u);
+}
+
+int ipc_channel_wait_until(struct pros_ipc_channel *channel,
+                           struct pros_thread *thread,
+                           uint64_t deadline_tick)
+{
+    if (!channel || !thread || !thread_wait_worker_is_ready())
+        return PROSENJIT_IPC_EBUSY;
+    return ipc_channel_wait_coordinated_internal(
+        channel, thread, 1, deadline_tick);
 }
 
 int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *thread)
