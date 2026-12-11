@@ -3573,12 +3573,11 @@ fixture_restore:
     rc = process_spawn_path_owned(parent, "/spawn-test.elf",
                                   argv, argc, envp, envc,
                                   &pid, &cleanup_token);
-    if (process_set_root_mount(parent,
-                               vfs_spawn_sched_parent_old_mount) != 0) {
-        process_set_current(previous_process);
-        rc = PROS_VFS_EIO;
-        goto fail;
-    }
+    /*
+     * Keep the fixture mount attached to parent through the CPL3 PROCESS_SPAWN
+     * regression. The reaper worker's cleanup restores the old mount only
+     * after both the kernel-spawned and CPL3-spawned children are gone.
+     */
     process_set_current(previous_process);
     if (rc != PROS_VFS_OK || pid == 0u || cleanup_token != 0u) {
         if (cleanup_token != 0u)
@@ -3592,7 +3591,7 @@ fixture_restore:
         thread_test_stack_slots_in_use() !=
             vfs_spawn_sched_thread_slots_before + 1u ||
         __atomic_load_n(&vfs_spawn_sched_mount.lifetime_refs,
-                        __ATOMIC_ACQUIRE) != 1u) {
+                        __ATOMIC_ACQUIRE) != 2u) {
         rc = PROS_VFS_EIO;
         goto fail;
     }
