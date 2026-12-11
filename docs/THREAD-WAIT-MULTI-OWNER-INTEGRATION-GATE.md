@@ -1835,9 +1835,10 @@ it retains the existing bounded `pros_event_object.waiters[]` array and
 
 Implementation changes on the current Phase 2 branch:
 
-- The deferred worker now cooperatively yields after completing queued work.
-  This allows a kernel continuation made READY by the worker to resume through
-  the cooperative dispatcher instead of waiting for an interrupt-frame dispatch.
+- The deferred worker now cooperatively yields immediately after draining
+  queued work and before entering the idle park handshake. This allows a kernel
+  continuation made READY by the worker to resume through the cooperative
+  dispatcher instead of waiting for an interrupt-frame dispatch or another IRQ.
 - Added a boot regression that blocks the real bootstrap scheduler thread
   through the public EVENT wait entry, signals the EVENT, schedules the
   deferred worker, and checks queue detach, coordinator retirement, channel
