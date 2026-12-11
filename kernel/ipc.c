@@ -34,6 +34,9 @@ static void ipc_owned_channel_finalizer(struct pros_object *object,
     slot->channel.tail = 0u;
     slot->channel.count = 0u;
     slot->channel.waiter_count = 0u;
+    slot->channel.receive_reservation_generation = 0u;
+    slot->channel.receive_reservation_token = 0u;
+    slot->channel.receive_reserved = 0u;
     slot->channel.lock = 0u;
     for (uint32_t i = 0u; i < PROSENJIT_IPC_CAPACITY; ++i) {
         slot->channel.messages[i].length = 0u;
@@ -152,7 +155,12 @@ static int ipc_channel_state_valid(const struct pros_ipc_channel *channel,
         channel->head >= PROSENJIT_IPC_CAPACITY ||
         channel->tail >= PROSENJIT_IPC_CAPACITY ||
         channel->count > PROSENJIT_IPC_CAPACITY ||
-        channel->waiter_count > PROSENJIT_IPC_CAPACITY)
+        channel->waiter_count > PROSENJIT_IPC_CAPACITY ||
+        channel->receive_reserved > 1u ||
+        (channel->receive_reserved == 0u &&
+         channel->receive_reservation_token != 0u) ||
+        (channel->receive_reserved != 0u &&
+         channel->receive_reservation_token == 0u))
         return 0;
 
     for (uint32_t i = 0u; i < PROSENJIT_IPC_CAPACITY; ++i) {
@@ -190,6 +198,9 @@ int ipc_channel_init(struct pros_ipc_channel *channel) {
         channel->waiters[i] = 0;
     }
     channel->waiter_count = 0;
+    channel->receive_reservation_generation = 0u;
+    channel->receive_reservation_token = 0u;
+    channel->receive_reserved = 0u;
     channel->lock = 0;
     return PROSENJIT_IPC_OK;
 }
@@ -232,6 +243,10 @@ int ipc_channel_revoke(struct pros_ipc_channel *channel) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
+    if (channel->receive_reserved != 0u) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EBUSY;
+    }
     if (channel->object.flags == 0u &&
         object_revoke_all(&channel->object) != 0) {
         ipc_unlock(channel, irq_flags);
@@ -258,9 +273,10 @@ int ipc_channel_destroy(struct pros_ipc_channel *channel) {
     }
     int revoked =
         (channel->object.flags & PROS_OBJECT_FLAG_REVOKED) != 0u;
-    if (!revoked && (channel->count != 0u ||
+    if (channel->receive_reserved != 0u ||
+        (!revoked && (channel->count != 0u ||
                      channel->waiter_count != 0u ||
-                     channel->head != channel->tail)) {
+                     channel->head != channel->tail))) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EBUSY;
     }
@@ -344,16 +360,23 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
     return PROSENJIT_IPC_OK;
 }
 
-int ipc_channel_receive(struct pros_ipc_channel *channel,
-                        void *data, uint32_t capacity,
-                        uint32_t *length_out) {
-    if (!channel || !length_out)
+int ipc_channel_receive_reserve(struct pros_ipc_channel *channel,
+                                void *data, uint32_t capacity,
+                                uint32_t *length_out, uint64_t *token_out)
+{
+    if (token_out)
+        *token_out = 0u;
+    if (!channel || !length_out || !token_out)
         return PROSENJIT_IPC_EINVAL;
 
     uint64_t irq_flags = ipc_lock(channel);
     if (!ipc_channel_valid(channel)) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
+    }
+    if (channel->receive_reserved != 0u) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EBUSY;
     }
     if (channel->count == 0u) {
         ipc_unlock(channel, irq_flags);
@@ -365,20 +388,76 @@ int ipc_channel_receive(struct pros_ipc_channel *channel,
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EMSGSIZE;
     }
-    if (message->length != 0 && !data) {
+    if (message->length != 0u && !data) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EINVAL;
     }
+    if (channel->receive_reservation_generation == UINT64_MAX) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EBUSY;
+    }
 
-    for (uint32_t i = 0; i < message->length; ++i)
+    for (uint32_t i = 0u; i < message->length; ++i)
         ((uint8_t *)data)[i] = message->data[i];
-
     *length_out = message->length;
-    message->length = 0;
-    channel->head = (channel->head + 1u) % PROSENJIT_IPC_CAPACITY;
-    --channel->count;
+    channel->receive_reservation_token =
+        ++channel->receive_reservation_generation;
+    channel->receive_reserved = 1u;
+    *token_out = channel->receive_reservation_token;
     ipc_unlock(channel, irq_flags);
     return PROSENJIT_IPC_OK;
+}
+
+int ipc_channel_receive_commit(struct pros_ipc_channel *channel,
+                               uint64_t token)
+{
+    if (!channel || token == 0u)
+        return PROSENJIT_IPC_EINVAL;
+    uint64_t irq_flags = ipc_lock(channel);
+    if (!ipc_channel_valid(channel) || channel->receive_reserved == 0u ||
+        channel->receive_reservation_token != token || channel->count == 0u) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
+    channel->messages[channel->head].length = 0u;
+    channel->head = (channel->head + 1u) % PROSENJIT_IPC_CAPACITY;
+    --channel->count;
+    channel->receive_reserved = 0u;
+    channel->receive_reservation_token = 0u;
+    ipc_unlock(channel, irq_flags);
+    return PROSENJIT_IPC_OK;
+}
+
+int ipc_channel_receive_cancel(struct pros_ipc_channel *channel,
+                               uint64_t token)
+{
+    if (!channel || token == 0u)
+        return PROSENJIT_IPC_EINVAL;
+    uint64_t irq_flags = ipc_lock(channel);
+    if (!ipc_channel_valid(channel) || channel->receive_reserved == 0u ||
+        channel->receive_reservation_token != token) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
+    channel->receive_reserved = 0u;
+    channel->receive_reservation_token = 0u;
+    ipc_unlock(channel, irq_flags);
+    return PROSENJIT_IPC_OK;
+}
+
+int ipc_channel_receive(struct pros_ipc_channel *channel,
+                        void *data, uint32_t capacity,
+                        uint32_t *length_out)
+{
+    uint64_t token = 0u;
+    int rc = ipc_channel_receive_reserve(channel, data, capacity,
+                                         length_out, &token);
+    if (rc != PROSENJIT_IPC_OK)
+        return rc;
+    rc = ipc_channel_receive_commit(channel, token);
+    if (rc != PROSENJIT_IPC_OK)
+        (void)ipc_channel_receive_cancel(channel, token);
+    return rc;
 }
 
 uint32_t ipc_channel_count(struct pros_ipc_channel *channel) {
