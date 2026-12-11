@@ -223,6 +223,13 @@ int object_event_wait_block(struct pros_event_object *event);
 /* Returns 2 for timeout; finite deadline is an absolute monotonic PIT tick. */
 int object_event_wait_block_until(struct pros_event_object *event,
                                   uint64_t deadline_tick);
+/* Returns 0 blocked, 1 signaled, 2 timed out; winner index is zero-based. */
+int object_event_wait_any_block(
+    struct pros_event_object *const *events, uint32_t count,
+    uint32_t *winner_index_out);
+int object_event_wait_any_block_until(
+    struct pros_event_object *const *events, uint32_t count,
+    uint64_t deadline_tick, uint32_t *winner_index_out);
 int object_event_reset(struct pros_event_object *event);
 /* Returns 1 when acquired, 0 when unsignaled, and -1 for invalid/revoked. */
 int object_event_try_acquire(struct pros_event_object *event);
