@@ -57,3 +57,11 @@ These are separate branch heads. No single combined commit currently proves the 
 7. Complete Windows waitability (wait-any/wait-all, timeout, guest syscall/result mapping, CPL3 tests) on its own Phase 2 branch before claiming cross-platform wait compatibility.
 
 **Status: Phase 3 IN PROGRESS / NOT COMPLETE.** DML and kernel ABI source integration is now present on a stacked branch; exact-head validation and a real CPL3 DML session launch/stop remain required. The exact-head DML host and build checks pass, but cross-branch kernel integration, real CPL3 session launch/stop, suspend/resume, and service supervision remain unverified or unimplemented.
+
+
+### Combined DML + Phase 1/2 ABI source verification — 2026-12-11
+
+- Exact combined source head `f5abe6256934f8624c332e30eb373abba05b8257` (PR #784): Build/Boot workflow `48697652774` SUCCESS and Security Architecture workflow `48697652792` SUCCESS.
+- The combined-head build job ran the DML host suite and logs confirm: `desktop manager tests passed`, `desktop runtime tests passed`, `desktop native process backend tests passed`, `DML session control protocol tests passed`, and `desktop catalog tests passed`.
+- Kernel build/QEMU steps were skipped for this DML-only diff. The unchanged kernel/IPC base head `ed84a255983283b867ce0ffa7687f7327d89e89f` (PR #783) separately passed warnings-as-errors kernel build and ISO QEMU boot in Build/Boot run `48697198051`; Security Architecture run `48697198027` also succeeded. PR #783's Native BIOS QEMU step was skipped by path policy.
+- This proves source/ABI compilation and host tests across the stacked ancestry, not a real CPL3 DML start/STOP/ACK/reap. The kernel's existing CPL3 IPC/EVENT smoke test is not the same as exercising the DML native backend.
