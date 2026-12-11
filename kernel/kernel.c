@@ -576,10 +576,15 @@ static void kernel_event_worker_handoff_selftest(void)
             goto event_retry_fail;
 
         while (reserved_count != 0u) {
-            --reserved_count;
-            if (thread_wait_worker_cancel_reservation(
-                    &reservations[reserved_count]) != 0)
+            uint32_t index = reserved_count - 1u;
+            int cancel_rc;
+            do {
+                cancel_rc = thread_wait_worker_cancel_reservation(
+                    &reservations[index]);
+            } while (cancel_rc == -4);
+            if (cancel_rc != 0)
                 goto event_retry_fail;
+            reserved_count = index;
         }
 
         if (object_revoke_all(&retry_event.object) != 0 ||
@@ -594,19 +599,27 @@ static void kernel_event_worker_handoff_selftest(void)
             !pros_wait_registration_idle(
                 &cpl3_bootstrap_thread.wait_registration))
             goto event_retry_fail;
-    }
-    serial_write("ProsenjitOS: coordinated EVENT production signal/revoke worker handoff passed\\n");
-    serial_write("ProsenjitOS: coordinated EVENT revoke queue-saturation retry passed\\n");
-    return;
+        goto event_retry_done;
 
 event_retry_fail:
-    while (reserved_count != 0u) {
-        --reserved_count;
-        (void)thread_wait_worker_cancel_reservation(
-            &reservations[reserved_count]);
+        while (reserved_count != 0u) {
+            uint32_t index = reserved_count - 1u;
+            int cancel_rc;
+            do {
+                cancel_rc = thread_wait_worker_cancel_reservation(
+                    &reservations[index]);
+            } while (cancel_rc == -4);
+            if (cancel_rc != 0)
+                break;
+            reserved_count = index;
+        }
+        serial_write("ProsenjitOS: ERROR coordinated EVENT revoke queue-saturation retry failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+
+event_retry_done:
+        ;
     }
-    serial_write("ProsenjitOS: ERROR coordinated EVENT revoke queue-saturation retry failed\\n");
-    for (;;) __asm__ volatile ("cli; hlt");
+    serial_write("ProsenjitOS: coordinated EVENT revoke queue-saturation retry passed\\n");
 }
 
 static void cpl3_bootstrap_user_thread_entry(void) {
