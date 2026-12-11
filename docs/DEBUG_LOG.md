@@ -2943,3 +2943,23 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - No CI was run, as requested. Final exact-head Build/Boot and Security
   Architecture workflows remain deferred until implementation and hardening
   gates are complete.
+
+## 2026-12-11 — Wait-set metadata and source-guard hardening
+
+- Tightened pros_wait_registration_set_wait_set(): coordinator expected_links
+  must equal the number of object links or that number plus exactly one
+  optional deadline link. This prevents a registration from arming with an
+  object-count/owner-count mismatch.
+- Added host lifecycle unit coverage for WaitAll metadata with and without a
+  deadline, WaitAny multi-object metadata, mismatched expected-link rejection,
+  and rejecting mode changes after the first link is attached.
+- Extended the wait-coordinator source guard to require the production
+  WaitAll owner path, public API declarations, and boot regression markers.
+- Commits: 0336899293ee94241f15159445ec9cbba2fafb51,
+  5fd6a4ec69aa0e6fd2c23a401a7f952924367b66,
+  46222155760c10a61f1ba473b8d5341da025199f,
+  dd38e6372332b1c5fdd72200d97079cf1e52739f.
+- These are source changes and test additions only. The host test script has
+  not been executed in this environment, and no Build/Boot or Security
+  Architecture CI was run. Remaining HANDLE/SMP/CPL3 limitations recorded
+  above are unchanged.
