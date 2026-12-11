@@ -258,22 +258,33 @@ int object_revoke_all(struct pros_object *object) {
     struct pros_object_finalize_event finalize = {0, 0, 0};
     struct event_deferred_notice notices[PROS_EVENT_WAITERS_MAX] = { 0 };
     uint32_t notice_count = 0u;
+    int wake_rc = 0;
     uint64_t irq_flags = object_irq_save();
+    int retry_event_revoke = object && object->type == PROS_OBJECT_EVENT &&
+        object->flags == PROS_OBJECT_FLAG_REVOKED;
     if (!object || object->type == PROS_OBJECT_NONE ||
-        object->flags != 0u || object->refcount == 0u) {
+        (object->flags != 0u && !retry_event_revoke) ||
+        object->refcount == 0u) {
         object_irq_restore(irq_flags);
         return -1;
     }
+    /*
+     * EVENT revocation is persistent. If bounded worker capacity was
+     * temporarily unavailable, a caller may retry this operation; the
+     * already-revoked event must continue notifying its remaining waiters.
+     */
     object->flags = PROS_OBJECT_FLAG_REVOKED;
     if (object->type == PROS_OBJECT_EVENT) {
         struct pros_event_object *event = (struct pros_event_object *)object;
-        (void)event_wake_waiters_locked(event, 1, &finalize);
-        (void)event_wake_coordinated_locked(event, notices, &notice_count);
+        if (event_wake_waiters_locked(event, 1, &finalize) != 0)
+            wake_rc = -1;
+        if (event_wake_coordinated_locked(event, notices, &notice_count) != 0)
+            wake_rc = -1;
     }
     object_irq_restore(irq_flags);
     object_finalize_dispatch(&finalize);
-    (void)event_commit_notices(notices, notice_count);
-    return 0;
+    int commit_rc = event_commit_notices(notices, notice_count);
+    return wake_rc != 0 || commit_rc != 0 ? -1 : 0;
 }
 
 static const struct pros_thread_wait_ops event_waiter_ops;
@@ -294,6 +305,24 @@ static int event_commit_notice(struct event_deferred_notice *notice)
             notice->thread = 0;
             notice->generation = 0u;
             return rc == -2 ? -1 : 0;
+        }
+
+        /*
+         * A non-retryable commit error leaves reservation and thread-pin
+         * ownership with this producer. Roll both back after the owner lock
+         * has been dropped; never silently abandon a reserved queue slot.
+         */
+        int cancel_rc;
+        do {
+            cancel_rc = thread_wait_worker_cancel_reservation(
+                &notice->reservation);
+            if (cancel_rc == -4)
+                __asm__ volatile ("pause");
+        } while (cancel_rc == -4);
+        if (cancel_rc == 0) {
+            thread_wait_deferred_release(notice->thread);
+            notice->thread = 0;
+            notice->generation = 0u;
         }
         return -1;
     }
