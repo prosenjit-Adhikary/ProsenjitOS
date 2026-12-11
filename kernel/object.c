@@ -4945,11 +4945,24 @@ int object_selftest(void)
         int thread_recheck = thread_link ?
             thread_ops->recheck_locked(thread_link) : -1;
         object_irq_restore(flags);
-        int complete_rc = thread_recheck == 1 ?
+        if (thread_recheck == 1)
+            thread_test_fail_enqueue_once();
+        int enqueue_fail_rc = thread_recheck == 1 ?
             thread_wait_registration_complete_coordinated(&waiter) : -1;
+        int retry_state = waiter.state;
+        int retry_completion_rc = pros_wait_completion_read(
+            &waiter.wait_completion, &completion_outcome, &completion_winner);
+        int complete_rc = enqueue_fail_rc == -1 &&
+            retry_state == PROS_THREAD_BLOCKED &&
+            retry_completion_rc == 1 &&
+            completion_outcome == PROS_WAIT_OUTCOME_SIGNALED &&
+            completion_winner == PROS_WAIT_WINNER_NONE
+            ? thread_wait_registration_complete_coordinated(&waiter) : -1;
         int completion_rc = pros_wait_completion_read(&waiter.wait_completion,
             &completion_outcome, &completion_winner);
-        if (thread_recheck != 1 || complete_rc != 0 || completion_rc != 1 ||
+        if (thread_recheck != 1 || enqueue_fail_rc != -1 ||
+            retry_state != PROS_THREAD_BLOCKED || retry_completion_rc != 1 ||
+            complete_rc != 0 || completion_rc != 1 ||
             completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
             completion_winner != PROS_WAIT_WINNER_NONE ||
             waiter.state != PROS_THREAD_READY ||
@@ -5031,7 +5044,8 @@ int object_selftest(void)
         second_process.state = PROS_PROCESS_DEAD;
         int recheck_rc = second_link ? ops->recheck_locked(second_link) : -1;
         object_irq_restore(flags);
-        thread_test_fail_enqueue_once();
+        if (recheck_rc == 1)
+            thread_test_fail_enqueue_once();
         int enqueue_fail_rc = recheck_rc == 1 ?
             thread_wait_registration_complete_coordinated(&waiter) : -1;
         int retry_state = waiter.state;
