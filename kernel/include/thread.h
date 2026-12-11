@@ -224,6 +224,9 @@ int thread_register_wait_link(
 /* Begin/abort an unpublished multi-owner wait while the thread remains RUNNING. */
 int thread_wait_registration_begin_coordinated(struct pros_thread *thread,
                                                 uint32_t expected_links);
+int thread_wait_registration_begin_coordinated_mode(
+    struct pros_thread *thread, uint32_t expected_links,
+    uint32_t wait_mode, uint32_t object_count);
 int thread_wait_registration_abort_coordinated(struct pros_thread *thread);
 /* Abort a partially published ARMING wait and drain every retained owner. */
 int thread_wait_registration_abort_and_drain_coordinated(
