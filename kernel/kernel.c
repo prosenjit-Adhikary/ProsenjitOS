@@ -606,11 +606,11 @@ static void kernel_event_worker_handoff_selftest(void)
         !pros_wait_registration_idle(
             &cpl3_bootstrap_thread.wait_registration) ||
         object_event_is_signaled(&revoked_event) != -1) {
-        serial_write("ProsenjitOS: ERROR coordinated EVENT revoke/worker handoff self-test failed\\n");
+        serial_write("ProsenjitOS: ERROR coordinated EVENT revoke/worker handoff self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
-    serial_write("ProsenjitOS: coordinated EVENT production signal/revoke worker handoff passed\\n");
+    serial_write("ProsenjitOS: coordinated EVENT production signal/revoke worker handoff passed\n");
 
     /*
      * Saturate every deferred queue slot with reservations, then revoke an
@@ -735,14 +735,14 @@ event_retry_fail:
                 break;
             reserved_count = index;
         }
-        serial_write("ProsenjitOS: ERROR coordinated EVENT revoke queue-saturation retry failed\\n");
+        serial_write("ProsenjitOS: ERROR coordinated EVENT revoke queue-saturation retry failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
 
 event_retry_done:
         ;
     }
-    serial_write("ProsenjitOS: coordinated EVENT revoke queue-saturation retry passed\\n");
-    serial_write("ProsenjitOS: coordinated EVENT signal queue-saturation retry passed\\n");
+    serial_write("ProsenjitOS: coordinated EVENT revoke queue-saturation retry passed\n");
+    serial_write("ProsenjitOS: coordinated EVENT signal queue-saturation retry passed\n");
 
     /*
      * A finite deadline is a registration-owned queue link. The worker must
@@ -965,8 +965,8 @@ static void kernel_ipc_worker_handoff_selftest(void)
             goto ipc_handoff_fail;
     }
 
-    serial_write("ProsenjitOS: coordinated IPC production signal/revoke worker handoff passed\\n");
-    serial_write("ProsenjitOS: coordinated IPC send/revoke queue-saturation retry passed\\n");
+    serial_write("ProsenjitOS: coordinated IPC production signal/revoke worker handoff passed\n");
+    serial_write("ProsenjitOS: coordinated IPC send/revoke queue-saturation retry passed\n");
     return;
 
 ipc_handoff_fail:
@@ -981,7 +981,7 @@ ipc_handoff_fail:
             break;
         reserved_count = index;
     }
-    serial_write("ProsenjitOS: ERROR coordinated IPC production worker handoff regression failed\\n");
+    serial_write("ProsenjitOS: ERROR coordinated IPC production worker handoff regression failed\n");
     for (;;) __asm__ volatile ("cli; hlt");
 }
 
