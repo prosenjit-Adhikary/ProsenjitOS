@@ -971,6 +971,7 @@ int thread_manager_selftest_reset(void) {
             it->waitable_object.flags != 0u ||
             it->waitable_object.refcount != 1u ||
             it->wait_registration_pins != 0u ||
+            it->wait_resume_pending != 0u ||
             it->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
             it->wait_pin_owner != 0 ||
             !pros_wait_registration_idle(&it->wait_registration))
@@ -1011,6 +1012,7 @@ int thread_manager_selftest_reset(void) {
         it->wait_channel = 0;
         it->wait_ops = 0;
         it->blocked_syscall = 0;
+        it->wait_resume_pending = 0u;
         it->process = 0;
         it->state = PROS_THREAD_DEAD;
         it = next;
@@ -1150,6 +1152,7 @@ static int thread_initialize(struct pros_thread *thread,
     thread->wait_pin_owner = 0;
     thread->wait_deadline_tick = 0u;
     thread->wait_deadline_active = 0u;
+    thread->wait_resume_pending = 0u;
     pros_wait_registration_init_empty(&thread->wait_registration);
     (void)pros_wait_completion_init(&thread->wait_completion, 1u);
     thread->blocked_syscall = 0;
@@ -1600,6 +1603,7 @@ int thread_terminate_process(struct pros_process *process) {
         thread->wait_channel = 0;
         thread->wait_ops = 0;
         thread->blocked_syscall = 0;
+        thread->wait_resume_pending = 0u;
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
         thread->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
@@ -1722,6 +1726,7 @@ int thread_reap_process(struct pros_process *process) {
         thread->wait_channel = 0;
         thread->wait_ops = 0;
         thread->blocked_syscall = 0;
+        thread->wait_resume_pending = 0u;
     }
     thread_irq_restore(irq_flags);
     return 0;
@@ -1775,6 +1780,7 @@ int thread_reap_kernel(struct pros_thread *thread) {
     thread->wait_channel = 0;
     thread->wait_ops = 0;
     thread->blocked_syscall = 0;
+    thread->wait_resume_pending = 0u;
     return 0;
 }
 
@@ -1972,6 +1978,7 @@ static struct pros_thread *thread_dequeue_for_dispatch(
                 next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
                 next->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
                 next->blocked_syscall = 0u;
+                next->wait_resume_pending = 0u;
             }
             continue;
         }
@@ -1981,6 +1988,7 @@ static struct pros_thread *thread_dequeue_for_dispatch(
             next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
             next->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
             next->blocked_syscall = 0u;
+            next->wait_resume_pending = 0u;
             continue;
         }
         if (next->state == PROS_THREAD_BLOCKED)
@@ -1992,6 +2000,7 @@ static struct pros_thread *thread_dequeue_for_dispatch(
             next->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
             next->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
             next->blocked_syscall = 0u;
+            next->wait_resume_pending = 0u;
             next->state = PROS_THREAD_DEAD;
             continue;
         }
@@ -2216,6 +2225,7 @@ static int thread_invalid_frame_cleanup(struct pros_thread *thread)
         thread->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
         thread->wait_pin_owner || thread->wait_deadline_active != 0u ||
         thread->wait_deadline_tick != 0u ||
+        thread->wait_resume_pending != 0u ||
         !pros_wait_registration_idle(&thread->wait_registration)) {
         thread_irq_restore(flags);
         return -1;
@@ -2225,6 +2235,7 @@ static int thread_invalid_frame_cleanup(struct pros_thread *thread)
     thread->wait_channel = 0;
     thread->wait_ops = 0;
     thread->blocked_syscall = 0u;
+    thread->wait_resume_pending = 0u;
     thread->interrupt_frame = 0;
     thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     thread->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
@@ -3378,8 +3389,10 @@ int thread_wait_registration_complete_coordinated(struct pros_thread *thread)
         }
         return -1;
     }
-    if (blocked_syscall != 0u)
+    if (blocked_syscall != 0u) {
         thread->blocked_syscall = 0u;
+        thread->wait_resume_pending = 1u;
+    }
 
     return 0;
 }
