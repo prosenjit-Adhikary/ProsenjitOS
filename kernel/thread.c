@@ -1232,18 +1232,38 @@ int thread_wait_deferred_retain(void *opaque) {
  * callers must already hold object_handle_lock and have proved the thread
  * pointer is protected by an owner registration.
  */
-int thread_wait_deferred_retain_locked(void *opaque) {
+int thread_wait_owner_retain_locked(void *opaque)
+{
     struct pros_thread *thread = (struct pros_thread *)opaque;
-    if (!thread || thread->waitable_object.type != PROS_OBJECT_THREAD)
+    if (!thread || thread->waitable_object.type != PROS_OBJECT_THREAD ||
+        thread->waitable_object.subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
+        thread->waitable_object.reserved != 0u ||
+        (thread->waitable_object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
+        (thread->waitable_object.flags & PROS_OBJECT_FLAG_REVOKED) != 0u)
         return -1;
     return object_retain_locked(&thread->waitable_object);
 }
 
-int thread_wait_deferred_release_locked(void *opaque) {
+int thread_wait_owner_release_locked(void *opaque)
+{
     struct pros_thread *thread = (struct pros_thread *)opaque;
-    if (!thread || thread->waitable_object.type != PROS_OBJECT_THREAD)
+    if (!thread || thread->waitable_object.type != PROS_OBJECT_THREAD ||
+        thread->waitable_object.subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
+        thread->waitable_object.reserved != 0u ||
+        (thread->waitable_object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
+        thread->waitable_object.refcount <= 1u)
         return -1;
     return object_release_locked_nonfinalizing(&thread->waitable_object);
+}
+
+int thread_wait_deferred_retain_locked(void *opaque)
+{
+    return thread_wait_owner_retain_locked(opaque);
+}
+
+int thread_wait_deferred_release_locked(void *opaque)
+{
+    return thread_wait_owner_release_locked(opaque);
 }
 
 void thread_wait_deferred_release(void *opaque) {
