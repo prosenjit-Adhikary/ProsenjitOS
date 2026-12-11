@@ -30,7 +30,7 @@ static int thread_publish_dead_state(struct pros_thread *thread)
         return -1;
     thread->state = PROS_THREAD_DEAD;
     object_wait_owner_unlock(thread, token);
-    return 0;
+    return object_thread_notify_waiters(thread);
 }
 
 static volatile uint8_t thread_scheduler_preemption_enabled;
