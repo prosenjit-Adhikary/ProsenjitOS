@@ -499,6 +499,8 @@ static int thread_wait_registration_valid(const struct pros_thread *thread)
         return thread->wait_registration_pins == 0u &&
                thread->wait_pin_kind == PROS_THREAD_WAIT_NONE &&
                thread->wait_pin_owner == 0 &&
+               thread->wait_deadline_active == 0u &&
+               thread->wait_deadline_tick == 0u &&
                pros_wait_registration_idle(&thread->wait_registration);
     }
     if (thread->wait_kind == PROS_THREAD_WAIT_NONE || !thread->wait_ops ||
