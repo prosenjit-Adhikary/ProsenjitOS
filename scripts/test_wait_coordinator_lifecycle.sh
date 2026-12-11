@@ -95,6 +95,15 @@ grep -Fq 'object_event_wait_block_until' "$ROOT/kernel/object.c"
 grep -Fq 'coordinated timeout/deadline worker handoff passed' "$ROOT/kernel/kernel.c"
 grep -Fq 'coordinated IPC immediate timeout registration passed' "$ROOT/kernel/kernel.c"
 grep -Fq 'wait_deadline_active != 0u' "$ROOT/kernel/thread.c"
+grep -Fq 'timeout_links != thread->wait_deadline_active' "$ROOT/kernel/thread.c"
+grep -Fq 'wait_deadline_queue_consistent_locked' "$ROOT/kernel/wait_worker.c"
+grep -Fq 'wait_deadline_count' "$ROOT/kernel/wait_worker.c"
+grep -Fq 'deadline_tick == UINT64_MAX' "$ROOT/kernel/wait_worker.c"
+grep -Fq '__atomic_load_n(&wait_deadline_count, __ATOMIC_ACQUIRE) != 0u' "$ROOT/kernel/wait_worker.c"
+test "$(grep -c '^int thread_wait_worker_deadline_publish(' "$ROOT/kernel/wait_worker.c")" -eq 1
+test "$(grep -c '^int ipc_channel_wait_until(' "$ROOT/kernel/ipc.c")" -eq 1
+test "$(grep -c '^int object_event_wait_block_until(' "$ROOT/kernel/object.c")" -eq 1
+test "$(grep -c 'static struct wait_deadline_queue wait_deadline_queue;' "$ROOT/kernel/wait_worker.c")" -eq 1
 grep -Fq 'ipc_channel_wait(&signal_channel, &cpl3_bootstrap_thread)' "$ROOT/kernel/kernel.c"
 grep -Fq 'ipc_channel_send(&retry_send_channel, payload,' "$ROOT/kernel/kernel.c"
 grep -Fq 'sizeof(payload)) != PROSENJIT_IPC_EBUSY' "$ROOT/kernel/kernel.c"
