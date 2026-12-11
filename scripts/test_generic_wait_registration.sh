@@ -105,7 +105,8 @@ echo "ProsenjitOS: generic wait-registration lifecycle invariants passed"
 
 # The timeout regression must exercise the real worker on a registered waiter.
 grep -Fq 'event_timeout_worker_selftest(&init_process, &worker_thread)' "$KERNEL_C"
-grep -Fq 'thread_wait_timeout_tick();' "$ROOT/kernel/event.c"
+grep -Fq 'waiter->wait_deadline_tick = timer_ticks() + 1u;' "$ROOT/kernel/event.c"
+grep -Fq 'timer_dispatch(0);' "$ROOT/kernel/event.c"
 grep -Fq 'thread_wait_timeout_completed_count() != completed_before + 1u' "$ROOT/kernel/event.c"
 grep -Fq 'PROSENJIT_SYSCALL_ETIMEDOUT' "$ROOT/kernel/event.c"
 
