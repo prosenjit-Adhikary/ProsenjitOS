@@ -520,15 +520,17 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
  */
 int ipc_timeout_worker_selftest(struct pros_thread *waiter)
 {
-    if (!waiter || thread_current() != waiter ||
-        waiter->state != PROS_THREAD_RUNNING || waiter->wait_channel ||
-        waiter->wait_kind != PROS_THREAD_WAIT_NONE || waiter->blocked_syscall ||
-        waiter->wait_deadline_tick ||
-        waiter->wait_registration.entry_count != 0u ||
-        waiter->wait_registration.mode != PROS_WAIT_MODE_ANY ||
-        waiter->wait_registration.winner_index != UINT32_MAX ||
-        waiter->wait_registration.completed || waiter->wait_registration.result)
-        return -21;
+    if (!waiter) return -211;
+    if (thread_current() != waiter) return -212;
+    if (waiter->state != PROS_THREAD_RUNNING) return -213;
+    if (waiter->wait_channel ||
+        waiter->wait_kind != PROS_THREAD_WAIT_NONE) return -214;
+    if (waiter->blocked_syscall || waiter->wait_deadline_tick) return -215;
+    if (waiter->wait_registration.entry_count != 0u) return -216;
+    if (waiter->wait_registration.mode != PROS_WAIT_MODE_ANY) return -217;
+    if (waiter->wait_registration.winner_index != UINT32_MAX) return -218;
+    if (waiter->wait_registration.completed ||
+        waiter->wait_registration.result) return -219;
     for (uint32_t i = 0u; i < PROS_THREAD_WAIT_OBJECTS_MAX; ++i) {
         const struct pros_wait_registration_entry *entry =
             &waiter->wait_registration.entries[i];
@@ -580,17 +582,20 @@ int ipc_timeout_worker_selftest(struct pros_thread *waiter)
     waiter->wait_deadline_tick = timer_ticks();
     thread_wait_timeout_tick();
 
-    if (waiter->state != PROS_THREAD_READY || waiter->wait_channel ||
-        waiter->wait_kind != PROS_THREAD_WAIT_NONE ||
-        waiter->wait_deadline_tick != 0u || waiter->blocked_syscall != 0u ||
-        frame->rax != PROSENJIT_SYSCALL_ETIMEDOUT ||
-        frame->rip != 0x4002u || channel.waiter_count != 0u ||
-        channel.object.refcount != 1u ||
-        thread_wait_timeout_completed_count() != completed_before + 1u ||
-        !thread_is_queued(waiter)) {
-        result = -25;
+    if (waiter->state != PROS_THREAD_READY) { result = -251; goto out; }
+    if (waiter->wait_channel ||
+        waiter->wait_kind != PROS_THREAD_WAIT_NONE) { result = -252; goto out; }
+    if (waiter->wait_deadline_tick != 0u) { result = -253; goto out; }
+    if (waiter->blocked_syscall != 0u) { result = -254; goto out; }
+    if (frame->rax != PROSENJIT_SYSCALL_ETIMEDOUT) { result = -255; goto out; }
+    if (frame->rip != 0x4002u) { result = -256; goto out; }
+    if (channel.waiter_count != 0u) { result = -257; goto out; }
+    if (channel.object.refcount != 1u) { result = -258; goto out; }
+    if (thread_wait_timeout_completed_count() != completed_before + 1u) {
+        result = -259;
         goto out;
     }
+    if (!thread_is_queued(waiter)) { result = -260; goto out; }
     registered = 0;
     result = 0;
 
