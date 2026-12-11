@@ -1263,6 +1263,8 @@ int object_event_reset(struct pros_event_object *event) {
                 object_irq_restore(irq_flags);
                 return -1;
             }
+            /* Reset retracts every pending level-triggered notification. */
+            event->wake_pending[i] = 0u;
         }
     }
     event->signaled = 0u;
