@@ -2036,3 +2036,31 @@ The lifecycle script checks that this regression remains present.
 This remains a host test of atomic coordinator primitives. It does not close
 the kernel SMP gate or establish scheduler/registry safety. It has not yet
 been compiled or executed.
+
+
+### SMP foundation audit — 2026-12-11
+
+A fresh source audit of the finalization branch confirms that a safe scheduler
+spinlock cannot be added as a local edit to `thread_irq_save()`:
+
+- `kernel/thread.c` still has global `runq_head`, `runq_tail`,
+  `current_thread`, and `thread_registry` state. Its IRQ-save critical
+  sections disable interrupts on the calling CPU; they do not serialize a
+  second CPU.
+- `kernel/process.c` has a single global `process_irq_depth` and global
+  process registry/current-process state. The source comments explicitly
+  describe the process callback/owned-slot model as UP-only.
+- The audited kernel/thread/process source files contain no AP startup,
+  per-CPU current-thread storage, or CPU-local lock-owner/recursion mechanism.
+  No APIC/LAPIC startup path was found in these files.
+- A naive global spinlock around `thread_irq_save()` would deadlock on nested
+  calls and can introduce lock-order inversion with object-owner locks.
+  Correct conversion requires a designed per-CPU execution identity, nested
+  IRQ-lock semantics, and a whole-kernel lock-order audit across scheduler,
+  process, object, IPC, and timer paths.
+
+Therefore no unsafe partial SMP lock conversion is being committed. The
+coordinator's host-parallel signal and timeout races are strengthened, but
+whole-kernel SMP remains a hard blocker. The new stress cases and all kernel
+regressions remain uncompiled/unexecuted pending completion of the source
+hardening phase; CI/CL is still intentionally deferred.
