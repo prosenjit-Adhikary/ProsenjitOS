@@ -901,6 +901,54 @@ event_retry_done:
         }
     }
     serial_write("ProsenjitOS: coordinated EVENT WaitAll atomic auto/manual-reset regressions passed\n");
+
+    /*
+     * A manual-reset notification is not persistent readiness after RESET.
+     * WaitAll must wait until the event is signaled again.
+     */
+    {
+        static struct pros_event_object reset_manual_first;
+        static struct pros_event_object reset_manual_second;
+        struct pros_event_object *reset_manual_events[2] = {
+            &reset_manual_first, &reset_manual_second
+        };
+        uint32_t reset_manual_state = PROS_WAIT_COORDINATOR_EMPTY;
+        uint32_t reset_manual_outcome = PROS_WAIT_OUTCOME_NONE;
+        if (object_event_init(&reset_manual_first, 1, 0) != 0 ||
+            object_event_init(&reset_manual_second, 1, 0) != 0 ||
+            object_event_wait_all_block(reset_manual_events, 2u) != 0 ||
+            object_event_set(&reset_manual_first) != 0 ||
+            object_event_is_signaled(&reset_manual_first) != 1 ||
+            object_event_reset(&reset_manual_first) != 0 ||
+            object_event_is_signaled(&reset_manual_first) != 0 ||
+            object_event_set(&reset_manual_second) != 0 ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+            pros_wait_coordinator_read(
+                &cpl3_bootstrap_thread.wait_registration.coordinator,
+                cpl3_bootstrap_thread.wait_generation,
+                &reset_manual_state, 0, 0) != 0 ||
+            reset_manual_state != PROS_WAIT_COORDINATOR_PENDING ||
+            object_event_set(&reset_manual_first) != 0 ||
+            thread_schedule_preempt() != 0 ||
+            thread_current() != &cpl3_bootstrap_thread ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+            pros_wait_completion_read(
+                &cpl3_bootstrap_thread.wait_completion,
+                &reset_manual_outcome, 0) != 1 ||
+            reset_manual_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+            object_event_is_signaled(&reset_manual_first) != 1 ||
+            object_event_is_signaled(&reset_manual_second) != 1 ||
+            reset_manual_first.waiter_count != 0u ||
+            reset_manual_second.waiter_count != 0u ||
+            !pros_wait_registration_idle(
+                &cpl3_bootstrap_thread.wait_registration) ||
+            object_release_owner(&reset_manual_first.object) != 0 ||
+            object_release_owner(&reset_manual_second.object) != 0) {
+            serial_write("ProsenjitOS: ERROR WaitAll manual-reset set/reset readiness regression failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: WaitAll manual-reset set/reset readiness regression passed\n");
     /*
      * Immediate WaitAll consumes all initially-signaled auto-reset events;
      * duplicate sets are rejected before any event state is changed.
