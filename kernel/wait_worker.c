@@ -341,7 +341,7 @@ static int wait_worker_expire_due_deadline(void)
         if (pros_wait_coordinator_read(&link->registration->coordinator,
                 link->generation, &coordinator_state, 0, 0) != 0) {
             wait_deadline_unlock_owner(&wait_deadline_queue, lock_token);
-            (void)thread_wait_worker_cancel_reservation(&reservation);
+            (void)wait_worker_cancel_reservation_retry(&reservation);
             return -1;
         }
         if (coordinator_state != PROS_WAIT_COORDINATOR_PENDING)
@@ -369,7 +369,7 @@ static int wait_worker_expire_due_deadline(void)
         if (retained)
             thread_wait_deferred_release(thread);
         int cancel_rc = wait_worker_cancel_reservation_retry(&reservation);
-        return cancel_rc == 0 ? -1 : -1;
+        return -1;
     }
 
     for (;;) {
