@@ -1905,8 +1905,6 @@ int object_wait_set_block_internal(struct pros_object *const *objects, uint32_t 
                                    uint32_t wait_mode, int has_deadline,
                                    uint64_t deadline_tick, uint32_t *winner_index_out)
 {
-    /* Snapshot scheduler availability before taking object_handle_lock. */
-    int runnable_snapshot = thread_has_runnable();
     struct pros_thread *thread = thread_current();
     const struct pros_wait_owner_ops *ops[PROS_WAIT_SET_MAX_OBJECTS] = { 0 };
     uint32_t kinds[PROS_WAIT_SET_MAX_OBJECTS] = { 0 };
@@ -1979,7 +1977,7 @@ int object_wait_set_block_internal(struct pros_object *const *objects, uint32_t 
             object_irq_restore(flags); return -1;
         }
     }
-    if (!thread_wait_worker_is_started() || !thread_wait_worker_is_ready() || !runnable_snapshot) {
+    if (!thread_wait_worker_is_started() || !thread_wait_worker_is_ready() || !thread_has_runnable()) {
         object_irq_restore(flags); return -1;
     }
     if (thread_wait_registration_begin_coordinated(thread, count + (has_deadline ? 1u : 0u)) != 0) {
