@@ -367,6 +367,7 @@ static int thread_wait_registration_coordinated_valid(
         uint64_t generation;
     } snapshot[PROS_WAIT_REGISTRATION_MAX_LINKS];
     uint32_t count = 0u;
+    uint32_t timeout_links = 0u;
     uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
     uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
     uint64_t flags = thread_irq_save();
@@ -431,6 +432,8 @@ static int thread_wait_registration_coordinated_valid(
             thread_irq_restore(flags);
             return 0;
         }
+        if (link->kind == PROS_THREAD_WAIT_TIMEOUT)
+            ++timeout_links;
         snapshot[count].link = link;
         snapshot[count].ops = link->ops;
         snapshot[count].owner = link->owner;
@@ -439,6 +442,7 @@ static int thread_wait_registration_coordinated_valid(
         ++count;
     }
     if (count != registration->link_count ||
+        timeout_links != thread->wait_deadline_active ||
         (coordinator_state == PROS_WAIT_COORDINATOR_ARMING &&
          (outcome != PROS_WAIT_OUTCOME_NONE ||
           registration->coordinator.published_links != count)) ||
