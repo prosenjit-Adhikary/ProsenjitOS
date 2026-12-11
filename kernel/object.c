@@ -724,20 +724,6 @@ static int event_coordinated_cancel_locked(
     return event_coordinated_detach_locked(link);
 }
 
-static int event_coordinated_lock_owner(void *owner, uint64_t *token)
-{
-    if (!owner || !token)
-        return -1;
-    *token = object_irq_save();
-    return 0;
-}
-
-static void event_coordinated_unlock_owner(void *owner, uint64_t token)
-{
-    (void)owner;
-    object_irq_restore(token);
-}
-
 static int event_coordinated_retain_owner(void *owner)
 {
     struct pros_event_object *event = (struct pros_event_object *)owner;
@@ -882,8 +868,8 @@ static const struct pros_wait_owner_ops event_coordinated_wait_ops = {
     .preflight_cancel = event_coordinated_preflight_cancel,
     .detach_locked = event_coordinated_detach_locked,
     .cancel_locked = event_coordinated_cancel_locked,
-    .lock_owner = event_coordinated_lock_owner,
-    .unlock_owner = event_coordinated_unlock_owner,
+    .lock_owner = object_wait_owner_lock,
+    .unlock_owner = object_wait_owner_unlock,
     .post_detach = event_coordinated_post_detach,
 };
 
