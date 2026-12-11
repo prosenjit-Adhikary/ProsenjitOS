@@ -642,10 +642,18 @@ static int event_coordinated_claim_locked(
             return -1;
         return object_coordinated_wait_all_claim_locked(link);
     }
-    uint32_t winner_index =
-        (uint32_t)(link - link->registration->links);
-    if (winner_index >= PROS_WAIT_SET_MAX_OBJECTS)
-        return -1;
+    /*
+     * Only SIGNALED has a winning object index. Revocation, timeout and
+     * cancellation are registration-wide terminal outcomes and must carry
+     * the canonical NONE winner; the coordinator rejects indexed non-signal
+     * claims to keep result tuples unambiguous.
+     */
+    uint32_t winner_index = PROS_WAIT_WINNER_NONE;
+    if (outcome == PROS_WAIT_OUTCOME_SIGNALED) {
+        winner_index = (uint32_t)(link - link->registration->links);
+        if (winner_index >= PROS_WAIT_SET_MAX_OBJECTS)
+            return -1;
+    }
     return pros_wait_coordinator_claim(&link->registration->coordinator,
         link->generation, outcome, winner_index);
 }
@@ -970,8 +978,11 @@ static int process_coordinated_claim_locked(struct pros_wait_registration_link *
         if (outcome != PROS_WAIT_OUTCOME_SIGNALED) return -1;
         return object_coordinated_wait_all_claim_locked(link);
     }
-    uint32_t winner = (uint32_t)(link - link->registration->links);
-    if (winner >= PROS_WAIT_SET_MAX_OBJECTS) return -1;
+    uint32_t winner = PROS_WAIT_WINNER_NONE;
+    if (outcome == PROS_WAIT_OUTCOME_SIGNALED) {
+        winner = (uint32_t)(link - link->registration->links);
+        if (winner >= PROS_WAIT_SET_MAX_OBJECTS) return -1;
+    }
     return pros_wait_coordinator_claim(&link->registration->coordinator, link->generation, outcome, winner);
 }
 
@@ -1153,8 +1164,11 @@ static int thread_coordinated_claim_locked(struct pros_wait_registration_link *l
         if (outcome != PROS_WAIT_OUTCOME_SIGNALED) return -1;
         return object_coordinated_wait_all_claim_locked(link);
     }
-    uint32_t winner = (uint32_t)(link - link->registration->links);
-    if (winner >= PROS_WAIT_SET_MAX_OBJECTS) return -1;
+    uint32_t winner = PROS_WAIT_WINNER_NONE;
+    if (outcome == PROS_WAIT_OUTCOME_SIGNALED) {
+        winner = (uint32_t)(link - link->registration->links);
+        if (winner >= PROS_WAIT_SET_MAX_OBJECTS) return -1;
+    }
     return pros_wait_coordinator_claim(&link->registration->coordinator, link->generation, outcome, winner);
 }
 
