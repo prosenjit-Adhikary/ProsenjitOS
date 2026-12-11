@@ -506,6 +506,12 @@ static void kernel_event_worker_handoff_fail(
     serial_hex64(thread_wait_worker_debug_state());
     serial_write(" worker_pending=");
     serial_hex64(thread_wait_worker_debug_pending());
+    serial_write(" worker_reserved=");
+    serial_hex64(thread_wait_worker_debug_reserved());
+    serial_write(" worker_lock=");
+    serial_hex64(thread_wait_worker_debug_lock());
+    serial_write(" event_notify_error=");
+    serial_hex64(object_event_debug_notify_error());
     serial_write(" reg_state=");
     serial_hex64(cpl3_bootstrap_thread.wait_registration.state);
     serial_write(" reg_links=");

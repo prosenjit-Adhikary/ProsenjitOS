@@ -617,6 +617,16 @@ uint32_t thread_wait_worker_debug_pending(void)
     return __atomic_load_n(&wait_worker_queue.count, __ATOMIC_ACQUIRE);
 }
 
+uint32_t thread_wait_worker_debug_reserved(void)
+{
+    return __atomic_load_n(&wait_worker_queue.reserved_count, __ATOMIC_ACQUIRE);
+}
+
+uint32_t thread_wait_worker_debug_lock(void)
+{
+    return __atomic_load_n(&wait_worker_queue.lock, __ATOMIC_ACQUIRE);
+}
+
 int thread_wait_worker_kick(void)
 {
     uint64_t flags = wait_worker_irq_save();

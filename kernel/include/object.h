@@ -259,6 +259,7 @@ int object_event_reset(struct pros_event_object *event);
 /* Returns 1 when acquired, 0 when unsignaled, and -1 for invalid/revoked. */
 int object_event_try_acquire(struct pros_event_object *event);
 int object_event_is_signaled(struct pros_event_object *event);
+uint32_t object_event_debug_notify_error(void);
 
 void handle_table_init(struct pros_handle_table *table);
 uint64_t handle_alloc(struct pros_handle_table *table,

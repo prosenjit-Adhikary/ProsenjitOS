@@ -751,18 +751,27 @@ static int event_coordinated_release_owner(void *owner)
     return event ? object_release_locked_nonfinalizing(&event->object) : -1;
 }
 
+static volatile uint32_t event_coordinated_notify_debug_error;
+
 static int event_coordinated_notify_locked(
     struct pros_wait_registration_link *link, uint32_t outcome,
     struct event_deferred_notice *notice)
 {
-    if (!notice || event_coordinated_validate_locked(link) != 0)
+    event_coordinated_notify_debug_error = 0u;
+    if (!notice || event_coordinated_validate_locked(link) != 0) {
+        event_coordinated_notify_debug_error = 1u;
         return -1;
+    }
     notice->reservation.queue = 0;
     notice->reservation.active = 0u;
     notice->thread = 0;
     notice->generation = 0u;
-    if (thread_wait_worker_reserve(&notice->reservation) != 0)
+    int reserve_rc = thread_wait_worker_reserve(&notice->reservation);
+    if (reserve_rc != 0) {
+        event_coordinated_notify_debug_error =
+            0x100u | (uint32_t)(-reserve_rc);
         return -1;
+    }
     struct pros_thread *thread = link->registration->thread;
     /*
      * Pin the waiter before claiming a terminal outcome. If reference
@@ -770,6 +779,7 @@ static int event_coordinated_notify_locked(
      * retry; never leave COMPLETED without an owned worker token.
      */
     if (thread_wait_deferred_retain_locked(thread) != 0) {
+        event_coordinated_notify_debug_error = 2u;
         (void)event_cancel_reservation(&notice->reservation);
         return -1;
     }
@@ -789,6 +799,7 @@ static int event_coordinated_notify_locked(
         return release_rc == 0 && cancel_rc == 0 ? 0 : -1;
     }
     if (claimed != 1) {
+        event_coordinated_notify_debug_error = 3u;
         (void)thread_wait_deferred_release_locked(thread);
         (void)event_cancel_reservation(&notice->reservation);
         return -1;
@@ -796,6 +807,12 @@ static int event_coordinated_notify_locked(
     notice->thread = thread;
     notice->generation = link->generation;
     return 1;
+}
+
+
+uint32_t object_event_debug_notify_error(void)
+{
+    return __atomic_load_n(&event_coordinated_notify_debug_error, __ATOMIC_ACQUIRE);
 }
 
 static int event_coordinated_retry(struct pros_wait_registration_link *link)
