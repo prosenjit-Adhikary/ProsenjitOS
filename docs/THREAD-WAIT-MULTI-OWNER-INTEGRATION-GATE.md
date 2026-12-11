@@ -1945,3 +1945,31 @@ Boot regressions cover asynchronous EVENT timeout completion and immediate
 IPC timeout registration. Exact-head CI has not yet been run for this work
 branch. Windows HANDLE syscall/result mapping, atomic production WaitAny/All,
 process/thread wait owner queues, SMP and physical hardware remain open.
+
+### Production EVENT WaitAll owner integration — 2026-12-11
+
+The coordinated EVENT owner now supports WaitAll in the same registration
+lifecycle used by WaitAny and the deadline worker:
+
+- Added registration-level WaitAny/WaitAll mode and expected object count.
+  Mode selection is rejected once owner links have been published.
+- WaitAll readiness is scanned across all linked EVENT owners while holding
+  the shared object/EVENT spinlock. The coordinator is claimed once only after
+  every event is ready. Auto-reset signal state is consumed as one commit;
+  manual-reset state is preserved.
+- If only a subset is ready, the registration stays PENDING and no signal is
+  consumed. Timeout/revocation/cancellation detach returns any auto-reset
+  reservation through the existing post-detach handoff path.
+- Boot regressions cover partial readiness, atomic success, manual-reset
+  persistence, initial auto-reset consumption, duplicate object rejection,
+  timeout rollback and revocation rollback.
+
+The new code is committed on
+phase2/waitability-finalization-20261211; exact-head Build/Boot and Security
+Architecture CI have deliberately not been run yet.
+
+Remaining production gates are explicit: blocking PROCESS/THREAD HANDLE owner
+queues, complete Win32 WAIT_FAILED/LastError mapping, true CPL3 blocking and
+resume validation, and whole-kernel SMP support/stress. The existing EVENT
+spinlock is cross-CPU atomic, but process/thread registries and scheduler
+state remain UP-oriented; no SMP safety claim is made.
