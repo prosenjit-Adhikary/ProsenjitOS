@@ -160,7 +160,8 @@ static int ipc_channel_state_valid(const struct pros_ipc_channel *channel,
         (channel->receive_reserved == 0u &&
          channel->receive_reservation_token != 0u) ||
         (channel->receive_reserved != 0u &&
-         channel->receive_reservation_token == 0u))
+         (channel->receive_reservation_token == 0u ||
+          channel->count == 0u)))
         return 0;
 
     for (uint32_t i = 0u; i < PROSENJIT_IPC_CAPACITY; ++i) {
@@ -307,6 +308,8 @@ int ipc_channel_destroy(struct pros_ipc_channel *channel) {
     channel->tail = 0u;
     channel->count = 0u;
     channel->waiter_count = 0u;
+    channel->receive_reserved = 0u;
+    channel->receive_reservation_token = 0u;
     for (uint32_t i = 0u; i < PROSENJIT_IPC_CAPACITY; ++i) {
         channel->messages[i].length = 0u;
         channel->waiters[i] = 0;
@@ -827,6 +830,36 @@ int ipc_channel_selftest(void) {
         received[0] != message[0] || received[1] != message[1] ||
         received[2] != message[2] || ipc_channel_count(&channel) != 0u)
         return -5;
+
+    /* A syscall-style reservation survives copyout failure/cancellation. */
+    uint64_t receive_token = 0u, stale_receive_token = 0u;
+    if (ipc_channel_send(&channel, message, sizeof(message)) !=
+            PROSENJIT_IPC_OK ||
+        ipc_channel_receive_reserve(&channel, received, sizeof(received),
+                                    &received_length, &receive_token) !=
+            PROSENJIT_IPC_OK || receive_token == 0u ||
+        received_length != sizeof(message) ||
+        ipc_channel_count(&channel) != 1u ||
+        ipc_channel_receive_reserve(&channel, received, sizeof(received),
+                                    &received_length, &stale_receive_token) !=
+            PROSENJIT_IPC_EBUSY || stale_receive_token != 0u ||
+        ipc_channel_revoke(&channel) != PROSENJIT_IPC_EBUSY ||
+        ipc_channel_destroy(&channel) != PROSENJIT_IPC_EBUSY ||
+        ipc_channel_receive_commit(&channel, receive_token + 1u) !=
+            PROSENJIT_IPC_EINVAL || ipc_channel_count(&channel) != 1u ||
+        ipc_channel_receive_cancel(&channel, receive_token) !=
+            PROSENJIT_IPC_OK || ipc_channel_count(&channel) != 1u)
+        return -13;
+
+    if (ipc_channel_receive_reserve(&channel, received, sizeof(received),
+                                    &received_length, &stale_receive_token) !=
+            PROSENJIT_IPC_OK || stale_receive_token == 0u ||
+        stale_receive_token == receive_token ||
+        ipc_channel_receive_commit(&channel, receive_token) !=
+            PROSENJIT_IPC_EINVAL || ipc_channel_count(&channel) != 1u ||
+        ipc_channel_receive_commit(&channel, stale_receive_token) !=
+            PROSENJIT_IPC_OK || ipc_channel_count(&channel) != 0u)
+        return -14;
 
     channel.messages[0].length = PROSENJIT_IPC_MESSAGE_MAX + 1u;
     if (ipc_channel_destroy(&channel) != PROSENJIT_IPC_EINVAL ||
