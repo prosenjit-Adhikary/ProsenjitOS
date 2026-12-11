@@ -190,6 +190,16 @@ static void wait_worker_entry(void)
             made_progress = 1;
         }
 
+        /*
+         * Yield before preparing the park handshake. Otherwise the empty
+         * queue path reaches STI;HLT and continues on the next IRQ, bypassing
+         * the cooperative yield that must resume kernel continuations.
+         */
+        if (made_progress) {
+            (void)thread_schedule();
+            continue;
+        }
+
         uint64_t flags = wait_worker_irq_save();
         int empty = wait_worker_queue_empty();
         uint32_t gate_state =
@@ -226,17 +236,6 @@ static void wait_worker_entry(void)
         }
 
         wait_worker_irq_restore(flags);
-
-        /*
-         * Completion may have made a cooperative waiter READY. Yield through
-         * the cooperative dispatcher before parking so kernel continuations
-         * (including the bootstrap EVENT/IPC regression waiter) are not left
-         * waiting for an interrupt-frame-only dispatch path.
-         */
-        if (made_progress) {
-            (void)thread_schedule();
-            continue;
-        }
         __asm__ volatile ("pause");
     }
 }
