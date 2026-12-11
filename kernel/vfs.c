@@ -3076,7 +3076,7 @@ int vfs_spawn_path_scheduler_test_cleanup(void)
         vfs_spawn_sched_parent->root_mount == &vfs_spawn_sched_mount) {
         if (process_set_root_mount(vfs_spawn_sched_parent,
                                    vfs_spawn_sched_parent_old_mount) != 0)
-            return -100;
+            return PROS_VFS_EBUSY;
     }
     if (vfs_spawn_test_snapshot_active)
         return PROS_VFS_EBUSY;
