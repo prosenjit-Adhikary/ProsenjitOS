@@ -128,6 +128,7 @@ test "$(grep -Fc 'waiters[PROS_EVENT_WAITERS_MAX]' "$EVENT_HEADER")" -eq 1
 grep -Fq 'pros_wait_registration_set_wait_set' "$ROOT/kernel/include/wait_completion.h"
 grep -Fq 'registration->coordinator.expected_links < object_count' "$ROOT/kernel/include/wait_completion.h"
 grep -Fq 'registration->coordinator.expected_links > object_count + 1u' "$ROOT/kernel/include/wait_completion.h"
+grep -Fq 'registration->coordinator.expected_links >' "$ROOT/kernel/include/wait_completion.h"
 grep -Fq 'registration_wait_mode_test' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
 grep -Fq 'event_coordinated_claim_all_locked' "$EVENT_SOURCE"
 grep -Fq 'object_event_wait_all_block_until' "$EVENT_SOURCE"
