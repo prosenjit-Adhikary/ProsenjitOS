@@ -2140,6 +2140,100 @@ static int wait_set_concurrent_signal_test(void)
     return 0;
 }
 
+
+struct wait_set_finish_race_arg {
+    struct pros_wait_set *set;
+    pthread_barrier_t *barrier;
+    uint32_t index;
+    uint8_t finisher;
+    int result;
+};
+
+static void *wait_set_finish_race_worker(void *opaque)
+{
+    struct wait_set_finish_race_arg *arg = opaque;
+    for (uint32_t round = 0u; round < WAIT_SET_CONCURRENCY_ROUNDS * 2u;
+         ++round) {
+        if (!wait_set_barrier(arg->barrier))
+            return (void *)(uintptr_t)1u;
+        arg->result = arg->finisher
+            ? pros_wait_set_finish(arg->set, PROS_WAIT_OUTCOME_TIMED_OUT)
+            : pros_wait_set_signal(arg->set, arg->index);
+        if (!wait_set_barrier(arg->barrier))
+            return (void *)(uintptr_t)1u;
+    }
+    return 0;
+}
+
+/*
+ * Race timeout against all object signals. Exactly one operation must claim
+ * completion, and the terminal record must agree with the winning operation.
+ */
+static int wait_set_finish_signal_race_test(void)
+{
+    struct pros_wait_set set;
+    pthread_t workers[5];
+    struct wait_set_finish_race_arg args[5];
+    pthread_barrier_t barrier;
+    void *worker_result = 0;
+
+    if (pthread_barrier_init(&barrier, 0, 6u) != 0)
+        return -1;
+    for (uint32_t i = 0u; i < 5u; ++i) {
+        args[i] = (struct wait_set_finish_race_arg){
+            .set = &set, .barrier = &barrier, .index = i,
+            .finisher = (uint8_t)(i == 4u), .result = -2
+        };
+        if (pthread_create(&workers[i], 0,
+                wait_set_finish_race_worker, &args[i]) != 0)
+            return -1;
+    }
+
+    for (uint32_t mode = PROS_WAIT_SET_ANY; mode <= PROS_WAIT_SET_ALL; ++mode) {
+        for (uint32_t round = 0u; round < WAIT_SET_CONCURRENCY_ROUNDS; ++round) {
+            uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+            uint32_t winner = PROS_WAIT_WINNER_NONE;
+            uint32_t claimers = 0u;
+            if (pros_wait_set_init(&set, ((uint64_t)mode << 40) + round + 1u,
+                                   4u, mode) != 0 ||
+                !wait_set_barrier(&barrier) ||
+                !wait_set_barrier(&barrier))
+                return -1;
+
+            for (uint32_t i = 0u; i < 5u; ++i) {
+                if (args[i].result == 1)
+                    ++claimers;
+                else if (args[i].result != 0)
+                    return -1;
+            }
+            if (claimers != 1u ||
+                pros_wait_completion_read(&set.completion,
+                    &outcome, &winner) != 1)
+                return -1;
+            if (args[4].result == 1) {
+                if (outcome != PROS_WAIT_OUTCOME_TIMED_OUT ||
+                    winner != PROS_WAIT_WINNER_NONE)
+                    return -1;
+            } else if (outcome != PROS_WAIT_OUTCOME_SIGNALED) {
+                return -1;
+            }
+            if (mode == PROS_WAIT_SET_ANY &&
+                outcome == PROS_WAIT_OUTCOME_SIGNALED &&
+                (winner >= 4u || args[winner].result != 1))
+                return -1;
+            if (mode == PROS_WAIT_SET_ALL &&
+                winner != PROS_WAIT_WINNER_NONE)
+                return -1;
+        }
+    }
+
+    for (uint32_t i = 0u; i < 5u; ++i)
+        if (pthread_join(workers[i], &worker_result) != 0 || worker_result)
+            return -1;
+    (void)pthread_barrier_destroy(&barrier);
+    return 0;
+}
+
 int main(void)
 {
 #define RUN_TEST(test_fn) do { \
@@ -2151,6 +2245,7 @@ int main(void)
     RUN_TEST(completion_winner_contract_test);
     RUN_TEST(wait_set_aggregation_contract_test);
     RUN_TEST(wait_set_concurrent_signal_test);
+    RUN_TEST(wait_set_finish_signal_race_test);
     RUN_TEST(registration_consistency_test);
     RUN_TEST(registration_wait_mode_test);
     RUN_TEST(registration_owner_ops_test);
@@ -2181,6 +2276,8 @@ int main(void)
     puts("deferred worker model: producer/idle interleavings, delayed EVENT signal, queue saturation, coalescing, stale generation and teardown pin PASS");
     printf("deferred worker model producer/idle race: %u rounds: PASS\n", DEFERRED_MODEL_RACE_ROUNDS);
     printf("wait-set concurrent signal: %u rounds per mode, 4 workers: PASS\n",
+           WAIT_SET_CONCURRENCY_ROUNDS);
+    printf("wait-set timeout/signal race: %u rounds per mode, 5 workers: PASS\n",
            WAIT_SET_CONCURRENCY_ROUNDS);
     printf("wait coordinator race: %u rounds, %u competing completion sources: PASS\n",
            ROUNDS, CLAIMERS);
