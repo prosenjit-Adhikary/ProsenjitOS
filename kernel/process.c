@@ -341,6 +341,7 @@ int process_unregister(struct pros_process *process) {
     while (*link && *link != process) link = &(*link)->next;
     if (!*link || process->teardown_busy ||
         process->state != PROS_PROCESS_DEAD ||
+        process->wait_registration_count != 0u ||
         !process_object_reap_refs_valid(process) ||
         process->object.type != PROS_OBJECT_PROCESS ||
         process->object.subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
@@ -543,6 +544,9 @@ int process_init(struct pros_process *process,
     process->quarantine_previous_state = 0;
     process->teardown_busy = 0u;
     process->thread_object_anchors = 0u;
+    process->wait_registration_count = 0u;
+    for (uint32_t i = 0u; i < PROS_PROCESS_WAITERS_MAX; ++i)
+        process->waiters[i] = 0;
     for (uint32_t i = 0u; i < sizeof(process->lifecycle_reserved); ++i)
         process->lifecycle_reserved[i] = 0u;
     process->user_entry = 0;
