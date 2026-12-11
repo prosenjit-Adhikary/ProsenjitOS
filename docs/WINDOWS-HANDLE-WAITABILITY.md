@@ -12,7 +12,9 @@ The shared ABI now defines the Win32 error values and
 `pros_win32_error_from_syscall()` mapping for syscall failures. The kernel
 returns syscall status codes; a future Win32 userspace wrapper must translate
 those codes, return `WAIT_FAILED`, and store the mapped value in the calling
-thread's TEB `LastErrorValue`. The repository currently has no Win32 API
+thread's TEB `LastErrorValue`. The syscall cleanup path preserves an already
+committed wait result and the internal block handoff if releasing a temporary
+HANDLE reference reports an invariant failure. The repository currently has no Win32 API
 wrapper, TEB implementation, `GetLastError`, or `SetLastError`; this gate
 remains open. The kernel thread structure also has no Win32 LastError field,
 and the kernel must not substitute a kernel-global or process-global value.
