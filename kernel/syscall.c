@@ -342,15 +342,11 @@ static uint64_t syscall_windows_handle_wait(
 {
     uint64_t handles[PROS_WAIT_SET_MAX_OBJECTS];
     struct pros_object *retained[PROS_WAIT_SET_MAX_OBJECTS] = { 0 };
-    struct pros_event_object *events[PROS_WAIT_SET_MAX_OBJECTS];
-    struct pros_event_object *event_subset[PROS_WAIT_SET_MAX_OBJECTS];
-    uint16_t object_types[PROS_WAIT_SET_MAX_OBJECTS] = { 0 };
     uint64_t deadline_tick = 0u;
     uint32_t count;
     uint32_t timeout_ms;
     uint32_t winner = PROS_WAIT_WINNER_NONE;
     uint32_t retained_count = 0u;
-    uint32_t event_count = 0u;
     int has_deadline;
     uint64_t result = PROSENJIT_SYSCALL_EBADF;
 
@@ -429,12 +425,9 @@ static uint64_t syscall_windows_handle_wait(
             result = PROSENJIT_SYSCALL_EPERM;
             goto cleanup;
         }
-        object_types[i] = retained[i]->type;
-        if (object_types[i] == PROS_OBJECT_EVENT) {
-            events[i] = (struct pros_event_object *)retained[i];
-            event_subset[event_count++] = events[i];
-        } else if (object_types[i] != PROS_OBJECT_PROCESS &&
-                   object_types[i] != PROS_OBJECT_THREAD) {
+        if (retained[i]->type != PROS_OBJECT_EVENT &&
+            retained[i]->type != PROS_OBJECT_PROCESS &&
+            retained[i]->type != PROS_OBJECT_THREAD) {
             result = PROSENJIT_SYSCALL_EBADF;
             goto cleanup;
         }
@@ -445,94 +438,12 @@ static uint64_t syscall_windows_handle_wait(
             }
     }
 
-    /*
-     * PROCESS and THREAD terminal states are monotonic and can satisfy a
-     * wait immediately, including mixed sets. If any such owner is still
-     * unsignaled, a zero timeout returns WAIT_TIMEOUT; a nonzero/INFINITE
-     * timeout is rejected until those owners have blocking coordinator links.
-     * Never cast them to EVENT or silently omit them from a blocking set.
-     */
-    uint32_t ready_count = 0u;
-    uint32_t ready_winner = PROS_WAIT_WINNER_NONE;
-    int contains_non_event = 0;
-    for (uint32_t i = 0u; i < count; ++i) {
-        int signaled = syscall_wait_object_is_signaled(retained[i]);
-        if (signaled < 0)
-            goto cleanup;
-        if (object_types[i] != PROS_OBJECT_EVENT)
-            contains_non_event = 1;
-        if (signaled) {
-            if (ready_winner == PROS_WAIT_WINNER_NONE)
-                ready_winner = i;
-            ++ready_count;
-        }
-    }
-    if (contains_non_event) {
-        if ((wait_all_raw && ready_count == count) ||
-            (!wait_all_raw && ready_count != 0u)) {
-            /*
-             * Process/thread termination is monotonic. For a mixed WaitAll,
-             * atomically consume the already-ready EVENT subset before
-             * reporting success. For WaitAny, consume an EVENT winner exactly
-             * once; PROCESS/THREAD winners have no consumable state.
-             */
-            if (wait_all_raw && event_count != 0u) {
-                int event_wait_rc = has_deadline
-                    ? object_event_wait_all_block_until(
-                        event_subset, event_count, deadline_tick)
-                    : object_event_wait_all_block(event_subset, event_count);
-                if (event_wait_rc != 1) {
-                    result = event_wait_rc == PROS_OBJECT_WAIT_TIMED_OUT
-                        ? PROSENJIT_WIN32_WAIT_TIMEOUT
-                        : PROSENJIT_SYSCALL_EBUSY;
-                    goto cleanup;
-                }
-            } else if (!wait_all_raw &&
-                       object_types[ready_winner] == PROS_OBJECT_EVENT) {
-                int event_acquired = object_event_try_acquire(
-                    events[ready_winner]);
-                if (event_acquired != 1) {
-                    result = PROSENJIT_SYSCALL_EBUSY;
-                    goto cleanup;
-                }
-            }
-            result = wait_all_raw ? PROSENJIT_WIN32_WAIT_OBJECT_0 :
-                PROSENJIT_WIN32_WAIT_OBJECT_0 + ready_winner;
-            goto cleanup;
-        }
-        if (timeout_ms == 0u) {
-            result = PROSENJIT_WIN32_WAIT_TIMEOUT;
-            goto cleanup;
-        }
-        result = PROSENJIT_SYSCALL_ENOSYS;
-        goto cleanup;
-    }
-    /* Do not suspend the only runnable context on this UP scheduler. */
-    if (!thread_has_runnable()) {
-        result = PROSENJIT_SYSCALL_EBUSY;
-        goto cleanup;
-    }
-
-    /*
-     * Publish the resume identity before registering any owner link. The
-     * coordinated EVENT registration retains every event independently, so
-     * the temporary HANDLE-acquire references can be dropped after return.
-     */
     current->interrupt_frame = 0;
     current->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     current->blocked_syscall = PROSENJIT_SYS_HANDLE_WAIT;
-    int wait_rc;
-    if (wait_all_raw) {
-        wait_rc = has_deadline
-            ? object_event_wait_all_block_until(events, count, deadline_tick)
-            : object_event_wait_all_block(events, count);
-    } else {
-        wait_rc = has_deadline
-            ? object_event_wait_any_block_until(events, count, deadline_tick,
-                                                &winner)
-            : object_event_wait_any_block(events, count, &winner);
-    }
-
+    int wait_rc = object_wait_set_block_internal(retained, count,
+        wait_all_raw ? PROS_WAIT_SET_ALL : PROS_WAIT_SET_ANY,
+        has_deadline, deadline_tick, &winner);
     if (wait_rc == 0) {
         result = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
     } else {
