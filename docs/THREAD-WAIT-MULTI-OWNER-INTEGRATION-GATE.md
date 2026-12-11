@@ -1973,3 +1973,39 @@ queues, complete Win32 WAIT_FAILED/LastError mapping, true CPL3 blocking and
 resume validation, and whole-kernel SMP support/stress. The existing EVENT
 spinlock is cross-CPU atomic, but process/thread registries and scheduler
 state remain UP-oriented; no SMP safety claim is made.
+
+
+## 2026-12-11 — PROCESS/THREAD coordinator regression hardening
+
+The finalization branch now has stronger boot regression fixtures for the
+coordinated PROCESS and THREAD owner adapters:
+
+- Mixed PROCESS+THREAD WaitAll begins with both owners unsignaled. The test
+  arms and blocks the waiter, transitions only the PROCESS owner to ZOMBIE,
+  and verifies the coordinator remains PENDING and the waiter remains BLOCKED.
+  The THREAD owner then transitions to DEAD; only the second recheck may
+  complete the wait.
+- PROCESS WaitAny registers two distinct process owners and signals only the
+  second. The immutable completion record must report winner index 1.
+- Both terminal paths inject a one-shot scheduler enqueue failure. The first
+  completion attempt must preserve BLOCKED state and the already-published
+  result; retry must queue the waiter once and preserve the exact outcome and
+  winner index.
+- Cleanup assertions verify all owner wait queues are empty, strong owner
+  references return to their baseline counts, registration metadata is idle,
+  and the synthetic READY waiter is removed before its stack-local owner
+  objects leave scope.
+
+These fixtures test the coordinator/owner adapters directly. They do not
+claim that PROCESS/THREAD Windows HANDLE wait queues or their guest syscall
+entry points are production-integrated.
+
+SMP remains a separate whole-kernel blocker. The wait-completion contract
+explicitly describes the current integration as UP-only; process/thread
+registries and scheduler run-queue/current-thread state are not yet protected
+by a per-CPU scheduler design and global synchronization. Do not infer SMP
+safety from atomic coordinator primitives or the shared object-owner lock.
+
+No compilation, runtime test, QEMU, or CI was run for these changes. Exact-head
+Build/Boot and Security Architecture workflows remain deferred until the
+remaining implementation and hardening gates are complete.
