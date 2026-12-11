@@ -484,6 +484,7 @@ static int event_coordinated_recheck_locked(
         } else if (event->signaled) {
             event->signaled = 0u;
             event->wake_pending[index] = 1u;
+            event->reserved[0] = 1u;
         }
         return 0;
     }
@@ -607,6 +608,9 @@ static int event_coordinated_notify_locked(
                 return -1;
             }
             event->wake_pending[index] = 0u;
+        } else {
+            /* One auto-reset signal is reserved until this WaitAll detaches. */
+            event->reserved[0] = 1u;
         }
         int release_rc = thread_wait_deferred_release_locked(thread);
         int cancel_rc = event_cancel_reservation(&notice->reservation);
@@ -623,7 +627,8 @@ static int event_coordinated_notify_locked(
                 (struct pros_event_object *)link->owner;
             uint32_t index = 0u;
             if (event_waiter_find_locked(event, link->registration->thread,
-                                         &index) == 0) {
+                                         &index) == 0 &&
+                !event->reserved[0]) {
                 event->wake_pending[index] = 0u;
                 event->signaled = 1u;
             }
@@ -1231,8 +1236,13 @@ int object_event_set(struct pros_event_object *event) {
     /* Boolean state prevents repeated auto-reset sets from accumulating. */
     event->signaled = 1u;
     if (!event->manual_reset && event->waiter_count != 0u) {
-        event->wake_pending[0] = 1u;
-        event->signaled = 0u; /* Signal has been assigned to this waiter. */
+        /*
+         * Do not accumulate a second SetEvent while an auto-reset signal is
+         * already reserved for a partial WaitAll registration.
+         */
+        if (!event->reserved[0])
+            event->wake_pending[0] = 1u;
+        event->signaled = 0u; /* Signal has been assigned/reserved. */
     } else if (event->manual_reset) {
         for (uint32_t i = 0u; i < event->waiter_count; ++i)
             event->wake_pending[i] = 1u;
