@@ -365,7 +365,10 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
      * removing a receiver waiter are one atomic state transition.  The
      * wake path does not touch IPC state, so it is safe to run here.
      */
-    (void)ipc_channel_wake_one_locked(channel);
+    /* A reserved head cannot be consumed by a woken waiter. Leave waiters
+     * queued; commit/cancel will re-drive one after releasing the reservation. */
+    if (channel->receive_reserved == 0u)
+        (void)ipc_channel_wake_one_locked(channel);
     ipc_unlock(channel, irq_flags);
     return PROSENJIT_IPC_OK;
 }
@@ -830,6 +833,19 @@ int ipc_channel_selftest(void) {
 
     /* A syscall-style reservation survives copyout failure/cancellation. */
     uint64_t receive_token = 0u, stale_receive_token = 0u;
+    /* Sends during a reservation must not consume blocked waiters: they
+     * cannot reserve the head until the current copy-out commits/cancels. */
+    struct pros_thread reservation_waiter_sentinel = {0};
+    channel.waiters[0] = &reservation_waiter_sentinel;
+    channel.waiter_count = 1u;
+    if (ipc_channel_send(&channel, message, sizeof(message)) !=
+            PROSENJIT_IPC_OK || channel.waiter_count != 1u ||
+        channel.waiters[0] != &reservation_waiter_sentinel ||
+        ipc_channel_count(&channel) != 2u)
+        return -15;
+    channel.waiters[0] = 0;
+    channel.waiter_count = 0u;
+
     if (ipc_channel_send(&channel, message, sizeof(message)) !=
             PROSENJIT_IPC_OK ||
         ipc_channel_receive_reserve(&channel, received, sizeof(received),
