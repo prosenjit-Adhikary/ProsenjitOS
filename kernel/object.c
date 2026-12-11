@@ -359,6 +359,12 @@ static int event_commit_notice(struct event_deferred_notice *notice)
  * THREAD adapters must use this pair for queue mutation and terminal-state
  * publication; IRQ exclusion alone is not an SMP lock.
  */
+/*
+ * This lock is a cross-CPU spinlock for object-owner queues. It does not make
+ * the full wait path SMP-safe: thread registration metadata and scheduler
+ * run-queue transitions still use thread_irq_save() local interrupt masking.
+ * Keep SMP validation explicitly gated until those domains gain global locks.
+ */
 int object_wait_owner_lock(void *owner, uint64_t *token)
 {
     if (!owner || !token)
@@ -4866,7 +4872,10 @@ int object_selftest(void)
         uint32_t completion_outcome = PROS_WAIT_OUTCOME_NONE;
         uint32_t completion_winner = PROS_WAIT_WINNER_NONE;
 
-        if (!process_ops || !thread_ops) return -75;
+        if (!process_ops || !thread_ops ||
+            process_ops->lock_owner != thread_ops->lock_owner ||
+            process_ops->unlock_owner != thread_ops->unlock_owner)
+            return -75;
         object_init(&process_owner.object, PROS_OBJECT_PROCESS);
         process_owner.state = PROS_PROCESS_RUNNING;
         process_owner.wait_registration_count = 0u;
