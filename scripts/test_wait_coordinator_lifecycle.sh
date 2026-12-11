@@ -91,4 +91,6 @@ grep -Fq 'PROS_WAIT_DEFERRED_QUEUE_CAPACITY' "$ROOT/kernel/kernel.c"
 grep -Fq 'object_revoke_all(&retry_event.object) != -1' "$ROOT/kernel/kernel.c"
 grep -Fq 'retry_coordinator_state != PROS_WAIT_COORDINATOR_PENDING' "$ROOT/kernel/kernel.c"
 grep -Fq 'coordinated EVENT revoke queue-saturation retry passed' "$ROOT/kernel/kernel.c"
+grep -Fq 'object_event_set(&signal_retry_event) != -1' "$ROOT/kernel/kernel.c"
+grep -Fq 'coordinated EVENT signal queue-saturation retry passed' "$ROOT/kernel/kernel.c"
 test "$(grep -Fc 'waiters[PROS_EVENT_WAITERS_MAX]' "$EVENT_HEADER")" -eq 1
