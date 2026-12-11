@@ -666,7 +666,8 @@ int main(void)
         CHECK(pros_dml_runtime_start(&runtime, "session") == PROS_DML_OK, 24);
         CHECK(pros_dml_runtime_get_session_ref(&runtime, &first_ref) ==
               PROS_DML_OK, 24);
-        CHECK(first_ref.session_id == 1u && first_ref.reserved == 0u &&
+        CHECK(first_ref.session_id == runtime.active_root + 1u &&
+              first_ref.session_id <= manager.count && first_ref.reserved == 0u &&
               first_ref.generation != 0u &&
               first_ref.runtime_cookie == runtime.instance_cookie &&
               first_ref.runtime_address == (uintptr_t)&runtime, 24);
