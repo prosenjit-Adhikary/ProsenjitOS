@@ -37,7 +37,7 @@ enum pros_syscall_number {
     PROSENJIT_SYS_PROCESS_SPAWN = 17,
     PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY = 18,
     PROSENJIT_SYS_PROCESS_TERMINATE = 19,
-    /* Bounded Windows EVENT HANDLE wait; one/multiple handles, any/all. */
+    /* Bounded Windows waitable HANDLE set: EVENT/PROCESS/THREAD, any/all. */
     PROSENJIT_SYS_HANDLE_WAIT = 20,
     PROSENJIT_SYS_EVENT_CREATE = 21,
     PROSENJIT_SYS_EVENT_SET = 22,
