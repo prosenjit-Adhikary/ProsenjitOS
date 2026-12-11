@@ -109,7 +109,12 @@ grep -Fq 'waiter->wait_deadline_tick = timer_ticks() + 1u;' "$ROOT/kernel/event.
 grep -Fq 'timer_dispatch(0);' "$ROOT/kernel/event.c"
 grep -Fq 'thread_wait_timeout_completed_count() != completed_before + 1u' "$ROOT/kernel/event.c"
 grep -Fq 'PROSENJIT_SYSCALL_ETIMEDOUT' "$ROOT/kernel/event.c"
+grep -Fq 'result = -151;' "$ROOT/kernel/event.c"
+grep -Fq 'result = -159;' "$ROOT/kernel/event.c"
 
 grep -Fq 'ipc_timeout_worker_selftest(&worker_thread)' "$KERNEL_C"
+grep -Fq 'return -211;' "$ROOT/kernel/ipc.c"
+grep -Fq 'result = -251;' "$ROOT/kernel/ipc.c"
+grep -Fq 'result = -260;' "$ROOT/kernel/ipc.c"
 grep -Fq 'thread_wait_timeout_completed_count() != completed_before + 1u' "$ROOT/kernel/ipc.c"
 grep -Fq 'channel.object.refcount != 1u' "$ROOT/kernel/ipc.c"
