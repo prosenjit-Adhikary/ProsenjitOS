@@ -1175,6 +1175,13 @@ int thread_wait_deferred_retain_locked(void *opaque) {
     return object_retain_locked(&thread->waitable_object);
 }
 
+int thread_wait_deferred_release_locked(void *opaque) {
+    struct pros_thread *thread = (struct pros_thread *)opaque;
+    if (!thread || thread->waitable_object.type != PROS_OBJECT_THREAD)
+        return -1;
+    return object_release_locked_nonfinalizing(&thread->waitable_object);
+}
+
 void thread_wait_deferred_release(void *opaque) {
     struct pros_thread *thread = (struct pros_thread *)opaque;
     if (!thread || thread->waitable_object.type != PROS_OBJECT_THREAD)
