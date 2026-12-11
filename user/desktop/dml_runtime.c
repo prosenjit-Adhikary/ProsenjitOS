@@ -10,19 +10,32 @@
 static uint32_t runtime_callback_active;
 static uint64_t runtime_instance_sequence;
 
+/*
+ * Validate a caller-provided NUL-terminated ID without reading beyond its
+ * terminator. This accepts both string literals and fixed-size catalog IDs.
+ */
 static int runtime_event_id_valid(const char *id)
 {
     if (!id || id[0] == '\0')
         return 0;
-    for (uint32_t i = 0u; i < PROS_DML_ID_MAX; ++i) {
-        if (id[i] != '\0')
-            continue;
-        for (uint32_t j = i + 1u; j < PROS_DML_ID_MAX; ++j)
-            if (id[j] != '\0')
-                return 0;
-        return 1;
-    }
+    for (uint32_t i = 0u; i < PROS_DML_ID_MAX; ++i)
+        if (id[i] == '\0')
+            return 1;
     return 0;
+}
+
+/* Runtime/event storage is a fixed-size array; require zero-filled padding. */
+static int runtime_event_id_storage_valid(const char *id)
+{
+    if (!runtime_event_id_valid(id))
+        return 0;
+    uint32_t end = 0u;
+    while (end < PROS_DML_ID_MAX && id[end] != '\0')
+        ++end;
+    for (uint32_t i = end + 1u; i < PROS_DML_ID_MAX; ++i)
+        if (id[i] != '\0')
+            return 0;
+    return 1;
 }
 
 static int runtime_event_status_valid(uint32_t type, int32_t status)
@@ -127,7 +140,7 @@ static int runtime_valid(const struct pros_dml_runtime *runtime)
                 event->type < PROS_DML_EVENT_SESSION_STARTING ||
                 event->type > PROS_DML_EVENT_SESSION_STOP_FAILED ||
                 !runtime_event_status_valid(event->type, event->status) ||
-                !runtime_event_id_valid(event->desktop_id))
+                !runtime_event_id_storage_valid(event->desktop_id))
                 return 0;
             previous_sequence = event->sequence;
         }
@@ -165,7 +178,7 @@ static int runtime_valid(const struct pros_dml_runtime *runtime)
         if (runtime->active_root != PROS_DML_NO_SELECTION ||
             runtime->session_desktop_id[0] != '\0')
             return 0;
-    } else if (!runtime_event_id_valid(runtime->session_desktop_id)) {
+    } else if (!runtime_event_id_storage_valid(runtime->session_desktop_id)) {
         return 0;
     } else if (runtime->active_root != PROS_DML_NO_SELECTION &&
                (runtime->active_root >= runtime->manager->count ||
