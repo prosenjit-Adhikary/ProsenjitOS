@@ -5214,8 +5214,13 @@ int thread_kernel_selftest(void) {
      * A process must not discard a thread's saved CPL0 continuation: that
      * thread may still own VFS operation pins or other kernel resources.
      */
-    struct pros_process *termination_probe_process =
-        (struct pros_process *)(uintptr_t)1u;
+    /*
+     * Keep the fixture attached to a real process object. A sentinel address
+     * is unsafe here because the registered probe can be observed by an
+     * asynchronous scheduler path while this self-test temporarily marks it
+     * process-owned.
+     */
+    struct pros_process *termination_probe_process = saved_process;
     probe.owner_kind = PROS_THREAD_OWNER_PROCESS;
     probe.process = termination_probe_process;
     probe.state = PROS_THREAD_READY;
