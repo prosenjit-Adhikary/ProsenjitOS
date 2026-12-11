@@ -537,7 +537,9 @@ int object_coordinated_wait_all_claim_locked(
         registration->wait_mode != PROS_WAIT_SET_ALL ||
         registration->wait_object_count == 0u ||
         registration->wait_object_count > PROS_WAIT_SET_MAX_OBJECTS ||
-        !claim_link || !claim_link->ops || !claim_link->linked ||
+        !claim_link || !claim_link->linked ||
+        !pros_wait_owner_ops_valid(claim_link->ops, claim_link->kind) ||
+        !pros_wait_registration_consistent(registration) ||
         claim_link->generation != registration->generation)
         return -1;
 
@@ -551,7 +553,8 @@ int object_coordinated_wait_all_claim_locked(
          * lock implementation fail closed instead of silently weakening the
          * all-ready snapshot into a sequence of unrelated observations.
          */
-        if (link->generation != claim_link->generation || !link->ops ||
+        if (link->generation != claim_link->generation ||
+            !pros_wait_owner_ops_valid(link->ops, link->kind) ||
             !link->ops->wait_all_ready_locked ||
             !link->ops->wait_all_consume_locked ||
             link->ops->lock_owner != claim_link->ops->lock_owner ||
