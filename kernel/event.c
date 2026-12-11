@@ -384,15 +384,25 @@ int event_timeout_worker_selftest(struct pros_process *owner,
                                   struct pros_thread *waiter)
 {
     /* worker_thread is kernel-owned, so process_current() is NULL here. */
-    if (!owner || !waiter || thread_current() != waiter ||
-        waiter->state != PROS_THREAD_RUNNING ||
-        waiter->wait_channel || waiter->wait_kind != PROS_THREAD_WAIT_NONE ||
-        waiter->blocked_syscall || waiter->wait_deadline_tick ||
-        waiter->wait_registration.entry_count != 0u ||
-        waiter->wait_registration.mode != PROS_WAIT_MODE_ANY ||
-        waiter->wait_registration.winner_index != UINT32_MAX ||
-        waiter->wait_registration.completed || waiter->wait_registration.result)
-        return -11;
+    if (!owner || !waiter)
+        return -111;
+    if (thread_current() != waiter)
+        return -112;
+    if (waiter->state != PROS_THREAD_RUNNING)
+        return -113;
+    if (waiter->wait_channel || waiter->wait_kind != PROS_THREAD_WAIT_NONE)
+        return -114;
+    if (waiter->blocked_syscall || waiter->wait_deadline_tick)
+        return -115;
+    if (waiter->wait_registration.entry_count != 0u)
+        return -116;
+    if (waiter->wait_registration.mode != PROS_WAIT_MODE_ANY)
+        return -117;
+    if (waiter->wait_registration.winner_index != UINT32_MAX)
+        return -118;
+    if (waiter->wait_registration.completed ||
+        waiter->wait_registration.result)
+        return -119;
     for (uint32_t i = 0u; i < PROS_THREAD_WAIT_OBJECTS_MAX; ++i) {
         const struct pros_wait_registration_entry *entry =
             &waiter->wait_registration.entries[i];
