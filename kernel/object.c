@@ -446,8 +446,7 @@ static int event_coordinated_claim_locked(
 {
     if (event_coordinated_validate_locked(link) != 0)
         return -1;
-    return pros_wait_coordinator_claim(&link->registration->coordinator,
-        link->generation, outcome, PROS_WAIT_WINNER_NONE);
+    return pros_wait_registration_claim_link(link, outcome);
 }
 
 static int event_coordinated_recheck_locked(
