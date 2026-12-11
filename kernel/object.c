@@ -1122,9 +1122,7 @@ int object_event_wait_many(struct pros_event_object *const *events,
     for (uint32_t i = 0u; i < count; ++i) {
         struct pros_event_object *event = events[i];
         if (!object_event_valid_locked(event) ||
-            (event->object.flags & PROS_OBJECT_FLAG_REVOKED) != 0u ||
-            event->waiter_count >= PROS_EVENT_WAITERS_MAX ||
-            event->object.refcount == UINT32_MAX) {
+            (event->object.flags & PROS_OBJECT_FLAG_REVOKED) != 0u) {
             object_irq_restore(irq_flags);
             return -1;
         }
@@ -1153,6 +1151,13 @@ int object_event_wait_many(struct pros_event_object *const *events,
                 events[i]->signaled = 0u;
         object_irq_restore(irq_flags);
         return 1;
+    }
+    for (uint32_t i = 0u; i < count; ++i) {
+        if (events[i]->waiter_count >= PROS_EVENT_WAITERS_MAX ||
+            events[i]->object.refcount == UINT32_MAX) {
+            object_irq_restore(irq_flags);
+            return -1;
+        }
     }
     if (!thread_wait_worker_is_started() || !thread_wait_worker_is_ready()) {
         object_irq_restore(irq_flags);
