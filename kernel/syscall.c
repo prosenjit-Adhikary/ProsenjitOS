@@ -327,6 +327,7 @@ static uint64_t syscall_windows_handle_wait(
     uint64_t handles[PROS_WAIT_SET_MAX_OBJECTS];
     struct pros_object *retained[PROS_WAIT_SET_MAX_OBJECTS] = { 0 };
     struct pros_event_object *events[PROS_WAIT_SET_MAX_OBJECTS];
+    uint16_t object_types[PROS_WAIT_SET_MAX_OBJECTS] = { 0 };
     uint64_t deadline_tick = 0u;
     uint32_t count;
     uint32_t timeout_ms;
@@ -402,7 +403,7 @@ static uint64_t syscall_windows_handle_wait(
             }
         uint64_t native_rights = 0u;
         if (pros_win_handle_acquire(process->windows_handles, handles[i],
-                PROS_WIN_ACCESS_SYNCHRONIZE, PROS_OBJECT_EVENT,
+                PROS_WIN_ACCESS_SYNCHRONIZE, PROS_OBJECT_NONE,
                 &retained[i], &native_rights) != 0)
             goto cleanup;
         ++retained_count;
@@ -410,26 +411,68 @@ static uint64_t syscall_windows_handle_wait(
             result = PROSENJIT_SYSCALL_EPERM;
             goto cleanup;
         }
-        events[i] = (struct pros_event_object *)retained[i];
+        object_types[i] = retained[i]->type;
+        if (object_types[i] == PROS_OBJECT_EVENT) {
+            events[i] = (struct pros_event_object *)retained[i];
+        } else if (object_types[i] != PROS_OBJECT_PROCESS &&
+                   object_types[i] != PROS_OBJECT_THREAD) {
+            result = PROSENJIT_SYSCALL_EBADF;
+            goto cleanup;
+        }
         for (uint32_t j = 0u; j < i; ++j)
-            if (events[j] == events[i]) {
+            if (retained[j] == retained[i]) {
                 result = PROSENJIT_SYSCALL_EINVAL;
                 goto cleanup;
             }
     }
 
-    /* Do not suspend the only runnable context on this UP scheduler. */
+    /*
+     * PROCESS and THREAD handles are currently waitable for zero-time
+     * observation only. Their blocking owner queues are not yet wired into
+     * the multi-owner coordinator. Never cast them to EVENT or silently omit
+     * them from a blocking wait set.
+     */
     uint32_t ready_count = 0u;
+    uint32_t ready_winner = PROS_WAIT_WINNER_NONE;
+    int contains_non_event = 0;
     for (uint32_t i = 0u; i < count; ++i) {
-        int signaled = object_event_is_signaled(events[i]);
+        int signaled;
+        if (object_types[i] == PROS_OBJECT_EVENT) {
+            signaled = object_event_is_signaled(events[i]);
+        } else if (object_types[i] == PROS_OBJECT_PROCESS) {
+            signaled = process_object_is_signaled(
+                (const struct pros_process *)retained[i]);
+        } else {
+            signaled = thread_object_is_signaled(
+                (const struct pros_thread *)retained[i]);
+        }
         if (signaled < 0)
             goto cleanup;
-        if (signaled)
+        if (object_types[i] != PROS_OBJECT_EVENT)
+            contains_non_event = 1;
+        if (signaled) {
+            if (ready_winner == PROS_WAIT_WINNER_NONE)
+                ready_winner = i;
             ++ready_count;
+        }
     }
-    if (timeout_ms != 0u &&
-        (wait_all_raw ? ready_count != count : ready_count == 0u) &&
-        !thread_has_runnable()) {
+    if ((wait_all_raw && ready_count == count) ||
+        (!wait_all_raw && ready_count != 0u)) {
+        result = wait_all_raw ? PROSENJIT_WIN32_WAIT_OBJECT_0 :
+            PROSENJIT_WIN32_WAIT_OBJECT_0 + ready_winner;
+        goto cleanup;
+    }
+    if (timeout_ms == 0u) {
+        result = PROSENJIT_WIN32_WAIT_TIMEOUT;
+        goto cleanup;
+    }
+    if (contains_non_event) {
+        result = PROSENJIT_SYSCALL_ENOSYS;
+        goto cleanup;
+    }
+
+    /* Do not suspend the only runnable context on this UP scheduler. */
+    if (!thread_has_runnable()) {
         result = PROSENJIT_SYSCALL_EBUSY;
         goto cleanup;
     }
