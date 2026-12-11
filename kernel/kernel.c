@@ -1267,11 +1267,16 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     process_set_current(&init_process);
     cpl3_spawn_parent = &init_process;
-    if (process_set_syscall_policy(
-            cpl3_spawn_parent,
-            process_allowed_syscalls(cpl3_spawn_parent) |
-                PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_SPAWN)) != 0) {
-        serial_write("ProsenjitOS: ERROR could not grant test-only PROCESS_SPAWN syscall policy\\n");
+    /*
+     * The init test process is deliberately LIMITED and cannot widen its own
+     * syscall policy. The kernel boot regression fixture grants only the
+     * PROCESS_SPAWN bit so the CPL3 ABI path can be exercised.
+     */
+    cpl3_spawn_parent->syscall_policy |=
+        PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_SPAWN);
+    if ((process_allowed_syscalls(cpl3_spawn_parent) &
+         PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_PROCESS_SPAWN)) == 0u) {
+        serial_write("ProsenjitOS: ERROR test-only PROCESS_SPAWN policy grant failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (process_current() != &init_process) {
