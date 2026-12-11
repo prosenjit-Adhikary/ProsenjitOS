@@ -1,12 +1,31 @@
 # Thread Registration Integration Gate for Multi-Owner Waits
 
-Status: design gate; no production multi-owner wait is enabled by this document.
+Status: historical integration gate plus current branch checkpoint. This document contains dated source snapshots; older sections below are not the current implementation status. Use the latest dated checkpoint at the end of this file and the companion `docs/WAIT-COORDINATOR-LOCK-ORDER-AUDIT.md` for current decisions.
 
-This document records the concrete boundary found while tracing
-`kernel/thread.c` at PR #767 head
-`92f8b2bcb3bdc0bfad1407da41038c2f62244231`. It is intended to prevent an
-unsafe partial integration from being mistaken for a working WaitAny/WaitAll
-path.
+## Current branch checkpoint — 2026-12-11
+
+Audited branch: `phase2/waitability-finalization-20261211`
+Audited HEAD: `ca70d98bb48626f97994a8ee670ccc60d3835ed6`
+
+The following implementation is present in this branch's source and must not be described as still absent:
+
+- Coordinated registration begin, typed link publication, arm/recheck/block, drain, and completion-to-READY retry lifecycle.
+- Production EVENT and IPC coordinated owner adapters using their existing bounded waiter arrays and deferred-worker handoff.
+- Shared timeout/deadline links and deferred-worker processing for coordinated EVENT/IPC waits.
+- Production EVENT WaitAll readiness aggregation and auto-reset reservation handling.
+- PROCESS/THREAD typed owner adapters and direct coordinator regression fixtures, including mixed PROCESS+THREAD WaitAll and PROCESS WaitAny winner-index coverage.
+
+The following are still separate, unclosed gates:
+
+- Guest Win32 HANDLE wait syscall entry and complete WAIT_OBJECT_0 / WAIT_TIMEOUT / WAIT_FAILED plus LastError mapping.
+- End-to-end CPL3 blocking/resume and guest ABI validation for WaitAny/WaitAll and timeout paths.
+- Production PROCESS/THREAD HANDLE wait dispatch and queue lifecycle beyond the current owner-adapter/direct regression coverage.
+- Whole-kernel SMP conversion and validation. Scheduler run queue/current-thread/registry and process registry/current-process state remain UP-oriented; atomic coordinator/object locks do not make those global structures SMP-safe.
+- Exact-head build, host lifecycle execution, ISO/native BIOS QEMU, and Security Architecture CI for this branch's latest unvalidated commits.
+
+No test, build, QEMU, or CI result is implied by this source checkpoint. The current branch's latest coordinator stress additions and PROCESS/THREAD regression changes remain uncompiled and unexecuted. Keep PR #767 Draft/Open/Unmerged until the remaining production ABI/backend gates are implemented and exact-head validation passes.
+
+Historical snapshots follow. They explain why the integration was staged and must not override the current checkpoint above.
 
 ## 1. Existing primary-wait contract
 
