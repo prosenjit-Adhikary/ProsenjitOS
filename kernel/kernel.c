@@ -434,11 +434,6 @@ static void cpl3_bootstrap_user_thread_entry(void) {
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
-    /*
-     * Queue a second, finite CPL3 child while the parent bootstrap thread is
-     * still running. Keep local timer interrupts disabled until the parent
-     * enters CPL3 and terminates this READY child through the public ABI.
-     */
     __asm__ volatile ("cli" ::: "memory");
 
     /*
