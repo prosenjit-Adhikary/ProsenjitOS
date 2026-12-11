@@ -2,6 +2,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <pthread.h>
 
 #define CHECK(condition, code) do { \
     if (!(condition)) { \
@@ -167,6 +168,114 @@ static struct pros_dml_manifest make_manifest(const char *id,
                        sizeof(manifest.dependencies[0]), "%s", dependency);
     }
     return manifest;
+}
+
+struct runtime_concurrency_probe {
+    pthread_mutex_t mutex;
+    pthread_cond_t condition;
+    int callback_entered;
+    int release_callback;
+    struct pros_dml_runtime *runtime;
+    int start_result;
+    int query_result;
+};
+
+static int concurrency_blocking_start(
+    const struct pros_dml_manifest *manifest, uint64_t *handle, void *opaque)
+{
+    struct runtime_concurrency_probe *probe = opaque;
+    if (!manifest || !handle || !probe)
+        return PROS_DML_EINVAL;
+    if (pthread_mutex_lock(&probe->mutex) != 0)
+        return PROS_DML_EBACKEND;
+    probe->callback_entered = 1;
+    (void)pthread_cond_broadcast(&probe->condition);
+    while (!probe->release_callback) {
+        if (pthread_cond_wait(&probe->condition, &probe->mutex) != 0) {
+            (void)pthread_mutex_unlock(&probe->mutex);
+            return PROS_DML_EBACKEND;
+        }
+    }
+    (void)pthread_mutex_unlock(&probe->mutex);
+    *handle = 1u;
+    return PROS_DML_OK;
+}
+
+static int concurrency_blocking_stop(
+    const struct pros_dml_manifest *manifest, uint64_t handle, void *opaque)
+{
+    (void)opaque;
+    return manifest && handle != 0u ? PROS_DML_OK : PROS_DML_EINVAL;
+}
+
+static void *concurrency_start_thread(void *opaque)
+{
+    struct runtime_concurrency_probe *probe = opaque;
+    probe->start_result = pros_dml_runtime_start(probe->runtime, "session");
+    return 0;
+}
+
+static void *concurrency_query_thread(void *opaque)
+{
+    struct runtime_concurrency_probe *probe = opaque;
+    const char *active = 0;
+    probe->query_result = pros_dml_runtime_active(probe->runtime, &active);
+    return 0;
+}
+
+static int run_runtime_concurrency_regression(void)
+{
+    struct pros_dml_manager manager;
+    struct pros_dml_runtime runtime = {0};
+    struct pros_dml_manifest manifest = make_manifest("session", 0);
+    struct pros_dml_runtime_ops ops = {
+        concurrency_blocking_start, concurrency_blocking_stop
+    };
+    struct runtime_concurrency_probe probe = {
+        PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER,
+        0, 0, &runtime, PROS_DML_ESTATE, PROS_DML_OK
+    };
+    pthread_t starter, querier;
+
+    if (pros_dml_init(&manager, 0u) != PROS_DML_OK ||
+        pros_dml_register(&manager, &manifest) != PROS_DML_OK ||
+        pros_dml_runtime_init(&runtime, &manager, &ops, &probe) != PROS_DML_OK)
+        return 1;
+    if (pthread_create(&starter, 0, concurrency_start_thread, &probe) != 0)
+        return 2;
+
+    if (pthread_mutex_lock(&probe.mutex) != 0)
+        return 3;
+    while (!probe.callback_entered) {
+        if (pthread_cond_wait(&probe.condition, &probe.mutex) != 0) {
+            (void)pthread_mutex_unlock(&probe.mutex);
+            return 4;
+        }
+    }
+    (void)pthread_mutex_unlock(&probe.mutex);
+
+    if (pthread_create(&querier, 0, concurrency_query_thread, &probe) != 0) {
+        (void)pthread_mutex_lock(&probe.mutex);
+        probe.release_callback = 1;
+        (void)pthread_cond_broadcast(&probe.condition);
+        (void)pthread_mutex_unlock(&probe.mutex);
+        (void)pthread_join(starter, 0);
+        return 5;
+    }
+    (void)pthread_join(querier, 0);
+    if (pthread_mutex_lock(&probe.mutex) != 0)
+        return 6;
+    probe.release_callback = 1;
+    (void)pthread_cond_broadcast(&probe.condition);
+    (void)pthread_mutex_unlock(&probe.mutex);
+    (void)pthread_join(starter, 0);
+
+    int result = (probe.start_result == PROS_DML_OK &&
+                  probe.query_result == PROS_DML_ESTATE &&
+                  pros_dml_runtime_stop(&runtime) == PROS_DML_OK) ? 0 : 7;
+    (void)pthread_cond_destroy(&probe.condition);
+    (void)pthread_mutex_destroy(&probe.mutex);
+    return result;
 }
 
 int main(void)
@@ -538,6 +647,101 @@ int main(void)
                   event_runtime.next_event_sequence == 1u, 18);
         }
     }
+
+    /*
+     * Session references bind a live root to its runtime lifetime and
+     * monotonically increasing generation; stop/restart invalidates old refs.
+     */
+    {
+        struct pros_dml_session_ref first_ref;
+        struct pros_dml_session_ref second_ref;
+        struct pros_dml_session_ref untouched = {
+            0xA5u, 0x5Au, 0x1234u, 0x5678u, 0x9ABCu
+        };
+        const struct pros_dml_session_ref untouched_before = untouched;
+
+        CHECK(pros_dml_runtime_get_session_ref(&runtime, &untouched) ==
+              PROS_DML_ENOENT, 24);
+        CHECK(memcmp(&untouched, &untouched_before, sizeof(untouched)) == 0, 24);
+        CHECK(pros_dml_runtime_start(&runtime, "session") == PROS_DML_OK, 24);
+        CHECK(pros_dml_runtime_get_session_ref(&runtime, &first_ref) ==
+              PROS_DML_OK, 24);
+        CHECK(first_ref.session_id == 1u && first_ref.reserved == 0u &&
+              first_ref.generation != 0u &&
+              first_ref.runtime_cookie == runtime.instance_cookie &&
+              first_ref.runtime_address == (uintptr_t)&runtime, 24);
+        CHECK(pros_dml_runtime_validate_session_ref(&runtime, &first_ref) ==
+              PROS_DML_OK, 24);
+        {
+            struct pros_dml_session_ref malformed = first_ref;
+            malformed.reserved = 1u;
+            CHECK(pros_dml_runtime_validate_session_ref(&runtime, &malformed) ==
+                  PROS_DML_EINVAL, 24);
+            malformed = first_ref;
+            malformed.generation = 0u;
+            CHECK(pros_dml_runtime_validate_session_ref(&runtime, &malformed) ==
+                  PROS_DML_EINVAL, 24);
+            malformed = first_ref;
+            malformed.runtime_cookie ^= 1u;
+            CHECK(pros_dml_runtime_validate_session_ref(&runtime, &malformed) ==
+                  PROS_DML_ESTALE, 24);
+            malformed = first_ref;
+            malformed.runtime_address += 1u;
+            CHECK(pros_dml_runtime_validate_session_ref(&runtime, &malformed) ==
+                  PROS_DML_ESTALE, 24);
+            malformed = first_ref;
+            malformed.session_id = manager.count + 1u;
+            CHECK(pros_dml_runtime_validate_session_ref(&runtime, &malformed) ==
+                  PROS_DML_EINVAL, 24);
+        }
+        CHECK(pros_dml_runtime_stop(&runtime) == PROS_DML_OK, 24);
+        CHECK(pros_dml_runtime_validate_session_ref(&runtime, &first_ref) ==
+              PROS_DML_ESTALE, 24);
+        CHECK(pros_dml_runtime_start(&runtime, "session") == PROS_DML_OK, 24);
+        CHECK(pros_dml_runtime_get_session_ref(&runtime, &second_ref) ==
+              PROS_DML_OK, 24);
+        CHECK(second_ref.session_id == first_ref.session_id &&
+              second_ref.generation > first_ref.generation, 24);
+        CHECK(pros_dml_runtime_validate_session_ref(&runtime, &first_ref) ==
+              PROS_DML_ESTALE, 24);
+        CHECK(pros_dml_runtime_validate_session_ref(&runtime, &second_ref) ==
+              PROS_DML_OK, 24);
+        CHECK(pros_dml_runtime_stop(&runtime) == PROS_DML_OK, 24);
+        CHECK(pros_dml_runtime_validate_session_ref(&runtime, &second_ref) ==
+              PROS_DML_ESTALE, 24);
+    }
+    {
+        struct pros_dml_manager foreign_manager = manager;
+        struct pros_dml_runtime foreign_runtime = {0};
+        struct mock_backend foreign_mock = {0};
+        struct pros_dml_runtime_ops foreign_ops = { mock_start, mock_stop };
+        struct pros_dml_session_ref local_ref, foreign_ref;
+
+        CHECK(pros_dml_runtime_init(&foreign_runtime, &foreign_manager,
+                                    &foreign_ops, &foreign_mock) ==
+              PROS_DML_OK, 25);
+        CHECK(pros_dml_runtime_start(&runtime, "session") == PROS_DML_OK, 25);
+        CHECK(pros_dml_runtime_get_session_ref(&runtime, &local_ref) ==
+              PROS_DML_OK, 25);
+        CHECK(pros_dml_runtime_start(&foreign_runtime, "session") ==
+              PROS_DML_OK, 25);
+        CHECK(pros_dml_runtime_get_session_ref(&foreign_runtime, &foreign_ref) ==
+              PROS_DML_OK, 25);
+        CHECK(pros_dml_runtime_validate_session_ref(&runtime, &foreign_ref) ==
+              PROS_DML_ESTALE, 25);
+        CHECK(pros_dml_runtime_validate_session_ref(&foreign_runtime,
+                                                    &foreign_ref) ==
+              PROS_DML_OK, 25);
+        CHECK(pros_dml_runtime_stop(&foreign_runtime) == PROS_DML_OK, 25);
+        CHECK(pros_dml_runtime_stop(&runtime) == PROS_DML_OK, 25);
+    }
+    {
+        uint32_t starts_before = mock.start_count;
+        runtime.session_generation = UINT64_MAX;
+        CHECK(pros_dml_runtime_start(&runtime, "session") == PROS_DML_ENOSPC, 26);
+        CHECK(mock.start_count == starts_before && runtime.active_count == 0u, 26);
+    }
+    CHECK(run_runtime_concurrency_regression() == 0, 27);
 
     (void)puts("desktop runtime tests passed");
     return 0;
