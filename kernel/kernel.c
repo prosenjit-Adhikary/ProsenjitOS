@@ -780,7 +780,7 @@ event_retry_done:
             (ipc_handoff_step = 19u, pros_wait_completion_read(&cpl3_bootstrap_thread.wait_completion,
                 &ipc_outcome, &ipc_winner) != 1) ||
             (ipc_handoff_step = 20u, ipc_outcome != PROS_WAIT_OUTCOME_SIGNALED) ||
-            (ipc_handoff_step = 21u, ipc_winner != PROS_WAIT_WINNER_NONE) ||
+            (ipc_handoff_step = 21u, ipc_winner != 0u) ||
             (ipc_handoff_step = 22u, ipc_channel_receive(&ipc_handoff_channel, received_payload,
                 sizeof(received_payload), &received_length) !=
                     PROSENJIT_IPC_OK) ||
@@ -895,7 +895,7 @@ ipc_handoff_done:
             pros_wait_completion_read(&cpl3_bootstrap_thread.wait_completion,
                 &ipc_outcome, &ipc_winner) != 1 ||
             ipc_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
-            ipc_winner != PROS_WAIT_WINNER_NONE ||
+            ipc_winner != 0u ||
             ipc_channel_receive(&ipc_retry_channel, received_payload,
                 sizeof(received_payload), &received_length) !=
                     PROSENJIT_IPC_OK ||
