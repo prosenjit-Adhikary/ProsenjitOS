@@ -850,6 +850,10 @@ event_retry_done:
             object_event_set(&all_first) != 0 ||
             thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
             all_first.signaled != 0u || all_first.wake_pending[0] != 1u ||
+            !all_first.waiters[0] || !all_first.waiters[0]->ops ||
+            !all_first.waiters[0]->ops->preflight_cancel ||
+            all_first.waiters[0]->ops->preflight_cancel(
+                all_first.waiters[0]) != 0 ||
             all_second.signaled != 0u || all_second.wake_pending[0] != 0u ||
             pros_wait_coordinator_read(
                 &cpl3_bootstrap_thread.wait_registration.coordinator,
