@@ -2286,3 +2286,15 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Exact-head run #48464054361 built the kernel successfully and passed earlier process/IPC waiter cleanup and wakeup markers, but ISO QEMU failed at `IPC queued-message waiter race regression`.
 - Root cause was the new test cleanup being placed too early: it revoked/destroyed the shared `ipc_wait_test` channel before the subsequent queued-message and cancellation regressions reused it. This was a self-test ordering defect, not a production IPC failure.
 - Moved revoke/destroy cleanup to after the final waiter-cancellation/wake-recovery test and added an explicit refcount==1 assertion after cancellation. Candidate source head is now `8161e66b23b6eab1f7a16f57a8ae22df24fb15b5`; exact-head Build/Boot must be checked again. The failed QEMU run remains recorded and is not counted as PASS.
+
+
+## 2026-12-11 — DML runtime identity, concurrency and integration audit
+
+- Integrated the generation-bound session reference and atomic nonblocking runtime gate into the existing native DML orchestration branch instead of retaining a parallel session runtime implementation. Public init/start/stop/active/event/session-reference operations share one try-gate; backend callback re-entry and concurrent operations return ESTATE.
+- Added session-reference regression coverage for untouched output on no-session, valid root/generation/runtime cookie/address, malformed tokens, stale-after-stop, stale-after-restart, cross-runtime rejection, generation exhaustion, and deterministic concurrent-query rejection while a backend callback is held.
+- Fixed a caller-string overread in lifecycle event ID validation: caller-provided NUL-terminated IDs now stop reading at the first terminator; fixed-size stored event/session IDs separately validate zero-filled padding. The existing literal-ID rollback regression exercises this path.
+- Added pthread linkage to the DML runtime host test entry point.
+- Exact head `7ea0ef3b76c4c1567108fc78147d45ed37be1e5b`: Build/Boot run #48690291563 PASS; Security Architecture run #48690291579 PASS. The Build/Boot workflow includes warnings-as-errors compilation and DML host tests.
+- Cross-branch audit found the native backend uses IPC_CREATE=20, IPC_TRY_RECEIVE=21 and SCHED_YIELD=22. These syscalls are implemented on Phase 2 PR #781 head `939623848940ca1c716c672533102c5ff4267fc6`, but are not in PR #778's current base tree. The host backend test uses a mock syscall transport; there is no combined CPL3/QEMU DML launch/STOP/ACK/wait test yet.
+- Updated `docs/DML-SESSION-RUNTIME-STATUS.md` with exact evidence and explicit unsupported boundaries: suspend/resume, kernel service-manager ownership, multi-session support, and cross-branch process/IPC integration.
+- Phase 3 remains IN PROGRESS. Do not claim the native backend is production-verified until the Phase 1/2 branches share one tested ancestry and a real CPL3 session lifecycle regression passes.

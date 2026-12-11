@@ -10,6 +10,7 @@
 #define PROS_DML_ENTRY_MAX         96u
 #define PROS_DML_NO_SELECTION UINT32_MAX
 #define PROS_DML_MANAGER_MAGIC 0x444D4C31u
+#define PROS_DML_FEATURE_SESSION_CONTROL_V1 (1u << 0)
 
 enum pros_dml_status {
     PROS_DML_OK = 0,
@@ -23,7 +24,8 @@ enum pros_dml_status {
     PROS_DML_EFEATURE = -8,
     PROS_DML_ESTATE = -9,
     PROS_DML_EBACKEND = -10,
-    PROS_DML_EROLLBACK = -11
+    PROS_DML_EROLLBACK = -11,
+    PROS_DML_ESTALE = -12
 };
 
 enum pros_dml_session_state {

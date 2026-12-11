@@ -295,3 +295,16 @@ The third target is a Windows-style shell profile, not a claim that Microsoft's 
 - Do not run a ReactOS kernel, Linux kernel, Wine runtime, or a separate guest OS to host the shell.
 - **License blocker:** ReactOS is primarily GPL-2.0, with individual files/components potentially under other licenses. The project's intended no-sale / permission-required commercial-use policy is not compatible with imposing those restrictions on GPL-covered code. Do not copy, link, or redistribute ReactOS code until a component-by-component license review and an explicit project licensing decision are complete. A clean-room implementation using documented behavior/API contracts remains an alternative if compatible with the project's license.
 - Mark this target PLANNED until its dependency map, license decision, session startup, rendering, input, application launch, and security acceptance tests pass.
+
+
+## 17. Native process adapter checkpoint — 2026-12-09
+
+The DML now has a source-level CPL3 native process adapter for the current process ABI:
+
+- ID 17 creates a child from the package-root/manifest-entry path using a bounded request blob.
+- ID 18 retries provider/mount cleanup tokens.
+- ID 19 force-stops a direct child; ID 16 reaps its exit status.
+- Runtime handles are opaque DML-owned values, separate from kernel PIDs, and pending cleanup remains tracked through rollback.
+- Host-side injected-syscall tests cover request construction, cleanup retry, terminate/wait retry and DML runtime integration.
+
+This is not yet a production desktop launcher. FD syscalls occupy IDs 9–15; process WAIT/SPAWN/CLEANUP/TERMINATE are 16/17/18/19. The backend is deliberately force-stop-only and requires explicit opt-in; it does not implement graceful logout. Do not enable it for a user-facing session manager until a graceful IPC/service-stop contract exists. The current build does not start a DML service at boot, and no real CPL3 ID 17 call, package installer/signature trust path, display server, input event service or graphical session has been verified. All three catalog profiles remain PLANNED.
