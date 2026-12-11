@@ -2009,3 +2009,18 @@ safety from atomic coordinator primitives or the shared object-owner lock.
 No compilation, runtime test, QEMU, or CI was run for these changes. Exact-head
 Build/Boot and Security Architecture workflows remain deferred until the
 remaining implementation and hardening gates are complete.
+
+
+### Host-parallel WaitAny/WaitAll aggregation stress
+
+The host lifecycle suite now includes four pthread signalers racing on one
+WaitAny/WaitAll set across 10,000 generations per mode. It asserts exactly one
+signal call reports the winner, the completion record is terminal exactly
+once, WaitAny retains the winning object index, and WaitAll returns no winner
+index. The source guard requires this regression to remain present.
+
+This is a concurrency test of the atomic wait-set/coordinator primitive only.
+It does not exercise kernel run queues, process/thread registries, IRQ
+exclusion, owner queue lifetime, or AP startup. Whole-kernel SMP remains
+unverified and blocked on a per-CPU scheduler/registry synchronization design.
+The host test has not yet been compiled or run.
