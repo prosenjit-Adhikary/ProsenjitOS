@@ -3075,3 +3075,15 @@ Added `tests/win32_wait_abi_test.c`, `scripts/test_win32_wait_abi.sh`, and
 the `make win32-wait-abi-test` target to cover the translation table. These
 are source additions only and have not been compiled or executed. No build,
 host test, QEMU, or CI was run.
+
+
+A follow-up lifetime audit found that the HANDLE wait syscall's cleanup loop
+could overwrite an already committed WAIT_OBJECT_0, WAIT_TIMEOUT, or internal
+block-handoff result with EIO if releasing a temporary retained HANDLE reference
+failed. That is unsafe: changing INTERNAL_BLOCK can return to CPL3 while the
+thread is still BLOCKED, and changing WAIT_OBJECT_0 after an auto-reset event
+was consumed can cause an application retry to lose the original signal.
+Cleanup now records the release failure diagnostically and preserves all
+committed wait outcomes; only a still-failing syscall result is normalized to
+EIO. The Win32 ABI test script now has source guards for this invariant. This
+change is source-only and has not been built or executed.
