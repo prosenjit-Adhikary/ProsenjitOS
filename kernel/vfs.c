@@ -3050,6 +3050,15 @@ static uint8_t vfs_spawn_sched_fixture_active;
 static uint32_t vfs_spawn_sched_process_slots_before;
 static uint32_t vfs_spawn_sched_thread_slots_before;
 
+void vfs_spawn_path_scheduler_test_thread_slots(uint32_t *baseline,
+                                                uint32_t *current)
+{
+    if (baseline)
+        *baseline = vfs_spawn_sched_thread_slots_before;
+    if (current)
+        *current = thread_test_stack_slots_in_use();
+}
+
 int vfs_spawn_path_scheduler_test_cleanup(void)
 {
     int rc;
