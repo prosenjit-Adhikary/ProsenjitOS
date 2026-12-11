@@ -384,7 +384,8 @@ static uint64_t syscall_windows_handle_wait(
         if (signaled)
             ++ready_count;
     }
-    if ((wait_all_raw ? ready_count != count : ready_count == 0u) &&
+    if (timeout_ms != 0u &&
+        (wait_all_raw ? ready_count != count : ready_count == 0u) &&
         !thread_has_runnable()) {
         result = PROSENJIT_SYSCALL_EBUSY;
         goto cleanup;
