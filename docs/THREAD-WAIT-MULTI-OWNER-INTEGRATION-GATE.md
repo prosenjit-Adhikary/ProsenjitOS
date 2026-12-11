@@ -19,12 +19,12 @@ The following implementation is present in this branch's source and must not be 
 
 The following are still separate, unclosed gates:
 
-- User-mode Win32 wrapper semantics, including mapping kernel syscall errors to `WAIT_FAILED` and setting the correct thread LastError; the kernel ABI currently exposes wait-object and timeout results plus syscall error codes.
+- User-mode Win32 wrapper semantics remain absent: no WaitForSingleObject/WaitForMultipleObjects wrapper, TEB LastErrorValue storage, GetLastError, or SetLastError implementation exists in the current user tree. The shared ABI now supplies a tested-in-source syscall-status-to-Win32-error translation helper and constants, but the wrapper must still return WAIT_FAILED and set the calling thread's TEB LastErrorValue.
 - Exact-head CPL3 blocking/resume validation for mixed EVENT/PROCESS/THREAD WaitAny/WaitAll and timeout paths.
 - Whole-kernel SMP conversion and validation. Scheduler run queue/current-thread/registry and process registry/current-process state remain UP-oriented; atomic coordinator/object locks do not make those global structures SMP-safe.
 - Exact-head build, host lifecycle execution, ISO/native BIOS QEMU, and Security Architecture CI for this branch's latest unvalidated commits.
 
-No test, build, QEMU, or CI result is implied by this source checkpoint. The current branch's latest coordinator stress additions and PROCESS/THREAD regression changes remain uncompiled and unexecuted. Keep PR #767 Draft/Open/Unmerged until the remaining production ABI/backend gates are implemented and exact-head validation passes.
+No test, build, QEMU, or CI result is implied by this source checkpoint. The current branch's coordinator stress additions, PROCESS/THREAD regressions, and Win32 ABI mapping test remain uncompiled and unexecuted. Keep PR #767 Draft/Open/Unmerged until the remaining production ABI/backend gates are implemented and exact-head validation passes.
 
 Historical snapshots follow. They explain why the integration was staged and must not override the current checkpoint above.
 
