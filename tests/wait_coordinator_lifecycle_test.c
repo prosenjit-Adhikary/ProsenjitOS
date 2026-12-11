@@ -2053,6 +2053,110 @@ static int wait_set_aggregation_contract_test(void)
     return 0;
 }
 
+#define WAIT_SET_CONCURRENCY_ROUNDS 10000u
+struct wait_set_concurrency_arg {
+    struct pros_wait_set *set;
+    pthread_barrier_t *barrier;
+    uint32_t index;
+    int result;
+};
+
+static int wait_set_barrier(pthread_barrier_t *barrier)
+{
+    int rc = pthread_barrier_wait(barrier);
+    return rc == 0 || rc == PTHREAD_BARRIER_SERIAL_THREAD;
+}
+
+static void *wait_set_concurrency_worker(void *opaque)
+{
+    struct wait_set_concurrency_arg *arg = opaque;
+    for (uint32_t round = 0u; round < WAIT_SET_CONCURRENCY_ROUNDS; ++round) {
+        if (!wait_set_barrier(arg->barrier))
+            return (void *)(uintptr_t)1u;
+        arg->result = pros_wait_set_signal(arg->set, arg->index);
+        if (!wait_set_barrier(arg->barrier))
+            return (void *)(uintptr_t)1u;
+    }
+    return 0;
+}
+
+/*
+ * Exercise the atomic signaled bitmap and single-winner completion with
+ * simultaneous host threads. This validates the coordinator primitive under
+ * real parallel execution; it does not claim the kernel scheduler is SMP-safe.
+ */
+static int wait_set_concurrent_signal_test(void)
+{
+    struct pros_wait_set set;
+    pthread_t workers[4];
+    struct wait_set_concurrency_arg args[4];
+    pthread_barrier_t barrier;
+    void *worker_result = 0;
+
+    if (pthread_barrier_init(&barrier, 0, 5u) != 0)
+        return -1;
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        args[i] = (struct wait_set_concurrency_arg){
+            .set = &set, .barrier = &barrier, .index = i, .result = -2
+        };
+        if (pthread_create(&workers[i], 0,
+                wait_set_concurrency_worker, &args[i]) != 0) {
+            for (uint32_t j = 0u; j < i; ++j)
+                (void)pthread_join(workers[j], 0);
+            (void)pthread_barrier_destroy(&barrier);
+            return -1;
+        }
+    }
+
+    for (uint32_t mode = PROS_WAIT_SET_ANY; mode <= PROS_WAIT_SET_ALL; ++mode) {
+        for (uint32_t round = 0u; round < WAIT_SET_CONCURRENCY_ROUNDS; ++round) {
+            uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+            uint32_t winner = PROS_WAIT_WINNER_NONE;
+            uint32_t winners = 0u;
+            if (pros_wait_set_init(&set, ((uint64_t)mode << 32) + round + 1u,
+                                   4u, mode) != 0 ||
+                !wait_set_barrier(&barrier) ||
+                !wait_set_barrier(&barrier)) {
+                for (uint32_t i = 0u; i < 4u; ++i)
+                    (void)pthread_join(workers[i], 0);
+                (void)pthread_barrier_destroy(&barrier);
+                return -1;
+            }
+            for (uint32_t i = 0u; i < 4u; ++i) {
+                if (args[i].result == 1)
+                    ++winners;
+                else if (args[i].result != 0) {
+                    for (uint32_t j = 0u; j < 4u; ++j)
+                        (void)pthread_join(workers[j], 0);
+                    (void)pthread_barrier_destroy(&barrier);
+                    return -1;
+                }
+            }
+            if (winners != 1u ||
+                pros_wait_completion_read(&set.completion,
+                    &outcome, &winner) != 1 ||
+                outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+                (mode == PROS_WAIT_SET_ANY &&
+                 (winner >= 4u || args[winner].result != 1)) ||
+                (mode == PROS_WAIT_SET_ALL &&
+                 winner != PROS_WAIT_WINNER_NONE)) {
+                for (uint32_t i = 0u; i < 4u; ++i)
+                    (void)pthread_join(workers[i], 0);
+                (void)pthread_barrier_destroy(&barrier);
+                return -1;
+            }
+        }
+    }
+
+    for (uint32_t i = 0u; i < 4u; ++i)
+        if (pthread_join(workers[i], &worker_result) != 0 || worker_result) {
+            (void)pthread_barrier_destroy(&barrier);
+            return -1;
+        }
+    (void)pthread_barrier_destroy(&barrier);
+    return 0;
+}
+
 int main(void)
 {
 #define RUN_TEST(test_fn) do { \
@@ -2062,7 +2166,7 @@ int main(void)
     } \
 } while (0)
     RUN_TEST(completion_winner_contract_test);
-    RUN_TEST(wait_set_aggregation_contract_test);
+    RUN_TEST(wait_set_aggregation_contract_test);\n    RUN_TEST(wait_set_concurrent_signal_test);
     RUN_TEST(registration_consistency_test);
     RUN_TEST(registration_wait_mode_test);
     RUN_TEST(registration_owner_ops_test);
