@@ -290,6 +290,20 @@ int object_revoke_all(struct pros_object *object) {
 static const struct pros_thread_wait_ops event_waiter_ops;
 static const struct pros_wait_owner_ops event_coordinated_wait_ops;
 
+static int event_cancel_reservation(
+    struct pros_wait_deferred_reservation *reservation)
+{
+    if (!reservation)
+        return -1;
+    int rc;
+    do {
+        rc = thread_wait_worker_cancel_reservation(reservation);
+        if (rc == -4)
+            __asm__ volatile ("pause");
+    } while (rc == -4);
+    return rc;
+}
+
 static int event_commit_notice(struct event_deferred_notice *notice)
 {
     if (!notice || !notice->thread || notice->generation == 0u)
@@ -312,13 +326,7 @@ static int event_commit_notice(struct event_deferred_notice *notice)
          * ownership with this producer. Roll both back after the owner lock
          * has been dropped; never silently abandon a reserved queue slot.
          */
-        int cancel_rc;
-        do {
-            cancel_rc = thread_wait_worker_cancel_reservation(
-                &notice->reservation);
-            if (cancel_rc == -4)
-                __asm__ volatile ("pause");
-        } while (cancel_rc == -4);
+        int cancel_rc = event_cancel_reservation(&notice->reservation);
         if (cancel_rc == 0) {
             thread_wait_deferred_release(notice->thread);
             notice->thread = 0;
@@ -567,7 +575,7 @@ static int event_coordinated_notify_locked(
      * retry; never leave COMPLETED without an owned worker token.
      */
     if (thread_wait_deferred_retain_locked(thread) != 0) {
-        (void)thread_wait_worker_cancel_reservation(&notice->reservation);
+        (void)event_cancel_reservation(&notice->reservation);
         return -1;
     }
 
@@ -589,7 +597,7 @@ static int event_coordinated_notify_locked(
             }
         }
         int release_rc = thread_wait_deferred_release_locked(thread);
-        int cancel_rc = thread_wait_worker_cancel_reservation(
+        int cancel_rc = event_cancel_reservation(
             &notice->reservation);
         return release_rc == 0 && cancel_rc == 0 ? 0 : -1;
     }
