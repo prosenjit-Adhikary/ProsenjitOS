@@ -4905,14 +4905,16 @@ int object_selftest(void)
             thread_wait_registration_complete_coordinated(&waiter) : -1;
         int completion_rc = pros_wait_completion_read(&waiter.wait_completion,
             &completion_outcome, &completion_winner);
-        if (thread_recheck != 1 || complete_rc != 1 || completion_rc != 1 ||
+        if (thread_recheck != 1 || complete_rc != 0 || completion_rc != 1 ||
             completion_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
             completion_winner != PROS_WAIT_WINNER_NONE ||
+            waiter.state != PROS_THREAD_READY ||
             process_owner.wait_registration_count != 0u ||
             thread_owner.waitable_waiter_count != 0u ||
             process_owner.object.refcount != 1u ||
             thread_owner.waitable_object.refcount != 1u ||
             !pros_wait_registration_idle(&waiter.wait_registration) ||
+            thread_remove_queued(&waiter) != 0 ||
             object_release_owner(&process_owner.object) != 0 ||
             object_release_owner(&thread_owner.waitable_object) != 0)
             return -80;
@@ -4976,13 +4978,15 @@ int object_selftest(void)
             thread_wait_registration_complete_coordinated(&waiter) : -1;
         int completion_rc = pros_wait_completion_read(&waiter.wait_completion,
             &outcome, &winner);
-        if (recheck_rc != 1 || complete_rc != 1 || completion_rc != 1 ||
+        if (recheck_rc != 1 || complete_rc != 0 || completion_rc != 1 ||
             outcome != PROS_WAIT_OUTCOME_SIGNALED || winner != 1u ||
+            waiter.state != PROS_THREAD_READY ||
             first_process.wait_registration_count != 0u ||
             second_process.wait_registration_count != 0u ||
             first_process.object.refcount != 1u ||
             second_process.object.refcount != 1u ||
             !pros_wait_registration_idle(&waiter.wait_registration) ||
+            thread_remove_queued(&waiter) != 0 ||
             object_release_owner(&first_process.object) != 0 ||
             object_release_owner(&second_process.object) != 0)
             return -85;
