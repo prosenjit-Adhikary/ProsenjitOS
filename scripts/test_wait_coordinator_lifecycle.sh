@@ -128,6 +128,8 @@ WORKER_SOURCE="$ROOT/kernel/wait_worker.c"
 test "$(grep -nF 'if (made_progress)' "$WORKER_SOURCE" | head -n1 | cut -d: -f1)" -lt "$(grep -nF 'pros_wait_worker_gate_prepare_park' "$WORKER_SOURCE" | head -n1 | cut -d: -f1)"
 grep -Fq 'timer_request_preemption();' "$WORKER_SOURCE"
 grep -Fq 'if (thread_schedule_preempt() == 0)' "$WORKER_SOURCE"
+grep -Fq 'thread_schedule_preempt() != 0' "$ROOT/kernel/thread.c"
+grep -Fq 'Keep current_thread pointing at this DEAD predecessor' "$ROOT/kernel/thread.c"
 grep -Fq '__asm__ volatile ("sti; hlt" ::: "memory");' "$WORKER_SOURCE"
 if grep -Fq '(void)thread_schedule_preempt();' "$WORKER_SOURCE"; then
   echo "Wait worker must not save a cooperative continuation before interrupt handoff" >&2
