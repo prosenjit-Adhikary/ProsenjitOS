@@ -362,6 +362,55 @@ int pros_acpi_discover_madt_from_rsdp(const void *rsdp, size_t rsdp_size,
 }
 
 
+
+/* Copy the RSDP while the bootstrap identity map is active; paging_init()
+ * removes reserved bootloader pages from the RAM direct map. */
+int pros_acpi_extract_rsdp_from_multiboot2(
+    const void *information, size_t available,
+    void *rsdp_out, size_t capacity, size_t *rsdp_size_out)
+{
+    const uint8_t *info = (const uint8_t *)information;
+    const uint32_t info_max_size = 1024u * 1024u;
+    uint32_t total_size;
+    if (!info || !rsdp_out || !rsdp_size_out || available < 16u)
+        return -1;
+    total_size = acpi_rd32(info);
+    if (total_size < 16u || total_size > info_max_size || total_size > available)
+        return -2;
+    for (uint32_t offset = 8u; offset <= total_size - 8u;) {
+        const uint8_t *tag = info + offset;
+        uint32_t type = acpi_rd32(tag);
+        uint32_t tag_size = acpi_rd32(tag + 4u);
+        if (tag_size < 8u || tag_size > total_size - offset)
+            return -3;
+        if (type == 0u)
+            return tag_size == 8u ? -5 : -3;
+        if (type == 14u || type == 15u) {
+            const uint8_t *rsdp = tag + 8u;
+            size_t rsdp_size;
+            if (type == 14u) {
+                if (tag_size < 28u) return -4;
+                rsdp_size = 20u;
+            } else {
+                if (tag_size < 44u) return -4;
+                rsdp_size = acpi_rd32(rsdp + 20u);
+                if (rsdp_size < 36u || rsdp_size > ACPI_RSDP_MAX_SIZE ||
+                    rsdp_size > tag_size - 8u) return -4;
+            }
+            if (rsdp_size > capacity ||
+                pros_boot_v1_validate_rsdp(rsdp, rsdp_size) != 0) return -4;
+            for (size_t i = 0u; i < rsdp_size; ++i)
+                ((uint8_t *)rsdp_out)[i] = rsdp[i];
+            *rsdp_size_out = rsdp_size;
+            return 0;
+        }
+        uint64_t next = ((uint64_t)offset + tag_size + 7u) & ~7ULL;
+        if (next <= offset || next > total_size) return -3;
+        offset = (uint32_t)next;
+    }
+    return -5;
+}
+
 int pros_acpi_discover_madt(struct pros_acpi_madt *out,
                             uint64_t *root_physical_out)
 {
