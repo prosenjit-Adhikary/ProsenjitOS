@@ -223,6 +223,8 @@ int object_event_wait_block(struct pros_event_object *event);
 int object_event_wait_block_until(struct pros_event_object *event,
                                   uint64_t deadline_ticks);
 /* Called only by the deferred wait worker; never from timer IRQ context. */
+int object_wait_deadline_attach(struct pros_thread *thread,
+                                uint64_t deadline_ticks);
 int object_wait_deadline_service(void);
 /* Lock-free hint for the timer scheduler gate; no queue traversal or locking. */
 int object_wait_deadline_is_due(void);
