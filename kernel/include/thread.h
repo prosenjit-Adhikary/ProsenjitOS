@@ -185,6 +185,7 @@ int thread_process_has_live(const struct pros_process *process);
 int thread_process_reapable(const struct pros_process *process);
 int thread_process_termination_preflight(struct pros_process *process);
 uint32_t thread_termination_debug_reason_read(void);
+uint64_t thread_termination_debug_tid_read(void);
 int thread_terminate_process(struct pros_process *process);
 int thread_reap_process(struct pros_process *process);
 int thread_reap_kernel(struct pros_thread *thread);

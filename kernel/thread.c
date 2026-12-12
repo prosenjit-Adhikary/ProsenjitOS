@@ -23,10 +23,16 @@ static struct pros_thread *runq_tail;
 static struct pros_thread *current_thread;
 static struct pros_thread *thread_registry;
 static volatile uint32_t thread_termination_debug_reason;
+static volatile uint64_t thread_termination_debug_tid;
 
 uint32_t thread_termination_debug_reason_read(void)
 {
     return __atomic_load_n(&thread_termination_debug_reason, __ATOMIC_ACQUIRE);
+}
+
+uint64_t thread_termination_debug_tid_read(void)
+{
+    return __atomic_load_n(&thread_termination_debug_tid, __ATOMIC_ACQUIRE);
 }
 /* Publish terminal thread state in the same SMP lock domain used by wait owners. */
 static int thread_publish_dead_state(struct pros_thread *thread)
@@ -1480,6 +1486,7 @@ static int thread_wait_termination_completion_valid(
 
 int thread_process_termination_preflight(struct pros_process *process) {
     __atomic_store_n(&thread_termination_debug_reason, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&thread_termination_debug_tid, 0u, __ATOMIC_RELEASE);
     if (!process) { __atomic_store_n(&thread_termination_debug_reason, 1u, __ATOMIC_RELEASE); return -1; }
     uint64_t irq_flags = thread_irq_save();
     for (struct pros_thread *thread = thread_registry; thread;
@@ -1507,6 +1514,7 @@ int thread_process_termination_preflight(struct pros_process *process) {
         if (thread->continuation_kind ==
                 PROS_THREAD_CONTINUATION_INTERRUPT_FRAME) {
             if (!thread->interrupt_frame) {
+                __atomic_store_n(&thread_termination_debug_tid, thread->tid, __ATOMIC_RELEASE);
                 __atomic_store_n(&thread_termination_debug_reason, 20u, __ATOMIC_RELEASE);
                 thread_irq_restore(irq_flags);
                 return -1;

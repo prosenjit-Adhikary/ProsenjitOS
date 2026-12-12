@@ -1697,6 +1697,8 @@ void user_mode_test_complete(void) {
         serial_hex64((uint64_t)(int64_t)bootstrap_terminate_rc);
         serial_write(" reason=");
         serial_hex64(thread_termination_debug_reason_read());
+        serial_write(" tid=");
+        serial_hex64(thread_termination_debug_tid_read());
         serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
