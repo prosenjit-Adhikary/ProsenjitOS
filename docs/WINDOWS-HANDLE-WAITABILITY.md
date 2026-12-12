@@ -402,3 +402,17 @@ This follow-up has not yet been built or boot-tested.
 - Kernel setup uses three persistent EVENT objects and a bounded user data page containing the guest HANDLE array inputs. The test runs from CPL3 through the real `int 0x80` entry and syscall dispatcher; it is not a host-only source simulation.
 - The lifecycle script now checks that the kernel fixtures, user data layout, and actual CPL3 syscall instructions remain connected.
 - This fixture currently exercises zero-timeout paths. Blocking finite/infinite waits, resumed continuation from CPL3, LastError translation, and SMP execution remain separate validation gates until they have their own end-to-end tests.
+
+### CPL3 finite-timeout continuation fixture (2026-12-12)
+
+- Extended the existing Ring-3 boot fixture with a finite single-HANDLE wait on
+  the persistent unsignaled manual-reset EVENT.
+- The guest requests a 100 ms timeout. The expected path is a real blocked
+  syscall, deadline-queue expiry serviced by the deferred wait worker, complete
+  EVENT/deadline-link drain, scheduler continuation, and return through the
+  private wait-completion token as `WAIT_TIMEOUT`.
+- This specifically tests the continuation path that zero-timeout probes do
+  not exercise. The source fixture and lifecycle-script guard are implemented;
+  the result is **not yet tested** until exact-head QEMU runs complete.
+- This does not yet cover an infinite wait, a signal winning a blocking race,
+  blocking WaitAny/WaitAll, user-mode Win32 wrappers or `GetLastError`.
