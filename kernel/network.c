@@ -11,7 +11,12 @@
 #define TCP_ACK 0x10u
 
 static struct pros_net_socket sockets[PROS_NET_SOCKET_MAX];
-static uint32_t next_socket_id;
+/* Socket IDs are opaque generation-tagged slot handles, never raw pointers. */
+#define PROS_NET_SOCKET_SLOT_BITS 6u
+#define PROS_NET_SOCKET_SLOT_MASK ((1u << PROS_NET_SOCKET_SLOT_BITS) - 1u)
+#define PROS_NET_SOCKET_GENERATION_MAX (UINT32_MAX >> PROS_NET_SOCKET_SLOT_BITS)
+static uint32_t socket_generations[PROS_NET_SOCKET_MAX];
+static uint8_t socket_generation_initialized[PROS_NET_SOCKET_MAX];
 static uint16_t next_ephemeral_port;
 
 struct arp_cache_entry {
@@ -31,6 +36,28 @@ struct route_entry {
 
 static struct arp_cache_entry arp_cache[PROS_NET_ARP_CACHE_MAX];
 static struct route_entry routes[PROS_NET_ROUTE_MAX];
+
+static uint32_t socket_make_id(uint32_t slot, uint32_t generation)
+{
+    return (generation << PROS_NET_SOCKET_SLOT_BITS) | (slot + 1u);
+}
+
+static void socket_retire(struct pros_net_socket *socket)
+{
+    uint32_t slot;
+    if (!socket || socket < sockets ||
+        socket >= sockets + PROS_NET_SOCKET_MAX)
+        return;
+    slot = (uint32_t)(socket - sockets);
+    socket->used = 0u;
+    socket->state = PROS_NET_TCP_CLOSED;
+    socket->retransmit_pending = 0u;
+    socket->id = 0u;
+    if (socket_generations[slot] >= PROS_NET_SOCKET_GENERATION_MAX)
+        socket_generations[slot] = 0u; /* permanently retire; never wrap */
+    else
+        ++socket_generations[slot];
+}
 
 static uint16_t be16(const uint8_t *p)
 {
@@ -74,6 +101,28 @@ int pros_net_arp_update(uint32_t ip, const uint8_t mac[6], uint64_t now,
     for (uint32_t i = 0; i < 6u; ++i) arp_cache[slot].mac[i] = mac[i];
     arp_cache[slot].expires = now + ttl;
     arp_cache[slot].valid = 1u;
+    /* Stale IDs must not address a later occupant of the same table slot. */
+    {
+        uint32_t stale_id = 0u, replacement_id = 0u;
+        if (pros_net_socket_create(&stale_id) != PROS_NET_OK ||
+            pros_net_socket_close(stale_id) != PROS_NET_OK ||
+            pros_net_socket_create(&replacement_id) != PROS_NET_OK ||
+            replacement_id == stale_id ||
+            pros_net_socket_ack(stale_id, 0u) != PROS_NET_ENOENT ||
+            pros_net_socket_close(replacement_id) != PROS_NET_OK)
+            return -16;
+    }
+
+    /* Reinitialization invalidates every previously issued socket ID. */
+    {
+        uint32_t stale_id = 0u, replacement_id = 0u;
+        if (pros_net_socket_create(&stale_id) != PROS_NET_OK ||
+            pros_net_socket_init() != PROS_NET_OK ||
+            pros_net_socket_create(&replacement_id) != PROS_NET_OK ||
+            replacement_id == stale_id ||
+            pros_net_socket_ack(stale_id, 0u) != PROS_NET_ENOENT)
+            return -17;
+    }
     return PROS_NET_OK;
 }
 
@@ -359,10 +408,17 @@ int pros_net_tcp_transition(enum pros_net_tcp_state state, uint8_t flags,
 
 static struct pros_net_socket *socket_find(uint32_t id)
 {
-    for (uint32_t i = 0; i < PROS_NET_SOCKET_MAX; ++i)
-        if (sockets[i].used && sockets[i].id == id)
-            return &sockets[i];
-    return 0;
+    uint32_t slot_token = id & PROS_NET_SOCKET_SLOT_MASK;
+    uint32_t generation = id >> PROS_NET_SOCKET_SLOT_BITS;
+    uint32_t slot;
+    if (slot_token == 0u || slot_token > PROS_NET_SOCKET_MAX ||
+        generation == 0u)
+        return 0;
+    slot = slot_token - 1u;
+    if (!sockets[slot].used || sockets[slot].id != id ||
+        socket_generations[slot] != generation)
+        return 0;
+    return &sockets[slot];
 }
 
 static int port_conflict(uint32_t addr, uint16_t port, const struct pros_net_socket *ignore)
@@ -390,13 +446,22 @@ static uint16_t allocate_ephemeral(uint32_t addr, const struct pros_net_socket *
 
 int pros_net_socket_init(void)
 {
-    for (uint32_t i = 0; i < PROS_NET_SOCKET_MAX; ++i)
+    for (uint32_t i = 0; i < PROS_NET_SOCKET_MAX; ++i) {
+        if (!socket_generation_initialized[i]) {
+            socket_generations[i] = 1u;
+            socket_generation_initialized[i] = 1u;
+        } else if (socket_generations[i] != 0u &&
+                   socket_generations[i] < PROS_NET_SOCKET_GENERATION_MAX) {
+            ++socket_generations[i];
+        } else {
+            socket_generations[i] = 0u; /* exhausted slots stay unavailable */
+        }
         sockets[i] = (struct pros_net_socket){0};
+    }
     for (uint32_t i = 0; i < PROS_NET_ARP_CACHE_MAX; ++i)
         arp_cache[i] = (struct arp_cache_entry){0};
     for (uint32_t i = 0; i < PROS_NET_ROUTE_MAX; ++i)
         routes[i] = (struct route_entry){0};
-    next_socket_id = 1u;
     next_ephemeral_port = 49152u;
     return PROS_NET_OK;
 }
@@ -405,11 +470,10 @@ int pros_net_socket_create(uint32_t *socket_id)
 {
     if (!socket_id) return PROS_NET_EINVAL;
     for (uint32_t i = 0; i < PROS_NET_SOCKET_MAX; ++i) {
-        if (!sockets[i].used) {
+        if (!sockets[i].used && socket_generations[i] != 0u) {
             sockets[i] = (struct pros_net_socket){0};
             sockets[i].used = 1u;
-            sockets[i].id = next_socket_id++;
-            if (sockets[i].id == 0u) sockets[i].id = next_socket_id++;
+            sockets[i].id = socket_make_id(i, socket_generations[i]);
             sockets[i].state = PROS_NET_TCP_CLOSED;
             *socket_id = sockets[i].id;
             return PROS_NET_OK;
@@ -517,7 +581,7 @@ int pros_net_socket_ack(uint32_t socket_id, uint32_t ack)
         if (ack != s->snd_nxt) return PROS_NET_ESTATE;
         s->state = PROS_NET_TCP_CLOSED;
         s->retransmit_pending = 0u;
-        s->used = 0u;
+        socket_retire(s);
         return PROS_NET_OK;
     }
     return PROS_NET_ESTATE;
@@ -537,7 +601,7 @@ int pros_net_socket_receive_segment(uint32_t socket_id, uint32_t seq,
         return PROS_NET_ESTATE;
     if (flags & TCP_RST) {
         s->state = PROS_NET_TCP_CLOSED;
-        s->used = 0u;
+        socket_retire(s);
         return PROS_NET_OK;
     }
     if (seq != s->rcv_nxt)
@@ -627,7 +691,7 @@ int pros_net_socket_close(uint32_t socket_id)
         s->state == PROS_NET_TCP_LISTEN) {
         s->state = PROS_NET_TCP_CLOSED;
     }
-    s->used = 0u;
+    socket_retire(s);
     return PROS_NET_OK;
 }
 
