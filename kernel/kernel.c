@@ -4248,7 +4248,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     wait_fixture[3] = cpl3_wait_unsignaled_handle;
     wait_fixture[8] = cpl3_wait_unsignaled_handle;
     wait_fixture[9] = cpl3_wait_manual_handle;
-    wait_fixture[10] = cpl3_wait_manual_handle;
+    wait_fixture[10] = cpl3_wait_auto_handle;
     wait_fixture[11] = cpl3_wait_unsignaled_handle;
     wait_fixture[12] = cpl3_wait_auto_handle;
     wait_fixture[13] = cpl3_wait_auto_handle;
