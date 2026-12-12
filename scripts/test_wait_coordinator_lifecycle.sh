@@ -151,6 +151,9 @@ grep -Fq 'current->wait_api_mode = 1u' "$ROOT/kernel/syscall.c"
 # CPL3 boot fixture executes the real guest wait syscalls against kernel-owned
 # EVENT HANDLEs, covering reset modes, WaitAny/WaitAll, timeout, and duplicates.
 grep -Fq 'static struct pros_event_object cpl3_wait_auto_event' "$ROOT/kernel/kernel.c"
+grep -Fq 'object_event_init(&cpl3_wait_auto_event, 0, 1)' "$ROOT/kernel/kernel.c"
+grep -Fq 'object_event_init(&cpl3_wait_manual_event, 1, 1)' "$ROOT/kernel/kernel.c"
+grep -Fq 'object_event_init(&cpl3_wait_unsignaled_event, 1, 0)' "$ROOT/kernel/kernel.c"
 grep -Fq 'pros_win_handle_install(' "$ROOT/kernel/kernel.c"
 grep -Fq 'wait_fixture[8] = cpl3_wait_unsignaled_handle' "$ROOT/kernel/kernel.c"
 grep -Fq 'wait_fixture[12] = cpl3_wait_auto_handle' "$ROOT/kernel/kernel.c"
