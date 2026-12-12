@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include "object.h"
 struct pros_thread;
+struct pros_wait_owner_ops;
+
 
 #define PROSENJIT_IPC_CAPACITY 8u
 #define PROSENJIT_IPC_MESSAGE_MAX 64u
@@ -15,6 +17,7 @@ struct pros_thread;
 #define PROSENJIT_IPC_EMSGSIZE -4
 #define PROSENJIT_IPC_EALREADY -5
 #define PROSENJIT_IPC_EBUSY -6
+#define PROSENJIT_IPC_ETIMEOUT -7
 
 struct pros_ipc_message {
     uint32_t length;
@@ -27,12 +30,15 @@ struct pros_ipc_channel {
     uint32_t tail;
     uint32_t count;
     struct pros_ipc_message messages[PROSENJIT_IPC_CAPACITY];
-    struct pros_thread *waiters[PROSENJIT_IPC_CAPACITY];
+    struct pros_wait_registration_link *waiters[PROSENJIT_IPC_CAPACITY];
     uint32_t waiter_count;
     volatile uint8_t lock;
 };
 
 int ipc_channel_init(struct pros_ipc_channel *channel);
+/* Typed owner operations for coordinated WaitAny/WaitAll registrations. */
+const struct pros_wait_owner_ops *ipc_channel_coordinated_wait_ops(void);
+
 /*
  * Owner must first quiesce all raw-pointer callers. Success means the channel
  * has no queued messages, waiters or handle refs and its storage may be freed.
@@ -46,6 +52,9 @@ int ipc_channel_receive(struct pros_ipc_channel *channel, void *data, uint32_t c
 uint32_t ipc_channel_count(struct pros_ipc_channel *channel);
 uint32_t ipc_channel_capacity(const struct pros_ipc_channel *channel);
 int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *thread);
+int ipc_channel_wait_until(struct pros_ipc_channel *channel,
+                           struct pros_thread *thread,
+                           uint64_t deadline_ticks);
 int ipc_channel_wake_one(struct pros_ipc_channel *channel);
 int ipc_channel_waiter_valid(struct pros_ipc_channel *channel,
                               struct pros_thread *thread);

@@ -13,6 +13,7 @@
 #include "object.h"
 #include "process.h"
 #include "thread.h"
+#include "wait_worker.h"
 #include "timer.h"
 #include "intent.h"
 #include "ipc.h"
@@ -50,10 +51,11 @@
 #define IDT_ENTRIES 256u
 #define USER_DATA_VA PROSENJIT_USER_TEST_VA
 
+extern char stack_bottom[];
+extern char stack_top[];
+
 static volatile uint16_t *const VGA = (uint16_t *)VGA_ADDRESS;
 
-static struct pros_interrupt_frame scheduler_init_frame;
-static struct pros_interrupt_frame scheduler_worker_frame;
 
 static volatile uint64_t scheduler_test_init_progress;
 static volatile uint64_t scheduler_test_worker_progress;
@@ -103,6 +105,12 @@ static struct pros_process *cpl3_spawn_parent;
 static struct pros_process *cpl3_spawn_child;
 static struct pros_thread *cpl3_spawn_child_thread;
 static struct pros_thread cpl3_spawn_reap_worker;
+static volatile uint32_t cpl3_spawn_timer_preemption_armed;
+static volatile uint32_t cpl3_spawn_timer_preemption_observed;
+static volatile uint32_t cpl3_spawn_timer_preemption_stack_error;
+static uint64_t cpl3_spawn_timer_preemption_last_tick;
+static uint64_t cpl3_spawn_timer_spin_begin_va;
+static uint64_t cpl3_spawn_timer_spin_end_va;
 
 /*
  * The only direct local-trust admission source in this file is a kernel-
@@ -163,6 +171,14 @@ static uint64_t cpl3_bootstrap_user_entry;
 static uint64_t cpl3_bootstrap_user_stack_top;
 static uint64_t cpl3_bootstrap_user_handle;
 static uint64_t cpl3_spawn_child_pid;
+
+/* Persistent kernel-owned EVENT fixtures exposed only to the boot CPL3 test. */
+static struct pros_event_object cpl3_wait_auto_event;
+static struct pros_event_object cpl3_wait_manual_event;
+static struct pros_event_object cpl3_wait_unsignaled_event;
+static uint64_t cpl3_wait_auto_handle;
+static uint64_t cpl3_wait_manual_handle;
+static uint64_t cpl3_wait_unsignaled_handle;
 
 static void scheduler_test_init_entry(void) {
     for (;;) {
@@ -281,6 +297,8 @@ void debug_tss_descriptor(void) {
 extern void user_mode_exit_trampoline(void);
 extern char __user_text_start[];
 extern char __user_text_end[];
+extern char user_spawn_timer_spin_begin[];
+extern char user_spawn_timer_spin_end[];
 extern char __kernel_text_start[];
 extern char __kernel_rodata_start[];
 #define ISR(n) extern void isr##n(void);
@@ -331,6 +349,65 @@ uint64_t kernel_recovered_page_fault_count(void) { return health_recovered_page_
 uint64_t kernel_last_exception_vector(void) { return health_last_exception_vector; }
 uint64_t kernel_last_exception_rip(void) { return health_last_exception_rip; }
 
+/*
+ * Read-only page-table snapshot for a fatal page fault. IRQs are already
+ * disabled. Avoid paging_lock: the fault may have occurred while a mapper
+ * held it. Inspect the CR3 actually loaded by the CPU, not a guessed root.
+ */
+static void exception_page_table_diagnostic(uint64_t virtual_address)
+{
+    const uint64_t page_mask = 0x000FFFFFFFFFF000ULL;
+    const uint64_t present = 1ULL;
+    const uint64_t large = 1ULL << 7;
+    uint64_t cr3;
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3) : : "memory");
+    uint64_t *pml4 = (uint64_t *)(uintptr_t)(cr3 & page_mask);
+    uint64_t pml4e = pml4[(virtual_address >> 39) & 0x1FFu];
+
+    serial_write("ProsenjitOS: PF page-table CR3=");
+    serial_hex64(cr3 & page_mask);
+    serial_write(" VA=");
+    serial_hex64(virtual_address);
+    serial_write(" PML4E=");
+    serial_hex64(pml4e);
+    if (!(pml4e & present)) {
+        serial_write(" (not-present PML4E)\n");
+        return;
+    }
+
+    uint64_t *pdpt = (uint64_t *)(uintptr_t)(pml4e & page_mask);
+    uint64_t pdpte = pdpt[(virtual_address >> 30) & 0x1FFu];
+    serial_write(" PDPTE=");
+    serial_hex64(pdpte);
+    if (!(pdpte & present)) {
+        serial_write(" (not-present PDPTE)\n");
+        return;
+    }
+    if (pdpte & large) {
+        serial_write(" (1-GiB page)\n");
+        return;
+    }
+
+    uint64_t *pd = (uint64_t *)(uintptr_t)(pdpte & page_mask);
+    uint64_t pde = pd[(virtual_address >> 21) & 0x1FFu];
+    serial_write(" PDE=");
+    serial_hex64(pde);
+    if (!(pde & present)) {
+        serial_write(" (not-present PDE)\n");
+        return;
+    }
+    if (pde & large) {
+        serial_write(" (2-MiB page)\n");
+        return;
+    }
+
+    uint64_t *pt = (uint64_t *)(uintptr_t)(pde & page_mask);
+    uint64_t pte = pt[(virtual_address >> 12) & 0x1FFu];
+    serial_write(" PTE=");
+    serial_hex64(pte);
+    serial_write("\n");
+}
+
 void exception_dispatch(uint64_t *frame) {
     /* A nested exception means this handler or its reporting path faulted. Stop
      * immediately rather than recursively corrupting the same exception frame. */
@@ -365,6 +442,8 @@ void exception_dispatch(uint64_t *frame) {
     }
     uint64_t cr2;
     __asm__ volatile ("mov %%cr2, %0" : "=r"(cr2));
+    if (vector == 14u)
+        exception_page_table_diagnostic(cr2);
     if (vector != 128 && !usercopy_fault_active()) {
         /*
          * Exception context is capture-only. Do not enter the block/ATA stack
@@ -415,6 +494,781 @@ void exception_dispatch(uint64_t *frame) {
     for (;;) __asm__ volatile ("cli; hlt");
 }
 
+static void kernel_event_worker_handoff_fail(
+    uint32_t step, const struct pros_event_object *event)
+{
+    uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+    uint32_t coordinator_outcome = PROS_WAIT_OUTCOME_NONE;
+    uint32_t coordinator_winner = PROS_WAIT_WINNER_NONE;
+    (void)pros_wait_coordinator_read(
+        &cpl3_bootstrap_thread.wait_registration.coordinator,
+        cpl3_bootstrap_thread.wait_generation, &coordinator_state,
+        &coordinator_outcome, &coordinator_winner);
+    serial_write("ProsenjitOS: EVENT handoff diagnostic step=");
+    serial_hex64(step);
+    serial_write(" current=");
+    serial_hex64((uint64_t)(uintptr_t)thread_current());
+    serial_write(" bootstrap_addr=");
+    serial_hex64((uint64_t)(uintptr_t)&cpl3_bootstrap_thread);
+    serial_write(" worker_state=");
+    serial_hex64(thread_wait_worker_debug_state());
+    serial_write(" worker_pending=");
+    serial_hex64(thread_wait_worker_debug_pending());
+    serial_write(" reg_state=");
+    serial_hex64(cpl3_bootstrap_thread.wait_registration.state);
+    serial_write(" reg_links=");
+    serial_hex64(cpl3_bootstrap_thread.wait_registration.link_count);
+    serial_write(" reg_refs=");
+    serial_hex64(cpl3_bootstrap_thread.wait_registration.references);
+    serial_write(" link0=");
+    serial_hex64(cpl3_bootstrap_thread.wait_registration.links[0].linked);
+    serial_write(" bootstrap_state=");
+    serial_hex64(thread_state(&cpl3_bootstrap_thread));
+    serial_write(" waiters=");
+    serial_hex64(event ? event->waiter_count : UINT64_MAX);
+    serial_write(" object_refs=");
+    serial_hex64(event ? event->object.refcount : UINT64_MAX);
+    serial_write(" wait_pins=");
+    serial_hex64(cpl3_bootstrap_thread.wait_registration_pins);
+    serial_write(" thread_refs=");
+    serial_hex64(cpl3_bootstrap_thread.waitable_object.refcount);
+    serial_write(" coordinator_state=");
+    serial_hex64(coordinator_state);
+    serial_write(" outcome=");
+    serial_hex64(coordinator_outcome);
+    serial_write(" winner=");
+    serial_hex64(coordinator_winner);
+    serial_write(" worker_ready=");
+    serial_hex64((uint64_t)thread_wait_worker_is_ready());
+    serial_write(" registration_idle=");
+    serial_hex64((uint64_t)pros_wait_registration_idle(
+        &cpl3_bootstrap_thread.wait_registration));
+    serial_write("\\n");
+    for (;;)
+        __asm__ volatile ("cli; hlt");
+}
+
+static void kernel_event_worker_handoff_selftest(void)
+{
+    static struct pros_event_object signal_event;
+    static struct pros_event_object revoked_event;
+
+    if (!thread_wait_worker_is_started() ||
+        !thread_wait_worker_is_ready() ||
+        object_event_init(&signal_event, 0, 0) != 0)
+        kernel_event_worker_handoff_fail(1u, &signal_event);
+
+    /*
+     * Exercise the public production EVENT wait entry on a real scheduler
+     * thread. The deferred worker must detach the owner link and then yield
+     * cooperatively so this blocked kernel continuation can resume.
+     */
+    if (object_event_wait_block(&signal_event) != 0)
+        kernel_event_worker_handoff_fail(2u, &signal_event);
+    if (thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED)
+        kernel_event_worker_handoff_fail(3u, &signal_event);
+    if (!cpl3_bootstrap_thread.wait_registration.coordinator_bound)
+        kernel_event_worker_handoff_fail(4u, &signal_event);
+    if (signal_event.waiter_count != 1u)
+        kernel_event_worker_handoff_fail(5u, &signal_event);
+    if (signal_event.object.refcount != 2u)
+        kernel_event_worker_handoff_fail(6u, &signal_event);
+    if (object_event_set(&signal_event) != 0)
+        kernel_event_worker_handoff_fail(7u, &signal_event);
+    if (thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED)
+        kernel_event_worker_handoff_fail(8u, &signal_event);
+    if (signal_event.waiter_count != 1u)
+        kernel_event_worker_handoff_fail(9u, &signal_event);
+    if (thread_schedule_preempt() != 0)
+        kernel_event_worker_handoff_fail(10u, &signal_event);
+    if (thread_current() != &cpl3_bootstrap_thread)
+        kernel_event_worker_handoff_fail(11u, &signal_event);
+    if (thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING)
+        kernel_event_worker_handoff_fail(12u, &signal_event);
+    if (signal_event.waiter_count != 0u || signal_event.waiters[0] != 0)
+        kernel_event_worker_handoff_fail(13u, &signal_event);
+    if (signal_event.object.refcount != 1u ||
+        cpl3_bootstrap_thread.wait_registration_pins != 0u ||
+        cpl3_bootstrap_thread.waitable_object.refcount != 1u)
+        kernel_event_worker_handoff_fail(14u, &signal_event);
+    if (!pros_wait_registration_idle(
+            &cpl3_bootstrap_thread.wait_registration))
+        kernel_event_worker_handoff_fail(15u, &signal_event);
+    if (object_event_try_acquire(&signal_event) != 0)
+        kernel_event_worker_handoff_fail(16u, &signal_event);
+    if (object_release_owner(&signal_event.object) != 0)
+        kernel_event_worker_handoff_fail(17u, &signal_event);
+
+    if (object_event_init(&revoked_event, 1, 0) != 0 ||
+        object_event_wait_block(&revoked_event) != 0 ||
+        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+        object_revoke_all(&revoked_event.object) != 0 ||
+        thread_schedule_preempt() != 0 ||
+        thread_current() != &cpl3_bootstrap_thread ||
+        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+        revoked_event.waiter_count != 0u ||
+        revoked_event.waiters[0] != 0 ||
+        revoked_event.object.refcount != 1u ||
+        cpl3_bootstrap_thread.wait_registration_pins != 0u ||
+        cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
+        !pros_wait_registration_idle(
+            &cpl3_bootstrap_thread.wait_registration) ||
+        object_event_is_signaled(&revoked_event) != -1) {
+        serial_write("ProsenjitOS: ERROR coordinated EVENT revoke/worker handoff self-test failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    /*
+     * Exercise a real finite EVENT wait through the production deadline
+     * owner, timer-driven worker handoff, exactly-once timeout claim, and
+     * common owner drain. The timer IRQ itself never touches the deadline
+     * heap or completion queue.
+     */
+    {
+        static struct pros_event_object timeout_event;
+        uint64_t deadline_ticks = timer_ticks();
+        uint32_t timeout_outcome = PROS_WAIT_OUTCOME_NONE;
+        uint32_t timeout_winner = PROS_WAIT_WINNER_NONE;
+        if (deadline_ticks > UINT64_MAX - 20u ||
+            object_event_init(&timeout_event, 1, 0) != 0)
+            kernel_event_worker_handoff_fail(18u, &timeout_event);
+        deadline_ticks += 20u;
+        if (object_event_wait_block_until(&timeout_event,
+                deadline_ticks) != 0 ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+            timeout_event.waiter_count != 1u ||
+            timeout_event.object.refcount != 2u ||
+            cpl3_bootstrap_thread.wait_registration.link_count != 2u ||
+            cpl3_bootstrap_thread.wait_deadline_active != 1u ||
+            cpl3_bootstrap_thread.waitable_object.refcount != 2u)
+            kernel_event_worker_handoff_fail(19u, &timeout_event);
+
+        if (thread_schedule_preempt() != 0 ||
+            thread_current() != &cpl3_bootstrap_thread ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+            timeout_event.waiter_count != 0u ||
+            timeout_event.waiters[0] != 0 ||
+            timeout_event.object.refcount != 1u ||
+            cpl3_bootstrap_thread.wait_registration_pins != 0u ||
+            cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
+            cpl3_bootstrap_thread.wait_deadline_active != 0u ||
+            cpl3_bootstrap_thread.wait_deadline_ticks != 0u ||
+            !pros_wait_registration_idle(
+                &cpl3_bootstrap_thread.wait_registration) ||
+            pros_wait_completion_read(&cpl3_bootstrap_thread.wait_completion,
+                &timeout_outcome, &timeout_winner) != 1 ||
+            timeout_outcome != PROS_WAIT_OUTCOME_TIMED_OUT ||
+            timeout_winner != PROS_WAIT_WINNER_NONE ||
+            object_release_owner(&timeout_event.object) != 0) {
+            serial_write("ProsenjitOS: ERROR finite EVENT deadline worker self-test failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: finite EVENT deadline worker handoff passed\\n");
+
+    serial_write("ProsenjitOS: coordinated EVENT production signal/revoke worker handoff passed\\n");
+
+    /*
+     * Saturate every deferred queue slot with reservations, then revoke an
+     * EVENT. The first revoke must leave its coordinator PENDING and the
+     * waiter linked; after capacity is released, a repeated revoke must
+     * publish exactly one worker token and complete the wait.
+     */
+    {
+        static struct pros_event_object retry_event;
+        static struct pros_event_object signal_retry_event;
+        static struct pros_wait_deferred_reservation
+            reservations[PROS_WAIT_DEFERRED_QUEUE_CAPACITY];
+        uint32_t reserved_count = 0u;
+        if (object_event_init(&retry_event, 1, 0) != 0 ||
+            object_event_wait_block(&retry_event) != 0 ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED)
+            goto event_retry_fail;
+
+        for (; reserved_count < PROS_WAIT_DEFERRED_QUEUE_CAPACITY;
+             ++reserved_count) {
+            if (thread_wait_worker_reserve(
+                    &reservations[reserved_count]) != 0)
+                goto event_retry_fail;
+        }
+
+        uint32_t retry_coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+        if (object_revoke_all(&retry_event.object) != -1 ||
+            retry_event.waiter_count != 1u ||
+            retry_event.object.refcount != 2u ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+            !cpl3_bootstrap_thread.wait_registration.coordinator_bound ||
+            pros_wait_coordinator_read(
+                &cpl3_bootstrap_thread.wait_registration.coordinator,
+                cpl3_bootstrap_thread.wait_generation,
+                &retry_coordinator_state, 0, 0) != 0 ||
+            retry_coordinator_state != PROS_WAIT_COORDINATOR_PENDING)
+            goto event_retry_fail;
+
+        while (reserved_count != 0u) {
+            uint32_t index = reserved_count - 1u;
+            int cancel_rc;
+            do {
+                cancel_rc = thread_wait_worker_cancel_reservation(
+                    &reservations[index]);
+            } while (cancel_rc == -4);
+            if (cancel_rc != 0)
+                goto event_retry_fail;
+            reserved_count = index;
+        }
+
+        if (object_revoke_all(&retry_event.object) != 0 ||
+            thread_schedule_preempt() != 0 ||
+            thread_current() != &cpl3_bootstrap_thread ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+            retry_event.waiter_count != 0u ||
+            retry_event.waiters[0] != 0 ||
+            retry_event.object.refcount != 1u ||
+            cpl3_bootstrap_thread.wait_registration_pins != 0u ||
+            cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
+            !pros_wait_registration_idle(
+                &cpl3_bootstrap_thread.wait_registration))
+            goto event_retry_fail;
+
+        if (object_event_init(&signal_retry_event, 0, 0) != 0 ||
+            object_event_wait_block(&signal_retry_event) != 0 ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED)
+            goto event_retry_fail;
+        for (; reserved_count < PROS_WAIT_DEFERRED_QUEUE_CAPACITY;
+             ++reserved_count) {
+            if (thread_wait_worker_reserve(
+                    &reservations[reserved_count]) != 0)
+                goto event_retry_fail;
+        }
+        retry_coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+        if (object_event_set(&signal_retry_event) != -1 ||
+            signal_retry_event.waiter_count != 1u ||
+            signal_retry_event.wake_pending[0] != 1u ||
+            signal_retry_event.signaled != 0u ||
+            signal_retry_event.object.refcount != 2u ||
+            pros_wait_coordinator_read(
+                &cpl3_bootstrap_thread.wait_registration.coordinator,
+                cpl3_bootstrap_thread.wait_generation,
+                &retry_coordinator_state, 0, 0) != 0 ||
+            retry_coordinator_state != PROS_WAIT_COORDINATOR_PENDING)
+            goto event_retry_fail;
+        while (reserved_count != 0u) {
+            uint32_t index = reserved_count - 1u;
+            int cancel_rc;
+            do {
+                cancel_rc = thread_wait_worker_cancel_reservation(
+                    &reservations[index]);
+            } while (cancel_rc == -4);
+            if (cancel_rc != 0)
+                goto event_retry_fail;
+            reserved_count = index;
+        }
+        if (object_event_set(&signal_retry_event) != 0 ||
+            thread_schedule_preempt() != 0 ||
+            thread_current() != &cpl3_bootstrap_thread ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+            signal_retry_event.waiter_count != 0u ||
+            signal_retry_event.waiters[0] != 0 ||
+            signal_retry_event.object.refcount != 1u ||
+            cpl3_bootstrap_thread.wait_registration_pins != 0u ||
+            cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
+            !pros_wait_registration_idle(
+                &cpl3_bootstrap_thread.wait_registration) ||
+            object_event_try_acquire(&signal_retry_event) != 0 ||
+            object_release_owner(&signal_retry_event.object) != 0)
+            goto event_retry_fail;
+        goto event_retry_done;
+
+event_retry_fail:
+        while (reserved_count != 0u) {
+            uint32_t index = reserved_count - 1u;
+            int cancel_rc;
+            do {
+                cancel_rc = thread_wait_worker_cancel_reservation(
+                    &reservations[index]);
+            } while (cancel_rc == -4);
+            if (cancel_rc != 0)
+                break;
+            reserved_count = index;
+        }
+        serial_write("ProsenjitOS: ERROR coordinated EVENT revoke queue-saturation retry failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+
+event_retry_done:
+        ;
+    }
+
+    /*
+     * Exercise the public production IPC wait path after the deferred worker
+     * is online. Sending publishes the payload and claims the coordinator
+     * under the channel lock; the worker must detach the typed IPC link before
+     * the blocked bootstrap continuation resumes.
+     */
+    {
+        static struct pros_ipc_channel ipc_handoff_channel;
+        uint8_t payload[4] = { 0x50u, 0x52u, 0x4Fu, 0x53u };
+        uint8_t received_payload[4] = { 0u, 0u, 0u, 0u };
+        uint32_t received_length = 0u;
+        uint32_t ipc_outcome = PROS_WAIT_OUTCOME_NONE;
+        uint32_t ipc_winner = PROS_WAIT_WINNER_NONE;
+        uint32_t ipc_handoff_step = 0u;
+        if ((ipc_handoff_step = 1u, ipc_channel_init(&ipc_handoff_channel) != PROSENJIT_IPC_OK) ||
+            (ipc_handoff_step = 2u, ipc_channel_wait(&ipc_handoff_channel,
+                             &cpl3_bootstrap_thread) != PROSENJIT_IPC_OK) ||
+            (ipc_handoff_step = 3u, (ipc_handoff_step = 8u, thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED)) ||
+            (ipc_handoff_step = 4u, (ipc_handoff_step = 9u, ipc_handoff_channel.waiter_count != 1u)) ||
+            (ipc_handoff_step = 5u, ipc_handoff_channel.object.refcount != 2u) ||
+            (ipc_handoff_step = 6u, !cpl3_bootstrap_thread.wait_registration.coordinator_bound) ||
+            (ipc_handoff_step = 7u, ipc_channel_send(&ipc_handoff_channel, payload,
+                             sizeof(payload)) != PROSENJIT_IPC_OK) ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+            ipc_handoff_channel.waiter_count != 1u ||
+            (ipc_handoff_step = 10u, thread_schedule_preempt() != 0) ||
+            (ipc_handoff_step = 11u, thread_current() != &cpl3_bootstrap_thread) ||
+            (ipc_handoff_step = 12u, thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING) ||
+            (ipc_handoff_step = 13u, ipc_handoff_channel.waiter_count != 0u) ||
+            (ipc_handoff_step = 14u, ipc_handoff_channel.waiters[0] != 0) ||
+            (ipc_handoff_step = 15u, ipc_handoff_channel.object.refcount != 1u) ||
+            (ipc_handoff_step = 16u, cpl3_bootstrap_thread.wait_registration_pins != 0u) ||
+            (ipc_handoff_step = 17u, cpl3_bootstrap_thread.waitable_object.refcount != 1u) ||
+            (ipc_handoff_step = 18u, !pros_wait_registration_idle(
+                &cpl3_bootstrap_thread.wait_registration)) ||
+            (ipc_handoff_step = 19u, pros_wait_completion_read(&cpl3_bootstrap_thread.wait_completion,
+                &ipc_outcome, &ipc_winner) != 1) ||
+            (ipc_handoff_step = 20u, ipc_outcome != PROS_WAIT_OUTCOME_SIGNALED) ||
+            (ipc_handoff_step = 21u, ipc_winner != 0u) ||
+            (ipc_handoff_step = 22u, ipc_channel_receive(&ipc_handoff_channel, received_payload,
+                sizeof(received_payload), &received_length) !=
+                    PROSENJIT_IPC_OK) ||
+            (ipc_handoff_step = 23u, received_length != sizeof(payload)))
+            goto ipc_handoff_fail;
+        for (uint32_t i = 0u; i < sizeof(payload); ++i)
+            if (received_payload[i] != payload[i])
+                goto ipc_handoff_fail;
+        if (ipc_channel_destroy(&ipc_handoff_channel) != PROSENJIT_IPC_OK)
+            goto ipc_handoff_fail;
+        goto ipc_handoff_done;
+ipc_handoff_fail:
+        serial_write("ProsenjitOS: IPC handoff diagnostic step=");
+        serial_hex64(ipc_handoff_step);
+        serial_write(" current=");
+        serial_hex64((uint64_t)(uintptr_t)thread_current());
+        serial_write(" worker_state=");
+        serial_hex64(thread_wait_worker_debug_state());
+        serial_write(" pending=");
+        serial_hex64(thread_wait_worker_debug_pending());
+        serial_write(" waiter_count=");
+        serial_hex64(ipc_handoff_channel.waiter_count);
+        serial_write(" channel_refs=");
+        serial_hex64(ipc_handoff_channel.object.refcount);
+        serial_write(" bootstrap_state=");
+        serial_hex64(thread_state(&cpl3_bootstrap_thread));
+        serial_write(" reg_state=");
+        serial_hex64(cpl3_bootstrap_thread.wait_registration.state);
+        serial_write(" reg_links=");
+        serial_hex64(cpl3_bootstrap_thread.wait_registration.link_count);
+        serial_write(" reg_pins=");
+        serial_hex64(cpl3_bootstrap_thread.wait_registration_pins);
+        serial_write(" thread_refs=");
+        serial_hex64(cpl3_bootstrap_thread.waitable_object.refcount);
+        serial_write(" completion=");
+        serial_hex64(pros_wait_completion_read(&cpl3_bootstrap_thread.wait_completion, &ipc_outcome, &ipc_winner));
+        serial_write(" outcome=");
+        serial_hex64(ipc_outcome);
+        serial_write(" winner=");
+        serial_hex64(ipc_winner);
+        serial_write("\\n");
+        serial_write("ProsenjitOS: ERROR coordinated IPC production signal/worker handoff failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+ipc_handoff_done:
+        ;
+    }
+
+    /*
+     * Saturate every deferred-worker reservation slot before IPC send. A
+     * failed notification must roll back the just-published message and leave
+     * the waiter/coordinator untouched; after capacity is released, retrying
+     * the send must commit exactly once and complete through the same worker.
+     */
+    {
+        static struct pros_ipc_channel ipc_retry_channel;
+        static struct pros_wait_deferred_reservation
+            ipc_reservations[PROS_WAIT_DEFERRED_QUEUE_CAPACITY];
+        uint32_t ipc_reserved_count = 0u;
+        uint8_t payload[3] = { 0x49u, 0x50u, 0x43u };
+        uint8_t received_payload[3] = { 0u, 0u, 0u };
+        uint32_t received_length = 0u;
+        uint32_t ipc_outcome = PROS_WAIT_OUTCOME_NONE;
+        uint32_t ipc_winner = PROS_WAIT_WINNER_NONE;
+        uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+        if (ipc_channel_init(&ipc_retry_channel) != PROSENJIT_IPC_OK ||
+            ipc_channel_wait(&ipc_retry_channel,
+                             &cpl3_bootstrap_thread) != PROSENJIT_IPC_OK ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED)
+            goto ipc_retry_fail;
+        for (; ipc_reserved_count < PROS_WAIT_DEFERRED_QUEUE_CAPACITY;
+             ++ipc_reserved_count) {
+            if (thread_wait_worker_reserve(
+                    &ipc_reservations[ipc_reserved_count]) != 0)
+                goto ipc_retry_fail;
+        }
+        if (ipc_channel_send(&ipc_retry_channel, payload,
+                             sizeof(payload)) != PROSENJIT_IPC_EBUSY ||
+            ipc_retry_channel.count != 0u ||
+            ipc_retry_channel.waiter_count != 1u ||
+            ipc_retry_channel.object.refcount != 2u ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+            pros_wait_coordinator_read(
+                &cpl3_bootstrap_thread.wait_registration.coordinator,
+                cpl3_bootstrap_thread.wait_generation,
+                &coordinator_state, 0, 0) != 0 ||
+            coordinator_state != PROS_WAIT_COORDINATOR_PENDING)
+            goto ipc_retry_fail;
+        while (ipc_reserved_count != 0u) {
+            uint32_t index = ipc_reserved_count - 1u;
+            int cancel_rc;
+            do {
+                cancel_rc = thread_wait_worker_cancel_reservation(
+                    &ipc_reservations[index]);
+            } while (cancel_rc == -4);
+            if (cancel_rc != 0)
+                goto ipc_retry_fail;
+            ipc_reserved_count = index;
+        }
+        if (ipc_channel_send(&ipc_retry_channel, payload,
+                             sizeof(payload)) != PROSENJIT_IPC_OK ||
+            thread_schedule_preempt() != 0 ||
+            thread_current() != &cpl3_bootstrap_thread ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+            ipc_retry_channel.waiter_count != 0u ||
+            ipc_retry_channel.waiters[0] != 0 ||
+            ipc_retry_channel.count != 1u ||
+            ipc_retry_channel.object.refcount != 1u ||
+            cpl3_bootstrap_thread.wait_registration_pins != 0u ||
+            cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
+            !pros_wait_registration_idle(
+                &cpl3_bootstrap_thread.wait_registration) ||
+            pros_wait_completion_read(&cpl3_bootstrap_thread.wait_completion,
+                &ipc_outcome, &ipc_winner) != 1 ||
+            ipc_outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+            ipc_winner != 0u ||
+            ipc_channel_receive(&ipc_retry_channel, received_payload,
+                sizeof(received_payload), &received_length) !=
+                    PROSENJIT_IPC_OK ||
+            received_length != sizeof(payload))
+            goto ipc_retry_fail;
+        for (uint32_t i = 0u; i < sizeof(payload); ++i)
+            if (received_payload[i] != payload[i])
+                goto ipc_retry_fail;
+        if (ipc_channel_destroy(&ipc_retry_channel) != PROSENJIT_IPC_OK)
+            goto ipc_retry_fail;
+        goto ipc_retry_done;
+
+ipc_retry_fail:
+        while (ipc_reserved_count != 0u) {
+            uint32_t index = ipc_reserved_count - 1u;
+            int cancel_rc;
+            do {
+                cancel_rc = thread_wait_worker_cancel_reservation(
+                    &ipc_reservations[index]);
+            } while (cancel_rc == -4);
+            if (cancel_rc != 0)
+                break;
+            ipc_reserved_count = index;
+        }
+        serial_write("ProsenjitOS: ERROR coordinated IPC send queue-saturation retry failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+ipc_retry_done:
+        ;
+    }
+    serial_write("ProsenjitOS: coordinated IPC production signal/worker handoff passed\\n");
+    serial_write("ProsenjitOS: coordinated IPC send queue-saturation retry passed\\n");
+
+    /*
+     * Revocation is a terminal IPC wait outcome and uses the same deferred
+     * detach path. Queue saturation must leave the revoked waiter linked and
+     * retryable; the second revoke drains it once capacity is available.
+     */
+    {
+        static struct pros_ipc_channel ipc_revoke_channel;
+        static struct pros_wait_deferred_reservation
+            ipc_revoke_reservations[PROS_WAIT_DEFERRED_QUEUE_CAPACITY];
+        uint32_t revoke_reserved_count = 0u;
+        uint32_t revoke_state = PROS_WAIT_COORDINATOR_EMPTY;
+        uint32_t revoke_outcome = PROS_WAIT_OUTCOME_NONE;
+        uint32_t revoke_winner = PROS_WAIT_WINNER_NONE;
+        if (ipc_channel_init(&ipc_revoke_channel) != PROSENJIT_IPC_OK ||
+            ipc_channel_wait(&ipc_revoke_channel,
+                             &cpl3_bootstrap_thread) != PROSENJIT_IPC_OK ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED)
+            goto ipc_revoke_fail;
+        for (; revoke_reserved_count < PROS_WAIT_DEFERRED_QUEUE_CAPACITY;
+             ++revoke_reserved_count) {
+            if (thread_wait_worker_reserve(
+                    &ipc_revoke_reservations[revoke_reserved_count]) != 0)
+                goto ipc_revoke_fail;
+        }
+        if (ipc_channel_revoke(&ipc_revoke_channel) != PROSENJIT_IPC_EBUSY ||
+            ipc_revoke_channel.waiter_count != 1u ||
+            ipc_revoke_channel.object.refcount != 2u ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+            pros_wait_coordinator_read(
+                &cpl3_bootstrap_thread.wait_registration.coordinator,
+                cpl3_bootstrap_thread.wait_generation,
+                &revoke_state, 0, 0) != 0 ||
+            revoke_state != PROS_WAIT_COORDINATOR_PENDING)
+            goto ipc_revoke_fail;
+        while (revoke_reserved_count != 0u) {
+            uint32_t index = revoke_reserved_count - 1u;
+            int cancel_rc;
+            do {
+                cancel_rc = thread_wait_worker_cancel_reservation(
+                    &ipc_revoke_reservations[index]);
+            } while (cancel_rc == -4);
+            if (cancel_rc != 0)
+                goto ipc_revoke_fail;
+            revoke_reserved_count = index;
+        }
+        if (ipc_channel_revoke(&ipc_revoke_channel) != PROSENJIT_IPC_OK ||
+            thread_schedule_preempt() != 0 ||
+            thread_current() != &cpl3_bootstrap_thread ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+            ipc_revoke_channel.waiter_count != 0u ||
+            ipc_revoke_channel.waiters[0] != 0 ||
+            ipc_revoke_channel.object.refcount != 1u ||
+            cpl3_bootstrap_thread.wait_registration_pins != 0u ||
+            cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
+            !pros_wait_registration_idle(
+                &cpl3_bootstrap_thread.wait_registration) ||
+            pros_wait_completion_read(&cpl3_bootstrap_thread.wait_completion,
+                &revoke_outcome, &revoke_winner) != 1 ||
+            revoke_outcome != PROS_WAIT_OUTCOME_REVOKED ||
+            revoke_winner != PROS_WAIT_WINNER_NONE ||
+            ipc_channel_send(&ipc_revoke_channel, 0, 0u) !=
+                PROSENJIT_IPC_EINVAL ||
+            ipc_channel_destroy(&ipc_revoke_channel) != PROSENJIT_IPC_OK)
+            goto ipc_revoke_fail;
+        goto ipc_revoke_done;
+
+ipc_revoke_fail:
+        while (revoke_reserved_count != 0u) {
+            uint32_t index = revoke_reserved_count - 1u;
+            int cancel_rc;
+            do {
+                cancel_rc = thread_wait_worker_cancel_reservation(
+                    &ipc_revoke_reservations[index]);
+            } while (cancel_rc == -4);
+            if (cancel_rc != 0)
+                break;
+            revoke_reserved_count = index;
+        }
+        serial_write("ProsenjitOS: ERROR coordinated IPC revoke queue-saturation retry failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+ipc_revoke_done:
+        ;
+    }
+    serial_write("ProsenjitOS: coordinated IPC revoke queue-saturation retry passed\\n");
+
+
+    serial_write("ProsenjitOS: coordinated EVENT revoke queue-saturation retry passed\\n");
+    serial_write("ProsenjitOS: coordinated EVENT signal queue-saturation retry passed\\n");
+
+    /*
+     * Exercise production multi-owner WaitAll through real EVENT queues and
+     * the deferred completion worker. A partial auto-reset signal must remain
+     * reserved without waking the thread; the final member completes once,
+     * consumes both signals, and retires every owner link before resumption.
+     */
+    {
+        static struct pros_event_object wait_all_first;
+        static struct pros_event_object wait_all_second;
+        struct pros_event_object *wait_all_events[2] = {
+            &wait_all_first, &wait_all_second
+        };
+        uint32_t winner = PROS_WAIT_WINNER_NONE;
+        uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+        uint32_t completion_winner = PROS_WAIT_WINNER_NONE;
+        uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
+
+        if (object_event_init(&wait_all_first, 0, 0) != 0 ||
+            object_event_init(&wait_all_second, 0, 0) != 0 ||
+            object_event_wait_many(wait_all_events, 2u, PROS_WAIT_SET_ALL,
+                                   &winner) != 0 ||
+            winner != PROS_WAIT_WINNER_NONE ||
+            thread_current() != &cpl3_bootstrap_thread ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+            wait_all_first.waiter_count != 1u ||
+            wait_all_second.waiter_count != 1u)
+            goto wait_all_fail;
+
+        if (object_event_set(&wait_all_first) != 0 ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+            wait_all_first.waiter_count != 1u ||
+            wait_all_second.waiter_count != 1u ||
+            wait_all_first.reserved[0] != 1u ||
+            pros_wait_coordinator_read(
+                &cpl3_bootstrap_thread.wait_registration.coordinator,
+                cpl3_bootstrap_thread.wait_generation,
+                &coordinator_state, 0, 0) != 0 ||
+            coordinator_state != PROS_WAIT_COORDINATOR_PENDING)
+            goto wait_all_fail;
+
+        if (object_event_set(&wait_all_second) != 0 ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+            pros_wait_coordinator_read(
+                &cpl3_bootstrap_thread.wait_registration.coordinator,
+                cpl3_bootstrap_thread.wait_generation,
+                &coordinator_state, 0, 0) != 0 ||
+            coordinator_state != PROS_WAIT_COORDINATOR_COMPLETED ||
+            thread_schedule_preempt() != 0 ||
+            thread_current() != &cpl3_bootstrap_thread ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+            wait_all_first.waiter_count != 0u ||
+            wait_all_second.waiter_count != 0u ||
+            wait_all_first.reserved[0] != 0u ||
+            wait_all_second.reserved[0] != 0u ||
+            wait_all_first.signaled != 0u ||
+            wait_all_second.signaled != 0u ||
+            cpl3_bootstrap_thread.wait_registration_pins != 0u ||
+            !pros_wait_registration_idle(
+                &cpl3_bootstrap_thread.wait_registration) ||
+            pros_wait_completion_read(&cpl3_bootstrap_thread.wait_completion,
+                &outcome, &completion_winner) != 1 ||
+            outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+            completion_winner != PROS_WAIT_WINNER_NONE ||
+            object_release_owner(&wait_all_first.object) != 0 ||
+            object_release_owner(&wait_all_second.object) != 0)
+            goto wait_all_fail;
+        goto wait_all_done;
+
+wait_all_fail:
+        serial_write("ProsenjitOS: ERROR production EVENT WaitAll handoff regression failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+wait_all_done:
+        ;
+    }
+
+    /*
+     * Manual-reset WaitAll readiness is level-triggered: ResetEvent must
+     * retract a partial bit, and only a later SetEvent may complete the set.
+     */
+    {
+        static struct pros_event_object reset_first;
+        static struct pros_event_object reset_second;
+        struct pros_event_object *reset_events[2] = {
+            &reset_first, &reset_second
+        };
+        uint32_t winner = PROS_WAIT_WINNER_NONE;
+        uint32_t state = PROS_WAIT_COORDINATOR_EMPTY;
+
+        if (object_event_init(&reset_first, 1, 0) != 0 ||
+            object_event_init(&reset_second, 1, 0) != 0 ||
+            object_event_wait_many(reset_events, 2u, PROS_WAIT_SET_ALL,
+                                   &winner) != 0 ||
+            object_event_set(&reset_first) != 0 ||
+            pros_wait_coordinator_read(
+                &cpl3_bootstrap_thread.wait_registration.coordinator,
+                cpl3_bootstrap_thread.wait_generation,
+                &state, 0, 0) != 0 ||
+            state != PROS_WAIT_COORDINATOR_PENDING ||
+            cpl3_bootstrap_thread.wait_registration.coordinator.signaled_mask != 1u ||
+            object_event_reset(&reset_first) != 0 ||
+            cpl3_bootstrap_thread.wait_registration.coordinator.signaled_mask != 0u ||
+            object_event_set(&reset_second) != 0 ||
+            cpl3_bootstrap_thread.wait_registration.coordinator.signaled_mask != 2u ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+            object_event_set(&reset_first) != 0 ||
+            thread_schedule_preempt() != 0 ||
+            thread_current() != &cpl3_bootstrap_thread ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+            reset_first.waiter_count != 0u || reset_second.waiter_count != 0u ||
+            !pros_wait_registration_idle(
+                &cpl3_bootstrap_thread.wait_registration) ||
+            object_release_owner(&reset_first.object) != 0 ||
+            object_release_owner(&reset_second.object) != 0) {
+            serial_write("ProsenjitOS: ERROR manual-reset WaitAll reset/rearm regression failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+
+    /*
+     * WaitAny must preserve the production owner-link index through deferred
+     * completion, not merely exercise the coordinator's standalone helper.
+     */
+    {
+        static struct pros_event_object any_first;
+        static struct pros_event_object any_second;
+        struct pros_event_object *any_events[2] = { &any_first, &any_second };
+        uint32_t winner = PROS_WAIT_WINNER_NONE;
+        uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+        uint32_t completion_winner = PROS_WAIT_WINNER_NONE;
+
+        if (object_event_init(&any_first, 1, 0) != 0 ||
+            object_event_init(&any_second, 1, 0) != 0 ||
+            object_event_wait_many(any_events, 2u, PROS_WAIT_SET_ANY,
+                                   &winner) != 0 ||
+            object_event_set(&any_second) != 0 ||
+            thread_schedule_preempt() != 0 ||
+            thread_current() != &cpl3_bootstrap_thread ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+            any_first.waiter_count != 0u || any_second.waiter_count != 0u ||
+            !pros_wait_registration_idle(
+                &cpl3_bootstrap_thread.wait_registration) ||
+            pros_wait_completion_read(&cpl3_bootstrap_thread.wait_completion,
+                &outcome, &completion_winner) != 1 ||
+            outcome != PROS_WAIT_OUTCOME_SIGNALED || completion_winner != 1u ||
+            object_release_owner(&any_first.object) != 0 ||
+            object_release_owner(&any_second.object) != 0) {
+            serial_write("ProsenjitOS: ERROR production EVENT WaitAny winner regression failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: production EVENT WaitAll partial/reservation handoff passed\\n");
+    serial_write("ProsenjitOS: production EVENT WaitAll reset/rearm passed\\n");
+    serial_write("ProsenjitOS: production EVENT WaitAny winner handoff passed\\n");
+
+    /*
+     * A finite WaitAll whose absolute deadline is already due must complete
+     * through the same coordinator, detach every EVENT/deadline link, and
+     * leave all auto-reset EVENT state untouched.
+     */
+    {
+        static struct pros_event_object timeout_first;
+        static struct pros_event_object timeout_second;
+        struct pros_event_object *timeout_events[2] = {
+            &timeout_first, &timeout_second
+        };
+        uint32_t winner = PROS_WAIT_WINNER_NONE;
+        uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+        uint32_t completion_winner = PROS_WAIT_WINNER_NONE;
+        uint64_t deadline = timer_ticks();
+
+        if (object_event_init(&timeout_first, 0, 0) != 0 ||
+            object_event_init(&timeout_second, 0, 0) != 0 ||
+            object_event_wait_many_until(timeout_events, 2u,
+                PROS_WAIT_SET_ALL, deadline, &winner) != 1 ||
+            winner != PROS_WAIT_WINNER_NONE ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+            timeout_first.waiter_count != 0u ||
+            timeout_second.waiter_count != 0u ||
+            cpl3_bootstrap_thread.wait_deadline_active != 0u ||
+            cpl3_bootstrap_thread.wait_deadline_ticks != 0u ||
+            !pros_wait_registration_idle(
+                &cpl3_bootstrap_thread.wait_registration) ||
+            pros_wait_completion_read(&cpl3_bootstrap_thread.wait_completion,
+                &outcome, &completion_winner) != 1 ||
+            outcome != PROS_WAIT_OUTCOME_TIMED_OUT ||
+            completion_winner != PROS_WAIT_WINNER_NONE ||
+            timeout_first.signaled != 0u || timeout_second.signaled != 0u ||
+            object_release_owner(&timeout_first.object) != 0 ||
+            object_release_owner(&timeout_second.object) != 0) {
+            serial_write("ProsenjitOS: ERROR finite EVENT WaitAll deadline regression failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: production EVENT WaitAll deadline detach passed\\n");
+}
+
 static void cpl3_bootstrap_user_thread_entry(void) {
     uint64_t rsp = 0u;
     __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
@@ -423,6 +1277,8 @@ static void cpl3_bootstrap_user_thread_entry(void) {
     uint64_t stack_size = cpl3_bootstrap_thread.kernel_stack_size;
     if (thread_current() != &cpl3_bootstrap_thread ||
         thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+        cpl3_bootstrap_thread.continuation_kind !=
+            PROS_THREAD_CONTINUATION_COOPERATIVE ||
         process_current() != cpl3_spawn_parent ||
         !cpl3_bootstrap_thread.kernel_stack_base ||
         stack_size != PROS_THREAD_KERNEL_STACK_SIZE ||
@@ -433,10 +1289,94 @@ static void cpl3_bootstrap_user_thread_entry(void) {
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
+    if (thread_scheduler_enable_preemption() != 0) {
+        serial_write("ProsenjitOS: ERROR scheduler preemption enable rejected unowned bootstrap stack\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    kernel_event_worker_handoff_selftest();
+
+    /* The fixture used a cooperative worker continuation. Recreate the
+     * service worker before entering CPL3 so finite waits use IRQ dispatch. */
+    if (thread_wait_worker_restart_after_boot_fixture() != 0) {
+        serial_write("ProsenjitOS: ERROR production wait worker lifecycle reset failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: production wait worker restarted with fresh continuation\\n");
+
     enter_user_mode(cpl3_bootstrap_user_entry,
                     cpl3_bootstrap_user_stack_top,
                     cpl3_bootstrap_user_handle);
     for (;;) __asm__ volatile ("cli; hlt");
+}
+
+/*
+ * Called only from IRQ0 after the saved CS has been identified as CPL3.
+ * This is a narrow boot-regression allow-list, not general user preemption:
+ * the sole eligible thread is the VFS-spawned CPU-bound test child.
+ */
+int kernel_cpl3_timer_preemption_test_allowed(void) {
+    struct pros_thread *current = thread_current();
+
+    /*
+     * Keep general CPL3 preemption fail-closed, but permit the one bounded
+     * kernel service handoff when a retained deferred-completion token is
+     * waiting. The worker is selected only while it is READY and queued.
+     */
+    if (thread_wait_worker_preemption_allowed(current)) {
+        if (!current || !current->kernel_stack_base ||
+            current->kernel_stack_size != PROS_THREAD_KERNEL_STACK_SIZE ||
+            cpu_get_kernel_stack() !=
+                (uint64_t)(uintptr_t)current->kernel_stack_base +
+                    current->kernel_stack_size)
+            return 0;
+        return 1;
+    }
+
+    if (!cpl3_spawn_timer_preemption_armed ||
+        !cpl3_spawn_child_thread ||
+        current != cpl3_spawn_child_thread)
+        return 0;
+
+    if (!current->kernel_stack_base ||
+        current->kernel_stack_size != PROS_THREAD_KERNEL_STACK_SIZE ||
+        cpu_get_kernel_stack() !=
+            (uint64_t)(uintptr_t)current->kernel_stack_base +
+                current->kernel_stack_size) {
+        cpl3_spawn_timer_preemption_stack_error = 1u;
+        return 0;
+    }
+    return 1;
+}
+
+static void cpl3_spawn_observe_timer_preemption(void) {
+    const struct pros_interrupt_frame *frame;
+    const struct pros_thread *worker = &cpl3_spawn_reap_worker;
+    if (cpl3_spawn_timer_preemption_observed >= 3u ||
+        !cpl3_spawn_child_thread ||
+        thread_current() != worker ||
+        worker->state != PROS_THREAD_RUNNING)
+        return;
+
+    frame = cpl3_spawn_child_thread->interrupt_frame;
+    if (cpl3_spawn_child_thread->state == PROS_THREAD_READY &&
+        cpl3_spawn_child_thread->interrupt_frame_kind ==
+            PROS_INTERRUPT_FRAME_USER &&
+        frame == &cpl3_spawn_child_thread->user_interrupt_frame_storage &&
+        frame->cs == 0x1Bu && frame->user_ss == 0x23u &&
+        frame->user_rsp != 0u && (frame->rflags & (1ULL << 9)) != 0u &&
+        frame->rip >= cpl3_spawn_timer_spin_begin_va &&
+        frame->rip < cpl3_spawn_timer_spin_end_va &&
+        cpu_get_kernel_stack() ==
+            (uint64_t)(uintptr_t)worker->kernel_stack_base +
+                worker->kernel_stack_size) {
+        uint64_t tick = timer_ticks();
+        /* Count one observation per distinct timer tick, not per worker poll. */
+        if (tick != cpl3_spawn_timer_preemption_last_tick) {
+            ++cpl3_spawn_timer_preemption_observed;
+            cpl3_spawn_timer_preemption_last_tick = tick;
+        }
+    }
 }
 
 static void cpl3_spawn_reap_worker_entry(void) {
@@ -449,20 +1389,24 @@ static void cpl3_spawn_reap_worker_entry(void) {
 
     int wait_rc;
     do {
+        cpl3_spawn_observe_timer_preemption();
         wait_rc = process_wait(cpl3_spawn_parent, cpl3_spawn_child_pid,
                                &exit_code);
         if (wait_rc == -2)
             __asm__ volatile ("pause");
     } while (wait_rc == -2);
 
+    cpl3_spawn_timer_preemption_armed = 0u;
     if (wait_rc != 0 || exit_code != 37 ||
         process_lookup(cpl3_spawn_child_pid) != 0 ||
         cpl3_spawn_child->object.refcount != 0u ||
         cpl3_spawn_child->address_space.root != 0 ||
         cpl3_spawn_child_thread->state != PROS_THREAD_DEAD ||
         cpl3_spawn_child_thread->process != 0 ||
-        cpl3_spawn_child_thread->kernel_stack_base != 0) {
-        serial_write("ProsenjitOS: ERROR scheduler-created CPL3 exit/wait/reap failed rc=");
+        cpl3_spawn_child_thread->kernel_stack_base != 0 ||
+        cpl3_spawn_timer_preemption_observed < 3u ||
+        cpl3_spawn_timer_preemption_stack_error != 0u) {
+        serial_write("ProsenjitOS: ERROR scheduler-created CPL3 timer-preemption/exit/wait/reap failed rc=");
         serial_hex64((uint64_t)(int64_t)wait_rc);
         serial_write(" exit=");
         serial_hex64((uint64_t)(int64_t)exit_code);
@@ -475,6 +1419,7 @@ static void cpl3_spawn_reap_worker_entry(void) {
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: VFS-backed path spawn entered CPL3 and validated argc/argv\n");
+    serial_write("ProsenjitOS: CPL3 timer preemption fairness passed across 3 distinct PIT ticks; USER frame, IF, and TSS RSP0 preserved\n");
     serial_write("ProsenjitOS: CPL3 process-exit syscall returned status 37\n");
     serial_write("ProsenjitOS: Phase 1 native process exit/wait/reap lifecycle passed\n");
     vga_write("ProsenjitOS: Phase 1 native CPL3 lifecycle passed", 0x0F);
@@ -491,9 +1436,42 @@ void user_mode_test_complete(void) {
     static const char *const spawn_envp[] = { "PROS_PHASE1=1" };
 
     if (!cpl3_spawn_parent || !cpl3_spawn_elf_size ||
-        process_current() != cpl3_spawn_parent ||
-        thread_terminate_process(cpl3_spawn_parent) != 0) {
-        serial_write("ProsenjitOS: ERROR bootstrap process thread termination before native spawn failed\n");
+        process_current() != cpl3_spawn_parent) {
+        serial_write("ProsenjitOS: ERROR bootstrap process context before native spawn failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    int bootstrap_terminate_rc = thread_terminate_process(cpl3_spawn_parent);
+    if (bootstrap_terminate_rc != 0) {
+        struct pros_thread *failed_thread = thread_current();
+        serial_write("ProsenjitOS: ERROR bootstrap process thread termination before native spawn failed rc=");
+        serial_hex64((uint64_t)(int64_t)bootstrap_terminate_rc);
+        serial_write(" thread=");
+        serial_hex64((uint64_t)(uintptr_t)failed_thread);
+        serial_write(" state=");
+        serial_hex64(failed_thread ? failed_thread->state : UINT64_MAX);
+        serial_write(" wait_kind=");
+        serial_hex64(failed_thread ? failed_thread->wait_kind : UINT64_MAX);
+        serial_write(" wait_channel=");
+        serial_hex64(failed_thread ? (uint64_t)(uintptr_t)failed_thread->wait_channel : UINT64_MAX);
+        serial_write(" wait_ops=");
+        serial_hex64(failed_thread ? (uint64_t)(uintptr_t)failed_thread->wait_ops : UINT64_MAX);
+        serial_write(" coordinator_bound=");
+        serial_hex64(failed_thread ? failed_thread->wait_registration.coordinator_bound : UINT64_MAX);
+        serial_write(" registration_pins=");
+        serial_hex64(failed_thread ? failed_thread->wait_registration_pins : UINT64_MAX);
+        serial_write(" pin_kind=");
+        serial_hex64(failed_thread ? failed_thread->wait_pin_kind : UINT64_MAX);
+        serial_write(" pin_owner=");
+        serial_hex64(failed_thread ? (uint64_t)(uintptr_t)failed_thread->wait_pin_owner : UINT64_MAX);
+        serial_write(" generation=");
+        serial_hex64(failed_thread ? failed_thread->wait_generation : UINT64_MAX);
+        serial_write(" completion_state=");
+        serial_hex64(failed_thread ? failed_thread->wait_completion.state : UINT64_MAX);
+        serial_write(" continuation=");
+        serial_hex64(failed_thread ? failed_thread->continuation_kind : UINT64_MAX);
+        serial_write(" frame_kind=");
+        serial_hex64(failed_thread ? failed_thread->interrupt_frame_kind : UINT64_MAX);
+        serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     process_set_current(0);
@@ -571,9 +1549,15 @@ void user_mode_test_complete(void) {
         }
     }
 
-    serial_write("ProsenjitOS: native CPL3 child and kernel reap worker queued; CPL3 timer preemption remains disabled\n");
-    /* Timer IRQs may preempt this CPL0 bootstrap wait and select the child.
-     * The ISR explicitly refuses to schedule from a CPL3 timer frame. */
+    /*
+     * IRQs are still disabled in this syscall return path. Arm the narrow
+     * CPL3 allow-list only after both child and reaper are on the run queue.
+     */
+    cpl3_spawn_timer_preemption_observed = 0u;
+    cpl3_spawn_timer_preemption_stack_error = 0u;
+    cpl3_spawn_timer_preemption_last_tick = 0u;
+    cpl3_spawn_timer_preemption_armed = 1u;
+    serial_write("ProsenjitOS: native CPL3 CPU-bound child and kernel reaper queued; scoped timer-preemption test armed\n");
     for (;;) __asm__ volatile ("sti; hlt");
 }
 
@@ -604,6 +1588,7 @@ static int xhci_usb_fatfs_persistence_test(struct pros_usb_msc *msc)
         struct pros_vfs_mount *mount = &xhci_storage_mounts[i];
         uint32_t written = 0u, read_bytes = 0u;
         uint8_t mount_active = 0u, file_open = 0u;
+        const char *failed_stage = "mount";
 
         if (volume->filesystem != PROS_FS_PROVIDER)
             continue;
@@ -614,50 +1599,63 @@ static int xhci_usb_fatfs_persistence_test(struct pros_usb_msc *msc)
         serial_hex64(volume->partition.sector_count);
         serial_write("\n");
 
+        failed_stage = "initial mount";
         rc = pros_storage_mount_volume(volume, mount, 0u);
         if (rc != PROS_STORAGE_OK)
-            return rc;
+            goto failed;
         mount_active = 1u;
 
+        failed_stage = "create/open";
         rc = vfs_kernel_file_open(mount, path,
             PROS_VFS_O_READ | PROS_VFS_O_WRITE | PROS_VFS_O_CREATE, &file);
         if (rc != PROS_VFS_OK)
             goto failed;
         file_open = 1u;
+        failed_stage = "write";
         rc = vfs_file_write(&file, payload,
                             (uint32_t)(sizeof(payload) - 1u), &written);
         if (rc != PROS_VFS_OK || written != sizeof(payload) - 1u)
             goto failed;
+        failed_stage = "close-after-write";
         rc = vfs_file_close(&file);
         if (rc != PROS_VFS_OK)
             goto failed;
         file_open = 0u;
 
+        failed_stage = "unmount-after-write";
         rc = pros_storage_unmount_volume(mount);
         if (rc != PROS_STORAGE_OK)
             goto failed;
         mount_active = 0u;
 
+        failed_stage = "remount";
         rc = pros_storage_mount_volume(volume, mount, 0u);
         if (rc != PROS_STORAGE_OK)
             goto failed;
         mount_active = 1u;
+        failed_stage = "open-after-remount";
         rc = vfs_kernel_file_open(mount, path, PROS_VFS_O_READ, &file);
         if (rc != PROS_VFS_OK)
             goto failed;
         file_open = 1u;
+        failed_stage = "read-after-remount";
         rc = vfs_file_read(&file, readback,
                            (uint32_t)(sizeof(payload) - 1u), &read_bytes);
         if (rc != PROS_VFS_OK || read_bytes != sizeof(payload) - 1u)
             goto failed;
+        failed_stage = "close-after-read";
         rc = vfs_file_close(&file);
         if (rc != PROS_VFS_OK)
             goto failed;
         file_open = 0u;
+        failed_stage = "readback-compare";
         for (uint32_t j = 0u; j < sizeof(payload) - 1u; ++j)
-            if (readback[j] != (uint8_t)payload[j])
+            if (readback[j] != (uint8_t)payload[j]) {
+                rc = PROS_STORAGE_EIO;
                 goto failed;
+            }
 
+        failed_stage = "final-unmount";
         rc = pros_storage_unmount_volume(mount);
         if (rc != PROS_STORAGE_OK)
             goto failed;
@@ -669,6 +1667,11 @@ static int xhci_usb_fatfs_persistence_test(struct pros_usb_msc *msc)
         continue;
 
 failed:
+        serial_write("ProsenjitOS: USB filesystem persistence stage failed: ");
+        serial_write(failed_stage);
+        serial_write("; rc = ");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("\n");
         if (file_open)
             (void)vfs_file_close(&file);
         if (mount_active)
@@ -917,6 +1920,28 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR initial IPC test handle grant failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    if (object_event_init(&cpl3_wait_auto_event, 0, 1) != 0 ||
+        object_event_init(&cpl3_wait_manual_event, 1, 1) != 0 ||
+        object_event_init(&cpl3_wait_unsignaled_event, 1, 0) != 0) {
+        serial_write("ProsenjitOS: ERROR CPL3 wait EVENT fixture initialization failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    cpl3_wait_auto_handle = pros_win_handle_install(
+        init_process.windows_handles, &cpl3_wait_auto_event.object,
+        PROS_WIN_ACCESS_SYNCHRONIZE, PROSENJIT_CAP_READ, 0u);
+    cpl3_wait_manual_handle = pros_win_handle_install(
+        init_process.windows_handles, &cpl3_wait_manual_event.object,
+        PROS_WIN_ACCESS_SYNCHRONIZE, PROSENJIT_CAP_READ, 0u);
+    cpl3_wait_unsignaled_handle = pros_win_handle_install(
+        init_process.windows_handles, &cpl3_wait_unsignaled_event.object,
+        PROS_WIN_ACCESS_SYNCHRONIZE, PROSENJIT_CAP_READ, 0u);
+    if (cpl3_wait_auto_handle == PROS_WIN_HANDLE_INVALID ||
+        cpl3_wait_manual_handle == PROS_WIN_HANDLE_INVALID ||
+        cpl3_wait_unsignaled_handle == PROS_WIN_HANDLE_INVALID) {
+        serial_write("ProsenjitOS: ERROR CPL3 wait EVENT HANDLE grant failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
     process_set_current(&init_process);
     if (syscall_selftest(&init_process) != 0) {
         serial_write("ProsenjitOS: ERROR syscall dispatcher runtime self-test failed\n");
@@ -1156,9 +2181,20 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
 
     struct pros_thread init_thread;
     struct pros_thread worker_thread;
-    if (thread_manager_init() != 0 ||
-        thread_kernel_selftest() != 0 ||
-        thread_init(&init_thread, &init_process, 1,
+    if (thread_manager_init() != 0) {
+        serial_write("ProsenjitOS: ERROR thread manager initialization failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: thread kernel self-test entering\n");
+    int thread_selftest_rc = thread_kernel_selftest();
+    serial_write("ProsenjitOS: thread kernel self-test returned\n");
+    if (thread_selftest_rc != 0) {
+        serial_write("ProsenjitOS: ERROR thread kernel self-test failed rc=");
+        serial_hex64((uint64_t)(int64_t)thread_selftest_rc);
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_init(&init_thread, &init_process, 1,
                     (uint64_t)(uintptr_t)scheduler_test_init_entry) != 0 ||
         thread_init(&worker_thread, &init_process, 2,
                     (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
@@ -1300,18 +2336,40 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     uint64_t alias_original_stack_size;
     uint64_t alias_original_stack_pages[4];
     uint32_t alias_original_stack_slot;
-    if (process_create(&init_process, &thread_lifecycle_process, 10, PROS_SECURITY_LIMITED) != 0 ||
-        thread_init(&thread_lifecycle, &thread_lifecycle_process, 10,
-                    (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
-        thread_init(&thread_lifecycle_alias, &thread_lifecycle_process, 1010,
-                    (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0 ||
-        thread_set_state(&thread_lifecycle, PROS_THREAD_READY) != 0 ||
-        thread_enqueue(&thread_lifecycle) != 0 ||
-        process_exit(&thread_lifecycle_process, 21) != 0 ||
-        thread_state(&thread_lifecycle) != PROS_THREAD_DEAD ||
-        thread_state(&thread_lifecycle_alias) != PROS_THREAD_DEAD ||
-        thread_has_runnable() != 1) {
-        serial_write("ProsenjitOS: ERROR process-thread teardown regression failed\n");
+    if (process_create(&init_process, &thread_lifecycle_process, 10,
+                       PROS_SECURITY_LIMITED) != 0) {
+        serial_write("ProsenjitOS: ERROR process-thread teardown: process_create\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_init(&thread_lifecycle, &thread_lifecycle_process, 10,
+                    (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0) {
+        serial_write("ProsenjitOS: ERROR process-thread teardown: first thread_init\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_init(&thread_lifecycle_alias, &thread_lifecycle_process, 1010,
+                    (uint64_t)(uintptr_t)scheduler_test_worker_entry) != 0) {
+        serial_write("ProsenjitOS: ERROR process-thread teardown: alias thread_init\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_set_state(&thread_lifecycle, PROS_THREAD_READY) != 0) {
+        serial_write("ProsenjitOS: ERROR process-thread teardown: thread_set_state\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_enqueue(&thread_lifecycle) != 0) {
+        serial_write("ProsenjitOS: ERROR process-thread teardown: thread_enqueue\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (process_exit(&thread_lifecycle_process, 21) != 0) {
+        serial_write("ProsenjitOS: ERROR process-thread teardown: process_exit\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_state(&thread_lifecycle) != PROS_THREAD_DEAD ||
+        thread_state(&thread_lifecycle_alias) != PROS_THREAD_DEAD) {
+        serial_write("ProsenjitOS: ERROR process-thread teardown: threads not DEAD\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (thread_has_runnable() != 1) {
+        serial_write("ProsenjitOS: ERROR process-thread teardown: run queue state\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     alias_original_stack_base = thread_lifecycle_alias.kernel_stack_base;
@@ -1407,9 +2465,16 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("ProsenjitOS: ERROR IPC waiter process-exit setup failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
-        ipc_exit_thread.wait_channel = &ipc_exit_channel;
+        if (thread_register_ipc_wait(&ipc_exit_thread,
+                                     &ipc_exit_channel) != 0) {
+            serial_write("ProsenjitOS: ERROR IPC waiter typed registration failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
         ipc_exit_thread.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
-        ipc_exit_channel.waiters[0] = &ipc_exit_thread;
+        ipc_exit_channel.waiters[0] =
+            pros_wait_registration_find_link(
+                &ipc_exit_thread.wait_registration, PROS_THREAD_WAIT_IPC,
+                &ipc_exit_channel);
         ipc_exit_channel.waiter_count = 1u;
 
         /* Corrupt waiter bounds must reject exit without changing process/thread state. */
@@ -1418,7 +2483,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             process_state(&ipc_exit_process) != PROS_PROCESS_READY ||
             thread_state(&ipc_exit_thread) != PROS_THREAD_BLOCKED ||
             ipc_exit_thread.wait_channel != &ipc_exit_channel ||
-            ipc_exit_channel.waiters[0] != &ipc_exit_thread) {
+            ipc_exit_channel.waiters[0] != pros_wait_registration_find_link(
+                &ipc_exit_thread.wait_registration, PROS_THREAD_WAIT_IPC,
+                &ipc_exit_channel)) {
             serial_write("ProsenjitOS: ERROR invalid IPC waiter preflight mutated process state\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
@@ -1449,14 +2516,31 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * only after publishing the fresh CPL3 syscall frame.
      */
     struct pros_ipc_channel ipc_wait_test;
-    scheduler_init_frame.rax = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
-    scheduler_init_frame.rip = 0x1002;
-    scheduler_init_frame.cs = 0x1B;
-    scheduler_init_frame.rflags = 0x202;
-    scheduler_init_frame.user_rsp = PROSENJIT_USER_STACK_TOP;
-    scheduler_init_frame.user_ss = 0x23;
+    if (!init_thread.kernel_stack_base || !worker_thread.kernel_stack_base ||
+        init_thread.kernel_stack_size < sizeof(struct pros_interrupt_frame) ||
+        worker_thread.kernel_stack_size < sizeof(struct pros_interrupt_frame)) {
+        serial_write("ProsenjitOS: ERROR scheduler self-test stacks unavailable\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    struct pros_interrupt_frame *scheduler_init_frame =
+        (struct pros_interrupt_frame *)(uintptr_t)(
+            (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
+            init_thread.kernel_stack_size - sizeof(struct pros_interrupt_frame));
+    struct pros_interrupt_frame *scheduler_worker_frame =
+        (struct pros_interrupt_frame *)(uintptr_t)(
+            (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
+            worker_thread.kernel_stack_size - sizeof(struct pros_interrupt_frame));
+    *scheduler_init_frame = (struct pros_interrupt_frame){0};
+    *scheduler_worker_frame = (struct pros_interrupt_frame){0};
+    scheduler_init_frame->rax = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
+    scheduler_init_frame->rip = 0x1002;
+    scheduler_init_frame->cs = 0x1B;
+    scheduler_init_frame->rflags = 0x202;
+    scheduler_init_frame->user_rsp = PROSENJIT_USER_STACK_TOP;
+    scheduler_init_frame->user_ss = 0x23;
     init_thread.interrupt_frame = 0;
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    init_thread.continuation_kind = PROS_THREAD_CONTINUATION_FIRST_RUN_COOPERATIVE;
     init_thread.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
     if (ipc_channel_init(&ipc_wait_test) != PROSENJIT_IPC_OK ||
         thread_current() != &init_thread ||
@@ -1468,28 +2552,29 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
 
     /* Neither a KERNEL tag nor a malformed USER tail may resume IPC. */
-    init_thread.interrupt_frame = &scheduler_init_frame;
+    init_thread.interrupt_frame = scheduler_init_frame;
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_KERNEL;
+    init_thread.continuation_kind = PROS_THREAD_CONTINUATION_INTERRUPT_FRAME;
     if (thread_wake(&init_thread) == 0 ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED) {
         serial_write("ProsenjitOS: ERROR kernel-frame IPC wakeup was accepted\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
-    scheduler_init_frame.user_ss = 0x08;
+    scheduler_init_frame->user_ss = 0x08;
     if (thread_wake(&init_thread) == 0 ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED) {
         serial_write("ProsenjitOS: ERROR malformed user-frame wakeup was accepted\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    scheduler_init_frame.user_ss = 0x23;
-    scheduler_init_frame.rflags = 0x3202;
+    scheduler_init_frame->user_ss = 0x23;
+    scheduler_init_frame->rflags = 0x3202;
     if (thread_wake(&init_thread) == 0 ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED) {
         serial_write("ProsenjitOS: ERROR privileged user RFLAGS wakeup was accepted\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    scheduler_init_frame.rflags = 0x202;
+    scheduler_init_frame->rflags = 0x202;
 
     /*
      * Model a sender winning after waiter registration but before the
@@ -1498,6 +2583,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      */
     init_thread.interrupt_frame = 0;
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    init_thread.continuation_kind = PROS_THREAD_CONTINUATION_FIRST_RUN_COOPERATIVE;
     const uint8_t wait_message[] = { 'W', 'A', 'K', 'E' };
     if (ipc_channel_send(&ipc_wait_test, wait_message, sizeof(wait_message)) != PROSENJIT_IPC_OK ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
@@ -1509,30 +2595,44 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
-    struct pros_interrupt_frame *early_wake_switch =
-        thread_schedule_interrupt(&scheduler_init_frame, PROS_INTERRUPT_FRAME_USER);
-    if (!early_wake_switch ||
-        thread_current() != &worker_thread ||
-        thread_state(&init_thread) != PROS_THREAD_READY ||
-        init_thread.wait_channel != 0 ||
-        init_thread.blocked_syscall != 0 ||
-        init_thread.interrupt_frame != &init_thread.user_interrupt_frame_storage ||
+#define EARLY_WAKE_FAIL(label) do { serial_write("ProsenjitOS: ERROR IPC early-wakeup stage: " label "\n"); for (;;) __asm__ volatile ("cli; hlt"); } while (0)
+    if (thread_scheduler_selftest_capture_wait_frame(
+            &init_thread, scheduler_init_frame,
+            PROS_INTERRUPT_FRAME_USER) != 0)
+        EARLY_WAKE_FAIL("owned USER frame capture/retry failed");
+    if (thread_current() != &init_thread)
+        EARLY_WAKE_FAIL("self-test unexpectedly dispatched a successor");
+    if (thread_state(&init_thread) != PROS_THREAD_READY)
+        EARLY_WAKE_FAIL("init not READY after retry");
+    if (init_thread.wait_channel != 0 ||
+        init_thread.wait_kind != PROS_THREAD_WAIT_NONE ||
+        init_thread.wait_ops != 0)
+        EARLY_WAKE_FAIL("wait owner metadata not retired");
+    if (init_thread.blocked_syscall != 0)
+        EARLY_WAKE_FAIL("blocked syscall not cleared");
+    if (init_thread.interrupt_frame != &init_thread.user_interrupt_frame_storage ||
         init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
-        init_thread.interrupt_frame == &scheduler_init_frame ||
-        scheduler_init_frame.rax != PROSENJIT_SYSCALL_INTERNAL_BLOCK ||
-        scheduler_init_frame.rip != 0x1002 ||
-        init_thread.interrupt_frame->rax != PROSENJIT_SYS_IPC_RECEIVE ||
+        init_thread.interrupt_frame == scheduler_init_frame)
+        EARLY_WAKE_FAIL("fresh USER frame not published");
+    if (scheduler_init_frame->rax != PROSENJIT_SYSCALL_INTERNAL_BLOCK ||
+        scheduler_init_frame->rip != 0x1002)
+        EARLY_WAKE_FAIL("stale source frame modified");
+    if (init_thread.interrupt_frame->rax != PROSENJIT_SYS_IPC_RECEIVE ||
         init_thread.interrupt_frame->rip != 0x1000 ||
         init_thread.interrupt_frame->user_rsp != PROSENJIT_USER_STACK_TOP ||
-        init_thread.interrupt_frame->user_ss != 0x23 ||
-        ipc_wait_test.waiter_count != 0 ||
-        ipc_channel_count(&ipc_wait_test) != 1 ||
-        thread_schedule() != 0 ||
-        thread_current() != &init_thread ||
-        thread_state(&init_thread) != PROS_THREAD_RUNNING) {
-        serial_write("ProsenjitOS: ERROR IPC early-wakeup scheduler retry regression failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
+        init_thread.interrupt_frame->user_ss != 0x23)
+        EARLY_WAKE_FAIL("fresh USER frame not repaired");
+    if (ipc_wait_test.waiter_count != 0 ||
+        ipc_channel_count(&ipc_wait_test) != 1)
+        EARLY_WAKE_FAIL("IPC queue/message state not preserved");
+    if (!thread_is_queued(&init_thread) ||
+        thread_remove_queued(&init_thread) != 0)
+        EARLY_WAKE_FAIL("retry-ready thread could not be removed from run queue");
+    init_thread.state = PROS_THREAD_RUNNING;
+    if (thread_current() != &init_thread ||
+        thread_state(&init_thread) != PROS_THREAD_RUNNING)
+        EARLY_WAKE_FAIL("bootstrap test context was not preserved");
+#undef EARLY_WAKE_FAIL
     serial_write("ProsenjitOS: IPC wait-queue block/wakeup test passed\n");
     serial_write("ProsenjitOS: IPC early-wakeup stale-frame retry regression passed\n");
 
@@ -1555,9 +2655,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: IPC queued-message waiter race regression passed\n");
 
     /*
-     * Cancellation removes only the channel registration. The scheduler still
-     * owns the blocked thread transition, so an explicit wake must remain
-     * possible and must clear the wait metadata exactly once.
+     * Cancellation atomically detaches the channel waiter and retires its
+     * typed owner metadata. The scheduler still owns the blocked-thread
+     * transition, so a generic wake must now safely resume the continuation.
      */
     uint8_t drained_message[sizeof(wait_message)];
     uint32_t drained_length = 0;
@@ -1576,6 +2676,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     init_thread.user_interrupt_frame_storage.user_ss = 0x23;
     init_thread.interrupt_frame = &init_thread.user_interrupt_frame_storage;
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+    init_thread.continuation_kind = PROS_THREAD_CONTINUATION_INTERRUPT_FRAME;
     init_thread.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
     if (ipc_channel_wait(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_OK ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
@@ -1583,7 +2684,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_OK ||
         ipc_wait_test.waiter_count != 0 ||
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
-        init_thread.wait_channel != &ipc_wait_test ||
+        init_thread.wait_kind != PROS_THREAD_WAIT_NONE ||
+        init_thread.wait_channel != 0 || init_thread.wait_ops != 0 ||
         ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EEMPTY) {
         serial_write("ProsenjitOS: ERROR IPC waiter cancellation registration regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -1595,69 +2697,86 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         init_thread.user_interrupt_frame_storage.rax != PROSENJIT_SYS_IPC_RECEIVE ||
         init_thread.user_interrupt_frame_storage.rip != 0x2000 ||
         thread_schedule() != 0 ||
-        thread_current() != &worker_thread ||
-        thread_schedule() != 0 ||
+        thread_current() != &worker_thread) {
+        serial_write("ProsenjitOS: ERROR IPC waiter cancellation wake recovery regression failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
+    /*
+     * This boot test exercises logical queue ordering, not a real restore.
+     * Temporarily model the queued USER waiter as a first-run cooperative
+     * candidate for the second selection, then restore its IRET ownership.
+     * The dispatch filter itself is tested against both continuation classes.
+     */
+    struct pros_interrupt_frame *saved_user_frame = init_thread.interrupt_frame;
+    uint32_t saved_user_frame_kind = init_thread.interrupt_frame_kind;
+    uint32_t saved_continuation_kind = init_thread.continuation_kind;
+    init_thread.interrupt_frame = 0;
+    init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    init_thread.continuation_kind =
+        PROS_THREAD_CONTINUATION_FIRST_RUN_COOPERATIVE;
+    if (thread_schedule() != 0 ||
         thread_current() != &init_thread ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING) {
         serial_write("ProsenjitOS: ERROR IPC waiter cancellation wake recovery regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    init_thread.interrupt_frame = saved_user_frame;
+    init_thread.interrupt_frame_kind = saved_user_frame_kind;
+    init_thread.continuation_kind = saved_continuation_kind;
     serial_write("ProsenjitOS: IPC waiter cancellation and wake recovery regression passed\n");
 
-    /* Regression guard for interrupt-driven scheduler frame save/restore. */
-    scheduler_init_frame.rax = 0x1111111111111111ULL;
-    scheduler_init_frame.rip = 0xAAAAAAAAAAAAAAAAULL;
-    scheduler_init_frame.cs = 0x08;
-    scheduler_init_frame.rflags = 0x202;
-    struct pros_interrupt_frame *first_switch =
-        thread_schedule_interrupt(&scheduler_init_frame, PROS_INTERRUPT_FRAME_KERNEL);
-    if (thread_current() != &worker_thread ||
-        first_switch != worker_thread.interrupt_frame ||
-        worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
-        first_switch->rip != (uint64_t)(uintptr_t)thread_start_trampoline ||
-        worker_thread.interrupt_frame == &scheduler_init_frame ||
-        cpu_get_kernel_stack() !=
-            (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
-            worker_thread.kernel_stack_size) {
-        serial_write("ProsenjitOS: ERROR interrupt-frame first-switch regression failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-
-    scheduler_worker_frame.rax = 0x2222222222222222ULL;
-    scheduler_worker_frame.rip = 0xBBBBBBBBBBBBBBBBULL;
-    scheduler_worker_frame.cs = 0x08;
-    scheduler_worker_frame.rflags = 0x202;
-    struct pros_interrupt_frame *second_switch =
-        thread_schedule_interrupt(&scheduler_worker_frame, PROS_INTERRUPT_FRAME_KERNEL);
-    if (thread_current() != &init_thread ||
-        second_switch != &scheduler_init_frame ||
-        init_thread.interrupt_frame != &scheduler_init_frame ||
+    /* Regression guard for owned interrupt-frame capture without bootstrap dispatch. */
+    scheduler_init_frame->rax = 0x1111111111111111ULL;
+    scheduler_init_frame->rip = 0xAAAAAAAAAAAAAAAAULL;
+    scheduler_init_frame->cs = 0x08;
+    scheduler_init_frame->rflags = 0x202;
+    scheduler_worker_frame->rax = 0x2222222222222222ULL;
+    scheduler_worker_frame->rip = 0xBBBBBBBBBBBBBBBBULL;
+    scheduler_worker_frame->cs = 0x08;
+    scheduler_worker_frame->rflags = 0x202;
+    init_thread.interrupt_frame = 0;
+    init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    init_thread.continuation_kind = PROS_THREAD_CONTINUATION_FIRST_RUN_COOPERATIVE;
+    worker_thread.interrupt_frame = 0;
+    worker_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    worker_thread.continuation_kind = PROS_THREAD_CONTINUATION_FIRST_RUN_COOPERATIVE;
+    if (thread_scheduler_selftest_capture_wait_frame(
+            &init_thread, scheduler_init_frame,
+            PROS_INTERRUPT_FRAME_KERNEL) != 0 ||
+        thread_scheduler_selftest_capture_wait_frame(
+            &worker_thread, scheduler_worker_frame,
+            PROS_INTERRUPT_FRAME_KERNEL) != 0 ||
+        thread_current() != &init_thread ||
+        init_thread.interrupt_frame != scheduler_init_frame ||
         init_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
+        worker_thread.interrupt_frame != scheduler_worker_frame ||
         worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
-        scheduler_init_frame.rax != 0x1111111111111111ULL ||
-        scheduler_init_frame.rip != 0xAAAAAAAAAAAAAAAAULL ||
-        worker_thread.interrupt_frame != &scheduler_worker_frame ||
+        scheduler_init_frame->rax != 0x1111111111111111ULL ||
+        scheduler_init_frame->rip != 0xAAAAAAAAAAAAAAAAULL ||
+        scheduler_worker_frame->rax != 0x2222222222222222ULL ||
+        scheduler_worker_frame->rip != 0xBBBBBBBBBBBBBBBBULL ||
         cpu_get_kernel_stack() !=
             (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
             init_thread.kernel_stack_size) {
-        serial_write("ProsenjitOS: ERROR interrupt-frame save/restore regression failed\n");
+        serial_write("ProsenjitOS: ERROR interrupt-frame capture/ownership regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     /*
-     * These two frames are synthetic test fixtures, not resumable execution
-     * contexts. The process-owned test worker remains registered/runnable,
-     * so clear the fixture pointers and let the scheduler synthesize its
-     * original thread_init() bootstrap frame if it is selected later.
+     * These frames are synthetic fixtures, not resumable execution contexts.
+     * Clear them before the live CPL3 timer-preemption test, which exercises
+     * the actual IRQ scheduler handoff and TSS RSP0 transition.
      */
     init_thread.interrupt_frame = 0;
     init_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    init_thread.continuation_kind = PROS_THREAD_CONTINUATION_FIRST_RUN_COOPERATIVE;
     worker_thread.interrupt_frame = 0;
     worker_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
-    scheduler_init_frame = (struct pros_interrupt_frame){0};
-    scheduler_worker_frame = (struct pros_interrupt_frame){0};
+    worker_thread.continuation_kind = PROS_THREAD_CONTINUATION_FIRST_RUN_COOPERATIVE;
+    *scheduler_init_frame = (struct pros_interrupt_frame){0};
+    *scheduler_worker_frame = (struct pros_interrupt_frame){0};
     serial_write("ProsenjitOS: synthetic scheduler frame poison values cleared before live timer scheduling\n");
-    serial_write("ProsenjitOS: interrupt-frame scheduler save/restore test passed\n");
-    serial_write("ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed\n");
+    serial_write("ProsenjitOS: interrupt-frame capture and ownership regression passed\n");
 
     /* A failed CR3/address-space switch must not leave the still-executing
      * thread marked READY and linked in the run queue. Keep each call
@@ -1846,15 +2965,25 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
     }
     serial_write("ProsenjitOS: FAT32/exFAT provider mount/I/O/remount self-test passed\n");
-    if (object_selftest() != 0) {
-        serial_write("ProsenjitOS: ERROR native object/handle lifecycle self-test failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
+    {
+        int object_test_rc = object_selftest();
+        if (object_test_rc != 0) {
+            serial_write("ProsenjitOS: ERROR native object/handle lifecycle self-test failed rc=");
+            serial_hex64((uint64_t)(int64_t)object_test_rc);
+            serial_write("\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
     }
     serial_write("ProsenjitOS: native object/handle lifecycle self-test passed\n");
     serial_write("ProsenjitOS: object-wide capability revocation self-test passed\n");
-    if (ipc_channel_selftest() != 0) {
-        serial_write("ProsenjitOS: ERROR IPC channel owner-lifecycle self-test failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
+    {
+        int ipc_test_rc = ipc_channel_selftest();
+        if (ipc_test_rc != 0) {
+            serial_write("ProsenjitOS: ERROR IPC channel owner-lifecycle self-test failed rc=");
+            serial_hex64((uint64_t)(int64_t)ipc_test_rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
     }
     serial_write("ProsenjitOS: IPC channel owner-lifecycle self-test passed\n");
     serial_write("ProsenjitOS: revoked IPC channel teardown self-test passed\n");
@@ -1871,7 +3000,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: process lifecycle and VFS provider-close retry self-test passed\n");
     serial_write("ProsenjitOS: process capability revocation self-test passed\n");
     if (process_spawn_path_contract_selftest() != 0) {
-        serial_write("ProsenjitOS: ERROR VFS path-spawn contract self-test failed\\n");
+        serial_write("ProsenjitOS: ERROR VFS path-spawn contract self-test failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: VFS path-spawn contract self-test passed\\n");
@@ -1910,6 +3039,25 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     serial_write("ProsenjitOS: storage volume discovery self-test passed\n");
     {
+        uintptr_t bootstrap_rsp;
+        uintptr_t bootstrap_bottom = (uintptr_t)stack_bottom;
+        uintptr_t bootstrap_top = (uintptr_t)stack_top;
+        __asm__ volatile ("mov %%rsp, %0" : "=r"(bootstrap_rsp) : : "memory");
+        if (bootstrap_top <= bootstrap_bottom ||
+            bootstrap_rsp < bootstrap_bottom ||
+            bootstrap_rsp >= bootstrap_top ||
+            bootstrap_rsp - bootstrap_bottom < 32768u) {
+            serial_write("ProsenjitOS: ERROR bootstrap stack headroom below 32 KiB before ProsenjitFS self-test\n");
+            serial_write("ProsenjitOS: bootstrap rsp=");
+            serial_hex64((uint64_t)bootstrap_rsp);
+            serial_write(" bottom=");
+            serial_hex64((uint64_t)bootstrap_bottom);
+            serial_write(" top=");
+            serial_hex64((uint64_t)bootstrap_top);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        serial_write("ProsenjitOS: bootstrap stack headroom verified before ProsenjitFS self-test\n");
         int prosenjitfs_rc = prosenjitfs_selftest();
         if (prosenjitfs_rc != PROSENJITFS_OK) {
             uint32_t mkdir_stage = 0u, tx_stage = 0u, tx_count = 0u;
@@ -2015,11 +3163,74 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                                       &native_partition_view.device, 0u);
         if (native_rc != PROSENJITFS_OK)
             native_storage_fail("native ProsenjitFS writable mount", native_rc);
-        if (vfs_kernel_file_open(&native_fs.mount, "/native-persist.bin",
-                          PROS_VFS_O_WRITE | PROS_VFS_O_CREATE,
-                          &native_file) != PROS_VFS_OK) {
+        native_rc = vfs_kernel_file_open(&native_fs.mount,
+                                          "/native-persist.bin",
+                                          PROS_VFS_O_WRITE | PROS_VFS_O_CREATE,
+                                          &native_file);
+        if (native_rc != PROS_VFS_OK) {
+            int create_rc = native_rc;
+            serial_write("ProsenjitOS: native persistence create returned VFS rc=");
+            serial_hex64((uint64_t)(int64_t)create_rc);
+            serial_write("\n");
+            /* Read-only post-failure snapshot: distinguish provider metadata
+             * layout/bitmap state from a transient block-device read failure. */
+            serial_write("ProsenjitOS: PFS layout total=");
+            serial_hex64(native_fs.sb.total_blocks);
+            serial_write(" data_start=");
+            serial_hex64(native_fs.sb.data_start);
+            serial_write(" inode_count=");
+            serial_hex64(native_fs.sb.inode_count);
+            serial_write(" block_bitmap=");
+            serial_hex64(native_fs.sb.block_bitmap_start);
+            serial_write(" inode_bitmap=");
+            serial_hex64(native_fs.sb.inode_bitmap_start);
+            serial_write(" inode_table=");
+            serial_hex64(native_fs.sb.inode_table_start);
+            serial_write("\n");
+            native_rc = block_device_read(&native_partition_view.device,
+                native_fs.sb.inode_bitmap_start, 1u, sector);
+            serial_write("ProsenjitOS: PFS inode bitmap read rc=");
+            serial_hex64((uint64_t)(int64_t)native_rc);
+            if (native_rc == PROS_BLOCK_OK) {
+                serial_write(" first_byte=");
+                serial_hex64(sector[0]);
+            }
+            serial_write("\n");
+            native_rc = block_device_read(&native_partition_view.device,
+                native_fs.sb.block_bitmap_start, 1u, sector);
+            serial_write("ProsenjitOS: PFS block bitmap read rc=");
+            serial_hex64((uint64_t)(int64_t)native_rc);
+            if (native_rc == PROS_BLOCK_OK) {
+                serial_write(" bytes0_8=");
+                for (uint32_t i = 0u; i < 9u; ++i) {
+                    serial_hex64(sector[i]);
+                    serial_write(" ");
+                }
+            }
+            serial_write("\n");
+            native_rc = block_device_read(&native_partition_view.device,
+                native_fs.sb.inode_table_start, 1u, sector);
+            serial_write("ProsenjitOS: PFS inode table read rc=");
+            serial_hex64((uint64_t)(int64_t)native_rc);
+            if (native_rc == PROS_BLOCK_OK) {
+                serial_write(" first_inode_type=");
+                serial_hex64(sector[0]);
+            }
+            serial_write("\n");
+            native_rc = block_device_read(&native_partition_view.device,
+                native_fs.sb.data_start, 1u, sector);
+            serial_write("ProsenjitOS: PFS root directory-index read rc=");
+            serial_hex64((uint64_t)(int64_t)native_rc);
+            if (native_rc == PROS_BLOCK_OK) {
+                serial_write(" magic=");
+                for (uint32_t i = 0u; i < 4u; ++i) {
+                    serial_hex64(sector[i]);
+                    serial_write(" ");
+                }
+            }
+            serial_write("\n");
             (void)prosenjitfs_unmount(&native_fs);
-            native_storage_fail("native persistence file create", -4);
+            native_storage_fail("native persistence file create", create_rc);
         }
         native_rc = vfs_file_write(&native_file, native_payload,
                                    sizeof(native_payload), &done);
@@ -2585,6 +3796,17 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
 
     uint64_t user_text_size = user_text_end - user_text_start;
+    uint64_t spin_begin = (uint64_t)(uintptr_t)user_spawn_timer_spin_begin;
+    uint64_t spin_end = (uint64_t)(uintptr_t)user_spawn_timer_spin_end;
+    if (spin_begin < user_text_start || spin_end <= spin_begin ||
+        spin_end > user_text_end) {
+        serial_write("ProsenjitOS: ERROR CPL3 timer-preemption fixture symbol range invalid\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    cpl3_spawn_timer_spin_begin_va = PROSENJIT_USER_CODE_VA +
+                                      (spin_begin - user_text_start);
+    cpl3_spawn_timer_spin_end_va = PROSENJIT_USER_CODE_VA +
+                                    (spin_end - user_text_start);
     const uint64_t boot_elf_offset = 0x1000ULL;
     const uint64_t boot_elf_header_size =
         sizeof(struct boot_elf_header) + sizeof(struct boot_elf_phdr);
@@ -2706,12 +3928,23 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 &spawn_admission) != 0 ||
             process_owned_spawn_selftest(
                 &init_process, boot_user_elf,
-                boot_elf_offset + user_text_size, &spawn_admission) != 0 ||
-            process_owned_spawn_lifecycle_selftest(
-                &init_process, boot_user_elf,
-                boot_elf_offset + user_text_size, &spawn_admission,
-                elf_argv, 2u, elf_envp, 1u) != 0 ||
-            process_spawn(&init_process, &spawn_probe, &spawn_probe_thread,
+                boot_elf_offset + user_text_size, &spawn_admission) != 0) {
+            serial_write("ProsenjitOS: ERROR native spawn admission fixture failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        int owned_lifecycle_rc = process_owned_spawn_lifecycle_selftest(
+            &init_process, boot_user_elf,
+            boot_elf_offset + user_text_size, &spawn_admission,
+            elf_argv, 2u, elf_envp, 1u);
+        if (owned_lifecycle_rc != 0) {
+            serial_write("ProsenjitOS: ERROR retained process/thread Windows HANDLE lifecycle rc=");
+            serial_hex64((uint64_t)(int64_t)owned_lifecycle_rc);
+            serial_write("\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        serial_write("ProsenjitOS: retained process/thread Windows HANDLE lifecycle regression passed\n");
+
+        if (process_spawn(&init_process, &spawn_probe, &spawn_probe_thread,
                           0xD001u, 0xD001u, PROS_SECURITY_LIMITED,
                           boot_user_elf, boot_elf_offset + user_text_size,
                           &spawn_admission, elf_argv, 2u, elf_envp, 1u) != 0 ||
@@ -3016,6 +4249,18 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     for (uint64_t i = 0; i < PROSENJIT_PAGE_SIZE; ++i)
         ((uint8_t *)(uintptr_t)user_data_page)[i] = 0;
 
+    /* User test data ABI for the bounded CPL3 HANDLE-wait fixtures. */
+    uint64_t *wait_fixture = (uint64_t *)(uintptr_t)user_data_page;
+    wait_fixture[1] = cpl3_wait_auto_handle;
+    wait_fixture[2] = cpl3_wait_manual_handle;
+    wait_fixture[3] = cpl3_wait_unsignaled_handle;
+    wait_fixture[8] = cpl3_wait_unsignaled_handle;
+    wait_fixture[9] = cpl3_wait_manual_handle;
+    wait_fixture[10] = cpl3_wait_auto_handle;
+    wait_fixture[11] = cpl3_wait_unsignaled_handle;
+    wait_fixture[12] = cpl3_wait_auto_handle;
+    wait_fixture[13] = cpl3_wait_auto_handle;
+
     if (address_space_map_user_page_owned(&init_process.address_space,
                                           PROSENJIT_USER_TEST_VA,
                                           user_data_page,
@@ -3052,6 +4297,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         thread_init(&cpl3_bootstrap_thread, &init_process, 0xD0C2u,
                     (uint64_t)(uintptr_t)cpl3_bootstrap_user_thread_entry) != 0 ||
         thread_enqueue(&cpl3_bootstrap_thread) != 0 ||
+        thread_wait_worker_start() != 0 ||
         thread_schedule() != 0 ||
         thread_current() != &cpl3_bootstrap_thread ||
         thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||

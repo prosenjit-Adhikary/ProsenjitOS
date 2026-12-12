@@ -58,7 +58,10 @@ struct pros_process {
     uint8_t security_reserved[6];
     /* UP teardown token held while retryable provider cleanup runs unlocked. */
     uint8_t teardown_busy;
-    uint8_t lifecycle_reserved[7];
+    uint8_t owned_storage;
+    uint8_t lifecycle_reserved[2];
+    /* One retained process-object anchor per initialized process thread. */
+    uint32_t thread_object_anchors;
     struct pros_address_space address_space;
     uint64_t user_entry;
     uint64_t user_stack_top;
@@ -147,6 +150,8 @@ void process_register_test_fail_once(void);
 int process_vfs_callback_context_safe(void);
 int process_set_state(struct pros_process *process, uint32_t state);
 uint32_t process_state(const struct pros_process *process);
+/* Caller must hold a retained process-object reference; 1 signaled, 0 active, -1 invalid/revoked. */
+int process_object_is_signaled(const struct pros_process *process);
 uint64_t process_allowed_capabilities(const struct pros_process *process);
 uint64_t process_allowed_syscalls(const struct pros_process *process);
 int process_set_syscall_policy(struct pros_process *process, uint64_t policy);

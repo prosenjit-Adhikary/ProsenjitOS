@@ -45,11 +45,15 @@ there is no runnable successor.
 ## Concurrency protection
 
 Channel queue indices, message count, and receiver wait-list mutations are protected
-by a small atomic lock. The current send and explicit wake paths call `thread_wake()`
-while holding the channel lock; this means scheduler/run-queue mutation occurs inside
-the channel critical section. Lock ordering and the saved interrupt-frame publication
-protocol are not proven safe for SMP. Treat this as a single-CPU foundation, not as
-an SMP-safe IPC implementation.
+by a small atomic lock. The send, revoke, and explicit wake paths use the typed
+owner-locked wake API with explicit SIGNALED/REVOKED outcomes only after the
+channel lock proves exact waiter membership; the waiter is removed only after
+successful scheduler enqueue. A per-thread completion record preserves the first
+terminal outcome across enqueue retries. This keeps the owner queue and typed
+wait registration consistent on the UP kernel. Scheduler/run-queue and process/thread registry
+locking are not yet proven safe for SMP. Treat this as a single-CPU foundation,
+not as an SMP-safe IPC implementation.
+
 User-buffer copying still depends on the existing address-range validation and does not
 yet provide a fault-safe copy-from/to-user primitive.
 
@@ -86,3 +90,38 @@ case parks in an interruptible halt loop with `current_thread` detached; a later
 interrupt can dispatch a newly runnable thread without overwriting the blocked
 thread's saved interrupt frame. This is a single-CPU fallback, not a substitute for
 a proper idle thread and synchronized wakeup semantics.
+
+## Production wait-owner migration — 2026-12-10
+
+The IPC channel backend now exposes a typed coordinated wait-owner operations
+table and uses it for CPL3 receive waits after the deferred wait worker has
+started. The production path performs condition check, strong channel retain,
+generation-tagged owner-link publication and waiter-queue insertion under the
+channel lock. It then releases the owner lock and arms/rechecks the wait set.
+A sender that races the ARMING interval leaves the message queued for the
+arming recheck; a sender after PENDING claims the shared completion and submits
+a pre-retained thread token to the deferred worker after dropping the channel
+lock.
+
+The worker drains the IPC owner link before publishing the receiver READY and
+releases the link's channel reference only after detach. Revocation and
+explicit cancellation use the same typed detach/reference accounting. The
+existing channel waiter array is reused; there is no parallel IPC wait queue
+or second thread refcount.
+
+A narrow legacy registration path remains only for boot-time scheduler
+regressions that execute before the worker is initialized. Once the worker
+reports READY, ipc_channel_wait() selects the coordinated production path.
+This compatibility path is not used by the CPL3 runtime after worker startup.
+
+The migration remains UP-only. It does not claim SMP-safe channel/scheduler
+locking, a timeout/deadline queue, a public WaitAny/WaitAll syscall, Windows
+HANDLE wait-result mapping, or physical-hardware certification. Those remain
+separate integration and validation gates.
+
+The Security Architecture workflow also runs a source-integration guard that
+checks the single IPC owner-ops table, public wait dispatcher, coordinator
+begin/publish/arm sequence, send/revoke deferred notification handoff, worker
+startup ordering, and uniqueness of the existing bounded waiter array. This
+is a source contract check, not a substitute for a production IPC runtime
+stress test.

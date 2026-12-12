@@ -19,8 +19,13 @@
 #define PROS_OBJECT_DEVICE PROSENJIT_OBJECT_DEVICE
 #define PROS_OBJECT_SOCKET PROSENJIT_OBJECT_SOCKET
 #define PROS_OBJECT_IPC PROSENJIT_OBJECT_IPC
+#define PROS_OBJECT_EVENT PROSENJIT_OBJECT_EVENT
 
 struct pros_object;
+struct pros_thread;
+struct pros_wait_registration_link;
+struct pros_wait_owner_ops;
+
 typedef void (*pros_object_finalizer_fn)(struct pros_object *object,
                                          void *context);
 
@@ -35,6 +40,19 @@ struct pros_object {
     uint32_t refcount;
     pros_object_finalizer_fn finalizer;
     void *finalizer_context;
+};
+
+#define PROS_EVENT_WAITERS_MAX 32u
+
+/* Event objects provide signal state and a bounded scheduler waiter queue. */
+struct pros_event_object {
+    struct pros_object object;
+    uint8_t manual_reset;
+    uint8_t signaled;
+    uint8_t reserved[2];
+    uint32_t waiter_count;
+    struct pros_wait_registration_link *waiters[PROS_EVENT_WAITERS_MAX];
+    uint8_t wake_pending[PROS_EVENT_WAITERS_MAX];
 };
 
 struct pros_handle_entry {
@@ -64,9 +82,13 @@ struct pros_handle_table {
 #define PROS_WIN_ACCESS_ADMIN      0x0008u
 /* Process-object-only right authorizing cross-process HANDLE transfer. */
 #define PROS_WIN_ACCESS_DUP_HANDLE 0x0010u
+#define PROS_WIN_ACCESS_SYNCHRONIZE 0x0020u
+#define PROS_WIN_ACCESS_EVENT_MODIFY_STATE 0x0040u
 #define PROS_WIN_ACCESS_ALL (PROS_WIN_ACCESS_READ | PROS_WIN_ACCESS_WRITE | \
                              PROS_WIN_ACCESS_EXECUTE | PROS_WIN_ACCESS_ADMIN | \
-                             PROS_WIN_ACCESS_DUP_HANDLE)
+                             PROS_WIN_ACCESS_DUP_HANDLE | \
+                             PROS_WIN_ACCESS_SYNCHRONIZE | \
+                             PROS_WIN_ACCESS_EVENT_MODIFY_STATE)
 
 #define PROS_LINUX_FD_CLOEXEC 0x0001u
 #define PROS_LINUX_FD_FLAGS_ALL PROS_LINUX_FD_CLOEXEC
@@ -166,13 +188,61 @@ int pros_linux_fd_table_empty(const struct pros_linux_fd_table *table);
 void object_init(struct pros_object *object, uint16_t type);
 int object_selftest(void);
 int object_retain(struct pros_object *object);
+/* Trusted owner-lock path: caller must already hold object_handle_lock. */
+int object_retain_locked(struct pros_object *object);
+/* Owner-lock path; refuses to drop the final object reference. */
+int object_release_locked_nonfinalizing(struct pros_object *object);
+/* Finalization payload may be dispatched after an owner-specific lock drops. */
+struct pros_object_finalize_event {
+    struct pros_object *object;
+    pros_object_finalizer_fn callback;
+    void *context;
+};
 /* Install once before publication; callback runs after the final ref drops. */
 int object_set_finalizer(struct pros_object *object,
                          pros_object_finalizer_fn finalizer,
                          void *context);
 int object_release(struct pros_object *object);
+int object_release_owner_deferred(
+    struct pros_object *object,
+    struct pros_object_finalize_event *event);
+void object_finalize_dispatch(
+    const struct pros_object_finalize_event *event);
 int object_release_owner(struct pros_object *object);
 int object_revoke_all(struct pros_object *object);
+/* EVENT state plus a bounded single-object scheduler waiter queue. */
+int object_event_init(struct pros_event_object *event, int manual_reset,
+                      int initially_signaled);
+/* Typed owner operations for coordinated WaitAny/WaitAll registrations. */
+const struct pros_wait_owner_ops *object_event_coordinated_wait_ops(void);
+
+int object_event_set(struct pros_event_object *event);
+/* Returns 1 if acquired immediately, 0 if the current thread was blocked. */
+int object_event_wait_block(struct pros_event_object *event);
+/* Block on one EVENT until an absolute monotonic PIT-tick deadline. */
+int object_event_wait_block_until(struct pros_event_object *event,
+                                  uint64_t deadline_ticks);
+/* Called only by the deferred wait worker; never from timer IRQ context. */
+int object_wait_deadline_attach(struct pros_thread *thread,
+                                uint64_t deadline_ticks);
+int object_wait_deadline_service(void);
+/* Lock-free hint for the timer scheduler gate; no queue traversal or locking. */
+int object_wait_deadline_is_due(void);
+/* Locked integrity probe used before retiring the boot-only wait worker. */
+int object_wait_deadline_queue_empty(void);
+/* WaitAny/WaitAll across distinct EVENT objects; returns 1 immediate, 0 blocked. */
+int object_event_wait_many(struct pros_event_object *const *events,
+                           uint32_t count, uint32_t wait_mode,
+                           uint32_t *winner_index_out);
+/* WaitAny/WaitAll with an absolute monotonic deadline; 0=blocked, 1=done. */
+int object_event_wait_many_until(struct pros_event_object *const *events,
+                                 uint32_t count, uint32_t wait_mode,
+                                 uint64_t deadline_ticks,
+                                 uint32_t *winner_index_out);
+int object_event_reset(struct pros_event_object *event);
+/* Returns 1 when acquired, 0 when unsignaled, and -1 for invalid/revoked. */
+int object_event_try_acquire(struct pros_event_object *event);
+int object_event_is_signaled(struct pros_event_object *event);
 
 void handle_table_init(struct pros_handle_table *table);
 uint64_t handle_alloc(struct pros_handle_table *table,

@@ -4,6 +4,7 @@
 #include "prosenjit.h"
 #include "process.h"
 #include "thread.h"
+#include "wait_worker.h"
 #include "heap.h"
 #include "linux_vfs_fd.h"
 
@@ -11,6 +12,7 @@ extern uint64_t cpu_get_kernel_stack(void);
 #include "intent.h"
 #include "ipc.h"
 #include "usercopy.h"
+#include "timer.h"
 #include "../include/abi/syscall.h"
 
 #define COM1_PORT 0x3F8u
@@ -270,6 +272,46 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
             syscall_serial_write("\n");
             ++syscall_entry_diag_count;
         }
+    }
+
+    /*
+     * A coordinated HANDLE wait resumes through this private syscall token.
+     * The completion record was published only after every owner link drained;
+     * reading it here avoids re-entering the wait and consuming an auto-reset
+     * EVENT a second time.
+     */
+    if (registers[0] == PROSENJIT_SYSCALL_INTERNAL_WAIT_COMPLETE) {
+        struct pros_thread *current = thread_current();
+        uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+        uint32_t winner_index = PROS_WAIT_WINNER_NONE;
+        if (!current || current->wait_api_object_count == 0u ||
+            current->wait_api_object_count > PROS_WAIT_SET_MAX_OBJECTS ||
+            current->wait_api_mode < 1u || current->wait_api_mode > 3u ||
+            pros_wait_completion_read(
+                &current->wait_completion, &outcome, &winner_index) != 1) {
+            if (current) {
+                current->wait_api_object_count = 0u;
+                current->wait_api_mode = 0u;
+            }
+            registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+            return;
+        }
+        if (outcome == PROS_WAIT_OUTCOME_SIGNALED &&
+            (((current->wait_api_mode == 1u ||
+               current->wait_api_mode == 3u) &&
+              winner_index == PROS_WAIT_WINNER_NONE) ||
+             (current->wait_api_mode == 2u &&
+              winner_index < current->wait_api_object_count)))
+            registers[0] = PROSENJIT_WIN_WAIT_OBJECT_0 +
+                (winner_index == PROS_WAIT_WINNER_NONE ? 0u : winner_index);
+        else if (outcome == PROS_WAIT_OUTCOME_TIMED_OUT &&
+                 winner_index == PROS_WAIT_WINNER_NONE)
+            registers[0] = PROSENJIT_WIN_WAIT_TIMEOUT;
+        else
+            registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+        current->wait_api_object_count = 0u;
+        current->wait_api_mode = 0u;
+        return;
     }
 
     struct pros_process *policy_process = process_current();
@@ -598,6 +640,265 @@ ipc_receive_retry: ;
             return;
         }
 
+        case PROSENJIT_SYS_HANDLE_WAIT_MANY: {
+            struct pros_process *process = process_current();
+            struct pros_thread *current = thread_current();
+            uint64_t user_handles = registers[5];
+            uint64_t count_value = registers[4];
+            uint64_t wait_all_value = registers[3];
+            uint64_t timeout_value = registers[2];
+            uint64_t guest_handles[PROS_WAIT_SET_MAX_OBJECTS];
+            struct pros_event_object *events[PROS_WAIT_SET_MAX_OBJECTS];
+            uint32_t count = (uint32_t)count_value;
+            uint32_t wait_mode;
+            uint32_t winner = PROS_WAIT_WINNER_NONE;
+            uint64_t deadline = 0u;
+            uint64_t generation_before_wait;
+            int deadline_kind;
+            int wait_rc;
+            uint32_t acquired = 0u;
+
+            if (!process || !current || !process->windows_handles ||
+                count_value == 0u ||
+                count_value > PROS_WAIT_SET_MAX_OBJECTS ||
+                wait_all_value > 1u || timeout_value > UINT32_MAX ||
+                !user_handles ||
+                copy_from_user(&process->address_space, guest_handles,
+                    user_handles, (uint64_t)count * sizeof(guest_handles[0])) != 0) {
+                registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+                return;
+            }
+            /*
+             * Win32 WaitForMultipleObjects requires distinct HANDLE values.
+             * Reject duplicates before acquiring references or publishing any
+             * wait link, so an invalid array cannot consume an auto-reset event.
+             */
+            for (uint32_t i = 0u; i < count; ++i) {
+                for (uint32_t j = i + 1u; j < count; ++j) {
+                    if (guest_handles[i] == guest_handles[j]) {
+                        registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+                        return;
+                    }
+                }
+            }
+
+            wait_mode = wait_all_value ? PROS_WAIT_SET_ALL : PROS_WAIT_SET_ANY;
+            for (; acquired < count; ++acquired) {
+                struct pros_object *object = 0;
+                uint64_t native_rights = 0u;
+                if (pros_win_handle_acquire(process->windows_handles,
+                        guest_handles[acquired], PROS_WIN_ACCESS_SYNCHRONIZE,
+                        PROS_OBJECT_EVENT, &object, &native_rights) != 0 ||
+                    !object || (native_rights & PROSENJIT_CAP_READ) == 0u) {
+                    if (object)
+                        (void)object_release(object);
+                    break;
+                }
+                events[acquired] = (struct pros_event_object *)object;
+            }
+            if (acquired != count) {
+                while (acquired != 0u) {
+                    --acquired;
+                    (void)object_release(&events[acquired]->object);
+                }
+                registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+                return;
+            }
+
+            deadline_kind = timer_win32_timeout_deadline(
+                (uint32_t)timeout_value, &deadline);
+            if (deadline_kind < 0) {
+                for (uint32_t i = 0u; i < count; ++i)
+                    (void)object_release(&events[i]->object);
+                registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+                return;
+            }
+
+            generation_before_wait = current->wait_generation;
+            current->wait_api_object_count = count;
+            current->wait_api_mode = wait_mode == PROS_WAIT_SET_ALL ? 3u : 2u;
+            current->interrupt_frame = 0;
+            current->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+            current->blocked_syscall =
+                PROSENJIT_SYSCALL_INTERNAL_WAIT_COMPLETE;
+            if (deadline_kind == 1)
+                wait_rc = object_event_wait_many(events, count, wait_mode,
+                                                  &winner);
+            else
+                wait_rc = object_event_wait_many_until(events, count,
+                    wait_mode, deadline, &winner);
+
+            int release_failed = 0;
+            for (uint32_t i = 0u; i < count; ++i)
+                if (object_release(&events[i]->object) != 0)
+                    release_failed = 1;
+            if (wait_rc == 0) {
+                /* Every published EVENT/deadline link retained its own owner. */
+                registers[0] = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
+                return;
+            }
+            current->blocked_syscall = 0u;
+            current->wait_api_object_count = 0u;
+            current->wait_api_mode = 0u;
+            if (wait_rc < 0 || release_failed) {
+                registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+                return;
+            }
+            if (current->wait_generation != generation_before_wait) {
+                uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+                uint32_t completed_winner = PROS_WAIT_WINNER_NONE;
+                if (pros_wait_completion_read(&current->wait_completion,
+                        &outcome, &completed_winner) != 1) {
+                    registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+                    return;
+                }
+                if (outcome == PROS_WAIT_OUTCOME_TIMED_OUT)
+                    registers[0] = PROSENJIT_WIN_WAIT_TIMEOUT;
+                else if (outcome == PROS_WAIT_OUTCOME_SIGNALED &&
+                         (wait_mode == PROS_WAIT_SET_ALL ||
+                          completed_winner < count))
+                    registers[0] = PROSENJIT_WIN_WAIT_OBJECT_0 +
+                        (wait_mode == PROS_WAIT_SET_ANY ? completed_winner : 0u);
+                else
+                    registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+                return;
+            }
+            if (wait_mode == PROS_WAIT_SET_ALL || winner < count)
+                registers[0] = PROSENJIT_WIN_WAIT_OBJECT_0 +
+                    (wait_mode == PROS_WAIT_SET_ANY ? winner : 0u);
+            else
+                registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+            return;
+        }
+
+        case PROSENJIT_SYS_HANDLE_WAIT: {
+            static uint32_t cpl3_wait_trace_count;
+            struct pros_process *process = process_current();
+            struct pros_thread *current = thread_current();
+            uint64_t guest_handle = registers[5];
+            uint64_t timeout_value = registers[4];
+            uint64_t deadline = 0u;
+            struct pros_object *object = 0;
+            uint64_t native_rights = 0u;
+            int trace_wait = (cpu_frame[1] & 3u) == 3u &&
+                             cpl3_wait_trace_count < 4u;
+            if (trace_wait) {
+                ++cpl3_wait_trace_count;
+                syscall_serial_write("ProsenjitOS: CPL3 HANDLE_WAIT entered handle=");
+                syscall_serial_hex64(guest_handle);
+                syscall_serial_write(" timeout_ms=");
+                syscall_serial_hex64(timeout_value);
+                syscall_serial_write(" tid=");
+                syscall_serial_hex64(current ? current->tid : 0u);
+                syscall_serial_write("\\n");
+            }
+            if (!process || !current || !process->windows_handles ||
+                timeout_value > UINT32_MAX ||
+                pros_win_handle_acquire(process->windows_handles, guest_handle,
+                    PROS_WIN_ACCESS_SYNCHRONIZE, PROS_OBJECT_EVENT,
+                    &object, &native_rights) != 0 ||
+                (native_rights & PROSENJIT_CAP_READ) == 0u) {
+                if (object)
+                    (void)object_release(object);
+                registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+                return;
+            }
+
+            uint64_t generation_before_wait = current->wait_generation;
+            int wait_rc;
+            if ((uint32_t)timeout_value == 0u) {
+                wait_rc = object_event_try_acquire(
+                    (struct pros_event_object *)object);
+                if (wait_rc >= 0)
+                    registers[0] = wait_rc == 1
+                        ? PROSENJIT_WIN_WAIT_OBJECT_0
+                        : PROSENJIT_WIN_WAIT_TIMEOUT;
+                else
+                    registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+                if (object_release(object) != 0)
+                    registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+                return;
+            }
+
+            int deadline_kind = timer_win32_timeout_deadline(
+                (uint32_t)timeout_value, &deadline);
+            if (deadline_kind < 0) {
+                (void)object_release(object);
+                registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+                return;
+            }
+            if (trace_wait) {
+                syscall_serial_write("ProsenjitOS: CPL3 HANDLE_WAIT deadline_kind=");
+                syscall_serial_hex64((uint64_t)(int64_t)deadline_kind);
+                syscall_serial_write(" now_ticks=");
+                syscall_serial_hex64(timer_ticks());
+                syscall_serial_write(" deadline_ticks=");
+                syscall_serial_hex64(deadline);
+                syscall_serial_write("\\n");
+            }
+
+            current->wait_api_object_count = 1u;
+            current->wait_api_mode = 1u;
+            /*
+             * Publish the private continuation token before the owner links.
+             * A signal/timeout may win during ARMING; the coordinator then
+             * completes synchronously and this token is cleared below.
+             */
+            current->interrupt_frame = 0;
+            current->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+            current->blocked_syscall =
+                PROSENJIT_SYSCALL_INTERNAL_WAIT_COMPLETE;
+            if (deadline_kind == 1)
+                wait_rc = object_event_wait_block(
+                    (struct pros_event_object *)object);
+            else
+                wait_rc = object_event_wait_block_until(
+                    (struct pros_event_object *)object, deadline);
+
+            int release_rc = object_release(object);
+            if (trace_wait) {
+                syscall_serial_write("ProsenjitOS: CPL3 HANDLE_WAIT registration rc=");
+                syscall_serial_hex64((uint64_t)(int64_t)wait_rc);
+                syscall_serial_write(" thread_state=");
+                syscall_serial_hex64(current->state);
+                syscall_serial_write(" deadline_active=");
+                syscall_serial_hex64(current->wait_deadline_active);
+                syscall_serial_write(" link_count=");
+                syscall_serial_hex64(current->wait_registration.link_count);
+                syscall_serial_write(" worker_pending=");
+                syscall_serial_hex64(thread_wait_worker_debug_pending());
+                syscall_serial_write("\\n");
+            }
+            if (wait_rc == 0) {
+                /* The EVENT/deadline registration now owns its own references. */
+                registers[0] = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
+                return;
+            }
+            current->blocked_syscall = 0u;
+            current->wait_api_object_count = 0u;
+            current->wait_api_mode = 0u;
+            if (release_rc != 0 || wait_rc < 0) {
+                registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+                return;
+            }
+            if (current->wait_generation != generation_before_wait) {
+                uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+                if (pros_wait_completion_read(
+                        &current->wait_completion, &outcome, 0) != 1) {
+                    registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+                    return;
+                }
+                registers[0] = outcome == PROS_WAIT_OUTCOME_SIGNALED
+                    ? PROSENJIT_WIN_WAIT_OBJECT_0
+                    : outcome == PROS_WAIT_OUTCOME_TIMED_OUT
+                        ? PROSENJIT_WIN_WAIT_TIMEOUT
+                        : PROSENJIT_WIN_WAIT_FAILED;
+                return;
+            }
+            registers[0] = PROSENJIT_WIN_WAIT_OBJECT_0;
+            return;
+        }
+
         case PROSENJIT_SYS_FD_OPEN: {
             struct pros_process *process = process_current();
             char path[PROS_VFS_PATH_MAX];
@@ -754,8 +1055,10 @@ ipc_receive_retry: ;
         }
 
         case PROSENJIT_SYS_USER_TEST_COMPLETE: {
+            syscall_serial_write("ProsenjitOS: USER_TEST_COMPLETE entered\\n");
             struct pros_process *process = process_current();
             if ((cpu_frame[1] & 3ULL) != 3ULL) {
+                syscall_serial_write("ProsenjitOS: ERROR USER_TEST_COMPLETE rejected non-CPL3 caller\\n");
                 registers[0] = PROSENJIT_SYSCALL_EPERM;
                 return;
             }
@@ -763,11 +1066,23 @@ ipc_receive_retry: ;
             if (!process ||
                 address_space_validate_user_range(&process->address_space,
                                                   PROSENJIT_USER_TEST_VA, 1, 0) != 0) {
+                syscall_serial_write("ProsenjitOS: ERROR USER_TEST_COMPLETE process/user mapping invalid process=");
+                syscall_serial_hex64((uint64_t)(uintptr_t)process);
+                syscall_serial_write(" current_thread=");
+                syscall_serial_hex64((uint64_t)(uintptr_t)thread_current());
+                syscall_serial_write(" thread_process=");
+                syscall_serial_hex64((uint64_t)(uintptr_t)(thread_current() ? thread_current()->process : 0));
+                syscall_serial_write("\\n");
                 registers[0] = PROSENJIT_SYSCALL_EBADF;
                 return;
             }
 
             if (((volatile uint8_t *)(uintptr_t)PROSENJIT_USER_TEST_VA)[0] != 0x5A) {
+                syscall_serial_write("ProsenjitOS: ERROR USER_TEST_COMPLETE marker mismatch value=");
+                syscall_serial_hex64(((volatile uint8_t *)(uintptr_t)PROSENJIT_USER_TEST_VA)[0]);
+                syscall_serial_write(" process=");
+                syscall_serial_hex64((uint64_t)(uintptr_t)process);
+                syscall_serial_write("\\n");
                 registers[0] = PROSENJIT_SYSCALL_EPERM;
                 return;
             }
@@ -779,6 +1094,7 @@ ipc_receive_retry: ;
              * path converts this internal sentinel into a direct jump
              * to the kernel trampoline.
              */
+            syscall_serial_write("ProsenjitOS: USER_TEST_COMPLETE accepted; internal exit sentinel set\\n");
             registers[0] = PROSENJIT_SYSCALL_INTERNAL_EXIT;
             return;
         }
@@ -826,6 +1142,18 @@ int syscall_selftest(struct pros_process *process) {
                 process->syscall_policy = saved_policy;
                 return -6;
             }
+        }
+        regs[0] = PROSENJIT_SYS_HANDLE_WAIT;
+        syscall_dispatch(regs, frame);
+        if (regs[0] != PROSENJIT_SYSCALL_EPERM) {
+            process->syscall_policy = saved_policy;
+            return -8;
+        }
+        regs[0] = PROSENJIT_SYS_HANDLE_WAIT_MANY;
+        syscall_dispatch(regs, frame);
+        if (regs[0] != PROSENJIT_SYSCALL_EPERM) {
+            process->syscall_policy = saved_policy;
+            return -9;
         }
 
         process->syscall_policy = saved_policy;

@@ -102,6 +102,67 @@ static void process_owned_slot_release(const struct pros_process *process)
 }
 
 /*
+ * Owned process storage outlives registry/reap while external HANDLE refs
+ * remain. The last object reference, not process_unregister(), releases the
+ * bounded slot. The callback runs outside object_handle_lock and is UP-only.
+ */
+static void process_owned_process_finalizer(struct pros_object *object,
+                                            void *context)
+{
+    uintptr_t encoded = (uintptr_t)context;
+    uint64_t irq_flags;
+    uint32_t index;
+    struct pros_process *process;
+
+    if (!object || encoded == 0u ||
+        encoded > PROS_PROCESS_OWNED_SLOT_COUNT)
+        return;
+    index = (uint32_t)encoded - 1u;
+    process = &process_owned_slots[index];
+    if (&process->object != object ||
+        object->type != PROS_OBJECT_NONE || object->refcount != 0u)
+        return;
+
+    irq_flags = process_irq_save();
+    if (process_owned_slot_used[index] &&
+        process->state == PROS_PROCESS_DEAD)
+        process_owned_slot_release(process);
+    process_irq_restore(irq_flags);
+}
+
+/*
+ * Validate the owner reference plus the per-thread parent-object anchors.
+ * Only fixed-pool process storage may carry additional external HANDLE refs
+ * across registry unlink; caller-owned records require exactly owner+anchors.
+ */
+static int process_object_reap_refs_valid(const struct pros_process *process)
+{
+    int owned_slot;
+    if (!process || process->object.type != PROS_OBJECT_PROCESS ||
+        process->object.subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
+        process->object.reserved != 0u ||
+        (process->object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
+        process->object.refcount == 0u ||
+        process->owned_storage > 1u)
+        return 0;
+
+    owned_slot = process_owned_slot_index(process);
+    if (owned_slot < 0)
+        return process->owned_storage == 0u &&
+               process->thread_object_anchors != UINT32_MAX &&
+               process->object.refcount ==
+                   1u + process->thread_object_anchors &&
+               process->object.finalizer == 0 &&
+               process->object.finalizer_context == 0;
+
+    return process->owned_storage == 1u &&
+           process->thread_object_anchors < process->object.refcount &&
+           process->object.finalizer == process_owned_process_finalizer &&
+           process->object.finalizer_context ==
+               (void *)(uintptr_t)((uint32_t)owned_slot + 1u);
+}
+
+/*
  * Called only after the file has been closed. On mount-release failure the
  * slot retains its mount pointer/token so the caller can retry cleanup.
  */
@@ -275,12 +336,28 @@ int process_unregister(struct pros_process *process) {
         return -1;
     }
 
+    int owned_slot = process_owned_slot_index(process);
     struct pros_process **link = &process_list;
     while (*link && *link != process) link = &(*link)->next;
     if (!*link || process->teardown_busy ||
         process->state != PROS_PROCESS_DEAD ||
+        !process_object_reap_refs_valid(process) ||
         process->object.type != PROS_OBJECT_PROCESS ||
-        (process->object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u || process->object.refcount != 1u ||
+        process->object.subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
+        process->object.reserved != 0u ||
+        (process->object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
+        process->object.refcount == 0u ||
+        process->owned_storage > 1u ||
+        (owned_slot < 0 && process->owned_storage != 0u) ||
+        (owned_slot >= 0 && process->owned_storage != 1u) ||
+        (owned_slot < 0 &&
+         (process->thread_object_anchors == UINT32_MAX ||
+          process->object.refcount !=
+              1u + process->thread_object_anchors)) ||
+        (owned_slot >= 0 &&
+         (process->object.finalizer != process_owned_process_finalizer ||
+          process->object.finalizer_context !=
+              (void *)(uintptr_t)((uint32_t)owned_slot + 1u))) ||
         process->address_space.root != 0 ||
         process->address_space.owned_pages != 0 ||
         !process_handle_table_empty(process) ||
@@ -332,10 +409,12 @@ int process_unregister(struct pros_process *process) {
         process->linux_fds = 0;
     }
 
-    /* Owner release refuses to invalidate process storage with live handles. */
-    int rc = object_release_owner(&process->object);
-    if (rc == 0)
-        process_owned_slot_release(process);
+    /*
+     * Drop the registry/owner reference after unlink. A retained process
+     * HANDLE keeps an owned pool descriptor alive; its final close invokes
+     * process_owned_process_finalizer() and only then recycles the slot.
+     */
+    int rc = object_release(&process->object);
     process_irq_restore(irq_flags);
     return rc == 0 ? 0 : -1;
 }
@@ -418,6 +497,20 @@ int process_init(struct pros_process *process,
     if (address_space_create(&process->address_space) != 0) return -1;
 
     object_init(&process->object, PROS_OBJECT_PROCESS);
+    /*
+     * Only fixed-pool process descriptors need deferred storage reclamation.
+     * Stack/externally-owned process records retain their existing owner rule.
+     */
+    int owned_index = process_owned_slot_index(process);
+    process->owned_storage = owned_index >= 0 ? 1u : 0u;
+    if (owned_index >= 0 &&
+        object_set_finalizer(&process->object,
+                             process_owned_process_finalizer,
+                             (void *)(uintptr_t)((uint32_t)owned_index + 1u)) != 0) {
+        (void)address_space_destroy(&process->address_space);
+        (void)object_release_owner(&process->object);
+        return -1;
+    }
     process->pid = pid;
     process->parent_pid = 0;
     process->security_level = security_level;
@@ -449,6 +542,7 @@ int process_init(struct pros_process *process,
     process->quarantined = 0;
     process->quarantine_previous_state = 0;
     process->teardown_busy = 0u;
+    process->thread_object_anchors = 0u;
     for (uint32_t i = 0u; i < sizeof(process->lifecycle_reserved); ++i)
         process->lifecycle_reserved[i] = 0u;
     process->user_entry = 0;
@@ -803,12 +897,13 @@ int process_spawn_abort(struct pros_process *child,
         return -2;
     }
     /*
-     * The process object must have exactly its creator reference before any
-     * destructive cleanup. Otherwise teardown could destroy the address space
-     * and handles, then discover an outstanding external reference too late.
+     * Before destructive cleanup, allow only the creator reference plus the
+     * internal parent-object anchors held by this process's thread objects.
+     * An additional external HANDLE is impossible before publication and
+     * therefore remains a fail-closed rollback condition.
      */
-    if (child->object.type != PROS_OBJECT_PROCESS ||
-        child->object.refcount != 1u) {
+    if (!process_object_reap_refs_valid(child) ||
+        child->object.refcount != 1u + child->thread_object_anchors) {
         if (child->object.type == PROS_OBJECT_PROCESS &&
             child->object.refcount != 0u) {
             child->quarantined = 1u;
@@ -865,7 +960,7 @@ int process_spawn_abort(struct pros_process *child,
     child->user_stack_top = 0u;
     child->state = PROS_PROCESS_DEAD;
     if (object_release_owner(&child->object) != 0) {
-        /* Keep the descriptor quarantined if the final reference cannot drop. */
+        /* Rollback is unpublished; any unexpected extra ref fails closed. */
         child->quarantined = 1u;
         child->quarantine_previous_state =
             (uint8_t)(child->state + 1u);
@@ -873,7 +968,7 @@ int process_spawn_abort(struct pros_process *child,
         process_irq_restore(irq_flags);
         return -5;
     }
-    process_owned_slot_release(child);
+    /* The owned-process finalizer releases the slot after its final ref. */
     process_irq_restore(irq_flags);
     return 0;
 }
@@ -1315,13 +1410,35 @@ int process_owned_spawn_lifecycle_selftest(
     struct pros_process *child = process_lookup(pid);
     struct pros_thread *owned_thread = process_owned_thread_lookup(pid);
     if (!child || child->parent != parent ||
-        child->state != PROS_PROCESS_READY || !owned_thread ||
+        child->state != PROS_PROCESS_READY ||
+        process_object_is_signaled(child) != 0 || !owned_thread ||
+        thread_object_is_signaled(owned_thread) != 0 ||
         owned_thread->process != child ||
         owned_thread->owner_kind != PROS_THREAD_OWNER_PROCESS ||
         owned_thread->state != PROS_THREAD_READY ||
         process_owned_slots_in_use() != process_slots_before + 1u ||
         thread_test_stack_slots_in_use() != thread_slots_before + 1u)
         return -2;
+
+    /*
+     * Retain a process HANDLE across registry unlink/reap. The process slot
+     * must remain allocated until this external reference is closed.
+     */
+    uint64_t retained_process_handle =
+        pros_win_handle_install(parent->windows_handles, &child->object,
+                                PROS_WIN_ACCESS_SYNCHRONIZE,
+                                PROSENJIT_CAP_READ, 0u);
+    uint64_t retained_thread_handle =
+        pros_win_handle_install(parent->windows_handles,
+                                &owned_thread->waitable_object,
+                                PROS_WIN_ACCESS_SYNCHRONIZE,
+                                PROSENJIT_CAP_READ, 0u);
+    if (retained_process_handle == PROSENJIT_HANDLE_INVALID ||
+        retained_thread_handle == PROSENJIT_HANDLE_INVALID ||
+        child->object.refcount != 3u ||
+        child->thread_object_anchors != 1u ||
+        owned_thread->waitable_object.refcount != 2u)
+        return -5;
 
     /*
      * Exercise the process-level exit retry contract with a real owned child:
@@ -1370,16 +1487,69 @@ int process_owned_spawn_lifecycle_selftest(
     owned_thread->user_interrupt_frame_storage.rflags = 0x202u;
     owned_thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
     if (process_exit(child, 73) != 0 ||
-        process_state(child) != PROS_PROCESS_ZOMBIE)
+        process_state(child) != PROS_PROCESS_ZOMBIE ||
+        process_object_is_signaled(child) != 1 ||
+        thread_object_is_signaled(owned_thread) != 1)
         return -3;
 
     int32_t exit_code = 0;
     if (process_wait(parent, pid, &exit_code) != 0 ||
         exit_code != 73 || process_lookup(pid) != 0 ||
         process_owned_thread_lookup(pid) != 0 ||
-        process_owned_slots_in_use() != process_slots_before ||
-        thread_test_stack_slots_in_use() != thread_slots_before)
+        process_owned_slots_in_use() != process_slots_before + 1u ||
+        thread_test_stack_slots_in_use() != thread_slots_before ||
+        child->object.type != PROS_OBJECT_PROCESS ||
+        child->object.refcount != 2u ||
+        child->thread_object_anchors != 1u ||
+        process_object_is_signaled(child) != 1 ||
+        owned_thread->waitable_object.type != PROS_OBJECT_THREAD ||
+        owned_thread->waitable_object.refcount != 1u ||
+        thread_object_is_signaled(owned_thread) != 1)
         return -4;
+
+    struct pros_object *acquired_object = 0;
+    uint64_t acquired_rights = 0u;
+    if (pros_win_handle_acquire(parent->windows_handles,
+                                retained_process_handle,
+                                PROS_WIN_ACCESS_SYNCHRONIZE, PROS_OBJECT_PROCESS,
+                                &acquired_object, &acquired_rights) != 0)
+        return -8;
+    int process_handle_match =
+        acquired_object == &child->object &&
+        acquired_rights == PROSENJIT_CAP_READ;
+    int process_acquire_release_rc = object_release(acquired_object);
+    if (!process_handle_match || process_acquire_release_rc != 0)
+        return -8;
+
+    acquired_object = 0;
+    acquired_rights = 0u;
+    if (pros_win_handle_acquire(parent->windows_handles,
+                                retained_thread_handle,
+                                PROS_WIN_ACCESS_SYNCHRONIZE, PROS_OBJECT_THREAD,
+                                &acquired_object, &acquired_rights) != 0)
+        return -9;
+    int thread_handle_match =
+        acquired_object == &owned_thread->waitable_object &&
+        acquired_rights == PROSENJIT_CAP_READ;
+    int thread_acquire_release_rc = object_release(acquired_object);
+    if (!thread_handle_match || thread_acquire_release_rc != 0)
+        return -9;
+
+    /* Process HANDLE close alone cannot free storage pinned by a thread HANDLE. */
+    if (pros_win_handle_close(parent->windows_handles, retained_process_handle) != 0 ||
+        child->object.type != PROS_OBJECT_PROCESS ||
+        child->object.refcount != 1u ||
+        child->thread_object_anchors != 1u ||
+        process_owned_slots_in_use() != process_slots_before + 1u)
+        return -6;
+
+    if (pros_win_handle_close(parent->windows_handles, retained_thread_handle) != 0 ||
+        owned_thread->waitable_object.type != PROS_OBJECT_NONE ||
+        child->object.type != PROS_OBJECT_NONE ||
+        child->object.refcount != 0u ||
+        child->thread_object_anchors != 0u ||
+        process_owned_slots_in_use() != process_slots_before)
+        return -7;
     return 0;
 }
 
@@ -1508,8 +1678,7 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
         rc = -1;
         goto out;
     }
-    if (child->object.type != PROS_OBJECT_PROCESS ||
-        (child->object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u || child->object.refcount != 1u ||
+    if (!process_object_reap_refs_valid(child) ||
         process_has_children(child) ||
         !thread_process_reapable(child) ||
         !address_space_can_destroy(&child->address_space) ||
@@ -1562,6 +1731,32 @@ int process_set_state(struct pros_process *process, uint32_t state) {
 
 uint32_t process_state(const struct pros_process *process) {
     return process_is_live(process) ? process->state : PROS_PROCESS_DEAD;
+}
+
+/*
+ * Nonblocking process-object wait state. Callers must already hold a retained
+ * object reference; registry membership is deliberately not required because
+ * a process HANDLE remains valid after process_wait() unlinks the descriptor.
+ * Returns 1 for committed exit, 0 while active, and -1 for invalid/revoked.
+ */
+int process_object_is_signaled(const struct pros_process *process)
+{
+    uint64_t irq_flags = process_irq_save();
+    int result = -1;
+
+    if (process && process->object.type == PROS_OBJECT_PROCESS &&
+        process->object.subtype == PROS_OBJECT_SUBTYPE_GENERIC &&
+        process->object.reserved == 0u &&
+        process->object.refcount != 0u &&
+        (process->object.flags & ~PROS_OBJECT_FLAGS_ALL) == 0u &&
+        (process->object.flags & PROS_OBJECT_FLAG_REVOKED) == 0u &&
+        process->state <= PROS_PROCESS_DEAD) {
+        result = (process->state == PROS_PROCESS_ZOMBIE ||
+                  process->state == PROS_PROCESS_DEAD) ? 1 : 0;
+    }
+
+    process_irq_restore(irq_flags);
+    return result;
 }
 
 uint64_t process_allowed_capabilities(const struct pros_process *process) {

@@ -68,8 +68,20 @@ run_case desktop-unit user/desktop/desktop_manager.c \
 run_case scheduler-abi kernel/include/ipc.h \
   timer_tests true kernel_build true iso_build true iso_boot true
 
+run_case cpl3-timer-kernel kernel/kernel.c \
+  kernel_build true iso_build true iso_boot true timer_tests true native_build true native_boot true
+
+run_case cpl3-timer-idt kernel/idt.asm \
+  kernel_build true iso_build true iso_boot true timer_tests true native_build true native_boot true
+
 run_case qemu-timeout-policy scripts/test_qemu_boot_timeout.sh \
   qemu_policy_tests true kernel_build false iso_boot false
+
+run_case first-run-stack-alias-test tests/thread_first_run_stack_alias_test.c \
+  timer_tests true kernel_build false iso_build false iso_boot false native_build false native_boot false
+
+run_case first-run-stack-alias-script scripts/test_thread_first_run_stack_alias.sh \
+  timer_tests true kernel_build false iso_build false iso_boot false native_build false native_boot false
 
 run_case workflow-change .github/workflows/build.yml \
   ci_mapping_tests true qemu_policy_tests true kernel_build true desktop_tests true security_service_tests true timer_tests true fs_diag true iso_build true iso_boot true native_build true native_boot true

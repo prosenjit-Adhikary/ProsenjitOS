@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+CC="${CC:-cc}"
+"$CC" -std=c11 -O2 -Wall -Wextra -Werror -pthread \
+  -I"$ROOT/kernel/include" \
+  "$ROOT/tests/wait_coordinator_lifecycle_test.c" \
+  -o "$TMP/wait-coordinator-lifecycle-test"
+"$TMP/wait-coordinator-lifecycle-test"
+
+grep -Fq 'int (*claim_locked)(struct pros_wait_registration_link *link,' "$ROOT/kernel/include/wait_completion.h"
+grep -Fq 'pros_wait_registration_claim_link(' "$ROOT/kernel/include/wait_completion.h"
+grep -Fq 'registration_link_claim_test' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
+grep -Fq 'registration_partial_publish_abort_test' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
+grep -Fq 'registration_empty_abort_test' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
+grep -Fq 'arming_notification_recheck_test' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
+grep -Fq 'PROS_WAIT_DEFERRED_QUEUE_CAPACITY' "$ROOT/kernel/include/wait_completion.h"
+grep -Fq 'exclude local IRQ preemption' "$ROOT/kernel/include/wait_completion.h"
+grep -Fq 'deferred_notification_queue_contract_test' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
+grep -Fq 'deferred_notification_queue_concurrency_test' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
+
+grep -Fq 'pros_wait_deferred_queue_push_owned' "$ROOT/kernel/include/wait_completion.h"
+grep -Fq 'deferred_notification_queue_owned_lifetime_test' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
+grep -Fq 'pros_wait_deferred_token_release' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
+
+grep -Fq 'pros_wait_worker_gate_prepare_park' "$ROOT/kernel/include/wait_completion.h"
+grep -Fq 'pros_wait_worker_gate_signal' "$ROOT/kernel/include/wait_completion.h"
+grep -Fq 'deferred_worker_gate_contract_test' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
+grep -Fq 'deferred_worker_gate_race_test' "$ROOT/tests/wait_coordinator_lifecycle_test.c"
+grep -Fq 'pros_wait_worker_gate_stop' "$ROOT/kernel/include/wait_completion.h"
+grep -Fq 'pros_wait_worker_gate_fail' "$ROOT/kernel/include/wait_completion.h"
+
+grep -Fq 'thread_wait_worker_is_started' "$ROOT/kernel/include/wait_worker.h"
+grep -Fq 'thread_wait_worker_is_ready' "$ROOT/kernel/include/wait_worker.h"
+grep -Fq 'thread_wait_worker_is_started(void)' "$ROOT/kernel/wait_worker.c"
+grep -Fq 'thread_wait_worker_is_ready(void)' "$ROOT/kernel/wait_worker.c"
+grep -Fq 'wait_worker_gate_accepts_work' "$ROOT/kernel/wait_worker.c"
+test "$(grep -Fc 'timer_request_preemption();' "$ROOT/kernel/wait_worker.c")" -ge 3
+sed -n '/int thread_wait_worker_commit_pre_retained(/,/int thread_wait_worker_submit_pre_retained(/p' "$ROOT/kernel/wait_worker.c" | grep -Fq 'timer_request_preemption();'
+sed -n '/int thread_wait_worker_submit_pre_retained(/,/int thread_wait_worker_preemption_allowed(/p' "$ROOT/kernel/wait_worker.c" | grep -Fq 'timer_request_preemption();'
+
+IPC_SOURCE="$ROOT/kernel/ipc.c"
+IPC_HEADER="$ROOT/kernel/include/ipc.h"
+KERNEL_SOURCE="$ROOT/kernel/kernel.c"
+SYSCALL_SOURCE="$ROOT/kernel/syscall.c"
+ABI_SOURCE="$ROOT/include/abi/syscall.h"
+test "$(grep -c '^int ipc_channel_wait(' "$IPC_SOURCE")" -eq 1
+test "$(grep -c '^static int ipc_channel_wait_coordinated(' "$IPC_SOURCE")" -eq 1
+grep -Fq 'object_wait_deadline_attach(thread, deadline_ticks)' "$IPC_SOURCE"
+grep -Fq 'PROSENJIT_IPC_ETIMEOUT' "$IPC_SOURCE"
+grep -Fq 'ipc_channel_wait_until' "$IPC_SOURCE"
+grep -Fq 'object_wait_deadline_attach' "$ROOT/kernel/include/object.h"
+grep -Fq 'ipc_channel_wait_until' "$IPC_HEADER"
+test "$(grep -c '^static const struct pros_wait_owner_ops ipc_coordinated_wait_ops =' "$IPC_SOURCE")" -eq 1
+grep -Fq 'thread, finite_deadline ? 2u : 1u' "$IPC_SOURCE"
+grep -Fq 'thread_wait_registration_publish_link_with_ops(' "$IPC_SOURCE"
+grep -Fq 'thread_wait_registration_arm_and_block_coordinated(thread)' "$IPC_SOURCE"
+grep -Fq 'ipc_coordinated_notify_locked(' "$IPC_SOURCE"
+grep -Fq 'ipc_commit_notice(&notice)' "$IPC_SOURCE"
+grep -Fq 'int commit_rc = ipc_commit_notices(notices, notice_count);' "$IPC_SOURCE"
+grep -Fq 'channel->tail = (channel->tail + PROSENJIT_IPC_CAPACITY - 1u)' "$IPC_SOURCE"
+grep -Fq 'if (!thread_wait_worker_is_started())' "$IPC_SOURCE"
+grep -Fq 'if (!thread_wait_worker_is_ready())' "$IPC_SOURCE"
+grep -Fq 'thread_wait_worker_start() != 0' "$KERNEL_SOURCE"
+if grep -Fq 'ipc_coordinated_waiters' "$IPC_SOURCE"; then
+  echo "Duplicate IPC coordinated waiter queue detected" >&2
+  exit 1
+fi
+test "$(grep -c 'waiters\[PROSENJIT_IPC_CAPACITY\]' "$IPC_HEADER")" -eq 1
+
+EVENT_SOURCE="$ROOT/kernel/object.c"
+EVENT_HEADER="$ROOT/kernel/include/object.h"
+WORKER_SOURCE="$ROOT/kernel/wait_worker.c"
+test "$(grep -c '^static const struct pros_wait_owner_ops event_coordinated_wait_ops =' "$EVENT_SOURCE")" -eq 1
+test "$(grep -c '^int object_event_wait_block(' "$EVENT_SOURCE")" -eq 1
+grep -Fq 'thread_wait_registration_begin_coordinated(' "$EVENT_SOURCE"
+grep -Fq 'finite_deadline ? 2u : 1u' "$EVENT_SOURCE"
+grep -Fq 'PROS_THREAD_WAIT_DEADLINE' "$EVENT_SOURCE"
+grep -Fq 'deadline_wait_owner_ops' "$EVENT_SOURCE"
+grep -Fq 'object_wait_deadline_service' "$EVENT_SOURCE"
+grep -Fq 'object_event_wait_block_until' "$EVENT_SOURCE"
+grep -Fq 'object_wait_deadline_is_due' "$EVENT_SOURCE"
+grep -Fq 'object_wait_deadline_service()' "$WORKER_SOURCE"
+grep -Fq 'thread_wait_worker_deadline_tick' "$ROOT/kernel/include/wait_worker.h"
+grep -Fq 'object_wait_deadline_is_due()' "$WORKER_SOURCE"
+grep -Fq 'pros_wait_worker_gate_signal(&wait_worker_gate)' "$WORKER_SOURCE"
+grep -Fq 'thread_wait_worker_deadline_tick();' "$ROOT/kernel/timer.c"
+sed -n '/int object_wait_deadline_attach(/,/static int object_event_wait_block_internal/p' "$EVENT_SOURCE" | grep -Fq 'thread_wait_registration_publish_link_with_ops('
+sed -n '/static int deadline_owner_publish_locked/,/static int deadline_owner_validate_locked/p' "$EVENT_SOURCE" | grep -Fq 'object_wait_deadline_refresh_next_locked();'
+grep -Fq 'deadline_due' "$WORKER_SOURCE"
+grep -Fq 'finite EVENT deadline worker handoff passed' "$KERNEL_SOURCE"
+grep -Fq 'if (!thread_wait_worker_is_started() || !thread_wait_worker_is_ready())' "$EVENT_SOURCE"
+grep -Fq "PROSENJIT_SYS_HANDLE_WAIT = 20" "$ABI_SOURCE"
+grep -Fq "PROSENJIT_WIN_WAIT_OBJECT_0" "$ABI_SOURCE"
+grep -Fq "PROSENJIT_WIN_WAIT_TIMEOUT" "$ABI_SOURCE"
+grep -Fq "PROS_WIN_ACCESS_SYNCHRONIZE, PROS_OBJECT_EVENT" "$SYSCALL_SOURCE"
+grep -Fq "(native_rights & PROSENJIT_CAP_READ) == 0u" "$SYSCALL_SOURCE"
+grep -Fq "object_event_try_acquire(" "$SYSCALL_SOURCE"
+grep -Fq "timer_win32_timeout_deadline(" "$SYSCALL_SOURCE"
+grep -Fq "object_event_wait_block_until(" "$SYSCALL_SOURCE"
+grep -Fq "object_event_wait_block(" "$SYSCALL_SOURCE"
+grep -Fq "PROSENJIT_SYSCALL_INTERNAL_WAIT_COMPLETE" "$SYSCALL_SOURCE"
+grep -Fq "pros_wait_completion_read(" "$SYSCALL_SOURCE"
+grep -Fq "regs[0] = PROSENJIT_SYS_HANDLE_WAIT;" "$SYSCALL_SOURCE"
+grep -Fq "PROS_WAIT_OUTCOME_TIMED_OUT" "$SYSCALL_SOURCE"
+grep -Fq "PROSENJIT_SYSCALL_INTERNAL_WAIT_COMPLETE" "$ABI_SOURCE"
+grep -Fq '&event_coordinated_wait_ops, &release' "$EVENT_SOURCE"
+grep -Fq 'thread_wait_registration_arm_and_block_coordinated(thread)' "$EVENT_SOURCE"
+grep -Fq 'event_wake_coordinated_locked(event, notices, &notice_count)' "$EVENT_SOURCE"
+grep -Fq 'event_coordinated_post_detach' "$EVENT_SOURCE"
+grep -Fq 'static struct pros_event_object mixed_event' "$EVENT_SOURCE"
+grep -Fq 'PROS_WAIT_OUTCOME_CANCELLED, PROS_WAIT_WINNER_NONE) != 1' "$EVENT_SOURCE"
+grep -Fq 'mixed_legacy_waiter.state != PROS_THREAD_READY' "$EVENT_SOURCE"
+grep -Fq 'int retry_event_revoke' "$EVENT_SOURCE"
+grep -Fq 'thread_wait_deferred_release(notice->thread)' "$EVENT_SOURCE"
+grep -Fq 'static int event_cancel_reservation(' "$EVENT_SOURCE"
+grep -Fq 'while (rc == -4)' "$EVENT_SOURCE"
+grep -Fq '(void)event_cancel_reservation(&notice->reservation)' "$EVENT_SOURCE"
+grep -Fq 'thread_wait_deferred_retain_locked(thread)' "$EVENT_SOURCE"
+grep -Fq 'thread_wait_deferred_release_locked(thread)' "$EVENT_SOURCE"
+test "$(grep -nF 'if (thread_wait_deferred_retain_locked(thread) != 0)' "$EVENT_SOURCE" | head -n1 | cut -d: -f1)" -lt "$(grep -nF 'int claimed = event_coordinated_claim_locked(link, outcome)' "$EVENT_SOURCE" | head -n1 | cut -d: -f1)"
+grep -Fq 'object_release_locked_nonfinalizing(&thread->waitable_object)' "$ROOT/kernel/thread.c"
+grep -Fq 'int thread_wait_deferred_release_locked(void *thread);' "$ROOT/kernel/include/thread.h"
+grep -Fq 'kernel_event_worker_handoff_selftest' "$ROOT/kernel/kernel.c"
+WORKER_SOURCE="$ROOT/kernel/wait_worker.c"
+test "$(grep -nF 'if (made_progress)' "$WORKER_SOURCE" | head -n1 | cut -d: -f1)" -lt "$(grep -nF 'pros_wait_worker_gate_prepare_park' "$WORKER_SOURCE" | head -n1 | cut -d: -f1)"
+grep -Fq 'timer_request_preemption();' "$WORKER_SOURCE"
+grep -Fq 'if (thread_schedule_preempt() == 0)' "$WORKER_SOURCE"
+grep -Fq 'thread_schedule_preempt() != 0' "$ROOT/kernel/thread.c"
+grep -Fq 'Keep current_thread pointing at this DEAD predecessor' "$ROOT/kernel/thread.c"
+grep -Fq 'cmp dword [rdi + 20], 4' "$ROOT/kernel/context_switch.asm"
+grep -Fq 'Preserve NONE so it cannot be redispatched' "$ROOT/kernel/context_switch.asm"
+grep -Fq '__asm__ volatile ("sti; hlt" ::: "memory");' "$WORKER_SOURCE"
+if grep -Fq '(void)thread_schedule_preempt();' "$WORKER_SOURCE"; then
+  echo "Wait worker must not save a cooperative continuation before interrupt handoff" >&2
+  exit 1
+fi
+grep -Fq 'coordinated EVENT production signal/revoke worker handoff passed' "$ROOT/kernel/kernel.c"
+grep -Fq 'PROS_WAIT_DEFERRED_QUEUE_CAPACITY' "$ROOT/kernel/kernel.c"
+grep -Fq 'object_revoke_all(&retry_event.object) != -1' "$ROOT/kernel/kernel.c"
+grep -Fq 'retry_coordinator_state != PROS_WAIT_COORDINATOR_PENDING' "$ROOT/kernel/kernel.c"
+grep -Fq 'coordinated EVENT revoke queue-saturation retry passed' "$ROOT/kernel/kernel.c"
+grep -Fq 'object_event_set(&signal_retry_event) != -1' "$ROOT/kernel/kernel.c"
+grep -Fq 'coordinated EVENT signal queue-saturation retry passed' "$ROOT/kernel/kernel.c"
+test "$(grep -Fc 'waiters[PROS_EVENT_WAITERS_MAX]' "$EVENT_HEADER")" -eq 1
+
+# Finite multi-EVENT waits must share the production deadline coordinator.
+grep -q 'object_event_wait_many_until' "$ROOT/kernel/object.c"
+grep -q 'object_event_wait_many_until' "$ROOT/kernel/kernel.c"
+
+# Guest WaitForMultipleObjects ABI: bounded copy, synchronize access, and completion index.
+grep -q 'PROSENJIT_SYS_HANDLE_WAIT_MANY = 21' "$ROOT/include/abi/syscall.h"
+grep -q 'copy_from_user(&process->address_space, guest_handles' "$ROOT/kernel/syscall.c"
+grep -Fq 'if (guest_handles[i] == guest_handles[j])' "$ROOT/kernel/syscall.c"
+grep -q 'PROSENJIT_WIN_WAIT_OBJECT_0 +' "$ROOT/kernel/syscall.c"
+grep -q 'object_event_wait_many_until(events, count' "$ROOT/kernel/syscall.c"
+grep -q 'winner_index == PROS_WAIT_WINNER_NONE ? 0u : winner_index' "$ROOT/kernel/syscall.c"
+grep -q 'regs\[0\] = PROSENJIT_SYS_HANDLE_WAIT_MANY' "$ROOT/kernel/syscall.c"
+
+# A resumed guest wait validates its winner against the original wait-set shape.
+grep -Fq 'wait_api_object_count' "$ROOT/kernel/include/thread.h"
+grep -Fq 'wait_api_mode == 2u' "$ROOT/kernel/syscall.c"
+grep -Fq 'winner_index < current->wait_api_object_count' "$ROOT/kernel/syscall.c"
+grep -Fq 'current->wait_api_object_count = count' "$ROOT/kernel/syscall.c"
+grep -Fq 'current->wait_api_mode = 1u' "$ROOT/kernel/syscall.c"
+
+# CPL3 boot fixture executes the real guest wait syscalls against kernel-owned
+# EVENT HANDLEs, covering reset modes, WaitAny/WaitAll, timeout, and duplicates.
+grep -Fq 'static struct pros_event_object cpl3_wait_auto_event' "$ROOT/kernel/kernel.c"
+grep -Fq 'object_event_init(&cpl3_wait_auto_event, 0, 1)' "$ROOT/kernel/kernel.c"
+grep -Fq 'object_event_init(&cpl3_wait_manual_event, 1, 1)' "$ROOT/kernel/kernel.c"
+grep -Fq 'object_event_init(&cpl3_wait_unsignaled_event, 1, 0)' "$ROOT/kernel/kernel.c"
+grep -Fq 'pros_win_handle_install(' "$ROOT/kernel/kernel.c"
+grep -Fq 'wait_fixture[8] = cpl3_wait_unsignaled_handle' "$ROOT/kernel/kernel.c"
+grep -Fq 'wait_fixture[12] = cpl3_wait_auto_handle' "$ROOT/kernel/kernel.c"
+grep -Fq 'wait_fixture[10] = cpl3_wait_auto_handle' "$ROOT/kernel/kernel.c"
+grep -Fq 'WaitAll [auto-reset signaled, manual-reset unsignaled]' "$ROOT/boot/entry.asm"
+grep -Fq 'mov eax, 20' "$ROOT/boot/entry.asm"
+grep -Fq 'mov eax, 21' "$ROOT/boot/entry.asm"
+grep -Fq 'mov rdi, 0x00007FFFFFFFFFF8' "$ROOT/boot/entry.asm"
+grep -Fq 'xor edi, edi' "$ROOT/boot/entry.asm"
+# CPL3 finite wait must execute the blocked syscall continuation and deadline worker.
+grep -Fq 'Finite CPL3 wait must block, expire through the deadline worker' "$ROOT/boot/entry.asm"
+grep -Fq 'mov rdi, [r14 + 24]' "$ROOT/boot/entry.asm"
+grep -Fq 'mov esi, 100                ; 100 ms finite timeout' "$ROOT/boot/entry.asm"
+grep -Fq 'cmp eax, 258' "$ROOT/boot/entry.asm"
+grep -Fq 'cmp eax, 1                    ; WAIT_OBJECT_0 + winner index' "$ROOT/boot/entry.asm"

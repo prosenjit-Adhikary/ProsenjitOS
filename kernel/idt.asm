@@ -11,6 +11,7 @@ extern timer_dispatch
 extern timer_should_preempt
 extern thread_schedule_interrupt
 extern pic_eoi_master
+extern kernel_cpl3_timer_preemption_test_allowed
 extern user_mode_exit_trampoline
 extern paging_switch_kernel
 extern stack_top
@@ -152,10 +153,16 @@ isr32:
     mov rsp, rbx
     test r12d, r12d
     jz .timer_no_switch
-    ; CPL3 timer preemption remains explicitly gated off until user-thread
-    ; launch and full user-frame scheduling tests are implemented.
+    ; CPL3 timer scheduling is permitted only for the dedicated spawned
+    ; regression child. All other user threads remain fail-closed here.
     test qword [rbx + 144], 3
-    jnz .timer_no_switch
+    jz .timer_kernel_frame
+    and rsp, -16
+    call kernel_cpl3_timer_preemption_test_allowed
+    mov rsp, rbx
+    test eax, eax
+    jz .timer_no_switch
+.timer_kernel_frame:
     lea rdi, [rbx + 16]
     ; Frame pointer skips vector/error; CS is 128 bytes into the GPR prefix.
     ; Timer IRQs can therefore preserve either CPL0 or CPL3 return state.
