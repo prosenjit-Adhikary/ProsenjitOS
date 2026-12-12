@@ -319,6 +319,72 @@ user_test_entry:
     cmp rax, 0x0000000000010000
     jne .user_halt
 
+    ; CPL3 WaitForMultipleObjects must reject duplicate HANDLEs before
+    ; touching the underlying auto-reset EVENT state.
+    mov eax, 21
+    lea rdi, [r14 + 96]
+    mov esi, 2
+    xor edx, edx
+    xor ecx, ecx
+    int 0x80
+    cmp eax, 0xFFFFFFFF          ; PROSENJIT_WIN_WAIT_FAILED
+    jne .user_halt
+
+    ; The rejected duplicate array must not consume the auto-reset EVENT.
+    mov eax, 20
+    mov rdi, [r14 + 8]
+    xor esi, esi
+    int 0x80
+    test eax, eax                ; WAIT_OBJECT_0
+    jnz .user_halt
+    mov eax, 20
+    mov rdi, [r14 + 8]
+    xor esi, esi
+    int 0x80
+    cmp eax, 258                  ; WAIT_TIMEOUT after auto-reset consumption
+    jne .user_halt
+
+    ; Manual-reset EVENT remains signaled across repeated single waits.
+    mov eax, 20
+    mov rdi, [r14 + 16]
+    xor esi, esi
+    int 0x80
+    test eax, eax
+    jnz .user_halt
+    mov eax, 20
+    mov rdi, [r14 + 16]
+    xor esi, esi
+    int 0x80
+    test eax, eax
+    jnz .user_halt
+
+    ; WaitAny over [unsignaled, signaled] must return index 1.
+    mov eax, 21
+    lea rdi, [r14 + 64]
+    mov esi, 2
+    xor edx, edx
+    xor ecx, ecx
+    int 0x80
+    cmp eax, 1                    ; WAIT_OBJECT_0 + winner index
+    jne .user_halt
+
+    ; WaitAll with one unsignaled member must time out without consuming
+    ; the already-signaled manual-reset member.
+    mov eax, 21
+    lea rdi, [r14 + 80]
+    mov esi, 2
+    mov edx, 1
+    xor ecx, ecx
+    int 0x80
+    cmp eax, 258
+    jne .user_halt
+    mov eax, 20
+    mov rdi, [r14 + 16]
+    xor esi, esi
+    int 0x80
+    test eax, eax
+    jnz .user_halt
+
     ; Unknown syscall numbers must fail closed with ENOSYS.
     mov rax, 0x7FFF
     int 0x80
