@@ -84,6 +84,11 @@ static struct pros_vfs_mount xhci_storage_mounts[PROS_STORAGE_MAX_VOLUMES];
 
 
 
+#define BOOT_ACPI_RSDP_COPY_CAP 4096u
+static uint8_t boot_acpi_rsdp_copy[BOOT_ACPI_RSDP_COPY_CAP] __attribute__((aligned(8)));
+static size_t boot_acpi_rsdp_copy_size;
+static int boot_acpi_rsdp_copy_status = -5;
+
 #define BOOT_ELF_IMAGE_CAP 65536u
 static uint8_t boot_user_elf[BOOT_ELF_IMAGE_CAP] __attribute__((aligned(16)));
 
@@ -1966,6 +1971,20 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: native bootloader handoff accepted\n");
     } else {
         serial_write("ProsenjitOS: Multiboot2/GRUB handoff accepted\n");
+        /*
+         * Preserve the RSDP before physical_memory_init()/paging_init()
+         * replace the broad bootstrap map with a RAM-only direct map.
+         */
+        if (boot_info == 0u || (uint64_t)boot_info >= 0x40000000ULL) {
+            boot_acpi_rsdp_copy_status = -1;
+        } else {
+            boot_acpi_rsdp_copy_status =
+                pros_acpi_extract_rsdp_from_multiboot2(
+                    (const void *)(uintptr_t)boot_info,
+                    (size_t)(0x40000000ULL - (uint64_t)boot_info),
+                    boot_acpi_rsdp_copy, sizeof(boot_acpi_rsdp_copy),
+                    &boot_acpi_rsdp_copy_size);
+        }
     }
     idt_init();
     __asm__ volatile ("cli");
@@ -2057,12 +2076,18 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         uint64_t acpi_root_physical = 0u;
         int acpi_rc;
         if (boot_magic == MULTIBOOT2_BOOT_MAGIC) {
-            acpi_rc = pros_acpi_discover_madt_from_multiboot2(
-                boot_info, &firmware_madt);
-            /* Older GRUB implementations may omit the optional ACPI tag. */
-            if (acpi_rc == -5)
+            if (boot_acpi_rsdp_copy_status == 0) {
+                acpi_rc = pros_acpi_discover_madt_from_rsdp(
+                    boot_acpi_rsdp_copy, boot_acpi_rsdp_copy_size,
+                    &firmware_madt);
+            } else if (boot_acpi_rsdp_copy_status == -5) {
+                /* Older GRUB implementations may omit the optional ACPI tag. */
                 acpi_rc = pros_acpi_discover_madt(
                     &firmware_madt, &acpi_root_physical);
+            } else {
+                /* A malformed present tag must not be masked by a legacy scan. */
+                acpi_rc = boot_acpi_rsdp_copy_status;
+            }
         } else {
             acpi_rc = pros_acpi_discover_madt(
                 &firmware_madt, &acpi_root_physical);
