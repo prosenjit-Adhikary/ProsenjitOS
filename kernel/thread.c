@@ -485,6 +485,9 @@ static int thread_wait_registration_coordinated_retired_valid(
         thread->wait_registration_pins == 0u &&
         thread->wait_pin_kind == PROS_THREAD_WAIT_NONE &&
         thread->wait_pin_owner == 0 &&
+        thread->wait_deadline_active == 0u &&
+        thread->wait_deadline_ticks == 0u &&
+        thread->wait_deadline_reserved == 0u &&
         registration->coordinator_bound == 1u &&
         registration->generation != 0u &&
         registration->generation == thread->wait_generation &&
