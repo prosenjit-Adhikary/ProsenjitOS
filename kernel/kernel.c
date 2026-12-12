@@ -2132,6 +2132,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             acpi_rc = pros_acpi_discover_madt_from_rsdp(
                 boot_acpi_rsdp_copy, boot_acpi_rsdp_copy_size,
                 &firmware_madt);
+        } else if (boot_magic == PROSENJIT_BOOT_V1_MAGIC &&
+                   boot_acpi_rsdp_copy_status != -5) {
+            /* A present but malformed native RSDP must not be masked by a scan. */
+            acpi_rc = boot_acpi_rsdp_copy_status;
         } else {
             acpi_rc = pros_acpi_discover_madt(
                 &firmware_madt, &acpi_root_physical);

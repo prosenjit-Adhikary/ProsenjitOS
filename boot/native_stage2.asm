@@ -240,6 +240,7 @@ scan_rsdp_segment:
     jb .next
     cmp eax, 4096
     ja .next
+    movzx ecx, cx
     cmp eax, ecx
     ja .next
     mov bx, ax
