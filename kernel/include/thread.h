@@ -134,6 +134,9 @@ struct pros_thread {
     uint64_t wait_deadline_ticks;
     uint32_t wait_deadline_active;
     uint32_t wait_deadline_reserved;
+    /* Resume-time validation for the active guest Windows wait syscall. */
+    uint32_t wait_api_object_count;
+    uint32_t wait_api_mode;
 };
 
 _Static_assert(__builtin_offsetof(struct pros_thread, context) +
