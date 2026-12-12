@@ -69,6 +69,21 @@ int main(void)
         info, 96u, out, sizeof(out), &out_size) == 0);
     CHECK(out_size == 36u && memcmp(out, rsdp, 36u) == 0);
 
+    /* A corrupt optional type-14 legacy copy must not hide a valid type-15. */
+    memset(info, 0, sizeof(info));
+    make_v2(rsdp);
+    put32(info, 96u);
+    tag(info + 8u, 14u, 28u);
+    memcpy(info + 16u, rsdp, 20u);
+    info[24u] ^= 0x80u; /* Corrupt only the legacy 20-byte checksum. */
+    tag(info + 40u, 15u, 44u);
+    memcpy(info + 48u, rsdp, 36u);
+    tag(info + 88u, 0u, 8u);
+    out_size = 0u;
+    CHECK(pros_acpi_extract_rsdp_from_multiboot2(
+        info, 96u, out, sizeof(out), &out_size) == 0);
+    CHECK(out_size == 36u && memcmp(out, rsdp, 36u) == 0);
+
     /* A genuine legacy revision-0 type-14 tag remains a valid fallback. */
     memset(info, 0, sizeof(info));
     make_v0(rsdp);

@@ -410,9 +410,10 @@ int pros_acpi_extract_rsdp_from_multiboot2(
              * the authoritative type-15 tag instead of rejecting it. */
             if (tag_size < 28u)
                 return -41;
-            if (rsdp[15] == 0u) {
-                if (pros_boot_v1_validate_rsdp(rsdp, 20u) != 0)
-                    return -42;
+            if (rsdp[15] == 0u &&
+                pros_boot_v1_validate_rsdp(rsdp, 20u) == 0) {
+                /* Keep a valid ACPI 1.0 copy as fallback, but never let a
+                 * corrupt optional legacy tag mask a later valid type-15 tag. */
                 for (size_t i = 0u; i < sizeof(legacy_rsdp); ++i)
                     legacy_rsdp[i] = rsdp[i];
                 have_legacy_rsdp = 1;
