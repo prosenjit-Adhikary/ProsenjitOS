@@ -45,6 +45,9 @@ mkdir -p "$BUILD/obj"
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" \
     "$ROOT/kernel/boot_protocol.c" "$ROOT/tests/boot_protocol_test.c" \
     -o "$BUILD/boot_protocol_test"
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/acpi.c" "$ROOT/tests/acpi_madt_test.c" -o "$BUILD/acpi_madt_test"
+"$BUILD/acpi_madt_test"
 "$BUILD/boot_protocol_test"
 
 # Exercise the real PMM initializer against a parsed v1 handoff. The host

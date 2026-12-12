@@ -1,0 +1,16 @@
+#ifndef PROSENJIT_ACPI_H
+#define PROSENJIT_ACPI_H
+#include <stddef.h>
+#include <stdint.h>
+#define PROS_ACPI_MAX_CPUS 64u
+#define PROS_ACPI_MAX_IOAPICS 8u
+struct pros_acpi_ioapic { uint8_t id; uint32_t gsi_base; uint64_t address; };
+struct pros_acpi_madt {
+ uint64_t lapic_address; uint32_t flags, cpu_count, ioapic_count;
+ uint32_t cpu_apic_ids[PROS_ACPI_MAX_CPUS];
+ struct pros_acpi_ioapic ioapics[PROS_ACPI_MAX_IOAPICS];
+};
+/* Validates one complete MADT; copies bounded topology and retains no firmware pointers.
+ * Output is unchanged on every failure. */
+int pros_acpi_parse_madt(const void *table, size_t available, struct pros_acpi_madt *out);
+#endif
