@@ -135,16 +135,17 @@ static int deterministic_heap_stress_test(void)
             return check(0, "stress exact removal invariant");
     }
 
-    if (pros_wait_deadline_queue_peek(&q, &previous) != 1)
-        return check(0, "stress nonempty peek");
+    int have_previous = 0;
     for (uint32_t i = 0u; i < PROS_WAIT_DEADLINE_QUEUE_CAPACITY / 2u; ++i) {
         if (pros_wait_deadline_queue_pop_due(&q, UINT64_MAX, &current) != 1)
             return check(0, "stress due pop");
-        if (current.deadline < previous.deadline ||
-            (current.deadline == previous.deadline &&
-             current.order <= previous.order))
+        if (have_previous &&
+            (current.deadline < previous.deadline ||
+             (current.deadline == previous.deadline &&
+              current.order <= previous.order)))
             return check(0, "stress monotonic heap order");
         previous = current;
+        have_previous = 1;
         if (!pros_wait_deadline_queue_consistent(&q))
             return check(0, "stress pop invariant");
     }
