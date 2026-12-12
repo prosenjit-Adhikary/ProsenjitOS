@@ -1,4 +1,5 @@
 #include "prosenjit.h"
+#include "cpu_features.h"
 #include "memory.h"
 #include "paging.h"
 #include "heap.h"
@@ -1930,7 +1931,19 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     uint8_t physical_bits = 0u;
     uint64_t physical_limit = 0u;
 
+    struct pros_cpu_features boot_cpu_features;
     serial_init();
+    if (pros_cpu_features_decode_leaf1_edx(leaf1_edx, &boot_cpu_features) != 0) {
+        serial_write("ProsenjitOS: ERROR boot CPU feature snapshot decode failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: boot CPU features MSR=");
+    serial_hex64(boot_cpu_features.has_msr);
+    serial_write(" PAE=");
+    serial_hex64(boot_cpu_features.has_pae);
+    serial_write(" APIC=");
+    serial_hex64(boot_cpu_features.has_apic);
+    serial_write(" (read-only capability snapshot)\\n");
     if (pros_boot_v1_decode_maxphyaddr(max_extended_leaf, leaf8_eax,
                                        leaf1_edx, &physical_bits,
                                        &physical_limit) != 0) {
