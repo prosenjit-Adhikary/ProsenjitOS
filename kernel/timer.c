@@ -3,6 +3,9 @@
 
 #define PROSENJIT_PIT_BASE_HZ 1193182u
 
+static int timer_preempt_policy(uint64_t now, uint64_t last,
+                                int requested);
+
 static volatile uint64_t ticks;
 static uint64_t last_preempt_tick;
 static volatile uint64_t irq_count;
