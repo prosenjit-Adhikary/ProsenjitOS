@@ -460,6 +460,8 @@ static uint64_t syscall_windows_handle_wait(
 
     current->interrupt_frame = 0;
     current->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    /* The stale IRQ frame is invalidated; execution is now a live kernel continuation. */
+    current->continuation_kind = PROS_THREAD_CONTINUATION_COOPERATIVE;
     current->blocked_syscall = PROSENJIT_SYS_HANDLE_WAIT;
     int wait_rc = object_wait_set_block_internal(retained, count,
         wait_all_raw ? PROS_WAIT_SET_ALL : PROS_WAIT_SET_ANY,
@@ -866,6 +868,8 @@ ipc_receive_retry: ;
                  */
                 current->interrupt_frame = 0;
                 current->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+                /* The stale IRQ frame is invalidated; execution is now a live kernel continuation. */
+                current->continuation_kind = PROS_THREAD_CONTINUATION_COOPERATIVE;
                 current->blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
                 int wait_rc = ipc_channel_wait((struct pros_ipc_channel *)entry->object,
                                                current);
