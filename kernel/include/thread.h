@@ -49,6 +49,8 @@ enum pros_thread_wait_kind {
     PROS_THREAD_WAIT_NONE = 0,
     PROS_THREAD_WAIT_IPC = 1,
     PROS_THREAD_WAIT_EVENT = 2,
+    /* Internal typed owner link for finite coordinated wait deadlines. */
+    PROS_THREAD_WAIT_DEADLINE = 3,
 };
 
 struct pros_cpu_context {
@@ -128,6 +130,10 @@ struct pros_thread {
     void *wait_pin_owner;
     /* Shared lifetime owner for all queue/deadline links in this wait. */
     struct pros_wait_registration wait_registration;
+    /* Appended metadata for the optional finite-deadline owner link. */
+    uint64_t wait_deadline_ticks;
+    uint32_t wait_deadline_active;
+    uint32_t wait_deadline_reserved;
 };
 
 _Static_assert(__builtin_offsetof(struct pros_thread, context) +
