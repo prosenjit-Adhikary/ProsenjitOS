@@ -1912,9 +1912,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR initial IPC test handle grant failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    if (object_event_init(&cpl3_wait_auto_event, 1, 0) != 0 ||
+    if (object_event_init(&cpl3_wait_auto_event, 0, 1) != 0 ||
         object_event_init(&cpl3_wait_manual_event, 1, 1) != 0 ||
-        object_event_init(&cpl3_wait_unsignaled_event, 0, 1) != 0) {
+        object_event_init(&cpl3_wait_unsignaled_event, 1, 0) != 0) {
         serial_write("ProsenjitOS: ERROR CPL3 wait EVENT fixture initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
