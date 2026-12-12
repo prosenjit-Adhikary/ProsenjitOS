@@ -500,3 +500,14 @@ Remaining gates: production typed EVENT/IPC adapters and coordinated drain, time
 - A valid queue refresh publishes its actual earliest deadline; an inconsistent queue peek publishes the fail-closed zero hint. This prevents a stale `UINT64_MAX`/future hint from masking queue corruption and leaving the deferred worker asleep.
 - The source-contract regression now extracts the deadline publish function and requires the refresh call in that function.
 - This does not make the deadline heap SMP-safe and does not extend finite deadlines to IPC or production WaitAny/WaitAll.
+
+
+### Finite IPC deadline registration — 2026-12-12
+
+- Added `ipc_channel_wait_until(channel, thread, absolute_pit_tick_deadline)` while preserving the existing infinite `ipc_channel_wait()` API and its pre-worker legacy fallback.
+- The coordinated IPC path now begins with one link for infinite waits or two links for finite waits. It publishes the IPC owner link under the channel lock, then attaches the shared typed deadline owner while the registration is still ARMING, before the coordinator may block the thread.
+- Deadline attachment reuses the common thread registration, owner operations, bounded deadline heap, deferred worker and single-winner completion arbitration. It does not add an IPC-specific timer or duplicate timeout queue.
+- Added a distinct internal `PROSENJIT_IPC_ETIMEOUT` result when the shared coordinator wins with TIMED_OUT. Finite waits fail closed if the deferred worker is unavailable; they never fall back to an unbounded legacy wait.
+- Source-contract checks require the two-link finite registration, shared deadline attachment, and timeout result mapping.
+
+**Validation boundary:** this is the kernel IPC wait API foundation, not yet a guest-visible finite receive/wait syscall. A dedicated IPC timeout boot regression, Windows HANDLE syscall/usercopy/LastError mapping, CPL3 finite-wait stress, WaitAny/WaitAll deadline sets, and SMP synchronization remain open. Exact-head CI must validate these changes before any pass is claimed.
