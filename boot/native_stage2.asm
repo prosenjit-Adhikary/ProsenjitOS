@@ -283,6 +283,7 @@ acpi_rsdp_validate:
     jne .validate_done
     cmp dword [es:di + 4], 0x20525450   ; "PTR "
     jne .validate_done
+    DEBUG_CHAR 'r'
 
     mov bx, di
     xor si, si
@@ -346,24 +347,43 @@ acpi_rsdp_validate:
     test eax, eax
     jz .extended_check_rsdt
     test dword [es:di + 24], 7
-    jnz .validate_done
+    jnz .bad_xsdt
+    DEBUG_CHAR 'X'
     jmp .candidate_valid
 .extended_check_rsdt:
     mov eax, [es:di + 16]
     test eax, eax
-    jz .validate_done
+    jz .bad_root_zero
     test eax, 3
-    jnz .validate_done
+    jnz .bad_root_align
+    DEBUG_CHAR 'x'
     jmp .candidate_valid
+.bad_xsdt:
+    DEBUG_CHAR 'u'
+    jmp .validate_done
+.bad_root_zero:
+    DEBUG_CHAR '0'
+    jmp .validate_done
+.bad_root_align:
+    DEBUG_CHAR '4'
+    jmp .validate_done
 
 .legacy_valid:
     ; ACPI 1.0 candidates need a usable RSDT, not merely a good checksum.
     mov eax, [es:di + 16]
     test eax, eax
-    jz .validate_done
+    jz .bad_legacy_root_zero
     test eax, 3
-    jnz .validate_done
+    jnz .bad_legacy_root_align
+    DEBUG_CHAR 'l'
     mov dword [acpi_candidate_size], 20
+    jmp .candidate_valid
+.bad_legacy_root_zero:
+    DEBUG_CHAR '0'
+    jmp .validate_done
+.bad_legacy_root_align:
+    DEBUG_CHAR '4'
+    jmp .validate_done
 
 .candidate_valid:
     mov byte [acpi_candidate_valid], 1
@@ -392,6 +412,7 @@ acpi_rsdp_candidate_accept:
     call acpi_rsdp_range_reserved
     popad
     jnc .accepted
+    DEBUG_CHAR 'v'
     ; Do not leave an unreserved candidate in the handoff if later scan
     ; locations also fail validation.
     mov dword [acpi_rsdp_phys], 0
@@ -399,6 +420,7 @@ acpi_rsdp_candidate_accept:
     stc
     ret
 .accepted:
+    DEBUG_CHAR 'R'
     clc
     ret
 
