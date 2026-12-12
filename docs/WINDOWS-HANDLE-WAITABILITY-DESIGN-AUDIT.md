@@ -480,3 +480,15 @@ Exact source code head: `cd39e29d386eba45578bc8711e82520ab434373d` (Build/Boot a
 Exact code-head CI: Security Architecture run [48283493627](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/48283493627) **SUCCESS**; Build/Boot run [48283494037](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/48283494037) **SUCCESS**, including kernel build, ProsenjitFS, exFAT, ISO QEMU and native BIOS QEMU.
 
 Remaining gates: production typed EVENT/IPC adapters and coordinated drain, timeout worker, atomic WaitAny/WaitAll, guest wait ABI/usercopy/Win32 mapping, CPL3 liveness, SMP and physical validation. PR remains Draft/Open/Unmerged.
+
+### Finite EVENT deadline owner and worker expiry — 2026-12-12
+
+- Added `PROS_THREAD_WAIT_DEADLINE` as a typed registration-owner kind and appended deadline metadata to `struct pros_thread`; initialization, active-registration validation, and retired-registration validation now require consistent metadata.
+- Added `object_event_wait_block_until(event, absolute_pit_tick_deadline)`. Finite EVENT waits publish both the EVENT link and a deadline link in the same coordinated registration before arming. Infinite waits continue to use the existing EVENT-only path.
+- The deadline link is owned by the waiting thread's existing refcounted THREAD object and shares `object_handle_lock`; no parallel refcount or second wait coordinator was introduced.
+- Added a lock-protected bounded heap service in `object.c`. It reserves deferred-worker capacity and takes a thread strong reference before claiming `TIMED_OUT`. The queue entry remains published until common coordinator drain detaches the exact generation/link, so cancellation, signal, timeout and revocation still arbitrate through the same single-winner coordinator.
+- The worker polls deadline expiry in worker context. The timer IRQ only advances ticks; a lock-free earliest-deadline hint lets the existing CPL3 scheduler handoff gate select the READY worker when a deadline becomes due. No heap walk, object lock, completion claim, usercopy, allocation or reference release occurs in timer IRQ context.
+- Added a bootstrap kernel regression that blocks on a finite EVENT deadline and verifies worker completion, exact TIMED_OUT result, link detach, queue/refcount cleanup and cleared deadline metadata.
+- Added source-contract guards for the production deadline owner, worker polling, scheduler hint and boot regression.
+
+**Validation boundary:** Security Architecture passed at the initial implementation checkpoint before the final bootstrap timeout regression and final source-guard additions. The exact-head Build/Boot workflow for the later source checkpoint is still required. The finite-deadline path is currently EVENT-only; IPC finite deadlines, public Windows HANDLE wait syscall/usercopy/result mapping, production WaitAny/WaitAll deadline sets, mixed randomized stress and SMP synchronization remain open. The object/registration locks and deadline heap remain UP-only. PR #767 must remain Draft/Open/Unmerged until exact-head CI and the remaining gates pass.
