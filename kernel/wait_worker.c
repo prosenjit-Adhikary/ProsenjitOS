@@ -204,18 +204,20 @@ static void wait_worker_entry(void)
         }
 
         /*
-         * Yield before preparing the park handshake. Otherwise the empty
-         * queue path reaches STI;HLT and continues on the next IRQ, bypassing
-         * the cooperative yield that must resume kernel continuations.
+         * After publishing a completion, yield through an interrupt frame,
+         * never through thread_context_switch(). The latter records a
+         * cooperative continuation which the interrupt dispatcher must
+         * reject; if the user waiter is then blocked, that leaves no
+         * dispatchable successor and strands the CPU in the idle loop.
+         *
+         * STI;HLT is an atomic interruptible handoff: a pending PIT IRQ
+         * enters thread_schedule_interrupt(), saves this worker's CPL0
+         * continuation on its owned stack, and may dispatch the READY CPL3
+         * waiter. If no successor exists, the IRQ returns here safely.
          */
         if (made_progress) {
-            /*
-             * Cooperative scheduling cannot restore a saved CPL3 IRET frame.
-             * Ask the next PIT interrupt to use the interrupt-dispatch path,
-             * which can safely resume the newly READY user continuation.
-             */
             timer_request_preemption();
-            (void)thread_schedule_preempt();
+            __asm__ volatile ("sti; hlt" ::: "memory");
             continue;
         }
 
