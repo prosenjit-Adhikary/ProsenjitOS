@@ -41,6 +41,9 @@ static int exact_generation_cancel_test(void)
     if (check(pros_wait_deadline_queue_insert(&q, &registration, 41u, 64u, 100u) == 0, "gen41") ||
         check(pros_wait_deadline_queue_insert(&q, &registration, 41u, 65u, 150u) == -1, "one deadline per generation") ||
         check(pros_wait_deadline_queue_insert(&q, &registration, 42u, 64u, 200u) == 0, "gen42") ||
+        check(pros_wait_deadline_queue_contains(&q, &registration, 41u, 64u) == 1, "exact membership") ||
+        check(pros_wait_deadline_queue_contains(&q, &registration, 41u, 66u) == 0, "wrong link absent") ||
+        check(pros_wait_deadline_queue_contains(&q, &registration, 40u, 64u) == 0, "stale generation absent") ||
         check(pros_wait_deadline_queue_remove(&q, &registration, 40u, 64u, &removed) == 0, "stale no-op") ||
         check(pros_wait_deadline_queue_remove(&q, &registration, 41u, 66u, &removed) == 0, "wrong link no-op") ||
         check(q.count == 2u, "wrong link preserves both generations") ||
@@ -80,6 +83,7 @@ static int corruption_fails_closed_test(void)
         return -1;
     q.entries[1].deadline = 1u;
     if (check(!pros_wait_deadline_queue_consistent(&q), "heap corruption detected") ||
+        check(pros_wait_deadline_queue_contains(&q, &a, 1u, 0u) == -1, "corrupt membership rejected") ||
         check(pros_wait_deadline_queue_pop_due(&q, UINT64_MAX, &e) == -1, "corrupt pop rejected"))
         return -1;
     return 0;
