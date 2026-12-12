@@ -32,6 +32,10 @@ thread_context_switch:
     ; previously saved IRET frame was consumed before reaching this C point.
     mov qword [rdi + 120], 0
     mov dword [rdi + 288], 0
+    ; A thread that returned from its entry is DEAD, not a resumable
+    ; cooperative continuation. Preserve NONE so it cannot be redispatched.
+    cmp dword [rdi + 20], 4
+    je .load_next
     mov dword [rdi + 112], 3
     jmp .load_next
 
