@@ -667,6 +667,20 @@ ipc_receive_retry: ;
                 registers[0] = PROSENJIT_WIN_WAIT_FAILED;
                 return;
             }
+            /*
+             * Win32 WaitForMultipleObjects requires distinct HANDLE values.
+             * Reject duplicates before acquiring references or publishing any
+             * wait link, so an invalid array cannot consume an auto-reset event.
+             */
+            for (uint32_t i = 0u; i < count; ++i) {
+                for (uint32_t j = i + 1u; j < count; ++j) {
+                    if (guest_handles[i] == guest_handles[j]) {
+                        registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+                        return;
+                    }
+                }
+            }
+
             wait_mode = wait_all_value ? PROS_WAIT_SET_ALL : PROS_WAIT_SET_ANY;
             for (; acquired < count; ++acquired) {
                 struct pros_object *object = 0;
