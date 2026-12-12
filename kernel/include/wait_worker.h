@@ -13,6 +13,8 @@ struct pros_thread;
 int thread_wait_worker_start(void);
 /* True only while the deferred completion worker accepts new submissions. */
 int thread_wait_worker_is_started(void);
+/* PIT-context nudge: wake the parked worker when the atomic deadline hint is due. */
+void thread_wait_worker_deadline_tick(void);
 int thread_wait_worker_is_ready(void);
 uint32_t thread_wait_worker_debug_state(void);
 uint32_t thread_wait_worker_debug_pending(void);
