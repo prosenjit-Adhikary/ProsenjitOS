@@ -296,10 +296,11 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
             return;
         }
         if (outcome == PROS_WAIT_OUTCOME_SIGNALED &&
-            ((current->wait_api_mode == 1u || current->wait_api_mode == 3u) &&
-                 winner_index == PROS_WAIT_WINNER_NONE ||
-             current->wait_api_mode == 2u &&
-                 winner_index < current->wait_api_object_count))
+            (((current->wait_api_mode == 1u ||
+               current->wait_api_mode == 3u) &&
+              winner_index == PROS_WAIT_WINNER_NONE) ||
+             (current->wait_api_mode == 2u &&
+              winner_index < current->wait_api_object_count)))
             registers[0] = PROSENJIT_WIN_WAIT_OBJECT_0 +
                 (winner_index == PROS_WAIT_WINNER_NONE ? 0u : winner_index);
         else if (outcome == PROS_WAIT_OUTCOME_TIMED_OUT &&
