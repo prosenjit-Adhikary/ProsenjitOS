@@ -257,16 +257,21 @@ scan_rsdp_segment:
     test eax, eax
     jz .check_rsdt
     test dword [es:di + 24], 7
-    jnz .next
+    jnz .bad_root
     jmp .checksum20
 .check_rsdt:
     mov eax, [es:di + 16]
     test eax, eax
-    jz .next
+    jz .bad_root
     test eax, 3
-    jnz .next
+    jnz .bad_root
+    jmp .checksum20
+.bad_root:
+    DEBUG_CHAR 'a'
+    jmp .next
 
 .checksum20:
+    DEBUG_CHAR 'p'
     push cx
     push si
     mov si, di
@@ -280,7 +285,10 @@ scan_rsdp_segment:
     pop si
     pop cx
     test dl, dl
-    jnz .next
+    jz .checksum20_ok
+    DEBUG_CHAR 'b'
+    jmp .next
+.checksum20_ok:
     DEBUG_CHAR 'c'
 
     cmp byte [es:di + 15], 0
@@ -298,7 +306,10 @@ scan_rsdp_segment:
     pop si
     pop cx
     test dl, dl
-    jnz .next
+    jz .extended_checksum_ok
+    DEBUG_CHAR 'e'
+    jmp .next
+.extended_checksum_ok:
     DEBUG_CHAR 'x'
 
 .publish:
