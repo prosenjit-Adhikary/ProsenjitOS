@@ -17,5 +17,4 @@ int pros_acpi_parse_madt(const void *table, size_t available, struct pros_acpi_m
 int pros_acpi_discover_madt(struct pros_acpi_madt *out, uint64_t *root_physical_out);
 int pros_acpi_discover_madt_from_rsdp(const void *rsdp, size_t rsdp_size, struct pros_acpi_madt *out);
 int pros_acpi_extract_rsdp_from_multiboot2(const void *information, size_t available, void *rsdp_out, size_t capacity, size_t *rsdp_size_out);
-int pros_acpi_discover_madt_from_multiboot2(uint64_t info_physical, struct pros_acpi_madt *out);
 #endif
