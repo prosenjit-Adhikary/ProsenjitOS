@@ -1218,6 +1218,47 @@ wait_all_done:
     serial_write("ProsenjitOS: production EVENT WaitAll partial/reservation handoff passed\\n");
     serial_write("ProsenjitOS: production EVENT WaitAll reset/rearm passed\\n");
     serial_write("ProsenjitOS: production EVENT WaitAny winner handoff passed\\n");
+
+    /*
+     * A finite WaitAll whose absolute deadline is already due must complete
+     * through the same coordinator, detach every EVENT/deadline link, and
+     * leave all auto-reset EVENT state untouched.
+     */
+    {
+        static struct pros_event_object timeout_first;
+        static struct pros_event_object timeout_second;
+        struct pros_event_object *timeout_events[2] = {
+            &timeout_first, &timeout_second
+        };
+        uint32_t winner = PROS_WAIT_WINNER_NONE;
+        uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+        uint32_t completion_winner = PROS_WAIT_WINNER_NONE;
+        uint64_t deadline = timer_ticks();
+
+        if (object_event_init(&timeout_first, 0, 0) != 0 ||
+            object_event_init(&timeout_second, 0, 0) != 0 ||
+            object_event_wait_many_until(timeout_events, 2u,
+                PROS_WAIT_SET_ALL, deadline, &winner) != 1 ||
+            winner != PROS_WAIT_WINNER_NONE ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+            timeout_first.waiter_count != 0u ||
+            timeout_second.waiter_count != 0u ||
+            cpl3_bootstrap_thread.wait_deadline_active != 0u ||
+            cpl3_bootstrap_thread.wait_deadline_ticks != 0u ||
+            !pros_wait_registration_idle(
+                &cpl3_bootstrap_thread.wait_registration) ||
+            pros_wait_completion_read(&cpl3_bootstrap_thread.wait_completion,
+                &outcome, &completion_winner) != 1 ||
+            outcome != PROS_WAIT_OUTCOME_TIMED_OUT ||
+            completion_winner != PROS_WAIT_WINNER_NONE ||
+            timeout_first.signaled != 0u || timeout_second.signaled != 0u ||
+            object_release_owner(&timeout_first.object) != 0 ||
+            object_release_owner(&timeout_second.object) != 0) {
+            serial_write("ProsenjitOS: ERROR finite EVENT WaitAll deadline regression failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: production EVENT WaitAll deadline detach passed\\n");
 }
 
 static void cpl3_bootstrap_user_thread_entry(void) {
