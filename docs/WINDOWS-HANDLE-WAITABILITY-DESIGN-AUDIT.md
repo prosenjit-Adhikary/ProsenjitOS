@@ -511,3 +511,13 @@ Remaining gates: production typed EVENT/IPC adapters and coordinated drain, time
 - Source-contract checks require the two-link finite registration, shared deadline attachment, and timeout result mapping.
 
 **Validation boundary:** this is the kernel IPC wait API foundation, not yet a guest-visible finite receive/wait syscall. A dedicated IPC timeout boot regression, Windows HANDLE syscall/usercopy/LastError mapping, CPL3 finite-wait stress, WaitAny/WaitAll deadline sets, and SMP synchronization remain open. Exact-head CI must validate these changes before any pass is claimed.
+
+
+### Guest HANDLE zero-time wait syscall foundation — 2026-12-12
+
+- Added ABI syscall number `PROSENJIT_SYS_HANDLE_WAIT_POLL = 20` and Win32-compatible `WAIT_OBJECT_0`, `WAIT_TIMEOUT`, and `WAIT_FAILED` result constants.
+- The dispatcher requires a valid current process Windows HANDLE table, `SYNCHRONIZE` access, and an EVENT object type. It acquires a strong object reference through `pros_win_handle_acquire()`, probes through the existing event state lock, and releases the acquired reference on every path.
+- Zero-time signaled probes consume auto-reset events through the existing `object_event_try_acquire()` contract; manual-reset events remain signaled. Unsignaled zero-time probes return `WAIT_TIMEOUT`. Invalid, revoked, or wrong-type handles return `WAIT_FAILED`.
+- The syscall is included in the default syscall policy mask and has source-contract guards for its ABI number, access check, object probe and zero-time restriction.
+
+**Explicit limitation:** this is a nonblocking poll syscall only. Nonzero timeout and blocking/infinite waits deliberately return `WAIT_FAILED`; they are not approximated by spinning or by re-entering the syscall after wake, which could incorrectly consume an auto-reset event twice. A proper blocking syscall continuation must preserve the terminal coordinator outcome and write it to the saved CPL3 frame exactly once. User-mode `GetLastError` mapping, multi-object wait, timeout conversion, and CPL3 runtime tests remain open.
