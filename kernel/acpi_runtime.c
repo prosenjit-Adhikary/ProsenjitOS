@@ -160,19 +160,21 @@ static int acpi_read_sdt_header(uint64_t physical, const char *signature,
     const uint8_t *header;
     uint32_t length;
 
-    if (!physical || (physical & 3u) != 0u || !length_out ||
-        paging_map_mmio_region(physical, ACPI_SDT_HEADER_SIZE,
-                               &virtual_address) != 0)
+    if (!physical || (physical & 3u) != 0u || !length_out)
         return -1;
+    if (paging_map_mmio_region(physical, ACPI_SDT_HEADER_SIZE,
+                               &virtual_address) != 0)
+        return -2;
 
     header = (const uint8_t *)(uintptr_t)virtual_address;
     length = acpi_rd32(header + 4);
-    int valid = (!signature || acpi_signature_is(header, signature)) &&
-                length >= ACPI_SDT_HEADER_SIZE &&
-                length <= ACPI_SDT_MAX_SIZE;
+    int signature_valid = !signature ||
+                          acpi_signature_is(header, signature);
     paging_unmap_mmio_region(virtual_address, ACPI_SDT_HEADER_SIZE);
-    if (!valid)
-        return -1;
+    if (!signature_valid)
+        return -3;
+    if (length < ACPI_SDT_HEADER_SIZE || length > ACPI_SDT_MAX_SIZE)
+        return -4;
 
     *length_out = length;
     return 0;
@@ -184,17 +186,23 @@ static int acpi_map_checked_sdt(uint64_t physical, const char *signature,
     uint64_t virtual_address = 0u;
     uint32_t length = 0u;
 
-    if (!virtual_out || !length_out ||
-        acpi_read_sdt_header(physical, signature, &length) != 0 ||
-        paging_map_mmio_region(physical, length, &virtual_address) != 0)
+    if (!virtual_out || !length_out)
         return -1;
+    int header_rc = acpi_read_sdt_header(physical, signature, &length);
+    if (header_rc != 0)
+        return -10 + header_rc;
+    if (paging_map_mmio_region(physical, length, &virtual_address) != 0)
+        return -20;
 
     const uint8_t *table = (const uint8_t *)(uintptr_t)virtual_address;
     if (!acpi_signature_is(table, signature) ||
-        acpi_rd32(table + 4) != length ||
-        !acpi_checksum_valid(table, length)) {
+        acpi_rd32(table + 4) != length) {
         paging_unmap_mmio_region(virtual_address, length);
-        return -1;
+        return -21;
+    }
+    if (!acpi_checksum_valid(table, length)) {
+        paging_unmap_mmio_region(virtual_address, length);
+        return -22;
     }
 
     *virtual_out = virtual_address;
@@ -202,7 +210,8 @@ static int acpi_map_checked_sdt(uint64_t physical, const char *signature,
     return 0;
 }
 
-int pros_acpi_discover_madt(struct pros_acpi_madt *out)
+int pros_acpi_discover_madt(struct pros_acpi_madt *out,
+                            uint64_t *root_physical_out)
 {
     struct pros_acpi_madt parsed = {0};
     uint64_t root_physical = 0u;
@@ -213,17 +222,23 @@ int pros_acpi_discover_madt(struct pros_acpi_madt *out)
     int use_xsdt = 0;
     const char *root_signature;
 
+    if (root_physical_out)
+        *root_physical_out = 0u;
     if (!out)
         return -1;
     if (acpi_find_root(&root_physical, &use_xsdt) != 0)
         return -2;
+    if (root_physical_out)
+        *root_physical_out = root_physical;
 
     root_signature = use_xsdt ? "XSDT" : "RSDT";
     entry_size = use_xsdt ? 8u : 4u;
-    if ((root_physical & (entry_size - 1u)) != 0u ||
-        acpi_map_checked_sdt(root_physical, root_signature,
-                             &root_virtual, &root_length) != 0)
+    if ((root_physical & (entry_size - 1u)) != 0u)
         return -3;
+    int root_map_rc = acpi_map_checked_sdt(root_physical, root_signature,
+                                           &root_virtual, &root_length);
+    if (root_map_rc != 0)
+        return -30 + root_map_rc;
 
     if ((root_length - ACPI_SDT_HEADER_SIZE) % entry_size != 0u) {
         paging_unmap_mmio_region(root_virtual, root_length);

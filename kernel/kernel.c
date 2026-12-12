@@ -2052,7 +2052,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: paging deep invariant self-test passed\n");
     {
         struct pros_acpi_madt firmware_madt;
-        int acpi_rc = pros_acpi_discover_madt(&firmware_madt);
+        uint64_t acpi_root_physical = 0u;
+        int acpi_rc = pros_acpi_discover_madt(
+            &firmware_madt, &acpi_root_physical);
         if (acpi_rc == 0) {
             serial_write("ProsenjitOS: ACPI RSDP/RSDT-XSDT/MADT discovery passed; CPUs=");
             serial_hex64(firmware_madt.cpu_count);
@@ -2064,6 +2066,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         } else {
             serial_write("ProsenjitOS: ACPI MADT discovery unavailable; APIC/SMP remains disabled rc=");
             serial_hex64((uint64_t)(int64_t)acpi_rc);
+            serial_write(" root=");
+            serial_hex64(acpi_root_physical);
             serial_write("\n");
         }
     }
