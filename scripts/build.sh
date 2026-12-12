@@ -51,6 +51,12 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
     "$ROOT/kernel/cpu_features.c" "$ROOT/tests/cpu_features_test.c" \
     -o "$BUILD/cpu_features_test"
 "$BUILD/cpu_features_test"
+
+# Validate APIC-base MSR decoding and MADT MMIO topology without privileged I/O.
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/acpi_madt.c" "$ROOT/kernel/apic.c" \
+    "$ROOT/tests/apic_base_test.c" -o "$BUILD/apic_base_test"
+"$BUILD/apic_base_test"
 "$BUILD/boot_protocol_test"
 
 # Parse firmware ACPI MADT data using the same bounded decoder linked by the kernel.
@@ -94,7 +100,8 @@ CFLAGS=(-m64 -march=x86-64 -mtune=generic -mno-bmi2 -ffreestanding -fno-builtin 
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/kernel.c" -o "$BUILD/obj/kernel.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/memory.c" -o "$BUILD/obj/memory.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/boot_protocol.c" -o "$BUILD/obj/boot_protocol.o"
-gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_features.c" -o "$BUILD/obj/cpu_features.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_features.c" -o "$BUILD/obj/cpu_features.o" "$BUILD/obj/apic.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/apic.c" -o "$BUILD/obj/apic.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi_madt.c" -o "$BUILD/obj/acpi_madt.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi_root.c" -o "$BUILD/obj/acpi_root.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi_boot.c" -o "$BUILD/obj/acpi_boot.o"
