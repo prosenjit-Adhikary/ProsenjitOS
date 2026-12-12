@@ -1915,7 +1915,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     if (object_event_init(&cpl3_wait_auto_event, 1, 0) != 0 ||
         object_event_init(&cpl3_wait_manual_event, 1, 1) != 0 ||
         object_event_init(&cpl3_wait_unsignaled_event, 0, 1) != 0) {
-        serial_write("ProsenjitOS: ERROR CPL3 wait EVENT fixture initialization failed\\n");
+        serial_write("ProsenjitOS: ERROR CPL3 wait EVENT fixture initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     cpl3_wait_auto_handle = pros_win_handle_install(
@@ -1930,7 +1930,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     if (cpl3_wait_auto_handle == PROS_WIN_HANDLE_INVALID ||
         cpl3_wait_manual_handle == PROS_WIN_HANDLE_INVALID ||
         cpl3_wait_unsignaled_handle == PROS_WIN_HANDLE_INVALID) {
-        serial_write("ProsenjitOS: ERROR CPL3 wait EVENT HANDLE grant failed\\n");
+        serial_write("ProsenjitOS: ERROR CPL3 wait EVENT HANDLE grant failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
