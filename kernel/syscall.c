@@ -283,20 +283,32 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
         struct pros_thread *current = thread_current();
         uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
         uint32_t winner_index = PROS_WAIT_WINNER_NONE;
-        if (!current || pros_wait_completion_read(
+        if (!current || current->wait_api_object_count == 0u ||
+            current->wait_api_object_count > PROS_WAIT_SET_MAX_OBJECTS ||
+            current->wait_api_mode < 1u || current->wait_api_mode > 3u ||
+            pros_wait_completion_read(
                 &current->wait_completion, &outcome, &winner_index) != 1) {
+            if (current) {
+                current->wait_api_object_count = 0u;
+                current->wait_api_mode = 0u;
+            }
             registers[0] = PROSENJIT_WIN_WAIT_FAILED;
             return;
         }
         if (outcome == PROS_WAIT_OUTCOME_SIGNALED &&
-            (winner_index == PROS_WAIT_WINNER_NONE ||
-             winner_index < PROS_WAIT_SET_MAX_OBJECTS))
+            ((current->wait_api_mode == 1u || current->wait_api_mode == 3u) &&
+                 winner_index == PROS_WAIT_WINNER_NONE ||
+             current->wait_api_mode == 2u &&
+                 winner_index < current->wait_api_object_count))
             registers[0] = PROSENJIT_WIN_WAIT_OBJECT_0 +
                 (winner_index == PROS_WAIT_WINNER_NONE ? 0u : winner_index);
-        else if (outcome == PROS_WAIT_OUTCOME_TIMED_OUT)
+        else if (outcome == PROS_WAIT_OUTCOME_TIMED_OUT &&
+                 winner_index == PROS_WAIT_WINNER_NONE)
             registers[0] = PROSENJIT_WIN_WAIT_TIMEOUT;
         else
             registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+        current->wait_api_object_count = 0u;
+        current->wait_api_mode = 0u;
         return;
     }
 
@@ -687,6 +699,8 @@ ipc_receive_retry: ;
             }
 
             generation_before_wait = current->wait_generation;
+            current->wait_api_object_count = count;
+            current->wait_api_mode = wait_mode == PROS_WAIT_SET_ALL ? 3u : 2u;
             current->interrupt_frame = 0;
             current->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
             current->blocked_syscall =
@@ -708,6 +722,8 @@ ipc_receive_retry: ;
                 return;
             }
             current->blocked_syscall = 0u;
+            current->wait_api_object_count = 0u;
+            current->wait_api_mode = 0u;
             if (wait_rc < 0 || release_failed) {
                 registers[0] = PROSENJIT_WIN_WAIT_FAILED;
                 return;
@@ -783,6 +799,8 @@ ipc_receive_retry: ;
                 return;
             }
 
+            current->wait_api_object_count = 1u;
+            current->wait_api_mode = 1u;
             /*
              * Publish the private continuation token before the owner links.
              * A signal/timeout may win during ARMING; the coordinator then
@@ -806,6 +824,8 @@ ipc_receive_retry: ;
                 return;
             }
             current->blocked_syscall = 0u;
+            current->wait_api_object_count = 0u;
+            current->wait_api_mode = 0u;
             if (release_rc != 0 || wait_rc < 0) {
                 registers[0] = PROSENJIT_WIN_WAIT_FAILED;
                 return;
