@@ -4,6 +4,7 @@
 #include "prosenjit.h"
 #include "process.h"
 #include "thread.h"
+#include "wait_worker.h"
 #include "heap.h"
 #include "linux_vfs_fd.h"
 
