@@ -1,6 +1,31 @@
 BITS 16
 ORG 0x8000
 
+%macro DEBUG_HEX32 1
+    push eax
+    push ebx
+    push cx
+    push dx
+    mov ebx, %1
+    mov cx, 8
+%%hex_loop:
+    rol ebx, 4
+    mov al, bl
+    and al, 0x0F
+    add al, '0'
+    cmp al, '9'
+    jbe %%hex_digit
+    add al, 7
+%%hex_digit:
+    mov dx, 0x00E9
+    out dx, al
+    loop %%hex_loop
+    pop dx
+    pop cx
+    pop ebx
+    pop eax
+%endmacro
+
 %macro DEBUG_CHAR 1
     push ax
     push dx
@@ -268,6 +293,10 @@ scan_rsdp_segment:
     jmp .checksum20
 .bad_root:
     DEBUG_CHAR 'a'
+    DEBUG_CHAR 'R'
+    DEBUG_HEX32 [es:di + 16]
+    DEBUG_CHAR 'X'
+    DEBUG_HEX32 [es:di + 24]
     jmp .next
 
 .checksum20:
