@@ -318,6 +318,80 @@ int thread_wait_worker_is_ready(void)
            wait_worker_gate_accepts_work();
 }
 
+/*
+ * The boot EVENT fixture deliberately suspends this worker through the
+ * cooperative ABI. That saved stack must not be reused by the production
+ * CPL3 timeout service, whose worker must be dispatchable from the IRQ path.
+ *
+ * Retire the quiescent fixture worker while it is READY and off-CPU, discard
+ * its cooperative continuation, release its owned stack, then initialize a
+ * fresh worker. This is a one-time UP boot transition, not a general restart:
+ * every queue, reservation, pending token, deadline, and registration must be
+ * empty before the old worker can be reclaimed.
+ */
+int thread_wait_worker_restart_after_boot_fixture(void)
+{
+    uint64_t flags = wait_worker_irq_save();
+    if (__atomic_load_n(&wait_worker_lifecycle, __ATOMIC_ACQUIRE) !=
+            WAIT_WORKER_STARTED ||
+        thread_current() == &wait_worker_thread ||
+        wait_worker_thread.owner_kind != PROS_THREAD_OWNER_KERNEL ||
+        wait_worker_thread.process != 0 ||
+        wait_worker_thread.state != PROS_THREAD_READY ||
+        wait_worker_thread.continuation_kind !=
+            PROS_THREAD_CONTINUATION_COOPERATIVE ||
+        wait_worker_thread.interrupt_frame != 0 ||
+        wait_worker_thread.interrupt_frame_kind !=
+            PROS_INTERRUPT_FRAME_NONE ||
+        wait_worker_thread.wait_kind != PROS_THREAD_WAIT_NONE ||
+        wait_worker_thread.wait_channel != 0 ||
+        wait_worker_thread.wait_ops != 0 ||
+        wait_worker_thread.wait_registration_pins != 0u ||
+        wait_worker_thread.wait_pin_kind != PROS_THREAD_WAIT_NONE ||
+        wait_worker_thread.wait_pin_owner != 0 ||
+        !pros_wait_registration_idle(&wait_worker_thread.wait_registration) ||
+        wait_worker_thread.waitable_object.refcount != 1u ||
+        !thread_is_queued(&wait_worker_thread) ||
+        __atomic_load_n(&wait_worker_pending_valid, __ATOMIC_ACQUIRE) != 0u) {
+        wait_worker_irq_restore(flags);
+        return -1;
+    }
+
+    int queue_empty = wait_worker_queue_empty();
+    int deadlines_empty = object_wait_deadline_queue_empty();
+    if (queue_empty != 1 || deadlines_empty != 1) {
+        wait_worker_irq_restore(flags);
+        return -1;
+    }
+
+    /* Close the producer gate before unlinking the sole boot fixture worker. */
+    __atomic_store_n(&wait_worker_lifecycle, WAIT_WORKER_FAILED,
+                     __ATOMIC_RELEASE);
+    if (thread_remove_queued(&wait_worker_thread) != 0) {
+        wait_worker_irq_restore(flags);
+        return -1;
+    }
+
+    wait_worker_thread.state = PROS_THREAD_DEAD;
+    wait_worker_thread.interrupt_frame = 0;
+    wait_worker_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+    wait_worker_thread.continuation_kind = PROS_THREAD_CONTINUATION_NONE;
+    wait_worker_thread.blocked_syscall = 0u;
+    if (thread_reap_kernel(&wait_worker_thread) != 0) {
+        /* Keep the service fail-closed; never publish a partially reaped worker. */
+        wait_worker_irq_restore(flags);
+        return -1;
+    }
+
+    wait_worker_pending_token = (struct pros_wait_deferred_token){0, 0u, 0};
+    __atomic_store_n(&wait_worker_stopped, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&wait_worker_lifecycle, WAIT_WORKER_UNINITIALIZED,
+                     __ATOMIC_RELEASE);
+    wait_worker_irq_restore(flags);
+
+    return thread_wait_worker_start();
+}
+
 int thread_wait_worker_start(void)
 {
     uint64_t flags = wait_worker_irq_save();
