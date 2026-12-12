@@ -386,3 +386,10 @@ with the deferred worker after owner-link retirement and READY publication but
 before the resumed syscall executes. The in-kernel regression exercises this
 state. Code commit: `8406e705e0e044815ace8a08f36c5738ebd71ec9`.
 This follow-up has not yet been built or boot-tested.
+
+
+### Duplicate HANDLE array validation (2026-12-12)
+
+- `WaitForMultipleObjects` now rejects repeated identical guest HANDLE values immediately after the bounded usercopy and before acquiring object references or publishing wait registrations.
+- This enforces the Win32 distinct-HANDLE-array contract and guarantees the invalid-input path cannot consume an auto-reset event.
+- The coordinator lifecycle script now guards the production syscall check. This source guard is not a substitute for CPL3 execution; the real guest fixture and LastError wrapper remain outstanding.
