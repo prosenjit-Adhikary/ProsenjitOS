@@ -42,8 +42,13 @@ IPC_HEADER="$ROOT/kernel/include/ipc.h"
 KERNEL_SOURCE="$ROOT/kernel/kernel.c"
 test "$(grep -c '^int ipc_channel_wait(' "$IPC_SOURCE")" -eq 1
 test "$(grep -c '^static int ipc_channel_wait_coordinated(' "$IPC_SOURCE")" -eq 1
+grep -Fq 'object_wait_deadline_attach(thread, deadline_ticks)' "$IPC_SOURCE"
+grep -Fq 'PROSENJIT_IPC_ETIMEOUT' "$IPC_SOURCE"
+grep -Fq 'ipc_channel_wait_until' "$IPC_SOURCE"
+grep -Fq 'object_wait_deadline_attach' "$ROOT/kernel/include/object.h"
+grep -Fq 'ipc_channel_wait_until' "$IPC_HEADER"
 test "$(grep -c '^static const struct pros_wait_owner_ops ipc_coordinated_wait_ops =' "$IPC_SOURCE")" -eq 1
-grep -Fq 'thread_wait_registration_begin_coordinated(thread, 1u)' "$IPC_SOURCE"
+grep -Fq 'thread, finite_deadline ? 2u : 1u' "$IPC_SOURCE"
 grep -Fq 'thread_wait_registration_publish_link_with_ops(' "$IPC_SOURCE"
 grep -Fq 'thread_wait_registration_arm_and_block_coordinated(thread)' "$IPC_SOURCE"
 grep -Fq 'ipc_coordinated_notify_locked(' "$IPC_SOURCE"
@@ -72,6 +77,7 @@ grep -Fq 'object_wait_deadline_service' "$EVENT_SOURCE"
 grep -Fq 'object_event_wait_block_until' "$EVENT_SOURCE"
 grep -Fq 'object_wait_deadline_is_due' "$EVENT_SOURCE"
 grep -Fq 'object_wait_deadline_service()' "$WORKER_SOURCE"
+sed -n '/int object_wait_deadline_attach(/,/static int object_event_wait_block_internal/p' "$EVENT_SOURCE" | grep -Fq 'thread_wait_registration_publish_link_with_ops('
 sed -n '/static int deadline_owner_publish_locked/,/static int deadline_owner_validate_locked/p' "$EVENT_SOURCE" | grep -Fq 'object_wait_deadline_refresh_next_locked();'
 grep -Fq 'deadline_due' "$WORKER_SOURCE"
 grep -Fq 'finite EVENT deadline worker handoff passed' "$KERNEL_SOURCE"
