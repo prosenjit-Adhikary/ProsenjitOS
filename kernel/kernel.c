@@ -610,6 +610,54 @@ static void kernel_event_worker_handoff_selftest(void)
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
+    /*
+     * Exercise a real finite EVENT wait through the production deadline
+     * owner, timer-driven worker handoff, exactly-once timeout claim, and
+     * common owner drain. The timer IRQ itself never touches the deadline
+     * heap or completion queue.
+     */
+    {
+        static struct pros_event_object timeout_event;
+        uint64_t deadline_ticks = timer_ticks();
+        uint32_t timeout_outcome = PROS_WAIT_OUTCOME_NONE;
+        uint32_t timeout_winner = PROS_WAIT_WINNER_NONE;
+        if (deadline_ticks > UINT64_MAX - 20u ||
+            object_event_init(&timeout_event, 1, 0) != 0)
+            kernel_event_worker_handoff_fail(18u, &timeout_event);
+        deadline_ticks += 20u;
+        if (object_event_wait_block_until(&timeout_event,
+                deadline_ticks) != 0 ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+            timeout_event.waiter_count != 1u ||
+            timeout_event.object.refcount != 2u ||
+            cpl3_bootstrap_thread.wait_registration.link_count != 2u ||
+            cpl3_bootstrap_thread.wait_deadline_active != 1u ||
+            cpl3_bootstrap_thread.waitable_object.refcount != 2u)
+            kernel_event_worker_handoff_fail(19u, &timeout_event);
+
+        if (thread_schedule_preempt() != 0 ||
+            thread_current() != &cpl3_bootstrap_thread ||
+            thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+            timeout_event.waiter_count != 0u ||
+            timeout_event.waiters[0] != 0 ||
+            timeout_event.object.refcount != 1u ||
+            cpl3_bootstrap_thread.wait_registration_pins != 0u ||
+            cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
+            cpl3_bootstrap_thread.wait_deadline_active != 0u ||
+            cpl3_bootstrap_thread.wait_deadline_ticks != 0u ||
+            !pros_wait_registration_idle(
+                &cpl3_bootstrap_thread.wait_registration) ||
+            pros_wait_completion_read(&cpl3_bootstrap_thread.wait_completion,
+                &timeout_outcome, &timeout_winner) != 1 ||
+            timeout_outcome != PROS_WAIT_OUTCOME_TIMED_OUT ||
+            timeout_winner != PROS_WAIT_WINNER_NONE ||
+            object_release_owner(&timeout_event.object) != 0) {
+            serial_write("ProsenjitOS: ERROR finite EVENT deadline worker self-test failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    serial_write("ProsenjitOS: finite EVENT deadline worker handoff passed\\n");
+
     serial_write("ProsenjitOS: coordinated EVENT production signal/revoke worker handoff passed\\n");
 
     /*
