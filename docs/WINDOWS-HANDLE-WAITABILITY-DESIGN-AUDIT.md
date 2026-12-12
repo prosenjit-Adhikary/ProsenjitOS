@@ -521,3 +521,5 @@ Remaining gates: production typed EVENT/IPC adapters and coordinated drain, time
 - The syscall is included in the default syscall policy mask and has source-contract guards for its ABI number, access check, object probe and zero-time restriction.
 
 **Explicit limitation:** this is a nonblocking poll syscall only. Nonzero timeout and blocking/infinite waits deliberately return `WAIT_FAILED`; they are not approximated by spinning or by re-entering the syscall after wake, which could incorrectly consume an auto-reset event twice. A proper blocking syscall continuation must preserve the terminal coordinator outcome and write it to the saved CPL3 frame exactly once. User-mode `GetLastError` mapping, multi-object wait, timeout conversion, and CPL3 runtime tests remain open.
+
+- Hardened the syscall's authority check: after the guest `SYNCHRONIZE` access check, the acquired native capability must also contain `PROSENJIT_CAP_READ`; the retained object reference is released on all post-acquire outcomes.
