@@ -14,6 +14,7 @@
 static volatile uint8_t object_handle_lock;
 static struct pros_wait_deadline_queue object_wait_deadlines;
 static uint32_t object_wait_deadlines_initialized;
+static volatile uint64_t object_wait_deadline_next = UINT64_MAX;
 static const struct pros_wait_owner_ops deadline_wait_owner_ops;
 
 struct event_deferred_notice {
@@ -300,6 +301,23 @@ static const struct pros_wait_owner_ops event_coordinated_wait_ops;
  * object references. This is intentionally UP-only: timer IRQ never takes
  * this lock, and the worker is the only deadline consumer.
  */
+static void object_wait_deadline_refresh_next_locked(void)
+{
+    struct pros_wait_deadline_entry entry;
+    int rc = object_wait_deadlines_initialized
+        ? pros_wait_deadline_queue_peek(&object_wait_deadlines, &entry) : 0;
+    uint64_t next = rc == 1 ? entry.deadline :
+                    rc == 0 ? UINT64_MAX : 0u;
+    __atomic_store_n(&object_wait_deadline_next, next, __ATOMIC_RELEASE);
+}
+
+int object_wait_deadline_is_due(void)
+{
+    uint64_t next = __atomic_load_n(&object_wait_deadline_next,
+                                    __ATOMIC_ACQUIRE);
+    return next != UINT64_MAX && next <= timer_ticks();
+}
+
 static int deadline_link_index(const struct pros_wait_registration_link *link,
                                uint32_t *index_out)
 {
@@ -362,6 +380,7 @@ static int deadline_owner_publish_locked(
         thread->wait_deadline_ticks = 0u;
         return -1;
     }
+    object_wait_deadline_refresh_next_locked();
     return 0;
 }
 
@@ -444,6 +463,7 @@ static int deadline_owner_detach_locked(
         return -1;
     thread->wait_deadline_active = 0u;
     thread->wait_deadline_ticks = 0u;
+    object_wait_deadline_refresh_next_locked();
     return 0;
 }
 
@@ -1346,6 +1366,7 @@ static int object_event_wait_block_internal(
         if (!object_wait_deadlines_initialized) {
             pros_wait_deadline_queue_init(&object_wait_deadlines);
             object_wait_deadlines_initialized = 1u;
+            object_wait_deadline_refresh_next_locked();
         }
         thread->wait_deadline_ticks = deadline_ticks;
         thread->wait_deadline_active = 1u;
