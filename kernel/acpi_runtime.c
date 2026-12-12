@@ -370,43 +370,82 @@ int pros_acpi_extract_rsdp_from_multiboot2(
     void *rsdp_out, size_t capacity, size_t *rsdp_size_out)
 {
     const uint8_t *info = (const uint8_t *)information;
+    uint8_t legacy_rsdp[20];
+    int have_legacy_rsdp = 0;
     const uint32_t info_max_size = 1024u * 1024u;
     uint32_t total_size;
+
     if (!info || !rsdp_out || !rsdp_size_out || available < 16u)
         return -1;
     total_size = acpi_rd32(info);
-    if (total_size < 16u || total_size > info_max_size || total_size > available)
+    if (total_size < 16u || total_size > info_max_size ||
+        total_size > available)
         return -2;
+
     for (uint32_t offset = 8u; offset <= total_size - 8u;) {
         const uint8_t *tag = info + offset;
         uint32_t type = acpi_rd32(tag);
         uint32_t tag_size = acpi_rd32(tag + 4u);
+
         if (tag_size < 8u || tag_size > total_size - offset)
             return -3;
-        if (type == 0u)
-            return tag_size == 8u ? -5 : -3;
-        if (type == 14u || type == 15u) {
+        if (type == 0u) {
+            if (tag_size != 8u)
+                return -3;
+            if (have_legacy_rsdp) {
+                if (capacity < sizeof(legacy_rsdp))
+                    return -4;
+                for (size_t i = 0u; i < sizeof(legacy_rsdp); ++i)
+                    ((uint8_t *)rsdp_out)[i] = legacy_rsdp[i];
+                *rsdp_size_out = sizeof(legacy_rsdp);
+                return 0;
+            }
+            return -5;
+        }
+
+        if (type == 14u) {
+            const uint8_t *rsdp = tag + 8u;
+            /* Type 14 carries only the ACPI 1.0 20-byte prefix. For
+             * revision >= 2 it is not a complete RSDP; keep scanning for
+             * the authoritative type-15 tag instead of rejecting it. */
+            if (tag_size < 28u)
+                return -4;
+            if (rsdp[15] == 0u) {
+                if (pros_boot_v1_validate_rsdp(rsdp, 20u) != 0)
+                    return -4;
+                for (size_t i = 0u; i < sizeof(legacy_rsdp); ++i)
+                    legacy_rsdp[i] = rsdp[i];
+                have_legacy_rsdp = 1;
+            }
+        } else if (type == 15u) {
             const uint8_t *rsdp = tag + 8u;
             size_t rsdp_size;
-            if (type == 14u) {
-                if (tag_size < 28u) return -4;
-                rsdp_size = 20u;
-            } else {
-                if (tag_size < 44u) return -4;
-                rsdp_size = acpi_rd32(rsdp + 20u);
-                if (rsdp_size < 36u || rsdp_size > ACPI_RSDP_MAX_SIZE ||
-                    rsdp_size > tag_size - 8u) return -4;
-            }
-            if (rsdp_size > capacity ||
-                pros_boot_v1_validate_rsdp(rsdp, rsdp_size) != 0) return -4;
+            if (tag_size < 44u)
+                return -4;
+            rsdp_size = acpi_rd32(rsdp + 20u);
+            if (rsdp_size < 36u || rsdp_size > ACPI_RSDP_MAX_SIZE ||
+                rsdp_size > tag_size - 8u || rsdp_size > capacity ||
+                pros_boot_v1_validate_rsdp(rsdp, rsdp_size) != 0)
+                return -4;
             for (size_t i = 0u; i < rsdp_size; ++i)
                 ((uint8_t *)rsdp_out)[i] = rsdp[i];
             *rsdp_size_out = rsdp_size;
             return 0;
         }
+
         uint64_t next = ((uint64_t)offset + tag_size + 7u) & ~7ULL;
-        if (next <= offset || next > total_size) return -3;
+        if (next <= offset || next > total_size)
+            return -3;
         offset = (uint32_t)next;
+    }
+
+    if (have_legacy_rsdp) {
+        if (capacity < sizeof(legacy_rsdp))
+            return -4;
+        for (size_t i = 0u; i < sizeof(legacy_rsdp); ++i)
+            ((uint8_t *)rsdp_out)[i] = legacy_rsdp[i];
+        *rsdp_size_out = sizeof(legacy_rsdp);
+        return 0;
     }
     return -5;
 }
