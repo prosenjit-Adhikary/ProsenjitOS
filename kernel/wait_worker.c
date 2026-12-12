@@ -218,19 +218,22 @@ static void wait_worker_entry(void)
         }
 
         /*
-         * After publishing a completion, yield through an interrupt frame,
-         * never through thread_context_switch(). The latter records a
-         * cooperative continuation which the interrupt dispatcher must
-         * reject; if the user waiter is then blocked, that leaves no
-         * dispatchable successor and strands the CPU in the idle loop.
+         * First offer a cooperative handoff to a READY kernel continuation.
+         * The boot EVENT lifecycle fixture deliberately waits from a kernel
+         * continuation, which cannot be restored by the interrupt dispatcher.
+         * thread_schedule_preempt() only selects cooperative continuations;
+         * if the READY waiter is a CPL3 interrupt-frame continuation, it
+         * returns without switching and the timer path below handles it.
          *
-         * STI;HLT is an atomic interruptible handoff: a pending PIT IRQ
-         * enters thread_schedule_interrupt(), saves this worker's CPL0
-         * continuation on its owned stack, and may dispatch the READY CPL3
-         * waiter. If no successor exists, the IRQ returns here safely.
+         * STI;HLT remains the production user-wait handoff: a pending PIT IRQ
+         * enters thread_schedule_interrupt(), saves this worker's CPL0 frame
+         * on its owned stack, and dispatches a READY CPL3 waiter. Keeping both
+         * paths preserves continuation-type isolation.
          */
         if (made_progress) {
             timer_request_preemption();
+            if (thread_schedule_preempt() == 0)
+                continue;
             __asm__ volatile ("sti; hlt" ::: "memory");
             continue;
         }
