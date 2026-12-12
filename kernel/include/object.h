@@ -228,6 +228,8 @@ int object_wait_deadline_attach(struct pros_thread *thread,
 int object_wait_deadline_service(void);
 /* Lock-free hint for the timer scheduler gate; no queue traversal or locking. */
 int object_wait_deadline_is_due(void);
+/* Locked integrity probe used before retiring the boot-only wait worker. */
+int object_wait_deadline_queue_empty(void);
 /* WaitAny/WaitAll across distinct EVENT objects; returns 1 immediate, 0 blocked. */
 int object_event_wait_many(struct pros_event_object *const *events,
                            uint32_t count, uint32_t wait_mode,
