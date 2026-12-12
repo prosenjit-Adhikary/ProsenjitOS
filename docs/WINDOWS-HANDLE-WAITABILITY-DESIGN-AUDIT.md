@@ -513,13 +513,13 @@ Remaining gates: production typed EVENT/IPC adapters and coordinated drain, time
 **Validation boundary:** this is the kernel IPC wait API foundation, not yet a guest-visible finite receive/wait syscall. A dedicated IPC timeout boot regression, Windows HANDLE syscall/usercopy/LastError mapping, CPL3 finite-wait stress, WaitAny/WaitAll deadline sets, and SMP synchronization remain open. Exact-head CI must validate these changes before any pass is claimed.
 
 
-### Guest HANDLE zero-time wait syscall foundation — 2026-12-12
+### Guest HANDLE wait syscall and saved-frame continuation — 2026-12-12
 
-- Added ABI syscall number `PROSENJIT_SYS_HANDLE_WAIT_POLL = 20` and Win32-compatible `WAIT_OBJECT_0`, `WAIT_TIMEOUT`, and `WAIT_FAILED` result constants.
-- The dispatcher requires a valid current process Windows HANDLE table, `SYNCHRONIZE` access, and an EVENT object type. It acquires a strong object reference through `pros_win_handle_acquire()`, probes through the existing event state lock, and releases the acquired reference on every path.
-- Zero-time signaled probes consume auto-reset events through the existing `object_event_try_acquire()` contract; manual-reset events remain signaled. Unsignaled zero-time probes return `WAIT_TIMEOUT`. Invalid, revoked, or wrong-type handles return `WAIT_FAILED`.
-- The syscall is included in the default syscall policy mask and has source-contract guards for its ABI number, access check, object probe and zero-time restriction.
+- Added ABI syscall number `PROSENJIT_SYS_HANDLE_WAIT = 20`, `INFINITE`, and Win32-compatible `WAIT_OBJECT_0`, `WAIT_TIMEOUT`, and `WAIT_FAILED` result constants.
+- The syscall accepts a guest Windows HANDLE and a Win32 DWORD timeout in milliseconds. It requires `SYNCHRONIZE` guest access, an EVENT object type, and the corresponding native `PROSENJIT_CAP_READ` authority. The acquired object reference is released on immediate, error, and blocked paths.
+- Timeout zero uses the existing event try-acquire path; finite timeouts use `timer_win32_timeout_deadline()` and the shared deadline owner; `INFINITE` uses the same EVENT coordinator without a deadline link.
+- Blocking waits publish a private continuation token before registering the wait. After the common coordinator drains every owner link, the scheduler rewinds the saved CPL3 syscall frame to the wait instruction with that private token in RAX. The dispatcher consumes the already-published `thread->wait_completion` result and returns the Win32 wait status. It does not re-enter the event wait, so an auto-reset event cannot be consumed twice.
+- Synchronous completion during ARMING is distinguished from an immediate signaled probe by the wait generation; a deadline that wins during ARMING therefore returns `WAIT_TIMEOUT`, not `WAIT_OBJECT_0`.
+- Source-contract guards cover the syscall ABI, guest/native rights checks, timer conversion, infinite and finite wait paths, private continuation token, and terminal outcome mapping.
 
-**Explicit limitation:** this is a nonblocking poll syscall only. Nonzero timeout and blocking/infinite waits deliberately return `WAIT_FAILED`; they are not approximated by spinning or by re-entering the syscall after wake, which could incorrectly consume an auto-reset event twice. A proper blocking syscall continuation must preserve the terminal coordinator outcome and write it to the saved CPL3 frame exactly once. User-mode `GetLastError` mapping, multi-object wait, timeout conversion, and CPL3 runtime tests remain open.
-
-- Hardened the syscall's authority check: after the guest `SYNCHRONIZE` access check, the acquired native capability must also contain `PROSENJIT_CAP_READ`; the retained object reference is released on all post-acquire outcomes.
+**Validation boundary:** this syscall currently waits on one EVENT HANDLE. Process/thread waitable HANDLE types and production WaitAny/WaitAll guest ABI remain open. A dedicated CPL3 test must verify signal, auto-reset single-consumption, manual-reset persistence, finite timeout, timeout-vs-signal races, cancellation/revocation and saved-frame continuation. User-mode Win32 `GetLastError` mapping and full compatibility-layer integration remain open. The object locks and deadline heap are still UP-only; this work does not establish SMP safety.
