@@ -622,6 +622,119 @@ ipc_receive_retry: ;
             return;
         }
 
+        case PROSENJIT_SYS_HANDLE_WAIT_MANY: {
+            struct pros_process *process = process_current();
+            struct pros_thread *current = thread_current();
+            uint64_t user_handles = registers[5];
+            uint64_t count_value = registers[4];
+            uint64_t wait_all_value = registers[3];
+            uint64_t timeout_value = registers[2];
+            uint64_t guest_handles[PROS_WAIT_SET_MAX_OBJECTS];
+            struct pros_event_object *events[PROS_WAIT_SET_MAX_OBJECTS];
+            uint32_t count = (uint32_t)count_value;
+            uint32_t wait_mode;
+            uint32_t winner = PROS_WAIT_WINNER_NONE;
+            uint64_t deadline = 0u;
+            uint64_t generation_before_wait;
+            int deadline_kind;
+            int wait_rc;
+            uint32_t acquired = 0u;
+
+            if (!process || !current || !process->windows_handles ||
+                count_value == 0u ||
+                count_value > PROS_WAIT_SET_MAX_OBJECTS ||
+                wait_all_value > 1u || timeout_value > UINT32_MAX ||
+                !user_handles ||
+                copy_from_user(&process->address_space, guest_handles,
+                    user_handles, (uint64_t)count * sizeof(guest_handles[0])) != 0) {
+                registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+                return;
+            }
+            wait_mode = wait_all_value ? PROS_WAIT_SET_ALL : PROS_WAIT_SET_ANY;
+            for (; acquired < count; ++acquired) {
+                struct pros_object *object = 0;
+                uint64_t native_rights = 0u;
+                if (pros_win_handle_acquire(process->windows_handles,
+                        guest_handles[acquired], PROS_WIN_ACCESS_SYNCHRONIZE,
+                        PROS_OBJECT_EVENT, &object, &native_rights) != 0 ||
+                    !object || (native_rights & PROSENJIT_CAP_READ) == 0u) {
+                    if (object)
+                        (void)object_release(object);
+                    break;
+                }
+                events[acquired] = (struct pros_event_object *)object;
+            }
+            if (acquired != count) {
+                while (acquired != 0u) {
+                    --acquired;
+                    (void)object_release(&events[acquired]->object);
+                }
+                registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+                return;
+            }
+
+            deadline_kind = timer_win32_timeout_deadline(
+                (uint32_t)timeout_value, &deadline);
+            if (deadline_kind < 0) {
+                for (uint32_t i = 0u; i < count; ++i)
+                    (void)object_release(&events[i]->object);
+                registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+                return;
+            }
+
+            generation_before_wait = current->wait_generation;
+            current->interrupt_frame = 0;
+            current->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+            current->blocked_syscall =
+                PROSENJIT_SYSCALL_INTERNAL_WAIT_COMPLETE;
+            if (deadline_kind == 1)
+                wait_rc = object_event_wait_many(events, count, wait_mode,
+                                                  &winner);
+            else
+                wait_rc = object_event_wait_many_until(events, count,
+                    wait_mode, deadline, &winner);
+
+            int release_failed = 0;
+            for (uint32_t i = 0u; i < count; ++i)
+                if (object_release(&events[i]->object) != 0)
+                    release_failed = 1;
+            if (wait_rc == 0) {
+                /* Every published EVENT/deadline link retained its own owner. */
+                registers[0] = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
+                return;
+            }
+            current->blocked_syscall = 0u;
+            if (wait_rc < 0 || release_failed) {
+                registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+                return;
+            }
+            if (current->wait_generation != generation_before_wait) {
+                uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+                uint32_t completed_winner = PROS_WAIT_WINNER_NONE;
+                if (pros_wait_completion_read(&current->wait_completion,
+                        &outcome, &completed_winner) != 1) {
+                    registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+                    return;
+                }
+                if (outcome == PROS_WAIT_OUTCOME_TIMED_OUT)
+                    registers[0] = PROSENJIT_WIN_WAIT_TIMEOUT;
+                else if (outcome == PROS_WAIT_OUTCOME_SIGNALED &&
+                         (wait_mode == PROS_WAIT_SET_ALL ||
+                          completed_winner < count))
+                    registers[0] = PROSENJIT_WIN_WAIT_OBJECT_0 +
+                        (wait_mode == PROS_WAIT_SET_ANY ? completed_winner : 0u);
+                else
+                    registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+                return;
+            }
+            if (wait_mode == PROS_WAIT_SET_ALL || winner < count)
+                registers[0] = PROSENJIT_WIN_WAIT_OBJECT_0 +
+                    (wait_mode == PROS_WAIT_SET_ANY ? winner : 0u);
+            else
+                registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+            return;
+        }
+
         case PROSENJIT_SYS_HANDLE_WAIT: {
             struct pros_process *process = process_current();
             struct pros_thread *current = thread_current();
