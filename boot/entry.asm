@@ -346,6 +346,15 @@ user_test_entry:
     cmp eax, 0xFFFFFFFF
     jne .user_halt
 
+    ; Finite CPL3 wait must block, expire through the deadline worker,
+    ; detach its EVENT/deadline links, and resume via the syscall continuation.
+    mov eax, 20
+    mov rdi, [r14 + 24]         ; persistent unsignaled manual-reset EVENT
+    mov esi, 100                ; 100 ms finite timeout
+    int 0x80
+    cmp eax, 258                ; WAIT_TIMEOUT after a real blocked continuation
+    jne .user_halt
+
     ; WaitAll [auto-reset signaled, manual-reset unsignaled] must time out
     ; without consuming the auto-reset member.
     mov eax, 21
