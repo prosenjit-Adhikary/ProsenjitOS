@@ -15,4 +15,6 @@ struct pros_acpi_madt {
 int pros_acpi_parse_madt(const void *table, size_t available, struct pros_acpi_madt *out);
 /* Discover and validate RSDP -> RSDT/XSDT -> MADT through bounded firmware mappings. */
 int pros_acpi_discover_madt(struct pros_acpi_madt *out, uint64_t *root_physical_out);
+int pros_acpi_discover_madt_from_rsdp(const void *rsdp, size_t rsdp_size, struct pros_acpi_madt *out);
+int pros_acpi_discover_madt_from_multiboot2(uint64_t info_physical, struct pros_acpi_madt *out);
 #endif

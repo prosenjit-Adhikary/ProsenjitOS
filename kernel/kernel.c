@@ -2055,8 +2055,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     {
         struct pros_acpi_madt firmware_madt;
         uint64_t acpi_root_physical = 0u;
-        int acpi_rc = pros_acpi_discover_madt(
-            &firmware_madt, &acpi_root_physical);
+        int acpi_rc = boot_magic == MULTIBOOT2_BOOT_MAGIC ?
+            pros_acpi_discover_madt_from_multiboot2(
+                boot_info, &firmware_madt) :
+            pros_acpi_discover_madt(&firmware_madt, &acpi_root_physical);
         if (acpi_rc == 0) {
             serial_write("ProsenjitOS: ACPI RSDP/RSDT-XSDT/MADT discovery passed; CPUs=");
             serial_hex64(firmware_madt.cpu_count);

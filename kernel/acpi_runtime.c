@@ -229,30 +229,18 @@ static int acpi_map_checked_sdt(uint64_t physical, const char *signature,
     return 0;
 }
 
-int pros_acpi_discover_madt(struct pros_acpi_madt *out,
-                            uint64_t *root_physical_out)
+static int acpi_discover_root(uint64_t root_physical, int use_xsdt,
+                              struct pros_acpi_madt *out)
 {
     struct pros_acpi_madt parsed = {0};
-    uint64_t root_physical = 0u;
     uint64_t root_virtual = 0u;
     uint32_t root_length = 0u;
-    uint32_t entry_size;
+    uint32_t entry_size = use_xsdt ? 8u : 4u;
     uint32_t entry_count;
-    int use_xsdt = 0;
-    const char *root_signature;
+    const char *root_signature = use_xsdt ? "XSDT" : "RSDT";
 
-    if (root_physical_out)
-        *root_physical_out = 0u;
-    if (!out)
-        return -1;
-    if (acpi_find_root(&root_physical, &use_xsdt) != 0)
-        return -2;
-    if (root_physical_out)
-        *root_physical_out = root_physical;
-
-    root_signature = use_xsdt ? "XSDT" : "RSDT";
-    entry_size = use_xsdt ? 8u : 4u;
-    if ((root_physical & (entry_size - 1u)) != 0u)
+    if (!out || !root_physical ||
+        (root_physical & (entry_size - 1u)) != 0u)
         return -3;
     int root_map_rc = acpi_map_checked_sdt(root_physical, root_signature,
                                            &root_virtual, &root_length);
@@ -349,4 +337,89 @@ int pros_acpi_discover_madt(struct pros_acpi_madt *out,
     if (result == 0)
         *out = parsed;
     return result;
+}
+
+int pros_acpi_discover_madt_from_rsdp(const void *rsdp, size_t rsdp_size,
+                                     struct pros_acpi_madt *out)
+{
+    const uint8_t *p = (const uint8_t *)rsdp;
+    uint64_t root;
+    int use_xsdt = 0;
+
+    if (!p || !out || rsdp_size < 20u || rsdp_size > ACPI_RSDP_MAX_SIZE ||
+        pros_boot_v1_validate_rsdp(rsdp, rsdp_size) != 0)
+        return -1;
+
+    root = acpi_rd32(p + 16);
+    if (rsdp_size >= 36u && p[15] >= 2u) {
+        uint64_t xsdt = acpi_rd64(p + 24);
+        if (xsdt != 0u) {
+            root = xsdt;
+            use_xsdt = 1;
+        }
+    }
+    return acpi_discover_root(root, use_xsdt, out);
+}
+
+/*
+ * Multiboot2 ACPI tags carry a copied RSDP. Prefer this authenticated,
+ * length-delimited handoff over scanning legacy firmware windows.
+ */
+int pros_acpi_discover_madt_from_multiboot2(
+    uint64_t info_physical, struct pros_acpi_madt *out)
+{
+    const uint64_t early_identity_limit = 0x40000000ULL;
+    const uint32_t info_max_size = 1024u * 1024u;
+    const uint8_t *info;
+    uint32_t total_size;
+
+    if (!out || !info_physical ||
+        info_physical > early_identity_limit - 8u)
+        return -1;
+
+    info = (const uint8_t *)(uintptr_t)info_physical;
+    total_size = acpi_rd32(info);
+    if (total_size < 16u || total_size > info_max_size ||
+        total_size > early_identity_limit - info_physical)
+        return -2;
+
+    for (uint32_t offset = 8u; offset <= total_size - 8u;) {
+        const uint8_t *tag = info + offset;
+        uint32_t type = acpi_rd32(tag);
+        uint32_t tag_size = acpi_rd32(tag + 4);
+        if (tag_size < 8u || tag_size > total_size - offset)
+            return -3;
+        if (type == 0u)
+            return tag_size == 8u ? -4 : -3;
+        if (type == 14u || type == 15u) {
+            const uint8_t *rsdp = tag + 8u;
+            size_t rsdp_size = type == 14u ? 20u :
+                               (tag_size >= 28u ? acpi_rd32(rsdp + 20u) : 0u);
+            if (rsdp_size != 0u && rsdp_size <= tag_size - 8u)
+                return pros_acpi_discover_madt_from_rsdp(
+                    rsdp, rsdp_size, out);
+        }
+        uint64_t next = ((uint64_t)offset + tag_size + 7u) & ~7ULL;
+        if (next <= offset || next > total_size)
+            return -3;
+        offset = (uint32_t)next;
+    }
+    return -5;
+}
+
+int pros_acpi_discover_madt(struct pros_acpi_madt *out,
+                            uint64_t *root_physical_out)
+{
+    uint64_t root_physical = 0u;
+    int use_xsdt = 0;
+
+    if (root_physical_out)
+        *root_physical_out = 0u;
+    if (!out)
+        return -1;
+    if (acpi_find_root(&root_physical, &use_xsdt) != 0)
+        return -2;
+    if (root_physical_out)
+        *root_physical_out = root_physical;
+    return acpi_discover_root(root_physical, use_xsdt, out);
 }
