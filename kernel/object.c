@@ -1410,7 +1410,8 @@ static int object_event_wait_block_internal(
     if (event->waiter_count >= PROS_EVENT_WAITERS_MAX ||
         event->object.refcount == UINT32_MAX ||
         thread->wait_deadline_active != 0u ||
-        thread->wait_deadline_reserved != 0u) {
+        thread->wait_deadline_reserved != 0u ||
+        thread->wait_deadline_ticks != 0u) {
         object_irq_restore(irq_flags);
         return -1;
     }
@@ -1577,14 +1578,11 @@ static int object_event_wait_many_internal(
                 &event_coordinated_wait_ops, &pending_release) != 0)
             break;
     }
-    if (published == count && finite_deadline &&
+    int publish_failed = published != count;
+    if (!publish_failed && finite_deadline &&
         thread_wait_registration_publish_link_with_ops(
             thread, PROS_THREAD_WAIT_DEADLINE, thread,
             &deadline_wait_owner_ops, &pending_release) != 0)
-        published = count + 1u; /* publication failure; inspect link count below */
-    int publish_failed = published != count &&
-        !(finite_deadline && published == count + 1u);
-    if (finite_deadline && published == count + 1u)
         publish_failed = 1;
     object_irq_restore(irq_flags);
 
