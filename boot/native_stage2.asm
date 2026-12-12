@@ -234,9 +234,18 @@ acpi_rsdp_scan:
     xor di, di
     mov bp, 64
 .ebda_next:
+    ; ES:DI is caller-owned scan state; preserve it across both helpers.
+    push es
+    push di
     call acpi_rsdp_validate
+    pop di
+    pop es
     jc .ebda_advance
+    push es
+    push di
     call acpi_rsdp_candidate_accept
+    pop di
+    pop es
     jnc .found
 .ebda_advance:
     add di, 16
@@ -252,9 +261,17 @@ acpi_rsdp_scan:
     xor di, di
     mov bp, 4096
 .bios_e000_next:
+    push es
+    push di
     call acpi_rsdp_validate
+    pop di
+    pop es
     jc .bios_e000_advance
+    push es
+    push di
     call acpi_rsdp_candidate_accept
+    pop di
+    pop es
     jnc .found
 .bios_e000_advance:
     add di, 16
@@ -266,9 +283,17 @@ acpi_rsdp_scan:
     xor di, di
     mov bp, 4096
 .bios_f000_next:
+    push es
+    push di
     call acpi_rsdp_validate
+    pop di
+    pop es
     jc .bios_f000_advance
+    push es
+    push di
     call acpi_rsdp_candidate_accept
+    pop di
+    pop es
     jnc .found
 .bios_f000_advance:
     add di, 16
