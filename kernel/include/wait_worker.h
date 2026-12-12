@@ -11,6 +11,9 @@ struct pros_thread;
  * manager reset and before entering the first CPL3 continuation.
  */
 int thread_wait_worker_start(void);
+/* Discard the completed cooperative boot fixture worker and start a fresh
+ * interrupt-dispatchable production worker; refuses any outstanding work. */
+int thread_wait_worker_restart_after_boot_fixture(void);
 /* True only while the deferred completion worker accepts new submissions. */
 int thread_wait_worker_is_started(void);
 /* PIT-context nudge: wake the parked worker when the atomic deadline hint is due. */
