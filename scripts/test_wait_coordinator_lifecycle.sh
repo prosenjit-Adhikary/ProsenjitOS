@@ -66,6 +66,8 @@ grep -Fq 'event_coordinated_wait_ops' "$OBJECT_SOURCE"
 grep -Fq 'coordinated EVENT timeout/deadline worker handoff passed' "$KERNEL_SOURCE" || \
   grep -Fq 'coordinated timeout/deadline worker handoff passed' "$KERNEL_SOURCE"
 grep -Fq 'coordinated EVENT WaitAny winner-index handoff passed' "$KERNEL_SOURCE"
+grep -Fq 'kernel_mixed_owner_waitset_selftest' "$KERNEL_SOURCE"
+grep -Fq 'mixed EVENT/PROCESS/THREAD immediate WaitAny/WaitAll regressions passed' "$KERNEL_SOURCE"
 grep -Fq 'WaitAll atomic auto-reset regression' "$KERNEL_SOURCE"
 grep -Fq 'WaitAll manual-reset regression' "$KERNEL_SOURCE"
 

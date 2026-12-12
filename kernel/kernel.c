@@ -1141,6 +1141,51 @@ event_retry_done:
  * single waiter array and the shared thread registration; no test-only queue
  * or parallel waiter bookkeeping is introduced.
  */
+
+/*
+ * Exercise the production mixed-owner wait-set dispatcher with real typed
+ * PROCESS, THREAD and EVENT objects. These immediate paths intentionally
+ * avoid pretending to validate deferred handoff; the blocking paths have
+ * separate worker/QEMU regressions.
+ */
+static void kernel_mixed_owner_waitset_selftest(void)
+{
+    static struct pros_process process_owner;
+    static struct pros_thread thread_owner;
+    static struct pros_event_object event_owner;
+    struct pros_object *objects[3];
+    uint32_t winner = PROS_WAIT_WINNER_NONE;
+
+    object_init(&process_owner.object, PROS_OBJECT_PROCESS);
+    process_owner.state = PROS_PROCESS_READY;
+    object_init(&thread_owner.waitable_object, PROS_OBJECT_THREAD);
+    thread_owner.state = PROS_THREAD_DEAD;
+    if (object_event_init(&event_owner, 0, 0) != 0)
+        kernel_event_worker_handoff_fail(31u, &event_owner);
+
+    objects[0] = &process_owner.object;
+    objects[1] = &thread_owner.waitable_object;
+    objects[2] = &event_owner.object;
+    if (object_wait_set_block_internal(objects, 3u, PROS_WAIT_SET_ANY,
+            0, 0u, &winner) != 1 || winner != 1u)
+        kernel_event_worker_handoff_fail(32u, &event_owner);
+
+    /* WaitAll succeeds only after every typed owner is ready. */
+    process_owner.state = PROS_PROCESS_ZOMBIE;
+    if (object_event_set(&event_owner) != 0 ||
+        object_wait_set_block_internal(objects, 3u, PROS_WAIT_SET_ALL,
+            0, 0u, &winner) != 1 ||
+        event_owner.signaled != 0u)
+        kernel_event_worker_handoff_fail(33u, &event_owner);
+
+    if (object_release_owner(&event_owner.object) != 0 ||
+        object_release_owner(&thread_owner.waitable_object) != 0 ||
+        object_release_owner(&process_owner.object) != 0)
+        kernel_event_worker_handoff_fail(34u, &event_owner);
+
+    serial_write("ProsenjitOS: mixed EVENT/PROCESS/THREAD immediate WaitAny/WaitAll regressions passed\n");
+}
+
 static void kernel_ipc_worker_handoff_selftest(void)
 {
     static struct pros_ipc_channel signal_channel;
@@ -1501,6 +1546,7 @@ static void cpl3_bootstrap_user_thread_entry(void) {
     }
 
     kernel_event_worker_handoff_selftest();
+    kernel_mixed_owner_waitset_selftest();
     kernel_ipc_worker_handoff_selftest();
     if (kernel_windows_event_wait_syscall_selftest() != 0) {
         serial_write("ProsenjitOS: ERROR Windows EVENT HANDLE wait syscall regression failed\\n");
