@@ -286,7 +286,9 @@ void thread_wait_worker_deadline_tick(void)
     if (__atomic_load_n(&wait_worker_lifecycle, __ATOMIC_ACQUIRE) !=
             WAIT_WORKER_STARTED || !object_wait_deadline_is_due())
         return;
-    (void)pros_wait_worker_gate_signal(&wait_worker_gate);
+    int signal_rc = pros_wait_worker_gate_signal(&wait_worker_gate);
+    if (signal_rc == 1)
+        timer_request_preemption();
 }
 
 int thread_wait_worker_is_started(void)
@@ -418,6 +420,8 @@ int thread_wait_worker_commit_pre_retained(
         reservation, thread, generation, thread_wait_deferred_release);
     if (rc == 0 || rc == 1) {
         int signal_rc = pros_wait_worker_gate_signal(&wait_worker_gate);
+        if (signal_rc == 1)
+            timer_request_preemption();
         if (signal_rc < 0) {
             (void)pros_wait_worker_gate_fail(&wait_worker_gate);
             __atomic_store_n(&wait_worker_lifecycle, WAIT_WORKER_FAILED,
@@ -456,6 +460,8 @@ int thread_wait_worker_submit_pre_retained(struct pros_thread *thread,
         &wait_worker_queue, thread, generation, thread_wait_deferred_release);
     if (rc == 0 || rc == 1) {
         int signal_rc = pros_wait_worker_gate_signal(&wait_worker_gate);
+        if (signal_rc == 1)
+            timer_request_preemption();
         if (signal_rc < 0) {
             (void)pros_wait_worker_gate_fail(&wait_worker_gate);
             __atomic_store_n(&wait_worker_lifecycle, WAIT_WORKER_FAILED,
