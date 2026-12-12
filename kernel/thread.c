@@ -942,12 +942,32 @@ void thread_bootstrap(struct pros_thread *thread) {
          thread->continuation_kind != PROS_THREAD_CONTINUATION_INTERRUPT_FRAME))
         for (;;) __asm__ volatile ("cli; hlt");
     ((void (*)(void))(uintptr_t)thread->entry)();
+
+    /*
+     * A returning kernel continuation must not strand another cooperative
+     * continuation on the run queue. In particular, the wait worker may have
+     * yielded cooperatively to a short-lived kernel waiter; that waiter must
+     * schedule the worker again before falling back to the bootstrap idle
+     * stack. Keep current_thread pointing at this DEAD predecessor until the
+     * scheduler has selected and activated its successor.
+     */
+    uint64_t flags = thread_irq_save();
     thread->interrupt_frame = 0;
     thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     thread->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
+    thread->blocked_syscall = 0u;
     thread->state = PROS_THREAD_DEAD;
-    current_thread = 0;
-    (void)thread_activate_bootstrap_stack();
+    thread_irq_restore(flags);
+
+    if (thread_schedule_preempt() != 0) {
+        flags = thread_irq_save();
+        if (current_thread == thread)
+            current_thread = 0;
+        (void)thread_activate_bootstrap_stack();
+        thread_irq_restore(flags);
+    }
+
+    /* A DEAD thread is never requeued; successful handoff cannot return. */
     for (;;) __asm__ volatile ("cli; hlt");
 }
 extern void thread_start_trampoline(void);
