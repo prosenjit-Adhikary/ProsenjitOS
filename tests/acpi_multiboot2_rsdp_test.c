@@ -95,7 +95,7 @@ int main(void)
     put32(info + 36u, 36u);
     tag(info + 48u, 0u, 8u);
     CHECK(pros_acpi_extract_rsdp_from_multiboot2(
-        info, 56u, out, sizeof(out), &out_size) == -4);
+        info, 56u, out, sizeof(out), &out_size) == -45);
 
     puts("Multiboot2 ACPI RSDP extraction regression tests passed");
     return 0;
