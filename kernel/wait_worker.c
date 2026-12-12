@@ -420,8 +420,13 @@ int thread_wait_worker_commit_pre_retained(
         reservation, thread, generation, thread_wait_deferred_release);
     if (rc == 0 || rc == 1) {
         int signal_rc = pros_wait_worker_gate_signal(&wait_worker_gate);
-        if (signal_rc == 1)
-            timer_request_preemption();
+        /*
+         * RUNNING means the gate is accepting work, not that the worker is
+         * currently executing. It may still be READY behind the producer.
+         * Request a timer dispatch for every committed token so a queued
+         * worker is not stranded waiting for an unrelated scheduling event.
+         */
+        timer_request_preemption();
         if (signal_rc < 0) {
             (void)pros_wait_worker_gate_fail(&wait_worker_gate);
             __atomic_store_n(&wait_worker_lifecycle, WAIT_WORKER_FAILED,
@@ -460,8 +465,13 @@ int thread_wait_worker_submit_pre_retained(struct pros_thread *thread,
         &wait_worker_queue, thread, generation, thread_wait_deferred_release);
     if (rc == 0 || rc == 1) {
         int signal_rc = pros_wait_worker_gate_signal(&wait_worker_gate);
-        if (signal_rc == 1)
-            timer_request_preemption();
+        /*
+         * RUNNING means the gate is accepting work, not that the worker is
+         * currently executing. It may still be READY behind the producer.
+         * Request a timer dispatch for every committed token so a queued
+         * worker is not stranded waiting for an unrelated scheduling event.
+         */
+        timer_request_preemption();
         if (signal_rc < 0) {
             (void)pros_wait_worker_gate_fail(&wait_worker_gate);
             __atomic_store_n(&wait_worker_lifecycle, WAIT_WORKER_FAILED,
