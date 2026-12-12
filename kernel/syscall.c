@@ -642,6 +642,7 @@ ipc_receive_retry: ;
                 return;
             }
 
+            uint64_t generation_before_wait = current->wait_generation;
             int wait_rc;
             if ((uint32_t)timeout_value == 0u) {
                 wait_rc = object_event_try_acquire(
@@ -690,6 +691,20 @@ ipc_receive_retry: ;
             current->blocked_syscall = 0u;
             if (release_rc != 0 || wait_rc < 0) {
                 registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+                return;
+            }
+            if (current->wait_generation != generation_before_wait) {
+                uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+                if (pros_wait_completion_read(
+                        &current->wait_completion, &outcome, 0) != 1) {
+                    registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+                    return;
+                }
+                registers[0] = outcome == PROS_WAIT_OUTCOME_SIGNALED
+                    ? PROSENJIT_WIN_WAIT_OBJECT_0
+                    : outcome == PROS_WAIT_OUTCOME_TIMED_OUT
+                        ? PROSENJIT_WIN_WAIT_TIMEOUT
+                        : PROSENJIT_WIN_WAIT_FAILED;
                 return;
             }
             registers[0] = PROSENJIT_WIN_WAIT_OBJECT_0;
