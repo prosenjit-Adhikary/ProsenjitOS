@@ -187,6 +187,136 @@ validate_usable_range:
 ; and splits the usable record containing the handoff into usable/reserved/
 ; usable pieces. This ensures the parser can prove the whole handoff allocation
 ; is firmware-reserved before the PMM accepts the map.
+; Find and validate the firmware RSDP in the EBDA/BIOS search windows.
+; The v1 handoff carries its physical address; the kernel copies the bytes
+; before replacing the bootstrap identity map.
+find_acpi_rsdp:
+    mov ax, [0x040E]
+    cmp ax, 0x8000
+    jb .bios
+    cmp ax, 0xA000
+    jae .bios
+    mov es, ax
+    xor di, di
+    mov cx, 1024
+    call scan_rsdp_segment
+    jnc .done
+.bios:
+    mov ax, 0xE000
+    mov es, ax
+    xor di, di
+    mov cx, 0xFFFF
+    call scan_rsdp_segment
+    jnc .done
+    mov ax, 0xF000
+    mov es, ax
+    xor di, di
+    mov cx, 0xFFFF
+    call scan_rsdp_segment
+.done:
+    ret
+
+; ES:DI is the candidate window start; CX is its bounded byte length.
+; Search is 16-byte aligned and checks both RSDP checksums and root alignment.
+scan_rsdp_segment:
+.scan:
+    cmp cx, 20
+    jb .not_found
+    cmp dword [es:di], 0x20445352       ; "RSD "
+    jne .next
+    cmp dword [es:di + 4], 0x20525450   ; "PTR "
+    jne .next
+
+    mov bx, 20
+    mov al, [es:di + 15]
+    test al, al
+    jz .root_check
+    cmp al, 1
+    je .next
+    cmp cx, 36
+    jb .next
+    mov eax, [es:di + 20]
+    cmp eax, 36
+    jb .next
+    cmp eax, 4096
+    ja .next
+    cmp eax, ecx
+    ja .next
+    mov bx, ax
+
+.root_check:
+    ; Prefer a valid XSDT; otherwise require a valid aligned RSDT.
+    cmp byte [es:di + 15], 0
+    je .check_rsdt
+    mov eax, [es:di + 24]
+    or eax, [es:di + 28]
+    test eax, eax
+    jz .check_rsdt
+    test dword [es:di + 24], 7
+    jnz .next
+    jmp .checksum20
+.check_rsdt:
+    mov eax, [es:di + 16]
+    test eax, eax
+    jz .next
+    test eax, 3
+    jnz .next
+
+.checksum20:
+    push cx
+    push si
+    mov si, di
+    mov cx, 20
+    xor dl, dl
+.sum20:
+    mov al, [es:si]
+    add dl, al
+    inc si
+    loop .sum20
+    pop si
+    pop cx
+    test dl, dl
+    jnz .next
+
+    cmp byte [es:di + 15], 0
+    je .publish
+    push cx
+    push si
+    mov si, di
+    mov cx, bx
+    xor dl, dl
+.sum_extended:
+    mov al, [es:si]
+    add dl, al
+    inc si
+    loop .sum_extended
+    pop si
+    pop cx
+    test dl, dl
+    jnz .next
+
+.publish:
+    mov ax, es
+    movzx eax, ax
+    shl eax, 4
+    movzx edx, di
+    add eax, edx
+    mov [BOOT_V1_BUFFER + 80], eax
+    mov dword [BOOT_V1_BUFFER + 84], 0
+    mov [BOOT_V1_BUFFER + 88], bx
+    clc
+    ret
+
+.next:
+    add di, 16
+    sub cx, 16
+    jmp .scan
+.not_found:
+    stc
+    ret
+
+
+
 build_boot_v1_info:
     ; Clear the complete fixed-size allocation (128-byte header + room for
     ; 34 map records). The actual map count may be smaller.
@@ -374,134 +504,6 @@ build_boot_v1_info:
     ret
 
  
-; Find and validate the firmware RSDP in the EBDA/BIOS search windows.
-; The v1 handoff carries its physical address; the kernel copies the bytes
-; before replacing the bootstrap identity map.
-find_acpi_rsdp:
-    mov ax, [0x040E]
-    cmp ax, 0x8000
-    jb .bios
-    cmp ax, 0xA000
-    jae .bios
-    mov es, ax
-    xor di, di
-    mov cx, 1024
-    call scan_rsdp_segment
-    jnc .done
-.bios:
-    mov ax, 0xE000
-    mov es, ax
-    xor di, di
-    mov cx, 0xFFFF
-    call scan_rsdp_segment
-    jnc .done
-    mov ax, 0xF000
-    mov es, ax
-    xor di, di
-    mov cx, 0xFFFF
-    call scan_rsdp_segment
-.done:
-    ret
-
-; ES:DI is the candidate window start; CX is its bounded byte length.
-; Search is 16-byte aligned and checks both RSDP checksums and root alignment.
-scan_rsdp_segment:
-.scan:
-    cmp cx, 20
-    jb .not_found
-    cmp dword [es:di], 0x20445352       ; "RSD "
-    jne .next
-    cmp dword [es:di + 4], 0x20525450   ; "PTR "
-    jne .next
-
-    mov bx, 20
-    mov al, [es:di + 15]
-    test al, al
-    jz .root_check
-    cmp al, 1
-    je .next
-    cmp cx, 36
-    jb .next
-    mov bx, [es:di + 20]
-    cmp bx, 36
-    jb .next
-    cmp bx, 4096
-    ja .next
-    cmp bx, cx
-    ja .next
-
-.root_check:
-    ; Prefer a valid XSDT; otherwise require a valid aligned RSDT.
-    cmp byte [es:di + 15], 0
-    je .check_rsdt
-    mov eax, [es:di + 24]
-    or eax, [es:di + 28]
-    test eax, eax
-    jz .check_rsdt
-    test dword [es:di + 24], 7
-    jnz .next
-    jmp .checksum20
-.check_rsdt:
-    mov eax, [es:di + 16]
-    test eax, eax
-    jz .next
-    test eax, 3
-    jnz .next
-
-.checksum20:
-    push cx
-    push si
-    mov si, di
-    mov cx, 20
-    xor dl, dl
-.sum20:
-    mov al, [es:si]
-    add dl, al
-    inc si
-    loop .sum20
-    pop si
-    pop cx
-    test dl, dl
-    jnz .next
-
-    cmp byte [es:di + 15], 0
-    je .publish
-    push cx
-    push si
-    mov si, di
-    mov cx, bx
-    xor dl, dl
-.sum_extended:
-    mov al, [es:si]
-    add dl, al
-    inc si
-    loop .sum_extended
-    pop si
-    pop cx
-    test dl, dl
-    jnz .next
-
-.publish:
-    mov ax, es
-    movzx eax, ax
-    shl eax, 4
-    movzx edx, di
-    add eax, edx
-    mov [BOOT_V1_BUFFER + 80], eax
-    mov dword [BOOT_V1_BUFFER + 84], 0
-    mov [BOOT_V1_BUFFER + 88], bx
-    clc
-    ret
-
-.next:
-    add di, 16
-    sub cx, 16
-    jmp .scan
-.not_found:
-    stc
-    ret
-
-
 ; Append one 24-byte wire memory-map record at ES:DI. BP is the bounded
 ; output count; the maximum is the 32 firmware records plus two split pieces.
 .emit_map_entry:
