@@ -219,6 +219,11 @@ const struct pros_wait_owner_ops *object_event_coordinated_wait_ops(void);
 int object_event_set(struct pros_event_object *event);
 /* Returns 1 if acquired immediately, 0 if the current thread was blocked. */
 int object_event_wait_block(struct pros_event_object *event);
+/* Block on one EVENT until an absolute monotonic PIT-tick deadline. */
+int object_event_wait_block_until(struct pros_event_object *event,
+                                  uint64_t deadline_ticks);
+/* Called only by the deferred wait worker; never from timer IRQ context. */
+int object_wait_deadline_service(void);
 /* WaitAny/WaitAll across distinct EVENT objects; returns 1 immediate, 0 blocked. */
 int object_event_wait_many(struct pros_event_object *const *events,
                            uint32_t count, uint32_t wait_mode,
