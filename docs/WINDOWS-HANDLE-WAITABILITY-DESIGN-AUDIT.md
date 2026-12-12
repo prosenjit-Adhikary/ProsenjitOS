@@ -525,3 +525,12 @@ Remaining gates: production typed EVENT/IPC adapters and coordinated drain, time
 **Validation boundary:** this syscall currently waits on one EVENT HANDLE. Process/thread waitable HANDLE types and production WaitAny/WaitAll guest ABI remain open. A dedicated CPL3 test must verify signal, auto-reset single-consumption, manual-reset persistence, finite timeout, timeout-vs-signal races, cancellation/revocation and saved-frame continuation. User-mode Win32 `GetLastError` mapping and full compatibility-layer integration remain open. The object locks and deadline heap are still UP-only; this work does not establish SMP safety.
 
 - Extended `syscall_selftest()` so a process with a zero syscall policy must receive `EPERM` for `PROSENJIT_SYS_HANDLE_WAIT`; the source-contract script also requires this regression guard.
+
+
+### Finite deadlines for production multi-EVENT WaitAny/WaitAll — 2026-12-12
+
+- Extended the production multi-EVENT registration transaction with an optional absolute PIT-tick deadline link.
+- The same coordinated registration now owns every EVENT link plus its deadline link; the deadline is published only after all EVENT links, and the worker drains all links before the syscall continuation can resume.
+- Immediate WaitAny/WaitAll success remains atomic under the EVENT owner lock. Finite blocked waits use the same deadline owner and single-winner coordinator as single-EVENT waits; timeout does not consume auto-reset state.
+- The original infinite-wait API remains source-compatible. Added `object_event_wait_many_until()` for finite WaitAny/WaitAll callers.
+- This is a kernel API integration slice only. The guest HANDLE array syscall, bounded usercopy, Win32 WAIT_OBJECT_0 + index / WAIT_TIMEOUT / WAIT_FAILED mapping, LastError mapping, CPL3 end-to-end multiwait tests and SMP proof remain open. Exact-head CI is required before this change is considered validated.
