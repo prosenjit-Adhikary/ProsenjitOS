@@ -270,8 +270,8 @@ static int acpi_discover_root(uint64_t root_physical, int use_xsdt,
         uint64_t child_header_virtual = 0u;
         uint32_t child_length = 0u;
 
-        if (!child_physical ||
-            (child_physical & (entry_size - 1u)) != 0u) {
+        /* ACPI SDT targets are 4-byte aligned even when indexed by XSDT. */
+        if (!child_physical || (child_physical & 3u) != 0u) {
             result = -7;
             break;
         }
