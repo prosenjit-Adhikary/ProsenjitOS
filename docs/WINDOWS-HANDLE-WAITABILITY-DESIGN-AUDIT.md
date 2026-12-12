@@ -523,3 +523,5 @@ Remaining gates: production typed EVENT/IPC adapters and coordinated drain, time
 - Source-contract guards cover the syscall ABI, guest/native rights checks, timer conversion, infinite and finite wait paths, private continuation token, and terminal outcome mapping.
 
 **Validation boundary:** this syscall currently waits on one EVENT HANDLE. Process/thread waitable HANDLE types and production WaitAny/WaitAll guest ABI remain open. A dedicated CPL3 test must verify signal, auto-reset single-consumption, manual-reset persistence, finite timeout, timeout-vs-signal races, cancellation/revocation and saved-frame continuation. User-mode Win32 `GetLastError` mapping and full compatibility-layer integration remain open. The object locks and deadline heap are still UP-only; this work does not establish SMP safety.
+
+- Extended `syscall_selftest()` so a process with a zero syscall policy must receive `EPERM` for `PROSENJIT_SYS_HANDLE_WAIT`; the source-contract script also requires this regression guard.
