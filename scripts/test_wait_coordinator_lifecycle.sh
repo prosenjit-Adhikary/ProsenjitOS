@@ -36,6 +36,8 @@ grep -Fq 'thread_wait_worker_is_started' "$ROOT/kernel/include/wait_worker.h"
 grep -Fq 'thread_wait_worker_is_ready' "$ROOT/kernel/include/wait_worker.h"
 grep -Fq 'thread_wait_worker_is_started(void)' "$ROOT/kernel/wait_worker.c"
 grep -Fq 'thread_wait_worker_is_ready(void)' "$ROOT/kernel/wait_worker.c"
+grep -Fq 'wait_worker_gate_accepts_work' "$ROOT/kernel/wait_worker.c"
+test "$(grep -Fc 'timer_request_preemption();' "$ROOT/kernel/wait_worker.c")" -ge 3
 
 IPC_SOURCE="$ROOT/kernel/ipc.c"
 IPC_HEADER="$ROOT/kernel/include/ipc.h"
