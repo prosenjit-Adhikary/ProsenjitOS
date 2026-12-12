@@ -92,11 +92,70 @@ static int sequence_exhaustion_test(void)
     return check(pros_wait_deadline_queue_insert(&q, &registration, 1u, 0u, 1u) == -1 && q.count == 0u, "sequence wrap rejected");
 }
 
+
+static uint32_t stress_random(uint32_t *state)
+{
+    *state = *state * 1664525u + 1013904223u;
+    return *state;
+}
+
+static int deterministic_heap_stress_test(void)
+{
+    struct pros_wait_deadline_queue q;
+    struct pros_wait_deadline_entry previous, current;
+    int registrations[PROS_WAIT_DEADLINE_QUEUE_CAPACITY];
+    uint32_t order[PROS_WAIT_DEADLINE_QUEUE_CAPACITY];
+    uint32_t random_state = 0x51A7E123u;
+
+    pros_wait_deadline_queue_init(&q);
+    for (uint32_t i = 0u; i < PROS_WAIT_DEADLINE_QUEUE_CAPACITY; ++i) {
+        order[i] = i;
+        uint64_t deadline = (uint64_t)(stress_random(&random_state) % 997u);
+        if (i == 0u)
+            deadline = UINT64_MAX;
+        if (pros_wait_deadline_queue_insert(&q, &registrations[i],
+                (uint64_t)i + 1u, i, deadline) != 0 ||
+            !pros_wait_deadline_queue_consistent(&q))
+            return check(0, "stress insert invariant");
+    }
+
+    /* Deterministically permute identities and remove half by exact key. */
+    for (uint32_t i = PROS_WAIT_DEADLINE_QUEUE_CAPACITY; i > 1u; --i) {
+        uint32_t j = stress_random(&random_state) % i;
+        uint32_t temporary = order[i - 1u];
+        order[i - 1u] = order[j];
+        order[j] = temporary;
+    }
+    for (uint32_t i = 0u; i < PROS_WAIT_DEADLINE_QUEUE_CAPACITY / 2u; ++i) {
+        uint32_t id = order[i];
+        if (pros_wait_deadline_queue_remove(&q, &registrations[id],
+                (uint64_t)id + 1u, id, &current) != 1 ||
+            current.registration != &registrations[id] ||
+            !pros_wait_deadline_queue_consistent(&q))
+            return check(0, "stress exact removal invariant");
+    }
+
+    if (pros_wait_deadline_queue_peek(&q, &previous) != 1)
+        return check(0, "stress nonempty peek");
+    for (uint32_t i = 0u; i < PROS_WAIT_DEADLINE_QUEUE_CAPACITY / 2u; ++i) {
+        if (pros_wait_deadline_queue_pop_due(&q, UINT64_MAX, &current) != 1)
+            return check(0, "stress due pop");
+        if (current.deadline < previous.deadline ||
+            (current.deadline == previous.deadline &&
+             current.order <= previous.order))
+            return check(0, "stress monotonic heap order");
+        previous = current;
+        if (!pros_wait_deadline_queue_consistent(&q))
+            return check(0, "stress pop invariant");
+    }
+    return check(q.count == 0u, "stress drained");
+}
+
 int main(void)
 {
     if (ordering_and_due_test() || exact_generation_cancel_test() ||
         capacity_and_duplicate_test() || corruption_fails_closed_test() ||
-        sequence_exhaustion_test())
+        sequence_exhaustion_test() || deterministic_heap_stress_test())
         return 1;
     puts("ProsenjitOS: bounded wait deadline queue tests passed");
     return 0;
