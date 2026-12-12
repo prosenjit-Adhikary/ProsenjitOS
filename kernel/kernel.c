@@ -1193,6 +1193,118 @@ static void kernel_mixed_owner_waitset_selftest(void)
     serial_write("ProsenjitOS: mixed EVENT/PROCESS/THREAD immediate WaitAny/WaitAll regressions passed\n");
 }
 
+/*
+ * Exercise real blocking mixed-owner WaitAny/WaitAll completion. Each wait
+ * publishes EVENT, PROCESS and THREAD links, then completes through the
+ * production owner notification and deferred worker paths.
+ */
+static void kernel_mixed_owner_waitset_blocking_selftest(void)
+{
+    static struct pros_process process_owner;
+    static struct pros_thread thread_owner;
+    static struct pros_event_object event_owner;
+    struct pros_object *objects[3];
+    uint32_t winner = PROS_WAIT_WINNER_NONE;
+    uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+
+    object_init(&process_owner.object, PROS_OBJECT_PROCESS);
+    process_owner.state = PROS_PROCESS_READY;
+    process_owner.wait_registration_count = 0u;
+    object_init(&thread_owner.waitable_object, PROS_OBJECT_THREAD);
+    thread_owner.state = PROS_THREAD_READY;
+    thread_owner.waitable_waiter_count = 0u;
+    if (object_event_init(&event_owner, 0, 0) != 0)
+        kernel_event_worker_handoff_fail(35u, &event_owner);
+
+    objects[0] = &event_owner.object;
+    objects[1] = &process_owner.object;
+    objects[2] = &thread_owner.waitable_object;
+
+    /* PROCESS wins WaitAny while EVENT and THREAD remain unsignaled. */
+    if (object_wait_set_block_internal(objects, 3u, PROS_WAIT_SET_ANY,
+            0, 0u, &winner) != 0 ||
+        thread_current() != &cpl3_bootstrap_thread ||
+        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+        event_owner.waiter_count != 1u ||
+        process_owner.wait_registration_count != 1u ||
+        thread_owner.waitable_waiter_count != 1u ||
+        event_owner.object.refcount != 2u ||
+        process_owner.object.refcount != 2u ||
+        thread_owner.waitable_object.refcount != 2u)
+        kernel_event_worker_handoff_fail(36u, &event_owner);
+
+    process_owner.state = PROS_PROCESS_ZOMBIE;
+    if (object_process_notify_waiters(&process_owner) != 0 ||
+        thread_schedule_preempt() != 0 ||
+        thread_current() != &cpl3_bootstrap_thread ||
+        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+        pros_wait_completion_read(&cpl3_bootstrap_thread.wait_completion,
+            &outcome, &winner) != 1 ||
+        outcome != PROS_WAIT_OUTCOME_SIGNALED || winner != 1u ||
+        event_owner.waiter_count != 0u ||
+        process_owner.wait_registration_count != 0u ||
+        thread_owner.waitable_waiter_count != 0u ||
+        event_owner.object.refcount != 1u ||
+        process_owner.object.refcount != 1u ||
+        thread_owner.waitable_object.refcount != 1u ||
+        !pros_wait_registration_idle(
+            &cpl3_bootstrap_thread.wait_registration))
+        kernel_event_worker_handoff_fail(37u, &event_owner);
+
+    /* WaitAll must remain blocked until the final EVENT owner becomes ready. */
+    process_owner.state = PROS_PROCESS_READY;
+    thread_owner.state = PROS_THREAD_READY;
+    winner = PROS_WAIT_WINNER_NONE;
+    outcome = PROS_WAIT_OUTCOME_NONE;
+    if (object_wait_set_block_internal(objects, 3u, PROS_WAIT_SET_ALL,
+            0, 0u, &winner) != 0 ||
+        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+        event_owner.waiter_count != 1u ||
+        process_owner.wait_registration_count != 1u ||
+        thread_owner.waitable_waiter_count != 1u)
+        kernel_event_worker_handoff_fail(38u, &event_owner);
+
+    process_owner.state = PROS_PROCESS_ZOMBIE;
+    if (object_process_notify_waiters(&process_owner) != 0 ||
+        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+        pros_wait_completion_read(&cpl3_bootstrap_thread.wait_completion,
+            0, 0) != 0)
+        kernel_event_worker_handoff_fail(39u, &event_owner);
+
+    thread_owner.state = PROS_THREAD_DEAD;
+    if (object_thread_notify_waiters(&thread_owner) != 0 ||
+        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
+        pros_wait_completion_read(&cpl3_bootstrap_thread.wait_completion,
+            0, 0) != 0)
+        kernel_event_worker_handoff_fail(40u, &event_owner);
+
+    if (object_event_set(&event_owner) != 0 ||
+        thread_schedule_preempt() != 0 ||
+        thread_current() != &cpl3_bootstrap_thread ||
+        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
+        pros_wait_completion_read(&cpl3_bootstrap_thread.wait_completion,
+            &outcome, &winner) != 1 ||
+        outcome != PROS_WAIT_OUTCOME_SIGNALED ||
+        winner != PROS_WAIT_WINNER_NONE ||
+        event_owner.waiter_count != 0u ||
+        process_owner.wait_registration_count != 0u ||
+        thread_owner.waitable_waiter_count != 0u ||
+        event_owner.object.refcount != 1u ||
+        process_owner.object.refcount != 1u ||
+        thread_owner.waitable_object.refcount != 1u ||
+        !pros_wait_registration_idle(
+            &cpl3_bootstrap_thread.wait_registration) ||
+        object_event_try_acquire(&event_owner) != 0)
+        kernel_event_worker_handoff_fail(41u, &event_owner);
+
+    if (object_release_owner(&event_owner.object) != 0 ||
+        object_release_owner(&thread_owner.waitable_object) != 0 ||
+        object_release_owner(&process_owner.object) != 0)
+        kernel_event_worker_handoff_fail(42u, &event_owner);
+
+    serial_write("ProsenjitOS: mixed blocking EVENT/PROCESS/THREAD WaitAny/WaitAll regressions passed\\n");
+}
+
 static void kernel_ipc_worker_handoff_selftest(void)
 {
     static struct pros_ipc_channel signal_channel;
@@ -1554,6 +1666,7 @@ static void cpl3_bootstrap_user_thread_entry(void) {
 
     kernel_event_worker_handoff_selftest();
     kernel_mixed_owner_waitset_selftest();
+    kernel_mixed_owner_waitset_blocking_selftest();
     kernel_ipc_worker_handoff_selftest();
     if (kernel_windows_event_wait_syscall_selftest() != 0) {
         serial_write("ProsenjitOS: ERROR Windows EVENT HANDLE wait syscall regression failed\\n");
