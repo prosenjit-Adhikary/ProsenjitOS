@@ -172,6 +172,14 @@ static uint64_t cpl3_bootstrap_user_stack_top;
 static uint64_t cpl3_bootstrap_user_handle;
 static uint64_t cpl3_spawn_child_pid;
 
+/* Persistent kernel-owned EVENT fixtures exposed only to the boot CPL3 test. */
+static struct pros_event_object cpl3_wait_auto_event;
+static struct pros_event_object cpl3_wait_manual_event;
+static struct pros_event_object cpl3_wait_unsignaled_event;
+static uint64_t cpl3_wait_auto_handle;
+static uint64_t cpl3_wait_manual_handle;
+static uint64_t cpl3_wait_unsignaled_handle;
+
 static void scheduler_test_init_entry(void) {
     for (;;) {
         ++scheduler_test_init_progress;
@@ -1904,6 +1912,28 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("ProsenjitOS: ERROR initial IPC test handle grant failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    if (object_event_init(&cpl3_wait_auto_event, 1, 0) != 0 ||
+        object_event_init(&cpl3_wait_manual_event, 1, 1) != 0 ||
+        object_event_init(&cpl3_wait_unsignaled_event, 0, 1) != 0) {
+        serial_write("ProsenjitOS: ERROR CPL3 wait EVENT fixture initialization failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    cpl3_wait_auto_handle = pros_win_handle_install(
+        init_process.windows_handles, &cpl3_wait_auto_event.object,
+        PROS_WIN_ACCESS_SYNCHRONIZE, PROSENJIT_CAP_READ, 0u);
+    cpl3_wait_manual_handle = pros_win_handle_install(
+        init_process.windows_handles, &cpl3_wait_manual_event.object,
+        PROS_WIN_ACCESS_SYNCHRONIZE, PROSENJIT_CAP_READ, 0u);
+    cpl3_wait_unsignaled_handle = pros_win_handle_install(
+        init_process.windows_handles, &cpl3_wait_unsignaled_event.object,
+        PROS_WIN_ACCESS_SYNCHRONIZE, PROSENJIT_CAP_READ, 0u);
+    if (cpl3_wait_auto_handle == PROS_WIN_HANDLE_INVALID ||
+        cpl3_wait_manual_handle == PROS_WIN_HANDLE_INVALID ||
+        cpl3_wait_unsignaled_handle == PROS_WIN_HANDLE_INVALID) {
+        serial_write("ProsenjitOS: ERROR CPL3 wait EVENT HANDLE grant failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
     process_set_current(&init_process);
     if (syscall_selftest(&init_process) != 0) {
         serial_write("ProsenjitOS: ERROR syscall dispatcher runtime self-test failed\n");
@@ -4210,6 +4240,18 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
 
     for (uint64_t i = 0; i < PROSENJIT_PAGE_SIZE; ++i)
         ((uint8_t *)(uintptr_t)user_data_page)[i] = 0;
+
+    /* User test data ABI for the bounded CPL3 HANDLE-wait fixtures. */
+    uint64_t *wait_fixture = (uint64_t *)(uintptr_t)user_data_page;
+    wait_fixture[1] = cpl3_wait_auto_handle;
+    wait_fixture[2] = cpl3_wait_manual_handle;
+    wait_fixture[3] = cpl3_wait_unsignaled_handle;
+    wait_fixture[8] = cpl3_wait_unsignaled_handle;
+    wait_fixture[9] = cpl3_wait_manual_handle;
+    wait_fixture[10] = cpl3_wait_manual_handle;
+    wait_fixture[11] = cpl3_wait_unsignaled_handle;
+    wait_fixture[12] = cpl3_wait_auto_handle;
+    wait_fixture[13] = cpl3_wait_auto_handle;
 
     if (address_space_map_user_page_owned(&init_process.address_space,
                                           PROSENJIT_USER_TEST_VA,
