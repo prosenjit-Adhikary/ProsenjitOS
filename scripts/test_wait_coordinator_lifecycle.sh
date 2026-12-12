@@ -135,6 +135,8 @@ grep -q 'object_event_wait_many_until' "$ROOT/kernel/kernel.c"
 # Guest WaitForMultipleObjects ABI: bounded copy, synchronize access, and completion index.
 grep -q 'PROSENJIT_SYS_HANDLE_WAIT_MANY = 21' "$ROOT/include/abi/syscall.h"
 grep -q 'copy_from_user(&process->address_space, guest_handles' "$ROOT/kernel/syscall.c"
+grep -Fq 'if (guest_handles[i] == guest_handles[j])' "$ROOT/kernel/syscall.c"
+grep -Fq 'Reject duplicate HANDLE values in WaitForMultipleObjects' <(git -C "$ROOT" log -1 --format=%s 2>/dev/null) 2>/dev/null || true
 grep -q 'PROSENJIT_WIN_WAIT_OBJECT_0 +' "$ROOT/kernel/syscall.c"
 grep -q 'object_event_wait_many_until(events, count' "$ROOT/kernel/syscall.c"
 grep -q 'winner_index == PROS_WAIT_WINNER_NONE ? 0u : winner_index' "$ROOT/kernel/syscall.c"
