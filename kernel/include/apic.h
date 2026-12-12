@@ -1,0 +1,37 @@
+#ifndef PROSENJIT_APIC_H
+#define PROSENJIT_APIC_H
+
+#include <stdint.h>
+#include "acpi_madt.h"
+
+#define PROS_APIC_OK 0
+#define PROS_APIC_EINVAL -1
+#define PROS_APIC_EUNSUPPORTED -2
+#define PROS_APIC_EFORMAT -3
+#define PROS_APIC_ERANGE -4
+#define PROS_APIC_EOVERLAP -5
+#define PROS_APIC_ENOTFOUND -6
+
+#define PROS_APIC_BASE_ENABLE (1ULL << 11)
+#define PROS_APIC_BASE_X2APIC (1ULL << 10)
+#define PROS_APIC_BASE_BSP (1ULL << 8)
+#define PROS_APIC_BASE_ADDRESS_MASK 0x0000000FFFFFF000ULL
+
+struct pros_apic_base_info {
+    uint64_t physical_base;
+    uint8_t globally_enabled;
+    uint8_t x2apic_enabled;
+    uint8_t is_bsp;
+};
+
+/* Pure decoder: does not execute RDMSR/WRMSR or touch hardware. */
+int pros_apic_decode_base_msr(uint64_t value, uint8_t has_msr,
+                              uint8_t has_apic, uint8_t physical_address_bits,
+                              struct pros_apic_base_info *out);
+
+/* Validate that firmware's LAPIC and IOAPIC MMIO windows are well-formed
+ * and mutually non-overlapping before any device mapping is attempted. */
+int pros_apic_validate_madt_topology(const struct pros_acpi_madt_info *madt,
+                                     uint8_t physical_address_bits);
+
+#endif
