@@ -109,8 +109,7 @@ static inline int pros_wait_deadline_queue_consistent(
         for (uint32_t j = i + 1u; j < queue->count; ++j) {
             const struct pros_wait_deadline_entry *other = &queue->entries[j];
             if ((entry->registration == other->registration &&
-                 entry->generation == other->generation &&
-                 entry->link_index == other->link_index) ||
+                 entry->generation == other->generation) ||
                 entry->order == other->order)
                 return 0;
         }
@@ -141,8 +140,7 @@ static inline int pros_wait_deadline_queue_insert(
     for (uint32_t i = 0u; i < queue->count; ++i) {
         const struct pros_wait_deadline_entry *existing = &queue->entries[i];
         if (existing->registration == registration &&
-            existing->generation == generation &&
-            existing->link_index == link_index)
+            existing->generation == generation)
             return -1;
     }
     entry = &queue->entries[queue->count];
