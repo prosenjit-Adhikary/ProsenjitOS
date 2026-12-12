@@ -157,6 +157,8 @@ grep -Fq 'object_event_init(&cpl3_wait_unsignaled_event, 1, 0)' "$ROOT/kernel/ke
 grep -Fq 'pros_win_handle_install(' "$ROOT/kernel/kernel.c"
 grep -Fq 'wait_fixture[8] = cpl3_wait_unsignaled_handle' "$ROOT/kernel/kernel.c"
 grep -Fq 'wait_fixture[12] = cpl3_wait_auto_handle' "$ROOT/kernel/kernel.c"
+grep -Fq 'wait_fixture[10] = cpl3_wait_auto_handle' "$ROOT/kernel/kernel.c"
+grep -Fq 'WaitAll [auto-reset signaled, manual-reset unsignaled]' "$ROOT/boot/entry.asm"
 grep -Fq 'mov eax, 20' "$ROOT/boot/entry.asm"
 grep -Fq 'mov eax, 21' "$ROOT/boot/entry.asm"
 grep -Fq 'mov rdi, 0x00007FFFFFFFFFF8' "$ROOT/boot/entry.asm"
