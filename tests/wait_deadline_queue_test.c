@@ -42,7 +42,9 @@ static int exact_generation_cancel_test(void)
         check(pros_wait_deadline_queue_insert(&q, &registration, 41u, 65u, 150u) == -1, "one deadline per generation") ||
         check(pros_wait_deadline_queue_insert(&q, &registration, 42u, 64u, 200u) == 0, "gen42") ||
         check(pros_wait_deadline_queue_remove(&q, &registration, 40u, 64u, &removed) == 0, "stale no-op") ||
-        check(pros_wait_deadline_queue_remove(&q, &registration, 41u, 64u, &removed) == 1 && removed.generation == 41u, "exact remove") ||
+        check(pros_wait_deadline_queue_remove(&q, &registration, 41u, 66u, &removed) == 0, "wrong link no-op") ||
+        check(q.count == 2u, "wrong link preserves both generations") ||
+        check(pros_wait_deadline_queue_remove(&q, &registration, 41u, 64u, &removed) == 1 && removed.generation == 41u && removed.link_index == 64u, "exact remove") ||
         check(q.count == 1u && q.entries[0].generation == 42u, "new generation retained") ||
         check(pros_wait_deadline_queue_remove(&q, &registration, 41u, 64u, &removed) == 0, "idempotent cancel") ||
         check(pros_wait_deadline_queue_remove(&q, &registration, 42u, 64u, &removed) == 1 && q.count == 0u, "remove new"))
