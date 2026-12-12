@@ -398,7 +398,7 @@ This follow-up has not yet been built or boot-tested.
 ### CPL3 guest wait syscall regression fixture (2026-12-12)
 
 - The existing Ring-3 `.user_text` boot fixture now invokes syscall 20 (`HANDLE_WAIT`) and syscall 21 (`HANDLE_WAIT_MANY`) using actual guest HANDLE values installed in the init process namespace.
-- Coverage includes duplicate HANDLE rejection before event acquisition, auto-reset single-consumption, manual-reset persistence, WaitAny winner-index mapping, WaitAll timeout with an unsignaled member, and preservation of the signaled manual-reset member after the WaitAll timeout.
+- Coverage includes duplicate HANDLE rejection before event acquisition, auto-reset single-consumption, manual-reset persistence, WaitAny winner-index mapping, WaitAll timeout with an unsignaled member, and preservation of the signaled auto-reset member after the incomplete WaitAll timeout.
 - Kernel setup uses three persistent EVENT objects and a bounded user data page containing the guest HANDLE array inputs. The test runs from CPL3 through the real `int 0x80` entry and syscall dispatcher; it is not a host-only source simulation.
 - The lifecycle script now checks that the kernel fixtures, user data layout, and actual CPL3 syscall instructions remain connected.
 - This fixture currently exercises zero-timeout paths. Blocking finite/infinite waits, resumed continuation from CPL3, LastError translation, and SMP execution remain separate validation gates until they have their own end-to-end tests.
