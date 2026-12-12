@@ -12,6 +12,7 @@
 #include "usercopy.h"
 #include "object.h"
 #include "process.h"
+#include "acpi.h"
 #include "thread.h"
 #include "wait_worker.h"
 #include "timer.h"
@@ -2049,6 +2050,23 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: paging deep invariant self-test passed\n");
+    {
+        struct pros_acpi_madt firmware_madt;
+        int acpi_rc = pros_acpi_discover_madt(&firmware_madt);
+        if (acpi_rc == 0) {
+            serial_write("ProsenjitOS: ACPI RSDP/RSDT-XSDT/MADT discovery passed; CPUs=");
+            serial_hex64(firmware_madt.cpu_count);
+            serial_write(" IOAPICs=");
+            serial_hex64(firmware_madt.ioapic_count);
+            serial_write(" LAPIC=");
+            serial_hex64(firmware_madt.lapic_address);
+            serial_write("\n");
+        } else {
+            serial_write("ProsenjitOS: ACPI MADT discovery unavailable; APIC/SMP remains disabled rc=");
+            serial_hex64((uint64_t)(int64_t)acpi_rc);
+            serial_write("\n");
+        }
+    }
 
     if (heap_init() != 0) {
         serial_write("ProsenjitOS: ERROR kernel heap initialization failed\n");

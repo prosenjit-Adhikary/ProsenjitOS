@@ -13,4 +13,6 @@ struct pros_acpi_madt {
 /* Validates one complete MADT; copies bounded topology and retains no firmware pointers.
  * Output is unchanged on every failure. */
 int pros_acpi_parse_madt(const void *table, size_t available, struct pros_acpi_madt *out);
+/* Discover and validate RSDP -> RSDT/XSDT -> MADT through bounded firmware mappings. */
+int pros_acpi_discover_madt(struct pros_acpi_madt *out);
 #endif
