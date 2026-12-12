@@ -318,6 +318,19 @@ int object_wait_deadline_is_due(void)
     return next != UINT64_MAX && next <= timer_ticks();
 }
 
+/* Return 1 only when the complete deadline heap is valid and empty. */
+int object_wait_deadline_queue_empty(void)
+{
+    uint64_t flags = object_irq_save();
+    int result = 1;
+    if (object_wait_deadlines_initialized) {
+        result = pros_wait_deadline_queue_consistent(&object_wait_deadlines)
+            ? (object_wait_deadlines.count == 0u ? 1 : 0) : -1;
+    }
+    object_irq_restore(flags);
+    return result;
+}
+
 static int deadline_link_index(const struct pros_wait_registration_link *link,
                                uint32_t *index_out)
 {
