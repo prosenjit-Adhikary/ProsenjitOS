@@ -127,3 +127,7 @@ grep -Fq 'coordinated EVENT revoke queue-saturation retry passed' "$ROOT/kernel/
 grep -Fq 'object_event_set(&signal_retry_event) != -1' "$ROOT/kernel/kernel.c"
 grep -Fq 'coordinated EVENT signal queue-saturation retry passed' "$ROOT/kernel/kernel.c"
 test "$(grep -Fc 'waiters[PROS_EVENT_WAITERS_MAX]' "$EVENT_HEADER")" -eq 1
+
+# Finite multi-EVENT waits must share the production deadline coordinator.
+grep -q 'object_event_wait_many_until' "$ROOT/kernel/object.c"
+grep -q 'object_event_wait_many_until' "$ROOT/kernel/kernel.c"
