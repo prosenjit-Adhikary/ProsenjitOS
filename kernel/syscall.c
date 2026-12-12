@@ -771,6 +771,7 @@ ipc_receive_retry: ;
         }
 
         case PROSENJIT_SYS_HANDLE_WAIT: {
+            static uint32_t cpl3_wait_trace_count;
             struct pros_process *process = process_current();
             struct pros_thread *current = thread_current();
             uint64_t guest_handle = registers[5];
@@ -778,6 +779,18 @@ ipc_receive_retry: ;
             uint64_t deadline = 0u;
             struct pros_object *object = 0;
             uint64_t native_rights = 0u;
+            int trace_wait = (cpu_frame[1] & 3u) == 3u &&
+                             cpl3_wait_trace_count < 4u;
+            if (trace_wait) {
+                ++cpl3_wait_trace_count;
+                syscall_serial_write("ProsenjitOS: CPL3 HANDLE_WAIT entered handle=");
+                syscall_serial_hex64(guest_handle);
+                syscall_serial_write(" timeout_ms=");
+                syscall_serial_hex64(timeout_value);
+                syscall_serial_write(" tid=");
+                syscall_serial_hex64(current ? current->tid : 0u);
+                syscall_serial_write("\\n");
+            }
             if (!process || !current || !process->windows_handles ||
                 timeout_value > UINT32_MAX ||
                 pros_win_handle_acquire(process->windows_handles, guest_handle,
@@ -813,6 +826,15 @@ ipc_receive_retry: ;
                 registers[0] = PROSENJIT_WIN_WAIT_FAILED;
                 return;
             }
+            if (trace_wait) {
+                syscall_serial_write("ProsenjitOS: CPL3 HANDLE_WAIT deadline_kind=");
+                syscall_serial_hex64((uint64_t)(int64_t)deadline_kind);
+                syscall_serial_write(" now_ticks=");
+                syscall_serial_hex64(timer_ticks());
+                syscall_serial_write(" deadline_ticks=");
+                syscall_serial_hex64(deadline);
+                syscall_serial_write("\\n");
+            }
 
             current->wait_api_object_count = 1u;
             current->wait_api_mode = 1u;
@@ -833,6 +855,19 @@ ipc_receive_retry: ;
                     (struct pros_event_object *)object, deadline);
 
             int release_rc = object_release(object);
+            if (trace_wait) {
+                syscall_serial_write("ProsenjitOS: CPL3 HANDLE_WAIT registration rc=");
+                syscall_serial_hex64((uint64_t)(int64_t)wait_rc);
+                syscall_serial_write(" thread_state=");
+                syscall_serial_hex64(current->state);
+                syscall_serial_write(" deadline_active=");
+                syscall_serial_hex64(current->wait_deadline_active);
+                syscall_serial_write(" link_count=");
+                syscall_serial_hex64(current->wait_registration.link_count);
+                syscall_serial_write(" worker_pending=");
+                syscall_serial_hex64(thread_wait_worker_debug_pending());
+                syscall_serial_write("\\n");
+            }
             if (wait_rc == 0) {
                 /* The EVENT/deadline registration now owns its own references. */
                 registers[0] = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
