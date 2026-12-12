@@ -79,6 +79,10 @@ grep -Fq 'object_wait_deadline_service' "$EVENT_SOURCE"
 grep -Fq 'object_event_wait_block_until' "$EVENT_SOURCE"
 grep -Fq 'object_wait_deadline_is_due' "$EVENT_SOURCE"
 grep -Fq 'object_wait_deadline_service()' "$WORKER_SOURCE"
+grep -Fq 'thread_wait_worker_deadline_tick' "$ROOT/kernel/include/wait_worker.h"
+grep -Fq 'object_wait_deadline_is_due()' "$WORKER_SOURCE"
+grep -Fq 'pros_wait_worker_gate_signal(&wait_worker_gate)' "$WORKER_SOURCE"
+grep -Fq 'thread_wait_worker_deadline_tick();' "$ROOT/kernel/timer.c"
 sed -n '/int object_wait_deadline_attach(/,/static int object_event_wait_block_internal/p' "$EVENT_SOURCE" | grep -Fq 'thread_wait_registration_publish_link_with_ops('
 sed -n '/static int deadline_owner_publish_locked/,/static int deadline_owner_validate_locked/p' "$EVENT_SOURCE" | grep -Fq 'object_wait_deadline_refresh_next_locked();'
 grep -Fq 'deadline_due' "$WORKER_SOURCE"
