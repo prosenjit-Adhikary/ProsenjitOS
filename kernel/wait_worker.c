@@ -1,6 +1,7 @@
 #include "wait_worker.h"
 
 #include "thread.h"
+#include "object.h"
 #include "wait_completion.h"
 
 #define PROS_WAIT_WORKER_TID 0xD0F3u
@@ -174,6 +175,17 @@ static void wait_worker_entry(void)
     for (;;) {
         uint64_t observed = pros_wait_worker_gate_observe(&wait_worker_gate);
         int made_progress = 0;
+
+        /*
+         * Finite wait deadlines are polled in worker context. The PIT IRQ
+         * only advances the monotonic clock; it never walks the heap, takes
+         * object locks, claims completions, or releases references.
+         */
+        int deadline_rc = object_wait_deadline_service();
+        if (deadline_rc < 0)
+            wait_worker_quarantine();
+        if (deadline_rc > 0)
+            made_progress = 1;
 
         for (;;) {
             int loaded = wait_worker_load_pending();
