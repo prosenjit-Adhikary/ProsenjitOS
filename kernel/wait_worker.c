@@ -22,6 +22,20 @@ static volatile uint32_t wait_worker_lifecycle;
 static volatile uint32_t wait_worker_pending_valid;
 static volatile uint32_t wait_worker_stopped;
 
+/*
+ * A live worker is ready to accept work while running or parked. PARKING and
+ * PARKED are normal idle states: the producer publishes the token first, then
+ * gate_signal atomically cancels the park and makes the worker runnable.
+ */
+static int wait_worker_gate_accepts_work(void)
+{
+    uint32_t state = __atomic_load_n(&wait_worker_gate.state,
+                                     __ATOMIC_ACQUIRE);
+    return state == PROS_WAIT_WORKER_GATE_RUNNING ||
+           state == PROS_WAIT_WORKER_GATE_PARKING ||
+           state == PROS_WAIT_WORKER_GATE_PARKED;
+}
+
 static uint64_t wait_worker_irq_save(void)
 {
     uint64_t flags;
@@ -296,8 +310,7 @@ int thread_wait_worker_is_ready(void)
     return __atomic_load_n(&wait_worker_lifecycle, __ATOMIC_ACQUIRE) ==
                WAIT_WORKER_STARTED &&
            __atomic_load_n(&wait_worker_stopped, __ATOMIC_ACQUIRE) == 0u &&
-           __atomic_load_n(&wait_worker_gate.state, __ATOMIC_ACQUIRE) ==
-               PROS_WAIT_WORKER_GATE_RUNNING;
+           wait_worker_gate_accepts_work();
 }
 
 int thread_wait_worker_start(void)
@@ -356,8 +369,7 @@ int thread_wait_worker_reserve(struct pros_wait_deferred_reservation *reservatio
     uint64_t flags = wait_worker_irq_save();
     if (__atomic_load_n(&wait_worker_lifecycle, __ATOMIC_ACQUIRE) !=
             WAIT_WORKER_STARTED ||
-        __atomic_load_n(&wait_worker_gate.state, __ATOMIC_ACQUIRE) !=
-            PROS_WAIT_WORKER_GATE_RUNNING) {
+        !wait_worker_gate_accepts_work()) {
         wait_worker_irq_restore(flags);
         return -1;
     }
@@ -397,8 +409,7 @@ int thread_wait_worker_commit_pre_retained(
     uint64_t flags = wait_worker_irq_save();
     if (__atomic_load_n(&wait_worker_lifecycle, __ATOMIC_ACQUIRE) !=
             WAIT_WORKER_STARTED ||
-        __atomic_load_n(&wait_worker_gate.state, __ATOMIC_ACQUIRE) !=
-            PROS_WAIT_WORKER_GATE_RUNNING) {
+        !wait_worker_gate_accepts_work()) {
         wait_worker_irq_restore(flags);
         return -1;
     }
@@ -435,8 +446,7 @@ int thread_wait_worker_submit_pre_retained(struct pros_thread *thread,
     uint64_t flags = wait_worker_irq_save();
     if (__atomic_load_n(&wait_worker_lifecycle, __ATOMIC_ACQUIRE) !=
             WAIT_WORKER_STARTED ||
-        __atomic_load_n(&wait_worker_gate.state, __ATOMIC_ACQUIRE) !=
-            PROS_WAIT_WORKER_GATE_RUNNING) {
+        !wait_worker_gate_accepts_work()) {
         wait_worker_irq_restore(flags);
         thread_wait_deferred_release(thread);
         return -1;
