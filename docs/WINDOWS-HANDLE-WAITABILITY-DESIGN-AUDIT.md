@@ -544,3 +544,6 @@ Remaining gates: production typed EVENT/IPC adapters and coordinated drain, time
 - The syscall uses the production coordinated WaitAny/WaitAll API, including its finite-deadline variant. Every temporary lookup reference is released after the wait API has either retained owner references for all published links or completed synchronously.
 - On completion, WaitAny returns `WAIT_OBJECT_0 + index`; WaitAll returns `WAIT_OBJECT_0`; timeout returns `WAIT_TIMEOUT`; validation, cancellation, revocation or coordinator failure returns `WAIT_FAILED`. The common saved-frame continuation now carries the winning index from the coordinator.
 - This does not yet prove end-to-end Win32 compatibility: no user-mode `WaitForMultipleObjects()` wrapper or `GetLastError()` implementation is present in the repository tree. CPL3 guest execution tests for 1/64 handles, invalid user arrays, signal races, auto-reset reservation, cancellation/revocation and saved-frame continuation remain required. SMP remains unvalidated.
+
+- The private continuation token returns `WAIT_OBJECT_0 + winner_index` for WaitAny, while preserving plain `WAIT_OBJECT_0` for WaitAll and single-EVENT waits (which carry no winner index).
+- The zero-policy syscall self-test also denies ABI syscall 21.
