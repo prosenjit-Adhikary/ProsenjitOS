@@ -485,6 +485,8 @@ jobs:
         run: |
           set +e
           timeout -k 2s 60s qemu-system-x86_64 \
+            -machine pc,acpi=on \
+            -smp 2 \
             -m 1536M \
             -drive format=raw,file=build/prosenjit-native-bios.img,if=ide \
             -device qemu-xhci,id=usb \
