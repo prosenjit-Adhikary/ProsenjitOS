@@ -1164,6 +1164,8 @@ static int thread_initialize(struct pros_thread *thread,
     thread->wait_deadline_ticks = 0u;
     thread->wait_deadline_active = 0u;
     thread->wait_deadline_reserved = 0u;
+    thread->wait_api_object_count = 0u;
+    thread->wait_api_mode = 0u;
     pros_wait_registration_init_empty(&thread->wait_registration);
     (void)pros_wait_completion_init(&thread->wait_completion, 1u);
     thread->blocked_syscall = 0;
