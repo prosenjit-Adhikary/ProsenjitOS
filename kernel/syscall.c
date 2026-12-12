@@ -612,7 +612,8 @@ ipc_receive_retry: ;
             if (!process || !process->windows_handles || timeout_ticks != 0u ||
                 pros_win_handle_acquire(process->windows_handles, guest_handle,
                     PROS_WIN_ACCESS_SYNCHRONIZE, PROS_OBJECT_EVENT,
-                    &object, &native_rights) != 0) {
+                    &object, &native_rights) != 0 ||
+                (native_rights & PROSENJIT_CAP_READ) == 0u) {
                 registers[0] = PROSENJIT_WIN_WAIT_FAILED;
                 return;
             }
