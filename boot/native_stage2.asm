@@ -338,9 +338,31 @@ acpi_rsdp_validate:
     loop .extended_checksum
     test al, al
     jnz .validate_done
+
+    ; Match the kernel validator: a nonzero XSDT is authoritative and must
+    ; be 8-byte aligned; otherwise require a nonzero 4-byte-aligned RSDT.
+    mov eax, [es:di + 24]
+    or eax, [es:di + 28]
+    test eax, eax
+    jz .extended_check_rsdt
+    test dword [es:di + 24], 7
+    jnz .validate_done
+    jmp .candidate_valid
+.extended_check_rsdt:
+    mov eax, [es:di + 16]
+    test eax, eax
+    jz .validate_done
+    test eax, 3
+    jnz .validate_done
     jmp .candidate_valid
 
 .legacy_valid:
+    ; ACPI 1.0 candidates need a usable RSDT, not merely a good checksum.
+    mov eax, [es:di + 16]
+    test eax, eax
+    jz .validate_done
+    test eax, 3
+    jnz .validate_done
     mov dword [acpi_candidate_size], 20
 
 .candidate_valid:
