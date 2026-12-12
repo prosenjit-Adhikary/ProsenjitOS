@@ -458,8 +458,10 @@ int thread_wait_worker_preemption_allowed(const struct pros_thread *current)
                        thread_is_queued(&wait_worker_thread);
     uint32_t gate_state =
         __atomic_load_n(&wait_worker_gate.state, __ATOMIC_ACQUIRE);
+    int deadline_due = object_wait_deadline_is_due();
     int allowed = worker_ready &&
-        (pending || gate_state == PROS_WAIT_WORKER_GATE_STOPPING);
+        (pending || deadline_due ||
+         gate_state == PROS_WAIT_WORKER_GATE_STOPPING);
     wait_worker_irq_restore(flags);
     return allowed;
 }
