@@ -39,6 +39,7 @@ static int exact_generation_cancel_test(void)
     int registration;
     pros_wait_deadline_queue_init(&q);
     if (check(pros_wait_deadline_queue_insert(&q, &registration, 41u, 64u, 100u) == 0, "gen41") ||
+        check(pros_wait_deadline_queue_insert(&q, &registration, 41u, 65u, 150u) == -1, "one deadline per generation") ||
         check(pros_wait_deadline_queue_insert(&q, &registration, 42u, 64u, 200u) == 0, "gen42") ||
         check(pros_wait_deadline_queue_remove(&q, &registration, 40u, 64u, &removed) == 0, "stale no-op") ||
         check(pros_wait_deadline_queue_remove(&q, &registration, 41u, 64u, &removed) == 1 && removed.generation == 41u, "exact remove") ||
