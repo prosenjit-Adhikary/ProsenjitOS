@@ -282,13 +282,17 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
     if (registers[0] == PROSENJIT_SYSCALL_INTERNAL_WAIT_COMPLETE) {
         struct pros_thread *current = thread_current();
         uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+        uint32_t winner_index = PROS_WAIT_WINNER_NONE;
         if (!current || pros_wait_completion_read(
-                &current->wait_completion, &outcome, 0) != 1) {
+                &current->wait_completion, &outcome, &winner_index) != 1) {
             registers[0] = PROSENJIT_WIN_WAIT_FAILED;
             return;
         }
-        if (outcome == PROS_WAIT_OUTCOME_SIGNALED)
-            registers[0] = PROSENJIT_WIN_WAIT_OBJECT_0;
+        if (outcome == PROS_WAIT_OUTCOME_SIGNALED &&
+            (winner_index == PROS_WAIT_WINNER_NONE ||
+             winner_index < PROS_WAIT_SET_MAX_OBJECTS))
+            registers[0] = PROSENJIT_WIN_WAIT_OBJECT_0 +
+                (winner_index == PROS_WAIT_WINNER_NONE ? 0u : winner_index);
         else if (outcome == PROS_WAIT_OUTCOME_TIMED_OUT)
             registers[0] = PROSENJIT_WIN_WAIT_TIMEOUT;
         else
@@ -1073,6 +1077,12 @@ int syscall_selftest(struct pros_process *process) {
         if (regs[0] != PROSENJIT_SYSCALL_EPERM) {
             process->syscall_policy = saved_policy;
             return -8;
+        }
+        regs[0] = PROSENJIT_SYS_HANDLE_WAIT_MANY;
+        syscall_dispatch(regs, frame);
+        if (regs[0] != PROSENJIT_SYSCALL_EPERM) {
+            process->syscall_policy = saved_policy;
+            return -9;
         }
 
         process->syscall_policy = saved_policy;
