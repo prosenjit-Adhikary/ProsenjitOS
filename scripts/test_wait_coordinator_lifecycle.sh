@@ -139,3 +139,10 @@ grep -q 'PROSENJIT_WIN_WAIT_OBJECT_0 +' "$ROOT/kernel/syscall.c"
 grep -q 'object_event_wait_many_until(events, count' "$ROOT/kernel/syscall.c"
 grep -q 'winner_index == PROS_WAIT_WINNER_NONE ? 0u : winner_index' "$ROOT/kernel/syscall.c"
 grep -q 'regs\[0\] = PROSENJIT_SYS_HANDLE_WAIT_MANY' "$ROOT/kernel/syscall.c"
+
+# A resumed guest wait validates its winner against the original wait-set shape.
+grep -Fq 'wait_api_object_count' "$ROOT/kernel/include/thread.h"
+grep -Fq 'wait_api_mode == 2u' "$ROOT/kernel/syscall.c"
+grep -Fq 'winner_index < current->wait_api_object_count' "$ROOT/kernel/syscall.c"
+grep -Fq 'current->wait_api_object_count = count' "$ROOT/kernel/syscall.c"
+grep -Fq 'current->wait_api_mode = 1u' "$ROOT/kernel/syscall.c"
