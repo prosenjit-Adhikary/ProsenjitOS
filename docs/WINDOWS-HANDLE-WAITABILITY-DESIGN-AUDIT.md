@@ -492,3 +492,11 @@ Remaining gates: production typed EVENT/IPC adapters and coordinated drain, time
 - Added source-contract guards for the production deadline owner, worker polling, scheduler hint and boot regression.
 
 **Validation boundary:** Security Architecture passed at the initial implementation checkpoint before the final bootstrap timeout regression and final source-guard additions. The exact-head Build/Boot workflow for the later source checkpoint is still required. The finite-deadline path is currently EVENT-only; IPC finite deadlines, public Windows HANDLE wait syscall/usercopy/result mapping, production WaitAny/WaitAll deadline sets, mixed randomized stress and SMP synchronization remain open. The object/registration locks and deadline heap remain UP-only. PR #767 must remain Draft/Open/Unmerged until exact-head CI and the remaining gates pass.
+
+
+### Deadline queue fail-closed hint refresh — 2026-12-12
+
+- Hardened `deadline_owner_publish_locked()`: when bounded heap insertion rejects a full or inconsistent queue, the owner now refreshes the lock-free earliest-deadline hint before returning failure.
+- A valid queue refresh publishes its actual earliest deadline; an inconsistent queue peek publishes the fail-closed zero hint. This prevents a stale `UINT64_MAX`/future hint from masking queue corruption and leaving the deferred worker asleep.
+- The source-contract regression now extracts the deadline publish function and requires the refresh call in that function.
+- This does not make the deadline heap SMP-safe and does not extend finite deadlines to IPC or production WaitAny/WaitAll.
