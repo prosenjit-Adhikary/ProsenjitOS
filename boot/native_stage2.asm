@@ -214,6 +214,8 @@ find_acpi_rsdp:
     mov cx, 0xFFFF
     call scan_rsdp_segment
 .done:
+    mov ax, 0
+    mov es, ax                 ; Restore the zero-based data segment for E820 writes.
     ret
 
 ; ES:DI is the candidate window start; CX is its bounded byte length.
