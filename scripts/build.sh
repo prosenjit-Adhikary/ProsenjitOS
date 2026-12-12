@@ -50,6 +50,15 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
 "$BUILD/acpi_madt_test"
 "$BUILD/boot_protocol_test"
 
+# Exercise the real Multiboot2 RSDP extractor, including the common case where
+# GRUB emits the legacy type-14 prefix before the complete type-15 RSDP.
+gcc -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+    -I"$ROOT/include" -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/boot_protocol.c" "$ROOT/kernel/acpi_runtime.c" \
+    "$ROOT/tests/acpi_multiboot2_rsdp_test.c" \
+    -Wl,--gc-sections -o "$BUILD/acpi_multiboot2_rsdp_test"
+"$BUILD/acpi_multiboot2_rsdp_test"
+
 # Exercise the real PMM initializer against a parsed v1 handoff. The host
 # fixture verifies that only usable pages are exposed and all firmware-owned
 # ranges stay unavailable; unused kernel code is discarded at link time.
