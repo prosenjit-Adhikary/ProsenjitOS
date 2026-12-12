@@ -534,3 +534,13 @@ Remaining gates: production typed EVENT/IPC adapters and coordinated drain, time
 - Immediate WaitAny/WaitAll success remains atomic under the EVENT owner lock. Finite blocked waits use the same deadline owner and single-winner coordinator as single-EVENT waits; timeout does not consume auto-reset state.
 - The original infinite-wait API remains source-compatible. Added `object_event_wait_many_until()` for finite WaitAny/WaitAll callers.
 - This is a kernel API integration slice only. The guest HANDLE array syscall, bounded usercopy, Win32 WAIT_OBJECT_0 + index / WAIT_TIMEOUT / WAIT_FAILED mapping, LastError mapping, CPL3 end-to-end multiwait tests and SMP proof remain open. Exact-head CI is required before this change is considered validated.
+
+
+### Guest WaitForMultipleObjects syscall integration — 2026-12-12
+
+- Added ABI syscall 21 for a bounded array of guest Windows EVENT HANDLEs, with explicit count (1–64), WaitAll boolean and Win32 millisecond timeout.
+- The complete HANDLE array is copied through `copy_from_user()` into a fixed-size kernel buffer before any HANDLE lookup or wait registration. Invalid counts, flags, pointers, object types, access rights, or native READ authority fail closed.
+- Each guest HANDLE requires SYNCHRONIZE access and resolves only to an EVENT object. Duplicate underlying EVENT objects are rejected by the existing production wait-set validator.
+- The syscall uses the production coordinated WaitAny/WaitAll API, including its finite-deadline variant. Every temporary lookup reference is released after the wait API has either retained owner references for all published links or completed synchronously.
+- On completion, WaitAny returns `WAIT_OBJECT_0 + index`; WaitAll returns `WAIT_OBJECT_0`; timeout returns `WAIT_TIMEOUT`; validation, cancellation, revocation or coordinator failure returns `WAIT_FAILED`. The common saved-frame continuation now carries the winning index from the coordinator.
+- This does not yet prove end-to-end Win32 compatibility: no user-mode `WaitForMultipleObjects()` wrapper or `GetLastError()` implementation is present in the repository tree. CPL3 guest execution tests for 1/64 handles, invalid user arrays, signal races, auto-reset reservation, cancellation/revocation and saved-frame continuation remain required. SMP remains unvalidated.
