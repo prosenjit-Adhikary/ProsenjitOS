@@ -61,6 +61,7 @@ test "$(grep -c 'waiters\[PROSENJIT_IPC_CAPACITY\]' "$IPC_HEADER")" -eq 1
 
 EVENT_SOURCE="$ROOT/kernel/object.c"
 EVENT_HEADER="$ROOT/kernel/include/object.h"
+WORKER_SOURCE="$ROOT/kernel/wait_worker.c"
 test "$(grep -c '^static const struct pros_wait_owner_ops event_coordinated_wait_ops =' "$EVENT_SOURCE")" -eq 1
 test "$(grep -c '^int object_event_wait_block(' "$EVENT_SOURCE")" -eq 1
 grep -Fq 'thread_wait_registration_begin_coordinated(' "$EVENT_SOURCE"
