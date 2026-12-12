@@ -312,11 +312,11 @@ static uint64_t syscall_event_modify(
 }
 
 /*
- * Guest wait syscall: EVENT HANDLEs support coordinated blocking waits.
- * PROCESS/THREAD HANDLEs support terminal-state observation, including mixed
- * sets when already satisfied; unsignaled PROCESS/THREAD owners are not yet
- * linked into the blocking coordinator and therefore fail closed.
- *
+ * Guest wait syscall: EVENT, PROCESS and THREAD HANDLEs share the coordinated
+ * blocking wait-set path. PROCESS/THREAD readiness is terminal-state based;
+ * EVENT readiness follows manual/auto-reset semantics. Mixed WaitAny/WaitAll
+ * registrations retain every owner until the deferred worker drains all links.
+ */
  * ABI registers: rdi=user HANDLE array, rsi=count, rdx=waitAll,
  * rcx=DWORD timeout_ms, rbx=reserved (must be zero).
  */
