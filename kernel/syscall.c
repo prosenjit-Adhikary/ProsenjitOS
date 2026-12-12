@@ -598,6 +598,36 @@ ipc_receive_retry: ;
             return;
         }
 
+        case PROSENJIT_SYS_HANDLE_WAIT_POLL: {
+            /*
+             * Zero-time probe only. Blocking waits require a continuation
+             * that returns the coordinator outcome without re-consuming
+             * an auto-reset event; never emulate this by re-entering wait.
+             */
+            struct pros_process *process = process_current();
+            uint64_t guest_handle = registers[5];
+            uint64_t timeout_ticks = registers[4];
+            struct pros_object *object = 0;
+            uint64_t native_rights = 0u;
+            if (!process || !process->windows_handles || timeout_ticks != 0u ||
+                pros_win_handle_acquire(process->windows_handles, guest_handle,
+                    PROS_WIN_ACCESS_SYNCHRONIZE, PROS_OBJECT_EVENT,
+                    &object, &native_rights) != 0) {
+                registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+                return;
+            }
+            int wait_rc = object_event_try_acquire(
+                (struct pros_event_object *)object);
+            int release_rc = object_release(object);
+            if (release_rc != 0 || wait_rc < 0) {
+                registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+                return;
+            }
+            registers[0] = wait_rc == 1
+                ? PROSENJIT_WIN_WAIT_OBJECT_0
+                : PROSENJIT_WIN_WAIT_TIMEOUT;
+            return;
+        }
         case PROSENJIT_SYS_FD_OPEN: {
             struct pros_process *process = process_current();
             char path[PROS_VFS_PATH_MAX];
