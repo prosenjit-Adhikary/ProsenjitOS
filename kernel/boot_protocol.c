@@ -322,7 +322,12 @@ int pros_boot_v1_validate_rsdp(const void *rsdp, size_t available_bytes)
     /* ACPI revision 0 is the original 20-byte RSDP. Revision 1 is
      * reserved/unsupported; revision 2 and later use the extended form. */
     if (bytes[15] == 0u) {
-        if (available_bytes != 20u) return -3;
+        uint32_t rsdt = (uint32_t)bytes[16] |
+                        ((uint32_t)bytes[17] << 8) |
+                        ((uint32_t)bytes[18] << 16) |
+                        ((uint32_t)bytes[19] << 24);
+        if (available_bytes != 20u || rsdt == 0u || (rsdt & 3u) != 0u)
+            return -3;
         for (size_t i = 0u; i < 20u; ++i) sum = (uint8_t)(sum + bytes[i]);
         return sum == 0u ? 0 : -4;
     }
@@ -334,6 +339,26 @@ int pros_boot_v1_validate_rsdp(const void *rsdp, size_t available_bytes)
                       ((uint32_t)bytes[23] << 24);
     if (declared_length < 36u || declared_length != available_bytes)
         return -5;
+
+    /* A nonzero XSDT pointer is authoritative and must be 8-byte aligned.
+     * Otherwise the legacy RSDT pointer must be present and 4-byte aligned. */
+    {
+        uint32_t rsdt = (uint32_t)bytes[16] |
+                        ((uint32_t)bytes[17] << 8) |
+                        ((uint32_t)bytes[18] << 16) |
+                        ((uint32_t)bytes[19] << 24);
+        uint64_t xsdt = (uint64_t)bytes[24] |
+                        ((uint64_t)bytes[25] << 8) |
+                        ((uint64_t)bytes[26] << 16) |
+                        ((uint64_t)bytes[27] << 24) |
+                        ((uint64_t)bytes[28] << 32) |
+                        ((uint64_t)bytes[29] << 40) |
+                        ((uint64_t)bytes[30] << 48) |
+                        ((uint64_t)bytes[31] << 56);
+        if ((xsdt != 0u && (xsdt & 7u) != 0u) ||
+            (xsdt == 0u && (rsdt == 0u || (rsdt & 3u) != 0u)))
+            return -8;
+    }
 
     /* ACPI reserves bytes 33..35 in the revision-2+ RSDP; require zero. */
     if (bytes[33] != 0u || bytes[34] != 0u || bytes[35] != 0u)

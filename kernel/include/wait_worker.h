@@ -20,6 +20,8 @@ int thread_wait_worker_deadline_publish(struct pros_thread *thread,
                                         uint64_t deadline_tick);
 uint32_t thread_wait_worker_debug_state(void);
 uint32_t thread_wait_worker_debug_pending(void);
+uint32_t thread_wait_worker_debug_reserved(void);
+uint32_t thread_wait_worker_debug_lock(void);
 
 /*
  * Submit after dropping the owner lock. The caller must already have acquired

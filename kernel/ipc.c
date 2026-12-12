@@ -779,7 +779,7 @@ static int ipc_channel_wait_legacy(struct pros_ipc_channel *channel,
     return PROSENJIT_IPC_OK;
 }
 
-static static int ipc_channel_wait_coordinated_internal(
+static int ipc_channel_wait_coordinated_internal(
     struct pros_ipc_channel *channel, struct pros_thread *thread,
     int has_deadline, uint64_t deadline_tick)
 {

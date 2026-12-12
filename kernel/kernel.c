@@ -1,4 +1,5 @@
 #include "prosenjit.h"
+#include "cpu_features.h"
 #include "memory.h"
 #include "paging.h"
 #include "heap.h"
@@ -12,6 +13,7 @@
 #include "usercopy.h"
 #include "object.h"
 #include "process.h"
+#include "acpi.h"
 #include "thread.h"
 #include "wait_worker.h"
 #include "timer.h"
@@ -82,6 +84,11 @@ static struct pros_storage_volume xhci_storage_volumes[PROS_STORAGE_MAX_VOLUMES]
 static struct pros_vfs_mount xhci_storage_mounts[PROS_STORAGE_MAX_VOLUMES];
 
 
+
+#define BOOT_ACPI_RSDP_COPY_CAP 4096u
+static uint8_t boot_acpi_rsdp_copy[BOOT_ACPI_RSDP_COPY_CAP] __attribute__((aligned(8)));
+static size_t boot_acpi_rsdp_copy_size;
+static int boot_acpi_rsdp_copy_status = -5;
 
 #define BOOT_ELF_IMAGE_CAP 65536u
 static uint8_t boot_user_elf[BOOT_ELF_IMAGE_CAP] __attribute__((aligned(16)));
@@ -506,6 +513,12 @@ static void kernel_event_worker_handoff_fail(
     serial_hex64(thread_wait_worker_debug_state());
     serial_write(" worker_pending=");
     serial_hex64(thread_wait_worker_debug_pending());
+    serial_write(" worker_reserved=");
+    serial_hex64(thread_wait_worker_debug_reserved());
+    serial_write(" worker_lock=");
+    serial_hex64(thread_wait_worker_debug_lock());
+    serial_write(" event_notify_error=");
+    serial_hex64(object_event_debug_notify_error());
     serial_write(" reg_state=");
     serial_hex64(cpl3_bootstrap_thread.wait_registration.state);
     serial_write(" reg_links=");
@@ -591,24 +604,33 @@ static void kernel_event_worker_handoff_selftest(void)
     if (object_release_owner(&signal_event.object) != 0)
         kernel_event_worker_handoff_fail(17u, &signal_event);
 
-    if (object_event_init(&revoked_event, 1, 0) != 0 ||
-        object_event_wait_block(&revoked_event) != 0 ||
-        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
-        object_revoke_all(&revoked_event.object) != 0 ||
-        thread_schedule_preempt() != 0 ||
-        thread_current() != &cpl3_bootstrap_thread ||
-        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING ||
-        revoked_event.waiter_count != 0u ||
-        revoked_event.waiters[0] != 0 ||
-        revoked_event.object.refcount != 1u ||
-        cpl3_bootstrap_thread.wait_registration_pins != 0u ||
-        cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
-        !pros_wait_registration_idle(
-            &cpl3_bootstrap_thread.wait_registration) ||
-        object_event_is_signaled(&revoked_event) != -1) {
-        serial_write("ProsenjitOS: ERROR coordinated EVENT revoke/worker handoff self-test failed\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
+    if (object_event_init(&revoked_event, 1, 0) != 0)
+        kernel_event_worker_handoff_fail(18u, &revoked_event);
+    if (object_event_wait_block(&revoked_event) != 0)
+        kernel_event_worker_handoff_fail(19u, &revoked_event);
+    if (thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED)
+        kernel_event_worker_handoff_fail(20u, &revoked_event);
+    if (object_revoke_all(&revoked_event.object) != 0)
+        kernel_event_worker_handoff_fail(21u, &revoked_event);
+    if (thread_schedule_preempt() != 0)
+        kernel_event_worker_handoff_fail(22u, &revoked_event);
+    if (thread_current() != &cpl3_bootstrap_thread)
+        kernel_event_worker_handoff_fail(23u, &revoked_event);
+    if (thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING)
+        kernel_event_worker_handoff_fail(24u, &revoked_event);
+    if (revoked_event.waiter_count != 0u || revoked_event.waiters[0] != 0)
+        kernel_event_worker_handoff_fail(25u, &revoked_event);
+    if (revoked_event.object.refcount != 1u)
+        kernel_event_worker_handoff_fail(26u, &revoked_event);
+    if (cpl3_bootstrap_thread.wait_registration_pins != 0u)
+        kernel_event_worker_handoff_fail(27u, &revoked_event);
+    if (cpl3_bootstrap_thread.waitable_object.refcount != 1u)
+        kernel_event_worker_handoff_fail(28u, &revoked_event);
+    if (!pros_wait_registration_idle(
+            &cpl3_bootstrap_thread.wait_registration))
+        kernel_event_worker_handoff_fail(29u, &revoked_event);
+    if (object_event_is_signaled(&revoked_event) != -1)
+        kernel_event_worker_handoff_fail(30u, &revoked_event);
 
     serial_write("ProsenjitOS: coordinated EVENT production signal/revoke worker handoff passed\n");
 
@@ -1126,6 +1148,51 @@ event_retry_done:
  * single waiter array and the shared thread registration; no test-only queue
  * or parallel waiter bookkeeping is introduced.
  */
+
+/*
+ * Exercise the production mixed-owner wait-set dispatcher with real typed
+ * PROCESS, THREAD and EVENT objects. These immediate paths intentionally
+ * avoid pretending to validate deferred handoff; the blocking paths have
+ * separate worker/QEMU regressions.
+ */
+static void kernel_mixed_owner_waitset_selftest(void)
+{
+    static struct pros_process process_owner;
+    static struct pros_thread thread_owner;
+    static struct pros_event_object event_owner;
+    struct pros_object *objects[3];
+    uint32_t winner = PROS_WAIT_WINNER_NONE;
+
+    object_init(&process_owner.object, PROS_OBJECT_PROCESS);
+    process_owner.state = PROS_PROCESS_READY;
+    object_init(&thread_owner.waitable_object, PROS_OBJECT_THREAD);
+    thread_owner.state = PROS_THREAD_DEAD;
+    if (object_event_init(&event_owner, 0, 0) != 0)
+        kernel_event_worker_handoff_fail(31u, &event_owner);
+
+    objects[0] = &process_owner.object;
+    objects[1] = &thread_owner.waitable_object;
+    objects[2] = &event_owner.object;
+    if (object_wait_set_block_internal(objects, 3u, PROS_WAIT_SET_ANY,
+            0, 0u, &winner) != 1 || winner != 1u)
+        kernel_event_worker_handoff_fail(32u, &event_owner);
+
+    /* WaitAll succeeds only after every typed owner is ready. */
+    process_owner.state = PROS_PROCESS_ZOMBIE;
+    if (object_event_set(&event_owner) != 0 ||
+        object_wait_set_block_internal(objects, 3u, PROS_WAIT_SET_ALL,
+            0, 0u, &winner) != 1 ||
+        event_owner.signaled != 0u)
+        kernel_event_worker_handoff_fail(33u, &event_owner);
+
+    if (object_release_owner(&event_owner.object) != 0 ||
+        object_release_owner(&thread_owner.waitable_object) != 0 ||
+        object_release_owner(&process_owner.object) != 0)
+        kernel_event_worker_handoff_fail(34u, &event_owner);
+
+    serial_write("ProsenjitOS: mixed EVENT/PROCESS/THREAD immediate WaitAny/WaitAll regressions passed\n");
+}
+
 static void kernel_ipc_worker_handoff_selftest(void)
 {
     static struct pros_ipc_channel signal_channel;
@@ -1486,6 +1553,7 @@ static void cpl3_bootstrap_user_thread_entry(void) {
     }
 
     kernel_event_worker_handoff_selftest();
+    kernel_mixed_owner_waitset_selftest();
     kernel_ipc_worker_handoff_selftest();
     if (kernel_windows_event_wait_syscall_selftest() != 0) {
         serial_write("ProsenjitOS: ERROR Windows EVENT HANDLE wait syscall regression failed\\n");
@@ -1625,9 +1693,25 @@ void user_mode_test_complete(void) {
     static const char *const spawn_envp[] = { "PROS_PHASE1=1" };
 
     if (!cpl3_spawn_parent || !cpl3_spawn_elf_size ||
-        process_current() != cpl3_spawn_parent ||
-        thread_terminate_process(cpl3_spawn_parent) != 0) {
-        serial_write("ProsenjitOS: ERROR bootstrap process thread termination before native spawn failed\n");
+        process_current() != cpl3_spawn_parent) {
+        serial_write("ProsenjitOS: ERROR bootstrap process context invalid before native spawn\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    int bootstrap_terminate_rc = thread_terminate_process(cpl3_spawn_parent);
+    if (bootstrap_terminate_rc != 0) {
+        serial_write("ProsenjitOS: ERROR bootstrap process thread termination before native spawn failed rc=");
+        serial_hex64((uint64_t)(int64_t)bootstrap_terminate_rc);
+        serial_write(" reason=");
+        serial_hex64(thread_termination_debug_reason_read());
+        serial_write(" tid=");
+        serial_hex64(thread_termination_debug_tid_read());
+        serial_write(" state=");
+        serial_hex64(thread_termination_debug_state_read());
+        serial_write(" owner=");
+        serial_hex64(thread_termination_debug_owner_kind_read());
+        serial_write(" frame_kind=");
+        serial_hex64(thread_termination_debug_frame_kind_read());
+        serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     process_set_current(0);
@@ -1847,7 +1931,19 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     uint8_t physical_bits = 0u;
     uint64_t physical_limit = 0u;
 
+    struct pros_cpu_features boot_cpu_features;
     serial_init();
+    if (pros_cpu_features_decode_leaf1_edx(leaf1_edx, &boot_cpu_features) != 0) {
+        serial_write("ProsenjitOS: ERROR boot CPU feature snapshot decode failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    serial_write("ProsenjitOS: boot CPU features MSR=");
+    serial_hex64(boot_cpu_features.has_msr);
+    serial_write(" PAE=");
+    serial_hex64(boot_cpu_features.has_pae);
+    serial_write(" APIC=");
+    serial_hex64(boot_cpu_features.has_apic);
+    serial_write(" (read-only capability snapshot)\\n");
     if (pros_boot_v1_decode_maxphyaddr(max_extended_leaf, leaf8_eax,
                                        leaf1_edx, &physical_bits,
                                        &physical_limit) != 0) {
@@ -1890,10 +1986,62 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
         serial_write("ProsenjitOS: ProsenjitOS Boot Protocol v1 validated\n");
+        serial_write("ProsenjitOS: native Boot Protocol RSDP physical=");
+        serial_hex64(boot_v1_view.header->acpi_rsdp_phys);
+        serial_write(" size=");
+        serial_hex64(boot_v1_view.header->acpi_rsdp_size);
+        serial_write("\n");
+        if (boot_v1_view.header->acpi_rsdp_phys != 0u) {
+            uint64_t rsdp_physical = boot_v1_view.header->acpi_rsdp_phys;
+            size_t rsdp_size = boot_v1_view.header->acpi_rsdp_size;
+            if (rsdp_size >= 20u && rsdp_size <= sizeof(boot_acpi_rsdp_copy) &&
+                rsdp_physical < 0x40000000ULL &&
+                rsdp_size <= 0x40000000ULL - rsdp_physical) {
+                const uint8_t *source =
+                    (const uint8_t *)(uintptr_t)rsdp_physical;
+                for (size_t i = 0u; i < rsdp_size; ++i)
+                    boot_acpi_rsdp_copy[i] = source[i];
+                if (pros_boot_v1_validate_rsdp(
+                        boot_acpi_rsdp_copy, rsdp_size) == 0) {
+                    boot_acpi_rsdp_copy_size = rsdp_size;
+                    boot_acpi_rsdp_copy_status = 0;
+                    serial_write("ProsenjitOS: native Boot Protocol ACPI RSDP copied before paging\n");
+                } else {
+                    boot_acpi_rsdp_copy_status = -4;
+                    serial_write("ProsenjitOS: ERROR native Boot Protocol ACPI RSDP validation failed\n");
+                }
+            } else {
+                boot_acpi_rsdp_copy_status = -1;
+                serial_write("ProsenjitOS: ERROR native Boot Protocol ACPI RSDP range rejected\n");
+            }
+        }
     } else if (boot_magic == PROSENJIT_NATIVE_BOOT_MAGIC) {
         serial_write("ProsenjitOS: native bootloader handoff accepted\n");
     } else {
         serial_write("ProsenjitOS: Multiboot2/GRUB handoff accepted\n");
+        /*
+         * Preserve the RSDP before physical_memory_init()/paging_init()
+         * replace the broad bootstrap map with a RAM-only direct map.
+         */
+        if (boot_info == 0u || (uint64_t)boot_info >= 0x40000000ULL) {
+            boot_acpi_rsdp_copy_status = -1;
+        } else {
+            boot_acpi_rsdp_copy_status =
+                pros_acpi_extract_rsdp_from_multiboot2(
+                    (const void *)(uintptr_t)boot_info,
+                    (size_t)(0x40000000ULL - (uint64_t)boot_info),
+                    boot_acpi_rsdp_copy, sizeof(boot_acpi_rsdp_copy),
+                    &boot_acpi_rsdp_copy_size);
+        }
+        serial_write("ProsenjitOS: Multiboot2 ACPI RSDP capture rc=");
+        serial_hex64((uint64_t)(int64_t)boot_acpi_rsdp_copy_status);
+        if (boot_acpi_rsdp_copy_status == 0) {
+            serial_write(" size=");
+            serial_hex64(boot_acpi_rsdp_copy_size);
+            serial_write(" revision=");
+            serial_hex64(boot_acpi_rsdp_copy[15]);
+        }
+        serial_write("\n");
     }
     idt_init();
     __asm__ volatile ("cli");
@@ -1980,6 +2128,52 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: paging deep invariant self-test passed\n");
+    {
+        struct pros_acpi_madt firmware_madt;
+        uint64_t acpi_root_physical = 0u;
+        int acpi_rc;
+        if (boot_magic == MULTIBOOT2_BOOT_MAGIC) {
+            if (boot_acpi_rsdp_copy_status == 0) {
+                acpi_rc = pros_acpi_discover_madt_from_rsdp(
+                    boot_acpi_rsdp_copy, boot_acpi_rsdp_copy_size,
+                    &firmware_madt);
+            } else if (boot_acpi_rsdp_copy_status == -5) {
+                /* Older GRUB implementations may omit the optional ACPI tag. */
+                acpi_rc = pros_acpi_discover_madt(
+                    &firmware_madt, &acpi_root_physical);
+            } else {
+                /* A malformed present tag must not be masked by a legacy scan. */
+                acpi_rc = boot_acpi_rsdp_copy_status;
+            }
+        } else if (boot_magic == PROSENJIT_BOOT_V1_MAGIC &&
+                   boot_acpi_rsdp_copy_status == 0) {
+            acpi_rc = pros_acpi_discover_madt_from_rsdp(
+                boot_acpi_rsdp_copy, boot_acpi_rsdp_copy_size,
+                &firmware_madt);
+        } else if (boot_magic == PROSENJIT_BOOT_V1_MAGIC &&
+                   boot_acpi_rsdp_copy_status != -5) {
+            /* A present but malformed native RSDP must not be masked by a scan. */
+            acpi_rc = boot_acpi_rsdp_copy_status;
+        } else {
+            acpi_rc = pros_acpi_discover_madt(
+                &firmware_madt, &acpi_root_physical);
+        }
+        if (acpi_rc == 0) {
+            serial_write("ProsenjitOS: ACPI RSDP/RSDT-XSDT/MADT discovery passed; CPUs=");
+            serial_hex64(firmware_madt.cpu_count);
+            serial_write(" IOAPICs=");
+            serial_hex64(firmware_madt.ioapic_count);
+            serial_write(" LAPIC=");
+            serial_hex64(firmware_madt.lapic_address);
+            serial_write("\n");
+        } else {
+            serial_write("ProsenjitOS: ACPI MADT discovery unavailable; APIC/SMP remains disabled rc=");
+            serial_hex64((uint64_t)(int64_t)acpi_rc);
+            serial_write(" root=");
+            serial_hex64(acpi_root_physical);
+            serial_write("\n");
+        }
+    }
 
     if (heap_init() != 0) {
         serial_write("ProsenjitOS: ERROR kernel heap initialization failed\n");

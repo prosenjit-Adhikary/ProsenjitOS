@@ -5,7 +5,6 @@ on:
     branches: [main]
   pull_request:
 
-# Ensure stale queued security checks do not block verification of the latest PR head.
 concurrency:
   group: prosenjitos-security-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -15,7 +14,6 @@ permissions:
   contents: read
 
 jobs:
-  # Keep the security contract gate on the same selected runner policy as build.
   select-runner:
     runs-on: ubuntu-latest
     outputs:
@@ -60,9 +58,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
           test -s docs/SECURITY-MALWARE.md
-
           required=(
             "TRUSTED"
             "VERIFIED"
@@ -77,17 +73,14 @@ jobs:
             "offline"
             "provider adapters"
           )
-
           for marker in "${required[@]}"; do
             if ! grep -Fqi -- "$marker" docs/SECURITY-MALWARE.md; then
               echo "::error::Security architecture marker missing: $marker"
               exit 1
             fi
           done
-
           grep -Fqi -- "File admission/security broker" docs/ROADMAP.md
           grep -Fqi -- "Malware containment tests" docs/ROADMAP.md
-
           echo "Security architecture contract validated."
 
       - name: Stress wait coordinator lifecycle contract
@@ -104,3 +97,9 @@ jobs:
           bash -n scripts/test_wait_completion_races.sh
           bash scripts/test_wait_completion_races.sh
 
+      - name: Stress concurrent multi-owner coordinator lifecycle
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n scripts/test_wait_coordinator_smp_stress.sh
+          bash scripts/test_wait_coordinator_smp_stress.sh

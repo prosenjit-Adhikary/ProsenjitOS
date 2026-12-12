@@ -20,6 +20,8 @@ static void make_rsdp_v0(uint8_t rsdp[20])
     memset(rsdp, 0, 20u);
     memcpy(rsdp, "RSD PTR ", 8u);
     rsdp[15] = 0u;
+    rsdp[16] = 0x00u;
+    rsdp[17] = 0x10u;
     set_checksum(rsdp, 20u, 8u);
 }
 
@@ -28,6 +30,8 @@ static void make_rsdp_v2(uint8_t *rsdp, size_t length)
     memset(rsdp, 0, length);
     memcpy(rsdp, "RSD PTR ", 8u);
     rsdp[15] = 2u;
+    rsdp[24] = 0x00u;
+    rsdp[25] = 0x20u;
     rsdp[20] = (uint8_t)length;
     rsdp[21] = (uint8_t)(length >> 8);
     rsdp[22] = (uint8_t)(length >> 16);
@@ -395,6 +399,10 @@ int main(void)
         uint8_t rsdp[20];
         make_rsdp_v0(rsdp);
         CHECK(pros_boot_v1_validate_rsdp(rsdp, sizeof(rsdp)) == 0);
+        rsdp[16] = 0x01u;
+        set_checksum(rsdp, 20u, 8u);
+        CHECK(pros_boot_v1_validate_rsdp(rsdp, sizeof(rsdp)) != 0);
+        make_rsdp_v0(rsdp);
         CHECK(pros_boot_v1_validate_rsdp(rsdp, 19u) != 0);
         CHECK(pros_boot_v1_validate_rsdp(rsdp, 21u) != 0);
         rsdp[9] ^= 1u;
@@ -406,6 +414,16 @@ int main(void)
         uint8_t rsdp[40];
         make_rsdp_v2(rsdp, 36u);
         CHECK(pros_boot_v1_validate_rsdp(rsdp, 36u) == 0);
+        rsdp[24] = 0x01u;
+        set_checksum(rsdp, 36u, 32u);
+        CHECK(pros_boot_v1_validate_rsdp(rsdp, 36u) != 0);
+        make_rsdp_v2(rsdp, 36u);
+        rsdp[24] = 0u;
+        rsdp[25] = 0u;
+        rsdp[16] = 0x01u;
+        set_checksum(rsdp, 20u, 8u);
+        set_checksum(rsdp, 36u, 32u);
+        CHECK(pros_boot_v1_validate_rsdp(rsdp, 36u) != 0);
         make_rsdp_v2(rsdp, 40u);
         CHECK(pros_boot_v1_validate_rsdp(rsdp, 40u) == 0);
         rsdp[0] ^= 1u;
