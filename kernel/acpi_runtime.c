@@ -67,6 +67,25 @@ static int acpi_rsdp_candidate(const uint8_t *scan, uint64_t physical,
         return 0;
     }
 
+    /*
+     * A checksum-valid signature alone is not sufficient: low-memory scans
+     * can encounter stale firmware copies. Reject candidates whose root
+     * pointer cannot satisfy the table's architectural alignment before
+     * allowing the scanner to stop at them.
+     */
+    if (p[15] == 0u) {
+        uint32_t rsdt = acpi_rd32(p + 16);
+        if (rsdt == 0u || (rsdt & 3u) != 0u)
+            return 0;
+    } else {
+        uint32_t rsdt = acpi_rd32(p + 16);
+        uint64_t xsdt = acpi_rd64(p + 24);
+        if ((rsdt != 0u && (rsdt & 3u) != 0u) ||
+            (xsdt != 0u && (xsdt & 7u) != 0u) ||
+            (rsdt == 0u && xsdt == 0u))
+            return 0;
+    }
+
     if (pros_boot_v1_validate_rsdp(p, size) != 0)
         return 0;
     *size_out = size;
