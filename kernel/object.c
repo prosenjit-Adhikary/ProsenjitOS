@@ -376,8 +376,15 @@ static int deadline_owner_publish_locked(
     if (pros_wait_deadline_queue_insert(&object_wait_deadlines,
             link->registration, link->generation, index,
             thread->wait_deadline_ticks) != 0) {
+        /*
+         * Fail closed: a full/corrupt heap must not leave an old atomic
+         * deadline hint masking the worker's queue-integrity check. A corrupt
+         * peek publishes zero, forcing deferred service to quarantine rather
+         * than silently treating the queue as empty.
+         */
         thread->wait_deadline_active = 0u;
         thread->wait_deadline_ticks = 0u;
+        object_wait_deadline_refresh_next_locked();
         return -1;
     }
     object_wait_deadline_refresh_next_locked();
