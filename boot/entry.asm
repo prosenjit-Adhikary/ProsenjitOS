@@ -346,7 +346,18 @@ user_test_entry:
     cmp eax, 0xFFFFFFFF
     jne .user_halt
 
-    ; The rejected duplicate array must not consume the auto-reset EVENT.
+    ; WaitAll [auto-reset signaled, manual-reset unsignaled] must time out
+    ; without consuming the auto-reset member.
+    mov eax, 21
+    lea rdi, [r14 + 80]
+    mov esi, 2
+    mov edx, 1
+    xor ecx, ecx
+    int 0x80
+    cmp eax, 258
+    jne .user_halt
+
+    ; The rejected duplicate and incomplete WaitAll must not consume EVENT.
     mov eax, 20
     mov rdi, [r14 + 8]
     xor esi, esi
@@ -384,16 +395,7 @@ user_test_entry:
     cmp eax, 1                    ; WAIT_OBJECT_0 + winner index
     jne .user_halt
 
-    ; WaitAll with one unsignaled member must time out without consuming
-    ; the already-signaled manual-reset member.
-    mov eax, 21
-    lea rdi, [r14 + 80]
-    mov esi, 2
-    mov edx, 1
-    xor ecx, ecx
-    int 0x80
-    cmp eax, 258
-    jne .user_halt
+    ; WaitAny leaves the manual-reset EVENT signaled for later waits.
     mov eax, 20
     mov rdi, [r14 + 16]
     xor esi, esi
