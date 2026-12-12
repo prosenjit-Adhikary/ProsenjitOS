@@ -1,5 +1,6 @@
 #include "timer.h"
 #include "pic.h"
+#include "wait_worker.h"
 
 #define PROSENJIT_PIT_BASE_HZ 1193182u
 
@@ -217,6 +218,8 @@ void timer_dispatch(uint64_t *frame) {
     (void)frame;
     ++ticks;
     ++irq_count;
+    /* Wake only the deferred worker gate when a finite wait deadline is due. */
+    thread_wait_worker_deadline_tick();
 
     /*
      * The timer is the real kernel heartbeat. The health watchdog is checked
