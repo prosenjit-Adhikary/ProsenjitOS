@@ -1477,7 +1477,21 @@ int thread_process_termination_preflight(struct pros_process *process) {
          */
         if (thread->continuation_kind ==
                 PROS_THREAD_CONTINUATION_INTERRUPT_FRAME) {
-            if (!thread->interrupt_frame) {
+            /*
+             * A syscall may terminate its own process while executing on the
+             * current thread's owned RSP0 stack. In that case the transient
+             * CPL3 frame is still on this stack, not published as a resumable
+             * saved frame; teardown will abandon this stack after switching
+             * to the bootstrap stack. Permit only this exact current/RUNNING,
+             * frame-less state. A non-current thread must retain a validated
+             * USER frame before its continuation can be discarded.
+             */
+            int current_syscall_abandonable =
+                thread == current_thread &&
+                thread->state == PROS_THREAD_RUNNING &&
+                !thread->interrupt_frame &&
+                thread->interrupt_frame_kind == PROS_INTERRUPT_FRAME_NONE;
+            if (!thread->interrupt_frame && !current_syscall_abandonable) {
                 thread_irq_restore(irq_flags);
                 return -1;
             }
@@ -5299,6 +5313,45 @@ int thread_kernel_selftest(void) {
     probe.wait_ops = 0;
     if (thread_process_termination_preflight(termination_probe_process) != 0)
         return -6;
+
+    /*
+     * A current CPL3 syscall can terminate its own process while its transient
+     * IRET frame remains on the active RSP0 stack. The frame-less continuation
+     * is safe to abandon only for the RUNNING current thread; the same shape
+     * on a non-current thread must continue to fail closed.
+     */
+    {
+        struct pros_thread *saved_current = current_thread;
+        uint32_t saved_state = probe.state;
+        uint32_t saved_continuation = probe.continuation_kind;
+        uint32_t saved_frame_kind = probe.interrupt_frame_kind;
+        struct pros_interrupt_frame *saved_frame = probe.interrupt_frame;
+
+        probe.state = PROS_THREAD_RUNNING;
+        probe.interrupt_frame = 0;
+        probe.interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+        probe.continuation_kind =
+            PROS_THREAD_CONTINUATION_INTERRUPT_FRAME;
+
+        current_thread = saved_current;
+        if (thread_process_termination_preflight(
+                termination_probe_process) == 0) {
+            current_thread = saved_current;
+            return -6;
+        }
+        current_thread = &probe;
+        if (thread_process_termination_preflight(
+                termination_probe_process) != 0) {
+            current_thread = saved_current;
+            return -6;
+        }
+        current_thread = saved_current;
+
+        probe.state = saved_state;
+        probe.continuation_kind = saved_continuation;
+        probe.interrupt_frame_kind = saved_frame_kind;
+        probe.interrupt_frame = saved_frame;
+    }
 
     /*
      * A valid active coordinator is accepted by the read-only termination
