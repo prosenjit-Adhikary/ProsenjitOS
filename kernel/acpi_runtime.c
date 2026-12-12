@@ -394,7 +394,7 @@ int pros_acpi_discover_madt_from_multiboot2(
         if (type == 14u || type == 15u) {
             const uint8_t *rsdp = tag + 8u;
             size_t rsdp_size = type == 14u ? 20u :
-                               (tag_size >= 28u ? acpi_rd32(rsdp + 20u) : 0u);
+                               (tag_size >= 44u ? acpi_rd32(rsdp + 20u) : 0u);
             if (rsdp_size != 0u && rsdp_size <= tag_size - 8u)
                 return pros_acpi_discover_madt_from_rsdp(
                     rsdp, rsdp_size, out);

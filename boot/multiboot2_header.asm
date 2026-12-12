@@ -20,6 +20,14 @@ mb2_header:
     dd 6                       ; Multiboot2 memory-map information tag
     align 8, db 0
 
+    ; Optional ACPI RSDP handoff (new format preferred, legacy supported).
+    dw 1                       ; information-request header tag
+    dw 1                       ; flags: optional for older GRUB implementations
+    dd 16                      ; tag header + two requested information types
+    dd 14                      ; ACPI old RSDP information tag
+    dd 15                      ; ACPI new RSDP information tag
+    align 8, db 0
+
     ; End tag
     dw 0
     dw 0
