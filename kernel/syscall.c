@@ -11,6 +11,7 @@ extern uint64_t cpu_get_kernel_stack(void);
 #include "intent.h"
 #include "ipc.h"
 #include "usercopy.h"
+#include "timer.h"
 #include "../include/abi/syscall.h"
 
 #define COM1_PORT 0x3F8u
@@ -270,6 +271,29 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
             syscall_serial_write("\n");
             ++syscall_entry_diag_count;
         }
+    }
+
+    /*
+     * A coordinated HANDLE wait resumes through this private syscall token.
+     * The completion record was published only after every owner link drained;
+     * reading it here avoids re-entering the wait and consuming an auto-reset
+     * EVENT a second time.
+     */
+    if (registers[0] == PROSENJIT_SYSCALL_INTERNAL_WAIT_COMPLETE) {
+        struct pros_thread *current = thread_current();
+        uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+        if (!current || pros_wait_completion_read(
+                &current->wait_completion, &outcome, 0) != 1) {
+            registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+            return;
+        }
+        if (outcome == PROS_WAIT_OUTCOME_SIGNALED)
+            registers[0] = PROSENJIT_WIN_WAIT_OBJECT_0;
+        else if (outcome == PROS_WAIT_OUTCOME_TIMED_OUT)
+            registers[0] = PROSENJIT_WIN_WAIT_TIMEOUT;
+        else
+            registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+        return;
     }
 
     struct pros_process *policy_process = process_current();
@@ -598,37 +622,80 @@ ipc_receive_retry: ;
             return;
         }
 
-        case PROSENJIT_SYS_HANDLE_WAIT_POLL: {
-            /*
-             * Zero-time probe only. Blocking waits require a continuation
-             * that returns the coordinator outcome without re-consuming
-             * an auto-reset event; never emulate this by re-entering wait.
-             */
+        case PROSENJIT_SYS_HANDLE_WAIT: {
             struct pros_process *process = process_current();
+            struct pros_thread *current = thread_current();
             uint64_t guest_handle = registers[5];
-            uint64_t timeout_ticks = registers[4];
+            uint64_t timeout_value = registers[4];
+            uint64_t deadline = 0u;
             struct pros_object *object = 0;
             uint64_t native_rights = 0u;
-            if (!process || !process->windows_handles || timeout_ticks != 0u ||
+            if (!process || !current || !process->windows_handles ||
+                timeout_value > UINT32_MAX ||
                 pros_win_handle_acquire(process->windows_handles, guest_handle,
                     PROS_WIN_ACCESS_SYNCHRONIZE, PROS_OBJECT_EVENT,
                     &object, &native_rights) != 0 ||
                 (native_rights & PROSENJIT_CAP_READ) == 0u) {
+                if (object)
+                    (void)object_release(object);
                 registers[0] = PROSENJIT_WIN_WAIT_FAILED;
                 return;
             }
-            int wait_rc = object_event_try_acquire(
-                (struct pros_event_object *)object);
+
+            int wait_rc;
+            if ((uint32_t)timeout_value == 0u) {
+                wait_rc = object_event_try_acquire(
+                    (struct pros_event_object *)object);
+                if (wait_rc >= 0)
+                    registers[0] = wait_rc == 1
+                        ? PROSENJIT_WIN_WAIT_OBJECT_0
+                        : PROSENJIT_WIN_WAIT_TIMEOUT;
+                else
+                    registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+                if (object_release(object) != 0)
+                    registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+                return;
+            }
+
+            int deadline_kind = timer_win32_timeout_deadline(
+                (uint32_t)timeout_value, &deadline);
+            if (deadline_kind < 0) {
+                (void)object_release(object);
+                registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+                return;
+            }
+
+            /*
+             * Publish the private continuation token before the owner links.
+             * A signal/timeout may win during ARMING; the coordinator then
+             * completes synchronously and this token is cleared below.
+             */
+            current->interrupt_frame = 0;
+            current->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
+            current->blocked_syscall =
+                PROSENJIT_SYSCALL_INTERNAL_WAIT_COMPLETE;
+            if (deadline_kind == 1)
+                wait_rc = object_event_wait_block(
+                    (struct pros_event_object *)object);
+            else
+                wait_rc = object_event_wait_block_until(
+                    (struct pros_event_object *)object, deadline);
+
             int release_rc = object_release(object);
+            if (wait_rc == 0) {
+                /* The EVENT/deadline registration now owns its own references. */
+                registers[0] = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
+                return;
+            }
+            current->blocked_syscall = 0u;
             if (release_rc != 0 || wait_rc < 0) {
                 registers[0] = PROSENJIT_WIN_WAIT_FAILED;
                 return;
             }
-            registers[0] = wait_rc == 1
-                ? PROSENJIT_WIN_WAIT_OBJECT_0
-                : PROSENJIT_WIN_WAIT_TIMEOUT;
+            registers[0] = PROSENJIT_WIN_WAIT_OBJECT_0;
             return;
         }
+
         case PROSENJIT_SYS_FD_OPEN: {
             struct pros_process *process = process_current();
             char path[PROS_VFS_PATH_MAX];
