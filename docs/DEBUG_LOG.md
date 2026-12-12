@@ -2962,3 +2962,27 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
   it from the run queue.
 - Follow-up code commit: `8406e705e0e044815ace8a08f36c5738ebd71ec9`.
 - Still not built or boot-tested.
+
+
+## 2026-12-12 — CPL3 finite HANDLE wait continuation fixture
+
+- Exact-head baseline `7a6b13a7fdb610687023ec4aa845171a2e2c6020` had
+  successful Security Architecture and Build/Boot workflows, including
+  warnings-as-errors build, ProsenjitFS, exFAT, ISO QEMU and Native BIOS QEMU.
+- Added a Ring-3 finite wait against the already-installed unsignaled
+  manual-reset EVENT HANDLE. The 100 ms timeout is intended to force the
+  production deadline queue/deferred worker to complete a genuinely blocked
+  syscall and resume the guest through `PROSENJIT_SYSCALL_INTERNAL_WAIT_COMPLETE`.
+- Added source guards in `scripts/test_wait_coordinator_lifecycle.sh` and
+  documented the test boundary in `docs/WINDOWS-HANDLE-WAITABILITY.md`.
+- Commits:
+  - `70ff43c6217be020cfc321dfcc8196d88e5dc556` — CPL3 fixture.
+  - `446943337505318422923f0c7fca2c20daac7a3c` — lifecycle source guard.
+  - `f1056cea6e8fd813b17ff87b7b8a2c7df70d6660` — subsystem documentation.
+- This new fixture has **not yet been built or executed**. Exact-head
+  lifecycle/security/build/QEMU validation is required before claiming the
+  finite blocking continuation works. The existing zero-timeout CPL3 checks
+  and prior exact-head CI results do not validate this new path.
+- Remaining separate gates: infinite wait, blocking signal-vs-timeout race,
+  blocking WaitAny/WaitAll, user-mode Win32 wrapper/LastError integration,
+  and SMP validation.
