@@ -131,3 +131,9 @@ test "$(grep -Fc 'waiters[PROS_EVENT_WAITERS_MAX]' "$EVENT_HEADER")" -eq 1
 # Finite multi-EVENT waits must share the production deadline coordinator.
 grep -q 'object_event_wait_many_until' "$ROOT/kernel/object.c"
 grep -q 'object_event_wait_many_until' "$ROOT/kernel/kernel.c"
+
+# Guest WaitForMultipleObjects ABI: bounded copy, synchronize access, and completion index.
+grep -q 'PROSENJIT_SYS_HANDLE_WAIT_MANY = 21' "$ROOT/include/abi/syscall.h"
+grep -q 'copy_from_user(&process->address_space, guest_handles' "$ROOT/kernel/syscall.c"
+grep -q 'PROSENJIT_WIN_WAIT_OBJECT_0 +' "$ROOT/kernel/syscall.c"
+grep -q 'object_event_wait_many_until(events, count' "$ROOT/kernel/syscall.c"
