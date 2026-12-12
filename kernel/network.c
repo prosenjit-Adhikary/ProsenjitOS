@@ -45,8 +45,7 @@ static uint32_t socket_make_id(uint32_t slot, uint32_t generation)
 static void socket_retire(struct pros_net_socket *socket)
 {
     uint32_t slot;
-    if (!socket || socket < sockets ||
-        socket >= sockets + PROS_NET_SOCKET_MAX)
+    if (!socket)
         return;
     slot = (uint32_t)(socket - sockets);
     socket->used = 0u;
@@ -101,28 +100,6 @@ int pros_net_arp_update(uint32_t ip, const uint8_t mac[6], uint64_t now,
     for (uint32_t i = 0; i < 6u; ++i) arp_cache[slot].mac[i] = mac[i];
     arp_cache[slot].expires = now + ttl;
     arp_cache[slot].valid = 1u;
-    /* Stale IDs must not address a later occupant of the same table slot. */
-    {
-        uint32_t stale_id = 0u, replacement_id = 0u;
-        if (pros_net_socket_create(&stale_id) != PROS_NET_OK ||
-            pros_net_socket_close(stale_id) != PROS_NET_OK ||
-            pros_net_socket_create(&replacement_id) != PROS_NET_OK ||
-            replacement_id == stale_id ||
-            pros_net_socket_ack(stale_id, 0u) != PROS_NET_ENOENT ||
-            pros_net_socket_close(replacement_id) != PROS_NET_OK)
-            return -16;
-    }
-
-    /* Reinitialization invalidates every previously issued socket ID. */
-    {
-        uint32_t stale_id = 0u, replacement_id = 0u;
-        if (pros_net_socket_create(&stale_id) != PROS_NET_OK ||
-            pros_net_socket_init() != PROS_NET_OK ||
-            pros_net_socket_create(&replacement_id) != PROS_NET_OK ||
-            replacement_id == stale_id ||
-            pros_net_socket_ack(stale_id, 0u) != PROS_NET_ENOENT)
-            return -17;
-    }
     return PROS_NET_OK;
 }
 
@@ -859,6 +836,29 @@ int pros_net_selftest(void)
         pros_net_socket_ack(sid, 999u) != PROS_NET_ESTATE ||
         pros_net_socket_send(sid, payload, PROS_NET_PAYLOAD_MAX + 1u) != PROS_NET_EBOUNDS)
         return -13;
+
+    /* Stale IDs must not address a later occupant of the same table slot. */
+    {
+        uint32_t stale_id = 0u, replacement_id = 0u;
+        if (pros_net_socket_create(&stale_id) != PROS_NET_OK ||
+            pros_net_socket_close(stale_id) != PROS_NET_OK ||
+            pros_net_socket_create(&replacement_id) != PROS_NET_OK ||
+            replacement_id == stale_id ||
+            pros_net_socket_ack(stale_id, 0u) != PROS_NET_ENOENT ||
+            pros_net_socket_close(replacement_id) != PROS_NET_OK)
+            return -16;
+    }
+
+    /* Reinitialization invalidates every previously issued socket ID. */
+    {
+        uint32_t stale_id = 0u, replacement_id = 0u;
+        if (pros_net_socket_create(&stale_id) != PROS_NET_OK ||
+            pros_net_socket_init() != PROS_NET_OK ||
+            pros_net_socket_create(&replacement_id) != PROS_NET_OK ||
+            replacement_id == stale_id ||
+            pros_net_socket_ack(stale_id, 0u) != PROS_NET_ENOENT)
+            return -17;
+    }
 
     return PROS_NET_OK;
 }
