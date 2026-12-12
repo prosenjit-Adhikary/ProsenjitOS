@@ -11,6 +11,26 @@ ORG 0x8000
     pop ax
 %endmacro
 
+%macro DEBUG_HEX32 1
+    pushad
+    mov eax, %1
+    mov ecx, 8
+    mov dx, 0x00E9
+%%hex_next:
+    rol eax, 4
+    and al, 0x0F
+    cmp al, 9
+    jbe %%hex_digit
+    add al, 'A' - 10
+    jmp %%hex_emit
+%%hex_digit:
+    add al, '0'
+%%hex_emit:
+    out dx, al
+    loop %%hex_next
+    popad
+%endmacro
+
 %ifndef KERNEL_LBA
 %define KERNEL_LBA 15
 %endif
@@ -284,6 +304,13 @@ acpi_rsdp_validate:
     cmp dword [es:di + 4], 0x20525450   ; "PTR "
     jne .validate_done
     DEBUG_CHAR 'r'
+    ; Trace the exact physical candidate address for the next firmware audit.
+    mov ax, es
+    movzx eax, ax
+    shl eax, 4
+    movzx edx, di
+    add eax, edx
+    DEBUG_HEX32 eax
 
     mov bx, di
     xor si, si
@@ -383,6 +410,8 @@ acpi_rsdp_validate:
     jmp .validate_done
 .bad_legacy_root_align:
     DEBUG_CHAR '4'
+    mov eax, [es:di + 16]
+    DEBUG_HEX32 eax
     jmp .validate_done
 
 .candidate_valid:
