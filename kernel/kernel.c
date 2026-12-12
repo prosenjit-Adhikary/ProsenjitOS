@@ -1704,6 +1704,12 @@ void user_mode_test_complete(void) {
         serial_hex64(thread_termination_debug_reason_read());
         serial_write(" tid=");
         serial_hex64(thread_termination_debug_tid_read());
+        serial_write(" state=");
+        serial_hex64(thread_termination_debug_state_read());
+        serial_write(" owner=");
+        serial_hex64(thread_termination_debug_owner_kind_read());
+        serial_write(" frame_kind=");
+        serial_hex64(thread_termination_debug_frame_kind_read());
         serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
@@ -1985,6 +1991,15 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                     boot_acpi_rsdp_copy, sizeof(boot_acpi_rsdp_copy),
                     &boot_acpi_rsdp_copy_size);
         }
+        serial_write("ProsenjitOS: Multiboot2 ACPI RSDP capture rc=");
+        serial_hex64((uint64_t)(int64_t)boot_acpi_rsdp_copy_status);
+        if (boot_acpi_rsdp_copy_status == 0) {
+            serial_write(" size=");
+            serial_hex64(boot_acpi_rsdp_copy_size);
+            serial_write(" revision=");
+            serial_hex64(boot_acpi_rsdp_copy[15]);
+        }
+        serial_write("\n");
     }
     idt_init();
     __asm__ volatile ("cli");

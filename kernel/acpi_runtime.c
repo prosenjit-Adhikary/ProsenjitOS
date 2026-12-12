@@ -409,10 +409,10 @@ int pros_acpi_extract_rsdp_from_multiboot2(
              * revision >= 2 it is not a complete RSDP; keep scanning for
              * the authoritative type-15 tag instead of rejecting it. */
             if (tag_size < 28u)
-                return -4;
+                return -41;
             if (rsdp[15] == 0u) {
                 if (pros_boot_v1_validate_rsdp(rsdp, 20u) != 0)
-                    return -4;
+                    return -42;
                 for (size_t i = 0u; i < sizeof(legacy_rsdp); ++i)
                     legacy_rsdp[i] = rsdp[i];
                 have_legacy_rsdp = 1;
@@ -421,12 +421,13 @@ int pros_acpi_extract_rsdp_from_multiboot2(
             const uint8_t *rsdp = tag + 8u;
             size_t rsdp_size;
             if (tag_size < 44u)
-                return -4;
+                return -43;
             rsdp_size = acpi_rd32(rsdp + 20u);
             if (rsdp_size < 36u || rsdp_size > ACPI_RSDP_MAX_SIZE ||
-                rsdp_size > tag_size - 8u || rsdp_size > capacity ||
-                pros_boot_v1_validate_rsdp(rsdp, rsdp_size) != 0)
-                return -4;
+                rsdp_size > tag_size - 8u || rsdp_size > capacity)
+                return -44;
+            if (pros_boot_v1_validate_rsdp(rsdp, rsdp_size) != 0)
+                return -45;
             for (size_t i = 0u; i < rsdp_size; ++i)
                 ((uint8_t *)rsdp_out)[i] = rsdp[i];
             *rsdp_size_out = rsdp_size;

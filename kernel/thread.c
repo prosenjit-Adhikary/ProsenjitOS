@@ -24,6 +24,9 @@ static struct pros_thread *current_thread;
 static struct pros_thread *thread_registry;
 static volatile uint32_t thread_termination_debug_reason;
 static volatile uint64_t thread_termination_debug_tid;
+static volatile uint32_t thread_termination_debug_state;
+static volatile uint32_t thread_termination_debug_owner_kind;
+static volatile uint32_t thread_termination_debug_frame_kind;
 
 uint32_t thread_termination_debug_reason_read(void)
 {
@@ -33,6 +36,18 @@ uint32_t thread_termination_debug_reason_read(void)
 uint64_t thread_termination_debug_tid_read(void)
 {
     return __atomic_load_n(&thread_termination_debug_tid, __ATOMIC_ACQUIRE);
+}
+uint32_t thread_termination_debug_state_read(void)
+{
+    return __atomic_load_n(&thread_termination_debug_state, __ATOMIC_ACQUIRE);
+}
+uint32_t thread_termination_debug_owner_kind_read(void)
+{
+    return __atomic_load_n(&thread_termination_debug_owner_kind, __ATOMIC_ACQUIRE);
+}
+uint32_t thread_termination_debug_frame_kind_read(void)
+{
+    return __atomic_load_n(&thread_termination_debug_frame_kind, __ATOMIC_ACQUIRE);
 }
 /* Publish terminal thread state in the same SMP lock domain used by wait owners. */
 static int thread_publish_dead_state(struct pros_thread *thread)
@@ -1515,6 +1530,9 @@ int thread_process_termination_preflight(struct pros_process *process) {
                 PROS_THREAD_CONTINUATION_INTERRUPT_FRAME) {
             if (!thread->interrupt_frame) {
                 __atomic_store_n(&thread_termination_debug_tid, thread->tid, __ATOMIC_RELEASE);
+                __atomic_store_n(&thread_termination_debug_state, (uint32_t)thread->state, __ATOMIC_RELEASE);
+                __atomic_store_n(&thread_termination_debug_owner_kind, (uint32_t)thread->owner_kind, __ATOMIC_RELEASE);
+                __atomic_store_n(&thread_termination_debug_frame_kind, thread->interrupt_frame_kind, __ATOMIC_RELEASE);
                 __atomic_store_n(&thread_termination_debug_reason, 20u, __ATOMIC_RELEASE);
                 thread_irq_restore(irq_flags);
                 return -1;
