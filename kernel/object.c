@@ -2,6 +2,8 @@
 #include "linux_vfs_fd.h"
 #include "thread.h"
 #include "wait_worker.h"
+#include "wait_deadline_queue.h"
+#include "timer.h"
 
 #define HANDLE_SLOT_BITS 8u
 #define HANDLE_SLOT_MASK 0xFFULL
@@ -10,6 +12,9 @@
 #define HANDLE_VALUE_MASK PROSENJIT_HANDLE_VALUE_MASK
 
 static volatile uint8_t object_handle_lock;
+static struct pros_wait_deadline_queue object_wait_deadlines;
+static uint32_t object_wait_deadlines_initialized;
+static const struct pros_wait_owner_ops deadline_wait_owner_ops;
 
 struct event_deferred_notice {
     struct pros_wait_deferred_reservation reservation;
@@ -289,6 +294,271 @@ int object_revoke_all(struct pros_object *object) {
 
 static const struct pros_thread_wait_ops event_waiter_ops;
 static const struct pros_wait_owner_ops event_coordinated_wait_ops;
+
+/*
+ * The deadline owner shares object_handle_lock with EVENT state and thread
+ * object references. This is intentionally UP-only: timer IRQ never takes
+ * this lock, and the worker is the only deadline consumer.
+ */
+static int deadline_link_index(const struct pros_wait_registration_link *link,
+                               uint32_t *index_out)
+{
+    if (!link || !link->registration || !index_out)
+        return -1;
+    struct pros_wait_registration *registration = link->registration;
+    uint32_t matches = 0u, found = 0u;
+    for (uint32_t i = 0u; i < PROS_WAIT_REGISTRATION_MAX_LINKS; ++i) {
+        if (&registration->links[i] == link) {
+            ++matches;
+            found = i;
+        }
+    }
+    if (matches != 1u)
+        return -1;
+    *index_out = found;
+    return 0;
+}
+
+static int deadline_owner_lock(void *owner, uint64_t *token)
+{
+    if (!owner || !token)
+        return -1;
+    *token = object_irq_save();
+    return 0;
+}
+
+static void deadline_owner_unlock(void *owner, uint64_t token)
+{
+    (void)owner;
+    object_irq_restore(token);
+}
+
+static int deadline_owner_retain(void *owner)
+{
+    return thread_wait_deferred_retain_locked(owner);
+}
+
+static int deadline_owner_release(void *owner)
+{
+    return thread_wait_deferred_release_locked(owner);
+}
+
+static int deadline_owner_publish_locked(
+    struct pros_wait_registration_link *link)
+{
+    struct pros_thread *thread =
+        (link && link->registration) ? link->registration->thread : 0;
+    uint32_t index = 0u;
+    if (!thread || link->owner != thread ||
+        thread->wait_deadline_active != 1u ||
+        thread->wait_deadline_reserved != 0u ||
+        !object_wait_deadlines_initialized ||
+        deadline_link_index(link, &index) != 0)
+        return -1;
+    if (pros_wait_deadline_queue_insert(&object_wait_deadlines,
+            link->registration, link->generation, index,
+            thread->wait_deadline_ticks) != 0) {
+        thread->wait_deadline_active = 0u;
+        thread->wait_deadline_ticks = 0u;
+        return -1;
+    }
+    return 0;
+}
+
+static int deadline_owner_validate_locked(
+    const struct pros_wait_registration_link *link)
+{
+    struct pros_thread *thread =
+        (link && link->registration) ? link->registration->thread : 0;
+    uint32_t index = 0u;
+    return thread && link->owner == thread &&
+        link->ops == &deadline_wait_owner_ops &&
+        thread->wait_deadline_active == 1u &&
+        thread->wait_deadline_reserved == 0u &&
+        thread->wait_generation == link->generation &&
+        pros_wait_registration_link_valid(link, thread, link->generation,
+            PROS_THREAD_WAIT_DEADLINE, thread) &&
+        deadline_link_index(link, &index) == 0 &&
+        pros_wait_deadline_queue_contains(&object_wait_deadlines,
+            link->registration, link->generation, index) == 1 ? 0 : -1;
+}
+
+static int deadline_owner_claim_locked(
+    struct pros_wait_registration_link *link, uint32_t outcome)
+{
+    if (outcome != PROS_WAIT_OUTCOME_TIMED_OUT ||
+        deadline_owner_validate_locked(link) != 0)
+        return -1;
+    return pros_wait_registration_claim_link(link, outcome);
+}
+
+static int deadline_owner_recheck_locked(
+    struct pros_wait_registration_link *link)
+{
+    if (deadline_owner_validate_locked(link) != 0)
+        return -1;
+    uint32_t state = PROS_WAIT_COORDINATOR_EMPTY;
+    if (pros_wait_coordinator_read(&link->registration->coordinator,
+            link->generation, &state, 0, 0) != 0)
+        return -1;
+    if (state >= PROS_WAIT_COORDINATOR_COMPLETED)
+        return 1;
+    if (state != PROS_WAIT_COORDINATOR_PENDING)
+        return 0;
+    if (timer_ticks() < link->registration->thread->wait_deadline_ticks)
+        return 0;
+    int rc = deadline_owner_claim_locked(link, PROS_WAIT_OUTCOME_TIMED_OUT);
+    if (rc == 1)
+        return 1;
+    if (rc == 0 &&
+        pros_wait_coordinator_read(&link->registration->coordinator,
+            link->generation, &state, 0, 0) == 0 &&
+        state >= PROS_WAIT_COORDINATOR_COMPLETED)
+        return 1;
+    return rc < 0 ? -1 : 0;
+}
+
+static int deadline_owner_retry(struct pros_wait_registration_link *link)
+{
+    return deadline_owner_validate_locked(link);
+}
+
+static int deadline_owner_preflight_cancel(
+    struct pros_wait_registration_link *link)
+{
+    return deadline_owner_validate_locked(link);
+}
+
+static int deadline_owner_detach_locked(
+    struct pros_wait_registration_link *link)
+{
+    struct pros_thread *thread =
+        (link && link->registration) ? link->registration->thread : 0;
+    uint32_t index = 0u;
+    if (!thread || deadline_owner_validate_locked(link) != 0 ||
+        deadline_link_index(link, &index) != 0)
+        return -1;
+    int rc = pros_wait_deadline_queue_remove(&object_wait_deadlines,
+        link->registration, link->generation, index, 0);
+    if (rc != 1)
+        return -1;
+    thread->wait_deadline_active = 0u;
+    thread->wait_deadline_ticks = 0u;
+    return 0;
+}
+
+static int deadline_owner_cancel_locked(
+    struct pros_wait_registration_link *link)
+{
+    return deadline_owner_detach_locked(link);
+}
+
+static const struct pros_wait_owner_ops deadline_wait_owner_ops = {
+    .kind = PROS_THREAD_WAIT_DEADLINE,
+    .retain_owner = deadline_owner_retain,
+    .release_owner = deadline_owner_release,
+    .publish_locked = deadline_owner_publish_locked,
+    .validate_locked = deadline_owner_validate_locked,
+    .claim_locked = deadline_owner_claim_locked,
+    .recheck_locked = deadline_owner_recheck_locked,
+    .retry = deadline_owner_retry,
+    .preflight_cancel = deadline_owner_preflight_cancel,
+    .detach_locked = deadline_owner_detach_locked,
+    .cancel_locked = deadline_owner_cancel_locked,
+    .lock_owner = deadline_owner_lock,
+    .unlock_owner = deadline_owner_unlock,
+};
+
+/*
+ * Worker-side expiry arbitration. The queue entry remains published until the
+ * common coordinator drain detaches it. Reserve worker capacity and pin the
+ * thread before claiming TIMED_OUT, so a winning timeout can never be stranded
+ * without a completion token. This routine is never called from timer IRQ.
+ */
+int object_wait_deadline_service(void)
+{
+    struct pros_wait_deferred_reservation reservation = { 0, 0u };
+    struct pros_wait_deadline_entry entry;
+    struct pros_wait_registration_link *link;
+    struct pros_wait_registration *registration;
+    struct pros_thread *thread;
+    uint32_t state = PROS_WAIT_COORDINATOR_EMPTY;
+    uint64_t generation;
+    int claim_rc;
+
+    uint64_t flags = object_irq_save();
+    if (!object_wait_deadlines_initialized) {
+        object_irq_restore(flags);
+        return 0;
+    }
+    int peek_rc = pros_wait_deadline_queue_peek(&object_wait_deadlines, &entry);
+    if (peek_rc <= 0) {
+        object_irq_restore(flags);
+        return peek_rc;
+    }
+    if (entry.deadline > timer_ticks()) {
+        object_irq_restore(flags);
+        return 0;
+    }
+    registration = (struct pros_wait_registration *)entry.registration;
+    if (!registration || entry.link_index >= PROS_WAIT_REGISTRATION_MAX_LINKS ||
+        !pros_wait_registration_consistent(registration)) {
+        object_irq_restore(flags);
+        return -1;
+    }
+    link = &registration->links[entry.link_index];
+    thread = registration->thread;
+    generation = entry.generation;
+    if (!thread || registration->generation != generation ||
+        link->generation != generation ||
+        link->kind != PROS_THREAD_WAIT_DEADLINE ||
+        link->owner != thread || link->ops != &deadline_wait_owner_ops ||
+        deadline_owner_validate_locked(link) != 0 ||
+        pros_wait_coordinator_read(&registration->coordinator, generation,
+            &state, 0, 0) != 0) {
+        object_irq_restore(flags);
+        return -1;
+    }
+    if (state != PROS_WAIT_COORDINATOR_PENDING) {
+        object_irq_restore(flags);
+        return state == PROS_WAIT_COORDINATOR_ARMING ||
+               state >= PROS_WAIT_COORDINATOR_COMPLETED ? 0 : -1;
+    }
+
+    if (thread_wait_worker_reserve(&reservation) != 0) {
+        object_irq_restore(flags);
+        return 0; /* bounded worker saturation is retried on the next tick */
+    }
+    if (thread_wait_deferred_retain_locked(thread) != 0) {
+        (void)thread_wait_worker_cancel_reservation(&reservation);
+        object_irq_restore(flags);
+        return -1;
+    }
+    claim_rc = deadline_owner_claim_locked(link,
+                                            PROS_WAIT_OUTCOME_TIMED_OUT);
+    if (claim_rc != 1) {
+        int release_rc = thread_wait_deferred_release_locked(thread);
+        int cancel_rc = thread_wait_worker_cancel_reservation(&reservation);
+        object_irq_restore(flags);
+        return release_rc == 0 && cancel_rc == 0 && claim_rc == 0 ? 0 : -1;
+    }
+    object_irq_restore(flags);
+
+    for (;;) {
+        int commit_rc = thread_wait_worker_commit_pre_retained(
+            &reservation, thread, generation);
+        if (commit_rc == -4) {
+            __asm__ volatile ("pause");
+            continue;
+        }
+        if (commit_rc == 0 || commit_rc == 1 || commit_rc == -2)
+            return commit_rc == -2 ? -1 : 1;
+        /* The coordinator has already committed TIMED_OUT: quarantine rather
+         * than dropping the pin or pretending the wait can be retried. */
+        return -1;
+    }
+}
+
 
 static int event_cancel_reservation(
     struct pros_wait_deferred_reservation *reservation)
@@ -1039,11 +1309,12 @@ int object_event_init(struct pros_event_object *event, int manual_reset,
     return 0;
 }
 
-int object_event_wait_block(struct pros_event_object *event) {
+static int object_event_wait_block_internal(
+    struct pros_event_object *event, int finite_deadline,
+    uint64_t deadline_ticks)
+{
     struct pros_thread *thread;
     uint64_t irq_flags = object_irq_save();
-    /* Disable preemption before sampling current_thread and keep it stable
-     * through condition check, reference retain, and BLOCKED publication. */
     thread = thread_current();
     if (!thread) {
         object_irq_restore(irq_flags);
@@ -1060,29 +1331,44 @@ int object_event_wait_block(struct pros_event_object *event) {
         object_irq_restore(irq_flags);
         return 1;
     }
-    /*
-     * An already-signaled EVENT can be acquired without a worker. A blocking
-     * registration, however, requires the deferred completion consumer.
-     */
     if (!thread_wait_worker_is_started() || !thread_wait_worker_is_ready()) {
         object_irq_restore(irq_flags);
         return -1;
     }
     if (event->waiter_count >= PROS_EVENT_WAITERS_MAX ||
-        event->object.refcount == UINT32_MAX) {
+        event->object.refcount == UINT32_MAX ||
+        thread->wait_deadline_active != 0u ||
+        thread->wait_deadline_reserved != 0u) {
         object_irq_restore(irq_flags);
         return -1;
     }
-    if (thread_wait_registration_begin_coordinated(thread, 1u) != 0) {
+    if (finite_deadline) {
+        if (!object_wait_deadlines_initialized) {
+            pros_wait_deadline_queue_init(&object_wait_deadlines);
+            object_wait_deadlines_initialized = 1u;
+        }
+        thread->wait_deadline_ticks = deadline_ticks;
+        thread->wait_deadline_active = 1u;
+    }
+    if (thread_wait_registration_begin_coordinated(
+            thread, finite_deadline ? 2u : 1u) != 0) {
+        thread->wait_deadline_ticks = 0u;
+        thread->wait_deadline_active = 0u;
         object_irq_restore(irq_flags);
         return -1;
     }
+
     struct pros_wait_owner_release release = {
         0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
     };
     int publish_rc = thread_wait_registration_publish_link_with_ops(
         thread, PROS_THREAD_WAIT_EVENT, event,
         &event_coordinated_wait_ops, &release);
+    if (publish_rc == 0 && finite_deadline) {
+        publish_rc = thread_wait_registration_publish_link_with_ops(
+            thread, PROS_THREAD_WAIT_DEADLINE, thread,
+            &deadline_wait_owner_ops, &release);
+    }
     object_irq_restore(irq_flags);
     if (publish_rc != 0) {
         if (release.state == PROS_WAIT_OWNER_RELEASE_PENDING)
@@ -1094,6 +1380,8 @@ int object_event_wait_block(struct pros_event_object *event) {
         } else {
             (void)thread_wait_registration_abort_and_drain_coordinated(thread);
         }
+        thread->wait_deadline_ticks = 0u;
+        thread->wait_deadline_active = 0u;
         return -1;
     }
     int arm_rc = thread_wait_registration_arm_and_block_coordinated(thread);
@@ -1101,6 +1389,17 @@ int object_event_wait_block(struct pros_event_object *event) {
         return arm_rc;
     (void)thread_wait_registration_cancel_and_drain_coordinated(thread);
     return -1;
+}
+
+int object_event_wait_block(struct pros_event_object *event)
+{
+    return object_event_wait_block_internal(event, 0, 0u);
+}
+
+int object_event_wait_block_until(struct pros_event_object *event,
+                                  uint64_t deadline_ticks)
+{
+    return object_event_wait_block_internal(event, 1, deadline_ticks);
 }
 
 /*
