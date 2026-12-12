@@ -196,6 +196,28 @@ static inline int pros_wait_deadline_queue_remove(
     return 0;
 }
 
+/*
+ * Exact membership probe for the typed timeout-owner validate_locked path.
+ * Return 1 only for the full registration/generation/link tuple, 0 when absent,
+ * and -1 for invalid input or corrupt queue state. This never mutates the heap.
+ */
+static inline int pros_wait_deadline_queue_contains(
+    const struct pros_wait_deadline_queue *queue, const void *registration,
+    uint64_t generation, uint32_t link_index)
+{
+    if (!pros_wait_deadline_queue_consistent(queue) || !registration ||
+        generation == 0u)
+        return -1;
+    for (uint32_t i = 0u; i < queue->count; ++i) {
+        const struct pros_wait_deadline_entry *entry = &queue->entries[i];
+        if (entry->registration == registration &&
+            entry->generation == generation &&
+            entry->link_index == link_index)
+            return 1;
+    }
+    return 0;
+}
+
 /* Pop the earliest entry only when its absolute tick deadline is due. */
 static inline int pros_wait_deadline_queue_pop_due(
     struct pros_wait_deadline_queue *queue, uint64_t now,
