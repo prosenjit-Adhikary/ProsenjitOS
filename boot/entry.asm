@@ -330,6 +330,22 @@ user_test_entry:
     cmp eax, 0xFFFFFFFF          ; PROSENJIT_WIN_WAIT_FAILED
     jne .user_halt
 
+    ; Invalid single HANDLEs and out-of-range HANDLE arrays fail closed.
+    mov eax, 20
+    xor edi, edi
+    xor esi, esi
+    int 0x80
+    cmp eax, 0xFFFFFFFF
+    jne .user_halt
+    mov eax, 21
+    mov rdi, 0x00007FFFFFFFFFF8
+    mov esi, 2
+    xor edx, edx
+    xor ecx, ecx
+    int 0x80
+    cmp eax, 0xFFFFFFFF
+    jne .user_halt
+
     ; The rejected duplicate array must not consume the auto-reset EVENT.
     mov eax, 20
     mov rdi, [r14 + 8]
