@@ -1686,9 +1686,17 @@ void user_mode_test_complete(void) {
     static const char *const spawn_envp[] = { "PROS_PHASE1=1" };
 
     if (!cpl3_spawn_parent || !cpl3_spawn_elf_size ||
-        process_current() != cpl3_spawn_parent ||
-        thread_terminate_process(cpl3_spawn_parent) != 0) {
-        serial_write("ProsenjitOS: ERROR bootstrap process thread termination before native spawn failed\n");
+        process_current() != cpl3_spawn_parent) {
+        serial_write("ProsenjitOS: ERROR bootstrap process context invalid before native spawn\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    int bootstrap_terminate_rc = thread_terminate_process(cpl3_spawn_parent);
+    if (bootstrap_terminate_rc != 0) {
+        serial_write("ProsenjitOS: ERROR bootstrap process thread termination before native spawn failed rc=");
+        serial_hex64((uint64_t)(int64_t)bootstrap_terminate_rc);
+        serial_write(" reason=");
+        serial_hex64(thread_termination_debug_reason_read());
+        serial_write("\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     process_set_current(0);

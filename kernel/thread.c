@@ -22,6 +22,12 @@ static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
 static struct pros_thread *current_thread;
 static struct pros_thread *thread_registry;
+static volatile uint32_t thread_termination_debug_reason;
+
+uint32_t thread_termination_debug_reason_read(void)
+{
+    return __atomic_load_n(&thread_termination_debug_reason, __ATOMIC_ACQUIRE);
+}
 /* Publish terminal thread state in the same SMP lock domain used by wait owners. */
 static int thread_publish_dead_state(struct pros_thread *thread)
 {
@@ -1473,7 +1479,8 @@ static int thread_wait_termination_completion_valid(
 }
 
 int thread_process_termination_preflight(struct pros_process *process) {
-    if (!process) return -1;
+    __atomic_store_n(&thread_termination_debug_reason, 0u, __ATOMIC_RELEASE);
+    if (!process) { __atomic_store_n(&thread_termination_debug_reason, 1u, __ATOMIC_RELEASE); return -1; }
     uint64_t irq_flags = thread_irq_save();
     for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next) {
@@ -1485,6 +1492,7 @@ int thread_process_termination_preflight(struct pros_process *process) {
                 thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_channel ||
                 thread->wait_ops || thread->wait_deadline_active != 0u ||
                 thread->wait_deadline_tick != 0u) {
+                __atomic_store_n(&thread_termination_debug_reason, 10u, __ATOMIC_RELEASE);
                 thread_irq_restore(irq_flags);
                 return -1;
             }
@@ -1499,6 +1507,7 @@ int thread_process_termination_preflight(struct pros_process *process) {
         if (thread->continuation_kind ==
                 PROS_THREAD_CONTINUATION_INTERRUPT_FRAME) {
             if (!thread->interrupt_frame) {
+                __atomic_store_n(&thread_termination_debug_reason, 20u, __ATOMIC_RELEASE);
                 thread_irq_restore(irq_flags);
                 return -1;
             }
@@ -1510,11 +1519,13 @@ int thread_process_termination_preflight(struct pros_process *process) {
                         PROS_THREAD_CONTINUATION_COOPERATIVE) ||
                    thread->interrupt_frame ||
                    thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE) {
+            __atomic_store_n(&thread_termination_debug_reason, 21u, __ATOMIC_RELEASE);
             thread_irq_restore(irq_flags);
             return -1;
         }
         if (!thread->interrupt_frame) {
             if (thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE) {
+                __atomic_store_n(&thread_termination_debug_reason, 22u, __ATOMIC_RELEASE);
                 thread_irq_restore(irq_flags);
                 return -1;
             }
@@ -1525,10 +1536,12 @@ int thread_process_termination_preflight(struct pros_process *process) {
                     PROS_INTERRUPT_FRAME_KERNEL) ||
                 !thread_interrupt_frame_valid(thread->interrupt_frame,
                     PROS_INTERRUPT_FRAME_KERNEL)) {
+                __atomic_store_n(&thread_termination_debug_reason, 23u, __ATOMIC_RELEASE);
                 thread_irq_restore(irq_flags);
                 return -1;
             }
             /* A valid saved CPL0 continuation must run to completion. */
+            __atomic_store_n(&thread_termination_debug_reason, 24u, __ATOMIC_RELEASE);
             thread_irq_restore(irq_flags);
             return -1;
         } else if (thread->interrupt_frame_kind ==
@@ -1538,10 +1551,12 @@ int thread_process_termination_preflight(struct pros_process *process) {
                     PROS_INTERRUPT_FRAME_USER) ||
                 !thread_interrupt_frame_valid(thread->interrupt_frame,
                     PROS_INTERRUPT_FRAME_USER)) {
+                __atomic_store_n(&thread_termination_debug_reason, 25u, __ATOMIC_RELEASE);
                 thread_irq_restore(irq_flags);
                 return -1;
             }
         } else {
+            __atomic_store_n(&thread_termination_debug_reason, 26u, __ATOMIC_RELEASE);
             thread_irq_restore(irq_flags);
             return -1;
         }
@@ -1554,6 +1569,7 @@ int thread_process_termination_preflight(struct pros_process *process) {
             (thread->wait_channel &&
              thread->wait_ops->preflight_cancel(thread,
                                                 thread->wait_channel) != 0)) {
+            __atomic_store_n(&thread_termination_debug_reason, 30u, __ATOMIC_RELEASE);
             thread_irq_restore(irq_flags);
             return -1;
         }
@@ -1567,6 +1583,7 @@ int thread_process_termination_preflight(struct pros_process *process) {
          * this UP preflight stable until the cancellation pass.
          */
         if (!thread_wait_termination_completion_valid(thread)) {
+            __atomic_store_n(&thread_termination_debug_reason, 31u, __ATOMIC_RELEASE);
             thread_irq_restore(irq_flags);
             return -1;
         }
@@ -1576,7 +1593,7 @@ int thread_process_termination_preflight(struct pros_process *process) {
 }
 
 int thread_terminate_process(struct pros_process *process) {
-    if (!process) return -1;
+    if (!process) { __atomic_store_n(&thread_termination_debug_reason, 100u, __ATOMIC_RELEASE); return -1; }
 
     /* Keep the waiter preflight and termination commit atomic on this UP kernel. */
     uint64_t irq_flags = thread_irq_save();
@@ -1602,6 +1619,7 @@ int thread_terminate_process(struct pros_process *process) {
             if (!thread_wait_registration_valid(thread) ||
                 thread_wait_registration_cancel_and_drain_coordinated(
                     thread) != 0) {
+                __atomic_store_n(&thread_termination_debug_reason, 110u, __ATOMIC_RELEASE);
                 thread_irq_restore(irq_flags);
                 return -1;
             }
@@ -1609,17 +1627,20 @@ int thread_terminate_process(struct pros_process *process) {
                    (!thread_wait_registration_valid(thread) ||
                     thread->wait_ops->cancel(thread,
                                              thread->wait_channel) != 0)) {
+            __atomic_store_n(&thread_termination_debug_reason, 111u, __ATOMIC_RELEASE);
             thread_irq_restore(irq_flags);
             return -1;
         }
         if (!thread->wait_channel &&
             (thread->wait_kind != PROS_THREAD_WAIT_NONE || thread->wait_ops)) {
+            __atomic_store_n(&thread_termination_debug_reason, 112u, __ATOMIC_RELEASE);
             thread_irq_restore(irq_flags);
             return -1;
         }
         if (thread->wait_registration_pins != 0u ||
             thread->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
             thread->wait_pin_owner != 0) {
+            __atomic_store_n(&thread_termination_debug_reason, 113u, __ATOMIC_RELEASE);
             thread_irq_restore(irq_flags);
             return -1;
         }
@@ -1656,6 +1677,7 @@ int thread_terminate_process(struct pros_process *process) {
         thread->next = 0;
         thread->prev = 0;
         if (thread_publish_dead_state(thread) != 0) {
+            __atomic_store_n(&thread_termination_debug_reason, 120u, __ATOMIC_RELEASE);
             thread_irq_restore(irq_flags);
             return -1;
         }
