@@ -1481,9 +1481,10 @@ int object_event_wait_block_until(struct pros_event_object *event,
  * no object can disappear or change signal state between those steps.
  * Returns 1 for an immediate completion, 0 when blocked, and -1 on failure.
  */
-int object_event_wait_many(struct pros_event_object *const *events,
-                           uint32_t count, uint32_t wait_mode,
-                           uint32_t *winner_index_out)
+static int object_event_wait_many_internal(
+    struct pros_event_object *const *events, uint32_t count,
+    uint32_t wait_mode, int finite_deadline, uint64_t deadline_ticks,
+    uint32_t *winner_index_out)
 {
     struct pros_thread *thread;
     uint64_t irq_flags;
@@ -1534,7 +1535,10 @@ int object_event_wait_many(struct pros_event_object *const *events,
         return 1;
     }
     thread = thread_current();
-    if (!thread) {
+    if (!thread || !thread_wait_worker_is_started() ||
+        !thread_wait_worker_is_ready() ||
+        thread->wait_deadline_active != 0u ||
+        thread->wait_deadline_reserved != 0u) {
         object_irq_restore(irq_flags);
         return -1;
     }
@@ -1545,12 +1549,20 @@ int object_event_wait_many(struct pros_event_object *const *events,
             return -1;
         }
     }
-    if (!thread_wait_worker_is_started() || !thread_wait_worker_is_ready()) {
-        object_irq_restore(irq_flags);
-        return -1;
+    if (finite_deadline) {
+        if (!object_wait_deadlines_initialized) {
+            pros_wait_deadline_queue_init(&object_wait_deadlines);
+            object_wait_deadlines_initialized = 1u;
+            object_wait_deadline_refresh_next_locked();
+        }
+        thread->wait_deadline_ticks = deadline_ticks;
+        thread->wait_deadline_active = 1u;
     }
+    uint32_t expected_links = count + (finite_deadline ? 1u : 0u);
     if (thread_wait_registration_begin_coordinated_mode(
-            thread, count, wait_mode, count) != 0) {
+            thread, expected_links, wait_mode, count) != 0) {
+        thread->wait_deadline_ticks = 0u;
+        thread->wait_deadline_active = 0u;
         object_irq_restore(irq_flags);
         return -1;
     }
@@ -1565,15 +1577,28 @@ int object_event_wait_many(struct pros_event_object *const *events,
                 &event_coordinated_wait_ops, &pending_release) != 0)
             break;
     }
+    if (published == count && finite_deadline &&
+        thread_wait_registration_publish_link_with_ops(
+            thread, PROS_THREAD_WAIT_DEADLINE, thread,
+            &deadline_wait_owner_ops, &pending_release) != 0)
+        published = count + 1u; /* publication failure; inspect link count below */
+    int publish_failed = published != count &&
+        !(finite_deadline && published == count + 1u);
+    if (finite_deadline && published == count + 1u)
+        publish_failed = 1;
     object_irq_restore(irq_flags);
 
-    if (published != count) {
+    uint32_t expected_published = count + (finite_deadline ? 1u : 0u);
+    if (publish_failed ||
+        thread->wait_registration.link_count != expected_published) {
         if (pending_release.state == PROS_WAIT_OWNER_RELEASE_PENDING)
             (void)thread_wait_owner_release_dispatch(&pending_release);
         if (thread->wait_registration.link_count == 0u)
             (void)thread_wait_registration_abort_coordinated(thread);
         else
             (void)thread_wait_registration_abort_and_drain_coordinated(thread);
+        thread->wait_deadline_ticks = 0u;
+        thread->wait_deadline_active = 0u;
         return -1;
     }
 
@@ -1587,12 +1612,34 @@ int object_event_wait_many(struct pros_event_object *const *events,
         uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
         uint32_t winner = PROS_WAIT_WINNER_NONE;
         if (pros_wait_completion_read(&thread->wait_completion,
-                &outcome, &winner) != 1 ||
-            outcome != PROS_WAIT_OUTCOME_SIGNALED || winner >= count)
+                &outcome, &winner) != 1)
             return -1;
-        *winner_index_out = winner;
+        if (outcome == PROS_WAIT_OUTCOME_SIGNALED) {
+            if (winner >= count)
+                return -1;
+            *winner_index_out = winner;
+        } else if (outcome != PROS_WAIT_OUTCOME_TIMED_OUT) {
+            return -1;
+        }
     }
     return arm_rc;
+}
+
+int object_event_wait_many(struct pros_event_object *const *events,
+                           uint32_t count, uint32_t wait_mode,
+                           uint32_t *winner_index_out)
+{
+    return object_event_wait_many_internal(events, count, wait_mode, 0, 0u,
+                                           winner_index_out);
+}
+
+int object_event_wait_many_until(struct pros_event_object *const *events,
+                                 uint32_t count, uint32_t wait_mode,
+                                 uint64_t deadline_ticks,
+                                 uint32_t *winner_index_out)
+{
+    return object_event_wait_many_internal(events, count, wait_mode, 1,
+                                           deadline_ticks, winner_index_out);
 }
 
 int object_event_set(struct pros_event_object *event) {
