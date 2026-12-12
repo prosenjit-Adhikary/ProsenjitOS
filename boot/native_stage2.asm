@@ -304,12 +304,22 @@ acpi_rsdp_validate:
     cmp dword [es:di + 4], 0x20525450   ; "PTR "
     jne .validate_done
     DEBUG_CHAR 'r'
-    ; Trace the exact physical candidate address for the next firmware audit.
+    ; Trace the raw segment:offset as well as the linear candidate address.
+    ; The scanner advances in 16-byte steps; these values prove whether a
+    ; misaligned linear address originates in the segment or offset register.
+    mov ax, es
+    movzx eax, ax
+    DEBUG_CHAR 'S'
+    DEBUG_HEX32 eax
+    movzx eax, di
+    DEBUG_CHAR 'O'
+    DEBUG_HEX32 eax
     mov ax, es
     movzx eax, ax
     shl eax, 4
     movzx edx, di
     add eax, edx
+    DEBUG_CHAR 'P'
     DEBUG_HEX32 eax
 
     mov bx, di
