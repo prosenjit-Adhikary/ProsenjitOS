@@ -1336,6 +1336,51 @@ int object_event_init(struct pros_event_object *event, int manual_reset,
     return 0;
 }
 
+/*
+ * Attach the shared deadline owner to an already-ARMING coordinated wait.
+ * The primary owner publishes its link first; this helper adds the deadline
+ * link under the same object lock used by the heap and thread wait metadata.
+ */
+int object_wait_deadline_attach(struct pros_thread *thread,
+                                uint64_t deadline_ticks)
+{
+    struct pros_wait_owner_release release = {
+        0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+    };
+    if (!thread)
+        return -1;
+    uint64_t irq_flags = object_irq_save();
+    if (thread_current() != thread || thread->state != PROS_THREAD_RUNNING ||
+        thread->wait_deadline_active != 0u ||
+        thread->wait_deadline_reserved != 0u ||
+        thread->wait_registration.state != PROS_WAIT_REGISTRATION_ACTIVE ||
+        thread->wait_registration.link_count != 1u ||
+        thread->wait_registration.thread != thread ||
+        thread->wait_registration.generation == 0u) {
+        object_irq_restore(irq_flags);
+        return -1;
+    }
+    if (!object_wait_deadlines_initialized) {
+        pros_wait_deadline_queue_init(&object_wait_deadlines);
+        object_wait_deadlines_initialized = 1u;
+        object_wait_deadline_refresh_next_locked();
+    }
+    thread->wait_deadline_ticks = deadline_ticks;
+    thread->wait_deadline_active = 1u;
+    int rc = thread_wait_registration_publish_link_with_ops(
+        thread, PROS_THREAD_WAIT_DEADLINE, thread,
+        &deadline_wait_owner_ops, &release);
+    if (rc != 0) {
+        thread->wait_deadline_active = 0u;
+        thread->wait_deadline_ticks = 0u;
+    }
+    object_irq_restore(irq_flags);
+    if (release.state == PROS_WAIT_OWNER_RELEASE_PENDING &&
+        thread_wait_owner_release_dispatch(&release) != 0)
+        return -1;
+    return rc == 0 ? 0 : -1;
+}
+
 static int object_event_wait_block_internal(
     struct pros_event_object *event, int finite_deadline,
     uint64_t deadline_ticks)
