@@ -232,6 +232,11 @@ int object_wait_deadline_is_due(void);
 int object_event_wait_many(struct pros_event_object *const *events,
                            uint32_t count, uint32_t wait_mode,
                            uint32_t *winner_index_out);
+/* WaitAny/WaitAll with an absolute monotonic deadline; 0=blocked, 1=done. */
+int object_event_wait_many_until(struct pros_event_object *const *events,
+                                 uint32_t count, uint32_t wait_mode,
+                                 uint64_t deadline_ticks,
+                                 uint32_t *winner_index_out);
 int object_event_reset(struct pros_event_object *event);
 /* Returns 1 when acquired, 0 when unsignaled, and -1 for invalid/revoked. */
 int object_event_try_acquire(struct pros_event_object *event);
