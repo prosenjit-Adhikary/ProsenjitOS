@@ -261,6 +261,20 @@ static void wait_worker_entry(void)
     }
 }
 
+/*
+ * Called from the PIT IRQ after the monotonic tick advances. This path only
+ * reads the lock-free earliest-deadline hint and updates the atomic worker
+ * gate; it never takes object locks, walks the deadline heap, claims a wait,
+ * or releases references. The IRQ itself wakes a worker parked in STI;HLT.
+ */
+void thread_wait_worker_deadline_tick(void)
+{
+    if (__atomic_load_n(&wait_worker_lifecycle, __ATOMIC_ACQUIRE) !=
+            WAIT_WORKER_STARTED || !object_wait_deadline_is_due())
+        return;
+    (void)pros_wait_worker_gate_signal(&wait_worker_gate);
+}
+
 int thread_wait_worker_is_started(void)
 {
     return __atomic_load_n(&wait_worker_lifecycle, __ATOMIC_ACQUIRE) !=
