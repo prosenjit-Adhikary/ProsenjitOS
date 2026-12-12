@@ -320,6 +320,11 @@ acpi_rsdp_validate:
     shl eax, 4
     movzx edx, di
     add eax, edx
+    ; ACPI RSDP structures are 16-byte aligned in physical memory.
+    ; Reject signature-like byte sequences at arbitrary offsets before
+    ; trusting their checksum or root-table fields.
+    test eax, 0x0F
+    jnz .validate_done
     add eax, 20
     cmp eax, 0x100000
     ja .validate_done
