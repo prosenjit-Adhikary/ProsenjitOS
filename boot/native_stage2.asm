@@ -228,6 +228,7 @@ scan_rsdp_segment:
     jne .next
     cmp dword [es:di + 4], 0x20525450   ; "PTR "
     jne .next
+    DEBUG_CHAR 'r'
 
     mov bx, 20
     mov al, [es:di + 15]
@@ -280,6 +281,7 @@ scan_rsdp_segment:
     pop cx
     test dl, dl
     jnz .next
+    DEBUG_CHAR 'c'
 
     cmp byte [es:di + 15], 0
     je .publish
@@ -297,8 +299,10 @@ scan_rsdp_segment:
     pop cx
     test dl, dl
     jnz .next
+    DEBUG_CHAR 'x'
 
 .publish:
+    DEBUG_CHAR 'R'
     mov ax, es
     movzx eax, ax
     shl eax, 4
@@ -315,6 +319,7 @@ scan_rsdp_segment:
     sub cx, 16
     jmp .scan
 .not_found:
+    DEBUG_CHAR 'n'
     stc
     ret
 

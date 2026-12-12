@@ -1973,6 +1973,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
         serial_write("ProsenjitOS: ProsenjitOS Boot Protocol v1 validated\n");
+        serial_write("ProsenjitOS: native Boot Protocol RSDP physical=");
+        serial_hex64(boot_v1_view.header->acpi_rsdp_phys);
+        serial_write(" size=");
+        serial_hex64(boot_v1_view.header->acpi_rsdp_size);
+        serial_write("\n");
         if (boot_v1_view.header->acpi_rsdp_phys != 0u) {
             uint64_t rsdp_physical = boot_v1_view.header->acpi_rsdp_phys;
             size_t rsdp_size = boot_v1_view.header->acpi_rsdp_size;
