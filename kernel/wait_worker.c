@@ -3,6 +3,7 @@
 #include "thread.h"
 #include "object.h"
 #include "wait_completion.h"
+#include "timer.h"
 
 #define PROS_WAIT_WORKER_TID 0xD0F3u
 #define PROS_WAIT_WORKER_RETRY_LIMIT 64u
@@ -208,6 +209,12 @@ static void wait_worker_entry(void)
          * the cooperative yield that must resume kernel continuations.
          */
         if (made_progress) {
+            /*
+             * Cooperative scheduling cannot restore a saved CPL3 IRET frame.
+             * Ask the next PIT interrupt to use the interrupt-dispatch path,
+             * which can safely resume the newly READY user continuation.
+             */
+            timer_request_preemption();
             (void)thread_schedule_preempt();
             continue;
         }
