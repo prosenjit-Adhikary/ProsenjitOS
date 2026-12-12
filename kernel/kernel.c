@@ -1973,6 +1973,30 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
         serial_write("ProsenjitOS: ProsenjitOS Boot Protocol v1 validated\n");
+        if (boot_v1_view.header->acpi_rsdp_phys != 0u) {
+            uint64_t rsdp_physical = boot_v1_view.header->acpi_rsdp_phys;
+            size_t rsdp_size = boot_v1_view.header->acpi_rsdp_size;
+            if (rsdp_size >= 20u && rsdp_size <= sizeof(boot_acpi_rsdp_copy) &&
+                rsdp_physical < 0x40000000ULL &&
+                rsdp_size <= 0x40000000ULL - rsdp_physical) {
+                const uint8_t *source =
+                    (const uint8_t *)(uintptr_t)rsdp_physical;
+                for (size_t i = 0u; i < rsdp_size; ++i)
+                    boot_acpi_rsdp_copy[i] = source[i];
+                if (pros_boot_v1_validate_rsdp(
+                        boot_acpi_rsdp_copy, rsdp_size) == 0) {
+                    boot_acpi_rsdp_copy_size = rsdp_size;
+                    boot_acpi_rsdp_copy_status = 0;
+                    serial_write("ProsenjitOS: native Boot Protocol ACPI RSDP copied before paging\n");
+                } else {
+                    boot_acpi_rsdp_copy_status = -4;
+                    serial_write("ProsenjitOS: ERROR native Boot Protocol ACPI RSDP validation failed\n");
+                }
+            } else {
+                boot_acpi_rsdp_copy_status = -1;
+                serial_write("ProsenjitOS: ERROR native Boot Protocol ACPI RSDP range rejected\n");
+            }
+        }
     } else if (boot_magic == PROSENJIT_NATIVE_BOOT_MAGIC) {
         serial_write("ProsenjitOS: native bootloader handoff accepted\n");
     } else {
@@ -2103,6 +2127,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 /* A malformed present tag must not be masked by a legacy scan. */
                 acpi_rc = boot_acpi_rsdp_copy_status;
             }
+        } else if (boot_magic == PROSENJIT_BOOT_V1_MAGIC &&
+                   boot_acpi_rsdp_copy_status == 0) {
+            acpi_rc = pros_acpi_discover_madt_from_rsdp(
+                boot_acpi_rsdp_copy, boot_acpi_rsdp_copy_size,
+                &firmware_madt);
         } else {
             acpi_rc = pros_acpi_discover_madt(
                 &firmware_madt, &acpi_root_physical);
