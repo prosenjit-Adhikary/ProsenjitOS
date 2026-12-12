@@ -187,10 +187,24 @@ validate_usable_range:
 ; and splits the usable record containing the handoff into usable/reserved/
 ; usable pieces. This ensures the parser can prove the whole handoff allocation
 ; is firmware-reserved before the PMM accepts the map.
-; Find and validate the firmware RSDP in the EBDA/BIOS search windows.
-; The v1 handoff carries its physical address; the kernel copies the bytes
-; before replacing the bootstrap identity map.
+; Discover a complete, checksum-valid RSDP in EBDA/BIOS windows and
+; publish it only when its full extent is covered by reserved E820 records.
 find_acpi_rsdp:
+    call acpi_rsdp_scan
+    mov eax, [acpi_rsdp_phys]
+    mov [BOOT_V1_BUFFER + 80], eax
+    mov dword [BOOT_V1_BUFFER + 84], 0
+    mov eax, [acpi_rsdp_size]
+    mov [BOOT_V1_BUFFER + 88], eax
+    ret
+
+acpi_rsdp_scan:
+    pushad
+    push es
+    mov dword [acpi_rsdp_phys], 0
+    mov dword [acpi_rsdp_size], 0
+
+    ; The EBDA segment pointer is stored by BIOS at BDA 0x40E.
     mov ax, [0x040E]
     cmp ax, 0x8000
     jb .bios
@@ -198,154 +212,243 @@ find_acpi_rsdp:
     jae .bios
     mov es, ax
     xor di, di
-    mov cx, 1024
-    call scan_rsdp_segment
-    jnc .done
+    mov bp, 64
+.ebda_next:
+    call acpi_rsdp_validate
+    jc .ebda_advance
+    call acpi_rsdp_candidate_accept
+    jnc .found
+.ebda_advance:
+    add di, 16
+    dec bp
+    jnz .ebda_next
+
 .bios:
+    ; A real-mode segment exposes only 64 KiB at a time. Scan both halves
+    ; separately; allowing DI to wrap while keeping ES=0xE000 would rescan
+    ; 0xE0000..0xEFFFF and never inspect 0xF0000..0xFFFFF.
     mov ax, 0xE000
     mov es, ax
     xor di, di
-    mov cx, 0xFFFF
-    call scan_rsdp_segment
-    jnc .done
+    mov bp, 4096
+.bios_e000_next:
+    call acpi_rsdp_validate
+    jc .bios_e000_advance
+    call acpi_rsdp_candidate_accept
+    jnc .found
+.bios_e000_advance:
+    add di, 16
+    dec bp
+    jnz .bios_e000_next
+
     mov ax, 0xF000
     mov es, ax
     xor di, di
-    mov cx, 0xFFFF
-    call scan_rsdp_segment
-.done:
-    mov ax, 0
-    mov es, ax                 ; Restore the zero-based data segment for E820 writes.
+    mov bp, 4096
+.bios_f000_next:
+    call acpi_rsdp_validate
+    jc .bios_f000_advance
+    call acpi_rsdp_candidate_accept
+    jnc .found
+.bios_f000_advance:
+    add di, 16
+    dec bp
+    jnz .bios_f000_next
+
+.found:
+    pop es
+    popad
+    clc
     ret
 
-; ES:DI is the candidate window start; CX is its bounded byte length.
-; Search is 16-byte aligned and checks both RSDP checksums and root alignment.
-scan_rsdp_segment:
-.scan:
-    cmp cx, 20
-    jb .not_found
-    cmp dword [es:di], 0x20445352       ; "RSD "
-    jne .next
-    cmp dword [es:di + 4], 0x20525450   ; "PTR "
-    jne .next
-    DEBUG_CHAR 'r'
+; Input ES:DI candidate. Success returns ECX=exact RSDP length.
+; Revision 0 is the 20-byte legacy structure. Revision 1 is reserved and
+; rejected; revision 2+ requires the extended length/checksum and zero
+; reserved bytes 33..35, matching pros_boot_v1_validate_rsdp().
+acpi_rsdp_validate:
+    pushad
+    mov byte [acpi_candidate_valid], 0
 
-    mov bx, 20
-    mov al, [es:di + 15]
-    test al, al
-    jz .root_check
-    cmp al, 1
-    je .next
-    cmp cx, 36
-    jb .next
-    mov eax, [es:di + 20]
-    cmp eax, 36
-    jb .next
-    cmp eax, 4096
-    ja .next
-    movzx ecx, cx
-    cmp eax, ecx
-    ja .next
-    mov bx, ax
-
-.root_check:
-    ; Prefer a valid XSDT; otherwise require a valid aligned RSDT.
-    cmp byte [es:di + 15], 0
-    je .check_rsdt
-    mov eax, [es:di + 24]
-    or eax, [es:di + 28]
-    test eax, eax
-    jz .check_rsdt
-    test dword [es:di + 24], 7
-    jnz .bad_xsdt_alignment
-    jmp .checksum20
-.check_rsdt:
-    mov eax, [es:di + 16]
-    test eax, eax
-    jz .bad_rsdt_zero
-    test eax, 3
-    jnz .bad_rsdt_alignment
-    jmp .checksum20
-.bad_xsdt_alignment:
-    ; Diagnostic only: keep rejecting malformed firmware root pointers.
-    DEBUG_CHAR 'u'
-    jmp .bad_root
-.bad_rsdt_zero:
-    DEBUG_CHAR '0'
-    jmp .bad_root
-.bad_rsdt_alignment:
-    DEBUG_CHAR '4'
-    jmp .bad_root
-.bad_root:
-    DEBUG_CHAR 'a'
-    jmp .next
-
-.checksum20:
-    DEBUG_CHAR 'p'
-    push cx
-    push si
-    mov si, di
-    mov cx, 20
-    xor dl, dl
-.sum20:
-    mov al, [es:si]
-    add dl, al
-    inc si
-    loop .sum20
-    pop si
-    pop cx
-    test dl, dl
-    jz .checksum20_ok
-    DEBUG_CHAR 'b'
-    jmp .next
-.checksum20_ok:
-    DEBUG_CHAR 'c'
-
-    cmp byte [es:di + 15], 0
-    je .publish
-    push cx
-    push si
-    mov si, di
-    mov cx, bx
-    xor dl, dl
-.sum_extended:
-    mov al, [es:si]
-    add dl, al
-    inc si
-    loop .sum_extended
-    pop si
-    pop cx
-    test dl, dl
-    jz .extended_checksum_ok
-    DEBUG_CHAR 'e'
-    jmp .next
-.extended_checksum_ok:
-    DEBUG_CHAR 'x'
-
-.publish:
-    DEBUG_CHAR 'R'
+    ; The mandatory 20-byte prefix must remain below the 1-MiB real-mode edge.
     mov ax, es
     movzx eax, ax
     shl eax, 4
     movzx edx, di
     add eax, edx
-    mov [BOOT_V1_BUFFER + 80], eax
-    mov dword [BOOT_V1_BUFFER + 84], 0
-    mov [BOOT_V1_BUFFER + 88], bx
+    add eax, 20
+    cmp eax, 0x100000
+    ja .validate_done
+
+    cmp dword [es:di], 0x20445352       ; "RSD "
+    jne .validate_done
+    cmp dword [es:di + 4], 0x20525450   ; "PTR "
+    jne .validate_done
+
+    mov bx, di
+    xor si, si
+    xor al, al
+    mov cx, 20
+.legacy_checksum:
+    add al, [es:bx + si]
+    inc si
+    loop .legacy_checksum
+    test al, al
+    jnz .validate_done
+
+    mov al, [es:di + 15]
+    test al, al
+    jz .legacy_valid
+    cmp al, 1
+    je .validate_done
+
+    mov ecx, [es:di + 20]
+    cmp ecx, 36
+    jb .validate_done
+    cmp ecx, 4096
+    ja .validate_done
+
+    ; Validate the complete extended object before reading its checksum tail.
+    mov ax, es
+    movzx eax, ax
+    shl eax, 4
+    movzx edx, di
+    add eax, edx
+    add eax, ecx
+    cmp eax, 0x100000
+    ja .validate_done
+    mov ax, di
+    add ax, cx
+    jc .validate_done
+
+    cmp byte [es:di + 33], 0
+    jne .validate_done
+    cmp byte [es:di + 34], 0
+    jne .validate_done
+    cmp byte [es:di + 35], 0
+    jne .validate_done
+
+    mov [acpi_candidate_size], ecx
+    mov bx, di
+    xor si, si
+    xor al, al
+    mov cx, [acpi_candidate_size]
+.extended_checksum:
+    add al, [es:bx + si]
+    inc si
+    loop .extended_checksum
+    test al, al
+    jnz .validate_done
+    jmp .candidate_valid
+
+.legacy_valid:
+    mov dword [acpi_candidate_size], 20
+
+.candidate_valid:
+    mov byte [acpi_candidate_valid], 1
+.validate_done:
+    popad
+    cmp byte [acpi_candidate_valid], 1
+    jne .invalid
+    mov ecx, [acpi_candidate_size]
     clc
     ret
-
-.next:
-    add di, 16
-    sub cx, 16
-    jmp .scan
-.not_found:
-    DEBUG_CHAR 'n'
+.invalid:
     stc
     ret
 
+; Capture the candidate physical address and require complete E820-reserved
+; coverage. The Boot Protocol parser independently repeats this proof.
+acpi_rsdp_candidate_accept:
+    pushad
+    mov ax, es
+    movzx eax, ax
+    shl eax, 4
+    movzx edx, di
+    add eax, edx
+    mov [acpi_rsdp_phys], eax
+    mov [acpi_rsdp_size], ecx
+    call acpi_rsdp_range_reserved
+    popad
+    jnc .accepted
+    ; Do not leave an unreserved candidate in the handoff if later scan
+    ; locations also fail validation.
+    mov dword [acpi_rsdp_phys], 0
+    mov dword [acpi_rsdp_size], 0
+    stc
+    ret
+.accepted:
+    clc
+    ret
 
+; The RSDP range must be covered contiguously by non-usable E820 descriptors.
+; The native Boot Protocol v1 parser applies the same rule to the published
+; handoff. The scan is bounded by the firmware's fixed 32-entry E820 buffer.
+acpi_rsdp_range_reserved:
+    pushad
+    mov eax, [acpi_rsdp_phys]
+    mov [acpi_range_cursor], eax
+    mov edx, eax
+    add edx, [acpi_rsdp_size]
+    jc .range_invalid
+    mov [acpi_range_end], edx
+    mov si, E820_BUFFER + 4
+    mov cx, [E820_BUFFER]
+.range_next:
+    test cx, cx
+    jz .range_finish
 
+    ; The RSDP is below 1 MiB, so descriptors beginning above 4 GiB cannot
+    ; contribute to its coverage.
+    cmp dword [si + 4], 0
+    jne .range_advance
+    mov eax, [si]
+    cmp eax, [acpi_range_end]
+    jae .range_advance
+
+    mov edx, [si + 8]
+    add edx, eax
+    jc .range_large_end
+    cmp dword [si + 12], 0
+    jne .range_large_end
+    jmp .range_end_ready
+.range_large_end:
+    mov edx, 0xFFFFFFFF
+.range_end_ready:
+    cmp edx, [acpi_range_cursor]
+    jbe .range_advance
+    cmp eax, [acpi_range_cursor]
+    ja .range_invalid
+
+    cmp dword [si + 16], 1
+    jne .range_reserved
+    test dword [si + 20], 1
+    jnz .range_invalid
+.range_reserved:
+    cmp edx, [acpi_range_end]
+    jbe .range_update
+    mov edx, [acpi_range_end]
+.range_update:
+    mov [acpi_range_cursor], edx
+    cmp edx, [acpi_range_end]
+    jae .range_valid
+
+.range_advance:
+    add si, 24
+    dec cx
+    jmp .range_next
+
+.range_finish:
+    mov eax, [acpi_range_cursor]
+    cmp eax, [acpi_range_end]
+    jne .range_invalid
+.range_valid:
+    popad
+    clc
+    ret
+.range_invalid:
+    popad
+    stc
+    ret
 build_boot_v1_info:
     ; Clear the complete fixed-size allocation (128-byte header + room for
     ; 34 map records). The actual map count may be smaller.
@@ -769,6 +872,12 @@ current_lba_low dd 0
 current_lba_high dd 0
 range_start dd 0
 range_end dd 0
+acpi_rsdp_phys dd 0
+acpi_rsdp_size dd 0
+acpi_candidate_size dd 0
+acpi_candidate_valid db 0
+acpi_range_cursor dd 0
+acpi_range_end dd 0
 handoff_covered db 0
 map_base_low dd 0
 map_base_high dd 0
