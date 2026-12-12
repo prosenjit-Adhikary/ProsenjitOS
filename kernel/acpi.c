@@ -18,7 +18,10 @@ int pros_acpi_parse_madt(const void *table,size_t available,struct pros_acpi_mad
  if(!m.lapic_address||(m.lapic_address&0xfffu))return -4;
  for(off=MADT_FIXED;off<n;){
   const uint8_t *e=b+off;uint8_t t,l;
-  if(n-off<2u)return -5;t=e[0];l=e[1];if(l<2u||l>n-off)return -5;
+  if (n - off < 2u) return -5;
+  t = e[0];
+  l = e[1];
+  if (l < 2u || l > n - off) return -5;
   if(t==0u){if(l!=8u)return -6;if((rd32(e+4)&3u)&&add_cpu(&m,e[3]))return -7;}
   else if(t==1u){
    if(l!=12u||m.ioapic_count==PROS_ACPI_MAX_IOAPICS)return -8;
@@ -32,5 +35,7 @@ int pros_acpi_parse_madt(const void *table,size_t available,struct pros_acpi_mad
   /* Unknown records are safely skipped only after validating their length. */
   off+=l;
  }
- if(off!=n||!m.cpu_count)return -12;*out=m;return 0;
+ if (off != n || !m.cpu_count) return -12;
+ *out = m;
+ return 0;
 }
