@@ -238,11 +238,12 @@ int timer_should_preempt(void) {
     uint64_t now = ticks;
     if (now == 0u || now == last_preempt_tick)
         return 0;
-    last_preempt_tick = now;
     uint32_t requested = __atomic_exchange_n(&preempt_requested, 0u,
                                                __ATOMIC_ACQ_REL);
-    if (timer_preempt_policy(now, now - 1u,
-                             requested != 0u) || (now % 10u) == 0u) {
+    int should_preempt = timer_preempt_policy(
+        now, last_preempt_tick, requested != 0u);
+    last_preempt_tick = now;
+    if (should_preempt) {
         ++preempt_count;
         return 1;
     }
