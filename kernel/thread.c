@@ -957,10 +957,14 @@ void thread_bootstrap(struct pros_thread *thread) {
     thread->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
     thread->blocked_syscall = 0u;
     thread->state = PROS_THREAD_DEAD;
-    thread_irq_restore(flags);
 
+    /*
+     * Keep local IRQs disabled across DEAD publication and the scheduler
+     * handoff. The context-switch assembly restores the successor's saved
+     * RFLAGS; if no cooperative successor exists, restore the caller's flags
+     * only after moving back to the bootstrap stack.
+     */
     if (thread_schedule_preempt() != 0) {
-        flags = thread_irq_save();
         if (current_thread == thread)
             current_thread = 0;
         (void)thread_activate_bootstrap_stack();
