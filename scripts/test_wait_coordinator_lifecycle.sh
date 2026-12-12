@@ -72,6 +72,7 @@ grep -Fq 'object_wait_deadline_service' "$EVENT_SOURCE"
 grep -Fq 'object_event_wait_block_until' "$EVENT_SOURCE"
 grep -Fq 'object_wait_deadline_is_due' "$EVENT_SOURCE"
 grep -Fq 'object_wait_deadline_service()' "$WORKER_SOURCE"
+sed -n '/static int deadline_owner_publish_locked/,/static int deadline_owner_validate_locked/p' "$EVENT_SOURCE" | grep -Fq 'object_wait_deadline_refresh_next_locked();'
 grep -Fq 'deadline_due' "$WORKER_SOURCE"
 grep -Fq 'finite EVENT deadline worker handoff passed' "$KERNEL_SOURCE"
 grep -Fq 'if (!thread_wait_worker_is_started() || !thread_wait_worker_is_ready())' "$EVENT_SOURCE"
