@@ -368,6 +368,7 @@ static int thread_wait_registration_coordinated_valid(
         uint64_t generation;
     } snapshot[PROS_WAIT_REGISTRATION_MAX_LINKS];
     uint32_t count = 0u;
+    uint32_t deadline_links = 0u;
     uint32_t coordinator_state = PROS_WAIT_COORDINATOR_EMPTY;
     uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
     uint64_t flags = thread_irq_save();
@@ -375,7 +376,10 @@ static int thread_wait_registration_coordinated_valid(
     if (thread->wait_kind != PROS_THREAD_WAIT_NONE ||
         thread->wait_channel || thread->wait_ops ||
         thread->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
-        thread->wait_pin_owner || !registration->coordinator_bound ||
+        thread->wait_pin_owner || thread->wait_deadline_active > 1u ||
+        thread->wait_deadline_reserved != 0u ||
+        (!thread->wait_deadline_active && thread->wait_deadline_ticks != 0u) ||
+        !registration->coordinator_bound ||
         registration->thread != thread ||
         registration->generation == 0u ||
         registration->generation != thread->wait_generation ||
@@ -408,9 +412,12 @@ static int thread_wait_registration_coordinated_valid(
         snapshot[count].owner = link->owner;
         snapshot[count].kind = link->kind;
         snapshot[count].generation = link->generation;
+        if (link->kind == PROS_THREAD_WAIT_DEADLINE)
+            ++deadline_links;
         ++count;
     }
     if (count != registration->link_count ||
+        deadline_links != (thread->wait_deadline_active ? 1u : 0u) ||
         (coordinator_state == PROS_WAIT_COORDINATOR_ARMING &&
          (outcome != PROS_WAIT_OUTCOME_NONE ||
           registration->coordinator.published_links != count)) ||
@@ -1151,6 +1158,9 @@ static int thread_initialize(struct pros_thread *thread,
     thread->wait_registration_pins = 0u;
     thread->wait_pin_kind = PROS_THREAD_WAIT_NONE;
     thread->wait_pin_owner = 0;
+    thread->wait_deadline_ticks = 0u;
+    thread->wait_deadline_active = 0u;
+    thread->wait_deadline_reserved = 0u;
     pros_wait_registration_init_empty(&thread->wait_registration);
     (void)pros_wait_completion_init(&thread->wait_completion, 1u);
     thread->blocked_syscall = 0;
