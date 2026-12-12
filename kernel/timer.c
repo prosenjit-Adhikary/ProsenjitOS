@@ -7,6 +7,7 @@ static volatile uint64_t ticks;
 static uint64_t last_preempt_tick;
 static volatile uint64_t irq_count;
 static volatile uint64_t preempt_count;
+static volatile uint32_t preempt_requested;
 static uint32_t timer_hz;
 static uint32_t timer_divisor;
 
@@ -105,6 +106,7 @@ int timer_init(uint32_t hz) {
     last_preempt_tick = 0;
     irq_count = 0;
     preempt_count = 0;
+    preempt_requested = 0u;
     timer_out8(0x43, 0x36);
     timer_out8(0x40, (uint8_t)(divisor & 0xFFu));
     timer_out8(0x40, (uint8_t)((divisor >> 8) & 0xFFu));
@@ -132,6 +134,11 @@ int timer_selftest(void) {
     uint64_t one_ms_ticks;
     if (timer_hz == 0u || timer_divisor == 0u)
         return -1;
+    if (timer_preempt_policy(11u, 10u, 1) != 1 ||
+        timer_preempt_policy(11u, 10u, 0) != 0 ||
+        timer_preempt_policy(20u, 19u, 0) != 1 ||
+        timer_preempt_policy(10u, 10u, 1) != 0)
+        return -2;
     first = timer_ticks();
     second = timer_ticks();
     if (second < first)
@@ -216,10 +223,26 @@ void timer_dispatch(uint64_t *frame) {
      */
 }
 
+static int timer_preempt_policy(uint64_t now, uint64_t last,
+                                int requested) {
+    if (now == 0u || now == last)
+        return 0;
+    return requested || (now % 10u) == 0u;
+}
+
+void timer_request_preemption(void) {
+    __atomic_store_n(&preempt_requested, 1u, __ATOMIC_RELEASE);
+}
+
 int timer_should_preempt(void) {
-    if (ticks == 0 || ticks == last_preempt_tick) return 0;
-    last_preempt_tick = ticks;
-    if ((ticks % 10u) == 0) {
+    uint64_t now = ticks;
+    if (now == 0u || now == last_preempt_tick)
+        return 0;
+    last_preempt_tick = now;
+    uint32_t requested = __atomic_exchange_n(&preempt_requested, 0u,
+                                               __ATOMIC_ACQ_REL);
+    if (timer_preempt_policy(now, now - 1u,
+                             requested != 0u) || (now % 10u) == 0u) {
         ++preempt_count;
         return 1;
     }
