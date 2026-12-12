@@ -257,15 +257,25 @@ scan_rsdp_segment:
     test eax, eax
     jz .check_rsdt
     test dword [es:di + 24], 7
-    jnz .bad_root
+    jnz .bad_xsdt_alignment
     jmp .checksum20
 .check_rsdt:
     mov eax, [es:di + 16]
     test eax, eax
-    jz .bad_root
+    jz .bad_rsdt_zero
     test eax, 3
-    jnz .bad_root
+    jnz .bad_rsdt_alignment
     jmp .checksum20
+.bad_xsdt_alignment:
+    ; Diagnostic only: keep rejecting malformed firmware root pointers.
+    DEBUG_CHAR 'u'
+    jmp .bad_root
+.bad_rsdt_zero:
+    DEBUG_CHAR '0'
+    jmp .bad_root
+.bad_rsdt_alignment:
+    DEBUG_CHAR '4'
+    jmp .bad_root
 .bad_root:
     DEBUG_CHAR 'a'
     jmp .next
