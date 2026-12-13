@@ -1231,8 +1231,18 @@ static void kernel_mixed_owner_waitset_blocking_selftest(void)
     serial_hex64(cpl3_bootstrap_thread.wait_kind);
     serial_write(" wait_pins=");
     serial_hex64(cpl3_bootstrap_thread.wait_registration_pins);
+    serial_write(" pin_kind=");
+    serial_hex64(cpl3_bootstrap_thread.wait_pin_kind);
+    serial_write(" pin_owner=");
+    serial_hex64((uint64_t)(uintptr_t)cpl3_bootstrap_thread.wait_pin_owner);
     serial_write(" deadline_active=");
     serial_hex64(cpl3_bootstrap_thread.wait_deadline_active);
+    serial_write(" deadline_tick=");
+    serial_hex64(cpl3_bootstrap_thread.wait_deadline_tick);
+    serial_write(" reg_mode=");
+    serial_hex64(cpl3_bootstrap_thread.wait_registration.wait_mode);
+    serial_write(" reg_objects=");
+    serial_hex64(cpl3_bootstrap_thread.wait_registration.wait_object_count);
     serial_write(" runnable=");
     serial_hex64(thread_has_runnable());
     serial_write(" wait_channel=");
