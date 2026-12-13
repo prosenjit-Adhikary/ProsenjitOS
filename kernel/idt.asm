@@ -380,4 +380,37 @@ pros_apic_wrmsr_fault_fixup:
     mov eax, -1
     ret
 
+
+; Generic fixed-delivery APIC vectors. The C dispatcher owns handler lookup and
+; performs exactly one LAPIC EOI; 0x80 remains the existing syscall gate.
+%macro APIC_VECTOR_ISR 1
+global isr_apic_%1
+isr_apic_%1:
+    push qword 0
+    push qword %1
+    jmp apic_isr_common
+%endmacro
+
+%assign apic_vector 0x40
+%rep 0xA0
+%if apic_vector != 0x80
+    APIC_VECTOR_ISR apic_vector
+%endif
+%assign apic_vector apic_vector + 1
+%endrep
+
+section .rodata
+align 8
+global apic_vector_stub_table
+apic_vector_stub_table:
+%assign apic_vector 0x40
+%rep 0xA0
+%if apic_vector == 0x80
+    dq 0
+%else
+    dq isr_apic_%+apic_vector
+%endif
+%assign apic_vector apic_vector + 1
+%endrep
+
 section .note.GNU-stack noalloc noexec nowrite progbits
