@@ -90,9 +90,17 @@ static int thread_kernel_stack_valid(const struct pros_thread *thread) {
 
     for (uint32_t i = 0; i < PROS_THREAD_STACK_PAGE_COUNT; ++i) {
         uint64_t va = expected_base + (uint64_t)i * PROSENJIT_PAGE_SIZE;
+        uint64_t flags = 0u;
         if (!thread->kernel_stack_pages[i] ||
             paging_translate(va) != thread->kernel_stack_pages[i] ||
-            !physical_page_is_allocated(thread->kernel_stack_pages[i]))
+            !physical_page_is_allocated(thread->kernel_stack_pages[i]) ||
+            paging_query_page(va, &flags) != 0 ||
+            (flags & (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE |
+                      PROSENJIT_PAGE_NX)) !=
+                (PROSENJIT_PAGE_PRESENT | PROSENJIT_PAGE_WRITABLE |
+                 PROSENJIT_PAGE_NX) ||
+            (flags & (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITE_THROUGH |
+                      PROSENJIT_PAGE_CACHE_DISABLE)) != 0u)
             return 0;
     }
     return 1;
