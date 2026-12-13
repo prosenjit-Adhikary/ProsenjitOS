@@ -41,6 +41,7 @@
 #include "acpi_root.h"
 #include "acpi_madt.h"
 #include "cpu_features.h"
+#include "apic.h"
 #include "../include/abi/syscall.h"
 #include "../include/abi/boot.h"
 
@@ -88,6 +89,10 @@ static size_t boot_acpi_rsdp_size;
 static struct pros_acpi_root_result boot_acpi_topology;
 static struct pros_acpi_madt_info boot_acpi_madt;
 static struct pros_cpu_features boot_cpu_features;
+static struct pros_apic_base_info boot_apic_base;
+static uint8_t boot_apic_base_valid;
+extern char pros_apic_rdmsr_fault_site[];
+extern char pros_apic_rdmsr_fault_fixup[];
 
 
 
@@ -283,6 +288,64 @@ static void acpi_discover_boot_topology(void)
     serial_write("\n");
 }
 
+
+static void apic_discover_boot_base(uint8_t physical_bits)
+{
+    uint64_t raw = 0u;
+    struct pros_apic_base_info decoded;
+    int rc = pros_apic_read_base_msr(boot_cpu_features.has_msr,
+                                     boot_cpu_features.has_apic, &raw);
+    boot_apic_base_valid = 0u;
+    if (rc != PROS_APIC_OK) {
+        serial_write("ProsenjitOS: APIC base MSR unavailable; PIC/PIT retained rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("\n");
+        return;
+    }
+
+    rc = pros_apic_decode_base_msr(raw, boot_cpu_features.has_msr,
+                                   boot_cpu_features.has_apic,
+                                   physical_bits, &decoded);
+    if (rc != PROS_APIC_OK) {
+        serial_write("ProsenjitOS: APIC base MSR rejected rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("\n");
+        return;
+    }
+
+    if (decoded.x2apic_enabled) {
+        serial_write("ProsenjitOS: x2APIC mode detected; first milestone supports xAPIC only; PIC/PIT retained\n");
+        return;
+    }
+    if (boot_acpi_madt.cpu_count != 0u) {
+        rc = pros_apic_validate_madt_topology(&boot_acpi_madt,
+                                              physical_bits);
+        if (rc != PROS_APIC_OK) {
+            serial_write("ProsenjitOS: MADT APIC topology rejected rc=");
+            serial_hex64((uint64_t)(int64_t)rc);
+            serial_write("\n");
+            return;
+        }
+        if (decoded.physical_base != boot_acpi_madt.local_apic_address) {
+            serial_write("ProsenjitOS: IA32_APIC_BASE and MADT LAPIC address disagree; PIC/PIT retained\n");
+            return;
+        }
+    } else {
+        serial_write("ProsenjitOS: no validated MADT; APIC hardware routing remains disabled\n");
+        return;
+    }
+
+    boot_apic_base = decoded;
+    if (!decoded.globally_enabled) {
+        serial_write("ProsenjitOS: xAPIC base validated but global APIC enable is clear; no MSR writes performed\n");
+        return;
+    }
+    boot_apic_base_valid = 1u;
+    serial_write("ProsenjitOS: xAPIC base MSR and MADT address validated; APIC ID=");
+    serial_hex64((uint64_t)(boot_apic_base.is_bsp ? 1u : 0u));
+    serial_write("; MMIO initialization remains gated\n");
+}
+
 static void native_storage_fail(const char *stage, int rc)
 {
     serial_write("ProsenjitOS: ERROR native storage test ");
@@ -391,6 +454,14 @@ uint64_t kernel_last_exception_vector(void) { return health_last_exception_vecto
 uint64_t kernel_last_exception_rip(void) { return health_last_exception_rip; }
 
 void exception_dispatch(uint64_t *frame) {
+    /* Recover only the exact privileged RDMSR instruction used for optional
+     * APIC discovery. All unrelated #GP exceptions retain the fatal path. */
+    if (frame && frame[0] == 13u &&
+        frame[2] == (uint64_t)(uintptr_t)pros_apic_rdmsr_fault_site) {
+        frame[2] = (uint64_t)(uintptr_t)pros_apic_rdmsr_fault_fixup;
+        return;
+    }
+
     /* A nested exception means this handler or its reporting path faulted. Stop
      * immediately rather than recursively corrupting the same exception frame. */
     if (exception_dispatch_active) {
@@ -721,6 +792,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     acpi_discover_boot_topology();
+    apic_discover_boot_base(physical_bits);
     if (percpu_init() != 0) {
         serial_write("ProsenjitOS: ERROR per-CPU usercopy fault state initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
