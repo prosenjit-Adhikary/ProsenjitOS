@@ -49,7 +49,14 @@ int pros_cpu_arch_prepare(struct pros_cpu_arch_state *state,
                           uint64_t rsp0, uint64_t ist1,
                           uint64_t ist2, uint64_t ist3)
 {
-    if (!state || !cpu || cpu->self != (uint64_t)(uintptr_t)cpu ||
+    if (!state || !cpu)
+        return PROS_CPU_ARCH_EINVAL;
+    /* Descriptor state and CPU-local records are cache-line objects. Reject
+     * misaligned storage before dereferencing either caller-supplied pointer. */
+    if (((uintptr_t)state & 63u) != 0u ||
+        ((uintptr_t)cpu & 63u) != 0u)
+        return PROS_CPU_ARCH_EADDRESS;
+    if (cpu->self != (uint64_t)(uintptr_t)cpu ||
         cpu->logical_id != cpu->topology_index || cpu->is_bsp > 1u)
         return PROS_CPU_ARCH_EINVAL;
 
@@ -94,6 +101,9 @@ int pros_cpu_arch_validate(const struct pros_cpu_arch_state *state,
 {
     if (!state || !cpu)
         return PROS_CPU_ARCH_EINVAL;
+    if (((uintptr_t)state & 63u) != 0u ||
+        ((uintptr_t)cpu & 63u) != 0u)
+        return PROS_CPU_ARCH_EADDRESS;
     if (cpu->self != (uint64_t)(uintptr_t)cpu ||
         cpu->logical_id != cpu->topology_index || cpu->is_bsp > 1u)
         return PROS_CPU_ARCH_EINVAL;
