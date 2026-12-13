@@ -1109,22 +1109,47 @@ void idt_init(void) {
     }
 
     idt_cpu_images_ready = 1u;
-    struct idt_pointer ptr = {
-        (uint16_t)(sizeof(idt[0]) - 1u), (uint64_t)&idt[0][0]
-    };
+    struct idt_pointer ptr;
+    struct idt_pointer first;
+    if (pros_cpu_idt_get_pointer(0u, &first) != 0) {
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    for (uint32_t cpu = 0u; cpu < PROS_CPU_TOPOLOGY_MAX_CPUS; ++cpu) {
+        struct idt_pointer candidate;
+        if (pros_cpu_idt_get_pointer(cpu, &candidate) != 0 ||
+            candidate.base != first.base + (uint64_t)cpu * 4096u ||
+            candidate.limit != 4095u) {
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+    }
+    struct idt_pointer invalid_probe = {0xA55Au, 0x1122334455667788ULL};
+    if (pros_cpu_idt_get_pointer(PROS_CPU_TOPOLOGY_MAX_CPUS,
+                                 &invalid_probe) == 0 ||
+        invalid_probe.limit != 0xA55Au ||
+        invalid_probe.base != 0x1122334455667788ULL) {
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    ptr = first;
     idt_load(&ptr);
 }
 
 /* Return a private LIDT operand for a bounded logical CPU slot. */
 int pros_cpu_idt_get_pointer(uint32_t logical_id, struct idt_pointer *out)
 {
+    struct idt_pointer candidate;
     if (!out || !idt_cpu_images_ready ||
         logical_id >= PROS_CPU_TOPOLOGY_MAX_CPUS)
         return -1;
-    out->limit = (uint16_t)(sizeof(idt[logical_id]) - 1u);
-    out->base = (uint64_t)&idt[logical_id][0];
-    if ((out->base & 0xFFFu) != 0u || out->limit != 4095u)
+
+    candidate.limit = (uint16_t)(sizeof(idt[logical_id]) - 1u);
+    candidate.base = (uint64_t)&idt[logical_id][0];
+    if ((candidate.base & 0xFFFu) != 0u || candidate.limit != 4095u ||
+        (candidate.base >> 48) != 0xFFFFu ||
+        (candidate.base & (1ULL << 47)) == 0u ||
+        candidate.base > UINT64_MAX - candidate.limit)
         return -1;
+
+    *out = candidate;
     return 0;
 }
 uint64_t kernel_exception_count(void) { return health_exception_count; }
