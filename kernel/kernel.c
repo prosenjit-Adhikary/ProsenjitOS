@@ -345,7 +345,7 @@ static void acpi_scan_bios_rsdp(void)
         *(volatile const uint16_t *)(uintptr_t)0x40Eu;
     uint64_t ebda_base = (uint64_t)ebda_segment << 4;
 
-    if (ebda_base >= 0x400u && ebda_base < 0xA0000u &&
+    if (ebda_base >= 0x400u && ebda_base + 1024u <= 0xA0000u &&
         acpi_scan_rsdp_region(ebda_base, ebda_base + 1024u))
         return;
     if (acpi_scan_rsdp_region(0xE0000u, 0x100000u))
