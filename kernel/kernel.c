@@ -634,23 +634,30 @@ static void apic_probe_boot_lapic(void)
      * and multi-vCPU validation are complete. x2APIC-format entries are
      * deliberately rejected while the active backend is xAPIC-only.
      */
-    rc = pros_cpu_topology_build(&boot_acpi_madt,
-                                 boot_lapic_info.apic_id, 0u,
-                                 &boot_cpu_topology);
-    if (rc == PROS_CPU_TOPOLOGY_OK)
-        rc = pros_cpu_runtime_init(&boot_cpu_runtime, &boot_cpu_topology);
-    if (rc == PROS_CPU_RUNTIME_OK || rc == PROS_CPU_TOPOLOGY_OK) {
-        boot_cpu_runtime_ready = 1u;
-        serial_write("ProsenjitOS: BSP CPU lifecycle registry initialized; candidates=");
-        serial_hex64(boot_cpu_topology.count);
-        serial_write("; online=");
-        serial_hex64(pros_cpu_runtime_online_count(&boot_cpu_runtime));
-        serial_write("; AP startup remains gated\\n");
-    } else {
-        boot_cpu_runtime_ready = 0u;
-        serial_write("ProsenjitOS: CPU topology/lifecycle registry rejected; AP startup remains gated rc=");
-        serial_hex64((uint64_t)(int64_t)rc);
-        serial_write("\\n");
+    {
+        int topology_rc = pros_cpu_topology_build(
+            &boot_acpi_madt, boot_lapic_info.apic_id, 0u,
+            &boot_cpu_topology);
+        int runtime_rc = topology_rc == PROS_CPU_TOPOLOGY_OK ?
+            pros_cpu_runtime_init(&boot_cpu_runtime, &boot_cpu_topology) :
+            PROS_CPU_RUNTIME_EINVAL;
+
+        if (topology_rc == PROS_CPU_TOPOLOGY_OK &&
+            runtime_rc == PROS_CPU_RUNTIME_OK) {
+            boot_cpu_runtime_ready = 1u;
+            serial_write("ProsenjitOS: BSP CPU lifecycle registry initialized; candidates=");
+            serial_hex64(boot_cpu_topology.count);
+            serial_write("; online=");
+            serial_hex64(pros_cpu_runtime_online_count(&boot_cpu_runtime));
+            serial_write("; AP startup remains gated\\n");
+        } else {
+            boot_cpu_runtime_ready = 0u;
+            serial_write("ProsenjitOS: CPU topology/lifecycle registry rejected; AP startup remains gated; topology rc=");
+            serial_hex64((uint64_t)(int64_t)topology_rc);
+            serial_write("; runtime rc=");
+            serial_hex64((uint64_t)(int64_t)runtime_rc);
+            serial_write("\\n");
+        }
     }
 
     serial_write("ProsenjitOS: LAPIC ID/version validated; LVTs masked; SVR enabled; APIC ID=");
