@@ -18,6 +18,21 @@ static int cpu_arch_canonical_address(uint64_t address)
     return address != 0u && upper == (sign ? 0xFFFFu : 0u);
 }
 
+static int cpu_arch_storage_disjoint(
+    const struct pros_cpu_arch_state *state,
+    const struct pros_cpu_local *cpu)
+{
+    const uintptr_t state_base = (uintptr_t)state;
+    const uintptr_t cpu_base = (uintptr_t)cpu;
+    const uintptr_t state_size = sizeof(*state);
+    const uintptr_t cpu_size = sizeof(*cpu);
+
+    /* Subtraction-based bounds avoid overflow in end-address calculations. */
+    if (state_base <= cpu_base)
+        return cpu_base - state_base >= state_size;
+    return state_base - cpu_base >= cpu_size;
+}
+
 static int cpu_arch_stack_valid(uint64_t address)
 {
     if (!cpu_arch_canonical_address(address) || (address & 0xFULL) != 0u)
@@ -54,7 +69,8 @@ int pros_cpu_arch_prepare(struct pros_cpu_arch_state *state,
     /* Descriptor state and CPU-local records are cache-line objects. Reject
      * misaligned storage before dereferencing either caller-supplied pointer. */
     if (((uintptr_t)state & 63u) != 0u ||
-        ((uintptr_t)cpu & 63u) != 0u)
+        ((uintptr_t)cpu & 63u) != 0u ||
+        !cpu_arch_storage_disjoint(state, cpu))
         return PROS_CPU_ARCH_EADDRESS;
     if (cpu->self != (uint64_t)(uintptr_t)cpu ||
         cpu->logical_id != cpu->topology_index || cpu->is_bsp > 1u)
@@ -102,7 +118,8 @@ int pros_cpu_arch_validate(const struct pros_cpu_arch_state *state,
     if (!state || !cpu)
         return PROS_CPU_ARCH_EINVAL;
     if (((uintptr_t)state & 63u) != 0u ||
-        ((uintptr_t)cpu & 63u) != 0u)
+        ((uintptr_t)cpu & 63u) != 0u ||
+        !cpu_arch_storage_disjoint(state, cpu))
         return PROS_CPU_ARCH_EADDRESS;
     if (cpu->self != (uint64_t)(uintptr_t)cpu ||
         cpu->logical_id != cpu->topology_index || cpu->is_bsp > 1u)
