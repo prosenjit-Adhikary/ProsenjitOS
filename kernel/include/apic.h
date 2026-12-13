@@ -130,6 +130,8 @@ int pros_apic_ioapic_mask_all(struct pros_apic_ioapic_probe *probe);
 int pros_apic_ioapic_program_masked(
     struct pros_apic_ioapic_probe *probe, uint32_t pin, uint8_t vector,
     uint8_t destination_apic_id, uint8_t active_low, uint8_t level_triggered);
+int pros_apic_ioapic_set_mask(struct pros_apic_ioapic_probe *probe,
+                              uint32_t pin, uint8_t masked);
 
 /* Pure decoder: does not execute RDMSR/WRMSR or touch hardware. */
 int pros_apic_decode_base_msr(uint64_t value, uint8_t has_msr,
