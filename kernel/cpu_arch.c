@@ -183,16 +183,40 @@ int pros_cpu_arch_validate(const struct pros_cpu_arch_state *state,
 }
 
 struct pros_cpu_arch_state *pros_cpu_arch_state_for_cpu(
-    struct pros_cpu_local *cpu)
+    struct pros_cpu_local *cpu,
+    struct pros_cpu_arch_state *state_storage,
+    uint32_t state_count)
 {
-    if (!cpu || ((uintptr_t)cpu & 63u) != 0u || cpu->arch_state == 0u ||
-        (cpu->arch_state & 63u) != 0u)
+    if (!cpu || !state_storage || state_count == 0u ||
+        state_count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
+        ((uintptr_t)cpu & 63u) != 0u ||
+        ((uintptr_t)state_storage & 63u) != 0u ||
+        cpu->self != (uint64_t)(uintptr_t)cpu ||
+        cpu->logical_id >= state_count ||
+        cpu->topology_index != cpu->logical_id)
         return 0;
 
-    struct pros_cpu_arch_state *state =
-        (struct pros_cpu_arch_state *)(uintptr_t)cpu->arch_state;
-    return pros_cpu_arch_validate(state, cpu) == PROS_CPU_ARCH_OK
-        ? state : 0;
+    /* Bound the complete array before deriving or dereferencing an element. */
+    const uintptr_t base = (uintptr_t)state_storage;
+    const uintptr_t bytes =
+        (uintptr_t)state_count * sizeof(struct pros_cpu_arch_state);
+    if (base > UINTPTR_MAX - bytes)
+        return 0;
+    const uintptr_t cpu_base = (uintptr_t)cpu;
+    if (base <= cpu_base) {
+        if (cpu_base - base < bytes)
+            return 0;
+    } else if (base - cpu_base < sizeof(*cpu)) {
+        return 0;
+    }
+
+    struct pros_cpu_arch_state *expected =
+        &state_storage[cpu->logical_id];
+    if (cpu->arch_state != (uint64_t)(uintptr_t)expected)
+        return 0;
+
+    return pros_cpu_arch_validate(expected, cpu) == PROS_CPU_ARCH_OK
+        ? expected : 0;
 }
 
 /*
