@@ -690,12 +690,29 @@ static void apic_probe_boot_lapic(void)
             local_rc == PROS_CPU_LOCAL_OK) {
             struct pros_cpu_local *bsp =
                 &boot_cpu_local_registry.cpus[boot_cpu_topology.bsp_index];
-            arch_rc = pros_cpu_arch_prepare(
-                &boot_cpu_arch_states[boot_cpu_topology.bsp_index], bsp,
-                (uint64_t)(uintptr_t)stack_top,
-                (uint64_t)(uintptr_t)ist1_stack_top,
-                (uint64_t)(uintptr_t)ist2_stack_top,
-                (uint64_t)(uintptr_t)ist3_stack_top);
+            struct pros_cpu_local *current_cpu = 0;
+            uint32_t current_id_register =
+                boot_lapic_mmio[0x20u / sizeof(uint32_t)];
+
+            /*
+             * Cross-check the hardware ID register against the online
+             * registry before preparing the BSP's private descriptor image.
+             * This is xAPIC-only and deliberately does not infer CPU identity
+             * from GS_BASE or an uninitialized per-CPU pointer.
+             */
+            if (pros_cpu_local_current_xapic(
+                    &boot_cpu_local_registry, current_id_register,
+                    &current_cpu) != PROS_CPU_LOCAL_OK ||
+                current_cpu != bsp) {
+                arch_rc = PROS_CPU_ARCH_EFORMAT;
+            } else {
+                arch_rc = pros_cpu_arch_prepare(
+                    &boot_cpu_arch_states[boot_cpu_topology.bsp_index], bsp,
+                    (uint64_t)(uintptr_t)stack_top,
+                    (uint64_t)(uintptr_t)ist1_stack_top,
+                    (uint64_t)(uintptr_t)ist2_stack_top,
+                    (uint64_t)(uintptr_t)ist3_stack_top);
+            }
 
             /*
              * Prepare private, page-aligned kernel/IST stacks and GDT/TSS
