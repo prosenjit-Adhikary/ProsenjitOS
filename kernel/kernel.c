@@ -446,6 +446,25 @@ static void apic_probe_boot_ioapics(void)
     serial_write("ProsenjitOS: all MADT ISO GSIs have exactly one IOAPIC owner; redirection entries untouched\n");
 }
 
+static void apic_quiesce_boot_lapic(void)
+{
+    uint64_t mapped = 0u;
+    if (!boot_apic_base.globally_enabled)
+        return;
+    if (paging_map_mmio_region(boot_apic_base.physical_base, 0x1000u,
+                               &mapped) != 0) {
+        serial_write("ProsenjitOS: could not map LAPIC to quiesce delivery after IOAPIC mask failure\n");
+        return;
+    }
+    {
+        volatile uint32_t *registers = (volatile uint32_t *)(uintptr_t)mapped;
+        uint8_t max_lvt = (uint8_t)(registers[0x30u / 4u] >> 16);
+        pros_apic_lapic_disable_delivery(registers, max_lvt);
+    }
+    paging_unmap_mmio_region(mapped, 0x1000u);
+    serial_write("ProsenjitOS: LAPIC software delivery disabled after IOAPIC mask failure; PIC/PIT retained\n");
+}
+
 static void apic_discover_boot_base(uint8_t physical_bits)
 {
     uint64_t raw = 0u;
@@ -502,6 +521,7 @@ static void apic_discover_boot_base(uint8_t physical_bits)
     apic_probe_boot_ioapics();
     if (boot_acpi_madt.ioapic_count != 0u && !boot_ioapic_routes_masked) {
         serial_write("ProsenjitOS: IOAPICs could not be fully masked; LAPIC enable withheld\n");
+        apic_quiesce_boot_lapic();
         return;
     }
 
