@@ -6,6 +6,19 @@
 
 int main(void)
 {
+    struct pros_apic_lapic_info lapic;
+    CHECK(pros_apic_decode_lapic_registers(0x02000000u, 0x00050014u,
+                                           &lapic) == PROS_APIC_OK);
+    CHECK(lapic.apic_id == 2u && lapic.version == 0x14u &&
+          lapic.max_lvt_entry == 5u);
+    CHECK(pros_apic_decode_lapic_registers(0x02000001u, 0x00050014u,
+                                           &lapic) == PROS_APIC_EFORMAT);
+    CHECK(pros_apic_decode_lapic_registers(0x02000000u, 0x00050114u,
+                                           &lapic) == PROS_APIC_EFORMAT);
+    CHECK(pros_apic_decode_lapic_registers(0x02000000u, 0x00050000u,
+                                           &lapic) == PROS_APIC_EUNSUPPORTED);
+    CHECK(pros_apic_decode_lapic_registers(0u, 0u, 0) == PROS_APIC_EINVAL);
+
     struct pros_apic_base_info info;
     struct pros_acpi_madt_info madt;
     memset(&info, 0xA5, sizeof(info));
