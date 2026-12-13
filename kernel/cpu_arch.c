@@ -39,6 +39,10 @@ int pros_cpu_arch_prepare(struct pros_cpu_arch_state *state,
     if (!cpu_arch_stack_valid(rsp0) || !cpu_arch_stack_valid(ist1) ||
         !cpu_arch_stack_valid(ist2) || !cpu_arch_stack_valid(ist3))
         return PROS_CPU_ARCH_EADDRESS;
+    /* Dedicated privilege and exception stacks must never alias. */
+    if (rsp0 == ist1 || rsp0 == ist2 || rsp0 == ist3 ||
+        ist1 == ist2 || ist1 == ist3 || ist2 == ist3)
+        return PROS_CPU_ARCH_EADDRESS;
 
     /* Build in a temporary: invalid input never leaves a partial GDT/TSS. */
     struct pros_cpu_arch_state next = {0};
@@ -73,6 +77,9 @@ int pros_cpu_arch_validate(const struct pros_cpu_arch_state *state,
 {
     if (!state || !cpu)
         return PROS_CPU_ARCH_EINVAL;
+    if (cpu->self != (uint64_t)(uintptr_t)cpu ||
+        cpu->logical_id != cpu->topology_index || cpu->is_bsp > 1u)
+        return PROS_CPU_ARCH_EINVAL;
 
     if (state->gdt[0] != 0u ||
         state->gdt[1] != X86_GDT_KERNEL_CODE ||
@@ -86,13 +93,24 @@ int pros_cpu_arch_validate(const struct pros_cpu_arch_state *state,
         cpu->ist1_stack_top != state->tss.ist1 ||
         cpu->ist2_stack_top != state->tss.ist2 ||
         cpu->ist3_stack_top != state->tss.ist3 ||
-        state->tss.iomap_base != PROS_CPU_ARCH_TSS_BYTES)
+        state->tss.iomap_base != PROS_CPU_ARCH_TSS_BYTES ||
+        state->tss.reserved0 != 0u || state->tss.reserved1 != 0u ||
+        state->tss.reserved2 != 0u || state->tss.reserved3 != 0u ||
+        state->tss.rsp1 != 0u || state->tss.rsp2 != 0u ||
+        state->tss.ist4 != 0u || state->tss.ist5 != 0u ||
+        state->tss.ist6 != 0u || state->tss.ist7 != 0u)
         return PROS_CPU_ARCH_EFORMAT;
 
     if (!cpu_arch_stack_valid(state->tss.rsp0) ||
         !cpu_arch_stack_valid(state->tss.ist1) ||
         !cpu_arch_stack_valid(state->tss.ist2) ||
-        !cpu_arch_stack_valid(state->tss.ist3))
+        !cpu_arch_stack_valid(state->tss.ist3) ||
+        state->tss.rsp0 == state->tss.ist1 ||
+        state->tss.rsp0 == state->tss.ist2 ||
+        state->tss.rsp0 == state->tss.ist3 ||
+        state->tss.ist1 == state->tss.ist2 ||
+        state->tss.ist1 == state->tss.ist3 ||
+        state->tss.ist2 == state->tss.ist3)
         return PROS_CPU_ARCH_EADDRESS;
 
     const uint64_t base = (uint64_t)(uintptr_t)&state->tss;
