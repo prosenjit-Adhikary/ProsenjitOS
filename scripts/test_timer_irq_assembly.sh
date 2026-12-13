@@ -44,12 +44,16 @@ grep -Fq 'call thread_schedule_interrupt' <<<"$syscall_isr" || {
     exit 1
 }
 no_switch="$(line_of '.timer_no_switch:')"
-skip_words="$(line_of 'add rsp, 24')"
+skip_words="$(line_of 'add rsp, 16')"
 restore_switched="$(line_of '.timer_restore_switched:')"
 
 (( saved_stack < frame_arg && frame_arg < dispatch && dispatch < preempt ))
 (( preempt < save_decision && save_decision < eoi && eoi < schedule ))
 (( schedule < compare && compare < no_switch && no_switch < skip_words && skip_words < restore_switched ))
+[[ "$(grep -Fc 'add rsp, 16' <<<"$isr")" -eq 1 ]] || {
+    echo "timer no-switch path must skip exactly vector/error (16 bytes)" >&2
+    exit 1
+}
 
 alignment_count="$(grep -Fc 'and rsp, -16' <<<"$isr")"
 [[ "$alignment_count" -eq 4 ]] || {
