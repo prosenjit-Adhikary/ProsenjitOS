@@ -446,6 +446,18 @@ static void apic_probe_boot_ioapics(void)
     serial_write("ProsenjitOS: all MADT ISO GSIs have exactly one IOAPIC owner; redirection entries untouched\n");
 }
 
+static void apic_disable_global_delivery(void)
+{
+    uint64_t value = boot_apic_base.physical_base |
+        (boot_apic_base.is_bsp ? PROS_APIC_BASE_BSP : 0u);
+    int rc = pros_apic_write_base_msr(value);
+    if (rc != PROS_APIC_OK) {
+        serial_write("ProsenjitOS: guarded APIC global-disable rollback failed rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("\n");
+    }
+}
+
 static void apic_quiesce_boot_lapic(void)
 {
     uint64_t mapped = 0u;
@@ -462,7 +474,8 @@ static void apic_quiesce_boot_lapic(void)
         pros_apic_lapic_disable_delivery(registers, max_lvt);
     }
     paging_unmap_mmio_region(mapped, 0x1000u);
-    serial_write("ProsenjitOS: LAPIC software delivery disabled after IOAPIC mask failure; PIC/PIT retained\n");
+    apic_disable_global_delivery();
+    serial_write("ProsenjitOS: LAPIC software/global delivery disabled after IOAPIC mask failure; PIC/PIT retained\n");
 }
 
 static void apic_discover_boot_base(uint8_t physical_bits)
@@ -537,7 +550,8 @@ static void apic_discover_boot_base(uint8_t physical_bits)
                                      boot_cpu_features.has_apic,
                                      &verified_raw);
         if (rc != PROS_APIC_OK) {
-            serial_write("ProsenjitOS: APIC base readback failed; PIC/PIT retained\n");
+            (void)pros_apic_write_base_msr(raw & ~PROS_APIC_BASE_ENABLE);
+            serial_write("ProsenjitOS: APIC base readback failed; global-enable rollback attempted; PIC/PIT retained\n");
             return;
         }
         rc = pros_apic_decode_base_msr(verified_raw,
@@ -548,7 +562,8 @@ static void apic_discover_boot_base(uint8_t physical_bits)
             decoded.x2apic_enabled ||
             decoded.physical_base != boot_acpi_madt.local_apic_address ||
             !decoded.is_bsp) {
-            serial_write("ProsenjitOS: APIC enable readback mismatch; PIC/PIT retained rc=");
+            (void)pros_apic_write_base_msr(raw & ~PROS_APIC_BASE_ENABLE);
+            serial_write("ProsenjitOS: APIC enable readback mismatch; global-enable rollback attempted rc=");
             serial_hex64((uint64_t)(int64_t)rc);
             serial_write("\n");
             return;
@@ -560,8 +575,10 @@ static void apic_discover_boot_base(uint8_t physical_bits)
     serial_hex64((uint64_t)boot_apic_base.is_bsp);
     serial_write("\n");
     apic_probe_boot_lapic();
-    if (!boot_lapic_mmio)
-        serial_write("ProsenjitOS: LAPIC software delivery remains disabled; IOAPIC entries stay masked\n");
+    if (!boot_lapic_mmio) {
+        apic_disable_global_delivery();
+        serial_write("ProsenjitOS: LAPIC initialization failed; global APIC delivery disabled; IOAPIC entries stay masked\n");
+    }
 }
 
 static void native_storage_fail(const char *stage, int rc)
