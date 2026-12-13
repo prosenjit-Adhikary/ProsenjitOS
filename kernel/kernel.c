@@ -1344,6 +1344,8 @@ static void apic_test_rtc_gsi_delivery(void)
         serial_hex64(apic_eoi_dispatch_count - eoi_count_before);
         serial_write("; IRQ0/PIT retained; RTC state restored\n");
     } else {
+        if (rc == PROS_APIC_OK)
+            rc = PROS_APIC_EBUSY;
         serial_write("ProsenjitOS: ERROR APIC RTC GSI interrupt delivery test failed; rc=");
         serial_hex64((uint64_t)(int64_t)rc);
         serial_write("; delivered=");
