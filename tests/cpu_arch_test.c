@@ -14,6 +14,9 @@ int main(void)
         __attribute__((aligned(64)));
     uint8_t misaligned_cpu_storage[sizeof(struct pros_cpu_local) + 64u]
         __attribute__((aligned(64)));
+    uint8_t overlapping_storage[sizeof(struct pros_cpu_arch_state) +
+                                sizeof(struct pros_cpu_local) + 64u]
+        __attribute__((aligned(64)));
     memset(&state, 0xA5, sizeof(state));
     memset(&cpu, 0, sizeof(cpu));
     cpu.logical_id = 0u;
@@ -59,6 +62,23 @@ int main(void)
               rsp0, ist1, ist2, ist3) == PROS_CPU_ARCH_EADDRESS);
     CHECK(pros_cpu_arch_validate(
               &state, (const struct pros_cpu_local *)(const void *)&state)
+          == PROS_CPU_ARCH_EADDRESS);
+    /* Also reject partial overlap when both object starts are aligned. */
+    CHECK(pros_cpu_arch_prepare(
+              (struct pros_cpu_arch_state *)(void *)overlapping_storage,
+              (struct pros_cpu_local *)(void *)(overlapping_storage + 64u),
+              rsp0, ist1, ist2, ist3) == PROS_CPU_ARCH_EADDRESS);
+    CHECK(pros_cpu_arch_validate(
+              (const struct pros_cpu_arch_state *)(const void *)overlapping_storage,
+              (const struct pros_cpu_local *)(const void *)(overlapping_storage + 64u))
+          == PROS_CPU_ARCH_EADDRESS);
+    CHECK(pros_cpu_arch_prepare(
+              (struct pros_cpu_arch_state *)(void *)(overlapping_storage + 64u),
+              (struct pros_cpu_local *)(void *)overlapping_storage,
+              rsp0, ist1, ist2, ist3) == PROS_CPU_ARCH_EADDRESS);
+    CHECK(pros_cpu_arch_validate(
+              (const struct pros_cpu_arch_state *)(const void *)(overlapping_storage + 64u),
+              (const struct pros_cpu_local *)(const void *)overlapping_storage)
           == PROS_CPU_ARCH_EADDRESS);
 
     struct pros_cpu_arch_state saved_state = state;
