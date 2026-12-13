@@ -1947,37 +1947,37 @@ int object_wait_set_block_internal(struct pros_object *const *objects, uint32_t 
     if (winner_index_out) *winner_index_out = PROS_WAIT_WINNER_NONE;
     if (!thread || !objects || !winner_index_out || count == 0u || count > PROS_WAIT_SET_MAX_OBJECTS ||
         (wait_mode != PROS_WAIT_SET_ANY && wait_mode != PROS_WAIT_SET_ALL) ||
-        (has_deadline && deadline_tick == UINT64_MAX)) return -1;
+        (has_deadline && deadline_tick == UINT64_MAX)) return -101;
 
     uint64_t flags = object_irq_save();
     if (thread->state != PROS_THREAD_RUNNING || thread->wait_kind != PROS_THREAD_WAIT_NONE ||
         thread->wait_channel || thread->wait_ops || !pros_wait_registration_idle(&thread->wait_registration)) {
-        object_irq_restore(flags); return -1;
+        object_irq_restore(flags); return -102;
     }
     for (uint32_t i = 0u; i < count; ++i) {
         struct pros_object *object = objects[i];
         if (!object || object->subtype != PROS_OBJECT_SUBTYPE_GENERIC || object->reserved != 0u ||
             object->refcount == 0u || (object->flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
-            (object->flags & PROS_OBJECT_FLAG_REVOKED) != 0u) { object_irq_restore(flags); return -1; }
+            (object->flags & PROS_OBJECT_FLAG_REVOKED) != 0u) { object_irq_restore(flags); return -103; }
         for (uint32_t j = 0u; j < i; ++j)
-            if (objects[j] == object) { object_irq_restore(flags); return -1; }
+            if (objects[j] == object) { object_irq_restore(flags); return -104; }
         int ready = 0;
         if (object->type == PROS_OBJECT_EVENT) {
             struct pros_event_object *event = (struct pros_event_object *)object;
-            if (!object_event_valid_locked(event)) { object_irq_restore(flags); return -1; }
+            if (!object_event_valid_locked(event)) { object_irq_restore(flags); return -105; }
             ops[i] = &event_coordinated_wait_ops; kinds[i] = PROS_THREAD_WAIT_EVENT;
             ready = event->signaled != 0u;
         } else if (object->type == PROS_OBJECT_PROCESS) {
             struct pros_process *process = (struct pros_process *)object;
-            if (process->state > PROS_PROCESS_DEAD) { object_irq_restore(flags); return -1; }
+            if (process->state > PROS_PROCESS_DEAD) { object_irq_restore(flags); return -106; }
             ops[i] = &process_coordinated_wait_ops; kinds[i] = PROS_THREAD_WAIT_PROCESS;
             ready = process->state == PROS_PROCESS_ZOMBIE || process->state == PROS_PROCESS_DEAD;
         } else if (object->type == PROS_OBJECT_THREAD) {
             struct pros_thread *owner = (struct pros_thread *)((uint8_t *)object - __builtin_offsetof(struct pros_thread, waitable_object));
-            if (owner == thread || owner->state > PROS_THREAD_DEAD) { object_irq_restore(flags); return -1; }
+            if (owner == thread || owner->state > PROS_THREAD_DEAD) { object_irq_restore(flags); return -107; }
             ops[i] = &thread_coordinated_wait_ops; kinds[i] = PROS_THREAD_WAIT_THREAD;
             ready = owner->state == PROS_THREAD_DEAD;
-        } else { object_irq_restore(flags); return -1; }
+        } else { object_irq_restore(flags); return -108; }
         if (ready) { ++ready_count; if (immediate_winner == PROS_WAIT_WINNER_NONE) immediate_winner = i; }
     }
     if (wait_mode == PROS_WAIT_SET_ALL && ready_count == count) {
@@ -2005,17 +2005,17 @@ int object_wait_set_block_internal(struct pros_object *const *objects, uint32_t 
              ((struct pros_process *)objects[i])->wait_registration_count >= PROS_PROCESS_WAITERS_MAX) ||
             (objects[i]->type == PROS_OBJECT_THREAD &&
              ((struct pros_thread *)((uint8_t *)objects[i] - __builtin_offsetof(struct pros_thread, waitable_object)))->waitable_waiter_count >= PROS_THREAD_WAITERS_MAX)) {
-            object_irq_restore(flags); return -1;
+            object_irq_restore(flags); return -109;
         }
     }
     if (!thread_wait_worker_is_started() || !thread_wait_worker_is_ready() || !thread_has_runnable()) {
-        object_irq_restore(flags); return -1;
+        object_irq_restore(flags); return -110;
     }
     if (thread_wait_registration_begin_coordinated(thread, count + (has_deadline ? 1u : 0u)) != 0) {
-        object_irq_restore(flags); return -1;
+        object_irq_restore(flags); return -111;
     }
     if (pros_wait_registration_set_wait_set(&thread->wait_registration, thread->wait_generation, count, wait_mode) != 0) {
-        (void)thread_wait_registration_abort_coordinated(thread); object_irq_restore(flags); return -1;
+        (void)thread_wait_registration_abort_coordinated(thread); object_irq_restore(flags); return -112;
     }
     int publish_rc = 0;
     for (uint32_t i = 0u; i < count; ++i) {
@@ -2043,9 +2043,9 @@ int object_wait_set_block_internal(struct pros_object *const *objects, uint32_t 
     if (publish_rc != 0) {
         if (thread->wait_registration.link_count == 0u) (void)thread_wait_registration_abort_coordinated(thread);
         else (void)thread_wait_registration_abort_and_drain_coordinated(thread);
-        (void)release_rc; return -1;
+        (void)release_rc; return -113;
     }
-    if (release_rc != 0) { (void)thread_wait_registration_abort_and_drain_coordinated(thread); return -1; }
+    if (release_rc != 0) { (void)thread_wait_registration_abort_and_drain_coordinated(thread); return -114; }
     if (has_deadline && thread_wait_worker_deadline_publish(thread, deadline_tick) != 0) {
         if (thread_wait_registration_abort_and_drain_coordinated(thread) != 0) return -1;
         return -1;
@@ -2065,7 +2065,7 @@ int object_wait_set_block_internal(struct pros_object *const *objects, uint32_t 
         return -1;
     }
     (void)thread_wait_registration_cancel_and_drain_coordinated(thread);
-    return -1;
+    return arm_rc <= -1 ? -200 + arm_rc : -115;
 }
 
 int object_event_wait_any_block(
