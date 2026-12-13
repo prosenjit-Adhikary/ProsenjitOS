@@ -320,6 +320,7 @@ int pros_apic_ioapic_program_masked(
      * polarity, trigger, mask, and the complete destination field. Ignore
      * only the architecturally read-only delivery-status/remote-IRR bits. */
     if ((read_low & 0x0001AFFFu) != expected_low ||
+        (read_low & 0xFFFE0000u) != 0u ||
         read_high != expected_high) {
         /* Best-effort fail-closed rollback: keep the selected entry masked. */
         ioapic_write_register(registers, low_index,
