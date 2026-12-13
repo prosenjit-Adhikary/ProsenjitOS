@@ -390,4 +390,35 @@ for invariant in \
     }
 done
 
-echo "ProsenjitOS: APIC ISR, spurious/EOI, and guarded GSI route contracts passed"
+# Every IOREGSEL/IOWIN transaction must be serialized. Local IF=0 is still
+# required for early-BSP callers; the atomic lock protects the selector/window
+# pair from cross-CPU interleaving if a later boot stage starts APs.
+for invariant in \
+    '__atomic_exchange_n(&ioapic_register_lock, 1u' \
+    '__ATOMIC_ACQUIRE' \
+    '__atomic_store_n(&ioapic_register_lock, 0u, __ATOMIC_RELEASE)' \
+    'ioapic_register_lock_acquire();' \
+    'ioapic_register_lock_release();' \
+    'if (!interrupts_disabled())'; do
+    grep -Fq "$invariant" "$APIC_HW" || {
+        echo "IOAPIC selector/window serialization invariant missing: $invariant" >&2
+        exit 1
+    }
+done
+
+IOAPIC_MASK_ALL="$(sed -n '/^int pros_apic_ioapic_mask_all(/,/^int pros_apic_probe_ioapic/p' "$APIC_HW")"
+IOAPIC_PROBE="$(sed -n '/^int pros_apic_probe_ioapic(/,/^int pros_apic_ioapic_program_masked/p' "$APIC_HW")"
+IOAPIC_PROGRAM="$(sed -n '/^int pros_apic_ioapic_program_masked(/,/^int pros_apic_ioapic_set_mask/p' "$APIC_HW")"
+IOAPIC_SET_MASK="$(sed -n '/^int pros_apic_ioapic_set_mask(/,/^void pros_apic_unmap_ioapic/p' "$APIC_HW")"
+for block in "$IOAPIC_MASK_ALL" "$IOAPIC_PROBE" "$IOAPIC_PROGRAM" "$IOAPIC_SET_MASK"; do
+    grep -Fq 'ioapic_register_lock_acquire();' <<<"$block" || {
+        echo "IOAPIC hardware transaction is missing lock acquisition" >&2
+        exit 1
+    }
+    grep -Fq 'ioapic_register_lock_release();' <<<"$block" || {
+        echo "IOAPIC hardware transaction is missing lock release" >&2
+        exit 1
+    }
+done
+
+echo "ProsenjitOS: APIC ISR, spurious/EOI, guarded GSI route, and IOAPIC serialization contracts passed"
