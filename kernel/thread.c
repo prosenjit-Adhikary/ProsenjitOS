@@ -2998,20 +2998,20 @@ int thread_wait_registration_publish_link_with_ops(
      * caller can drop the reference only after unlocking.
      */
     if (ops->retain_owner(wait_owner) != 0)
-        return -221; /* diagnostic: owner strong-reference retain */
+        return -1;
     if (thread_wait_registration_attach_link_internal(
             thread, wait_kind, wait_owner, ops) != 0) {
         release->ops = ops;
         release->owner = wait_owner;
         release->kind = wait_kind;
         release->state = PROS_WAIT_OWNER_RELEASE_PENDING;
-        return -222; /* diagnostic: registration metadata attach */
+        return -1;
     }
     struct pros_wait_registration_link *link =
         pros_wait_registration_find_link(&thread->wait_registration,
                                          wait_kind, wait_owner);
     if (!link)
-        return -223; /* diagnostic: attached link lookup */
+        return -1;
     if (ops->publish_locked(link) != 0) {
         /* The owner callback contract is all-or-nothing on failure. */
     } else {
@@ -3025,7 +3025,7 @@ int thread_wait_registration_publish_link_with_ops(
          * metadata or its strong owner reference.
          */
         if (ops->detach_locked(link) != 0)
-            return -224; /* diagnostic: owner queue rollback */
+            return -1;
         /* fall through to abort and registration detach */
     }
 
@@ -3036,7 +3036,7 @@ int thread_wait_registration_publish_link_with_ops(
     if (thread->wait_registration.coordinator_bound &&
         pros_wait_registration_abort_coordinator(
             &thread->wait_registration, thread->wait_generation) != 0)
-        return -225; /* diagnostic: coordinator abort */
+        return -1;
 
     /*
      * publish_locked is contractually all-or-nothing. Remove the metadata
@@ -3045,8 +3045,8 @@ int thread_wait_registration_publish_link_with_ops(
      */
     if (thread_wait_registration_detach_link_deferred(
             thread, wait_kind, wait_owner, release) != 0)
-        return -226; /* diagnostic: registration detach */
-    return -227; /* diagnostic: owner queue publish failure */
+        return -1;
+    return -1;
 }
 
 int thread_wait_registration_detach_link_deferred(
