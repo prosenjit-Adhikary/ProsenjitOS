@@ -1221,8 +1221,30 @@ static void kernel_mixed_owner_waitset_blocking_selftest(void)
     objects[2] = &thread_owner.waitable_object;
 
     /* PROCESS wins WaitAny while EVENT and THREAD remain unsignaled. */
+    serial_write("ProsenjitOS: mixed wait setup pre state=");
+    serial_hex64(thread_state(&cpl3_bootstrap_thread));
+    serial_write(" wait_generation=");
+    serial_hex64(cpl3_bootstrap_thread.wait_generation);
+    serial_write(" resume_pending=");
+    serial_hex64(cpl3_bootstrap_thread.wait_resume_pending);
+    serial_write(" wait_kind=");
+    serial_hex64(cpl3_bootstrap_thread.wait_kind);
+    serial_write(" wait_pins=");
+    serial_hex64(cpl3_bootstrap_thread.wait_registration_pins);
+    serial_write(" deadline_active=");
+    serial_hex64(cpl3_bootstrap_thread.wait_deadline_active);
+    serial_write(" runnable=");
+    serial_hex64(thread_has_runnable());
+    serial_write("\\n");
     int wait_rc = object_wait_set_block_internal(objects, 3u,
         PROS_WAIT_SET_ANY, 0, 0u, &winner);
+    serial_write("ProsenjitOS: mixed wait setup rc=");
+    serial_hex64((uint64_t)(int64_t)wait_rc);
+    serial_write(" state=");
+    serial_hex64(thread_state(&cpl3_bootstrap_thread));
+    serial_write(" resume_pending=");
+    serial_hex64(cpl3_bootstrap_thread.wait_resume_pending);
+    serial_write("\\n");
     if (wait_rc != 0) {
         uint32_t failure_step = wait_rc == 1 ? 3611u :
                                 wait_rc == -1 ? 3612u : 3613u;
