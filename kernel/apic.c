@@ -113,7 +113,7 @@ int pros_apic_resolve_isa_irq(const struct pros_acpi_madt_info *madt,
         madt->iso_count > PROS_ACPI_MADT_MAX_ISO)
         return PROS_APIC_EINVAL;
 
-    gsi = source_irq;
+    /* Validate the complete override table before resolving any one entry. */
     for (uint32_t i = 0u; i < madt->iso_count; ++i) {
         const struct pros_acpi_madt_iso *iso = &madt->isos[i];
         uint16_t polarity = iso->flags & 0x3u;
@@ -125,21 +125,20 @@ int pros_apic_resolve_isa_irq(const struct pros_acpi_madt_info *madt,
         for (uint32_t j = 0u; j < i; ++j)
             if (madt->isos[j].source == iso->source)
                 return PROS_APIC_EFORMAT;
-        if (iso->source == source_irq) {
-            gsi = iso->gsi;
-            flags = iso->flags;
+    }
+
+    gsi = source_irq;
+    for (uint32_t i = 0u; i < madt->iso_count; ++i) {
+        if (madt->isos[i].source == source_irq) {
+            gsi = madt->isos[i].gsi;
+            flags = madt->isos[i].flags;
             break;
         }
     }
 
-    /* ACPI 0=conforming, 1=active-high/edge, 3=active-low/level;
-     * encoding 2 and all reserved upper bits are invalid. */
     {
         uint16_t polarity = flags & 0x3u;
         uint16_t trigger = (flags >> 2) & 0x3u;
-        if (polarity == 2u || trigger == 2u || (flags & 0xFFF0u) != 0u)
-            return PROS_APIC_EFORMAT;
-
         struct pros_apic_isa_route route;
         route.gsi = gsi;
         route.active_low = (uint8_t)(polarity == 3u);
