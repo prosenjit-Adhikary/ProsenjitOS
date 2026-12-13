@@ -418,14 +418,29 @@ static void acpi_discover_boot_topology(void)
         serial_write("ProsenjitOS: ACPI topology discovery skipped: no boot RSDP\n");
         return;
     }
-    serial_write("ProsenjitOS: ACPI RSDP revision=");
-    serial_hex64(boot_acpi_rsdp[15]);
-    serial_write("; RSDT physical=");
-    serial_hex64((uint64_t)(uint32_t)boot_acpi_rsdp[16] |
-                 ((uint64_t)(uint32_t)boot_acpi_rsdp[17] << 8) |
-                 ((uint64_t)(uint32_t)boot_acpi_rsdp[18] << 16) |
-                 ((uint64_t)(uint32_t)boot_acpi_rsdp[19] << 24));
-    serial_write("\n");
+    {
+        uint64_t rsdt_physical =
+            (uint64_t)(uint32_t)boot_acpi_rsdp[16] |
+            ((uint64_t)(uint32_t)boot_acpi_rsdp[17] << 8) |
+            ((uint64_t)(uint32_t)boot_acpi_rsdp[18] << 16) |
+            ((uint64_t)(uint32_t)boot_acpi_rsdp[19] << 24);
+        serial_write("ProsenjitOS: ACPI RSDP revision=");
+        serial_hex64(boot_acpi_rsdp[15]);
+        serial_write("; RSDT physical=");
+        serial_hex64(rsdt_physical);
+        serial_write("; RSDP bytes=");
+        for (uint32_t i = 0u; i < 20u; ++i)
+            serial_hex64(boot_acpi_rsdp[i]);
+        serial_write("; root signature bytes=");
+        if (rsdt_physical != 0u &&
+            rsdt_physical + 4u <= BOOT_ACPI_EARLY_PHYS_LIMIT) {
+            const volatile uint8_t *signature =
+                (const volatile uint8_t *)(uintptr_t)rsdt_physical;
+            for (uint32_t i = 0u; i < 4u; ++i)
+                serial_hex64(signature[i]);
+        }
+        serial_write("\n");
+    }
     rc = pros_acpi_find_madt(boot_acpi_rsdp, boot_acpi_rsdp_size,
                              acpi_phys_reader, &reader,
                              &boot_acpi_topology);
