@@ -106,8 +106,10 @@ static uint32_t boot_apic_vector_gsi[256];
 static uint8_t boot_apic_vector_gsi_valid[256];
 static uint8_t boot_apic_vector_pic_irq[256];
 static uint8_t boot_apic_vector_pic_valid[256];
+static uint8_t boot_apic_vector_pic_snapshot_valid[256];
 static uint8_t boot_apic_vector_pic_was_masked[256];
 static uint8_t boot_apic_vector_pic_cascade_was_masked[256];
+static uint8_t boot_apic_vector_unmasked[256];
 extern char pros_apic_rdmsr_fault_site[];
 extern char pros_apic_rdmsr_fault_fixup[];
 extern char pros_apic_wrmsr_fault_site[];
@@ -844,9 +846,11 @@ int kernel_apic_vector_allocate(uint8_t owner, uint8_t *vector_out)
         boot_apic_handlers[*vector_out] = 0;
         boot_apic_vector_gsi_valid[*vector_out] = 0u;
         boot_apic_vector_pic_valid[*vector_out] = 0u;
+        boot_apic_vector_pic_snapshot_valid[*vector_out] = 0u;
         boot_apic_vector_pic_irq[*vector_out] = 0u;
         boot_apic_vector_pic_was_masked[*vector_out] = 0u;
         boot_apic_vector_pic_cascade_was_masked[*vector_out] = 0u;
+        boot_apic_vector_unmasked[*vector_out] = 0u;
     }
     apic_local_irq_restore(flags);
     return rc;
@@ -917,8 +921,6 @@ int kernel_apic_route_isa_irq_masked(uint8_t source_irq, uint8_t vector,
                                      uint8_t owner)
 {
     struct pros_apic_isa_route route;
-    uint8_t pic_was_masked = 0u;
-    uint8_t cascade_was_masked = 0u;
     uint64_t flags = apic_local_irq_save();
     int rc;
 
@@ -932,21 +934,14 @@ int kernel_apic_route_isa_irq_masked(uint8_t source_irq, uint8_t vector,
         apic_local_irq_restore(flags);
         return rc;
     }
-    if (pic_get_irq_mask(source_irq, &pic_was_masked) != 0 ||
-        (source_irq >= 8u &&
-         pic_get_irq_mask(2u, &cascade_was_masked) != 0)) {
-        apic_local_irq_restore(flags);
-        return PROS_APIC_EINVAL;
-    }
 
     rc = kernel_apic_route_gsi_masked(route.gsi, vector, owner,
                                       route.active_low,
                                       route.level_triggered);
     if (rc == PROS_APIC_OK) {
         boot_apic_vector_pic_irq[vector] = source_irq;
-        boot_apic_vector_pic_was_masked[vector] = pic_was_masked;
-        boot_apic_vector_pic_cascade_was_masked[vector] = cascade_was_masked;
         boot_apic_vector_pic_valid[vector] = 1u;
+        boot_apic_vector_pic_snapshot_valid[vector] = 0u;
     }
     apic_local_irq_restore(flags);
     return rc;
@@ -967,20 +962,38 @@ int kernel_apic_unmask_gsi(uint32_t gsi, uint8_t vector, uint8_t owner)
         apic_local_irq_restore(flags);
         return PROS_APIC_EBUSY;
     }
+    if (boot_apic_vector_unmasked[vector]) {
+        apic_local_irq_restore(flags);
+        return PROS_APIC_EBUSY;
+    }
     rc = apic_find_gsi(gsi, &probe, &pin);
-    if (rc == PROS_APIC_OK && boot_apic_vector_pic_valid[vector] &&
-        !boot_apic_vector_pic_was_masked[vector]) {
-        if (pic_set_irq_mask(boot_apic_vector_pic_irq[vector], 1u) != 0)
+    if (rc == PROS_APIC_OK && boot_apic_vector_pic_valid[vector]) {
+        uint8_t source_irq = boot_apic_vector_pic_irq[vector];
+        if (pic_get_irq_mask(source_irq,
+                             &boot_apic_vector_pic_was_masked[vector]) != 0 ||
+            (source_irq >= 8u &&
+             pic_get_irq_mask(2u,
+                &boot_apic_vector_pic_cascade_was_masked[vector]) != 0)) {
             rc = PROS_APIC_EBUSY;
+        } else {
+            boot_apic_vector_pic_snapshot_valid[vector] = 1u;
+            if (!boot_apic_vector_pic_was_masked[vector] &&
+                pic_set_irq_mask(source_irq, 1u) != 0)
+                rc = PROS_APIC_EBUSY;
+        }
     }
     if (rc == PROS_APIC_OK)
         rc = pros_apic_ioapic_set_mask(probe, pin, 0u);
-    if (rc != PROS_APIC_OK && boot_apic_vector_pic_valid[vector]) {
+    if (rc == PROS_APIC_OK) {
+        boot_apic_vector_unmasked[vector] = 1u;
+    } else if (boot_apic_vector_pic_valid[vector] &&
+               boot_apic_vector_pic_snapshot_valid[vector]) {
         (void)pic_set_irq_mask(boot_apic_vector_pic_irq[vector],
                                boot_apic_vector_pic_was_masked[vector]);
         if (boot_apic_vector_pic_irq[vector] >= 8u)
             (void)pic_set_irq_mask(2u,
                 boot_apic_vector_pic_cascade_was_masked[vector]);
+        boot_apic_vector_pic_snapshot_valid[vector] = 0u;
     }
     apic_local_irq_restore(flags);
     return rc;
@@ -1003,16 +1016,21 @@ int kernel_apic_mask_gsi(uint32_t gsi, uint8_t vector, uint8_t owner)
     rc = apic_find_gsi(gsi, &probe, &pin);
     if (rc == PROS_APIC_OK)
         rc = pros_apic_ioapic_set_mask(probe, pin, 1u);
-    if (rc == PROS_APIC_OK && boot_apic_vector_pic_valid[vector]) {
+    if (rc == PROS_APIC_OK && boot_apic_vector_pic_valid[vector] &&
+        boot_apic_vector_pic_snapshot_valid[vector]) {
         if (pic_set_irq_mask(boot_apic_vector_pic_irq[vector],
                              boot_apic_vector_pic_was_masked[vector]) != 0 ||
             (boot_apic_vector_pic_irq[vector] >= 8u &&
              pic_set_irq_mask(2u,
                 boot_apic_vector_pic_cascade_was_masked[vector]) != 0))
             rc = PROS_APIC_EBUSY;
+        else
+            boot_apic_vector_pic_snapshot_valid[vector] = 0u;
     }
-    if (rc == PROS_APIC_OK)
+    if (rc == PROS_APIC_OK) {
+        boot_apic_vector_unmasked[vector] = 0u;
         rc = pros_apic_vector_deactivate(&boot_apic_vectors, vector, owner);
+    }
     apic_local_irq_restore(flags);
     return rc;
 }
@@ -1054,9 +1072,11 @@ int kernel_apic_vector_release(uint8_t vector, uint8_t owner)
         boot_apic_vector_gsi_valid[vector] = 0u;
         boot_apic_vector_gsi[vector] = 0u;
         boot_apic_vector_pic_valid[vector] = 0u;
+        boot_apic_vector_pic_snapshot_valid[vector] = 0u;
         boot_apic_vector_pic_irq[vector] = 0u;
         boot_apic_vector_pic_was_masked[vector] = 0u;
         boot_apic_vector_pic_cascade_was_masked[vector] = 0u;
+        boot_apic_vector_unmasked[vector] = 0u;
     }
     apic_local_irq_restore(flags);
     return rc;
