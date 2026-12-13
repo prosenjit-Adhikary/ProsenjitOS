@@ -10,7 +10,7 @@ PHDRS
 
 SECTIONS
 {
-    . = 0x400000 + SIZEOF_HEADERS;
+    . = 0x0000008000004000 + SIZEOF_HEADERS;
     .text : ALIGN(0x1000) { *(.text.start) *(.text .text.*) } :text
     .rodata : ALIGN(0x1000) { *(.rodata .rodata.*) } :text
 
