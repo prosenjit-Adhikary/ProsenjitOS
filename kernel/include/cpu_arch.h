@@ -25,7 +25,7 @@ struct pros_x86_tss64 {
 struct pros_cpu_arch_state {
     uint64_t gdt[PROS_CPU_ARCH_GDT_ENTRIES];
     struct pros_x86_tss64 tss;
-} __attribute__((aligned(16)));
+} __attribute__((aligned(64)));
 
 _Static_assert(sizeof(struct pros_x86_tss64) == PROS_CPU_ARCH_TSS_BYTES,
                "x86-64 TSS must be exactly 104 bytes");
@@ -35,8 +35,10 @@ _Static_assert(__builtin_offsetof(struct pros_x86_tss64, ist1) == 36u,
                "TSS IST1 offset changed");
 _Static_assert(__builtin_offsetof(struct pros_x86_tss64, iomap_base) == 102u,
                "TSS I/O bitmap offset changed");
-_Static_assert(__alignof__(struct pros_cpu_arch_state) >= 16u,
-               "per-CPU architecture state must be 16-byte aligned");
+_Static_assert(__alignof__(struct pros_cpu_arch_state) >= 64u,
+               "per-CPU architecture state must be cache-line aligned");
+_Static_assert(sizeof(struct pros_cpu_arch_state) % 64u == 0u,
+               "per-CPU architecture state stride must preserve cache-line alignment");
 
 /* Prepare memory-resident private GDT/TSS state. Does not execute LGDT/LTR,
  * load GS_BASE, or publish this CPU online. */
