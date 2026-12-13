@@ -2035,7 +2035,7 @@ int object_wait_set_block_internal(struct pros_object *const *objects, uint32_t 
         publish_rc = thread_wait_registration_publish_link_with_ops(thread, kinds[i], objects[i], ops[i], &release);
         if (publish_rc != 0) {
             failed_release = release;
-            /* Preserve the precise temporary stage code from the link publisher. */
+            /* A failed publication aborts the complete wait-set transaction. */
             break;
         }
     }
