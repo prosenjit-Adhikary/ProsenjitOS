@@ -438,3 +438,10 @@ This checkpoint refreshes the Phase 3 status against live PR heads and exact-hea
 - All listed PRs remain open Drafts unless GitHub state is changed separately. CI success is scoped to the exact commit and selected workflow steps. No merge, independent review, full SMP certification, or Phase 1–3 completion is implied by these results.
 
 **Current status: Phase 1/2 — implementation slices exist, but dependency PRs remain open and review/merge integration is incomplete. Phase 3 — PARTIALLY IMPLEMENTED / IN PROGRESS.**
+
+
+### CI status correction — latest exact heads
+
+- PR #783 diagnostic commit `86836dc0c10d776863ae5a84ff02e088506f0b24` completed Build/Boot run 49067604879 SUCCESS and Security Architecture run 49067604859 SUCCESS. The previously failing IPC reservation self-test therefore passed on this exact head. The diagnostic split remains useful; the earlier -15 event is not assigned a confirmed root cause.
+- PR #788 diagnostic commit `6feb1b4bd102dc24cefb75946bfc311a42f22c7c` still failed Build/Boot run 49067663458 at the same missing IPC production worker-handoff marker; Security Architecture run 49067663378 succeeded. The added per-assertion codes isolate the mixed blocking wait setup checks but did not resolve the downstream QEMU failure.
+- Added QEMU serial-tail output to the existing PR #788 workflow in commit `c393da30ea50dd66ea3801572c7b0e53ea134578` so the next exact-head run exposes the final diagnostic markers rather than only the first 160 serial lines. Its exact-head Actions runs had not appeared at this checkpoint.
