@@ -65,7 +65,9 @@ int main(void)
     madt.local_apic_address = 0xFEE00000ULL;
     madt.ioapic_count = 2u;
     madt.ioapics[0].address = 0xFEC00000u;
+    madt.ioapics[0].gsi_base = 0u;
     madt.ioapics[1].address = 0xFEC01000u;
+    madt.ioapics[1].gsi_base = 24u;
     madt.iso_count = 1u;
     madt.isos[0].bus = 0u;
     madt.isos[0].source = 1u;
