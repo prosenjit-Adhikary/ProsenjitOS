@@ -58,6 +58,19 @@ int main(void)
     CHECK(pros_cpu_arch_state_for_cpu(&cpu, state_storage, 0u) == NULL);
     CHECK(pros_cpu_arch_state_for_cpu(&cpu, state_storage,
                                       PROS_CPU_TOPOLOGY_MAX_CPUS + 1u) == NULL);
+    CHECK(pros_cpu_arch_state_for_cpu(
+              &cpu, (struct pros_cpu_arch_state *)(void *)
+                        ((uint8_t *)state_storage + 1u), 2u) == NULL);
+    CHECK(pros_cpu_arch_state_for_cpu(
+              (struct pros_cpu_local *)(void *)(misaligned_cpu_storage + 1u),
+              state_storage, 2u) == NULL);
+    CHECK(pros_cpu_arch_state_for_cpu(
+              &cpu, (struct pros_cpu_arch_state *)(void *)&cpu, 1u) == NULL);
+    cpu.logical_id = 1u;
+    CHECK(pros_cpu_arch_state_for_cpu(&cpu, state_storage, 2u) == NULL);
+    cpu.logical_id = 0u;
+    cpu.topology_index = 1u;
+    CHECK(pros_cpu_arch_state_for_cpu(&cpu, state_storage, 2u) == NULL);
     /* Continue descriptor tests against the original object. */
     cpu = lookup_saved_cpu;
     CHECK(state.tss.rsp0 == rsp0);
