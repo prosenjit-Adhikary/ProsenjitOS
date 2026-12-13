@@ -1143,11 +1143,20 @@ int pros_cpu_idt_get_pointer(uint32_t logical_id, struct idt_pointer *out)
 
     candidate.limit = (uint16_t)(sizeof(idt[logical_id]) - 1u);
     candidate.base = (uint64_t)&idt[logical_id][0];
-    if ((candidate.base & 0xFFFu) != 0u || candidate.limit != 4095u ||
-        (candidate.base >> 48) != 0xFFFFu ||
-        (candidate.base & (1ULL << 47)) == 0u ||
-        candidate.base > UINT64_MAX - candidate.limit)
-        return -1;
+    /*
+     * The current kernel image is linked at 1 MiB and executes through the
+     * low canonical identity map. Accept either architecturally canonical
+     * x86-64 range; requiring the high-half range rejects the live kernel.
+     */
+    {
+        uint64_t upper = candidate.base >> 48;
+        uint8_t sign = (uint8_t)((candidate.base >> 47) & 1u);
+        if ((candidate.base & 0xFFFu) != 0u ||
+            candidate.limit != 4095u ||
+            upper != (sign ? 0xFFFFu : 0u) ||
+            candidate.base > UINT64_MAX - candidate.limit)
+            return -1;
+    }
 
     *out = candidate;
     return 0;
