@@ -1361,7 +1361,7 @@ static int apic_vector_pending(uint8_t vector)
 static int apic_wait_vector_quiescent(uint8_t vector)
 {
     uint64_t deadline = timer_ticks() + 100u; /* One second at 100 Hz. */
-    uint64_t spin_budget = 200000000ULL;
+    uint64_t spin_budget = 10000000ULL;
 
     /* Never let a broken reference clock turn IRQ teardown into an infinite
      * boot hang. IF is opened only while polling; return with IF=0. */
@@ -1567,7 +1567,7 @@ static void apic_test_lapic_timer(void)
 
     serial_write("ProsenjitOS: LAPIC timer one-shot calibration started\\n");
     start_tick = timer_ticks();
-    spin_budget = 500000000ULL;
+    spin_budget = 10000000ULL;
     while ((timer_ticks() - start_tick) < reference_ticks &&
            spin_budget != 0u) {
         --spin_budget;
