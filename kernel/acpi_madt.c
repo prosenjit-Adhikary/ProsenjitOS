@@ -65,8 +65,8 @@ static int nmi_add(struct pros_acpi_madt_info *info, uint32_t processor_uid,
     for (uint32_t i = 0u; i < info->nmi_count; ++i) {
         const struct pros_acpi_madt_nmi *nmi = &info->nmis[i];
         if (nmi->lint == lint &&
-            nmi->all_processors == all_processors &&
-            (all_processors || nmi->processor_uid == processor_uid))
+            (nmi->all_processors || all_processors ||
+             nmi->processor_uid == processor_uid))
             return PROS_ACPI_MADT_EDUPLICATE;
     }
     if (info->nmi_count >= PROS_ACPI_MADT_MAX_NMIS)
@@ -230,6 +230,16 @@ int pros_acpi_madt_parse(const void *table, size_t available_bytes,
 
     if (offset != (size_t)length || parsed.cpu_count == 0u)
         return PROS_ACPI_MADT_EFORMAT;
+    for (uint32_t i = 0u; i < parsed.nmi_count; ++i) {
+        if (parsed.nmis[i].all_processors)
+            continue;
+        uint8_t uid_found = 0u;
+        for (uint32_t j = 0u; j < parsed.cpu_count; ++j)
+            if (parsed.cpus[j].processor_uid == parsed.nmis[i].processor_uid)
+                uid_found = 1u;
+        if (!uid_found)
+            return PROS_ACPI_MADT_EFORMAT;
+    }
     *out = parsed;
     return PROS_ACPI_MADT_OK;
 }
