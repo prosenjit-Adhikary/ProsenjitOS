@@ -79,7 +79,11 @@ int pros_apic_validate_madt_topology(const struct pros_acpi_madt_info *madt,
     }
 
     for (uint32_t i = 0u; i < madt->iso_count; ++i) {
-        if (madt->isos[i].bus != 0u || madt->isos[i].source >= 16u)
+        uint16_t flags = madt->isos[i].flags;
+        uint16_t polarity = flags & 0x3u;
+        uint16_t trigger = (flags >> 2) & 0x3u;
+        if (madt->isos[i].bus != 0u || madt->isos[i].source >= 16u ||
+            polarity == 2u || trigger == 2u || (flags & 0xFFF0u) != 0u)
             return PROS_APIC_EFORMAT;
         for (uint32_t j = 0u; j < i; ++j)
             if (madt->isos[i].source == madt->isos[j].source)
