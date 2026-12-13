@@ -4,7 +4,7 @@ Status: **xAPIC Stage A/B/C/D foundations are implemented on PR #787's feature b
 
 ## 1. Existing foundations to reuse
 
-- ACPI MADT parser and bounded root-table discovery are introduced by PR #684; PR #687 connects the parser to the kernel boot path. Firmware tables above the 1-GiB bootstrap identity map are now accessed through temporary read-only, WB, NX physical-RAM mappings; mappings are released after MADT parsing. These PRs are still unmerged.
+- ACPI MADT parser and bounded root-table discovery are introduced by PR #684; PR #687 connects the parser to the kernel boot path. Firmware tables above the 1-GiB bootstrap identity map are now accessed through temporary read-only, WB, NX physical-RAM mappings; mappings are released after MADT parsing. Native BIOS boot also scans the EBDA first KiB and BIOS ROM window for a checksummed RSDP when the Boot Protocol does not supply one. Root/candidate physical pointers are byte addresses; the parser does not impose an unnecessary alignment requirement, but still validates table bounds, signatures, and checksums. These PRs are still unmerged.
 - `struct pros_acpi_madt_info` already carries LAPIC physical address, CPU/APIC IDs, IOAPIC physical addresses/GSI bases, and interrupt-source overrides.
 - `paging_map_mmio_region()` / `paging_unmap_mmio_region()` already provide uncached high-half MMIO mapping. Do not create a second MMIO mapper.
 - IDT setup, PIT timer ISR, PIC remap/mask policy, and master PIC EOI already exist. Keep the PIC/PIT path operational during APIC bring-up.
