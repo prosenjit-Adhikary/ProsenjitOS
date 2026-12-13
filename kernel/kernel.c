@@ -503,6 +503,61 @@ static int apic_madt_contains_bsp_id(uint8_t apic_id)
     return 0;
 }
 
+static int apic_quiesce_enabled_lapic_before_ioapic(void)
+{
+    uint64_t mapped = 0u;
+    uint32_t id_register;
+    uint32_t version_register;
+    struct pros_apic_lapic_info info;
+    volatile uint32_t *registers;
+    int rc;
+
+    if (!boot_apic_base.globally_enabled)
+        return PROS_APIC_OK;
+    rc = paging_map_mmio_region(boot_apic_base.physical_base, 0x1000u,
+                                &mapped);
+    if (rc != 0)
+        return PROS_APIC_ERANGE;
+
+    registers = (volatile uint32_t *)(uintptr_t)mapped;
+    /* Stop software interrupt delivery before touching any IOAPIC selector. */
+    registers[0x0F0u / sizeof(uint32_t)] &=
+        ~(uint32_t)(1u << 8);
+    __asm__ volatile ("mfence" ::: "memory");
+    if ((registers[0x0F0u / sizeof(uint32_t)] & (1u << 8)) != 0u) {
+        paging_unmap_mmio_region(mapped, 0x1000u);
+        return PROS_APIC_EBUSY;
+    }
+
+    id_register = registers[0x020u / sizeof(uint32_t)];
+    version_register = registers[0x030u / sizeof(uint32_t)];
+    rc = pros_apic_decode_lapic_registers(id_register, version_register,
+                                          &info);
+    if (rc == PROS_APIC_OK &&
+        !apic_madt_contains_bsp_id(info.apic_id))
+        rc = PROS_APIC_EFORMAT;
+    if (rc == PROS_APIC_OK &&
+        (info.max_lvt_entry < 5u || info.max_lvt_entry > 6u))
+        rc = PROS_APIC_EUNSUPPORTED;
+
+    if (rc == PROS_APIC_OK) {
+        pros_apic_lapic_disable_delivery(registers, info.max_lvt_entry);
+        if ((registers[0x0F0u / sizeof(uint32_t)] & (1u << 8)) != 0u ||
+            (registers[0x320u / sizeof(uint32_t)] & (1u << 16)) == 0u ||
+            (registers[0x330u / sizeof(uint32_t)] & (1u << 16)) == 0u ||
+            (registers[0x340u / sizeof(uint32_t)] & (1u << 16)) == 0u ||
+            (registers[0x350u / sizeof(uint32_t)] & (1u << 16)) == 0u ||
+            (registers[0x360u / sizeof(uint32_t)] & (1u << 16)) == 0u ||
+            (registers[0x370u / sizeof(uint32_t)] & (1u << 16)) == 0u ||
+            (info.max_lvt_entry >= 6u &&
+             (registers[0x2F0u / sizeof(uint32_t)] & (1u << 16)) == 0u))
+            rc = PROS_APIC_EBUSY;
+    }
+
+    paging_unmap_mmio_region(mapped, 0x1000u);
+    return rc;
+}
+
 static void apic_probe_boot_lapic(void)
 {
     uint64_t mapped = 0u;
@@ -524,7 +579,15 @@ static void apic_probe_boot_lapic(void)
 
     {
         volatile uint32_t *registers = (volatile uint32_t *)(uintptr_t)mapped;
-        __asm__ volatile ("" ::: "memory");
+        /* Also quiesce firmware-enabled SVR before the read-only probe. */
+        registers[0x0F0u / sizeof(uint32_t)] &=
+            ~(uint32_t)(1u << 8);
+        __asm__ volatile ("mfence" ::: "memory");
+        if ((registers[0x0F0u / sizeof(uint32_t)] & (1u << 8)) != 0u) {
+            paging_unmap_mmio_region(mapped, 0x1000u);
+            serial_write("ProsenjitOS: LAPIC software delivery could not be disabled before initialization; PIC/PIT retained\n");
+            return;
+        }
         id_register = registers[0x20u / sizeof(uint32_t)];
         version_register = registers[0x30u / sizeof(uint32_t)];
         __asm__ volatile ("" ::: "memory");
@@ -739,6 +802,19 @@ static void apic_discover_boot_base(uint8_t physical_bits)
     }
 
     boot_apic_base = decoded;
+
+    /* If firmware left xAPIC globally enabled, first clear SVR software
+     * delivery and mask every supported LVT before touching IOAPIC routes. */
+    if (decoded.globally_enabled) {
+        rc = apic_quiesce_enabled_lapic_before_ioapic();
+        if (rc != PROS_APIC_OK) {
+            serial_write("ProsenjitOS: early LAPIC quiesce failed rc=");
+            serial_hex64((uint64_t)(int64_t)rc);
+            serial_write("; attempting guarded global disable; PIC/PIT retained\n");
+            (void)apic_disable_global_delivery();
+            return;
+        }
+    }
 
     /* Quiesce every IOAPIC redirection entry before allowing LAPIC delivery.
      * The PIC/PIT timer remains the only enabled external interrupt source. */
