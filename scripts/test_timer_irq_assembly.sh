@@ -300,6 +300,7 @@ for reg in r15 r14 r13 r12 r11 r10 r9 r8 rbp rdi rsi rdx rcx rbx rax; do
 done
 for invariant in \
     'and rsp, -16' \
+    'cld' \
     'lea rdi, [rbx + 120]' \
     'call apic_interrupt_dispatch' \
     'mov rsp, rbx' \
