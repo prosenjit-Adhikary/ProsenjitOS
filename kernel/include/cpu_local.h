@@ -20,6 +20,7 @@
 struct pros_cpu_local {
     uint32_t logical_id;
     uint32_t apic_id;
+    uint32_t processor_uid;
     uint32_t topology_index;
     uint32_t is_bsp;
     volatile uint32_t online;
