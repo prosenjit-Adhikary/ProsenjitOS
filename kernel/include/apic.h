@@ -142,6 +142,8 @@ typedef void (*pros_apic_irq_handler)(uint64_t *interrupt_frame);
 int kernel_apic_vector_allocate(uint8_t owner, uint8_t *vector_out);
 int kernel_apic_vector_register_handler(uint8_t vector, uint8_t owner,
                                         pros_apic_irq_handler handler);
+/* Raw GSI API is for non-ISA sources. Use the ISA helper for legacy lines so
+ * PIC source/cascade masks are preserved across APIC handoff. */
 int kernel_apic_route_gsi_masked(uint32_t gsi, uint8_t vector, uint8_t owner,
                                  uint8_t active_low, uint8_t level_triggered);
 int kernel_apic_route_isa_irq_masked(uint8_t source_irq, uint8_t vector,
