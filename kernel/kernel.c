@@ -1221,59 +1221,8 @@ static void kernel_mixed_owner_waitset_blocking_selftest(void)
     objects[2] = &thread_owner.waitable_object;
 
     /* PROCESS wins WaitAny while EVENT and THREAD remain unsignaled. */
-    serial_write("ProsenjitOS: mixed wait setup pre state=");
-    serial_hex64(thread_state(&cpl3_bootstrap_thread));
-    serial_write(" wait_generation=");
-    serial_hex64(cpl3_bootstrap_thread.wait_generation);
-    serial_write(" resume_pending=");
-    serial_hex64(cpl3_bootstrap_thread.wait_resume_pending);
-    serial_write(" wait_kind=");
-    serial_hex64(cpl3_bootstrap_thread.wait_kind);
-    serial_write(" wait_pins=");
-    serial_hex64(cpl3_bootstrap_thread.wait_registration_pins);
-    serial_write(" pin_kind=");
-    serial_hex64(cpl3_bootstrap_thread.wait_pin_kind);
-    serial_write(" pin_owner=");
-    serial_hex64((uint64_t)(uintptr_t)cpl3_bootstrap_thread.wait_pin_owner);
-    serial_write(" deadline_active=");
-    serial_hex64(cpl3_bootstrap_thread.wait_deadline_active);
-    serial_write(" deadline_tick=");
-    serial_hex64(cpl3_bootstrap_thread.wait_deadline_tick);
-    serial_write(" reg_mode=");
-    serial_hex64(cpl3_bootstrap_thread.wait_registration.wait_mode);
-    serial_write(" reg_objects=");
-    serial_hex64(cpl3_bootstrap_thread.wait_registration.wait_object_count);
-    serial_write(" owner_kind=");
-    serial_hex64(cpl3_bootstrap_thread.owner_kind);
-    serial_write(" process=");
-    serial_hex64((uint64_t)(uintptr_t)cpl3_bootstrap_thread.process);
-    serial_write(" process_state=");
-    serial_hex64(cpl3_bootstrap_thread.process ? process_state(cpl3_bootstrap_thread.process) : UINT64_MAX);
-    serial_write(" process_quarantined=");
-    serial_hex64(cpl3_bootstrap_thread.process ? cpl3_bootstrap_thread.process->quarantined : UINT64_MAX);
-    serial_write(" runnable=");
-    serial_hex64(thread_has_runnable());
-    serial_write(" wait_channel=");
-    serial_hex64((uint64_t)(uintptr_t)cpl3_bootstrap_thread.wait_channel);
-    serial_write(" wait_ops=");
-    serial_hex64((uint64_t)(uintptr_t)cpl3_bootstrap_thread.wait_ops);
-    serial_write(" reg_state=");
-    serial_hex64(cpl3_bootstrap_thread.wait_registration.state);
-    serial_write(" reg_bound=");
-    serial_hex64(cpl3_bootstrap_thread.wait_registration.coordinator_bound);
-    serial_write(" reg_idle=");
-    serial_hex64(pros_wait_registration_idle(
-        &cpl3_bootstrap_thread.wait_registration));
-    serial_write("\\n");
     int wait_rc = object_wait_set_block_internal(objects, 3u,
         PROS_WAIT_SET_ANY, 0, 0u, &winner);
-    serial_write("ProsenjitOS: mixed wait setup rc=");
-    serial_hex64((uint64_t)(int64_t)wait_rc);
-    serial_write(" state=");
-    serial_hex64(thread_state(&cpl3_bootstrap_thread));
-    serial_write(" resume_pending=");
-    serial_hex64(cpl3_bootstrap_thread.wait_resume_pending);
-    serial_write("\\n");
     if (wait_rc != 0) {
         uint32_t failure_step = wait_rc == 1 ? 3611u :
                                 wait_rc == -1 ? 3612u : 3613u;
