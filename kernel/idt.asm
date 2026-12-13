@@ -276,10 +276,51 @@ idt_load:
 
 isr_common:
     cli
-    mov rdi, rsp
-    sub rsp, 8
+    cld
+    ; Preserve every interrupted GPR before entering C. This path also handles
+    ; recoverable #GP faults from optional MSR probes, so returning with caller-
+    ; saved registers clobbered would corrupt the interrupted kernel context.
+    ; Stubs normalize the hardware frame to [vector, error, RIP, CS, RFLAGS...].
+    push r15
+    push r14
+    push r13
+    push r12
+    push r11
+    push r10
+    push r9
+    push r8
+    push rbp
+    push rdi
+    push rsi
+    push rdx
+    push rcx
+    push rbx
+    push rax
+
+    ; The GPR prefix is 15 qwords; retain its base in callee-saved RBX and
+    ; pass exception_dispatch the normalized vector/error/RIP frame.
+    mov rbx, rsp
+    and rsp, -16
+    lea rdi, [rbx + 120]
     call exception_dispatch
-    add rsp, 8
+    mov rsp, rbx
+
+    ; Restore the exact interrupted register image, then discard vector/error.
+    pop rax
+    pop rbx
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    pop rbp
+    pop r8
+    pop r9
+    pop r10
+    pop r11
+    pop r12
+    pop r13
+    pop r14
+    pop r15
     add rsp, 16
     iretq
 
