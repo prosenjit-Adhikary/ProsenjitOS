@@ -306,4 +306,24 @@ pros_apic_rdmsr_fault_fixup:
     mov eax, -1
     ret
 
+
+; Safely write IA32_APIC_BASE. Only the exact WRMSR instruction is eligible
+; for #GP recovery; the C exception dispatcher preserves all other faults.
+global pros_apic_wrmsr_safe
+global pros_apic_wrmsr_fault_site
+global pros_apic_wrmsr_fault_fixup
+pros_apic_wrmsr_safe:
+    mov ecx, 0x1B
+    mov rax, rdi
+    mov rdx, rdi
+    shr rdx, 32
+pros_apic_wrmsr_fault_site:
+    wrmsr
+    xor eax, eax
+    ret
+
+pros_apic_wrmsr_fault_fixup:
+    mov eax, -1
+    ret
+
 section .note.GNU-stack noalloc noexec nowrite progbits
