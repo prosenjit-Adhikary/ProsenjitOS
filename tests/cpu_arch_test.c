@@ -35,6 +35,15 @@ int main(void)
     CHECK(pros_cpu_arch_prepare(&state, &cpu, rsp0, ist1, ist2, ist3) ==
           PROS_CPU_ARCH_OK);
     CHECK(pros_cpu_arch_validate(&state, &cpu) == PROS_CPU_ARCH_OK);
+
+    /* LTR changes an available 64-bit TSS descriptor to busy (type 0xB). */
+    {
+        const uint64_t access_mask = 0xFFULL << 40;
+        const uint64_t available = state.gdt[5];
+        state.gdt[5] = (available & ~access_mask) | (0x8BULL << 40);
+        CHECK(pros_cpu_arch_validate(&state, &cpu) == PROS_CPU_ARCH_OK);
+        state.gdt[5] = available;
+    }
     CHECK(cpu.arch_state == (uint64_t)(uintptr_t)&state);
     struct pros_cpu_arch_state state_storage[2] __attribute__((aligned(64)));
     struct pros_cpu_local lookup_saved_cpu = cpu;
