@@ -17,8 +17,9 @@ struct pros_x86_tss64 {
     uint64_t rsp0, rsp1, rsp2;
     uint64_t reserved1;
     uint64_t ist1, ist2, ist3, ist4, ist5, ist6, ist7;
-    uint32_t reserved2;
-    uint32_t iomap_base;
+    uint64_t reserved2;
+    uint16_t reserved3;
+    uint16_t iomap_base;
 } __attribute__((packed));
 
 struct pros_cpu_arch_state {
