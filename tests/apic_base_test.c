@@ -208,6 +208,41 @@ int main(void)
         CHECK(pros_apic_vector_allocate(&registry, 0u, &vector) == PROS_APIC_EINVAL);
         CHECK(pros_apic_vector_allocate(&registry, 0xFFu, &vector) == PROS_APIC_EINVAL);
     }
-    puts("APIC base/topology validation tests passed.");
+
+    {
+        uint32_t lvt = 0xFFFFFFFFu;
+        uint32_t count = 0xA5A5A5A5u;
+        CHECK(pros_apic_encode_lapic_timer_lvt(0x40u, 0u, 1u, &lvt) == PROS_APIC_OK);
+        CHECK(lvt == (0x40u | (1u << 16)));
+        CHECK(pros_apic_encode_lapic_timer_lvt(0x41u, 1u, 0u, &lvt) == PROS_APIC_OK);
+        CHECK(lvt == (0x41u | (1u << 17)));
+        CHECK(pros_apic_encode_lapic_timer_lvt(0x80u, 1u, 1u, &lvt) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_encode_lapic_timer_lvt(0x20u, 0u, 0u, &lvt) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_encode_lapic_timer_lvt(0x40u, 2u, 0u, &lvt) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_encode_lapic_timer_lvt(0x40u, 0u, 2u, &lvt) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_encode_lapic_timer_lvt(0x40u, 0u, 0u, 0) == PROS_APIC_EINVAL);
+
+        /* 1.6M LAPIC decrements over 50ms -> 3.2M counts at 100Hz. */
+        CHECK(pros_apic_calculate_lapic_timer_count(1600000u, 5u, 100u,
+                                                     100u, &count) == PROS_APIC_OK);
+        CHECK(count == 320000u);
+        CHECK(pros_apic_calculate_lapic_timer_count(1u, 100u, 100u,
+                                                     100u, &count) == PROS_APIC_ERANGE);
+        CHECK(pros_apic_calculate_lapic_timer_count(UINT32_MAX, 1u, 1u,
+                                                     1000000u, &count) == PROS_APIC_ERANGE);
+        CHECK(pros_apic_calculate_lapic_timer_count(0u, 1u, 100u,
+                                                     100u, &count) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_calculate_lapic_timer_count(100u, 0u, 100u,
+                                                     100u, &count) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_calculate_lapic_timer_count(100u, 1u, 0u,
+                                                     100u, &count) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_calculate_lapic_timer_count(100u, 1u, 100u,
+                                                     0u, &count) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_calculate_lapic_timer_count(100u, 1u, 1000001u,
+                                                     100u, &count) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_calculate_lapic_timer_count(100u, 1u, 100u,
+                                                     100u, 0) == PROS_APIC_EINVAL);
+    }
+    puts("APIC base/topology/timer arithmetic validation tests passed.");
     return 0;
 }
