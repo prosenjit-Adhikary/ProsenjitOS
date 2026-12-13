@@ -87,8 +87,14 @@ for index in range(phnum):
         raise SystemExit("DML PT_LOAD file range is invalid")
     if p_memsz == 0 or p_vaddr < 0x0000008000000000 or p_vaddr + p_memsz >= 0x0000800000000000:
         raise SystemExit("DML PT_LOAD virtual range is invalid")
+    if (p_flags & ~7) != 0:
+        raise SystemExit("DML PT_LOAD has unsupported permission bits")
     if (p_flags & 3) == 3:
         raise SystemExit("DML PT_LOAD is writable and executable")
+    if p_vaddr < 0x0000008000003000 and p_vaddr + p_memsz > 0x0000008000002000:
+        raise SystemExit("DML PT_LOAD overlaps the kernel-defined user stack")
+    if p_align > 0x10000000:
+        raise SystemExit("DML PT_LOAD alignment exceeds the kernel loader limit")
     if (p_vaddr & 0xfff) != (p_offset & 0xfff):
         raise SystemExit("DML PT_LOAD violates 4 KiB ELF congruence")
     if p_align > 1 and (p_vaddr & (p_align - 1)) != (p_offset & (p_align - 1)):
