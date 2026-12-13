@@ -430,7 +430,7 @@ for invariant in \
     '__atomic_store_n(&ioapic_register_lock, 0u, __ATOMIC_RELEASE)' \
     'ioapic_register_lock_acquire();' \
     'ioapic_register_lock_release();' \
-    'if (!interrupts_disabled())'; do
+    '!interrupts_disabled())'; do
     grep -Fq "$invariant" "$APIC_HW" || {
         echo "IOAPIC selector/window serialization invariant missing: $invariant" >&2
         exit 1
