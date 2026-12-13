@@ -383,18 +383,14 @@ pros_apic_wrmsr_fault_fixup:
 
 ; Generic fixed-delivery APIC vectors. The C dispatcher owns handler lookup and
 ; performs exactly one LAPIC EOI; 0x80 remains the existing syscall gate.
-%macro APIC_VECTOR_ISR 1
-global isr_apic_%1
-isr_apic_%1:
-    push qword 0
-    push qword %1
-    jmp apic_isr_common
-%endmacro
-
 %assign apic_vector 0x40
 %rep 0xA0
 %if apic_vector != 0x80
-    APIC_VECTOR_ISR apic_vector
+global isr_apic_%+apic_vector
+isr_apic_%+apic_vector:
+    push qword 0
+    push qword apic_vector
+    jmp apic_isr_common
 %endif
 %assign apic_vector apic_vector + 1
 %endrep
