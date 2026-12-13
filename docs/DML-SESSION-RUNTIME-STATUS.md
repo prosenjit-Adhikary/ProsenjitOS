@@ -144,3 +144,18 @@ The next prerequisite is a separately reviewed minimal freestanding userspace ex
 - The exact-head Build/Boot run `49135982625` for `8a9ee6ca831d7584edf7ef46173464f36b2d231b` passed the four existing DML host suites but failed the new static ELF link: default x86-64 small-model relocations could not represent the kernel's high user VA (`0x8000004000`), producing `R_X86_64_32` / `R_X86_64_32S relocation truncated` diagnostics.
 - Updated the freestanding C and assembly compile commands in `scripts/test_dml_user_elf.sh` to use `-mcmodel=large`, matching the high userspace virtual-address layout. Commit: `9aad5ec8b759521cfd03078871835983e84a87fb`.
 - The corrected high-address final ELF link and the kernel-matched structural validator are pending exact-head CI. The failed run did not proceed to kernel build or QEMU; those steps were skipped after the DML artifact gate failed. Phase 3 remains IN PROGRESS / NOT COMPLETE.
+
+
+## 2026-12-13 — CPL3 entry fallback hardening
+
+- Review of `user/desktop/dml_user_smoke_entry.S` found a privileged `cli; hlt` fallback after the PROCESS_EXIT syscall. If that syscall unexpectedly returned to CPL3, either instruction would fault rather than provide a safe terminal loop.
+- Replaced that fallback with the unprivileged `pause; jmp` loop in commit `8862772b6f7c399d10643984f8d349ecc663d074`.
+- Added a source-level gate to `scripts/test_dml_user_elf.sh` that rejects `cli` or `hlt` instructions in the CPL3 entry source (commit `8790d1fddf612e3db04048b2d17f76c8671e44df`). Exact-head CI is pending.
+- The latest build workflow had progressed through dependency selection, architecture/docs contract validation, and all DML desktop tests successfully; kernel/boot artifact build was still running when the next hardening commits superseded that head. No exact-head build/QEMU pass is claimed.
+
+## Trusted executable admission remains a hard integration dependency
+
+- `pros_dml_native_backend_init()` requires a caller-supplied `verify_executable` callback and rejects startup if it is absent or returns anything other than trusted.
+- Repository searches and source inspection did not find a userspace file-open/read syscall or a completed package-signature/manifest trust service that could safely implement that callback. The package/security docs describe package hashes, publisher identity, signatures, revocation, and rollback as planned rather than implemented foundations.
+- Therefore the current smoke ELF is a static lifecycle fixture, not an installable DML desktop executable. Do not wire a permissive callback, trust a path/manifest string, or bypass the kernel's process-spawn admission checks to make the demo launch. The next legitimate integration step is a kernel-owned executable-admission contract (or a trusted package service with authenticated kernel handoff) that binds the exact VFS object/content identity to the spawn operation and enforces authorization at the kernel boundary.
+- Phase 3 remains IN PROGRESS / NOT COMPLETE; real DML CPL3 launch, cross-session authorization, suspend/resume, and end-to-end service recovery are not yet proven.
