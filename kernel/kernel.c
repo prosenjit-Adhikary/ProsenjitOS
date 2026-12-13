@@ -97,6 +97,8 @@ static struct pros_apic_ioapic_probe
     boot_ioapic_probes[PROS_ACPI_MADT_MAX_IOAPICS];
 static uint32_t boot_ioapic_count;
 static uint8_t boot_ioapic_routes_masked;
+static uint8_t boot_lapic_lint0_extint_enabled;
+static volatile uint64_t boot_pic_extint_lapic_eoi_count;
 static volatile uint64_t apic_spurious_interrupt_count;
 static volatile uint64_t apic_error_interrupt_count;
 static volatile uint64_t apic_unexpected_interrupt_count;
@@ -868,6 +870,53 @@ static void apic_discover_boot_base(uint8_t physical_bits)
     }
 }
 
+
+/*
+ * Keep the remapped 8259/PIT timer reachable after software LAPIC delivery
+ * is enabled. LINT0 is configured as ExtINT only when firmware has not
+ * reserved that input for an NMI on the BSP.
+ */
+static void apic_enable_pic_extint_compat(void)
+{
+    uint32_t bsp_uid = 0u;
+    uint8_t bsp_found = 0u;
+    uint64_t flags;
+    int rc;
+
+    if (!boot_lapic_mmio)
+        return;
+
+    for (uint32_t i = 0u; i < boot_acpi_madt.cpu_count; ++i) {
+        if (boot_acpi_madt.cpus[i].apic_id == boot_lapic_info.apic_id) {
+            bsp_uid = boot_acpi_madt.cpus[i].processor_uid;
+            bsp_found = 1u;
+            break;
+        }
+    }
+    if (!bsp_found) {
+        serial_write("ProsenjitOS: PIC ExtINT compatibility withheld; BSP UID absent from MADT\\n");
+        return;
+    }
+    if (pros_acpi_madt_has_lint_nmi(&boot_acpi_madt, bsp_uid, 0u)) {
+        serial_write("ProsenjitOS: LINT0 reserved for BSP NMI; PIC ExtINT forwarding withheld\\n");
+        return;
+    }
+
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    rc = pros_apic_lapic_lint0_set_extint(boot_lapic_mmio);
+    __asm__ volatile ("pushq %0; popfq" : : "r"(flags) : "memory", "cc");
+    if (rc != PROS_APIC_OK) {
+        serial_write("ProsenjitOS: LINT0 PIC ExtINT configuration failed rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("; PIT forwarding unavailable\\n");
+        return;
+    }
+
+    boot_lapic_lint0_extint_enabled = 1u;
+    serial_write("ProsenjitOS: LINT0 ExtINT forwarding enabled; PIC/PIT IRQ0 path preserved\\n");
+}
+
+
 static void native_storage_fail(const char *stage, int rc)
 {
     serial_write("ProsenjitOS: ERROR native storage test ");
@@ -1025,6 +1074,18 @@ void apic_interrupt_dispatch(uint64_t *frame)
     if (boot_lapic_mmio) {
         pros_apic_lapic_eoi(boot_lapic_mmio);
         ++apic_eoi_dispatch_count;
+    }
+}
+
+
+/* PIC IRQ0 delivered through LINT0 ExtINT requires both 8259 and LAPIC EOI.
+ * Keep this accounting separate from fixed-delivery IOAPIC/APIC vectors. */
+void kernel_timer_irq_eoi(void)
+{
+    pic_eoi_master();
+    if (boot_lapic_mmio && boot_lapic_lint0_extint_enabled) {
+        pros_apic_lapic_eoi(boot_lapic_mmio);
+        ++boot_pic_extint_lapic_eoi_count;
     }
 }
 
@@ -1536,7 +1597,8 @@ static void apic_test_lapic_timer(void)
     uint64_t spin_budget;
     int rc = PROS_APIC_EBUSY;
 
-    if (!boot_lapic_mmio || reference_hz == 0u ||
+    if (!boot_lapic_mmio || !boot_lapic_lint0_extint_enabled ||
+        reference_hz == 0u ||
         pic_get_irq_mask(0u, &pit_irq_masked) != 0 || pit_irq_masked) {
         serial_write("ProsenjitOS: LAPIC timer calibration unavailable; PIT IRQ0 not usable; PIT remains active\\n");
         return;
@@ -2030,6 +2092,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     acpi_discover_boot_topology();
     apic_discover_boot_base(physical_bits);
+    apic_enable_pic_extint_compat();
     apic_test_rtc_gsi_delivery();
     apic_test_lapic_timer();
     if (percpu_init() != 0) {
