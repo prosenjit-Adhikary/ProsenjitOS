@@ -18,10 +18,10 @@ int main(void)
     cpu.self = (uint64_t)(uintptr_t)&cpu;
 
     /* Current boot GDT/TSS and bootstrap stacks live in low identity space. */
-    const uint64_t rsp0 = 0x0000000000010000ULL;
-    const uint64_t ist1 = 0x0000000000012000ULL;
-    const uint64_t ist2 = 0x0000000000014000ULL;
-    const uint64_t ist3 = 0x0000000000016000ULL;
+    const uint64_t rsp0 = 0x0000000000101000ULL;
+    const uint64_t ist1 = 0x0000000000102000ULL;
+    const uint64_t ist2 = 0x0000000000103000ULL;
+    const uint64_t ist3 = 0x0000000000104000ULL;
 
     CHECK(pros_cpu_arch_prepare(&state, &cpu, rsp0, ist1, ist2, ist3) ==
           PROS_CPU_ARCH_OK);
@@ -40,6 +40,8 @@ int main(void)
     CHECK(memcmp(&state, &saved_state, sizeof(state)) == 0);
     CHECK(memcmp(&cpu, &saved_cpu, sizeof(cpu)) == 0);
     CHECK(pros_cpu_arch_prepare(&state, &cpu, rsp0 + 8u, ist1, ist2, ist3) ==
+          PROS_CPU_ARCH_EADDRESS);
+    CHECK(pros_cpu_arch_prepare(&state, &cpu, 0x40000000ULL, ist1, ist2, ist3) ==
           PROS_CPU_ARCH_EADDRESS);
     CHECK(pros_cpu_arch_prepare(&state, &cpu, 0x0000800000000000ULL,
                                 ist1, ist2, ist3) == PROS_CPU_ARCH_EADDRESS);
