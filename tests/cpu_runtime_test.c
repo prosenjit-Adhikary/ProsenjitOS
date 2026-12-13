@@ -2,12 +2,14 @@
 #include <string.h>
 #include "cpu_runtime.h"
 
-#define CHECK(x) do { if (!(x)) { fprintf(stderr, "cpu_runtime_test:%d: %s\n", __LINE__, #x); return 1; } } while (0)
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "cpu_runtime_test:%d: %s\\n", __LINE__, #x); return 1; } } while (0)
 
 int main(void)
 {
     struct pros_cpu_topology topology;
+    struct pros_cpu_topology previous_topology;
     struct pros_cpu_runtime runtime;
+    uint32_t previous_states[3];
     uint32_t index = UINT32_MAX;
     memset(&topology, 0, sizeof(topology));
     memset(&runtime, 0xA5, sizeof(runtime));
@@ -25,6 +27,10 @@ int main(void)
     CHECK(pros_cpu_runtime_find_apic_id(&runtime, 9u, &index) == PROS_CPU_RUNTIME_OK);
     CHECK(index == 2u);
     CHECK(pros_cpu_runtime_find_apic_id(&runtime, 0xFFFFu, &index) == PROS_CPU_RUNTIME_EAPICID);
+    CHECK(pros_cpu_runtime_state(&runtime, topology.count) == UINT32_MAX);
+    CHECK(pros_cpu_runtime_state(NULL, 0u) == UINT32_MAX);
+    CHECK(pros_cpu_runtime_find_apic_id(NULL, 0u, &index) == PROS_CPU_RUNTIME_EINVAL);
+    CHECK(pros_cpu_runtime_find_apic_id(&runtime, 0u, NULL) == PROS_CPU_RUNTIME_EINVAL);
 
     CHECK(pros_cpu_runtime_begin_start(&runtime, 0u) == PROS_CPU_RUNTIME_OK);
     CHECK(pros_cpu_runtime_begin_start(&runtime, 0u) == PROS_CPU_RUNTIME_ESTATE);
@@ -44,9 +50,18 @@ int main(void)
     CHECK(pros_cpu_runtime_mark_failed(&runtime, 2u) == PROS_CPU_RUNTIME_OK);
     CHECK(pros_cpu_runtime_begin_start(&runtime, 2u) == PROS_CPU_RUNTIME_ESTATE);
 
+    /* Failed reinitialization must not partially replace a live registry. */
+    previous_topology = runtime.topology;
+    for (uint32_t i = 0u; i < 3u; ++i)
+        previous_states[i] = pros_cpu_runtime_state(&runtime, i);
     topology.cpus[2].apic_id = topology.cpus[0].apic_id;
     CHECK(pros_cpu_runtime_init(&runtime, &topology) == PROS_CPU_RUNTIME_EINVAL);
+    CHECK(memcmp(&runtime.topology, &previous_topology,
+                 sizeof(previous_topology)) == 0);
+    for (uint32_t i = 0u; i < 3u; ++i)
+        CHECK(pros_cpu_runtime_state(&runtime, i) == previous_states[i]);
     CHECK(pros_cpu_runtime_init(NULL, &topology) == PROS_CPU_RUNTIME_EINVAL);
+
     puts("cpu_runtime_test: PASS");
     return 0;
 }
