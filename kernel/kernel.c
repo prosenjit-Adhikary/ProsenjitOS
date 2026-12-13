@@ -94,7 +94,6 @@ static struct pros_acpi_madt_info boot_acpi_madt;
 static struct pros_cpu_features boot_cpu_features;
 static struct pros_cpu_topology boot_cpu_topology;
 static struct pros_cpu_runtime boot_cpu_runtime;
-static uint8_t boot_cpu_runtime_ready;
 static struct pros_apic_base_info boot_apic_base;
 static volatile uint32_t *boot_lapic_mmio;
 static struct pros_apic_lapic_info boot_lapic_info;
@@ -644,19 +643,17 @@ static void apic_probe_boot_lapic(void)
 
         if (topology_rc == PROS_CPU_TOPOLOGY_OK &&
             runtime_rc == PROS_CPU_RUNTIME_OK) {
-            boot_cpu_runtime_ready = 1u;
             serial_write("ProsenjitOS: BSP CPU lifecycle registry initialized; candidates=");
             serial_hex64(boot_cpu_topology.count);
             serial_write("; online=");
             serial_hex64(pros_cpu_runtime_online_count(&boot_cpu_runtime));
-            serial_write("; AP startup remains gated\\n");
+            serial_write("; AP startup remains gated\n");
         } else {
-            boot_cpu_runtime_ready = 0u;
             serial_write("ProsenjitOS: CPU topology/lifecycle registry rejected; AP startup remains gated; topology rc=");
             serial_hex64((uint64_t)(int64_t)topology_rc);
             serial_write("; runtime rc=");
             serial_hex64((uint64_t)(int64_t)runtime_rc);
-            serial_write("\\n");
+            serial_write("\n");
         }
     }
 
@@ -933,11 +930,11 @@ static void apic_enable_pic_extint_compat(void)
         }
     }
     if (!bsp_found) {
-        serial_write("ProsenjitOS: PIC ExtINT compatibility withheld; BSP UID absent from MADT\\n");
+        serial_write("ProsenjitOS: PIC ExtINT compatibility withheld; BSP UID absent from MADT\n");
         return;
     }
     if (pros_acpi_madt_has_lint_nmi(&boot_acpi_madt, bsp_uid, 0u)) {
-        serial_write("ProsenjitOS: LINT0 reserved for BSP NMI; PIC ExtINT forwarding withheld\\n");
+        serial_write("ProsenjitOS: LINT0 reserved for BSP NMI; PIC ExtINT forwarding withheld\n");
         return;
     }
 
@@ -947,12 +944,12 @@ static void apic_enable_pic_extint_compat(void)
     if (rc != PROS_APIC_OK) {
         serial_write("ProsenjitOS: LINT0 PIC ExtINT configuration failed rc=");
         serial_hex64((uint64_t)(int64_t)rc);
-        serial_write("; PIT forwarding unavailable\\n");
+        serial_write("; PIT forwarding unavailable\n");
         return;
     }
 
     boot_lapic_lint0_extint_enabled = 1u;
-    serial_write("ProsenjitOS: LINT0 ExtINT forwarding enabled; PIC/PIT IRQ0 path preserved\\n");
+    serial_write("ProsenjitOS: LINT0 ExtINT forwarding enabled; PIC/PIT IRQ0 path preserved\n");
 }
 
 
@@ -1646,7 +1643,7 @@ static void apic_test_lapic_timer(void)
     if (!boot_lapic_mmio || !boot_lapic_lint0_extint_enabled ||
         reference_hz == 0u ||
         pic_get_irq_mask(0u, &pit_irq_masked) != 0 || pit_irq_masked) {
-        serial_write("ProsenjitOS: LAPIC timer calibration unavailable; PIT IRQ0 not usable; PIT remains active\\n");
+        serial_write("ProsenjitOS: LAPIC timer calibration unavailable; PIT IRQ0 not usable; PIT remains active\n");
         return;
     }
 
@@ -1673,7 +1670,7 @@ static void apic_test_lapic_timer(void)
     if (rc != PROS_APIC_OK)
         goto cleanup;
 
-    serial_write("ProsenjitOS: LAPIC timer one-shot calibration started\\n");
+    serial_write("ProsenjitOS: LAPIC timer one-shot calibration started\n");
     start_tick = timer_ticks();
     spin_budget = 10000000ULL;
     while ((timer_ticks() - start_tick) < reference_ticks &&
@@ -1684,7 +1681,7 @@ static void apic_test_lapic_timer(void)
     __asm__ volatile ("cli" ::: "memory");
     if ((timer_ticks() - start_tick) < reference_ticks) {
         rc = PROS_APIC_EBUSY;
-        serial_write("ProsenjitOS: LAPIC timer calibration reference-clock timeout\\n");
+        serial_write("ProsenjitOS: LAPIC timer calibration reference-clock timeout\n");
         goto cleanup;
     }
 
@@ -1723,7 +1720,7 @@ static void apic_test_lapic_timer(void)
     if (rc != PROS_APIC_OK)
         goto cleanup;
 
-    serial_write("ProsenjitOS: LAPIC timer periodic delivery started\\n");
+    serial_write("ProsenjitOS: LAPIC timer periodic delivery started\n");
     start_tick = timer_ticks();
     spin_budget = 500000000ULL;
     while (boot_apic_lapic_timer_interrupts < required_interrupts &&
@@ -1759,7 +1756,7 @@ cleanup:
             allocated = 0u;
             if (rc == PROS_APIC_OK)
                 rc = PROS_APIC_EBUSY;
-            serial_write("ProsenjitOS: LAPIC timer vector did not drain; global APIC delivery disabled and vector retained\\n");
+            serial_write("ProsenjitOS: LAPIC timer vector did not drain; global APIC delivery disabled and vector retained\n");
         }
     }
 
@@ -1779,7 +1776,7 @@ cleanup:
         serial_hex64(periodic_count);
         serial_write("; delivered=");
         serial_hex64(boot_apic_lapic_timer_interrupts);
-        serial_write("; exactly-once EOI\\n");
+        serial_write("; exactly-once EOI\n");
     } else {
         if (rc == PROS_APIC_OK)
             rc = PROS_APIC_EBUSY;
@@ -1789,7 +1786,7 @@ cleanup:
         serial_hex64(elapsed_counts);
         serial_write("; delivered=");
         serial_hex64(boot_apic_lapic_timer_interrupts);
-        serial_write("; PIT fallback retained\\n");
+        serial_write("; PIT fallback retained\n");
     }
 }
 
@@ -2711,7 +2708,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: IPC wait-queue block/wakeup test passed\n");
-    serial_write("ProsenjitOS: IPC early-wakeup stale-frame retry regression passed\\n");
+    serial_write("ProsenjitOS: IPC early-wakeup stale-frame retry regression passed\n");
 
     /*
      * Regression: if a message is already queued when a receiver tries to
@@ -2742,7 +2739,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                             sizeof(drained_message), &drained_length) != PROSENJIT_IPC_OK ||
         drained_length != sizeof(wait_message) ||
         ipc_channel_count(&ipc_wait_test) != 0) {
-        serial_write("ProsenjitOS: ERROR IPC cancellation test message drain failed\\n");
+        serial_write("ProsenjitOS: ERROR IPC cancellation test message drain failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     init_thread.user_interrupt_frame_storage.rax = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
@@ -2762,7 +2759,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
         init_thread.wait_channel != &ipc_wait_test ||
         ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EEMPTY) {
-        serial_write("ProsenjitOS: ERROR IPC waiter cancellation registration regression failed\\n");
+        serial_write("ProsenjitOS: ERROR IPC waiter cancellation registration regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (thread_wake(&init_thread) != 0 ||
@@ -2776,10 +2773,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         thread_schedule() != 0 ||
         thread_current() != &init_thread ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING) {
-        serial_write("ProsenjitOS: ERROR IPC waiter cancellation wake recovery regression failed\\n");
+        serial_write("ProsenjitOS: ERROR IPC waiter cancellation wake recovery regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: IPC waiter cancellation and wake recovery regression passed\\n");
+    serial_write("ProsenjitOS: IPC waiter cancellation and wake recovery regression passed\n");
 
     /* Regression guard for interrupt-driven scheduler frame save/restore. */
     scheduler_init_frame.rax = 0x1111111111111111ULL;
@@ -3635,7 +3632,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                             &resources->device_slot.msc);
                         serial_write("ProsenjitOS: ERROR xHCI MSC controller owner rebinding failed; block publication revoked; detach rc = ");
                         serial_hex64((uint64_t)(int64_t)detach_rc);
-                        serial_write("; DMA owner retained\\n");
+                        serial_write("; DMA owner retained\n");
                     }
                     ++xhci_attached_count;
                     if (rc == PROS_USB_XHCI_OK) {
