@@ -282,4 +282,28 @@ isr_common:
     add rsp, 16
     iretq
 
+; Read IA32_APIC_BASE only through this narrowly scoped helper. If RDMSR
+; raises #GP, exception_dispatch recognizes the exact faulting RIP and resumes
+; at the fixup below. RBX is callee-saved by the C ABI and holds the output ptr.
+global pros_apic_rdmsr_safe
+global pros_apic_rdmsr_fault_site
+global pros_apic_rdmsr_fault_fixup
+pros_apic_rdmsr_safe:
+    push rbx
+    mov rbx, rdi
+    mov ecx, 0x1B
+pros_apic_rdmsr_fault_site:
+    rdmsr
+    shl rdx, 32
+    or rax, rdx
+    mov [rbx], rax
+    pop rbx
+    xor eax, eax
+    ret
+
+pros_apic_rdmsr_fault_fixup:
+    pop rbx
+    mov eax, -1
+    ret
+
 section .note.GNU-stack noalloc noexec nowrite progbits
