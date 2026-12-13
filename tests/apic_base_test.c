@@ -111,6 +111,14 @@ int main(void)
         CHECK(pros_apic_resolve_isa_irq(&madt, 2u, &route) == PROS_APIC_OK);
         CHECK(route.gsi == 2u && route.active_low == 0u &&
               route.level_triggered == 0u);
+        /* A later malformed ISO must not be hidden by an earlier match. */
+        madt.iso_count = 2u;
+        madt.isos[0].flags = 0u;
+        madt.isos[1].bus = 0u;
+        madt.isos[1].source = 3u;
+        madt.isos[1].flags = 0x0002u;
+        CHECK(pros_apic_resolve_isa_irq(&madt, 1u, &route) == PROS_APIC_EFORMAT);
+        madt.iso_count = 1u;
         madt.isos[0].flags = 0x0002u; /* reserved polarity encoding */
         CHECK(pros_apic_resolve_isa_irq(&madt, 1u, &route) == PROS_APIC_EFORMAT);
         madt.isos[0].flags = 0x0008u | 0x0001u | 0x0010u;
@@ -155,6 +163,20 @@ int main(void)
         counts[0] = 8u;
         ranges.ioapics[0].gsi_base = UINT32_MAX - 3u;
         CHECK(pros_apic_validate_ioapic_gsi_ranges(&ranges, counts) == PROS_APIC_ERANGE);
+    }
+    {
+        uint64_t redirection = 0u;
+        CHECK(pros_apic_build_masked_redirection(0x40u, 0xFEu, 1u, 1u,
+                                                  &redirection) == PROS_APIC_OK);
+        CHECK(redirection == (0xFE00000000000000ULL |
+                              PROS_APIC_IOAPIC_REDIR_MASK |
+                              (1ULL << 15) | (1ULL << 13) | 0x40u));
+        CHECK(pros_apic_build_masked_redirection(0x80u, 0u, 0u, 0u,
+                                                  &redirection) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_build_masked_redirection(0x40u, 0u, 2u, 0u,
+                                                  &redirection) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_build_masked_redirection(0x40u, 0u, 0u, 2u,
+                                                  &redirection) == PROS_APIC_EINVAL);
     }
     {
         struct pros_apic_vector_registry registry;
