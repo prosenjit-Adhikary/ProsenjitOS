@@ -17,6 +17,7 @@ int main(void)
     uint8_t overlapping_storage[sizeof(struct pros_cpu_arch_state) +
                                 sizeof(struct pros_cpu_local) + 64u]
         __attribute__((aligned(64)));
+    uint8_t overlap_snapshot[sizeof(overlapping_storage)];
     memset(&state, 0xA5, sizeof(state));
     memset(&cpu, 0, sizeof(cpu));
     cpu.logical_id = 0u;
@@ -64,6 +65,8 @@ int main(void)
               &state, (const struct pros_cpu_local *)(const void *)&state)
           == PROS_CPU_ARCH_EADDRESS);
     /* Also reject partial overlap when both object starts are aligned. */
+    memset(overlapping_storage, 0x5A, sizeof(overlapping_storage));
+    memcpy(overlap_snapshot, overlapping_storage, sizeof(overlapping_storage));
     CHECK(pros_cpu_arch_prepare(
               (struct pros_cpu_arch_state *)(void *)overlapping_storage,
               (struct pros_cpu_local *)(void *)(overlapping_storage + 64u),
@@ -80,6 +83,8 @@ int main(void)
               (const struct pros_cpu_arch_state *)(const void *)(overlapping_storage + 64u),
               (const struct pros_cpu_local *)(const void *)overlapping_storage)
           == PROS_CPU_ARCH_EADDRESS);
+    CHECK(memcmp(overlapping_storage, overlap_snapshot,
+                 sizeof(overlapping_storage)) == 0);
 
     struct pros_cpu_arch_state saved_state = state;
     struct pros_cpu_local saved_cpu = cpu;
