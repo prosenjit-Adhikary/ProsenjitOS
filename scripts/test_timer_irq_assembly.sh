@@ -280,3 +280,95 @@ done
 
 echo "ProsenjitOS: typed CPL0/CPL3 frame ABI and IPC wakeup source invariants passed"
 echo "ProsenjitOS: NMI/double-fault/page-fault IST assignments passed"
+
+# APIC entry ABI: preserve every GPR, pass vector/error/RIP frame, and return
+# through IRETQ. The syscall vector is intentionally absent from the stub table.
+APIC_ISR="$(sed -n '/^apic_isr_common:/,/^; Safely write IA32_APIC_BASE/p' "$ASM")"
+[[ -n "$APIC_ISR" ]] || {
+    echo "APIC common ISR block not found" >&2
+    exit 1
+}
+for reg in r15 r14 r13 r12 r11 r10 r9 r8 rbp rdi rsi rdx rcx rbx rax; do
+    grep -Fq "push $reg" <<<"$APIC_ISR" || {
+        echo "APIC ISR does not preserve $reg" >&2
+        exit 1
+    }
+    grep -Fq "pop $reg" <<<"$APIC_ISR" || {
+        echo "APIC ISR does not restore $reg" >&2
+        exit 1
+    }
+done
+for invariant in \
+    'and rsp, -16' \
+    'lea rdi, [rbx + 120]' \
+    'call apic_interrupt_dispatch' \
+    'mov rsp, rbx' \
+    'add rsp, 16' \
+    'iretq'; do
+    grep -Fq "$invariant" <<<"$APIC_ISR" || {
+        echo "APIC ISR missing frame/return invariant: $invariant" >&2
+        exit 1
+    }
+done
+grep -Fq 'global isr254' "$ASM" || {
+    echo "LAPIC error-vector ISR is missing" >&2
+    exit 1
+}
+grep -Fq 'global isr255' "$ASM" || {
+    echo "LAPIC spurious-vector ISR is missing" >&2
+    exit 1
+}
+grep -Fq 'global apic_vector_stub_table' "$ASM" || {
+    echo "external APIC vector stub table is missing" >&2
+    exit 1
+}
+grep -Fq 'dq 0' "$ASM" || {
+    echo "APIC vector stub table does not reserve syscall slot" >&2
+    exit 1
+}
+
+# APIC EOI and route lifecycle must be wired to a live IDT handler. Spurious
+# delivery is the exception: its architectural rule explicitly forbids EOI.
+KERNEL_C="$ROOT/kernel/kernel.c"
+APIC_DISPATCH="$(sed -n '/^void apic_interrupt_dispatch(/,/^static uint64_t apic_local_irq_save/p' "$KERNEL_C")"
+[[ -n "$APIC_DISPATCH" ]] || {
+    echo "APIC interrupt dispatcher not found" >&2
+    exit 1
+}
+SPURIOUS_BLOCK="$(sed -n '/if (vector == PROS_APIC_VECTOR_SPURIOUS)/,/if (vector == PROS_APIC_VECTOR_ERROR)/p' <<<"$APIC_DISPATCH")"
+grep -Fq '++apic_spurious_interrupt_count' <<<"$SPURIOUS_BLOCK" || {
+    echo "spurious APIC vector is not counted" >&2
+    exit 1
+}
+if grep -Fq 'pros_apic_lapic_eoi' <<<"$SPURIOUS_BLOCK"; then
+    echo "spurious APIC vector must not issue EOI" >&2
+    exit 1
+fi
+for invariant in \
+    'boot_apic_handlers[vector](frame)' \
+    'pros_apic_lapic_eoi(boot_lapic_mmio)' \
+    'pros_apic_lapic_read_clear_esr(boot_lapic_mmio)' \
+    'kernel_apic_unmask_gsi' \
+    'pros_apic_vector_can_route' \
+    'pros_apic_ioapic_program_masked' \
+    'pros_apic_ioapic_set_mask'; do
+    grep -Fq "$invariant" "$KERNEL_C" || {
+        echo "APIC live route/EOI contract missing: $invariant" >&2
+        exit 1
+    }
+done
+
+APIC_HW="$ROOT/kernel/apic_hw.c"
+for invariant in \
+    'pros_apic_lapic_initialize' \
+    'LAPIC_LVT_MASK' \
+    'registers[LAPIC_SVR / 4u]' \
+    'pros_apic_ioapic_mask_all' \
+    'PROS_APIC_IOAPIC_MAX_REDIRECTIONS'; do
+    grep -Fq "$invariant" "$APIC_HW" || {
+        echo "APIC hardware hardening invariant missing: $invariant" >&2
+        exit 1
+    }
+done
+
+echo "ProsenjitOS: APIC ISR, spurious/EOI, and guarded GSI route contracts passed"
