@@ -1243,6 +1243,14 @@ static void kernel_mixed_owner_waitset_blocking_selftest(void)
     serial_hex64(cpl3_bootstrap_thread.wait_registration.wait_mode);
     serial_write(" reg_objects=");
     serial_hex64(cpl3_bootstrap_thread.wait_registration.wait_object_count);
+    serial_write(" owner_kind=");
+    serial_hex64(cpl3_bootstrap_thread.owner_kind);
+    serial_write(" process=");
+    serial_hex64((uint64_t)(uintptr_t)cpl3_bootstrap_thread.process);
+    serial_write(" process_state=");
+    serial_hex64(cpl3_bootstrap_thread.process ? process_state(cpl3_bootstrap_thread.process) : UINT64_MAX);
+    serial_write(" process_quarantined=");
+    serial_hex64(cpl3_bootstrap_thread.process ? cpl3_bootstrap_thread.process->quarantined : UINT64_MAX);
     serial_write(" runnable=");
     serial_hex64(thread_has_runnable());
     serial_write(" wait_channel=");
