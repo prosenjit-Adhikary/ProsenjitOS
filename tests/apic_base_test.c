@@ -96,6 +96,29 @@ int main(void)
         CHECK(pros_apic_gsi_to_ioapic_pin(&io, 8u, UINT32_MAX, &pin) == PROS_APIC_ERANGE);
         CHECK(pros_apic_gsi_to_ioapic_pin(&io, 257u, 0u, &pin) == PROS_APIC_EINVAL);
     }
+    {
+        struct pros_acpi_madt_info ranges;
+        uint32_t counts[2] = {24u, 16u};
+        memset(&ranges, 0, sizeof(ranges));
+        ranges.ioapic_count = 2u;
+        ranges.ioapics[0].gsi_base = 0u;
+        ranges.ioapics[1].gsi_base = 24u;
+        ranges.iso_count = 2u;
+        ranges.isos[0].gsi = 2u;
+        ranges.isos[1].gsi = 30u;
+        CHECK(pros_apic_validate_ioapic_gsi_ranges(&ranges, counts) == PROS_APIC_OK);
+        ranges.ioapics[1].gsi_base = 20u;
+        CHECK(pros_apic_validate_ioapic_gsi_ranges(&ranges, counts) == PROS_APIC_EOVERLAP);
+        ranges.ioapics[1].gsi_base = 24u;
+        ranges.isos[1].gsi = 40u;
+        CHECK(pros_apic_validate_ioapic_gsi_ranges(&ranges, counts) == PROS_APIC_ENOTFOUND);
+        ranges.iso_count = 0u;
+        counts[0] = 257u;
+        CHECK(pros_apic_validate_ioapic_gsi_ranges(&ranges, counts) == PROS_APIC_EFORMAT);
+        counts[0] = 8u;
+        ranges.ioapics[0].gsi_base = UINT32_MAX - 3u;
+        CHECK(pros_apic_validate_ioapic_gsi_ranges(&ranges, counts) == PROS_APIC_ERANGE);
+    }
     puts("APIC base/topology validation tests passed.");
     return 0;
 }
