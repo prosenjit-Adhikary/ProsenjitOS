@@ -110,6 +110,7 @@ static struct pros_cpu_local_registry boot_cpu_local_registry;
  * until a later INIT/SIPI path installs this state on the target processor. */
 static struct pros_cpu_arch_state boot_cpu_arch_states[PROS_CPU_TOPOLOGY_MAX_CPUS]
     __attribute__((aligned(64)));
+static volatile uint32_t boot_cpu_arch_live;
 static uint8_t boot_cpu_ap_stacks[PROS_CPU_TOPOLOGY_MAX_CPUS]
     [PROS_CPU_AP_STACK_COUNT][PROS_CPU_AP_STACK_BYTES]
     __attribute__((aligned(4096)));
@@ -1213,6 +1214,80 @@ struct gdtr_snapshot {
     uint16_t limit;
     uint64_t base;
 } __attribute__((packed));
+
+extern int cpu_load_private_gdt_tss(const struct gdtr_snapshot *gdtr,
+                                    uint16_t selector);
+
+/*
+ * Install only the executing BSP's already-validated private GDT/TSS.
+ * APs remain offline; this path does not touch GS_BASE or IDT entry protocol.
+ */
+int kernel_cpu_install_current_arch(void)
+{
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0; cli"
+                      : "=r"(flags) : : "memory");
+
+    struct pros_cpu_local *cpu = 0;
+    struct pros_cpu_arch_state *state =
+        kernel_cpu_current_arch_state(&cpu);
+    int rc = -1;
+
+    if (state && cpu && cpu->is_bsp == 1u &&
+        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) == 1u &&
+        cpu->gdt_limit == sizeof(state->gdt) - 1u &&
+        cpu->tss_selector == PROS_CPU_ARCH_TSS_SELECTOR &&
+        pros_cpu_arch_validate(state, cpu) == PROS_CPU_ARCH_OK) {
+        const struct gdtr_snapshot gdtr = {
+            .limit = cpu->gdt_limit,
+            .base = cpu->gdt_base
+        };
+        if (cpu_load_private_gdt_tss(&gdtr, cpu->tss_selector) == 0 &&
+            pros_cpu_arch_validate(state, cpu) == PROS_CPU_ARCH_OK) {
+            __atomic_store_n(&boot_cpu_arch_live, 1u, __ATOMIC_RELEASE);
+            rc = 0;
+        }
+    }
+
+    __asm__ volatile ("pushq %0; popfq"
+                      : : "r"(flags) : "memory", "cc");
+    return rc;
+}
+
+/* Scheduler-facing RSP0 setter; preserve IF and update the live TSS in place. */
+int kernel_cpu_set_kernel_stack(uint64_t stack_top)
+{
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0; cli"
+                      : "=r"(flags) : : "memory");
+
+    int rc;
+    if (__atomic_load_n(&boot_cpu_arch_live, __ATOMIC_ACQUIRE) != 0u) {
+        struct pros_cpu_local *cpu = 0;
+        struct pros_cpu_arch_state *state =
+            kernel_cpu_current_arch_state(&cpu);
+        rc = state && cpu &&
+             pros_cpu_arch_set_rsp0(state, cpu, stack_top) ==
+                 PROS_CPU_ARCH_OK ? 0 : -1;
+    } else {
+        rc = cpu_set_kernel_stack(stack_top);
+    }
+
+    __asm__ volatile ("pushq %0; popfq"
+                      : : "r"(flags) : "memory", "cc");
+    return rc;
+}
+
+uint64_t kernel_cpu_get_kernel_stack(void)
+{
+    if (__atomic_load_n(&boot_cpu_arch_live, __ATOMIC_ACQUIRE) == 0u)
+        return cpu_get_kernel_stack();
+
+    struct pros_cpu_local *cpu = 0;
+    struct pros_cpu_arch_state *state =
+        kernel_cpu_current_arch_state(&cpu);
+    return state && cpu ? state->tss.rsp0 : 0u;
+}
 
 void debug_tss_descriptor(void) {
     struct gdtr_snapshot gdtr;
@@ -2435,6 +2510,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     acpi_discover_boot_topology();
     apic_discover_boot_base(physical_bits);
+    if (boot_lapic_mmio) {
+        if (kernel_cpu_install_current_arch() != 0) {
+            serial_write("ProsenjitOS: ERROR BSP private GDT/TSS installation failed; stopping before scheduler startup\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        serial_write("ProsenjitOS: BSP private GDT/TSS installed and TR verified\n");
+    }
     apic_enable_pic_extint_compat();
     apic_test_rtc_gsi_delivery();
     apic_test_lapic_timer();
