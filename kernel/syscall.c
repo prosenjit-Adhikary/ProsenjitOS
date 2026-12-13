@@ -316,7 +316,7 @@ static uint64_t syscall_event_modify(
  * blocking wait-set path. PROCESS/THREAD readiness is terminal-state based;
  * EVENT readiness follows manual/auto-reset semantics. Mixed WaitAny/WaitAll
  * registrations retain every owner until the deferred worker drains all links.
- */
+ *
  * ABI registers: rdi=user HANDLE array, rsi=count, rdx=waitAll,
  * rcx=DWORD timeout_ms, rbx=reserved (must be zero).
  */
