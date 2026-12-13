@@ -85,12 +85,14 @@ for index in range(phnum):
         continue
     if p_filesz > p_memsz or p_offset > len(image) or p_filesz > len(image) - p_offset:
         raise SystemExit("DML PT_LOAD file range is invalid")
-    if p_memsz == 0 or p_vaddr < 0x400000 or p_vaddr + p_memsz >= 0x0000800000000000:
+    if p_memsz == 0 or p_vaddr < 0x0000008000000000 or p_vaddr + p_memsz >= 0x0000800000000000:
         raise SystemExit("DML PT_LOAD virtual range is invalid")
     if (p_flags & 3) == 3:
         raise SystemExit("DML PT_LOAD is writable and executable")
     if (p_vaddr & 0xfff) != (p_offset & 0xfff):
         raise SystemExit("DML PT_LOAD violates 4 KiB ELF congruence")
+    if p_align > 1 and (p_vaddr & (p_align - 1)) != (p_offset & (p_align - 1)):
+        raise SystemExit("DML PT_LOAD violates p_align congruence")
     if p_align not in (0, 1) and (p_align & (p_align - 1)):
         raise SystemExit("DML PT_LOAD alignment is not a power of two")
     loads.append((p_vaddr, p_vaddr + p_memsz, p_flags))
