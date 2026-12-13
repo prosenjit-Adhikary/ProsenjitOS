@@ -453,3 +453,10 @@ This checkpoint refreshes the Phase 3 status against live PR heads and exact-hea
 - GitHub currently reports `mergeable=false`; compare metadata reports the PR head/base have diverged (26 commits ahead, 7 behind; merge base `ed84a255983283b867ce0ffa7687f7327d89e89f`). The base-side changes since the merge base touch `kernel/ipc.c`, `kernel/kernel.c`, and `scripts/test_timer_irq_assembly.sh`; PR #784's feature-side changes do not list those paths. This file-set comparison is useful evidence but is not a substitute for a refreshed GitHub mergeability result or a tested combined commit.
 - The earlier PR #784 Build/Boot and Security PASS runs were on its older source head and do not validate the latest base branch. No merge, forced ref move, or speculative conflict resolution was performed. The branch must be safely synchronized with the latest Phase 2 base and then tested on the resulting exact combined head before integration can be marked PASS.
 - No independent review decision was present in the PR metadata at this checkpoint; PR #784 remains Draft/Open.
+
+
+### PR #784 mergeability refresh — 2026-12-13
+
+- A later live PR refresh now reports PR #784 as mergeable. The current head is `05b5c0b2a626cdaf8cb60b76f5835575c9bc3368`; the earlier `mergeable=false` snapshot was stale and is superseded.
+- Exact-head Security Architecture run 49068077755 succeeded. Build/Boot run 49068077770 was in progress at this checkpoint. Its result must be checked before any combined-integration PASS is recorded.
+- The current PR #784 head includes a refreshed Phase 2 base audit note. The still-open production CPL3 DML launch/STOP/ACK/reap regression remains a Phase 3 blocker regardless of host-test or security-workflow success.
