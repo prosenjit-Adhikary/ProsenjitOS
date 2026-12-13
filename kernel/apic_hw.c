@@ -24,6 +24,26 @@ extern int pros_apic_wrmsr_safe(uint64_t value);
 #define IOAPIC_REDIR_BASE 0x10u
 #define IOAPIC_REDIR_MASK (1u << 16)
 
+/*
+ * IOREGSEL and IOWIN form one shared hardware transaction. IF=0 prevents
+ * same-CPU interrupt re-entry; this atomic lock also serializes callers on
+ * different CPUs if/when AP execution is introduced. It does not by itself
+ * make the higher-level BSP-only route registry SMP-enabled.
+ */
+static volatile uint32_t ioapic_register_lock;
+
+static void ioapic_register_lock_acquire(void)
+{
+    while (__atomic_exchange_n(&ioapic_register_lock, 1u,
+                               __ATOMIC_ACQUIRE) != 0u)
+        __asm__ volatile ("pause" ::: "memory");
+}
+
+static void ioapic_register_lock_release(void)
+{
+    __atomic_store_n(&ioapic_register_lock, 0u, __ATOMIC_RELEASE);
+}
+
 static int interrupts_disabled(void)
 {
     uint64_t flags;
@@ -200,6 +220,7 @@ int pros_apic_ioapic_mask_all(struct pros_apic_ioapic_probe *probe)
         return PROS_APIC_EINVAL;
 
     registers = (volatile uint32_t *)(uintptr_t)probe->virtual_address;
+    ioapic_register_lock_acquire();
     for (uint32_t pin = 0u; pin < probe->redirection_count; ++pin) {
         uint8_t low_index = (uint8_t)(IOAPIC_REDIR_BASE + (pin * 2u));
         uint32_t low = ioapic_read_register(registers, low_index);
@@ -208,6 +229,7 @@ int pros_apic_ioapic_mask_all(struct pros_apic_ioapic_probe *probe)
              IOAPIC_REDIR_MASK) == 0u)
             ++failures;
     }
+    ioapic_register_lock_release();
     return failures == 0u ? PROS_APIC_OK : PROS_APIC_EBUSY;
 }
 
@@ -239,12 +261,14 @@ int pros_apic_probe_ioapic(const struct pros_acpi_madt_ioapic *entry,
 
     {
         volatile uint32_t *registers = (volatile uint32_t *)(uintptr_t)mapped;
+        ioapic_register_lock_acquire();
         __asm__ volatile ("" ::: "memory");
         registers[0] = 0u; /* IOREGSEL: IOAPIC ID register. */
         id_register = registers[4]; /* IOWIN at offset 0x10. */
         registers[0] = 1u; /* IOREGSEL: IOAPIC version register. */
         version_register = registers[4];
         __asm__ volatile ("" ::: "memory");
+        ioapic_register_lock_release();
     }
 
     if ((id_register & 0xF0FFFFFFu) != 0u ||
@@ -302,12 +326,15 @@ int pros_apic_ioapic_program_masked(
 
     /* First mask the existing route. Do not expose a partially programmed
      * destination/vector while the selector/window pair is being updated. */
+    ioapic_register_lock_acquire();
     current_low = ioapic_read_register(registers, low_index);
     ioapic_write_register(registers, low_index,
                           current_low | IOAPIC_REDIR_MASK);
     if ((ioapic_read_register(registers, low_index) &
-         IOAPIC_REDIR_MASK) == 0u)
+         IOAPIC_REDIR_MASK) == 0u) {
+        ioapic_register_lock_release();
         return PROS_APIC_EBUSY;
+    }
 
     expected_high = (uint32_t)(entry >> 32);
     expected_low = (uint32_t)entry;
@@ -325,8 +352,10 @@ int pros_apic_ioapic_program_masked(
         /* Best-effort fail-closed rollback: keep the selected entry masked. */
         ioapic_write_register(registers, low_index,
                               read_low | IOAPIC_REDIR_MASK);
+        ioapic_register_lock_release();
         return PROS_APIC_EBUSY;
     }
+    ioapic_register_lock_release();
     return PROS_APIC_OK;
 }
 
@@ -347,6 +376,7 @@ int pros_apic_ioapic_set_mask(struct pros_apic_ioapic_probe *probe,
 
     low_index = (uint8_t)(IOAPIC_REDIR_BASE + pin * 2u);
     registers = (volatile uint32_t *)(uintptr_t)probe->virtual_address;
+    ioapic_register_lock_acquire();
     low = ioapic_read_register(registers, low_index);
     if (masked)
         low |= IOAPIC_REDIR_MASK;
@@ -354,6 +384,7 @@ int pros_apic_ioapic_set_mask(struct pros_apic_ioapic_probe *probe,
         low &= ~IOAPIC_REDIR_MASK;
     ioapic_write_register(registers, low_index, low);
     readback = ioapic_read_register(registers, low_index);
+    ioapic_register_lock_release();
     if (((readback & IOAPIC_REDIR_MASK) != 0u) != (masked != 0u))
         return PROS_APIC_EBUSY;
     return PROS_APIC_OK;
