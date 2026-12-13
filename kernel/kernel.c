@@ -1361,8 +1361,16 @@ static int apic_vector_pending(uint8_t vector)
 static int apic_wait_vector_quiescent(uint8_t vector)
 {
     uint64_t deadline = timer_ticks() + 100u; /* One second at 100 Hz. */
-    while (apic_vector_pending(vector) && timer_ticks() < deadline)
-        __asm__ volatile ("sti; hlt; cli" ::: "memory");
+    uint64_t spin_budget = 200000000ULL;
+
+    /* Never let a broken reference clock turn IRQ teardown into an infinite
+     * boot hang. IF is opened only while polling; return with IF=0. */
+    while (apic_vector_pending(vector) && timer_ticks() < deadline &&
+           spin_budget != 0u) {
+        --spin_budget;
+        __asm__ volatile ("sti; pause" ::: "memory");
+    }
+    __asm__ volatile ("cli" ::: "memory");
     return !apic_vector_pending(vector);
 }
 
@@ -1523,11 +1531,14 @@ static void apic_test_lapic_timer(void)
     uint32_t elapsed_counts = 0u;
     uint32_t periodic_count = 0u;
     uint32_t reference_hz = timer_frequency_hz();
+    uint8_t pit_irq_masked = 1u;
     uint64_t flags;
+    uint64_t spin_budget;
     int rc = PROS_APIC_EBUSY;
 
-    if (!boot_lapic_mmio || reference_hz == 0u) {
-        serial_write("ProsenjitOS: LAPIC timer calibration unavailable; PIT remains active\\n");
+    if (!boot_lapic_mmio || reference_hz == 0u ||
+        pic_get_irq_mask(0u, &pit_irq_masked) != 0 || pit_irq_masked) {
+        serial_write("ProsenjitOS: LAPIC timer calibration unavailable; PIT IRQ0 not usable; PIT remains active\\n");
         return;
     }
 
@@ -1554,9 +1565,20 @@ static void apic_test_lapic_timer(void)
     if (rc != PROS_APIC_OK)
         goto cleanup;
 
+    serial_write("ProsenjitOS: LAPIC timer one-shot calibration started\\n");
     start_tick = timer_ticks();
-    while ((timer_ticks() - start_tick) < reference_ticks)
-        __asm__ volatile ("sti; hlt; cli" ::: "memory");
+    spin_budget = 500000000ULL;
+    while ((timer_ticks() - start_tick) < reference_ticks &&
+           spin_budget != 0u) {
+        --spin_budget;
+        __asm__ volatile ("sti; pause" ::: "memory");
+    }
+    __asm__ volatile ("cli" ::: "memory");
+    if ((timer_ticks() - start_tick) < reference_ticks) {
+        rc = PROS_APIC_EBUSY;
+        serial_write("ProsenjitOS: LAPIC timer calibration reference-clock timeout\\n");
+        goto cleanup;
+    }
 
     current_count = pros_apic_lapic_timer_current_count(boot_lapic_mmio);
     if (current_count > calibration_start) {
@@ -1593,10 +1615,14 @@ static void apic_test_lapic_timer(void)
     if (rc != PROS_APIC_OK)
         goto cleanup;
 
+    serial_write("ProsenjitOS: LAPIC timer periodic delivery started\\n");
     start_tick = timer_ticks();
+    spin_budget = 500000000ULL;
     while (boot_apic_lapic_timer_interrupts < required_interrupts &&
-           (timer_ticks() - start_tick) < 200u)
-        __asm__ volatile ("sti; hlt; cli" ::: "memory");
+           (timer_ticks() - start_tick) < 200u && spin_budget != 0u) {
+        --spin_budget;
+        __asm__ volatile ("sti; pause" ::: "memory");
+    }
     __asm__ volatile ("cli" ::: "memory");
 
     if (boot_apic_lapic_timer_interrupts < required_interrupts) {
