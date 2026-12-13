@@ -91,3 +91,23 @@ PR #784 provides a combined source head and passed the DML host/security workflo
 - The gate deliberately does not claim a final executable: unresolved platform/runtime symbols remain the responsibility of the future native userspace runtime/link contract. No user executable is embedded into the kernel and no production spawn path is changed.
 - Source commit: `59f7c715bd579faabdb01e02479cf308910939b6`. CI for this exact head must pass before this gate is considered verified.
 - Phase 3 remains IN PROGRESS / NOT COMPLETE. Real CPL3 DML launch, STOP/ACK, process wait/reap, handle/resource restoration, and kernel-enforced session isolation remain open requirements.
+
+
+## 2026-12-13 — real CPL3 launch-path audit
+
+A source-level audit of the current integration branch found that the remaining CPL3 smoke test cannot safely be added by merely linking the existing DML objects:
+
+- `scripts/build.sh` compiles kernel translation units only. It has no `user/desktop` executable target, user linker script, user entry/startup object, or packaging/install step.
+- `user/README.md` describes the intended user-mode path but explicitly records that a complete userspace exec/service-launch path is not yet present.
+- The kernel's current CPL3 fixture is not a standalone userspace program: `kernel/kernel.c` copies the kernel-linked `.user_text` section into a synthetic ELF image. Its process lifecycle test entry is likewise a kernel-linked test symbol.
+- `kernel/elf_loader.c` accepts static x86-64 ET_EXEC images and rejects PT_INTERP, PT_DYNAMIC, and PT_TLS. A first DML executable therefore needs a freestanding static link contract and must avoid unsupported dynamic-loader features.
+- The DML adapter's mandatory `verify_executable` callback is an injected package-manager trust decision. The repository audit did not identify a production package-manager verifier or a boot-time trusted package fixture that can admit the DML test executable. Host mocks cannot stand in for that authority.
+- The shared PROCESS_SPAWN V2 ABI and kernel path-spawn implementation exist in the branch ancestry, but the adapter cannot prove its complete runtime path until a real executable is installed in a trusted VFS provider and the verifier is connected to that provider's authenticated admission result.
+
+### Safe next implementation boundary
+
+Do not add a test that bypasses executable admission, marks a package trusted from a manifest field, embeds DML code into the kernel image, or substitutes a mock syscall transport in boot. Those would produce a false-positive integration result and weaken the trust boundary.
+
+The next prerequisite is a separately reviewed minimal freestanding userspace executable pipeline: user entry/stack contract, static ELF linker script, build artifact validation against the current ELF loader, trusted installation/admission fixture, and a verifier adapter that consumes the kernel/package manager's authenticated result. Once that exists, the CPL3 test can exercise the existing DML native backend through PROCESS_SPAWN V2, STOP/ACK, WAIT/reap, and resource-baseline checks without changing the kernel ABI.
+
+**Audit conclusion:** the blocker is not missing PROCESS_SPAWN V2 numbers or missing DML host tests. It is the absent trusted userspace executable/build/install path required to execute the existing DML adapter as a real CPL3 program. Phase 3 remains IN PROGRESS / NOT COMPLETE.
