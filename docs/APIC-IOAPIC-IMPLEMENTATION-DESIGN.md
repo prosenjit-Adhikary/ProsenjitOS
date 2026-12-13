@@ -1,6 +1,6 @@
 # Local APIC and IOAPIC Implementation Design
 
-Status: **Stage A1/A2 and read-only LAPIC/IOAPIC discovery are implemented on PR #787's feature branch. APIC software enable, masked IOAPIC redirection programming, vector/EOI delivery, and controlled IRQ routing remain pending.** Re-audit this design against the final integration base before merge.
+Status: **Stage A1/A2, read-only LAPIC/IOAPIC discovery, and the pure APIC vector ownership registry are implemented on PR #787's feature branch. APIC software enable, masked IOAPIC redirection programming, live IDT/vector wiring, EOI delivery, and controlled IRQ routing remain pending.** Re-audit this design against the final integration base before merge.
 
 ## 1. Existing foundations to reuse
 
@@ -53,9 +53,9 @@ Status: **Stage A1/A2 and read-only LAPIC/IOAPIC discovery are implemented on PR
 
 ## 6. Stage D — interrupt vector ownership and EOI
 
-1. Audit all IDT vectors and exception/syscall reservations before selecting an APIC vector range. Do not hard-code a range until the complete IDT layout and future ABI reservations are documented.
-2. Introduce one allocator/registry for external interrupt vectors. Allocation must reject reserved vectors and duplicate ownership.
-3. Require handler registration before route activation. The dispatcher must validate the vector and use the established interrupt-frame ABI.
+1. Implemented on this branch: audit the current IDT layout (exceptions 0–31, PIC vectors 0x20–0x2F, syscall 0x80) and reserve those plus 0xE0–0xFF for kernel/APIC system vectors. External allocation is limited to 0x40–0xDF excluding 0x80.
+2. Implemented on this branch: add a single vector owner registry with allocate, handler-registration, activate, deactivate, and release transitions. Duplicate ownership and reserved vectors are rejected; release is blocked while a route is active.
+3. Implemented as a registry invariant: route activation is rejected until the owner confirms that its IDT handler has been registered. Wiring the registry to live IDT gates and IOAPIC route programming remains pending. The dispatcher must validate the vector and use the established interrupt-frame ABI.
 4. Implement LAPIC EOI in the common APIC interrupt exit path. Ensure exactly one EOI for each accepted APIC interrupt; do not send PIC EOI for APIC-delivered interrupts.
 5. Spurious interrupts must follow the APIC-defined no-EOI rule. Error and spurious vectors need dedicated handlers and tests.
 6. Keep PIC IRQ EOI behavior unchanged for the existing PIT path.
