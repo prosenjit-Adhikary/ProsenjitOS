@@ -390,6 +390,37 @@ for invariant in \
     }
 done
 
+# Boot fallback and the controlled GSI self-test are fail-closed. No-MADT,
+# x2APIC, failed route setup, or failed quiescence must retain PIC/PIT and
+# must not release a vector while a route may still deliver.
+BOOT_APIC="$(sed -n '/^static void apic_discover_boot_base(/,/^static void native_storage_fail/p' "$KERNEL_C")"
+for invariant in \
+    'if (decoded.x2apic_enabled)' \
+    'if (boot_acpi_madt.cpu_count == 0u)' \
+    'no validated MADT; APIC hardware routing remains disabled' \
+    'PIC/PIT retained'; do
+    grep -Fq "$invariant" <<<"$BOOT_APIC" || {
+        echo "APIC boot fallback invariant missing: $invariant" >&2
+        exit 1
+    }
+done
+RTC_TEST="$(sed -n '/^static void apic_test_rtc_gsi_delivery(/,/^void exception_dispatch/p' "$KERNEL_C")"
+for invariant in \
+    'kernel_apic_route_isa_irq_masked(8u' \
+    'kernel_apic_mask_vector(vector, owner)' \
+    'apic_wait_vector_quiescent(vector)' \
+    'route_quiescent' \
+    'apic_disable_global_delivery()' \
+    'apic_rtc_cmos_write(0x0Bu, old_register_b)' \
+    'apic_rtc_cmos_write(0x0Au, old_register_a)' \
+    'apic_eoi_dispatch_count - eoi_count_before' \
+    'boot_apic_rtc_handler_entries'; do
+    grep -Fq "$invariant" <<<"$RTC_TEST" || {
+        echo "RTC GSI rollback/EOI invariant missing: $invariant" >&2
+        exit 1
+    }
+done
+
 # Every IOREGSEL/IOWIN transaction must be serialized. Local IF=0 is still
 # required for early-BSP callers; the atomic lock protects the selector/window
 # pair from cross-CPU interleaving if a later boot stage starts APs.
