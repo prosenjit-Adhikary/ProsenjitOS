@@ -24,6 +24,24 @@ struct pros_apic_base_info {
     uint8_t is_bsp;
 };
 
+struct pros_apic_isa_route {
+    uint32_t gsi;
+    uint8_t active_low;
+    uint8_t level_triggered;
+};
+
+/* Resolve an ISA IRQ through MADT Interrupt Source Overrides. ACPI
+ * conforming ISA defaults are active-high and edge-triggered. */
+int pros_apic_resolve_isa_irq(const struct pros_acpi_madt_info *madt,
+                              uint8_t source_irq,
+                              struct pros_apic_isa_route *out);
+
+/* Convert a GSI to an IOAPIC pin only when that controller owns the GSI and
+ * the pin is within the hardware-reported redirection-entry count. */
+int pros_apic_gsi_to_ioapic_pin(const struct pros_acpi_madt_ioapic *ioapic,
+                                uint32_t redirection_count, uint32_t gsi,
+                                uint32_t *pin_out);
+
 /* Pure decoder: does not execute RDMSR/WRMSR or touch hardware. */
 int pros_apic_decode_base_msr(uint64_t value, uint8_t has_msr,
                               uint8_t has_apic, uint8_t physical_address_bits,
