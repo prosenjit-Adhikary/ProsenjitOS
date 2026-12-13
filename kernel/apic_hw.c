@@ -67,6 +67,14 @@ int pros_apic_read_base_msr(uint8_t has_msr, uint8_t has_apic,
 
 int pros_apic_write_base_msr(uint64_t value)
 {
+    uint64_t current = 0u;
+    int rc;
+
+    if (pros_apic_rdmsr_safe(&current) != 0)
+        return PROS_APIC_EUNSUPPORTED;
+    rc = pros_apic_validate_base_msr_write(current, value);
+    if (rc != PROS_APIC_OK)
+        return rc;
     return pros_apic_wrmsr_safe(value) == 0 ?
            PROS_APIC_OK : PROS_APIC_EUNSUPPORTED;
 }
