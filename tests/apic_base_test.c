@@ -6,6 +6,30 @@
 
 int main(void)
 {
+    uint64_t redirection = 0u;
+    CHECK(pros_apic_build_masked_redirection(0x40u, 2u, 0u, 0u,
+                                              &redirection) == PROS_APIC_OK);
+    CHECK((redirection & 0xFFu) == 0x40u);
+    CHECK((redirection & (1ULL << 16)) != 0u);
+    CHECK((redirection >> 56) == 2u);
+    CHECK((redirection & ((1ULL << 13) | (1ULL << 15))) == 0u);
+    CHECK(pros_apic_build_masked_redirection(0x41u, 0xFEu, 1u, 1u,
+                                              &redirection) == PROS_APIC_OK);
+    CHECK((redirection & ((1ULL << 13) | (1ULL << 15) |
+                          (1ULL << 16))) ==
+          ((1ULL << 13) | (1ULL << 15) | (1ULL << 16)));
+    CHECK((redirection >> 56) == 0xFEu);
+    CHECK(pros_apic_build_masked_redirection(0x20u, 0u, 0u, 0u,
+                                              &redirection) == PROS_APIC_EINVAL);
+    CHECK(pros_apic_build_masked_redirection(0x80u, 0u, 0u, 0u,
+                                              &redirection) == PROS_APIC_EINVAL);
+    CHECK(pros_apic_build_masked_redirection(0x40u, 0u, 2u, 0u,
+                                              &redirection) == PROS_APIC_EINVAL);
+    CHECK(pros_apic_build_masked_redirection(0x40u, 0u, 0u, 2u,
+                                              &redirection) == PROS_APIC_EINVAL);
+    CHECK(pros_apic_build_masked_redirection(0x40u, 0u, 0u, 0u, 0) ==
+          PROS_APIC_EINVAL);
+
     struct pros_apic_lapic_info lapic;
     CHECK(pros_apic_decode_lapic_registers(0x02000000u, 0x00050014u,
                                            &lapic) == PROS_APIC_OK);
