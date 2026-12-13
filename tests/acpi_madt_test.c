@@ -167,6 +167,39 @@ int main(void)
     finish_table(large_length);
     CHECK(pros_acpi_madt_parse(table, large_length, &info) == PROS_ACPI_MADT_ENOSPC);
 
-    puts("ProsenjitOS: ACPI MADT bounded parser tests passed");
+
+    /* Type-4 Local APIC NMI records reserve LINT0 per processor. */
+    length = make_valid();
+    table[74] = 4u; table[75] = 6u;
+    table[76] = 2u; put16(table + 77u, 0u); table[79] = 0u;
+    finish_table(80u);
+    CHECK(pros_acpi_madt_parse(table, 80u, &info) == PROS_ACPI_MADT_OK);
+    CHECK(info.nmi_count == 1u);
+    CHECK(pros_acpi_madt_has_lint_nmi(&info, 2u, 0u) == 1);
+    CHECK(pros_acpi_madt_has_lint_nmi(&info, 2u, 1u) == 0);
+    CHECK(pros_acpi_madt_has_lint_nmi(&info, 3u, 0u) == 0);
+
+    /* UID 0xFF applies to every processor; malformed LINT/flags are rejected. */
+    table[76] = 0xFFu;
+    finish_table(80u);
+    CHECK(pros_acpi_madt_parse(table, 80u, &info) == PROS_ACPI_MADT_OK);
+    CHECK(pros_acpi_madt_has_lint_nmi(&info, 99u, 0u) == 1);
+    table[79] = 2u;
+    finish_table(80u);
+    CHECK(pros_acpi_madt_parse(table, 80u, &info) == PROS_ACPI_MADT_EFORMAT);
+    table[79] = 0u; put16(table + 77u, 2u);
+    finish_table(80u);
+    CHECK(pros_acpi_madt_parse(table, 80u, &info) == PROS_ACPI_MADT_EFORMAT);
+
+    /* Type-10 x2APIC NMI records retain the full processor UID. */
+    length = make_valid();
+    table[74] = 10u; table[75] = 12u;
+    put16(table + 76u, 0u); put32(table + 78u, 42u);
+    table[82] = 0u; table[83] = 0u; table[84] = 0u; table[85] = 0u;
+    finish_table(86u);
+    CHECK(pros_acpi_madt_parse(table, 86u, &info) == PROS_ACPI_MADT_OK);
+    CHECK(pros_acpi_madt_has_lint_nmi(&info, 42u, 0u) == 1);
+    CHECK(pros_acpi_madt_has_lint_nmi(&info, 0x12345678u, 0u) == 0);
+    puts("ProsenjitOS: ACPI MADT bounded parser/NMI topology tests passed");
     return 0;
 }
