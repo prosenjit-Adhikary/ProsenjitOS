@@ -92,6 +92,9 @@ static struct pros_cpu_features boot_cpu_features;
 static struct pros_apic_base_info boot_apic_base;
 static volatile uint32_t *boot_lapic_mmio;
 static struct pros_apic_lapic_info boot_lapic_info;
+static struct pros_apic_ioapic_probe
+    boot_ioapic_probes[PROS_ACPI_MADT_MAX_IOAPICS];
+static uint32_t boot_ioapic_count;
 extern char pros_apic_rdmsr_fault_site[];
 extern char pros_apic_rdmsr_fault_fixup[];
 
@@ -349,6 +352,63 @@ static void apic_probe_boot_lapic(void)
     serial_write("; registers remain unmodified\n");
 }
 
+static void apic_probe_boot_ioapics(void)
+{
+    uint32_t redirection_counts[PROS_ACPI_MADT_MAX_IOAPICS] = {0u};
+    uint32_t mapped_count = 0u;
+    int rc;
+
+    if (!boot_lapic_mmio || boot_ioapic_count != 0u)
+        return;
+    if (boot_acpi_madt.ioapic_count == 0u ||
+        boot_acpi_madt.ioapic_count > PROS_ACPI_MADT_MAX_IOAPICS) {
+        serial_write("ProsenjitOS: MADT has no usable IOAPIC entries; PIC/PIT retained\n");
+        return;
+    }
+
+    for (uint32_t i = 0u; i < boot_acpi_madt.ioapic_count; ++i) {
+        rc = pros_apic_probe_ioapic(&boot_acpi_madt.ioapics[i],
+                                    &boot_ioapic_probes[i]);
+        if (rc != PROS_APIC_OK) {
+            for (uint32_t j = 0u; j < mapped_count; ++j)
+                pros_apic_unmap_ioapic(&boot_ioapic_probes[j]);
+            serial_write("ProsenjitOS: IOAPIC read-only probe failed index=");
+            serial_hex64(i);
+            serial_write(" rc=");
+            serial_hex64((uint64_t)(int64_t)rc);
+            serial_write("; all acquired IOAPIC mappings rolled back\n");
+            return;
+        }
+        redirection_counts[i] = boot_ioapic_probes[i].redirection_count;
+        ++mapped_count;
+    }
+
+    rc = pros_apic_validate_ioapic_gsi_ranges(&boot_acpi_madt,
+                                               redirection_counts);
+    if (rc != PROS_APIC_OK) {
+        for (uint32_t i = 0u; i < mapped_count; ++i)
+            pros_apic_unmap_ioapic(&boot_ioapic_probes[i]);
+        serial_write("ProsenjitOS: IOAPIC GSI ownership validation failed rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("; all acquired IOAPIC mappings rolled back\n");
+        return;
+    }
+
+    boot_ioapic_count = mapped_count;
+    for (uint32_t i = 0u; i < boot_ioapic_count; ++i) {
+        serial_write("ProsenjitOS: IOAPIC read-only probe passed; ID=");
+        serial_hex64(boot_acpi_madt.ioapics[i].id);
+        serial_write("; GSI base=");
+        serial_hex64(boot_acpi_madt.ioapics[i].gsi_base);
+        serial_write("; redirections=");
+        serial_hex64(boot_ioapic_probes[i].redirection_count);
+        serial_write("; version=");
+        serial_hex64(boot_ioapic_probes[i].version & 0xFFu);
+        serial_write("\n");
+    }
+    serial_write("ProsenjitOS: all MADT ISO GSIs have exactly one IOAPIC owner; redirection entries untouched\n");
+}
+
 static void apic_discover_boot_base(uint8_t physical_bits)
 {
     uint64_t raw = 0u;
@@ -407,6 +467,8 @@ static void apic_discover_boot_base(uint8_t physical_bits)
     serial_hex64((uint64_t)boot_apic_base.is_bsp);
     serial_write("\n");
     apic_probe_boot_lapic();
+    if (boot_lapic_mmio)
+        apic_probe_boot_ioapics();
 }
 
 static void native_storage_fail(const char *stage, int rc)
