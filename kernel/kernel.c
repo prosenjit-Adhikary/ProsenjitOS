@@ -45,6 +45,7 @@
 #include "cpu_topology.h"
 #include "cpu_runtime.h"
 #include "cpu_local.h"
+#include "cpu_arch.h"
 #include "apic.h"
 #include "../include/abi/syscall.h"
 #include "../include/abi/boot.h"
@@ -96,6 +97,9 @@ static struct pros_cpu_features boot_cpu_features;
 static struct pros_cpu_topology boot_cpu_topology;
 static struct pros_cpu_runtime boot_cpu_runtime;
 static struct pros_cpu_local_registry boot_cpu_local_registry;
+/* Per-logical-CPU descriptor storage; AP slots remain unused until stacks are allocated. */
+static struct pros_cpu_arch_state boot_cpu_arch_states[PROS_CPU_TOPOLOGY_MAX_CPUS]
+    __attribute__((aligned(64)));
 static struct pros_apic_base_info boot_apic_base;
 static volatile uint32_t *boot_lapic_mmio;
 static struct pros_apic_lapic_info boot_lapic_info;
@@ -645,15 +649,46 @@ static void apic_probe_boot_lapic(void)
         int local_rc = runtime_rc == PROS_CPU_RUNTIME_OK ?
             pros_cpu_local_init(&boot_cpu_local_registry, &boot_cpu_topology) :
             PROS_CPU_LOCAL_EINVAL;
+        int arch_rc = PROS_CPU_ARCH_EINVAL;
 
         if (topology_rc == PROS_CPU_TOPOLOGY_OK &&
             runtime_rc == PROS_CPU_RUNTIME_OK &&
             local_rc == PROS_CPU_LOCAL_OK) {
-            serial_write("ProsenjitOS: BSP CPU lifecycle/local registries initialized; candidates=");
+            struct pros_cpu_local *bsp =
+                &boot_cpu_local_registry.cpus[boot_cpu_topology.bsp_index];
+            struct idt_pointer bsp_idtr;
+            arch_rc = pros_cpu_arch_prepare(
+                &boot_cpu_arch_states[boot_cpu_topology.bsp_index], bsp,
+                (uint64_t)(uintptr_t)stack_top,
+                (uint64_t)(uintptr_t)ist1_stack_top,
+                (uint64_t)(uintptr_t)ist2_stack_top,
+                (uint64_t)(uintptr_t)ist3_stack_top);
+            if (arch_rc == PROS_CPU_ARCH_OK &&
+                pros_cpu_idt_get_pointer(boot_cpu_topology.bsp_index,
+                                          &bsp_idtr) == 0) {
+                bsp->idt_base = bsp_idtr.base;
+                bsp->idt_limit = bsp_idtr.limit;
+                if (pros_cpu_arch_validate(
+                        &boot_cpu_arch_states[boot_cpu_topology.bsp_index],
+                        bsp) != PROS_CPU_ARCH_OK ||
+                    pros_cpu_local_validate(&boot_cpu_local_registry) !=
+                        PROS_CPU_LOCAL_OK) {
+                    arch_rc = PROS_CPU_ARCH_EFORMAT;
+                }
+            } else if (arch_rc == PROS_CPU_ARCH_OK) {
+                arch_rc = PROS_CPU_ARCH_EFORMAT;
+            }
+        }
+
+        if (topology_rc == PROS_CPU_TOPOLOGY_OK &&
+            runtime_rc == PROS_CPU_RUNTIME_OK &&
+            local_rc == PROS_CPU_LOCAL_OK &&
+            arch_rc == PROS_CPU_ARCH_OK) {
+            serial_write("ProsenjitOS: BSP CPU lifecycle/local registries and private GDT/TSS/IDT metadata prepared; candidates=");
             serial_hex64(boot_cpu_topology.count);
             serial_write("; online=");
             serial_hex64(pros_cpu_runtime_online_count(&boot_cpu_runtime));
-            serial_write("; local records validated; AP startup remains gated\n");
+            serial_write("; BSP descriptors are memory-resident only; AP startup remains gated\\n");
         } else {
             serial_write("ProsenjitOS: CPU topology/lifecycle/local registry rejected; AP startup remains gated; topology rc=");
             serial_hex64((uint64_t)(int64_t)topology_rc);
@@ -1000,6 +1035,9 @@ extern void cpu_load_tss(void);
 extern int cpu_set_kernel_stack(uint64_t stack_top);
 extern uint64_t cpu_get_kernel_stack(void);
 extern char stack_top[];
+extern char ist1_stack_top[];
+extern char ist2_stack_top[];
+extern char ist3_stack_top[];
 extern void thread_start_trampoline(void);
 extern void user_test_entry(void);
 
