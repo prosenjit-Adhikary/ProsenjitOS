@@ -28,7 +28,6 @@ enum pros_cpu_runtime_state {
 struct pros_cpu_runtime {
     struct pros_cpu_topology topology;
     volatile uint32_t states[PROS_CPU_TOPOLOGY_MAX_CPUS];
-    volatile uint32_t online_count;
 };
 
 int pros_cpu_runtime_init(struct pros_cpu_runtime *runtime,
