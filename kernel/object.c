@@ -1138,7 +1138,7 @@ static int thread_coordinated_validate_locked(const struct pros_wait_registratio
         owner->waitable_object.type == PROS_OBJECT_THREAD && owner->waitable_object.subtype == PROS_OBJECT_SUBTYPE_GENERIC &&
         owner->waitable_object.reserved == 0u && owner->waitable_object.refcount != 0u &&
         (owner->waitable_object.flags & ~PROS_OBJECT_FLAGS_ALL) == 0u &&
-        pros_wait_registration_link_valid(link, waiter, link->generation, PROS_THREAD_WAIT_THREAD, owner) &&
+        pros_wait_registration_link_valid(link, waiter, link->generation, PROS_THREAD_WAIT_THREAD, &owner->waitable_object) &&
         waiter->wait_generation == link->generation && waiter->wait_kind == PROS_THREAD_WAIT_NONE &&
         !waiter->wait_channel && !waiter->wait_ops && thread_waiter_find_locked(owner, link, &index) == 0 ? 0 : -1;
 }
