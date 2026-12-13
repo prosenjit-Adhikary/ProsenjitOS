@@ -860,10 +860,17 @@ int ipc_channel_selftest(void) {
         return -14;
     channel.waiters[0] = &fake_waiter;
     channel.waiter_count = 1u;
-    if (ipc_channel_send(&channel, message, sizeof(message)) !=
-            PROSENJIT_IPC_OK || channel.waiter_count != 1u ||
-        channel.waiters[0] != &fake_waiter ||
-        ipc_channel_count(&channel) != 2u) {
+    int reserved_send_rc =
+        ipc_channel_send(&channel, message, sizeof(message));
+    uint32_t reserved_waiter_count = channel.waiter_count;
+    struct pros_thread *reserved_waiter = channel.waiters[0];
+    uint32_t reserved_message_count = ipc_channel_count(&channel);
+    int reserved_send_failure =
+        reserved_send_rc != PROSENJIT_IPC_OK ? -20 :
+        reserved_waiter_count != 1u ? -21 :
+        reserved_waiter != &fake_waiter ? -22 :
+        reserved_message_count != 2u ? -23 : 0;
+    if (reserved_send_failure != 0) {
         channel.waiters[0] = 0;
         channel.waiter_count = 0u;
         fake_waiter.state = PROS_THREAD_DEAD;
@@ -874,7 +881,7 @@ int ipc_channel_selftest(void) {
         fake_waiter.wait_registration.entries[0].owns_reference = 0u;
         fake_waiter.wait_registration.entry_count = 0u;
         (void)object_release(&channel.object);
-        return -15;
+        return reserved_send_failure;
     }
     channel.waiters[0] = 0;
     channel.waiter_count = 0u;
