@@ -640,21 +640,22 @@ static int apic_disable_global_delivery(void)
     uint64_t value = boot_apic_base.physical_base |
         (boot_apic_base.is_bsp ? PROS_APIC_BASE_BSP : 0u);
     uint64_t verified_raw = 0u;
-    struct pros_apic_base_info verified;
     int rc = pros_apic_write_base_msr(value);
 
     if (rc == PROS_APIC_OK)
         rc = pros_apic_read_base_msr(boot_cpu_features.has_msr,
                                      boot_cpu_features.has_apic,
                                      &verified_raw);
-    if (rc == PROS_APIC_OK)
-        rc = pros_apic_decode_base_msr(verified_raw,
-                                       boot_cpu_features.has_msr,
-                                       boot_cpu_features.has_apic,
-                                       52u, &verified);
-    if (rc != PROS_APIC_OK || verified.globally_enabled ||
-        verified.physical_base != boot_apic_base.physical_base ||
-        verified.is_bsp != boot_apic_base.is_bsp) {
+    if (rc != PROS_APIC_OK ||
+        (verified_raw & PROS_APIC_BASE_ENABLE) != 0u ||
+        (verified_raw & PROS_APIC_BASE_X2APIC) != 0u ||
+        (verified_raw & PROS_APIC_BASE_ADDRESS_MASK) !=
+            boot_apic_base.physical_base ||
+        (verified_raw & PROS_APIC_BASE_BSP) !=
+            (boot_apic_base.is_bsp ? PROS_APIC_BASE_BSP : 0u) ||
+        (verified_raw & ~(PROS_APIC_BASE_ADDRESS_MASK |
+                          PROS_APIC_BASE_ENABLE | PROS_APIC_BASE_X2APIC |
+                          PROS_APIC_BASE_BSP)) != 0u) {
         if (rc == PROS_APIC_OK)
             rc = PROS_APIC_EBUSY;
         serial_write("ProsenjitOS: guarded APIC global-disable rollback/readback failed rc=");
