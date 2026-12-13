@@ -133,6 +133,16 @@ int pros_cpu_local_find_apic_id(
         registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS)
         return PROS_CPU_LOCAL_EINVAL;
 
+    /*
+     * Do not return a logical ID from a corrupted registry. In particular,
+     * validate the self pointers, logical/index relationship, BSP/online
+     * invariants, reserved fields, and duplicate APIC IDs/UIDs before lookup.
+     * Keep the caller's output untouched on every validation or lookup error.
+     */
+    int validation = pros_cpu_local_validate(registry);
+    if (validation != PROS_CPU_LOCAL_OK)
+        return validation;
+
     for (uint32_t i = 0u; i < registry->count; ++i) {
         if (registry->cpus[i].apic_id == apic_id) {
             *logical_id = registry->cpus[i].logical_id;
