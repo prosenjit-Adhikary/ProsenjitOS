@@ -9,6 +9,7 @@
 int main(void)
 {
     struct pros_cpu_arch_state state;
+    struct pros_cpu_arch_state other_state;
     struct pros_cpu_local cpu;
     uint8_t misaligned_state_storage[sizeof(struct pros_cpu_arch_state) + 64u]
         __attribute__((aligned(64)));
@@ -34,6 +35,13 @@ int main(void)
     CHECK(pros_cpu_arch_prepare(&state, &cpu, rsp0, ist1, ist2, ist3) ==
           PROS_CPU_ARCH_OK);
     CHECK(pros_cpu_arch_validate(&state, &cpu) == PROS_CPU_ARCH_OK);
+    CHECK(cpu.arch_state == (uint64_t)(uintptr_t)&state);
+    CHECK(pros_cpu_arch_state_for_cpu(&cpu) == &state);
+    memset(&other_state, 0, sizeof(other_state));
+    CHECK(pros_cpu_arch_validate(&other_state, &cpu) == PROS_CPU_ARCH_EFORMAT);
+    cpu.arch_state = (uint64_t)(uintptr_t)&other_state;
+    CHECK(pros_cpu_arch_state_for_cpu(&cpu) == NULL);
+    cpu.arch_state = (uint64_t)(uintptr_t)&state;
     CHECK(state.tss.rsp0 == rsp0);
     CHECK(state.tss.ist1 == ist1 && state.tss.ist2 == ist2 &&
           state.tss.ist3 == ist3);
