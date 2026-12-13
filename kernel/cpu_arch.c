@@ -175,3 +175,31 @@ int pros_cpu_arch_validate(const struct pros_cpu_arch_state *state,
         return PROS_CPU_ARCH_EFORMAT;
     return PROS_CPU_ARCH_OK;
 }
+
+/*
+ * Update one prepared CPU's privilege-entry stack without touching hardware.
+ * The caller must already own this CPU's scheduler transition; the future
+ * privileged installer is responsible for ensuring the new stack is mapped
+ * supervisor-writable before publishing it to a live TSS.
+ */
+int pros_cpu_arch_set_rsp0(struct pros_cpu_arch_state *state,
+                           struct pros_cpu_local *cpu,
+                           uint64_t rsp0)
+{
+    if (!state || !cpu)
+        return PROS_CPU_ARCH_EINVAL;
+
+    int current_rc = pros_cpu_arch_validate(state, cpu);
+    if (current_rc != PROS_CPU_ARCH_OK)
+        return current_rc;
+
+    if (!cpu_arch_stack_valid(rsp0) ||
+        rsp0 == state->tss.ist1 || rsp0 == state->tss.ist2 ||
+        rsp0 == state->tss.ist3)
+        return PROS_CPU_ARCH_EADDRESS;
+
+    /* All failure checks precede the paired metadata update. */
+    state->tss.rsp0 = rsp0;
+    cpu->kernel_stack_top = rsp0;
+    return pros_cpu_arch_validate(state, cpu);
+}
