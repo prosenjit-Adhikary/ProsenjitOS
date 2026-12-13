@@ -841,18 +841,53 @@ int ipc_channel_selftest(void) {
         received_length != sizeof(message) || ipc_channel_count(&channel) != 1u)
         return -13;
 
-    /* A second send while a receiver owns the head reservation must leave
-     * blocked waiters queued until commit/cancel makes the head available. */
-    struct pros_thread reservation_waiter_sentinel = {0};
-    channel.waiters[0] = &reservation_waiter_sentinel;
+    /*
+     * A second send while a receiver owns the head reservation must leave
+     * valid blocked waiters queued until commit/cancel makes the head available.
+     */
+    fake_waiter = (struct pros_thread){0};
+    fake_waiter.owner_kind = PROS_THREAD_OWNER_KERNEL;
+    fake_waiter.state = PROS_THREAD_BLOCKED;
+    fake_waiter.wait_channel = &channel;
+    fake_waiter.wait_kind = PROS_THREAD_WAIT_IPC;
+    fake_waiter.wait_registration.entries[0].object = &channel;
+    fake_waiter.wait_registration.entries[0].kind = PROS_THREAD_WAIT_IPC;
+    fake_waiter.wait_registration.entries[0].owns_reference = 1u;
+    fake_waiter.wait_registration.entry_count = 1u;
+    fake_waiter.wait_registration.mode = PROS_WAIT_MODE_ANY;
+    fake_waiter.wait_registration.winner_index = UINT32_MAX;
+    if (object_retain(&channel.object) != 0)
+        return -14;
+    channel.waiters[0] = &fake_waiter;
     channel.waiter_count = 1u;
     if (ipc_channel_send(&channel, message, sizeof(message)) !=
             PROSENJIT_IPC_OK || channel.waiter_count != 1u ||
-        channel.waiters[0] != &reservation_waiter_sentinel ||
-        ipc_channel_count(&channel) != 2u)
+        channel.waiters[0] != &fake_waiter ||
+        ipc_channel_count(&channel) != 2u) {
+        channel.waiters[0] = 0;
+        channel.waiter_count = 0u;
+        fake_waiter.state = PROS_THREAD_DEAD;
+        fake_waiter.wait_channel = 0;
+        fake_waiter.wait_kind = PROS_THREAD_WAIT_NONE;
+        fake_waiter.wait_registration.entries[0].object = 0;
+        fake_waiter.wait_registration.entries[0].kind = PROS_THREAD_WAIT_NONE;
+        fake_waiter.wait_registration.entries[0].owns_reference = 0u;
+        fake_waiter.wait_registration.entry_count = 0u;
+        (void)object_release(&channel.object);
         return -15;
+    }
     channel.waiters[0] = 0;
     channel.waiter_count = 0u;
+    fake_waiter.state = PROS_THREAD_DEAD;
+    fake_waiter.wait_channel = 0;
+    fake_waiter.wait_kind = PROS_THREAD_WAIT_NONE;
+    fake_waiter.wait_registration.entries[0].object = 0;
+    fake_waiter.wait_registration.entries[0].kind = PROS_THREAD_WAIT_NONE;
+    fake_waiter.wait_registration.entries[0].owns_reference = 0u;
+    fake_waiter.wait_registration.entry_count = 0u;
+    if (object_release(&channel.object) != 0 ||
+        channel.object.refcount != 1u)
+        return -19;
 
     if (ipc_channel_receive_reserve(&channel, received, sizeof(received),
                                     &received_length, &stale_receive_token) !=
