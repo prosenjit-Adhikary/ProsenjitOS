@@ -97,6 +97,8 @@ static struct pros_apic_ioapic_probe
 static uint32_t boot_ioapic_count;
 extern char pros_apic_rdmsr_fault_site[];
 extern char pros_apic_rdmsr_fault_fixup[];
+extern char pros_apic_wrmsr_fault_site[];
+extern char pros_apic_wrmsr_fault_fixup[];
 
 
 
@@ -581,10 +583,15 @@ uint64_t kernel_last_exception_rip(void) { return health_last_exception_rip; }
 void exception_dispatch(uint64_t *frame) {
     /* Recover only the exact privileged RDMSR instruction used for optional
      * APIC discovery. All unrelated #GP exceptions retain the fatal path. */
-    if (frame && frame[0] == 13u &&
-        frame[2] == (uint64_t)(uintptr_t)pros_apic_rdmsr_fault_site) {
-        frame[2] = (uint64_t)(uintptr_t)pros_apic_rdmsr_fault_fixup;
-        return;
+    if (frame && frame[0] == 13u) {
+        if (frame[2] == (uint64_t)(uintptr_t)pros_apic_rdmsr_fault_site) {
+            frame[2] = (uint64_t)(uintptr_t)pros_apic_rdmsr_fault_fixup;
+            return;
+        }
+        if (frame[2] == (uint64_t)(uintptr_t)pros_apic_wrmsr_fault_site) {
+            frame[2] = (uint64_t)(uintptr_t)pros_apic_wrmsr_fault_fixup;
+            return;
+        }
     }
 
     /* A nested exception means this handler or its reporting path faulted. Stop
