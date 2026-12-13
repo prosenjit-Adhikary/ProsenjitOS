@@ -39,6 +39,7 @@ int main(void)
     struct pros_cpu_arch_state state_storage[2] __attribute__((aligned(64)));
     memset(state_storage, 0, sizeof(state_storage));
     state_storage[0] = state;
+    cpu.arch_state = (uint64_t)(uintptr_t)&state_storage[0];
     CHECK(pros_cpu_arch_state_for_cpu(&cpu, state_storage, 2u) ==
           &state_storage[0]);
     memset(&other_state, 0, sizeof(other_state));
