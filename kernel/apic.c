@@ -177,3 +177,26 @@ int pros_apic_read_base_msr(uint8_t has_msr, uint8_t has_apic,
     *value = raw;
     return PROS_APIC_OK;
 }
+
+int pros_apic_decode_lapic_registers(uint32_t id_register,
+                                     uint32_t version_register,
+                                     struct pros_apic_lapic_info *out)
+{
+    struct pros_apic_lapic_info decoded;
+
+    if (!out)
+        return PROS_APIC_EINVAL;
+    /* ID[23:0] and VERSION[31:24,15:8] are reserved in xAPIC mode. */
+    if ((id_register & 0x00FFFFFFu) != 0u ||
+        (version_register & 0xFF00FF00u) != 0u)
+        return PROS_APIC_EFORMAT;
+
+    decoded.apic_id = (uint8_t)(id_register >> 24);
+    decoded.version = (uint8_t)(version_register & 0xFFu);
+    decoded.max_lvt_entry = (uint8_t)((version_register >> 16) & 0xFFu);
+    if (decoded.version == 0u)
+        return PROS_APIC_EUNSUPPORTED;
+
+    *out = decoded;
+    return PROS_APIC_OK;
+}
