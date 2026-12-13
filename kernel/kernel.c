@@ -14,6 +14,7 @@
 #include "process.h"
 #include "thread.h"
 #include "timer.h"
+#include "pic.h"
 #include "intent.h"
 #include "ipc.h"
 #include "usercopy.h"
@@ -103,6 +104,9 @@ static struct pros_apic_vector_registry boot_apic_vectors;
 static pros_apic_irq_handler boot_apic_handlers[256];
 static uint32_t boot_apic_vector_gsi[256];
 static uint8_t boot_apic_vector_gsi_valid[256];
+static uint8_t boot_apic_vector_pic_irq[256];
+static uint8_t boot_apic_vector_pic_valid[256];
+static uint8_t boot_apic_vector_pic_was_masked[256];
 extern char pros_apic_rdmsr_fault_site[];
 extern char pros_apic_rdmsr_fault_fixup[];
 extern char pros_apic_wrmsr_fault_site[];
@@ -778,6 +782,9 @@ int kernel_apic_vector_allocate(uint8_t owner, uint8_t *vector_out)
     if (rc == PROS_APIC_OK && vector_out) {
         boot_apic_handlers[*vector_out] = 0;
         boot_apic_vector_gsi_valid[*vector_out] = 0u;
+        boot_apic_vector_pic_valid[*vector_out] = 0u;
+        boot_apic_vector_pic_irq[*vector_out] = 0u;
+        boot_apic_vector_pic_was_masked[*vector_out] = 0u;
     }
     apic_local_irq_restore(flags);
     return rc;
@@ -806,9 +813,17 @@ int kernel_apic_route_gsi_masked(uint32_t gsi, uint8_t vector, uint8_t owner,
     uint64_t flags = apic_local_irq_save();
     int rc;
 
+    struct pros_apic_isa_route timer_route;
     if (!boot_lapic_mmio || !boot_ioapic_routes_masked ||
         !boot_apic_handlers[vector] ||
         boot_apic_vectors.slots[vector].route_active) {
+        apic_local_irq_restore(flags);
+        return PROS_APIC_EBUSY;
+    }
+    /* Never migrate the PIT IRQ0 GSI: the legacy PIC timer remains the
+     * scheduler heartbeat until a separately validated timer migration. */
+    rc = pros_apic_resolve_isa_irq(&boot_acpi_madt, 0u, &timer_route);
+    if (rc != PROS_APIC_OK || gsi == timer_route.gsi) {
         apic_local_irq_restore(flags);
         return PROS_APIC_EBUSY;
     }
@@ -840,12 +855,29 @@ int kernel_apic_route_isa_irq_masked(uint8_t source_irq, uint8_t vector,
                                      uint8_t owner)
 {
     struct pros_apic_isa_route route;
-    int rc = pros_apic_resolve_isa_irq(&boot_acpi_madt, source_irq, &route);
+    uint8_t pic_was_masked = 0u;
+    int rc;
+
+    /* IRQ0 is the active PIT clock; IRQ2 is the master/slave cascade. */
+    if (source_irq == 0u || source_irq == 2u)
+        return PROS_APIC_EBUSY;
+    rc = pros_apic_resolve_isa_irq(&boot_acpi_madt, source_irq, &route);
     if (rc != PROS_APIC_OK)
         return rc;
-    return kernel_apic_route_gsi_masked(route.gsi, vector, owner,
-                                        route.active_low,
-                                        route.level_triggered);
+    if (pic_get_irq_mask(source_irq, &pic_was_masked) != 0)
+        return PROS_APIC_EINVAL;
+
+    rc = kernel_apic_route_gsi_masked(route.gsi, vector, owner,
+                                      route.active_low,
+                                      route.level_triggered);
+    if (rc == PROS_APIC_OK) {
+        uint64_t flags = apic_local_irq_save();
+        boot_apic_vector_pic_irq[vector] = source_irq;
+        boot_apic_vector_pic_was_masked[vector] = pic_was_masked;
+        boot_apic_vector_pic_valid[vector] = 1u;
+        apic_local_irq_restore(flags);
+    }
+    return rc;
 }
 
 int kernel_apic_unmask_gsi(uint32_t gsi, uint8_t vector, uint8_t owner)
@@ -864,8 +896,16 @@ int kernel_apic_unmask_gsi(uint32_t gsi, uint8_t vector, uint8_t owner)
         return PROS_APIC_EBUSY;
     }
     rc = apic_find_gsi(gsi, &probe, &pin);
+    if (rc == PROS_APIC_OK && boot_apic_vector_pic_valid[vector] &&
+        !boot_apic_vector_pic_was_masked[vector]) {
+        if (pic_set_irq_mask(boot_apic_vector_pic_irq[vector], 1u) != 0)
+            rc = PROS_APIC_EBUSY;
+    }
     if (rc == PROS_APIC_OK)
         rc = pros_apic_ioapic_set_mask(probe, pin, 0u);
+    if (rc != PROS_APIC_OK && boot_apic_vector_pic_valid[vector] &&
+        !boot_apic_vector_pic_was_masked[vector])
+        (void)pic_set_irq_mask(boot_apic_vector_pic_irq[vector], 0u);
     apic_local_irq_restore(flags);
     return rc;
 }
@@ -887,6 +927,10 @@ int kernel_apic_mask_gsi(uint32_t gsi, uint8_t vector, uint8_t owner)
     rc = apic_find_gsi(gsi, &probe, &pin);
     if (rc == PROS_APIC_OK)
         rc = pros_apic_ioapic_set_mask(probe, pin, 1u);
+    if (rc == PROS_APIC_OK && boot_apic_vector_pic_valid[vector] &&
+        pic_set_irq_mask(boot_apic_vector_pic_irq[vector],
+                         boot_apic_vector_pic_was_masked[vector]) != 0)
+        rc = PROS_APIC_EBUSY;
     if (rc == PROS_APIC_OK)
         rc = pros_apic_vector_deactivate(&boot_apic_vectors, vector, owner);
     apic_local_irq_restore(flags);
@@ -929,6 +973,9 @@ int kernel_apic_vector_release(uint8_t vector, uint8_t owner)
         boot_apic_handlers[vector] = 0;
         boot_apic_vector_gsi_valid[vector] = 0u;
         boot_apic_vector_gsi[vector] = 0u;
+        boot_apic_vector_pic_valid[vector] = 0u;
+        boot_apic_vector_pic_irq[vector] = 0u;
+        boot_apic_vector_pic_was_masked[vector] = 0u;
     }
     apic_local_irq_restore(flags);
     return rc;
