@@ -88,3 +88,67 @@ int pros_apic_validate_madt_topology(const struct pros_acpi_madt_info *madt,
 
     return PROS_APIC_OK;
 }
+
+int pros_apic_resolve_isa_irq(const struct pros_acpi_madt_info *madt,
+                              uint8_t source_irq,
+                              struct pros_apic_isa_route *out)
+{
+    uint32_t gsi;
+    uint16_t flags = 0u; /* ISA conforming defaults: high polarity, edge. */
+
+    if (!madt || !out || source_irq >= 16u ||
+        madt->iso_count > PROS_ACPI_MADT_MAX_ISO)
+        return PROS_APIC_EINVAL;
+
+    gsi = source_irq;
+    for (uint32_t i = 0u; i < madt->iso_count; ++i) {
+        const struct pros_acpi_madt_iso *iso = &madt->isos[i];
+        if (iso->bus != 0u || iso->source >= 16u)
+            return PROS_APIC_EFORMAT;
+        if (iso->source == source_irq) {
+            gsi = iso->gsi;
+            flags = iso->flags;
+            break;
+        }
+    }
+
+    /* ACPI 0=conforming, 1=active-high/edge, 3=active-low/level;
+     * encoding 2 and all reserved upper bits are invalid. */
+    {
+        uint16_t polarity = flags & 0x3u;
+        uint16_t trigger = (flags >> 2) & 0x3u;
+        if (polarity == 2u || trigger == 2u || (flags & 0xFFF0u) != 0u)
+            return PROS_APIC_EFORMAT;
+
+        struct pros_apic_isa_route route;
+        route.gsi = gsi;
+        route.active_low = (uint8_t)(polarity == 3u);
+        route.level_triggered = (uint8_t)(trigger == 3u);
+        *out = route;
+    }
+    return PROS_APIC_OK;
+}
+
+int pros_apic_gsi_to_ioapic_pin(const struct pros_acpi_madt_ioapic *ioapic,
+                                uint32_t redirection_count, uint32_t gsi,
+                                uint32_t *pin_out)
+{
+    uint64_t end;
+    uint64_t pin;
+
+    if (!ioapic || !pin_out || redirection_count == 0u ||
+        redirection_count > 256u)
+        return PROS_APIC_EINVAL;
+
+    end = (uint64_t)ioapic->gsi_base + redirection_count;
+    if (end > (uint64_t)UINT32_MAX + 1ULL)
+        return PROS_APIC_ERANGE;
+    if (gsi < ioapic->gsi_base || (uint64_t)gsi >= end)
+        return PROS_APIC_ENOTFOUND;
+
+    pin = (uint64_t)gsi - ioapic->gsi_base;
+    if (pin >= redirection_count)
+        return PROS_APIC_ENOTFOUND;
+    *pin_out = (uint32_t)pin;
+    return PROS_APIC_OK;
+}
