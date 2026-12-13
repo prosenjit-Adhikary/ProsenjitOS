@@ -100,6 +100,7 @@ static uint8_t boot_ioapic_routes_masked;
 static volatile uint64_t apic_spurious_interrupt_count;
 static volatile uint64_t apic_error_interrupt_count;
 static volatile uint64_t apic_unexpected_interrupt_count;
+static volatile uint64_t apic_eoi_dispatch_count;
 static struct pros_apic_vector_registry boot_apic_vectors;
 static pros_apic_irq_handler boot_apic_handlers[256];
 static uint32_t boot_apic_vector_gsi[256];
@@ -906,6 +907,7 @@ void apic_interrupt_dispatch(uint64_t *frame)
         if (boot_lapic_mmio) {
             (void)pros_apic_lapic_read_clear_esr(boot_lapic_mmio);
             pros_apic_lapic_eoi(boot_lapic_mmio);
+            ++apic_eoi_dispatch_count;
         }
         return;
     }
@@ -921,8 +923,10 @@ void apic_interrupt_dispatch(uint64_t *frame)
     }
 
     /* Exactly one LAPIC EOI for every non-spurious accepted APIC vector. */
-    if (boot_lapic_mmio)
+    if (boot_lapic_mmio) {
         pros_apic_lapic_eoi(boot_lapic_mmio);
+        ++apic_eoi_dispatch_count;
+    }
 }
 
 static uint64_t apic_local_irq_save(void)
@@ -1255,6 +1259,7 @@ static void apic_test_rtc_gsi_delivery(void)
     uint8_t allocated = 0u;
     uint8_t route_active = 0u;
     uint8_t rtc_configured = 0u;
+    uint64_t eoi_count_before = apic_eoi_dispatch_count;
     int rc;
 
     if (!boot_lapic_mmio || !boot_ioapic_routes_masked ||
@@ -1330,9 +1335,13 @@ static void apic_test_rtc_gsi_delivery(void)
     }
 
     if (rtc_configured && rc == PROS_APIC_OK &&
-        boot_apic_rtc_periodic_count >= required_interrupts) {
+        boot_apic_rtc_periodic_count >= required_interrupts &&
+        apic_eoi_dispatch_count - eoi_count_before ==
+            boot_apic_rtc_periodic_count) {
         serial_write("ProsenjitOS: APIC RTC GSI interrupt delivery and exactly-once EOI round-trip passed; count=");
         serial_hex64(boot_apic_rtc_periodic_count);
+        serial_write("; EOI count=");
+        serial_hex64(apic_eoi_dispatch_count - eoi_count_before);
         serial_write("; IRQ0/PIT retained; RTC state restored\n");
     } else {
         serial_write("ProsenjitOS: ERROR APIC RTC GSI interrupt delivery test failed; rc=");
