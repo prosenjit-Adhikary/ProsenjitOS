@@ -164,7 +164,7 @@ const struct pros_cpu_local *pros_cpu_local_by_id_const(
 
 
 int pros_cpu_local_current_xapic(
-    const struct pros_cpu_local_registry *registry,
+    struct pros_cpu_local_registry *registry,
     uint32_t id_register, struct pros_cpu_local **cpu_out)
 {
     uint32_t logical_id = UINT32_MAX;
@@ -187,8 +187,7 @@ int pros_cpu_local_current_xapic(
     if (rc != PROS_CPU_LOCAL_OK)
         return rc;
 
-    cpu = &((struct pros_cpu_local_registry *)(uintptr_t)registry)->cpus[
-        logical_id];
+    cpu = &registry->cpus[logical_id];
     /* Acquire the online publication before returning a usable CPU record. */
     if (__atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u)
         return PROS_CPU_LOCAL_EFORMAT;
