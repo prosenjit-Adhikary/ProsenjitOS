@@ -1,0 +1,112 @@
+#include "cpu_arch.h"
+
+#define X86_GDT_KERNEL_CODE 0x00AF9A000000FFFFULL
+#define X86_GDT_KERNEL_DATA 0x00CF92000000FFFFULL
+#define X86_GDT_USER_CODE   0x00AFFA000000FFFFULL
+#define X86_GDT_USER_DATA   0x00CFF2000000FFFFULL
+
+static int cpu_arch_kernel_address(uint64_t address)
+{
+    /* Current kernel uses four-level paging and a high-half stack map. */
+    return address != 0u && (address >> 48) == 0xFFFFu &&
+           (address & (1ULL << 47)) != 0u;
+}
+
+static int cpu_arch_stack_valid(uint64_t address)
+{
+    return cpu_arch_kernel_address(address) && (address & 0xFULL) == 0u;
+}
+
+static uint64_t cpu_arch_tss_descriptor_low(uint64_t base)
+{
+    const uint64_t limit = PROS_CPU_ARCH_TSS_BYTES - 1u;
+    return (limit & 0xFFFFu) |
+           ((base & 0xFFFFFFu) << 16) |
+           (0x89ULL << 40) |
+           ((limit & 0xF0000u) << 32) |
+           ((base & 0xFF000000ULL) << 32);
+}
+
+int pros_cpu_arch_prepare(struct pros_cpu_arch_state *state,
+                          struct pros_cpu_local *cpu,
+                          uint64_t rsp0, uint64_t ist1,
+                          uint64_t ist2, uint64_t ist3)
+{
+    if (!state || !cpu || cpu->self != (uint64_t)(uintptr_t)cpu ||
+        cpu->logical_id != cpu->topology_index || cpu->is_bsp > 1u)
+        return PROS_CPU_ARCH_EINVAL;
+
+    if (!cpu_arch_stack_valid(rsp0) || !cpu_arch_stack_valid(ist1) ||
+        !cpu_arch_stack_valid(ist2) || !cpu_arch_stack_valid(ist3))
+        return PROS_CPU_ARCH_EADDRESS;
+
+    /* Build in a temporary: invalid input never leaves a partial GDT/TSS. */
+    struct pros_cpu_arch_state next = {0};
+    next.gdt[1] = X86_GDT_KERNEL_CODE;
+    next.gdt[2] = X86_GDT_KERNEL_DATA;
+    next.gdt[3] = X86_GDT_USER_CODE;
+    next.gdt[4] = X86_GDT_USER_DATA;
+    next.tss.rsp0 = rsp0;
+    next.tss.ist1 = ist1;
+    next.tss.ist2 = ist2;
+    next.tss.ist3 = ist3;
+    next.tss.iomap_base = PROS_CPU_ARCH_TSS_BYTES;
+
+    const uint64_t tss_base = (uint64_t)(uintptr_t)&state->tss;
+    next.gdt[5] = cpu_arch_tss_descriptor_low(tss_base);
+    next.gdt[6] = tss_base >> 32;
+    *state = next;
+
+    cpu->kernel_stack_top = rsp0;
+    cpu->ist1_stack_top = ist1;
+    cpu->ist2_stack_top = ist2;
+    cpu->ist3_stack_top = ist3;
+    cpu->gdt_base = (uint64_t)(uintptr_t)state->gdt;
+    cpu->gdt_limit = (uint16_t)(sizeof(state->gdt) - 1u);
+    cpu->tss_selector = PROS_CPU_ARCH_TSS_SELECTOR;
+
+    return pros_cpu_arch_validate(state, cpu);
+}
+
+int pros_cpu_arch_validate(const struct pros_cpu_arch_state *state,
+                           const struct pros_cpu_local *cpu)
+{
+    if (!state || !cpu)
+        return PROS_CPU_ARCH_EINVAL;
+
+    if (state->gdt[0] != 0u ||
+        state->gdt[1] != X86_GDT_KERNEL_CODE ||
+        state->gdt[2] != X86_GDT_KERNEL_DATA ||
+        state->gdt[3] != X86_GDT_USER_CODE ||
+        state->gdt[4] != X86_GDT_USER_DATA ||
+        cpu->gdt_base != (uint64_t)(uintptr_t)state->gdt ||
+        cpu->gdt_limit != sizeof(state->gdt) - 1u ||
+        cpu->tss_selector != PROS_CPU_ARCH_TSS_SELECTOR ||
+        cpu->kernel_stack_top != state->tss.rsp0 ||
+        cpu->ist1_stack_top != state->tss.ist1 ||
+        cpu->ist2_stack_top != state->tss.ist2 ||
+        cpu->ist3_stack_top != state->tss.ist3 ||
+        state->tss.iomap_base != PROS_CPU_ARCH_TSS_BYTES)
+        return PROS_CPU_ARCH_EFORMAT;
+
+    if (!cpu_arch_stack_valid(state->tss.rsp0) ||
+        !cpu_arch_stack_valid(state->tss.ist1) ||
+        !cpu_arch_stack_valid(state->tss.ist2) ||
+        !cpu_arch_stack_valid(state->tss.ist3))
+        return PROS_CPU_ARCH_EADDRESS;
+
+    const uint64_t base = (uint64_t)(uintptr_t)&state->tss;
+    const uint64_t descriptor = state->gdt[5];
+    const uint64_t decoded_base =
+        ((descriptor >> 16) & 0xFFFFFFu) |
+        ((descriptor >> 32) & 0xFF000000u) |
+        (state->gdt[6] << 32);
+    const uint32_t limit = (uint32_t)(descriptor & 0xFFFFu) |
+                           (uint32_t)((descriptor >> 32) & 0xF0000u);
+    const uint8_t access = (uint8_t)(descriptor >> 40);
+
+    if (decoded_base != base || limit != PROS_CPU_ARCH_TSS_BYTES - 1u ||
+        access != 0x89u)
+        return PROS_CPU_ARCH_EFORMAT;
+    return PROS_CPU_ARCH_OK;
+}
