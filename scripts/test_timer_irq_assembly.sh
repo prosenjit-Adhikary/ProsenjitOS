@@ -21,7 +21,7 @@ frame_arg="$(line_of 'lea rdi, [rbx + 16]')"
 dispatch="$(line_of 'call timer_dispatch')"
 preempt="$(line_of 'call timer_should_preempt')"
 save_decision="$(line_of 'mov r12d, eax')"
-eoi="$(line_of 'call pic_eoi_master')"
+eoi="$(line_of 'call kernel_timer_irq_eoi')"
 schedule="$(line_of 'call thread_schedule_interrupt')"
 frame_kind="$(line_of 'mov esi, 1')"
 user_cpl="$(line_of 'test qword [rbx + 144], 3')"
@@ -84,12 +84,12 @@ assert_aligned_call_and_restore() {
 
 assert_aligned_call_and_restore timer_dispatch
 assert_aligned_call_and_restore timer_should_preempt
-assert_aligned_call_and_restore pic_eoi_master
+assert_aligned_call_and_restore kernel_timer_irq_eoi
 assert_aligned_call_and_restore thread_schedule_interrupt
 
-eoi_count="$(grep -Fc 'call pic_eoi_master' <<<"$isr")"
+eoi_count="$(grep -Fc 'call kernel_timer_irq_eoi' <<<"$isr")"
 [[ "$eoi_count" -eq 1 ]] || {
-    echo "expected exactly one early master-PIC EOI in ISR32; found $eoi_count" >&2
+    echo "expected exactly one PIC/LAPIC ExtINT EOI dispatcher call in ISR32; found $eoi_count" >&2
     exit 1
 }
 
@@ -537,6 +537,44 @@ for invariant in \
     'PIT remains scheduler clock'; do
     grep -Fq "$invariant" <<<"$APIC_TIMER_TEST" || {
         echo "LAPIC timer calibration/delivery regression invariant missing: $invariant" >&2
+        exit 1
+    }
+done
+
+
+# LINT0 may carry the legacy PIC as ExtINT only when firmware did not reserve
+# that pin for an NMI on the bootstrap processor.
+LINT0_EXTINT="$(sed -n '/^int pros_apic_lapic_lint0_set_extint(/,$p' "$APIC_HW")"
+for invariant in \
+    '!interrupts_disabled()' \
+    'LAPIC_LVT_DELIVERY_EXTINT' \
+    'LAPIC_LVT_LINT0' \
+    'LAPIC_LVT_MASK' \
+    'return PROS_APIC_EBUSY'; do
+    grep -Fq "$invariant" <<<"$LINT0_EXTINT" || {
+        echo "LINT0 ExtINT fail-closed/readback invariant missing: $invariant" >&2
+        exit 1
+    }
+done
+PIC_EXTINT_COMPAT="$(sed -n '/^static void apic_enable_pic_extint_compat(/,/^static void native_storage_fail/p' "$KERNEL_C")"
+for invariant in \
+    'pros_acpi_madt_has_lint_nmi' \
+    'pros_apic_lapic_lint0_set_extint' \
+    'boot_lapic_lint0_extint_enabled' \
+    'LINT0 reserved for BSP NMI'; do
+    grep -Fq "$invariant" <<<"$PIC_EXTINT_COMPAT" || {
+        echo "MADT-guarded PIC ExtINT compatibility invariant missing: $invariant" >&2
+        exit 1
+    }
+done
+TIMER_EOI="$(sed -n '/^void kernel_timer_irq_eoi(/,/^static uint64_t apic_local_irq_save/p' "$KERNEL_C")"
+for invariant in \
+    'pic_eoi_master();' \
+    'boot_lapic_lint0_extint_enabled' \
+    'pros_apic_lapic_eoi(boot_lapic_mmio)' \
+    'boot_pic_extint_lapic_eoi_count'; do
+    grep -Fq "$invariant" <<<"$TIMER_EOI" || {
+        echo "PIC/LAPIC dual-EOI ExtINT contract missing: $invariant" >&2
         exit 1
     }
 done
