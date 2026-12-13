@@ -38,7 +38,7 @@ int main(void)
     madt.local_apic_address = 0xFEE00000ULL;
     madt.isos[0].flags = 0x0002u;
     CHECK(pros_apic_validate_madt_topology(&madt, 36u) == PROS_APIC_EFORMAT);
-    madt.isos[0].flags = 0x000Cu;
+    madt.isos[0].flags = 0x0008u;
     CHECK(pros_apic_validate_madt_topology(&madt, 36u) == PROS_APIC_EFORMAT);
     madt.isos[0].flags = 0u;
     madt.isos[0].bus = 1u;
