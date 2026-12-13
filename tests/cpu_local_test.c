@@ -50,6 +50,20 @@ int main(void)
     CHECK(logical_id == 2u);
     CHECK(pros_cpu_local_find_apic_id(&registry, 0xFFFFu, &logical_id) == PROS_CPU_LOCAL_EFORMAT);
     CHECK(pros_cpu_local_find_apic_id(&registry, 2u, NULL) == PROS_CPU_LOCAL_EINVAL);
+
+    /* Corrupt registry metadata must never leak an untrusted logical ID. */
+    logical_id = UINT32_MAX;
+    registry.cpus[0].logical_id = 7u;
+    CHECK(pros_cpu_local_find_apic_id(&registry, 2u, &logical_id) ==
+          PROS_CPU_LOCAL_EFORMAT);
+    CHECK(logical_id == UINT32_MAX);
+    registry.cpus[0].logical_id = 0u;
+    registry.cpus[0].self = 0u;
+    CHECK(pros_cpu_local_find_apic_id(&registry, 2u, &logical_id) ==
+          PROS_CPU_LOCAL_EFORMAT);
+    CHECK(logical_id == UINT32_MAX);
+    registry.cpus[0].self = (uint64_t)(uintptr_t)&registry.cpus[0];
+
     CHECK(pros_cpu_local_by_id(&registry, 1u) == &registry.cpus[1]);
     CHECK(pros_cpu_local_by_id(&registry, 3u) == NULL);
     CHECK(pros_cpu_local_by_id(NULL, 0u) == NULL);
