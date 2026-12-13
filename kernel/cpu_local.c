@@ -42,6 +42,7 @@ int pros_cpu_local_init(struct pros_cpu_local_registry *registry,
         struct pros_cpu_local *cpu = &registry->cpus[i];
         cpu->logical_id = 0u;
         cpu->apic_id = 0u;
+        cpu->processor_uid = 0u;
         cpu->topology_index = 0u;
         cpu->is_bsp = 0u;
         __atomic_store_n(&cpu->online, 0u, __ATOMIC_RELAXED);
@@ -68,6 +69,7 @@ int pros_cpu_local_init(struct pros_cpu_local_registry *registry,
         struct pros_cpu_local *cpu = &registry->cpus[i];
         cpu->logical_id = i;
         cpu->apic_id = topology->cpus[i].apic_id;
+        cpu->processor_uid = topology->cpus[i].processor_uid;
         cpu->topology_index = i;
         cpu->is_bsp = topology->cpus[i].is_bsp;
         cpu->self = (uint64_t)(uintptr_t)cpu;
@@ -108,7 +110,8 @@ int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry)
         if (online)
             ++online_count;
         for (uint32_t j = 0u; j < i; ++j) {
-            if (registry->cpus[j].apic_id == cpu->apic_id)
+            if (registry->cpus[j].apic_id == cpu->apic_id ||
+                registry->cpus[j].processor_uid == cpu->processor_uid)
                 return PROS_CPU_LOCAL_EDUPLICATE;
         }
     }
