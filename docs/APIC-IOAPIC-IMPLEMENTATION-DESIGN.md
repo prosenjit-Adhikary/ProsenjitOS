@@ -33,10 +33,11 @@ Status: **Stage A1 and Stage A2 (fault-contained IA32_APIC_BASE read and xAPIC/M
 ## 4. Stage B — Local APIC mapping and safe minimal initialization
 
 1. Use MADT's 64-bit Local APIC Address Override when present; otherwise use the validated MADT LAPIC address. Cross-check it against IA32_APIC_BASE. Any disagreement must be handled by an explicit policy and diagnostic; do not silently map one arbitrary address.
-2. Map the page-aligned LAPIC physical region with the existing uncached MMIO mapper. Validate overflow, alignment, physical width, mapping result, and required register offsets.
-3. Read the LAPIC ID and version registers before writes. Validate the version and maximum-LVT information before accessing optional LVT registers.
-4. Program a reserved spurious-interrupt vector only after an IDT gate and handler are registered. Set the software-enable bit only after this prerequisite is true.
-5. Add a bounded register access layer with documented register offsets, read/write semantics, reserved-bit masks, and compiler/memory ordering. Never perform arbitrary read-modify-write on registers with write-one-to-clear or reserved fields.
+2. Implemented on this branch: map the page-aligned LAPIC physical region with the existing uncached MMIO mapper after xAPIC global enable and MADT/MSR address agreement are proven. Mapping failure retains PIC/PIT.
+3. Implemented on this branch: read LAPIC ID and version registers only; reject reserved register bits, unsupported zero version, and a BSP APIC ID not present as an enabled xAPIC processor in the MADT. The mapping is retained for the next stage. No LAPIC register is written.
+4. Pending: validate version/max-LVT semantics before accessing optional LVT registers.
+5. Pending: program a reserved spurious-interrupt vector only after an IDT gate and handler are registered. Set the software-enable bit only after this prerequisite is true.
+6. Add a bounded register access layer with documented register offsets, read/write semantics, reserved-bit masks, and compiler/memory ordering. Never perform arbitrary read-modify-write on registers with write-one-to-clear or reserved fields.
 6. Keep the PIC/PIT timer running. No IOAPIC route is unmasked in Stage B.
 
 ## 5. Stage C — IOAPIC discovery and masked redirection programming
@@ -99,8 +100,8 @@ Status: **Stage A1 and Stage A2 (fault-contained IA32_APIC_BASE read and xAPIC/M
 1. Completed in PR #691: audited the integration candidate; no kernel CPUID/MSR helper or IA32_APIC_BASE handling existed. Reused the existing boot-captured CPUID.01H:EDX snapshot; no duplicate CPUID capture was added.
 2. Completed in PR #691: added a pure, freestanding decoder for MSR/PAE/APIC capability bits, kernel boot diagnostics, host unit tests, and changed-path coverage. This is feature discovery only; it does not read or write any MSR.
 3. Completed on this branch: implement a CPUID-gated IA32_APIC_BASE read with an exact-instruction #GP fixup; decode reserved bits and compare the firmware LAPIC base against the MSR value.
-4. Next: add/test LAPIC xAPIC read-only discovery and mapping through the existing uncached MMIO mapper.
-4. Add/test LAPIC software-enable and spurious-vector handler.
+4. Completed on this branch: add/test LAPIC ID/version decoding and perform a read-only LAPIC MMIO probe through the existing uncached mapper, validating the BSP ID against MADT.
+5. Next: add/test LAPIC software-enable and spurious-vector handler.
 5. Add/test IOAPIC read-only discovery and GSI range map.
 6. Add/test masked redirection programming and readback.
 7. Add vector allocator/handler/EOI path before enabling any route.
