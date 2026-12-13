@@ -62,6 +62,7 @@ int pros_apic_validate_madt_topology(const struct pros_acpi_madt_info *madt,
 
     if (madt->ioapic_count > PROS_ACPI_MADT_MAX_IOAPICS ||
         madt->iso_count > PROS_ACPI_MADT_MAX_ISO ||
+        madt->nmi_count > PROS_ACPI_MADT_MAX_NMIS ||
         madt->cpu_count > PROS_ACPI_MADT_MAX_CPUS)
         return PROS_APIC_EFORMAT;
 
