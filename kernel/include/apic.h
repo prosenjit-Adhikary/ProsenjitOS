@@ -24,6 +24,12 @@ struct pros_apic_base_info {
     uint8_t is_bsp;
 };
 
+struct pros_apic_ioapic_probe {
+    uint64_t virtual_address;
+    uint32_t version;
+    uint32_t redirection_count;
+};
+
 struct pros_apic_lapic_info {
     uint8_t apic_id;
     uint8_t version;
@@ -48,10 +54,22 @@ int pros_apic_gsi_to_ioapic_pin(const struct pros_acpi_madt_ioapic *ioapic,
                                 uint32_t redirection_count, uint32_t gsi,
                                 uint32_t *pin_out);
 
+/* Validate the hardware-reported GSI ownership ranges and ensure every
+ * MADT ISA override is covered by exactly one IOAPIC. */
+int pros_apic_validate_ioapic_gsi_ranges(
+    const struct pros_acpi_madt_info *madt,
+    const uint32_t *redirection_counts);
+
 /* Decode read-only LAPIC ID/version registers; no MMIO or writes. */
 int pros_apic_decode_lapic_registers(uint32_t id_register,
                                      uint32_t version_register,
                                      struct pros_apic_lapic_info *out);
+
+/* Early-BSP-only, read-only IOAPIC ID/version probe. Caller must keep
+ * local interrupts disabled and must not start another CPU. */
+int pros_apic_probe_ioapic(const struct pros_acpi_madt_ioapic *entry,
+                           struct pros_apic_ioapic_probe *out);
+void pros_apic_unmap_ioapic(struct pros_apic_ioapic_probe *probe);
 
 /* Safely read IA32_APIC_BASE (MSR 0x1B). The assembly helper has a
  * narrowly scoped #GP fixup; this never changes APIC mode or enable state. */
