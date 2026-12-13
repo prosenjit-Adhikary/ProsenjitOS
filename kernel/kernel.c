@@ -190,16 +190,79 @@ static void serial_hex64(uint64_t value) {
     for (int shift = 60; shift >= 0; shift -= 4) serial_putc(hex[(value >> shift) & 0xFu]);
 }
 
-static int acpi_identity_reader(void *context, uint64_t physical,
-                                size_t length, const uint8_t **mapped)
+#define BOOT_ACPI_READER_MAX_MAPPINGS 128u
+
+struct boot_acpi_reader_mapping {
+    uint64_t physical;
+    uint64_t length;
+    uint64_t virtual_address;
+};
+
+struct boot_acpi_reader_context {
+    uint32_t mapping_count;
+    struct boot_acpi_reader_mapping mappings[BOOT_ACPI_READER_MAX_MAPPINGS];
+};
+
+static int acpi_phys_reader(void *context, uint64_t physical,
+                            size_t length, const uint8_t **mapped)
 {
-    (void)context;
-    if (!mapped || length == 0u ||
-        physical >= BOOT_ACPI_EARLY_PHYS_LIMIT ||
-        length > BOOT_ACPI_EARLY_PHYS_LIMIT - physical)
+    struct boot_acpi_reader_context *reader =
+        (struct boot_acpi_reader_context *)context;
+
+    if (!reader || !mapped || length == 0u)
         return -1;
-    *mapped = (const uint8_t *)(uintptr_t)physical;
+
+    /* Reuse the bootstrap identity map when the complete range is covered. */
+    if (physical < BOOT_ACPI_EARLY_PHYS_LIMIT &&
+        length <= BOOT_ACPI_EARLY_PHYS_LIMIT - physical) {
+        *mapped = (const uint8_t *)(uintptr_t)physical;
+        return 0;
+    }
+
+    for (uint32_t i = 0u; i < reader->mapping_count; ++i) {
+        const struct boot_acpi_reader_mapping *entry =
+            &reader->mappings[i];
+        if (physical >= entry->physical) {
+            uint64_t offset = physical - entry->physical;
+            if (offset <= entry->length &&
+                (uint64_t)length <= entry->length - offset) {
+                *mapped = (const uint8_t *)(uintptr_t)
+                    (entry->virtual_address + offset);
+                return 0;
+            }
+        }
+    }
+
+    if (reader->mapping_count >= BOOT_ACPI_READER_MAX_MAPPINGS)
+        return -1;
+
+    uint64_t virtual_address = 0u;
+    if (paging_map_ram_region(physical, (uint64_t)length,
+                              &virtual_address) != 0)
+        return -1;
+
+    struct boot_acpi_reader_mapping *entry =
+        &reader->mappings[reader->mapping_count++];
+    entry->physical = physical;
+    entry->length = (uint64_t)length;
+    entry->virtual_address = virtual_address;
+    *mapped = (const uint8_t *)(uintptr_t)virtual_address;
     return 0;
+}
+
+static void acpi_release_reader_mappings(
+    struct boot_acpi_reader_context *reader)
+{
+    if (!reader)
+        return;
+    while (reader->mapping_count != 0u) {
+        struct boot_acpi_reader_mapping *entry =
+            &reader->mappings[--reader->mapping_count];
+        paging_unmap_ram_region(entry->virtual_address, entry->length);
+        entry->physical = 0u;
+        entry->length = 0u;
+        entry->virtual_address = 0u;
+    }
 }
 
 static void acpi_capture_boot_rsdp(uint32_t boot_magic, uint32_t boot_info,
@@ -255,15 +318,17 @@ static void acpi_capture_boot_rsdp(uint32_t boot_magic, uint32_t boot_info,
 
 static void acpi_discover_boot_topology(void)
 {
+    struct boot_acpi_reader_context reader = {0};
     int rc;
     if (boot_acpi_rsdp_size == 0u) {
         serial_write("ProsenjitOS: ACPI topology discovery skipped: no boot RSDP\n");
         return;
     }
     rc = pros_acpi_find_madt(boot_acpi_rsdp, boot_acpi_rsdp_size,
-                             acpi_identity_reader, 0,
+                             acpi_phys_reader, &reader,
                              &boot_acpi_topology);
     if (rc != PROS_ACPI_ROOT_OK) {
+        acpi_release_reader_mappings(&reader);
         serial_write("ProsenjitOS: ACPI RSDT/XSDT MADT discovery failed rc=");
         serial_hex64((uint64_t)(int64_t)rc);
         serial_write("\n");
@@ -277,20 +342,15 @@ static void acpi_discover_boot_topology(void)
     serial_write(boot_acpi_topology.used_xsdt ? "XSDT" : "RSDT");
     serial_write("\n");
 
-    /*
-     * Root-table discovery only identifies a physical MADT. Decode it through
-     * the same bounded early identity reader before any APIC/MMIO operation.
-     * This deliberately does not enable LAPIC/IOAPIC or unmask interrupts.
-     */
     {
         const uint8_t *madt_bytes = 0;
-        rc = acpi_identity_reader(0, boot_acpi_topology.madt_phys,
-                                 boot_acpi_topology.madt_length,
-                                 &madt_bytes);
+        rc = acpi_phys_reader(&reader, boot_acpi_topology.madt_phys,
+                              boot_acpi_topology.madt_length, &madt_bytes);
         if (rc == 0)
             rc = pros_acpi_madt_parse(madt_bytes,
                                       boot_acpi_topology.madt_length,
                                       &boot_acpi_madt);
+        acpi_release_reader_mappings(&reader);
         if (rc != PROS_ACPI_MADT_OK) {
             serial_write("ProsenjitOS: ACPI MADT parse failed rc=");
             serial_hex64((uint64_t)(int64_t)rc);
@@ -298,6 +358,7 @@ static void acpi_discover_boot_topology(void)
             return;
         }
     }
+
     serial_write("ProsenjitOS: ACPI MADT parsed; CPUs=");
     serial_hex64(boot_acpi_madt.cpu_count);
     serial_write("; IOAPICs=");
@@ -306,7 +367,6 @@ static void acpi_discover_boot_topology(void)
     serial_hex64(boot_acpi_madt.iso_count);
     serial_write("\n");
 }
-
 
 static int apic_madt_contains_bsp_id(uint8_t apic_id)
 {
