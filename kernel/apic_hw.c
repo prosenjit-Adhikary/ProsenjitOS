@@ -29,8 +29,13 @@ int pros_apic_probe_ioapic(const struct pros_acpi_madt_ioapic *entry,
     uint32_t id_register;
     uint32_t version_register;
 
-    if (!entry || !out || entry->address == 0u ||
-        (entry->address & 0xFFFu) != 0u || entry->id > 15u)
+    if (!entry || !out)
+        return PROS_APIC_EINVAL;
+    out->virtual_address = 0u;
+    out->version = 0u;
+    out->redirection_count = 0u;
+    if (entry->address == 0u || (entry->address & 0xFFFu) != 0u ||
+        entry->id > 15u)
         return PROS_APIC_EINVAL;
 
     /* IOREGSEL/IOWIN is a shared selector/window pair. This probe is only
