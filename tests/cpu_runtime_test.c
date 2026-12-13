@@ -2,7 +2,7 @@
 #include <string.h>
 #include "cpu_runtime.h"
 
-#define CHECK(x) do { if (!(x)) { fprintf(stderr, "cpu_runtime_test:%d: %s\\n", __LINE__, #x); return 1; } } while (0)
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "cpu_runtime_test:%d: %s\n", __LINE__, #x); return 1; } } while (0)
 
 int main(void)
 {
