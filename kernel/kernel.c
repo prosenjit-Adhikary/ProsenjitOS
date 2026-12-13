@@ -90,6 +90,8 @@ static struct pros_acpi_root_result boot_acpi_topology;
 static struct pros_acpi_madt_info boot_acpi_madt;
 static struct pros_cpu_features boot_cpu_features;
 static struct pros_apic_base_info boot_apic_base;
+static volatile uint32_t *boot_lapic_mmio;
+static struct pros_apic_lapic_info boot_lapic_info;
 extern char pros_apic_rdmsr_fault_site[];
 extern char pros_apic_rdmsr_fault_fixup[];
 
@@ -288,6 +290,65 @@ static void acpi_discover_boot_topology(void)
 }
 
 
+static int apic_madt_contains_bsp_id(uint8_t apic_id)
+{
+    for (uint32_t i = 0u; i < boot_acpi_madt.cpu_count; ++i) {
+        const struct pros_acpi_madt_cpu *cpu = &boot_acpi_madt.cpus[i];
+        if ((cpu->flags & PROS_ACPI_MADT_CPU_ENABLED) != 0u &&
+            cpu->x2apic == 0u && cpu->apic_id == apic_id)
+            return 1;
+    }
+    return 0;
+}
+
+static void apic_probe_boot_lapic(void)
+{
+    uint64_t mapped = 0u;
+    uint32_t id_register;
+    uint32_t version_register;
+    int rc;
+
+    if (boot_lapic_mmio || !boot_apic_base.globally_enabled)
+        return;
+
+    rc = paging_map_mmio_region(boot_apic_base.physical_base, 0x1000u,
+                                &mapped);
+    if (rc != 0) {
+        serial_write("ProsenjitOS: LAPIC uncached MMIO mapping failed rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("; PIC/PIT retained\n");
+        return;
+    }
+
+    {
+        volatile uint32_t *registers = (volatile uint32_t *)(uintptr_t)mapped;
+        __asm__ volatile ("" ::: "memory");
+        id_register = registers[0x20u / sizeof(uint32_t)];
+        version_register = registers[0x30u / sizeof(uint32_t)];
+        __asm__ volatile ("" ::: "memory");
+    }
+
+    rc = pros_apic_decode_lapic_registers(id_register, version_register,
+                                          &boot_lapic_info);
+    if (rc != PROS_APIC_OK ||
+        !apic_madt_contains_bsp_id(boot_lapic_info.apic_id)) {
+        paging_unmap_mmio_region(mapped, 0x1000u);
+        serial_write("ProsenjitOS: LAPIC ID/version or BSP MADT identity validation failed rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("; PIC/PIT retained\n");
+        return;
+    }
+
+    boot_lapic_mmio = (volatile uint32_t *)(uintptr_t)mapped;
+    serial_write("ProsenjitOS: LAPIC read-only probe passed; APIC ID=");
+    serial_hex64(boot_lapic_info.apic_id);
+    serial_write("; version=");
+    serial_hex64(boot_lapic_info.version);
+    serial_write("; max LVT=");
+    serial_hex64(boot_lapic_info.max_lvt_entry);
+    serial_write("; registers remain unmodified\n");
+}
+
 static void apic_discover_boot_base(uint8_t physical_bits)
 {
     uint64_t raw = 0u;
@@ -338,9 +399,10 @@ static void apic_discover_boot_base(uint8_t physical_bits)
         serial_write("ProsenjitOS: xAPIC base validated but global APIC enable is clear; no MSR writes performed\n");
         return;
     }
-    serial_write("ProsenjitOS: xAPIC base MSR and MADT address validated; APIC ID=");
-    serial_hex64((uint64_t)(boot_apic_base.is_bsp ? 1u : 0u));
-    serial_write("; MMIO initialization remains gated\n");
+    serial_write("ProsenjitOS: xAPIC base MSR and MADT address validated; BSP flag=");
+    serial_hex64((uint64_t)boot_apic_base.is_bsp);
+    serial_write("\n");
+    apic_probe_boot_lapic();
 }
 
 static void native_storage_fail(const char *stage, int rc)
