@@ -392,3 +392,54 @@ int pros_apic_validate_base_msr_write(uint64_t current, uint64_t value)
         return PROS_APIC_EINVAL;
     return PROS_APIC_OK;
 }
+
+
+/* Pure LAPIC timer helpers shared by hardware setup and host regression tests. */
+int pros_apic_encode_lapic_timer_lvt(uint8_t vector, uint8_t periodic,
+                                     uint8_t masked, uint32_t *value_out)
+{
+    uint32_t value;
+
+    if (!value_out || periodic > 1u || masked > 1u ||
+        vector < PROS_APIC_VECTOR_FIRST_EXTERNAL ||
+        vector > PROS_APIC_VECTOR_LAST_EXTERNAL ||
+        vector == PROS_APIC_VECTOR_SYSCALL)
+        return PROS_APIC_EINVAL;
+
+    value = (uint32_t)vector;
+    if (periodic)
+        value |= 1u << 17;
+    if (masked)
+        value |= 1u << 16;
+    *value_out = value;
+    return PROS_APIC_OK;
+}
+
+int pros_apic_calculate_lapic_timer_count(uint32_t elapsed_counts,
+                                          uint32_t reference_ticks,
+                                          uint32_t reference_hz,
+                                          uint32_t target_hz,
+                                          uint32_t *count_out)
+{
+    uint64_t numerator;
+    uint64_t denominator;
+    uint64_t result;
+
+    if (!count_out || elapsed_counts == 0u || reference_ticks == 0u ||
+        reference_hz == 0u || target_hz == 0u ||
+        reference_hz > 1000000u || target_hz > 1000000u)
+        return PROS_APIC_EINVAL;
+
+    numerator = (uint64_t)elapsed_counts * (uint64_t)target_hz;
+    denominator = (uint64_t)reference_ticks * (uint64_t)reference_hz;
+    if (denominator == 0u)
+        return PROS_APIC_EINVAL;
+
+    /* Round to nearest so calibration does not systematically run slow. */
+    result = (numerator + denominator / 2u) / denominator;
+    if (result == 0u || result > UINT32_MAX)
+        return PROS_APIC_ERANGE;
+
+    *count_out = (uint32_t)result;
+    return PROS_APIC_OK;
+}
