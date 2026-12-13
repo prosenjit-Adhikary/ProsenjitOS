@@ -33,6 +33,19 @@ int main(void)
     CHECK(__atomic_load_n(&registry.cpus[2].online, __ATOMIC_ACQUIRE) == 0u);
     CHECK(registry.cpus[2].self == (uint64_t)(uintptr_t)&registry.cpus[2]);
 
+    /* Optional per-CPU IDT metadata must be all-zero or a page-aligned 4 KiB image. */
+    registry.cpus[0].idt_base = 0x2000u;
+    registry.cpus[0].idt_limit = 4095u;
+    CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_OK);
+    registry.cpus[0].idt_base = 0x2001u;
+    CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_EFORMAT);
+    registry.cpus[0].idt_base = 0x2000u;
+    registry.cpus[0].idt_limit = 4094u;
+    CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_EFORMAT);
+    registry.cpus[0].idt_base = 0u;
+    registry.cpus[0].idt_limit = 0u;
+    CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_OK);
+
     CHECK(pros_cpu_local_find_apic_id(&registry, 9u, &logical_id) == PROS_CPU_LOCAL_OK);
     CHECK(logical_id == 2u);
     CHECK(pros_cpu_local_find_apic_id(&registry, 0xFFFFu, &logical_id) == PROS_CPU_LOCAL_EFORMAT);
