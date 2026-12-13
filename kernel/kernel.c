@@ -1282,6 +1282,7 @@ static void apic_test_rtc_gsi_delivery(void)
     uint8_t vector = 0u;
     uint8_t allocated = 0u;
     uint8_t route_active = 0u;
+    uint8_t route_was_prepared = 0u;
     uint8_t rtc_configured = 0u;
     uint8_t route_quiescent = 0u;
     uint64_t eoi_count_before = apic_eoi_dispatch_count;
@@ -1313,6 +1314,7 @@ static void apic_test_rtc_gsi_delivery(void)
         rc = kernel_apic_route_isa_irq_masked(8u, vector, owner);
     if (rc == PROS_APIC_OK) {
         route_active = 1u;
+        route_was_prepared = 1u;
         rc = kernel_apic_unmask_vector(vector, owner);
     }
     if (rc == PROS_APIC_OK) {
@@ -1362,7 +1364,8 @@ static void apic_test_rtc_gsi_delivery(void)
     apic_rtc_cmos_write(0x0Au, old_register_a);
     (void)apic_rtc_cmos_read(0x0Cu);
 
-    if (allocated && !route_active && route_quiescent) {
+    if (allocated && !route_active &&
+        (!route_was_prepared || route_quiescent)) {
         int release_rc = kernel_apic_vector_release(vector, owner);
         if (release_rc != PROS_APIC_OK)
             rc = release_rc;
