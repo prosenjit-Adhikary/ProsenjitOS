@@ -40,10 +40,15 @@ int main(void)
     CHECK(memcmp(&cpu, &saved_cpu, sizeof(cpu)) == 0);
     CHECK(pros_cpu_arch_prepare(&state, &cpu, rsp0 + 8u, ist1, ist2, ist3) ==
           PROS_CPU_ARCH_EADDRESS);
+    CHECK(pros_cpu_arch_prepare(&state, &cpu, rsp0, ist1, ist1, ist3) ==
+          PROS_CPU_ARCH_EADDRESS);
     CHECK(pros_cpu_arch_prepare(&state, &cpu, rsp0, ist1, ist2, ist3) ==
           PROS_CPU_ARCH_OK);
 
     state.gdt[6] ^= 1u;
+    CHECK(pros_cpu_arch_validate(&state, &cpu) == PROS_CPU_ARCH_EFORMAT);
+    state = saved_state;
+    state.tss.reserved2 = 1u;
     CHECK(pros_cpu_arch_validate(&state, &cpu) == PROS_CPU_ARCH_EFORMAT);
     state = saved_state;
     cpu.tss_selector ^= 8u;
