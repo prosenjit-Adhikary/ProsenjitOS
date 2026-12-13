@@ -128,3 +128,12 @@ The next prerequisite is a separately reviewed minimal freestanding userspace ex
 - Exact-head Build/Boot run `49135557042` for `7001262f06c972393b137dd8ec7b1806e9fc406f` failed in the new DML artifact gate after all four existing DML host tests passed. The failure was isolated to the Python ELF validator comparing the ELF magic against a double-escaped byte literal (`b"\\\\x7fELF"` in the generated script), not to compilation or linking.
 - Corrected the validator to compare against Python's actual ELF magic byte escape (`b"\\x7fELF"`) in commit `811dd6a0d18fb93bc99c2fdf8e2963159c6ae88e`.
 - The correction is not considered verified until the subsequent exact-head CI run completes successfully. No QEMU boot or real CPL3 DML launch was reached by the failed run; its QEMU and kernel-build steps were skipped by path classification.
+
+
+## 2026-12-13 — align DML ELF with the real kernel virtual-address contract
+
+- A deeper comparison with `kernel/elf_loader.c` found that the first static ELF layout used `0x400000`, while the kernel requires every loadable segment to start at or above `PROSENJIT_USER_CODE_VA` (`0x0000008000000000`). That earlier artifact could be linked but would be rejected by the real kernel loader. The initial artifact gate had not checked this minimum; the successful CI on `3a6a9ae95bdc7503dc622e2915cbaafe0c180710` therefore verified only its own incomplete structural checks, not kernel-loadability.
+- Corrected `user/desktop/dml_user.ld` to place the DML image at `0x0000008000004000`, above the kernel-reserved user stack interval (`0x0000008000002000`–`0x0000008000003000`).
+- Tightened `scripts/test_dml_user_elf.sh` to mirror the loader's minimum user VA, stack exclusion, supported PF bits, no-W+X rule, maximum `p_align` (`0x10000000`), page congruence, and `p_align` congruence. It still rejects PT_INTERP/PT_DYNAMIC/PT_TLS and overlapping PT_LOAD ranges.
+- Commits: `5ecba3dc10650f7ecdca4f0fd22b64e7370f76e8`, `25949c3d3074adbfb250c13150202476f54ea4fd`, `0f666b92fff37c91d2c18906189be625f08c355d`.
+- Exact-head CI for the updated loader-compatible artifact is pending. The earlier `3a6a...` Build/Boot and Security workflows passed, including the DML host/artifact test, but must not be treated as validation of the later address-contract correction. No actual CPL3 launch has been performed; Phase 3 remains IN PROGRESS / NOT COMPLETE.
