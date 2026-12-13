@@ -688,7 +688,7 @@ static void apic_probe_boot_lapic(void)
             serial_hex64(boot_cpu_topology.count);
             serial_write("; online=");
             serial_hex64(pros_cpu_runtime_online_count(&boot_cpu_runtime));
-            serial_write("; BSP descriptors are memory-resident only; AP startup remains gated\\n");
+            serial_write("; BSP descriptors are memory-resident only; AP startup remains gated\n");
         } else {
             serial_write("ProsenjitOS: CPU topology/lifecycle/local registry rejected; AP startup remains gated; topology rc=");
             serial_hex64((uint64_t)(int64_t)topology_rc);
@@ -696,6 +696,8 @@ static void apic_probe_boot_lapic(void)
             serial_hex64((uint64_t)(int64_t)runtime_rc);
             serial_write("; local rc=");
             serial_hex64((uint64_t)(int64_t)local_rc);
+            serial_write("; arch rc=");
+            serial_hex64((uint64_t)(int64_t)arch_rc);
             serial_write("\n");
         }
     }
