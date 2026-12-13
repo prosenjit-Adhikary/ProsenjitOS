@@ -267,6 +267,35 @@ int pros_apic_ioapic_program_masked(
     return PROS_APIC_OK;
 }
 
+
+int pros_apic_ioapic_set_mask(struct pros_apic_ioapic_probe *probe,
+                              uint32_t pin, uint8_t masked)
+{
+    volatile uint32_t *registers;
+    uint8_t low_index;
+    uint32_t low;
+    uint32_t readback;
+
+    if (!probe || !probe->virtual_address ||
+        pin >= probe->redirection_count ||
+        probe->redirection_count > PROS_APIC_IOAPIC_MAX_REDIRECTIONS ||
+        masked > 1u || !interrupts_disabled())
+        return PROS_APIC_EINVAL;
+
+    low_index = (uint8_t)(IOAPIC_REDIR_BASE + pin * 2u);
+    registers = (volatile uint32_t *)(uintptr_t)probe->virtual_address;
+    low = ioapic_read_register(registers, low_index);
+    if (masked)
+        low |= IOAPIC_REDIR_MASK;
+    else
+        low &= ~IOAPIC_REDIR_MASK;
+    ioapic_write_register(registers, low_index, low);
+    readback = ioapic_read_register(registers, low_index);
+    if (((readback & IOAPIC_REDIR_MASK) != 0u) != (masked != 0u))
+        return PROS_APIC_EBUSY;
+    return PROS_APIC_OK;
+}
+
 void pros_apic_unmap_ioapic(struct pros_apic_ioapic_probe *probe)
 {
     if (!probe || probe->virtual_address == 0u)
