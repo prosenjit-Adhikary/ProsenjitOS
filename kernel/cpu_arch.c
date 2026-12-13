@@ -5,16 +5,22 @@
 #define X86_GDT_USER_CODE   0x00AFFA000000FFFFULL
 #define X86_GDT_USER_DATA   0x00CFF2000000FFFFULL
 
-static int cpu_arch_kernel_address(uint64_t address)
+static int cpu_arch_canonical_address(uint64_t address)
 {
-    /* Current kernel uses four-level paging and a high-half stack map. */
-    return address != 0u && (address >> 48) == 0xFFFFu &&
-           (address & (1ULL << 47)) != 0u;
+    /*
+     * The boot image and bootstrap stacks currently use the low canonical
+     * identity map; reserved MMIO/firmware windows use the high canonical
+     * range. Accept both architectural ranges, but never non-canonical VAs.
+     * Mapping and supervisor permissions are validated by the caller.
+     */
+    const uint64_t upper = address >> 48;
+    const uint64_t sign = (address >> 47) & 1u;
+    return address != 0u && upper == (sign ? 0xFFFFu : 0u);
 }
 
 static int cpu_arch_stack_valid(uint64_t address)
 {
-    return cpu_arch_kernel_address(address) && (address & 0xFULL) == 0u;
+    return cpu_arch_canonical_address(address) && (address & 0xFULL) == 0u;
 }
 
 static uint64_t cpu_arch_tss_descriptor_low(uint64_t base)
