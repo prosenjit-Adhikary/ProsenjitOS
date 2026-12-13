@@ -352,7 +352,14 @@ jobs:
             fi
           }
 
-          require_log "ProsenjitOS: x86-64 long mode active"
+          # Require actual firmware/APIC initialization, not just a successful boot.
+           require_log "ProsenjitOS: ACPI MADT discovered; physical address="
+           require_log "ProsenjitOS: ACPI MADT parsed; CPUs="
+           require_log "ProsenjitOS: xAPIC base validated and globally enabled; BSP flag="
+           require_log "ProsenjitOS: LAPIC ID/version validated; LVTs masked; SVR enabled; APIC ID="
+           require_log "ProsenjitOS: IOAPIC probe and mask-all passed; ID="
+           require_log "ProsenjitOS: all MADT ISO GSIs have exactly one IOAPIC owner; every redirection entry masked and readback verified"
+           require_log "ProsenjitOS: x86-64 long mode active"
           require_log "ProsenjitOS: TSS RSP0 setter validation passed"
           require_log "ProsenjitOS: TSS RSP0 follows cooperative scheduler switches passed"
           require_log "ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed"
