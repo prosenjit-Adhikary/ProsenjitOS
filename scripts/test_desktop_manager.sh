@@ -82,6 +82,11 @@ LD_BIN="${LD:-ld}"
   "$TMP_DIR/freestanding/dml_session_control.o" \
   -o "$TMP_DIR/freestanding/dml-session-runtime.o"
 
+# Build and structurally validate a static ET_EXEC containing the DML runtime.
+# This is an artifact/loader-contract test, not a boot-time CPL3 launch.
+bash -n "$ROOT/scripts/test_dml_user_elf.sh"
+bash "$ROOT/scripts/test_dml_user_elf.sh"
+
 # Catalog consistency remains part of the same desktop-only CI entry point.
 bash -n "$ROOT/scripts/test_desktop_catalog.sh"
 bash "$ROOT/scripts/test_desktop_catalog.sh"
