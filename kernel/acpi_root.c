@@ -124,7 +124,7 @@ int pros_acpi_find_madt(const void *rsdp, size_t rsdp_bytes,
                                        (size_t)i * entry_width);
         }
         if (!candidate_phys)
-            return PROS_ACPI_ROOT_ERANGE;
+            return PROS_ACPI_ROOT_EFORMAT;
         if ((candidate_phys & 3u) != 0u)
             return PROS_ACPI_ROOT_EALIGN;
         if (reader(reader_context, candidate_phys,
