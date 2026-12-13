@@ -24,6 +24,12 @@ struct pros_apic_base_info {
     uint8_t is_bsp;
 };
 
+struct pros_apic_lapic_info {
+    uint8_t apic_id;
+    uint8_t version;
+    uint8_t max_lvt_entry;
+};
+
 struct pros_apic_isa_route {
     uint32_t gsi;
     uint8_t active_low;
@@ -41,6 +47,11 @@ int pros_apic_resolve_isa_irq(const struct pros_acpi_madt_info *madt,
 int pros_apic_gsi_to_ioapic_pin(const struct pros_acpi_madt_ioapic *ioapic,
                                 uint32_t redirection_count, uint32_t gsi,
                                 uint32_t *pin_out);
+
+/* Decode read-only LAPIC ID/version registers; no MMIO or writes. */
+int pros_apic_decode_lapic_registers(uint32_t id_register,
+                                     uint32_t version_register,
+                                     struct pros_apic_lapic_info *out);
 
 /* Safely read IA32_APIC_BASE (MSR 0x1B). The assembly helper has a
  * narrowly scoped #GP fixup; this never changes APIC mode or enable state. */
