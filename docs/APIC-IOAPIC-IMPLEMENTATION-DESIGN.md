@@ -1,6 +1,6 @@
 # Local APIC and IOAPIC Implementation Design
 
-Status: **Stage A1 implemented in PR #691; APIC MSR discovery and all hardware initialization remain unimplemented**. This document is based on the source audit at PR #689 head `ed3307812ecffa64112be890a75154656bd65ba2`, stacked on PR #688, #687 and #684. It must be re-audited against the final integration base before implementation.
+Status: **Stage A1 and Stage A2 (fault-contained IA32_APIC_BASE read and xAPIC/MADT consistency validation) implemented on PR #787's feature branch. LAPIC/IOAPIC MMIO initialization, vector/EOI delivery, and routing remain pending.** Re-audit this design against the final integration base before merge.
 
 ## 1. Existing foundations to reuse
 
@@ -24,10 +24,11 @@ Status: **Stage A1 implemented in PR #691; APIC MSR discovery and all hardware i
 
 1. Completed in PR #691: reuse the CPUID.01H:EDX value already captured by boot/entry.asm and passed to kernel_main. No second CPUID instruction or alternate feature source is introduced.
 2. Completed in PR #691: decode MSR, PAE, and APIC feature bits through kernel/cpu_features.c; host tests cover each bit independently, combined bits, zero bits, and null output. Kernel boot logs the snapshot. Missing APIC support is informational and does not stop legacy PIC/PIT boot.
-3. Pending: check MSR support before reading IA32_APIC_BASE (MSR 0x1B). Do not execute RDMSR until a fault-safe policy is defined; unsupported hardware must remain a recoverable unavailable status.
-4. Pending: read the APIC base and enable bit. Validate the physical base against the CPU physical-address width and the kernel's configured physical limit.
-5. Pending: first hardware milestone supports xAPIC MMIO mode only. Detect x2APIC mode and return an explicit unsupported status without writing mode-changing MSR bits.
-6. Pending: if MADT reports the PCAT-compatible flag, preserve the legacy PIC path. The flag is a platform hint, not permission to disable PIC before APIC setup is complete.
+3. Implemented on this branch: gate the read on CPUID MSR and APIC bits, then use a single-purpose x86-64 RDMSR helper. Its #GP recovery is restricted to the exact RDMSR instruction RIP; unrelated #GP exceptions retain the fatal exception path.
+4. Implemented on this branch: decode IA32_APIC_BASE without changing it; reject reserved bits, invalid alignment, and physical-width overflow. An inaccessible MSR returns a recoverable unavailable result.
+5. Implemented on this branch: detect x2APIC mode and report it unsupported without writing mode-changing MSR bits. Only xAPIC mode proceeds to address consistency checks.
+6. Implemented on this branch: validate the MADT LAPIC/IOAPIC topology and require the MADT LAPIC address to match IA32_APIC_BASE before marking xAPIC discovery eligible. If the APIC global-enable bit is clear, do not enable it in this stage; retain PIC/PIT.
+7. Preserve the legacy PIC path on all failures. The MADT PCAT-compatible flag remains a platform hint, not permission to disable PIC before APIC setup is complete.
 
 ## 4. Stage B — Local APIC mapping and safe minimal initialization
 
@@ -97,8 +98,8 @@ Status: **Stage A1 implemented in PR #691; APIC MSR discovery and all hardware i
 
 1. Completed in PR #691: audited the integration candidate; no kernel CPUID/MSR helper or IA32_APIC_BASE handling existed. Reused the existing boot-captured CPUID.01H:EDX snapshot; no duplicate CPUID capture was added.
 2. Completed in PR #691: added a pure, freestanding decoder for MSR/PAE/APIC capability bits, kernel boot diagnostics, host unit tests, and changed-path coverage. This is feature discovery only; it does not read or write any MSR.
-3. Next: design a safe IA32_APIC_BASE read policy. MSR capability bit is a prerequisite, but a recoverable #GP/fault policy and privilege context must be settled before RDMSR is attempted.
-4. Add/test LAPIC xAPIC read-only discovery and mapping.
+3. Completed on this branch: implement a CPUID-gated IA32_APIC_BASE read with an exact-instruction #GP fixup; decode reserved bits and compare the firmware LAPIC base against the MSR value.
+4. Next: add/test LAPIC xAPIC read-only discovery and mapping through the existing uncached MMIO mapper.
 4. Add/test LAPIC software-enable and spurious-vector handler.
 5. Add/test IOAPIC read-only discovery and GSI range map.
 6. Add/test masked redirection programming and readback.
