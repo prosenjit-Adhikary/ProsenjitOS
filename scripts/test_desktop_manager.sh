@@ -70,6 +70,18 @@ do
     -o "$TMP_DIR/freestanding/${source%.c}.o"
 done
 
+# Resolve cross-translation-unit references without introducing a userspace
+# runtime or pretending this is a final executable link. A relocatable link
+# catches duplicate definitions and incompatible object formats while leaving
+# platform syscall/runtime symbols for the eventual native userspace link.
+LD_BIN="${LD:-ld}"
+"$LD_BIN" -m elf_x86_64 -r \
+  "$TMP_DIR/freestanding/desktop_manager.o" \
+  "$TMP_DIR/freestanding/dml_runtime.o" \
+  "$TMP_DIR/freestanding/dml_native_backend.o" \
+  "$TMP_DIR/freestanding/dml_session_control.o" \
+  -o "$TMP_DIR/freestanding/dml-session-runtime.o"
+
 # Catalog consistency remains part of the same desktop-only CI entry point.
 bash -n "$ROOT/scripts/test_desktop_catalog.sh"
 bash "$ROOT/scripts/test_desktop_catalog.sh"
