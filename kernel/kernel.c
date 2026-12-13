@@ -50,6 +50,12 @@
 #include "../include/abi/syscall.h"
 #include "../include/abi/boot.h"
 
+/* Bootstrap stack symbols are consumed by early LAPIC/CPU-local initialization. */
+extern char stack_top[];
+extern char ist1_stack_top[];
+extern char ist2_stack_top[];
+extern char ist3_stack_top[];
+
 #define MULTIBOOT2_BOOT_MAGIC 0x36D76289u
 #define PROSENJIT_NATIVE_BOOT_MAGIC 0x534F5250u
 #define VGA_ADDRESS 0xB8000u
