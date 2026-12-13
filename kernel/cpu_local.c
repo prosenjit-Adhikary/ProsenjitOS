@@ -61,6 +61,7 @@ int pros_cpu_local_init(struct pros_cpu_local_registry *registry,
         cpu->reserved2 = 0u;
         cpu->reserved3 = 0u;
         cpu->current_thread = 0u;
+        cpu->arch_state = 0u;
     }
 
     registry->count = topology->count;
@@ -99,6 +100,11 @@ int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry)
             cpu->self != (uint64_t)(uintptr_t)cpu ||
             cpu->reserved0 != 0u || cpu->reserved1 != 0u ||
             cpu->reserved2 != 0u || cpu->reserved3 != 0u ||
+            (cpu->arch_state != 0u &&
+             (((cpu->arch_state & 63u) != 0u) ||
+              ((uintptr_t)cpu->arch_state <= (uintptr_t)cpu
+               ? (uintptr_t)cpu - (uintptr_t)cpu->arch_state < 128u
+               : (uintptr_t)cpu->arch_state - (uintptr_t)cpu < sizeof(*cpu)))) ||
             ((cpu->idt_base == 0u) != (cpu->idt_limit == 0u)) ||
             (cpu->idt_base != 0u &&
              ((cpu->idt_base & 0xFFFu) != 0u ||
