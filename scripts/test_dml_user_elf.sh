@@ -65,7 +65,7 @@ if len(image) < 64:
     raise SystemExit("DML ELF is truncated")
 eh = struct.unpack_from("<16sHHIQQQIHHHHHH", image, 0)
 ident, elf_type, machine, version, entry, phoff, shoff, flags, ehsize, phentsize, phnum, shentsize, shnum, shstrndx = eh
-if ident[:4] != b"\\x7fELF" or ident[4:7] != bytes((2, 1, 1)):
+if ident[:4] != b"\x7fELF" or ident[4:7] != bytes((2, 1, 1)):
     raise SystemExit("DML artifact is not little-endian ELF64")
 if elf_type != 2 or machine != 62 or version != 1:
     raise SystemExit("DML artifact is not x86-64 ET_EXEC")
