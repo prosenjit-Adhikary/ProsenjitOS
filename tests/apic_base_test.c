@@ -17,7 +17,9 @@ int main(void)
     CHECK(pros_apic_decode_base_msr(0xFEE00800ULL, 0u, 1u, 36u, &info) == PROS_APIC_EUNSUPPORTED);
     CHECK(pros_apic_decode_base_msr(0xFEE00800ULL, 1u, 0u, 36u, &info) == PROS_APIC_EUNSUPPORTED);
     CHECK(pros_apic_decode_base_msr(0xFEE00800ULL, 1u, 1u, 31u, &info) == PROS_APIC_EFORMAT);
-    CHECK(pros_apic_decode_base_msr(0xFEE00001ULL, 1u, 1u, 36u, &info) == PROS_APIC_OK);
+    CHECK(pros_apic_decode_base_msr(0xFEE00001ULL, 1u, 1u, 36u, &info) == PROS_APIC_EFORMAT);
+    CHECK(pros_apic_decode_base_msr(0xFEE00801ULL, 1u, 1u, 36u, &info) == PROS_APIC_EFORMAT);
+    CHECK(pros_apic_decode_base_msr(0x100FEE00800ULL, 1u, 1u, 36u, &info) == PROS_APIC_EFORMAT);
     CHECK(pros_apic_decode_base_msr(0x1000000000ULL, 1u, 1u, 36u, &info) == PROS_APIC_ERANGE);
     CHECK(pros_apic_decode_base_msr(0xFEE00800ULL, 1u, 1u, 36u, 0) == PROS_APIC_EINVAL);
 
