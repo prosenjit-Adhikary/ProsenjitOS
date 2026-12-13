@@ -1,6 +1,6 @@
 # MADT / APIC / SMP Baseline Audit
 
-Audit ref: PR #789 head `6db956f5be394683b3dd42724587c88b5381e55e`
+Audit ref: PR #789 source snapshot `fbc1e103f4ceabe618ca9c09654021dd25cdc028` (the source snapshot reviewed for this audit)
 Base implementation: PR #787 head `64dd6a60a52f107891568b800c31ed1510aa491f`
 Audit boundary: GitHub source inspection and recorded GitHub Actions results. No physical hardware test is claimed.
 
@@ -29,15 +29,26 @@ These tests cover parser bounds/checksums, RSDP precedence, RSDT/XSDT discovery,
 
 For PR #789 head `6db956f5be394683b3dd42724587c88b5381e55e`:
 
-- Build and Boot workflow run 14957: overall SUCCESS.
+- Build and Boot workflow run `49116051900`: overall SUCCESS.
 - Kernel/artifact build: SUCCESS.
 - exFAT formatter test: SUCCESS.
 - ISO QEMU boot: SUCCESS.
 - Native BIOS QEMU boot: SKIPPED by path selection on this test-only commit; this is not a pass.
-- Security Architecture workflow run 14444: SUCCESS.
+- Security Architecture workflow run `49116051912`: SUCCESS.
 - Architecture/documentation contract and timer assembly invariant steps were SKIPPED by path selection; do not count them as passes.
 
 Earlier PR #787 documentation records exact-head ISO and Native BIOS QEMU validation, including RTC GSI delivery and exactly-once EOI. That historical evidence must not be represented as a Native BIOS run on this PR #789 head.
+
+## Additional foundational gaps confirmed by source inspection
+
+The earlier inventory overstated timer/APIC completeness. The current timer path is still PIT/PIC-only:
+
+- `kernel/timer.c::timer_init()` programs PIT channel 0 and returns `pic_init_for_timer()`; it has no LAPIC timer calibration, initial-count programming, periodic/one-shot mode policy, or APIC timer fallback.
+- `kernel/idt.asm::isr32` acknowledges the timer interrupt through `pic_eoi_master`; it is not an APIC-timer ISR path. The APIC generic ISR path has its own dispatcher/EOI, but no APIC timer source is wired into it.
+- The current timer source and ISR contract therefore cannot be described as an APIC timer integration. Keep PIT/PIC as the known-good clock source until an independently validated LAPIC timer path exists.
+- The assembly invariant script checks source ordering and frame shape; it is not a substitute for QEMU IRQ delivery, timer drift/monotonicity tests, or interrupt-controller hardware behavior.
+
+These are implementation gaps, not merely CI-selection gaps. They must remain open until implemented and validated; this audit does not claim them complete.
 
 ## Remaining implementation gates
 
