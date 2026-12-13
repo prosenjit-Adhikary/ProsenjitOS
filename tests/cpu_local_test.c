@@ -33,7 +33,7 @@ int main(void)
     CHECK(__atomic_load_n(&registry.cpus[2].online, __ATOMIC_ACQUIRE) == 0u);
     CHECK(registry.cpus[2].self == (uint64_t)(uintptr_t)&registry.cpus[2]);
 
-    /* xAPIC ID[31:24] resolves only a structurally valid, online CPU. */
+    /* Resolve the executing processor from the xAPIC ID register snapshot. */
     {
         struct pros_cpu_local *current = NULL;
         CHECK(pros_cpu_local_current_xapic(
@@ -42,7 +42,7 @@ int main(void)
         current = &registry.cpus[0];
         CHECK(pros_cpu_local_current_xapic(
                   &registry, 2u << 24, &current) == PROS_CPU_LOCAL_EFORMAT);
-        CHECK(current == &registry.cpus[0]); /* Failure leaves output untouched. */
+        CHECK(current == &registry.cpus[0]); /* Output is unchanged on failure. */
         CHECK(pros_cpu_local_current_xapic(
                   &registry, 99u << 24, &current) == PROS_CPU_LOCAL_EFORMAT);
         CHECK(pros_cpu_local_current_xapic(
@@ -58,6 +58,16 @@ int main(void)
         registry.cpus[2].self =
             (uint64_t)(uintptr_t)&registry.cpus[2];
     }
+    CHECK(registry.cpus[0].arch_state == 0u);
+    registry.cpus[0].gdt_base = 0x1000u;
+    CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_EFORMAT);
+    registry.cpus[0].gdt_base = 0u;
+    registry.cpus[0].arch_state = 3u;
+    CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_EFORMAT);
+    registry.cpus[0].arch_state = (uint64_t)(uintptr_t)&registry.cpus[0];
+    CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_EFORMAT);
+    registry.cpus[0].arch_state = 0u;
+    CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_OK);
 
     /* Optional per-CPU IDT metadata must be all-zero or a page-aligned 4 KiB image. */
     registry.cpus[0].idt_base = 0x2000u;
@@ -76,6 +86,21 @@ int main(void)
     CHECK(logical_id == 2u);
     CHECK(pros_cpu_local_find_apic_id(&registry, 0xFFFFu, &logical_id) == PROS_CPU_LOCAL_EFORMAT);
     CHECK(pros_cpu_local_find_apic_id(&registry, 2u, NULL) == PROS_CPU_LOCAL_EINVAL);
+
+    /* Corrupt registry metadata must never leak an untrusted logical ID. */
+    logical_id = UINT32_MAX;
+    registry.cpus[0].logical_id = 7u;
+    CHECK(pros_cpu_local_find_apic_id(&registry, 2u, &logical_id) ==
+          PROS_CPU_LOCAL_EFORMAT);
+    CHECK(logical_id == UINT32_MAX);
+    registry.cpus[0].logical_id = 0u;
+    registry.cpus[0].self = 0u;
+    CHECK(pros_cpu_local_find_apic_id(&registry, 2u, &logical_id) ==
+          PROS_CPU_LOCAL_EFORMAT);
+    CHECK(logical_id == UINT32_MAX);
+    CHECK(pros_cpu_local_by_id(&registry, 1u) == NULL);
+    CHECK(pros_cpu_local_by_id_const(&registry, 1u) == NULL);
+    registry.cpus[0].self = (uint64_t)(uintptr_t)&registry.cpus[0];
     CHECK(pros_cpu_local_by_id(&registry, 1u) == &registry.cpus[1]);
     CHECK(pros_cpu_local_by_id(&registry, 3u) == NULL);
     CHECK(pros_cpu_local_by_id(NULL, 0u) == NULL);

@@ -226,6 +226,43 @@ cpu_load_tss:
     ltr ax
     ret
 
+; Install a prepared private per-CPU GDT and load its TSS.
+; RDI points to a packed 10-byte GDTR operand; RSI carries the TSS selector.
+; The caller validates the GDT/TSS image and disables maskable interrupts.
+global cpu_load_private_gdt_tss
+cpu_load_private_gdt_tss:
+    test rdi, rdi
+    jz .private_gdt_bad
+    test si, 7
+    jnz .private_gdt_bad
+    test si, si
+    jz .private_gdt_bad
+    mov r10w, si
+    lgdt [rdi]
+
+    ; Reload CS from the new GDT; selector layout matches the boot GDT.
+    push qword 0x08
+    lea rax, [rel .private_gdt_reload_cs]
+    push rax
+    retfq
+
+.private_gdt_reload_cs:
+    mov ax, 0x10
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    mov ax, r10w
+    ltr ax
+    str ax
+    cmp ax, r10w
+    jne .private_gdt_bad
+    xor eax, eax
+    ret
+
+.private_gdt_bad:
+    mov eax, -1
+    ret
+
 ; Update the privilege-transition stack for the currently selected thread.
 ; RDI must be a non-zero, 16-byte-aligned supervisor stack top.
 ; C validates thread ownership, address range, and alignment before calling this routine.

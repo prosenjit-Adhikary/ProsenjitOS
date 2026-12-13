@@ -17,6 +17,8 @@
  * processor's private descriptor tables and stacks. No GS-base MSR is touched
  * by this module; publishing a CPU-local pointer is a separate privileged step.
  */
+struct pros_cpu_arch_state;
+
 struct pros_cpu_local {
     uint32_t logical_id;
     uint32_t apic_id;
@@ -39,6 +41,8 @@ struct pros_cpu_local {
     uint16_t reserved2;
     uint32_t reserved3;
     uint64_t current_thread;
+    /* Prepared private GDT/TSS storage; zero until architecture preparation. */
+    uint64_t arch_state;
 } __attribute__((aligned(64)));
 
 struct pros_cpu_local_registry {
@@ -53,8 +57,7 @@ int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry);
 int pros_cpu_local_find_apic_id(
     const struct pros_cpu_local_registry *registry,
     uint32_t apic_id, uint32_t *logical_id);
-/* Resolve the executing CPU from the xAPIC ID register snapshot. The helper
- * accepts only a structurally valid registry and an already-online CPU. */
+/* Resolve the executing CPU from an xAPIC ID-register snapshot. */
 int pros_cpu_local_current_xapic(
     struct pros_cpu_local_registry *registry,
     uint32_t id_register, struct pros_cpu_local **cpu_out);

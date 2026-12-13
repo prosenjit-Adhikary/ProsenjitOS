@@ -1,4 +1,5 @@
 #include "cpu_local.h"
+#include "cpu_arch.h"
 
 _Static_assert(sizeof(struct pros_cpu_local) % 64u == 0u,
                "CPU-local record must occupy whole cache lines");
@@ -61,6 +62,7 @@ int pros_cpu_local_init(struct pros_cpu_local_registry *registry,
         cpu->reserved2 = 0u;
         cpu->reserved3 = 0u;
         cpu->current_thread = 0u;
+        cpu->arch_state = 0u;
     }
 
     registry->count = topology->count;
@@ -99,6 +101,22 @@ int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry)
             cpu->self != (uint64_t)(uintptr_t)cpu ||
             cpu->reserved0 != 0u || cpu->reserved1 != 0u ||
             cpu->reserved2 != 0u || cpu->reserved3 != 0u ||
+            (cpu->arch_state != 0u &&
+             (((cpu->arch_state & 63u) != 0u) ||
+              ((uintptr_t)cpu->arch_state <= (uintptr_t)cpu
+               ? (uintptr_t)cpu - (uintptr_t)cpu->arch_state < sizeof(struct pros_cpu_arch_state)
+               : (uintptr_t)cpu->arch_state - (uintptr_t)cpu < sizeof(*cpu)))) ||
+            (cpu->arch_state == 0u &&
+             (cpu->kernel_stack_top != 0u || cpu->ist1_stack_top != 0u ||
+              cpu->ist2_stack_top != 0u || cpu->ist3_stack_top != 0u ||
+              cpu->gdt_base != 0u || cpu->gdt_limit != 0u ||
+              cpu->tss_selector != 0u)) ||
+            (cpu->arch_state != 0u &&
+             (cpu->kernel_stack_top == 0u || cpu->ist1_stack_top == 0u ||
+              cpu->ist2_stack_top == 0u || cpu->ist3_stack_top == 0u ||
+              cpu->gdt_base == 0u ||
+              cpu->gdt_limit != sizeof(uint64_t) * PROS_CPU_ARCH_GDT_ENTRIES - 1u ||
+              cpu->tss_selector != PROS_CPU_ARCH_TSS_SELECTOR)) ||
             ((cpu->idt_base == 0u) != (cpu->idt_limit == 0u)) ||
             (cpu->idt_base != 0u &&
              ((cpu->idt_base & 0xFFFu) != 0u ||
@@ -133,6 +151,16 @@ int pros_cpu_local_find_apic_id(
         registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS)
         return PROS_CPU_LOCAL_EINVAL;
 
+    /*
+     * Do not return a logical ID from a corrupted registry. In particular,
+     * validate the self pointers, logical/index relationship, BSP/online
+     * invariants, reserved fields, and duplicate APIC IDs/UIDs before lookup.
+     * Keep the caller's output untouched on every validation or lookup error.
+     */
+    int validation = pros_cpu_local_validate(registry);
+    if (validation != PROS_CPU_LOCAL_OK)
+        return validation;
+
     for (uint32_t i = 0u; i < registry->count; ++i) {
         if (registry->cpus[i].apic_id == apic_id) {
             *logical_id = registry->cpus[i].logical_id;
@@ -147,7 +175,8 @@ struct pros_cpu_local *pros_cpu_local_by_id(
 {
     if (!registry || registry->count == 0u ||
         registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
-        logical_id >= registry->count)
+        logical_id >= registry->count ||
+        pros_cpu_local_validate(registry) != PROS_CPU_LOCAL_OK)
         return 0;
     return &registry->cpus[logical_id];
 }
@@ -157,7 +186,8 @@ const struct pros_cpu_local *pros_cpu_local_by_id_const(
 {
     if (!registry || registry->count == 0u ||
         registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
-        logical_id >= registry->count)
+        logical_id >= registry->count ||
+        pros_cpu_local_validate(registry) != PROS_CPU_LOCAL_OK)
         return 0;
     return &registry->cpus[logical_id];
 }
@@ -178,10 +208,7 @@ int pros_cpu_local_current_xapic(
     if ((id_register & 0x00FFFFFFu) != 0u)
         return PROS_CPU_LOCAL_EFORMAT;
 
-    rc = pros_cpu_local_validate(registry);
-    if (rc != PROS_CPU_LOCAL_OK)
-        return rc;
-
+    /* find_apic_id performs the full registry validation exactly once. */
     rc = pros_cpu_local_find_apic_id(registry, id_register >> 24,
                                      &logical_id);
     if (rc != PROS_CPU_LOCAL_OK)
