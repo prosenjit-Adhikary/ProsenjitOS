@@ -32,6 +32,32 @@ int main(void)
     CHECK(__atomic_load_n(&registry.cpus[0].online, __ATOMIC_ACQUIRE) == 0u);
     CHECK(__atomic_load_n(&registry.cpus[2].online, __ATOMIC_ACQUIRE) == 0u);
     CHECK(registry.cpus[2].self == (uint64_t)(uintptr_t)&registry.cpus[2]);
+
+    /* Resolve the executing processor from the xAPIC ID register snapshot. */
+    {
+        struct pros_cpu_local *current = NULL;
+        CHECK(pros_cpu_local_current_xapic(
+                  &registry, 7u << 24, &current) == PROS_CPU_LOCAL_OK);
+        CHECK(current == &registry.cpus[1]);
+        current = &registry.cpus[0];
+        CHECK(pros_cpu_local_current_xapic(
+                  &registry, 2u << 24, &current) == PROS_CPU_LOCAL_EFORMAT);
+        CHECK(current == &registry.cpus[0]); /* Output is unchanged on failure. */
+        CHECK(pros_cpu_local_current_xapic(
+                  &registry, 99u << 24, &current) == PROS_CPU_LOCAL_EFORMAT);
+        CHECK(pros_cpu_local_current_xapic(
+                  &registry, (7u << 24) | 1u, &current) ==
+              PROS_CPU_LOCAL_EFORMAT);
+        CHECK(pros_cpu_local_current_xapic(
+                  &registry, 7u << 24, NULL) == PROS_CPU_LOCAL_EINVAL);
+        CHECK(pros_cpu_local_current_xapic(
+                  NULL, 7u << 24, &current) == PROS_CPU_LOCAL_EINVAL);
+        registry.cpus[2].self = 0u;
+        CHECK(pros_cpu_local_current_xapic(
+                  &registry, 7u << 24, &current) == PROS_CPU_LOCAL_EFORMAT);
+        registry.cpus[2].self =
+            (uint64_t)(uintptr_t)&registry.cpus[2];
+    }
     CHECK(registry.cpus[0].arch_state == 0u);
     registry.cpus[0].gdt_base = 0x1000u;
     CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_EFORMAT);
