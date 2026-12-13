@@ -1223,8 +1223,11 @@ static void kernel_mixed_owner_waitset_blocking_selftest(void)
     /* PROCESS wins WaitAny while EVENT and THREAD remain unsignaled. */
     int wait_rc = object_wait_set_block_internal(objects, 3u,
         PROS_WAIT_SET_ANY, 0, 0u, &winner);
-    if (wait_rc != 0)
-        kernel_event_worker_handoff_fail(3601u, &event_owner);
+    if (wait_rc != 0) {
+        uint32_t failure_step = wait_rc == 1 ? 3611u :
+                                wait_rc == -1 ? 3612u : 3613u;
+        kernel_event_worker_handoff_fail(failure_step, &event_owner);
+    }
     if (thread_current() != &cpl3_bootstrap_thread)
         kernel_event_worker_handoff_fail(3602u, &event_owner);
     if (thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED)
