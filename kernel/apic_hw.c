@@ -208,6 +208,65 @@ int pros_apic_probe_ioapic(const struct pros_acpi_madt_ioapic *entry,
     return PROS_APIC_OK;
 }
 
+
+int pros_apic_ioapic_program_masked(
+    struct pros_apic_ioapic_probe *probe, uint32_t pin, uint8_t vector,
+    uint8_t destination_apic_id, uint8_t active_low, uint8_t level_triggered)
+{
+    volatile uint32_t *registers;
+    uint64_t entry;
+    uint32_t expected_low;
+    uint32_t expected_high;
+    uint32_t current_low;
+    uint32_t read_low;
+    uint32_t read_high;
+    uint8_t low_index;
+    uint8_t high_index;
+    int rc;
+
+    if (!probe || !probe->virtual_address ||
+        pin >= probe->redirection_count ||
+        probe->redirection_count > PROS_APIC_IOAPIC_MAX_REDIRECTIONS ||
+        !interrupts_disabled())
+        return PROS_APIC_EINVAL;
+
+    rc = pros_apic_build_masked_redirection(vector, destination_apic_id,
+                                            active_low, level_triggered,
+                                            &entry);
+    if (rc != PROS_APIC_OK)
+        return rc;
+
+    low_index = (uint8_t)(IOAPIC_REDIR_BASE + pin * 2u);
+    high_index = (uint8_t)(low_index + 1u);
+    registers = (volatile uint32_t *)(uintptr_t)probe->virtual_address;
+
+    /* First mask the existing route. Do not expose a partially programmed
+     * destination/vector while the selector/window pair is being updated. */
+    current_low = ioapic_read_register(registers, low_index);
+    ioapic_write_register(registers, low_index,
+                          current_low | IOAPIC_REDIR_MASK);
+    if ((ioapic_read_register(registers, low_index) &
+         IOAPIC_REDIR_MASK) == 0u)
+        return PROS_APIC_EBUSY;
+
+    expected_high = (uint32_t)(entry >> 32);
+    expected_low = (uint32_t)entry;
+    ioapic_write_register(registers, high_index, expected_high);
+    ioapic_write_register(registers, low_index, expected_low);
+
+    read_low = ioapic_read_register(registers, low_index);
+    read_high = ioapic_read_register(registers, high_index);
+    if ((read_low & (0xFFu | (1u << 13) | (1u << 15) | IOAPIC_REDIR_MASK)) !=
+        expected_low ||
+        (read_high & 0xFF000000u) != expected_high) {
+        /* Best-effort fail-closed rollback: keep the selected entry masked. */
+        ioapic_write_register(registers, low_index,
+                              read_low | IOAPIC_REDIR_MASK);
+        return PROS_APIC_EBUSY;
+    }
+    return PROS_APIC_OK;
+}
+
 void pros_apic_unmap_ioapic(struct pros_apic_ioapic_probe *probe)
 {
     if (!probe || probe->virtual_address == 0u)
