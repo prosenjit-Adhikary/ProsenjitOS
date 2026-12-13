@@ -370,3 +370,26 @@ int pros_apic_build_masked_redirection(uint8_t vector,
     return PROS_APIC_OK;
 }
 
+
+int pros_apic_validate_base_msr_write(uint64_t current, uint64_t value)
+{
+    const uint64_t valid_mask = PROS_APIC_BASE_ADDRESS_MASK |
+        PROS_APIC_BASE_ENABLE | PROS_APIC_BASE_X2APIC | PROS_APIC_BASE_BSP;
+
+    if ((current & ~valid_mask) != 0u || (value & ~valid_mask) != 0u)
+        return PROS_APIC_EFORMAT;
+    if ((current & PROS_APIC_BASE_X2APIC) != 0u ||
+        (value & PROS_APIC_BASE_X2APIC) != 0u)
+        return PROS_APIC_EUNSUPPORTED;
+    if ((current & PROS_APIC_BASE_ADDRESS_MASK) == 0u ||
+        (current & PROS_APIC_BASE_ADDRESS_MASK) !=
+        (value & PROS_APIC_BASE_ADDRESS_MASK) ||
+        (current & PROS_APIC_BASE_BSP) !=
+        (value & PROS_APIC_BASE_BSP))
+        return PROS_APIC_EINVAL;
+
+    /* The only permitted IA32_APIC_BASE transition is global enable/disable. */
+    if (((current ^ value) & ~PROS_APIC_BASE_ENABLE) != 0u)
+        return PROS_APIC_EINVAL;
+    return PROS_APIC_OK;
+}
