@@ -98,7 +98,11 @@ int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry)
             cpu->is_bsp > 1u || online > 1u ||
             cpu->self != (uint64_t)(uintptr_t)cpu ||
             cpu->reserved0 != 0u || cpu->reserved1 != 0u ||
-            cpu->reserved2 != 0u || cpu->reserved3 != 0u)
+            cpu->reserved2 != 0u || cpu->reserved3 != 0u ||
+            ((cpu->idt_base == 0u) != (cpu->idt_limit == 0u)) ||
+            (cpu->idt_base != 0u &&
+             ((cpu->idt_base & 0xFFFu) != 0u ||
+              cpu->idt_limit != 4095u)))
             return PROS_CPU_LOCAL_EFORMAT;
         if ((i == registry->bsp_index) != (cpu->is_bsp != 0u))
             return PROS_CPU_LOCAL_EFORMAT;
