@@ -10,6 +10,12 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 mkdir -p "$TMP_DIR"
 
+ENTRY_ASM="$ROOT/user/desktop/dml_user_smoke_entry.S"
+if grep -Eq '^[[:space:]]*(cli|hlt)([[:space:]]|$)' "$ENTRY_ASM"; then
+  echo "DML CPL3 entry contains a privileged fallback instruction" >&2
+  exit 1
+fi
+
 CFLAGS=(
   -std=c11 -Wall -Wextra -Werror -pedantic -O2
   -m64 -march=x86-64 -mtune=generic -mcmodel=large
