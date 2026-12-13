@@ -1492,6 +1492,173 @@ static void apic_test_rtc_gsi_delivery(void)
     }
 }
 
+
+static volatile uint32_t boot_apic_lapic_timer_interrupts;
+
+static void apic_lapic_timer_probe_handler(uint64_t *frame)
+{
+    (void)frame;
+    ++boot_apic_lapic_timer_interrupts;
+}
+
+/*
+ * Calibrate the local APIC down-counter against the still-active PIT, then
+ * prove periodic LAPIC timer delivery and exactly-once EOI. This is a
+ * diagnostic parallel source only: PIT remains the scheduler/timekeeping
+ * authority until a separate scheduler-safe source migration is validated.
+ */
+static void apic_test_lapic_timer(void)
+{
+    const uint8_t owner = 0xA9u;
+    const uint32_t reference_ticks = 10u;
+    const uint32_t required_interrupts = 3u;
+    const uint32_t calibration_start = UINT32_MAX;
+    uint8_t vector = 0u;
+    uint8_t allocated = 0u;
+    uint8_t timer_programmed = 0u;
+    uint8_t vector_quiescent = 0u;
+    uint64_t eoi_count_before = apic_eoi_dispatch_count;
+    uint64_t start_tick;
+    uint32_t current_count = 0u;
+    uint32_t elapsed_counts = 0u;
+    uint32_t periodic_count = 0u;
+    uint32_t reference_hz = timer_frequency_hz();
+    uint64_t flags;
+    int rc = PROS_APIC_EBUSY;
+
+    if (!boot_lapic_mmio || reference_hz == 0u) {
+        serial_write("ProsenjitOS: LAPIC timer calibration unavailable; PIT remains active\\n");
+        return;
+    }
+
+    rc = kernel_apic_vector_allocate(owner, &vector);
+    if (rc == PROS_APIC_OK) {
+        allocated = 1u;
+        rc = kernel_apic_vector_register_handler(
+            vector, owner, apic_lapic_timer_probe_handler);
+    }
+    if (rc != PROS_APIC_OK)
+        goto cleanup;
+
+    boot_apic_lapic_timer_interrupts = 0u;
+
+    /* One-shot maximum count measures the LAPIC decrement rate. */
+    flags = apic_local_irq_save();
+    rc = pros_apic_lapic_timer_configure(
+        boot_lapic_mmio, vector, 0u, 3u, calibration_start);
+    if (rc == PROS_APIC_OK) {
+        timer_programmed = 1u;
+        rc = pros_apic_lapic_timer_set_mask(boot_lapic_mmio, 0u);
+    }
+    apic_local_irq_restore(flags);
+    if (rc != PROS_APIC_OK)
+        goto cleanup;
+
+    start_tick = timer_ticks();
+    while ((timer_ticks() - start_tick) < reference_ticks)
+        __asm__ volatile ("sti; hlt; cli" ::: "memory");
+
+    current_count = pros_apic_lapic_timer_current_count(boot_lapic_mmio);
+    if (current_count > calibration_start) {
+        rc = PROS_APIC_EFORMAT;
+        goto cleanup;
+    }
+    elapsed_counts = calibration_start - current_count;
+    if (elapsed_counts == 0u) {
+        rc = PROS_APIC_EUNSUPPORTED;
+        goto cleanup;
+    }
+
+    flags = apic_local_irq_save();
+    rc = pros_apic_lapic_timer_stop(boot_lapic_mmio);
+    apic_local_irq_restore(flags);
+    if (rc != PROS_APIC_OK)
+        goto cleanup;
+
+    rc = pros_apic_calculate_lapic_timer_count(
+        elapsed_counts, reference_ticks, reference_hz, reference_hz,
+        &periodic_count);
+    if (rc != PROS_APIC_OK)
+        goto cleanup;
+
+    /* Program a periodic LAPIC source, still masked before explicit enable. */
+    flags = apic_local_irq_save();
+    rc = pros_apic_lapic_timer_configure(
+        boot_lapic_mmio, vector, 1u, 3u, periodic_count);
+    if (rc == PROS_APIC_OK) {
+        timer_programmed = 1u;
+        rc = pros_apic_lapic_timer_set_mask(boot_lapic_mmio, 0u);
+    }
+    apic_local_irq_restore(flags);
+    if (rc != PROS_APIC_OK)
+        goto cleanup;
+
+    start_tick = timer_ticks();
+    while (boot_apic_lapic_timer_interrupts < required_interrupts &&
+           (timer_ticks() - start_tick) < 200u)
+        __asm__ volatile ("sti; hlt; cli" ::: "memory");
+    __asm__ volatile ("cli" ::: "memory");
+
+    if (boot_apic_lapic_timer_interrupts < required_interrupts) {
+        rc = PROS_APIC_EBUSY;
+        goto cleanup;
+    }
+
+    rc = PROS_APIC_OK;
+
+cleanup:
+    if (timer_programmed) {
+        flags = apic_local_irq_save();
+        {
+            int stop_rc = pros_apic_lapic_timer_stop(boot_lapic_mmio);
+            if (stop_rc != PROS_APIC_OK && rc == PROS_APIC_OK)
+                rc = stop_rc;
+        }
+        apic_local_irq_restore(flags);
+    }
+
+    if (allocated) {
+        vector_quiescent = (uint8_t)apic_wait_vector_quiescent(vector);
+        if (!vector_quiescent) {
+            /* A pending local vector must retain its handler/owner. */
+            apic_disable_global_delivery();
+            allocated = 0u;
+            if (rc == PROS_APIC_OK)
+                rc = PROS_APIC_EBUSY;
+            serial_write("ProsenjitOS: LAPIC timer vector did not drain; global APIC delivery disabled and vector retained\\n");
+        }
+    }
+
+    if (allocated && vector_quiescent) {
+        int release_rc = kernel_apic_vector_release(vector, owner);
+        if (release_rc != PROS_APIC_OK && rc == PROS_APIC_OK)
+            rc = release_rc;
+    }
+
+    if (rc == PROS_APIC_OK &&
+        boot_apic_lapic_timer_interrupts >= required_interrupts &&
+        apic_eoi_dispatch_count - eoi_count_before ==
+            boot_apic_lapic_timer_interrupts) {
+        serial_write("ProsenjitOS: LAPIC timer calibration and periodic interrupt/EOI test passed; PIT remains scheduler clock; elapsed=");
+        serial_hex64(elapsed_counts);
+        serial_write("; periodic initial count=");
+        serial_hex64(periodic_count);
+        serial_write("; delivered=");
+        serial_hex64(boot_apic_lapic_timer_interrupts);
+        serial_write("; exactly-once EOI\\n");
+    } else {
+        if (rc == PROS_APIC_OK)
+            rc = PROS_APIC_EBUSY;
+        serial_write("ProsenjitOS: ERROR LAPIC timer calibration/delivery test failed; rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("; elapsed=");
+        serial_hex64(elapsed_counts);
+        serial_write("; delivered=");
+        serial_hex64(boot_apic_lapic_timer_interrupts);
+        serial_write("; PIT fallback retained\\n");
+    }
+}
+
 void exception_dispatch(uint64_t *frame) {
     /* Recover only the exact privileged RDMSR instruction used for optional
      * APIC discovery. All unrelated #GP exceptions retain the fatal path. */
@@ -1838,6 +2005,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     acpi_discover_boot_topology();
     apic_discover_boot_base(physical_bits);
     apic_test_rtc_gsi_delivery();
+    apic_test_lapic_timer();
     if (percpu_init() != 0) {
         serial_write("ProsenjitOS: ERROR per-CPU usercopy fault state initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
