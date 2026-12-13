@@ -73,3 +73,12 @@ PR #784 provides a combined source head and passed the DML host/security workflo
 - This DML integration branch must be validated again against that updated base ancestry. Earlier PR #784 runs #48698256797 (Build/Boot) and #48698256781 (Security) passed on the previous base snapshot and are historical evidence only for that exact merge ref.
 - The DML host tests continue to validate runtime lifecycle/rollback, generation-bound session references, mandatory executable trust callback, native spawn-v2 request construction, STOP/ACK protocol retry behavior, and cleanup retention through injected syscall transports.
 - No actual CPL3 DML application has yet been launched by QEMU through the integrated native backend to prove trusted spawn, STOP/ACK, exit, parent wait/reap, both endpoint closes, and return of process/handle/channel counts to baseline. Suspend/resume, session-associated service restart/supervision, and multi-session isolation remain unimplemented.
+
+
+## 2026-12-13 — freestanding CPL3 compilation gate
+
+- Added a second compilation mode to `scripts/test_desktop_manager.sh` for the native DML manager, runtime, process backend, and session-control implementation. It uses the project's x86-64 freestanding constraints: `-ffreestanding`, `-fno-builtin`, `-fno-pie`, `-fno-stack-protector`, `-mno-red-zone`, `-mno-sse`, `-mno-mmx`, and warnings-as-errors.
+- Exact source head: `4670f81c5e68e866316d3081d63920548f3e1f5e`.
+- Build/Boot workflow `49134494742` completed SUCCESS; its build job `151145028303` ran `scripts/test_desktop_manager.sh` and all existing DML host tests completed successfully. The freestanding object compilation is part of that script and the job's successful exit confirms all four translation units compiled with the additional flags.
+- Security Architecture workflow `49134494732` completed SUCCESS on the same exact PR head.
+- This closes the freestanding compile-compatibility gap only. It does not link or launch a DML executable in CPL3 and does not verify PROCESS_SPAWN V2, STOP/ACK, wait/reap, or handle/channel count restoration in QEMU. Phase 3 remains IN PROGRESS / NOT COMPLETE.
