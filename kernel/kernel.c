@@ -99,6 +99,10 @@ static uint8_t boot_ioapic_routes_masked;
 static volatile uint64_t apic_spurious_interrupt_count;
 static volatile uint64_t apic_error_interrupt_count;
 static volatile uint64_t apic_unexpected_interrupt_count;
+static struct pros_apic_vector_registry boot_apic_vectors;
+static pros_apic_irq_handler boot_apic_handlers[256];
+static uint32_t boot_apic_vector_gsi[256];
+static uint8_t boot_apic_vector_gsi_valid[256];
 extern char pros_apic_rdmsr_fault_site[];
 extern char pros_apic_rdmsr_fault_fixup[];
 extern char pros_apic_wrmsr_fault_site[];
@@ -566,6 +570,7 @@ extern void isr128(void);
 extern void isr32(void);
 extern void isr254(void);
 extern void isr255(void);
+extern void (*apic_vector_stub_table[])(void);
 extern void enter_user_mode(uint64_t entry, uint64_t stack_top, uint64_t initial_handle);
 extern void cpu_load_tss(void);
 extern int cpu_set_kernel_stack(uint64_t stack_top);
@@ -635,8 +640,16 @@ void idt_init(void) {
      * cannot recursively destroy the first fault report. */
     idt_set_gate(14, handlers[14], 3);
     idt_set_gate(32, isr32, 0);
+    for (uint32_t vector = PROS_APIC_VECTOR_FIRST_EXTERNAL;
+         vector <= PROS_APIC_VECTOR_LAST_EXTERNAL; ++vector) {
+        if (vector == PROS_APIC_VECTOR_SYSCALL)
+            continue;
+        idt_set_gate(vector, apic_vector_stub_table[
+                     vector - PROS_APIC_VECTOR_FIRST_EXTERNAL], 0);
+    }
     idt_set_gate(PROS_APIC_VECTOR_ERROR, isr254, 0);
     idt_set_gate(PROS_APIC_VECTOR_SPURIOUS, isr255, 0);
+    pros_apic_vector_registry_init(&boot_apic_vectors);
     /* CPL3 syscall entry uses the scheduler-published per-thread RSP0.
      * Keep IST=0 so each syscall frame lives on its owning thread's kernel
      * stack rather than the shared IST1 stack. */
@@ -673,11 +686,180 @@ void apic_interrupt_dispatch(uint64_t *frame)
         return;
     }
 
-    /* Until an external vector has a registered owner/handler, acknowledge
-     * it exactly once and count it; never send a legacy PIC EOI here. */
-    ++apic_unexpected_interrupt_count;
+    if (vector >= PROS_APIC_VECTOR_FIRST_EXTERNAL &&
+        vector <= PROS_APIC_VECTOR_LAST_EXTERNAL &&
+        vector != PROS_APIC_VECTOR_SYSCALL &&
+        boot_apic_handlers[vector]) {
+        /* Device callbacks run with IF=0 and must never issue their own EOI. */
+        boot_apic_handlers[vector](frame);
+    } else {
+        ++apic_unexpected_interrupt_count;
+    }
+
+    /* Exactly one LAPIC EOI for every non-spurious accepted APIC vector. */
     if (boot_lapic_mmio)
         pros_apic_lapic_eoi(boot_lapic_mmio);
+}
+
+static uint64_t apic_local_irq_save(void)
+{
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    return flags;
+}
+
+static void apic_local_irq_restore(uint64_t flags)
+{
+    __asm__ volatile ("pushq %0; popfq" : : "r"(flags) : "memory", "cc");
+}
+
+static int apic_find_gsi(uint32_t gsi, struct pros_apic_ioapic_probe **probe_out,
+                         uint32_t *pin_out)
+{
+    if (!probe_out || !pin_out)
+        return PROS_APIC_EINVAL;
+    for (uint32_t i = 0u; i < boot_ioapic_count; ++i) {
+        uint32_t pin = 0u;
+        int rc = pros_apic_gsi_to_ioapic_pin(&boot_acpi_madt.ioapics[i],
+                                             boot_ioapic_probes[i].redirection_count,
+                                             gsi, &pin);
+        if (rc == PROS_APIC_OK) {
+            *probe_out = &boot_ioapic_probes[i];
+            *pin_out = pin;
+            return PROS_APIC_OK;
+        }
+        if (rc != PROS_APIC_ENOTFOUND)
+            return rc;
+    }
+    return PROS_APIC_ENOTFOUND;
+}
+
+int kernel_apic_vector_allocate(uint8_t owner, uint8_t *vector_out)
+{
+    uint64_t flags = apic_local_irq_save();
+    int rc = pros_apic_vector_allocate(&boot_apic_vectors, owner, vector_out);
+    if (rc == PROS_APIC_OK && vector_out) {
+        boot_apic_handlers[*vector_out] = 0;
+        boot_apic_vector_gsi_valid[*vector_out] = 0u;
+    }
+    apic_local_irq_restore(flags);
+    return rc;
+}
+
+int kernel_apic_vector_register_handler(uint8_t vector, uint8_t owner,
+                                        pros_apic_irq_handler handler)
+{
+    uint64_t flags;
+    int rc;
+    if (!handler)
+        return PROS_APIC_EINVAL;
+    flags = apic_local_irq_save();
+    rc = pros_apic_vector_register_handler(&boot_apic_vectors, vector, owner);
+    if (rc == PROS_APIC_OK)
+        boot_apic_handlers[vector] = handler;
+    apic_local_irq_restore(flags);
+    return rc;
+}
+
+int kernel_apic_route_gsi_masked(uint32_t gsi, uint8_t vector, uint8_t owner,
+                                 uint8_t active_low, uint8_t level_triggered)
+{
+    struct pros_apic_ioapic_probe *probe = 0;
+    uint32_t pin = 0u;
+    uint64_t flags = apic_local_irq_save();
+    int rc;
+
+    if (!boot_lapic_mmio || !boot_ioapic_routes_masked ||
+        !boot_apic_handlers[vector] ||
+        boot_apic_vectors.slots[vector].route_active) {
+        apic_local_irq_restore(flags);
+        return PROS_APIC_EBUSY;
+    }
+    rc = pros_apic_vector_can_route(&boot_apic_vectors, vector, owner);
+    if (rc == PROS_APIC_OK)
+        rc = apic_find_gsi(gsi, &probe, &pin);
+    if (rc == PROS_APIC_OK)
+        rc = pros_apic_ioapic_program_masked(probe, pin, vector,
+                                              boot_lapic_info.apic_id,
+                                              active_low, level_triggered);
+    if (rc == PROS_APIC_OK)
+        rc = pros_apic_vector_activate(&boot_apic_vectors, vector, owner);
+    if (rc == PROS_APIC_OK) {
+        boot_apic_vector_gsi[vector] = gsi;
+        boot_apic_vector_gsi_valid[vector] = 1u;
+    }
+    apic_local_irq_restore(flags);
+    return rc;
+}
+
+int kernel_apic_route_isa_irq_masked(uint8_t source_irq, uint8_t vector,
+                                     uint8_t owner)
+{
+    struct pros_apic_isa_route route;
+    int rc = pros_apic_resolve_isa_irq(&boot_acpi_madt, source_irq, &route);
+    if (rc != PROS_APIC_OK)
+        return rc;
+    return kernel_apic_route_gsi_masked(route.gsi, vector, owner,
+                                        route.active_low,
+                                        route.level_triggered);
+}
+
+int kernel_apic_unmask_gsi(uint32_t gsi, uint8_t vector, uint8_t owner)
+{
+    struct pros_apic_ioapic_probe *probe = 0;
+    uint32_t pin = 0u;
+    uint64_t flags = apic_local_irq_save();
+    int rc;
+
+    if (!boot_lapic_mmio || !boot_apic_handlers[vector] ||
+        !boot_apic_vector_gsi_valid[vector] ||
+        boot_apic_vector_gsi[vector] != gsi ||
+        boot_apic_vectors.slots[vector].owner != owner ||
+        !boot_apic_vectors.slots[vector].route_active) {
+        apic_local_irq_restore(flags);
+        return PROS_APIC_EBUSY;
+    }
+    rc = apic_find_gsi(gsi, &probe, &pin);
+    if (rc == PROS_APIC_OK)
+        rc = pros_apic_ioapic_set_mask(probe, pin, 0u);
+    apic_local_irq_restore(flags);
+    return rc;
+}
+
+int kernel_apic_mask_gsi(uint32_t gsi, uint8_t vector, uint8_t owner)
+{
+    struct pros_apic_ioapic_probe *probe = 0;
+    uint32_t pin = 0u;
+    uint64_t flags = apic_local_irq_save();
+    int rc;
+
+    if (!boot_apic_vector_gsi_valid[vector] ||
+        boot_apic_vector_gsi[vector] != gsi ||
+        boot_apic_vectors.slots[vector].owner != owner ||
+        !boot_apic_vectors.slots[vector].route_active) {
+        apic_local_irq_restore(flags);
+        return PROS_APIC_EBUSY;
+    }
+    rc = apic_find_gsi(gsi, &probe, &pin);
+    if (rc == PROS_APIC_OK)
+        rc = pros_apic_ioapic_set_mask(probe, pin, 1u);
+    if (rc == PROS_APIC_OK)
+        rc = pros_apic_vector_deactivate(&boot_apic_vectors, vector, owner);
+    apic_local_irq_restore(flags);
+    return rc;
+}
+
+int kernel_apic_vector_release(uint8_t vector, uint8_t owner)
+{
+    uint64_t flags = apic_local_irq_save();
+    int rc = pros_apic_vector_release(&boot_apic_vectors, vector, owner);
+    if (rc == PROS_APIC_OK) {
+        boot_apic_handlers[vector] = 0;
+        boot_apic_vector_gsi_valid[vector] = 0u;
+        boot_apic_vector_gsi[vector] = 0u;
+    }
+    apic_local_irq_restore(flags);
+    return rc;
 }
 
 void exception_dispatch(uint64_t *frame) {
