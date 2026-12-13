@@ -53,9 +53,7 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
 "$BUILD/cpu_topology_test"
 
 # Exercise atomic AP lifecycle transitions without privileged APIC operations.
-gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \\
-    "$ROOT/kernel/cpu_topology.c" "$ROOT/kernel/cpu_runtime.c" \\
-    "$ROOT/tests/cpu_runtime_test.c" -o "$BUILD/cpu_runtime_test"
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" "$ROOT/kernel/cpu_topology.c" "$ROOT/kernel/cpu_runtime.c" "$ROOT/tests/cpu_runtime_test.c" -o "$BUILD/cpu_runtime_test"
 "$BUILD/cpu_runtime_test"
 
 # Decode the CPUID.01H:EDX feature snapshot already captured by boot/entry.asm.
