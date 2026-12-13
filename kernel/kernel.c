@@ -46,6 +46,7 @@
 #include "cpu_runtime.h"
 #include "cpu_local.h"
 #include "cpu_arch.h"
+#include "kernel_cpu.h"
 #include "apic.h"
 #include "../include/abi/syscall.h"
 #include "../include/abi/boot.h"
@@ -133,6 +134,47 @@ static uint8_t boot_apic_vector_pic_irq[256];
 static uint8_t boot_apic_vector_pic_valid[256];
 static uint8_t boot_apic_vector_pic_snapshot_valid[256];
 static uint8_t boot_apic_vector_pic_was_masked[256];
+
+/*
+ * Resolve the executing processor only through the initialized xAPIC
+ * identity register and validated online registry. No GS_BASE assumption is
+ * made; before LAPIC/registry publication this accessor fails closed.
+ */
+struct pros_cpu_local *kernel_cpu_current_local(void)
+{
+    struct pros_cpu_local *cpu = 0;
+    if (!boot_lapic_mmio || boot_cpu_local_registry.count == 0u ||
+        boot_cpu_local_registry.count != boot_cpu_topology.count)
+        return 0;
+
+    const uint32_t id_register =
+        boot_lapic_mmio[0x20u / sizeof(uint32_t)];
+    if (pros_cpu_local_current_xapic(
+            &boot_cpu_local_registry, id_register, &cpu) !=
+        PROS_CPU_LOCAL_OK)
+        return 0;
+    return cpu;
+}
+
+struct pros_cpu_arch_state *kernel_cpu_current_arch_state(
+    struct pros_cpu_local **cpu_out)
+{
+    if (!cpu_out)
+        return 0;
+    *cpu_out = 0;
+
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!cpu)
+        return 0;
+
+    struct pros_cpu_arch_state *state = pros_cpu_arch_state_for_cpu(
+        cpu, boot_cpu_arch_states, boot_cpu_topology.count);
+    if (!state)
+        return 0;
+
+    *cpu_out = cpu;
+    return state;
+}
 static uint8_t boot_apic_vector_pic_cascade_was_masked[256];
 static uint8_t boot_apic_vector_unmasked[256];
 static volatile uint32_t boot_apic_rtc_periodic_count;
@@ -690,20 +732,16 @@ static void apic_probe_boot_lapic(void)
             local_rc == PROS_CPU_LOCAL_OK) {
             struct pros_cpu_local *bsp =
                 &boot_cpu_local_registry.cpus[boot_cpu_topology.bsp_index];
-            struct pros_cpu_local *current_cpu = 0;
-            uint32_t current_id_register =
-                boot_lapic_mmio[0x20u / sizeof(uint32_t)];
+            struct pros_cpu_local *current_cpu =
+                kernel_cpu_current_local();
 
             /*
              * Cross-check the hardware ID register against the online
              * registry before preparing the BSP's private descriptor image.
-             * This is xAPIC-only and deliberately does not infer CPU identity
-             * from GS_BASE or an uninitialized per-CPU pointer.
+             * The shared accessor is the scheduler/architecture boundary;
+             * it does not infer identity from GS_BASE.
              */
-            if (pros_cpu_local_current_xapic(
-                    &boot_cpu_local_registry, current_id_register,
-                    &current_cpu) != PROS_CPU_LOCAL_OK ||
-                current_cpu != bsp) {
+            if (!current_cpu || current_cpu != bsp) {
                 arch_rc = PROS_CPU_ARCH_EFORMAT;
             } else {
                 arch_rc = pros_cpu_arch_prepare(
