@@ -133,6 +133,21 @@ int pros_apic_ioapic_program_masked(
 int pros_apic_ioapic_set_mask(struct pros_apic_ioapic_probe *probe,
                               uint32_t pin, uint8_t masked);
 
+typedef void (*pros_apic_irq_handler)(uint64_t *interrupt_frame);
+
+/* BSP-only live vector/route API. Handler callbacks run with IF=0 and must
+ * not issue EOI, block, or perform lengthy device work. */
+int kernel_apic_vector_allocate(uint8_t owner, uint8_t *vector_out);
+int kernel_apic_vector_register_handler(uint8_t vector, uint8_t owner,
+                                        pros_apic_irq_handler handler);
+int kernel_apic_route_gsi_masked(uint32_t gsi, uint8_t vector, uint8_t owner,
+                                 uint8_t active_low, uint8_t level_triggered);
+int kernel_apic_route_isa_irq_masked(uint8_t source_irq, uint8_t vector,
+                                     uint8_t owner);
+int kernel_apic_unmask_gsi(uint32_t gsi, uint8_t vector, uint8_t owner);
+int kernel_apic_mask_gsi(uint32_t gsi, uint8_t vector, uint8_t owner);
+int kernel_apic_vector_release(uint8_t vector, uint8_t owner);
+
 /* Pure decoder: does not execute RDMSR/WRMSR or touch hardware. */
 int pros_apic_decode_base_msr(uint64_t value, uint8_t has_msr,
                               uint8_t has_apic, uint8_t physical_address_bits,
