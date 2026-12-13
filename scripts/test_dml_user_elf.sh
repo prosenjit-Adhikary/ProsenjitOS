@@ -12,7 +12,7 @@ mkdir -p "$TMP_DIR"
 
 CFLAGS=(
   -std=c11 -Wall -Wextra -Werror -pedantic -O2
-  -m64 -march=x86-64 -mtune=generic
+  -m64 -march=x86-64 -mtune=generic -mcmodel=large
   -ffreestanding -fno-builtin -fno-pie -fno-stack-protector
   -fno-asynchronous-unwind-tables -fno-unwind-tables
   -mno-red-zone -mno-sse -mno-mmx
@@ -30,7 +30,7 @@ for source in \
 done
 
 "$CC_BIN" -m64 -ffreestanding -fno-pie -fno-stack-protector \
-  -mno-red-zone -mno-sse -mno-mmx -c \
+  -mno-red-zone -mno-sse -mno-mmx -mcmodel=large -c \
   "$ROOT/user/desktop/dml_user_smoke_entry.S" \
   -o "$TMP_DIR/dml_user_smoke_entry.o"
 
