@@ -322,6 +322,20 @@ grep -Fq 'global apic_vector_stub_table' "$ASM" || {
     echo "external APIC vector stub table is missing" >&2
     exit 1
 }
+for invariant in \
+    'global pros_apic_rdmsr_fault_site' \
+    'global pros_apic_wrmsr_fault_site' \
+    'pros_apic_wrmsr_fault_fixup:' \
+    'wrmsr'; do
+    grep -Fq "$invariant" "$ASM" || {
+        echo "fault-contained APIC MSR helper missing: $invariant" >&2
+        exit 1
+    }
+done
+grep -Fq 'pros_apic_wrmsr_fault_site' "$KERNEL_C" || {
+    echo "kernel does not recover only the exact APIC WRMSR fault site" >&2
+    exit 1
+}
 grep -Fq 'dq 0' "$ASM" || {
     echo "APIC vector stub table does not reserve syscall slot" >&2
     exit 1
