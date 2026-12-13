@@ -83,9 +83,14 @@ static int thread_kernel_stack_valid(const struct pros_thread *thread) {
                          (uint64_t)slot * PROS_THREAD_STACK_SLOT_PAGES *
                          PROSENJIT_PAGE_SIZE;
     uint64_t expected_base = slot_base + PROSENJIT_PAGE_SIZE;
+    uint64_t lower_guard_flags = 0u;
+    uint64_t upper_guard_flags = 0u;
     if ((uint64_t)(uintptr_t)thread->kernel_stack_base != expected_base ||
         paging_translate(slot_base) != 0u ||
-        paging_translate(slot_base + 5u * PROSENJIT_PAGE_SIZE) != 0u)
+        paging_translate(slot_base + 5u * PROSENJIT_PAGE_SIZE) != 0u ||
+        paging_query_page(slot_base, &lower_guard_flags) == 0 ||
+        paging_query_page(slot_base + 5u * PROSENJIT_PAGE_SIZE,
+                          &upper_guard_flags) == 0)
         return 0;
 
     for (uint32_t i = 0; i < PROS_THREAD_STACK_PAGE_COUNT; ++i) {
