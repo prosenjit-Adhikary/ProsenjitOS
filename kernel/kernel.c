@@ -90,7 +90,6 @@ static struct pros_acpi_root_result boot_acpi_topology;
 static struct pros_acpi_madt_info boot_acpi_madt;
 static struct pros_cpu_features boot_cpu_features;
 static struct pros_apic_base_info boot_apic_base;
-static uint8_t boot_apic_base_valid;
 extern char pros_apic_rdmsr_fault_site[];
 extern char pros_apic_rdmsr_fault_fixup[];
 
@@ -295,7 +294,6 @@ static void apic_discover_boot_base(uint8_t physical_bits)
     struct pros_apic_base_info decoded;
     int rc = pros_apic_read_base_msr(boot_cpu_features.has_msr,
                                      boot_cpu_features.has_apic, &raw);
-    boot_apic_base_valid = 0u;
     if (rc != PROS_APIC_OK) {
         serial_write("ProsenjitOS: APIC base MSR unavailable; PIC/PIT retained rc=");
         serial_hex64((uint64_t)(int64_t)rc);
@@ -340,7 +338,6 @@ static void apic_discover_boot_base(uint8_t physical_bits)
         serial_write("ProsenjitOS: xAPIC base validated but global APIC enable is clear; no MSR writes performed\n");
         return;
     }
-    boot_apic_base_valid = 1u;
     serial_write("ProsenjitOS: xAPIC base MSR and MADT address validated; APIC ID=");
     serial_hex64((uint64_t)(boot_apic_base.is_bsp ? 1u : 0u));
     serial_write("; MMIO initialization remains gated\n");
