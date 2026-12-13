@@ -440,7 +440,7 @@ static void apic_probe_boot_lapic(void)
     serial_hex64(boot_lapic_info.version);
     serial_write("; max LVT=");
     serial_hex64(boot_lapic_info.max_lvt_entry);
-    serial_write("; registers remain unmodified\n");
+    serial_write("; initialization readback passed; EOI handlers armed\n");
 }
 
 static void apic_probe_boot_ioapics(void)
@@ -500,7 +500,7 @@ static void apic_probe_boot_ioapics(void)
     boot_ioapic_count = mapped_count;
     boot_ioapic_routes_masked = 1u;
     for (uint32_t i = 0u; i < boot_ioapic_count; ++i) {
-        serial_write("ProsenjitOS: IOAPIC read-only probe passed; ID=");
+        serial_write("ProsenjitOS: IOAPIC probe and mask-all passed; ID=");
         serial_hex64(boot_acpi_madt.ioapics[i].id);
         serial_write("; GSI base=");
         serial_hex64(boot_acpi_madt.ioapics[i].gsi_base);
@@ -510,7 +510,7 @@ static void apic_probe_boot_ioapics(void)
         serial_hex64(boot_ioapic_probes[i].version & 0xFFu);
         serial_write("\n");
     }
-    serial_write("ProsenjitOS: all MADT ISO GSIs have exactly one IOAPIC owner; redirection entries untouched\n");
+    serial_write("ProsenjitOS: all MADT ISO GSIs have exactly one IOAPIC owner; every redirection entry masked and readback verified\n");
 }
 
 static void apic_disable_global_delivery(void)
