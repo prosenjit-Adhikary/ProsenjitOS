@@ -981,7 +981,14 @@ struct idt_gate {
     uint32_t zero;
 } __attribute__((packed));
 
-static struct idt_gate idt[IDT_ENTRIES];
+/*
+ * Each logical CPU owns a page-aligned IDT image. All images start identical;
+ * later CPU bring-up may load only its own image with LIDT. No AP is started
+ * by this allocation/copy step.
+ */
+static struct idt_gate idt[PROS_CPU_TOPOLOGY_MAX_CPUS][IDT_ENTRIES]
+    __attribute__((aligned(4096)));
+static uint8_t idt_cpu_images_ready;
 extern void idt_load(const struct idt_pointer *ptr);
 extern void isr128(void);
 extern void isr32(void);
@@ -1031,20 +1038,20 @@ ISR(24) ISR(25) ISR(26) ISR(27) ISR(28) ISR(29) ISR(30) ISR(31)
 
 static void idt_set_gate(uint32_t n, void (*handler)(void), uint8_t ist) {
     uint64_t addr = (uint64_t)handler;
-    idt[n].offset_low = (uint16_t)addr;
-    idt[n].selector = 0x08;
-    idt[n].ist = ist & 0x07u;
-    idt[n].type_attr = 0x8E;
-    idt[n].offset_mid = (uint16_t)(addr >> 16);
-    idt[n].offset_high = (uint32_t)(addr >> 32);
-    idt[n].zero = 0;
+    idt[0][n].offset_low = (uint16_t)addr;
+    idt[0][n].selector = 0x08;
+    idt[0][n].ist = ist & 0x07u;
+    idt[0][n].type_attr = 0x8E;
+    idt[0][n].offset_mid = (uint16_t)(addr >> 16);
+    idt[0][n].offset_high = (uint32_t)(addr >> 32);
+    idt[0][n].zero = 0;
 }
 void idt_init(void) {
     static void (*const handlers[IDT_ENTRIES])(void) = {
         isr0,isr1,isr2,isr3,isr4,isr5,isr6,isr7,isr8,isr9,isr10,isr11,isr12,isr13,isr14,isr15,
         isr16,isr17,isr18,isr19,isr20,isr21,isr22,isr23,isr24,isr25,isr26,isr27,isr28,isr29,isr30,isr31
     };
-    for (uint32_t i = 0; i < IDT_ENTRIES; ++i) idt[i].type_attr = 0;
+    for (uint32_t i = 0; i < IDT_ENTRIES; ++i) idt[0][i].type_attr = 0;
     for (uint32_t i = 0; i < 32; ++i) idt_set_gate(i, handlers[i], 0);
     idt_set_gate(2, handlers[2], 1); /* dedicated NMI stack */
     idt_set_gate(8, handlers[8], 2); /* dedicated double-fault stack */
@@ -1071,9 +1078,54 @@ void idt_init(void) {
      * Keep IST=0 so each syscall frame lives on its owning thread's kernel
      * stack rather than the shared IST1 stack. */
     idt_set_gate(128, isr128, 0);
-    idt[128].type_attr = 0xEE;
-    struct idt_pointer ptr = { (uint16_t)(sizeof(idt) - 1u), (uint64_t)idt };
+    idt[0][128].type_attr = 0xEE;
+    /*
+     * Copy the fully built BSP template into every bounded logical-CPU slot.
+     * Each 256-entry image is exactly one 4 KiB page and independently
+     * aligned, so future LIDT operands never point into a shared IDT.
+     */
+    for (uint32_t cpu = 1u; cpu < PROS_CPU_TOPOLOGY_MAX_CPUS; ++cpu) {
+        for (uint32_t vector = 0u; vector < IDT_ENTRIES; ++vector)
+            idt[cpu][vector] = idt[0][vector];
+    }
+
+    /* Validate critical gates and every private image before loading BSP IDT. */
+    if (idt[0][2].ist != 1u || idt[0][8].ist != 2u ||
+        idt[0][14].ist != 3u || idt[0][128].type_attr != 0xEEu) {
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    for (uint32_t cpu = 1u; cpu < PROS_CPU_TOPOLOGY_MAX_CPUS; ++cpu) {
+        for (uint32_t vector = 0u; vector < IDT_ENTRIES; ++vector) {
+            const struct idt_gate *a = &idt[0][vector];
+            const struct idt_gate *b = &idt[cpu][vector];
+            if (a->offset_low != b->offset_low ||
+                a->selector != b->selector || a->ist != b->ist ||
+                a->type_attr != b->type_attr ||
+                a->offset_mid != b->offset_mid ||
+                a->offset_high != b->offset_high || a->zero != b->zero) {
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+        }
+    }
+
+    idt_cpu_images_ready = 1u;
+    struct idt_pointer ptr = {
+        (uint16_t)(sizeof(idt[0]) - 1u), (uint64_t)&idt[0][0]
+    };
     idt_load(&ptr);
+}
+
+/* Return a private LIDT operand for a bounded logical CPU slot. */
+int pros_cpu_idt_get_pointer(uint32_t logical_id, struct idt_pointer *out)
+{
+    if (!out || !idt_cpu_images_ready ||
+        logical_id >= PROS_CPU_TOPOLOGY_MAX_CPUS)
+        return -1;
+    out->limit = (uint16_t)(sizeof(idt[logical_id]) - 1u);
+    out->base = (uint64_t)&idt[logical_id][0];
+    if ((out->base & 0xFFFu) != 0u || out->limit != 4095u)
+        return -1;
+    return 0;
 }
 uint64_t kernel_exception_count(void) { return health_exception_count; }
 uint64_t kernel_page_fault_count(void) { return health_page_fault_count; }
