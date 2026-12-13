@@ -55,6 +55,9 @@ int main(void)
     state.gdt[6] ^= 1u;
     CHECK(pros_cpu_arch_validate(&state, &cpu) == PROS_CPU_ARCH_EFORMAT);
     state = saved_state;
+    state.gdt[5] |= 1ULL << 52; /* Reserved TSS descriptor bit. */
+    CHECK(pros_cpu_arch_validate(&state, &cpu) == PROS_CPU_ARCH_EFORMAT);
+    state = saved_state;
     state.tss.reserved2 = 1u;
     CHECK(pros_cpu_arch_validate(&state, &cpu) == PROS_CPU_ARCH_EFORMAT);
     state = saved_state;
