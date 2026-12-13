@@ -379,3 +379,42 @@ The DML session-orchestration foundation remains complete at its defined backend
 - Kernel head de9e84503644a19bade3e565b481fd9a3f83c30b: Security Architecture #48493014267 SUCCESS; Build/Boot #48493014327 IN PROGRESS. An earlier QEMU attempt exposed IPC_CREATE factory-reference handling; the reference-release path was corrected, and the exact latest head must be rechecked before accepting the CPL3 STOP/ACK milestone.
 
 Phase 3 remains IN PROGRESS. Do not mark complete until exact-head kernel QEMU proves endpoint creation, spawn-v2 transfer, CPL3 STOP/ACK, process exit/reap and both endpoint closes; PR #778 exact-head host tests pass; the DML stack is reconciled onto the current kernel base; and production desktop entrypoints actually integrate the event-loop helper. SMP/multi-session synchronization and real GUI boot remain separate validation gates.
+
+
+## 2026-12-13 — Phase 3 execution re-audit
+
+This checkpoint refreshes the Phase 3 status against live PR heads and exact-head Actions runs. It does not supersede source-level implementation requirements or treat separate-branch test results as one combined integration pass.
+
+### Repository and PR state
+
+- Repository default branch is `main`; the Phase 3 audit, DML orchestration, native adapter, and kernel integration work already exist on their respective branches. No duplicate branch or PR was created.
+- PR #779 (this audit branch) remains Draft/Open/Unmerged at the audited head. Its Build/Boot run 48830802420 and Security Architecture run 48830802411 completed successfully.
+- PR #772 DML orchestration head `d197ada467afb4fb12e540748aa2722930db7b1b`: Build/Boot run 48465299513 and Security Architecture run 48465299506 succeeded.
+- PR #778 native DML adapter head `90809abd55e5a1ec580d26cb4ea5cc168ebe1e2d`: Build/Boot run 48692840244 and Security Architecture run 48692840192 succeeded. These include DML host tests, not a real CPL3 DML process launch.
+- PR #784 integrated DML/kernel ABI source head `4877c728b0935067f802bdd0e74b69b41a1d01b4`: Build/Boot run 48698256797 and Security Architecture run 48698256781 succeeded. The Build workflow selected DML host tests; kernel/QEMU validation is separately recorded on the kernel dependency branch.
+- PR #783 IPC receive-copyout transaction head `31ace3438b265949b3ff4bc311dc179a2e269700`: Security Architecture run 49067328923 succeeded; Build/Boot run 49067328864 was still in progress at this checkpoint.
+- PR #788 mixed blocking WaitAny/WaitAll head advanced from `fc0fe9ad5c7c82321e331d86f59291d65f5dbaee` to `d4906c83e2505ef522031c39a74ccec4f30ea7f7`. The former exact-head Build/Boot run 49016796430 failed compiling `kernel/syscall.c` because the Wait ABI comment was prematurely closed, which caused the subsequent helper to be parsed incorrectly. Commit `d4906c83e2505ef522031c39a74ccec4f30ea7f7` repairs the comment boundary. The new exact-head Build/Boot run 49067395271 was in progress; Security Architecture run 49067395274 succeeded. Do not count the new Build/Boot as PASS until it completes.
+
+### Confirmed implementation boundary
+
+- The canonical architecture remains userspace DML orchestration over kernel-owned process, HANDLE/capability, and IPC authority. No parallel kernel session manager was introduced.
+- DML source includes dependency-ordered start, reverse-order stop, rollback/retry, bounded lifecycle events, generation-bound runtime-local identity, stale-reference rejection, a serialized runtime control plane, native process adapter, executable-verifier gate, and capability-scoped STOP/ACK control endpoints.
+- PR #784 uses the canonical shared process/syscall ABI headers and removes its local syscall-number/fallback ABI duplication.
+- The DML native backend and STOP/ACK helper are currently host-tested through injected/mock syscall transports. The integrated DML source is not yet demonstrated launching a real CPL3 child through the native adapter and completing STOP/ACK, wait/reap, endpoint closure, and resource-baseline restoration in one QEMU regression.
+- The runtime currently supports one active root session per runtime instance. Parallel multi-session orchestration and suspend/resume are not implemented.
+- DML lifecycle events are not kernel EVENT objects and do not provide kernel-enforced session-scoped EVENT authorization. Session-associated service restart/supervision and full kernel service-manager registration are not implemented.
+- Scheduler/service-manager locking remains UP-oriented in the audited architecture. Host pthread stress is not proof of kernel SMP safety or physical hardware validation.
+
+### Remaining dependency-ordered gates
+
+1. Complete exact-head Build/Boot for PR #783 and PR #788; inspect complete logs and preserve failures as failures until fixed and rerun.
+2. Add a production CPL3/QEMU DML fixture that exercises trusted spawn-v2, IPC STOP/ACK, child exit, parent wait/reap, both endpoint closes, and process/handle/channel counts returning to baseline.
+3. Add negative CPL3 regressions for executable trust denial, malformed/unauthorized control endpoints, malformed ACK, child crash, timeout, and cleanup retry.
+4. Integrate the STOP/ACK helper into a real DML-managed service event loop; host protocol tests alone do not prove an application participates in graceful shutdown.
+5. Define service crash/restart policy and test failure propagation and retry, or explicitly keep unsupported behavior fail-closed.
+6. Define suspend/resume only after a reviewed native process/scheduler contract exists; do not simulate it in DML alone.
+7. Keep multi-session isolation and concurrency gated until session identity, resource association, IPC/EVENT authorization, and ownership are enforced consistently.
+8. Reconcile and obtain independent review/merge approval for the Phase 1/2 prerequisite PR stack (#777, #781, #782, #783 and related native process ABI/object-lifecycle PRs). Draft/unmerged dependencies are not a completed integration gate.
+9. Run the required exact-final-head warnings-as-errors, static/security, kernel/QEMU, ABI, IPC/EVENT, and applicable SMP tests after the final combined ancestry is stable.
+
+**Status at this checkpoint: Phase 3 PARTIALLY IMPLEMENTED / IN PROGRESS.** No Phase 3 completion claim is made. The DML foundation and host/security validation are present, but real CPL3 integration, production failure/security regressions, reviewed dependency integration, and SMP/multi-session gates remain open.
