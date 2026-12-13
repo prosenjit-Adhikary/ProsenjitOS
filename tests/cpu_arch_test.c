@@ -37,6 +37,21 @@ int main(void)
     CHECK(state.tss.rsp0 == rsp0);
     CHECK(state.tss.ist1 == ist1 && state.tss.ist2 == ist2 &&
           state.tss.ist3 == ist3);
+    /* A prepared CPU can update its RSP0 metadata as a paired operation. */
+    CHECK(pros_cpu_arch_set_rsp0(&state, &cpu, 0x0000000000105000ULL) ==
+          PROS_CPU_ARCH_OK);
+    CHECK(state.tss.rsp0 == 0x0000000000105000ULL &&
+          cpu.kernel_stack_top == 0x0000000000105000ULL);
+    struct pros_cpu_arch_state rsp0_saved_state = state;
+    struct pros_cpu_local rsp0_saved_cpu = cpu;
+    CHECK(pros_cpu_arch_set_rsp0(&state, &cpu, 0x0000000000105008ULL) ==
+          PROS_CPU_ARCH_EADDRESS);
+    CHECK(pros_cpu_arch_set_rsp0(&state, &cpu, ist1) ==
+          PROS_CPU_ARCH_EADDRESS);
+    CHECK(memcmp(&state, &rsp0_saved_state, sizeof(state)) == 0);
+    CHECK(memcmp(&cpu, &rsp0_saved_cpu, sizeof(cpu)) == 0);
+    /* Restore the original bootstrap stack for the remaining descriptor tests. */
+    CHECK(pros_cpu_arch_set_rsp0(&state, &cpu, rsp0) == PROS_CPU_ARCH_OK);
     CHECK(state.tss.iomap_base == PROS_CPU_ARCH_TSS_BYTES);
     CHECK(cpu.gdt_limit == sizeof(state.gdt) - 1u);
     CHECK(cpu.tss_selector == PROS_CPU_ARCH_TSS_SELECTOR);
