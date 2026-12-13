@@ -445,3 +445,11 @@ This checkpoint refreshes the Phase 3 status against live PR heads and exact-hea
 - PR #783 diagnostic commit `86836dc0c10d776863ae5a84ff02e088506f0b24` completed Build/Boot run 49067604879 SUCCESS and Security Architecture run 49067604859 SUCCESS. The previously failing IPC reservation self-test therefore passed on this exact head. The diagnostic split remains useful; the earlier -15 event is not assigned a confirmed root cause.
 - PR #788 diagnostic commit `6feb1b4bd102dc24cefb75946bfc311a42f22c7c` still failed Build/Boot run 49067663458 at the same missing IPC production worker-handoff marker; Security Architecture run 49067663378 succeeded. The added per-assertion codes isolate the mixed blocking wait setup checks but did not resolve the downstream QEMU failure.
 - Added QEMU serial-tail output to the existing PR #788 workflow in commit `c393da30ea50dd66ea3801572c7b0e53ea134578` so the next exact-head run exposes the final diagnostic markers rather than only the first 160 serial lines. Its exact-head Actions runs had not appeared at this checkpoint.
+
+
+### Integration branch freshness check — PR #784
+
+- PR #784 remains Draft/Open and unmerged. Its source head is `4877c728b0935067f802bdd0e74b69b41a1d01b4`; its base branch now points to `86836dc0c10d776863ae5a84ff02e088506f0b24`.
+- GitHub currently reports `mergeable=false`; compare metadata reports the PR head/base have diverged (26 commits ahead, 7 behind; merge base `ed84a255983283b867ce0ffa7687f7327d89e89f`). The base-side changes since the merge base touch `kernel/ipc.c`, `kernel/kernel.c`, and `scripts/test_timer_irq_assembly.sh`; PR #784's feature-side changes do not list those paths. This file-set comparison is useful evidence but is not a substitute for a refreshed GitHub mergeability result or a tested combined commit.
+- The earlier PR #784 Build/Boot and Security PASS runs were on its older source head and do not validate the latest base branch. No merge, forced ref move, or speculative conflict resolution was performed. The branch must be safely synchronized with the latest Phase 2 base and then tested on the resulting exact combined head before integration can be marked PASS.
+- No independent review decision was present in the PR metadata at this checkpoint; PR #784 remains Draft/Open.
