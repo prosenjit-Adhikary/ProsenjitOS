@@ -308,7 +308,7 @@ static int apic_madt_contains_bsp_id(uint8_t apic_id)
     for (uint32_t i = 0u; i < boot_acpi_madt.cpu_count; ++i) {
         const struct pros_acpi_madt_cpu *cpu = &boot_acpi_madt.cpus[i];
         if ((cpu->flags & PROS_ACPI_MADT_CPU_ENABLED) != 0u &&
-            cpu->x2apic == 0u && cpu->apic_id == apic_id)
+            cpu->apic_id == apic_id)
             return 1;
     }
     return 0;
@@ -774,6 +774,13 @@ int kernel_apic_route_gsi_masked(uint32_t gsi, uint8_t vector, uint8_t owner,
         boot_apic_vectors.slots[vector].route_active) {
         apic_local_irq_restore(flags);
         return PROS_APIC_EBUSY;
+    }
+    for (uint32_t existing = 0u; existing < 256u; ++existing) {
+        if (boot_apic_vector_gsi_valid[existing] &&
+            boot_apic_vector_gsi[existing] == gsi) {
+            apic_local_irq_restore(flags);
+            return PROS_APIC_EBUSY;
+        }
     }
     rc = pros_apic_vector_can_route(&boot_apic_vectors, vector, owner);
     if (rc == PROS_APIC_OK)
