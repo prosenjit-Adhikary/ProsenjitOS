@@ -2021,7 +2021,12 @@ int object_wait_set_block_internal(struct pros_object *const *objects, uint32_t 
     for (uint32_t i = 0u; i < count; ++i) {
         struct pros_wait_owner_release release = { 0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY };
         publish_rc = thread_wait_registration_publish_link_with_ops(thread, kinds[i], objects[i], ops[i], &release);
-        if (publish_rc != 0) { failed_release = release; break; }
+        if (publish_rc != 0) {
+            failed_release = release;
+            /* Temporary exact-head diagnostic: identify the owner link that failed. */
+            publish_rc = -120 - (int)i;
+            break;
+        }
     }
     if (publish_rc == 0) {
         for (uint32_t i = 0u; i < count; ++i) {
@@ -2029,7 +2034,7 @@ int object_wait_set_block_internal(struct pros_object *const *objects, uint32_t 
             struct pros_event_object *event = (struct pros_event_object *)objects[i];
             if (!event->manual_reset && event->signaled && event->waiter_count != 0u) {
                 struct pros_object_finalize_event *finalize = &finalizers[finalize_count];
-                if (event_assign_queued_signal_locked(event, &notices[notice_count], finalize) != 0) { publish_rc = -1; break; }
+                if (event_assign_queued_signal_locked(event, &notices[notice_count], finalize) != 0) { publish_rc = -130; break; }
                 if (notices[notice_count].thread) ++notice_count;
                 if (finalize->callback) ++finalize_count;
             }
