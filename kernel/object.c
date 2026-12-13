@@ -4894,7 +4894,7 @@ int object_selftest(void)
             &waiter, PROS_THREAD_WAIT_PROCESS, &process_owner, process_ops, &release);
         int thread_publish = process_publish == 0 ?
             thread_wait_registration_publish_link_with_ops(
-                &waiter, PROS_THREAD_WAIT_THREAD, &thread_owner, thread_ops, &release) : -1;
+                &waiter, PROS_THREAD_WAIT_THREAD, &thread_owner.waitable_object, thread_ops, &release) : -1;
         object_irq_restore(typed_flags);
         if (process_publish != 0 || thread_publish != 0) {
             if (release.state == PROS_WAIT_OWNER_RELEASE_PENDING)
@@ -4910,7 +4910,7 @@ int object_selftest(void)
                 PROS_THREAD_WAIT_PROCESS, &process_owner);
         struct pros_wait_registration_link *thread_link =
             pros_wait_registration_find_link(&waiter.wait_registration,
-                PROS_THREAD_WAIT_THREAD, &thread_owner);
+                PROS_THREAD_WAIT_THREAD, &thread_owner.waitable_object);
         int process_valid = process_link ? process_ops->validate_locked(process_link) : -1;
         int thread_valid = thread_link ? thread_ops->validate_locked(thread_link) : -1;
         int mixed_claim = process_link ? process_ops->claim_locked(
