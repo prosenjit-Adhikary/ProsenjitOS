@@ -341,8 +341,12 @@ static int acpi_scan_rsdp_region(uint64_t start, uint64_t end)
 
 static void acpi_scan_bios_rsdp(void)
 {
-    uint16_t ebda_segment =
-        *(volatile const uint16_t *)(uintptr_t)0x40Eu;
+    uint16_t ebda_segment;
+    const uintptr_t bda_address = 0x40Eu;
+    __asm__ volatile ("movw (%1), %0"
+                      : "=r"(ebda_segment)
+                      : "r"(bda_address)
+                      : "memory");
     uint64_t ebda_base = (uint64_t)ebda_segment << 4;
 
     if (ebda_base >= 0x400u && ebda_base + 1024u <= 0xA0000u &&
