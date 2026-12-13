@@ -1,6 +1,9 @@
 # Local APIC and IOAPIC Implementation Design
 
-Status: **xAPIC Stage A/B/C/D foundations are implemented on PR #787's feature branch: guarded APIC-base MSR read/write, LAPIC software enable with masked LVTs and spurious/error vectors, read-only LAPIC/IOAPIC discovery, mask-all IOAPIC initialization, masked redirection programming/readback, live IDT stubs/vector ownership, and exactly-once LAPIC EOI dispatch. BSP-only GSI/ISA route lifecycle APIs are implemented. A real non-critical GSI delivery test and SMP-safe IOAPIC locking remain pending; x2APIC/MSI/MSI-X are out of scope.** Re-audit this design against the final integration base before merge.
+Status: **The first x86-64 xAPIC milestone is implemented and exact-head QEMU/CI validated on PR #787.** The branch includes guarded IA32_APIC_BASE access, ACPI MADT discovery and parsing, LAPIC initialization with masked LVTs and dedicated error/spurious vectors, IOAPIC discovery/mask-all/readback, vector ownership and route lifecycle, a bounded RTC IRQ8/GSI delivery test, and exactly-once LAPIC EOI verification. Physical hardware validation is intentionally outstanding and cannot be performed in the current environment. x2APIC operation, AP startup/SMP scheduling, MSI/MSI-X, and xHCI interrupt enablement remain separate future milestones.
+
+
+Status: **xAPIC Stage A/B/C/D foundations are implemented on PR #787's feature branch: guarded APIC-base MSR read/write, LAPIC software enable with masked LVTs and spurious/error vectors, read-only LAPIC/IOAPIC discovery, mask-all IOAPIC initialization, masked redirection programming/readback, live IDT stubs/vector ownership, and exactly-once LAPIC EOI dispatch. BSP-only GSI/ISA route lifecycle APIs are implemented. The RTC GSI delivery test is complete in QEMU. IOAPIC selector/window transactions use an atomic serialization lock; the broader route/vector registry remains BSP-only until SMP/AP startup is implemented.** Re-audit this design against the final integration base before merge.
 
 ## 1. Existing foundations to reuse
 
@@ -45,7 +48,7 @@ Status: **xAPIC Stage A/B/C/D foundations are implemented on PR #787's feature b
 
 1. For each MADT IOAPIC entry, validate nonzero/aligned MMIO address, unique ID, GSI base, and non-overlapping GSI range.
 2. Map each IOAPIC through the existing uncached MMIO mapper. Read IOAPIC version to determine the redirection-entry count; bound all register indices.
-3. Implemented for the early-BSP path: require IF=0 before touching the shared selector/window pair; no AP startup or concurrent selector access is allowed.
+3. Implemented: require IF=0 for early hardware operations and serialize every IOREGSEL/IOWIN transaction with an acquire/release atomic lock. This protects selector/window integrity against cross-CPU interleaving; the higher-level vector/route registry remains BSP-only until AP startup and SMP lifecycle are implemented.
 4. Implemented on this branch: use hardware redirection counts to reject overlapping GSI ranges and require every MADT ISO GSI to have exactly one owner. Enforce the 120-entry IOREGSEL index limit.
 5. Implemented in the pure MADT resolver: decode ISO polarity/trigger fields and reject reserved values.
 6. Implemented on this branch: mask every IOAPIC redirection entry and verify mask readback before enabling LAPIC software delivery.
@@ -62,13 +65,13 @@ Status: **xAPIC Stage A/B/C/D foundations are implemented on PR #787's feature b
 5. Implemented on this branch: common APIC dispatch invokes the registered callback and performs exactly one LAPIC EOI; callbacks must not EOI. Spurious vector follows the no-EOI rule; error vector clears ESR and EOIs.
 6. Keep PIC IRQ EOI behavior unchanged for the existing PIT path.
 
-## 7. Stage E — controlled GSI routing
+## 7. Stage E — controlled GSI routing (implemented and QEMU validated)
 
-1. Start with one explicitly selected, non-critical test GSI. Do not route legacy timer IRQ0 away from PIC in the initial test.
-2. Resolve ISA IRQ-to-GSI mappings using MADT ISO entries and their decoded electrical attributes.
-3. Route to the BSP APIC ID only after APIC ID and IOAPIC destination-field width are validated.
-4. Program masked, read back, then unmask only after the handler and EOI path are ready.
-5. Provide disable/mask and rollback operations. Device removal must mask its route before releasing handler/vector ownership.
+1. Implemented: use RTC periodic IRQ8 as the controlled non-critical test source. Legacy timer IRQ0 remains on PIC/PIT.
+2. Implemented: resolve ISA IRQ-to-GSI mappings using MADT ISO entries and their decoded electrical attributes; validate the complete ISO table before selecting a route.
+3. Implemented: route to the validated BSP APIC ID using the xAPIC physical destination field.
+4. Implemented: register the handler and vector first, program masked, verify readback, then unmask.
+5. Implemented: disable the RTC source, mask the route, wait for the vector to drain, restore RTC/PIC state, then release ownership. If masking or quiescence fails, fail closed and retain vector ownership / disable LAPIC delivery rather than freeing a potentially live handler.
 
 ## 8. Stage F — later MSI/MSI-X and xHCI work
 
@@ -84,15 +87,15 @@ Status: **xAPIC Stage A/B/C/D foundations are implemented on PR #787's feature b
 - CPUID maximum-leaf and feature-bit cases.
 - MSR unsupported, x2APIC active, invalid base, and physical-width overflow cases.
 - LAPIC register access bounds and reserved-bit handling.
-- IOAPIC version/index bounds (including 120-entry selector limit), GSI range overlap, selector/window IF policy, ISO polarity/trigger decoding, masked redirection encoding, and readback/rollback.
+- IOAPIC version/index bounds (including 120-entry selector limit), GSI range overlap, IF policy, atomic selector/window serialization, ISO polarity/trigger decoding, masked redirection encoding, and readback/rollback.
 - Vector reservation, duplicate allocation, handler-before-route/unmask, exactly-once EOI, and spurious-no-EOI behavior.
 - Add a mockable MMIO backend or QEMU device-driven test for LAPIC LVT/SVR and IOAPIC redirection register transactions.
 
 ### QEMU
 - Keep existing PIC/PIT timer and legacy boot tests passing.
 - Add an APIC-capable machine profile and test both ACPI MADT and no-MADT fallback.
-- Verify LAPIC software enable and IOAPIC masked-route programming before testing any real interrupt delivery.
-- Only later test a dedicated non-critical GSI and APIC EOI.
+- Exact-head ISO QEMU and native BIOS QEMU boot logs verify MADT discovery, xAPIC base, LAPIC initialization, IOAPIC mask-all/readback, and the RTC IRQ8/GSI delivery test.
+- The RTC test requires at least two periodic interrupts, matching handler-entry and LAPIC EOI counts, route masking, vector quiescence, and RTC state restoration.
 - Native BIOS and Multiboot2 boot paths must both be exercised for changes to shared kernel entry or early memory setup.
 
 ### Hardware
@@ -107,7 +110,8 @@ Status: **xAPIC Stage A/B/C/D foundations are implemented on PR #787's feature b
 5. Completed on this branch: probe IOAPIC IDs/versions, derive hardware redirection counts, validate non-overlapping GSI ranges and exact ISO ownership, and roll back acquired mappings on failure. No redirection entry is modified.
 6. Implemented on this branch: guarded xAPIC global enable, LAPIC LVT masking/SVR enable, and dedicated error/spurious IDT handling.
 7. Implemented on this branch: IOAPIC mask-all, masked route programming/readback, live vector handlers, GSI/ISA route lifecycle, and EOI dispatch.
-8. Pending verification: one controlled non-critical GSI interrupt delivery/EOI round-trip on an APIC-capable QEMU profile and physical hardware.
-9. Only then design MSI/MSI-X programming and xHCI interrupt integration.
+8. Completed on this branch: controlled RTC IRQ8/GSI interrupt delivery and exactly-once EOI round-trip on both ISO and native BIOS QEMU boot paths.
+9. Physical hardware validation remains a separate release gate. It is not a software implementation blocker and must not be reported as passed.
+10. x2APIC, AP startup/SMP scheduling, MSI/MSI-X programming, and xHCI interrupt integration require separate designs and validation; they are not part of this first xAPIC milestone.
 
 At every stage, failure must leave the legacy PIC/PIT boot path intact. If a dependency is missing, stop at that stage rather than adding a partial interrupt path.
