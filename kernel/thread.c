@@ -4,14 +4,13 @@
 #include "heap.h"
 #include "memory.h"
 #include "paging.h"
+#include "kernel_cpu.h"
 
 static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
 static struct pros_thread *current_thread;
 static struct pros_thread *thread_registry;
 
-extern int cpu_set_kernel_stack(uint64_t stack_top);
-extern uint64_t cpu_get_kernel_stack(void);
 extern char stack_top[];
 
 #define PROS_THREAD_STACK_ARENA_BASE 0xFFFF800800000000ULL
@@ -152,14 +151,14 @@ static int thread_activate_kernel_stack(const struct pros_thread *thread) {
         top < 0xFFFF800000000000ULL)
         return -1;
 
-    return cpu_set_kernel_stack(top);
+    return kernel_cpu_set_kernel_stack(top);
 }
 
 static int thread_activate_bootstrap_stack(void) {
     uint64_t top = (uint64_t)(uintptr_t)stack_top;
     if (!top || (top & 0xFULL) != 0)
         return -1;
-    return cpu_set_kernel_stack(top);
+    return kernel_cpu_set_kernel_stack(top);
 }
 
 static void thread_restore_kernel_stack(const struct pros_thread *thread) {
@@ -420,7 +419,7 @@ int thread_reap_process(struct pros_process *process) {
     if (!thread_process_reapable(process)) return -1;
     uint64_t rsp;
     __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
-    uint64_t active_tss_stack = cpu_get_kernel_stack();
+    uint64_t active_tss_stack = kernel_cpu_get_kernel_stack();
 
     /* Preflight every matching record before changing the registry. */
     for (struct pros_thread *thread = thread_registry; thread;
@@ -474,7 +473,7 @@ int thread_reap_kernel(struct pros_thread *thread) {
     if (stack_base > UINT64_MAX - thread->kernel_stack_size)
         return -1;
     uint64_t stack_top = stack_base + thread->kernel_stack_size;
-    if (cpu_get_kernel_stack() == stack_top ||
+    if (kernel_cpu_get_kernel_stack() == stack_top ||
         (rsp >= stack_base && rsp < stack_top))
         return -1;
 
@@ -996,7 +995,7 @@ int thread_kernel_selftest(void) {
     if (process_current() != saved_process) return -6;
 
     probe.state = PROS_THREAD_DEAD;
-    if (cpu_get_kernel_stack() ==
+    if (kernel_cpu_get_kernel_stack() ==
         (uint64_t)(uintptr_t)probe.kernel_stack_base + probe.kernel_stack_size)
         return -7;
     if (thread_reap_kernel(&probe) != 0 ||
