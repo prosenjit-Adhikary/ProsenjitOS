@@ -262,6 +262,10 @@ jobs:
           bash -n scripts/build.sh
           chmod +x scripts/build.sh
           ./scripts/build.sh
+          echo "===== Fault-site disassembly window (RIP 0x100437) ====="
+          objdump -d -Mintel --start-address=0x100400 --stop-address=0x100470 build/prosenjit.elf
+          echo "===== Fault-site symbol lookup ====="
+          nm -n build/prosenjit.elf | awk '$1 >= "0000000000100400" && $1 <= "0000000000100470"'
 
       - name: Diagnose ProsenjitFS block-init call/return path
         if: steps.changes.outputs.fs_diag == 'true'
