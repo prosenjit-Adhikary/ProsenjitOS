@@ -1,6 +1,6 @@
-# ACPI MADT Discovery Foundation
+# ACPI MADT Discovery and xAPIC Boot Integration
 
-**Status:** bounded MADT table decoder implemented and host-test wired; firmware discovery and APIC activation are not implemented by this change.
+**Status:** ACPI RSDP capture, bounded RSDT/XSDT discovery, MADT parsing, xAPIC/LAPIC initialization, IOAPIC discovery and masked routing are integrated into the x86-64 kernel on PR #787. Exact-head ISO and native BIOS QEMU validation passes, including a live RTC IRQ8/GSI interrupt and exactly-once EOI round-trip. Physical-device validation remains a separate outstanding gate.
 
 ## Scope delivered
 
@@ -12,11 +12,20 @@
 - Skips unknown length-delimited entry types for forward compatibility.
 - Uses bounded fixed-capacity arrays; output is committed only when the entire table validates.
 
-## Not included / not a completion claim
+## Kernel boot integration delivered
 
-- LAPIC/IOAPIC MMIO mapping, register access, timer/vector setup, APIC ID validation, interrupt routing, or EOI.
-- PCI MSI/MSI-X programming.
-- No xHCI interrupt is enabled by this parser.
+- Multiboot2 ACPI old/new RSDP tags are requested as optional tags, bounded, checksum-validated, and copied into kernel-owned storage.
+- Native Boot Protocol RSDP is validated and copied when supplied; otherwise the kernel scans the EBDA first KiB and BIOS ROM window on 16-byte boundaries.
+- RSDT/XSDT and child-table physical addresses are treated as byte addresses. Firmware physical reads reuse the early identity map when possible and temporary bounded RAM mappings for higher physical addresses; acquired mappings are released after parsing.
+- The boot path validates MADT topology against physical-address width, IA32_APIC_BASE, BSP identity, LAPIC address and IOAPIC ranges before enabling xAPIC delivery.
+- When no valid MADT is available, x2APIC is active, APIC MSR access is unavailable, or topology validation fails, APIC routing is withheld and the existing PIC/PIT path remains active.
+- The first milestone is xAPIC/BSP-only. x2APIC processor records are parsed without truncating IDs but are not started or enabled. No AP startup/SMP scheduling, MSI/MSI-X, or xHCI interrupt enablement is claimed.
+- Physical firmware/chipset behavior remains unverified until physical hardware testing.
+
+## Not included in this MADT parser
+
+- The parser itself does not perform MMIO, modify APIC registers, or deliver interrupts; those operations are implemented by the separate APIC hardware integration layer.
+- PCI MSI/MSI-X programming and xHCI interrupt delivery are separate future milestones.
 
 ## Reuse and provenance
 
@@ -78,9 +87,11 @@ checksum failures, missing end tag, and output preservation on failure.
 The parser is compiled and linked into the kernel and its test selects the
 kernel/ISO QEMU CI path.
 
-**Remaining integration boundary:** kernel entry does not yet call this
-extractor or pass the copied RSDP into `pros_acpi_find_madt()`. Native BIOS
-stage-2 still does not scan/copy an RSDP or reserve that copied range in its
-E820-derived handoff map. The firmware physical-reader callback is not yet
-wired to an approved mapped window. Therefore neither boot path is yet
-claiming operational ACPI discovery.
+**Integration status:** the kernel entry now calls this extractor on the
+Multiboot2 path and passes the kernel-owned RSDP copy into
+`pros_acpi_find_madt()`. Native BIOS boot consumes the Boot Protocol RSDP
+when valid and otherwise performs the EBDA/BIOS-ROM scan before discovery.
+The firmware physical-reader callback uses the existing bounded early
+identity window or temporary RAM mappings for higher physical ranges and
+releases those mappings after MADT parsing. QEMU logs on the current PR head
+confirm MADT discovery and parsing for both ISO and native BIOS boots.
