@@ -59,6 +59,12 @@ run_case apic-firmware-ram-reader kernel/paging.c \
 run_case apic-firmware-ram-header kernel/include/paging.h \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
 
+run_case apic-pic-handoff kernel/pic.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case apic-pic-header kernel/include/pic.h \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
 run_case madt-runtime kernel/acpi_madt.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
 
