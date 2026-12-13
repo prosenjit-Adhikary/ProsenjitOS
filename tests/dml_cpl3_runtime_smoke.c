@@ -10,7 +10,7 @@ static int smoke_start(const struct pros_dml_manifest *manifest,
     if (!manifest || !handle || started != 0u)
         return -1;
     ++started;
-    *handle = 0xDMLu;
+    *handle = 0xD001u;
     return 0;
 }
 
@@ -18,7 +18,7 @@ static int smoke_stop(const struct pros_dml_manifest *manifest,
                       uint64_t handle, void *context)
 {
     (void)context;
-    if (!manifest || handle != 0xDMLu || started != 1u || stopped != 0u)
+    if (!manifest || handle != 0xD001u || started != 1u || stopped != 0u)
         return -1;
     ++stopped;
     return 0;
