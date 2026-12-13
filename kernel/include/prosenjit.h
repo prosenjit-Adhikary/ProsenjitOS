@@ -16,6 +16,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                  uint32_t extended_leaf_8_eax,
                  uint32_t leaf_1_edx);
 void idt_init(void);
+int pros_cpu_idt_get_pointer(uint32_t logical_id, struct idt_pointer *out);
 uint64_t cpu_security_init(void);
 void exception_dispatch(uint64_t *frame);
 void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame);
