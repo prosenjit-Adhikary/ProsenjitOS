@@ -178,9 +178,10 @@ int pros_cpu_arch_validate(const struct pros_cpu_arch_state *state,
 
 /*
  * Update one prepared CPU's privilege-entry stack without touching hardware.
- * The caller must already own this CPU's scheduler transition; the future
- * privileged installer is responsible for ensuring the new stack is mapped
- * supervisor-writable before publishing it to a live TSS.
+ * The caller must own this CPU's scheduler transition and exclude maskable
+ * interrupts while changing RSP0. The future privileged installer must also
+ * ensure the new stack is mapped supervisor-writable before publishing it to
+ * a live TSS. This routine does not provide cross-CPU synchronization.
  */
 int pros_cpu_arch_set_rsp0(struct pros_cpu_arch_state *state,
                            struct pros_cpu_local *cpu,
