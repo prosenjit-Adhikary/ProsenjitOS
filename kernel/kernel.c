@@ -235,13 +235,30 @@ static int acpi_phys_reader(void *context, uint64_t physical,
         }
     }
 
-    if (reader->mapping_count >= BOOT_ACPI_READER_MAX_MAPPINGS)
+    if (reader->mapping_count >= BOOT_ACPI_READER_MAX_MAPPINGS) {
+        serial_write("ProsenjitOS: ACPI reader mapping budget exhausted; phys=");
+        serial_hex64(physical);
+        serial_write("; length=");
+        serial_hex64((uint64_t)length);
+        serial_write("\n");
         return -1;
+    }
 
     uint64_t virtual_address = 0u;
-    if (paging_map_ram_region(physical, (uint64_t)length,
-                              &virtual_address) != 0)
-        return -1;
+    {
+        int map_rc = paging_map_ram_region(physical, (uint64_t)length,
+                                           &virtual_address);
+        if (map_rc != 0) {
+            serial_write("ProsenjitOS: ACPI high-physical RAM map failed; phys=");
+            serial_hex64(physical);
+            serial_write("; length=");
+            serial_hex64((uint64_t)length);
+            serial_write("; rc=");
+            serial_hex64((uint64_t)(int64_t)map_rc);
+            serial_write("\n");
+            return -1;
+        }
+    }
 
     struct boot_acpi_reader_mapping *entry =
         &reader->mappings[reader->mapping_count++];
@@ -326,6 +343,14 @@ static void acpi_discover_boot_topology(void)
         serial_write("ProsenjitOS: ACPI topology discovery skipped: no boot RSDP\n");
         return;
     }
+    serial_write("ProsenjitOS: ACPI RSDP revision=");
+    serial_hex64(boot_acpi_rsdp[15]);
+    serial_write("; RSDT physical=");
+    serial_hex64((uint64_t)(uint32_t)boot_acpi_rsdp[16] |
+                 ((uint64_t)(uint32_t)boot_acpi_rsdp[17] << 8) |
+                 ((uint64_t)(uint32_t)boot_acpi_rsdp[18] << 16) |
+                 ((uint64_t)(uint32_t)boot_acpi_rsdp[19] << 24));
+    serial_write("\n");
     rc = pros_acpi_find_madt(boot_acpi_rsdp, boot_acpi_rsdp_size,
                              acpi_phys_reader, &reader,
                              &boot_acpi_topology);
