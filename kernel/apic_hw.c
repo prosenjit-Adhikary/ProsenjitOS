@@ -4,6 +4,49 @@
 /* Implemented in the x86-64 IDT assembly module. It returns nonzero only
  * when the exact RDMSR instruction raised a recoverable #GP. */
 extern int pros_apic_rdmsr_safe(uint64_t *value);
+extern int pros_apic_wrmsr_safe(uint64_t value);
+
+#define APIC_IF_FLAG (1ULL << 9)
+#define LAPIC_TPR 0x080u
+#define LAPIC_EOI 0x0B0u
+#define LAPIC_ESR 0x280u
+#define LAPIC_LVT_CMCI 0x2F0u
+#define LAPIC_LVT_TIMER 0x320u
+#define LAPIC_LVT_THERMAL 0x330u
+#define LAPIC_LVT_PERF 0x340u
+#define LAPIC_LVT_LINT0 0x350u
+#define LAPIC_LVT_LINT1 0x360u
+#define LAPIC_LVT_ERROR 0x370u
+#define LAPIC_SVR 0x0F0u
+#define LAPIC_LVT_MASK (1u << 16)
+#define IOAPIC_REGSEL 0u
+#define IOAPIC_IOWIN 4u
+#define IOAPIC_REDIR_BASE 0x10u
+#define IOAPIC_REDIR_MASK (1u << 16)
+
+static int interrupts_disabled(void)
+{
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0" : "=r"(flags));
+    return (flags & APIC_IF_FLAG) == 0u;
+}
+
+static uint32_t ioapic_read_register(volatile uint32_t *registers,
+                                     uint8_t index)
+{
+    registers[IOAPIC_REGSEL] = index;
+    __asm__ volatile ("" ::: "memory");
+    return registers[IOAPIC_IOWIN];
+}
+
+static void ioapic_write_register(volatile uint32_t *registers,
+                                  uint8_t index, uint32_t value)
+{
+    registers[IOAPIC_REGSEL] = index;
+    __asm__ volatile ("" ::: "memory");
+    registers[IOAPIC_IOWIN] = value;
+    __asm__ volatile ("" ::: "memory");
+}
 
 int pros_apic_read_base_msr(uint8_t has_msr, uint8_t has_apic,
                             uint64_t *value)
@@ -19,6 +62,93 @@ int pros_apic_read_base_msr(uint8_t has_msr, uint8_t has_apic,
 
     *value = raw;
     return PROS_APIC_OK;
+}
+
+
+int pros_apic_write_base_msr(uint64_t value)
+{
+    return pros_apic_wrmsr_safe(value) == 0 ?
+           PROS_APIC_OK : PROS_APIC_EUNSUPPORTED;
+}
+
+int pros_apic_lapic_initialize(volatile uint32_t *registers,
+                               uint8_t max_lvt_entry,
+                               uint8_t spurious_vector,
+                               uint8_t error_vector)
+{
+    if (!registers || !interrupts_disabled() ||
+        spurious_vector != PROS_APIC_VECTOR_SPURIOUS ||
+        error_vector != PROS_APIC_VECTOR_ERROR)
+        return PROS_APIC_EINVAL;
+    /* APIC error LVT is architectural index 5. Do not touch optional LVTs
+     * that the reported APIC version says are absent. */
+    if (max_lvt_entry < 5u)
+        return PROS_APIC_EUNSUPPORTED;
+
+    registers[LAPIC_TPR / 4u] = 0u;
+    registers[LAPIC_LVT_TIMER / 4u] = LAPIC_LVT_MASK;
+    registers[LAPIC_LVT_THERMAL / 4u] = LAPIC_LVT_MASK;
+    registers[LAPIC_LVT_PERF / 4u] = LAPIC_LVT_MASK;
+    registers[LAPIC_LVT_LINT0 / 4u] = LAPIC_LVT_MASK;
+    registers[LAPIC_LVT_LINT1 / 4u] = LAPIC_LVT_MASK;
+    registers[LAPIC_LVT_ERROR / 4u] =
+        LAPIC_LVT_MASK | (uint32_t)error_vector;
+    if (max_lvt_entry >= 6u)
+        registers[LAPIC_LVT_CMCI / 4u] = LAPIC_LVT_MASK;
+
+    /* Clear any stale APIC error status before enabling the spurious vector. */
+    (void)registers[LAPIC_ESR / 4u];
+    registers[LAPIC_ESR / 4u] = 0u;
+    (void)registers[LAPIC_ESR / 4u];
+
+    __asm__ volatile ("mfence" ::: "memory");
+    registers[LAPIC_SVR / 4u] = (1u << 8) | (uint32_t)spurious_vector;
+    __asm__ volatile ("mfence" ::: "memory");
+    return PROS_APIC_OK;
+}
+
+void pros_apic_lapic_eoi(volatile uint32_t *registers)
+{
+    if (!registers)
+        return;
+    __asm__ volatile ("" ::: "memory");
+    registers[LAPIC_EOI / 4u] = 0u;
+    __asm__ volatile ("mfence" ::: "memory");
+}
+
+uint32_t pros_apic_lapic_read_clear_esr(volatile uint32_t *registers)
+{
+    uint32_t status;
+    if (!registers)
+        return 0u;
+    status = registers[LAPIC_ESR / 4u];
+    registers[LAPIC_ESR / 4u] = 0u;
+    (void)registers[LAPIC_ESR / 4u];
+    __asm__ volatile ("mfence" ::: "memory");
+    return status;
+}
+
+int pros_apic_ioapic_mask_all(struct pros_apic_ioapic_probe *probe)
+{
+    volatile uint32_t *registers;
+    uint32_t failures = 0u;
+
+    if (!probe || !probe->virtual_address ||
+        probe->redirection_count == 0u ||
+        probe->redirection_count > PROS_APIC_IOAPIC_MAX_REDIRECTIONS ||
+        !interrupts_disabled())
+        return PROS_APIC_EINVAL;
+
+    registers = (volatile uint32_t *)(uintptr_t)probe->virtual_address;
+    for (uint32_t pin = 0u; pin < probe->redirection_count; ++pin) {
+        uint8_t low_index = (uint8_t)(IOAPIC_REDIR_BASE + (pin * 2u));
+        uint32_t low = ioapic_read_register(registers, low_index);
+        ioapic_write_register(registers, low_index, low | IOAPIC_REDIR_MASK);
+        if ((ioapic_read_register(registers, low_index) &
+             IOAPIC_REDIR_MASK) == 0u)
+            ++failures;
+    }
+    return failures == 0u ? PROS_APIC_OK : PROS_APIC_EBUSY;
 }
 
 int pros_apic_probe_ioapic(const struct pros_acpi_madt_ioapic *entry,
@@ -68,7 +198,7 @@ int pros_apic_probe_ioapic(const struct pros_acpi_madt_ioapic *entry,
     out->virtual_address = mapped;
     out->version = version_register;
     out->redirection_count = ((version_register >> 16) & 0xFFu) + 1u;
-    if (out->redirection_count == 0u || out->redirection_count > 256u) {
+    if (out->redirection_count == 0u || out->redirection_count > PROS_APIC_IOAPIC_MAX_REDIRECTIONS) {
         paging_unmap_mmio_region(mapped, 0x1000u);
         out->virtual_address = 0u;
         out->version = 0u;
