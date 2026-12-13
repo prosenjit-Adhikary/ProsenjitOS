@@ -62,8 +62,9 @@ int main(void)
     CHECK(pros_cpu_local_find_apic_id(&registry, 2u, &logical_id) ==
           PROS_CPU_LOCAL_EFORMAT);
     CHECK(logical_id == UINT32_MAX);
+    CHECK(pros_cpu_local_by_id(&registry, 1u) == NULL);
+    CHECK(pros_cpu_local_by_id_const(&registry, 1u) == NULL);
     registry.cpus[0].self = (uint64_t)(uintptr_t)&registry.cpus[0];
-
     CHECK(pros_cpu_local_by_id(&registry, 1u) == &registry.cpus[1]);
     CHECK(pros_cpu_local_by_id(&registry, 3u) == NULL);
     CHECK(pros_cpu_local_by_id(NULL, 0u) == NULL);
