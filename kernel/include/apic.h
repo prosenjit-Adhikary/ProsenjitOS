@@ -155,6 +155,27 @@ int kernel_apic_unmask_vector(uint8_t vector, uint8_t owner);
 int kernel_apic_mask_vector(uint8_t vector, uint8_t owner);
 int kernel_apic_vector_release(uint8_t vector, uint8_t owner);
 
+/* Pure LAPIC timer encoders/calibration arithmetic; safe for host tests. */
+int pros_apic_encode_lapic_timer_lvt(uint8_t vector, uint8_t periodic,
+                                     uint8_t masked, uint32_t *value_out);
+int pros_apic_calculate_lapic_timer_count(uint32_t elapsed_counts,
+                                          uint32_t reference_ticks,
+                                          uint32_t reference_hz,
+                                          uint32_t target_hz,
+                                          uint32_t *count_out);
+
+/* Early-BSP-only LAPIC timer programming. Divide encoding follows the
+ * architectural DIVIDE_CONFIG field: 0..7 encode /2,/4,/8,/16,/32,/64,/128,/1.
+ * Configure always leaves the timer masked; explicit unmask is separate. */
+int pros_apic_lapic_timer_configure(volatile uint32_t *registers,
+                                    uint8_t vector, uint8_t periodic,
+                                    uint8_t divide_encoding,
+                                    uint32_t initial_count);
+int pros_apic_lapic_timer_set_mask(volatile uint32_t *registers,
+                                   uint8_t masked);
+int pros_apic_lapic_timer_stop(volatile uint32_t *registers);
+uint32_t pros_apic_lapic_timer_current_count(volatile uint32_t *registers);
+
 /* Pure decoder: does not execute RDMSR/WRMSR or touch hardware. */
 int pros_apic_decode_base_msr(uint64_t value, uint8_t has_msr,
                               uint8_t has_apic, uint8_t physical_address_bits,
