@@ -36,11 +36,25 @@ int main(void)
           PROS_CPU_ARCH_OK);
     CHECK(pros_cpu_arch_validate(&state, &cpu) == PROS_CPU_ARCH_OK);
     CHECK(cpu.arch_state == (uint64_t)(uintptr_t)&state);
-    CHECK(pros_cpu_arch_state_for_cpu(&cpu) == &state);
+    struct pros_cpu_arch_state state_storage[2] __attribute__((aligned(64)));
+    memset(state_storage, 0, sizeof(state_storage));
+    state_storage[0] = state;
+    CHECK(pros_cpu_arch_state_for_cpu(&cpu, state_storage, 2u) ==
+          &state_storage[0]);
     memset(&other_state, 0, sizeof(other_state));
     CHECK(pros_cpu_arch_validate(&other_state, &cpu) == PROS_CPU_ARCH_EFORMAT);
     cpu.arch_state = (uint64_t)(uintptr_t)&other_state;
-    CHECK(pros_cpu_arch_state_for_cpu(&cpu) == NULL);
+    CHECK(pros_cpu_arch_state_for_cpu(&cpu, state_storage, 2u) == NULL);
+    /* An aligned but arbitrary address must be rejected before dereference. */
+    cpu.arch_state = 0x0000000000001000ULL;
+    CHECK(pros_cpu_arch_state_for_cpu(&cpu, state_storage, 2u) == NULL);
+    cpu.arch_state = (uint64_t)(uintptr_t)&state_storage[1];
+    CHECK(pros_cpu_arch_state_for_cpu(&cpu, state_storage, 2u) == NULL);
+    cpu.arch_state = (uint64_t)(uintptr_t)&state_storage[0];
+    CHECK(pros_cpu_arch_state_for_cpu(&cpu, state_storage, 0u) == NULL);
+    CHECK(pros_cpu_arch_state_for_cpu(&cpu, state_storage,
+                                      PROS_CPU_TOPOLOGY_MAX_CPUS + 1u) == NULL);
+    /* Continue descriptor tests against the original object. */
     cpu.arch_state = (uint64_t)(uintptr_t)&state;
     CHECK(state.tss.rsp0 == rsp0);
     CHECK(state.tss.ist1 == ist1 && state.tss.ist2 == ist2 &&
