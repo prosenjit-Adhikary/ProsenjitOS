@@ -3,7 +3,6 @@
 Status: **The first x86-64 xAPIC milestone is implemented and exact-head QEMU/CI validated on PR #787.** The branch includes guarded IA32_APIC_BASE access, ACPI MADT discovery and parsing, LAPIC initialization with masked LVTs and dedicated error/spurious vectors, IOAPIC discovery/mask-all/readback, vector ownership and route lifecycle, a bounded RTC IRQ8/GSI delivery test, and exactly-once LAPIC EOI verification. Physical hardware validation is intentionally outstanding and cannot be performed in the current environment. x2APIC operation, AP startup/SMP scheduling, MSI/MSI-X, and xHCI interrupt enablement remain separate future milestones.
 
 
-Status: **xAPIC Stage A/B/C/D foundations are implemented on PR #787's feature branch: guarded APIC-base MSR read/write, LAPIC software enable with masked LVTs and spurious/error vectors, read-only LAPIC/IOAPIC discovery, mask-all IOAPIC initialization, masked redirection programming/readback, live IDT stubs/vector ownership, and exactly-once LAPIC EOI dispatch. BSP-only GSI/ISA route lifecycle APIs are implemented. The RTC GSI delivery test is complete in QEMU. IOAPIC selector/window transactions use an atomic serialization lock; the broader route/vector registry remains BSP-only until SMP/AP startup is implemented.** Re-audit this design against the final integration base before merge.
 
 ## 1. Existing foundations to reuse
 
