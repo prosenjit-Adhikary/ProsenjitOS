@@ -52,6 +52,8 @@ int main(void)
     CHECK(memcmp(&cpu, &rsp0_saved_cpu, sizeof(cpu)) == 0);
     /* Restore the original bootstrap stack for the remaining descriptor tests. */
     CHECK(pros_cpu_arch_set_rsp0(&state, &cpu, rsp0) == PROS_CPU_ARCH_OK);
+    CHECK(pros_cpu_arch_set_rsp0(0, &cpu, rsp0) == PROS_CPU_ARCH_EINVAL);
+    CHECK(pros_cpu_arch_set_rsp0(&state, 0, rsp0) == PROS_CPU_ARCH_EINVAL);
     CHECK(state.tss.iomap_base == PROS_CPU_ARCH_TSS_BYTES);
     CHECK(cpu.gdt_limit == sizeof(state.gdt) - 1u);
     CHECK(cpu.tss_selector == PROS_CPU_ARCH_TSS_SELECTOR);
