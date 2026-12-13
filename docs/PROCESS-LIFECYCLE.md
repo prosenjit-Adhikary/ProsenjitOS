@@ -418,3 +418,11 @@ This checkpoint refreshes the Phase 3 status against live PR heads and exact-hea
 9. Run the required exact-final-head warnings-as-errors, static/security, kernel/QEMU, ABI, IPC/EVENT, and applicable SMP tests after the final combined ancestry is stable.
 
 **Status at this checkpoint: Phase 3 PARTIALLY IMPLEMENTED / IN PROGRESS.** No Phase 3 completion claim is made. The DML foundation and host/security validation are present, but real CPL3 integration, production failure/security regressions, reviewed dependency integration, and SMP/multi-session gates remain open.
+
+
+### 2026-12-13 — CI failure follow-up
+
+- PR #783 exact-head Build/Boot run 49067328864 failed during ISO QEMU boot after the kernel printed `IPC channel owner-lifecycle self-test failed rc=0xFFFFFFFFFFFFFFF1` (self-test return -15). Earlier kernel milestones, including object/handle lifecycle and capability revocation, had passed. The failing assertion is the new IPC receive-reservation test that sends a second message while a synthetic blocked waiter remains queued. The previous compound assertion did not identify which subcondition failed.
+- Added deterministic subcondition return codes in commit `86836dc0c10d776863ae5a84ff02e088506f0b24` to distinguish send failure, waiter-count mutation, waiter identity mutation, and queue-count mismatch. Exact-head Build/Boot run 49067604879 was pending and Security Architecture run 49067604859 was in progress at this update. Root cause and fix are not yet established.
+- PR #788 exact-head Build/Boot run 49067395271 failed QEMU after compilation and host DML tests succeeded. The required marker `coordinated IPC production signal/revoke worker handoff passed` was absent. QEMU diagnostics locate the last worker execution at `wait_worker_entry+0x542`, immediately after its STI/HLT park sequence; this is evidence of a stalled worker-handoff path, not proof of the underlying cause. Security Architecture run 49067395274 succeeded. Keep this PR failing until the IPC worker handoff is diagnosed, corrected, and rerun.
+- PR #779 audit documentation commit `9a5dfba435a84df25ace9119e876d73aa4ba8984` passed exact-head Build/Boot run 49067476906 and Security Architecture run 49067476874. Documentation checks passing do not imply the dependent implementation PRs pass.
