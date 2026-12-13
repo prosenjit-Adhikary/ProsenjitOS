@@ -10,6 +10,10 @@ int main(void)
 {
     struct pros_cpu_arch_state state;
     struct pros_cpu_local cpu;
+    uint8_t misaligned_state_storage[sizeof(struct pros_cpu_arch_state) + 64u]
+        __attribute__((aligned(64)));
+    uint8_t misaligned_cpu_storage[sizeof(struct pros_cpu_local) + 64u]
+        __attribute__((aligned(64)));
     memset(&state, 0xA5, sizeof(state));
     memset(&cpu, 0, sizeof(cpu));
     cpu.logical_id = 0u;
@@ -32,6 +36,22 @@ int main(void)
     CHECK(state.tss.iomap_base == PROS_CPU_ARCH_TSS_BYTES);
     CHECK(cpu.gdt_limit == sizeof(state.gdt) - 1u);
     CHECK(cpu.tss_selector == PROS_CPU_ARCH_TSS_SELECTOR);
+
+    /* Reject misaligned descriptor/CPU-local storage before dereferencing. */
+    CHECK(pros_cpu_arch_prepare(
+              (struct pros_cpu_arch_state *)(void *)(misaligned_state_storage + 1u),
+              &cpu, rsp0, ist1, ist2, ist3) == PROS_CPU_ARCH_EADDRESS);
+    CHECK(pros_cpu_arch_prepare(
+              &state,
+              (struct pros_cpu_local *)(void *)(misaligned_cpu_storage + 1u),
+              rsp0, ist1, ist2, ist3) == PROS_CPU_ARCH_EADDRESS);
+    CHECK(pros_cpu_arch_validate(
+              (const struct pros_cpu_arch_state *)(const void *)(misaligned_state_storage + 1u),
+              &cpu) == PROS_CPU_ARCH_EADDRESS);
+    CHECK(pros_cpu_arch_validate(
+              &state,
+              (const struct pros_cpu_local *)(const void *)(misaligned_cpu_storage + 1u))
+          == PROS_CPU_ARCH_EADDRESS);
 
     struct pros_cpu_arch_state saved_state = state;
     struct pros_cpu_local saved_cpu = cpu;
