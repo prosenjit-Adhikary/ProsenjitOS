@@ -65,3 +65,11 @@ PR #784 provides a combined source head and passed the DML host/security workflo
 - The combined-head build job ran the DML host suite and logs confirm: `desktop manager tests passed`, `desktop runtime tests passed`, `desktop native process backend tests passed`, `DML session control protocol tests passed`, and `desktop catalog tests passed`.
 - Kernel build/QEMU steps were skipped for this DML-only diff. The unchanged kernel/IPC base head `ed84a255983283b867ce0ffa7687f7327d89e89f` (PR #783) separately passed warnings-as-errors kernel build and ISO QEMU boot in Build/Boot run `48697198051`; Security Architecture run `48697198027` also succeeded. PR #783's Native BIOS QEMU step was skipped by path policy.
 - This proves source/ABI compilation and host tests across the stacked ancestry, not a real CPL3 DML start/STOP/ACK/reap. The kernel's existing CPL3 IPC/EVENT smoke test is not the same as exercising the DML native backend.
+
+
+## 2026-12-13 — refreshed Phase 2 base integration gate
+
+- The current base dependency PR #783 has advanced to exact head `86836dc0c10d776863ae5a84ff02e088506f0b24`; Build/Boot #49067604879 and Security Architecture #49067604859 both succeeded.
+- This DML integration branch must be validated again against that updated base ancestry. Earlier PR #784 runs #48698256797 (Build/Boot) and #48698256781 (Security) passed on the previous base snapshot and are historical evidence only for that exact merge ref.
+- The DML host tests continue to validate runtime lifecycle/rollback, generation-bound session references, mandatory executable trust callback, native spawn-v2 request construction, STOP/ACK protocol retry behavior, and cleanup retention through injected syscall transports.
+- No actual CPL3 DML application has yet been launched by QEMU through the integrated native backend to prove trusted spawn, STOP/ACK, exit, parent wait/reap, both endpoint closes, and return of process/handle/channel counts to baseline. Suspend/resume, session-associated service restart/supervision, and multi-session isolation remain unimplemented.
