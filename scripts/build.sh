@@ -62,6 +62,12 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
     -o "$BUILD/cpu_local_test"
 "$BUILD/cpu_local_test"
 
+# Validate per-core x86-64 GDT/TSS descriptor construction without privileged LGDT/LTR.
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/cpu_arch.c" "$ROOT/tests/cpu_arch_test.c" \
+    -o "$BUILD/cpu_arch_test"
+"$BUILD/cpu_arch_test"
+
 # Decode the CPUID.01H:EDX feature snapshot already captured by boot/entry.asm.
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
     "$ROOT/kernel/cpu_features.c" "$ROOT/tests/cpu_features_test.c" \
@@ -119,7 +125,8 @@ gcc "${CFLAGS[@]}" -c "$ROOT/kernel/boot_protocol.c" -o "$BUILD/obj/boot_protoco
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_features.c" -o "$BUILD/obj/cpu_features.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_topology.c" -o "$BUILD/obj/cpu_topology.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_runtime.c" -o "$BUILD/obj/cpu_runtime.o"
-gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_local.c" -o "$BUILD/obj/cpu_local.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_local.c" -o "$BUILD/obj/cpu_local.o" "$BUILD/obj/cpu_arch.o"
+gcc "${CFLAGS[@]}" -c "$ROOT/kernel/cpu_arch.c" -o "$BUILD/obj/cpu_arch.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/apic.c" -o "$BUILD/obj/apic.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/apic_hw.c" -o "$BUILD/obj/apic_hw.o"
 gcc "${CFLAGS[@]}" -c "$ROOT/kernel/acpi_madt.c" -o "$BUILD/obj/acpi_madt.o"
