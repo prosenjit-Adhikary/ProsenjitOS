@@ -78,12 +78,5 @@ int pic_set_irq_mask(uint8_t irq, uint8_t masked)
     else
         mask &= (uint8_t)~(1u << (irq & 7u));
     pic_out8(port, mask);
-
-    /* A slave IRQ requires the master cascade line to be unmasked. */
-    if (irq >= 8u && !masked) {
-        uint8_t master = pic_in8(0x21u);
-        master &= (uint8_t)~(1u << 2);
-        pic_out8(0x21u, master);
-    }
     return 0;
 }
