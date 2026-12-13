@@ -76,14 +76,23 @@ int pros_apic_lapic_initialize(volatile uint32_t *registers,
                                uint8_t spurious_vector,
                                uint8_t error_vector)
 {
+    uint32_t svr;
+
     if (!registers || !interrupts_disabled() ||
         spurious_vector != PROS_APIC_VECTOR_SPURIOUS ||
         error_vector != PROS_APIC_VECTOR_ERROR)
         return PROS_APIC_EINVAL;
-    /* APIC error LVT is architectural index 5. Do not touch optional LVTs
-     * that the reported APIC version says are absent. */
-    if (max_lvt_entry < 5u)
+    /* The supported register map currently covers architectural LVT 0..6.
+     * Refuse unknown extended LVT layouts rather than leave an unmasked
+     * source active with no registered handler. */
+    if (max_lvt_entry < 5u || max_lvt_entry > 6u)
         return PROS_APIC_EUNSUPPORTED;
+
+    /* Disable software delivery first. On any later readback failure, the
+     * legacy PIC/PIT remains usable and the LAPIC cannot inject interrupts. */
+    svr = registers[LAPIC_SVR / 4u];
+    registers[LAPIC_SVR / 4u] = svr & ~(1u << 8);
+    __asm__ volatile ("mfence" ::: "memory");
 
     registers[LAPIC_TPR / 4u] = 0u;
     registers[LAPIC_LVT_TIMER / 4u] = LAPIC_LVT_MASK;
@@ -96,7 +105,20 @@ int pros_apic_lapic_initialize(volatile uint32_t *registers,
     if (max_lvt_entry >= 6u)
         registers[LAPIC_LVT_CMCI / 4u] = LAPIC_LVT_MASK;
 
-    /* Clear any stale APIC error status before enabling the spurious vector. */
+    if (registers[LAPIC_TPR / 4u] != 0u ||
+        (registers[LAPIC_LVT_TIMER / 4u] & LAPIC_LVT_MASK) == 0u ||
+        (registers[LAPIC_LVT_THERMAL / 4u] & LAPIC_LVT_MASK) == 0u ||
+        (registers[LAPIC_LVT_PERF / 4u] & LAPIC_LVT_MASK) == 0u ||
+        (registers[LAPIC_LVT_LINT0 / 4u] & LAPIC_LVT_MASK) == 0u ||
+        (registers[LAPIC_LVT_LINT1 / 4u] & LAPIC_LVT_MASK) == 0u ||
+        (registers[LAPIC_LVT_ERROR / 4u] &
+         (LAPIC_LVT_MASK | 0xFFu)) !=
+        (LAPIC_LVT_MASK | (uint32_t)error_vector) ||
+        (max_lvt_entry >= 6u &&
+         (registers[LAPIC_LVT_CMCI / 4u] & LAPIC_LVT_MASK) == 0u))
+        return PROS_APIC_EBUSY;
+
+    /* Clear stale error status before software delivery is re-enabled. */
     (void)registers[LAPIC_ESR / 4u];
     registers[LAPIC_ESR / 4u] = 0u;
     (void)registers[LAPIC_ESR / 4u];
@@ -104,6 +126,13 @@ int pros_apic_lapic_initialize(volatile uint32_t *registers,
     __asm__ volatile ("mfence" ::: "memory");
     registers[LAPIC_SVR / 4u] = (1u << 8) | (uint32_t)spurious_vector;
     __asm__ volatile ("mfence" ::: "memory");
+    svr = registers[LAPIC_SVR / 4u];
+    if ((svr & ((1u << 8) | 0xFFu)) !=
+        ((1u << 8) | (uint32_t)spurious_vector)) {
+        registers[LAPIC_SVR / 4u] = svr & ~(1u << 8);
+        __asm__ volatile ("mfence" ::: "memory");
+        return PROS_APIC_EBUSY;
+    }
     return PROS_APIC_OK;
 }
 
