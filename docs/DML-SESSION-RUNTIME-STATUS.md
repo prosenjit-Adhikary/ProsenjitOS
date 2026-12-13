@@ -137,3 +137,10 @@ The next prerequisite is a separately reviewed minimal freestanding userspace ex
 - Tightened `scripts/test_dml_user_elf.sh` to mirror the loader's minimum user VA, stack exclusion, supported PF bits, no-W+X rule, maximum `p_align` (`0x10000000`), page congruence, and `p_align` congruence. It still rejects PT_INTERP/PT_DYNAMIC/PT_TLS and overlapping PT_LOAD ranges.
 - Commits: `5ecba3dc10650f7ecdca4f0fd22b64e7370f76e8`, `25949c3d3074adbfb250c13150202476f54ea4fd`, `0f666b92fff37c91d2c18906189be625f08c355d`.
 - Exact-head CI for the updated loader-compatible artifact is pending. The earlier `3a6a...` Build/Boot and Security workflows passed, including the DML host/artifact test, but must not be treated as validation of the later address-contract correction. No actual CPL3 launch has been performed; Phase 3 remains IN PROGRESS / NOT COMPLETE.
+
+
+## 2026-12-13 — high-address ELF relocation correction
+
+- The exact-head Build/Boot run `49135982625` for `8a9ee6ca831d7584edf7ef46173464f36b2d231b` passed the four existing DML host suites but failed the new static ELF link: default x86-64 small-model relocations could not represent the kernel's high user VA (`0x8000004000`), producing `R_X86_64_32` / `R_X86_64_32S relocation truncated` diagnostics.
+- Updated the freestanding C and assembly compile commands in `scripts/test_dml_user_elf.sh` to use `-mcmodel=large`, matching the high userspace virtual-address layout. Commit: `9aad5ec8b759521cfd03078871835983e84a87fb`.
+- The corrected high-address final ELF link and the kernel-matched structural validator are pending exact-head CI. The failed run did not proceed to kernel build or QEMU; those steps were skipped after the DML artifact gate failed. Phase 3 remains IN PROGRESS / NOT COMPLETE.
