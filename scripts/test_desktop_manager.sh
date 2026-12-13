@@ -46,6 +46,30 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 "$TMP_DIR/dml_session_control_test"
 
+
+# Compile the native DML implementation with the kernel's CPL3 code-generation
+# constraints as well as the host test flags above. This is a compile-time ABI
+# gate only; it does not claim that the resulting objects have been launched
+# by the kernel or that the DML backend has passed a QEMU lifecycle test.
+FREESTANDING_CFLAGS=(
+  -std=c11 -Wall -Wextra -Werror -pedantic -O2
+  -m64 -march=x86-64 -mtune=generic
+  -ffreestanding -fno-builtin -fno-pie -fno-stack-protector
+  -mno-red-zone -mno-sse -mno-mmx
+  -I"$ROOT/user/desktop" -I"$ROOT/include"
+)
+mkdir -p "$TMP_DIR/freestanding"
+for source in \
+  desktop_manager.c \
+  dml_runtime.c \
+  dml_native_backend.c \
+  dml_session_control.c
+do
+  "$CC_BIN" "${FREESTANDING_CFLAGS[@]}" -c \
+    "$ROOT/user/desktop/$source" \
+    -o "$TMP_DIR/freestanding/${source%.c}.o"
+done
+
 # Catalog consistency remains part of the same desktop-only CI entry point.
 bash -n "$ROOT/scripts/test_desktop_catalog.sh"
 bash "$ROOT/scripts/test_desktop_catalog.sh"
