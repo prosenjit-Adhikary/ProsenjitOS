@@ -53,6 +53,14 @@ int main(void)
               (const struct pros_cpu_local *)(const void *)(misaligned_cpu_storage + 1u))
           == PROS_CPU_ARCH_EADDRESS);
 
+    /* GDT/TSS state and its CPU-local owner must be disjoint objects. */
+    CHECK(pros_cpu_arch_prepare(
+              &state, (struct pros_cpu_local *)(void *)&state,
+              rsp0, ist1, ist2, ist3) == PROS_CPU_ARCH_EADDRESS);
+    CHECK(pros_cpu_arch_validate(
+              &state, (const struct pros_cpu_local *)(const void *)&state)
+          == PROS_CPU_ARCH_EADDRESS);
+
     struct pros_cpu_arch_state saved_state = state;
     struct pros_cpu_local saved_cpu = cpu;
     CHECK(pros_cpu_arch_prepare(&state, &cpu, rsp0, ist1, 0x1000u, ist3) ==
