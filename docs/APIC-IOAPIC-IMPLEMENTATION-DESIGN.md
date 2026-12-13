@@ -1,6 +1,6 @@
 # Local APIC and IOAPIC Implementation Design
 
-Status: **Stage A1/A2, read-only LAPIC/IOAPIC discovery, and the pure APIC vector ownership registry are implemented on PR #787's feature branch. APIC software enable, masked IOAPIC redirection programming, live IDT/vector wiring, EOI delivery, and controlled IRQ routing remain pending.** Re-audit this design against the final integration base before merge.
+Status: **xAPIC Stage A/B/C/D foundations are implemented on PR #787's feature branch: guarded APIC-base MSR read/write, LAPIC software enable with masked LVTs and spurious/error vectors, read-only LAPIC/IOAPIC discovery, mask-all IOAPIC initialization, masked redirection programming/readback, live IDT stubs/vector ownership, and exactly-once LAPIC EOI dispatch. BSP-only GSI/ISA route lifecycle APIs are implemented. A real non-critical GSI delivery test and SMP-safe IOAPIC locking remain pending; x2APIC/MSI/MSI-X are out of scope.** Re-audit this design against the final integration base before merge.
 
 ## 1. Existing foundations to reuse
 
@@ -26,38 +26,40 @@ Status: **Stage A1/A2, read-only LAPIC/IOAPIC discovery, and the pure APIC vecto
 2. Completed in PR #691: decode MSR, PAE, and APIC feature bits through kernel/cpu_features.c; host tests cover each bit independently, combined bits, zero bits, and null output. Kernel boot logs the snapshot. Missing APIC support is informational and does not stop legacy PIC/PIT boot.
 3. Implemented on this branch: gate the read on CPUID MSR and APIC bits, then use a single-purpose x86-64 RDMSR helper. Its #GP recovery is restricted to the exact RDMSR instruction RIP; unrelated #GP exceptions retain the fatal exception path.
 4. Implemented on this branch: decode IA32_APIC_BASE without changing it; reject reserved bits, invalid alignment, and physical-width overflow. An inaccessible MSR returns a recoverable unavailable result.
-5. Implemented on this branch: detect x2APIC mode and report it unsupported without writing mode-changing MSR bits. Only xAPIC mode proceeds to address consistency checks.
-6. Implemented on this branch: validate the MADT LAPIC/IOAPIC topology and require the MADT LAPIC address to match IA32_APIC_BASE before marking xAPIC discovery eligible. If the APIC global-enable bit is clear, do not enable it in this stage; retain PIC/PIT.
-7. Preserve the legacy PIC path on all failures. The MADT PCAT-compatible flag remains a platform hint, not permission to disable PIC before APIC setup is complete.
+5. Implemented on this branch: detect x2APIC mode and report it unsupported without changing mode bits. Only xAPIC mode proceeds.
+6. Implemented on this branch: validate MADT topology and require the MADT LAPIC address to match IA32_APIC_BASE.
+7. Implemented on this branch: if xAPIC global enable is clear, perform a narrowly #GP-recoverable WRMSR that sets only the enable bit, then read back and revalidate base, mode, enable, and BSP state.
+8. Preserve the legacy PIC/PIT timer on all failures. The MADT PCAT-compatible flag remains a platform hint, not permission to disable PIC before APIC setup is complete.
 
 ## 4. Stage B — Local APIC mapping and safe minimal initialization
 
 1. Use MADT's 64-bit Local APIC Address Override when present; otherwise use the validated MADT LAPIC address. Cross-check it against IA32_APIC_BASE. Any disagreement must be handled by an explicit policy and diagnostic; do not silently map one arbitrary address.
 2. Implemented on this branch: map the page-aligned LAPIC physical region with the existing uncached MMIO mapper after xAPIC global enable and MADT/MSR address agreement are proven. Mapping failure retains PIC/PIT.
 3. Implemented on this branch: read LAPIC ID and version registers only; reject reserved register bits, unsupported zero version, and a BSP APIC ID not present as an enabled xAPIC processor in the MADT. The mapping is retained for the next stage. No LAPIC register is written.
-4. Pending: validate version/max-LVT semantics before accessing optional LVT registers.
-5. Pending: program a reserved spurious-interrupt vector only after an IDT gate and handler are registered. Set the software-enable bit only after this prerequisite is true.
-6. Add a bounded register access layer with documented register offsets, read/write semantics, reserved-bit masks, and compiler/memory ordering. Never perform arbitrary read-modify-write on registers with write-one-to-clear or reserved fields.
-6. Keep the PIC/PIT timer running. No IOAPIC route is unmasked in Stage B.
+4. Implemented on this branch: require the error LVT to exist before initialization; touch CMCI only when the reported max-LVT index includes it.
+5. Implemented on this branch: register dedicated 0xFE error and 0xFF spurious IDT gates before APIC enable; mask timer, thermal, performance, LINT0/LINT1, error, and optional CMCI LVTs; clear ESR; set TPR=0; enable the spurious vector in SVR last.
+6. Implemented on this branch: provide bounded LAPIC EOI/ESR helpers with explicit register offsets and memory ordering. Spurious dispatch does not EOI; error and external vectors EOI exactly once.
+7. Keep the PIC/PIT timer running. No IOAPIC route is automatically unmasked at boot.
 
 ## 5. Stage C — IOAPIC discovery and masked redirection programming
 
 1. For each MADT IOAPIC entry, validate nonzero/aligned MMIO address, unique ID, GSI base, and non-overlapping GSI range.
 2. Map each IOAPIC through the existing uncached MMIO mapper. Read IOAPIC version to determine the redirection-entry count; bound all register indices.
-3. Implemented for the early-boot probe only: require IF=0 and no AP startup before touching the shared selector/window pair. A runtime lock is still required before concurrent access is introduced.
-4. Implemented on this branch: use the hardware-reported redirection counts to reject overlapping GSI ranges and require each MADT ISO GSI to be covered by exactly one IOAPIC.
-5. Implemented in the pure MADT resolver: decode ISO polarity and trigger fields according to ACPI-defined encodings and reject reserved values.
-6. Pending: program a redirection entry masked first. Validate vector, delivery mode, destination APIC ID, polarity, trigger mode, and reserved bits. Read back and verify the masked entry before any later unmask.
-7. Keep all entries masked until a registered handler, vector allocation, destination CPU, and EOI path are available.
+3. Implemented for the early-BSP path: require IF=0 before touching the shared selector/window pair; no AP startup or concurrent selector access is allowed.
+4. Implemented on this branch: use hardware redirection counts to reject overlapping GSI ranges and require every MADT ISO GSI to have exactly one owner. Enforce the 120-entry IOREGSEL index limit.
+5. Implemented in the pure MADT resolver: decode ISO polarity/trigger fields and reject reserved values.
+6. Implemented on this branch: mask every IOAPIC redirection entry and verify mask readback before enabling LAPIC software delivery.
+7. Implemented on this branch: program a route masked-first, physical fixed delivery, validated vector/destination/electrical flags, then read back vector, polarity, trigger, destination, and mask state.
+8. Keep all entries masked until a registered handler, vector allocation, destination CPU, and EOI path are available.
 8. Preserve rollback: on any failure, leave affected routes masked, retain PIC/PIT operation, and release only mappings/resources acquired by the failed attempt.
 
 ## 6. Stage D — interrupt vector ownership and EOI
 
 1. Implemented on this branch: audit the current IDT layout (exceptions 0–31, PIC vectors 0x20–0x2F, syscall 0x80) and reserve those plus 0xE0–0xFF for kernel/APIC system vectors. External allocation is limited to 0x40–0xDF excluding 0x80.
 2. Implemented on this branch: add a single vector owner registry with allocate, handler-registration, activate, deactivate, and release transitions. Duplicate ownership and reserved vectors are rejected; release is blocked while a route is active.
-3. Implemented as a registry invariant: route activation is rejected until the owner confirms that its IDT handler has been registered. Wiring the registry to live IDT gates and IOAPIC route programming remains pending. The dispatcher must validate the vector and use the established interrupt-frame ABI.
-4. Implement LAPIC EOI in the common APIC interrupt exit path. Ensure exactly one EOI for each accepted APIC interrupt; do not send PIC EOI for APIC-delivered interrupts.
-5. Spurious interrupts must follow the APIC-defined no-EOI rule. Error and spurious vectors need dedicated handlers and tests.
+3. Implemented on this branch: install default IDT stubs for the external APIC vector range (excluding syscall 0x80), wire the owner registry to live handlers, and reject route setup until a handler is registered.
+4. Implemented on this branch: BSP-only route APIs configure masked GSI/ISA routes, unmask only registered/active routes, mask before deactivation, and prevent vector release while a route is active.
+5. Implemented on this branch: common APIC dispatch invokes the registered callback and performs exactly one LAPIC EOI; callbacks must not EOI. Spurious vector follows the no-EOI rule; error vector clears ESR and EOIs.
 6. Keep PIC IRQ EOI behavior unchanged for the existing PIT path.
 
 ## 7. Stage E — controlled GSI routing
@@ -82,8 +84,9 @@ Status: **Stage A1/A2, read-only LAPIC/IOAPIC discovery, and the pure APIC vecto
 - CPUID maximum-leaf and feature-bit cases.
 - MSR unsupported, x2APIC active, invalid base, and physical-width overflow cases.
 - LAPIC register access bounds and reserved-bit handling.
-- IOAPIC version bounds, GSI range overlap, selector/window serialization, ISO polarity/trigger decoding, masked programming/readback, and rollback.
-- Vector reservation, duplicate allocation, handler-before-unmask, exactly-once EOI, and spurious-no-EOI behavior.
+- IOAPIC version/index bounds (including 120-entry selector limit), GSI range overlap, selector/window IF policy, ISO polarity/trigger decoding, masked redirection encoding, and readback/rollback.
+- Vector reservation, duplicate allocation, handler-before-route/unmask, exactly-once EOI, and spurious-no-EOI behavior.
+- Add a mockable MMIO backend or QEMU device-driven test for LAPIC LVT/SVR and IOAPIC redirection register transactions.
 
 ### QEMU
 - Keep existing PIC/PIT timer and legacy boot tests passing.
@@ -102,11 +105,9 @@ Status: **Stage A1/A2, read-only LAPIC/IOAPIC discovery, and the pure APIC vecto
 3. Completed on this branch: implement a CPUID-gated IA32_APIC_BASE read with an exact-instruction #GP fixup; decode reserved bits and compare the firmware LAPIC base against the MSR value.
 4. Completed on this branch: add/test LAPIC ID/version decoding and perform a read-only LAPIC MMIO probe through the existing uncached mapper, validating the BSP ID against MADT.
 5. Completed on this branch: probe IOAPIC IDs/versions, derive hardware redirection counts, validate non-overlapping GSI ranges and exact ISO ownership, and roll back acquired mappings on failure. No redirection entry is modified.
-6. Next: add/test LAPIC software-enable and spurious-vector handler.
-5. Add/test IOAPIC read-only discovery and GSI range map.
-6. Add/test masked redirection programming and readback.
-7. Add vector allocator/handler/EOI path before enabling any route.
-8. Add one controlled non-critical GSI test.
+6. Implemented on this branch: guarded xAPIC global enable, LAPIC LVT masking/SVR enable, and dedicated error/spurious IDT handling.
+7. Implemented on this branch: IOAPIC mask-all, masked route programming/readback, live vector handlers, GSI/ISA route lifecycle, and EOI dispatch.
+8. Pending verification: one controlled non-critical GSI interrupt delivery/EOI round-trip on an APIC-capable QEMU profile and physical hardware.
 9. Only then design MSI/MSI-X programming and xHCI interrupt integration.
 
 At every stage, failure must leave the legacy PIC/PIT boot path intact. If a dependency is missing, stop at that stage rather than adding a partial interrupt path.
