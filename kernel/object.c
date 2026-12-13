@@ -2023,8 +2023,7 @@ int object_wait_set_block_internal(struct pros_object *const *objects, uint32_t 
         publish_rc = thread_wait_registration_publish_link_with_ops(thread, kinds[i], objects[i], ops[i], &release);
         if (publish_rc != 0) {
             failed_release = release;
-            /* Temporary exact-head diagnostic: identify the owner link that failed. */
-            publish_rc = -120 - (int)i;
+            /* Preserve the precise temporary stage code from the link publisher. */
             break;
         }
     }
