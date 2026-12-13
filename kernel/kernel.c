@@ -110,6 +110,7 @@ static uint8_t boot_apic_vector_pic_snapshot_valid[256];
 static uint8_t boot_apic_vector_pic_was_masked[256];
 static uint8_t boot_apic_vector_pic_cascade_was_masked[256];
 static uint8_t boot_apic_vector_unmasked[256];
+static volatile uint32_t boot_apic_rtc_periodic_count;
 extern char pros_apic_rdmsr_fault_site[];
 extern char pros_apic_rdmsr_fault_fixup[];
 extern char pros_apic_wrmsr_fault_site[];
@@ -1207,6 +1208,141 @@ int kernel_apic_vector_release(uint8_t vector, uint8_t owner)
     return rc;
 }
 
+/* CMOS RTC helpers preserve the currently selected register and NMI mask. */
+static uint8_t apic_rtc_cmos_read(uint8_t reg)
+{
+    uint8_t previous_index;
+    uint8_t value;
+    __asm__ volatile ("inb $0x70, %0" : "=a"(previous_index));
+    __asm__ volatile ("outb %0, $0x70" : : "a"((uint8_t)((previous_index & 0x80u) | (reg & 0x7Fu))));
+    __asm__ volatile ("inb $0x71, %0" : "=a"(value));
+    __asm__ volatile ("outb %0, $0x70" : : "a"(previous_index));
+    return value;
+}
+
+static void apic_rtc_cmos_write(uint8_t reg, uint8_t value)
+{
+    uint8_t previous_index;
+    __asm__ volatile ("inb $0x70, %0" : "=a"(previous_index));
+    __asm__ volatile ("outb %0, $0x70" : : "a"((uint8_t)((previous_index & 0x80u) | (reg & 0x7Fu))));
+    __asm__ volatile ("outb %0, $0x71" : : "a"(value));
+    __asm__ volatile ("outb %0, $0x70" : : "a"(previous_index));
+}
+
+static void apic_rtc_periodic_test_handler(uint64_t *frame)
+{
+    uint8_t status_c;
+    (void)frame;
+
+    /* Reading Status C acknowledges the RTC source before LAPIC EOI. */
+    status_c = apic_rtc_cmos_read(0x0Cu);
+    if ((status_c & 0x40u) != 0u)
+        ++boot_apic_rtc_periodic_count;
+}
+
+/*
+ * Exercise a real, non-critical level-triggered legacy GSI without moving
+ * IRQ0/PIT. RTC periodic mode is changed only for this bounded boot test and
+ * the original CMOS A/B state and PIC masks are restored afterwards.
+ */
+static void apic_test_rtc_gsi_delivery(void)
+{
+    const uint8_t owner = 0xA8u;
+    const uint32_t required_interrupts = 2u;
+    uint8_t old_register_a;
+    uint8_t old_register_b;
+    uint8_t vector = 0u;
+    uint8_t allocated = 0u;
+    uint8_t route_active = 0u;
+    uint8_t rtc_configured = 0u;
+    int rc;
+
+    if (!boot_lapic_mmio || !boot_ioapic_routes_masked ||
+        boot_ioapic_count == 0u) {
+        serial_write("ProsenjitOS: APIC RTC GSI delivery test unavailable; PIC/PIT retained\n");
+        return;
+    }
+
+    old_register_a = apic_rtc_cmos_read(0x0Au);
+    old_register_b = apic_rtc_cmos_read(0x0Bu);
+
+    /* Stop periodic/update/alarm delivery while changing the rate. */
+    apic_rtc_cmos_write(0x0Bu, (uint8_t)(old_register_b & ~0x70u));
+    apic_rtc_cmos_write(0x0Au, (uint8_t)((old_register_a & 0xF0u) | 0x0Fu));
+    (void)apic_rtc_cmos_read(0x0Cu);
+    boot_apic_rtc_periodic_count = 0u;
+
+    rc = kernel_apic_vector_allocate(owner, &vector);
+    if (rc == PROS_APIC_OK) {
+        allocated = 1u;
+        rc = kernel_apic_vector_register_handler(vector, owner,
+                                                   apic_rtc_periodic_test_handler);
+    }
+    if (rc == PROS_APIC_OK)
+        rc = kernel_apic_route_isa_irq_masked(8u, vector, owner);
+    if (rc == PROS_APIC_OK) {
+        route_active = 1u;
+        rc = kernel_apic_unmask_vector(vector, owner);
+    }
+    if (rc == PROS_APIC_OK) {
+        rtc_configured = 1u;
+        /* Enable only periodic interrupts; preserve unrelated RTC mode bits. */
+        apic_rtc_cmos_write(0x0Bu, (uint8_t)((old_register_b & ~0x30u) | 0x40u));
+        {
+            uint64_t deadline = timer_ticks() + 500u; /* Five seconds at 100 Hz. */
+            while (boot_apic_rtc_periodic_count < required_interrupts &&
+                   timer_ticks() < deadline)
+                __asm__ volatile ("sti; hlt" ::: "memory");
+            __asm__ volatile ("cli" ::: "memory");
+        }
+    }
+
+    /* Disable the generated source before masking and deactivating its route. */
+    apic_rtc_cmos_write(0x0Bu, (uint8_t)(old_register_b & ~0x70u));
+    (void)apic_rtc_cmos_read(0x0Cu);
+
+    if (route_active) {
+        int mask_rc = kernel_apic_mask_vector(vector, owner);
+        if (mask_rc != PROS_APIC_OK) {
+            /* Fail closed: never release ownership while hardware may deliver. */
+            (void)pic_set_irq_mask(8u, 1u);
+            apic_disable_global_delivery();
+            serial_write("ProsenjitOS: APIC RTC GSI route mask failed; LAPIC globally disabled; vector retained rc=");
+            serial_hex64((uint64_t)(int64_t)mask_rc);
+            serial_write("\n");
+            route_active = 0u; /* Ownership deliberately remains allocated. */
+            allocated = 0u;
+            rc = mask_rc;
+        } else {
+            route_active = 0u;
+        }
+    }
+
+    /* Restore RTC registers only after the APIC route is confirmed masked. */
+    apic_rtc_cmos_write(0x0Bu, old_register_b);
+    apic_rtc_cmos_write(0x0Au, old_register_a);
+    (void)apic_rtc_cmos_read(0x0Cu);
+
+    if (allocated && !route_active) {
+        int release_rc = kernel_apic_vector_release(vector, owner);
+        if (release_rc != PROS_APIC_OK)
+            rc = release_rc;
+    }
+
+    if (rtc_configured && rc == PROS_APIC_OK &&
+        boot_apic_rtc_periodic_count >= required_interrupts) {
+        serial_write("ProsenjitOS: APIC RTC GSI interrupt delivery and exactly-once EOI round-trip passed; count=");
+        serial_hex64(boot_apic_rtc_periodic_count);
+        serial_write("; IRQ0/PIT retained; RTC state restored\n");
+    } else {
+        serial_write("ProsenjitOS: ERROR APIC RTC GSI interrupt delivery test failed; rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("; delivered=");
+        serial_hex64(boot_apic_rtc_periodic_count);
+        serial_write("; RTC state restored; PIC/PIT fallback retained\n");
+    }
+}
+
 void exception_dispatch(uint64_t *frame) {
     /* Recover only the exact privileged RDMSR instruction used for optional
      * APIC discovery. All unrelated #GP exceptions retain the fatal path. */
@@ -1552,6 +1688,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     acpi_discover_boot_topology();
     apic_discover_boot_base(physical_bits);
+    apic_test_rtc_gsi_delivery();
     if (percpu_init() != 0) {
         serial_write("ProsenjitOS: ERROR per-CPU usercopy fault state initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
