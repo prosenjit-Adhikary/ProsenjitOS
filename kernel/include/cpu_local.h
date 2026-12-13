@@ -53,6 +53,11 @@ int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry);
 int pros_cpu_local_find_apic_id(
     const struct pros_cpu_local_registry *registry,
     uint32_t apic_id, uint32_t *logical_id);
+/* Resolve the executing CPU from the xAPIC ID register snapshot. The helper
+ * accepts only a structurally valid registry and an already-online CPU. */
+int pros_cpu_local_current_xapic(
+    const struct pros_cpu_local_registry *registry,
+    uint32_t id_register, struct pros_cpu_local **cpu_out);
 struct pros_cpu_local *pros_cpu_local_by_id(
     struct pros_cpu_local_registry *registry, uint32_t logical_id);
 const struct pros_cpu_local *pros_cpu_local_by_id_const(
