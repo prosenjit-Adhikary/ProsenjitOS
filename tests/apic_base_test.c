@@ -119,6 +119,36 @@ int main(void)
         ranges.ioapics[0].gsi_base = UINT32_MAX - 3u;
         CHECK(pros_apic_validate_ioapic_gsi_ranges(&ranges, counts) == PROS_APIC_ERANGE);
     }
+    {
+        struct pros_apic_vector_registry registry;
+        uint8_t vector = 0u;
+        pros_apic_vector_registry_init(&registry);
+        CHECK(registry.slots[0x20u].owner == PROS_APIC_VECTOR_OWNER_RESERVED);
+        CHECK(registry.slots[0x28u].owner == PROS_APIC_VECTOR_OWNER_RESERVED);
+        CHECK(registry.slots[PROS_APIC_VECTOR_SYSCALL].owner ==
+              PROS_APIC_VECTOR_OWNER_RESERVED);
+        CHECK(registry.slots[PROS_APIC_VECTOR_ERROR].owner ==
+              PROS_APIC_VECTOR_OWNER_RESERVED);
+        CHECK(registry.slots[PROS_APIC_VECTOR_SPURIOUS].owner ==
+              PROS_APIC_VECTOR_OWNER_RESERVED);
+        CHECK(pros_apic_vector_allocate(&registry, 1u, &vector) == PROS_APIC_OK);
+        CHECK(vector == PROS_APIC_VECTOR_FIRST_EXTERNAL);
+        CHECK(pros_apic_vector_can_route(&registry, vector, 1u) == PROS_APIC_EBUSY);
+        CHECK(pros_apic_vector_activate(&registry, vector, 1u) == PROS_APIC_EBUSY);
+        CHECK(pros_apic_vector_register_handler(&registry, vector, 2u) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_vector_register_handler(&registry, vector, 1u) == PROS_APIC_OK);
+        CHECK(pros_apic_vector_can_route(&registry, vector, 1u) == PROS_APIC_OK);
+        CHECK(pros_apic_vector_activate(&registry, vector, 1u) == PROS_APIC_OK);
+        CHECK(pros_apic_vector_release(&registry, vector, 1u) == PROS_APIC_EBUSY);
+        CHECK(pros_apic_vector_deactivate(&registry, vector, 1u) == PROS_APIC_OK);
+        CHECK(pros_apic_vector_release(&registry, vector, 1u) == PROS_APIC_OK);
+        CHECK(pros_apic_vector_allocate(&registry, 2u, &vector) == PROS_APIC_OK);
+        CHECK(vector == PROS_APIC_VECTOR_FIRST_EXTERNAL);
+        CHECK(pros_apic_vector_register_handler(&registry,
+              PROS_APIC_VECTOR_SYSCALL, 2u) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_vector_allocate(&registry, 0u, &vector) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_vector_allocate(&registry, 0xFFu, &vector) == PROS_APIC_EINVAL);
+    }
     puts("APIC base/topology validation tests passed.");
     return 0;
 }
