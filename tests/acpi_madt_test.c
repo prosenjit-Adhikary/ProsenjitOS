@@ -194,6 +194,7 @@ int main(void)
     /* Type-10 x2APIC NMI records retain the full processor UID. */
     length = make_valid();
     table[74] = 10u; table[75] = 12u;
+    table[46] = 42u;
     put16(table + 76u, 0u); put32(table + 78u, 42u);
     table[82] = 0u; table[83] = 0u; table[84] = 0u; table[85] = 0u;
     finish_table(86u);
