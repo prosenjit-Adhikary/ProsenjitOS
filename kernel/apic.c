@@ -3,6 +3,8 @@
 #define APIC_PAGE_SIZE 4096ULL
 #define APIC_IOAPIC_WINDOW_SIZE APIC_PAGE_SIZE
 
+extern int pros_apic_rdmsr_safe(uint64_t *value);
+
 static int range_valid(uint64_t base, uint64_t length, uint64_t limit)
 {
     return base != 0u && length != 0u && base < limit &&
@@ -24,6 +26,9 @@ int pros_apic_decode_base_msr(uint64_t value, uint8_t has_msr,
         return PROS_APIC_EFORMAT;
 
     physical_limit = 1ULL << physical_address_bits;
+    if ((value & ~(PROS_APIC_BASE_ADDRESS_MASK | PROS_APIC_BASE_ENABLE |
+                   PROS_APIC_BASE_X2APIC | PROS_APIC_BASE_BSP)) != 0u)
+        return PROS_APIC_EFORMAT;
     decoded.physical_base = value & PROS_APIC_BASE_ADDRESS_MASK;
     decoded.globally_enabled =
         (value & PROS_APIC_BASE_ENABLE) != 0u;
@@ -154,5 +159,21 @@ int pros_apic_gsi_to_ioapic_pin(const struct pros_acpi_madt_ioapic *ioapic,
     if (pin >= redirection_count)
         return PROS_APIC_ENOTFOUND;
     *pin_out = (uint32_t)pin;
+    return PROS_APIC_OK;
+}
+
+int pros_apic_read_base_msr(uint8_t has_msr, uint8_t has_apic,
+                            uint64_t *value)
+{
+    uint64_t raw = 0u;
+
+    if (!value)
+        return PROS_APIC_EINVAL;
+    if (!has_msr || !has_apic)
+        return PROS_APIC_EUNSUPPORTED;
+    if (pros_apic_rdmsr_safe(&raw) != 0)
+        return PROS_APIC_EUNSUPPORTED;
+
+    *value = raw;
     return PROS_APIC_OK;
 }
