@@ -1,0 +1,406 @@
+#include "dml_native_backend.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#define CHECK(condition, code) do { \
+    if (!(condition)) { \
+        (void)fprintf(stderr, "FAIL line %d: %s\\n", __LINE__, #condition); \
+        return (code); \
+    } \
+} while (0)
+
+#define MOCK_CONTROL_MAGIC 0x444D4C43u
+#define MOCK_CONTROL_VERSION 1u
+#define MOCK_CONTROL_STOP 1u
+#define MOCK_CONTROL_ACK 2u
+
+struct mock_control_message {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t command;
+    uint64_t nonce;
+};
+
+struct mock_syscalls {
+    uint64_t numbers[1024];
+    uint32_t count;
+    uint64_t spawn_result;
+    uint64_t spawn_cleanup_token;
+    uint64_t control_send_handle;
+    uint64_t control_receive_handle;
+    uint32_t cleanup_failures;
+    uint32_t wait_eagain_count;
+    uint32_t ack_eagain_count;
+    uint32_t terminate_failures;
+    uint64_t terminate_error;
+    int32_t wait_exit_code;
+    uint32_t stop_send_count;
+    uint32_t close_count;
+    uint32_t request_valid;
+    uint32_t malformed_ack;
+    uint32_t deny_executable;
+    char observed_path[PROS_DML_NATIVE_PATH_MAX];
+    char observed_argv0[PROS_DML_NATIVE_PATH_MAX];
+};
+
+static uint64_t mock_invoke(uint64_t number, uint64_t arg1, uint64_t arg2,
+                            uint64_t arg3, uint64_t arg4,
+                            uint64_t *rdx_out, void *opaque)
+{
+    struct mock_syscalls *mock = opaque;
+    if (!mock || mock->count >= 1024u)
+        return PROSENJIT_SYSCALL_EPERM;
+    mock->numbers[mock->count++] = number;
+
+    switch (number) {
+    case PROS_DML_SYS_IPC_CREATE:
+        if (mock->control_send_handle == 0u) {
+            mock->control_send_handle = 0x10001u;
+            mock->control_receive_handle = 0x10002u;
+        }
+        if (rdx_out)
+            *rdx_out = mock->control_receive_handle;
+        return mock->control_send_handle;
+    case PROS_DML_SYS_PROCESS_SPAWN: {
+        const uint8_t *blob = (const uint8_t *)(uintptr_t)arg1;
+        const pros_dml_process_spawn_request_v2 *request_v2 =
+            (const pros_dml_process_spawn_request_v2 *)(const void *)blob;
+        const pros_dml_process_spawn_request_v1 *request = &request_v2->v1;
+        uint32_t size = request->struct_size;
+        if (size < sizeof(*request_v2) ||
+            size > PROS_DML_PROCESS_SPAWN_MAX_REQUEST_BYTES ||
+            request->abi_version != PROS_DML_PROCESS_SPAWN_ABI_VERSION_V2 ||
+            request->argc != 1u || request->envc != 0u ||
+            request->path_offset < sizeof(*request_v2) ||
+            request->argv_offsets[0] < sizeof(*request_v2) ||
+            request->path_offset >= size || request->argv_offsets[0] >= size ||
+            request_v2->reserved_alignment != 0u ||
+            request_v2->reserved_v2[0] != 0u ||
+            request_v2->reserved_v2[1] != 0u ||
+            request_v2->control_to_child_handle != mock->control_send_handle ||
+            request_v2->control_from_child_handle != mock->control_receive_handle)
+            return PROSENJIT_SYSCALL_EINVAL;
+        const char *path = (const char *)(const void *)(blob + request->path_offset);
+        const char *argv0 = (const char *)(const void *)(blob + request->argv_offsets[0]);
+        size_t path_max = size - request->path_offset;
+        size_t argv_max = size - request->argv_offsets[0];
+        if (!memchr(path, '\0', path_max) || !memchr(argv0, '\0', argv_max))
+            return PROSENJIT_SYSCALL_EINVAL;
+        (void)snprintf(mock->observed_path, sizeof(mock->observed_path),
+                       "%s", path);
+        (void)snprintf(mock->observed_argv0, sizeof(mock->observed_argv0),
+                       "%s", argv0);
+        mock->request_valid = 1u;
+        if (rdx_out)
+            *rdx_out = mock->spawn_cleanup_token;
+        return mock->spawn_result;
+    }
+    case PROS_DML_SYS_PROCESS_SPAWN_CLEANUP_RETRY:
+        if (arg1 == 0u)
+            return PROSENJIT_SYSCALL_EINVAL;
+        if (mock->cleanup_failures != 0u) {
+            --mock->cleanup_failures;
+            return PROSENJIT_SYSCALL_EBUSY;
+        }
+        return PROSENJIT_SYSCALL_OK;
+    case PROS_DML_SYS_PROCESS_WAIT:
+        if (arg1 == 0u || arg2 == 0u)
+            return PROSENJIT_SYSCALL_EINVAL;
+        if (mock->wait_eagain_count != 0u) {
+            --mock->wait_eagain_count;
+            return PROS_DML_SYSCALL_EAGAIN;
+        }
+        *(int32_t *)(uintptr_t)arg2 = mock->wait_exit_code;
+        return PROSENJIT_SYSCALL_OK;
+    case PROS_DML_SYS_PROCESS_TERMINATE:
+        if (arg1 == 0u)
+            return PROSENJIT_SYSCALL_EINVAL;
+        if (mock->terminate_failures != 0u) {
+            --mock->terminate_failures;
+            return mock->terminate_error;
+        }
+        return PROSENJIT_SYSCALL_OK;
+    case PROS_DML_SYS_IPC_SEND: {
+        if (arg1 != mock->control_send_handle || arg2 == 0u ||
+            arg3 != sizeof(struct mock_control_message))
+            return PROSENJIT_SYSCALL_EINVAL;
+        const struct mock_control_message *message =
+            (const struct mock_control_message *)(uintptr_t)arg2;
+        if (message->magic != MOCK_CONTROL_MAGIC ||
+            message->version != MOCK_CONTROL_VERSION ||
+            message->command != MOCK_CONTROL_STOP || message->nonce == 0u)
+            return PROSENJIT_SYSCALL_EINVAL;
+        ++mock->stop_send_count;
+        return PROSENJIT_SYSCALL_OK;
+    }
+    case PROS_DML_SYS_IPC_TRY_RECEIVE: {
+        if (arg1 != mock->control_receive_handle || arg2 == 0u ||
+            arg3 < sizeof(struct mock_control_message) || arg4 == 0u)
+            return PROSENJIT_SYSCALL_EINVAL;
+        if (mock->ack_eagain_count != 0u) {
+            --mock->ack_eagain_count;
+            return PROS_DML_SYSCALL_EAGAIN;
+        }
+        struct mock_control_message *reply =
+            (struct mock_control_message *)(uintptr_t)arg2;
+        *reply = (struct mock_control_message){
+            MOCK_CONTROL_MAGIC, MOCK_CONTROL_VERSION, MOCK_CONTROL_ACK,
+            mock->malformed_ack ? 0u : 1u
+        };
+        *(uint32_t *)(uintptr_t)arg4 = (uint32_t)sizeof(*reply);
+        return sizeof(*reply);
+    }
+    case PROS_DML_SYS_SCHED_YIELD:
+        return 0xFFFFFFFFFFFFFF01ULL;
+    case PROS_DML_SYS_HANDLE_CLOSE:
+        if (arg1 != mock->control_send_handle &&
+            arg1 != mock->control_receive_handle)
+            return PROSENJIT_SYSCALL_EBADF;
+        ++mock->close_count;
+        return PROSENJIT_SYSCALL_OK;
+    default:
+        return PROSENJIT_SYSCALL_ENOSYS;
+    }
+}
+
+
+static int mock_verify_executable(
+    const char *absolute_path, const struct pros_dml_manifest *manifest,
+    void *opaque)
+{
+    const struct mock_syscalls *mock = opaque;
+    if (!mock || !absolute_path || !manifest || mock->deny_executable)
+        return 0;
+    return strncmp(absolute_path, "/system/desktops/", 17u) == 0 &&
+           manifest->abi_version == PROS_DML_ABI_VERSION;
+}
+
+static struct pros_dml_manifest make_manifest(const char *id,
+                                              const char *entry_point)
+{
+    struct pros_dml_manifest manifest = {0};
+    manifest.struct_size = (uint32_t)sizeof(manifest);
+    manifest.abi_version = PROS_DML_ABI_VERSION;
+    manifest.required_features = PROS_DML_FEATURE_SESSION_CONTROL_V1;
+    (void)snprintf(manifest.id, sizeof(manifest.id), "%s", id);
+    (void)snprintf(manifest.entry_point, sizeof(manifest.entry_point),
+                   "%s", entry_point);
+    return manifest;
+}
+
+int main(void)
+{
+    struct pros_dml_native_backend backend;
+    struct pros_dml_runtime_ops ops = pros_dml_native_backend_runtime_ops();
+    struct pros_dml_manager manager;
+    struct pros_dml_runtime runtime;
+    struct mock_syscalls mock = {0};
+    struct pros_dml_manifest xfce = make_manifest("xfce", "bin/startxfce4");
+    struct pros_dml_manifest wrong = make_manifest("kde-plasma", "bin/startplasma");
+    struct pros_dml_manifest unsafe;
+    const char *active = 0;
+    uint64_t handle = 0u;
+
+    /* Untrusted package metadata is rejected before any kernel syscall. */
+    mock.deny_executable = 1u;
+    CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
+                                       mock_verify_executable, &mock,
+                                       mock_invoke, &mock) == PROS_DML_OK, 0);
+    CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_EUNTRUSTED, 0);
+    CHECK(handle == 0u && mock.count == 0u &&
+          pros_dml_native_backend_active_count(&backend) == 0u, 0);
+    CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
+                                       0, &mock, mock_invoke, &mock) ==
+          PROS_DML_EINVAL, 0);
+    mock = (struct mock_syscalls){0};
+
+    /* Graceful STOP/ACK, cooperative yield and process reap. */
+    mock.spawn_result = 42u;
+    mock.wait_eagain_count = 1u;
+    mock.ack_eagain_count = 1u;
+    mock.wait_exit_code = 0;
+    CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
+                                       mock_verify_executable, &mock,
+
+                                       mock_invoke, &mock) == PROS_DML_OK, 1);
+    CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_OK, 2);
+    CHECK(handle != 0u && pros_dml_native_backend_active_count(&backend) == 1u, 2);
+    CHECK(mock.request_valid == 1u, 2);
+    CHECK(strcmp(mock.observed_path,
+                 "/system/desktops/xfce/bin/startxfce4") == 0, 2);
+    CHECK(strcmp(mock.observed_argv0, mock.observed_path) == 0, 2);
+    CHECK(mock.numbers[0] == PROS_DML_SYS_IPC_CREATE &&
+          mock.numbers[1] == PROS_DML_SYS_PROCESS_SPAWN, 2);
+    CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 3);
+    CHECK(mock.stop_send_count == 1u && mock.close_count == 2u, 3);
+    CHECK(pros_dml_native_backend_active_count(&backend) == 0u, 3);
+    for (uint32_t i = 0u; i < mock.count; ++i)
+        CHECK(mock.numbers[i] != PROS_DML_SYS_PROCESS_TERMINATE, 3);
+    CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_EINVAL, 3);
+
+    /* A nonresponsive process times out without force-stop and keeps ownership. */
+    mock = (struct mock_syscalls){0};
+    mock.spawn_result = 43u;
+    mock.wait_eagain_count = 1000u;
+    mock.ack_eagain_count = 128u;
+    CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
+                                       mock_verify_executable, &mock,
+
+                                       mock_invoke, &mock) == PROS_DML_OK, 4);
+    handle = 0u;
+    CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_OK, 4);
+    CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_EBACKEND, 4);
+    CHECK(pros_dml_native_backend_active_count(&backend) == 1u &&
+          mock.stop_send_count == 1u && mock.close_count == 0u, 4);
+    mock.ack_eagain_count = 0u;
+    mock.wait_eagain_count = 2u;
+    CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 4);
+    CHECK(mock.stop_send_count == 1u && mock.close_count == 2u, 4);
+    CHECK(pros_dml_native_backend_active_count(&backend) == 0u, 4);
+
+    /* Explicit force-stop is a fallback only after graceful ACK timeout. */
+    mock = (struct mock_syscalls){0};
+    mock.spawn_result = 44u;
+    mock.wait_eagain_count = 1u;
+    mock.ack_eagain_count = 128u;
+    CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 1u,
+                                       mock_verify_executable, &mock,
+
+                                       mock_invoke, &mock) == PROS_DML_OK, 5);
+    handle = 0u;
+    CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_OK, 5);
+    CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 5);
+    CHECK(mock.stop_send_count == 1u && mock.close_count == 2u, 5);
+    {
+        uint32_t terminate_seen = 0u;
+        for (uint32_t i = 0u; i < mock.count; ++i)
+            if (mock.numbers[i] == PROS_DML_SYS_PROCESS_TERMINATE)
+                terminate_seen = 1u;
+        CHECK(terminate_seen == 1u, 5);
+    }
+
+    /* A failed cleanup retry retains a rollback handle and its control channel. */
+    mock = (struct mock_syscalls){0};
+    mock.spawn_result = 45u;
+    mock.spawn_cleanup_token = 0xABC123u;
+    mock.cleanup_failures = 1u;
+    CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
+                                       mock_verify_executable, &mock,
+
+                                       mock_invoke, &mock) == PROS_DML_OK, 6);
+    handle = 0u;
+    CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_EBACKEND, 6);
+    CHECK(handle != 0u && pros_dml_native_backend_active_count(&backend) == 1u, 6);
+    CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 6);
+    CHECK(mock.close_count == 2u &&
+          pros_dml_native_backend_active_count(&backend) == 0u, 6);
+
+    /* Spawn failure with pending provider cleanup still returns a rollback handle. */
+    mock = (struct mock_syscalls){0};
+    mock.spawn_result = PROSENJIT_SYSCALL_EPERM;
+    mock.spawn_cleanup_token = 0xABC124u;
+    CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
+                                       mock_verify_executable, &mock,
+
+                                       mock_invoke, &mock) == PROS_DML_OK, 7);
+    handle = 0u;
+    CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_EBACKEND, 7);
+    CHECK(handle != 0u && pros_dml_native_backend_active_count(&backend) == 1u, 7);
+    CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 7);
+    CHECK(mock.close_count == 2u &&
+          pros_dml_native_backend_active_count(&backend) == 0u, 7);
+
+    /* Invalid ACKs are rejected and never cause the owner slot to be dropped. */
+    mock = (struct mock_syscalls){0};
+    mock.spawn_result = 46u;
+    mock.wait_eagain_count = 1u;
+    mock.malformed_ack = 1u;
+    CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
+                                       mock_verify_executable, &mock,
+
+                                       mock_invoke, &mock) == PROS_DML_OK, 8);
+    handle = 0u;
+    CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_OK, 8);
+    CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_EBACKEND, 8);
+    CHECK(pros_dml_native_backend_active_count(&backend) == 1u &&
+          mock.close_count == 0u, 8);
+
+    /* Runtime handles remain bound to their desktop ID. */
+    mock = (struct mock_syscalls){0};
+    mock.spawn_result = 47u;
+    mock.wait_eagain_count = 1u;
+    CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
+                                       mock_verify_executable, &mock,
+
+                                       mock_invoke, &mock) == PROS_DML_OK, 9);
+    handle = 0u;
+    CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_OK, 9);
+    CHECK(ops.stop(&wrong, handle, &backend) == PROS_DML_EINVAL, 9);
+    CHECK(mock.count == 2u, 9);
+    CHECK(ops.stop(&xfce, handle, &backend) == PROS_DML_OK, 9);
+
+    /* Invalid paths and roots fail before any syscall. */
+    mock = (struct mock_syscalls){0};
+    CHECK(pros_dml_native_backend_init(&backend, "/system/../escape", 0u,
+                                       mock_verify_executable, &mock,
+
+                                       mock_invoke, &mock) == PROS_DML_EINVAL, 10);
+    CHECK(pros_dml_native_backend_init(&backend, "/..", 0u,
+                                       mock_verify_executable, &mock,
+
+                                       mock_invoke, &mock) == PROS_DML_EINVAL, 10);
+    CHECK(pros_dml_native_backend_init(&backend, "/.", 0u,
+                                       mock_verify_executable, &mock,
+
+                                       mock_invoke, &mock) == PROS_DML_EINVAL, 10);
+    CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
+                                       mock_verify_executable, &mock,
+
+                                       mock_invoke, &mock) == PROS_DML_OK, 10);
+    unsafe = make_manifest("xfce", "../bin/evil");
+    CHECK(ops.start(&unsafe, &handle, &backend) == PROS_DML_EINVAL, 10);
+    unsafe = xfce;
+    unsafe.required_features = 0u;
+    CHECK(ops.start(&unsafe, &handle, &backend) == PROS_DML_EFEATURE, 10);
+    unsafe = xfce;
+    unsafe.abi_version++;
+    CHECK(ops.start(&unsafe, &handle, &backend) == PROS_DML_EINVAL, 10);
+    unsafe = xfce;
+    unsafe.dependency_count = PROS_DML_MAX_DEPENDENCIES + 1u;
+    CHECK(ops.start(&unsafe, &handle, &backend) == PROS_DML_EINVAL, 10);
+    CHECK(mock.count == 0u, 10);
+
+    /* A backend may never claim a zero PID as a successful process launch. */
+    mock.spawn_result = 0u;
+    CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
+                                       mock_verify_executable, &mock,
+
+                                       mock_invoke, &mock) == PROS_DML_OK, 11);
+    handle = 99u;
+    CHECK(ops.start(&xfce, &handle, &backend) == PROS_DML_EBACKEND, 11);
+    CHECK(handle == 0u && pros_dml_native_backend_active_count(&backend) == 0u, 11);
+
+    /* The native adapter plugs into the existing dependency/session runtime. */
+    mock = (struct mock_syscalls){0};
+    mock.spawn_result = 48u;
+    mock.wait_eagain_count = 1u;
+    CHECK(pros_dml_init(&manager, PROS_DML_FEATURE_SESSION_CONTROL_V1) == PROS_DML_OK, 12);
+    CHECK(pros_dml_register(&manager, &xfce) == PROS_DML_OK, 12);
+    CHECK(pros_dml_native_backend_init(&backend, "/system/desktops", 0u,
+                                       mock_verify_executable, &mock,
+
+                                       mock_invoke, &mock) == PROS_DML_OK, 12);
+    ops = pros_dml_native_backend_runtime_ops();
+    CHECK(pros_dml_runtime_init(&runtime, &manager, &ops, &backend) ==
+          PROS_DML_OK, 12);
+    CHECK(pros_dml_runtime_start(&runtime, "xfce") == PROS_DML_OK, 12);
+    CHECK(pros_dml_runtime_active(&runtime, &active) == PROS_DML_OK &&
+          strcmp(active, "xfce") == 0, 12);
+    CHECK(pros_dml_runtime_stop(&runtime) == PROS_DML_OK, 12);
+    CHECK(pros_dml_runtime_active(&runtime, &active) == PROS_DML_ENOENT, 12);
+    CHECK(pros_dml_native_backend_active_count(&backend) == 0u, 12);
+
+    (void)puts("desktop native process backend tests passed");
+    return 0;
+}
