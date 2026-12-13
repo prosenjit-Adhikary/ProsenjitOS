@@ -167,6 +167,9 @@ int pros_apic_calculate_lapic_timer_count(uint32_t elapsed_counts,
 /* Early-BSP-only LAPIC timer programming. Divide encoding follows the
  * architectural DIVIDE_CONFIG field: 0..7 encode /2,/4,/8,/16,/32,/64,/128,/1.
  * Configure always leaves the timer masked; explicit unmask is separate. */
+/* Enable legacy 8259 ExtINT forwarding on LINT0 only after MADT NMI
+ * reservations have been checked by the caller. IF must be clear. */
+int pros_apic_lapic_lint0_set_extint(volatile uint32_t *registers);
 int pros_apic_lapic_timer_configure(volatile uint32_t *registers,
                                     uint8_t vector, uint8_t periodic,
                                     uint8_t divide_encoding,
