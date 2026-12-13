@@ -177,7 +177,7 @@ int pros_cpu_arch_validate(const struct pros_cpu_arch_state *state,
     if ((descriptor & 0x00F0000000000000ULL) != 0u ||
         (state->gdt[6] & 0xFFFFFFFF00000000ULL) != 0u ||
         decoded_base != base || limit != PROS_CPU_ARCH_TSS_BYTES - 1u ||
-        access != 0x89u)
+        (access != 0x89u && access != 0x8Bu))
         return PROS_CPU_ARCH_EFORMAT;
     return PROS_CPU_ARCH_OK;
 }
