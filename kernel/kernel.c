@@ -1245,7 +1245,20 @@ int kernel_cpu_install_current_arch(void)
         if (cpu_load_private_gdt_tss(&gdtr, cpu->tss_selector) == 0 &&
             pros_cpu_arch_validate(state, cpu) == PROS_CPU_ARCH_OK) {
             __atomic_store_n(&boot_cpu_arch_live, 1u, __ATOMIC_RELEASE);
-            rc = 0;
+            /*
+             * Exercise the live TSS-backed getter/setter immediately. Invalid
+             * RSP0 must be rejected without changing the active privilege
+             * stack; a same-value update proves the busy TSS remains writable.
+             */
+            const uint64_t initial_rsp0 = state->tss.rsp0;
+            if (kernel_cpu_get_kernel_stack() == initial_rsp0 &&
+                kernel_cpu_set_kernel_stack(0u) != 0 &&
+                kernel_cpu_get_kernel_stack() == initial_rsp0 &&
+                kernel_cpu_set_kernel_stack(initial_rsp0) == 0 &&
+                kernel_cpu_get_kernel_stack() == initial_rsp0)
+                rc = 0;
+            else
+                rc = -1;
         }
     }
 
