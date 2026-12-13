@@ -183,3 +183,47 @@ int pros_apic_decode_lapic_registers(uint32_t id_register,
     *out = decoded;
     return PROS_APIC_OK;
 }
+
+int pros_apic_validate_ioapic_gsi_ranges(
+    const struct pros_acpi_madt_info *madt,
+    const uint32_t *redirection_counts)
+{
+    if (!madt || !redirection_counts ||
+        madt->ioapic_count > PROS_ACPI_MADT_MAX_IOAPICS ||
+        madt->iso_count > PROS_ACPI_MADT_MAX_ISO)
+        return PROS_APIC_EINVAL;
+
+    for (uint32_t i = 0u; i < madt->ioapic_count; ++i) {
+        uint64_t start_i = madt->ioapics[i].gsi_base;
+        uint64_t count_i = redirection_counts[i];
+        uint64_t end_i;
+
+        if (count_i == 0u || count_i > 256u)
+            return PROS_APIC_EFORMAT;
+        end_i = start_i + count_i;
+        if (end_i > (uint64_t)UINT32_MAX + 1ULL)
+            return PROS_APIC_ERANGE;
+
+        for (uint32_t j = 0u; j < i; ++j) {
+            uint64_t start_j = madt->ioapics[j].gsi_base;
+            uint64_t end_j = start_j + redirection_counts[j];
+            if (start_i < end_j && start_j < end_i)
+                return PROS_APIC_EOVERLAP;
+        }
+    }
+
+    for (uint32_t iso = 0u; iso < madt->iso_count; ++iso) {
+        uint32_t owners = 0u;
+        uint64_t gsi = madt->isos[iso].gsi;
+        for (uint32_t i = 0u; i < madt->ioapic_count; ++i) {
+            uint64_t start = madt->ioapics[i].gsi_base;
+            uint64_t end = start + redirection_counts[i];
+            if (gsi >= start && gsi < end)
+                ++owners;
+        }
+        if (owners != 1u)
+            return PROS_APIC_ENOTFOUND;
+    }
+
+    return PROS_APIC_OK;
+}
