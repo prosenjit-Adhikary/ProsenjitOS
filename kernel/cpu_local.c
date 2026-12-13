@@ -1,4 +1,5 @@
 #include "cpu_local.h"
+#include "cpu_arch.h"
 
 _Static_assert(sizeof(struct pros_cpu_local) % 64u == 0u,
                "CPU-local record must occupy whole cache lines");
@@ -103,7 +104,7 @@ int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry)
             (cpu->arch_state != 0u &&
              (((cpu->arch_state & 63u) != 0u) ||
               ((uintptr_t)cpu->arch_state <= (uintptr_t)cpu
-               ? (uintptr_t)cpu - (uintptr_t)cpu->arch_state < 128u
+               ? (uintptr_t)cpu - (uintptr_t)cpu->arch_state < sizeof(struct pros_cpu_arch_state)
                : (uintptr_t)cpu->arch_state - (uintptr_t)cpu < sizeof(*cpu)))) ||
             ((cpu->idt_base == 0u) != (cpu->idt_limit == 0u)) ||
             (cpu->idt_base != 0u &&
