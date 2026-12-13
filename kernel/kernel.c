@@ -112,6 +112,7 @@ static uint8_t boot_apic_vector_pic_was_masked[256];
 static uint8_t boot_apic_vector_pic_cascade_was_masked[256];
 static uint8_t boot_apic_vector_unmasked[256];
 static volatile uint32_t boot_apic_rtc_periodic_count;
+static volatile uint32_t boot_apic_rtc_handler_entries;
 extern char pros_apic_rdmsr_fault_site[];
 extern char pros_apic_rdmsr_fault_fixup[];
 extern char pros_apic_wrmsr_fault_site[];
@@ -1237,11 +1238,34 @@ static void apic_rtc_periodic_test_handler(uint64_t *frame)
 {
     uint8_t status_c;
     (void)frame;
+    ++boot_apic_rtc_handler_entries;
 
     /* Reading Status C acknowledges the RTC source before LAPIC EOI. */
     status_c = apic_rtc_cmos_read(0x0Cu);
     if ((status_c & 0x40u) != 0u)
         ++boot_apic_rtc_periodic_count;
+}
+
+static int apic_vector_pending(uint8_t vector)
+{
+    uint32_t bank = (uint32_t)vector / 32u;
+    uint32_t bit = 1u << ((uint32_t)vector % 32u);
+    uint32_t isr_offset = (0x100u + bank * 0x10u) / sizeof(uint32_t);
+    uint32_t irr_offset = (0x200u + bank * 0x10u) / sizeof(uint32_t);
+
+    if (!boot_lapic_mmio)
+        return 1;
+    __asm__ volatile ("" ::: "memory");
+    return ((boot_lapic_mmio[isr_offset] |
+             boot_lapic_mmio[irr_offset]) & bit) != 0u;
+}
+
+static int apic_wait_vector_quiescent(uint8_t vector)
+{
+    uint64_t deadline = timer_ticks() + 100u; /* One second at 100 Hz. */
+    while (apic_vector_pending(vector) && timer_ticks() < deadline)
+        __asm__ volatile ("sti; hlt; cli" ::: "memory");
+    return !apic_vector_pending(vector);
 }
 
 /*
@@ -1259,6 +1283,7 @@ static void apic_test_rtc_gsi_delivery(void)
     uint8_t allocated = 0u;
     uint8_t route_active = 0u;
     uint8_t rtc_configured = 0u;
+    uint8_t route_quiescent = 0u;
     uint64_t eoi_count_before = apic_eoi_dispatch_count;
     int rc;
 
@@ -1276,6 +1301,7 @@ static void apic_test_rtc_gsi_delivery(void)
     apic_rtc_cmos_write(0x0Au, (uint8_t)((old_register_a & 0xF0u) | 0x0Fu));
     (void)apic_rtc_cmos_read(0x0Cu);
     boot_apic_rtc_periodic_count = 0u;
+    boot_apic_rtc_handler_entries = 0u;
 
     rc = kernel_apic_vector_allocate(owner, &vector);
     if (rc == PROS_APIC_OK) {
@@ -1320,6 +1346,14 @@ static void apic_test_rtc_gsi_delivery(void)
             rc = mask_rc;
         } else {
             route_active = 0u;
+            route_quiescent = (uint8_t)apic_wait_vector_quiescent(vector);
+            if (!route_quiescent) {
+                /* A pending vector must keep its handler/owner alive. */
+                apic_disable_global_delivery();
+                allocated = 0u;
+                rc = PROS_APIC_EBUSY;
+                serial_write("ProsenjitOS: APIC RTC vector did not drain after masking; LAPIC globally disabled and vector retained\n");
+            }
         }
     }
 
@@ -1328,18 +1362,21 @@ static void apic_test_rtc_gsi_delivery(void)
     apic_rtc_cmos_write(0x0Au, old_register_a);
     (void)apic_rtc_cmos_read(0x0Cu);
 
-    if (allocated && !route_active) {
+    if (allocated && !route_active && route_quiescent) {
         int release_rc = kernel_apic_vector_release(vector, owner);
         if (release_rc != PROS_APIC_OK)
             rc = release_rc;
     }
 
     if (rtc_configured && rc == PROS_APIC_OK &&
+        route_quiescent &&
         boot_apic_rtc_periodic_count >= required_interrupts &&
         apic_eoi_dispatch_count - eoi_count_before ==
-            boot_apic_rtc_periodic_count) {
+            boot_apic_rtc_handler_entries) {
         serial_write("ProsenjitOS: APIC RTC GSI interrupt delivery and exactly-once EOI round-trip passed; count=");
         serial_hex64(boot_apic_rtc_periodic_count);
+        serial_write("; handler entries=");
+        serial_hex64(boot_apic_rtc_handler_entries);
         serial_write("; EOI count=");
         serial_hex64(apic_eoi_dispatch_count - eoi_count_before);
         serial_write("; IRQ0/PIT retained; RTC state restored\n");
