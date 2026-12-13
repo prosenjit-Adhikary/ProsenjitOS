@@ -893,6 +893,34 @@ int kernel_apic_mask_gsi(uint32_t gsi, uint8_t vector, uint8_t owner)
     return rc;
 }
 
+int kernel_apic_unmask_vector(uint8_t vector, uint8_t owner)
+{
+    uint64_t flags = apic_local_irq_save();
+    uint32_t gsi;
+    if (!boot_apic_vector_gsi_valid[vector] ||
+        boot_apic_vectors.slots[vector].owner != owner) {
+        apic_local_irq_restore(flags);
+        return PROS_APIC_EINVAL;
+    }
+    gsi = boot_apic_vector_gsi[vector];
+    apic_local_irq_restore(flags);
+    return kernel_apic_unmask_gsi(gsi, vector, owner);
+}
+
+int kernel_apic_mask_vector(uint8_t vector, uint8_t owner)
+{
+    uint64_t flags = apic_local_irq_save();
+    uint32_t gsi;
+    if (!boot_apic_vector_gsi_valid[vector] ||
+        boot_apic_vectors.slots[vector].owner != owner) {
+        apic_local_irq_restore(flags);
+        return PROS_APIC_EINVAL;
+    }
+    gsi = boot_apic_vector_gsi[vector];
+    apic_local_irq_restore(flags);
+    return kernel_apic_mask_gsi(gsi, vector, owner);
+}
+
 int kernel_apic_vector_release(uint8_t vector, uint8_t owner)
 {
     uint64_t flags = apic_local_irq_save();
