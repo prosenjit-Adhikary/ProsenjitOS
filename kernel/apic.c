@@ -67,9 +67,15 @@ int pros_apic_validate_madt_topology(const struct pros_acpi_madt_info *madt,
 
     for (uint32_t i = 0u; i < madt->ioapic_count; ++i) {
         uint64_t address = madt->ioapics[i].address;
+        if (madt->ioapics[i].id > 15u)
+            return PROS_APIC_EFORMAT;
         if (address == 0u || (address & (APIC_PAGE_SIZE - 1u)) != 0u ||
             !range_valid(address, APIC_IOAPIC_WINDOW_SIZE, physical_limit))
             return PROS_APIC_ERANGE;
+        for (uint32_t j = 0u; j < i; ++j)
+            if (madt->ioapics[i].id == madt->ioapics[j].id ||
+                madt->ioapics[i].gsi_base == madt->ioapics[j].gsi_base)
+                return PROS_APIC_EFORMAT;
         if (address < madt->local_apic_address + APIC_PAGE_SIZE &&
             madt->local_apic_address < address + APIC_IOAPIC_WINDOW_SIZE)
             return PROS_APIC_EOVERLAP;
@@ -110,8 +116,15 @@ int pros_apic_resolve_isa_irq(const struct pros_acpi_madt_info *madt,
     gsi = source_irq;
     for (uint32_t i = 0u; i < madt->iso_count; ++i) {
         const struct pros_acpi_madt_iso *iso = &madt->isos[i];
-        if (iso->bus != 0u || iso->source >= 16u)
+        uint16_t polarity = iso->flags & 0x3u;
+        uint16_t trigger = (iso->flags >> 2) & 0x3u;
+        if (iso->bus != 0u || iso->source >= 16u ||
+            polarity == 2u || trigger == 2u ||
+            (iso->flags & 0xFFF0u) != 0u)
             return PROS_APIC_EFORMAT;
+        for (uint32_t j = 0u; j < i; ++j)
+            if (madt->isos[j].source == iso->source)
+                return PROS_APIC_EFORMAT;
         if (iso->source == source_irq) {
             gsi = iso->gsi;
             flags = iso->flags;
@@ -144,7 +157,7 @@ int pros_apic_gsi_to_ioapic_pin(const struct pros_acpi_madt_ioapic *ioapic,
     uint64_t pin;
 
     if (!ioapic || !pin_out || redirection_count == 0u ||
-        redirection_count > 256u)
+        redirection_count > PROS_APIC_IOAPIC_MAX_REDIRECTIONS)
         return PROS_APIC_EINVAL;
 
     end = (uint64_t)ioapic->gsi_base + redirection_count;
@@ -198,7 +211,7 @@ int pros_apic_validate_ioapic_gsi_ranges(
         uint64_t count_i = redirection_counts[i];
         uint64_t end_i;
 
-        if (count_i == 0u || count_i > 256u)
+        if (count_i == 0u || count_i > PROS_APIC_IOAPIC_MAX_REDIRECTIONS)
             return PROS_APIC_EFORMAT;
         end_i = start_i + count_i;
         if (end_i > (uint64_t)UINT32_MAX + 1ULL)
@@ -332,3 +345,28 @@ int pros_apic_vector_release(struct pros_apic_vector_registry *registry,
     slot->route_active = 0u;
     return PROS_APIC_OK;
 }
+
+int pros_apic_build_masked_redirection(uint8_t vector,
+                                       uint8_t destination_apic_id,
+                                       uint8_t active_low,
+                                       uint8_t level_triggered,
+                                       uint64_t *entry_out)
+{
+    uint64_t entry;
+
+    if (!entry_out || active_low > 1u || level_triggered > 1u ||
+        vector < PROS_APIC_VECTOR_FIRST_EXTERNAL ||
+        vector > PROS_APIC_VECTOR_LAST_EXTERNAL ||
+        vector == PROS_APIC_VECTOR_SYSCALL)
+        return PROS_APIC_EINVAL;
+
+    entry = (uint64_t)vector | PROS_APIC_IOAPIC_REDIR_MASK |
+            ((uint64_t)destination_apic_id << 56);
+    if (active_low)
+        entry |= 1ULL << 13;
+    if (level_triggered)
+        entry |= 1ULL << 15;
+    *entry_out = entry;
+    return PROS_APIC_OK;
+}
+
