@@ -46,6 +46,12 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" \
     "$ROOT/kernel/boot_protocol.c" "$ROOT/tests/boot_protocol_test.c" \
     -o "$BUILD/boot_protocol_test"
 
+# Validate the bounded MADT CPU startup candidate list before AP bring-up is added.
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
+    "$ROOT/kernel/cpu_topology.c" "$ROOT/tests/cpu_topology_test.c" \
+    -o "$BUILD/cpu_topology_test"
+"$BUILD/cpu_topology_test"
+
 # Decode the CPUID.01H:EDX feature snapshot already captured by boot/entry.asm.
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/kernel/include" \
     "$ROOT/kernel/cpu_features.c" "$ROOT/tests/cpu_features_test.c" \
