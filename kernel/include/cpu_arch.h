@@ -48,6 +48,9 @@ int pros_cpu_arch_prepare(struct pros_cpu_arch_state *state,
                           uint64_t ist2, uint64_t ist3);
 int pros_cpu_arch_validate(const struct pros_cpu_arch_state *state,
                            const struct pros_cpu_local *cpu);
+/* Return only the prepared architecture state explicitly owned by this CPU. */
+struct pros_cpu_arch_state *pros_cpu_arch_state_for_cpu(
+    struct pros_cpu_local *cpu);
 /*
  * Update a prepared CPU's RSP0 metadata; does not execute privileged code.
  * Caller must serialize this CPU's scheduler transition and disable maskable
