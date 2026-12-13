@@ -68,7 +68,7 @@ int pros_cpu_runtime_mark_online(struct pros_cpu_runtime *runtime,
     if (runtime->topology.cpus[index].apic_id != observed_apic_id)
         return PROS_CPU_RUNTIME_EAPICID;
     if (!__atomic_compare_exchange_n(&runtime->states[index], &expected,
-            PROS_CPU_ONLINE, 0, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE))
+            PROS_CPU_ONLINE, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
         return PROS_CPU_RUNTIME_ESTATE;
     __atomic_add_fetch(&runtime->online_count, 1u, __ATOMIC_ACQ_REL);
     return PROS_CPU_RUNTIME_OK;
