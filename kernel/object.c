@@ -2048,7 +2048,7 @@ int object_wait_set_block_internal(struct pros_object *const *objects, uint32_t 
     if (publish_rc != 0) {
         if (thread->wait_registration.link_count == 0u) (void)thread_wait_registration_abort_coordinated(thread);
         else (void)thread_wait_registration_abort_and_drain_coordinated(thread);
-        (void)release_rc; return -113;
+        (void)release_rc; return publish_rc;
     }
     if (release_rc != 0) { (void)thread_wait_registration_abort_and_drain_coordinated(thread); return -114; }
     if (has_deadline && thread_wait_worker_deadline_publish(thread, deadline_tick) != 0) {
