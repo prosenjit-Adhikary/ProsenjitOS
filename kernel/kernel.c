@@ -94,6 +94,8 @@ static struct pros_storage_volume xhci_storage_volumes[PROS_STORAGE_MAX_VOLUMES]
 static struct pros_vfs_mount xhci_storage_mounts[PROS_STORAGE_MAX_VOLUMES];
 
 #define BOOT_ACPI_EARLY_PHYS_LIMIT (1ULL << 30)
+#define PROS_CPU_AP_STACK_BYTES (16u * 1024u)
+#define PROS_CPU_AP_STACK_COUNT 4u
 static uint8_t boot_acpi_rsdp[PROS_ACPI_MB2_MAX_RSDP_SIZE]
     __attribute__((aligned(16)));
 static size_t boot_acpi_rsdp_size;
@@ -103,9 +105,13 @@ static struct pros_cpu_features boot_cpu_features;
 static struct pros_cpu_topology boot_cpu_topology;
 static struct pros_cpu_runtime boot_cpu_runtime;
 static struct pros_cpu_local_registry boot_cpu_local_registry;
-/* Per-logical-CPU descriptor storage; AP slots remain unused until stacks are allocated. */
+/* Per-logical-CPU descriptor storage and private AP stacks. APs remain offline
+ * until a later INIT/SIPI path installs this state on the target processor. */
 static struct pros_cpu_arch_state boot_cpu_arch_states[PROS_CPU_TOPOLOGY_MAX_CPUS]
     __attribute__((aligned(64)));
+static uint8_t boot_cpu_ap_stacks[PROS_CPU_TOPOLOGY_MAX_CPUS]
+    [PROS_CPU_AP_STACK_COUNT][PROS_CPU_AP_STACK_BYTES]
+    __attribute__((aligned(4096)));
 static struct pros_apic_base_info boot_apic_base;
 static volatile uint32_t *boot_lapic_mmio;
 static struct pros_apic_lapic_info boot_lapic_info;
@@ -576,6 +582,28 @@ static int apic_quiesce_enabled_lapic_before_ioapic(void)
     return rc;
 }
 
+static int boot_cpu_ap_stack_is_kernel_rw_nx(uint64_t stack_top)
+{
+    const uint64_t stack_bytes = PROS_CPU_AP_STACK_BYTES;
+    const uint64_t page_bytes = 0x1000u;
+    uint64_t stack_base;
+    if ((stack_top & (page_bytes - 1u)) != 0u || stack_top < stack_bytes)
+        return 0;
+    stack_base = stack_top - stack_bytes;
+    for (uint64_t offset = 0u; offset < stack_bytes; offset += page_bytes) {
+        const uint64_t page = stack_base + offset;
+        uint64_t flags = 0u;
+        if (paging_query_page(page, &flags) != 0 ||
+            paging_translate(page) == 0u ||
+            (flags & PROSENJIT_PAGE_PRESENT) == 0u ||
+            (flags & PROSENJIT_PAGE_WRITABLE) == 0u ||
+            (flags & PROSENJIT_PAGE_USER) != 0u ||
+            (flags & PROSENJIT_PAGE_NX) == 0u)
+            return 0;
+    }
+    return 1;
+}
+
 static void apic_probe_boot_lapic(void)
 {
     uint64_t mapped = 0u;
@@ -670,10 +698,52 @@ static void apic_probe_boot_lapic(void)
                 (uint64_t)(uintptr_t)ist3_stack_top);
 
             /*
+             * Prepare private, page-aligned kernel/IST stacks and GDT/TSS
+             * images for every discovered AP. Verify the complete stack
+             * mappings are present, supervisor-writable and NX before
+             * embedding their tops in a TSS. This remains memory preparation:
+             * no AP is started, no privileged descriptor load is executed,
+             * and AP lifecycle state remains DISCOVERED/offline.
+             */
+            for (uint32_t cpu_index = 0u;
+                 arch_rc == PROS_CPU_ARCH_OK &&
+                 cpu_index < boot_cpu_topology.count; ++cpu_index) {
+                struct pros_cpu_local *cpu =
+                    &boot_cpu_local_registry.cpus[cpu_index];
+                if (cpu_index == boot_cpu_topology.bsp_index)
+                    continue;
+                if (cpu->is_bsp != 0u ||
+                    __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
+                    pros_cpu_runtime_state(&boot_cpu_runtime, cpu_index) !=
+                        PROS_CPU_DISCOVERED) {
+                    arch_rc = PROS_CPU_ARCH_EFORMAT;
+                    break;
+                }
+                uint64_t stack_tops[PROS_CPU_AP_STACK_COUNT];
+                for (uint32_t stack_index = 0u;
+                     stack_index < PROS_CPU_AP_STACK_COUNT; ++stack_index) {
+                    stack_tops[stack_index] = (uint64_t)(uintptr_t)
+                        &boot_cpu_ap_stacks[cpu_index][stack_index]
+                            [PROS_CPU_AP_STACK_BYTES];
+                    if (!boot_cpu_ap_stack_is_kernel_rw_nx(
+                            stack_tops[stack_index])) {
+                        arch_rc = PROS_CPU_ARCH_EADDRESS;
+                        break;
+                    }
+                }
+                if (arch_rc != PROS_CPU_ARCH_OK)
+                    break;
+                arch_rc = pros_cpu_arch_prepare(
+                    &boot_cpu_arch_states[cpu_index], cpu,
+                    stack_tops[0], stack_tops[1],
+                    stack_tops[2], stack_tops[3]);
+            }
+
+            /*
              * Publish only immutable IDT image metadata for every discovered
              * CPU slot. This does not load an AP IDT or mark an AP online;
-             * AP startup remains gated until private stacks/GDT/TSS and the
-             * privileged entry sequence are implemented.
+             * AP startup remains gated until INIT/SIPI and privileged entry
+             * sequencing are implemented and validated.
              */
             for (uint32_t cpu_index = 0u;
                  arch_rc == PROS_CPU_ARCH_OK &&
@@ -689,25 +759,47 @@ static void apic_probe_boot_lapic(void)
                 cpu->idt_limit = cpu_idtr.limit;
             }
 
-            if (arch_rc == PROS_CPU_ARCH_OK &&
-                (pros_cpu_arch_validate(
-                     &boot_cpu_arch_states[boot_cpu_topology.bsp_index],
-                     bsp) != PROS_CPU_ARCH_OK ||
-                 pros_cpu_local_validate(&boot_cpu_local_registry) !=
-                     PROS_CPU_LOCAL_OK)) {
-                arch_rc = PROS_CPU_ARCH_EFORMAT;
+            if (arch_rc == PROS_CPU_ARCH_OK) {
+                for (uint32_t cpu_index = 0u;
+                     cpu_index < boot_cpu_topology.count; ++cpu_index) {
+                    const struct pros_cpu_local *cpu =
+                        &boot_cpu_local_registry.cpus[cpu_index];
+                    if (pros_cpu_arch_validate(
+                            &boot_cpu_arch_states[cpu_index], cpu) !=
+                        PROS_CPU_ARCH_OK) {
+                        arch_rc = PROS_CPU_ARCH_EFORMAT;
+                        break;
+                    }
+                    if (cpu_index != boot_cpu_topology.bsp_index &&
+                        (cpu->kernel_stack_top == 0u ||
+                         cpu->ist1_stack_top == 0u ||
+                         cpu->ist2_stack_top == 0u ||
+                         cpu->ist3_stack_top == 0u ||
+                         __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
+                         pros_cpu_runtime_state(&boot_cpu_runtime, cpu_index) !=
+                             PROS_CPU_DISCOVERED)) {
+                        arch_rc = PROS_CPU_ARCH_EFORMAT;
+                        break;
+                    }
+                }
             }
+            if (arch_rc == PROS_CPU_ARCH_OK &&
+                pros_cpu_local_validate(&boot_cpu_local_registry) !=
+                    PROS_CPU_LOCAL_OK)
+                arch_rc = PROS_CPU_ARCH_EFORMAT;
         }
 
         if (topology_rc == PROS_CPU_TOPOLOGY_OK &&
             runtime_rc == PROS_CPU_RUNTIME_OK &&
             local_rc == PROS_CPU_LOCAL_OK &&
             arch_rc == PROS_CPU_ARCH_OK) {
-            serial_write("ProsenjitOS: BSP CPU lifecycle/local registries and private GDT/TSS/IDT metadata prepared; candidates=");
+            serial_write("ProsenjitOS: CPU lifecycle/local registries and private GDT/TSS/IDT metadata prepared; candidates=");
             serial_hex64(boot_cpu_topology.count);
             serial_write("; online=");
             serial_hex64(pros_cpu_runtime_online_count(&boot_cpu_runtime));
-            serial_write("; BSP descriptors are memory-resident only; AP startup remains gated\n");
+            serial_write("; AP private stack sets prepared=");
+            serial_hex64(boot_cpu_topology.count - 1u);
+            serial_write("; APs remain offline; INIT/SIPI remains gated\n");
         } else {
             serial_write("ProsenjitOS: CPU topology/lifecycle/local registry rejected; AP startup remains gated; topology rc=");
             serial_hex64((uint64_t)(int64_t)topology_rc);
