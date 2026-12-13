@@ -38,6 +38,43 @@ int main(void)
     madt.local_apic_address = 0xFEE00000ULL;
     madt.isos[0].bus = 1u;
     CHECK(pros_apic_validate_madt_topology(&madt, 36u) == PROS_APIC_EFORMAT);
+    {
+        struct pros_apic_isa_route route;
+        uint32_t pin = 0xFFFFFFFFu;
+        memset(&madt, 0, sizeof(madt));
+        CHECK(pros_apic_resolve_isa_irq(&madt, 0u, &route) == PROS_APIC_OK);
+        CHECK(route.gsi == 0u && route.active_low == 0u &&
+              route.level_triggered == 0u);
+        madt.iso_count = 1u;
+        madt.isos[0].bus = 0u;
+        madt.isos[0].source = 1u;
+        madt.isos[0].gsi = 9u;
+        madt.isos[0].flags = 0x000Fu; /* active-low + level */
+        CHECK(pros_apic_resolve_isa_irq(&madt, 1u, &route) == PROS_APIC_OK);
+        CHECK(route.gsi == 9u && route.active_low == 1u &&
+              route.level_triggered == 1u);
+        CHECK(pros_apic_resolve_isa_irq(&madt, 2u, &route) == PROS_APIC_OK);
+        CHECK(route.gsi == 2u && route.active_low == 0u &&
+              route.level_triggered == 0u);
+        madt.isos[0].flags = 0x0002u; /* reserved polarity encoding */
+        CHECK(pros_apic_resolve_isa_irq(&madt, 1u, &route) == PROS_APIC_EFORMAT);
+        madt.isos[0].flags = 0x0008u | 0x0001u | 0x0010u;
+        CHECK(pros_apic_resolve_isa_irq(&madt, 1u, &route) == PROS_APIC_EFORMAT);
+        CHECK(pros_apic_resolve_isa_irq(&madt, 16u, &route) == PROS_APIC_EINVAL);
+
+        struct pros_acpi_madt_ioapic io;
+        memset(&io, 0, sizeof(io));
+        io.gsi_base = 24u;
+        CHECK(pros_apic_gsi_to_ioapic_pin(&io, 24u, 24u, &pin) == PROS_APIC_OK);
+        CHECK(pin == 0u);
+        CHECK(pros_apic_gsi_to_ioapic_pin(&io, 24u, 47u, &pin) == PROS_APIC_OK);
+        CHECK(pin == 23u);
+        CHECK(pros_apic_gsi_to_ioapic_pin(&io, 24u, 48u, &pin) == PROS_APIC_ENOTFOUND);
+        CHECK(pros_apic_gsi_to_ioapic_pin(&io, 24u, 23u, &pin) == PROS_APIC_ENOTFOUND);
+        io.gsi_base = UINT32_MAX - 3u;
+        CHECK(pros_apic_gsi_to_ioapic_pin(&io, 8u, UINT32_MAX, &pin) == PROS_APIC_ERANGE);
+        CHECK(pros_apic_gsi_to_ioapic_pin(&io, 257u, 0u, &pin) == PROS_APIC_EINVAL);
+    }
     puts("APIC base/topology validation tests passed.");
     return 0;
 }
