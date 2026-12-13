@@ -284,6 +284,76 @@ static void acpi_release_reader_mappings(
     }
 }
 
+static uint32_t acpi_read_le32(const uint8_t *bytes)
+{
+    return (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) |
+           ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24);
+}
+
+static int acpi_scan_rsdp_region(uint64_t start, uint64_t end)
+{
+    static const uint8_t signature[8] =
+        {'R', 'S', 'D', ' ', 'P', 'T', 'R', ' '};
+
+    if (start >= end || end > BOOT_ACPI_EARLY_PHYS_LIMIT)
+        return 0;
+    start = (start + 15u) & ~15ULL;
+
+    for (uint64_t address = start;
+         address <= end && end - address >= 20u;
+         address += 16u) {
+        const uint8_t *candidate = (const uint8_t *)(uintptr_t)address;
+        size_t length = 20u;
+        uint8_t matches = 1u;
+
+        for (uint32_t i = 0u; i < sizeof(signature); ++i)
+            if (candidate[i] != signature[i]) {
+                matches = 0u;
+                break;
+            }
+        if (!matches || candidate[15] == 1u)
+            continue;
+        if (candidate[15] >= 2u) {
+            if (end - address < 36u)
+                continue;
+            length = acpi_read_le32(candidate + 20u);
+            if (length < 36u || length > sizeof(boot_acpi_rsdp) ||
+                (uint64_t)length > end - address)
+                continue;
+        } else if (candidate[15] != 0u) {
+            continue;
+        }
+
+        for (size_t i = 0u; i < length; ++i)
+            boot_acpi_rsdp[i] = candidate[i];
+        if (pros_boot_v1_validate_rsdp(boot_acpi_rsdp, length) == 0) {
+            boot_acpi_rsdp_size = length;
+            serial_write("ProsenjitOS: BIOS memory scan found ACPI RSDP; physical=");
+            serial_hex64(address);
+            serial_write("; bytes=");
+            serial_hex64(length);
+            serial_write("\n");
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void acpi_scan_bios_rsdp(void)
+{
+    uint16_t ebda_segment =
+        *(volatile const uint16_t *)(uintptr_t)0x40Eu;
+    uint64_t ebda_base = (uint64_t)ebda_segment << 4;
+
+    if (ebda_base >= 0x400u && ebda_base < 0xA0000u &&
+        acpi_scan_rsdp_region(ebda_base, ebda_base + 1024u))
+        return;
+    if (acpi_scan_rsdp_region(0xE0000u, 0x100000u))
+        return;
+
+    serial_write("ProsenjitOS: BIOS EBDA/ROM scan found no valid ACPI RSDP\n");
+}
+
 static void acpi_capture_boot_rsdp(uint32_t boot_magic, uint32_t boot_info,
                                    const struct pros_boot_v1_view *boot_view)
 {
@@ -318,21 +388,26 @@ static void acpi_capture_boot_rsdp(uint32_t boot_magic, uint32_t boot_info,
         boot_view->header->acpi_rsdp_phys != 0u) {
         uint64_t physical = boot_view->header->acpi_rsdp_phys;
         uint32_t length = boot_view->header->acpi_rsdp_size;
-        if (physical >= BOOT_ACPI_EARLY_PHYS_LIMIT ||
-            length > BOOT_ACPI_EARLY_PHYS_LIMIT - physical ||
-            length > sizeof(boot_acpi_rsdp) ||
+        if (physical < BOOT_ACPI_EARLY_PHYS_LIMIT &&
+            length <= BOOT_ACPI_EARLY_PHYS_LIMIT - physical &&
+            length <= sizeof(boot_acpi_rsdp) &&
             pros_boot_v1_validate_rsdp((const void *)(uintptr_t)physical,
-                                       length) != 0) {
-            serial_write("ProsenjitOS: native ACPI RSDP is outside early map or invalid\n");
+                                       length) == 0) {
+            for (uint32_t i = 0u; i < length; ++i)
+                boot_acpi_rsdp[i] = ((const uint8_t *)(uintptr_t)physical)[i];
+            boot_acpi_rsdp_size = length;
+            serial_write("ProsenjitOS: native Boot Protocol ACPI RSDP copied and validated; bytes=");
+            serial_hex64(length);
+            serial_write("\n");
             return;
         }
-        for (uint32_t i = 0u; i < length; ++i)
-            boot_acpi_rsdp[i] = ((const uint8_t *)(uintptr_t)physical)[i];
-        boot_acpi_rsdp_size = length;
-        serial_write("ProsenjitOS: native Boot Protocol ACPI RSDP copied and validated; bytes=");
-        serial_hex64(length);
-        serial_write("\n");
+        serial_write("ProsenjitOS: native Boot Protocol ACPI RSDP invalid; falling back to BIOS scan\n");
     }
+
+    /* The native BIOS loader may not publish an RSDP in the Boot Protocol.
+     * ACPI specifies the EBDA-first, then BIOS-ROM scan on 16-byte boundaries. */
+    if (boot_magic == PROSENJIT_BOOT_V1_MAGIC)
+        acpi_scan_bios_rsdp();
 }
 
 static void acpi_discover_boot_topology(void)
