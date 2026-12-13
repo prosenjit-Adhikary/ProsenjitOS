@@ -504,6 +504,18 @@ for invariant in \
     }
 done
 
+APIC_QUIESCENT_WAIT="$(sed -n '/^static int apic_wait_vector_quiescent(/,/^\/\*/p' "$KERNEL_C")"
+for invariant in \
+    'spin_budget' \
+    'sti; pause' \
+    'cli' \
+    'return !apic_vector_pending(vector)'; do
+    grep -Fq "$invariant" <<<"$APIC_QUIESCENT_WAIT" || {
+        echo "APIC vector teardown must have a bounded, IF-safe quiescence wait: $invariant" >&2
+        exit 1
+    }
+done
+
 APIC_TIMER_TEST="$(sed -n '/^static void apic_test_lapic_timer(/,/^void exception_dispatch/p' "$KERNEL_C")"
 [[ -n "$APIC_TIMER_TEST" ]] || {
     echo "LAPIC timer QEMU integration test not found" >&2
@@ -515,7 +527,8 @@ for invariant in \
     'pros_apic_lapic_timer_current_count' \
     'pros_apic_calculate_lapic_timer_count' \
     'reference_ticks' \
-    'sti; hlt; cli' \
+    'sti; pause' \
+    'spin_budget' \
     'pros_apic_lapic_timer_stop' \
     'apic_wait_vector_quiescent' \
     'kernel_apic_vector_release' \
