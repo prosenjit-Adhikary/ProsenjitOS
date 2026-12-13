@@ -323,6 +323,7 @@ isr255:
 
 apic_isr_common:
     cli
+    cld
     push r15
     push r14
     push r13
