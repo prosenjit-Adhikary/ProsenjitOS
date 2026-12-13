@@ -148,6 +148,8 @@ int kernel_apic_route_isa_irq_masked(uint8_t source_irq, uint8_t vector,
                                      uint8_t owner);
 int kernel_apic_unmask_gsi(uint32_t gsi, uint8_t vector, uint8_t owner);
 int kernel_apic_mask_gsi(uint32_t gsi, uint8_t vector, uint8_t owner);
+int kernel_apic_unmask_vector(uint8_t vector, uint8_t owner);
+int kernel_apic_mask_vector(uint8_t vector, uint8_t owner);
 int kernel_apic_vector_release(uint8_t vector, uint8_t owner);
 
 /* Pure decoder: does not execute RDMSR/WRMSR or touch hardware. */
