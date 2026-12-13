@@ -71,6 +71,29 @@ int pros_apic_write_base_msr(uint64_t value)
            PROS_APIC_OK : PROS_APIC_EUNSUPPORTED;
 }
 
+void pros_apic_lapic_disable_delivery(volatile uint32_t *registers,
+                                      uint8_t max_lvt_entry)
+{
+    if (!registers || !interrupts_disabled())
+        return;
+
+    registers[LAPIC_SVR / 4u] &= ~(1u << 8);
+    registers[LAPIC_LVT_TIMER / 4u] = LAPIC_LVT_MASK;
+    if (max_lvt_entry >= 1u)
+        registers[LAPIC_LVT_THERMAL / 4u] = LAPIC_LVT_MASK;
+    if (max_lvt_entry >= 2u)
+        registers[LAPIC_LVT_PERF / 4u] = LAPIC_LVT_MASK;
+    if (max_lvt_entry >= 3u)
+        registers[LAPIC_LVT_LINT0 / 4u] = LAPIC_LVT_MASK;
+    if (max_lvt_entry >= 4u)
+        registers[LAPIC_LVT_LINT1 / 4u] = LAPIC_LVT_MASK;
+    if (max_lvt_entry >= 5u)
+        registers[LAPIC_LVT_ERROR / 4u] = LAPIC_LVT_MASK;
+    if (max_lvt_entry >= 6u)
+        registers[LAPIC_LVT_CMCI / 4u] = LAPIC_LVT_MASK;
+    __asm__ volatile ("mfence" ::: "memory");
+}
+
 int pros_apic_lapic_initialize(volatile uint32_t *registers,
                                uint8_t max_lvt_entry,
                                uint8_t spurious_vector,
@@ -82,17 +105,17 @@ int pros_apic_lapic_initialize(volatile uint32_t *registers,
         spurious_vector != PROS_APIC_VECTOR_SPURIOUS ||
         error_vector != PROS_APIC_VECTOR_ERROR)
         return PROS_APIC_EINVAL;
-    /* The supported register map currently covers architectural LVT 0..6.
-     * Refuse unknown extended LVT layouts rather than leave an unmasked
-     * source active with no registered handler. */
-    if (max_lvt_entry < 5u || max_lvt_entry > 6u)
-        return PROS_APIC_EUNSUPPORTED;
-
     /* Disable software delivery first. On any later readback failure, the
      * legacy PIC/PIT remains usable and the LAPIC cannot inject interrupts. */
     svr = registers[LAPIC_SVR / 4u];
     registers[LAPIC_SVR / 4u] = svr & ~(1u << 8);
     __asm__ volatile ("mfence" ::: "memory");
+
+    /* The supported register map currently covers architectural LVT 0..6.
+     * Refuse unknown extended LVT layouts rather than leave an unmasked
+     * source active with no registered handler. */
+    if (max_lvt_entry < 5u || max_lvt_entry > 6u)
+        return PROS_APIC_EUNSUPPORTED;
 
     registers[LAPIC_TPR / 4u] = 0u;
     registers[LAPIC_LVT_TIMER / 4u] = LAPIC_LVT_MASK;
