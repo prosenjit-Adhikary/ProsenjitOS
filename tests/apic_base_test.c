@@ -72,6 +72,12 @@ int main(void)
     madt.isos[0].bus = 0u;
     madt.isos[0].source = 1u;
     CHECK(pros_apic_validate_madt_topology(&madt, 36u) == PROS_APIC_OK);
+    madt.ioapics[1].gsi_base = 0u;
+    CHECK(pros_apic_validate_madt_topology(&madt, 36u) == PROS_APIC_EFORMAT);
+    madt.ioapics[1].gsi_base = 24u;
+    madt.ioapics[1].id = 16u;
+    CHECK(pros_apic_validate_madt_topology(&madt, 36u) == PROS_APIC_EFORMAT);
+    madt.ioapics[1].id = 0u;
     madt.ioapics[1].address = 0xFEC00000u;
     CHECK(pros_apic_validate_madt_topology(&madt, 36u) == PROS_APIC_EOVERLAP);
     madt.ioapics[1].address = 0xFEC01000u;
@@ -120,6 +126,7 @@ int main(void)
         CHECK(pros_apic_gsi_to_ioapic_pin(&io, 24u, 23u, &pin) == PROS_APIC_ENOTFOUND);
         io.gsi_base = UINT32_MAX - 3u;
         CHECK(pros_apic_gsi_to_ioapic_pin(&io, 8u, UINT32_MAX, &pin) == PROS_APIC_ERANGE);
+        CHECK(pros_apic_gsi_to_ioapic_pin(&io, 121u, 0u, &pin) == PROS_APIC_EINVAL);
         CHECK(pros_apic_gsi_to_ioapic_pin(&io, 257u, 0u, &pin) == PROS_APIC_EINVAL);
     }
     {
@@ -139,6 +146,8 @@ int main(void)
         ranges.isos[1].gsi = 40u;
         CHECK(pros_apic_validate_ioapic_gsi_ranges(&ranges, counts) == PROS_APIC_ENOTFOUND);
         ranges.iso_count = 0u;
+        counts[0] = 121u;
+        CHECK(pros_apic_validate_ioapic_gsi_ranges(&ranges, counts) == PROS_APIC_EFORMAT);
         counts[0] = 257u;
         CHECK(pros_apic_validate_ioapic_gsi_ranges(&ranges, counts) == PROS_APIC_EFORMAT);
         counts[0] = 8u;
