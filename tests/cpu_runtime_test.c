@@ -1,0 +1,52 @@
+#include <stdio.h>
+#include <string.h>
+#include "cpu_runtime.h"
+
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "cpu_runtime_test:%d: %s\n", __LINE__, #x); return 1; } } while (0)
+
+int main(void)
+{
+    struct pros_cpu_topology topology;
+    struct pros_cpu_runtime runtime;
+    uint32_t index = UINT32_MAX;
+    memset(&topology, 0, sizeof(topology));
+    memset(&runtime, 0xA5, sizeof(runtime));
+
+    topology.count = 3u;
+    topology.bsp_index = 1u;
+    topology.cpus[0] = (struct pros_cpu_topology_entry){10u, 2u, 0u, 0u};
+    topology.cpus[1] = (struct pros_cpu_topology_entry){11u, 7u, 0u, 1u};
+    topology.cpus[2] = (struct pros_cpu_topology_entry){12u, 9u, 1u, 0u};
+
+    CHECK(pros_cpu_runtime_init(&runtime, &topology) == PROS_CPU_RUNTIME_OK);
+    CHECK(pros_cpu_runtime_online_count(&runtime) == 1u);
+    CHECK(pros_cpu_runtime_state(&runtime, 1u) == PROS_CPU_ONLINE);
+    CHECK(pros_cpu_runtime_state(&runtime, 0u) == PROS_CPU_DISCOVERED);
+    CHECK(pros_cpu_runtime_find_apic_id(&runtime, 9u, &index) == PROS_CPU_RUNTIME_OK);
+    CHECK(index == 2u);
+    CHECK(pros_cpu_runtime_find_apic_id(&runtime, 0xFFFFu, &index) == PROS_CPU_RUNTIME_EAPICID);
+
+    CHECK(pros_cpu_runtime_begin_start(&runtime, 0u) == PROS_CPU_RUNTIME_OK);
+    CHECK(pros_cpu_runtime_begin_start(&runtime, 0u) == PROS_CPU_RUNTIME_ESTATE);
+    CHECK(pros_cpu_runtime_mark_online(&runtime, 0u, 3u) == PROS_CPU_RUNTIME_EAPICID);
+    CHECK(pros_cpu_runtime_state(&runtime, 0u) == PROS_CPU_STARTING);
+    CHECK(pros_cpu_runtime_mark_online(&runtime, 0u, 2u) == PROS_CPU_RUNTIME_OK);
+    CHECK(pros_cpu_runtime_online_count(&runtime) == 2u);
+    CHECK(pros_cpu_runtime_mark_failed(&runtime, 0u) == PROS_CPU_RUNTIME_ESTATE);
+
+    CHECK(pros_cpu_runtime_begin_stop(&runtime, 1u) == PROS_CPU_RUNTIME_EBSP);
+    CHECK(pros_cpu_runtime_begin_stop(&runtime, 0u) == PROS_CPU_RUNTIME_OK);
+    CHECK(pros_cpu_runtime_mark_offline(&runtime, 0u) == PROS_CPU_RUNTIME_OK);
+    CHECK(pros_cpu_runtime_online_count(&runtime) == 1u);
+    CHECK(pros_cpu_runtime_mark_offline(&runtime, 0u) == PROS_CPU_RUNTIME_ESTATE);
+
+    CHECK(pros_cpu_runtime_begin_start(&runtime, 2u) == PROS_CPU_RUNTIME_OK);
+    CHECK(pros_cpu_runtime_mark_failed(&runtime, 2u) == PROS_CPU_RUNTIME_OK);
+    CHECK(pros_cpu_runtime_begin_start(&runtime, 2u) == PROS_CPU_RUNTIME_ESTATE);
+
+    topology.cpus[2].apic_id = topology.cpus[0].apic_id;
+    CHECK(pros_cpu_runtime_init(&runtime, &topology) == PROS_CPU_RUNTIME_EINVAL);
+    CHECK(pros_cpu_runtime_init(NULL, &topology) == PROS_CPU_RUNTIME_EINVAL);
+    puts("cpu_runtime_test: PASS");
+    return 0;
+}
