@@ -57,6 +57,42 @@ static int cpu_add(struct pros_acpi_madt_info *info,
     return PROS_ACPI_MADT_OK;
 }
 
+static int nmi_add(struct pros_acpi_madt_info *info, uint32_t processor_uid,
+                   uint8_t all_processors, uint16_t flags, uint8_t lint)
+{
+    if (lint > 1u || all_processors > 1u || !iso_flags_valid(flags))
+        return PROS_ACPI_MADT_EFORMAT;
+    for (uint32_t i = 0u; i < info->nmi_count; ++i) {
+        const struct pros_acpi_madt_nmi *nmi = &info->nmis[i];
+        if (nmi->lint == lint &&
+            nmi->all_processors == all_processors &&
+            (all_processors || nmi->processor_uid == processor_uid))
+            return PROS_ACPI_MADT_EDUPLICATE;
+    }
+    if (info->nmi_count >= PROS_ACPI_MADT_MAX_NMIS)
+        return PROS_ACPI_MADT_ENOSPC;
+    struct pros_acpi_madt_nmi *nmi = &info->nmis[info->nmi_count++];
+    nmi->processor_uid = processor_uid;
+    nmi->flags = flags;
+    nmi->lint = lint;
+    nmi->all_processors = all_processors;
+    return PROS_ACPI_MADT_OK;
+}
+
+int pros_acpi_madt_has_lint_nmi(const struct pros_acpi_madt_info *info,
+                                uint32_t processor_uid, uint8_t lint)
+{
+    if (!info || lint > 1u || info->nmi_count > PROS_ACPI_MADT_MAX_NMIS)
+        return 0;
+    for (uint32_t i = 0u; i < info->nmi_count; ++i) {
+        const struct pros_acpi_madt_nmi *nmi = &info->nmis[i];
+        if (nmi->lint == lint &&
+            (nmi->all_processors || nmi->processor_uid == processor_uid))
+            return 1;
+    }
+    return 0;
+}
+
 int pros_acpi_madt_parse(const void *table, size_t available_bytes,
                          struct pros_acpi_madt_info *out)
 {
@@ -151,6 +187,12 @@ int pros_acpi_madt_parse(const void *table, size_t available_bytes,
             parsed.isos[parsed.iso_count].flags = read_le16(entry + 8u);
             ++parsed.iso_count;
             break;
+        case 4u: /* Processor Local APIC NMI. */
+            if (entry_length != 6u)
+                return PROS_ACPI_MADT_EFORMAT;
+            rc = nmi_add(&parsed, entry[2], (uint8_t)(entry[2] == 0xFFu),
+                         read_le16(entry + 3u), entry[5]);
+            break;
         case 5u: /* 64-bit Local APIC Address Override */
             if (entry_length != 12u || read_le16(entry + 2u) != 0u ||
                 lapic_override_seen)
@@ -168,11 +210,15 @@ int pros_acpi_madt_parse(const void *table, size_t available_bytes,
                          read_le32(entry + 4u), read_le32(entry + 8u), 1u);
             break;
         case 10u: /* Local x2APIC NMI. */
-            if (entry_length != 12u ||
-                !iso_flags_valid(read_le16(entry + 2u)) ||
-                entry[8] > 1u || entry[9] != 0u ||
+            if (entry_length != 12u || entry[9] != 0u ||
                 entry[10] != 0u || entry[11] != 0u)
                 return PROS_ACPI_MADT_EFORMAT;
+            {
+                uint32_t uid = read_le32(entry + 4u);
+                rc = nmi_add(&parsed, uid,
+                             (uint8_t)(uid == UINT32_MAX),
+                             read_le16(entry + 2u), entry[8]);
+            }
             break;
         default:
             /* Unknown entries are length-delimited and safely skippable. */
