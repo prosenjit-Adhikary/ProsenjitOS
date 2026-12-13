@@ -11,6 +11,7 @@
 #define PROS_APIC_ERANGE -4
 #define PROS_APIC_EOVERLAP -5
 #define PROS_APIC_ENOTFOUND -6
+#define PROS_APIC_EBUSY -7
 
 #define PROS_APIC_BASE_ENABLE (1ULL << 11)
 #define PROS_APIC_BASE_X2APIC (1ULL << 10)
@@ -23,6 +24,23 @@ struct pros_apic_base_info {
     uint8_t x2apic_enabled;
     uint8_t is_bsp;
 };
+
+struct pros_apic_vector_slot {
+    uint8_t owner;
+    uint8_t handler_registered;
+    uint8_t route_active;
+};
+
+struct pros_apic_vector_registry {
+    struct pros_apic_vector_slot slots[256];
+};
+
+#define PROS_APIC_VECTOR_FIRST_EXTERNAL 0x40u
+#define PROS_APIC_VECTOR_LAST_EXTERNAL  0xDFu
+#define PROS_APIC_VECTOR_SYSCALL        0x80u
+#define PROS_APIC_VECTOR_ERROR          0xFEu
+#define PROS_APIC_VECTOR_SPURIOUS       0xFFu
+#define PROS_APIC_VECTOR_OWNER_RESERVED 0xFFu
 
 struct pros_apic_ioapic_probe {
     uint64_t virtual_address;
@@ -53,6 +71,22 @@ int pros_apic_resolve_isa_irq(const struct pros_acpi_madt_info *madt,
 int pros_apic_gsi_to_ioapic_pin(const struct pros_acpi_madt_ioapic *ioapic,
                                 uint32_t redirection_count, uint32_t gsi,
                                 uint32_t *pin_out);
+
+/* Vector allocator contract: exceptions/PIC/system vectors are reserved.
+ * A route cannot become active until its owner has installed an IDT handler. */
+void pros_apic_vector_registry_init(struct pros_apic_vector_registry *registry);
+int pros_apic_vector_allocate(struct pros_apic_vector_registry *registry,
+                              uint8_t owner, uint8_t *vector_out);
+int pros_apic_vector_register_handler(struct pros_apic_vector_registry *registry,
+                                      uint8_t vector, uint8_t owner);
+int pros_apic_vector_activate(struct pros_apic_vector_registry *registry,
+                              uint8_t vector, uint8_t owner);
+int pros_apic_vector_deactivate(struct pros_apic_vector_registry *registry,
+                                uint8_t vector, uint8_t owner);
+int pros_apic_vector_release(struct pros_apic_vector_registry *registry,
+                             uint8_t vector, uint8_t owner);
+int pros_apic_vector_can_route(const struct pros_apic_vector_registry *registry,
+                               uint8_t vector, uint8_t owner);
 
 /* Validate the hardware-reported GSI ownership ranges and ensure every
  * MADT ISA override is covered by exactly one IOAPIC. */
