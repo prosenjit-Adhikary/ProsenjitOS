@@ -44,6 +44,7 @@
 #include "cpu_features.h"
 #include "cpu_topology.h"
 #include "cpu_runtime.h"
+#include "cpu_local.h"
 #include "apic.h"
 #include "../include/abi/syscall.h"
 #include "../include/abi/boot.h"
@@ -94,6 +95,7 @@ static struct pros_acpi_madt_info boot_acpi_madt;
 static struct pros_cpu_features boot_cpu_features;
 static struct pros_cpu_topology boot_cpu_topology;
 static struct pros_cpu_runtime boot_cpu_runtime;
+static struct pros_cpu_local_registry boot_cpu_local_registry;
 static struct pros_apic_base_info boot_apic_base;
 static volatile uint32_t *boot_lapic_mmio;
 static struct pros_apic_lapic_info boot_lapic_info;
@@ -640,19 +642,25 @@ static void apic_probe_boot_lapic(void)
         int runtime_rc = topology_rc == PROS_CPU_TOPOLOGY_OK ?
             pros_cpu_runtime_init(&boot_cpu_runtime, &boot_cpu_topology) :
             PROS_CPU_RUNTIME_EINVAL;
+        int local_rc = runtime_rc == PROS_CPU_RUNTIME_OK ?
+            pros_cpu_local_init(&boot_cpu_local_registry, &boot_cpu_topology) :
+            PROS_CPU_LOCAL_EINVAL;
 
         if (topology_rc == PROS_CPU_TOPOLOGY_OK &&
-            runtime_rc == PROS_CPU_RUNTIME_OK) {
-            serial_write("ProsenjitOS: BSP CPU lifecycle registry initialized; candidates=");
+            runtime_rc == PROS_CPU_RUNTIME_OK &&
+            local_rc == PROS_CPU_LOCAL_OK) {
+            serial_write("ProsenjitOS: BSP CPU lifecycle/local registries initialized; candidates=");
             serial_hex64(boot_cpu_topology.count);
             serial_write("; online=");
             serial_hex64(pros_cpu_runtime_online_count(&boot_cpu_runtime));
-            serial_write("; AP startup remains gated\n");
+            serial_write("; local records validated; AP startup remains gated\n");
         } else {
-            serial_write("ProsenjitOS: CPU topology/lifecycle registry rejected; AP startup remains gated; topology rc=");
+            serial_write("ProsenjitOS: CPU topology/lifecycle/local registry rejected; AP startup remains gated; topology rc=");
             serial_hex64((uint64_t)(int64_t)topology_rc);
             serial_write("; runtime rc=");
             serial_hex64((uint64_t)(int64_t)runtime_rc);
+            serial_write("; local rc=");
+            serial_hex64((uint64_t)(int64_t)local_rc);
             serial_write("\n");
         }
     }
