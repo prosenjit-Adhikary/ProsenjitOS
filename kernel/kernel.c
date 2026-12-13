@@ -95,6 +95,9 @@ static struct pros_apic_lapic_info boot_lapic_info;
 static struct pros_apic_ioapic_probe
     boot_ioapic_probes[PROS_ACPI_MADT_MAX_IOAPICS];
 static uint32_t boot_ioapic_count;
+static volatile uint64_t apic_spurious_interrupt_count;
+static volatile uint64_t apic_error_interrupt_count;
+static volatile uint64_t apic_unexpected_interrupt_count;
 extern char pros_apic_rdmsr_fault_site[];
 extern char pros_apic_rdmsr_fault_fixup[];
 extern char pros_apic_wrmsr_fault_site[];
@@ -497,6 +500,8 @@ static struct idt_gate idt[IDT_ENTRIES];
 extern void idt_load(const struct idt_pointer *ptr);
 extern void isr128(void);
 extern void isr32(void);
+extern void isr254(void);
+extern void isr255(void);
 extern void enter_user_mode(uint64_t entry, uint64_t stack_top, uint64_t initial_handle);
 extern void cpu_load_tss(void);
 extern int cpu_set_kernel_stack(uint64_t stack_top);
@@ -566,6 +571,8 @@ void idt_init(void) {
      * cannot recursively destroy the first fault report. */
     idt_set_gate(14, handlers[14], 3);
     idt_set_gate(32, isr32, 0);
+    idt_set_gate(PROS_APIC_VECTOR_ERROR, isr254, 0);
+    idt_set_gate(PROS_APIC_VECTOR_SPURIOUS, isr255, 0);
     /* CPL3 syscall entry uses the scheduler-published per-thread RSP0.
      * Keep IST=0 so each syscall frame lives on its owning thread's kernel
      * stack rather than the shared IST1 stack. */
@@ -579,6 +586,35 @@ uint64_t kernel_page_fault_count(void) { return health_page_fault_count; }
 uint64_t kernel_recovered_page_fault_count(void) { return health_recovered_page_fault_count; }
 uint64_t kernel_last_exception_vector(void) { return health_last_exception_vector; }
 uint64_t kernel_last_exception_rip(void) { return health_last_exception_rip; }
+
+void apic_interrupt_dispatch(uint64_t *frame)
+{
+    uint8_t vector;
+    if (!frame)
+        return;
+    vector = (uint8_t)frame[0];
+
+    /* The architectural spurious vector is not in service and must not EOI. */
+    if (vector == PROS_APIC_VECTOR_SPURIOUS) {
+        ++apic_spurious_interrupt_count;
+        return;
+    }
+
+    if (vector == PROS_APIC_VECTOR_ERROR) {
+        ++apic_error_interrupt_count;
+        if (boot_lapic_mmio) {
+            (void)pros_apic_lapic_read_clear_esr(boot_lapic_mmio);
+            pros_apic_lapic_eoi(boot_lapic_mmio);
+        }
+        return;
+    }
+
+    /* Until an external vector has a registered owner/handler, acknowledge
+     * it exactly once and count it; never send a legacy PIC EOI here. */
+    ++apic_unexpected_interrupt_count;
+    if (boot_lapic_mmio)
+        pros_apic_lapic_eoi(boot_lapic_mmio);
+}
 
 void exception_dispatch(uint64_t *frame) {
     /* Recover only the exact privileged RDMSR instruction used for optional
