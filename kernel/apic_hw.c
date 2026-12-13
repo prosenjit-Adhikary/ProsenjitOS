@@ -316,9 +316,11 @@ int pros_apic_ioapic_program_masked(
 
     read_low = ioapic_read_register(registers, low_index);
     read_high = ioapic_read_register(registers, high_index);
-    if ((read_low & (0xFFu | (1u << 13) | (1u << 15) | IOAPIC_REDIR_MASK)) !=
-        expected_low ||
-        (read_high & 0xFF000000u) != expected_high) {
+    /* Verify fixed delivery + physical destination as well as vector,
+     * polarity, trigger, mask, and the complete destination field. Ignore
+     * only the architecturally read-only delivery-status/remote-IRR bits. */
+    if ((read_low & 0x0000FBFFu) != expected_low ||
+        read_high != expected_high) {
         /* Best-effort fail-closed rollback: keep the selected entry masked. */
         ioapic_write_register(registers, low_index,
                               read_low | IOAPIC_REDIR_MASK);
