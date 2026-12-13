@@ -919,30 +919,36 @@ int kernel_apic_route_isa_irq_masked(uint8_t source_irq, uint8_t vector,
     struct pros_apic_isa_route route;
     uint8_t pic_was_masked = 0u;
     uint8_t cascade_was_masked = 0u;
+    uint64_t flags = apic_local_irq_save();
     int rc;
 
     /* IRQ0 is the active PIT clock; IRQ2 is the master/slave cascade. */
-    if (source_irq == 0u || source_irq == 2u)
+    if (source_irq == 0u || source_irq == 2u) {
+        apic_local_irq_restore(flags);
         return PROS_APIC_EBUSY;
+    }
     rc = pros_apic_resolve_isa_irq(&boot_acpi_madt, source_irq, &route);
-    if (rc != PROS_APIC_OK)
+    if (rc != PROS_APIC_OK) {
+        apic_local_irq_restore(flags);
         return rc;
+    }
     if (pic_get_irq_mask(source_irq, &pic_was_masked) != 0 ||
         (source_irq >= 8u &&
-         pic_get_irq_mask(2u, &cascade_was_masked) != 0))
+         pic_get_irq_mask(2u, &cascade_was_masked) != 0)) {
+        apic_local_irq_restore(flags);
         return PROS_APIC_EINVAL;
+    }
 
     rc = kernel_apic_route_gsi_masked(route.gsi, vector, owner,
                                       route.active_low,
                                       route.level_triggered);
     if (rc == PROS_APIC_OK) {
-        uint64_t flags = apic_local_irq_save();
         boot_apic_vector_pic_irq[vector] = source_irq;
         boot_apic_vector_pic_was_masked[vector] = pic_was_masked;
         boot_apic_vector_pic_cascade_was_masked[vector] = cascade_was_masked;
         boot_apic_vector_pic_valid[vector] = 1u;
-        apic_local_irq_restore(flags);
     }
+    apic_local_irq_restore(flags);
     return rc;
 }
 
