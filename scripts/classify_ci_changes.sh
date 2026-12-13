@@ -41,7 +41,7 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   # boot paths. Always build and boot-test the native BIOS image as well as
   # the ISO when the hardware interrupt topology/runtime is modified.
   case "$path" in
-    kernel/apic.c|kernel/apic_hw.c|kernel/include/apic.h|kernel/acpi_madt.c|kernel/include/acpi_madt.h)
+    kernel/apic.c|kernel/apic_hw.c|kernel/include/apic.h|kernel/acpi_madt.c|kernel/include/acpi_madt.h|kernel/idt.asm)
       kernel_build=true
       iso_build=true
       iso_boot=true
