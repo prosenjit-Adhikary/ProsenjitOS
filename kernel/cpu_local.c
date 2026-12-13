@@ -106,6 +106,17 @@ int pros_cpu_local_validate(const struct pros_cpu_local_registry *registry)
               ((uintptr_t)cpu->arch_state <= (uintptr_t)cpu
                ? (uintptr_t)cpu - (uintptr_t)cpu->arch_state < sizeof(struct pros_cpu_arch_state)
                : (uintptr_t)cpu->arch_state - (uintptr_t)cpu < sizeof(*cpu)))) ||
+            (cpu->arch_state == 0u &&
+             (cpu->kernel_stack_top != 0u || cpu->ist1_stack_top != 0u ||
+              cpu->ist2_stack_top != 0u || cpu->ist3_stack_top != 0u ||
+              cpu->gdt_base != 0u || cpu->gdt_limit != 0u ||
+              cpu->tss_selector != 0u)) ||
+            (cpu->arch_state != 0u &&
+             (cpu->kernel_stack_top == 0u || cpu->ist1_stack_top == 0u ||
+              cpu->ist2_stack_top == 0u || cpu->ist3_stack_top == 0u ||
+              cpu->gdt_base == 0u ||
+              cpu->gdt_limit != sizeof(uint64_t) * PROS_CPU_ARCH_GDT_ENTRIES - 1u ||
+              cpu->tss_selector != PROS_CPU_ARCH_TSS_SELECTOR)) ||
             ((cpu->idt_base == 0u) != (cpu->idt_limit == 0u)) ||
             (cpu->idt_base != 0u &&
              ((cpu->idt_base & 0xFFFu) != 0u ||
