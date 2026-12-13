@@ -635,16 +635,36 @@ static void apic_probe_boot_ioapics(void)
     serial_write("ProsenjitOS: all MADT ISO GSIs have exactly one IOAPIC owner; every redirection entry masked and readback verified\n");
 }
 
-static void apic_disable_global_delivery(void)
+static int apic_disable_global_delivery(void)
 {
     uint64_t value = boot_apic_base.physical_base |
         (boot_apic_base.is_bsp ? PROS_APIC_BASE_BSP : 0u);
+    uint64_t verified_raw = 0u;
+    struct pros_apic_base_info verified;
     int rc = pros_apic_write_base_msr(value);
-    if (rc != PROS_APIC_OK) {
-        serial_write("ProsenjitOS: guarded APIC global-disable rollback failed rc=");
+
+    if (rc == PROS_APIC_OK)
+        rc = pros_apic_read_base_msr(boot_cpu_features.has_msr,
+                                     boot_cpu_features.has_apic,
+                                     &verified_raw);
+    if (rc == PROS_APIC_OK)
+        rc = pros_apic_decode_base_msr(verified_raw,
+                                       boot_cpu_features.has_msr,
+                                       boot_cpu_features.has_apic,
+                                       52u, &verified);
+    if (rc != PROS_APIC_OK || verified.globally_enabled ||
+        verified.physical_base != boot_apic_base.physical_base ||
+        verified.is_bsp != boot_apic_base.is_bsp) {
+        if (rc == PROS_APIC_OK)
+            rc = PROS_APIC_EBUSY;
+        serial_write("ProsenjitOS: guarded APIC global-disable rollback/readback failed rc=");
         serial_hex64((uint64_t)(int64_t)rc);
         serial_write("\n");
+        return rc;
     }
+
+    boot_apic_base.globally_enabled = 0u;
+    return PROS_APIC_OK;
 }
 
 static void apic_quiesce_boot_lapic(void)
@@ -654,7 +674,8 @@ static void apic_quiesce_boot_lapic(void)
         return;
     if (paging_map_mmio_region(boot_apic_base.physical_base, 0x1000u,
                                &mapped) != 0) {
-        serial_write("ProsenjitOS: could not map LAPIC to quiesce delivery after IOAPIC mask failure\n");
+        serial_write("ProsenjitOS: could not map LAPIC to quiesce delivery after IOAPIC mask failure; attempting guarded global disable\n");
+        (void)apic_disable_global_delivery();
         return;
     }
     {
