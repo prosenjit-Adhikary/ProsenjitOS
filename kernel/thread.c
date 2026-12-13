@@ -122,8 +122,12 @@ static int thread_kernel_stack_release(struct pros_thread *thread) {
  * the timer IRQ remains on its current interrupt-entry path.
  */
 static int thread_activate_kernel_stack(const struct pros_thread *thread) {
-    if (!thread || !thread->kernel_stack_base ||
-        thread->kernel_stack_size < PROS_THREAD_KERNEL_STACK_SIZE)
+    /*
+     * Revalidate allocator ownership, both unmapped guard pages, every
+     * backing physical page, and the complete stack mapping immediately
+     * before publishing its top as the privilege-transition RSP0.
+     */
+    if (!thread_kernel_stack_valid(thread))
         return -1;
 
     uint64_t base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
