@@ -662,26 +662,39 @@ static void apic_probe_boot_lapic(void)
             local_rc == PROS_CPU_LOCAL_OK) {
             struct pros_cpu_local *bsp =
                 &boot_cpu_local_registry.cpus[boot_cpu_topology.bsp_index];
-            struct idt_pointer bsp_idtr;
             arch_rc = pros_cpu_arch_prepare(
                 &boot_cpu_arch_states[boot_cpu_topology.bsp_index], bsp,
                 (uint64_t)(uintptr_t)stack_top,
                 (uint64_t)(uintptr_t)ist1_stack_top,
                 (uint64_t)(uintptr_t)ist2_stack_top,
                 (uint64_t)(uintptr_t)ist3_stack_top);
-            if (arch_rc == PROS_CPU_ARCH_OK &&
-                pros_cpu_idt_get_pointer(boot_cpu_topology.bsp_index,
-                                          &bsp_idtr) == 0) {
-                bsp->idt_base = bsp_idtr.base;
-                bsp->idt_limit = bsp_idtr.limit;
-                if (pros_cpu_arch_validate(
-                        &boot_cpu_arch_states[boot_cpu_topology.bsp_index],
-                        bsp) != PROS_CPU_ARCH_OK ||
-                    pros_cpu_local_validate(&boot_cpu_local_registry) !=
-                        PROS_CPU_LOCAL_OK) {
+
+            /*
+             * Publish only immutable IDT image metadata for every discovered
+             * CPU slot. This does not load an AP IDT or mark an AP online;
+             * AP startup remains gated until private stacks/GDT/TSS and the
+             * privileged entry sequence are implemented.
+             */
+            for (uint32_t cpu_index = 0u;
+                 arch_rc == PROS_CPU_ARCH_OK &&
+                 cpu_index < boot_cpu_topology.count; ++cpu_index) {
+                struct idt_pointer cpu_idtr;
+                struct pros_cpu_local *cpu =
+                    &boot_cpu_local_registry.cpus[cpu_index];
+                if (pros_cpu_idt_get_pointer(cpu_index, &cpu_idtr) != 0) {
                     arch_rc = PROS_CPU_ARCH_EFORMAT;
+                    break;
                 }
-            } else if (arch_rc == PROS_CPU_ARCH_OK) {
+                cpu->idt_base = cpu_idtr.base;
+                cpu->idt_limit = cpu_idtr.limit;
+            }
+
+            if (arch_rc == PROS_CPU_ARCH_OK &&
+                (pros_cpu_arch_validate(
+                     &boot_cpu_arch_states[boot_cpu_topology.bsp_index],
+                     bsp) != PROS_CPU_ARCH_OK ||
+                 pros_cpu_local_validate(&boot_cpu_local_registry) !=
+                     PROS_CPU_LOCAL_OK)) {
                 arch_rc = PROS_CPU_ARCH_EFORMAT;
             }
         }
