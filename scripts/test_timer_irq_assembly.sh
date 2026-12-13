@@ -365,7 +365,11 @@ for invariant in \
     'kernel_apic_unmask_gsi' \
     'pros_apic_vector_can_route' \
     'pros_apic_ioapic_program_masked' \
-    'pros_apic_ioapic_set_mask'; do
+    'pros_apic_ioapic_set_mask' \
+    'pic_get_irq_mask' \
+    'pic_set_irq_mask' \
+    'timer_route.gsi' \
+    'source_irq == 0u || source_irq == 2u'; do
     grep -Fq "$invariant" "$KERNEL_C" || {
         echo "APIC live route/EOI contract missing: $invariant" >&2
         exit 1
