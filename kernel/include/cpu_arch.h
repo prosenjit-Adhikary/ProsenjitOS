@@ -48,5 +48,9 @@ int pros_cpu_arch_prepare(struct pros_cpu_arch_state *state,
                           uint64_t ist2, uint64_t ist3);
 int pros_cpu_arch_validate(const struct pros_cpu_arch_state *state,
                            const struct pros_cpu_local *cpu);
+/* Update a prepared CPU's RSP0 metadata; does not execute privileged code. */
+int pros_cpu_arch_set_rsp0(struct pros_cpu_arch_state *state,
+                           struct pros_cpu_local *cpu,
+                           uint64_t rsp0);
 
 #endif
