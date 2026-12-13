@@ -1225,45 +1225,45 @@ extern int cpu_load_private_gdt_tss(const struct gdtr_snapshot *gdtr,
 int kernel_cpu_install_current_arch(void)
 {
     uint64_t flags;
-    __asm__ volatile ("pushfq; popq %0; cli"
-                      : "=r"(flags) : : "memory");
-
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
     struct pros_cpu_local *cpu = 0;
-    struct pros_cpu_arch_state *state =
-        kernel_cpu_current_arch_state(&cpu);
-    int rc = -1;
-
-    if (state && cpu && cpu->is_bsp == 1u &&
-        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) == 1u &&
-        cpu->gdt_limit == sizeof(state->gdt) - 1u &&
-        cpu->tss_selector == PROS_CPU_ARCH_TSS_SELECTOR &&
-        pros_cpu_arch_validate(state, cpu) == PROS_CPU_ARCH_OK) {
+    struct pros_cpu_arch_state *state = kernel_cpu_current_arch_state(&cpu);
+    int rc;
+    if (!state || !cpu) { rc = -10; goto out; }
+    if (cpu->is_bsp != 1u ||
+        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u ||
+        cpu->gdt_limit != sizeof(state->gdt) - 1u ||
+        cpu->tss_selector != PROS_CPU_ARCH_TSS_SELECTOR ||
+        pros_cpu_arch_validate(state, cpu) != PROS_CPU_ARCH_OK) {
+        rc = -11; goto out;
+    }
+    {
         const struct gdtr_snapshot gdtr = {
-            .limit = cpu->gdt_limit,
-            .base = cpu->gdt_base
+            .limit = cpu->gdt_limit, .base = cpu->gdt_base
         };
-        if (cpu_load_private_gdt_tss(&gdtr, cpu->tss_selector) == 0 &&
-            pros_cpu_arch_validate(state, cpu) == PROS_CPU_ARCH_OK) {
-            __atomic_store_n(&boot_cpu_arch_live, 1u, __ATOMIC_RELEASE);
-            /*
-             * Exercise the live TSS-backed getter/setter immediately. Invalid
-             * RSP0 must be rejected without changing the active privilege
-             * stack; a same-value update proves the busy TSS remains writable.
-             */
-            const uint64_t initial_rsp0 = state->tss.rsp0;
-            if (kernel_cpu_get_kernel_stack() == initial_rsp0 &&
-                kernel_cpu_set_kernel_stack(0u) != 0 &&
-                kernel_cpu_get_kernel_stack() == initial_rsp0 &&
-                kernel_cpu_set_kernel_stack(initial_rsp0) == 0 &&
-                kernel_cpu_get_kernel_stack() == initial_rsp0)
-                rc = 0;
-            else
-                rc = -1;
+        if (cpu_load_private_gdt_tss(&gdtr, cpu->tss_selector) != 0) {
+            rc = -12; goto out;
         }
     }
-
-    __asm__ volatile ("pushq %0; popfq"
-                      : : "r"(flags) : "memory", "cc");
+    if (pros_cpu_arch_validate(state, cpu) != PROS_CPU_ARCH_OK) {
+        rc = -13; goto out;
+    }
+    __atomic_store_n(&boot_cpu_arch_live, 1u, __ATOMIC_RELEASE);
+    {
+        const uint64_t initial_rsp0 = state->tss.rsp0;
+        if (kernel_cpu_get_kernel_stack() == initial_rsp0 &&
+            kernel_cpu_set_kernel_stack(0u) != 0 &&
+            kernel_cpu_get_kernel_stack() == initial_rsp0 &&
+            kernel_cpu_set_kernel_stack(initial_rsp0) == 0 &&
+            kernel_cpu_get_kernel_stack() == initial_rsp0)
+            rc = 0;
+        else {
+            __atomic_store_n(&boot_cpu_arch_live, 0u, __ATOMIC_RELEASE);
+            rc = -14;
+        }
+    }
+out:
+    __asm__ volatile ("pushq %0; popfq" : : "r"(flags) : "memory", "cc");
     return rc;
 }
 
@@ -2524,9 +2524,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     acpi_discover_boot_topology();
     apic_discover_boot_base(physical_bits);
     if (boot_lapic_mmio) {
-        if (kernel_cpu_install_current_arch() != 0) {
-            serial_write("ProsenjitOS: ERROR BSP private GDT/TSS installation failed; stopping before scheduler startup\n");
-            for (;;) __asm__ volatile ("cli; hlt");
+        {
+            const int install_rc = kernel_cpu_install_current_arch();
+            if (install_rc != 0) {
+                serial_write("ProsenjitOS: ERROR BSP private GDT/TSS installation failed rc=");
+                serial_hex64((uint64_t)(int64_t)install_rc);
+                serial_write("; stopping before scheduler startup\\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
         }
         serial_write("ProsenjitOS: BSP private GDT/TSS installed and TR verified\n");
     }
