@@ -42,6 +42,11 @@ int pros_apic_gsi_to_ioapic_pin(const struct pros_acpi_madt_ioapic *ioapic,
                                 uint32_t redirection_count, uint32_t gsi,
                                 uint32_t *pin_out);
 
+/* Safely read IA32_APIC_BASE (MSR 0x1B). The assembly helper has a
+ * narrowly scoped #GP fixup; this never changes APIC mode or enable state. */
+int pros_apic_read_base_msr(uint8_t has_msr, uint8_t has_apic,
+                            uint64_t *value);
+
 /* Pure decoder: does not execute RDMSR/WRMSR or touch hardware. */
 int pros_apic_decode_base_msr(uint64_t value, uint8_t has_msr,
                               uint8_t has_apic, uint8_t physical_address_bits,
