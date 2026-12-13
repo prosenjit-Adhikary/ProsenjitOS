@@ -79,12 +79,9 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   esac
 
   # MADT/APIC/SMP baseline contracts are coupled across firmware discovery,
-  # interrupt entry/EOI, timer/PIC handoff and both boot loaders. Changes to
-  # their audit/design docs must not become docs-only checks: require the same
-  # integration matrix as runtime changes so a documentation correction cannot
-  # conceal an untested hardware contract.
+  # interrupt entry/EOI, timer/PIC handoff and both boot loaders.
   case "$path" in
-    docs/*APIC*|docs/*apic*|docs/*MADT*|docs/*madt*|docs/*SMP*|docs/*smp*|    kernel/apic.c|kernel/apic_hw.c|kernel/include/apic.h|kernel/acpi_madt.c|    kernel/include/acpi_madt.h|kernel/idt.asm|kernel/pic.c|kernel/include/pic.h|    kernel/timer.c|kernel/include/timer.h|kernel/kernel.c|    tests/apic_*_test.c|tests/acpi_*_test.c)
+    docs/*APIC*|docs/*apic*|docs/*MADT*|docs/*madt*|docs/*SMP*|docs/*smp*|kernel/apic.c|kernel/apic_hw.c|kernel/include/apic.h|kernel/acpi_madt.c|kernel/include/acpi_madt.h|kernel/idt.asm|kernel/pic.c|kernel/include/pic.h|kernel/timer.c|kernel/include/timer.h|kernel/kernel.c|tests/apic_*_test.c|tests/acpi_*_test.c)
       kernel_build=true
       timer_tests=true
       iso_build=true
