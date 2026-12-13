@@ -1106,6 +1106,18 @@ static int thread_notify_pending_enqueue_locked(struct pros_thread *thread)
 }
 
 
+/* THREAD wait links store the address of the embedded waitable object.
+ * Convert that object address back to its containing thread before touching
+ * thread state or invoking thread lifetime helpers. */
+static struct pros_thread *thread_owner_from_wait_object(void *opaque)
+{
+    struct pros_object *object = (struct pros_object *)opaque;
+    if (!object || object->type != PROS_OBJECT_THREAD)
+        return 0;
+    return (struct pros_thread *)((uint8_t *)object -
+        __builtin_offsetof(struct pros_thread, waitable_object));
+}
+
 /* THREAD owner adapter. THREAD completion is terminal and non-consumable. */
 static const struct pros_wait_owner_ops thread_coordinated_wait_ops;
 
@@ -1119,7 +1131,7 @@ static int thread_waiter_find_locked(struct pros_thread *thread, const struct pr
 
 static int thread_coordinated_validate_locked(const struct pros_wait_registration_link *link)
 {
-    struct pros_thread *owner = link ? (struct pros_thread *)link->owner : 0;
+    struct pros_thread *owner = link ? thread_owner_from_wait_object(link->owner) : 0;
     struct pros_thread *waiter = (link && link->registration) ? link->registration->thread : 0;
     uint32_t index = 0u;
     return owner && waiter && owner != waiter && link->ops == &thread_coordinated_wait_ops &&
@@ -1196,8 +1208,8 @@ static int thread_coordinated_recheck_locked(struct pros_wait_registration_link 
     return rc < 0 ? -1 : 0;
 }
 static int thread_coordinated_preflight_cancel(struct pros_wait_registration_link *link) { return thread_coordinated_validate_locked(link); }
-static int thread_coordinated_retain_owner(void *owner) { return thread_wait_owner_retain_locked(owner); }
-static int thread_coordinated_release_owner(void *owner) { return thread_wait_owner_release_locked(owner); }
+static int thread_coordinated_retain_owner(void *owner) { return thread_wait_owner_retain_locked(thread_owner_from_wait_object(owner)); }
+static int thread_coordinated_release_owner(void *owner) { return thread_wait_owner_release_locked(thread_owner_from_wait_object(owner)); }
 
 static int thread_coordinated_notify_locked(struct pros_wait_registration_link *link, uint32_t outcome, struct event_deferred_notice *notice)
 {
