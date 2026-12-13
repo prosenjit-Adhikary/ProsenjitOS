@@ -1442,6 +1442,7 @@ static int apic_wait_vector_quiescent(uint8_t vector)
  */
 static void apic_test_rtc_gsi_delivery(void)
 {
+    serial_write("ProsenjitOS: APIC RTC test entered; LAPIC and IOAPIC state check follows\n");
     const uint8_t owner = 0xA8u;
     const uint32_t required_interrupts = 2u;
     uint8_t old_register_a;
@@ -1461,8 +1462,10 @@ static void apic_test_rtc_gsi_delivery(void)
         return;
     }
 
+    serial_write("ProsenjitOS: APIC RTC checkpoint 1; reading CMOS state\n");
     old_register_a = apic_rtc_cmos_read(0x0Au);
     old_register_b = apic_rtc_cmos_read(0x0Bu);
+    serial_write("ProsenjitOS: APIC RTC checkpoint 2; CMOS state captured\n");
 
     /* Stop periodic/update/alarm delivery while changing the rate. */
     apic_rtc_cmos_write(0x0Bu, (uint8_t)(old_register_b & ~0x70u));
@@ -1471,6 +1474,7 @@ static void apic_test_rtc_gsi_delivery(void)
     boot_apic_rtc_periodic_count = 0u;
     boot_apic_rtc_handler_entries = 0u;
 
+    serial_write("ProsenjitOS: APIC RTC checkpoint 3; CMOS periodic source disabled\n");
     rc = kernel_apic_vector_allocate(owner, &vector);
     if (rc == PROS_APIC_OK) {
         allocated = 1u;
@@ -1479,6 +1483,7 @@ static void apic_test_rtc_gsi_delivery(void)
     }
     if (rc == PROS_APIC_OK)
         rc = kernel_apic_route_isa_irq_masked(8u, vector, owner);
+    serial_write("ProsenjitOS: APIC RTC checkpoint 4; vector and masked route prepared\n");
     if (rc == PROS_APIC_OK) {
         route_active = 1u;
         route_was_prepared = 1u;
@@ -1486,6 +1491,7 @@ static void apic_test_rtc_gsi_delivery(void)
     }
     if (rc == PROS_APIC_OK) {
         rtc_configured = 1u;
+        serial_write("ProsenjitOS: APIC RTC checkpoint 5; route unmasked; enabling RTC periodic mode\n");
         /* Enable only periodic interrupts; preserve unrelated RTC mode bits. */
         apic_rtc_cmos_write(0x0Bu, (uint8_t)((old_register_b & ~0x30u) | 0x40u));
         {
@@ -1497,6 +1503,7 @@ static void apic_test_rtc_gsi_delivery(void)
         }
     }
 
+    serial_write("ProsenjitOS: APIC RTC checkpoint 6; delivery wait complete; cleanup begins\n");
     /* Disable the generated source before masking and deactivating its route. */
     apic_rtc_cmos_write(0x0Bu, (uint8_t)(old_register_b & ~0x70u));
     (void)apic_rtc_cmos_read(0x0Cu);
