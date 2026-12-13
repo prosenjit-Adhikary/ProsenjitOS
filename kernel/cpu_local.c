@@ -208,10 +208,7 @@ int pros_cpu_local_current_xapic(
     if ((id_register & 0x00FFFFFFu) != 0u)
         return PROS_CPU_LOCAL_EFORMAT;
 
-    rc = pros_cpu_local_validate(registry);
-    if (rc != PROS_CPU_LOCAL_OK)
-        return rc;
-
+    /* find_apic_id performs the full registry validation exactly once. */
     rc = pros_cpu_local_find_apic_id(registry, id_register >> 24,
                                      &logical_id);
     if (rc != PROS_CPU_LOCAL_OK)
