@@ -50,6 +50,9 @@ run_case apic-runtime kernel/apic.c \
 run_case apic-hardware-runtime kernel/apic_hw.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
 
+run_case apic-idt-runtime kernel/idt.asm \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true
+
 run_case madt-runtime kernel/acpi_madt.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
 
