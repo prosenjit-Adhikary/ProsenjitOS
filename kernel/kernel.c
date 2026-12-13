@@ -894,7 +894,7 @@ int kernel_apic_route_gsi_masked(uint32_t gsi, uint8_t vector, uint8_t owner,
         return PROS_APIC_EBUSY;
     }
     for (uint32_t existing = 0u; existing < 256u; ++existing) {
-        if (boot_apic_vector_gsi_valid[existing] &&
+        if (existing != vector && boot_apic_vector_gsi_valid[existing] &&
             boot_apic_vector_gsi[existing] == gsi) {
             apic_local_irq_restore(flags);
             return PROS_APIC_EBUSY;
@@ -912,6 +912,12 @@ int kernel_apic_route_gsi_masked(uint32_t gsi, uint8_t vector, uint8_t owner,
     if (rc == PROS_APIC_OK) {
         boot_apic_vector_gsi[vector] = gsi;
         boot_apic_vector_gsi_valid[vector] = 1u;
+        boot_apic_vector_unmasked[vector] = 0u;
+        boot_apic_vector_pic_valid[vector] = 0u;
+        boot_apic_vector_pic_snapshot_valid[vector] = 0u;
+        boot_apic_vector_pic_irq[vector] = 0u;
+        boot_apic_vector_pic_was_masked[vector] = 0u;
+        boot_apic_vector_pic_cascade_was_masked[vector] = 0u;
     }
     apic_local_irq_restore(flags);
     return rc;
