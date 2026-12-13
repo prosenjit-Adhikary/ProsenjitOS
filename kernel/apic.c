@@ -227,3 +227,108 @@ int pros_apic_validate_ioapic_gsi_ranges(
 
     return PROS_APIC_OK;
 }
+
+static int apic_vector_is_external(uint8_t vector)
+{
+    return vector >= PROS_APIC_VECTOR_FIRST_EXTERNAL &&
+           vector <= PROS_APIC_VECTOR_LAST_EXTERNAL &&
+           vector != PROS_APIC_VECTOR_SYSCALL;
+}
+
+void pros_apic_vector_registry_init(struct pros_apic_vector_registry *registry)
+{
+    if (!registry)
+        return;
+    for (uint32_t i = 0u; i < 256u; ++i) {
+        struct pros_apic_vector_slot *slot = &registry->slots[i];
+        slot->owner = (uint8_t)((i < PROS_APIC_VECTOR_FIRST_EXTERNAL ||
+                                i == PROS_APIC_VECTOR_SYSCALL ||
+                                i > PROS_APIC_VECTOR_LAST_EXTERNAL) ?
+                                PROS_APIC_VECTOR_OWNER_RESERVED : 0u);
+        slot->handler_registered = 0u;
+        slot->route_active = 0u;
+    }
+}
+
+int pros_apic_vector_allocate(struct pros_apic_vector_registry *registry,
+                              uint8_t owner, uint8_t *vector_out)
+{
+    if (!registry || !vector_out || owner == 0u ||
+        owner == PROS_APIC_VECTOR_OWNER_RESERVED)
+        return PROS_APIC_EINVAL;
+
+    for (uint32_t vector = PROS_APIC_VECTOR_FIRST_EXTERNAL;
+         vector <= PROS_APIC_VECTOR_LAST_EXTERNAL; ++vector) {
+        struct pros_apic_vector_slot *slot = &registry->slots[vector];
+        if (apic_vector_is_external((uint8_t)vector) && slot->owner == 0u) {
+            slot->owner = owner;
+            slot->handler_registered = 0u;
+            slot->route_active = 0u;
+            *vector_out = (uint8_t)vector;
+            return PROS_APIC_OK;
+        }
+    }
+    return PROS_APIC_ENOTFOUND;
+}
+
+int pros_apic_vector_register_handler(struct pros_apic_vector_registry *registry,
+                                      uint8_t vector, uint8_t owner)
+{
+    if (!registry || !apic_vector_is_external(vector) || owner == 0u ||
+        owner == PROS_APIC_VECTOR_OWNER_RESERVED)
+        return PROS_APIC_EINVAL;
+    struct pros_apic_vector_slot *slot = &registry->slots[vector];
+    if (slot->owner != owner || slot->route_active)
+        return PROS_APIC_EINVAL;
+    slot->handler_registered = 1u;
+    return PROS_APIC_OK;
+}
+
+int pros_apic_vector_can_route(const struct pros_apic_vector_registry *registry,
+                               uint8_t vector, uint8_t owner)
+{
+    if (!registry || !apic_vector_is_external(vector) || owner == 0u)
+        return PROS_APIC_EINVAL;
+    const struct pros_apic_vector_slot *slot = &registry->slots[vector];
+    if (slot->owner != owner)
+        return PROS_APIC_EINVAL;
+    return slot->handler_registered ? PROS_APIC_OK : PROS_APIC_EBUSY;
+}
+
+int pros_apic_vector_activate(struct pros_apic_vector_registry *registry,
+                              uint8_t vector, uint8_t owner)
+{
+    int rc = pros_apic_vector_can_route(registry, vector, owner);
+    if (rc != PROS_APIC_OK)
+        return rc;
+    registry->slots[vector].route_active = 1u;
+    return PROS_APIC_OK;
+}
+
+int pros_apic_vector_deactivate(struct pros_apic_vector_registry *registry,
+                                uint8_t vector, uint8_t owner)
+{
+    if (!registry || !apic_vector_is_external(vector) || owner == 0u)
+        return PROS_APIC_EINVAL;
+    struct pros_apic_vector_slot *slot = &registry->slots[vector];
+    if (slot->owner != owner || !slot->route_active)
+        return PROS_APIC_EINVAL;
+    slot->route_active = 0u;
+    return PROS_APIC_OK;
+}
+
+int pros_apic_vector_release(struct pros_apic_vector_registry *registry,
+                             uint8_t vector, uint8_t owner)
+{
+    if (!registry || !apic_vector_is_external(vector) || owner == 0u)
+        return PROS_APIC_EINVAL;
+    struct pros_apic_vector_slot *slot = &registry->slots[vector];
+    if (slot->owner != owner)
+        return PROS_APIC_EINVAL;
+    if (slot->route_active)
+        return PROS_APIC_EBUSY;
+    slot->owner = 0u;
+    slot->handler_registered = 0u;
+    slot->route_active = 0u;
+    return PROS_APIC_OK;
+}
