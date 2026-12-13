@@ -452,4 +452,80 @@ for block in "$IOAPIC_MASK_ALL" "$IOAPIC_PROBE" "$IOAPIC_PROGRAM" "$IOAPIC_SET_M
     }
 done
 
+
+# LAPIC timer programming must be masked-first, bounded, and readback checked.
+APIC_TIMER_CONFIGURE="$(sed -n '/^int pros_apic_lapic_timer_configure(/,/^int pros_apic_lapic_timer_set_mask/p' "$APIC_HW")"
+APIC_TIMER_UNMASK="$(sed -n '/^int pros_apic_lapic_timer_set_mask(/,/^int pros_apic_lapic_timer_stop/p' "$APIC_HW")"
+APIC_TIMER_STOP="$(sed -n '/^int pros_apic_lapic_timer_stop(/,/^uint32_t pros_apic_lapic_timer_current_count/p' "$APIC_HW")"
+for invariant in \
+    '!interrupts_disabled()' \
+    'initial_count == 0u' \
+    'divide_encoding > 7u' \
+    'pros_apic_encode_lapic_timer_lvt' \
+    'LAPIC_LVT_TIMER_MASK' \
+    'LAPIC_TIMER_DIVIDE_CONFIG' \
+    'LAPIC_TIMER_INITIAL_COUNT' \
+    'return PROS_APIC_EBUSY'; do
+    grep -Fq "$invariant" <<<"$APIC_TIMER_CONFIGURE" || {
+        echo "LAPIC timer masked-first/readback invariant missing: $invariant" >&2
+        exit 1
+    }
+done
+for invariant in \
+    '!interrupts_disabled()' \
+    'masked > 1u' \
+    'initial count' \
+    'readback'; do
+    if [[ "$invariant" == "initial count" ]]; then
+        grep -Fq 'LAPIC_TIMER_INITIAL_COUNT' <<<"$APIC_TIMER_UNMASK" || {
+            echo "LAPIC timer cannot reject unmask with zero initial count" >&2
+            exit 1
+        }
+    elif [[ "$invariant" == "readback" ]]; then
+        grep -Fq 'registers[LAPIC_LVT_TIMER / 4u]' <<<"$APIC_TIMER_UNMASK" || {
+            echo "LAPIC timer unmask does not verify LVT readback" >&2
+            exit 1
+        }
+    else
+        grep -Fq "$invariant" <<<"$APIC_TIMER_UNMASK" || {
+            echo "LAPIC timer unmask contract missing: $invariant" >&2
+            exit 1
+        }
+    fi
+done
+for invariant in \
+    '!interrupts_disabled()' \
+    'LAPIC_LVT_TIMER_MASK' \
+    'LAPIC_TIMER_INITIAL_COUNT' \
+    'return PROS_APIC_EBUSY'; do
+    grep -Fq "$invariant" <<<"$APIC_TIMER_STOP" || {
+        echo "LAPIC timer stop/fail-closed invariant missing: $invariant" >&2
+        exit 1
+    }
+done
+
+APIC_TIMER_TEST="$(sed -n '/^static void apic_test_lapic_timer(/,/^void exception_dispatch/p' "$KERNEL_C")"
+[[ -n "$APIC_TIMER_TEST" ]] || {
+    echo "LAPIC timer QEMU integration test not found" >&2
+    exit 1
+}
+for invariant in \
+    'timer_frequency_hz()' \
+    'pros_apic_lapic_timer_configure' \
+    'pros_apic_lapic_timer_current_count' \
+    'pros_apic_calculate_lapic_timer_count' \
+    'reference_ticks' \
+    'sti; hlt; cli' \
+    'pros_apic_lapic_timer_stop' \
+    'apic_wait_vector_quiescent' \
+    'kernel_apic_vector_release' \
+    'apic_disable_global_delivery' \
+    'apic_eoi_dispatch_count - eoi_count_before' \
+    'PIT remains scheduler clock'; do
+    grep -Fq "$invariant" <<<"$APIC_TIMER_TEST" || {
+        echo "LAPIC timer calibration/delivery regression invariant missing: $invariant" >&2
+        exit 1
+    }
+done
+
 echo "ProsenjitOS: APIC ISR, spurious/EOI, guarded GSI route, and IOAPIC serialization contracts passed"
