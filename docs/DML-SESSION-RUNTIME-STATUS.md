@@ -121,3 +121,10 @@ The next prerequisite is a separately reviewed minimal freestanding userspace ex
 - The desktop CI entry point now invokes the artifact gate. This is a real final static link and ELF-loader-contract check, stronger than the earlier relocatable object link.
 - Exact source head after these changes: `7cc856ac32f99417d5b51162f3bef64d31800f36`. Workflow runs were not yet visible when this note was written; treat the new artifact gate as pending until exact-head CI logs confirm it passed.
 - Explicit limitation: this artifact has not yet been admitted from a trusted package/VFS provider or launched by PROCESS_SPAWN V2 under QEMU. Its mock lifecycle callbacks exercise the DML runtime, not the native process adapter's real IPC STOP/ACK and WAIT/reap path. The trust-provider/install integration remains a hard prerequisite; Phase 3 remains IN PROGRESS / NOT COMPLETE.
+
+
+## 2026-12-13 — ELF magic validation regression and correction
+
+- Exact-head Build/Boot run `49135557042` for `7001262f06c972393b137dd8ec7b1806e9fc406f` failed in the new DML artifact gate after all four existing DML host tests passed. The failure was isolated to the Python ELF validator comparing the ELF magic against a double-escaped byte literal (`b"\\\\x7fELF"` in the generated script), not to compilation or linking.
+- Corrected the validator to compare against Python's actual ELF magic byte escape (`b"\\x7fELF"`) in commit `811dd6a0d18fb93bc99c2fdf8e2963159c6ae88e`.
+- The correction is not considered verified until the subsequent exact-head CI run completes successfully. No QEMU boot or real CPL3 DML launch was reached by the failed run; its QEMU and kernel-build steps were skipped by path classification.
