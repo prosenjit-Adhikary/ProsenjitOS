@@ -37,9 +37,12 @@ int main(void)
     CHECK(pros_cpu_arch_validate(&state, &cpu) == PROS_CPU_ARCH_OK);
     CHECK(cpu.arch_state == (uint64_t)(uintptr_t)&state);
     struct pros_cpu_arch_state state_storage[2] __attribute__((aligned(64)));
+    struct pros_cpu_local lookup_saved_cpu = cpu;
     memset(state_storage, 0, sizeof(state_storage));
-    state_storage[0] = state;
-    cpu.arch_state = (uint64_t)(uintptr_t)&state_storage[0];
+    /* Prepare in-place: the TSS descriptor embeds this state's own address. */
+    cpu.arch_state = 0u;
+    CHECK(pros_cpu_arch_prepare(&state_storage[0], &cpu,
+                                rsp0, ist1, ist2, ist3) == PROS_CPU_ARCH_OK);
     CHECK(pros_cpu_arch_state_for_cpu(&cpu, state_storage, 2u) ==
           &state_storage[0]);
     memset(&other_state, 0, sizeof(other_state));
@@ -56,7 +59,7 @@ int main(void)
     CHECK(pros_cpu_arch_state_for_cpu(&cpu, state_storage,
                                       PROS_CPU_TOPOLOGY_MAX_CPUS + 1u) == NULL);
     /* Continue descriptor tests against the original object. */
-    cpu.arch_state = (uint64_t)(uintptr_t)&state;
+    cpu = lookup_saved_cpu;
     CHECK(state.tss.rsp0 == rsp0);
     CHECK(state.tss.ist1 == ist1 && state.tss.ist2 == ist2 &&
           state.tss.ist3 == ist3);
