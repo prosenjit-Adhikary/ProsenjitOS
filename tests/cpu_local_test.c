@@ -1,0 +1,65 @@
+#include <stdio.h>
+#include <string.h>
+#include "cpu_local.h"
+
+#define CHECK(x) do { if (!(x)) { fprintf(stderr, "cpu_local_test:%d: %s\n", __LINE__, #x); return 1; } } while (0)
+
+int main(void)
+{
+    struct pros_cpu_topology topology;
+    struct pros_cpu_local_registry registry;
+    struct pros_cpu_local_registry before;
+    uint32_t logical_id = UINT32_MAX;
+
+    memset(&topology, 0, sizeof(topology));
+    memset(&registry, 0xA5, sizeof(registry));
+    topology.count = 3u;
+    topology.bsp_index = 1u;
+    topology.cpus[0] = (struct pros_cpu_topology_entry){10u, 2u, 0u, 0u};
+    topology.cpus[1] = (struct pros_cpu_topology_entry){11u, 7u, 0u, 1u};
+    topology.cpus[2] = (struct pros_cpu_topology_entry){12u, 9u, 0u, 0u};
+
+    CHECK(pros_cpu_local_init(&registry, &topology) == PROS_CPU_LOCAL_OK);
+    CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_OK);
+    CHECK(registry.count == 3u && registry.bsp_index == 1u);
+    CHECK(((uintptr_t)&registry.cpus[0] & 63u) == 0u);
+    CHECK(((uintptr_t)&registry.cpus[1] & 63u) == 0u);
+    CHECK(registry.cpus[0].logical_id == 0u);
+    CHECK(registry.cpus[0].apic_id == 2u);
+    CHECK(registry.cpus[1].is_bsp == 1u);
+    CHECK(__atomic_load_n(&registry.cpus[1].online, __ATOMIC_ACQUIRE) == 1u);
+    CHECK(__atomic_load_n(&registry.cpus[0].online, __ATOMIC_ACQUIRE) == 0u);
+    CHECK(__atomic_load_n(&registry.cpus[2].online, __ATOMIC_ACQUIRE) == 0u);
+    CHECK(registry.cpus[2].self == (uint64_t)(uintptr_t)&registry.cpus[2]);
+
+    CHECK(pros_cpu_local_find_apic_id(&registry, 9u, &logical_id) == PROS_CPU_LOCAL_OK);
+    CHECK(logical_id == 2u);
+    CHECK(pros_cpu_local_find_apic_id(&registry, 0xFFFFu, &logical_id) == PROS_CPU_LOCAL_EFORMAT);
+    CHECK(pros_cpu_local_find_apic_id(&registry, 2u, NULL) == PROS_CPU_LOCAL_EINVAL);
+    CHECK(pros_cpu_local_by_id(&registry, 1u) == &registry.cpus[1]);
+    CHECK(pros_cpu_local_by_id(&registry, 3u) == NULL);
+    CHECK(pros_cpu_local_by_id(NULL, 0u) == NULL);
+    CHECK(pros_cpu_local_by_id_const(&registry, 0u) == &registry.cpus[0]);
+
+    /* A malformed topology must not destroy a previously valid registry. */
+    before = registry;
+    topology.cpus[2].apic_id = topology.cpus[0].apic_id;
+    CHECK(pros_cpu_local_init(&registry, &topology) == PROS_CPU_LOCAL_EINVAL);
+    CHECK(memcmp(&registry, &before, sizeof(registry)) == 0);
+
+    topology.cpus[2].apic_id = 9u;
+    topology.cpus[1].is_bsp = 0u;
+    CHECK(pros_cpu_local_init(&registry, &topology) == PROS_CPU_LOCAL_EINVAL);
+    topology.cpus[1].is_bsp = 1u;
+
+    registry.cpus[0].self = 0u;
+    CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_EFORMAT);
+    registry.cpus[0].self = (uint64_t)(uintptr_t)&registry.cpus[0];
+    registry.cpus[2].apic_id = registry.cpus[0].apic_id;
+    CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_EDUPLICATE);
+
+    CHECK(pros_cpu_local_init(NULL, &topology) == PROS_CPU_LOCAL_EINVAL);
+    CHECK(pros_cpu_local_init(&registry, NULL) == PROS_CPU_LOCAL_EINVAL);
+    puts("cpu_local_test: PASS");
+    return 0;
+}
