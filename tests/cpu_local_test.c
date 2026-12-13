@@ -26,6 +26,7 @@ int main(void)
     CHECK(((uintptr_t)&registry.cpus[1] & 63u) == 0u);
     CHECK(registry.cpus[0].logical_id == 0u);
     CHECK(registry.cpus[0].apic_id == 2u);
+    CHECK(registry.cpus[0].processor_uid == 10u);
     CHECK(registry.cpus[1].is_bsp == 1u);
     CHECK(__atomic_load_n(&registry.cpus[1].online, __ATOMIC_ACQUIRE) == 1u);
     CHECK(__atomic_load_n(&registry.cpus[0].online, __ATOMIC_ACQUIRE) == 0u);
@@ -56,6 +57,9 @@ int main(void)
     CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_EFORMAT);
     registry.cpus[0].self = (uint64_t)(uintptr_t)&registry.cpus[0];
     registry.cpus[2].apic_id = registry.cpus[0].apic_id;
+    CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_EDUPLICATE);
+    registry.cpus[2].apic_id = 9u;
+    registry.cpus[2].processor_uid = registry.cpus[0].processor_uid;
     CHECK(pros_cpu_local_validate(&registry) == PROS_CPU_LOCAL_EDUPLICATE);
 
     CHECK(pros_cpu_local_init(NULL, &topology) == PROS_CPU_LOCAL_EINVAL);
