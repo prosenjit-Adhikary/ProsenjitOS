@@ -460,3 +460,11 @@ This checkpoint refreshes the Phase 3 status against live PR heads and exact-hea
 - A later live PR refresh now reports PR #784 as mergeable. The current head is `05b5c0b2a626cdaf8cb60b76f5835575c9bc3368`; the earlier `mergeable=false` snapshot was stale and is superseded.
 - Exact-head Security Architecture run 49068077755 succeeded. Build/Boot run 49068077770 was in progress at this checkpoint. Its result must be checked before any combined-integration PASS is recorded.
 - The current PR #784 head includes a refreshed Phase 2 base audit note. The still-open production CPL3 DML launch/STOP/ACK/reap regression remains a Phase 3 blocker regardless of host-test or security-workflow success.
+
+
+### Related PR ownership and prerequisite audit
+
+- PR #780 is Closed/Unmerged by explicit supersession, not abandonment: its generation-bound DML session reference, stale-after-stop/restart checks, runtime cookie, and reinitialization guard were integrated into PR #778. PR #778 remains the authoritative native DML adapter branch for that work; no duplicate implementation was created.
+- PR #772 (DML runtime) and #778 (native backend) remain Draft/Open/Unmerged and their recorded exact-head Build/Boot and Security workflows passed. PR #782 executable trust gate also remains Draft/Open/Unmerged with recorded Build/Boot and Security success.
+- Phase 1 process ABI prerequisites #776 (spawn), #777 (authorized child terminate), and #773 (wait/reap) remain Draft/Open/Unmerged. Related Phase 2 ownership/capability prerequisites #759 and #760 currently report `mergeable=false`; #761, #763, #764, #766, #767, and #781 remain Draft/Open/Unmerged. These are not safe to treat as completed merely because descendant branches compile.
+- This audit is scoped to PRs whose titles/source dependencies touch Phase 3 DML/session lifecycle, process/thread/scheduler, IPC/EVENT, HANDLE/object lifetime, and native service integration. Unrelated APIC/network workstreams were not treated as Phase 3 dependencies.
