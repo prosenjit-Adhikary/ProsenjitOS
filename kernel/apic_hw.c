@@ -12,6 +12,11 @@ extern int pros_apic_wrmsr_safe(uint64_t value);
 #define LAPIC_ESR 0x280u
 #define LAPIC_LVT_CMCI 0x2F0u
 #define LAPIC_LVT_TIMER 0x320u
+#define LAPIC_TIMER_INITIAL_COUNT 0x380u
+#define LAPIC_TIMER_CURRENT_COUNT 0x390u
+#define LAPIC_TIMER_DIVIDE_CONFIG 0x3E0u
+#define LAPIC_LVT_TIMER_PERIODIC (1u << 17)
+#define LAPIC_LVT_TIMER_MASK (1u << 16)
 #define LAPIC_LVT_THERMAL 0x330u
 #define LAPIC_LVT_PERF 0x340u
 #define LAPIC_LVT_LINT0 0x350u
@@ -398,4 +403,106 @@ void pros_apic_unmap_ioapic(struct pros_apic_ioapic_probe *probe)
     probe->virtual_address = 0u;
     probe->version = 0u;
     probe->redirection_count = 0u;
+}
+
+
+/*
+ * Configure the BSP local timer in a fail-closed state. This function never
+ * unmasks delivery: callers must first install the vector handler and then
+ * explicitly call pros_apic_lapic_timer_set_mask(..., 0).
+ */
+int pros_apic_lapic_timer_configure(volatile uint32_t *registers,
+                                    uint8_t vector, uint8_t periodic,
+                                    uint8_t divide_encoding,
+                                    uint32_t initial_count)
+{
+    uint32_t lvt = 0u;
+    uint32_t divide_value;
+    int rc;
+
+    if (!registers || !interrupts_disabled() || initial_count == 0u ||
+        divide_encoding > 7u)
+        return PROS_APIC_EINVAL;
+
+    rc = pros_apic_encode_lapic_timer_lvt(vector, periodic, 1u, &lvt);
+    if (rc != PROS_APIC_OK)
+        return rc;
+
+    /* Intel DIVIDE_CONFIG encodings occupy bits 3 and 1:0, not bits 2:0. */
+    divide_value = (uint32_t)(divide_encoding & 0x3u) |
+                   ((uint32_t)(divide_encoding & 0x4u) << 1);
+
+    registers[LAPIC_LVT_TIMER / 4u] = lvt;
+    registers[LAPIC_TIMER_DIVIDE_CONFIG / 4u] = divide_value;
+    registers[LAPIC_TIMER_INITIAL_COUNT / 4u] = initial_count;
+    __asm__ volatile ("mfence" ::: "memory");
+
+    if (registers[LAPIC_LVT_TIMER / 4u] != lvt ||
+        (registers[LAPIC_TIMER_DIVIDE_CONFIG / 4u] & 0xBu) != divide_value ||
+        registers[LAPIC_TIMER_INITIAL_COUNT / 4u] != initial_count) {
+        /* Leave delivery masked and stop the counter after any bad readback. */
+        registers[LAPIC_LVT_TIMER / 4u] |= LAPIC_LVT_TIMER_MASK;
+        registers[LAPIC_TIMER_INITIAL_COUNT / 4u] = 0u;
+        __asm__ volatile ("mfence" ::: "memory");
+        return PROS_APIC_EBUSY;
+    }
+
+    return PROS_APIC_OK;
+}
+
+int pros_apic_lapic_timer_set_mask(volatile uint32_t *registers,
+                                   uint8_t masked)
+{
+    uint32_t lvt;
+    uint8_t vector;
+
+    if (!registers || !interrupts_disabled() || masked > 1u)
+        return PROS_APIC_EINVAL;
+
+    lvt = registers[LAPIC_LVT_TIMER / 4u];
+    vector = (uint8_t)(lvt & 0xFFu);
+    if (pros_apic_encode_lapic_timer_lvt(vector, 0u, 0u, &lvt) !=
+        PROS_APIC_OK)
+        return PROS_APIC_EFORMAT;
+
+    if (!masked && registers[LAPIC_TIMER_INITIAL_COUNT / 4u] == 0u)
+        return PROS_APIC_EBUSY;
+
+    lvt = registers[LAPIC_LVT_TIMER / 4u];
+    if (masked)
+        lvt |= LAPIC_LVT_TIMER_MASK;
+    else
+        lvt &= ~LAPIC_LVT_TIMER_MASK;
+    registers[LAPIC_LVT_TIMER / 4u] = lvt;
+    __asm__ volatile ("mfence" ::: "memory");
+
+    if (((registers[LAPIC_LVT_TIMER / 4u] & LAPIC_LVT_TIMER_MASK) != 0u) !=
+        (masked != 0u))
+        return PROS_APIC_EBUSY;
+    return PROS_APIC_OK;
+}
+
+int pros_apic_lapic_timer_stop(volatile uint32_t *registers)
+{
+    uint32_t lvt;
+
+    if (!registers || !interrupts_disabled())
+        return PROS_APIC_EINVAL;
+    lvt = registers[LAPIC_LVT_TIMER / 4u] | LAPIC_LVT_TIMER_MASK;
+    registers[LAPIC_LVT_TIMER / 4u] = lvt;
+    registers[LAPIC_TIMER_INITIAL_COUNT / 4u] = 0u;
+    __asm__ volatile ("mfence" ::: "memory");
+
+    if ((registers[LAPIC_LVT_TIMER / 4u] & LAPIC_LVT_TIMER_MASK) == 0u ||
+        registers[LAPIC_TIMER_INITIAL_COUNT / 4u] != 0u)
+        return PROS_APIC_EBUSY;
+    return PROS_APIC_OK;
+}
+
+uint32_t pros_apic_lapic_timer_current_count(volatile uint32_t *registers)
+{
+    if (!registers)
+        return 0u;
+    __asm__ volatile ("" ::: "memory");
+    return registers[LAPIC_TIMER_CURRENT_COUNT / 4u];
 }
