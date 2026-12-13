@@ -1,0 +1,58 @@
+#include "cpu_arch.h"
+#include <stdio.h>
+#include <string.h>
+
+#define CHECK(x) do { if (!(x)) { \
+    fprintf(stderr, "cpu_arch_test:%d: %s\\n", __LINE__, #x); return 1; \
+} } while (0)
+
+int main(void)
+{
+    struct pros_cpu_arch_state state;
+    struct pros_cpu_local cpu;
+    memset(&state, 0xA5, sizeof(state));
+    memset(&cpu, 0, sizeof(cpu));
+    cpu.logical_id = 0u;
+    cpu.topology_index = 0u;
+    cpu.is_bsp = 1u;
+    cpu.self = (uint64_t)(uintptr_t)&cpu;
+
+    const uint64_t rsp0 = 0xFFFF800000010000ULL;
+    const uint64_t ist1 = 0xFFFF800000012000ULL;
+    const uint64_t ist2 = 0xFFFF800000014000ULL;
+    const uint64_t ist3 = 0xFFFF800000016000ULL;
+
+    CHECK(pros_cpu_arch_prepare(&state, &cpu, rsp0, ist1, ist2, ist3) ==
+          PROS_CPU_ARCH_OK);
+    CHECK(pros_cpu_arch_validate(&state, &cpu) == PROS_CPU_ARCH_OK);
+    CHECK(state.tss.rsp0 == rsp0);
+    CHECK(state.tss.ist1 == ist1 && state.tss.ist2 == ist2 &&
+          state.tss.ist3 == ist3);
+    CHECK(state.tss.iomap_base == PROS_CPU_ARCH_TSS_BYTES);
+    CHECK(cpu.gdt_limit == sizeof(state.gdt) - 1u);
+    CHECK(cpu.tss_selector == PROS_CPU_ARCH_TSS_SELECTOR);
+
+    struct pros_cpu_arch_state saved_state = state;
+    struct pros_cpu_local saved_cpu = cpu;
+    CHECK(pros_cpu_arch_prepare(&state, &cpu, rsp0, ist1, 0x1000u, ist3) ==
+          PROS_CPU_ARCH_EADDRESS);
+    CHECK(memcmp(&state, &saved_state, sizeof(state)) == 0);
+    CHECK(memcmp(&cpu, &saved_cpu, sizeof(cpu)) == 0);
+    CHECK(pros_cpu_arch_prepare(&state, &cpu, rsp0 + 8u, ist1, ist2, ist3) ==
+          PROS_CPU_ARCH_EADDRESS);
+    CHECK(pros_cpu_arch_prepare(&state, &cpu, rsp0, ist1, ist2, ist3) ==
+          PROS_CPU_ARCH_OK);
+
+    state.gdt[6] ^= 1u;
+    CHECK(pros_cpu_arch_validate(&state, &cpu) == PROS_CPU_ARCH_EFORMAT);
+    state = saved_state;
+    cpu.tss_selector ^= 8u;
+    CHECK(pros_cpu_arch_validate(&state, &cpu) == PROS_CPU_ARCH_EFORMAT);
+    cpu = saved_cpu;
+    cpu.self ^= 64u;
+    CHECK(pros_cpu_arch_prepare(&state, &cpu, rsp0, ist1, ist2, ist3) ==
+          PROS_CPU_ARCH_EINVAL);
+
+    puts("CPU per-core GDT/TSS descriptor preparation tests passed.");
+    return 0;
+}
