@@ -109,6 +109,12 @@ int main(void)
     CHECK(memcmp(&result, &sentinel, sizeof(result)) == 0);
     init_rsdp2(rsdp, 0x1000u);
 
+    /* Misaligned root pointers are distinguished from unmapped ranges. */
+    init_rsdp2(rsdp, 0x1001u);
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
+                              &memory, &result) == PROS_ACPI_ROOT_EALIGN);
+    init_rsdp2(rsdp, 0x1000u);
+
     /* A corrupt root checksum is rejected before its entries are consumed. */
     memory.regions[0].bytes[10] ^= 1u;
     CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
