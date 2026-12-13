@@ -140,7 +140,9 @@ int pros_cpu_arch_validate(const struct pros_cpu_arch_state *state,
                            (uint32_t)((descriptor >> 32) & 0xF0000u);
     const uint8_t access = (uint8_t)(descriptor >> 40);
 
-    if (decoded_base != base || limit != PROS_CPU_ARCH_TSS_BYTES - 1u ||
+    /* Bits 52..55 are reserved in a 64-bit TSS descriptor. */
+    if ((descriptor & 0x00F0000000000000ULL) != 0u ||
+        decoded_base != base || limit != PROS_CPU_ARCH_TSS_BYTES - 1u ||
         access != 0x89u)
         return PROS_CPU_ARCH_EFORMAT;
     return PROS_CPU_ARCH_OK;
