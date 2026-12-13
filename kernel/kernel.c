@@ -1221,17 +1221,26 @@ static void kernel_mixed_owner_waitset_blocking_selftest(void)
     objects[2] = &thread_owner.waitable_object;
 
     /* PROCESS wins WaitAny while EVENT and THREAD remain unsignaled. */
-    if (object_wait_set_block_internal(objects, 3u, PROS_WAIT_SET_ANY,
-            0, 0u, &winner) != 0 ||
-        thread_current() != &cpl3_bootstrap_thread ||
-        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
-        event_owner.waiter_count != 1u ||
-        process_owner.wait_registration_count != 1u ||
-        thread_owner.waitable_waiter_count != 1u ||
-        event_owner.object.refcount != 2u ||
-        process_owner.object.refcount != 2u ||
-        thread_owner.waitable_object.refcount != 2u)
-        kernel_event_worker_handoff_fail(36u, &event_owner);
+    int wait_rc = object_wait_set_block_internal(objects, 3u,
+        PROS_WAIT_SET_ANY, 0, 0u, &winner);
+    if (wait_rc != 0)
+        kernel_event_worker_handoff_fail(3601u, &event_owner);
+    if (thread_current() != &cpl3_bootstrap_thread)
+        kernel_event_worker_handoff_fail(3602u, &event_owner);
+    if (thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED)
+        kernel_event_worker_handoff_fail(3603u, &event_owner);
+    if (event_owner.waiter_count != 1u)
+        kernel_event_worker_handoff_fail(3604u, &event_owner);
+    if (process_owner.wait_registration_count != 1u)
+        kernel_event_worker_handoff_fail(3605u, &event_owner);
+    if (thread_owner.waitable_waiter_count != 1u)
+        kernel_event_worker_handoff_fail(3606u, &event_owner);
+    if (event_owner.object.refcount != 2u)
+        kernel_event_worker_handoff_fail(3607u, &event_owner);
+    if (process_owner.object.refcount != 2u)
+        kernel_event_worker_handoff_fail(3608u, &event_owner);
+    if (thread_owner.waitable_object.refcount != 2u)
+        kernel_event_worker_handoff_fail(3609u, &event_owner);
 
     process_owner.state = PROS_PROCESS_ZOMBIE;
     if (object_process_notify_waiters(&process_owner) != 0 ||
