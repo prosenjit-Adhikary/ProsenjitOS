@@ -41,6 +41,8 @@ struct pros_apic_vector_registry {
 #define PROS_APIC_VECTOR_ERROR          0xFEu
 #define PROS_APIC_VECTOR_SPURIOUS       0xFFu
 #define PROS_APIC_VECTOR_OWNER_RESERVED 0xFFu
+#define PROS_APIC_IOAPIC_MAX_REDIRECTIONS 120u
+#define PROS_APIC_IOAPIC_REDIR_MASK (1ULL << 16)
 
 struct pros_apic_ioapic_probe {
     uint64_t virtual_address;
@@ -99,6 +101,12 @@ int pros_apic_decode_lapic_registers(uint32_t id_register,
                                      uint32_t version_register,
                                      struct pros_apic_lapic_info *out);
 
+/* Build a fixed-delivery, physical-destination redirection entry that
+ * is always masked. Runtime unmasking is a separate, gated operation. */
+int pros_apic_build_masked_redirection(uint8_t vector, uint8_t destination_apic_id,
+                                       uint8_t active_low, uint8_t level_triggered,
+                                       uint64_t *entry_out);
+
 /* Early-BSP-only, read-only IOAPIC ID/version probe. Caller must keep
  * local interrupts disabled and must not start another CPU. */
 int pros_apic_probe_ioapic(const struct pros_acpi_madt_ioapic *entry,
@@ -109,6 +117,16 @@ void pros_apic_unmap_ioapic(struct pros_apic_ioapic_probe *probe);
  * narrowly scoped #GP fixup; this never changes APIC mode or enable state. */
 int pros_apic_read_base_msr(uint8_t has_msr, uint8_t has_apic,
                             uint64_t *value);
+
+/* Early-boot hardware operations require IF=0 and a single active CPU. */
+int pros_apic_write_base_msr(uint64_t value);
+int pros_apic_lapic_initialize(volatile uint32_t *registers,
+                               uint8_t max_lvt_entry,
+                               uint8_t spurious_vector,
+                               uint8_t error_vector);
+void pros_apic_lapic_eoi(volatile uint32_t *registers);
+uint32_t pros_apic_lapic_read_clear_esr(volatile uint32_t *registers);
+int pros_apic_ioapic_mask_all(struct pros_apic_ioapic_probe *probe);
 
 /* Pure decoder: does not execute RDMSR/WRMSR or touch hardware. */
 int pros_apic_decode_base_msr(uint64_t value, uint8_t has_msr,
