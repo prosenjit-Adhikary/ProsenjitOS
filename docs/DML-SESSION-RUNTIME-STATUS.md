@@ -82,3 +82,12 @@ PR #784 provides a combined source head and passed the DML host/security workflo
 - Build/Boot workflow `49134494742` completed SUCCESS; its build job `151145028303` ran `scripts/test_desktop_manager.sh` and all existing DML host tests completed successfully. The freestanding object compilation is part of that script and the job's successful exit confirms all four translation units compiled with the additional flags.
 - Security Architecture workflow `49134494732` completed SUCCESS on the same exact PR head.
 - This closes the freestanding compile-compatibility gap only. It does not link or launch a DML executable in CPL3 and does not verify PROCESS_SPAWN V2, STOP/ACK, wait/reap, or handle/channel count restoration in QEMU. Phase 3 remains IN PROGRESS / NOT COMPLETE.
+
+
+## 2026-12-13 — freestanding object-set link gate
+
+- Extended `scripts/test_desktop_manager.sh` beyond per-translation-unit freestanding compilation: the four native DML objects are now combined with an x86-64 relocatable link (`ld -m elf_x86_64 -r`).
+- This verifies compatible ELF object formats, resolves cross-translation-unit references where possible, and detects duplicate symbol definitions before a future final userspace link.
+- The gate deliberately does not claim a final executable: unresolved platform/runtime symbols remain the responsibility of the future native userspace runtime/link contract. No user executable is embedded into the kernel and no production spawn path is changed.
+- Source commit: `59f7c715bd579faabdb01e02479cf308910939b6`. CI for this exact head must pass before this gate is considered verified.
+- Phase 3 remains IN PROGRESS / NOT COMPLETE. Real CPL3 DML launch, STOP/ACK, process wait/reap, handle/resource restoration, and kernel-enforced session isolation remain open requirements.
