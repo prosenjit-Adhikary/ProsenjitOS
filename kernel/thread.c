@@ -3010,7 +3010,11 @@ int thread_wait_registration_publish_link_with_ops(
     struct pros_wait_registration_link *link =
         pros_wait_registration_find_link(&thread->wait_registration,
                                          wait_kind, wait_owner);
-    if (link && ops->publish_locked(link) == 0) {
+    if (!link)
+        return -1;
+    if (ops->publish_locked(link) != 0) {
+        /* The owner callback contract is all-or-nothing on failure. */
+    } else {
         if (!thread->wait_registration.coordinator_bound ||
             pros_wait_registration_publish_link(link) == 0)
             return 0;
@@ -3022,6 +3026,7 @@ int thread_wait_registration_publish_link_with_ops(
          */
         if (ops->detach_locked(link) != 0)
             return -1;
+        /* fall through to abort and registration detach */
     }
 
     /*
