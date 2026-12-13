@@ -2324,3 +2324,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - PR #777 direct-child termination ABI: exact head `30bd8a601f4e66e16eaf70ee46eed6b39127f020`; Build/Boot run #48700127940 and Security Architecture run #48700127945 both **SUCCESS**.
 - PR #784 DML/kernel ABI integration: exact head `4877c728b0935067f802bdd0e74b69b41a1d01b4`; Build/Boot run #48698256797 and Security Architecture run #48698256781 both **SUCCESS**. The build selected the DML host-test step; this does not establish a real CPL3 DML launch/STOP/ACK/reap fixture. Its base PR #783 has since advanced, so the combined merge ancestry must be revalidated after the dependency is integrated.
 - Phase 3 remains incomplete: production CPL3 DML launch and graceful shutdown, negative CPL3 authorization/trust tests, suspend/resume process ABI, service supervision/restart, multi-session isolation, and full SMP safety are still open gates. Draft/open PRs and successful isolated CI runs are not merge/review completion.
+
+
+### Additional Phase 1/2 exact-head gate refresh — 2026-12-13
+
+- PR #776 native PROCESS_SPAWN ABI v1: head `0a51a641f17401f65e36171f20a3c586cf727644`; Build/Boot #48374084246 and Security Architecture #48374084206 succeeded.
+- PR #781 IPC operation pinning: head `1464778ecab7627255bafbfecdb2e24844a7dbaf`; Build/Boot #48695245973 and Security Architecture #48695246163 succeeded.
+- PR #782 DML executable trust gate: head `c65753ba5467bba25eb3b87db66f64ef23cb2ab0`; Build/Boot #48696628698 and Security Architecture #48696628562 succeeded. These DML branch checks include host-side verifier rejection/no-syscall tests; they are not a CPL3 boot launch.
+- The above PRs, like #642/#749/#758/#759–#761/#763/#764/#766/#767/#773/#777/#781–#784, remain open and have no submitted review records in the inspected GitHub review lists. CI success does not satisfy the required independent review/merge gate.
