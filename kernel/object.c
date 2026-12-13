@@ -1145,7 +1145,7 @@ static int thread_coordinated_validate_locked(const struct pros_wait_registratio
 
 static int thread_coordinated_publish_locked(struct pros_wait_registration_link *link)
 {
-    struct pros_thread *owner = link ? (struct pros_thread *)link->owner : 0;
+    struct pros_thread *owner = link ? thread_owner_from_wait_object(link->owner) : 0;
     if (!owner || owner->waitable_object.type != PROS_OBJECT_THREAD || owner->waitable_object.refcount == 0u ||
         (owner->waitable_object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
         (owner->waitable_object.flags & PROS_OBJECT_FLAG_REVOKED) != 0u ||
@@ -1158,7 +1158,7 @@ static int thread_coordinated_publish_locked(struct pros_wait_registration_link 
 
 static int thread_coordinated_detach_locked(struct pros_wait_registration_link *link)
 {
-    struct pros_thread *owner = link ? (struct pros_thread *)link->owner : 0;
+    struct pros_thread *owner = link ? thread_owner_from_wait_object(link->owner) : 0;
     uint32_t index = 0u;
     if (!owner || thread_coordinated_validate_locked(link) != 0 || thread_waiter_find_locked(owner, link, &index) != 0) return -1;
     for (uint32_t i = index + 1u; i < owner->waitable_waiter_count; ++i) owner->waitable_waiters[i - 1u] = owner->waitable_waiters[i];
@@ -1186,7 +1186,7 @@ static int thread_coordinated_claim_locked(struct pros_wait_registration_link *l
 
 static int thread_wait_all_ready_locked(const struct pros_wait_registration_link *link)
 {
-    struct pros_thread *owner = link ? (struct pros_thread *)link->owner : 0;
+    struct pros_thread *owner = link ? thread_owner_from_wait_object(link->owner) : 0;
     if (!owner || thread_coordinated_validate_locked(link) != 0) return -1;
     if (owner->waitable_object.flags & PROS_OBJECT_FLAG_REVOKED) return 2;
     return owner->state == PROS_THREAD_DEAD ? 1 :
@@ -1235,7 +1235,7 @@ static int thread_coordinated_notify_locked(struct pros_wait_registration_link *
 
 static int thread_coordinated_retry(struct pros_wait_registration_link *link)
 {
-    struct pros_thread *owner = link ? (struct pros_thread *)link->owner : 0;
+    struct pros_thread *owner = link ? thread_owner_from_wait_object(link->owner) : 0;
     struct event_deferred_notice notice = { { 0, 0u }, 0, 0u };
     if (!owner) return -1;
     uint64_t flags = object_irq_save();
