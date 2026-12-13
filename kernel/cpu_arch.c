@@ -20,7 +20,18 @@ static int cpu_arch_canonical_address(uint64_t address)
 
 static int cpu_arch_stack_valid(uint64_t address)
 {
-    return cpu_arch_canonical_address(address) && (address & 0xFULL) == 0u;
+    if (!cpu_arch_canonical_address(address) || (address & 0xFULL) != 0u)
+        return 0;
+
+    /*
+     * Before the kernel installs a dedicated virtual stack arena, low-half
+     * stacks must stay inside the bootstrap identity map: [1 MiB, 1 GiB).
+     * High-half stacks are accepted only in the canonical kernel range;
+     * their actual supervisor mapping remains the installer's responsibility.
+     */
+    if ((address >> 47) == 0u)
+        return address >= 0x00100000ULL && address < 0x40000000ULL;
+    return 1;
 }
 
 static uint64_t cpu_arch_tss_descriptor_low(uint64_t base)
