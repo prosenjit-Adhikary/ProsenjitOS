@@ -376,6 +376,10 @@ static void apic_discover_boot_base(uint8_t physical_bits)
         serial_write("ProsenjitOS: x2APIC mode detected; first milestone supports xAPIC only; PIC/PIT retained\n");
         return;
     }
+    if (!decoded.is_bsp) {
+        serial_write("ProsenjitOS: current processor is not identified as the BSP; LAPIC bring-up withheld\n");
+        return;
+    }
     if (boot_acpi_madt.cpu_count != 0u) {
         rc = pros_apic_validate_madt_topology(&boot_acpi_madt,
                                               physical_bits);
