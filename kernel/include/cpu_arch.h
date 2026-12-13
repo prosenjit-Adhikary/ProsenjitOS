@@ -48,9 +48,15 @@ int pros_cpu_arch_prepare(struct pros_cpu_arch_state *state,
                           uint64_t ist2, uint64_t ist3);
 int pros_cpu_arch_validate(const struct pros_cpu_arch_state *state,
                            const struct pros_cpu_local *cpu);
-/* Return only the prepared architecture state explicitly owned by this CPU. */
+/*
+ * Resolve a CPU's state only within caller-owned, bounded storage. The array
+ * must be the trusted storage backing this registry; this prevents a damaged
+ * arch_state field from being dereferenced as an arbitrary kernel pointer.
+ */
 struct pros_cpu_arch_state *pros_cpu_arch_state_for_cpu(
-    struct pros_cpu_local *cpu);
+    struct pros_cpu_local *cpu,
+    struct pros_cpu_arch_state *state_storage,
+    uint32_t state_count);
 /*
  * Update a prepared CPU's RSP0 metadata; does not execute privileged code.
  * Caller must serialize this CPU's scheduler transition and disable maskable
