@@ -17,6 +17,8 @@ extern int pros_apic_wrmsr_safe(uint64_t value);
 #define LAPIC_TIMER_DIVIDE_CONFIG 0x3E0u
 #define LAPIC_LVT_TIMER_PERIODIC (1u << 17)
 #define LAPIC_LVT_TIMER_MASK (1u << 16)
+#define LAPIC_LVT_DELIVERY_MODE_MASK (7u << 8)
+#define LAPIC_LVT_DELIVERY_EXTINT (7u << 8)
 #define LAPIC_LVT_THERMAL 0x330u
 #define LAPIC_LVT_PERF 0x340u
 #define LAPIC_LVT_LINT0 0x350u
@@ -505,4 +507,28 @@ uint32_t pros_apic_lapic_timer_current_count(volatile uint32_t *registers)
         return 0u;
     __asm__ volatile ("" ::: "memory");
     return registers[LAPIC_TIMER_CURRENT_COUNT / 4u];
+}
+
+
+int pros_apic_lapic_lint0_set_extint(volatile uint32_t *registers)
+{
+    uint32_t value = LAPIC_LVT_DELIVERY_EXTINT;
+    uint32_t readback;
+
+    if (!registers || !interrupts_disabled())
+        return PROS_APIC_EINVAL;
+
+    /* ExtINT forwards the 8259 vector through LINT0. Preserve no stale NMI,
+     * polarity, trigger, or mask configuration from firmware. */
+    registers[LAPIC_LVT_LINT0 / 4u] = value;
+    __asm__ volatile ("mfence" ::: "memory");
+    readback = registers[LAPIC_LVT_LINT0 / 4u];
+
+    if ((readback & (LAPIC_LVT_DELIVERY_MODE_MASK | LAPIC_LVT_MASK |
+                     0xFFu | (1u << 13) | (1u << 15))) != value) {
+        registers[LAPIC_LVT_LINT0 / 4u] = LAPIC_LVT_MASK;
+        __asm__ volatile ("mfence" ::: "memory");
+        return PROS_APIC_EBUSY;
+    }
+    return PROS_APIC_OK;
 }
