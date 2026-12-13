@@ -157,7 +157,8 @@ struct pros_cpu_local *pros_cpu_local_by_id(
 {
     if (!registry || registry->count == 0u ||
         registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
-        logical_id >= registry->count)
+        logical_id >= registry->count ||
+        pros_cpu_local_validate(registry) != PROS_CPU_LOCAL_OK)
         return 0;
     return &registry->cpus[logical_id];
 }
@@ -167,7 +168,8 @@ const struct pros_cpu_local *pros_cpu_local_by_id_const(
 {
     if (!registry || registry->count == 0u ||
         registry->count > PROS_CPU_TOPOLOGY_MAX_CPUS ||
-        logical_id >= registry->count)
+        logical_id >= registry->count ||
+        pros_cpu_local_validate(registry) != PROS_CPU_LOCAL_OK)
         return 0;
     return &registry->cpus[logical_id];
 }
