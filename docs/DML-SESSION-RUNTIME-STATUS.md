@@ -111,3 +111,13 @@ Do not add a test that bypasses executable admission, marks a package trusted fr
 The next prerequisite is a separately reviewed minimal freestanding userspace executable pipeline: user entry/stack contract, static ELF linker script, build artifact validation against the current ELF loader, trusted installation/admission fixture, and a verifier adapter that consumes the kernel/package manager's authenticated result. Once that exists, the CPL3 test can exercise the existing DML native backend through PROCESS_SPAWN V2, STOP/ACK, WAIT/reap, and resource-baseline checks without changing the kernel ABI.
 
 **Audit conclusion:** the blocker is not missing PROCESS_SPAWN V2 numbers or missing DML host tests. It is the absent trusted userspace executable/build/install path required to execute the existing DML adapter as a real CPL3 program. Phase 3 remains IN PROGRESS / NOT COMPLETE.
+
+
+## 2026-12-13 — first static CPL3 DML runtime artifact
+
+- Added `user/desktop/dml_user.ld` and `user/desktop/dml_user_smoke_entry.S` to define a freestanding x86-64 ET_EXEC entry/link contract. The entry exits through the existing PROCESS_EXIT syscall; it does not add a syscall or embed userspace code into the kernel.
+- Added `tests/dml_cpl3_runtime_smoke.c`, which links the actual DML manager/runtime/native-backend/session-control translation units and exercises DML registry registration, runtime initialization, start/active/stop transitions, and ordered lifecycle event delivery using a deterministic in-process backend.
+- Added `scripts/test_dml_user_elf.sh` and `make dml-user-elf-test`. The artifact gate requires a fully resolved static executable, validates ELF64/x86-64 ET_EXEC headers, PT_LOAD bounds and page congruence, executable entry coverage, non-overlapping load ranges, no W+X segment, and rejects PT_INTERP/PT_DYNAMIC/PT_TLS.
+- The desktop CI entry point now invokes the artifact gate. This is a real final static link and ELF-loader-contract check, stronger than the earlier relocatable object link.
+- Exact source head after these changes: `7cc856ac32f99417d5b51162f3bef64d31800f36`. Workflow runs were not yet visible when this note was written; treat the new artifact gate as pending until exact-head CI logs confirm it passed.
+- Explicit limitation: this artifact has not yet been admitted from a trusted package/VFS provider or launched by PROCESS_SPAWN V2 under QEMU. Its mock lifecycle callbacks exercise the DML runtime, not the native process adapter's real IPC STOP/ACK and WAIT/reap path. The trust-provider/install integration remains a hard prerequisite; Phase 3 remains IN PROGRESS / NOT COMPLETE.
