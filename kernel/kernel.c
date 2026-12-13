@@ -1235,6 +1235,17 @@ static void kernel_mixed_owner_waitset_blocking_selftest(void)
     serial_hex64(cpl3_bootstrap_thread.wait_deadline_active);
     serial_write(" runnable=");
     serial_hex64(thread_has_runnable());
+    serial_write(" wait_channel=");
+    serial_hex64((uint64_t)(uintptr_t)cpl3_bootstrap_thread.wait_channel);
+    serial_write(" wait_ops=");
+    serial_hex64((uint64_t)(uintptr_t)cpl3_bootstrap_thread.wait_ops);
+    serial_write(" reg_state=");
+    serial_hex64(cpl3_bootstrap_thread.wait_registration.state);
+    serial_write(" reg_bound=");
+    serial_hex64(cpl3_bootstrap_thread.wait_registration.coordinator_bound);
+    serial_write(" reg_idle=");
+    serial_hex64(pros_wait_registration_idle(
+        &cpl3_bootstrap_thread.wait_registration));
     serial_write("\\n");
     int wait_rc = object_wait_set_block_internal(objects, 3u,
         PROS_WAIT_SET_ANY, 0, 0u, &winner);
