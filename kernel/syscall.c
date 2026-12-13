@@ -55,6 +55,20 @@ static int syscall_rights_valid(uint64_t rights) {
            (rights & ~PROSENJIT_CAP_RIGHTS_ALL) == 0;
 }
 
+
+/* Validate two user output ranges as disjoint half-open intervals. */
+static int syscall_user_ranges_disjoint(uint64_t first, uint64_t first_size,
+                                        uint64_t second, uint64_t second_size)
+{
+    if (first_size == 0u || second_size == 0u ||
+        first > UINT64_MAX - first_size ||
+        second > UINT64_MAX - second_size)
+        return 0;
+    uint64_t first_end = first + first_size;
+    uint64_t second_end = second + second_size;
+    return first_end <= second || second_end <= first;
+}
+
 extern void user_mode_exit_trampoline(void);
 extern uint64_t cpu_get_kernel_stack(void);
 
@@ -548,6 +562,8 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
                                                   buffer, capacity, 1) != 0 ||
                 address_space_validate_user_range(&process->address_space,
                                                   length_out, sizeof(uint32_t), 1) != 0 ||
+                !syscall_user_ranges_disjoint(buffer, capacity, length_out,
+                                              sizeof(uint32_t)) ||
                 process_handle_type(process, handle, &object_type) != 0 ||
                 object_type != PROS_OBJECT_IPC ||
                 security_make_intent(&intent, PROS_INTENT_READ,
@@ -566,9 +582,11 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
 
             uint8_t message[PROSENJIT_IPC_MESSAGE_MAX];
             uint32_t received = 0;
+            uint64_t receive_token = 0u;
 ipc_receive_retry: ;
-            int rc = ipc_channel_receive((struct pros_ipc_channel *)object,
-                                         message, (uint32_t)capacity, &received);
+            int rc = ipc_channel_receive_reserve(
+                (struct pros_ipc_channel *)object, message,
+                (uint32_t)capacity, &received, &receive_token);
             if (rc == PROSENJIT_IPC_EEMPTY) {
                 /*
                  * Do not block if there is no runnable successor. Until the
@@ -630,19 +648,29 @@ ipc_receive_retry: ;
                 (void)object_release(object);
                 registers[0] = (rc == PROSENJIT_IPC_EMSGSIZE)
                                ? PROSENJIT_SYSCALL_EPERM
-                               : PROSENJIT_SYSCALL_EBADF;
+                               : (rc == PROSENJIT_IPC_EBUSY
+                                      ? PROSENJIT_SYSCALL_EBUSY
+                                      : PROSENJIT_SYSCALL_EBADF);
                 return;
             }
-            if (received != 0 && copy_to_user(&process->address_space,
-                                               buffer, message, received) != 0) {
-                (void)object_release(object);
-                registers[0] = PROSENJIT_SYSCALL_EFAULT;
-                return;
-            }
-            if (copy_to_user(&process->address_space, length_out,
+            if ((received != 0u &&
+                 copy_to_user(&process->address_space, buffer,
+                              message, received) != 0) ||
+                copy_to_user(&process->address_space, length_out,
                              &received, sizeof(received)) != 0) {
+                (void)ipc_channel_receive_cancel(
+                    (struct pros_ipc_channel *)object, receive_token);
                 (void)object_release(object);
                 registers[0] = PROSENJIT_SYSCALL_EFAULT;
+                return;
+            }
+            if (ipc_channel_receive_commit(
+                    (struct pros_ipc_channel *)object, receive_token) !=
+                PROSENJIT_IPC_OK) {
+                (void)ipc_channel_receive_cancel(
+                    (struct pros_ipc_channel *)object, receive_token);
+                (void)object_release(object);
+                registers[0] = PROSENJIT_SYSCALL_EBUSY;
                 return;
             }
             (void)object_release(object);
@@ -800,6 +828,8 @@ ipc_receive_retry: ;
                 address_space_validate_user_range(&process->address_space,
                                                    length_out,
                                                    sizeof(uint32_t), 1) != 0 ||
+                !syscall_user_ranges_disjoint(buffer, capacity, length_out,
+                                              sizeof(uint32_t)) ||
                 process_handle_type(process, handle, &object_type) != 0 ||
                 object_type != PROS_OBJECT_IPC ||
                 security_make_intent(&intent, PROS_INTENT_READ,
@@ -814,9 +844,10 @@ ipc_receive_retry: ;
             }
             uint8_t message[PROSENJIT_IPC_MESSAGE_MAX];
             uint32_t received = 0u;
-            int receive_rc = ipc_channel_receive(
+            uint64_t receive_token = 0u;
+            int receive_rc = ipc_channel_receive_reserve(
                 (struct pros_ipc_channel *)object, message,
-                (uint32_t)capacity, &received);
+                (uint32_t)capacity, &received, &receive_token);
             if (receive_rc == PROSENJIT_IPC_EEMPTY) {
                 (void)object_release(object);
                 registers[0] = PROSENJIT_SYSCALL_EAGAIN;
@@ -825,7 +856,10 @@ ipc_receive_retry: ;
             if (receive_rc != PROSENJIT_IPC_OK) {
                 (void)object_release(object);
                 registers[0] = receive_rc == PROSENJIT_IPC_EMSGSIZE
-                    ? PROSENJIT_SYSCALL_E2BIG : PROSENJIT_SYSCALL_EBADF;
+                    ? PROSENJIT_SYSCALL_E2BIG
+                    : (receive_rc == PROSENJIT_IPC_EBUSY
+                           ? PROSENJIT_SYSCALL_EBUSY
+                           : PROSENJIT_SYSCALL_EBADF);
                 return;
             }
             if ((received != 0u &&
@@ -833,8 +867,19 @@ ipc_receive_retry: ;
                               message, received) != 0) ||
                 copy_to_user(&process->address_space, length_out,
                              &received, sizeof(received)) != 0) {
+                (void)ipc_channel_receive_cancel(
+                    (struct pros_ipc_channel *)object, receive_token);
                 (void)object_release(object);
                 registers[0] = PROSENJIT_SYSCALL_EFAULT;
+                return;
+            }
+            if (ipc_channel_receive_commit(
+                    (struct pros_ipc_channel *)object, receive_token) !=
+                PROSENJIT_IPC_OK) {
+                (void)ipc_channel_receive_cancel(
+                    (struct pros_ipc_channel *)object, receive_token);
+                (void)object_release(object);
+                registers[0] = PROSENJIT_SYSCALL_EBUSY;
                 return;
             }
             (void)object_release(object);
@@ -1152,6 +1197,15 @@ int syscall_selftest(struct pros_process *process) {
     volatile uint64_t frame[7] = { 0, 0, 0, 0, 0, 0, 0 };
     uint64_t saved_policy = process ? process->syscall_policy : 0;
     int32_t checked_fd = -1;
+
+    /* Exact alias, partial overlap, and overflow must fail before dequeue. */
+    if (syscall_user_ranges_disjoint(0x1000u, 64u, 0x1000u, 4u) ||
+        syscall_user_ranges_disjoint(0x1000u, 64u, 0x103Fu, 4u) ||
+        syscall_user_ranges_disjoint(0x1001u, 4u, 0x1000u, 64u) ||
+        !syscall_user_ranges_disjoint(0x1000u, 64u, 0x1040u, 4u) ||
+        syscall_user_ranges_disjoint(UINT64_MAX - 1u, 4u, 0x1000u, 4u) ||
+        syscall_user_ranges_disjoint(0x1000u, 0u, 0x2000u, 4u))
+        return -8;
 
     if (syscall_fd_number(0u, &checked_fd) != 0 || checked_fd != 0 ||
         syscall_fd_number(PROS_LINUX_FD_MAX, &checked_fd) == 0 ||
