@@ -119,6 +119,7 @@ int pros_apic_read_base_msr(uint8_t has_msr, uint8_t has_apic,
                             uint64_t *value);
 
 /* Early-boot hardware operations require IF=0 and a single active CPU. */
+int pros_apic_validate_base_msr_write(uint64_t current, uint64_t value);
 int pros_apic_write_base_msr(uint64_t value);
 void pros_apic_lapic_disable_delivery(volatile uint32_t *registers,
                                       uint8_t max_lvt_entry);
