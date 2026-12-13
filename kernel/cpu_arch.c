@@ -73,7 +73,9 @@ int pros_cpu_arch_prepare(struct pros_cpu_arch_state *state,
         !cpu_arch_storage_disjoint(state, cpu))
         return PROS_CPU_ARCH_EADDRESS;
     if (cpu->self != (uint64_t)(uintptr_t)cpu ||
-        cpu->logical_id != cpu->topology_index || cpu->is_bsp > 1u)
+        cpu->logical_id != cpu->topology_index || cpu->is_bsp > 1u ||
+        (cpu->arch_state != 0u &&
+         cpu->arch_state != (uint64_t)(uintptr_t)state))
         return PROS_CPU_ARCH_EINVAL;
 
     if (!cpu_arch_stack_valid(rsp0) || !cpu_arch_stack_valid(ist1) ||
@@ -108,6 +110,7 @@ int pros_cpu_arch_prepare(struct pros_cpu_arch_state *state,
     cpu->gdt_base = (uint64_t)(uintptr_t)state->gdt;
     cpu->gdt_limit = (uint16_t)(sizeof(state->gdt) - 1u);
     cpu->tss_selector = PROS_CPU_ARCH_TSS_SELECTOR;
+    cpu->arch_state = (uint64_t)(uintptr_t)state;
 
     return pros_cpu_arch_validate(state, cpu);
 }
@@ -124,6 +127,9 @@ int pros_cpu_arch_validate(const struct pros_cpu_arch_state *state,
     if (cpu->self != (uint64_t)(uintptr_t)cpu ||
         cpu->logical_id != cpu->topology_index || cpu->is_bsp > 1u)
         return PROS_CPU_ARCH_EINVAL;
+
+    if (cpu->arch_state != (uint64_t)(uintptr_t)state)
+        return PROS_CPU_ARCH_EFORMAT;
 
     if (state->gdt[0] != 0u ||
         state->gdt[1] != X86_GDT_KERNEL_CODE ||
@@ -174,6 +180,19 @@ int pros_cpu_arch_validate(const struct pros_cpu_arch_state *state,
         access != 0x89u)
         return PROS_CPU_ARCH_EFORMAT;
     return PROS_CPU_ARCH_OK;
+}
+
+struct pros_cpu_arch_state *pros_cpu_arch_state_for_cpu(
+    struct pros_cpu_local *cpu)
+{
+    if (!cpu || ((uintptr_t)cpu & 63u) != 0u || cpu->arch_state == 0u ||
+        (cpu->arch_state & 63u) != 0u)
+        return 0;
+
+    struct pros_cpu_arch_state *state =
+        (struct pros_cpu_arch_state *)(uintptr_t)cpu->arch_state;
+    return pros_cpu_arch_validate(state, cpu) == PROS_CPU_ARCH_OK
+        ? state : 0;
 }
 
 /*
