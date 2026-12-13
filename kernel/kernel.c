@@ -95,6 +95,7 @@ static struct pros_apic_lapic_info boot_lapic_info;
 static struct pros_apic_ioapic_probe
     boot_ioapic_probes[PROS_ACPI_MADT_MAX_IOAPICS];
 static uint32_t boot_ioapic_count;
+static uint8_t boot_ioapic_routes_masked;
 static volatile uint64_t apic_spurious_interrupt_count;
 static volatile uint64_t apic_error_interrupt_count;
 static volatile uint64_t apic_unexpected_interrupt_count;
@@ -347,8 +348,22 @@ static void apic_probe_boot_lapic(void)
         return;
     }
 
-    boot_lapic_mmio = (volatile uint32_t *)(uintptr_t)mapped;
-    serial_write("ProsenjitOS: LAPIC read-only probe passed; APIC ID=");
+    {
+        volatile uint32_t *registers = (volatile uint32_t *)(uintptr_t)mapped;
+        rc = pros_apic_lapic_initialize(registers,
+                                        boot_lapic_info.max_lvt_entry,
+                                        PROS_APIC_VECTOR_SPURIOUS,
+                                        PROS_APIC_VECTOR_ERROR);
+        if (rc != PROS_APIC_OK) {
+            paging_unmap_mmio_region(mapped, 0x1000u);
+            serial_write("ProsenjitOS: LAPIC safe initialization rejected rc=");
+            serial_hex64((uint64_t)(int64_t)rc);
+            serial_write("; PIC/PIT retained\n");
+            return;
+        }
+        boot_lapic_mmio = registers;
+    }
+    serial_write("ProsenjitOS: LAPIC ID/version validated; LVTs masked; SVR enabled; APIC ID=");
     serial_hex64(boot_lapic_info.apic_id);
     serial_write("; version=");
     serial_hex64(boot_lapic_info.version);
@@ -363,7 +378,7 @@ static void apic_probe_boot_ioapics(void)
     uint32_t mapped_count = 0u;
     int rc;
 
-    if (!boot_lapic_mmio || boot_ioapic_count != 0u)
+    if (boot_ioapic_count != 0u || boot_ioapic_routes_masked)
         return;
     if (boot_acpi_madt.ioapic_count == 0u ||
         boot_acpi_madt.ioapic_count > PROS_ACPI_MADT_MAX_IOAPICS) {
@@ -399,7 +414,20 @@ static void apic_probe_boot_ioapics(void)
         return;
     }
 
+    for (uint32_t i = 0u; i < mapped_count; ++i) {
+        rc = pros_apic_ioapic_mask_all(&boot_ioapic_probes[i]);
+        if (rc != PROS_APIC_OK) {
+            for (uint32_t j = 0u; j < mapped_count; ++j)
+                pros_apic_unmap_ioapic(&boot_ioapic_probes[j]);
+            serial_write("ProsenjitOS: IOAPIC mask-all readback failed rc=");
+            serial_hex64((uint64_t)(int64_t)rc);
+            serial_write("; APIC software enable withheld; PIC/PIT retained\n");
+            return;
+        }
+    }
+
     boot_ioapic_count = mapped_count;
+    boot_ioapic_routes_masked = 1u;
     for (uint32_t i = 0u; i < boot_ioapic_count; ++i) {
         serial_write("ProsenjitOS: IOAPIC read-only probe passed; ID=");
         serial_hex64(boot_acpi_madt.ioapics[i].id);
@@ -417,6 +445,7 @@ static void apic_probe_boot_ioapics(void)
 static void apic_discover_boot_base(uint8_t physical_bits)
 {
     uint64_t raw = 0u;
+    uint64_t verified_raw = 0u;
     struct pros_apic_base_info decoded;
     int rc = pros_apic_read_base_msr(boot_cpu_features.has_msr,
                                      boot_cpu_features.has_apic, &raw);
@@ -445,35 +474,70 @@ static void apic_discover_boot_base(uint8_t physical_bits)
         serial_write("ProsenjitOS: current processor is not identified as the BSP; LAPIC bring-up withheld\n");
         return;
     }
-    if (boot_acpi_madt.cpu_count != 0u) {
-        rc = pros_apic_validate_madt_topology(&boot_acpi_madt,
-                                              physical_bits);
-        if (rc != PROS_APIC_OK) {
-            serial_write("ProsenjitOS: MADT APIC topology rejected rc=");
-            serial_hex64((uint64_t)(int64_t)rc);
-            serial_write("\n");
-            return;
-        }
-        if (decoded.physical_base != boot_acpi_madt.local_apic_address) {
-            serial_write("ProsenjitOS: IA32_APIC_BASE and MADT LAPIC address disagree; PIC/PIT retained\n");
-            return;
-        }
-    } else {
+    if (boot_acpi_madt.cpu_count == 0u) {
         serial_write("ProsenjitOS: no validated MADT; APIC hardware routing remains disabled\n");
         return;
     }
 
-    boot_apic_base = decoded;
-    if (!decoded.globally_enabled) {
-        serial_write("ProsenjitOS: xAPIC base validated but global APIC enable is clear; no MSR writes performed\n");
+    rc = pros_apic_validate_madt_topology(&boot_acpi_madt, physical_bits);
+    if (rc != PROS_APIC_OK) {
+        serial_write("ProsenjitOS: MADT APIC topology rejected rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("\n");
         return;
     }
-    serial_write("ProsenjitOS: xAPIC base MSR and MADT address validated; BSP flag=");
+    if (decoded.physical_base != boot_acpi_madt.local_apic_address) {
+        serial_write("ProsenjitOS: IA32_APIC_BASE and MADT LAPIC address disagree; PIC/PIT retained\n");
+        return;
+    }
+
+    boot_apic_base = decoded;
+
+    /* Quiesce every IOAPIC redirection entry before allowing LAPIC delivery.
+     * The PIC/PIT timer remains the only enabled external interrupt source. */
+    apic_probe_boot_ioapics();
+    if (boot_acpi_madt.ioapic_count != 0u && !boot_ioapic_routes_masked) {
+        serial_write("ProsenjitOS: IOAPICs could not be fully masked; LAPIC enable withheld\n");
+        return;
+    }
+
+    if (!decoded.globally_enabled) {
+        rc = pros_apic_write_base_msr(raw | PROS_APIC_BASE_ENABLE);
+        if (rc != PROS_APIC_OK) {
+            serial_write("ProsenjitOS: guarded xAPIC global-enable write failed rc=");
+            serial_hex64((uint64_t)(int64_t)rc);
+            serial_write("; PIC/PIT retained\n");
+            return;
+        }
+        rc = pros_apic_read_base_msr(boot_cpu_features.has_msr,
+                                     boot_cpu_features.has_apic,
+                                     &verified_raw);
+        if (rc != PROS_APIC_OK) {
+            serial_write("ProsenjitOS: APIC base readback failed; PIC/PIT retained\n");
+            return;
+        }
+        rc = pros_apic_decode_base_msr(verified_raw,
+                                       boot_cpu_features.has_msr,
+                                       boot_cpu_features.has_apic,
+                                       physical_bits, &decoded);
+        if (rc != PROS_APIC_OK || !decoded.globally_enabled ||
+            decoded.x2apic_enabled ||
+            decoded.physical_base != boot_acpi_madt.local_apic_address ||
+            !decoded.is_bsp) {
+            serial_write("ProsenjitOS: APIC enable readback mismatch; PIC/PIT retained rc=");
+            serial_hex64((uint64_t)(int64_t)rc);
+            serial_write("\n");
+            return;
+        }
+        boot_apic_base = decoded;
+    }
+
+    serial_write("ProsenjitOS: xAPIC base validated and globally enabled; BSP flag=");
     serial_hex64((uint64_t)boot_apic_base.is_bsp);
     serial_write("\n");
     apic_probe_boot_lapic();
-    if (boot_lapic_mmio)
-        apic_probe_boot_ioapics();
+    if (!boot_lapic_mmio)
+        serial_write("ProsenjitOS: LAPIC software delivery remains disabled; IOAPIC entries stay masked\n");
 }
 
 static void native_storage_fail(const char *stage, int rc)
