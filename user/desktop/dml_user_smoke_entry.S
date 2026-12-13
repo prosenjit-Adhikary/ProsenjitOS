@@ -10,8 +10,7 @@ _start:
     movl $8, %eax
     int $0x80
 1:
-    cli
-    hlt
+    pause
     jmp 1b
 .size _start, .-_start
 
