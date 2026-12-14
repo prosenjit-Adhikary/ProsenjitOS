@@ -1281,7 +1281,8 @@ int thread_set_user_gs_base(struct pros_thread *thread, uint64_t teb_user_va)
     if (teb_user_va != 0u) {
         if ((teb_user_va & 0xFFFu) != 0u ||
             address_space_validate_user_range(&thread->process->address_space,
-                                              teb_user_va, 0x1000u, 1) != 0)
+                                              teb_user_va,
+                                              PROS_WIN_TEB_MAPPING_SIZE, 1) != 0)
             goto out;
     }
 
@@ -1301,22 +1302,35 @@ out:
  * process teardown remains the single authority that frees it. Thread reap
  * only clears the descriptor; it must not unmap/free this page a second time.
  */
+static void thread_teb_rollback_page(struct pros_address_space *space,
+                                      uint64_t user_va,
+                                      uint64_t expected_physical)
+{
+    uint64_t unmapped_physical = 0u;
+    if (address_space_unmap_user_page(space, user_va,
+                                      &unmapped_physical) == 0 &&
+        unmapped_physical == expected_physical)
+        physical_page_free(unmapped_physical);
+}
+
 int thread_attach_windows_teb(struct pros_thread *thread, uint64_t teb_user_va,
                               uint64_t stack_base, uint64_t stack_limit)
 {
     if (!thread || thread->owner_kind != PROS_THREAD_OWNER_PROCESS ||
         !thread->process || thread->state != PROS_THREAD_NEW ||
         thread->teb_user_va != 0u || thread->user_gs_base != 0u ||
-        (teb_user_va & (PROS_WIN_TEB_PAGE_SIZE - 1u)) != 0u)
+        (teb_user_va & (PROS_WIN_TEB_PAGE_SIZE - 1u)) != 0u ||
+        pros_win_teb_validate(teb_user_va, stack_base, stack_limit,
+                              thread->process->pid, thread->tid) != 0)
         return -1;
 
-    /* Validate every ABI field before acquiring or publishing a physical page. */
-    struct pros_win64_teb probe;
-    if (pros_win_teb_initialize(&probe, teb_user_va, stack_base, stack_limit,
-                                thread->process->pid, thread->tid) != 0)
-        return -1;
-
-    uint64_t physical = physical_page_alloc_user();
+    /*
+     * Windows x64 TlsSlots begins at 0x1480, so the compatibility TEB spans
+     * two pages. Keep its kernel backing physically contiguous for safe
+     * initialization while mapping both pages as independent user leaves.
+     */
+    uint64_t physical = physical_page_alloc_user_contiguous(
+        PROS_WIN_TEB_PAGE_COUNT, 1u);
     if (!physical)
         return -1;
 
@@ -1324,25 +1338,36 @@ int thread_attach_windows_teb(struct pros_thread *thread, uint64_t teb_user_va,
                                           teb_user_va, physical,
                                           PROSENJIT_PAGE_WRITABLE |
                                           PROSENJIT_PAGE_NX) != 0) {
-        physical_page_free(physical);
+        (void)physical_page_free_contiguous(physical,
+                                            PROS_WIN_TEB_PAGE_COUNT);
         return -1;
     }
 
-    /* The allocator's user-page contract keeps the page kernel-accessible. */
-    for (uint32_t i = 0; i < PROSENJIT_PAGE_SIZE / sizeof(uint64_t); ++i)
+    uint64_t second_physical = physical + PROS_WIN_TEB_PAGE_SIZE;
+    uint64_t second_user_va = teb_user_va + PROS_WIN_TEB_PAGE_SIZE;
+    if (address_space_map_user_page_owned(&thread->process->address_space,
+                                          second_user_va, second_physical,
+                                          PROSENJIT_PAGE_WRITABLE |
+                                          PROSENJIT_PAGE_NX) != 0) {
+        thread_teb_rollback_page(&thread->process->address_space,
+                                 teb_user_va, physical);
+        /* The second page was never mapped and remains solely ours. */
+        physical_page_free(second_physical);
+        return -1;
+    }
+
+    /* Contiguous kernel backing spans both mapped user pages. */
+    for (uint32_t i = 0; i < PROS_WIN_TEB_MAPPING_SIZE / sizeof(uint64_t); ++i)
         ((uint64_t *)(uintptr_t)physical)[i] = 0u;
 
     if (pros_win_teb_initialize((struct pros_win64_teb *)(uintptr_t)physical,
                                 teb_user_va, stack_base, stack_limit,
                                 thread->process->pid, thread->tid) != 0 ||
         thread_set_user_gs_base(thread, teb_user_va) != 0) {
-        uint64_t unmapped_physical = 0u;
-        if (address_space_unmap_user_page(&thread->process->address_space,
-                                          teb_user_va,
-                                          &unmapped_physical) == 0 &&
-            unmapped_physical == physical)
-            physical_page_free(physical);
-        /* If rollback cannot detach, the address space still owns the page. */
+        thread_teb_rollback_page(&thread->process->address_space,
+                                 second_user_va, second_physical);
+        thread_teb_rollback_page(&thread->process->address_space,
+                                 teb_user_va, physical);
         return -1;
     }
 
