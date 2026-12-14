@@ -51,6 +51,8 @@ enum pros_thread_wait_kind {
     PROS_THREAD_WAIT_EVENT = 2,
     /* Internal typed owner link for finite coordinated wait deadlines. */
     PROS_THREAD_WAIT_DEADLINE = 3,
+    PROS_THREAD_WAIT_PROCESS = 4,
+    PROS_THREAD_WAIT_THREAD = 5,
 };
 
 struct pros_cpu_context {
@@ -80,6 +82,7 @@ _Static_assert(sizeof(struct pros_interrupt_frame) == 160,
                "long-mode interrupt frame must be 20 qwords");
 
 struct pros_thread;
+#define PROS_THREAD_WAITERS_MAX 32u
 struct pros_thread_wait_ops {
     int (*validate)(struct pros_thread *thread, void *owner);
     int (*preflight_cancel)(struct pros_thread *thread, void *owner);
@@ -117,6 +120,10 @@ struct pros_thread {
     uint32_t kernel_stack_slot;
     /* Refcounted waitable identity; appended to preserve assembly offsets. */
     struct pros_object waitable_object;
+    /* External THREAD HANDLE waiters pin this descriptor through final drain. */
+    uint32_t waitable_waiter_count;
+    uint32_t waitable_waiter_refs;
+    struct pros_wait_registration_link *waitable_waiters[PROS_THREAD_WAITERS_MAX];
     /*
      * Count of owner-queue lifetime pins for the active wait registration.
      * wait_pin_kind/owner identify the legacy primary single-owner backend.
@@ -190,6 +197,8 @@ void thread_wait_deferred_release(void *thread);
 uint32_t thread_state(const struct pros_thread *thread);
 /* Caller must hold a retained thread-object reference; 1 dead, 0 active, -1 invalid/revoked. */
 int thread_object_is_signaled(const struct pros_thread *thread);
+const struct pros_wait_owner_ops *thread_coordinated_wait_ops(void);
+int thread_waitable_service(void);
 int thread_is_queued(const struct pros_thread *thread);
 int thread_remove_queued(struct pros_thread *thread);
 int thread_enqueue(struct pros_thread *thread);
