@@ -1376,9 +1376,9 @@ static void apic_enable_bsp_lint_nmis(void)
 }
 
 /*
- * Keep the remapped 8259/PIT timer reachable after software LAPIC delivery
- * is enabled. LINT0 is configured as ExtINT only when firmware has not
- * reserved that input for an NMI on the BSP.
+ * Select the safe bootstrap clock route. Use LINT0 ExtINT only when firmware
+ * has not reserved it for NMI; otherwise retain the LAPIC for PM-timer-based
+ * calibration only when a validated independent FADT timer is available.
  */
 static void apic_enable_pic_extint_compat(void)
 {
@@ -2280,12 +2280,6 @@ static void apic_lapic_timer_probe_handler(uint64_t *frame)
     ++boot_apic_lapic_timer_interrupts;
 }
 
-/*
- * Calibrate the local APIC down-counter against the still-active PIT, then
- * prove periodic LAPIC timer delivery and exactly-once EOI. This is a
- * diagnostic parallel source only: PIT remains the scheduler/timekeeping
- * authority until a separate scheduler-safe source migration is validated.
- */
 /*
  * Switch the BSP scheduler heartbeat from PIC/PIT to the fixed local-APIC
  * timer vector. The fixed vector is registered to timer_dispatch during IDT
