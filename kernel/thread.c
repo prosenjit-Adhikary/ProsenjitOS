@@ -1816,15 +1816,27 @@ int thread_reap_kernel(struct pros_thread *thread) {
 }
 
 int thread_set_state(struct pros_thread *thread, uint32_t state) {
-    if (!thread || state > PROS_THREAD_DEAD) return -1;
+    uint64_t irq_flags = thread_irq_save();
+    int rc = -1;
+
+    /*
+     * State publication and run-queue validation share the scheduler's UP
+     * IRQ-exclusion domain with thread_object_is_signaled() and reaping.
+     */
+    if (!thread || state > PROS_THREAD_DEAD)
+        goto out;
     if (thread->state == PROS_THREAD_DEAD && state != PROS_THREAD_DEAD)
-        return -1;
+        goto out;
     /* A queued thread cannot become BLOCKED/DEAD behind the run queue's back.
      * Callers must use the scheduler/wait/termination paths to unlink it first. */
     if (state != thread->state && thread_is_queued(thread))
-        return -1;
+        goto out;
     thread->state = state;
-    return 0;
+    rc = 0;
+
+out:
+    thread_irq_restore(irq_flags);
+    return rc;
 }
 
 uint32_t thread_state(const struct pros_thread *thread) {
