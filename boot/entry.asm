@@ -522,19 +522,20 @@ user_test_entry:
     ; Receive it back and have the kernel write the message length to user memory.
     mov rax, 6
     mov rdi, r12
-    lea rsi, [r14 + 32]
+    ; Keep IPC receive storage clear of the PROCESS/THREAD HANDLE fixtures.
+    lea rsi, [r14 + 160]
     mov rdx, 64
-    lea rcx, [r14 + 16]
+    lea rcx, [r14 + 224]
     int 0x80
     cmp rax, 3
     jne .user_halt
-    cmp dword [r14 + 16], 3
+    cmp dword [r14 + 224], 3
     jne .user_halt
-    cmp byte [r14 + 32], 'I'
+    cmp byte [r14 + 160], 'I'
     jne .user_halt
-    cmp byte [r14 + 33], 'P'
+    cmp byte [r14 + 161], 'P'
     jne .user_halt
-    cmp byte [r14 + 34], 'C'
+    cmp byte [r14 + 162], 'C'
     jne .user_halt
 
     ; Close the duplicated READ-only capability.
