@@ -273,7 +273,6 @@ int thread_manager_init(void) {
     if (thread_set_current_local(0) != 0) return -1;
     runq_head = 0;
     runq_tail = 0;
-    (void)thread_set_current_local(0);
     thread_registry = 0;
     for (uint32_t i = 0; i < (PROS_THREAD_STACK_SLOT_COUNT + 63u) / 64u; ++i)
         thread_stack_slots[i] = 0u;
