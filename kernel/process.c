@@ -488,7 +488,7 @@ int process_selftest(void)
      * This is an in-place lifecycle self-test, not a manager reset. Preserve
      * the boot process registry and current address-space owner.
      */
-    if (!registered_init)
+    if (!registered_init || saved_current != registered_init)
         return -1;
 
     /*
