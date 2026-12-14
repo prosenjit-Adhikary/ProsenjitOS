@@ -4306,6 +4306,117 @@ int thread_wake_from_wait_owner(struct pros_thread *thread,
 
 static void thread_kernel_selftest_entry(void) { }
 
+
+/*
+ * Boot regression for real per-thread TEB mappings. This synthetic process
+ * deliberately does not execute an ELF image; it exercises only the explicit
+ * Windows-thread attachment path and process-owned page lifetime.
+ */
+static int thread_windows_teb_selftest(void)
+{
+    static struct pros_process test_process;
+    static struct pros_thread test_threads[2];
+    const uint64_t teb_va[2] = {
+        0x0000008000004000ULL, 0x000000800000A000ULL
+    };
+    const uint64_t stack_base[2] = {
+        0x0000008000008000ULL, 0x0000008000009000ULL
+    };
+    const uint64_t stack_limit[2] = {
+        0x0000008000007000ULL, 0x0000008000008000ULL
+    };
+    uint64_t teb_physical[2] = {0u, 0u};
+    uint64_t flags = 0u;
+    int rc = -1;
+
+    if (test_process.object.refcount != 0u ||
+        test_threads[0].registry_next || test_threads[1].registry_next)
+        return -1;
+
+    object_init(&test_process.object, PROS_OBJECT_PROCESS);
+    test_process.pid = UINT64_MAX - 17u;
+    test_process.security_level = PROS_SECURITY_LIMITED;
+    test_process.state = PROS_PROCESS_NEW;
+    if (address_space_create(&test_process.address_space) != 0)
+        goto cleanup_object;
+
+    if (thread_init(&test_threads[0], &test_process, UINT64_MAX - 18u,
+                    0x1000u) != 0)
+        goto cleanup_address_space;
+    if (thread_init(&test_threads[1], &test_process, UINT64_MAX - 19u,
+                    0x1000u) != 0)
+        goto cleanup_threads;
+
+    if (thread_attach_windows_teb(&test_threads[0], teb_va[0],
+                                  stack_base[0], stack_limit[0]) != 0 ||
+        thread_attach_windows_teb(&test_threads[1], teb_va[1],
+                                  stack_base[1], stack_limit[1]) != 0)
+        goto cleanup_threads;
+
+    if (test_threads[0].teb_user_va != teb_va[0] ||
+        test_threads[1].teb_user_va != teb_va[1] ||
+        test_threads[0].user_gs_base != teb_va[0] ||
+        test_threads[1].user_gs_base != teb_va[1] ||
+        address_space_validate_user_range(&test_process.address_space,
+            teb_va[0], PROS_WIN_TEB_MAPPING_SIZE, 1) != 0 ||
+        address_space_validate_user_range(&test_process.address_space,
+            teb_va[1], PROS_WIN_TEB_MAPPING_SIZE, 1) != 0 ||
+        address_space_translate_user(&test_process.address_space,
+            teb_va[0], &teb_physical[0], &flags) != 0 ||
+        (flags & (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+                  PROSENJIT_PAGE_NX)) !=
+            (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+             PROSENJIT_PAGE_NX) ||
+        address_space_translate_user(&test_process.address_space,
+            teb_va[1], &teb_physical[1], &flags) != 0 ||
+        (flags & (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+                  PROSENJIT_PAGE_NX)) !=
+            (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+             PROSENJIT_PAGE_NX) ||
+        teb_physical[0] == teb_physical[1])
+        goto cleanup_threads;
+
+    struct pros_win64_teb *first =
+        (struct pros_win64_teb *)(uintptr_t)teb_physical[0];
+    struct pros_win64_teb *second =
+        (struct pros_win64_teb *)(uintptr_t)teb_physical[1];
+    first->last_error_value = 0x1357u;
+    second->last_error_value = 0x2468u;
+    first->tls_slots[63] = 0x1122334455667788ULL;
+    if (first->tib.self != teb_va[0] ||
+        second->tib.self != teb_va[1] ||
+        first->client_id.thread_id != test_threads[0].tid ||
+        second->client_id.thread_id != test_threads[1].tid ||
+        first->last_error_value != 0x1357u ||
+        second->last_error_value != 0x2468u ||
+        first->tls_slots[63] != 0x1122334455667788ULL ||
+        second->tls_slots[63] != 0u)
+        goto cleanup_threads;
+
+    rc = 0;
+
+cleanup_threads:
+    if (thread_terminate_process(&test_process) != 0)
+        return -2;
+    if (thread_reap_process(&test_process) != 0)
+        return -3;
+    if (test_threads[0].teb_user_va != 0u ||
+        test_threads[1].teb_user_va != 0u)
+        rc = -4;
+cleanup_address_space:
+    if (address_space_destroy(&test_process.address_space) != 0)
+        return -5;
+    for (uint32_t i = 0u; i < 2u; ++i) {
+        if (teb_physical[i] != 0u &&
+            physical_page_is_allocated(teb_physical[i]))
+            rc = -6;
+    }
+cleanup_object:
+    if (object_release_owner(&test_process.object) != 0)
+        return -7;
+    return rc;
+}
+
 int thread_kernel_selftest(void) {
     if (pros_wait_worker_gate_selftest() != 0 ||
         pros_wait_deferred_queue_selftest() != 0)
@@ -6470,7 +6581,7 @@ int thread_kernel_selftest(void) {
             return -130;
     }
 
-    return 0;
+    return thread_windows_teb_selftest();
 }
 
 uint64_t thread_runnable_count(void) {
