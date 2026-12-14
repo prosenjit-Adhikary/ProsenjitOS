@@ -134,6 +134,7 @@ static volatile uint64_t apic_spurious_interrupt_count;
 static volatile uint64_t apic_error_interrupt_count;
 static volatile uint64_t apic_unexpected_interrupt_count;
 static volatile uint64_t apic_eoi_dispatch_count;
+static volatile uint64_t apic_lapic_timer_eoi_count;
 static struct pros_apic_vector_registry boot_apic_vectors;
 static pros_apic_irq_handler boot_apic_handlers[256];
 static uint32_t boot_apic_vector_gsi[256];
@@ -1775,6 +1776,8 @@ void apic_interrupt_dispatch(uint64_t *frame)
     if (boot_lapic_mmio) {
         pros_apic_lapic_eoi(boot_lapic_mmio);
         ++apic_eoi_dispatch_count;
+        if (vector == PROS_APIC_VECTOR_LAPIC_TIMER)
+            ++apic_lapic_timer_eoi_count;
     }
 }
 
@@ -2154,14 +2157,23 @@ static void apic_test_rtc_gsi_delivery(void)
     uint8_t route_was_prepared = 0u;
     uint8_t rtc_configured = 0u;
     uint8_t route_quiescent = 0u;
-    uint64_t eoi_count_before = apic_eoi_dispatch_count;
+    uint64_t eoi_count_before;
+    uint64_t timer_eoi_count_before;
+    uint64_t eoi_count_delta;
+    uint64_t timer_eoi_delta;
+    uint64_t irq_flags;
     int rc;
 
     if (!boot_lapic_mmio || !boot_ioapic_routes_masked ||
         boot_ioapic_count == 0u) {
-        serial_write("ProsenjitOS: APIC RTC GSI delivery test unavailable; PIC/PIT retained\n");
+        serial_write("ProsenjitOS: APIC RTC GSI delivery test unavailable; scheduler clock retained\n");
         return;
     }
+
+    irq_flags = apic_local_irq_save();
+    eoi_count_before = apic_eoi_dispatch_count;
+    timer_eoi_count_before = apic_lapic_timer_eoi_count;
+    apic_local_irq_restore(irq_flags);
 
     serial_write("ProsenjitOS: APIC RTC checkpoint 1; reading CMOS state\n");
     old_register_a = apic_rtc_cmos_read(0x0Au);
@@ -2248,17 +2260,23 @@ static void apic_test_rtc_gsi_delivery(void)
             rc = release_rc;
     }
 
+    irq_flags = apic_local_irq_save();
+    eoi_count_delta = apic_eoi_dispatch_count - eoi_count_before;
+    timer_eoi_delta = apic_lapic_timer_eoi_count - timer_eoi_count_before;
+    apic_local_irq_restore(irq_flags);
+
     if (rtc_configured && rc == PROS_APIC_OK &&
         route_quiescent &&
         boot_apic_rtc_periodic_count >= required_interrupts &&
-        apic_eoi_dispatch_count - eoi_count_before ==
+        eoi_count_delta >= timer_eoi_delta &&
+        eoi_count_delta - timer_eoi_delta ==
             boot_apic_rtc_handler_entries) {
         serial_write("ProsenjitOS: APIC RTC GSI interrupt delivery and exactly-once EOI round-trip passed; count=");
         serial_hex64(boot_apic_rtc_periodic_count);
         serial_write("; handler entries=");
         serial_hex64(boot_apic_rtc_handler_entries);
         serial_write("; EOI count=");
-        serial_hex64(apic_eoi_dispatch_count - eoi_count_before);
+        serial_hex64(eoi_count_delta - timer_eoi_delta);
         serial_write("; scheduler clock source retained; RTC state restored\n");
     } else {
         if (rc == PROS_APIC_OK)
@@ -2298,7 +2316,7 @@ static int apic_activate_lapic_scheduler_clock(uint32_t periodic_count)
     uint8_t verify_masked = 1u;
     uint64_t flags;
     uint64_t irq_before;
-    uint64_t eoi_before;
+    uint64_t timer_eoi_before;
     uint64_t spin_budget = 500000000ULL;
     int rc;
     int stop_rc;
@@ -2341,7 +2359,7 @@ static int apic_activate_lapic_scheduler_clock(uint32_t periodic_count)
     }
 
     irq_before = timer_irq_count();
-    eoi_before = apic_eoi_dispatch_count;
+    timer_eoi_before = apic_lapic_timer_eoi_count;
     apic_local_irq_restore(flags);
 
     /* A spin bound is retained even if the newly selected source is dead. */
@@ -2353,7 +2371,7 @@ static int apic_activate_lapic_scheduler_clock(uint32_t periodic_count)
     __asm__ volatile ("cli" ::: "memory");
 
     if ((timer_irq_count() - irq_before) >= required_interrupts &&
-        (apic_eoi_dispatch_count - eoi_before) ==
+        (apic_lapic_timer_eoi_count - timer_eoi_before) ==
             (timer_irq_count() - irq_before)) {
         boot_apic_lapic_timer_scheduler_active = 1u;
         serial_write("ProsenjitOS: LAPIC fixed-vector scheduler clock active; PIT IRQ0 masked; monotonic tick counter preserved; delivered=");
