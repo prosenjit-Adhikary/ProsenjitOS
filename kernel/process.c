@@ -10,6 +10,7 @@
 #include "elf_loader.h"
 #include "vfs.h"
 #include "linux_vfs_fd.h"
+#include "wait_worker.h"
 
 static uint64_t process_irq_depth;
 
@@ -340,6 +341,8 @@ int process_unregister(struct pros_process *process) {
     struct pros_process **link = &process_list;
     while (*link && *link != process) link = &(*link)->next;
     if (!*link || process->teardown_busy ||
+        process->waitable_waiter_count != 0u ||
+        process->waitable_waiter_refs != 0u ||
         process->state != PROS_PROCESS_DEAD ||
         !process_object_reap_refs_valid(process) ||
         process->object.type != PROS_OBJECT_PROCESS ||
@@ -543,6 +546,10 @@ int process_init(struct pros_process *process,
     process->quarantine_previous_state = 0;
     process->teardown_busy = 0u;
     process->thread_object_anchors = 0u;
+    process->waitable_waiter_count = 0u;
+    process->waitable_waiter_refs = 0u;
+    for (uint32_t i = 0u; i < PROS_PROCESS_WAITERS_MAX; ++i)
+        process->waitable_waiters[i] = 0;
     for (uint32_t i = 0u; i < sizeof(process->lifecycle_reserved); ++i)
         process->lifecycle_reserved[i] = 0u;
     process->user_entry = 0;
@@ -1771,6 +1778,354 @@ int process_object_is_signaled(const struct pros_process *process)
 
     process_irq_restore(irq_flags);
     return result;
+}
+
+
+#define PROS_PROCESS_WAIT_SERVICE_MAX 32u
+
+struct process_wait_notice {
+    struct pros_wait_deferred_reservation reservation;
+    struct pros_thread *thread;
+    uint64_t generation;
+    uint8_t commit;
+};
+
+static const struct pros_wait_owner_ops process_coordinated_wait_ops_table;
+
+static int process_waiter_find_locked(
+    const struct pros_process *process,
+    const struct pros_wait_registration_link *link, uint32_t *index_out)
+{
+    uint32_t found = 0u, matches = 0u;
+    if (!process || !link)
+        return -1;
+    for (uint32_t i = 0u; i < process->waitable_waiter_count; ++i) {
+        if (process->waitable_waiters[i] == link) {
+            found = i;
+            ++matches;
+        }
+    }
+    if (matches != 1u)
+        return -1;
+    if (index_out)
+        *index_out = found;
+    return 0;
+}
+
+static int process_waitable_valid_locked(const struct pros_process *process)
+{
+    if (!process || process->object.type != PROS_OBJECT_PROCESS ||
+        process->object.subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
+        process->object.reserved != 0u || process->object.refcount == 0u ||
+        (process->object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
+        process->waitable_waiter_count > PROS_PROCESS_WAITERS_MAX ||
+        process->waitable_waiter_refs < process->waitable_waiter_count)
+        return 0;
+    for (uint32_t i = 0u; i < process->waitable_waiter_count; ++i) {
+        struct pros_wait_registration_link *link =
+            process->waitable_waiters[i];
+        struct pros_thread *thread =
+            (link && link->registration) ? link->registration->thread : 0;
+        if (!link || !thread || link->ops !=
+                &process_coordinated_wait_ops_table ||
+            !pros_wait_registration_link_valid(link, thread,
+                link->generation, PROS_THREAD_WAIT_PROCESS,
+                (void *)process) ||
+            thread->wait_generation != link->generation ||
+            (thread->state != PROS_THREAD_RUNNING &&
+             thread->state != PROS_THREAD_BLOCKED) ||
+            thread->wait_kind != PROS_THREAD_WAIT_NONE ||
+            thread->wait_channel || thread->wait_ops)
+            return 0;
+        for (uint32_t j = i + 1u; j < process->waitable_waiter_count; ++j)
+            if (process->waitable_waiters[j] == link)
+                return 0;
+    }
+    for (uint32_t i = process->waitable_waiter_count;
+         i < PROS_PROCESS_WAITERS_MAX; ++i)
+        if (process->waitable_waiters[i])
+            return 0;
+    return 1;
+}
+
+static int process_waitable_publish_locked(
+    struct pros_wait_registration_link *link)
+{
+    struct pros_process *process =
+        link ? (struct pros_process *)link->owner : 0;
+    if (!process || !process_waitable_valid_locked(process) ||
+        process->waitable_waiter_count >= PROS_PROCESS_WAITERS_MAX)
+        return -1;
+    for (uint32_t i = 0u; i < process->waitable_waiter_count; ++i)
+        if (process->waitable_waiters[i] == link)
+            return -1;
+    process->waitable_waiters[process->waitable_waiter_count++] = link;
+    return 0;
+}
+
+static int process_waitable_validate_locked(
+    const struct pros_wait_registration_link *link)
+{
+    struct pros_process *process =
+        link ? (struct pros_process *)link->owner : 0;
+    struct pros_thread *thread =
+        (link && link->registration) ? link->registration->thread : 0;
+    return process && thread &&
+        link->ops == &process_coordinated_wait_ops_table &&
+        process_waitable_valid_locked(process) &&
+        pros_wait_registration_link_valid(link, thread, link->generation,
+            PROS_THREAD_WAIT_PROCESS, process) &&
+        process_waiter_find_locked(process, link, 0) == 0 ? 0 : -1;
+}
+
+static int process_waitable_claim_locked(
+    struct pros_wait_registration_link *link, uint32_t outcome)
+{
+    if (process_waitable_validate_locked(link) != 0)
+        return -1;
+    return pros_wait_registration_claim_link(link, outcome);
+}
+
+static int process_waitable_recheck_locked(
+    struct pros_wait_registration_link *link)
+{
+    struct pros_process *process =
+        link ? (struct pros_process *)link->owner : 0;
+    if (!process || process_waitable_validate_locked(link) != 0)
+        return -1;
+    uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+    if (process->object.flags & PROS_OBJECT_FLAG_REVOKED)
+        outcome = PROS_WAIT_OUTCOME_REVOKED;
+    else if (process->state == PROS_PROCESS_ZOMBIE ||
+             process->state == PROS_PROCESS_DEAD)
+        outcome = PROS_WAIT_OUTCOME_SIGNALED;
+    else if (process->state <= PROS_PROCESS_BLOCKED)
+        return 0;
+    else
+        return -1;
+    int rc = process_waitable_claim_locked(link, outcome);
+    if (rc == 1)
+        return 1;
+    if (rc == 2)
+        return 0; /* Persistent process state contributes one WaitAll bit. */
+    if (rc == 0) {
+        uint32_t state = PROS_WAIT_COORDINATOR_EMPTY;
+        if (pros_wait_coordinator_read(&link->registration->coordinator,
+                link->generation, &state, 0, 0) == 0 &&
+            state >= PROS_WAIT_COORDINATOR_COMPLETED)
+            return 1;
+    }
+    return rc < 0 ? -1 : 0;
+}
+
+static int process_waitable_detach_locked(
+    struct pros_wait_registration_link *link)
+{
+    struct pros_process *process =
+        link ? (struct pros_process *)link->owner : 0;
+    uint32_t index = 0u;
+    if (!process || process_waitable_validate_locked(link) != 0 ||
+        process_waiter_find_locked(process, link, &index) != 0)
+        return -1;
+    for (uint32_t i = index + 1u; i < process->waitable_waiter_count; ++i)
+        process->waitable_waiters[i - 1u] = process->waitable_waiters[i];
+    --process->waitable_waiter_count;
+    process->waitable_waiters[process->waitable_waiter_count] = 0;
+    return 0;
+}
+
+static int process_waitable_lock_owner(void *owner, uint64_t *token)
+{
+    if (!owner || !token)
+        return -1;
+    *token = process_irq_save();
+    return 0;
+}
+
+static void process_waitable_unlock_owner(void *owner, uint64_t token)
+{
+    (void)owner;
+    process_irq_restore(token);
+}
+
+static int process_waitable_retain_owner(void *owner)
+{
+    struct pros_process *process = (struct pros_process *)owner;
+    if (!process || process->waitable_waiter_refs == UINT32_MAX ||
+        object_retain(&process->object) != 0)
+        return -1;
+    ++process->waitable_waiter_refs;
+    return 0;
+}
+
+static int process_waitable_release_owner(void *owner)
+{
+    struct pros_process *process = (struct pros_process *)owner;
+    if (!process || process->waitable_waiter_refs == 0u ||
+        object_release(&process->object) != 0)
+        return -1;
+    --process->waitable_waiter_refs;
+    return 0;
+}
+
+static int process_waitable_preflight_cancel(
+    struct pros_wait_registration_link *link)
+{
+    return process_waitable_validate_locked(link);
+}
+
+static int process_waitable_cancel_locked(
+    struct pros_wait_registration_link *link)
+{
+    return process_waitable_detach_locked(link);
+}
+
+static int process_waitable_notify_locked(
+    struct pros_process *process, struct process_wait_notice *notices,
+    uint32_t *notice_count)
+{
+    if (!process || !notices || !notice_count ||
+        !process_waitable_valid_locked(process))
+        return -1;
+    if (process->state != PROS_PROCESS_ZOMBIE &&
+        process->state != PROS_PROCESS_DEAD &&
+        !(process->object.flags & PROS_OBJECT_FLAG_REVOKED))
+        return 0;
+
+    for (uint32_t i = 0u; i < process->waitable_waiter_count; ++i) {
+        struct pros_wait_registration_link *link =
+            process->waitable_waiters[i];
+        struct pros_thread *thread = link->registration->thread;
+        struct process_wait_notice notice = { { 0, 0u }, 0, 0u, 0u };
+        if (*notice_count >= PROS_PROCESS_WAITERS_MAX)
+            return -1;
+        if (process_waitable_validate_locked(link) != 0)
+            return -1;
+        if (thread_wait_worker_reserve(&notice.reservation) != 0)
+            continue;
+        if (thread_wait_deferred_retain(thread) != 0) {
+            (void)thread_wait_worker_cancel_reservation(
+                &notice.reservation);
+            continue;
+        }
+        uint32_t outcome =
+            (process->object.flags & PROS_OBJECT_FLAG_REVOKED)
+                ? PROS_WAIT_OUTCOME_REVOKED
+                : PROS_WAIT_OUTCOME_SIGNALED;
+        int claim = process_waitable_claim_locked(link, outcome);
+        if (claim == 1) {
+            notice.thread = thread;
+            notice.generation = link->generation;
+            notice.commit = 1u;
+        } else {
+            notice.thread = thread;
+            notice.commit = 0u;
+        }
+        notices[(*notice_count)++] = notice;
+    }
+    return 0;
+}
+
+static int process_waitable_dispatch_notices(
+    struct process_wait_notice *notices, uint32_t count)
+{
+    int result = 0;
+    for (uint32_t i = 0u; i < count; ++i) {
+        struct process_wait_notice *notice = &notices[i];
+        if (notice->commit) {
+            int rc;
+            do {
+                rc = thread_wait_worker_commit_pre_retained(
+                    &notice->reservation, notice->thread,
+                    notice->generation);
+                if (rc == -4)
+                    __asm__ volatile ("pause");
+            } while (rc == -4);
+            if (rc == 0 || rc == 1 || rc == -2)
+                continue;
+            if (thread_wait_worker_cancel_reservation(
+                    &notice->reservation) == 0)
+                thread_wait_deferred_release(notice->thread);
+            result = -1;
+        } else {
+            if (thread_wait_worker_cancel_reservation(
+                    &notice->reservation) != 0 ||
+                (notice->thread &&
+                 (thread_wait_deferred_release(notice->thread), 0) != 0))
+                result = -1;
+            else if (notice->thread)
+                thread_wait_deferred_release(notice->thread);
+        }
+    }
+    return result;
+}
+
+static int process_waitable_notify(struct pros_process *process)
+{
+    struct process_wait_notice notices[PROS_PROCESS_WAITERS_MAX] = { 0 };
+    uint32_t count = 0u;
+    uint64_t flags = process_irq_save();
+    int rc = process_waitable_notify_locked(process, notices, &count);
+    process_irq_restore(flags);
+    int dispatch_rc = process_waitable_dispatch_notices(notices, count);
+    return rc == 0 && dispatch_rc == 0 ? 0 : -1;
+}
+
+static int process_waitable_retry(struct pros_wait_registration_link *link)
+{
+    struct pros_process *process =
+        link ? (struct pros_process *)link->owner : 0;
+    return process ? process_waitable_notify(process) : -1;
+}
+
+static const struct pros_wait_owner_ops process_coordinated_wait_ops_table = {
+    .kind = PROS_THREAD_WAIT_PROCESS,
+    .retain_owner = process_waitable_retain_owner,
+    .release_owner = process_waitable_release_owner,
+    .publish_locked = process_waitable_publish_locked,
+    .validate_locked = process_waitable_validate_locked,
+    .claim_locked = process_waitable_claim_locked,
+    .recheck_locked = process_waitable_recheck_locked,
+    .retry = process_waitable_retry,
+    .preflight_cancel = process_waitable_preflight_cancel,
+    .detach_locked = process_waitable_detach_locked,
+    .cancel_locked = process_waitable_cancel_locked,
+    .lock_owner = process_waitable_lock_owner,
+    .unlock_owner = process_waitable_unlock_owner,
+};
+
+const struct pros_wait_owner_ops *process_coordinated_wait_ops(void)
+{
+    return &process_coordinated_wait_ops_table;
+}
+
+int process_waitable_service(void)
+{
+    struct pros_process *snapshot[PROS_PROCESS_WAIT_SERVICE_MAX];
+    uint32_t count = 0u;
+    uint64_t flags = process_irq_save();
+    int rc = 0;
+    for (struct pros_process *process = process_list; process;
+         process = process->next) {
+        if (count == PROS_PROCESS_WAIT_SERVICE_MAX ||
+            object_retain(&process->object) != 0) {
+            rc = -1;
+            break;
+        }
+        snapshot[count++] = process;
+    }
+    process_irq_restore(flags);
+    for (uint32_t i = 0u; i < count; ++i) {
+        struct pros_process *process = snapshot[i];
+        if ((process->state == PROS_PROCESS_ZOMBIE ||
+             process->state == PROS_PROCESS_DEAD ||
+             (process->object.flags & PROS_OBJECT_FLAG_REVOKED)) &&
+            process_waitable_notify(process) != 0)
+            rc = -1;
+        if (object_release(&process->object) != 0)
+            rc = -1;
+    }
+    return rc;
 }
 
 uint64_t process_allowed_capabilities(const struct pros_process *process) {
