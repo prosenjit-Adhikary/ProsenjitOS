@@ -692,7 +692,7 @@ static void acpi_discover_boot_topology(void)
      */
     if (boot_acpi_madt.cpu_count == 0u ||
         boot_acpi_madt.nmi_count >= PROS_ACPI_MADT_MAX_NMIS) {
-        serial_write("ProsenjitOS: QEMU LINT0-NMI test injection cannot fit a MADT route; halting\\n");
+        serial_write("ProsenjitOS: QEMU LINT0-NMI test injection cannot fit a MADT route; halting\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (!pros_acpi_madt_has_lint_nmi(
@@ -704,7 +704,7 @@ static void acpi_discover_boot_topology(void)
         test_nmi->lint = 0u;
         test_nmi->all_processors = 1u;
     }
-    serial_write("ProsenjitOS: QEMU test injected BSP LINT0 NMI reservation\\n");
+    serial_write("ProsenjitOS: QEMU test injected BSP LINT0 NMI reservation\n");
 #endif
 
     serial_write("ProsenjitOS: ACPI MADT parsed; CPUs=");
