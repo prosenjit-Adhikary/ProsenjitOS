@@ -275,6 +275,16 @@ int main(void)
         CHECK(pros_apic_calculate_lapic_timer_count(1600000u, 5u, 100u,
                                                      100u, &count) == PROS_APIC_OK);
         CHECK(count == 320000u);
+        /* 3.579545M reference ticks/s over 100ms calibrate a 100Hz LAPIC period. */
+        CHECK(pros_apic_calculate_lapic_timer_count(3579545u, 357954u,
+                                                     3579545u, 100u,
+                                                     &count) == PROS_APIC_OK);
+        CHECK(count == 357955u);
+        /* Unequal source/target frequencies must not be accidentally inverted. */
+        CHECK(pros_apic_calculate_lapic_timer_count(1000000u, 10u,
+                                                     1000u, 100u,
+                                                     &count) == PROS_APIC_OK);
+        CHECK(count == 100000u);
         CHECK(pros_apic_calculate_lapic_timer_count(1u, 100u, 100u,
                                                      100u, &count) == PROS_APIC_ERANGE);
         CHECK(pros_apic_calculate_lapic_timer_count(UINT32_MAX, 1u, 1u,
@@ -287,7 +297,7 @@ int main(void)
                                                      100u, &count) == PROS_APIC_EINVAL);
         CHECK(pros_apic_calculate_lapic_timer_count(100u, 1u, 100u,
                                                      0u, &count) == PROS_APIC_EINVAL);
-        CHECK(pros_apic_calculate_lapic_timer_count(100u, 1u, 1000001u,
+        CHECK(pros_apic_calculate_lapic_timer_count(100u, 1u, 10000001u,
                                                      100u, &count) == PROS_APIC_EINVAL);
         CHECK(pros_apic_calculate_lapic_timer_count(100u, 1u, 100u,
                                                      100u, 0) == PROS_APIC_EINVAL);
