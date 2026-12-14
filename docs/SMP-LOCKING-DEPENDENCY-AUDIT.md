@@ -2,7 +2,7 @@
 
 **Status:** Source audit only. No SMP lock primitive or multicore execution is claimed.
 **Audited branch:** `feat/smp-ticket-lock-foundation-20261214`
-**Audited HEAD:** `e749bc041270b9064839778187a2a86a4d575c7a`
+**Audited code HEAD:** `e749bc041270b9064839778187a2a86a4d575c7a` (documentation-only follow-up HEAD: `5d65e9e843deb8a20d4d1d010f1348f95eef16bb`)
 **Related PR:** [#790](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/790)
 
 ## Verified current baseline
@@ -57,4 +57,4 @@ The inspected single-CPU IPC path does **not** support the earlier hypothetical 
 
 ## Validation boundary
 
-At the preceding source snapshot `fde1c07e43a495f1719d1928b239f36e1fdbe39c`, Security Architecture passed (run [49265670539](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49265670539)) and Build/Boot passed (run [49265670574](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49265670574)). The follow-up process/scheduler failure-path changes at `e749bc041270b9064839778187a2a86a4d575c7a` are awaiting their own exact-HEAD CI results. Repository CI is not proof of SMP correctness. This document records source-level dependencies; it does not enable AP startup or claim multicore runtime validation.
+At `e749bc041270b9064839778187a2a86a4d575c7a`, Security Architecture passed (run [49267180572](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49267180572)); Build/Boot was cancelled after a newer PR update (run [49267180672](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49267180672)), so it is not a PASS. The follow-up source has not yet received a completed exact-code-HEAD Build/Boot result. Repository CI is not proof of SMP correctness. This document records source-level dependencies; it does not enable AP startup or claim multicore runtime validation.
