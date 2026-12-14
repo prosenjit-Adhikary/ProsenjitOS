@@ -7,6 +7,7 @@
 #include "paging.h"
 #include "wait_completion.h"
 #include "wait_worker.h"
+#include "abi/windows_teb.h"
 
 static uint64_t thread_irq_save(void) {
     uint64_t flags;
@@ -1216,6 +1217,7 @@ static int thread_initialize(struct pros_thread *thread,
     thread->wait_api_object_count = 0u;
     thread->wait_api_mode = 0u;
     thread->user_gs_base = 0u;
+    thread->teb_user_va = 0u;
     pros_wait_registration_init_empty(&thread->wait_registration);
     (void)pros_wait_completion_init(&thread->wait_completion, 1u);
     thread->blocked_syscall = 0;
@@ -1289,6 +1291,61 @@ int thread_set_user_gs_base(struct pros_thread *thread, uint64_t teb_user_va)
 out:
     thread_irq_restore(irq_flags);
     return rc;
+}
+
+/*
+ * Attach a Windows TEB only to an explicitly-created Windows user thread.
+ * The physical page is owned by the process address space after mapping, so
+ * process teardown remains the single authority that frees it. Thread reap
+ * only clears the descriptor; it must not unmap/free this page a second time.
+ */
+int thread_attach_windows_teb(struct pros_thread *thread, uint64_t teb_user_va,
+                              uint64_t stack_base, uint64_t stack_limit)
+{
+    if (!thread || thread->owner_kind != PROS_THREAD_OWNER_PROCESS ||
+        !thread->process || thread->state != PROS_THREAD_NEW ||
+        thread->teb_user_va != 0u || thread->user_gs_base != 0u ||
+        (teb_user_va & (PROS_WIN_TEB_PAGE_SIZE - 1u)) != 0u)
+        return -1;
+
+    /* Validate every ABI field before acquiring or publishing a physical page. */
+    struct pros_win64_teb probe;
+    if (pros_win_teb_initialize(&probe, teb_user_va, stack_base, stack_limit,
+                                thread->process->pid, thread->tid) != 0)
+        return -1;
+
+    uint64_t physical = physical_page_alloc_user();
+    if (!physical)
+        return -1;
+
+    if (address_space_map_user_page_owned(&thread->process->address_space,
+                                          teb_user_va, physical,
+                                          PROSENJIT_PAGE_WRITABLE |
+                                          PROSENJIT_PAGE_NX) != 0) {
+        physical_page_free(physical);
+        return -1;
+    }
+
+    /* The allocator's user-page contract keeps the page kernel-accessible. */
+    for (uint32_t i = 0; i < PROSENJIT_PAGE_SIZE / sizeof(uint64_t); ++i)
+        ((uint64_t *)(uintptr_t)physical)[i] = 0u;
+
+    if (pros_win_teb_initialize((struct pros_win64_teb *)(uintptr_t)physical,
+                                teb_user_va, stack_base, stack_limit,
+                                thread->process->pid, thread->tid) != 0 ||
+        thread_set_user_gs_base(thread, teb_user_va) != 0) {
+        uint64_t unmapped_physical = 0u;
+        if (address_space_unmap_user_page(&thread->process->address_space,
+                                          teb_user_va,
+                                          &unmapped_physical) == 0 &&
+            unmapped_physical == physical)
+            physical_page_free(physical);
+        /* If rollback cannot detach, the address space still owns the page. */
+        return -1;
+    }
+
+    thread->teb_user_va = teb_user_va;
+    return 0;
 }
 
 /*
@@ -1704,6 +1761,8 @@ int thread_terminate_process(struct pros_process *process) {
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
         thread->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
+        /* A terminated thread must never retain a user GS/TEB pointer. */
+        thread->user_gs_base = 0u;
         thread->next = 0;
         thread->prev = 0;
         thread->state = PROS_THREAD_DEAD;
@@ -1820,6 +1879,8 @@ int thread_reap_process(struct pros_process *process) {
         *link = thread->registry_next;
         thread->registry_next = 0;
         thread->process = 0;
+        /* The process address space still owns the TEB mapping until destroy. */
+        thread->teb_user_va = 0u;
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
         thread->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
