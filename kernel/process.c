@@ -5,6 +5,7 @@
 #include "security_monitor.h"
 #include "kernel_cpu.h"
 #include "cpu_local.h"
+#include "irq_state.h"
 
 extern int paging_switch_kernel(void);
 
@@ -22,19 +23,27 @@ static struct pros_process *process_current_local(void) {
 }
 
 int process_manager_init(void) {
+    uint64_t irq_flags = pros_irq_save_disable();
     struct pros_cpu_local *cpu = kernel_cpu_current_local();
-    if (!cpu) return -1;
+    if (!cpu) {
+        pros_irq_restore(irq_flags);
+        return -1;
+    }
 
     /*
      * A manager reset must not discard the software owner while CR3 still
      * names that process. Leave its address space before clearing ownership.
      */
     if (cpu->current_process != 0u) {
-        if (paging_switch_kernel() != 0) return -1;
+        if (paging_switch_kernel() != 0) {
+            pros_irq_restore(irq_flags);
+            return -1;
+        }
         cpu->current_process = 0u;
     }
     process_list = 0;
     next_pid = 1;
+    pros_irq_restore(irq_flags);
     return 0;
 }
 
@@ -74,10 +83,15 @@ int process_unregister(struct pros_process *process) {
      * unlinking the process. If the CR3 transition fails, registry/lifetime
      * state remains untouched and the caller can retry safely.
      */
+    uint64_t irq_flags = pros_irq_save_disable();
     if ((struct pros_process *)(uintptr_t)cpu->current_process == process) {
-        if (paging_switch_kernel() != 0) return -1;
+        if (paging_switch_kernel() != 0) {
+            pros_irq_restore(irq_flags);
+            return -1;
+        }
         cpu->current_process = 0u;
     }
+    pros_irq_restore(irq_flags);
 
     if (thread_reap_process(process) != 0) return -1;
     *link = process->next;
@@ -204,16 +218,20 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
         process_has_children(process))
         return -1;
 
+    uint64_t irq_flags = pros_irq_save_disable();
     if ((struct pros_process *)(uintptr_t)cpu->current_process == process) {
         /*
          * Return to the kernel address space before terminating the current
          * process. A failed CR3 transition leaves both process and thread
          * state untouched, so the exit remains retryable.
          */
-        if (paging_switch_kernel() != 0)
+        if (paging_switch_kernel() != 0) {
+            pros_irq_restore(irq_flags);
             return -1;
+        }
         cpu->current_process = 0u;
     }
+    pros_irq_restore(irq_flags);
 
     if (thread_terminate_process(process) != 0)
         return -1;
@@ -398,17 +416,37 @@ uint64_t process_transfer_handle_move(struct pros_process *source,
 }
 
 int process_set_current(struct pros_process *process) {
-    struct pros_process *next = process_is_active(process) ? process : 0;
+    /*
+     * CR3 and current_process form one local scheduler-visible state. Prevent
+     * a timer interrupt from observing the new CR3 with the old owner pointer.
+     * This is local IRQ exclusion, not an SMP lock.
+     */
+    uint64_t irq_flags = pros_irq_save_disable();
     struct pros_cpu_local *cpu = kernel_cpu_current_local();
-    if (!cpu) return -1;
-    if (next == process_current_local()) return 0;
+    if (!cpu) {
+        pros_irq_restore(irq_flags);
+        return -1;
+    }
+
+    struct pros_process *next = process_is_active(process) ? process : 0;
+    if (cpu->current_process == (uint64_t)(uintptr_t)next) {
+        pros_irq_restore(irq_flags);
+        return 0;
+    }
     if (next) {
-        if (address_space_switch(&next->address_space) != 0) return -1;
+        if (address_space_switch(&next->address_space) != 0) {
+            pros_irq_restore(irq_flags);
+            return -1;
+        }
         cpu->current_process = (uint64_t)(uintptr_t)next;
     } else {
-        if (paging_switch_kernel() != 0) return -1;
+        if (paging_switch_kernel() != 0) {
+            pros_irq_restore(irq_flags);
+            return -1;
+        }
         cpu->current_process = 0u;
     }
+    pros_irq_restore(irq_flags);
     return 0;
 }
 
