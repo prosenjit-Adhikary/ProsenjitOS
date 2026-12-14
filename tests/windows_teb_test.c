@@ -59,7 +59,7 @@ static int test_gs_runtime_accessors(void)
 int main(void)
 {
     const uint64_t teb_a_va = 0x0000008000004000ULL;
-    const uint64_t teb_b_va = 0x0000008000005000ULL;
+    const uint64_t teb_b_va = 0x0000008000008000ULL;
     const uint64_t stack_a_base = 0x0000008000003000ULL;
     const uint64_t stack_a_limit = 0x0000008000002000ULL;
     const uint64_t stack_b_base = 0x0000008000007000ULL;
@@ -116,15 +116,15 @@ int main(void)
           "reject TEB page overlapping the thread stack");
     CHECK(pros_win_teb_initialize(&teb_a,
                                   PROS_WIN_TEB_USER_LIMIT -
-                                      PROS_WIN_TEB_PAGE_SIZE,
+                                      PROS_WIN_TEB_MAPPING_SIZE,
                                   stack_a_base, stack_a_limit,
                                   10u, 108u) == 0,
-          "accept final complete TEB page below canonical user limit");
+          "accept final complete two-page TEB mapping below canonical user limit");
     CHECK(pros_win_teb_initialize(&teb_a,
                                   PROS_WIN_TEB_USER_LIMIT,
                                   stack_a_base, stack_a_limit,
                                   10u, 108u) != 0,
-          "reject TEB page at the exclusive canonical user limit");
+          "reject TEB mapping at the exclusive canonical user limit");
     CHECK(pros_win_teb_get_last_error(0, &error) != 0,
           "reject null TEB");
     CHECK(pros_win_teb_get_last_error(&teb_a, 0) != 0,
