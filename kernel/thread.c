@@ -1142,10 +1142,35 @@ int thread_has_runnable(void) {
 }
 
 int thread_schedule_preempt(void) {
-    struct pros_thread *prev = thread_current_local();
-    if (thread_schedule() != 0) return -1;
-    struct pros_thread *next = thread_current_local();
+    /*
+     * Keep local maskable interrupts disabled across both scheduler-state
+     * publication and the actual stack switch. thread_schedule() nests the
+     * same IRQ-save contract; because IF is already clear, its restore cannot
+     * reopen the window before thread_context_switch().
+     *
+     * The saved flags live on this thread's stack. They are restored only
+     * when this thread is later resumed by the context switch, preserving
+     * the caller's original IF state on every thread independently.
+     */
+    uint64_t irq_flags = pros_irq_save_disable();
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!cpu) {
+        pros_irq_restore(irq_flags);
+        return -1;
+    }
+
+    struct pros_thread *prev =
+        (struct pros_thread *)(uintptr_t)cpu->current_thread;
+    if (thread_schedule() != 0) {
+        pros_irq_restore(irq_flags);
+        return -1;
+    }
+
+    struct pros_thread *next =
+        (struct pros_thread *)(uintptr_t)cpu->current_thread;
     if (prev && prev != next)
         thread_context_switch(prev, next);
+
+    pros_irq_restore(irq_flags);
     return 0;
 }
