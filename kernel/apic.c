@@ -309,6 +309,9 @@ int pros_apic_vector_can_route(const struct pros_apic_vector_registry *registry,
     const struct pros_apic_vector_slot *slot = &registry->slots[vector];
     if (slot->owner != owner)
         return PROS_APIC_EINVAL;
+    /* The LAPIC timer is a local-LVT vector, never an IOAPIC/GSI route. */
+    if (vector == PROS_APIC_VECTOR_LAPIC_TIMER)
+        return PROS_APIC_EBUSY;
     return slot->handler_registered ? PROS_APIC_OK : PROS_APIC_EBUSY;
 }
 
@@ -339,6 +342,9 @@ int pros_apic_vector_release(struct pros_apic_vector_registry *registry,
 {
     if (!registry || !apic_vector_is_external(vector) || owner == 0u)
         return PROS_APIC_EINVAL;
+    /* A fixed local timer vector cannot be returned to the GSI allocator. */
+    if (vector == PROS_APIC_VECTOR_LAPIC_TIMER)
+        return PROS_APIC_EBUSY;
     struct pros_apic_vector_slot *slot = &registry->slots[vector];
     if (slot->owner != owner)
         return PROS_APIC_EINVAL;
