@@ -2425,6 +2425,7 @@ static int process_windows_peb_selftest(void)
 {
     struct pros_process process;
     uint64_t free_before = 0u;
+    uint64_t free_after = 0u;
     uint64_t physical = 0u;
     uint64_t flags = 0u;
     const uint64_t peb_va = 0x000000800000A000ULL;
@@ -2479,8 +2480,20 @@ static int process_windows_peb_selftest(void)
 cleanup:
     if (process_spawn_abort(&process, 0) != 0)
         return -47;
-    if (physical_memory_free_pages() != free_before)
+    free_after = physical_memory_free_pages();
+    if (process.address_space.root != 0u)
         return -48;
+    if (process.address_space.owned_pages != 0)
+        return -49;
+    if (physical_page_is_allocated(physical))
+        return -50;
+    if (free_after > free_before)
+        return -51;
+    if (free_after < free_before) {
+        uint64_t leaked_pages = free_before - free_after;
+        /* Encode the exact residual PMM page delta in the boot diagnostic. */
+        return leaked_pages <= 1000u ? -(100 + (int)leaked_pages) : -1200;
+    }
     return rc;
 }
 
