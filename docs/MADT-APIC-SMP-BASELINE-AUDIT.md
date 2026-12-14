@@ -47,7 +47,7 @@ The LAPIC timer has a **diagnostic parallel-delivery path**, but it has not repl
 - `kernel/kernel.c::apic_test_lapic_timer()` calibrates the LAPIC down-counter against PIT ticks, checks periodic LAPIC vector delivery, and verifies exactly-once LAPIC EOI. It stops the LAPIC timer during cleanup. This is a real QEMU diagnostic test, not a live clock migration.
 - The fixed local timer vector `0x40` has a dedicated scheduler-aware `isr_apic_timer` entry and a registered `timer_dispatch` callback, but that fixed vector is not activated as the scheduler clock. The diagnostic test uses a temporary dynamically allocated vector and a probe callback.
 - The scheduler clock remains PIT/PIC. No source handoff currently masks IRQ0, starts the fixed LAPIC timer as the sole tick source, preserves monotonic tick accounting across the handoff, or rolls back to PIT after a failed handoff.
-- **LINT0/NMI versus PIT/ExtINT interlock:** `apic_enable_bsp_lint_nmis()` can enable a firmware-declared BSP LINT0 NMI. `apic_enable_pic_extint_compat()` separately refuses LINT0 ExtINT whenever MADT declares that NMI route. Since the scheduler clock is still PIT IRQ0 and requires the PIC delivery path, this combination can leave the PIT clock without a delivery route. This must be resolved before enabling a LINT0 NMI route or claiming the timer fallback remains operational. Do not override a firmware NMI reservation merely to make PIT delivery work.
+- **LINT0/NMI versus PIT/ExtINT interlock (mitigation now implemented, exact-head validation pending):** `apic_enable_bsp_lint_nmis()` now checks the BSP's MADT LINT0 NMI reservation before running the self-NMI test or enabling any firmware LINT NMI route. If LINT0 is reserved, NMI activation is deferred. The following PIC compatibility stage masks LAPIC delivery and requires a verified IA32_APIC_BASE global-disable readback before clearing the live LAPIC pointer; all IOAPIC routes remain masked, so the legacy 8259/PIT path is restored. A failure to disable the APIC stops boot rather than continuing without a timer. Firmware's NMI reservation is never overridden. This is a fail-safe compatibility fallback, not the final solution: the preferred completion remains a validated scheduler-clock handoff to the fixed LAPIC timer, after which firmware LINT0 NMI can be enabled without borrowing LINT0 for ExtINT.
 - The assembly invariant script checks source ordering and frame shape; it is not a substitute for QEMU IRQ delivery, timer drift/monotonicity tests, exact-once EOI checks, or interrupt-controller hardware behavior.
 
 These are implementation gaps, not merely CI-selection gaps. Keep the PIT scheduler clock only when its delivery path is actually available; do not claim live LAPIC clock migration or universal PIC/PIT fallback until the interlock and handoff are implemented and validated.
@@ -68,3 +68,11 @@ These are implementation gaps, not merely CI-selection gaps. Keep the PIT schedu
 - Do not enable MSI/MSI-X before vector, handler, mask, EOI and teardown lifecycles are stable.
 - Do not claim physical-hardware validation; it is unavailable in this environment.
 - Keep PR #789 draft/unmerged until all implementation and exact-head validation gates pass.
+
+
+## LINT0/PIT interlock implementation follow-up (2026-12-14)
+
+- Implemented a BSP MADT LINT0 NMI preflight before the self-NMI smoke test. When LINT0 is reserved, no BSP LINT NMI route is unmasked.
+- The PIC compatibility stage now fail-closes by masking LAPIC delivery, verifying IA32_APIC_BASE global disable, clearing the active LAPIC pointer, and returning to the legacy PIC/PIT interrupt path. A global-disable/readback failure halts rather than leaving the scheduler without a clock.
+- Added source-contract checks for preflight ordering and fallback behavior in `scripts/test_timer_irq_assembly.sh`.
+- This commit is not yet validated by exact-head build, ISO QEMU, Native BIOS QEMU, or security workflow. The LINT0 NMI path is deferred until a scheduler-clock handoff exists; this does not complete the LAPIC scheduler timer migration.
