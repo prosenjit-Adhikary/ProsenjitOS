@@ -35,6 +35,12 @@ int main(void)
     CHECK(pros_cpu_arch_prepare(&state, &cpu, rsp0, ist1, ist2, ist3) ==
           PROS_CPU_ARCH_OK);
     CHECK(pros_cpu_arch_validate(&state, &cpu) == PROS_CPU_ARCH_OK);
+    /* Segment descriptors start with Accessed=1, avoiding CPU writes when
+     * CS/DS/ES/SS are reloaded from the private GDT. */
+    CHECK(((state.gdt[1] >> 40) & 0xFFu) == 0x9Bu);
+    CHECK(((state.gdt[2] >> 40) & 0xFFu) == 0x93u);
+    CHECK(((state.gdt[3] >> 40) & 0xFFu) == 0xFBu);
+    CHECK(((state.gdt[4] >> 40) & 0xFFu) == 0xF3u);
 
     /* LTR changes an available 64-bit TSS descriptor to busy (type 0xB). */
     {
