@@ -346,6 +346,43 @@ user_test_entry:
     cmp eax, 0xFFFFFFFF
     jne .user_halt
 
+    ; PROCESS and THREAD HANDLEs are waitable and remain unsignaled while
+    ; the init process and this bootstrap thread are still running.
+    mov eax, 20
+    mov rdi, [r14 + 32]         ; current PROCESS HANDLE
+    xor esi, esi
+    int 0x80
+    cmp eax, 258                 ; zero-timeout process wait
+    jne .user_halt
+    mov eax, 20
+    mov rdi, [r14 + 40]         ; current THREAD HANDLE
+    xor esi, esi
+    int 0x80
+    cmp eax, 258                 ; zero-timeout thread wait
+    jne .user_halt
+
+    ; Mixed WaitAll must reserve then restore an auto-reset EVENT when the
+    ; PROCESS member is still unsignaled at the zero-timeout deadline.
+    mov eax, 21
+    lea rdi, [r14 + 112]        ; [PROCESS, auto-reset EVENT]
+    mov esi, 2
+    mov edx, 1
+    xor ecx, ecx
+    int 0x80
+    cmp eax, 258
+    jne .user_halt
+
+    ; Repeat the mixed WaitAll path with a THREAD member to exercise its owner
+    ; queue and prove timeout rollback does not consume the EVENT either.
+    mov eax, 21
+    lea rdi, [r14 + 128]        ; [THREAD, auto-reset EVENT]
+    mov esi, 2
+    mov edx, 1
+    xor ecx, ecx
+    int 0x80
+    cmp eax, 258
+    jne .user_halt
+
     ; Finite CPL3 wait must block, expire through the deadline worker,
     ; detach its EVENT/deadline links, and resume via the syscall continuation.
     mov eax, 20
