@@ -1265,9 +1265,9 @@ int thread_init_kernel(struct pros_thread *thread, uint64_t tid,
 
 /*
  * Bind a user GS base only after the caller has mapped a complete writable
- * TEB page in this thread's own process address space. Clearing is permitted
- * only after the caller has unmapped/freed that page. Reaping refuses a
- * nonzero value, making the detach-before-destroy contract fail closed.
+ * TEB page in this thread's own process address space. Clear the base before
+ * the thread becomes reapable. The mapping remains address-space-owned and is
+ * released once by process address-space destruction.
  */
 int thread_set_user_gs_base(struct pros_thread *thread, uint64_t teb_user_va)
 {
