@@ -1360,9 +1360,11 @@ int thread_attach_windows_teb(struct pros_thread *thread, uint64_t teb_user_va,
     for (uint32_t i = 0; i < PROS_WIN_TEB_MAPPING_SIZE / sizeof(uint64_t); ++i)
         ((uint64_t *)(uintptr_t)physical)[i] = 0u;
 
-    if (pros_win_teb_initialize((struct pros_win64_teb *)(uintptr_t)physical,
-                                teb_user_va, stack_base, stack_limit,
+    struct pros_win64_teb *teb =
+        (struct pros_win64_teb *)(uintptr_t)physical;
+    if (pros_win_teb_initialize(teb, teb_user_va, stack_base, stack_limit,
                                 thread->process->pid, thread->tid) != 0 ||
+        pros_win_teb_set_peb(teb, thread->process->windows_peb_user_va) != 0 ||
         thread_set_user_gs_base(thread, teb_user_va) != 0) {
         thread_teb_rollback_page(&thread->process->address_space,
                                  second_user_va, second_physical);
