@@ -463,6 +463,18 @@ void syscall_dispatch(volatile uint64_t *registers, volatile uint64_t *cpu_frame
             return;
         }
 
+        case PROSENJIT_SYS_WIN_HANDLE_CLOSE: {
+            struct pros_process *process = process_current();
+            uint64_t handle = registers[5];
+            if (!process || !process->windows_handles ||
+                pros_win_handle_close(process->windows_handles, handle) != 0) {
+                registers[0] = PROSENJIT_SYSCALL_EBADF;
+                return;
+            }
+            registers[0] = PROSENJIT_SYSCALL_OK;
+            return;
+        }
+
         case PROSENJIT_SYS_IPC_SEND: {
             struct pros_process *process = process_current();
             uint64_t handle = registers[5];
