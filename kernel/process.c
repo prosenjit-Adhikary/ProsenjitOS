@@ -2481,9 +2481,9 @@ cleanup:
     if (process_spawn_abort(&process, 0) != 0)
         return -47;
     free_after = physical_memory_free_pages();
-    if (process.address_space.root != 0u)
+    if (process.address_space.root)
         return -48;
-    if (process.address_space.owned_pages != 0)
+    if (process.address_space.owned_pages)
         return -49;
     if (physical_page_is_allocated(physical))
         return -50;
