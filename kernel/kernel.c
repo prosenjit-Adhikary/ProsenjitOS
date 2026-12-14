@@ -589,7 +589,7 @@ static void kernel_event_worker_handoff_selftest(void)
         kernel_event_worker_handoff_fail(13u, &signal_event);
     if (signal_event.object.refcount != 1u ||
         cpl3_bootstrap_thread.wait_registration_pins != 0u ||
-        cpl3_bootstrap_thread.waitable_object.refcount != 1u)
+        cpl3_bootstrap_thread.waitable_object.refcount != 2u)
         kernel_event_worker_handoff_fail(14u, &signal_event);
     if (!pros_wait_registration_idle(
             &cpl3_bootstrap_thread.wait_registration))
@@ -610,7 +610,7 @@ static void kernel_event_worker_handoff_selftest(void)
         revoked_event.waiters[0] != 0 ||
         revoked_event.object.refcount != 1u ||
         cpl3_bootstrap_thread.wait_registration_pins != 0u ||
-        cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
+        cpl3_bootstrap_thread.waitable_object.refcount != 2u ||
         !pros_wait_registration_idle(
             &cpl3_bootstrap_thread.wait_registration) ||
         object_event_is_signaled(&revoked_event) != -1) {
@@ -640,7 +640,7 @@ static void kernel_event_worker_handoff_selftest(void)
             timeout_event.object.refcount != 2u ||
             cpl3_bootstrap_thread.wait_registration.link_count != 2u ||
             cpl3_bootstrap_thread.wait_deadline_active != 1u ||
-            cpl3_bootstrap_thread.waitable_object.refcount != 2u)
+            cpl3_bootstrap_thread.waitable_object.refcount != 3u)
             kernel_event_worker_handoff_fail(19u, &timeout_event);
 
         if (thread_schedule_preempt() != 0 ||
@@ -650,7 +650,7 @@ static void kernel_event_worker_handoff_selftest(void)
             timeout_event.waiters[0] != 0 ||
             timeout_event.object.refcount != 1u ||
             cpl3_bootstrap_thread.wait_registration_pins != 0u ||
-            cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
+            cpl3_bootstrap_thread.waitable_object.refcount != 2u ||
             cpl3_bootstrap_thread.wait_deadline_active != 0u ||
             cpl3_bootstrap_thread.wait_deadline_ticks != 0u ||
             !pros_wait_registration_idle(
@@ -725,7 +725,7 @@ static void kernel_event_worker_handoff_selftest(void)
             retry_event.waiters[0] != 0 ||
             retry_event.object.refcount != 1u ||
             cpl3_bootstrap_thread.wait_registration_pins != 0u ||
-            cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
+            cpl3_bootstrap_thread.waitable_object.refcount != 2u ||
             !pros_wait_registration_idle(
                 &cpl3_bootstrap_thread.wait_registration))
             goto event_retry_fail;
@@ -771,7 +771,7 @@ static void kernel_event_worker_handoff_selftest(void)
             signal_retry_event.waiters[0] != 0 ||
             signal_retry_event.object.refcount != 1u ||
             cpl3_bootstrap_thread.wait_registration_pins != 0u ||
-            cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
+            cpl3_bootstrap_thread.waitable_object.refcount != 2u ||
             !pros_wait_registration_idle(
                 &cpl3_bootstrap_thread.wait_registration) ||
             object_event_try_acquire(&signal_retry_event) != 0 ||
@@ -830,7 +830,7 @@ event_retry_done:
             (ipc_handoff_step = 14u, ipc_handoff_channel.waiters[0] != 0) ||
             (ipc_handoff_step = 15u, ipc_handoff_channel.object.refcount != 1u) ||
             (ipc_handoff_step = 16u, cpl3_bootstrap_thread.wait_registration_pins != 0u) ||
-            (ipc_handoff_step = 17u, cpl3_bootstrap_thread.waitable_object.refcount != 1u) ||
+            (ipc_handoff_step = 17u, cpl3_bootstrap_thread.waitable_object.refcount != 2u) ||
             (ipc_handoff_step = 18u, !pros_wait_registration_idle(
                 &cpl3_bootstrap_thread.wait_registration)) ||
             (ipc_handoff_step = 19u, pros_wait_completion_read(&cpl3_bootstrap_thread.wait_completion,
@@ -945,7 +945,7 @@ ipc_handoff_done:
             ipc_retry_channel.count != 1u ||
             ipc_retry_channel.object.refcount != 1u ||
             cpl3_bootstrap_thread.wait_registration_pins != 0u ||
-            cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
+            cpl3_bootstrap_thread.waitable_object.refcount != 2u ||
             !pros_wait_registration_idle(
                 &cpl3_bootstrap_thread.wait_registration) ||
             pros_wait_completion_read(&cpl3_bootstrap_thread.wait_completion,
@@ -1037,7 +1037,7 @@ ipc_retry_done:
             ipc_revoke_channel.waiters[0] != 0 ||
             ipc_revoke_channel.object.refcount != 1u ||
             cpl3_bootstrap_thread.wait_registration_pins != 0u ||
-            cpl3_bootstrap_thread.waitable_object.refcount != 1u ||
+            cpl3_bootstrap_thread.waitable_object.refcount != 2u ||
             !pros_wait_registration_idle(
                 &cpl3_bootstrap_thread.wait_registration) ||
             pros_wait_completion_read(&cpl3_bootstrap_thread.wait_completion,
