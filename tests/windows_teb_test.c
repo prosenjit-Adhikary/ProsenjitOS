@@ -71,11 +71,10 @@ int main(void)
                                   10u, 107u) != 0,
           "reject TEB page overlapping the thread stack");
     CHECK(pros_win_teb_initialize(&teb_a,
-                                  PROS_WIN_TEB_USER_LIMIT -
-                                      PROS_WIN_TEB_PAGE_SIZE,
+                                  PROS_WIN_TEB_USER_LIMIT,
                                   stack_a_base, stack_a_limit,
                                   10u, 108u) != 0,
-          "reject TEB page outside lower canonical user range");
+          "reject TEB page at the exclusive canonical user limit");
     CHECK(pros_win_teb_get_last_error(0, &error) != 0,
           "reject null TEB");
     CHECK(pros_win_teb_get_last_error(&teb_a, 0) != 0,
