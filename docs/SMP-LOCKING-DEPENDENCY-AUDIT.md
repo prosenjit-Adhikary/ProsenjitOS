@@ -2,7 +2,7 @@
 
 **Status:** Source audit only. No SMP lock primitive or multicore execution is claimed.
 **Audited branch:** `feat/smp-ticket-lock-foundation-20261214`
-**Audited HEAD before this follow-up:** `fde1c07e43a495f1719d1928b239f36e1fdbe39c`
+**Audited HEAD:** `e749bc041270b9064839778187a2a86a4d575c7a`
 **Related PR:** [#790](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/790)
 
 ## Verified current baseline
@@ -14,7 +14,7 @@
 - FatFs provider serialization remains a fail-fast atomic busy gate, not a general scheduler-aware mutex.
 - `kernel/thread.c` now resolves `current_thread` through the executing CPU's validated `pros_cpu_local` record. The global `runq_head`, `runq_tail`, `thread_registry`, and stack-slot bitmap remain shared and have no SMP guard. Enqueue/dequeue, state transitions, wake/block, registry traversal, and stack-slot allocation therefore remain BSP-only.
 - `struct pros_cpu_local` now carries both `current_thread` and `current_process` ownership slots. `thread_current()`/scheduler transitions and `process_current()`/address-space transitions use the current CPU record resolved through the xAPIC ID register and validated online registry. The slots are CPU-local, but this does not make the shared run queue, registries, PMM, VMM, or thread lifecycle SMP-safe.
-- `kernel/process.c` no longer has a file-static global `current_process`; current address-space ownership is stored in the CPU-local record. The process list and PID allocator remain global and unguarded. Process exit/reap still requires a future cross-CPU current-owner/lifetime protocol before AP scheduling.
+- `kernel/process.c` no longer has a file-static global `current_process`; current address-space ownership is stored in the CPU-local record. `process_set_current()` now returns failure when CPU lookup or the CR3 transition fails, and both scheduler paths check that result rather than inferring success only from `process_current()` (important for a NULL/kernel-thread target). `process_manager_init()` switches to the kernel address space before clearing a non-NULL CPU-local process owner. The process list and PID allocator remain global and unguarded. Process exit/reap still requires a future cross-CPU current-owner/lifetime protocol before AP scheduling.
 - Thread initialization inserts into a global registry and allocates from a global stack-slot bitmap. Reaping removes registry nodes and releases stack mappings/pages. These lifecycle paths must be included in any scheduler/registry synchronization design, not just timer scheduling.
 - `kernel/memory.c` updates page allocation bitmaps, user-page bitmap, free-page count, and failed-allocation count without a shared SMP guard.
 - `kernel/paging.c` mutates the shared kernel page-table hierarchy without a shared SMP guard. Leaf invalidation uses local `invlpg`; no cross-CPU TLB-shootdown/acknowledgement protocol was located in the audited source.
@@ -57,4 +57,4 @@ The inspected single-CPU IPC path does **not** support the earlier hypothetical 
 
 ## Validation boundary
 
-At `fde1c07e43a495f1719d1928b239f36e1fdbe39c`, Security Architecture passed (run [49265670539](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49265670539)) and Build/Boot passed (run [49265670574](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49265670574)). These repository CI results are not proof of SMP correctness. This document records source-level dependencies; it does not enable AP startup or claim multicore runtime validation.
+At the preceding source snapshot `fde1c07e43a495f1719d1928b239f36e1fdbe39c`, Security Architecture passed (run [49265670539](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49265670539)) and Build/Boot passed (run [49265670574](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49265670574)). The follow-up process/scheduler failure-path changes at `e749bc041270b9064839778187a2a86a4d575c7a` are awaiting their own exact-HEAD CI results. Repository CI is not proof of SMP correctness. This document records source-level dependencies; it does not enable AP startup or claim multicore runtime validation.
