@@ -1,4 +1,6 @@
 #include "process.h"
+#include "memory.h"
+#include "../../include/abi/windows_peb.h"
 #include "ipc.h"
 #include <stddef.h>
 #include "heap.h"
@@ -582,6 +584,58 @@ int process_init(struct pros_process *process,
     }
     pros_win_handle_table_init(process->windows_handles);
     pros_linux_fd_table_init(process->linux_fds);
+    return 0;
+}
+
+int process_attach_windows_peb(struct pros_process *process,
+                               uint64_t peb_user_va,
+                               uint64_t image_base,
+                               uint64_t ldr,
+                               uint64_t process_parameters,
+                               uint64_t process_heap,
+                               uint32_t processor_count)
+{
+    uint64_t irq_flags;
+    uint64_t physical;
+    struct pros_win64_peb *peb;
+
+    if (!process || pros_win_peb_validate_user_address(peb_user_va) != 0 ||
+        processor_count == 0u)
+        return -1;
+
+    irq_flags = process_irq_save();
+    if (process->state != PROS_PROCESS_NEW || !process->address_space.root ||
+        process->windows_peb_user_va != 0u) {
+        process_irq_restore(irq_flags);
+        return -1;
+    }
+
+    physical = physical_page_alloc_user();
+    if (!physical) {
+        process_irq_restore(irq_flags);
+        return -1;
+    }
+    peb = (struct pros_win64_peb *)(uintptr_t)physical;
+    if (pros_win_peb_initialize(peb, peb_user_va, image_base, ldr,
+                                process_parameters, process_heap,
+                                processor_count) != 0) {
+        physical_page_free(physical);
+        process_irq_restore(irq_flags);
+        return -1;
+    }
+
+    if (address_space_map_user_page_owned(&process->address_space,
+                                          peb_user_va, physical,
+                                          PROSENJIT_PAGE_WRITABLE |
+                                          PROSENJIT_PAGE_NX) != 0) {
+        physical_page_free(physical);
+        process_irq_restore(irq_flags);
+        return -1;
+    }
+
+    /* The process address space owns this page through final teardown. */
+    process->windows_peb_user_va = peb_user_va;
+    process_irq_restore(irq_flags);
     return 0;
 }
 
