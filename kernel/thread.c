@@ -1264,8 +1264,8 @@ int thread_init_kernel(struct pros_thread *thread, uint64_t tid,
 }
 
 /*
- * Bind a user GS base only after the caller has mapped a complete writable
- * TEB page in this thread's own process address space. Clear the base before
+ * Bind a user GS base only after the caller has mapped the complete writable
+ * TEB range in this thread's own process address space. Clear the base before
  * the thread becomes reapable. The mapping remains address-space-owned and is
  * released once by process address-space destruction.
  */
