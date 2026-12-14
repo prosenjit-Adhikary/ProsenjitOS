@@ -4000,13 +4000,31 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         spawn_probe_thread.user_interrupt_frame_storage.user_rsp = 0x1000u;
         spawn_probe_thread.user_interrupt_frame_storage.rflags = 0x202u;
 
-        if (process_exit(&spawn_probe, 42) != 0) {
-            serial_write("ProsenjitOS: ERROR terminal HANDLE child exit failed\\n");
+        int terminal_exit_rc = process_exit(&spawn_probe, 42);
+        if (terminal_exit_rc != 0) {
+            serial_write("ProsenjitOS: ERROR terminal HANDLE child exit rc=");
+            serial_hex64((uint64_t)(int64_t)terminal_exit_rc);
+            serial_write("\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
-        if (process_wait(&init_process, 0xD001u, &spawn_exit_code) != 0 ||
-            spawn_exit_code != 42) {
-            serial_write("ProsenjitOS: ERROR terminal HANDLE child reap failed\\n");
+        int terminal_reap_rc =
+            process_wait(&init_process, 0xD001u, &spawn_exit_code);
+        if (terminal_reap_rc != 0 || spawn_exit_code != 42) {
+            serial_write("ProsenjitOS: ERROR terminal HANDLE child reap rc=");
+            serial_hex64((uint64_t)(int64_t)terminal_reap_rc);
+            serial_write(" state=");
+            serial_hex64(spawn_probe.state);
+            serial_write(" busy=");
+            serial_hex64(spawn_probe.teardown_busy);
+            serial_write(" refs=");
+            serial_hex64(spawn_probe.object.refcount);
+            serial_write(" anchors=");
+            serial_hex64(spawn_probe.thread_object_anchors);
+            serial_write(" thread_state=");
+            serial_hex64(spawn_probe_thread.state);
+            serial_write(" thread_refs=");
+            serial_hex64(spawn_probe_thread.waitable_object.refcount);
+            serial_write("\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
         if (process_lookup(0xD001u) != 0 ||
@@ -4014,13 +4032,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             spawn_probe_thread.kernel_stack_base != 0 ||
             process_object_is_signaled(&spawn_probe) != 1 ||
             thread_object_is_signaled(&spawn_probe_thread) != 1) {
-            serial_write("ProsenjitOS: ERROR terminal HANDLE terminal-state check failed\\n");
+            serial_write("ProsenjitOS: ERROR terminal HANDLE terminal-state check failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
         if (spawn_probe.object.refcount != 2u ||
             spawn_probe.thread_object_anchors != 1u ||
             spawn_probe_thread.waitable_object.refcount != 1u) {
-            serial_write("ProsenjitOS: ERROR terminal HANDLE retained-reference check failed\\n");
+            serial_write("ProsenjitOS: ERROR terminal HANDLE retained-reference check failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
         serial_write("ProsenjitOS: retained terminal PROCESS/THREAD HANDLE fixtures ready\n");
