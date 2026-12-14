@@ -2424,7 +2424,7 @@ static int process_selftest_mount_read(struct pros_block_device *device,
 static int process_windows_peb_selftest(void)
 {
     struct pros_process process;
-    uint64_t free_before = physical_memory_free_pages();
+    uint64_t free_before = 0u;
     uint64_t physical = 0u;
     uint64_t flags = 0u;
     const uint64_t peb_va = 0x000000800000A000ULL;
@@ -2432,6 +2432,8 @@ static int process_windows_peb_selftest(void)
 
     if (process_init(&process, 0x7FFF0001u, PROS_SECURITY_LIMITED) != 0)
         return -41;
+    /* Exclude the process's own address-space bootstrap pages from the delta. */
+    free_before = physical_memory_free_pages();
     if (process_attach_windows_peb(&process, peb_va,
             0x0000008000000000ULL, 0x0000008000001000ULL,
             0x0000008000002000ULL, 0x0000008000003000ULL, 4u) != 0) {
