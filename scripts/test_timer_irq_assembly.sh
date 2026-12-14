@@ -569,7 +569,7 @@ for invariant in \
     'kernel_apic_vector_release' \
     'apic_disable_global_delivery' \
     'apic_eoi_dispatch_count - eoi_count_before' \
-    'PIT remains scheduler clock'; do
+    'diagnostic periodic interrupt/EOI test passed'; do
     grep -Fq "$invariant" <<<"$APIC_TIMER_TEST" || {
         echo "LAPIC timer calibration/delivery regression invariant missing: $invariant" >&2
         exit 1
