@@ -557,13 +557,13 @@ static void acpi_discover_fadt_pm_timer(
     if (rc != PROS_ACPI_ROOT_OK) {
         serial_write("ProsenjitOS: ACPI FADT/FACP lookup unavailable rc=");
         serial_hex64((uint64_t)(int64_t)rc);
-        serial_write("; independent PM timer reference unavailable\\n");
+        serial_write("; independent PM timer reference unavailable\n");
         return;
     }
     rc = acpi_phys_reader(reader, fadt.table_phys, fadt.table_length,
                           &fadt_bytes);
     if (rc != 0) {
-        serial_write("ProsenjitOS: ACPI FADT mapping failed; PM timer unavailable\\n");
+        serial_write("ProsenjitOS: ACPI FADT mapping failed; PM timer unavailable\n");
         return;
     }
     rc = pros_acpi_fadt_decode_pm_timer(fadt_bytes, fadt.table_length,
@@ -571,7 +571,7 @@ static void acpi_discover_fadt_pm_timer(
     if (rc != PROS_ACPI_FADT_OK) {
         serial_write("ProsenjitOS: ACPI FADT PM timer descriptor rejected rc=");
         serial_hex64((uint64_t)(int64_t)rc);
-        serial_write("\\n");
+        serial_write("\n");
         return;
     }
 
@@ -580,7 +580,7 @@ static void acpi_discover_fadt_pm_timer(
         uint64_t virtual_address = 0u;
         if (paging_map_mmio_region(decoded.address, sizeof(uint32_t),
                                    &virtual_address) != 0) {
-            serial_write("ProsenjitOS: ACPI PM timer MMIO mapping failed; PM timer unavailable\\n");
+            serial_write("ProsenjitOS: ACPI PM timer MMIO mapping failed; PM timer unavailable\n");
             return;
         }
         boot_acpi_pm_timer_mmio =
@@ -596,7 +596,7 @@ static void acpi_discover_fadt_pm_timer(
                 sizeof(uint32_t));
             boot_acpi_pm_timer_mmio = 0;
         }
-        serial_write("ProsenjitOS: ACPI PM timer monotonic-read self-test failed; reference rejected\\n");
+        serial_write("ProsenjitOS: ACPI PM timer monotonic-read self-test failed; reference rejected\n");
         return;
     }
 
@@ -610,7 +610,7 @@ static void acpi_discover_fadt_pm_timer(
     serial_hex64(decoded.counter_mask);
     serial_write("; frequency=");
     serial_hex64(PROS_ACPI_PM_TIMER_HZ);
-    serial_write("\\n");
+    serial_write("\n");
 }
 
 static void acpi_discover_boot_topology(void)
