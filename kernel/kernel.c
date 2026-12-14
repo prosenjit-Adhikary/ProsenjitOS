@@ -2394,31 +2394,54 @@ static int apic_activate_lapic_scheduler_clock(uint32_t periodic_count)
  * checks pass do we hand the scheduler heartbeat to the fixed 0x40 vector.
  * The temporary probe never increments scheduler ticks.
  */
+/*
+ * Calibrate the LAPIC timer using the active PIT/ExtINT path when available.
+ * If BSP LINT0 is reserved for firmware NMI, use the independently validated
+ * FADT PM timer instead; never borrow the reserved LINT0 for ExtINT.
+ */
 static void apic_test_lapic_timer(void)
 {
     const uint8_t owner = 0xA9u;
-    const uint32_t reference_ticks = 10u;
+    const uint32_t pit_reference_ticks = 10u;
     const uint32_t required_interrupts = 3u;
     const uint32_t calibration_start = UINT32_MAX;
+    const uint32_t scheduler_hz = timer_frequency_hz();
+    const uint8_t use_pm_timer = (uint8_t)!boot_lapic_lint0_extint_enabled;
     uint8_t vector = 0u;
     uint8_t allocated = 0u;
     uint8_t timer_programmed = 0u;
     uint8_t vector_quiescent = 0u;
+    uint8_t pit_irq_masked = 1u;
     uint64_t eoi_count_before = apic_eoi_dispatch_count;
-    uint64_t start_tick;
+    uint64_t start_tick = 0u;
+    uint64_t spin_budget;
+    uint32_t pm_start = 0u;
+    uint32_t pm_now = 0u;
+    uint32_t pm_target_ticks = PROS_ACPI_PM_TIMER_HZ / 10u;
+    uint32_t reference_hz = use_pm_timer ?
+        PROS_ACPI_PM_TIMER_HZ : scheduler_hz;
+    uint32_t reference_target_ticks = use_pm_timer ?
+        pm_target_ticks : pit_reference_ticks;
+    uint32_t reference_ticks = 0u;
     uint32_t current_count = 0u;
     uint32_t elapsed_counts = 0u;
     uint32_t periodic_count = 0u;
-    uint32_t reference_hz = timer_frequency_hz();
-    uint8_t pit_irq_masked = 1u;
     uint64_t flags;
-    uint64_t spin_budget;
     int rc = PROS_APIC_EBUSY;
 
-    if (!boot_lapic_mmio || !boot_lapic_lint0_extint_enabled ||
-        reference_hz == 0u ||
+    if (!boot_lapic_mmio || scheduler_hz == 0u ||
         pic_get_irq_mask(0u, &pit_irq_masked) != 0 || pit_irq_masked) {
-        serial_write("ProsenjitOS: LAPIC timer calibration unavailable; PIT IRQ0 not usable; PIT remains active\n");
+        serial_write("ProsenjitOS: LAPIC timer calibration unavailable; IRQ0 state or scheduler rate invalid\\n");
+        if (use_pm_timer)
+            apic_fallback_to_legacy_pic_pit(
+                "LAPIC timer preflight failed on PM-timer path");
+        return;
+    }
+    if (use_pm_timer &&
+        (!boot_acpi_pm_timer_valid || acpi_pm_timer_read(&pm_start) != 0)) {
+        serial_write("ProsenjitOS: FADT PM timer read unavailable; refusing LINT0 NMI/APIC clock handoff\\n");
+        apic_fallback_to_legacy_pic_pit(
+            "FADT PM timer unavailable for reserved-LINT0 calibration");
         return;
     }
 
@@ -2433,7 +2456,9 @@ static void apic_test_lapic_timer(void)
 
     boot_apic_lapic_timer_interrupts = 0u;
 
-    /* One-shot maximum count measures the LAPIC decrement rate. */
+    /* The temporary probe does not increment scheduler ticks. */
+    if (!use_pm_timer)
+        start_tick = timer_ticks();
     flags = apic_local_irq_save();
     rc = pros_apic_lapic_timer_configure(
         boot_lapic_mmio, vector, 0u, 3u, calibration_start);
@@ -2445,19 +2470,42 @@ static void apic_test_lapic_timer(void)
     if (rc != PROS_APIC_OK)
         goto cleanup;
 
-    serial_write("ProsenjitOS: LAPIC timer one-shot calibration started\n");
-    start_tick = timer_ticks();
-    spin_budget = 10000000ULL;
-    while ((timer_ticks() - start_tick) < reference_ticks &&
-           spin_budget != 0u) {
-        --spin_budget;
-        __asm__ volatile ("sti; pause" ::: "memory");
-    }
-    __asm__ volatile ("cli" ::: "memory");
-    if ((timer_ticks() - start_tick) < reference_ticks) {
-        rc = PROS_APIC_EBUSY;
-        serial_write("ProsenjitOS: LAPIC timer calibration reference-clock timeout\n");
-        goto cleanup;
+    serial_write(use_pm_timer ?
+        "ProsenjitOS: LAPIC timer one-shot calibration started against FADT PM timer\\n" :
+        "ProsenjitOS: LAPIC timer one-shot calibration started against PIT\\n");
+
+    if (use_pm_timer) {
+        spin_budget = 500000000ULL;
+        while (spin_budget != 0u) {
+            if (acpi_pm_timer_read(&pm_now) != 0) {
+                rc = PROS_APIC_EBUSY;
+                break;
+            }
+            reference_ticks = acpi_pm_timer_delta(pm_start, pm_now);
+            if (reference_ticks >= reference_target_ticks)
+                break;
+            --spin_budget;
+            __asm__ volatile ("pause" ::: "memory");
+        }
+        if (reference_ticks < reference_target_ticks) {
+            rc = PROS_APIC_EBUSY;
+            serial_write("ProsenjitOS: FADT PM timer calibration reference timeout\\n");
+            goto cleanup;
+        }
+    } else {
+        spin_budget = 10000000ULL;
+        while ((timer_ticks() - start_tick) < reference_target_ticks &&
+               spin_budget != 0u) {
+            --spin_budget;
+            __asm__ volatile ("sti; pause" ::: "memory");
+        }
+        __asm__ volatile ("cli" ::: "memory");
+        reference_ticks = (uint32_t)(timer_ticks() - start_tick);
+        if (reference_ticks < reference_target_ticks) {
+            rc = PROS_APIC_EBUSY;
+            serial_write("ProsenjitOS: PIT calibration reference-clock timeout\\n");
+            goto cleanup;
+        }
     }
 
     current_count = pros_apic_lapic_timer_current_count(boot_lapic_mmio);
@@ -2478,7 +2526,7 @@ static void apic_test_lapic_timer(void)
         goto cleanup;
 
     rc = pros_apic_calculate_lapic_timer_count(
-        elapsed_counts, reference_ticks, reference_hz, reference_hz,
+        elapsed_counts, reference_ticks, reference_hz, scheduler_hz,
         &periodic_count);
     if (rc != PROS_APIC_OK)
         goto cleanup;
@@ -2495,13 +2543,31 @@ static void apic_test_lapic_timer(void)
     if (rc != PROS_APIC_OK)
         goto cleanup;
 
-    serial_write("ProsenjitOS: LAPIC timer periodic diagnostic delivery started\n");
-    start_tick = timer_ticks();
-    spin_budget = 500000000ULL;
-    while (boot_apic_lapic_timer_interrupts < required_interrupts &&
-           (timer_ticks() - start_tick) < 200u && spin_budget != 0u) {
-        --spin_budget;
-        __asm__ volatile ("sti; pause" ::: "memory");
+    serial_write("ProsenjitOS: LAPIC timer periodic diagnostic delivery started\\n");
+    if (use_pm_timer) {
+        if (acpi_pm_timer_read(&pm_start) != 0) {
+            rc = PROS_APIC_EBUSY;
+            goto cleanup;
+        }
+        spin_budget = 500000000ULL;
+        while (boot_apic_lapic_timer_interrupts < required_interrupts &&
+               spin_budget != 0u) {
+            if (acpi_pm_timer_read(&pm_now) != 0 ||
+                acpi_pm_timer_delta(pm_start, pm_now) >=
+                    PROS_ACPI_PM_TIMER_HZ / 2u)
+                break;
+            --spin_budget;
+            __asm__ volatile ("sti; pause" ::: "memory");
+        }
+    } else {
+        start_tick = timer_ticks();
+        spin_budget = 500000000ULL;
+        while (boot_apic_lapic_timer_interrupts < required_interrupts &&
+               (timer_ticks() - start_tick) < 200u &&
+               spin_budget != 0u) {
+            --spin_budget;
+            __asm__ volatile ("sti; pause" ::: "memory");
+        }
     }
     __asm__ volatile ("cli" ::: "memory");
 
@@ -2531,7 +2597,7 @@ cleanup:
             allocated = 0u;
             if (rc == PROS_APIC_OK)
                 rc = PROS_APIC_EBUSY;
-            serial_write("ProsenjitOS: LAPIC timer diagnostic vector did not drain; global APIC delivery disabled and vector retained\n");
+            serial_write("ProsenjitOS: LAPIC timer diagnostic vector did not drain; global APIC delivery disabled and vector retained\\n");
         }
     }
 
@@ -2545,31 +2611,41 @@ cleanup:
         boot_apic_lapic_timer_interrupts >= required_interrupts &&
         apic_eoi_dispatch_count - eoi_count_before ==
             boot_apic_lapic_timer_interrupts) {
-        serial_write("ProsenjitOS: LAPIC timer calibration and diagnostic periodic interrupt/EOI test passed; elapsed=");
+        serial_write("ProsenjitOS: LAPIC timer calibration and diagnostic periodic interrupt/EOI test passed; reference source=");
+        serial_write(use_pm_timer ? "ACPI PM timer" : "PIT/ExtINT");
+        serial_write("; elapsed reference ticks=");
+        serial_hex64(reference_ticks);
+        serial_write("; elapsed LAPIC counts=");
         serial_hex64(elapsed_counts);
         serial_write("; periodic initial count=");
         serial_hex64(periodic_count);
         serial_write("; diagnostic deliveries=");
         serial_hex64(boot_apic_lapic_timer_interrupts);
-        serial_write("; exactly-once EOI\n");
+        serial_write("; exactly-once EOI\\n");
 
         rc = apic_activate_lapic_scheduler_clock(periodic_count);
         if (rc != PROS_APIC_OK) {
-            serial_write("ProsenjitOS: LAPIC scheduler clock not activated; PIT fallback retained rc=");
+            serial_write("ProsenjitOS: LAPIC scheduler clock activation failed; rc=");
             serial_hex64((uint64_t)(int64_t)rc);
-            serial_write("\n");
+            serial_write("\\n");
         }
     } else {
         if (rc == PROS_APIC_OK)
             rc = PROS_APIC_EBUSY;
         serial_write("ProsenjitOS: ERROR LAPIC timer calibration/diagnostic test failed; rc=");
         serial_hex64((uint64_t)(int64_t)rc);
-        serial_write("; elapsed=");
+        serial_write("; elapsed reference ticks=");
+        serial_hex64(reference_ticks);
+        serial_write("; elapsed LAPIC counts=");
         serial_hex64(elapsed_counts);
         serial_write("; diagnostic deliveries=");
         serial_hex64(boot_apic_lapic_timer_interrupts);
-        serial_write("; PIT fallback retained\n");
+        serial_write("\\n");
     }
+
+    if (use_pm_timer && rc != PROS_APIC_OK)
+        apic_fallback_to_legacy_pic_pit(
+            "FADT PM timer calibrated LAPIC scheduler clock failed; legacy timer fallback selected");
 }
 
 /* Dedicated NMI callback: no logging, locks, allocation, GS access, or EOI. */
