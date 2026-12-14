@@ -1,4 +1,6 @@
 #include "object.h"
+#include "process.h"
+#include <stddef.h>
 #include "linux_vfs_fd.h"
 #include "thread.h"
 #include "wait_worker.h"
@@ -1616,6 +1618,259 @@ static int object_event_wait_many_internal(
     int arm_rc = thread_wait_registration_arm_and_block_coordinated(thread);
     if (arm_rc < 0) {
         (void)thread_wait_registration_cancel_and_drain_coordinated(thread);
+        return -1;
+    }
+    if (arm_rc == 1 && winner_index_out &&
+        wait_mode == PROS_WAIT_SET_ANY) {
+        uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+        uint32_t winner = PROS_WAIT_WINNER_NONE;
+        if (pros_wait_completion_read(&thread->wait_completion,
+                &outcome, &winner) != 1)
+            return -1;
+        if (outcome == PROS_WAIT_OUTCOME_SIGNALED) {
+            if (winner >= count)
+                return -1;
+            *winner_index_out = winner;
+        } else if (outcome != PROS_WAIT_OUTCOME_TIMED_OUT) {
+            return -1;
+        }
+    }
+    return arm_rc;
+}
+
+/*
+ * Resolve the stable owner address and typed operations for a waitable object.
+ * PROCESS embeds its object at offset zero; THREAD embeds it after the
+ * assembly-sensitive scheduler prefix, so use offsetof rather than a cast.
+ */
+static int object_waitable_owner_info(
+    struct pros_object *object, void **owner_out, uint32_t *kind_out,
+    const struct pros_wait_owner_ops **ops_out)
+{
+    if (!object || !owner_out || !kind_out || !ops_out)
+        return -1;
+    *owner_out = 0;
+    *kind_out = PROS_THREAD_WAIT_NONE;
+    *ops_out = 0;
+
+    switch (object->type) {
+    case PROS_OBJECT_EVENT:
+        *owner_out = (struct pros_event_object *)object;
+        *kind_out = PROS_THREAD_WAIT_EVENT;
+        *ops_out = object_event_coordinated_wait_ops();
+        break;
+    case PROS_OBJECT_PROCESS:
+        *owner_out = (struct pros_process *)(
+            (uint8_t *)object - offsetof(struct pros_process, object));
+        *kind_out = PROS_THREAD_WAIT_PROCESS;
+        *ops_out = process_coordinated_wait_ops();
+        break;
+    case PROS_OBJECT_THREAD:
+        *owner_out = (struct pros_thread *)(
+            (uint8_t *)object - offsetof(struct pros_thread, waitable_object));
+        *kind_out = PROS_THREAD_WAIT_THREAD;
+        *ops_out = thread_coordinated_wait_ops();
+        break;
+    default:
+        return -1;
+    }
+    return *owner_out && pros_wait_owner_ops_valid(*ops_out, *kind_out)
+        ? 0 : -1;
+}
+
+/*
+ * Generic PROCESS/THREAD/EVENT WaitAny/WaitAll implementation. Immediate
+ * readiness is sampled under the UP object IRQ gate; PROCESS/THREAD queries
+ * use their matching IRQ gates (which preserve the already-disabled IF).
+ * Blocking registration then publishes one generation-bound owner link per
+ * object and, when finite, one final deadline link. Owner locks are acquired
+ * one at a time; no cross-owner lock nesting is introduced.
+ */
+int object_waitable_wait_many(struct pros_object *const *objects,
+                              uint32_t count, uint32_t wait_mode,
+                              uint32_t finite_deadline,
+                              uint64_t deadline_ticks,
+                              uint32_t *winner_index_out)
+{
+    struct pros_thread *thread;
+    void *owners[PROS_WAIT_SET_MAX_OBJECTS];
+    uint32_t kinds[PROS_WAIT_SET_MAX_OBJECTS];
+    const struct pros_wait_owner_ops *ops[PROS_WAIT_SET_MAX_OBJECTS];
+    uint32_t first_signaled = PROS_WAIT_WINNER_NONE;
+    int all_signaled = 1;
+
+    if (winner_index_out)
+        *winner_index_out = PROS_WAIT_WINNER_NONE;
+    if (!objects || count == 0u || count > PROS_WAIT_SET_MAX_OBJECTS ||
+        (wait_mode != PROS_WAIT_SET_ANY && wait_mode != PROS_WAIT_SET_ALL) ||
+        finite_deadline > 1u)
+        return -1;
+
+    thread = thread_current();
+    if (!thread)
+        return -1;
+
+    for (uint32_t i = 0u; i < count; ++i) {
+        if (object_waitable_owner_info(objects[i], &owners[i], &kinds[i],
+                                       &ops[i]) != 0)
+            return -1;
+        for (uint32_t j = 0u; j < i; ++j)
+            if (objects[j] == objects[i])
+                return -1;
+    }
+
+    /*
+     * Fast path preserves nonblocking waits before the deferred worker starts.
+     * The object gate excludes EVENT mutation; process/thread state queries
+     * enter their own IRQ-exclusion domains without acquiring another spinlock.
+     */
+    uint64_t flags = object_irq_save();
+    for (uint32_t i = 0u; i < count; ++i) {
+        int signaled;
+        if (kinds[i] == PROS_THREAD_WAIT_EVENT) {
+            struct pros_event_object *event =
+                (struct pros_event_object *)owners[i];
+            if (!object_event_valid_locked(event) ||
+                (event->object.flags & PROS_OBJECT_FLAG_REVOKED) != 0u) {
+                object_irq_restore(flags);
+                return -1;
+            }
+            signaled = event->signaled ? 1 : 0;
+        } else if (kinds[i] == PROS_THREAD_WAIT_PROCESS) {
+            signaled = process_object_is_signaled(
+                (struct pros_process *)owners[i]);
+        } else {
+            signaled = thread_object_is_signaled(
+                (struct pros_thread *)owners[i]);
+        }
+        if (signaled < 0) {
+            object_irq_restore(flags);
+            return -1;
+        }
+        if (signaled) {
+            if (first_signaled == PROS_WAIT_WINNER_NONE)
+                first_signaled = i;
+        } else {
+            all_signaled = 0;
+        }
+    }
+
+    if (wait_mode == PROS_WAIT_SET_ANY &&
+        first_signaled != PROS_WAIT_WINNER_NONE) {
+        if (kinds[first_signaled] == PROS_THREAD_WAIT_EVENT) {
+            struct pros_event_object *event =
+                (struct pros_event_object *)owners[first_signaled];
+            if (!event->manual_reset)
+                event->signaled = 0u;
+        }
+        if (winner_index_out)
+            *winner_index_out = first_signaled;
+        object_irq_restore(flags);
+        return 1;
+    }
+    if (wait_mode == PROS_WAIT_SET_ALL && all_signaled) {
+        for (uint32_t i = 0u; i < count; ++i) {
+            if (kinds[i] == PROS_THREAD_WAIT_EVENT) {
+                struct pros_event_object *event =
+                    (struct pros_event_object *)owners[i];
+                if (!event->manual_reset)
+                    event->signaled = 0u;
+            }
+        }
+        object_irq_restore(flags);
+        return 1;
+    }
+
+    if (!thread_wait_worker_is_started() ||
+        !thread_wait_worker_is_ready() ||
+        thread->wait_deadline_active != 0u ||
+        thread->wait_deadline_reserved != 0u ||
+        thread->wait_deadline_ticks != 0u) {
+        object_irq_restore(flags);
+        return -1;
+    }
+
+    if (finite_deadline) {
+        if (!object_wait_deadlines_initialized) {
+            pros_wait_deadline_queue_init(&object_wait_deadlines);
+            object_wait_deadlines_initialized = 1u;
+            object_wait_deadline_refresh_next_locked();
+        }
+        thread->wait_deadline_ticks = deadline_ticks;
+        thread->wait_deadline_active = 1u;
+    }
+
+    uint32_t expected_links = count + (finite_deadline ? 1u : 0u);
+    if (thread_wait_registration_begin_coordinated_mode(
+            thread, expected_links, wait_mode, count) != 0) {
+        thread->wait_deadline_ticks = 0u;
+        thread->wait_deadline_active = 0u;
+        object_irq_restore(flags);
+        return -1;
+    }
+    object_irq_restore(flags);
+
+    struct pros_wait_owner_release pending_release = {
+        0, 0, PROS_THREAD_WAIT_NONE, PROS_WAIT_OWNER_RELEASE_EMPTY
+    };
+    uint32_t published = 0u;
+    for (; published < count; ++published) {
+        uint64_t owner_token = 0u;
+        if (ops[published]->lock_owner(owners[published],
+                                       &owner_token) != 0)
+            break;
+        int publish_rc = thread_wait_registration_publish_link_with_ops(
+            thread, kinds[published], owners[published], ops[published],
+            &pending_release);
+        ops[published]->unlock_owner(owners[published], owner_token);
+        if (pending_release.state == PROS_WAIT_OWNER_RELEASE_PENDING) {
+            if (thread_wait_owner_release_dispatch(&pending_release) != 0)
+                return -1;
+        }
+        if (publish_rc != 0)
+            break;
+    }
+
+    int publish_failed = published != count;
+    if (!publish_failed && finite_deadline) {
+        uint64_t deadline_token = 0u;
+        if (deadline_wait_owner_ops.lock_owner(thread, &deadline_token) != 0) {
+            publish_failed = 1;
+        } else {
+            int publish_rc = thread_wait_registration_publish_link_with_ops(
+                thread, PROS_THREAD_WAIT_DEADLINE, thread,
+                &deadline_wait_owner_ops, &pending_release);
+            deadline_wait_owner_ops.unlock_owner(thread, deadline_token);
+            if (pending_release.state == PROS_WAIT_OWNER_RELEASE_PENDING &&
+                thread_wait_owner_release_dispatch(&pending_release) != 0)
+                return -1;
+            if (publish_rc != 0)
+                publish_failed = 1;
+        }
+    }
+
+    uint32_t expected_published = count + (finite_deadline ? 1u : 0u);
+    if (publish_failed ||
+        thread->wait_registration.link_count != expected_published) {
+        if (pending_release.state == PROS_WAIT_OWNER_RELEASE_PENDING &&
+            thread_wait_owner_release_dispatch(&pending_release) != 0)
+            return -1;
+        if (thread->wait_registration.link_count == 0u) {
+            if (thread_wait_registration_abort_coordinated(thread) != 0)
+                return -1;
+        } else if (thread_wait_registration_abort_and_drain_coordinated(
+                       thread) != 0) {
+            return -1;
+        }
+        thread->wait_deadline_ticks = 0u;
+        thread->wait_deadline_active = 0u;
+        return -1;
+    }
+
+    int arm_rc = thread_wait_registration_arm_and_block_coordinated(thread);
+    if (arm_rc < 0) {
+        if (thread_wait_registration_cancel_and_drain_coordinated(thread) != 0)
+            return -1;
         return -1;
     }
     if (arm_rc == 1 && winner_index_out &&
