@@ -162,14 +162,14 @@ int main(void)
     memory.regions[2].bytes[10] ^= 1u;
 
     /* Duplicate matching signatures are ambiguous and leave output intact. */
-    put64(memory.regions[0].bytes + 44u, 0x3000u);
+    put64(memory.regions[0].bytes + 36u, 0x3000u);
     checksum(memory.regions[0].bytes, 52u, 9u);
     table_sentinel = table;
     CHECK(pros_acpi_find_table(rsdp, sizeof(rsdp), read_phys, &memory,
                                fadt_signature, &table) ==
           PROS_ACPI_ROOT_EFORMAT);
     CHECK(memcmp(&table, &table_sentinel, sizeof(table)) == 0);
-    put64(memory.regions[0].bytes + 44u, 0x3000u);
+    put64(memory.regions[0].bytes + 36u, 0x2000u);
     checksum(memory.regions[0].bytes, 52u, 9u);
 
     /* Root entry pointers outside the platform mapper's approved ranges fail. */
