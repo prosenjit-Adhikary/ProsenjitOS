@@ -1,6 +1,11 @@
+#define _GNU_SOURCE
 #include <stdint.h>
 #include <stdio.h>
+#include <sys/syscall.h>
+#include <asm/prctl.h>
+#include <unistd.h>
 #include "abi/windows_teb.h"
+#include "abi/windows_runtime.h"
 
 static struct pros_win64_teb teb_a;
 static struct pros_win64_teb teb_b;
@@ -11,6 +16,44 @@ static struct pros_win64_teb teb_b;
         return 1; \
     } \
 } while (0)
+
+
+/* Exercise the real GS-relative runtime against a host thread-local test TEB. */
+static int test_gs_runtime_accessors(void)
+{
+    struct pros_win64_teb runtime_teb = {0};
+    uintptr_t previous_gs = 0u;
+    if (syscall(SYS_arch_prctl, ARCH_GET_GS, &previous_gs) != 0)
+        return -1;
+
+    runtime_teb.tib.self = (uint64_t)(uintptr_t)&runtime_teb;
+    if (syscall(SYS_arch_prctl, ARCH_SET_GS,
+                (unsigned long)(uintptr_t)&runtime_teb) != 0)
+        return -1;
+
+    int rc = 0;
+    uint64_t tls_value = 0u;
+    if (pros_win_get_teb() != &runtime_teb)
+        rc = -1;
+    pros_win_set_last_error(0xA55Au);
+    if (pros_win_get_last_error() != 0xA55Au ||
+        runtime_teb.last_error_value != 0xA55Au)
+        rc = -1;
+    if (pros_win_set_tls_slot(63u, 0x1122334455667788ULL) != 0 ||
+        pros_win_get_tls_slot(63u, &tls_value) != 0 ||
+        tls_value != 0x1122334455667788ULL ||
+        runtime_teb.tls_slots[63] != tls_value)
+        rc = -1;
+    if (pros_win_get_tls_slot(64u, &tls_value) == 0 ||
+        pros_win_set_tls_slot(64u, 1u) == 0 ||
+        pros_win_get_tls_slot(0u, 0) == 0)
+        rc = -1;
+
+    if (syscall(SYS_arch_prctl, ARCH_SET_GS,
+                (unsigned long)previous_gs) != 0)
+        return -1;
+    return rc;
+}
 
 int main(void)
 {
@@ -86,6 +129,9 @@ int main(void)
     CHECK(pros_win_teb_get_last_error(&teb_a, 0) != 0,
           "reject null output pointer");
 
-    puts("Windows TEB ABI/isolation tests: PASS");
+    CHECK(test_gs_runtime_accessors() == 0,
+          "GS-based LastError/TLS runtime accessors");
+
+    puts("Windows TEB ABI/isolation/runtime tests: PASS");
     return 0;
 }
