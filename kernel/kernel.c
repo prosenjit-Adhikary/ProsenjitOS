@@ -270,7 +270,10 @@ static void serial_hex64(uint64_t value) {
     for (int shift = 60; shift >= 0; shift -= 4) serial_putc(hex[(value >> shift) & 0xFu]);
 }
 
-#define BOOT_ACPI_READER_MAX_MAPPINGS 128u
+/* One root header + full root, every bounded root candidate header, and
+ * full MADT/FADT tables. Keep this in static storage: the maximum is larger
+ * than a safe bootstrap kernel-stack allocation. */
+#define BOOT_ACPI_READER_MAX_MAPPINGS (PROS_ACPI_ROOT_MAX_ENTRIES + 4u)
 
 struct boot_acpi_reader_mapping {
     uint64_t physical;
@@ -293,9 +296,10 @@ static int acpi_phys_reader(void *context, uint64_t physical,
         return -1;
 
     /*
-     * Do not infer accessibility from the early identity-map limit. The
-     * active page-table root may not preserve every firmware page mapping.
-     * Route ACPI table reads through the dedicated firmware virtual window.
+     * Always use a dedicated read-only, NX firmware alias instead of the
+     * broad writable bootstrap identity map. This gives ACPI-reclaim/NVS
+     * tables one consistent access policy and also supports tables above
+     * the 1-GiB bootstrap identity-map window.
      */
 
     for (uint32_t i = 0u; i < reader->mapping_count; ++i) {
@@ -326,7 +330,7 @@ static int acpi_phys_reader(void *context, uint64_t physical,
         int map_rc = paging_map_ram_region(physical, (uint64_t)length,
                                            &virtual_address);
         if (map_rc != 0) {
-            serial_write("ProsenjitOS: ACPI high-physical RAM map failed; phys=");
+            serial_write("ProsenjitOS: ACPI firmware RAM map failed; phys=");
             serial_hex64(physical);
             serial_write("; length=");
             serial_hex64((uint64_t)length);
@@ -616,8 +620,10 @@ static void acpi_discover_fadt_pm_timer(
 
 static void acpi_discover_boot_topology(void)
 {
-    struct boot_acpi_reader_context reader = {0};
+    static struct boot_acpi_reader_context reader;
     int rc;
+    /* Repeated discovery must not inherit stale aliases or consume budget. */
+    acpi_release_reader_mappings(&reader);
     if (boot_acpi_rsdp_size == 0u) {
         serial_write("ProsenjitOS: ACPI topology discovery skipped: no boot RSDP\n");
         return;
@@ -635,7 +641,7 @@ static void acpi_discover_boot_topology(void)
         serial_write("; RSDP bytes=");
         for (uint32_t i = 0u; i < 20u; ++i)
             serial_hex64(boot_acpi_rsdp[i]);
-        serial_write("; root signature read deferred to bounded ACPI reader\n");
+        serial_write("; root signature read deferred to the checked firmware mapping path\n");
     }
     rc = pros_acpi_find_madt(boot_acpi_rsdp, boot_acpi_rsdp_size,
                              acpi_phys_reader, &reader,

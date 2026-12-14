@@ -27,6 +27,53 @@ int main(void)
     CHECK(pros_cpu_runtime_find_apic_id(&runtime, 9u, &index) == PROS_CPU_RUNTIME_OK);
     CHECK(index == 2u);
     CHECK(pros_cpu_runtime_find_apic_id(&runtime, 0xFFFFu, &index) == PROS_CPU_RUNTIME_EAPICID);
+
+    /* Lookup must fail closed on post-init topology corruption and preserve output. */
+    {
+        uint32_t saved_apic = runtime.topology.cpus[2].apic_id;
+        index = UINT32_MAX;
+        runtime.topology.cpus[2].apic_id = runtime.topology.cpus[0].apic_id;
+        CHECK(pros_cpu_runtime_find_apic_id(&runtime, 2u, &index) ==
+              PROS_CPU_RUNTIME_EINVAL);
+        CHECK(index == UINT32_MAX);
+        runtime.topology.cpus[2].apic_id = saved_apic;
+
+        uint8_t saved_bsp = runtime.topology.cpus[1].is_bsp;
+        runtime.topology.cpus[1].is_bsp = 0u;
+        CHECK(pros_cpu_runtime_find_apic_id(&runtime, 2u, &index) ==
+              PROS_CPU_RUNTIME_EINVAL);
+        CHECK(index == UINT32_MAX);
+        runtime.topology.cpus[1].is_bsp = saved_bsp;
+
+        uint8_t saved_x2apic = runtime.topology.cpus[2].x2apic;
+        runtime.topology.cpus[2].x2apic = 2u;
+        CHECK(pros_cpu_runtime_find_apic_id(&runtime, 9u, &index) ==
+              PROS_CPU_RUNTIME_EINVAL);
+        CHECK(index == UINT32_MAX);
+        runtime.topology.cpus[2].x2apic = saved_x2apic;
+
+        uint32_t saved_uid = runtime.topology.cpus[2].processor_uid;
+        runtime.topology.cpus[2].processor_uid =
+            runtime.topology.cpus[0].processor_uid;
+        CHECK(pros_cpu_runtime_find_apic_id(&runtime, 2u, &index) ==
+              PROS_CPU_RUNTIME_EINVAL);
+        CHECK(index == UINT32_MAX);
+        runtime.topology.cpus[2].processor_uid = saved_uid;
+
+        uint32_t saved_count = runtime.topology.count;
+        runtime.topology.count = PROS_CPU_TOPOLOGY_MAX_CPUS + 1u;
+        CHECK(pros_cpu_runtime_find_apic_id(&runtime, 2u, &index) ==
+              PROS_CPU_RUNTIME_EINVAL);
+        CHECK(index == UINT32_MAX);
+        runtime.topology.count = saved_count;
+
+        uint32_t saved_bsp_index = runtime.topology.bsp_index;
+        runtime.topology.bsp_index = runtime.topology.count;
+        CHECK(pros_cpu_runtime_find_apic_id(&runtime, 2u, &index) ==
+              PROS_CPU_RUNTIME_EINVAL);
+        CHECK(index == UINT32_MAX);
+        runtime.topology.bsp_index = saved_bsp_index;
+    }
     CHECK(pros_cpu_runtime_state(&runtime, topology.count) == UINT32_MAX);
     CHECK(pros_cpu_runtime_state(NULL, 0u) == UINT32_MAX);
     CHECK(pros_cpu_runtime_find_apic_id(NULL, 0u, &index) == PROS_CPU_RUNTIME_EINVAL);
