@@ -1260,6 +1260,38 @@ int thread_init_kernel(struct pros_thread *thread, uint64_t tid,
 }
 
 /*
+ * Bind a user GS base only after the caller has mapped a complete writable
+ * TEB page in this thread's own process address space. Clearing is permitted
+ * only after the caller has unmapped/freed that page. Reaping refuses a
+ * nonzero value, making the detach-before-destroy contract fail closed.
+ */
+int thread_set_user_gs_base(struct pros_thread *thread, uint64_t teb_user_va)
+{
+    uint64_t irq_flags = thread_irq_save();
+    int rc = -1;
+
+    if (!thread || thread->owner_kind != PROS_THREAD_OWNER_PROCESS ||
+        !thread->process || thread->state == PROS_THREAD_DEAD)
+        goto out;
+
+    if (teb_user_va != 0u) {
+        if ((teb_user_va & 0xFFFu) != 0u ||
+            address_space_validate_user_range(&thread->process->address_space,
+                                              teb_user_va, 0x1000u, 1) != 0)
+            goto out;
+    }
+
+    thread->user_gs_base = teb_user_va;
+    if (thread == current_thread)
+        thread_write_kernel_gs_base(teb_user_va);
+    rc = 0;
+
+out:
+    thread_irq_restore(irq_flags);
+    return rc;
+}
+
+/*
  * Deferred wait tokens own the same refcounted identity used by thread
  * HANDLEs. The queue may therefore outlive registry unlink/reap without
  * retaining a raw pointer into a released process slot or kernel descriptor.
@@ -1401,7 +1433,8 @@ int thread_process_reapable(const struct pros_process *process) {
     for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next) {
         if (thread->process != process) continue;
-        if (thread->state != PROS_THREAD_DEAD ||
+        if (thread->user_gs_base != 0u ||
+            thread->state != PROS_THREAD_DEAD ||
             thread->continuation_kind != PROS_THREAD_CONTINUATION_NONE ||
             thread->interrupt_frame ||
             thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE ||
@@ -1705,7 +1738,8 @@ int thread_reap_process(struct pros_process *process) {
          thread = thread->registry_next) {
         if (thread->process != process) continue;
         uint64_t stack_base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
-        if (thread->state != PROS_THREAD_DEAD ||
+        if (thread->user_gs_base != 0u ||
+            thread->state != PROS_THREAD_DEAD ||
             thread->continuation_kind != PROS_THREAD_CONTINUATION_NONE ||
             thread->interrupt_frame ||
             thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE ||
@@ -1800,7 +1834,7 @@ int thread_reap_process(struct pros_process *process) {
 int thread_reap_kernel(struct pros_thread *thread) {
     if (!thread || thread->owner_kind != PROS_THREAD_OWNER_KERNEL ||
         thread->process || thread == current_thread ||
-        thread->state != PROS_THREAD_DEAD ||
+        thread->state != PROS_THREAD_DEAD || thread->user_gs_base != 0u ||
         thread->continuation_kind != PROS_THREAD_CONTINUATION_NONE ||
         thread->interrupt_frame ||
         thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_NONE ||
