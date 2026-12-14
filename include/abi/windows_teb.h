@@ -71,6 +71,11 @@ _Static_assert(offsetof(struct pros_win64_teb, tls_slots) == 0x1480,
 _Static_assert(sizeof(struct pros_win64_teb) <= PROS_WIN_TEB_MAPPING_SIZE,
                "Windows x64 TEB compatibility layout must fit its mapped pages");
 
+int pros_win_teb_validate(uint64_t teb_user_address,
+                          uint64_t stack_base,
+                          uint64_t stack_limit,
+                          uint64_t process_id,
+                          uint64_t thread_id);
 int pros_win_teb_initialize(struct pros_win64_teb *teb,
                             uint64_t teb_user_address,
                             uint64_t stack_base,
