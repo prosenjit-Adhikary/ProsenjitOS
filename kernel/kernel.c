@@ -1324,7 +1324,7 @@ static void apic_enable_bsp_lint_nmis(void)
      */
     if (pros_acpi_madt_has_lint_nmi(&boot_acpi_madt, bsp_uid, 0u) &&
         !boot_apic_lapic_timer_scheduler_active) {
-        serial_write("ProsenjitOS: BSP LINT0 NMI route deferred; no validated LAPIC scheduler clock is active\\n");
+        serial_write("ProsenjitOS: BSP LINT0 NMI route deferred; no validated LAPIC scheduler clock is active\n");
         return;
     }
     __asm__ volatile ("pushfq; popq %0; cli" : "=r"(saved_flags) : : "memory");
@@ -1407,7 +1407,7 @@ static void apic_enable_pic_extint_compat(void)
          * scheduler timer independently; otherwise use the legacy fallback. */
         boot_lapic_lint0_extint_enabled = 0u;
         if (boot_acpi_pm_timer_valid) {
-            serial_write("ProsenjitOS: BSP LINT0 reserved for NMI; ExtINT withheld; FADT PM timer selected as independent LAPIC calibration reference\\n");
+            serial_write("ProsenjitOS: BSP LINT0 reserved for NMI; ExtINT withheld; FADT PM timer selected as independent LAPIC calibration reference\n");
             return;
         }
         apic_fallback_to_legacy_pic_pit(
@@ -1421,7 +1421,7 @@ static void apic_enable_pic_extint_compat(void)
     if (rc != PROS_APIC_OK) {
         serial_write("ProsenjitOS: LINT0 PIC ExtINT configuration failed rc=");
         serial_hex64((uint64_t)(int64_t)rc);
-        serial_write("; PIT forwarding unavailable\\n");
+        serial_write("; PIT forwarding unavailable\n");
         if (!boot_acpi_pm_timer_valid)
             apic_fallback_to_legacy_pic_pit(
                 "LINT0 ExtINT setup failed and no validated ACPI PM timer exists");
