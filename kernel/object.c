@@ -4640,11 +4640,17 @@ int object_selftest(void)
     }
 
     /*
-     * An auto-reset signal assigned to a coordinated waiter must be handed
-     * exactly once to the next legacy waiter if the coordinated wait is
-     * cancelled before its worker completion commits.
+     * Repeat the mixed legacy/coordinated auto-reset cancellation handoff
+     * with deterministic pseudo-random generation values. This stresses
+     * registration reuse, stale-generation rejection, queue detach, and
+     * reference accounting across many consecutive mixed-owner cycles.
      */
-    {
+    for (uint32_t mixed_iteration = 0u; mixed_iteration < 64u;
+         ++mixed_iteration) {
+        static uint32_t mixed_prng = 0x6D697865u;
+        mixed_prng ^= mixed_prng << 13;
+        mixed_prng ^= mixed_prng >> 17;
+        mixed_prng ^= mixed_prng << 5;
         static struct pros_event_object mixed_event;
         static struct pros_thread mixed_coordinated_waiter;
         static struct pros_thread mixed_legacy_waiter;
@@ -4656,6 +4662,8 @@ int object_selftest(void)
         mixed_legacy_waiter.state = PROS_THREAD_BLOCKED;
         pros_wait_registration_init_empty(
             &mixed_coordinated_waiter.wait_registration);
+        mixed_coordinated_waiter.wait_generation =
+            1u + (mixed_prng & 0xFFFFu);
 
         if (pros_wait_completion_init(
                 &mixed_coordinated_waiter.wait_completion, 1u) != 0 ||
