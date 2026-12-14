@@ -3,10 +3,11 @@
 #include "paging.h"
 #include "thread.h"
 #include "security_monitor.h"
+#include "kernel_cpu.h"
+#include "cpu_local.h"
 
 extern int paging_switch_kernel(void);
 
-static struct pros_process *current_process;
 static int process_is_live(const struct pros_process *process);
 static int process_is_active(const struct pros_process *process);
 static int process_release_resources(struct pros_process *process);
@@ -14,9 +15,22 @@ static int process_has_children(const struct pros_process *process);
 static struct pros_process *process_list;
 static uint64_t next_pid = 1;
 
+/* Address-space ownership follows the executing CPU, not a global pointer. */
+static struct pros_process *process_current_local(void) {
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    return cpu ? (struct pros_process *)(uintptr_t)cpu->current_process : 0;
+}
+
+static int process_set_current_local(struct pros_process *process) {
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!cpu) return -1;
+    cpu->current_process = (uint64_t)(uintptr_t)process;
+    return 0;
+}
+
 int process_manager_init(void) {
+    if (process_set_current_local(0) != 0) return -1;
     process_list = 0;
-    current_process = 0;
     next_pid = 1;
     return 0;
 }
@@ -53,8 +67,8 @@ int process_unregister(struct pros_process *process) {
     if (thread_reap_process(process) != 0) return -1;
     *link = process->next;
     process->next = 0;
-    if (current_process == process) {
-        current_process = 0;
+    if (process_current_local() == process) {
+        (void)process_set_current_local(0);
         (void)paging_switch_kernel();
     }
 
@@ -178,7 +192,7 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
         process_has_children(process))
         return -1;
 
-    if (current_process == process) {
+    if (process_current_local() == process) {
         /*
          * Return to the kernel address space before terminating the current
          * process. A failed CR3 transition leaves both process and thread
@@ -186,7 +200,7 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
          */
         if (paging_switch_kernel() != 0)
             return -1;
-        current_process = 0;
+        (void)process_set_current_local(0);
     }
 
     if (thread_terminate_process(process) != 0)
@@ -373,18 +387,19 @@ uint64_t process_transfer_handle_move(struct pros_process *source,
 
 void process_set_current(struct pros_process *process) {
     struct pros_process *next = process_is_active(process) ? process : 0;
-    if (next == current_process) return;
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!cpu || next == process_current_local()) return;
     if (next) {
         if (address_space_switch(&next->address_space) != 0) return;
-        current_process = next;
+        (void)process_set_current_local(next);
     } else {
         if (paging_switch_kernel() != 0) return;
-        current_process = 0;
+        (void)process_set_current_local(0);
     }
 }
 
 struct pros_process *process_current(void) {
-    return current_process;
+    return process_current_local();
 }
 
 int process_selftest(void)
