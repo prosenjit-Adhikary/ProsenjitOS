@@ -486,9 +486,8 @@ int pros_apic_encode_icr_init(uint32_t destination_apic_id,
     if (!icr_high || !icr_low || destination_apic_id >= 0xFFu ||
         asserted > 1u)
         return PROS_APIC_EINVAL;
-    high = destination_apic_id << LAPIC_ICR_DESTINATION_SHIFT;
-    low = LAPIC_ICR_DELIVERY_INIT | LAPIC_ICR_TRIGGER_LEVEL |
-          (asserted ? LAPIC_ICR_LEVEL_ASSERT : 0u);
+    high = destination_apic_id << 24;
+    low = (5u << 8) | (1u << 15) | (asserted ? (1u << 14) : 0u);
     *icr_high = high;
     *icr_low = low;
     return PROS_APIC_OK;
@@ -502,8 +501,8 @@ int pros_apic_encode_icr_startup(uint32_t destination_apic_id,
     if (!icr_high || !icr_low || destination_apic_id >= 0xFFu ||
         startup_vector == 0u)
         return PROS_APIC_EINVAL;
-    high = destination_apic_id << LAPIC_ICR_DESTINATION_SHIFT;
-    low = LAPIC_ICR_DELIVERY_STARTUP | startup_vector;
+    high = destination_apic_id << 24;
+    low = (6u << 8) | startup_vector;
     *icr_high = high;
     *icr_low = low;
     return PROS_APIC_OK;
