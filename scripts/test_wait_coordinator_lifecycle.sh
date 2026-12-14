@@ -221,3 +221,9 @@ grep -Fq 'current PROCESS HANDLE' "$ROOT/boot/entry.asm"
 grep -Fq 'current THREAD HANDLE' "$ROOT/boot/entry.asm"
 grep -Fq '[PROCESS, auto-reset EVENT]' "$ROOT/boot/entry.asm"
 grep -Fq '[THREAD, auto-reset EVENT]' "$ROOT/boot/entry.asm"
+
+# The CPL3 bootstrap thread now owns one persistent self THREAD HANDLE.
+# EVENT/IPC-only waits must return to that baseline; finite waits add one
+# retained deadline-owner reference while blocked.
+grep -Fq 'cpl3_bootstrap_thread.waitable_object.refcount != 2u' "$ROOT/kernel/kernel.c"
+grep -Fq 'cpl3_bootstrap_thread.waitable_object.refcount != 3u)' "$ROOT/kernel/kernel.c"
