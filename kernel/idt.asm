@@ -33,6 +33,12 @@ isr128:
     push rcx
     push rbx
     push rax
+    ; A user-origin INT has CPL3 in the saved CS at GPR-frame offset 128.
+    ; No kernel code consumes GS before this point, so swapgs is safe here.
+    test qword [rsp + 128], 3
+    jz .syscall_gs_ready
+    swapgs
+.syscall_gs_ready:
     ; Keep the saved GPR frame in RBX and align the temporary C stack.
     ; CPL3 RSP0 is 16-byte aligned, but this also makes an accidental CPL0
     ; invocation ABI-safe without changing the saved interrupt-frame address.
@@ -98,6 +104,12 @@ isr128:
 .syscall_check_exit:
     cmp rax, 0xFFFFFFFFFFFFFF00
     je .exit_to_kernel
+    ; Restore user GS only for an actual CPL3 IRET. The exit trampoline
+    ; deliberately remains in kernel GS after the entry-side swapgs.
+    test qword [rsp + 8], 3
+    jz .syscall_iret
+    swapgs
+.syscall_iret:
     iretq
 
 .exit_to_kernel:
@@ -131,6 +143,11 @@ isr32:
     push rax
     push qword 0
     push qword 32
+    ; The normalized timer frame stores CS at RSP+144 (GPRs + vector/error).
+    test qword [rsp + 144], 3
+    jz .timer_gs_ready
+    swapgs
+.timer_gs_ready:
     ; Interrupts may arrive at arbitrary instruction boundaries, so the
     ; interrupted RSP alignment is not a valid C-call alignment guarantee.
     ; RBX is safe as a temporary because its interrupted value is already
@@ -209,7 +226,7 @@ isr32:
     pop r13
     pop r14
     pop r15
-    iretq
+    jmp .timer_prepare_iret
 
 .timer_restore_switched:
     pop rax
@@ -227,6 +244,12 @@ isr32:
     pop r13
     pop r14
     pop r15
+.timer_prepare_iret:
+    ; Both the live and switched frames now point at RIP; CS is at +8.
+    test qword [rsp + 8], 3
+    jz .timer_iret
+    swapgs
+.timer_iret:
     iretq
 
 %macro ISR_NO_ERROR 1
@@ -283,11 +306,21 @@ idt_load:
 
 isr_common:
     cli
+    ; Common exception frame: vector/error (16 bytes), RIP, then CS.
+    test qword [rsp + 24], 3
+    jz .exception_gs_ready
+    swapgs
+.exception_gs_ready:
     mov rdi, rsp
     sub rsp, 8
     call exception_dispatch
     add rsp, 8
     add rsp, 16
+    ; After discarding vector/error, CS is eight bytes above RIP.
+    test qword [rsp + 8], 3
+    jz .exception_iret
+    swapgs
+.exception_iret:
     iretq
 
 section .note.GNU-stack noalloc noexec nowrite progbits
