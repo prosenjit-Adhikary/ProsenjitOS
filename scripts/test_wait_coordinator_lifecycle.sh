@@ -166,7 +166,7 @@ grep -Fq 'wait_api_object_count' "$ROOT/kernel/include/thread.h"
 grep -Fq 'wait_api_mode == 2u' "$ROOT/kernel/syscall.c"
 grep -Fq 'winner_index < current->wait_api_object_count' "$ROOT/kernel/syscall.c"
 grep -Fq 'current->wait_api_object_count = count' "$ROOT/kernel/syscall.c"
-grep -Fq 'current->wait_api_mode = 1u' "$ROOT/kernel/syscall.c"
+grep -Fq 'current->wait_api_mode = wait_mode == PROS_WAIT_SET_ALL ? 3u : 2u' "$ROOT/kernel/syscall.c"
 
 # CPL3 boot fixture executes the real guest wait syscalls against kernel-owned
 # EVENT HANDLEs, covering reset modes, WaitAny/WaitAll, timeout, and duplicates.
