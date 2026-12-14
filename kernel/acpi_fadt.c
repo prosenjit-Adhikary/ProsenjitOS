@@ -1,6 +1,5 @@
 #include "acpi_fadt.h"
 
-#define ACPI_FADT_HEADER_SIZE 36u
 #define ACPI_FADT_MIN_PM_TIMER_SIZE 116u
 #define ACPI_FADT_PM_TMR_BLK_OFFSET 76u
 #define ACPI_FADT_PM_TMR_LEN_OFFSET 91u
