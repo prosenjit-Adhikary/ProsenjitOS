@@ -648,7 +648,7 @@ ipc_receive_retry: ;
             uint64_t wait_all_value = registers[3];
             uint64_t timeout_value = registers[2];
             uint64_t guest_handles[PROS_WAIT_SET_MAX_OBJECTS];
-            struct pros_event_object *events[PROS_WAIT_SET_MAX_OBJECTS];
+            struct pros_object *objects[PROS_WAIT_SET_MAX_OBJECTS];
             uint32_t count = (uint32_t)count_value;
             uint32_t wait_mode;
             uint32_t winner = PROS_WAIT_WINNER_NONE;
@@ -688,18 +688,18 @@ ipc_receive_retry: ;
                 uint64_t native_rights = 0u;
                 if (pros_win_handle_acquire(process->windows_handles,
                         guest_handles[acquired], PROS_WIN_ACCESS_SYNCHRONIZE,
-                        PROS_OBJECT_EVENT, &object, &native_rights) != 0 ||
+                        PROS_OBJECT_NONE, &object, &native_rights) != 0 ||
                     !object || (native_rights & PROSENJIT_CAP_READ) == 0u) {
                     if (object)
                         (void)object_release(object);
                     break;
                 }
-                events[acquired] = (struct pros_event_object *)object;
+                objects[acquired] = object;
             }
             if (acquired != count) {
                 while (acquired != 0u) {
                     --acquired;
-                    (void)object_release(&events[acquired]->object);
+                    (void)object_release(objects[acquired]);
                 }
                 registers[0] = PROSENJIT_WIN_WAIT_FAILED;
                 return;
@@ -709,7 +709,7 @@ ipc_receive_retry: ;
                 (uint32_t)timeout_value, &deadline);
             if (deadline_kind < 0) {
                 for (uint32_t i = 0u; i < count; ++i)
-                    (void)object_release(&events[i]->object);
+                    (void)object_release(objects[i]);
                 registers[0] = PROSENJIT_WIN_WAIT_FAILED;
                 return;
             }
@@ -722,18 +722,18 @@ ipc_receive_retry: ;
             current->blocked_syscall =
                 PROSENJIT_SYSCALL_INTERNAL_WAIT_COMPLETE;
             if (deadline_kind == 1)
-                wait_rc = object_event_wait_many(events, count, wait_mode,
-                                                  &winner);
+                wait_rc = object_waitable_wait_many(objects, count, wait_mode,
+                    0u, 0u, &winner);
             else
-                wait_rc = object_event_wait_many_until(events, count,
-                    wait_mode, deadline, &winner);
+                wait_rc = object_waitable_wait_many(objects, count, wait_mode,
+                    1u, deadline, &winner);
 
             int release_failed = 0;
             for (uint32_t i = 0u; i < count; ++i)
                 if (object_release(&events[i]->object) != 0)
                     release_failed = 1;
             if (wait_rc == 0) {
-                /* Every published EVENT/deadline link retained its own owner. */
+                /* Every published object/deadline link retained its own owner. */
                 registers[0] = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
                 return;
             }
@@ -795,7 +795,7 @@ ipc_receive_retry: ;
             if (!process || !current || !process->windows_handles ||
                 timeout_value > UINT32_MAX ||
                 pros_win_handle_acquire(process->windows_handles, guest_handle,
-                    PROS_WIN_ACCESS_SYNCHRONIZE, PROS_OBJECT_EVENT,
+                    PROS_WIN_ACCESS_SYNCHRONIZE, PROS_OBJECT_NONE,
                     &object, &native_rights) != 0 ||
                 (native_rights & PROSENJIT_CAP_READ) == 0u) {
                 if (object)
@@ -805,21 +805,9 @@ ipc_receive_retry: ;
             }
 
             uint64_t generation_before_wait = current->wait_generation;
+            struct pros_object *wait_objects[1] = { object };
+            uint32_t winner = PROS_WAIT_WINNER_NONE;
             int wait_rc;
-            if ((uint32_t)timeout_value == 0u) {
-                wait_rc = object_event_try_acquire(
-                    (struct pros_event_object *)object);
-                if (wait_rc >= 0)
-                    registers[0] = wait_rc == 1
-                        ? PROSENJIT_WIN_WAIT_OBJECT_0
-                        : PROSENJIT_WIN_WAIT_TIMEOUT;
-                else
-                    registers[0] = PROSENJIT_WIN_WAIT_FAILED;
-                if (object_release(object) != 0)
-                    registers[0] = PROSENJIT_WIN_WAIT_FAILED;
-                return;
-            }
-
             int deadline_kind = timer_win32_timeout_deadline(
                 (uint32_t)timeout_value, &deadline);
             if (deadline_kind < 0) {
@@ -838,7 +826,7 @@ ipc_receive_retry: ;
             }
 
             current->wait_api_object_count = 1u;
-            current->wait_api_mode = 1u;
+            current->wait_api_mode = 2u;
             /*
              * Publish the private continuation token before the owner links.
              * A signal/timeout may win during ARMING; the coordinator then
@@ -848,12 +836,9 @@ ipc_receive_retry: ;
             current->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
             current->blocked_syscall =
                 PROSENJIT_SYSCALL_INTERNAL_WAIT_COMPLETE;
-            if (deadline_kind == 1)
-                wait_rc = object_event_wait_block(
-                    (struct pros_event_object *)object);
-            else
-                wait_rc = object_event_wait_block_until(
-                    (struct pros_event_object *)object, deadline);
+            wait_rc = object_waitable_wait_many(wait_objects, 1u,
+                PROS_WAIT_SET_ANY, deadline_kind == 0 ? 1u : 0u,
+                deadline, &winner);
 
             int release_rc = object_release(object);
             if (trace_wait) {
@@ -870,7 +855,7 @@ ipc_receive_retry: ;
                 syscall_serial_write("\\n");
             }
             if (wait_rc == 0) {
-                /* The EVENT/deadline registration now owns its own references. */
+                /* The object/deadline registration now owns its own references. */
                 registers[0] = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
                 return;
             }
@@ -895,7 +880,8 @@ ipc_receive_retry: ;
                         : PROSENJIT_WIN_WAIT_FAILED;
                 return;
             }
-            registers[0] = PROSENJIT_WIN_WAIT_OBJECT_0;
+            registers[0] = winner == 0u
+                ? PROSENJIT_WIN_WAIT_OBJECT_0 : PROSENJIT_WIN_WAIT_FAILED;
             return;
         }
 
