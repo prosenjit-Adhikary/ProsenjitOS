@@ -648,4 +648,38 @@ for invariant in \
     }
 done
 
-echo "ProsenjitOS: APIC ISR, spurious/EOI, guarded GSI route, and IOAPIC serialization contracts passed"
+
+# The calibrated diagnostic vector must hand off to the pre-registered fixed
+# scheduler vector. The PIT source is masked and verified before LAPIC unmask;
+# rollback stops the LAPIC source before restoring PIT IRQ0.
+SCHEDULER_HANDOFF="$(sed -n '/^static int apic_activate_lapic_scheduler_clock(/,/^static void apic_test_lapic_timer/p' "$KERNEL_C")"
+for invariant in \
+    'const uint8_t vector = PROS_APIC_VECTOR_LAPIC_TIMER;' \
+    'pic_set_irq_mask(0u, 1u)' \
+    'pic_get_irq_mask(0u, &verify_masked)' \
+    'pros_apic_lapic_timer_set_mask(boot_lapic_mmio, 0u)' \
+    'timer_irq_count() - irq_before' \
+    'apic_eoi_dispatch_count - eoi_before' \
+    'pros_apic_lapic_timer_stop(boot_lapic_mmio)' \
+    'pic_set_irq_mask(0u, 0u)' \
+    'monotonic tick counter preserved'; do
+    grep -Fq "$invariant" <<<"$SCHEDULER_HANDOFF" || {
+        echo "LAPIC scheduler-clock handoff invariant missing: $invariant" >&2
+        exit 1
+    }
+done
+pit_mask_line="$(grep -nF 'pic_set_irq_mask(0u, 1u)' <<<"$SCHEDULER_HANDOFF" | head -n1 | cut -d: -f1)"
+lapic_unmask_line="$(grep -nF 'pros_apic_lapic_timer_set_mask(boot_lapic_mmio, 0u)' <<<"$SCHEDULER_HANDOFF" | head -n1 | cut -d: -f1)"
+stop_line="$(grep -nF 'pros_apic_lapic_timer_stop(boot_lapic_mmio)' <<<"$SCHEDULER_HANDOFF" | head -n1 | cut -d: -f1)"
+restore_pit_line="$(grep -nF 'pic_set_irq_mask(0u, 0u)' <<<"$SCHEDULER_HANDOFF" | head -n1 | cut -d: -f1)"
+[[ -n "$pit_mask_line" && -n "$lapic_unmask_line" && -n "$stop_line" && -n "$restore_pit_line" ]] && \
+    (( pit_mask_line < lapic_unmask_line && stop_line < restore_pit_line )) || {
+    echo "scheduler-clock handoff must be break-before-make and rollback stop-before-restore" >&2
+    exit 1
+}
+grep -Fq 'boot_apic_handlers[PROS_APIC_VECTOR_LAPIC_TIMER] = timer_dispatch;' "$KERNEL_C" || {
+    echo "fixed LAPIC scheduler vector is not connected to the monotonic timer dispatcher" >&2
+    exit 1
+}
+
+echo "ProsenjitOS: APIC ISR, scheduler timer handoff, spurious/EOI, guarded GSI route, and IOAPIC serialization contracts passed"
