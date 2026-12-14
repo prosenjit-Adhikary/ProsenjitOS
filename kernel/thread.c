@@ -975,6 +975,8 @@ void thread_bootstrap(struct pros_thread *thread) {
     thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     thread->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
     thread->blocked_syscall = 0u;
+    thread->user_gs_base = 0u;
+    thread_write_kernel_gs_base(0u);
     thread->state = PROS_THREAD_DEAD;
     (void)thread_waitable_notify(thread);
 
@@ -1752,7 +1754,13 @@ int thread_terminate_process(struct pros_process *process) {
 
     for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next) {
-        if (thread->process != process || thread->state == PROS_THREAD_DEAD)
+        if (thread->process != process)
+            continue;
+        if (thread == current_thread)
+            terminated_current = 1;
+        /* Clear saved GS for already-dead threads as well as live ones. */
+        thread->user_gs_base = 0u;
+        if (thread->state == PROS_THREAD_DEAD)
             continue;
         thread->wait_kind = PROS_THREAD_WAIT_NONE;
         thread->wait_channel = 0;
@@ -1761,8 +1769,6 @@ int thread_terminate_process(struct pros_process *process) {
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
         thread->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
-        /* A terminated thread must never retain a user GS/TEB pointer. */
-        thread->user_gs_base = 0u;
         thread->next = 0;
         thread->prev = 0;
         thread->state = PROS_THREAD_DEAD;
