@@ -2262,7 +2262,7 @@ static void apic_test_lapic_timer(void)
     if (!boot_lapic_mmio || !boot_apic_lint0_extint_enabled ||
         reference_hz == 0u ||
         pic_get_irq_mask(0u, &pit_irq_masked) != 0 || pit_irq_masked) {
-        serial_write("ProsenjitOS: LAPIC timer calibration unavailable; PIT IRQ0 not usable; PIT remains active\\n");
+        serial_write("ProsenjitOS: LAPIC timer calibration unavailable; PIT IRQ0 not usable; PIT remains active\n");
         return;
     }
 
@@ -2289,7 +2289,7 @@ static void apic_test_lapic_timer(void)
     if (rc != PROS_APIC_OK)
         goto cleanup;
 
-    serial_write("ProsenjitOS: LAPIC timer one-shot calibration started\\n");
+    serial_write("ProsenjitOS: LAPIC timer one-shot calibration started\n");
     start_tick = timer_ticks();
     spin_budget = 10000000ULL;
     while ((timer_ticks() - start_tick) < reference_ticks &&
@@ -2300,7 +2300,7 @@ static void apic_test_lapic_timer(void)
     __asm__ volatile ("cli" ::: "memory");
     if ((timer_ticks() - start_tick) < reference_ticks) {
         rc = PROS_APIC_EBUSY;
-        serial_write("ProsenjitOS: LAPIC timer calibration reference-clock timeout\\n");
+        serial_write("ProsenjitOS: LAPIC timer calibration reference-clock timeout\n");
         goto cleanup;
     }
 
@@ -2339,7 +2339,7 @@ static void apic_test_lapic_timer(void)
     if (rc != PROS_APIC_OK)
         goto cleanup;
 
-    serial_write("ProsenjitOS: LAPIC timer periodic diagnostic delivery started\\n");
+    serial_write("ProsenjitOS: LAPIC timer periodic diagnostic delivery started\n");
     start_tick = timer_ticks();
     spin_budget = 500000000ULL;
     while (boot_apic_lapic_timer_interrupts < required_interrupts &&
@@ -2375,7 +2375,7 @@ cleanup:
             allocated = 0u;
             if (rc == PROS_APIC_OK)
                 rc = PROS_APIC_EBUSY;
-            serial_write("ProsenjitOS: LAPIC timer diagnostic vector did not drain; global APIC delivery disabled and vector retained\\n");
+            serial_write("ProsenjitOS: LAPIC timer diagnostic vector did not drain; global APIC delivery disabled and vector retained\n");
         }
     }
 
@@ -2395,13 +2395,13 @@ cleanup:
         serial_hex64(periodic_count);
         serial_write("; diagnostic deliveries=");
         serial_hex64(boot_apic_lapic_timer_interrupts);
-        serial_write("; exactly-once EOI\\n");
+        serial_write("; exactly-once EOI\n");
 
         rc = apic_activate_lapic_scheduler_clock(periodic_count);
         if (rc != PROS_APIC_OK) {
             serial_write("ProsenjitOS: LAPIC scheduler clock not activated; PIT fallback retained rc=");
             serial_hex64((uint64_t)(int64_t)rc);
-            serial_write("\\n");
+            serial_write("\n");
         }
     } else {
         if (rc == PROS_APIC_OK)
@@ -2412,7 +2412,7 @@ cleanup:
         serial_hex64(elapsed_counts);
         serial_write("; diagnostic deliveries=");
         serial_hex64(boot_apic_lapic_timer_interrupts);
-        serial_write("; PIT fallback retained\\n");
+        serial_write("; PIT fallback retained\n");
     }
 }
 
