@@ -41,6 +41,7 @@ struct pros_cpu_local {
     uint16_t reserved2;
     uint32_t reserved3;
     uint64_t current_thread;
+    uint64_t current_process;
     /* Prepared private GDT/TSS storage; zero until architecture preparation. */
     uint64_t arch_state;
 } __attribute__((aligned(64)));
