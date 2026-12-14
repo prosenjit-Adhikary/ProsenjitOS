@@ -25,6 +25,14 @@ static struct pros_thread *current_thread;
 static struct pros_thread *thread_registry;
 static volatile uint8_t thread_scheduler_preemption_enabled;
 
+/* IA32_KERNEL_GS_BASE holds the selected thread's user GS value while in CPL0. */
+static void thread_write_kernel_gs_base(uint64_t value)
+{
+    uint32_t low = (uint32_t)value;
+    uint32_t high = (uint32_t)(value >> 32);
+    __asm__ volatile ("wrmsr" : : "c"(0xC0000102u), "a"(low), "d"(high) : "memory");
+}
+
 static int thread_waitable_notify(struct pros_thread *thread);
 
 static void thread_process_anchor_finalizer(struct pros_object *object,
@@ -813,12 +821,17 @@ static int thread_activate_bootstrap_stack(void) {
     uint64_t top = (uint64_t)(uintptr_t)stack_top;
     if (!top || (top & 0xFULL) != 0)
         return -1;
-    return cpu_set_kernel_stack(top);
+    if (cpu_set_kernel_stack(top) != 0)
+        return -1;
+    thread_write_kernel_gs_base(0u);
+    return 0;
 }
 
 static void thread_restore_kernel_stack(const struct pros_thread *thread) {
-    if (thread && thread_activate_kernel_stack(thread) == 0)
+    if (thread && thread_activate_kernel_stack(thread) == 0) {
+        thread_write_kernel_gs_base(thread->user_gs_base);
         return;
+    }
     (void)thread_activate_bootstrap_stack();
 }
 
@@ -846,6 +859,8 @@ static int thread_activate_dispatch_context(
         return -1;
     }
 
+    /* Publish only after the address-space transaction has committed. */
+    thread_write_kernel_gs_base(next->user_gs_base);
     return 0;
 }
 
@@ -1200,6 +1215,7 @@ static int thread_initialize(struct pros_thread *thread,
     thread->wait_deadline_reserved = 0u;
     thread->wait_api_object_count = 0u;
     thread->wait_api_mode = 0u;
+    thread->user_gs_base = 0u;
     pros_wait_registration_init_empty(&thread->wait_registration);
     (void)pros_wait_completion_init(&thread->wait_completion, 1u);
     thread->blocked_syscall = 0;
