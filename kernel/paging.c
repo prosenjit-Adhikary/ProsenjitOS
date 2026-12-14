@@ -36,6 +36,9 @@ static uint64_t *kernel_pml4;
 /* Serializes every runtime reader/writer of the shared kernel page tables. */
 static struct pros_ticket_lock paging_lock = PROS_TICKET_LOCK_INITIALIZER;
 
+/* Region rollback paths call the locked implementation before its definition. */
+static void paging_unmap_page_impl(uint64_t virtual_address);
+
 static int canonical_address(uint64_t address) {
     uint64_t upper = address >> 48;
     uint64_t sign = (address >> 47) & 1ULL;
