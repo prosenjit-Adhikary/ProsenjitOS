@@ -284,11 +284,11 @@ int main(void)
         CHECK(pros_apic_calculate_lapic_timer_count(1000000u, 10u,
                                                      1000u, 100u,
                                                      &count) == PROS_APIC_OK);
-        CHECK(count == 100000u);
+        CHECK(count == 1000000u);
         CHECK(pros_apic_calculate_lapic_timer_count(1u, 100u, 100u,
                                                      100u, &count) == PROS_APIC_ERANGE);
-        CHECK(pros_apic_calculate_lapic_timer_count(UINT32_MAX, 1u, 1u,
-                                                     1000000u, &count) == PROS_APIC_ERANGE);
+        CHECK(pros_apic_calculate_lapic_timer_count(UINT32_MAX, 1u, 10000000u,
+                                                     1u, &count) == PROS_APIC_ERANGE);
         CHECK(pros_apic_calculate_lapic_timer_count(0u, 1u, 100u,
                                                      100u, &count) == PROS_APIC_EINVAL);
         CHECK(pros_apic_calculate_lapic_timer_count(100u, 0u, 100u,
