@@ -55,6 +55,18 @@ int pros_win_teb_initialize(struct pros_win64_teb *teb,
     return 0;
 }
 
+int pros_win_teb_set_peb(struct pros_win64_teb *teb, uint64_t peb_user_address)
+{
+    if (!teb ||
+        (peb_user_address != 0u &&
+         (peb_user_address < 0x0000008000000000ULL ||
+          peb_user_address >= PROS_WIN_TEB_USER_LIMIT ||
+          (peb_user_address & (PROS_WIN_TEB_PAGE_SIZE - 1u)) != 0u)))
+        return -1;
+    teb->process_environment_block = peb_user_address;
+    return 0;
+}
+
 int pros_win_teb_set_last_error(struct pros_win64_teb *teb, uint32_t value)
 {
     if (!teb)
