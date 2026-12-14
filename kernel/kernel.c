@@ -3993,7 +3993,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             spawn_probe.address_space.root != 0 ||
             spawn_probe_thread.kernel_stack_base != 0 ||
             process_object_is_signaled(&spawn_probe) != 1 ||
-            thread_object_is_signaled(&spawn_probe_thread) != 1) {
+            thread_object_is_signaled(&spawn_probe_thread) != 1 ||
+            spawn_probe.object.refcount != 2u ||
+            spawn_probe.thread_object_anchors != 1u ||
+            spawn_probe_thread.waitable_object.refcount != 1u) {
             serial_write("ProsenjitOS: ERROR native spawn retained terminal HANDLE regression failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
