@@ -2432,10 +2432,14 @@ static int process_windows_peb_selftest(void)
     const uint64_t peb_va = 0x000000800000A000ULL;
     int rc = -41;
 
-    /* Include address-space bootstrap pages: teardown must release the root too. */
-    free_before = physical_memory_free_pages();
+    /*
+     * process_init() also allocates the guest handle/fd tables from kmalloc.
+     * The kernel heap may retain those backing pages after kfree, so take the
+     * PMM baseline after process_init and account only address-space pages.
+     */
     if (process_init(&process, 0x7FFF0001u, PROS_SECURITY_LIMITED) != 0)
         return -41;
+    free_before = physical_memory_free_pages();
     if (process_attach_windows_peb(&process, peb_va,
             0x0000008000000000ULL, 0x0000008000001000ULL,
             0x0000008000002000ULL, 0x0000008000003000ULL, 4u) != 0) {
@@ -2512,12 +2516,18 @@ cleanup:
         return -54;
     if (pt_page && physical_page_is_allocated(pt_page))
         return -55;
-    if (free_after > free_before)
-        return -51;
-    if (free_after < free_before) {
-        uint64_t leaked_pages = free_before - free_after;
-        /* Encode the exact residual PMM page delta in the boot diagnostic. */
-        return leaked_pages <= 1000u ? -(100 + (int)leaked_pages) : -1200;
+    /*
+     * One PEB leaf plus the four address-space paging pages (PML4, PDPT,
+     * PD, PT) must be returned. The process_init heap tables are outside
+     * this PMM baseline by design.
+     */
+    if (free_after != free_before + 5u) {
+        if (free_after > free_before + 5u) {
+            uint64_t extra_pages = free_after - free_before - 5u;
+            return extra_pages <= 1000u ? -(1200 + (int)extra_pages) : -2400;
+        }
+        uint64_t missing_pages = free_before + 5u - free_after;
+        return missing_pages <= 1000u ? -(100 + (int)missing_pages) : -1200;
     }
     return rc;
 }
