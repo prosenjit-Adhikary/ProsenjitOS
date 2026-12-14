@@ -2359,6 +2359,7 @@ static int apic_activate_lapic_scheduler_clock(uint32_t periodic_count)
     if ((timer_irq_count() - irq_before) >= required_interrupts &&
         (apic_eoi_dispatch_count - eoi_before) ==
             (timer_irq_count() - irq_before)) {
+        boot_apic_lapic_timer_scheduler_active = 1u;
         serial_write("ProsenjitOS: LAPIC fixed-vector scheduler clock active; PIT IRQ0 masked; monotonic tick counter preserved; delivered=");
         serial_hex64(timer_irq_count() - irq_before);
         serial_write("; exactly-once EOI\n");
@@ -2382,6 +2383,7 @@ static int apic_activate_lapic_scheduler_clock(uint32_t periodic_count)
         serial_write("ProsenjitOS: FATAL PIT IRQ0 rollback failed after LAPIC delivery timeout; halting\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    boot_apic_lapic_timer_scheduler_active = 0u;
     serial_write("ProsenjitOS: LAPIC scheduler-clock handoff failed; PIT IRQ0 restored; monotonic tick counter preserved\n");
     return PROS_APIC_EBUSY;
 }
