@@ -5,6 +5,7 @@
 #include "object.h"
 #include "wait_completion.h"
 #include "timer.h"
+#include "serial.h"
 
 #define PROS_WAIT_WORKER_TID 0xD0F3u
 #define PROS_WAIT_WORKER_RETRY_LIMIT 64u
@@ -207,10 +208,14 @@ static void wait_worker_entry(void)
          * object locks, claims completions, or releases references.
          */
         int deadline_rc = object_wait_deadline_service();
-        if (deadline_rc < 0)
+        if (deadline_rc < 0) {
+            serial_write("ProsenjitOS: DEBUG deadline service failed\\n");
             wait_worker_quarantine();
-        if (deadline_rc > 0)
+        }
+        if (deadline_rc > 0) {
+            serial_write("ProsenjitOS: DEBUG deadline service completed\\n");
             made_progress = 1;
+        }
 
         for (;;) {
             int loaded = wait_worker_load_pending();
@@ -296,9 +301,15 @@ static void wait_worker_entry(void)
  */
 void thread_wait_worker_deadline_tick(void)
 {
+    static volatile uint32_t deadline_tick_trace_once;
     if (__atomic_load_n(&wait_worker_lifecycle, __ATOMIC_ACQUIRE) !=
             WAIT_WORKER_STARTED || !object_wait_deadline_is_due())
         return;
+    if (__atomic_exchange_n(&deadline_tick_trace_once, 1u, __ATOMIC_ACQ_REL) == 0u) {
+        serial_write("ProsenjitOS: DEBUG deadline tick observed due hint=");
+        serial_hex64(object_wait_deadline_debug_next());
+        serial_write("\\n");
+    }
     int signal_rc = pros_wait_worker_gate_signal(&wait_worker_gate);
     if (signal_rc == 1)
         timer_request_preemption();
