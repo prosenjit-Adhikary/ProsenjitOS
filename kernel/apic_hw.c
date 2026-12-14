@@ -28,6 +28,13 @@ extern int pros_apic_wrmsr_safe(uint64_t value);
 #define LAPIC_ICR_DELIVERY_STATUS (1u << 12)
 #define LAPIC_ICR_DELIVERY_NMI (4u << 8)
 #define LAPIC_ICR_SHORTHAND_SELF (1u << 18)
+#define LAPIC_ICR_DELIVERY_INIT (5u << 8)
+#define LAPIC_ICR_DELIVERY_STARTUP (6u << 8)
+#define LAPIC_ICR_LEVEL_ASSERT (1u << 14)
+#define LAPIC_ICR_TRIGGER_LEVEL (1u << 15)
+#define LAPIC_ICR_DESTINATION_SHIFT 24u
+#define LAPIC_ICR_COMMAND_READBACK_MASK ((7u << 8) | (1u << 14) | \
+                                         (1u << 15) | 0xFFu)
 #define LAPIC_LVT_ERROR 0x370u
 #define LAPIC_SVR 0x0F0u
 #define LAPIC_LVT_MASK (1u << 16)
@@ -514,6 +521,113 @@ uint32_t pros_apic_lapic_timer_current_count(volatile uint32_t *registers)
     return registers[LAPIC_TIMER_CURRENT_COUNT / 4u];
 }
 
+
+int pros_apic_encode_icr_init(uint32_t destination_apic_id,
+                              uint8_t asserted,
+                              uint32_t *icr_high, uint32_t *icr_low)
+{
+    uint32_t high, low;
+    if (!icr_high || !icr_low || destination_apic_id >= 0xFFu ||
+        asserted > 1u)
+        return PROS_APIC_EINVAL;
+    high = destination_apic_id << LAPIC_ICR_DESTINATION_SHIFT;
+    low = LAPIC_ICR_DELIVERY_INIT | LAPIC_ICR_TRIGGER_LEVEL |
+          (asserted ? LAPIC_ICR_LEVEL_ASSERT : 0u);
+    *icr_high = high;
+    *icr_low = low;
+    return PROS_APIC_OK;
+}
+
+int pros_apic_encode_icr_startup(uint32_t destination_apic_id,
+                                 uint8_t startup_vector,
+                                 uint32_t *icr_high, uint32_t *icr_low)
+{
+    uint32_t high, low;
+    if (!icr_high || !icr_low || destination_apic_id >= 0xFFu ||
+        startup_vector == 0u)
+        return PROS_APIC_EINVAL;
+    high = destination_apic_id << LAPIC_ICR_DESTINATION_SHIFT;
+    low = LAPIC_ICR_DELIVERY_STARTUP | startup_vector;
+    *icr_high = high;
+    *icr_low = low;
+    return PROS_APIC_OK;
+}
+
+static int lapic_wait_icr_idle(volatile uint32_t *registers,
+                               uint32_t *spin_budget)
+{
+    if (!registers || !spin_budget)
+        return 0;
+    while (*spin_budget != 0u) {
+        if ((registers[LAPIC_ICR_LOW / 4u] &
+             LAPIC_ICR_DELIVERY_STATUS) == 0u)
+            return 1;
+        --*spin_budget;
+        __asm__ volatile ("pause" ::: "memory");
+    }
+    return 0;
+}
+
+static int lapic_send_physical_icr(volatile uint32_t *registers,
+                                   uint32_t destination_apic_id,
+                                   uint32_t command,
+                                   uint32_t spin_budget)
+{
+    uint32_t high, readback;
+    uint32_t remaining = spin_budget;
+    int command_matches;
+
+    if (!registers || spin_budget == 0u || !interrupts_disabled() ||
+        destination_apic_id >= 0xFFu)
+        return PROS_APIC_EINVAL;
+    if (!lapic_wait_icr_idle(registers, &remaining))
+        return PROS_APIC_EBUSY;
+
+    high = destination_apic_id << LAPIC_ICR_DESTINATION_SHIFT;
+    registers[LAPIC_ICR_HIGH / 4u] = high;
+    __asm__ volatile ("mfence" ::: "memory");
+    registers[LAPIC_ICR_LOW / 4u] = command;
+    __asm__ volatile ("mfence" ::: "memory");
+
+    readback = registers[LAPIC_ICR_LOW / 4u];
+    command_matches =
+        (readback & LAPIC_ICR_COMMAND_READBACK_MASK) ==
+        (command & LAPIC_ICR_COMMAND_READBACK_MASK);
+    if (!lapic_wait_icr_idle(registers, &remaining))
+        return PROS_APIC_EBUSY;
+    if (registers[LAPIC_ICR_HIGH / 4u] != high || !command_matches)
+        return PROS_APIC_EBUSY;
+    return PROS_APIC_OK;
+}
+
+int pros_apic_lapic_send_init(volatile uint32_t *registers,
+                              uint32_t destination_apic_id,
+                              uint8_t asserted, uint32_t spin_budget)
+{
+    uint32_t high, low;
+    int rc = pros_apic_encode_icr_init(destination_apic_id, asserted,
+                                       &high, &low);
+    (void)high;
+    if (rc != PROS_APIC_OK)
+        return rc;
+    return lapic_send_physical_icr(registers, destination_apic_id,
+                                   low, spin_budget);
+}
+
+int pros_apic_lapic_send_startup(volatile uint32_t *registers,
+                                 uint32_t destination_apic_id,
+                                 uint8_t startup_vector,
+                                 uint32_t spin_budget)
+{
+    uint32_t high, low;
+    int rc = pros_apic_encode_icr_startup(destination_apic_id,
+                                          startup_vector, &high, &low);
+    (void)high;
+    if (rc != PROS_APIC_OK)
+        return rc;
+    return lapic_send_physical_icr(registers, destination_apic_id,
+                                   low, spin_budget);
+}
 
 int pros_apic_lapic_send_nmi_self(volatile uint32_t *registers,
                                   uint32_t spin_budget)
