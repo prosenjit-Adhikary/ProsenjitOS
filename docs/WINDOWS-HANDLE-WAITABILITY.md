@@ -431,3 +431,52 @@ This follow-up has not yet been built or boot-tested.
 - Commits: `decdea31322e7cc94707bef027dbc4683374aa09` (guest fixture) and
   `4401ac50bad5ba34d8bb8892ea17ef6d7eb33391` (source guard).
 - Exact-head Build/Boot and Security Architecture validation is pending.
+
+
+## 19. Generic PROCESS/THREAD/EVENT wait-set integration (2026-12-14)
+
+The guest wait syscall path now consumes the PROCESS and THREAD wait-owner
+backends as well as EVENT. This closes the previous mismatch where
+SYNCHRONIZE access allowed PROCESS/THREAD handles but the syscall accepted
+only EVENT handles.
+
+- Added the implementation of the already-declared
+  `object_waitable_wait_many()`. It resolves each object to the matching
+  typed owner operations table: EVENT, PROCESS, or THREAD. THREAD owner
+  resolution uses `offsetof(struct pros_thread, waitable_object)`; it does
+  not assume the embedded object is at offset zero.
+- The immediate path samples all members under the UP IRQ exclusion gate.
+  WaitAny consumes only the selected auto-reset EVENT. Immediate WaitAll
+  consumes auto-reset EVENT members only after every member is ready.
+  PROCESS and THREAD readiness is persistent and is never consumed.
+- The blocking path publishes one generation-bound owner link per object,
+  then an optional deadline link. It acquires and releases each owner lock
+  independently; it does not nest EVENT, PROCESS, and THREAD owner locks.
+  Existing coordinator rechecks, deadline arbitration, deferred worker
+  drain, and EVENT auto-reset reservation rollback remain the completion
+  authority.
+- Both guest syscall 20 (single HANDLE) and syscall 21 (multiple HANDLEs)
+  now acquire any supported waitable object type and delegate to the generic
+  path. Unsupported types and invalid/revoked objects fail closed.
+- Added CPL3 boot fixtures for the current PROCESS and THREAD handles and
+  mixed PROCESS/EVENT and THREAD/EVENT WaitAll timeouts. The mixed cases
+  verify that a partially reserved auto-reset EVENT is restored when the
+  other object remains unsignaled.
+- Added lifecycle source guards for type dispatch, guest HANDLE acquisition,
+  and the real CPL3 fixtures.
+
+The kernel syscall returns Win32 wait-result constants. A user-mode
+`WaitForSingleObject` / `WaitForMultipleObjects` wrapper and
+`GetLastError` translation are not claimed: the repository currently has
+no Windows PE user-mode runtime, TEB implementation, or kernel32/ntdll
+compatibility modules. Those wrappers belong to the separately gated
+Windows compatibility-runtime phase; inventing a kernel-global LastError
+would be incorrect because LastError is thread-local. The native wait ABI
+must remain explicit until that runtime exists.
+
+**Validation status:** source and CPL3 fixtures are committed; exact-head
+warnings-as-errors, Security Architecture, ISO QEMU and Native BIOS QEMU
+results must be checked for the final code-and-fixture head before this
+integration is called verified. The scheduler/object/process registries
+remain UP-only; no SMP or physical-hardware claim is made. PR #767 remains
+Draft/Open/Unmerged.
