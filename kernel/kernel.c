@@ -74,6 +74,7 @@ static volatile uint64_t scheduler_test_init_progress;
 static volatile uint64_t scheduler_test_worker_progress;
 static volatile uint64_t health_exception_count;
 static volatile uint64_t health_nmi_count;
+static uint64_t kernel_nmi_count(void);
 static volatile uint64_t health_page_fault_count;
 static volatile uint64_t health_recovered_page_fault_count;
 static volatile uint64_t health_last_exception_vector;
