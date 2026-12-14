@@ -29,7 +29,17 @@ static int process_set_current_local(struct pros_process *process) {
 }
 
 int process_manager_init(void) {
-    if (process_set_current_local(0) != 0) return -1;
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!cpu) return -1;
+
+    /*
+     * A manager reset must not discard the software owner while CR3 still
+     * names that process. Leave its address space before clearing ownership.
+     */
+    if (cpu->current_process != 0u) {
+        if (paging_switch_kernel() != 0) return -1;
+        cpu->current_process = 0u;
+    }
     process_list = 0;
     next_pid = 1;
     return 0;
@@ -439,6 +449,13 @@ int process_selftest(void)
         return -5;
     if (process_create(&parent, &child, 1002u, PROS_SECURITY_LIMITED) == 0)
         return -6;
+
+    /* Current-process publication must follow a successful CR3 transition. */
+    if (process_set_current(&parent) != 0 ||
+        process_current() != &parent)
+        return -32;
+    if (process_set_current(0) != 0 || process_current() != 0)
+        return -33;
 
     /* Quarantine must prevent an ordinary state transition from escaping
      * the security-enforced BLOCKED state. */
