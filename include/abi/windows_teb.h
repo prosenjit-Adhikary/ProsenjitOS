@@ -82,6 +82,7 @@ int pros_win_teb_initialize(struct pros_win64_teb *teb,
                             uint64_t stack_limit,
                             uint64_t process_id,
                             uint64_t thread_id);
+int pros_win_teb_set_peb(struct pros_win64_teb *teb, uint64_t peb_user_address);
 int pros_win_teb_set_last_error(struct pros_win64_teb *teb, uint32_t value);
 int pros_win_teb_get_last_error(const struct pros_win64_teb *teb,
                                 uint32_t *value_out);
