@@ -3929,8 +3929,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
      * separately; this verifies publication and cleanup invariants.
      */
     {
-        static struct pros_process spawn_probe;
-        static struct pros_thread spawn_probe_thread;
+        struct pros_process *spawn_probe = 0;
+        struct pros_thread *spawn_probe_thread = 0;
+        uint64_t terminal_child_pid = 0u;
         static struct pros_process spawn_failure_probe;
         static struct pros_thread spawn_failure_thread;
         struct pros_file_admission_record spawn_admission;
@@ -3956,21 +3957,33 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
         serial_write("ProsenjitOS: retained process/thread Windows HANDLE lifecycle regression passed\n");
 
-        if (process_spawn(&init_process, &spawn_probe, &spawn_probe_thread,
-                          0xD001u, 0xD001u, PROS_SECURITY_LIMITED,
-                          boot_user_elf, boot_elf_offset + user_text_size,
-                          &spawn_admission, elf_argv, 2u, elf_envp, 1u) != 0 ||
-            process_lookup(0xD001u) != &spawn_probe ||
-            process_state(&spawn_probe) != PROS_PROCESS_READY ||
-            thread_state(&spawn_probe_thread) != PROS_THREAD_READY ||
-            spawn_probe_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
-            spawn_probe_thread.interrupt_frame !=
-                &spawn_probe_thread.user_interrupt_frame_storage ||
-            spawn_probe_thread.interrupt_frame->rip != spawn_probe.user_entry ||
-            spawn_probe_thread.interrupt_frame->cs != 0x1Bu ||
-            spawn_probe_thread.interrupt_frame->user_ss != 0x23u ||
-            spawn_probe_thread.interrupt_frame->rflags != 0x202u) {
-            serial_write("ProsenjitOS: ERROR native spawn prepare/publish regression failed\n");
+        /*
+         * External PROCESS/THREAD HANDLE references may outlive registry unlink
+         * only for kernel-owned descriptors. Keep this terminal-wait fixture on
+         * the owned spawn path; caller-owned process storage must remain fail-closed.
+         */
+        if (process_spawn_owned(&init_process, PROS_SECURITY_LIMITED,
+                                boot_user_elf,
+                                boot_elf_offset + user_text_size,
+                                &spawn_admission, elf_argv, 2u,
+                                elf_envp, 1u, &terminal_child_pid) != 0 ||
+            terminal_child_pid == 0u) {
+            serial_write("ProsenjitOS: ERROR native owned spawn prepare/publish regression failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        spawn_probe = process_lookup(terminal_child_pid);
+        spawn_probe_thread = process_owned_thread_lookup(terminal_child_pid);
+        if (!spawn_probe || !spawn_probe_thread ||
+            process_state(spawn_probe) != PROS_PROCESS_READY ||
+            thread_state(spawn_probe_thread) != PROS_THREAD_READY ||
+            spawn_probe_thread->interrupt_frame_kind != PROS_INTERRUPT_FRAME_USER ||
+            spawn_probe_thread->interrupt_frame !=
+                &spawn_probe_thread->user_interrupt_frame_storage ||
+            spawn_probe_thread->interrupt_frame->rip != spawn_probe->user_entry ||
+            spawn_probe_thread->interrupt_frame->cs != 0x1Bu ||
+            spawn_probe_thread->interrupt_frame->user_ss != 0x23u ||
+            spawn_probe_thread->interrupt_frame->rflags != 0x202u) {
+            serial_write("ProsenjitOS: ERROR native owned spawn prepare/publish regression failed\\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
 
@@ -3979,10 +3992,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
          * The CPL3 fixture can then wait on terminal objects after registry unlink.
          */
         cpl3_wait_signaled_process_handle = pros_win_handle_install(
-            init_process.windows_handles, &spawn_probe.object,
+            init_process.windows_handles, &spawn_probe->object,
             PROS_WIN_ACCESS_SYNCHRONIZE, PROSENJIT_CAP_READ, 0u);
         cpl3_wait_signaled_thread_handle = pros_win_handle_install(
-            init_process.windows_handles, &spawn_probe_thread.waitable_object,
+            init_process.windows_handles, &spawn_probe_thread->waitable_object,
             PROS_WIN_ACCESS_SYNCHRONIZE, PROSENJIT_CAP_READ, 0u);
         if (cpl3_wait_signaled_process_handle == PROS_WIN_HANDLE_INVALID ||
             cpl3_wait_signaled_thread_handle == PROS_WIN_HANDLE_INVALID) {
@@ -3992,15 +4005,15 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
 
         /* Match the validated USER continuation contract used by the process
          * lifecycle self-test before committing child termination. */
-        spawn_probe_thread.interrupt_frame =
-            &spawn_probe_thread.user_interrupt_frame_storage;
-        spawn_probe_thread.interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
-        spawn_probe_thread.user_interrupt_frame_storage.cs = 0x1Bu;
-        spawn_probe_thread.user_interrupt_frame_storage.user_ss = 0x23u;
-        spawn_probe_thread.user_interrupt_frame_storage.user_rsp = 0x1000u;
-        spawn_probe_thread.user_interrupt_frame_storage.rflags = 0x202u;
+        spawn_probe_thread->interrupt_frame =
+            &spawn_probe_thread->user_interrupt_frame_storage;
+        spawn_probe_thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
+        spawn_probe_thread->user_interrupt_frame_storage.cs = 0x1Bu;
+        spawn_probe_thread->user_interrupt_frame_storage.user_ss = 0x23u;
+        spawn_probe_thread->user_interrupt_frame_storage.user_rsp = 0x1000u;
+        spawn_probe_thread->user_interrupt_frame_storage.rflags = 0x202u;
 
-        int terminal_exit_rc = process_exit(&spawn_probe, 42);
+        int terminal_exit_rc = process_exit(spawn_probe, 42);
         if (terminal_exit_rc != 0) {
             serial_write("ProsenjitOS: ERROR terminal HANDLE child exit rc=");
             serial_hex64((uint64_t)(int64_t)terminal_exit_rc);
@@ -4008,38 +4021,38 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
         int terminal_reap_rc =
-            process_wait(&init_process, 0xD001u, &spawn_exit_code);
+            process_wait(&init_process, terminal_child_pid, &spawn_exit_code);
         if (terminal_reap_rc != 0 || spawn_exit_code != 42) {
             serial_write("ProsenjitOS: ERROR terminal HANDLE child reap rc=");
             serial_hex64((uint64_t)(int64_t)terminal_reap_rc);
             serial_write(" stage=");
             serial_hex64(process_wait_last_failure_stage());
             serial_write(" state=");
-            serial_hex64(spawn_probe.state);
+            serial_hex64(spawn_probe->state);
             serial_write(" busy=");
-            serial_hex64(spawn_probe.teardown_busy);
+            serial_hex64(spawn_probe->teardown_busy);
             serial_write(" refs=");
-            serial_hex64(spawn_probe.object.refcount);
+            serial_hex64(spawn_probe->object.refcount);
             serial_write(" anchors=");
-            serial_hex64(spawn_probe.thread_object_anchors);
+            serial_hex64(spawn_probe->thread_object_anchors);
             serial_write(" thread_state=");
-            serial_hex64(spawn_probe_thread.state);
+            serial_hex64(spawn_probe_thread->state);
             serial_write(" thread_refs=");
-            serial_hex64(spawn_probe_thread.waitable_object.refcount);
+            serial_hex64(spawn_probe_thread->waitable_object.refcount);
             serial_write("\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
-        if (process_lookup(0xD001u) != 0 ||
-            spawn_probe.address_space.root != 0 ||
-            spawn_probe_thread.kernel_stack_base != 0 ||
-            process_object_is_signaled(&spawn_probe) != 1 ||
-            thread_object_is_signaled(&spawn_probe_thread) != 1) {
+        if (process_lookup(terminal_child_pid) != 0 ||
+            spawn_probe->address_space.root != 0 ||
+            spawn_probe_thread->kernel_stack_base != 0 ||
+            process_object_is_signaled(spawn_probe) != 1 ||
+            thread_object_is_signaled(spawn_probe_thread) != 1) {
             serial_write("ProsenjitOS: ERROR terminal HANDLE terminal-state check failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
-        if (spawn_probe.object.refcount != 2u ||
-            spawn_probe.thread_object_anchors != 1u ||
-            spawn_probe_thread.waitable_object.refcount != 1u) {
+        if (spawn_probe->object.refcount != 2u ||
+            spawn_probe->thread_object_anchors != 1u ||
+            spawn_probe_thread->waitable_object.refcount != 1u) {
             serial_write("ProsenjitOS: ERROR terminal HANDLE retained-reference check failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
