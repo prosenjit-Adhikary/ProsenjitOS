@@ -4012,6 +4012,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         if (terminal_reap_rc != 0 || spawn_exit_code != 42) {
             serial_write("ProsenjitOS: ERROR terminal HANDLE child reap rc=");
             serial_hex64((uint64_t)(int64_t)terminal_reap_rc);
+            serial_write(" stage=");
+            serial_hex64(process_wait_last_failure_stage());
             serial_write(" state=");
             serial_hex64(spawn_probe.state);
             serial_write(" busy=");
