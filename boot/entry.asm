@@ -437,6 +437,17 @@ user_test_entry:
     cmp eax, 258                ; WAIT_TIMEOUT after WaitAll continuation
     jne .user_halt
 
+    ; Mixed PROCESS/EVENT WaitAny must publish both owner links, block, and
+    ; retire both links when the shared finite deadline wins.
+    mov eax, 21
+    lea rdi, [r14 + 272]        ; [current PROCESS, unsignaled EVENT]
+    mov esi, 2
+    xor edx, edx
+    mov ecx, 100                ; finite WaitAny deadline
+    int 0x80
+    cmp eax, 258                ; WAIT_TIMEOUT after mixed-owner continuation
+    jne .user_halt
+
     ; The rejected duplicate and incomplete WaitAll must not consume EVENT.
     mov eax, 20
     mov rdi, [r14 + 8]
