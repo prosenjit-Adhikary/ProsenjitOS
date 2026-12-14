@@ -40,23 +40,11 @@
 #include "security_hardening.h"
 #include "acpi_boot.h"
 #include "acpi_root.h"
-#include "acpi_fadt.h"
 #include "acpi_madt.h"
 #include "cpu_features.h"
-#include "cpu_topology.h"
-#include "cpu_runtime.h"
-#include "cpu_local.h"
-#include "cpu_arch.h"
-#include "kernel_cpu.h"
 #include "apic.h"
 #include "../include/abi/syscall.h"
 #include "../include/abi/boot.h"
-
-/* Bootstrap stack symbols are consumed by early LAPIC/CPU-local initialization. */
-extern char stack_top[];
-extern char ist1_stack_top[];
-extern char ist2_stack_top[];
-extern char ist3_stack_top[];
 
 #define MULTIBOOT2_BOOT_MAGIC 0x36D76289u
 #define PROSENJIT_NATIVE_BOOT_MAGIC 0x534F5250u
@@ -74,8 +62,6 @@ static struct pros_interrupt_frame scheduler_worker_frame;
 static volatile uint64_t scheduler_test_init_progress;
 static volatile uint64_t scheduler_test_worker_progress;
 static volatile uint64_t health_exception_count;
-static volatile uint64_t health_nmi_count;
-static uint64_t kernel_nmi_count(void);
 static volatile uint64_t health_page_fault_count;
 static volatile uint64_t health_recovered_page_fault_count;
 static volatile uint64_t health_last_exception_vector;
@@ -98,28 +84,12 @@ static struct pros_storage_volume xhci_storage_volumes[PROS_STORAGE_MAX_VOLUMES]
 static struct pros_vfs_mount xhci_storage_mounts[PROS_STORAGE_MAX_VOLUMES];
 
 #define BOOT_ACPI_EARLY_PHYS_LIMIT (1ULL << 30)
-#define PROS_CPU_AP_STACK_BYTES (16u * 1024u)
-#define PROS_CPU_AP_STACK_COUNT 4u
 static uint8_t boot_acpi_rsdp[PROS_ACPI_MB2_MAX_RSDP_SIZE]
     __attribute__((aligned(16)));
 static size_t boot_acpi_rsdp_size;
 static struct pros_acpi_root_result boot_acpi_topology;
-static struct pros_acpi_pm_timer boot_acpi_pm_timer;
-static uint8_t boot_acpi_pm_timer_valid;
-static volatile uint32_t *boot_acpi_pm_timer_mmio;
 static struct pros_acpi_madt_info boot_acpi_madt;
 static struct pros_cpu_features boot_cpu_features;
-static struct pros_cpu_topology boot_cpu_topology;
-static struct pros_cpu_runtime boot_cpu_runtime;
-static struct pros_cpu_local_registry boot_cpu_local_registry;
-/* Per-logical-CPU descriptor storage and private AP stacks. APs remain offline
- * until a later INIT/SIPI path installs this state on the target processor. */
-static struct pros_cpu_arch_state boot_cpu_arch_states[PROS_CPU_TOPOLOGY_MAX_CPUS]
-    __attribute__((aligned(64)));
-static volatile uint32_t boot_cpu_arch_live;
-static uint8_t boot_cpu_ap_stacks[PROS_CPU_TOPOLOGY_MAX_CPUS]
-    [PROS_CPU_AP_STACK_COUNT][PROS_CPU_AP_STACK_BYTES]
-    __attribute__((aligned(4096)));
 static struct pros_apic_base_info boot_apic_base;
 static volatile uint32_t *boot_lapic_mmio;
 static struct pros_apic_lapic_info boot_lapic_info;
@@ -127,14 +97,10 @@ static struct pros_apic_ioapic_probe
     boot_ioapic_probes[PROS_ACPI_MADT_MAX_IOAPICS];
 static uint32_t boot_ioapic_count;
 static uint8_t boot_ioapic_routes_masked;
-static uint8_t boot_lapic_lint0_extint_enabled;
-static uint8_t boot_apic_lapic_timer_scheduler_active;
-static volatile uint64_t boot_pic_extint_lapic_eoi_count;
 static volatile uint64_t apic_spurious_interrupt_count;
 static volatile uint64_t apic_error_interrupt_count;
 static volatile uint64_t apic_unexpected_interrupt_count;
 static volatile uint64_t apic_eoi_dispatch_count;
-static volatile uint64_t apic_lapic_timer_eoi_count;
 static struct pros_apic_vector_registry boot_apic_vectors;
 static pros_apic_irq_handler boot_apic_handlers[256];
 static uint32_t boot_apic_vector_gsi[256];
@@ -143,47 +109,6 @@ static uint8_t boot_apic_vector_pic_irq[256];
 static uint8_t boot_apic_vector_pic_valid[256];
 static uint8_t boot_apic_vector_pic_snapshot_valid[256];
 static uint8_t boot_apic_vector_pic_was_masked[256];
-
-/*
- * Resolve the executing processor only through the initialized xAPIC
- * identity register and validated online registry. No GS_BASE assumption is
- * made; before LAPIC/registry publication this accessor fails closed.
- */
-struct pros_cpu_local *kernel_cpu_current_local(void)
-{
-    struct pros_cpu_local *cpu = 0;
-    if (!boot_lapic_mmio || boot_cpu_local_registry.count == 0u ||
-        boot_cpu_local_registry.count != boot_cpu_topology.count)
-        return 0;
-
-    const uint32_t id_register =
-        boot_lapic_mmio[0x20u / sizeof(uint32_t)];
-    if (pros_cpu_local_current_xapic(
-            &boot_cpu_local_registry, id_register, &cpu) !=
-        PROS_CPU_LOCAL_OK)
-        return 0;
-    return cpu;
-}
-
-struct pros_cpu_arch_state *kernel_cpu_current_arch_state(
-    struct pros_cpu_local **cpu_out)
-{
-    if (!cpu_out)
-        return 0;
-    *cpu_out = 0;
-
-    struct pros_cpu_local *cpu = kernel_cpu_current_local();
-    if (!cpu)
-        return 0;
-
-    struct pros_cpu_arch_state *state = pros_cpu_arch_state_for_cpu(
-        cpu, boot_cpu_arch_states, boot_cpu_topology.count);
-    if (!state)
-        return 0;
-
-    *cpu_out = cpu;
-    return state;
-}
 static uint8_t boot_apic_vector_pic_cascade_was_masked[256];
 static uint8_t boot_apic_vector_unmasked[256];
 static volatile uint32_t boot_apic_rtc_periodic_count;
@@ -292,12 +217,12 @@ static int acpi_phys_reader(void *context, uint64_t physical,
     if (!reader || !mapped || length == 0u)
         return -1;
 
-    /* Reuse the bootstrap identity map when the complete range is covered. */
-    if (physical < BOOT_ACPI_EARLY_PHYS_LIMIT &&
-        length <= BOOT_ACPI_EARLY_PHYS_LIMIT - physical) {
-        *mapped = (const uint8_t *)(uintptr_t)physical;
-        return 0;
-    }
+    /*
+     * Never infer accessibility from the bootstrap-map limit. The active
+     * kernel page table may differ from the early map, and firmware tables
+     * can occupy reserved ranges near RAM boundaries. Map every ACPI RAM
+     * interval through the dedicated firmware virtual window instead.
+     */
 
     for (uint32_t i = 0u; i < reader->mapping_count; ++i) {
         const struct boot_acpi_reader_mapping *entry =
@@ -492,129 +417,6 @@ static void acpi_capture_boot_rsdp(uint32_t boot_magic, uint32_t boot_info,
         acpi_scan_bios_rsdp();
 }
 
-static int acpi_pm_timer_read(uint32_t *value_out)
-{
-    uint32_t value;
-
-    if (!value_out || !boot_acpi_pm_timer_valid)
-        return -1;
-    if (boot_acpi_pm_timer.address_space == PROS_ACPI_GAS_SYSTEM_IO) {
-        uint16_t port;
-        if (boot_acpi_pm_timer.address > 0xFFFCu)
-            return -1;
-        port = (uint16_t)boot_acpi_pm_timer.address;
-        __asm__ volatile ("inl %w1, %0" : "=a"(value) : "Nd"(port));
-    } else if (boot_acpi_pm_timer.address_space ==
-                   PROS_ACPI_GAS_SYSTEM_MEMORY &&
-               boot_acpi_pm_timer_mmio) {
-        value = *boot_acpi_pm_timer_mmio;
-    } else {
-        return -1;
-    }
-
-    *value_out = value & boot_acpi_pm_timer.counter_mask;
-    return 0;
-}
-
-static uint32_t acpi_pm_timer_delta(uint32_t start, uint32_t end)
-{
-    return (end - start) & boot_acpi_pm_timer.counter_mask;
-}
-
-static int acpi_pm_timer_selftest(void)
-{
-    uint32_t start;
-    uint32_t current;
-    uint64_t spin_budget = 1000000ULL;
-
-    if (acpi_pm_timer_read(&start) != 0)
-        return -1;
-    while (spin_budget-- != 0u) {
-        if (acpi_pm_timer_read(&current) != 0)
-            return -1;
-        {
-            uint32_t delta = acpi_pm_timer_delta(start, current);
-            if (delta != 0u &&
-                delta < (boot_acpi_pm_timer.counter_mask >> 1))
-                return 0;
-        }
-        __asm__ volatile ("pause" ::: "memory");
-    }
-    return -1;
-}
-
-static void acpi_discover_fadt_pm_timer(
-    struct boot_acpi_reader_context *reader)
-{
-    static const uint8_t signature[4] = {'F', 'A', 'C', 'P'};
-    struct pros_acpi_table_result fadt;
-    struct pros_acpi_pm_timer decoded;
-    const uint8_t *fadt_bytes = 0;
-    int rc;
-
-    if (!reader)
-        return;
-    rc = pros_acpi_find_table(boot_acpi_rsdp, boot_acpi_rsdp_size,
-                              acpi_phys_reader, reader, signature, &fadt);
-    if (rc != PROS_ACPI_ROOT_OK) {
-        serial_write("ProsenjitOS: ACPI FADT/FACP lookup unavailable rc=");
-        serial_hex64((uint64_t)(int64_t)rc);
-        serial_write("; independent PM timer reference unavailable\n");
-        return;
-    }
-    rc = acpi_phys_reader(reader, fadt.table_phys, fadt.table_length,
-                          &fadt_bytes);
-    if (rc != 0) {
-        serial_write("ProsenjitOS: ACPI FADT mapping failed; PM timer unavailable\n");
-        return;
-    }
-    rc = pros_acpi_fadt_decode_pm_timer(fadt_bytes, fadt.table_length,
-                                        &decoded);
-    if (rc != PROS_ACPI_FADT_OK) {
-        serial_write("ProsenjitOS: ACPI FADT PM timer descriptor rejected rc=");
-        serial_hex64((uint64_t)(int64_t)rc);
-        serial_write("\n");
-        return;
-    }
-
-    boot_acpi_pm_timer = decoded;
-    if (decoded.address_space == PROS_ACPI_GAS_SYSTEM_MEMORY) {
-        uint64_t virtual_address = 0u;
-        if (paging_map_mmio_region(decoded.address, sizeof(uint32_t),
-                                   &virtual_address) != 0) {
-            serial_write("ProsenjitOS: ACPI PM timer MMIO mapping failed; PM timer unavailable\n");
-            return;
-        }
-        boot_acpi_pm_timer_mmio =
-            (volatile uint32_t *)(uintptr_t)virtual_address;
-    }
-
-    boot_acpi_pm_timer_valid = 1u;
-    if (acpi_pm_timer_selftest() != 0) {
-        boot_acpi_pm_timer_valid = 0u;
-        if (boot_acpi_pm_timer_mmio) {
-            paging_unmap_mmio_region(
-                (uint64_t)(uintptr_t)boot_acpi_pm_timer_mmio,
-                sizeof(uint32_t));
-            boot_acpi_pm_timer_mmio = 0;
-        }
-        serial_write("ProsenjitOS: ACPI PM timer monotonic-read self-test failed; reference rejected\n");
-        return;
-    }
-
-    serial_write("ProsenjitOS: ACPI FADT PM timer validated; address space=");
-    serial_hex64(decoded.address_space);
-    serial_write("; address=");
-    serial_hex64(decoded.address);
-    serial_write("; width=");
-    serial_hex64(decoded.width_bits);
-    serial_write("; mask=");
-    serial_hex64(decoded.counter_mask);
-    serial_write("; frequency=");
-    serial_hex64(PROS_ACPI_PM_TIMER_HZ);
-    serial_write("\n");
-}
-
 static void acpi_discover_boot_topology(void)
 {
     struct boot_acpi_reader_context reader = {0};
@@ -636,15 +438,7 @@ static void acpi_discover_boot_topology(void)
         serial_write("; RSDP bytes=");
         for (uint32_t i = 0u; i < 20u; ++i)
             serial_hex64(boot_acpi_rsdp[i]);
-        serial_write("; root signature bytes=");
-        if (rsdt_physical != 0u &&
-            rsdt_physical + 4u <= BOOT_ACPI_EARLY_PHYS_LIMIT) {
-            const volatile uint8_t *signature =
-                (const volatile uint8_t *)(uintptr_t)rsdt_physical;
-            for (uint32_t i = 0u; i < 4u; ++i)
-                serial_hex64(signature[i]);
-        }
-        serial_write("\n");
+        serial_write("; root table will be accessed through validated firmware mapping\n");
     }
     rc = pros_acpi_find_madt(boot_acpi_rsdp, boot_acpi_rsdp_size,
                              acpi_phys_reader, &reader,
@@ -664,9 +458,6 @@ static void acpi_discover_boot_topology(void)
     serial_write(boot_acpi_topology.used_xsdt ? "XSDT" : "RSDT");
     serial_write("\n");
 
-    /* FADT is optional; its absence must not invalidate a usable MADT. */
-    acpi_discover_fadt_pm_timer(&reader);
-
     {
         const uint8_t *madt_bytes = 0;
         rc = acpi_phys_reader(&reader, boot_acpi_topology.madt_phys,
@@ -683,29 +474,6 @@ static void acpi_discover_boot_topology(void)
             return;
         }
     }
-
-#if defined(PROS_APIC_QEMU_TEST_FORCE_LINT0_NMI)
-    /*
-     * Test-only boot image hook: inject a valid all-processors LINT0 NMI
-     * route after the production MADT parser has completed. This exercises
-     * the otherwise firmware-dependent PM-timer scheduler handoff in QEMU.
-     */
-    if (boot_acpi_madt.cpu_count == 0u ||
-        boot_acpi_madt.nmi_count >= PROS_ACPI_MADT_MAX_NMIS) {
-        serial_write("ProsenjitOS: QEMU LINT0-NMI test injection cannot fit a MADT route; halting\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-    if (!pros_acpi_madt_has_lint_nmi(
-            &boot_acpi_madt, boot_acpi_madt.cpus[0].processor_uid, 0u)) {
-        struct pros_acpi_madt_nmi *test_nmi =
-            &boot_acpi_madt.nmis[boot_acpi_madt.nmi_count++];
-        test_nmi->processor_uid = UINT32_MAX;
-        test_nmi->flags = 0u;
-        test_nmi->lint = 0u;
-        test_nmi->all_processors = 1u;
-    }
-    serial_write("ProsenjitOS: QEMU test injected BSP LINT0 NMI reservation\n");
-#endif
 
     serial_write("ProsenjitOS: ACPI MADT parsed; CPUs=");
     serial_hex64(boot_acpi_madt.cpu_count);
@@ -782,28 +550,6 @@ static int apic_quiesce_enabled_lapic_before_ioapic(void)
     return rc;
 }
 
-static int boot_cpu_ap_stack_is_kernel_rw_nx(uint64_t stack_top)
-{
-    const uint64_t stack_bytes = PROS_CPU_AP_STACK_BYTES;
-    const uint64_t page_bytes = 0x1000u;
-    uint64_t stack_base;
-    if ((stack_top & (page_bytes - 1u)) != 0u || stack_top < stack_bytes)
-        return 0;
-    stack_base = stack_top - stack_bytes;
-    for (uint64_t offset = 0u; offset < stack_bytes; offset += page_bytes) {
-        const uint64_t page = stack_base + offset;
-        uint64_t flags = 0u;
-        if (paging_query_page(page, &flags) != 0 ||
-            paging_translate(page) == 0u ||
-            (flags & PROSENJIT_PAGE_PRESENT) == 0u ||
-            (flags & PROSENJIT_PAGE_WRITABLE) == 0u ||
-            (flags & PROSENJIT_PAGE_USER) != 0u ||
-            (flags & PROSENJIT_PAGE_NX) == 0u)
-            return 0;
-    }
-    return 1;
-}
-
 static void apic_probe_boot_lapic(void)
 {
     uint64_t mapped = 0u;
@@ -865,167 +611,6 @@ static void apic_probe_boot_lapic(void)
         }
         boot_lapic_mmio = registers;
     }
-
-    /*
-     * Publish only a validated xAPIC-mode CPU candidate registry. This is
-     * discovery/lifecycle metadata, not AP startup: INIT/SIPI and per-CPU
-     * architectural state remain disabled until their own implementation
-     * and multi-vCPU validation are complete. x2APIC-format entries are
-     * deliberately rejected while the active backend is xAPIC-only.
-     */
-    {
-        int topology_rc = pros_cpu_topology_build(
-            &boot_acpi_madt, boot_lapic_info.apic_id, 0u,
-            &boot_cpu_topology);
-        int runtime_rc = topology_rc == PROS_CPU_TOPOLOGY_OK ?
-            pros_cpu_runtime_init(&boot_cpu_runtime, &boot_cpu_topology) :
-            PROS_CPU_RUNTIME_EINVAL;
-        int local_rc = runtime_rc == PROS_CPU_RUNTIME_OK ?
-            pros_cpu_local_init(&boot_cpu_local_registry, &boot_cpu_topology) :
-            PROS_CPU_LOCAL_EINVAL;
-        int arch_rc = PROS_CPU_ARCH_EINVAL;
-
-        if (topology_rc == PROS_CPU_TOPOLOGY_OK &&
-            runtime_rc == PROS_CPU_RUNTIME_OK &&
-            local_rc == PROS_CPU_LOCAL_OK) {
-            struct pros_cpu_local *bsp =
-                &boot_cpu_local_registry.cpus[boot_cpu_topology.bsp_index];
-            struct pros_cpu_local *current_cpu =
-                kernel_cpu_current_local();
-
-            /*
-             * Cross-check the hardware ID register against the online
-             * registry before preparing the BSP's private descriptor image.
-             * The shared accessor is the scheduler/architecture boundary;
-             * it does not infer identity from GS_BASE.
-             */
-            if (!current_cpu || current_cpu != bsp) {
-                arch_rc = PROS_CPU_ARCH_EFORMAT;
-            } else {
-                arch_rc = pros_cpu_arch_prepare(
-                    &boot_cpu_arch_states[boot_cpu_topology.bsp_index], bsp,
-                    (uint64_t)(uintptr_t)stack_top,
-                    (uint64_t)(uintptr_t)ist1_stack_top,
-                    (uint64_t)(uintptr_t)ist2_stack_top,
-                    (uint64_t)(uintptr_t)ist3_stack_top);
-            }
-
-            /*
-             * Prepare private, page-aligned kernel/IST stacks and GDT/TSS
-             * images for every discovered AP. Verify the complete stack
-             * mappings are present, supervisor-writable and NX before
-             * embedding their tops in a TSS. This remains memory preparation:
-             * no AP is started, no privileged descriptor load is executed,
-             * and AP lifecycle state remains DISCOVERED/offline.
-             */
-            for (uint32_t cpu_index = 0u;
-                 arch_rc == PROS_CPU_ARCH_OK &&
-                 cpu_index < boot_cpu_topology.count; ++cpu_index) {
-                struct pros_cpu_local *cpu =
-                    &boot_cpu_local_registry.cpus[cpu_index];
-                if (cpu_index == boot_cpu_topology.bsp_index)
-                    continue;
-                if (cpu->is_bsp != 0u ||
-                    __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
-                    pros_cpu_runtime_state(&boot_cpu_runtime, cpu_index) !=
-                        PROS_CPU_DISCOVERED) {
-                    arch_rc = PROS_CPU_ARCH_EFORMAT;
-                    break;
-                }
-                uint64_t stack_tops[PROS_CPU_AP_STACK_COUNT];
-                for (uint32_t stack_index = 0u;
-                     stack_index < PROS_CPU_AP_STACK_COUNT; ++stack_index) {
-                    stack_tops[stack_index] = (uint64_t)(uintptr_t)
-                        &boot_cpu_ap_stacks[cpu_index][stack_index]
-                            [PROS_CPU_AP_STACK_BYTES];
-                    if (!boot_cpu_ap_stack_is_kernel_rw_nx(
-                            stack_tops[stack_index])) {
-                        arch_rc = PROS_CPU_ARCH_EADDRESS;
-                        break;
-                    }
-                }
-                if (arch_rc != PROS_CPU_ARCH_OK)
-                    break;
-                arch_rc = pros_cpu_arch_prepare(
-                    &boot_cpu_arch_states[cpu_index], cpu,
-                    stack_tops[0], stack_tops[1],
-                    stack_tops[2], stack_tops[3]);
-            }
-
-            /*
-             * Publish only immutable IDT image metadata for every discovered
-             * CPU slot. This does not load an AP IDT or mark an AP online;
-             * AP startup remains gated until INIT/SIPI and privileged entry
-             * sequencing are implemented and validated.
-             */
-            for (uint32_t cpu_index = 0u;
-                 arch_rc == PROS_CPU_ARCH_OK &&
-                 cpu_index < boot_cpu_topology.count; ++cpu_index) {
-                struct idt_pointer cpu_idtr;
-                struct pros_cpu_local *cpu =
-                    &boot_cpu_local_registry.cpus[cpu_index];
-                if (pros_cpu_idt_get_pointer(cpu_index, &cpu_idtr) != 0) {
-                    arch_rc = PROS_CPU_ARCH_EFORMAT;
-                    break;
-                }
-                cpu->idt_base = cpu_idtr.base;
-                cpu->idt_limit = cpu_idtr.limit;
-            }
-
-            if (arch_rc == PROS_CPU_ARCH_OK) {
-                for (uint32_t cpu_index = 0u;
-                     cpu_index < boot_cpu_topology.count; ++cpu_index) {
-                    const struct pros_cpu_local *cpu =
-                        &boot_cpu_local_registry.cpus[cpu_index];
-                    if (pros_cpu_arch_validate(
-                            &boot_cpu_arch_states[cpu_index], cpu) !=
-                        PROS_CPU_ARCH_OK) {
-                        arch_rc = PROS_CPU_ARCH_EFORMAT;
-                        break;
-                    }
-                    if (cpu_index != boot_cpu_topology.bsp_index &&
-                        (cpu->kernel_stack_top == 0u ||
-                         cpu->ist1_stack_top == 0u ||
-                         cpu->ist2_stack_top == 0u ||
-                         cpu->ist3_stack_top == 0u ||
-                         __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 0u ||
-                         pros_cpu_runtime_state(&boot_cpu_runtime, cpu_index) !=
-                             PROS_CPU_DISCOVERED)) {
-                        arch_rc = PROS_CPU_ARCH_EFORMAT;
-                        break;
-                    }
-                }
-            }
-            if (arch_rc == PROS_CPU_ARCH_OK &&
-                pros_cpu_local_validate(&boot_cpu_local_registry) !=
-                    PROS_CPU_LOCAL_OK)
-                arch_rc = PROS_CPU_ARCH_EFORMAT;
-        }
-
-        if (topology_rc == PROS_CPU_TOPOLOGY_OK &&
-            runtime_rc == PROS_CPU_RUNTIME_OK &&
-            local_rc == PROS_CPU_LOCAL_OK &&
-            arch_rc == PROS_CPU_ARCH_OK) {
-            serial_write("ProsenjitOS: CPU lifecycle/local registries and private GDT/TSS/IDT metadata prepared; candidates=");
-            serial_hex64(boot_cpu_topology.count);
-            serial_write("; online=");
-            serial_hex64(pros_cpu_runtime_online_count(&boot_cpu_runtime));
-            serial_write("; AP private stack sets prepared=");
-            serial_hex64(boot_cpu_topology.count - 1u);
-            serial_write("; APs remain offline; INIT/SIPI remains gated\n");
-        } else {
-            serial_write("ProsenjitOS: CPU topology/lifecycle/local registry rejected; AP startup remains gated; topology rc=");
-            serial_hex64((uint64_t)(int64_t)topology_rc);
-            serial_write("; runtime rc=");
-            serial_hex64((uint64_t)(int64_t)runtime_rc);
-            serial_write("; local rc=");
-            serial_hex64((uint64_t)(int64_t)local_rc);
-            serial_write("; arch rc=");
-            serial_hex64((uint64_t)(int64_t)arch_rc);
-            serial_write("\n");
-        }
-    }
-
     serial_write("ProsenjitOS: LAPIC ID/version validated; LVTs masked; SVR enabled; APIC ID=");
     serial_hex64(boot_lapic_info.apic_id);
     serial_write("; version=");
@@ -1136,38 +721,6 @@ static int apic_disable_global_delivery(void)
 
     boot_apic_base.globally_enabled = 0u;
     return PROS_APIC_OK;
-}
-
-static void apic_fallback_to_legacy_pic_pit(const char *reason)
-{
-    uint64_t flags;
-    uint8_t irq0_masked = 1u;
-    int rc = PROS_APIC_OK;
-
-    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
-    if (boot_lapic_mmio && boot_apic_base.globally_enabled) {
-        pros_apic_lapic_disable_delivery(
-            boot_lapic_mmio, boot_lapic_info.max_lvt_entry);
-        rc = apic_disable_global_delivery();
-    }
-    if (rc != PROS_APIC_OK) {
-        serial_write("ProsenjitOS: FATAL APIC-to-PIC/PIT fallback could not disable APIC; halting rc=");
-        serial_hex64((uint64_t)(int64_t)rc);
-        serial_write("\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-    if (pic_set_irq_mask(0u, 0u) != 0 ||
-        pic_get_irq_mask(0u, &irq0_masked) != 0 || irq0_masked != 0u) {
-        serial_write("ProsenjitOS: FATAL APIC-to-PIC/PIT fallback could not restore PIT IRQ0; halting\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-    boot_lapic_mmio = 0;
-    boot_lapic_lint0_extint_enabled = 0u;
-    boot_apic_lapic_timer_scheduler_active = 0u;
-    __asm__ volatile ("pushq %0; popfq" : : "r"(flags) : "memory", "cc");
-    serial_write("ProsenjitOS: ");
-    serial_write(reason ? reason : "APIC scheduler clock unavailable");
-    serial_write("; legacy PIC/PIT restored with IRQ0 unmasked and IOAPIC routes masked\n");
 }
 
 static void apic_quiesce_boot_lapic(void)
@@ -1307,156 +860,6 @@ static void apic_discover_boot_base(uint8_t physical_bits)
     }
 }
 
-
-/*
- * Enable only BSP firmware-declared LINT NMI routes after IDT/IST1 and the
- * private BSP GDT/TSS are installed and validated. APs remain offline.
- */
-static void apic_enable_bsp_lint_nmis(void)
-{
-    uint32_t bsp_uid = 0u;
-    uint8_t bsp_found = 0u;
-    uint64_t saved_flags;
-    struct pros_cpu_local *current = 0;
-    struct pros_cpu_arch_state *state;
-    uint32_t configured = 0u;
-    if (!boot_lapic_mmio)
-        return;
-    state = kernel_cpu_current_arch_state(&current);
-    if (!state || !current || current->is_bsp != 1u ||
-        current->apic_id != boot_lapic_info.apic_id ||
-        current->idt_base == 0u || current->idt_limit != 4095u ||
-        pros_cpu_arch_validate(state, current) != PROS_CPU_ARCH_OK) {
-        serial_write("ProsenjitOS: BSP NMI routes withheld; IDT/IST/TSS readiness not proven\n");
-        return;
-    }
-    for (uint32_t i = 0u; i < boot_acpi_madt.cpu_count; ++i) {
-        if (boot_acpi_madt.cpus[i].apic_id == boot_lapic_info.apic_id) {
-            bsp_uid = boot_acpi_madt.cpus[i].processor_uid;
-            bsp_found = 1u;
-            break;
-        }
-    }
-    if (!bsp_found) {
-        serial_write("ProsenjitOS: BSP NMI routes withheld; firmware UID absent from MADT\n");
-        return;
-    }
-    /*
-     * LINT0 may carry the firmware NMI reservation only after a validated
-     * scheduler clock is already running on the fixed LAPIC timer vector.
-     * Without that handoff, the compatibility stage keeps legacy PIC/PIT.
-     */
-    if (pros_acpi_madt_has_lint_nmi(&boot_acpi_madt, bsp_uid, 0u) &&
-        !boot_apic_lapic_timer_scheduler_active) {
-        serial_write("ProsenjitOS: BSP LINT0 NMI route deferred; no validated LAPIC scheduler clock is active\n");
-        return;
-    }
-    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(saved_flags) : : "memory");
-    {
-        const uint64_t before = kernel_nmi_count();
-        int self_rc = pros_apic_lapic_send_nmi_self(boot_lapic_mmio, 1000000u);
-        uint32_t spin_budget = 1000000u;
-        while (self_rc == PROS_APIC_OK && spin_budget-- != 0u &&
-               kernel_nmi_count() == before)
-            __asm__ volatile ("pause" ::: "memory");
-        if (self_rc != PROS_APIC_OK || kernel_nmi_count() == before) {
-            __asm__ volatile ("pushq %0; popfq" : : "r"(saved_flags) : "memory", "cc");
-            serial_write("ProsenjitOS: BSP self-NMI/IST1 verification failed; firmware LINT inputs remain masked rc=");
-            serial_hex64((uint64_t)(int64_t)(self_rc == PROS_APIC_OK ? PROS_APIC_EBUSY : self_rc));
-            serial_write("\n");
-            return;
-        }
-    }
-    for (uint8_t lint = 0u; lint < 2u; ++lint) {
-        uint16_t nmi_flags = 0u;
-        int found = pros_acpi_madt_find_lint_nmi(
-            &boot_acpi_madt, bsp_uid, lint, &nmi_flags);
-        int rc;
-        if (found == 0)
-            continue; /* Unspecified LINT inputs stay masked. */
-        if (found < 0) {
-            serial_write("ProsenjitOS: malformed/ambiguous BSP MADT NMI route; LINT remains masked\n");
-            continue;
-        }
-        rc = pros_apic_lapic_lint_nmi_configure(
-            boot_lapic_mmio, lint, nmi_flags, 1u);
-        if (rc == PROS_APIC_OK)
-            rc = pros_apic_lapic_lint_nmi_configure(
-                boot_lapic_mmio, lint, nmi_flags, 0u);
-        if (rc != PROS_APIC_OK) {
-            (void)pros_apic_lapic_lint_nmi_configure(
-                boot_lapic_mmio, lint, nmi_flags, 1u);
-            serial_write("ProsenjitOS: BSP LINT NMI setup failed; input kept masked rc=");
-            serial_hex64((uint64_t)(int64_t)rc);
-            serial_write("\n");
-            continue;
-        }
-        ++configured;
-    }
-    __asm__ volatile ("pushq %0; popfq" : : "r"(saved_flags) : "memory", "cc");
-    serial_write("ProsenjitOS: BSP firmware LINT NMI routes enabled = ");
-    serial_hex64(configured);
-    serial_write("; AP LINT setup deferred until AP startup\n");
-}
-
-/*
- * Select the safe bootstrap clock route. Use LINT0 ExtINT only when firmware
- * has not reserved it for NMI; otherwise retain the LAPIC for PM-timer-based
- * calibration only when a validated independent FADT timer is available.
- */
-static void apic_enable_pic_extint_compat(void)
-{
-    uint32_t bsp_uid = 0u;
-    uint8_t bsp_found = 0u;
-    uint64_t flags;
-    int rc;
-
-    if (!boot_lapic_mmio)
-        return;
-
-    for (uint32_t i = 0u; i < boot_acpi_madt.cpu_count; ++i) {
-        if (boot_acpi_madt.cpus[i].apic_id == boot_lapic_info.apic_id) {
-            bsp_uid = boot_acpi_madt.cpus[i].processor_uid;
-            bsp_found = 1u;
-            break;
-        }
-    }
-    if (!bsp_found) {
-        serial_write("ProsenjitOS: PIC ExtINT compatibility withheld; BSP UID absent from MADT\n");
-        return;
-    }
-    if (pros_acpi_madt_has_lint_nmi(&boot_acpi_madt, bsp_uid, 0u)) {
-        /* Never borrow a firmware-reserved NMI pin for PIC ExtINT. If a
-         * validated ACPI PM timer exists, retain the LAPIC and calibrate its
-         * scheduler timer independently; otherwise use the legacy fallback. */
-        boot_lapic_lint0_extint_enabled = 0u;
-        if (boot_acpi_pm_timer_valid) {
-            serial_write("ProsenjitOS: BSP LINT0 reserved for NMI; ExtINT withheld; FADT PM timer selected as independent LAPIC calibration reference\n");
-            return;
-        }
-        apic_fallback_to_legacy_pic_pit(
-            "BSP LINT0 reserved for NMI and no validated ACPI PM timer exists");
-        return;
-    }
-
-    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
-    rc = pros_apic_lapic_lint0_set_extint(boot_lapic_mmio);
-    __asm__ volatile ("pushq %0; popfq" : : "r"(flags) : "memory", "cc");
-    if (rc != PROS_APIC_OK) {
-        serial_write("ProsenjitOS: LINT0 PIC ExtINT configuration failed rc=");
-        serial_hex64((uint64_t)(int64_t)rc);
-        serial_write("; PIT forwarding unavailable\n");
-        if (!boot_acpi_pm_timer_valid)
-            apic_fallback_to_legacy_pic_pit(
-                "LINT0 ExtINT setup failed and no validated ACPI PM timer exists");
-        return;
-    }
-
-    boot_lapic_lint0_extint_enabled = 1u;
-    serial_write("ProsenjitOS: LINT0 ExtINT forwarding enabled; PIC/PIT IRQ0 path preserved\n");
-}
-
-
 static void native_storage_fail(const char *stage, int rc)
 {
     serial_write("ProsenjitOS: ERROR native storage test ");
@@ -1477,14 +880,7 @@ struct idt_gate {
     uint32_t zero;
 } __attribute__((packed));
 
-/*
- * Each logical CPU owns a page-aligned IDT image. All images start identical;
- * later CPU bring-up may load only its own image with LIDT. No AP is started
- * by this allocation/copy step.
- */
-static struct idt_gate idt[PROS_CPU_TOPOLOGY_MAX_CPUS][IDT_ENTRIES]
-    __attribute__((aligned(4096)));
-static uint8_t idt_cpu_images_ready;
+static struct idt_gate idt[IDT_ENTRIES];
 extern void idt_load(const struct idt_pointer *ptr);
 extern void isr128(void);
 extern void isr32(void);
@@ -1496,9 +892,6 @@ extern void cpu_load_tss(void);
 extern int cpu_set_kernel_stack(uint64_t stack_top);
 extern uint64_t cpu_get_kernel_stack(void);
 extern char stack_top[];
-extern char ist1_stack_top[];
-extern char ist2_stack_top[];
-extern char ist3_stack_top[];
 extern void thread_start_trampoline(void);
 extern void user_test_entry(void);
 
@@ -1506,93 +899,6 @@ struct gdtr_snapshot {
     uint16_t limit;
     uint64_t base;
 } __attribute__((packed));
-
-extern int cpu_load_private_gdt_tss(const struct gdtr_snapshot *gdtr,
-                                    uint16_t selector);
-
-/*
- * Install only the executing BSP's already-validated private GDT/TSS.
- * APs remain offline; this path does not touch GS_BASE or IDT entry protocol.
- */
-int kernel_cpu_install_current_arch(void)
-{
-    uint64_t flags;
-    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
-    struct pros_cpu_local *cpu = 0;
-    struct pros_cpu_arch_state *state = kernel_cpu_current_arch_state(&cpu);
-    int rc;
-    if (!state || !cpu) { rc = -10; goto out; }
-    if (cpu->is_bsp != 1u ||
-        __atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE) != 1u ||
-        cpu->gdt_limit != sizeof(state->gdt) - 1u ||
-        cpu->tss_selector != PROS_CPU_ARCH_TSS_SELECTOR ||
-        pros_cpu_arch_validate(state, cpu) != PROS_CPU_ARCH_OK) {
-        rc = -11; goto out;
-    }
-    {
-        const struct gdtr_snapshot gdtr = {
-            .limit = cpu->gdt_limit, .base = cpu->gdt_base
-        };
-        if (cpu_load_private_gdt_tss(&gdtr, cpu->tss_selector) != 0) {
-            rc = -12; goto out;
-        }
-    }
-    if (pros_cpu_arch_validate(state, cpu) != PROS_CPU_ARCH_OK) {
-        rc = -13; goto out;
-    }
-    __atomic_store_n(&boot_cpu_arch_live, 1u, __ATOMIC_RELEASE);
-    {
-        const uint64_t initial_rsp0 = state->tss.rsp0;
-        if (kernel_cpu_get_kernel_stack() == initial_rsp0 &&
-            kernel_cpu_set_kernel_stack(0u) != 0 &&
-            kernel_cpu_get_kernel_stack() == initial_rsp0 &&
-            kernel_cpu_set_kernel_stack(initial_rsp0) == 0 &&
-            kernel_cpu_get_kernel_stack() == initial_rsp0)
-            rc = 0;
-        else {
-            __atomic_store_n(&boot_cpu_arch_live, 0u, __ATOMIC_RELEASE);
-            rc = -14;
-        }
-    }
-out:
-    __asm__ volatile ("pushq %0; popfq" : : "r"(flags) : "memory", "cc");
-    return rc;
-}
-
-/* Scheduler-facing RSP0 setter; preserve IF and update the live TSS in place. */
-int kernel_cpu_set_kernel_stack(uint64_t stack_top)
-{
-    uint64_t flags;
-    __asm__ volatile ("pushfq; popq %0; cli"
-                      : "=r"(flags) : : "memory");
-
-    int rc;
-    if (__atomic_load_n(&boot_cpu_arch_live, __ATOMIC_ACQUIRE) != 0u) {
-        struct pros_cpu_local *cpu = 0;
-        struct pros_cpu_arch_state *state =
-            kernel_cpu_current_arch_state(&cpu);
-        rc = state && cpu &&
-             pros_cpu_arch_set_rsp0(state, cpu, stack_top) ==
-                 PROS_CPU_ARCH_OK ? 0 : -1;
-    } else {
-        rc = cpu_set_kernel_stack(stack_top);
-    }
-
-    __asm__ volatile ("pushq %0; popfq"
-                      : : "r"(flags) : "memory", "cc");
-    return rc;
-}
-
-uint64_t kernel_cpu_get_kernel_stack(void)
-{
-    if (__atomic_load_n(&boot_cpu_arch_live, __ATOMIC_ACQUIRE) == 0u)
-        return cpu_get_kernel_stack();
-
-    struct pros_cpu_local *cpu = 0;
-    struct pros_cpu_arch_state *state =
-        kernel_cpu_current_arch_state(&cpu);
-    return state && cpu ? state->tss.rsp0 : 0u;
-}
 
 void debug_tss_descriptor(void) {
     struct gdtr_snapshot gdtr;
@@ -1624,20 +930,20 @@ ISR(24) ISR(25) ISR(26) ISR(27) ISR(28) ISR(29) ISR(30) ISR(31)
 
 static void idt_set_gate(uint32_t n, void (*handler)(void), uint8_t ist) {
     uint64_t addr = (uint64_t)handler;
-    idt[0][n].offset_low = (uint16_t)addr;
-    idt[0][n].selector = 0x08;
-    idt[0][n].ist = ist & 0x07u;
-    idt[0][n].type_attr = 0x8E;
-    idt[0][n].offset_mid = (uint16_t)(addr >> 16);
-    idt[0][n].offset_high = (uint32_t)(addr >> 32);
-    idt[0][n].zero = 0;
+    idt[n].offset_low = (uint16_t)addr;
+    idt[n].selector = 0x08;
+    idt[n].ist = ist & 0x07u;
+    idt[n].type_attr = 0x8E;
+    idt[n].offset_mid = (uint16_t)(addr >> 16);
+    idt[n].offset_high = (uint32_t)(addr >> 32);
+    idt[n].zero = 0;
 }
 void idt_init(void) {
     static void (*const handlers[IDT_ENTRIES])(void) = {
         isr0,isr1,isr2,isr3,isr4,isr5,isr6,isr7,isr8,isr9,isr10,isr11,isr12,isr13,isr14,isr15,
         isr16,isr17,isr18,isr19,isr20,isr21,isr22,isr23,isr24,isr25,isr26,isr27,isr28,isr29,isr30,isr31
     };
-    for (uint32_t i = 0; i < IDT_ENTRIES; ++i) idt[0][i].type_attr = 0;
+    for (uint32_t i = 0; i < IDT_ENTRIES; ++i) idt[i].type_attr = 0;
     for (uint32_t i = 0; i < 32; ++i) idt_set_gate(i, handlers[i], 0);
     idt_set_gate(2, handlers[2], 1); /* dedicated NMI stack */
     idt_set_gate(8, handlers[8], 2); /* dedicated double-fault stack */
@@ -1660,101 +966,13 @@ void idt_init(void) {
     idt_set_gate(PROS_APIC_VECTOR_ERROR, isr254, 0);
     idt_set_gate(PROS_APIC_VECTOR_SPURIOUS, isr255, 0);
     pros_apic_vector_registry_init(&boot_apic_vectors);
-    /* The fixed scheduler timer vector is not dynamically allocated. Register
-     * its callback up front so the dispatcher can account a real monotonic
-     * tick before any future code unmasks the local timer. */
-    if (pros_apic_vector_register_handler(
-            &boot_apic_vectors, PROS_APIC_VECTOR_LAPIC_TIMER,
-            PROS_APIC_VECTOR_OWNER_LAPIC_TIMER) != PROS_APIC_OK) {
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-    boot_apic_handlers[PROS_APIC_VECTOR_LAPIC_TIMER] = timer_dispatch;
     /* CPL3 syscall entry uses the scheduler-published per-thread RSP0.
      * Keep IST=0 so each syscall frame lives on its owning thread's kernel
      * stack rather than the shared IST1 stack. */
     idt_set_gate(128, isr128, 0);
-    idt[0][128].type_attr = 0xEE;
-    /*
-     * Copy the fully built BSP template into every bounded logical-CPU slot.
-     * Each 256-entry image is exactly one 4 KiB page and independently
-     * aligned, so future LIDT operands never point into a shared IDT.
-     */
-    for (uint32_t cpu = 1u; cpu < PROS_CPU_TOPOLOGY_MAX_CPUS; ++cpu) {
-        for (uint32_t vector = 0u; vector < IDT_ENTRIES; ++vector)
-            idt[cpu][vector] = idt[0][vector];
-    }
-
-    /* Validate critical gates and every private image before loading BSP IDT. */
-    if (idt[0][2].ist != 1u || idt[0][8].ist != 2u ||
-        idt[0][14].ist != 3u || idt[0][128].type_attr != 0xEEu) {
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-    for (uint32_t cpu = 1u; cpu < PROS_CPU_TOPOLOGY_MAX_CPUS; ++cpu) {
-        for (uint32_t vector = 0u; vector < IDT_ENTRIES; ++vector) {
-            const struct idt_gate *a = &idt[0][vector];
-            const struct idt_gate *b = &idt[cpu][vector];
-            if (a->offset_low != b->offset_low ||
-                a->selector != b->selector || a->ist != b->ist ||
-                a->type_attr != b->type_attr ||
-                a->offset_mid != b->offset_mid ||
-                a->offset_high != b->offset_high || a->zero != b->zero) {
-                for (;;) __asm__ volatile ("cli; hlt");
-            }
-        }
-    }
-
-    idt_cpu_images_ready = 1u;
-    struct idt_pointer ptr;
-    struct idt_pointer first;
-    if (pros_cpu_idt_get_pointer(0u, &first) != 0) {
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-    for (uint32_t cpu = 0u; cpu < PROS_CPU_TOPOLOGY_MAX_CPUS; ++cpu) {
-        struct idt_pointer candidate;
-        if (pros_cpu_idt_get_pointer(cpu, &candidate) != 0 ||
-            candidate.base != first.base + (uint64_t)cpu * 4096u ||
-            candidate.limit != 4095u) {
-            for (;;) __asm__ volatile ("cli; hlt");
-        }
-    }
-    struct idt_pointer invalid_probe = {0xA55Au, 0x1122334455667788ULL};
-    if (pros_cpu_idt_get_pointer(PROS_CPU_TOPOLOGY_MAX_CPUS,
-                                 &invalid_probe) == 0 ||
-        invalid_probe.limit != 0xA55Au ||
-        invalid_probe.base != 0x1122334455667788ULL) {
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-    ptr = first;
+    idt[128].type_attr = 0xEE;
+    struct idt_pointer ptr = { (uint16_t)(sizeof(idt) - 1u), (uint64_t)idt };
     idt_load(&ptr);
-}
-
-/* Return a private LIDT operand for a bounded logical CPU slot. */
-int pros_cpu_idt_get_pointer(uint32_t logical_id, struct idt_pointer *out)
-{
-    struct idt_pointer candidate;
-    if (!out || !idt_cpu_images_ready ||
-        logical_id >= PROS_CPU_TOPOLOGY_MAX_CPUS)
-        return -1;
-
-    candidate.limit = (uint16_t)(sizeof(idt[logical_id]) - 1u);
-    candidate.base = (uint64_t)&idt[logical_id][0];
-    /*
-     * The current kernel image is linked at 1 MiB and executes through the
-     * low canonical identity map. Accept either architecturally canonical
-     * x86-64 range; requiring the high-half range rejects the live kernel.
-     */
-    {
-        uint64_t upper = candidate.base >> 48;
-        uint8_t sign = (uint8_t)((candidate.base >> 47) & 1u);
-        if ((candidate.base & 0xFFFu) != 0u ||
-            candidate.limit != 4095u ||
-            upper != (sign ? 0xFFFFu : 0u) ||
-            candidate.base > UINT64_MAX - candidate.limit)
-            return -1;
-    }
-
-    *out = candidate;
-    return 0;
 }
 uint64_t kernel_exception_count(void) { return health_exception_count; }
 uint64_t kernel_page_fault_count(void) { return health_page_fault_count; }
@@ -1799,20 +1017,6 @@ void apic_interrupt_dispatch(uint64_t *frame)
     if (boot_lapic_mmio) {
         pros_apic_lapic_eoi(boot_lapic_mmio);
         ++apic_eoi_dispatch_count;
-        if (vector == PROS_APIC_VECTOR_LAPIC_TIMER)
-            ++apic_lapic_timer_eoi_count;
-    }
-}
-
-
-/* PIC IRQ0 delivered through LINT0 ExtINT requires both 8259 and LAPIC EOI.
- * Keep this accounting separate from fixed-delivery IOAPIC/APIC vectors. */
-void kernel_timer_irq_eoi(void)
-{
-    pic_eoi_master();
-    if (boot_lapic_mmio && boot_lapic_lint0_extint_enabled) {
-        pros_apic_lapic_eoi(boot_lapic_mmio);
-        ++boot_pic_extint_lapic_eoi_count;
     }
 }
 
@@ -2149,16 +1353,8 @@ static int apic_vector_pending(uint8_t vector)
 static int apic_wait_vector_quiescent(uint8_t vector)
 {
     uint64_t deadline = timer_ticks() + 100u; /* One second at 100 Hz. */
-    uint64_t spin_budget = 10000000ULL;
-
-    /* Never let a broken reference clock turn IRQ teardown into an infinite
-     * boot hang. IF is opened only while polling; return with IF=0. */
-    while (apic_vector_pending(vector) && timer_ticks() < deadline &&
-           spin_budget != 0u) {
-        --spin_budget;
-        __asm__ volatile ("sti; pause" ::: "memory");
-    }
-    __asm__ volatile ("cli" ::: "memory");
+    while (apic_vector_pending(vector) && timer_ticks() < deadline)
+        __asm__ volatile ("sti; hlt; cli" ::: "memory");
     return !apic_vector_pending(vector);
 }
 
@@ -2169,7 +1365,6 @@ static int apic_wait_vector_quiescent(uint8_t vector)
  */
 static void apic_test_rtc_gsi_delivery(void)
 {
-    serial_write("ProsenjitOS: APIC RTC test entered; LAPIC and IOAPIC state check follows\n");
     const uint8_t owner = 0xA8u;
     const uint32_t required_interrupts = 2u;
     uint8_t old_register_a;
@@ -2180,28 +1375,17 @@ static void apic_test_rtc_gsi_delivery(void)
     uint8_t route_was_prepared = 0u;
     uint8_t rtc_configured = 0u;
     uint8_t route_quiescent = 0u;
-    uint64_t eoi_count_before;
-    uint64_t timer_eoi_count_before;
-    uint64_t eoi_count_delta;
-    uint64_t timer_eoi_delta;
-    uint64_t irq_flags;
+    uint64_t eoi_count_before = apic_eoi_dispatch_count;
     int rc;
 
     if (!boot_lapic_mmio || !boot_ioapic_routes_masked ||
         boot_ioapic_count == 0u) {
-        serial_write("ProsenjitOS: APIC RTC GSI delivery test unavailable; scheduler clock retained\n");
+        serial_write("ProsenjitOS: APIC RTC GSI delivery test unavailable; PIC/PIT retained\n");
         return;
     }
 
-    irq_flags = apic_local_irq_save();
-    eoi_count_before = apic_eoi_dispatch_count;
-    timer_eoi_count_before = apic_lapic_timer_eoi_count;
-    apic_local_irq_restore(irq_flags);
-
-    serial_write("ProsenjitOS: APIC RTC checkpoint 1; reading CMOS state\n");
     old_register_a = apic_rtc_cmos_read(0x0Au);
     old_register_b = apic_rtc_cmos_read(0x0Bu);
-    serial_write("ProsenjitOS: APIC RTC checkpoint 2; CMOS state captured\n");
 
     /* Stop periodic/update/alarm delivery while changing the rate. */
     apic_rtc_cmos_write(0x0Bu, (uint8_t)(old_register_b & ~0x70u));
@@ -2210,7 +1394,6 @@ static void apic_test_rtc_gsi_delivery(void)
     boot_apic_rtc_periodic_count = 0u;
     boot_apic_rtc_handler_entries = 0u;
 
-    serial_write("ProsenjitOS: APIC RTC checkpoint 3; CMOS periodic source disabled\n");
     rc = kernel_apic_vector_allocate(owner, &vector);
     if (rc == PROS_APIC_OK) {
         allocated = 1u;
@@ -2219,7 +1402,6 @@ static void apic_test_rtc_gsi_delivery(void)
     }
     if (rc == PROS_APIC_OK)
         rc = kernel_apic_route_isa_irq_masked(8u, vector, owner);
-    serial_write("ProsenjitOS: APIC RTC checkpoint 4; vector and masked route prepared\n");
     if (rc == PROS_APIC_OK) {
         route_active = 1u;
         route_was_prepared = 1u;
@@ -2227,7 +1409,6 @@ static void apic_test_rtc_gsi_delivery(void)
     }
     if (rc == PROS_APIC_OK) {
         rtc_configured = 1u;
-        serial_write("ProsenjitOS: APIC RTC checkpoint 5; route unmasked; enabling RTC periodic mode\n");
         /* Enable only periodic interrupts; preserve unrelated RTC mode bits. */
         apic_rtc_cmos_write(0x0Bu, (uint8_t)((old_register_b & ~0x30u) | 0x40u));
         {
@@ -2239,7 +1420,6 @@ static void apic_test_rtc_gsi_delivery(void)
         }
     }
 
-    serial_write("ProsenjitOS: APIC RTC checkpoint 6; delivery wait complete; cleanup begins\n");
     /* Disable the generated source before masking and deactivating its route. */
     apic_rtc_cmos_write(0x0Bu, (uint8_t)(old_register_b & ~0x70u));
     (void)apic_rtc_cmos_read(0x0Cu);
@@ -2249,9 +1429,8 @@ static void apic_test_rtc_gsi_delivery(void)
         if (mask_rc != PROS_APIC_OK) {
             /* Fail closed: never release ownership while hardware may deliver. */
             (void)pic_set_irq_mask(8u, 1u);
-            apic_fallback_to_legacy_pic_pit(
-                "APIC RTC GSI route mask failed; local APIC delivery disabled");
-            serial_write("ProsenjitOS: APIC RTC GSI vector retained after route-mask failure rc=");
+            apic_disable_global_delivery();
+            serial_write("ProsenjitOS: APIC RTC GSI route mask failed; LAPIC globally disabled; vector retained rc=");
             serial_hex64((uint64_t)(int64_t)mask_rc);
             serial_write("\n");
             route_active = 0u; /* Ownership deliberately remains allocated. */
@@ -2262,11 +1441,10 @@ static void apic_test_rtc_gsi_delivery(void)
             route_quiescent = (uint8_t)apic_wait_vector_quiescent(vector);
             if (!route_quiescent) {
                 /* A pending vector must keep its handler/owner alive. */
-                apic_fallback_to_legacy_pic_pit(
-                    "APIC RTC vector did not drain after masking; local APIC delivery disabled");
+                apic_disable_global_delivery();
                 allocated = 0u;
                 rc = PROS_APIC_EBUSY;
-                serial_write("ProsenjitOS: APIC RTC vector retained after failed drain\n");
+                serial_write("ProsenjitOS: APIC RTC vector did not drain after masking; LAPIC globally disabled and vector retained\n");
             }
         }
     }
@@ -2283,24 +1461,18 @@ static void apic_test_rtc_gsi_delivery(void)
             rc = release_rc;
     }
 
-    irq_flags = apic_local_irq_save();
-    eoi_count_delta = apic_eoi_dispatch_count - eoi_count_before;
-    timer_eoi_delta = apic_lapic_timer_eoi_count - timer_eoi_count_before;
-    apic_local_irq_restore(irq_flags);
-
     if (rtc_configured && rc == PROS_APIC_OK &&
         route_quiescent &&
         boot_apic_rtc_periodic_count >= required_interrupts &&
-        eoi_count_delta >= timer_eoi_delta &&
-        eoi_count_delta - timer_eoi_delta ==
+        apic_eoi_dispatch_count - eoi_count_before ==
             boot_apic_rtc_handler_entries) {
         serial_write("ProsenjitOS: APIC RTC GSI interrupt delivery and exactly-once EOI round-trip passed; count=");
         serial_hex64(boot_apic_rtc_periodic_count);
         serial_write("; handler entries=");
         serial_hex64(boot_apic_rtc_handler_entries);
         serial_write("; EOI count=");
-        serial_hex64(eoi_count_delta - timer_eoi_delta);
-        serial_write("; scheduler clock source retained; RTC state restored\n");
+        serial_hex64(apic_eoi_dispatch_count - eoi_count_before);
+        serial_write("; IRQ0/PIT retained; RTC state restored\n");
     } else {
         if (rc == PROS_APIC_OK)
             rc = PROS_APIC_EBUSY;
@@ -2308,392 +1480,8 @@ static void apic_test_rtc_gsi_delivery(void)
         serial_hex64((uint64_t)(int64_t)rc);
         serial_write("; delivered=");
         serial_hex64(boot_apic_rtc_periodic_count);
-        serial_write("; RTC state restored; scheduler clock source unchanged\n");
+        serial_write("; RTC state restored; PIC/PIT fallback retained\n");
     }
-}
-
-
-static volatile uint32_t boot_apic_lapic_timer_interrupts;
-
-static void apic_lapic_timer_probe_handler(uint64_t *frame)
-{
-    (void)frame;
-    ++boot_apic_lapic_timer_interrupts;
-}
-
-/*
- * Switch the BSP scheduler heartbeat from PIC/PIT to the fixed local-APIC
- * timer vector. The fixed vector is registered to timer_dispatch during IDT
- * construction, so both sources feed the same monotonic counter and scheduler.
- *
- * PIT IRQ0 is masked before LAPIC delivery is unmasked: there is no interval
- * in which both sources can increment the clock. If LAPIC activation or its
- * bounded delivery check fails, stop and drain the LAPIC vector before
- * restoring PIT IRQ0. The existing tick counter is never reset.
- */
-static int apic_activate_lapic_scheduler_clock(uint32_t periodic_count)
-{
-    const uint8_t vector = PROS_APIC_VECTOR_LAPIC_TIMER;
-    const uint32_t required_interrupts = 3u;
-    uint8_t pit_masked = 1u;
-    uint8_t verify_masked = 1u;
-    uint64_t flags;
-    uint64_t irq_before;
-    uint64_t timer_eoi_before;
-    uint64_t spin_budget = 500000000ULL;
-    int rc;
-    int stop_rc;
-
-    if (!boot_lapic_mmio || periodic_count == 0u ||
-        pic_get_irq_mask(0u, &pit_masked) != 0 || pit_masked != 0u)
-        return PROS_APIC_EBUSY;
-
-    flags = apic_local_irq_save();
-    rc = pros_apic_lapic_timer_configure(
-        boot_lapic_mmio, vector, 1u, 3u, periodic_count);
-    if (rc != PROS_APIC_OK) {
-        apic_local_irq_restore(flags);
-        return rc;
-    }
-
-    /* Break-before-make: verify PIT IRQ0 is masked before LAPIC is unmasked. */
-    rc = pic_set_irq_mask(0u, 1u) == 0 ? PROS_APIC_OK : PROS_APIC_EBUSY;
-    if (rc == PROS_APIC_OK &&
-        (pic_get_irq_mask(0u, &verify_masked) != 0 || verify_masked != 1u))
-        rc = PROS_APIC_EBUSY;
-    if (rc == PROS_APIC_OK)
-        rc = pros_apic_lapic_timer_set_mask(boot_lapic_mmio, 0u);
-
-    if (rc != PROS_APIC_OK) {
-        stop_rc = pros_apic_lapic_timer_stop(boot_lapic_mmio);
-        if (stop_rc != PROS_APIC_OK) {
-            apic_local_irq_restore(flags);
-            serial_write("ProsenjitOS: FATAL LAPIC timer could not be stopped after failed handoff; halting\n");
-            for (;;) __asm__ volatile ("cli; hlt");
-        }
-        if (pic_set_irq_mask(0u, 0u) != 0 ||
-            pic_get_irq_mask(0u, &verify_masked) != 0 || verify_masked != 0u) {
-            apic_local_irq_restore(flags);
-            serial_write("ProsenjitOS: FATAL PIT IRQ0 rollback failed after LAPIC handoff; halting\n");
-            for (;;) __asm__ volatile ("cli; hlt");
-        }
-        apic_local_irq_restore(flags);
-        return rc;
-    }
-
-    irq_before = timer_irq_count();
-    timer_eoi_before = apic_lapic_timer_eoi_count;
-    apic_local_irq_restore(flags);
-
-    /* A spin bound is retained even if the newly selected source is dead. */
-    while ((timer_irq_count() - irq_before) < required_interrupts &&
-           spin_budget != 0u) {
-        --spin_budget;
-        __asm__ volatile ("sti; pause" ::: "memory");
-    }
-    __asm__ volatile ("cli" ::: "memory");
-
-    if ((timer_irq_count() - irq_before) >= required_interrupts &&
-        (apic_lapic_timer_eoi_count - timer_eoi_before) ==
-            (timer_irq_count() - irq_before)) {
-        boot_apic_lapic_timer_scheduler_active = 1u;
-        serial_write("ProsenjitOS: LAPIC fixed-vector scheduler clock active; PIT IRQ0 masked; monotonic tick counter preserved; delivered=");
-        serial_hex64(timer_irq_count() - irq_before);
-        serial_write("; exactly-once EOI\n");
-        return PROS_APIC_OK;
-    }
-
-    /* Failed delivery: stop first, then drain any already accepted vector. */
-    flags = apic_local_irq_save();
-    stop_rc = pros_apic_lapic_timer_stop(boot_lapic_mmio);
-    apic_local_irq_restore(flags);
-    if (stop_rc != PROS_APIC_OK) {
-        serial_write("ProsenjitOS: FATAL LAPIC timer stop failed during PIT rollback; halting\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-    if (!apic_wait_vector_quiescent(vector)) {
-        serial_write("ProsenjitOS: FATAL LAPIC timer vector failed to drain; PIT remains masked; halting\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-    if (pic_set_irq_mask(0u, 0u) != 0 ||
-        pic_get_irq_mask(0u, &verify_masked) != 0 || verify_masked != 0u) {
-        serial_write("ProsenjitOS: FATAL PIT IRQ0 rollback failed after LAPIC delivery timeout; halting\n");
-        for (;;) __asm__ volatile ("cli; hlt");
-    }
-    boot_apic_lapic_timer_scheduler_active = 0u;
-    serial_write("ProsenjitOS: LAPIC scheduler-clock handoff failed; PIT IRQ0 restored; monotonic tick counter preserved\n");
-    return PROS_APIC_EBUSY;
-}
-
-/*
- * Calibrate the LAPIC timer using the active PIT/ExtINT path when available.
- * If BSP LINT0 is reserved for firmware NMI, use the independently validated
- * FADT PM timer instead; never borrow the reserved LINT0 for ExtINT.
- */
-static void apic_test_lapic_timer(void)
-{
-    const uint8_t owner = 0xA9u;
-    const uint32_t pit_reference_ticks = 10u;
-    const uint32_t required_interrupts = 3u;
-    const uint32_t calibration_start = UINT32_MAX;
-    const uint32_t scheduler_hz = timer_frequency_hz();
-    const uint8_t use_pm_timer = (uint8_t)!boot_lapic_lint0_extint_enabled;
-    uint8_t vector = 0u;
-    uint8_t allocated = 0u;
-    uint8_t timer_programmed = 0u;
-    uint8_t vector_quiescent = 0u;
-    uint8_t pit_irq_masked = 1u;
-    uint64_t eoi_count_before = apic_eoi_dispatch_count;
-    uint64_t start_tick = 0u;
-    uint64_t spin_budget;
-    uint32_t pm_start = 0u;
-    uint32_t pm_now = 0u;
-    uint32_t pm_target_ticks = PROS_ACPI_PM_TIMER_HZ / 10u;
-    uint32_t reference_hz = use_pm_timer ?
-        PROS_ACPI_PM_TIMER_HZ : scheduler_hz;
-    uint32_t reference_target_ticks = use_pm_timer ?
-        pm_target_ticks : pit_reference_ticks;
-    uint32_t reference_ticks = 0u;
-    uint32_t current_count = 0u;
-    uint32_t elapsed_counts = 0u;
-    uint32_t periodic_count = 0u;
-    uint64_t flags;
-    int rc = PROS_APIC_EBUSY;
-
-    if (!boot_lapic_mmio || scheduler_hz == 0u ||
-        pic_get_irq_mask(0u, &pit_irq_masked) != 0 || pit_irq_masked) {
-        serial_write("ProsenjitOS: LAPIC timer calibration unavailable; IRQ0 state or scheduler rate invalid\n");
-        if (use_pm_timer)
-            apic_fallback_to_legacy_pic_pit(
-                "LAPIC timer preflight failed on PM-timer path");
-        return;
-    }
-    if (use_pm_timer && !boot_acpi_pm_timer_valid) {
-        serial_write("ProsenjitOS: FADT PM timer unavailable; refusing LINT0 NMI/APIC clock handoff\n");
-        apic_fallback_to_legacy_pic_pit(
-            "FADT PM timer unavailable for reserved-LINT0 calibration");
-        return;
-    }
-
-    rc = kernel_apic_vector_allocate(owner, &vector);
-    if (rc == PROS_APIC_OK) {
-        allocated = 1u;
-        rc = kernel_apic_vector_register_handler(
-            vector, owner, apic_lapic_timer_probe_handler);
-    }
-    if (rc != PROS_APIC_OK)
-        goto cleanup;
-
-    boot_apic_lapic_timer_interrupts = 0u;
-
-    /* Sample the independent reference immediately before arming the LAPIC. */
-    if (use_pm_timer) {
-        if (acpi_pm_timer_read(&pm_start) != 0) {
-            rc = PROS_APIC_EBUSY;
-            goto cleanup;
-        }
-    } else {
-        start_tick = timer_ticks();
-    }
-    flags = apic_local_irq_save();
-    rc = pros_apic_lapic_timer_configure(
-        boot_lapic_mmio, vector, 0u, 3u, calibration_start);
-    if (rc == PROS_APIC_OK) {
-        timer_programmed = 1u;
-        rc = pros_apic_lapic_timer_set_mask(boot_lapic_mmio, 0u);
-    }
-    apic_local_irq_restore(flags);
-    if (rc != PROS_APIC_OK)
-        goto cleanup;
-
-    serial_write(use_pm_timer ?
-        "ProsenjitOS: LAPIC timer one-shot calibration started against FADT PM timer\n" :
-        "ProsenjitOS: LAPIC timer one-shot calibration started against PIT\n");
-
-    if (use_pm_timer) {
-        spin_budget = 500000000ULL;
-        while (spin_budget != 0u) {
-            if (acpi_pm_timer_read(&pm_now) != 0) {
-                rc = PROS_APIC_EBUSY;
-                break;
-            }
-            reference_ticks = acpi_pm_timer_delta(pm_start, pm_now);
-            if (reference_ticks >= reference_target_ticks)
-                break;
-            --spin_budget;
-            __asm__ volatile ("pause" ::: "memory");
-        }
-        if (reference_ticks < reference_target_ticks) {
-            rc = PROS_APIC_EBUSY;
-            serial_write("ProsenjitOS: FADT PM timer calibration reference timeout\n");
-            goto cleanup;
-        }
-    } else {
-        spin_budget = 10000000ULL;
-        while ((timer_ticks() - start_tick) < reference_target_ticks &&
-               spin_budget != 0u) {
-            --spin_budget;
-            __asm__ volatile ("sti; pause" ::: "memory");
-        }
-        __asm__ volatile ("cli" ::: "memory");
-        reference_ticks = (uint32_t)(timer_ticks() - start_tick);
-        if (reference_ticks < reference_target_ticks) {
-            rc = PROS_APIC_EBUSY;
-            serial_write("ProsenjitOS: PIT calibration reference-clock timeout\n");
-            goto cleanup;
-        }
-    }
-
-    current_count = pros_apic_lapic_timer_current_count(boot_lapic_mmio);
-    if (current_count > calibration_start) {
-        rc = PROS_APIC_EFORMAT;
-        goto cleanup;
-    }
-    elapsed_counts = calibration_start - current_count;
-    if (elapsed_counts == 0u) {
-        rc = PROS_APIC_EUNSUPPORTED;
-        goto cleanup;
-    }
-
-    flags = apic_local_irq_save();
-    rc = pros_apic_lapic_timer_stop(boot_lapic_mmio);
-    apic_local_irq_restore(flags);
-    if (rc != PROS_APIC_OK)
-        goto cleanup;
-
-    rc = pros_apic_calculate_lapic_timer_count(
-        elapsed_counts, reference_ticks, reference_hz, scheduler_hz,
-        &periodic_count);
-    if (rc != PROS_APIC_OK)
-        goto cleanup;
-
-    /* Validate periodic delivery/EOI on the temporary vector before handoff. */
-    flags = apic_local_irq_save();
-    rc = pros_apic_lapic_timer_configure(
-        boot_lapic_mmio, vector, 1u, 3u, periodic_count);
-    if (rc == PROS_APIC_OK) {
-        timer_programmed = 1u;
-        rc = pros_apic_lapic_timer_set_mask(boot_lapic_mmio, 0u);
-    }
-    apic_local_irq_restore(flags);
-    if (rc != PROS_APIC_OK)
-        goto cleanup;
-
-    serial_write("ProsenjitOS: LAPIC timer periodic diagnostic delivery started\n");
-    if (use_pm_timer) {
-        if (acpi_pm_timer_read(&pm_start) != 0) {
-            rc = PROS_APIC_EBUSY;
-            goto cleanup;
-        }
-        spin_budget = 500000000ULL;
-        while (boot_apic_lapic_timer_interrupts < required_interrupts &&
-               spin_budget != 0u) {
-            if (acpi_pm_timer_read(&pm_now) != 0 ||
-                acpi_pm_timer_delta(pm_start, pm_now) >=
-                    PROS_ACPI_PM_TIMER_HZ / 2u)
-                break;
-            --spin_budget;
-            __asm__ volatile ("sti; pause" ::: "memory");
-        }
-    } else {
-        start_tick = timer_ticks();
-        spin_budget = 500000000ULL;
-        while (boot_apic_lapic_timer_interrupts < required_interrupts &&
-               (timer_ticks() - start_tick) < 200u &&
-               spin_budget != 0u) {
-            --spin_budget;
-            __asm__ volatile ("sti; pause" ::: "memory");
-        }
-    }
-    __asm__ volatile ("cli" ::: "memory");
-
-    if (boot_apic_lapic_timer_interrupts < required_interrupts) {
-        rc = PROS_APIC_EBUSY;
-        goto cleanup;
-    }
-
-    rc = PROS_APIC_OK;
-
-cleanup:
-    if (timer_programmed) {
-        flags = apic_local_irq_save();
-        {
-            int stop_rc = pros_apic_lapic_timer_stop(boot_lapic_mmio);
-            if (stop_rc != PROS_APIC_OK && rc == PROS_APIC_OK)
-                rc = stop_rc;
-        }
-        apic_local_irq_restore(flags);
-    }
-
-    if (allocated) {
-        vector_quiescent = (uint8_t)apic_wait_vector_quiescent(vector);
-        if (!vector_quiescent) {
-            /* A pending local vector must retain its handler/owner. */
-            apic_fallback_to_legacy_pic_pit(
-                "LAPIC timer diagnostic vector did not drain; local APIC delivery disabled");
-            allocated = 0u;
-            if (rc == PROS_APIC_OK)
-                rc = PROS_APIC_EBUSY;
-            serial_write("ProsenjitOS: LAPIC timer diagnostic vector retained after failed drain\n");
-        }
-    }
-
-    if (allocated && vector_quiescent) {
-        int release_rc = kernel_apic_vector_release(vector, owner);
-        if (release_rc != PROS_APIC_OK && rc == PROS_APIC_OK)
-            rc = release_rc;
-    }
-
-    if (rc == PROS_APIC_OK &&
-        boot_apic_lapic_timer_interrupts >= required_interrupts &&
-        apic_eoi_dispatch_count - eoi_count_before ==
-            boot_apic_lapic_timer_interrupts) {
-        serial_write("ProsenjitOS: LAPIC timer calibration and diagnostic periodic interrupt/EOI test passed; reference source=");
-        serial_write(use_pm_timer ? "ACPI PM timer" : "PIT/ExtINT");
-        serial_write("; elapsed reference ticks=");
-        serial_hex64(reference_ticks);
-        serial_write("; elapsed LAPIC counts=");
-        serial_hex64(elapsed_counts);
-        serial_write("; periodic initial count=");
-        serial_hex64(periodic_count);
-        serial_write("; diagnostic deliveries=");
-        serial_hex64(boot_apic_lapic_timer_interrupts);
-        serial_write("; exactly-once EOI\n");
-
-        rc = apic_activate_lapic_scheduler_clock(periodic_count);
-        if (rc != PROS_APIC_OK) {
-            serial_write("ProsenjitOS: LAPIC scheduler clock activation failed; rc=");
-            serial_hex64((uint64_t)(int64_t)rc);
-            serial_write("\n");
-        }
-    } else {
-        if (rc == PROS_APIC_OK)
-            rc = PROS_APIC_EBUSY;
-        serial_write("ProsenjitOS: ERROR LAPIC timer calibration/diagnostic test failed; rc=");
-        serial_hex64((uint64_t)(int64_t)rc);
-        serial_write("; elapsed reference ticks=");
-        serial_hex64(reference_ticks);
-        serial_write("; elapsed LAPIC counts=");
-        serial_hex64(elapsed_counts);
-        serial_write("; diagnostic deliveries=");
-        serial_hex64(boot_apic_lapic_timer_interrupts);
-        serial_write("\n");
-    }
-
-    if (use_pm_timer && rc != PROS_APIC_OK && boot_lapic_mmio)
-        apic_fallback_to_legacy_pic_pit(
-            "FADT PM timer calibrated LAPIC scheduler clock failed; legacy timer fallback selected");
-}
-
-/* Dedicated NMI callback: no logging, locks, allocation, GS access, or EOI. */
-void nmi_dispatch(void)
-{
-    __atomic_fetch_add(&health_nmi_count, 1u, __ATOMIC_RELAXED);
-}
-
-static uint64_t kernel_nmi_count(void)
-{
-    return __atomic_load_n(&health_nmi_count, __ATOMIC_RELAXED);
 }
 
 void exception_dispatch(uint64_t *frame) {
@@ -2981,11 +1769,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     {
         uint64_t bootstrap_rsp0 = (uint64_t)(uintptr_t)stack_top;
         if (!bootstrap_rsp0 ||
-            kernel_cpu_get_kernel_stack() != bootstrap_rsp0 ||
-            kernel_cpu_set_kernel_stack(0) == 0 ||
-            kernel_cpu_get_kernel_stack() != bootstrap_rsp0 ||
-            kernel_cpu_set_kernel_stack(bootstrap_rsp0 + 1u) == 0 ||
-            kernel_cpu_get_kernel_stack() != bootstrap_rsp0) {
+            cpu_get_kernel_stack() != bootstrap_rsp0 ||
+            cpu_set_kernel_stack(0) == 0 ||
+            cpu_get_kernel_stack() != bootstrap_rsp0 ||
+            cpu_set_kernel_stack(bootstrap_rsp0 + 1u) == 0 ||
+            cpu_get_kernel_stack() != bootstrap_rsp0) {
             serial_write("ProsenjitOS: ERROR TSS RSP0 setter validation failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
@@ -3041,22 +1829,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     acpi_discover_boot_topology();
     apic_discover_boot_base(physical_bits);
-    if (boot_lapic_mmio) {
-        {
-            const int install_rc = kernel_cpu_install_current_arch();
-            if (install_rc != 0) {
-                serial_write("ProsenjitOS: ERROR BSP private GDT/TSS installation failed rc=");
-                serial_hex64((uint64_t)(int64_t)install_rc);
-                serial_write("; stopping before scheduler startup\n");
-                for (;;) __asm__ volatile ("cli; hlt");
-            }
-        }
-        serial_write("ProsenjitOS: BSP private GDT/TSS installed and TR verified\n");
-    }
-    apic_enable_pic_extint_compat();
-    apic_test_lapic_timer();
     apic_test_rtc_gsi_delivery();
-    apic_enable_bsp_lint_nmis();
     if (percpu_init() != 0) {
         serial_write("ProsenjitOS: ERROR per-CPU usercopy fault state initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
@@ -3339,19 +2112,19 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         thread_schedule() != 0 ||
         thread_current() != &init_thread ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING ||
-        kernel_cpu_get_kernel_stack() !=
+        cpu_get_kernel_stack() !=
             (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
             init_thread.kernel_stack_size ||
         thread_schedule() != 0 ||
         thread_current() != &worker_thread ||
         thread_state(&worker_thread) != PROS_THREAD_RUNNING ||
-        kernel_cpu_get_kernel_stack() !=
+        cpu_get_kernel_stack() !=
             (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
             worker_thread.kernel_stack_size ||
         thread_schedule() != 0 ||
         thread_current() != &init_thread ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING ||
-        kernel_cpu_get_kernel_stack() !=
+        cpu_get_kernel_stack() !=
             (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
             init_thread.kernel_stack_size) {
         serial_write("ProsenjitOS: ERROR thread scheduler foundation test failed\n");
@@ -3473,14 +2246,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     {
-        uint64_t saved_rsp0 = kernel_cpu_get_kernel_stack();
+        uint64_t saved_rsp0 = cpu_get_kernel_stack();
         uint64_t dead_stack_top =
             (uint64_t)(uintptr_t)thread_lifecycle.kernel_stack_base +
             thread_lifecycle.kernel_stack_size;
         if (!thread_lifecycle.kernel_stack_base ||
-            kernel_cpu_set_kernel_stack(dead_stack_top) != 0 ||
+            cpu_set_kernel_stack(dead_stack_top) != 0 ||
             thread_reap_process(&thread_lifecycle_process) == 0 ||
-            kernel_cpu_set_kernel_stack(saved_rsp0) != 0) {
+            cpu_set_kernel_stack(saved_rsp0) != 0) {
             serial_write("ProsenjitOS: ERROR active TSS stack was not protected from reap\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
@@ -3627,7 +2400,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: IPC wait-queue block/wakeup test passed\n");
-    serial_write("ProsenjitOS: IPC early-wakeup stale-frame retry regression passed\n");
+    serial_write("ProsenjitOS: IPC early-wakeup stale-frame retry regression passed\\n");
 
     /*
      * Regression: if a message is already queued when a receiver tries to
@@ -3658,7 +2431,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                             sizeof(drained_message), &drained_length) != PROSENJIT_IPC_OK ||
         drained_length != sizeof(wait_message) ||
         ipc_channel_count(&ipc_wait_test) != 0) {
-        serial_write("ProsenjitOS: ERROR IPC cancellation test message drain failed\n");
+        serial_write("ProsenjitOS: ERROR IPC cancellation test message drain failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     init_thread.user_interrupt_frame_storage.rax = PROSENJIT_SYSCALL_INTERNAL_BLOCK;
@@ -3678,7 +2451,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
         init_thread.wait_channel != &ipc_wait_test ||
         ipc_channel_cancel_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_EEMPTY) {
-        serial_write("ProsenjitOS: ERROR IPC waiter cancellation registration regression failed\n");
+        serial_write("ProsenjitOS: ERROR IPC waiter cancellation registration regression failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     if (thread_wake(&init_thread) != 0 ||
@@ -3692,10 +2465,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         thread_schedule() != 0 ||
         thread_current() != &init_thread ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING) {
-        serial_write("ProsenjitOS: ERROR IPC waiter cancellation wake recovery regression failed\n");
+        serial_write("ProsenjitOS: ERROR IPC waiter cancellation wake recovery regression failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
-    serial_write("ProsenjitOS: IPC waiter cancellation and wake recovery regression passed\n");
+    serial_write("ProsenjitOS: IPC waiter cancellation and wake recovery regression passed\\n");
 
     /* Regression guard for interrupt-driven scheduler frame save/restore. */
     scheduler_init_frame.rax = 0x1111111111111111ULL;
@@ -3709,7 +2482,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
         first_switch->rip != (uint64_t)(uintptr_t)thread_start_trampoline ||
         worker_thread.interrupt_frame == &scheduler_init_frame ||
-        kernel_cpu_get_kernel_stack() !=
+        cpu_get_kernel_stack() !=
             (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
             worker_thread.kernel_stack_size) {
         serial_write("ProsenjitOS: ERROR interrupt-frame first-switch regression failed\n");
@@ -3730,7 +2503,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         scheduler_init_frame.rax != 0x1111111111111111ULL ||
         scheduler_init_frame.rip != 0xAAAAAAAAAAAAAAAAULL ||
         worker_thread.interrupt_frame != &scheduler_worker_frame ||
-        kernel_cpu_get_kernel_stack() !=
+        cpu_get_kernel_stack() !=
             (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
             init_thread.kernel_stack_size) {
         serial_write("ProsenjitOS: ERROR interrupt-frame save/restore regression failed\n");
@@ -3812,7 +2585,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             thread_state(&worker_thread) != PROS_THREAD_RUNNING ||
             process_current() != &init_process ||
             thread_state(&switch_failure_thread) != PROS_THREAD_READY ||
-            kernel_cpu_get_kernel_stack() !=
+            cpu_get_kernel_stack() !=
                 (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
                 worker_thread.kernel_stack_size) {
             serial_write("ProsenjitOS: ERROR scheduler switch-failure rollback regression failed\n");
@@ -3847,7 +2620,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("\n");
         if (stage_rc != 0 || thread_current() != &init_thread ||
             thread_state(&init_thread) != PROS_THREAD_RUNNING ||
-            kernel_cpu_get_kernel_stack() !=
+            cpu_get_kernel_stack() !=
                 (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
                 init_thread.kernel_stack_size) {
             serial_write("ProsenjitOS: ERROR scheduler switch-failure cleanup failed\n");
@@ -4551,7 +3324,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                             &resources->device_slot.msc);
                         serial_write("ProsenjitOS: ERROR xHCI MSC controller owner rebinding failed; block publication revoked; detach rc = ");
                         serial_hex64((uint64_t)(int64_t)detach_rc);
-                        serial_write("; DMA owner retained\n");
+                        serial_write("; DMA owner retained\\n");
                     }
                     ++xhci_attached_count;
                     if (rc == PROS_USB_XHCI_OK) {
