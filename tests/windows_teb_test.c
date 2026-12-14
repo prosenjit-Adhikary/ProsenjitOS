@@ -88,6 +88,15 @@ int main(void)
           "initialize second TEB");
     CHECK(teb_a.tib.self == teb_a_va && teb_b.tib.self == teb_b_va,
           "NT_TIB.Self must identify each thread's TEB");
+    CHECK(pros_win_teb_set_peb(&teb_a, 0x000000800000A000ULL) == 0 &&
+          teb_a.process_environment_block == 0x000000800000A000ULL,
+          "set the process-shared PEB pointer");
+    CHECK(pros_win_teb_set_peb(&teb_a, 0x000000800000A001ULL) != 0 &&
+          teb_a.process_environment_block == 0x000000800000A000ULL,
+          "reject unaligned PEB pointer without corrupting the prior value");
+    CHECK(pros_win_teb_set_peb(&teb_b, 0u) == 0 &&
+          teb_b.process_environment_block == 0u,
+          "allow an unattached PEB during staged initialization");
     CHECK(teb_a.client_id.thread_id != teb_b.client_id.thread_id,
           "thread IDs must remain distinct");
 
