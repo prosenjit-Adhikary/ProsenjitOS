@@ -16,15 +16,25 @@ kernel syscall ABI.
 - `teb.c` provides initialization and bounds-checked per-thread LastError/TLS
   accessors. The host regression proves two TEB instances do not share state.
 
-## Not yet implemented
+## GS transition foundation (partial)
 
-This ABI/data-model foundation does not yet allocate/map a TEB page in each
-process address space, install the user GS base, preserve GS base across
-thread switches, or expose Win32 `GetLastError`/`SetLastError`. Those steps
-depend on scheduler-safe CPL3 context switching, per-thread address-space
-selection, and a reviewed user-to-kernel entry/exit `swapgs` contract.
-The runtime must not claim Windows application execution until those paths,
-the PE loader, DLL resolver and API implementations are integrated and tested.
+- Each thread now carries an explicit `user_gs_base` field, initialized to
+  zero. The field is appended after the assembly-sensitive context prefix.
+- The scheduler publishes the selected thread's value to
+  `IA32_KERNEL_GS_BASE` only after the address-space activation transaction
+  succeeds. Rollback and bootstrap-stack activation restore the matching
+  value.
+- Boot initializes `IA32_GS_BASE` and `IA32_KERNEL_GS_BASE` to a known zero
+  sentinel. Initial CPL3 entry, INT 0x80, timer IRQ, and common exception
+  entry/IRET paths now use CPL-aware `swapgs` transitions.
+
+This is only the transition plumbing: user GS remains zero until a TEB is
+allocated and mapped into the owning process. The kernel does not yet consume
+per-CPU data through GS. Before adding any such consumer, NMI/MCE and other
+paranoid-entry windows around `swapgs` must be hardened and tested. TEB page
+mapping/lifetime, Win32 `GetLastError`/`SetLastError`, and PE/DLL/API runtime
+integration remain outstanding. No Windows application execution claim is
+made until those pieces are integrated and tested.
 
 ## Regression
 
