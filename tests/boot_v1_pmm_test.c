@@ -215,6 +215,11 @@ int main(void)
     CHECK(user_high == GIB);
     CHECK(physical_page_is_user_mappable(user_high));
     physical_page_free(user_high);
+    uint64_t user_run = physical_page_alloc_user_contiguous(2u, 2u);
+    CHECK(user_run == GIB && (user_run & (2u * PAGE - 1u)) == 0u);
+    CHECK(physical_page_is_user_mappable(user_run));
+    CHECK(physical_page_is_user_mappable(user_run + PAGE));
+    CHECK(physical_page_free_contiguous(user_run, 2u) == 0);
     uint64_t high = physical_page_alloc();
     CHECK(high == GIB);
     CHECK(is_usable_page(high));
