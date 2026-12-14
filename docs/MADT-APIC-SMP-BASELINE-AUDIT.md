@@ -10,7 +10,7 @@ The ACPI/MADT and first xAPIC/BSP integration are not blank or wholly missing. T
 
 - Multiboot2 ACPI old/new RSDP tag extraction and validation in `kernel/acpi_boot.c`.
 - Native boot-protocol RSDP handling and EBDA/BIOS-ROM fallback scan in the boot integration.
-- Bounded RSDT/XSDT discovery with a physical-reader callback in `kernel/acpi_root.c`.
+- Bounded RSDT/XSDT discovery with a physical-reader callback and generic, checksum-validated SDT lookup by signature (including FADT/FACP discovery groundwork) in `kernel/acpi_root.c`.
 - MADT parsing in `kernel/acpi_madt.c`, including LAPIC address override, legacy/x2APIC CPU records, IOAPIC entries, ISA interrupt-source overrides, checksums, bounds, duplicate checks and unknown-entry skipping.
 - IA32_APIC_BASE decoding, physical-width and topology validation, LAPIC register decoding, GSI range validation, ISA IRQ resolution, and vector ownership in `kernel/apic.c`.
 - Guarded IA32_APIC_BASE MSR access, LAPIC initialization/EOI/ESR handling, IOAPIC discovery, mask-all, masked route programming and readback in `kernel/apic_hw.c`.
@@ -19,7 +19,7 @@ The ACPI/MADT and first xAPIC/BSP integration are not blank or wholly missing. T
 
 Existing host coverage includes:
 - `tests/acpi_boot_test.c`
-- `tests/acpi_root_test.c`
+- `tests/acpi_root_test.c` (including generic FADT/FACP lookup, duplicate-signature rejection, checksum validation, and unchanged-output-on-failure)
 - `tests/acpi_madt_test.c`
 - `tests/apic_base_test.c`
 
@@ -98,3 +98,15 @@ These are remaining implementation gaps, not merely CI-selection gaps. The defau
 - Both ISO and Native BIOS serial logs show the temporary diagnostic timer test passing with exactly-once EOI, followed by `LAPIC fixed-vector scheduler clock active; PIT IRQ0 masked; monotonic tick counter preserved` with three fixed-vector deliveries and exactly-once EOI.
 - Both boot paths subsequently passed the thread lifecycle/run-queue scheduler test and CPL3 user-mode/IPC syscall test.
 - This proves the default ExtINT-compatible QEMU boot path only. The MADT BSP LINT0-NMI-reserved branch remains on PIC/PIT fallback and is not exercised by default QEMU firmware. Physical hardware validation remains outstanding.
+
+
+## ACPI FADT discovery groundwork (2026-12-14)
+
+- Added `pros_acpi_find_table()` to the bounded RSDT/XSDT reader. It resolves exactly one requested four-byte SDT signature, validates candidate length/checksum, rejects duplicate matching signatures, and leaves output unchanged on failure.
+- Kept `pros_acpi_find_madt()` as a compatibility wrapper over the generic lookup so existing MADT boot flow and tests continue using the same API.
+- Expanded `tests/acpi_root_test.c` with FADT/FACP lookup, absent-signature behavior, candidate checksum rejection, duplicate FADT ambiguity, and output-preservation checks.
+- Exact tested code head: `21b16109e8747cb1e7e4ec17d857893c3742ae9c`.
+- Build/Boot workflow `49220757219`: SUCCESS — ACPI root-table host tests, kernel/artifact build, timer source-contract checks, ISO QEMU boot, and Native BIOS QEMU boot all passed.
+- Security Architecture workflow `49220757260`: SUCCESS.
+- QEMU logs also reconfirm fixed LAPIC scheduler-clock activation and CPL3 user-mode/IPC milestones on both boot paths.
+- This is discovery groundwork only. FADT PM timer block decoding, I/O-port validation, PM timer monotonic-read self-test, and PM-timer-calibrated LAPIC handoff for the BSP LINT0-NMI-reserved branch remain unimplemented. Do not claim the reserved-LINT0 branch is solved.
