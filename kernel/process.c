@@ -479,6 +479,10 @@ int process_selftest(void)
         process_lookup(child.pid) != 0)
         return -9;
 
+    /* A zombie process must never become the current address-space owner. */
+    if (process_set_current(&child) != 0 || process_current() != 0)
+        return -34;
+
     parent.quarantined = 1u;
     parent.quarantine_previous_state = (uint8_t)PROS_PROCESS_READY + 1u;
     if (process_exit(&parent, 7) != 0 ||
