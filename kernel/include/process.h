@@ -87,6 +87,8 @@ int process_register(struct pros_process *process);
 int process_unregister(struct pros_process *process);
 int process_exit(struct pros_process *process, int32_t exit_code);
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code);
+/* Kernel diagnostic: last process_wait failure checkpoint; zero on success. */
+uint32_t process_wait_last_failure_stage(void);
 int process_set_root_mount(struct pros_process *, struct pros_vfs_mount *);
 /* Explicitly inherit only inheritable Windows HANDLEs and all Linux FDs. */
 int process_inherit_guest_namespaces(struct pros_process *parent,
