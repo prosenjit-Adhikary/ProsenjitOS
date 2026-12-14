@@ -1298,7 +1298,7 @@ out:
 
 /*
  * Attach a Windows TEB only to an explicitly-created Windows user thread.
- * The physical page is owned by the process address space after mapping, so
+ * Both physical pages are owned by the process address space after mapping, so
  * process teardown remains the single authority that frees it. Thread reap
  * only clears the descriptor; it must not unmap/free this page a second time.
  */
