@@ -171,6 +171,9 @@ int thread_init(struct pros_thread *thread, struct pros_process *process,
                 uint64_t tid, uint64_t entry);
 /* Create a supervisor-only thread with no process/address-space owner. */
 int thread_init_kernel(struct pros_thread *thread, uint64_t tid, uint64_t entry);
+/* Install a mapped, writable user TEB page as this process thread's GS base.
+ * Pass zero only after the caller has unmapped and released the TEB page. */
+int thread_set_user_gs_base(struct pros_thread *thread, uint64_t teb_user_va);
 int thread_build_initial_user_frame(struct pros_thread *thread,
                                     uint64_t entry,
                                     uint64_t user_stack_top,
