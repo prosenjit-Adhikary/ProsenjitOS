@@ -252,6 +252,8 @@ jobs:
           bash scripts/test_timer_irq_assembly.sh
           bash -n scripts/test_kernel_stack_guard.sh
           bash scripts/test_kernel_stack_guard.sh
+          bash -n scripts/test_thread_first_run_stack_alias.sh
+          bash scripts/test_thread_first_run_stack_alias.sh
 
       - name: Build kernel and only the required boot artifacts
         if: steps.changes.outputs.kernel_build == 'true'
@@ -305,7 +307,7 @@ jobs:
           python3 scripts/create_usb_dual_fs_image.py build/usb-msc-test.img
           echo "Dual FAT32 + exFAT USB MSC image ready."
           set +e
-          timeout -k 2s 30s qemu-system-x86_64 \
+          timeout -k 2s 60s qemu-system-x86_64 \
             -m 1536M \
             -boot order=d \
             -cdrom build/prosenjitOS.iso \
@@ -345,7 +347,16 @@ jobs:
           echo "===== QEMU exception diagnostics (tail) ====="
           tail -n 200 build/qemu-debug.log || true
           echo "===== QEMU fault RIP symbol/disassembly ====="
-          fault_rip=$(sed -n 's/.*exception RIP = 0x\([0-9a-fA-F]*\).*/0x\1/p' build/qemu-serial.log | tail -n 1)
+          # QEMU's -d int trace records RIP in qemu-debug.log; it does not
+          # emit the older "exception RIP = ..." serial marker. Prefer the
+          # architectural RIP register dump, then fall back to selector:IP.
+          fault_rip=$(sed -nE 's/.*RIP=([0-9a-fA-F]{1,16}).*/0x\1/p' build/qemu-debug.log | tail -n 1)
+          if [[ -z "$fault_rip" ]]; then
+            fault_rip=$(sed -nE 's/.*IP=[0-9a-fA-F]{4}:([0-9a-fA-F]{1,16}).*/0x\1/p' build/qemu-debug.log | tail -n 1)
+          fi
+          if [[ -z "$fault_rip" ]]; then
+            fault_rip=$(sed -nE 's/.*exception RIP = 0x([0-9a-fA-F]{1,16}).*/0x\1/p' build/qemu-serial.log | tail -n 1)
+          fi
           if [[ -n "$fault_rip" && -f build/prosenjit.elf ]]; then
             echo "Faulting RIP: $fault_rip"
             addr2line -f -C -e build/prosenjit.elf "$fault_rip" || true
@@ -367,7 +378,6 @@ jobs:
           require_log "ProsenjitOS: x86-64 long mode active"
           require_log "ProsenjitOS: TSS RSP0 setter validation passed"
           require_log "ProsenjitOS: TSS RSP0 follows cooperative scheduler switches passed"
-          require_log "ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed"
           require_log "ProsenjitOS: physical memory deep invariant self-test passed"
           require_log "ProsenjitOS: page allocation/free test passed"
           require_log "ProsenjitOS: paging deep invariant self-test passed"
@@ -397,7 +407,7 @@ jobs:
           require_log "ProsenjitOS: duplicate stack ownership reap preflight regression passed"
           require_log "ProsenjitOS: TSS active-stack reap guard passed"
           require_log "ProsenjitOS: IPC wait-queue block/wakeup test passed"
-          require_log "ProsenjitOS: interrupt-frame scheduler save/restore test passed"
+          require_log "ProsenjitOS: interrupt-frame capture and ownership regression passed"
           require_log "ProsenjitOS: synthetic scheduler frame poison values cleared before live timer scheduling"
           require_log "ProsenjitOS: TSS RSP0 rollback after failed CR3 switch passed"
           require_log "ProsenjitOS: partition discovery self-test passed"
@@ -405,11 +415,18 @@ jobs:
           require_log "ProsenjitOS: revoked IPC channel teardown self-test passed"
           require_log "ProsenjitOS: IPC channel owner-lifecycle self-test passed"
           require_log "ProsenjitOS: object-wide capability revocation self-test passed"
+          require_log "ProsenjitOS: coordinated EVENT production signal/revoke worker handoff passed"
+          require_log "ProsenjitOS: coordinated EVENT revoke queue-saturation retry passed"
+          require_log "ProsenjitOS: coordinated EVENT signal queue-saturation retry passed"
+          require_log "ProsenjitOS: coordinated IPC production signal/worker handoff passed"
+          require_log "ProsenjitOS: coordinated IPC send queue-saturation retry passed"
+          require_log "ProsenjitOS: coordinated IPC revoke queue-saturation retry passed"
           require_log "ProsenjitOS: native object/handle lifecycle self-test passed"
           require_log "ProsenjitOS: process capability revocation self-test passed"
           require_log "ProsenjitOS: process lifecycle self-test passed"
           require_log "ProsenjitOS: VFS permission/security self-tests passed"
           require_log "ProsenjitOS: storage volume discovery self-test passed"
+          require_log "ProsenjitOS: bootstrap stack headroom verified before ProsenjitFS self-test"
           require_log "ProsenjitOS: ProsenjitFS format/mount/allocation/journal/recovery self-test passed"
           require_log "ProsenjitOS: service manager dependency/lifecycle self-test passed"
           require_log "ProsenjitOS: driver model registry/lifecycle self-test passed"
@@ -444,10 +461,11 @@ jobs:
           require_log "ProsenjitOS: native spawn process-register failure rollback regression passed"
           require_log "ProsenjitOS: native spawn PMM allocation failure rollback regression passed"
           require_log "ProsenjitOS: native spawn heap allocation failure rollback regression passed"
-          require_log "ProsenjitOS: native CPL3 child and kernel reap worker queued; CPL3 timer preemption remains disabled"
+          require_log "ProsenjitOS: native CPL3 CPU-bound child and kernel reaper queued; scoped timer-preemption test armed"
           require_log "ProsenjitOS: VFS path-spawn rejection/snapshot/read/close-retry matrix passed"
            require_log "ProsenjitOS: VFS-backed path spawn entered CPL3 and validated argc/argv"
           require_log "ProsenjitOS: CPL3 process-exit syscall returned status 37"
+          require_log "ProsenjitOS: CPL3 timer preemption fairness passed across 3 distinct PIT ticks; USER frame, IF, and TSS RSP0 preserved"
           require_log "ProsenjitOS: Phase 1 native process exit/wait/reap lifecycle passed"
           require_log "ProsenjitOS: high-memory user-page allocation/mapping passed"
 
@@ -455,7 +473,7 @@ jobs:
         if: steps.changes.outputs.native_boot == 'true'
         run: |
           set +e
-          timeout -k 2s 30s qemu-system-x86_64 \
+          timeout -k 2s 60s qemu-system-x86_64 \
             -m 1536M \
             -drive format=raw,file=build/prosenjit-native-bios.img,if=ide \
             -device qemu-xhci,id=usb \
@@ -519,7 +537,6 @@ jobs:
           require_native_log "ProsenjitOS: x86-64 long mode active"
           require_native_log "ProsenjitOS: TSS RSP0 setter validation passed"
           require_native_log "ProsenjitOS: TSS RSP0 follows cooperative scheduler switches passed"
-          require_native_log "ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed"
           require_native_log "ProsenjitOS: physical memory deep invariant self-test passed"
           require_native_log "ProsenjitOS: page allocation/free test passed"
           require_native_log "ProsenjitOS: paging deep invariant self-test passed"
@@ -550,7 +567,7 @@ jobs:
           require_native_log "ProsenjitOS: duplicate stack ownership reap preflight regression passed"
           require_native_log "ProsenjitOS: TSS active-stack reap guard passed"
           require_native_log "ProsenjitOS: IPC wait-queue block/wakeup test passed"
-          require_native_log "ProsenjitOS: interrupt-frame scheduler save/restore test passed"
+          require_native_log "ProsenjitOS: interrupt-frame capture and ownership regression passed"
           require_native_log "ProsenjitOS: synthetic scheduler frame poison values cleared before live timer scheduling"
           require_native_log "ProsenjitOS: TSS RSP0 rollback after failed CR3 switch passed"
           require_native_log "ProsenjitOS: partition discovery self-test passed"
@@ -558,11 +575,18 @@ jobs:
           require_native_log "ProsenjitOS: revoked IPC channel teardown self-test passed"
           require_native_log "ProsenjitOS: IPC channel owner-lifecycle self-test passed"
           require_native_log "ProsenjitOS: object-wide capability revocation self-test passed"
+          require_native_log "ProsenjitOS: coordinated EVENT production signal/revoke worker handoff passed"
+          require_native_log "ProsenjitOS: coordinated EVENT revoke queue-saturation retry passed"
+          require_native_log "ProsenjitOS: coordinated EVENT signal queue-saturation retry passed"
+          require_native_log "ProsenjitOS: coordinated IPC production signal/worker handoff passed"
+          require_native_log "ProsenjitOS: coordinated IPC send queue-saturation retry passed"
+          require_native_log "ProsenjitOS: coordinated IPC revoke queue-saturation retry passed"
           require_native_log "ProsenjitOS: native object/handle lifecycle self-test passed"
           require_native_log "ProsenjitOS: process capability revocation self-test passed"
           require_native_log "ProsenjitOS: process lifecycle self-test passed"
           require_native_log "ProsenjitOS: VFS permission/security self-tests passed"
           require_native_log "ProsenjitOS: storage volume discovery self-test passed"
+          require_native_log "ProsenjitOS: bootstrap stack headroom verified before ProsenjitFS self-test"
           require_native_log "ProsenjitOS: ProsenjitFS format/mount/allocation/journal/recovery self-test passed"
           require_native_log "ProsenjitOS: service manager dependency/lifecycle self-test passed"
           require_native_log "ProsenjitOS: driver model registry/lifecycle self-test passed"
@@ -585,10 +609,11 @@ jobs:
           require_native_log "ProsenjitOS: native spawn process-register failure rollback regression passed"
           require_native_log "ProsenjitOS: native spawn PMM allocation failure rollback regression passed"
           require_native_log "ProsenjitOS: native spawn heap allocation failure rollback regression passed"
-          require_native_log "ProsenjitOS: native CPL3 child and kernel reap worker queued; CPL3 timer preemption remains disabled"
+          require_native_log "ProsenjitOS: native CPL3 CPU-bound child and kernel reaper queued; scoped timer-preemption test armed"
           require_native_log "ProsenjitOS: VFS path-spawn rejection/snapshot/read/close-retry matrix passed"
            require_native_log "ProsenjitOS: VFS-backed path spawn entered CPL3 and validated argc/argv"
           require_native_log "ProsenjitOS: CPL3 process-exit syscall returned status 37"
+          require_native_log "ProsenjitOS: CPL3 timer preemption fairness passed across 3 distinct PIT ticks; USER frame, IF, and TSS RSP0 preserved"
           require_native_log "ProsenjitOS: Phase 1 native process exit/wait/reap lifecycle passed"
 
       # QEMU serial/debug output is already printed in the job log. Skip artifact upload

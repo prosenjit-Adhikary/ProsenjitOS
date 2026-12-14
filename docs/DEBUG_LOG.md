@@ -2270,3 +2270,719 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Exact source head: 07b6bd9e9d7ea19ffaeb86841030d63c42cb4983. Build and boot-test #13246 (run 47472224166) passed; kernel/boot artifact build, ProsenjitFS block-init diagnostic, exFAT formatter, ISO QEMU and native BIOS QEMU all passed. Both QEMU logs contain process lifecycle/parent/exit-wait and process unregister/PID ownership guard success markers. Security Architecture #12734 (run 47472224233) passed on the same exact head.
 - Remaining Phase 2 gaps: Windows waitability and full cross-process HANDLE semantics; Linux VFS-backed open-file-description/file-position integration and errno behavior; automatic inheritance wiring into real guest process creation; native/guest cross-process transfer and syscall/usercopy integration; AP/SMP contention stress and physical hardware validation.
 - PR #761 remains Draft/Open/Unmerged.
+
+
+## 2026-12-06 — PR #767 IPC cancellation regression fix and exact-head verification
+
+- Inspected Build/boot-test run `47633317507` on candidate head `df685776cb776d3e3a2d21bf0926410dda87a43d`. The kernel build, timer IRQ assembly invariants and exFAT formatter passed, but ISO QEMU halted at `IPC waiter cancellation wake recovery regression failed`; the expected interrupt-frame/TSS RSP0 milestone was consequently missing. Security architecture run `47633317433` passed. The base commit `d1fbc341cc901571ae72fd9e2686799f03e91703` had a successful earlier Build/boot-test run `47538521822`, confirming this regression was introduced by the PR changes rather than an already-failing base.
+- Source audit found that `ipc_channel_cancel_waiter()` detaches the channel queue entry but intentionally leaves the scheduler-owned typed wait tuple intact. Production termination and invalid-frame cleanup clear that tuple after successful detach. The boot-time regression fixture then called generic `thread_wake()` without performing the scheduler-owned metadata cleanup, so typed owner validation correctly rejected the stale registration.
+- Updated `kernel/kernel.c` to assert the cancellation contract and clear `wait_kind`, `wait_channel`, and `wait_ops` before the generic wake. No production validation or security check was weakened.
+- Fix commit: `${head}` (`test(ipc): clear detached wait metadata before scheduler wake`).
+- Exact-head Build/boot-test run [47649024773](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47649024773) passed: kernel build, timer IRQ assembly checks, exFAT formatter and ISO QEMU. QEMU output includes `IPC waiter cancellation and wake recovery regression passed` and `TSS RSP0 follows interrupt-frame scheduler switches passed`, plus retained process/thread HANDLE, EVENT, ProsenjitFS and USB filesystem regression markers. The configured QEMU timeout exit 124 occurred after the required milestones and the step concluded success.
+- Exact-head Security architecture run [47649024754](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47649024754) passed. Native BIOS QEMU was skipped by changed-path policy; no physical hardware or SMP stress is claimed.
+- Remaining PR #767 work: shared exactly-once completion arbitration, monotonic timeout queue, wait-any/wait-all, guest wait syscall and bounded usercopy, Win32 result/LastError mapping, CPL3 end-to-end and repeated stress, SMP gate. PR remains Draft/Open/Unmerged.
+
+
+## 2026-12-06 — Overflow-safe timer conversion and timeout integration re-audit
+
+- Hardened `timer_uptime_ms()`: conversion now divides ticks into whole seconds and a remainder before multiplying, checks the whole-millisecond multiplication, and saturates at `UINT64_MAX`. This avoids the previous overflowing `ticks * 1000` intermediate while preserving rounded-down monotonic time.
+- Extended `timer_selftest()` to verify zero, one-second conversion, sub-second rounding using the actual PIT frequency, and saturation at a low-frequency boundary. The sub-second expectation is derived from the configured frequency rather than assuming a fixed PIT rate.
+- Corrected stale API comments in `kernel/include/thread.h` and `kernel/include/object.h` to describe the production typed IPC/EVENT backends and scheduler-backed event waiter queue. Updated `docs/IPC.md` to document owner-locked wake semantics rather than the superseded generic `thread_wake()` path.
+- Expanded `docs/WINDOWS-HANDLE-TIMEOUT-IMPLEMENTATION-AUDIT.md` with the current source-backed timeout blockers and coordinator design. The audit confirms there is still no timeout queue or deferred-work worker, `timer_dispatch()` only advances counters, timer preemption is every tenth tick, CPL3 timer preemption remains gated, and the EVENT queue is single-object only.
+- Updated `docs/WINDOWS-HANDLE-WAITABILITY.md` to distinguish implemented single-object EVENT scheduling from the still-missing exactly-once multi-source completion coordinator, timeout, wait-any/wait-all, guest syscall/usercopy, and CPL3 end-to-end behavior.
+- Exact candidate head: `2fb1b1ab1a184c42717213268c4a4e4fb5295c83`. Build/boot-test run [47650257670](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47650257670) passed kernel build, timer IRQ assembly checks, exFAT formatter and ISO QEMU. QEMU serial output contains the IPC cancellation/wake recovery and interrupt-frame/TSS RSP0 milestones. Security architecture run [47650257637](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47650257637) passed.
+- Native BIOS QEMU was skipped by changed-path policy; no physical hardware or SMP stress is claimed. The timer conversion is built and included in the passing ISO QEMU candidate, but the timeout queue/deferred timer integration itself is not implemented or tested.
+- PR #767 remains Draft/Open/Unmerged. Next implementation gate is the shared wait-registration/completion authority and a safe deferred-work/CPL3 timer scheduling path, before adding timeout queue code.
+
+
+## 2026-12-06 — PR #767 waiter thread-lifetime pin and exact-head regression fix
+
+- Added a per-thread owner-registration pin tuple (`wait_registration_pins`, `wait_pin_kind`, `wait_pin_owner`) before EVENT/IPC waiter publication. Failed completion-generation setup rolls the pin back.
+- EVENT and IPC backends release the pin only after removing the waiter link. Process termination and both process/kernel reap paths reject a remaining pin or mismatched owner tuple.
+- First candidate `84fad739116c6e88fa4fcec7f30b23b046f59b1b` compiled but failed ISO QEMU at `thread_kernel_selftest()`: its synthetic wait-owner path woke/cancelled a waiter without modelling the backend's required detach/unpin. Updated the self-test to explicitly unpin after the synthetic detach and assert the pin returns to zero. No test was disabled and no validation was weakened.
+- Exact final code head `a7a7e4ab719822d5243a32459670464502f42013`: Build/boot-test run [47678335095](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47678335095) SUCCESS, including warnings-as-errors kernel build, ProsenjitFS/exFAT checks, ISO QEMU and native BIOS QEMU. Both QEMU runs reached required milestones before configured timeout exit 124. Security Architecture run [47678335147](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47678335147) SUCCESS.
+- The pin covers the current single-owner wait registration only; it is not yet the shared multi-object/deadline registration record. SMP and physical hardware validation remain outstanding. PR #767 remains Draft/Open/Unmerged.
+
+
+## 2026-12-06 — shared wait-registration record and IPC channel pin
+
+- Added a 32-link pros_wait_registration record with a base reference and one reference per attached owner link. Attach rejects duplicate owner links and capacity overflow; detach requires exact kind/owner identity; retire requires every link detached. Thread registration, owner tuple validation, cancellation, and reap gates now verify the common record.
+- IPC wait registration now retains the channel object before waiter publication and releases it only after the owner queue link is detached. Failed registration rolls back the object reference. IPC tests cover channel reference counts through revocation, cancellation, failed enqueue, and successful retry.
+- Intermediate boot candidate b44a528b07b347c4159dbf7ec2316226d75ba51c exposed a synthetic test setup omission (the direct trusted waiter-registration helper was called without the IPC channel reference that production ipc_channel_wait() acquires). Diagnostic output reported rc=0xFFFFFFFFFFFFFFF5 (-11). The synthetic tests now explicitly acquire/release the channel reference and assert the lifecycle; production behavior was not weakened.
+- Final code commit faaeaa75953894d604a49a59bfff312570f32b63: Security Architecture run 47680348632 SUCCESS; Build/boot run 47680348656 SUCCESS including kernel build, ISO QEMU and native BIOS QEMU. QEMU timeout 124 is accepted only after required milestones are found.
+- The shared record is now validated by the existing single-owner EVENT/IPC backends, but queue entries have not yet migrated to multi-link registration nodes. Timeout queue, full WaitAny/WaitAll integration, CPL3 end-to-end, SMP, and physical hardware testing remain outstanding. PR #767 remains Draft/Open/Unmerged.
+
+
+## 2026-12-07 — scoped CPL3 timer-preemption runtime regression
+
+- Added a CPU-only spin interval to the existing VFS-backed spawned-user lifecycle fixture. Its IF-enabled USER frame is interrupted by real IRQ0; the ISR invokes a narrow allow-list helper for this one child only. All other CPL3-origin timer frames remain fail-closed.
+- The helper checks the active child identity and child TSS RSP0 before scheduling. The kernel reaper validates the child's READY state, stable per-thread USER frame, CS/SS, IF, user RSP, RIP within the spin fixture, and its own TSS RSP0 after handoff. It counts only distinct PIT ticks and requires at least three observations, preventing repeated polling of one saved frame from passing.
+- The original child still exits through the process-exit syscall with status 37; the worker completes wait/reap and checks process/address-space/thread-stack cleanup.
+- Exact code head `ae60503369ddc9b16ab6d93f389fb3907c7c0259`: Build/boot workflow [47767968114](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47767968114) SUCCESS, including warnings-as-errors kernel build, timer ISR source checks, ISO QEMU and Native BIOS QEMU. Both QEMU logs contain `CPL3 timer preemption fairness passed across 3 distinct PIT ticks; USER frame, IF, and TSS RSP0 preserved`. The configured QEMU timeout 124 occurred only after required milestones and both boot steps passed.
+- Exact-head Security Architecture workflow [47767968113](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47767968113) SUCCESS.
+- Scope: this proves repeated timer-originated handoff for one dedicated boot-test child, not general CPL3 scheduling. GPR-sentinel coverage, multiple user processes, idle/no-successor and failure-path stress, SMP, and physical hardware remain outstanding. Timeout queue/deferred worker, timeout race arbitration, production WaitAny/WaitAll and guest HANDLE wait ABI remain unimplemented. PR #767 remains Draft/Open/Unmerged.
+
+
+## 2026-12-07 — CPL3 timer-switch GPR preservation hardening
+
+- Extended the CPU-bound spawned-user fixture with 13 distinct 64-bit GPR sentinels and independent 64-bit RCX/R15 loop counters. The child compares every sentinel after the CPU-only interval and requires both counters to reach zero. This makes register corruption observable instead of relying only on frame-shape checks.
+- Exact code head `bf922c54b58a7bb9051bddb13a362c2cab42676e`: Build/boot workflow [47768983099](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47768983099) SUCCESS; warnings-as-errors kernel build, timer ISR source checks, ISO QEMU and Native BIOS QEMU passed. Both QEMU logs contain the three-distinct-PIT-tick preemption marker, and the child reached its expected process-exit status 37, meaning all GPR sentinel/counter checks completed.
+- Exact-head Security Architecture workflow [47768983089](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47768983089) SUCCESS.
+- This remains a single-child allow-listed runtime regression. Multiple independent user processes, idle/no-successor and scheduler failure paths, SMP, physical hardware, timeout queue/deferred worker, WaitAny/WaitAll production integration and guest HANDLE wait ABI remain outstanding. PR #767 remains Draft/Open/Unmerged.
+
+
+## 2026-12-08 — PR #767 ISO QEMU stack write-protection fault diagnosis
+
+- Exact pre-diagnostic branch head: `86ec02c4664b7136e632528986a3446f64a3660a`.
+- Exact-head Security Architecture workflow run `47893514148`: PASS. Exact-head Build/Boot workflow run `47893514137`: FAIL at ISO QEMU boot; the kernel build and earlier QEMU milestones completed, including native object/handle lifecycle, capability revocation, IPC owner teardown, Linux VFS open-file-description lifecycle, VFS 64-bit I/O, and storage volume discovery.
+- QEMU reports supervisor write-protection page fault (`#PF error=0x3`) at RIP `0x15490b`, resolved by the workflow to `pfs_read_inode_cached+0x9b`; the faulting instruction is `mov %r8,0x28(%rsp)`. CR2 is `0x1c5ff8`, RSP is `0x1c5fd0`, and CR3 is `0x40005000`. The expected ProsenjitFS format/mount/allocation/journal/recovery milestone is therefore absent.
+- Source inspection confirms the bootstrap stack is in the linker BSS and is explicitly mapped RW+NX in `paging_init()`. The current `paging_query_page_unlocked()` reports leaf-entry flags only; it does not expose the raw permission bits at every page-table level. This is a diagnostic gap, not proof of the fault's root cause.
+- Added a read-only page-table walk to the fatal page-fault diagnostic path so the next QEMU log can show the actual CR3/PML4E/PDPTE/PDE/PTE values for CR2 without acquiring `paging_lock`. Diagnostic commit: `3d3b104782d2448ec582dc065539371f0c118e18`.
+- No workflow run is currently associated with the diagnostic commit through the available GitHub Actions query. The diagnostic change is therefore **not tested on its exact head**. No fix or Phase 2 completion is claimed. Next action: obtain exact-head QEMU page-table entries, identify which level lacks WRITE or whether the mapping is corrupted, then make a narrowly scoped fix and run exact-head CI.
+
+
+## 2026-12-08 — PR #767 bootstrap-stack exhaustion fix and exact-head verification
+
+- Exact candidate source head: `e7829ee03e50e1cde608906cba46901075806c20`.
+- The earlier ISO QEMU page fault occurred in `pfs_read_inode_cached` while the bootstrap execution stack had underflowed below its original 128-KiB allocation. The faulting stack write was at CR2 `0x1c5ff8` with RSP `0x1c5fd0`; the active bootstrap stack top reported by the boot diagnostics was `0x1ec000`. This is consistent with stack exhaustion, not evidence of a ProsenjitFS data-structure defect.
+- Increased the bootstrap stack allocation to 256 KiB in `boot/entry.asm`. Added a runtime check requiring at least 32 KiB of bootstrap-stack headroom before the ProsenjitFS self-test, with ISO and native-BIOS QEMU markers and a source regression assertion.
+- Refactored the synthetic scheduler tests so they exercise owned-frame capture and early-wakeup retry without bypassing the production CPL3 preemption gate or dispatching/switching address spaces from the bootstrap execution context. The production interrupt scheduler still requires its preemption and thread-owned-stack checks.
+- Exact-head Build/Boot workflow run [47895224145](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47895224145): **PASS**. Kernel build, timer IRQ checks, ProsenjitFS block-init diagnostics, exFAT formatter, ISO QEMU and native BIOS QEMU steps all completed successfully.
+- Exact-head Security Architecture workflow run [47895224129](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47895224129): **PASS**.
+- The fatal page-table diagnostic added in commit `3d3b104782d2448ec582dc065539371f0c118e18` remains available for future faults; it was not exercised by this passing run. These results verify the configured CI/QEMU environment only, not physical hardware.
+- PR #767 remains Draft/Open/Unmerged. The generic per-link wait owner contract still lacks a required `claim_locked` callback and production EVENT/IPC multi-owner dispatch remains disabled; Phase 2 is not complete.
+
+
+## 2026-12-08 — PR #767 exact-head ISO/BIOS boot revalidation
+
+- Diagnostic candidate exact head `e7829ee03e50e1cde608906cba46901075806c20` was validated after the required five-minute wait.
+- Security Architecture run `47895224129`: SUCCESS. Build/Boot run `47895224145`: SUCCESS on this exact head. Runner selection, warnings-as-errors kernel build, architecture/script checks, ProsenjitFS diagnostic, exFAT formatter, ISO QEMU boot, and native BIOS QEMU boot all completed successfully.
+- Both QEMU paths emitted the ProsenjitFS format/mount/allocation/journal/recovery milestone. The ISO log also reached the retained Windows process/thread HANDLE lifecycle, native CPL3 syscall, VFS path-spawn, CPL3 timer-preemption fairness, and Phase 1 exit/wait/reap milestones.
+- The prior exact-head failure on `86ec02c4664b7136e632528986a3446f64a3660a` (write-protection fault in `pfs_read_inode_cached`) was not reproduced. The new page-table diagnostic did not emit a page-fault snapshot because no fatal page fault occurred. This is a verified pass on the new exact head, **not** a proven root-cause fix for the earlier intermittent fault; retain the historical failure and monitor repeat runs.
+- Phase 2 is still incomplete. PRs #759, #760, #761, #763, #764, #766 and #767 remain Open/Draft. PR #767 still lacks production multi-owner EVENT/IPC registration, coordinator-driven completion/drain, deadline queue/worker, atomic WaitAny/WaitAll acquisition, guest wait syscall/usercopy, Win32 result mapping, and the corresponding integration/liveness tests. No merge or completion claim is made.
+
+
+## 2026-12-08 — EVENT waiter owner-lock boundary refactor
+
+- Code commit: `30721826abf24ee830cce4f3cc7b2a03deb06bf9` (`kernel/object.c` only).
+- Split the existing EVENT waiter validate, retry, process-teardown preflight, and cancel callbacks into explicit `*_locked()` helpers plus compatibility wrappers that acquire/release `object_handle_lock` exactly once. Finalizer dispatch remains after lock release; auto-reset assigned-signal preservation and existing thread completion semantics are unchanged.
+- This is a preparatory lock-boundary refactor only. The new `pros_wait_owner_ops` table is not yet installed in production, and no multi-owner coordinator or wait-set behavior is claimed.
+- Exact-head tests have not yet run for this commit. The immediately preceding tested code head `e7829ee03e50e1cde608906cba46901075806c20` passed Security Architecture run `47895224129` and Build/Boot run `47895224145`; those results do not validate this new source commit.
+- Next: validate this refactor on its exact head, then use the lock-held helpers as the EVENT backend boundary for per-link owner operations. IPC must be refactored separately with its own channel-lock contract.
+
+### Exact-head validation update — EVENT lock-boundary refactor
+
+- Tested source head: `c3056289bf25f64cc4d7c732d9c55eca0197be23` (includes code commit `30721826abf24ee830cce4f3cc7b2a03deb06bf9`).
+- Security Architecture run `47896659957`: PASS.
+- Build/Boot run `47896659945`, attempt 1: kernel build and static checks passed, but ISO QEMU failed the USB FAT32 persistence `create/open` stage with `rc = -5`; native BIOS was skipped.
+- The failed Build/Boot job was rerun without changing source (attempt 2). The same exact HEAD passed kernel build, ISO QEMU, native BIOS QEMU and all required milestones.
+- The USB persistence failure is therefore intermittent in this test environment, not a reproducible regression from the EVENT lock-boundary refactor. It remains a flakiness item: repeat runs and storage-path diagnostics are still warranted; do not erase the failed attempt from the evidence.
+- The EVENT validate/retry/preflight/cancel wrappers preserve one lock acquisition and dispatch finalizers only after releasing `object_handle_lock`. This is a preparatory refactor; the per-link `claim_locked` operation and production EVENT/IPC owner-ops adapters remain outstanding.
+
+## 2026-12-08 — EVENT lock-boundary refactor exact-head validation
+
+- Exact source commit `30721826abf24ee830cce4f3cc7b2a03deb06bf9` and documentation head `c3056289bf25f64cc4d7c732d9c55eca0197be23` were validated.
+- Security Architecture run `47896659957`: SUCCESS. Build/Boot run `47896659945`: SUCCESS. All build job steps passed, including warnings-as-errors kernel build, architecture/script checks, ProsenjitFS diagnostic, exFAT formatter, ISO QEMU boot, and native BIOS QEMU boot.
+- Both QEMU paths reached the ProsenjitFS format/mount/allocation/journal/recovery milestone. The ISO path also reached the retained Windows process/thread HANDLE lifecycle, Linux VFS open-file-description lifecycle, CPL3 syscall, CPL3 timer-preemption fairness, and Phase 1 process exit/wait/reap milestones.
+- The EVENT lock-boundary refactor passed existing regression coverage without changing production multi-owner behavior. Next dependency-ready task: split the IPC waiter callbacks into explicit channel-lock-held helpers and lock-acquiring wrappers, preserving per-channel lock ordering and the existing message-not-consumed-on-wake rule.
+
+
+## 2026-12-08 — IPC waiter channel-lock boundary refactor
+
+- Code commit: `312621af7910620b2531b1f4526989f50a787547` (`kernel/ipc.c` only).
+- Split the existing waiter-validity scan, waiter cancellation/detach, and single-waiter wake/retry into explicit `*_locked()` helpers plus public wrappers that acquire/release the channel lock once. The cancellation path still retires the typed owner before removing the exact queue link and releasing its channel reference. Wake remains notification-only; message consumption remains exclusively in receive.
+- No per-link IPC owner-ops table is installed yet. This is a lock-boundary refactor only; no multi-owner registration or coordinator behavior is claimed.
+- Exact-head tests have not yet run for this commit. The immediately preceding tested code head `30721826abf24ee830cce4f3cc7b2a03deb06bf9` passed Security Architecture run `47896659957` and Build/Boot run `47896659945`; those results do not validate this new IPC source change.
+- Next: exact-head CI, then define and test IPC per-link retain/publish/validate/retry/cancel/detach callbacks without changing message-consumption semantics or introducing object-lock/channel-lock/coordinator-lock inversion.
+
+
+## 2026-12-08 — IPC lock-boundary refactor CI failures and test diagnostics
+
+- Exact source head `bb7a1dbc63861d88e647f2763391cf4a0d744c7c` produced two failures: Security Architecture run `47898931106` failed `Stress wait coordinator lifecycle contract`; Build/Boot run `47898930801` failed the source assertion `IPC wakeup can resume a receiver without a queued message`.
+- The Build/Boot log shows the timer IRQ assembly invariant itself passed. The failing assertion was stale: it searched for the old inline expression `channel->waiter_count == 0 || channel->count == 0`, while the equivalent guard now lives in `ipc_channel_wake_one_locked()` and uses unsigned literals `0u`. Updated `scripts/test_timer_irq_assembly.sh` to inspect the locked helper and accept the suffix without weakening the guard.
+- The kernel build did not start on that run because the source-contract script failed first; therefore the IPC refactor was not compiled by this run.
+- The Security Architecture output only said `wait coordinator lifecycle: FAIL`. Updated the host test main to print the exact failing subtest before exiting; this is diagnostic instrumentation, not a change to coordinator semantics. Commits: `02fa0ea52504d93cef93d375fb07fd3edf5fe603`, `604376bb4dbd16d0777fd74ef4a102471d27bec1`, `ac1003d4648c50d64b8995508c8ae3cc6e667a79`.
+- Exact-head CI for the diagnostic follow-up is pending. Do not mark IPC refactor or wait coordinator lifecycle as validated until the new run identifies the subtest and completes kernel build/boot.
+
+
+## 2026-12-08 — IPC lock-boundary refactor follow-up CI diagnosis
+
+- CI exact head `bb7a1dbc63861d88e647f2763391cf4a0d744c7c`: Security Architecture run `47898931106` FAIL; Build/Boot run `47898930801` FAIL.
+- Build failure was a stale source-text assertion, not a demonstrated IPC behavior failure. The check searched for the pre-refactor literal `channel->waiter_count == 0 || channel->count == 0`; the same early-return guard is present in `ipc_channel_wake_one_locked()` with `0u` constants. A direct source-level regex cross-check confirmed the updated assertion matches the locked helper. The corrected script is in `604376bb4dbd16d0777fd74ef4a102471d27bec1`.
+- The Build/Boot job stopped at this script check before kernel compilation, so `ipc.c` refactor commit `312621af7910620b2531b1f4526989f50a787547` remains uncompiled by CI.
+- Security test failure is not yet localized. The host test now prints the exact failing subtest through `RUN_TEST()` (commits `02fa0ea52504d93cef93d375fb07fd3edf5fe603` and `ac1003d4648c50d64b8995508c8ae3cc6e667a79`). No exact-head workflow run was returned for follow-up head `85851bff09aab779aebab294fff8d768db0fb9af` after a five-minute wait, so this diagnostic has not yet executed in CI.
+- The connected GitHub actions interface available in this session exposes run/job lookup and rerun operations, but no workflow-dispatch operation. The current PR workflow is triggered by push/pull_request events; the API-created follow-up commits have not produced a new run. Exact-head validation is blocked pending a push or supported workflow trigger on this branch. Do not claim the IPC refactor passed.
+
+
+### Coordinator partial-abort regression assertion correction (2026-12-08)
+
+- Re-audited the previously failing lifecycle test after the diagnostic instrumentation was added.
+- Found a deterministic test-contract mismatch in `registration_coordinator_binding_test()`: the test configured two expected links, published exactly one link, aborted ARMING, then incorrectly expected two successful detach operations. The coordinator correctly allows draining only the one actually published link.
+- Corrected the test to require the first detach to succeed and the duplicate/second detach to fail before retirement. This preserves the partial-publication rollback invariant; it does not weaken production checks.
+- This is a test correction supported by direct source evidence. The updated host test, kernel build, and QEMU paths have not yet run on this new commit; exact-head CI validation remains required.
+
+
+### Wait-owner operations lifecycle test localization instrumentation (2026-12-08)
+
+- Exact-head Security Architecture run `47966987544` failed in `Stress wait coordinator lifecycle contract`; the host test identified the failing subtest as `registration_owner_ops_test`.
+- The exact-head Build/Boot run `47966987530` passed all steps, including warnings-as-errors kernel build, ISO QEMU boot, and Native BIOS QEMU boot. These results do not override the independent Security Architecture failure.
+- Source review shows the failing test combines multiple owner-ops contract assertions into nine early-return checkpoints. The current evidence does not yet identify which assertion is failing; no production behavior change is justified yet.
+- Added test-only checkpoint diagnostics to `tests/wait_coordinator_lifecycle_test.c` so the next exact-head Security Architecture run reports the failing assertion group. No production kernel source or API was changed.
+- Diagnostic commit: `fab6459b0bdcd307ed225804a7cb09cc50ab1838`. This diagnostic commit has not yet been validated by CI.
+- Next: inspect the exact checkpoint from the new run, correct only the proven mismatch, then rerun exact-head Security Architecture and Build/Boot. Keep PR #767 Draft/Open/Unmerged.
+
+
+## 2026-12-08 — PR #767 production multi-owner source audit
+
+- Audit baseline source head: `97a233fe5fc4efa1fa69c0deeda5bcdc9df5889f`.
+- Exact-head Security Architecture run #13250: SUCCESS. Exact-head Build/Boot run #13763: SUCCESS, including warnings-as-errors kernel build, ProsenjitFS, exFAT, ISO QEMU and Native BIOS QEMU. These runs validate only the source at the recorded head.
+- Repository/PR cross-check: PR #767 remains Draft/Open and is based on the existing Phase 2 Linux VFS open-description PR #766 branch; do not create a duplicate waitability PR or change the parent branch as part of this task.
+- Source files inspected: `kernel/include/thread.h`, `kernel/thread.c`, `kernel/include/wait_completion.h`, `kernel/object.c`, `kernel/include/object.h`, `kernel/ipc.c`, and the existing waitability design audit.
+- Confirmed production EVENT and IPC queues already store generation-bound registration-link pointers. Do not recreate these queues.
+- Confirmed the production EVENT and IPC paths still use the legacy single-owner `pros_thread_wait_ops` tuple. Neither backend installs a `pros_wait_owner_ops` table or calls `thread_wait_registration_publish_link_with_ops()`. Production primary wait setup uses non-coordinated `pros_wait_registration_begin()`; the coordinated begin/claim/drain helpers are exercised by host tests, not by production wait setup.
+- Confirmed `thread_wake_commit()` validates and completes only the primary wait tuple and uses the separate `thread_wait_completion` record. It does not yet arbitrate a secondary owner through the registration coordinator or drain all owner queues before scheduler publication.
+- Result: this branch has multi-link/coordinator primitives and lifecycle tests, but **production multi-owner EVENT/IPC integration is not implemented**. No percentage or completion claim is made.
+- Added source-backed audit and dependency sequence to `docs/WINDOWS-HANDLE-WAITABILITY-DESIGN-AUDIT.md` at documentation commit `0e35034a26e718cf69217d2869a1f32bc9ead0a2`.
+- No production kernel code changed in this audit checkpoint. The next implementation task is to design the production coordinated wait-registration entry point and the lock-order-safe all-owner drain handoff before wiring EVENT/IPC operations tables. The current scheduler/registries remain UP-oriented; no SMP safety is claimed.
+- This documentation commit has not yet been validated by exact-head CI. Do not reuse the prior #13250/#13763 results as evidence for the documentation commit's exact head.
+
+
+### Exact-head validation — production multi-owner audit documentation
+
+- Documentation candidate head `051311b46b9723de96ff3b5c4b23fb1879410330` (two documentation-only commits after tested kernel source head `97a233fe5fc4efa1fa69c0deeda5bcdc9df5889f`).
+- Security Architecture run [#13252](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47973919129): SUCCESS.
+- Build/Boot run [#13765](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47973919131): SUCCESS. The exact-head job completed warnings-as-errors kernel build, architecture/script checks, ProsenjitFS diagnostic, exFAT formatter, ISO QEMU boot and Native BIOS QEMU boot.
+- PR merge-checkout verification passed. PR #767 remains Draft/Open/Unmerged.
+- These runs validate the documentation candidate head and its inherited source. No production EVENT/IPC multi-owner code was added; the source-level gap recorded above remains the next implementation task.
+
+
+### Exact-head validation — engineering-log update
+
+- Candidate source/documentation head `a9c0981bb69e25cd72a668c2599de089d49dd43c`.
+- Security Architecture run [#13253](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47974370909): SUCCESS.
+- Build/Boot run [#13766](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47974370812): SUCCESS. The job completed warnings-as-errors kernel build, architecture/script checks, ProsenjitFS diagnostics, exFAT formatter, ISO QEMU and Native BIOS QEMU.
+- No production kernel source changed in this candidate; this validates the documentation/log checkpoint and inherited kernel source only. The production multi-owner integration gap remains open.
+
+
+## 2026-12-08 — PR #767 exact-head CI completion and source-contract correction
+
+- Rechecked PR #767 exact head `270ca70928d8af42c3ac026c8300fcf5f56b4cbc`.
+- Security Architecture run [#13254](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47974845176): SUCCESS.
+- Build/Boot run [#13767](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47974845145): SUCCESS. Verified job steps: merge-checkout exact-head verification, warnings-as-errors kernel and boot-artifact build, ProsenjitFS diagnostic, exFAT formatter, ISO QEMU and Native BIOS QEMU all completed successfully.
+- Source re-audit found documentation inconsistency in `docs/WAIT-COORDINATOR-LOCKING-DESIGN.md`: it described EVENT/IPC as already using production per-link owner callback tables. That statement was incorrect. The code has optional typed `pros_wait_owner_ops` metadata and helper primitives, but production EVENT/IPC still use the thread-wide legacy callback tuple; production does not install per-link owner-ops tables or route wake arbitration/drain through the coordinator.
+- Corrected the locking-design source boundary and explicitly marked its lock order/two-phase drain as proposed, not proven production behavior.
+- Refreshed `docs/THREAD-WAIT-MULTI-OWNER-INTEGRATION-GATE.md` to the current audited source head and reconfirmed that the production begin path remains non-coordinated and primary-owner-only.
+- Documentation commits: `6b4cb199288cb88f1f7e487e982651f50ab740e9` (locking-design correction), `428cf32a79c054aa4520b0d7b81fd068f04629ff` (integration-gate baseline refresh).
+- No kernel C code changed. No production multi-owner, timeout worker, WaitAny/WaitAll object acquisition, Windows wait syscall, or Win32 mapping completion is claimed.
+- Next safe implementation boundary: define and test a distinct thread-level wait-set begin/arm/block/drain lifecycle before adapting EVENT or IPC. Preserve legacy single-owner APIs and do not weaken their invariants. The coordinator lock-order proposal must be validated against actual owner locks, IRQ context and scheduler/run-queue operations before implementation.
+
+
+### Exact-head validation — waitability contract correction
+
+- Documentation candidate head `fa2b2992744a7a9a3a4877f91f16e62d237e784a`.
+- Security Architecture run [#13257](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47975412421): SUCCESS. The security architecture contract, wait coordinator lifecycle stress and exactly-once completion race jobs all completed successfully.
+- Build/Boot run [#13770](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47975412500): SUCCESS. Exact PR merge-checkout verification, dependency selection, architecture/docs checks, script/DML tests, Security Control Center, timer IRQ checks, warnings-as-errors kernel build, ProsenjitFS diagnostic, exFAT formatter, ISO QEMU and Native BIOS QEMU all completed successfully.
+- These workflows validate this documentation head and its inherited kernel source; they do not demonstrate production multi-owner wait support.
+- A further source audit confirmed the existing owner critical sections disable local interrupts while holding their respective owner locks. This is compatible with the documented initial UP-only owner-lock -> coordinator-lock nesting; it is not an SMP proof and does not justify coordinator->owner nested locking.
+- No production C source was changed in this checkpoint. The next implementation must add a thread-owned coordinated registration lifecycle and production drain handoff with kernel-level tests. Before adapting either backend, explicitly prove how the scheduler transition is serialized with owner queue publication and how all links are drained before READY/runqueue publication.
+
+
+## 2026-12-08 — PR #767 exact-head revalidation and wait lifecycle audit refresh
+
+- Rechecked PR #767 at exact head `92f8b2bcb3bdc0bfad1407da41038c2f62244231`: Security Architecture run [#13258](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47976114100) SUCCESS; Build/Boot run [#13771](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/47976114117) SUCCESS. The PR merge-checkout and configured workflow jobs completed for that exact head. These runs validate the inherited kernel source and documentation/log-only changes at that head; they do not establish production multi-owner wait support.
+- Re-read `AGENTS.md`, `README.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, the thread/wait headers and implementations, EVENT/IPC owner paths, the coordinator lifecycle host test, and the canonical multi-owner integration gate. Existing work and PR #766/#767 ownership were checked; no duplicate waitability PR or parallel owner queue was created.
+- Confirmed again: `thread_wait_registration_pin()` calls non-coordinated `pros_wait_registration_begin()` and attaches one primary link; `thread_wait_registration_attach_link_internal()` requires an already-BLOCKED primary wait; `thread_block_with_ops()` establishes a single-owner blocked tuple; `thread_wake_commit()` arbitrates via the legacy `thread_wait_completion` and enqueues READY without coordinator-driven all-owner drain. EVENT and IPC production queues still validate their legacy primary-owner tuple and do not install typed per-link owner-ops adapters.
+- Confirmed the coordinator lifecycle and typed per-link helper APIs are primitives/host-tested contracts only. Scheduler/run queue and registry remain UP-oriented; no SMP guarantee is inferred from atomic coordinator operations or local IRQ exclusion.
+- Refreshed `docs/THREAD-WAIT-MULTI-OWNER-INTEGRATION-GATE.md` to exact source head `92f8b2bcb3bdc0bfad1407da41038c2f62244231`, with explicit findings for begin, block, wake arbitration, backend validation, and UP-only boundary. Documentation commit: `5a4c26656e13264da5d4782a35ab5206237fb8c9`.
+- No kernel C source changed. No production WaitAny/WaitAll, multi-owner EVENT/IPC dispatch, timeout worker, Windows wait syscall, or SMP safety is claimed. Exact-head CI for the new documentation refresh commit is still pending at log-entry time; do not reuse run #13258/#13771 as validation of a later commit.
+- Next implementation gate: design a distinct thread-owned coordinated begin/arm/block/drain lifecycle and scheduler handoff. Preserve the legacy path. Before backend adapters, specify and test scheduler transition serialization, rollback, winner retention on enqueue failure, and detach-all-before-READY semantics; then migrate EVENT and IPC separately with per-owner lock tests.
+
+
+### Owner-locked scheduler handoff audit (2026-12-08)
+
+- Source baseline: PR #767 branch after exact-head CI/log checkpoint `0ec30bb9cb4b1ca2baf742da54df33f8a89da815`.
+- Traced `event_wake_waiters_locked()` -> `thread_wake_from_wait_owner_outcome()` -> `thread_wake_commit()` -> `thread_enqueue()`: the current EVENT signal path performs legacy completion claim, syscall-frame/state update, and run-queue insertion while the global object lock remains held.
+- Traced `ipc_channel_wake_one_locked()` and the inline wake in `ipc_channel_send()`: they likewise call the wake commit while `channel->lock` is held. IPC send explicitly relies on atomic message publication and waiter removal under that lock.
+- Confirmed `thread_enqueue()` mutates the global run queue directly without a scheduler lock. This is an existing UP-oriented single-owner contract, not an SMP-safe scheduler transition protocol. It would be incorrect to claim that current production owner-lock paths already defer scheduler work until after unlock.
+- Updated `docs/WAIT-COORDINATOR-LOCKING-DESIGN.md` with the call-graph evidence and a required future split: owner-locked validation/claim, bounded generation-pinned deferred completion notification, then scheduler publication only after owner unlock and all-link drain. Commit `14d70cfcb5d4cb5e51d2270a51bee928a906e827`.
+- Updated `docs/THREAD-WAIT-MULTI-OWNER-INTEGRATION-GATE.md` with this additional production dependency. Commit `158f5b3fc4ab5252b8c2f1bcef23da041deda89e`.
+- No kernel C code changed and no tests were run for these documentation-only commits. Exact-head CI for the new commits is pending. Do not infer SMP safety, deferred scheduler handoff, or production multi-owner support.
+- Next code milestone must design the bounded deferred completion handoff and scheduler serialization without changing legacy EVENT/IPC behavior prematurely; add overflow, enqueue-failure, cancellation/revocation, teardown and exactly-once READY tests before backend migration.
+
+
+## 2026-12-08 — Native BIOS persistent-file creation failure triage
+
+- Exact PR #767 head `00829f8b3559ecfc10ab7d74c1e6e9fb9bbc4aa3` had Security Architecture run #13263 SUCCESS and Build/Boot run #13776 FAILURE. The failed job was the Native BIOS QEMU boot-test step; ISO QEMU passed, and the native BIOS kernel reached ATA PIO real-disk probe and partition LBA-boundary checks before failing at `vfs_kernel_file_open("/native-persist.bin", O_WRITE|O_CREATE)`.
+- The serial message's `rc=-4` was a hard-coded diagnostic argument, not the VFS return code. It therefore did not identify the underlying failure. The create path was traced through `vfs_kernel_file_open` -> `vfs_file_open_ctx` -> parent lookup/authorization -> ProsenjitFS `pfs_vnode_create`/transaction. No safe root-cause conclusion can be drawn until the real return value is observed.
+- Fixed the diagnostic to preserve and print the actual `vfs_kernel_file_open` return code before unmount, and pass that actual code to `native_storage_fail`. Kernel change commit: `666354ecc106ed87350c6bf85ed15397d72b1164`.
+- This is diagnostic hardening, not yet a functional fix. Exact-head CI for `666354ecc106ed87350c6bf85ed15397d72b1164` had not appeared at log-entry time. Do not claim the BIOS storage regression is resolved until the next native QEMU log identifies the actual VFS error and the subsequent exact-head CI passes.
+
+
+### Native BIOS persistence failure — exact-head revalidation (2026-12-08)
+
+- Revalidated branch head `9e3341dfbbdf8f9fefaaec7a685feae30dedddb5` after adding the actual VFS return-code diagnostic.
+- Build/Boot run #13778 (run ID `47985860374`) completed SUCCESS; its Native BIOS QEMU boot-test step completed SUCCESS. The BIOS serial log continues through the native process lifecycle and CPL3 timer-preemption milestones, with no native persistence failure marker. Security Architecture run #13265 (run ID `47985860395`) also completed SUCCESS.
+- The native BIOS path still contains the writable ProsenjitFS mount, `/native-persist.bin` create/write, unmount, read-only remount, reopen, and readback comparison. The successful BIOS boot past this path means the prior failure was not reproduced at this exact head.
+- The original failure's actual VFS return code remains unknown: the failing run used the old hard-coded `-4` diagnostic, and the new run did not fail to emit the real code. Keep the diagnostic instrumentation. Do not claim a root cause or a permanent functional fix without reproducing the failure or obtaining a direct success/failure assertion for this round-trip.
+- Exact branch head cross-check: branch still points to `9e3341dfbbdf8f9fefaaec7a685feae30dedddb5`; PR #767 remains Draft/Open/Unmerged. No production waitability source changed in this validation checkpoint.
+
+
+### Exact-head wait-coordinator production wiring audit and CI revalidation (2026-12-08)
+
+- Audited exact source at prior tested head `96ef814a2e04226850e000380f98b9d2c1c309bd`. Production EVENT/IPC blocking still starts a legacy single-owner registration; coordinator-bound begin/arm/publish/drain paths in `kernel/thread.c` are currently self-test fixtures. Production EVENT/IPC queues do not install per-link `pros_wait_owner_ops` or arbitrate through `pros_wait_coordinator`.
+- The additional-link helper requires an already-blocked thread with a primary legacy owner. On a non-coordinator-bound production registration it cannot create the required multi-owner publication barrier. Do not use it as a shortcut to attach a second production queue.
+- Scheduler wake commit still claims the legacy per-thread completion and calls `thread_enqueue()` synchronously. Detach-all-before-READY and deferred generation-pinned scheduler handoff remain unimplemented. Detailed exact-source evidence and the implementation gate are recorded in `docs/WAIT-COORDINATOR-LOCKING-DESIGN.md`.
+- Exact-head Build/Boot run #13779 (run ID `47986967840`) on `96ef814a2e04226850e000380f98b9d2c1c309bd`: SUCCESS. Kernel build, architecture/documentation validation, ProsenjitFS diagnostics, exFAT formatter, ISO QEMU and Native BIOS QEMU all passed. Security Architecture run #13266 / run ID `47986967775`: SUCCESS.
+- Documentation follow-up commit `98193ca33109638203406b62f995ccab77b04c9a` records the production wiring audit. No kernel C code changed in this follow-up; the above CI results validate the unchanged code at `96ef814a`, not the new documentation commit as an exact head.
+- PR #767 remains Draft/Open/Unmerged. No production multi-owner wait, timeout worker, WaitAny/WaitAll atomic acquisition, guest wait syscall/usercopy, Win32 result mapping, CPL3 wait stress or SMP safety is claimed.
+- Next code gate: implement thread-owned coordinated registration initialization/arming/rollback and prove its invariants in isolated tests; then design the bounded deferred completion handoff and scheduler serialization before migrating EVENT and IPC separately.
+
+
+### Thread-owned coordinated registration API contract (2026-12-08)
+
+- Continued exact-source review of `kernel/thread.c` and `kernel/include/wait_completion.h`. The existing thread pin helper always calls legacy `pros_wait_registration_begin()`; the initial owner is attached without per-link `pros_wait_owner_ops`. The coordinated begin helper is currently used by self-test fixtures, not by the production thread wait path.
+- The later-link helper requires a BLOCKED thread and a valid primary legacy owner tuple. Therefore it cannot safely retrofit the first owner into a coordinator-bound registration, nor establish the all-links-before-BLOCKED gate.
+- Added a precise API/transaction contract to `docs/WAIT-COORDINATOR-LOCKING-DESIGN.md`: begin coordinator before any owner publication; use typed owner ops and strong references for the primary and every additional link; publish under one owner lock; recheck conditions after all links; arm/block atomically; abort and drain partial publication; reject mixed legacy/coordinated registrations. Enumerated failure-injection and lost-wakeup tests required before EVENT/IPC migration.
+- Design commit: `70d697174c482bd4348b680954833d2796336347`. Documentation only; no kernel C source or behavior changed.
+- Build/Boot run #13781 (run ID `47988148097`) on preceding docs head `6ab12fb3b67e168f2ad524944ce2a69d2a52bf2a`: architecture/documentation validation, kernel build, ProsenjitFS diagnostics and exFAT formatter passed; ISO QEMU was still in progress at the time of this entry, Native BIOS QEMU pending. Do not claim that run validates this new documentation commit or a new code change.
+- PR #767 remains Draft/Open/Unmerged. The coordinated thread-owned API is specified but not implemented; production multi-owner EVENT/IPC, deferred scheduler handoff, timeout, WaitAny/WaitAll and guest wait ABI remain incomplete.
+
+
+### Exact-head coordinator lifecycle and full boot validation (2026-12-08)
+
+- Rechecked PR #767 exact source head `9299adf454e38330342f0af23fdfa0d666550408`; PR remains Draft/Open/Unmerged.
+- Exact-head Security Architecture run #13270 (run ID `47988507035`): SUCCESS. The `security-design` job completed both `Stress wait coordinator lifecycle contract` and `Stress exactly-once wait completion races` successfully.
+- Exact-head Build/Boot run #13783 (run ID `47988507017`): SUCCESS. The merge-checkout matched the tested head; architecture/documentation checks, timer IRQ invariants, warnings-as-errors kernel build, ProsenjitFS diagnostics, exFAT formatter, ISO QEMU boot and Native BIOS QEMU boot all completed successfully.
+- These results supersede the earlier pending/cancelled-run notes for this exact head. The earlier failure on a different merge commit is not evidence of a current failure; this exact head's coordinator lifecycle stress now passes.
+- Scope boundary remains unchanged: CI success validates the current implementation and regression suite, not production multi-owner wait integration. Production EVENT/IPC still use legacy single-owner thread registration; coordinator-bound multi-link transaction is not wired into the production wait path. Deferred generation-pinned scheduler handoff, detach-all-before-READY, timeout worker, atomic WaitAny/WaitAll, guest wait syscall/usercopy/Win32 result mapping, CPL3 wait stress, SMP safety and physical hardware validation remain incomplete.
+- This entry is a documentation-only follow-up. No kernel source changed after the validated code head above.
+
+
+### Exact-head CI revalidation — documentation checkpoint (2026-12-08)
+
+- Rechecked PR #767 at exact head `355fb27c660418ad87d9df75bcc2eb66e35f37aa`; branch remains `phase2/windows-waitability-contract-20261205`, PR remains Draft/Open/Unmerged.
+- Security Architecture run #13271: SUCCESS.
+- Build/Boot run #13784: SUCCESS. The workflow completed its configured build/boot validation for this exact PR head.
+- Compared the current source against the recorded integration gate: production `thread_block_with_ops()` still begins a legacy single-owner registration; the coordinator-bound begin/arm/drain path remains unwired to production EVENT/IPC. `thread_wake_commit()` still claims the legacy per-thread completion and publishes READY through `thread_enqueue()`; production all-link drain and deferred generation-pinned scheduler handoff remain absent.
+- No kernel C source changed in this checkpoint. The CI results validate the exact documentation/source head, but do not close the production multi-owner wait gap.
+- Next implementation gate remains a separate thread-owned coordinated begin/arm/block/rollback/drain lifecycle with scheduler handoff serialized and tested before either backend is migrated. Preserve the existing legacy EVENT/IPC path until that contract is proven.
+
+
+### ARMING notification recheck regression coverage (2026-12-08)
+
+- Added `arming_notification_recheck_test()` to `tests/wait_coordinator_lifecycle_test.c`. It models an owner condition becoming ready while the coordinator is ARMING, verifies the early coordinator claim is advisory (`0`), arms only after the expected link is published, rechecks the persistent condition, then claims and drains the generation exactly once.
+- Added a source-presence guard for the new test to `scripts/test_wait_coordinator_lifecycle.sh` so the regression cannot silently disappear from the lifecycle test target.
+- This is host-level protocol regression coverage only. It does not exercise production EVENT/IPC queue locks, the thread BLOCKED transition, deferred scheduler handoff, or a real owner-condition callback. Production multi-owner wait remains unimplemented.
+- Test source commit: `b90420a3425f13c0bb71c5f1c4974e854e52e032`; script guard commit: `b67a88bc025c2fa72023149367577411dc40c870`.
+- At the time of this entry, Security Architecture run #13273 completed successfully; Build/Boot run #13786 was still in progress. Do not infer Build/Boot success until its exact-head result is recorded.
+
+
+### Native BIOS ProsenjitFS create EIO — targeted metadata diagnostics (2026-12-08)
+
+- Exact-head Build/Boot run #13787 (run ID `47991114977`) on head `51499ab678ddbce312f99cc6fc638e2a1557a193`: warnings-as-errors kernel build and ISO QEMU passed; Native BIOS QEMU failed at `vfs_kernel_file_open("/native-persist.bin", O_WRITE|O_CREATE)`.
+- The corrected serial diagnostic reported VFS rc `-5`. Cross-checking `kernel/include/vfs.h` confirms `PROS_VFS_EIO == -5`; this is an I/O-class failure, not ENOSPC. No root cause is claimed from the return code alone.
+- Compared `355fb27c660418ad87d9df75bcc2eb66e35f37aa` (previous successful Build/Boot checkpoint) to `51499ab678ddbce312f99cc6fc638e2a1557a193`: exactly four commits ahead, with changes limited to `docs/DEBUG_LOG.md`, `scripts/test_wait_coordinator_lifecycle.sh`, and `tests/wait_coordinator_lifecycle_test.c`. No kernel or ProsenjitFS source changed in that interval; do not attribute the storage failure to the lifecycle test addition without evidence.
+- Security Architecture run #13274 (run ID `47991114893`) passed, including coordinator lifecycle and exactly-once race stress.
+- Added read-only post-failure diagnostics in `kernel/kernel.c` at commit `8c37e38d26b60c7ee3c9a998f8c405c24c7adf3f`: print mounted PFS geometry and independently read the inode bitmap, block bitmap, and inode-table first sector after the failed open. This is diagnostic instrumentation only; it does not change filesystem allocation or retry behavior.
+- Follow-up commit `f761636aaa6fef91a825308586e1a9443cf30d7b` adds a read-only probe of the root directory-index sector (`data_start`) after the failure, covering the lookup stage as well as allocator metadata.
+- Commit `a876dc18c289b22c49f8d705c269d026d986a516` preserves the original VFS create error in a separate local before diagnostic reads overwrite the scratch return variable; `native_storage_fail()` therefore still receives the actual create failure code.
+- Next exact-head Native BIOS log must be used to distinguish metadata/bitmap contents from a block-device read failure before making a functional change. Keep the previous real return-code diagnostic. PR #767 remains Draft/Open/Unmerged; production multi-owner wait integration remains separate and incomplete.
+
+
+## 2026-12-08 — Exact-head CI diagnostic trigger
+
+- Re-triggering the PR's normal push validation on the current waitability branch after adding failure-localization output to the host lifecycle test and correcting the IPC source-contract assertion.
+- This entry is documentation-only. It does not claim the coordinator lifecycle test, IPC refactor, kernel build, or QEMU boot passed; those results must come from the resulting exact-head workflow runs.
+
+
+## 2026-12-08 — EVENT retry detach failure propagation
+
+- Source audit found `event_waiter_retry_locked()` ignored the result of `event_waiter_detach_locked()` after scheduler wake publication succeeded. That could report a successful retry while the registration-link detach/ref-release invariant had failed.
+- Changed the retry path to return an error when detach fails instead of silently reporting success. The owner queue and registration are not falsely reported as retired; the failure remains fail-closed for the caller to diagnose.
+- Code commit: `6b47b3d2802ddccf9ae3fec2df4d3cbbe37ba0c4`. Exact-head CI has not yet run for this change; no build, QEMU, or regression pass is claimed here.
+- This is a narrow error-propagation hardening, not production multi-owner wait integration. The current single-owner scheduler callback contract remains unchanged.
+
+
+## 2026-12-08 — Exact-head EVENT retry hardening validation and coordinator integration gate
+
+- Rechecked PR #767 at exact head `42da22e8e85644740d636f31855da283fa06783c`; PR remains Draft/Open/Unmerged.
+- Exact-head Security Architecture run `48013546713`: SUCCESS.
+- Exact-head Build/Boot run `48013546650`: SUCCESS. Warnings-as-errors kernel build, ProsenjitFS diagnostics, exFAT, ISO QEMU and Native BIOS QEMU steps all completed successfully.
+- Source cross-check of `kernel/thread.c`, `kernel/object.c`, `kernel/ipc.c`, `kernel/include/thread.h` and `kernel/include/wait_completion.h` confirms the remaining production boundary:
+  1. `thread_wait_registration_pin()` still starts the legacy uncoordinated registration and attaches only the primary owner.
+  2. The generic `thread_wait_registration_publish_link_with_ops()` and coordinator accounting helpers exist, but neither production EVENT nor IPC wait setup uses them.
+  3. EVENT and IPC still dispatch through the thread-wide legacy `pros_thread_wait_ops` tuple. The coordinator's multi-link claim/drain lifecycle is not the production completion authority.
+  4. `thread_wake_commit()` still validates/completes one primary owner and publishes READY without proving every owner/deadline link has been detached.
+- This confirms the next implementation must introduce a thread-owned coordinated registration lifecycle and deferred scheduler handoff before migrating either production owner. Do not retrofit one backend first in a way that lets it wake a thread while another owner link remains queued.
+- The owner-lock design remains UP-only. IRQ exclusion is not an SMP lock; no SMP safety is claimed.
+- The EVENT retry detach-error propagation change is now covered by both exact-head workflow successes above. This validation applies to the current exact head, not to the still-missing multi-owner production feature.
+- No kernel source changed in this log checkpoint. Timeout/deadline worker, atomic WaitAny/WaitAll consumption, guest wait syscall/usercopy/Win32 result mapping, broader CPL3 wait stress, SMP and physical hardware validation remain open.
+
+
+## 2026-12-08 — Production wait path re-audit after coordinator groundwork
+
+- Revalidated the current PR head `1e961d52f063ff5880c4bb3961c8bfadfecb7ec0`.
+- Exact-head Security Architecture run `48015402718`: SUCCESS, including architecture contract, coordinator lifecycle stress and exactly-once completion race stress.
+- Exact-head Build/Boot run `48015402757`: SUCCESS, including warnings-as-errors kernel build, ProsenjitFS diagnostics, exFAT, ISO QEMU and Native BIOS QEMU.
+- Re-read production `kernel/thread.c`, `kernel/object.c`, `kernel/ipc.c` and the registration/coordinator definitions in `kernel/include/wait_completion.h`. The audit confirms:
+  1. `thread_wait_registration_pin()` still calls the legacy `pros_wait_registration_begin()`, creates a non-coordinated primary link and is used by `thread_block_with_ops()`. The coordinated begin helper is not called by the production block path.
+  2. `thread_wait_registration_publish_link_with_ops()` supports a generation-bound coordinated link, but production EVENT and IPC queue publication do not call it.
+  3. Production EVENT waits still use `thread_block_with_ops(PRO...EVENT...)` and one EVENT owner callback; production IPC waits still use `thread_block(channel)` and one IPC owner callback.
+  4. `thread_wake_commit()` claims the legacy per-thread completion and publishes READY through `thread_enqueue()`; it does not first transition the registration coordinator to DRAINING and detach every independently published owner/deadline link.
+  5. Existing registration link arrays, owner ops, deferred release and coordinator primitives are real groundwork, but their presence and host-level tests do not constitute production multi-owner wait.
+- Implementation gate: introduce a coordinated thread-owned registration start/arm/rollback contract, then a registration-level terminal claim and a scheduler handoff that is impossible until every published link is drained. Migrate EVENT and IPC together against that shared contract; do not enable mixed legacy/coordinated links for a single wait. Keep each owner lock isolated and never acquire owner locks while holding the coordinator lock or hold two owner locks together.
+- This audit changes documentation only. It does not claim a new kernel feature. Timeout/deadline worker, atomic WaitAny/WaitAll and auto-reset reservation, guest wait syscall/bounded usercopy/Win32 result mapping, CPL3 liveness stress, SMP synchronization and physical hardware validation remain incomplete.
+
+
+
+## 2026-12-08 — Exact-head CI and production wait-boundary confirmation
+
+- Rechecked PR #767 at exact branch head `e13fc9fea53385d50b8859c53e2166ad4e3cfaae`; PR remains Open/Draft/Unmerged.
+- Exact-head Build and boot-test run `48016525869`: SUCCESS. The build job completed the warnings-as-errors kernel build and configured ISO QEMU and Native BIOS QEMU validation. Its serial output includes IPC waiter cancellation/retry, EVENT/object lifecycle, retained process/thread Windows HANDLE lifecycle, ProsenjitFS, CPL3 timer-preemption fairness, and the native process exit/wait/reap regression markers.
+- Exact-head Security architecture run `48016525933`: SUCCESS. The `security-design` job ran the wait-registration/coordinator lifecycle suite, including partial/empty ARMING abort and publication/claim/drain invariants; the 10,000-round coordinator claim race; the 10,000-round five-source completion race; and the 10,000-round WaitAny/WaitAll signal-timeout arbitration host test.
+- Re-read the current branch's production wait entry points and callback paths. EVENT and IPC still use the legacy single-owner thread-wide wait tuple. The coordinator-bound begin/arm/abort helpers and per-link owner callbacks remain groundwork; production scheduler READY publication still does not require detach-all of a coordinated registration.
+- No kernel C source changed in this checkpoint. This entry records exact-head validation only; it does not claim production multi-owner waits, auto-reset WaitAll reservation, a deadline worker, Windows wait syscall/usercopy/LastError mapping, CPL3 wait liveness, SMP safety, or physical hardware validation.
+- Next safe implementation gate remains the thread-owned coordinated begin/arm/rollback lifecycle plus a generation-pinned deferred scheduler handoff. EVENT and IPC must migrate together against that contract; do not introduce mixed legacy/coordinated ownership or publish READY before every registered owner/deadline link is detached.
+
+
+
+## 2026-12-08 — Exact-head build/boot validation for coordinator audit checkpoint
+
+- Exact-head Build and boot-test run `48027041107` completed SUCCESS on `7ffa93e677e7c39da365f238b17fac163a467d06`.
+- Together with Security architecture run `48027041087` (SUCCESS), both configured PR workflows passed on this exact documentation checkpoint.
+- Build/Boot log confirms the configured warnings-as-errors kernel build and boot/self-test path completed. Existing IPC waiter cancellation/wakeup/retry, retained process/thread HANDLE lifecycle, CPL3 timer-preemption fairness, ProsenjitFS, ISO QEMU and Native BIOS QEMU checks reported success.
+- Security log confirms registration/coordinator lifecycle and exactly-once completion/WaitAny/WaitAll host stress passed.
+- The checkpoint contains documentation only. It does not add a production coordinated thread wait path; EVENT and IPC still use the legacy single-owner wait contract. The next code change must be based on a reviewed transaction design that preserves owner-lock isolation and prevents READY publication until every registered link is drained.
+
+
+## 2026-12-08 — Fail-closed legacy scheduler handoff guard and exact-head validation
+
+- Source commits: `0e24dc289e4195a56fbcaf884730d80c5a902868` adds a scheduler guard that rejects legacy wake/cancel handoff for coordinator-bound registrations; `b9c4ff7d16ad48c36cbe78b36020a4335312b358` keeps the associated self-test declarations in the established style.
+- The guard prevents the current single-owner scheduler path from publishing READY or retiring a wait when the registration is coordinator-bound. The kernel self-test checks that legacy registrations remain eligible while coordinator-bound registrations are rejected.
+- Exact-head Security Architecture run `48027867906`: SUCCESS. Registration/coordinator lifecycle tests passed, including partial publication abort, link/refcount invariants, 10,000-round coordinator arbitration, 10,000-round exactly-once completion races, and WaitAny/WaitAll signal-timeout arbitration stress.
+- Exact-head Build/Boot run `48027867867`: SUCCESS. Warnings-as-errors kernel build, ProsenjitFS diagnostics, exFAT formatter, ISO QEMU boot and Native BIOS QEMU boot all completed successfully.
+- This is a fail-closed safety boundary, not production multi-owner wait integration. Production EVENT and IPC still use legacy single-owner registration; coordinated thread-owned begin/arm/rollback, detach-all-before-READY and generation-pinned deferred scheduler handoff remain unimplemented.
+- PR #767 was rechecked at head `b9c4ff7d16ad48c36cbe78b36020a4335312b358`; it remains Open, Draft and Unmerged.
+- Next implementation gate: implement and test the thread-owned coordinated registration transaction and scheduler handoff as one lifecycle; only then migrate EVENT and IPC together. Do not mix legacy and coordinated ownership within one wait. Timeout/deadline worker, production atomic WaitAny/WaitAll (including auto-reset reservation), guest wait syscall/bounded usercopy/Win32 LastError mapping, CPL3 wait liveness, SMP synchronization and physical hardware validation remain open.
+
+
+## 2026-12-08 — Coordinated wait API compatibility audit
+
+- Source audit covered `kernel/thread.c` and `kernel/include/thread.h` at the post-validation branch state.
+- Confirmed the current production initializer `thread_wait_registration_pin()` always creates a legacy registration and one primary legacy link. The existing additional-link helper requires an already-BLOCKED thread with a populated legacy primary wait tuple; it cannot safely initialize a coordinated wait before first-owner publication.
+- Confirmed `thread_wait_registration_publish_link_with_ops()` can publish typed links on an uncoordinated registration without coordinator accounting. This must not be used as a production multi-owner conversion shortcut.
+- Confirmed production `thread_block_with_ops()` still transitions RUNNING -> BLOCKED through the legacy `pros_thread_wait_ops` tuple, while `thread_wake_commit()` still performs synchronous completion and READY/runqueue publication. The coordinator-bound legacy handoff guard remains fail-closed.
+- Documentation commit `ec0b7286a0d98eabd67317d11d97d74aa1ab9931` records the exact API compatibility blocker, distinct thread-owned begin/abort requirement, typed primary-link rule, arm/recheck/block transaction, deferred terminal handoff, migration gates and regression matrix in `docs/WAIT-COORDINATOR-LOCKING-DESIGN.md`.
+- No kernel C source changed. No production EVENT/IPC migration is claimed. This checkpoint intentionally avoids introducing a partial API that could publish BLOCKED or READY while owner links are not fully coordinated.
+
+
+## 2026-12-08 — Exact-head coordinated wait lifecycle re-audit (8b660d7a7d1de4763568a658fe78d8151b503c7d)
+
+- Re-fetched PR #767, branch head, changed-file list, and current source. PR #767 remains Draft/Open/Unmerged at this exact head.
+- Corrected the earlier compatibility-audit boundary: the current branch already contains `thread_wait_registration_begin_coordinated()`, typed `thread_wait_registration_attach_link_with_ops()` / `thread_wait_registration_publish_link_with_ops()`, and the registration-level `pros_wait_registration_arm()`. These primitives must not be reimplemented.
+- The coordinated begin initializes a shared generation for the registration, coordinator and legacy completion record while the thread remains RUNNING. Typed links retain owners and publish queue metadata through owner callbacks; successful publication increments coordinator accounting.
+- The remaining gap is the thread/scheduler transaction: no thread-level arm + persistent-condition recheck + RUNNING-to-BLOCKED commit API exists; no completion path claims the registration coordinator and drains every owner/deadline link before READY/runqueue publication. `thread_wait_legacy_handoff_allowed()` still rejects coordinator-bound registrations, and `thread_wake_commit()` still operates on the legacy completion/primary-owner tuple.
+- The existing owner ops contract does not provide a generic owner-lock acquire/release pair. Its locked callbacks require each backend to establish its own lock discipline. A safe detach-all scheduler path therefore cannot simply iterate callbacks from the current owner-locked wake call without a backend-specific post-unlock handoff and lock-order proof.
+- No kernel C code was changed in this audit. Adding a wrapper around `pros_wait_registration_arm()` alone would be a disconnected helper and would not solve the lost-wakeup window or deferred detach-before-READY requirement; it is intentionally not presented as implementation.
+- Exact-head PR workflows for this commit were checked: Security Architecture SUCCESS (run 13314), Build/Boot SUCCESS (run 13827), including kernel build, ISO QEMU and native BIOS QEMU steps. These validate the current baseline only, not production multi-owner wait.
+- Next safe code milestone: specify and implement a thread-owned post-publication recheck/block protocol together with a post-owner-unlock completion/drain handoff; add scheduler-level regression tests for signal during ARMING, signal between recheck and block, enqueue failure, and detach failure before enabling either production backend.
+
+
+## 2026-12-08 — Coordinated owner-lock drain foundation
+
+- Added trusted owner lock acquisition/release callbacks to the per-link wait-owner ops contract. The callback pair preserves backend lock/interrupt state through an opaque token; the generic layer never nests owner locks.
+- Added thread_wait_registration_drain_coordinated(): it accepts only a completed or already-draining generation, drains each published typed link under its own owner lock, clears registration metadata before releasing the retained owner reference, and retires only after all links detach.
+- Added kernel regression coverage for two owners, detach while the owner lock is held, reference release only after unlock, maximum owner-lock nesting of one, and no implicit READY/runqueue publication.
+- Updated the host wait-coordinator lifecycle test owner tables to satisfy and exercise the new lock/unlock contract. This fixed a Security Architecture host-test failure caused by incomplete test ops tables.
+- Exact-head Build/Boot failure on `00a09f49d3d17f854ab7206ff223c0d45a449230` was traced to the new regression block being inserted into thread_schedule_preempt() instead of thread_kernel_selftest(); corrected in `34a358230c0e9e4e8937d5536c82b1ae3ba8baae` after the preceding source relocation commit `76a6d406507e142cb672553c91db200e83c2a082`.
+- Security Architecture on `00a09f49d3d17f854ab7206ff223c0d45a449230` passed; Build/Boot failed at kernel compilation because of that test-placement defect. Earlier Security Architecture failure on `0a1ab336c88dea9afa2f9051a320a0dea59cbadc` was the missing host-test lock callbacks; those callbacks were added in `00a09f49d3d17f854ab7206ff223c0d45a449230`.
+- Latest code head before this log entry: `34a358230c0e9e4e8937d5536c82b1ae3ba8baae`. Exact-head CI was re-triggered and was running at the time of the log update; no PASS is claimed.
+- This is a detach-all foundation only. Scheduler arm/recheck/block, terminal syscall-frame mapping, READY/runqueue publication after all detaches, and production EVENT/IPC migration remain incomplete. PR #767 stays Draft/Open/Unmerged.
+
+
+## 2026-12-08 — Coordinated post-drain scheduler publication
+
+- Added thread_wait_registration_complete_coordinated() as the post-claim completion handoff. It requires a BLOCKED runnable thread with no legacy owner tuple, drains any still-active coordinated links, requires registration retirement and a retained terminal coordinator result, then claims/verifies the thread completion record before READY/runqueue publication.
+- Runqueue enqueue failure restores BLOCKED state and the saved user frame while retaining the immutable completion outcome/winner. A subsequent call can retry READY publication without attempting to drain already-retired owner links again.
+- Extended the kernel scheduler self-test to force enqueue failure, verify the signaled result and winner index remain immutable, retry, and verify READY publication occurs only after both owner references have been released.
+- Exact source commit for this implementation: `694bcf5d94dc842293c243f8412404a19566342c`. Follow-up design record: `7e962359e9781ad228e497fe46ea07e62ee5e118`.
+- The preceding exact-head CI run on `6454a3a50dfb78ed304793aa97544581485aedf5` was in progress when this next batch began; it is treated as provisional PASS only for sequencing. It is not reported as a verified PASS. New exact-head CI will be checked after this implementation/documentation batch.
+- Remaining: coordinated arm/recheck/RUNNING-to-BLOCKED transaction, production EVENT/IPC adapters using the new lock callbacks, timeout queue/worker, atomic WaitAny/WaitAll acquisition, guest wait syscall/usercopy, Win32 result/LastError mapping, CPL3 stress and SMP validation. PR #767 remains Draft/Open/Unmerged.
+
+### Coordinated wait scheduler hardening (2026-12-08)
+
+- Fixed the coordinated owner self-test fixture: added its missing recheck-ready state and a lock-asserting `recheck_locked` callback, satisfying the typed owner contract used by ARMING rechecks.
+- Added a retry regression for owner detach failure. The first drain attempt must leave the registration in DRAINING, preserve both published links and owner references, and release no owner. A subsequent drain retries safely and releases both references after the respective owner lock is dropped.
+- Added an ARMING-race regression: an early owner notification while only the first of two links is published is advisory and cannot complete the wait. Once all links are published, the post-publication condition recheck claims the result and completes synchronously without blocking.
+- Added `thread_wait_registration_abort_and_drain_coordinated()` for partial setup rollback. It transitions ARMING to DRAINING, detaches every published link under one owner lock at a time, releases references after unlock, and remains retryable if detach fails. The legacy zero-publication abort helper remains unchanged.
+- Exact source commits: `e45d2f550015c85525c1cb3b8664db8a2da93e3c`, `6fce62a6c38c1cf4cdb524306858fca06d8c3e0b`, `97c6688ffc951fa29d49b1a791d7dd4bf82edd83`, `3e235b6dbcd8c4c2abe6077f32f45e6a63ecd710`, `189d26902e17b7df41f8d40479feef265cb677a9`.
+- CI on predecessor `e6686c1b3052034da40bbf3e61e2572430443101`: Security Architecture PASS; Build/Boot failed at compile because the self-test referenced the missing `thread_wait_owner_test_recheck_ready` state. The state/callback fix is included in subsequent commits. Exact-head CI for the completed batch is required; no PASS is claimed here.
+- Production EVENT/IPC multi-owner adapters, deadline worker, atomic WaitAny/WaitAll consumption, guest wait syscall/usercopy/Win32 result mapping, CPL3 stress, SMP proof and physical validation remain outstanding.
+
+
+## 2026-12-08 — Wait-owner self-test lock-contract repair
+
+- Code commit: `555feb23ab6b94c357578436c8804574c170e4a9` (`kernel/thread.c`).
+- Exact-head Build/Boot run on the preceding head `2182d7fd6b23e4aa442ca761e6451986ce79e7af` built the kernel successfully but failed the ISO QEMU scheduler self-test with `thread kernel self-test failed rc=-60`.
+- Root cause: the test directly invoked the synthetic owner's `detach_locked` callback without acquiring the owner lock. The callback correctly rejects calls outside its lock; this was a test-fixture contract violation, not a production EVENT/IPC regression.
+- Updated the fixture to acquire the declared test owner lock once, invoke the locked callback set, release the lock on the single exit path, and assert lock depth returns to zero. Production owner operations are unchanged.
+- The exact-head Security Architecture workflow on the preceding head passed; Build/Boot failed only at ISO QEMU after the kernel build and static checks. The new fix has not yet been validated by exact-head CI.
+- Production EVENT/IPC multi-owner adapter integration remains gated; this test repair does not claim that feature is implemented.
+
+
+### Wait-registration detach self-test lock-contract repair (2026-12-08)
+
+- Source commit: `8ec3d5f90e5e486534c90076a3e6dd17d2d0e7ea` (`kernel/thread.c`).
+- Exact-head CI for `5f1c211bd2090ddcb42050f69c9c6923cf2ee7de`: Security Architecture run #13345 PASS; Build/Boot run #13858 FAIL during ISO QEMU. Kernel compilation and static checks passed; QEMU reached process lifecycle tests, then reported `thread kernel self-test failed rc=0xFFFFFFFFFFFFFFBC` (signed `-68`). Native BIOS QEMU was skipped after the ISO failure.
+- Root cause from the exact return site: the multi-link detach self-test directly called `detach_locked` without acquiring its test owner lock. The production callback's lock-depth validation correctly rejected the call. The earlier `-60` fixture repair had fixed a separate direct-call site, but missed the later multi-link detach fixtures.
+- Added `thread_wait_owner_test_detach_with_lock()` and routed all five remaining direct self-test detach invocations through the declared `lock_owner` / `unlock_owner` contract. Production EVENT/IPC code and scheduler behavior were not changed.
+- This commit is not yet validated by exact-head CI. Next batch must check Security Architecture and Build/Boot once on the resulting exact HEAD; if QEMU exposes another failure, diagnose the exact self-test return site before continuing production EVENT coordinator integration.
+- Production multi-owner EVENT/IPC adapter integration, timeout worker, atomic WaitAny/WaitAll, guest wait syscall/usercopy and Win32 result mapping remain incomplete. PR stays Draft/Open/Unmerged.
+
+
+## 2026-12-08 — PR #767 EVENT integration re-audit
+
+- Audited exact code head `5eec886daa978136bc6f042f705f4b01f6dd7bf6` and confirmed production EVENT remains on the legacy single-owner `thread_block_with_ops()` / `pros_thread_wait_ops` path. The coordinator and typed per-link owner helpers are not yet wired into production EVENT setup or wake completion.
+- Confirmed the EVENT auto-reset pending-signal handoff and owner-lock retry behavior remain backend-local. Coordinated completion must not run under the object lock because it reacquires owner locks while draining.
+- No kernel source was changed; this is a traceability correction that prevents the multi-owner foundation from being misreported as production WaitAny/WaitAll support.
+- Design audit updated in the same branch. Security Architecture exact-head run `48090627206` was SUCCESS; Build/Boot run `48090627175` was IN_PROGRESS at the time of audit. No Build/Boot PASS is claimed for this head.
+- PR #767 remains Draft/Open/Unmerged. Next code gate: production EVENT typed-owner adapter, coordinated registration/claim/drain handoff, auto-reset preservation under abort/retry/cancel, and focused race tests. IPC migration follows only after EVENT integration is sound.
+
+
+## 2026-12-09 — Scheduler continuation-dispatch source audit
+
+- Audited PR #767 head `1f7e3fc29db45b82442d2fd8244743cccc6557d0`, including `kernel/thread.c`, `kernel/include/thread.h`, `kernel/context_switch.asm`, `kernel/idt.asm`, and the first-run stack-alias regression.
+- Confirmed the stack-layout correction is present: cooperative startup image `[stack_top - 56, stack_top)`; 160-byte IRET image `[stack_top - 216, stack_top - 56)`; synthesized kernel IRET target RSP remains `stack_top`.
+- Found the next independent correctness gap: `thread_schedule()` / `thread_schedule_preempt()` restore `context.rsp` through the cooperative assembly path, while `thread_schedule_interrupt()` returns an IRET frame to the interrupt stubs. Both select from the shared run queue, but `pros_thread` has no authoritative continuation discriminator. `interrupt_frame_kind` only identifies KERNEL versus USER selector class and cannot represent cooperative versus IRET restore ownership.
+- Added `docs/SCHEDULER-CONTINUATION-DISPATCH-DESIGN.md` in commit `5285ea850c64251f110ec37897f15d28081d2e01`. It records exact source facts, a separate continuation-state model, atomic state/payload publication requirements, the explicit low-level restore decision, fail-closed compatibility rules, and the required mixed-scheduler regression matrix.
+- This is a design/audit checkpoint only. No scheduler C/assembly behavior changed, and no unified continuation dispatcher or production fix is claimed. Do not mark Phase 2 complete or merge PR #767.
+- Next implementation milestone: add the authoritative continuation discriminator and route shared run-queue selection through one validated dispatch decision, preserving separate cooperative and IRET restore instructions. Add regression coverage before enabling mixed-path scheduling.
+- Exact-head CI for the documentation update must be checked separately; earlier workflow SUCCESS on `1f7e3fc29db45b82442d2fd8244743cccc6557d0` does not validate this new head.
+
+
+## 2026-12-09 — Scheduler continuation lifecycle and boot-test audit
+
+- Re-fetched PR #767 and audited source at exact head `5ee20b2599314aeb58615c14a858a80c9eff0b4d`; PR remains Draft/Open/Unmerged.
+- Extended `docs/SCHEDULER-CONTINUATION-DISPATCH-DESIGN.md` with confirmed lifecycle constraints: initialization builds a cooperative startup image; initial USER-frame construction publishes a separate USER IRET payload; the CPL3 bootstrap thread first enters through the cooperative trampoline; live interrupt capture can supersede the cooperative continuation only after frame validation/ownership; termination, invalid-frame quarantine, reap and self-test reset must clear payload and discriminator atomically.
+- Identified a key boot-test constraint: `kernel.c` calls `thread_schedule()` repeatedly for scheduler/CR3/TSS self-tests without executing a real context switch after every selection. The CPL3 bootstrap handoff also selects with `thread_schedule()` and then separately calls `thread_context_switch(0, ...)`. Therefore the new continuation state cannot be advanced merely on candidate selection; it must be advanced at the actual restore/trampoline boundary.
+- Confirmed the interrupt scheduler has distinct candidate forms: saved kernel/user IRET frame, synthesized first-run kernel IRET frame, and prebuilt first USER IRET frame. The rollback path must retain the predecessor's newly captured frame if successor admission or address-space/TSS activation fails.
+- No kernel C or assembly code changed. No unified dispatcher, production fix, or runtime test PASS is claimed. Existing kernel self-test fixtures that manually set/clear interrupt-frame fields will need explicit discriminator updates as part of implementation.
+- Next code milestone remains the discriminator plus invariant helpers and lifecycle wiring, followed by fail-closed legacy dispatch guards and an explicit restore decision at the low-level boundary. Preserve the assembly ABI offsets (`context.rsp=88`, `context.rflags=104`) and the cooperative-to-CPL3 bootstrap handoff.
+- CI has not yet been checked for the documentation commit; no PASS is claimed for this new head.
+
+
+## 2026-12-09 — Stage 1 continuation discriminator and lifecycle bookkeeping
+
+- Added `pros_thread.continuation_kind` and the distinct continuation enum: NONE, FIRST_RUN_COOPERATIVE, FIRST_RUN_IRET, COOPERATIVE, INTERRUPT_FRAME. The field follows `context`; static assertions preserve `context.rsp=88`, `context.rflags=104`, and pin the new field at offset 112.
+- Thread initialization now publishes FIRST_RUN_COOPERATIVE. New-thread initial USER IRET frame construction requires that state and publishes INTERRUPT_FRAME. Live timer/syscall capture publishes the saved frame, privilege tag and INTERRUPT_FRAME discriminator together.
+- First-run kernel IRET synthesis records FIRST_RUN_IRET before publishing the complete frame as INTERRUPT_FRAME.
+- Invalid frame/capture failure, normal thread return, process termination, process/kernel reap, and self-test reset clear the frame payload/tag and set continuation NONE. Termination/reap preflights reject impossible continuation/payload combinations and dead threads retaining a resumable continuation.
+- Updated synthetic USER/KERNEL frame fixtures and stack-reap test fixtures to initialize continuation ownership explicitly.
+- Source commits: `9e6812b1f3f935613466f560fbd1cd9c6db53fdc`, `3512ee804cc4c0dbce7863a7c014fa901225b5d3`, `abe0cd593c32c7f1295c5d23fa651008fe5ef2c9`, `ac1a47aa1fa38c709e1ecca5daef9fae91db273f`, `88389d69e184d19dd30921e6f7740eba131a609c`, `3fc03f66d1d5bcbd9f7e3ff4bf6c7006d9a92679`, `8833398dbff8a8f31cb9a4738ef70d22130fba55`, `8c7c3c78c402ee8042d665c683df7c2ed7ccc9e6`.
+- Scope boundary: this is continuation metadata/lifecycle bookkeeping only. It does not yet prevent legacy cooperative and interrupt scheduler paths from consuming the wrong continuation; COOPERATIVE publication at the assembly save/restore boundary, shared-runqueue candidate filtering, unified CR3/TSS dispatch, explicit assembly restore decision and mixed-path rollback tests remain outstanding.
+- Exact-head CI must be checked on the documentation-updated branch head; no PASS is claimed yet. PR #767 remains Draft/Open/Unmerged.
+
+
+## 2026-12-09 — Stage 2 mode-safe shared-runqueue dispatch
+
+- Added bounded shared-runqueue candidate selection with explicit COOPERATIVE and INTERRUPT modes. Valid incompatible continuations are rotated to the queue tail; invalid READY continuation/payload combinations are quarantined and cleared.
+- Cooperative mode accepts FIRST_RUN_COOPERATIVE/COOPERATIVE; interrupt mode accepts INTERRUPT_FRAME and may convert an unstarted FIRST_RUN_COOPERATIVE thread to a synthesized IRET frame. A saved COOPERATIVE continuation is not reinterpreted as IRET, and a saved IRET frame is not sent through cooperative context restore.
+- Updated cooperative context-switch assembly to preserve outgoing RFLAGS before CLI, save the outgoing stack, clear the consumed IRET frame pointer/tag, and publish COOPERATIVE for outgoing/incoming threads at the real restore boundary. Added static ABI assertions for context.rsp=88, context.rflags=104, continuation_kind=112, interrupt_frame=120, interrupt_frame_kind=288.
+- Added trampoline restore-kind validation, CPL3 bootstrap transition assertion, continuation compatibility tests, mixed-runqueue path-selection regression, and source-level assembly contract checks.
+- Exact tested source head: `577aa2f26fa74b3498a59d7893000fc7bf87174c`. Security Architecture run 13395 SUCCESS. Build/Boot run 13908 SUCCESS, including warnings-as-errors kernel build, timer/IRQ source invariant tests, ProsenjitFS diagnostics, exFAT formatter, ISO QEMU boot and Native BIOS QEMU boot.
+- Remaining work: unify duplicated CR3/TSS activation and rollback, pass an explicit restore decision to the low-level boundary, validate saved-frame pointer ownership before dispatch, and add repeated mixed-path/rollback tests. SMP and physical hardware remain separate validation gates. PR #767 remains Draft/Open/Unmerged.
+
+
+## 2026-12-09 — Saved IRET frame ownership hardening
+
+- Code commit: `00b4b09fed57763d4b1b97bb248b39e9c6b230b0`.
+- Added `thread_saved_interrupt_frame_owned_by_thread()`: USER continuations must use the thread's embedded `user_interrupt_frame_storage`; KERNEL continuations must be wholly owned by the thread's guarded kernel stack.
+- Enforced this invariant in shared-runqueue continuation validation and process-termination preflight, in addition to existing selector checks.
+- Converted continuation and mixed-dispatch fixtures to embedded USER frame storage, the wait-wakeup fixture to the probe's embedded USER storage, and the KERNEL termination fixture to an in-stack frame. Cross-check found no remaining `wake_frame` references.
+- The immediately preceding exact-head Build/Boot run on `42bef7c081fefba5c993146415a4c38fb9ae8b1e` passed all steps, including warnings-as-errors kernel build, ISO QEMU and Native BIOS QEMU. No workflow run was returned for code commit `00b4b09`; the new code is not yet CI-validated.
+- Next work: common CR3/TSS activation/rollback transaction, followed by mixed-path and injected rollback regressions. SMP and physical hardware remain separate gates. PR #767 remains Draft/Open/Unmerged.
+
+
+## 2026-12-09 — Fix continuation self-test failure (-95)
+
+- Runtime regression report: `thread_kernel_selftest` returned `0xFFFFFFFFFFFFFFA1` (`-95`) immediately after the parent/child lifetime-ordering test passed.
+- Root cause: two synthetic USER IRET fixtures in `thread_kernel_selftest()` populated CS, SS and user RSP but left RFLAGS at zero. The production frame validator correctly requires architectural RFLAGS bit 1 (`0x2`) to be set, so the fixture was invalid and the new saved-frame ownership regression was not being exercised with a valid frame.
+- Fix commit: `692aef1666be27efcd35d539a0fe5217bde57595`. Both the continuation probe and mixed-dispatch IRET probe now initialize `rflags = 0x202u`; production validation was not weakened.
+- Previous exact-head Build/Boot run for `78d08c4` failed. Security Architecture passed. New exact-head CI for `692aef1` has not yet appeared; no PASS is claimed.
+- Next: rerun/observe Build/Boot and Security Architecture on `692aef1`, then validate QEMU self-tests and continue scheduler rollback/mixed-path stress coverage.
+
+## 2026-12-09 — Coordinated scheduler retry regression hardening
+
+- Replaced the coordinated-wake self-link enqueue-failure sentinel in
+  `thread_kernel_selftest()` with the existing one-shot
+  `thread_test_fail_enqueue_once()` injection at the real
+  `thread_enqueue()` publication boundary.
+- The first completion attempt must leave the thread BLOCKED and off the
+  runqueue, preserve the immutable SIGNALED coordinator/completion result,
+  restore the saved USER frame's original RAX/RIP, and retain the pending
+  blocked-syscall marker for retry.
+- The second scheduler frame-capture attempt must publish READY exactly once,
+  preserve the retired registration, and prove owner-release/detach ran only
+  once. A further frame capture must not enqueue the READY thread again.
+- This is a regression-test strengthening only; it does not claim production
+  EVENT/IPC coordinated migration or a real deferred-completion worker.
+- Commit: `187923e97fcf493c79e46d0ee877a2479aebd572`.
+- Exact-head CI is required; no test pass is claimed for this commit yet.
+
+## 2026-12-09 — Coordinated cancellation and invalid-frame cleanup
+
+- Added `thread_wait_registration_cancel_and_drain_coordinated()`: a PENDING
+  coordinator is claimed as CANCELLED; an already-claimed terminal result is
+  preserved; ARMING is aborted; COMPLETED/DRAINING registrations are drained
+  one owner lock at a time. Failed detach leaves the DRAINING registration
+  and remaining owner references intact for retry.
+- Replaced the invalid interrupt-frame branch's legacy-only cleanup with a
+  shared cleanup path. It now dispatches legacy owner cancellation or drains
+  a coordinator-bound multi-owner registration before clearing continuation
+  metadata and publishing DEAD. Failed cleanup leaves the thread blocked and
+  its owner links intact rather than orphaning references.
+- Added a deterministic two-owner regression: force the first detach to fail,
+  verify CANCELLED/DRAINING and retained links, retry, verify both owner
+  references release exactly once, then verify the invalid-frame thread is
+  DEAD and safely reaped.
+- Strengthened the coordinated scheduler retry test to inject a real
+  one-shot `thread_enqueue()` failure and verify saved USER RAX/RIP restoration,
+  preserved syscall retry marker, one successful READY publication, and no
+  duplicate enqueue.
+- Implementation/test commits:
+  `187923e97fcf493c79e46d0ee877a2479aebd572`,
+  `f2e3a3d75c137e639e309157c74c79c8eb5551ed`,
+  `c34f37d3fa685cac282bad1ec25c304bfae92310`,
+  `84af37157b48e50961e5dc7ee6f6c9ca00d64feb`,
+  `d0e9469b90d01c9197a8a053de9ce8afc60a8a06`,
+  `0bc68ecaa1fe26955a2a9fea01b36df77aa23271`,
+  `513e0958db5ca472ec79864e2fcc1a02786dabc2`.
+- These are UP scheduler/lifetime guarantees only. No SMP safety or production
+  EVENT/IPC multi-owner migration is claimed. Exact-head CI is required before
+  treating the regressions as validated.
+
+- Follow-up edge hardening: invalid-frame cancellation also handles a
+  coordinator-bound ARMING registration before its first owner link is
+  published by delegating to the existing empty-ARMING abort transaction.
+  A BLOCKED zero-link or otherwise inconsistent registration still fails
+  closed.
+- Commit: `bb7163d0b1e10745b2fc98cd504cd2388b0992a2`.
+
+- Invalid-frame cleanup failure now explicitly moves the non-DEAD thread to
+  BLOCKED before the scheduler abandons the current context. This is the
+  quarantine outcome: malformed continuation is never resumed, and failed
+  owner detach does not clear or orphan the still-owned registration.
+- Commit: `ba98b072f44506fc05f93efd0351c7ef6a5104c3`.
+
+- Added a second invalid-frame regression for a coordinator-bound ARMING
+  transaction with zero published owner links. The cleanup path must use the
+  existing empty-ARMING abort/retire contract, publish DEAD only after the
+  registration is idle, and release the temporary kernel thread's stack.
+- Test commit: `83ede1d852a0e95a1cd55232e32391d865d24ffa`.
+
+## 2026-12-09 — Coordinated wait validation and process teardown
+
+- Extended `thread_wait_registration_valid()` to recognize a coordinator-bound
+  registration with no legacy primary `wait_channel` tuple. It snapshots
+  generation-bound typed links, then validates each under only its own owner
+  lock; it does not hold the coordinator lock while acquiring owner locks.
+- Process termination preflight now accepts only ARMING/PENDING or already
+  CANCELLED coordinated registrations, validates every owner link and its
+  cancellation preflight, and rejects a competing terminal signal/revoke.
+- Process termination commit now uses the shared coordinated cancel-and-drain
+  transaction before removing scheduler state and publishing DEAD. Legacy
+  single-owner cancellation remains unchanged.
+- Added a two-owner regression with independent owner locks. It arms a blocked
+  coordinator registration, attaches the synthetic thread to a test process,
+  runs termination preflight and commit, and verifies both links detach,
+  both strong references release exactly once, no two owner locks overlap,
+  registration retires, and the thread is safely reaped.
+- Implementation/test commits:
+  `0f018d3d293d2ad455427fc98ea18644a5278304`,
+  `4d621c20a481b4a0908fbae87cdabfd881306de2`.
+- Exact-head CI is pending; no test pass is claimed for this change yet.
+
+- Exact-head CI initially caught a duplicate `static` storage-class token at
+  the insertion boundary around `thread_wait_registration_valid()`. The
+  original function's `static` qualifier had been left before the inserted
+  helper comment and duplicated on the helper declaration. Moved the qualifier
+  back to the original validation function; no API or runtime behavior change.
+- Fix commit: `06b0a4fd0acc19c9a806e6968399221c05751268`.
+
+- Extended the process-teardown regression to inject a one-shot owner-detach
+  failure. The first termination attempt must leave the thread BLOCKED, retain
+  both registration links/references, and preserve CANCELLED/DRAINING state;
+  a second termination attempt must drain both owners exactly once and then
+  publish DEAD. This verifies retryable teardown rather than only the success
+  path.
+- Test commit: `97a8a8174df3bbdef7dcee3912bbe0755d33d81f`.
+
+
+## 2026-12-11 — Retired coordinated wait and process teardown regression
+
+- The exact-head Build/Boot run for pre-fix head
+  `23351b92034b2f16a4c9990cb66af879f7ecbc75` failed in the ISO QEMU
+  boot milestone `bootstrap process thread termination before native spawn`.
+  The preceding `CLOSE failed: invalid/stale handle=0x101` diagnostic is
+  emitted by the CPL3 negative stale-handle test; it is not itself the
+  termination failure.
+- Source tracing found that a normally signaled coordinated wait drains all
+  owner links and retires its registration, but leaves the immutable
+  coordinator/completion result attached to the thread until the next wait
+  generation. The generic registration validator and process-termination
+  completion preflight accepted only active coordinated registrations or
+  CANCELLED terminal outcomes. They therefore rejected a fully detached,
+  correctly completed SIGNALED registration during later process teardown.
+- Added a strict retired-registration validator. It requires no primary wait
+  tuple, zero owner pins, an idle RETIRED registration, matching wait and
+  completion generations, a RETIRED coordinator with a valid terminal outcome,
+  and an exactly matching immutable completion outcome/winner index.
+- Generic wait validation now accepts either a valid active registration or
+  this fully detached retired state. Process termination accepts a retired
+  terminal result only after the same complete validation; active competing
+  SIGNALLED/REVOKED results remain rejected until their owner links are drained.
+- Extended the in-kernel ARMING/recheck regression to verify that a synchronously
+  completed, retired SIGNALED wait passes both generic registration validation
+  and process-termination completion preflight.
+- Implementation commit: `88555c81d76a82860cffdaf66659d2e4b64090e4`.
+- This fix has **not yet been built or boot-tested**. The preceding exact-head
+  Build/Boot run `48695081691` failed; Security Architecture run
+  `48695081780` passed on the pre-fix head. Exact-head Build/Boot and Security
+  Architecture must be rerun after the remaining waitability implementation
+  and hardening batch. PR #767 remains Draft/Open/Unmerged.
+
+
+- Follow-up review widened the retired-registration validator to cover the
+  READY state as well as RUNNING/BLOCKED. The deferred worker publishes READY
+  only after all owner links are detached; process teardown may race before
+  that thread executes its resumed syscall. READY is accepted only when the
+  thread is actually present on the run queue.
+- Added a kernel self-test that enqueues a completed thread and verifies both
+  generic registration validation and termination preflight before removing
+  it from the run queue.
+- Follow-up code commit: `8406e705e0e044815ace8a08f36c5738ebd71ec9`.
+- Still not built or boot-tested.
+
+
+## 2026-12-12 — CPL3 finite HANDLE wait continuation fixture
+
+- Exact-head baseline `7a6b13a7fdb610687023ec4aa845171a2e2c6020` had
+  successful Security Architecture and Build/Boot workflows, including
+  warnings-as-errors build, ProsenjitFS, exFAT, ISO QEMU and Native BIOS QEMU.
+- Added a Ring-3 finite wait against the already-installed unsignaled
+  manual-reset EVENT HANDLE. The 100 ms timeout is intended to force the
+  production deadline queue/deferred worker to complete a genuinely blocked
+  syscall and resume the guest through `PROSENJIT_SYSCALL_INTERNAL_WAIT_COMPLETE`.
+- Added source guards in `scripts/test_wait_coordinator_lifecycle.sh` and
+  documented the test boundary in `docs/WINDOWS-HANDLE-WAITABILITY.md`.
+- Commits:
+  - `70ff43c6217be020cfc321dfcc8196d88e5dc556` — CPL3 fixture.
+  - `446943337505318422923f0c7fca2c20daac7a3c` — lifecycle source guard.
+  - `f1056cea6e8fd813b17ff87b7b8a2c7df70d6660` — subsystem documentation.
+- This new fixture has **not yet been built or executed**. Exact-head
+  lifecycle/security/build/QEMU validation is required before claiming the
+  finite blocking continuation works. The existing zero-timeout CPL3 checks
+  and prior exact-head CI results do not validate this new path.
+- Remaining separate gates: infinite wait, blocking signal-vs-timeout race,
+  blocking WaitAny/WaitAll, user-mode Win32 wrapper/LastError integration,
+  and SMP validation.

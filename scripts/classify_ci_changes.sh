@@ -143,8 +143,16 @@ while IFS= read -r path || [[ -n "$path" ]]; do
     user/security/*|tests/security_control_center_service_test.c|scripts/test_security_control_center_service.sh)
       security_service_tests=true
       ;;
-    kernel/idt.asm|kernel/context_switch.asm|kernel/syscall.c|kernel/thread.c|kernel/ipc.c|kernel/kernel.c|kernel/paging.c|kernel/timer.c|kernel/include/thread.h|kernel/include/ipc.h|kernel/include/timer.h|boot/entry.asm|scripts/test_timer_irq_assembly.sh|scripts/test_kernel_stack_guard.sh)
+    kernel/idt.asm|kernel/context_switch.asm|kernel/syscall.c|kernel/thread.c|kernel/ipc.c|kernel/kernel.c|kernel/paging.c|kernel/timer.c|kernel/include/thread.h|kernel/include/ipc.h|kernel/include/timer.h|boot/entry.asm|scripts/test_timer_irq_assembly.sh|scripts/test_kernel_stack_guard.sh|tests/thread_first_run_stack_alias_test.c|scripts/test_thread_first_run_stack_alias.sh)
       timer_tests=true
+      # These scheduler/IRQ files also require Native BIOS QEMU; keep this
+      # nested in the matching arm because Bash selects only the first arm.
+      case "$path" in
+        kernel/idt.asm|kernel/thread.c|kernel/kernel.c|kernel/include/thread.h)
+          native_build=true
+          native_boot=true
+          ;;
+      esac
       ;;
     scripts/test_qemu_boot_timeout.sh)
       qemu_policy_tests=true

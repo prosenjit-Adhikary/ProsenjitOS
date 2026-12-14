@@ -5,6 +5,8 @@
 #include "object.h"
 #include "address_space.h"
 
+#define PROS_PROCESS_WAITERS_MAX 32u
+
 enum pros_process_state {
     PROS_PROCESS_NEW = 0,
     PROS_PROCESS_READY = 1,
@@ -58,7 +60,14 @@ struct pros_process {
     uint8_t security_reserved[6];
     /* UP teardown token held while retryable provider cleanup runs unlocked. */
     uint8_t teardown_busy;
-    uint8_t lifecycle_reserved[7];
+    uint8_t owned_storage;
+    uint8_t lifecycle_reserved[2];
+    /* One retained process-object anchor per initialized process thread. */
+    uint32_t thread_object_anchors;
+    /* Coordinated waiters pin this process until their owner links drain. */
+    uint32_t waitable_waiter_count;
+    uint32_t waitable_waiter_refs;
+    struct pros_wait_registration_link *waitable_waiters[PROS_PROCESS_WAITERS_MAX];
     struct pros_address_space address_space;
     uint64_t user_entry;
     uint64_t user_stack_top;
@@ -78,6 +87,8 @@ int process_register(struct pros_process *process);
 int process_unregister(struct pros_process *process);
 int process_exit(struct pros_process *process, int32_t exit_code);
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code);
+/* Kernel diagnostic: last process_wait failure checkpoint; zero on success. */
+uint32_t process_wait_last_failure_stage(void);
 int process_set_root_mount(struct pros_process *, struct pros_vfs_mount *);
 /* Explicitly inherit only inheritable Windows HANDLEs and all Linux FDs. */
 int process_inherit_guest_namespaces(struct pros_process *parent,
@@ -147,6 +158,10 @@ void process_register_test_fail_once(void);
 int process_vfs_callback_context_safe(void);
 int process_set_state(struct pros_process *process, uint32_t state);
 uint32_t process_state(const struct pros_process *process);
+/* Caller must hold a retained process-object reference; 1 signaled, 0 active, -1 invalid/revoked. */
+int process_object_is_signaled(const struct pros_process *process);
+const struct pros_wait_owner_ops *process_coordinated_wait_ops(void);
+int process_waitable_service(void);
 uint64_t process_allowed_capabilities(const struct pros_process *process);
 uint64_t process_allowed_syscalls(const struct pros_process *process);
 int process_set_syscall_policy(struct pros_process *process, uint64_t policy);

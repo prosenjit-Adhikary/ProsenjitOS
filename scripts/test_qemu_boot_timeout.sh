@@ -18,10 +18,10 @@ if [[ "${#timeout_values[@]}" -ne 2 ]]; then
 fi
 
 for seconds in "${timeout_values[@]}"; do
-  if (( seconds < 30 )); then
-    echo "::error::QEMU boot-test timeout must be at least 30 seconds; found ${seconds}s"
+  if (( seconds < 60 )); then
+    echo "::error::QEMU boot-test timeout must be at least 60 seconds; found ${seconds}s"
     exit 1
   fi
 done
 
-echo "QEMU boot timeout policy test passed (ISO and native BIOS each have at least 30 seconds)."
+echo "QEMU boot timeout policy test passed (ISO and native BIOS each have at least 60 seconds)."

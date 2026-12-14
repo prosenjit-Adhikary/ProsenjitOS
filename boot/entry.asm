@@ -319,6 +319,191 @@ user_test_entry:
     cmp rax, 0x0000000000010000
     jne .user_halt
 
+    ; CPL3 WaitForMultipleObjects must reject duplicate HANDLEs before
+    ; touching the underlying auto-reset EVENT state.
+    mov eax, 21
+    lea rdi, [r14 + 96]
+    mov esi, 2
+    xor edx, edx
+    xor ecx, ecx
+    int 0x80
+    cmp eax, 0xFFFFFFFF          ; PROSENJIT_WIN_WAIT_FAILED
+    jne .user_halt
+
+    ; Invalid single HANDLEs and out-of-range HANDLE arrays fail closed.
+    mov eax, 20
+    xor edi, edi
+    xor esi, esi
+    int 0x80
+    cmp eax, 0xFFFFFFFF
+    jne .user_halt
+    mov eax, 21
+    mov rdi, 0x00007FFFFFFFFFF8
+    mov esi, 2
+    xor edx, edx
+    xor ecx, ecx
+    int 0x80
+    cmp eax, 0xFFFFFFFF
+    jne .user_halt
+
+    ; PROCESS and THREAD HANDLEs are waitable and remain unsignaled while
+    ; the init process and this bootstrap thread are still running.
+    mov eax, 20
+    mov rdi, [r14 + 32]         ; current PROCESS HANDLE
+    xor esi, esi
+    int 0x80
+    cmp eax, 258                 ; zero-timeout process wait
+    jne .user_halt
+    mov eax, 20
+    mov rdi, [r14 + 40]         ; current THREAD HANDLE
+    xor esi, esi
+    int 0x80
+    cmp eax, 258                 ; zero-timeout thread wait
+    jne .user_halt
+
+    ; Mixed WaitAll must reserve then restore an auto-reset EVENT when the
+    ; PROCESS member is still unsignaled at the zero-timeout deadline.
+    mov eax, 21
+    lea rdi, [r14 + 112]        ; [PROCESS, auto-reset EVENT]
+    mov esi, 2
+    mov edx, 1
+    xor ecx, ecx
+    int 0x80
+    cmp eax, 258
+    jne .user_halt
+
+    ; Repeat the mixed WaitAll path with a THREAD member to exercise its owner
+    ; queue and prove timeout rollback does not consume the EVENT either.
+    mov eax, 21
+    lea rdi, [r14 + 128]        ; [THREAD, auto-reset EVENT]
+    mov esi, 2
+    mov edx, 1
+    xor ecx, ecx
+    int 0x80
+    cmp eax, 258
+    jne .user_halt
+
+    ; Terminal PROCESS/THREAD objects remain waitable after registry reap.
+    mov eax, 20
+    mov rdi, [r14 + 144]        ; retained signaled PROCESS HANDLE
+    xor esi, esi
+    int 0x80
+    test eax, eax
+    jne .user_halt
+    mov eax, 20
+    mov rdi, [r14 + 152]        ; retained signaled THREAD HANDLE
+    xor esi, esi
+    int 0x80
+    test eax, eax
+    jne .user_halt
+
+    ; WaitAny reports the terminal PROCESS after an unsignaled EVENT.
+    mov eax, 21
+    lea rdi, [r14 + 256]        ; [unsignaled EVENT, signaled PROCESS]
+    mov esi, 2
+    xor edx, edx
+    xor ecx, ecx
+    int 0x80
+    cmp eax, 1                  ; WAIT_OBJECT_0 + index 1
+    jne .user_halt
+
+    ; WaitAll succeeds only when both terminal PROCESS and THREAD are signaled.
+    mov eax, 21
+    lea rdi, [r14 + 240]        ; [signaled PROCESS, signaled THREAD]
+    mov esi, 2
+    mov edx, 1
+    xor ecx, ecx
+    int 0x80
+    test eax, eax
+    jne .user_halt
+
+    ; Finite CPL3 wait must block, expire through the deadline worker,
+    ; detach its EVENT/deadline links, and resume via the syscall continuation.
+    mov eax, 20
+    mov rdi, [r14 + 24]         ; persistent unsignaled manual-reset EVENT
+    mov esi, 100                ; 100 ms finite timeout
+    int 0x80
+    cmp eax, 258                ; WAIT_TIMEOUT after a real blocked continuation
+    jne .user_halt
+
+    ; WaitAll [auto-reset signaled, manual-reset unsignaled] must time out
+    ; without consuming the auto-reset member.
+    mov eax, 21
+    lea rdi, [r14 + 80]
+    mov esi, 2
+    mov edx, 1
+    mov ecx, 100                ; finite WaitAll deadline must block too
+    int 0x80
+    cmp eax, 258                ; WAIT_TIMEOUT after WaitAll continuation
+    jne .user_halt
+
+    ; Mixed PROCESS/EVENT WaitAny must publish both owner links, block, and
+    ; retire both links when the shared finite deadline wins.
+    mov eax, 21
+    lea rdi, [r14 + 272]        ; [current PROCESS, unsignaled EVENT]
+    mov esi, 2
+    xor edx, edx
+    mov ecx, 100                ; finite WaitAny deadline
+    int 0x80
+    cmp eax, 258                ; WAIT_TIMEOUT after mixed-owner continuation
+    jne .user_halt
+
+    ; Mixed PROCESS/EVENT WaitAll must retain and drain both owner links.
+    mov eax, 21
+    lea rdi, [r14 + 288]        ; [current PROCESS, unsignaled EVENT]
+    mov esi, 2
+    mov edx, 1
+    mov ecx, 100                ; finite mixed-owner WaitAll deadline
+    int 0x80
+    cmp eax, 258                ; WAIT_TIMEOUT after both links detach
+    jne .user_halt
+
+    ; The rejected duplicate and incomplete WaitAll must not consume EVENT.
+    mov eax, 20
+    mov rdi, [r14 + 8]
+    xor esi, esi
+    int 0x80
+    test eax, eax                ; WAIT_OBJECT_0
+    jnz .user_halt
+    mov eax, 20
+    mov rdi, [r14 + 8]
+    xor esi, esi
+    int 0x80
+    cmp eax, 258                  ; WAIT_TIMEOUT after auto-reset consumption
+    jne .user_halt
+
+    ; Manual-reset EVENT remains signaled across repeated single waits.
+    mov eax, 20
+    mov rdi, [r14 + 16]
+    xor esi, esi
+    int 0x80
+    test eax, eax
+    jnz .user_halt
+    mov eax, 20
+    mov rdi, [r14 + 16]
+    xor esi, esi
+    int 0x80
+    test eax, eax
+    jnz .user_halt
+
+    ; WaitAny over [unsignaled, signaled] must return index 1.
+    mov eax, 21
+    lea rdi, [r14 + 64]
+    mov esi, 2
+    xor edx, edx
+    xor ecx, ecx
+    int 0x80
+    cmp eax, 1                    ; WAIT_OBJECT_0 + winner index
+    jne .user_halt
+
+    ; WaitAny leaves the manual-reset EVENT signaled for later waits.
+    mov eax, 20
+    mov rdi, [r14 + 16]
+    xor esi, esi
+    int 0x80
+    test eax, eax
+    jnz .user_halt
+
     ; Unknown syscall numbers must fail closed with ENOSYS.
     mov rax, 0x7FFF
     int 0x80
@@ -392,19 +577,20 @@ user_test_entry:
     ; Receive it back and have the kernel write the message length to user memory.
     mov rax, 6
     mov rdi, r12
-    lea rsi, [r14 + 32]
+    ; Keep IPC receive storage clear of the PROCESS/THREAD HANDLE fixtures.
+    lea rsi, [r14 + 160]
     mov rdx, 64
-    lea rcx, [r14 + 16]
+    lea rcx, [r14 + 224]
     int 0x80
     cmp rax, 3
     jne .user_halt
-    cmp dword [r14 + 16], 3
+    cmp dword [r14 + 224], 3
     jne .user_halt
-    cmp byte [r14 + 32], 'I'
+    cmp byte [r14 + 160], 'I'
     jne .user_halt
-    cmp byte [r14 + 33], 'P'
+    cmp byte [r14 + 161], 'P'
     jne .user_halt
-    cmp byte [r14 + 34], 'C'
+    cmp byte [r14 + 162], 'C'
     jne .user_halt
 
     ; Close the duplicated READ-only capability.
@@ -437,6 +623,45 @@ user_test_entry:
     cmp rax, rbx
     jne .user_halt
 
+    ; Release the self THREAD and PROCESS HANDLE references before the
+    ; bootstrap thread/process exit path attempts final reaping.
+    mov rdi, [r14 + 40]         ; current THREAD HANDLE
+    mov eax, 22                 ; PROSENJIT_SYS_WIN_HANDLE_CLOSE
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+    mov rdi, [r14 + 32]         ; current PROCESS HANDLE
+    mov eax, 22                 ; PROSENJIT_SYS_WIN_HANDLE_CLOSE
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
+    ; Closing either Windows HANDLE a second time must reject its stale
+    ; generation with EBADF, independently of capability HANDLE close.
+    mov rdi, [r14 + 40]         ; stale THREAD HANDLE
+    mov eax, 22
+    int 0x80
+    mov r8, 0xFFFFFFFFFFFFFFF6  ; PROSENJIT_SYSCALL_EBADF
+    cmp rax, r8
+    jne .user_halt
+    mov rdi, [r14 + 32]         ; stale PROCESS HANDLE
+    mov eax, 22
+    int 0x80
+    cmp rax, r8
+    jne .user_halt
+
+    ; Release retained terminal-object references after their wait checks.
+    mov rdi, [r14 + 152]        ; retained terminal THREAD HANDLE
+    mov eax, 22
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+    mov rdi, [r14 + 144]        ; retained terminal PROCESS HANDLE
+    mov eax, 22
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+
     ; Ask the kernel to finish the CPL3 test. The kernel validates the
     ; caller privilege and user mapping before returning to its trampoline.
     mov rax, 2
@@ -450,43 +675,43 @@ align 16
 global user_spawn_lifecycle_test_entry
 user_spawn_lifecycle_test_entry:
     test rdi, rdi
-    jnz .spawn_lifecycle_fail_no_stack
+    jnz user_spawn_lifecycle_fail_no_stack
     cmp qword [rsp], 2
-    jne .spawn_lifecycle_fail_no_stack
+    jne user_spawn_lifecycle_fail_no_stack
     mov rax, [rsp + 8]
     test rax, rax
-    jz .spawn_lifecycle_fail_no_stack
+    jz user_spawn_lifecycle_fail_no_stack
     mov rax, [rsp + 16]
     test rax, rax
-    jz .spawn_lifecycle_fail_no_stack
+    jz user_spawn_lifecycle_fail_no_stack
 
     ; Exercise the inherited VFS root mount and Linux FD syscalls from CPL3.
     ; A missing path must fail without leaking the reserved descriptor slot.
     sub rsp, 16
     mov rax, 15                 ; PROSENJIT_SYS_FD_OPEN
-    lea rdi, [rel .spawn_missing_fixture_path]
+    lea rdi, [rel user_spawn_missing_fixture_path]
     mov rsi, 1                  ; PROSENJIT_FD_OPEN_READ
     int 0x80
     test rax, rax
-    jns .spawn_lifecycle_fail
+    jns user_spawn_lifecycle_fail
 
     ; Open the executable fixture read-only, duplicate its descriptor, and
     ; prove both descriptors share one open-file-description cursor.
     mov rax, 15                 ; PROSENJIT_SYS_FD_OPEN
-    lea rdi, [rel .spawn_fixture_path]
+    lea rdi, [rel user_spawn_fixture_path]
     mov rsi, 1                  ; PROSENJIT_FD_OPEN_READ
     int 0x80
     test rax, rax
-    js .spawn_lifecycle_fail
+    js user_spawn_lifecycle_fail
     test rax, rax
-    jnz .spawn_lifecycle_fail   ; failed open must leave fd 0 available
+    jnz user_spawn_lifecycle_fail   ; failed open must leave fd 0 available
     mov r12, rax                ; original FD
 
     mov rax, 10                 ; PROSENJIT_SYS_FD_DUP
     mov rdi, r12
     int 0x80
     test rax, rax
-    js .spawn_lifecycle_fail
+    js user_spawn_lifecycle_fail
     mov r13, rax                ; duplicated FD
 
     mov rax, 14                 ; PROSENJIT_SYS_FD_SEEK
@@ -494,7 +719,7 @@ user_spawn_lifecycle_test_entry:
     xor esi, esi
     int 0x80
     test rax, rax
-    jnz .spawn_lifecycle_fail
+    jnz user_spawn_lifecycle_fail
 
     mov rax, 12                 ; PROSENJIT_SYS_FD_READ
     mov rdi, r12
@@ -502,15 +727,15 @@ user_spawn_lifecycle_test_entry:
     mov edx, 4
     int 0x80
     cmp rax, 4
-    jne .spawn_lifecycle_fail
+    jne user_spawn_lifecycle_fail
     cmp byte [rsp], 0x7F
-    jne .spawn_lifecycle_fail
+    jne user_spawn_lifecycle_fail
     cmp byte [rsp + 1], 'E'
-    jne .spawn_lifecycle_fail
+    jne user_spawn_lifecycle_fail
     cmp byte [rsp + 2], 'L'
-    jne .spawn_lifecycle_fail
+    jne user_spawn_lifecycle_fail
     cmp byte [rsp + 3], 'F'
-    jne .spawn_lifecycle_fail
+    jne user_spawn_lifecycle_fail
 
     ; The duplicate must observe offset 4, not offset 0.
     mov rax, 12                 ; PROSENJIT_SYS_FD_READ
@@ -519,20 +744,20 @@ user_spawn_lifecycle_test_entry:
     mov edx, 4
     int 0x80
     cmp rax, 4
-    jne .spawn_lifecycle_fail
+    jne user_spawn_lifecycle_fail
     cmp byte [rsp + 8], 2       ; ELFCLASS64 at shared offset 4
-    jne .spawn_lifecycle_fail
+    jne user_spawn_lifecycle_fail
 
     mov rax, 9                  ; PROSENJIT_SYS_FD_CLOSE
     mov rdi, r13
     int 0x80
     test rax, rax
-    jnz .spawn_lifecycle_fail
+    jnz user_spawn_lifecycle_fail
     mov rax, 9                  ; PROSENJIT_SYS_FD_CLOSE
     mov rdi, r12
     int 0x80
     test rax, rax
-    jnz .spawn_lifecycle_fail
+    jnz user_spawn_lifecycle_fail
     add rsp, 16
     ; Re-establish the 16-byte scratch area for the writable fixture. The
     ; common failure path below always unwinds exactly one reserved area.
@@ -541,11 +766,11 @@ user_spawn_lifecycle_test_entry:
     ; Open a separate writable fixture and verify the full guest write path.
     ; The backing buffer is bounded in the kernel fixture to 64 bytes.
     mov rax, 15                 ; PROSENJIT_SYS_FD_OPEN
-    lea rdi, [rel .spawn_write_fixture_path]
+    lea rdi, [rel user_spawn_write_fixture_path]
     mov rsi, 3                  ; READ | WRITE
     int 0x80
     test rax, rax
-    js .spawn_lifecycle_fail
+    js user_spawn_lifecycle_fail
     mov r14, rax
 
     ; An invalid source range must fail before the provider is called.
@@ -556,7 +781,7 @@ user_spawn_lifecycle_test_entry:
     int 0x80
     mov rbx, 0xFFFFFFFFFFFFFFF2 ; PROSENJIT_SYSCALL_EFAULT
     cmp rax, rbx
-    jne .spawn_lifecycle_fail
+    jne user_spawn_lifecycle_fail
 
     mov dword [rsp], 0x5A595857 ; "WXYZ"
 
@@ -570,7 +795,7 @@ user_spawn_lifecycle_test_entry:
     int 0x80
     mov rbx, 0xFFFFFFFFFFFFFFFB ; PROSENJIT_SYSCALL_EIO
     cmp rax, rbx
-    jne .spawn_lifecycle_fail
+    jne user_spawn_lifecycle_fail
 
     mov rax, 13                 ; PROSENJIT_SYS_FD_WRITE
     mov rdi, r14
@@ -578,14 +803,14 @@ user_spawn_lifecycle_test_entry:
     mov edx, 4
     int 0x80
     cmp rax, 4
-    jne .spawn_lifecycle_fail
+    jne user_spawn_lifecycle_fail
 
     mov rax, 14                 ; PROSENJIT_SYS_FD_SEEK
     mov rdi, r14
     xor esi, esi
     int 0x80
     test rax, rax
-    jnz .spawn_lifecycle_fail
+    jnz user_spawn_lifecycle_fail
 
     ; An invalid destination must not consume the shared file cursor.
     mov rax, 12                 ; PROSENJIT_SYS_FD_READ
@@ -595,7 +820,7 @@ user_spawn_lifecycle_test_entry:
     int 0x80
     mov rbx, 0xFFFFFFFFFFFFFFF2 ; PROSENJIT_SYSCALL_EFAULT
     cmp rax, rbx
-    jne .spawn_lifecycle_fail
+    jne user_spawn_lifecycle_fail
 
     ; The first valid destination read hits the injected provider error.
     ; A retry must still read from offset zero.
@@ -606,7 +831,7 @@ user_spawn_lifecycle_test_entry:
     int 0x80
     mov rbx, 0xFFFFFFFFFFFFFFFB ; PROSENJIT_SYSCALL_EIO
     cmp rax, rbx
-    jne .spawn_lifecycle_fail
+    jne user_spawn_lifecycle_fail
 
     mov rax, 12                 ; PROSENJIT_SYS_FD_READ
     mov rdi, r14
@@ -614,40 +839,104 @@ user_spawn_lifecycle_test_entry:
     mov edx, 4
     int 0x80
     cmp rax, 4
-    jne .spawn_lifecycle_fail
+    jne user_spawn_lifecycle_fail
     cmp dword [rsp + 8], 0x5A595857
-    jne .spawn_lifecycle_fail
+    jne user_spawn_lifecycle_fail
 
     mov rax, 9                  ; PROSENJIT_SYS_FD_CLOSE
     mov rdi, r14
     int 0x80
     test rax, rax
-    jnz .spawn_lifecycle_fail
+    jnz user_spawn_lifecycle_fail
+
+    ; Stay in a bounded CPU-only region long enough for several PIT ticks.
+    ; The kernel reaper must observe this exact saved CPL3 RIP after a timer
+    ; interrupt, not merely after this process exits through the syscall.
+global user_spawn_timer_spin_begin
+global user_spawn_timer_spin_end
+    ; Seed every non-RCX GPR with a distinct 32-bit sentinel. The IRQ0
+    ; save/restore path must preserve these values across repeated CPL3 switches.
+    mov rax, 0x11111111
+    mov rbx, 0x22222222
+    mov rdx, 0x33333333
+    mov rsi, 0x44444444
+    mov rdi, 0x55555555
+    mov rbp, 0x66666666
+    mov r8,  0x77777777
+    mov r9,  0x11111112
+    mov r10, 0x22222223
+    mov r11, 0x33333334
+    mov r12, 0x44444445
+    mov r13, 0x55555556
+    mov r14, 0x66666667
+
+user_spawn_timer_spin_begin:
+    ; Two independent 64-bit counters detect corruption of either RCX or R15.
+    mov rcx, 0x04000000
+    mov r15, 0x04000000
+user_spawn_timer_spin_loop:
+    pause
+    dec rcx
+    dec r15
+    jnz user_spawn_timer_spin_loop
+user_spawn_timer_spin_end:
+    test rcx, rcx
+    jnz user_spawn_lifecycle_fail
+    test r15, r15
+    jnz user_spawn_lifecycle_fail
+
+    ; A mismatch means an interrupted user register was not restored exactly.
+    cmp rax, 0x11111111
+    jne user_spawn_lifecycle_fail
+    cmp rbx, 0x22222222
+    jne user_spawn_lifecycle_fail
+    cmp rdx, 0x33333333
+    jne user_spawn_lifecycle_fail
+    cmp rsi, 0x44444444
+    jne user_spawn_lifecycle_fail
+    cmp rdi, 0x55555555
+    jne user_spawn_lifecycle_fail
+    cmp rbp, 0x66666666
+    jne user_spawn_lifecycle_fail
+    cmp r8, 0x77777777
+    jne user_spawn_lifecycle_fail
+    cmp r9, 0x11111112
+    jne user_spawn_lifecycle_fail
+    cmp r10, 0x22222223
+    jne user_spawn_lifecycle_fail
+    cmp r11, 0x33333334
+    jne user_spawn_lifecycle_fail
+    cmp r12, 0x44444445
+    jne user_spawn_lifecycle_fail
+    cmp r13, 0x55555556
+    jne user_spawn_lifecycle_fail
+    cmp r14, 0x66666667
+    jne user_spawn_lifecycle_fail
 
     mov rax, 8                  ; PROSENJIT_SYS_PROCESS_EXIT
     mov rdi, 37
     int 0x80
-.spawn_lifecycle_halt:
-    jmp .spawn_lifecycle_halt
+user_spawn_lifecycle_halt:
+    jmp user_spawn_lifecycle_halt
 
-.spawn_lifecycle_fail_no_stack:
+user_spawn_lifecycle_fail_no_stack:
     mov rax, 8
     mov rdi, 99
     int 0x80
-    jmp .spawn_lifecycle_halt
+    jmp user_spawn_lifecycle_halt
 
-.spawn_lifecycle_fail:
+user_spawn_lifecycle_fail:
     add rsp, 16
     mov rax, 8
     mov rdi, 99
     int 0x80
-    jmp .spawn_lifecycle_halt
+    jmp user_spawn_lifecycle_halt
 
-.spawn_missing_fixture_path:
+user_spawn_missing_fixture_path:
     db "/missing-fd-fixture.elf", 0
-.spawn_fixture_path:
+user_spawn_fixture_path:
     db "/spawn-test.elf", 0
-.spawn_write_fixture_path:
+user_spawn_write_fixture_path:
     db "/fd-write.bin", 0
 
 section .data
@@ -683,10 +972,10 @@ align 16
 global stack_bottom
 global stack_top
 stack_bottom:
-    ; kernel_main and NTFS mutation tests can nest a large test frame with
-    ; a 64 KiB MFT-record scratch buffer. Keep enough headroom for compiler
-    ; stack probing so the bootstrap stack cannot underflow into unmapped RAM.
-    resb 131072
+    ; kernel_main and filesystem mutation/self-tests can nest large test
+    ; frames with 64 KiB scratch buffers. Keep 256 KiB available so compiler
+    ; stack probing and nested provider calls cannot underflow into page tables.
+    resb 262144
 stack_top:
 
 align 16

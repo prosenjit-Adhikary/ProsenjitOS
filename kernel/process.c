@@ -10,6 +10,7 @@
 #include "elf_loader.h"
 #include "vfs.h"
 #include "linux_vfs_fd.h"
+#include "wait_worker.h"
 
 static uint64_t process_irq_depth;
 
@@ -49,6 +50,7 @@ static int process_is_live(const struct pros_process *process);
 static int process_is_active(const struct pros_process *process);
 static int process_release_resources(struct pros_process *process);
 static int process_has_children(const struct pros_process *process);
+static int process_waitable_notify(struct pros_process *process);
 static struct pros_process *process_list;
 static uint64_t next_pid = 1;
 
@@ -99,6 +101,67 @@ static void process_owned_slot_release(const struct pros_process *process)
     int index = process_owned_slot_index(process);
     if (index >= 0)
         process_owned_slot_used[(uint32_t)index] = 0u;
+}
+
+/*
+ * Owned process storage outlives registry/reap while external HANDLE refs
+ * remain. The last object reference, not process_unregister(), releases the
+ * bounded slot. The callback runs outside object_handle_lock and is UP-only.
+ */
+static void process_owned_process_finalizer(struct pros_object *object,
+                                            void *context)
+{
+    uintptr_t encoded = (uintptr_t)context;
+    uint64_t irq_flags;
+    uint32_t index;
+    struct pros_process *process;
+
+    if (!object || encoded == 0u ||
+        encoded > PROS_PROCESS_OWNED_SLOT_COUNT)
+        return;
+    index = (uint32_t)encoded - 1u;
+    process = &process_owned_slots[index];
+    if (&process->object != object ||
+        object->type != PROS_OBJECT_NONE || object->refcount != 0u)
+        return;
+
+    irq_flags = process_irq_save();
+    if (process_owned_slot_used[index] &&
+        process->state == PROS_PROCESS_DEAD)
+        process_owned_slot_release(process);
+    process_irq_restore(irq_flags);
+}
+
+/*
+ * Validate the owner reference plus the per-thread parent-object anchors.
+ * Only fixed-pool process storage may carry additional external HANDLE refs
+ * across registry unlink; caller-owned records require exactly owner+anchors.
+ */
+static int process_object_reap_refs_valid(const struct pros_process *process)
+{
+    int owned_slot;
+    if (!process || process->object.type != PROS_OBJECT_PROCESS ||
+        process->object.subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
+        process->object.reserved != 0u ||
+        (process->object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
+        process->object.refcount == 0u ||
+        process->owned_storage > 1u)
+        return 0;
+
+    owned_slot = process_owned_slot_index(process);
+    if (owned_slot < 0)
+        return process->owned_storage == 0u &&
+               process->thread_object_anchors != UINT32_MAX &&
+               process->object.refcount ==
+                   1u + process->thread_object_anchors &&
+               process->object.finalizer == 0 &&
+               process->object.finalizer_context == 0;
+
+    return process->owned_storage == 1u &&
+           process->thread_object_anchors < process->object.refcount &&
+           process->object.finalizer == process_owned_process_finalizer &&
+           process->object.finalizer_context ==
+               (void *)(uintptr_t)((uint32_t)owned_slot + 1u);
 }
 
 /*
@@ -275,12 +338,30 @@ int process_unregister(struct pros_process *process) {
         return -1;
     }
 
+    int owned_slot = process_owned_slot_index(process);
     struct pros_process **link = &process_list;
     while (*link && *link != process) link = &(*link)->next;
     if (!*link || process->teardown_busy ||
+        process->waitable_waiter_count != 0u ||
+        process->waitable_waiter_refs != 0u ||
         process->state != PROS_PROCESS_DEAD ||
+        !process_object_reap_refs_valid(process) ||
         process->object.type != PROS_OBJECT_PROCESS ||
-        (process->object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u || process->object.refcount != 1u ||
+        process->object.subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
+        process->object.reserved != 0u ||
+        (process->object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
+        process->object.refcount == 0u ||
+        process->owned_storage > 1u ||
+        (owned_slot < 0 && process->owned_storage != 0u) ||
+        (owned_slot >= 0 && process->owned_storage != 1u) ||
+        (owned_slot < 0 &&
+         (process->thread_object_anchors == UINT32_MAX ||
+          process->object.refcount !=
+              1u + process->thread_object_anchors)) ||
+        (owned_slot >= 0 &&
+         (process->object.finalizer != process_owned_process_finalizer ||
+          process->object.finalizer_context !=
+              (void *)(uintptr_t)((uint32_t)owned_slot + 1u))) ||
         process->address_space.root != 0 ||
         process->address_space.owned_pages != 0 ||
         !process_handle_table_empty(process) ||
@@ -332,10 +413,12 @@ int process_unregister(struct pros_process *process) {
         process->linux_fds = 0;
     }
 
-    /* Owner release refuses to invalidate process storage with live handles. */
-    int rc = object_release_owner(&process->object);
-    if (rc == 0)
-        process_owned_slot_release(process);
+    /*
+     * Drop the registry/owner reference after unlink. A retained process
+     * HANDLE keeps an owned pool descriptor alive; its final close invokes
+     * process_owned_process_finalizer() and only then recycles the slot.
+     */
+    int rc = object_release(&process->object);
     process_irq_restore(irq_flags);
     return rc == 0 ? 0 : -1;
 }
@@ -418,6 +501,20 @@ int process_init(struct pros_process *process,
     if (address_space_create(&process->address_space) != 0) return -1;
 
     object_init(&process->object, PROS_OBJECT_PROCESS);
+    /*
+     * Only fixed-pool process descriptors need deferred storage reclamation.
+     * Stack/externally-owned process records retain their existing owner rule.
+     */
+    int owned_index = process_owned_slot_index(process);
+    process->owned_storage = owned_index >= 0 ? 1u : 0u;
+    if (owned_index >= 0 &&
+        object_set_finalizer(&process->object,
+                             process_owned_process_finalizer,
+                             (void *)(uintptr_t)((uint32_t)owned_index + 1u)) != 0) {
+        (void)address_space_destroy(&process->address_space);
+        (void)object_release_owner(&process->object);
+        return -1;
+    }
     process->pid = pid;
     process->parent_pid = 0;
     process->security_level = security_level;
@@ -449,6 +546,11 @@ int process_init(struct pros_process *process,
     process->quarantined = 0;
     process->quarantine_previous_state = 0;
     process->teardown_busy = 0u;
+    process->thread_object_anchors = 0u;
+    process->waitable_waiter_count = 0u;
+    process->waitable_waiter_refs = 0u;
+    for (uint32_t i = 0u; i < PROS_PROCESS_WAITERS_MAX; ++i)
+        process->waitable_waiters[i] = 0;
     for (uint32_t i = 0u; i < sizeof(process->lifecycle_reserved); ++i)
         process->lifecycle_reserved[i] = 0u;
     process->user_entry = 0;
@@ -803,12 +905,13 @@ int process_spawn_abort(struct pros_process *child,
         return -2;
     }
     /*
-     * The process object must have exactly its creator reference before any
-     * destructive cleanup. Otherwise teardown could destroy the address space
-     * and handles, then discover an outstanding external reference too late.
+     * Before destructive cleanup, allow only the creator reference plus the
+     * internal parent-object anchors held by this process's thread objects.
+     * An additional external HANDLE is impossible before publication and
+     * therefore remains a fail-closed rollback condition.
      */
-    if (child->object.type != PROS_OBJECT_PROCESS ||
-        child->object.refcount != 1u) {
+    if (!process_object_reap_refs_valid(child) ||
+        child->object.refcount != 1u + child->thread_object_anchors) {
         if (child->object.type == PROS_OBJECT_PROCESS &&
             child->object.refcount != 0u) {
             child->quarantined = 1u;
@@ -865,7 +968,7 @@ int process_spawn_abort(struct pros_process *child,
     child->user_stack_top = 0u;
     child->state = PROS_PROCESS_DEAD;
     if (object_release_owner(&child->object) != 0) {
-        /* Keep the descriptor quarantined if the final reference cannot drop. */
+        /* Rollback is unpublished; any unexpected extra ref fails closed. */
         child->quarantined = 1u;
         child->quarantine_previous_state =
             (uint8_t)(child->state + 1u);
@@ -873,7 +976,7 @@ int process_spawn_abort(struct pros_process *child,
         process_irq_restore(irq_flags);
         return -5;
     }
-    process_owned_slot_release(child);
+    /* The owned-process finalizer releases the slot after its final ref. */
     process_irq_restore(irq_flags);
     return 0;
 }
@@ -1315,13 +1418,35 @@ int process_owned_spawn_lifecycle_selftest(
     struct pros_process *child = process_lookup(pid);
     struct pros_thread *owned_thread = process_owned_thread_lookup(pid);
     if (!child || child->parent != parent ||
-        child->state != PROS_PROCESS_READY || !owned_thread ||
+        child->state != PROS_PROCESS_READY ||
+        process_object_is_signaled(child) != 0 || !owned_thread ||
+        thread_object_is_signaled(owned_thread) != 0 ||
         owned_thread->process != child ||
         owned_thread->owner_kind != PROS_THREAD_OWNER_PROCESS ||
         owned_thread->state != PROS_THREAD_READY ||
         process_owned_slots_in_use() != process_slots_before + 1u ||
         thread_test_stack_slots_in_use() != thread_slots_before + 1u)
         return -2;
+
+    /*
+     * Retain a process HANDLE across registry unlink/reap. The process slot
+     * must remain allocated until this external reference is closed.
+     */
+    uint64_t retained_process_handle =
+        pros_win_handle_install(parent->windows_handles, &child->object,
+                                PROS_WIN_ACCESS_SYNCHRONIZE,
+                                PROSENJIT_CAP_READ, 0u);
+    uint64_t retained_thread_handle =
+        pros_win_handle_install(parent->windows_handles,
+                                &owned_thread->waitable_object,
+                                PROS_WIN_ACCESS_SYNCHRONIZE,
+                                PROSENJIT_CAP_READ, 0u);
+    if (retained_process_handle == PROSENJIT_HANDLE_INVALID ||
+        retained_thread_handle == PROSENJIT_HANDLE_INVALID ||
+        child->object.refcount != 3u ||
+        child->thread_object_anchors != 1u ||
+        owned_thread->waitable_object.refcount != 2u)
+        return -5;
 
     /*
      * Exercise the process-level exit retry contract with a real owned child:
@@ -1370,16 +1495,69 @@ int process_owned_spawn_lifecycle_selftest(
     owned_thread->user_interrupt_frame_storage.rflags = 0x202u;
     owned_thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_USER;
     if (process_exit(child, 73) != 0 ||
-        process_state(child) != PROS_PROCESS_ZOMBIE)
+        process_state(child) != PROS_PROCESS_ZOMBIE ||
+        process_object_is_signaled(child) != 1 ||
+        thread_object_is_signaled(owned_thread) != 1)
         return -3;
 
     int32_t exit_code = 0;
     if (process_wait(parent, pid, &exit_code) != 0 ||
         exit_code != 73 || process_lookup(pid) != 0 ||
         process_owned_thread_lookup(pid) != 0 ||
-        process_owned_slots_in_use() != process_slots_before ||
-        thread_test_stack_slots_in_use() != thread_slots_before)
+        process_owned_slots_in_use() != process_slots_before + 1u ||
+        thread_test_stack_slots_in_use() != thread_slots_before ||
+        child->object.type != PROS_OBJECT_PROCESS ||
+        child->object.refcount != 2u ||
+        child->thread_object_anchors != 1u ||
+        process_object_is_signaled(child) != 1 ||
+        owned_thread->waitable_object.type != PROS_OBJECT_THREAD ||
+        owned_thread->waitable_object.refcount != 1u ||
+        thread_object_is_signaled(owned_thread) != 1)
         return -4;
+
+    struct pros_object *acquired_object = 0;
+    uint64_t acquired_rights = 0u;
+    if (pros_win_handle_acquire(parent->windows_handles,
+                                retained_process_handle,
+                                PROS_WIN_ACCESS_SYNCHRONIZE, PROS_OBJECT_PROCESS,
+                                &acquired_object, &acquired_rights) != 0)
+        return -8;
+    int process_handle_match =
+        acquired_object == &child->object &&
+        acquired_rights == PROSENJIT_CAP_READ;
+    int process_acquire_release_rc = object_release(acquired_object);
+    if (!process_handle_match || process_acquire_release_rc != 0)
+        return -8;
+
+    acquired_object = 0;
+    acquired_rights = 0u;
+    if (pros_win_handle_acquire(parent->windows_handles,
+                                retained_thread_handle,
+                                PROS_WIN_ACCESS_SYNCHRONIZE, PROS_OBJECT_THREAD,
+                                &acquired_object, &acquired_rights) != 0)
+        return -9;
+    int thread_handle_match =
+        acquired_object == &owned_thread->waitable_object &&
+        acquired_rights == PROSENJIT_CAP_READ;
+    int thread_acquire_release_rc = object_release(acquired_object);
+    if (!thread_handle_match || thread_acquire_release_rc != 0)
+        return -9;
+
+    /* Process HANDLE close alone cannot free storage pinned by a thread HANDLE. */
+    if (pros_win_handle_close(parent->windows_handles, retained_process_handle) != 0 ||
+        child->object.type != PROS_OBJECT_PROCESS ||
+        child->object.refcount != 1u ||
+        child->thread_object_anchors != 1u ||
+        process_owned_slots_in_use() != process_slots_before + 1u)
+        return -6;
+
+    if (pros_win_handle_close(parent->windows_handles, retained_thread_handle) != 0 ||
+        owned_thread->waitable_object.type != PROS_OBJECT_NONE ||
+        child->object.type != PROS_OBJECT_NONE ||
+        child->object.refcount != 0u ||
+        child->thread_object_anchors != 0u ||
+        process_owned_slots_in_use() != process_slots_before)
+        return -7;
     return 0;
 }
 
@@ -1438,6 +1616,8 @@ out:
     if (rc != 1)
         return rc;
 
+    /* The zombie transition is persistent; notify retained PROCESS waiters. */
+    (void)process_waitable_notify(process);
     int close_rc = 0;
     if (pros_win_handle_table_close_all(process->windows_handles) != 0 ||
         pros_linux_fd_table_close_all(process->linux_fds) != 0)
@@ -1448,6 +1628,12 @@ out:
     process_irq_restore(irq_flags);
     return close_rc;
 }
+static volatile uint32_t process_wait_failure_stage;
+
+uint32_t process_wait_last_failure_stage(void) {
+    return __atomic_load_n(&process_wait_failure_stage, __ATOMIC_ACQUIRE);
+}
+
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) {
     /*
      * First pin the zombie's registry identity under UP IRQ exclusion, then
@@ -1455,27 +1641,43 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
      * has no AP execution; an SMP process-lifetime protocol is still required
      * before this unlocked interval can be used with multiple CPUs.
      */
+    __atomic_store_n(&process_wait_failure_stage, 0u, __ATOMIC_RELEASE);
     uint64_t irq_flags = process_irq_save();
     int rc = -1;
     int teardown_claimed = 0;
     struct pros_process *child = 0;
-    if (!process_is_active(parent) || !exit_code || pid == 0)
+    if (!process_is_active(parent) || !exit_code || pid == 0) {
+        __atomic_store_n(&process_wait_failure_stage, 1u, __ATOMIC_RELEASE);
         goto out;
+    }
 
     child = process_lookup(pid);
-    if (!child || child->parent != parent)
+    if (!child || child->parent != parent) {
+        __atomic_store_n(&process_wait_failure_stage, 2u, __ATOMIC_RELEASE);
         goto out;
+    }
     if (child->state != PROS_PROCESS_ZOMBIE) {
+        __atomic_store_n(&process_wait_failure_stage, 3u, __ATOMIC_RELEASE);
         rc = -2;
         goto out;
     }
     if (child->teardown_busy) {
+        __atomic_store_n(&process_wait_failure_stage, 4u, __ATOMIC_RELEASE);
         rc = -4;
         goto out;
     }
-    if (!child->windows_handles || !child->linux_fds ||
-        pros_win_handle_table_can_close_all(child->windows_handles) != 0 ||
-        pros_linux_fd_table_can_close_all(child->linux_fds) != 0) {
+    if (!child->windows_handles || !child->linux_fds) {
+        __atomic_store_n(&process_wait_failure_stage, 5u, __ATOMIC_RELEASE);
+        rc = -3;
+        goto out;
+    }
+    if (pros_win_handle_table_can_close_all(child->windows_handles) != 0) {
+        __atomic_store_n(&process_wait_failure_stage, 6u, __ATOMIC_RELEASE);
+        rc = -3;
+        goto out;
+    }
+    if (pros_linux_fd_table_can_close_all(child->linux_fds) != 0) {
+        __atomic_store_n(&process_wait_failure_stage, 7u, __ATOMIC_RELEASE);
         rc = -3;
         goto out;
     }
@@ -1505,29 +1707,55 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
     if (!process_is_active(parent) || process_lookup(pid) != child ||
         child->parent != parent || child->state != PROS_PROCESS_ZOMBIE ||
         !child->teardown_busy) {
+        __atomic_store_n(&process_wait_failure_stage, 10u, __ATOMIC_RELEASE);
         rc = -1;
         goto out;
     }
-    if (child->object.type != PROS_OBJECT_PROCESS ||
-        (child->object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u || child->object.refcount != 1u ||
-        process_has_children(child) ||
-        !thread_process_reapable(child) ||
-        !address_space_can_destroy(&child->address_space) ||
-        handle_table_can_close_all(&child->handles) != 0 ||
-        pros_win_handle_table_can_close_all(child->windows_handles) != 0 ||
-        pros_linux_fd_table_can_close_all(child->linux_fds) != 0 ||
-        pros_win_handle_table_empty(child->windows_handles) != 0 ||
-        pros_linux_fd_table_empty(child->linux_fds) != 0) {
-        rc = -3;
-        goto out;
+    if (!process_object_reap_refs_valid(child)) {
+        __atomic_store_n(&process_wait_failure_stage, 11u, __ATOMIC_RELEASE);
+        rc = -3; goto out;
+    }
+    if (process_has_children(child)) {
+        __atomic_store_n(&process_wait_failure_stage, 12u, __ATOMIC_RELEASE);
+        rc = -3; goto out;
+    }
+    if (!thread_process_reapable(child)) {
+        __atomic_store_n(&process_wait_failure_stage, 13u, __ATOMIC_RELEASE);
+        rc = -3; goto out;
+    }
+    if (!address_space_can_destroy(&child->address_space)) {
+        __atomic_store_n(&process_wait_failure_stage, 14u, __ATOMIC_RELEASE);
+        rc = -3; goto out;
+    }
+    if (handle_table_can_close_all(&child->handles) != 0) {
+        __atomic_store_n(&process_wait_failure_stage, 15u, __ATOMIC_RELEASE);
+        rc = -3; goto out;
+    }
+    if (pros_win_handle_table_can_close_all(child->windows_handles) != 0) {
+        __atomic_store_n(&process_wait_failure_stage, 16u, __ATOMIC_RELEASE);
+        rc = -3; goto out;
+    }
+    if (pros_linux_fd_table_can_close_all(child->linux_fds) != 0) {
+        __atomic_store_n(&process_wait_failure_stage, 17u, __ATOMIC_RELEASE);
+        rc = -3; goto out;
+    }
+    if (pros_win_handle_table_empty(child->windows_handles) != 0) {
+        __atomic_store_n(&process_wait_failure_stage, 18u, __ATOMIC_RELEASE);
+        rc = -3; goto out;
+    }
+    if (pros_linux_fd_table_empty(child->linux_fds) != 0) {
+        __atomic_store_n(&process_wait_failure_stage, 19u, __ATOMIC_RELEASE);
+        rc = -3; goto out;
     }
 
     int32_t child_exit_code = child->exit_code;
     if (thread_reap_process(child) != 0) {
+        __atomic_store_n(&process_wait_failure_stage, 20u, __ATOMIC_RELEASE);
         rc = -4;
         goto out;
     }
     if (process_release_resources(child) != 0) {
+        __atomic_store_n(&process_wait_failure_stage, 21u, __ATOMIC_RELEASE);
         rc = -4;
         goto out;
     }
@@ -1535,6 +1763,7 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
     child->teardown_busy = 0u;
     teardown_claimed = 0;
     if (process_unregister(child) != 0) {
+        __atomic_store_n(&process_wait_failure_stage, 22u, __ATOMIC_RELEASE);
         rc = -5;
         goto out;
     }
@@ -1549,19 +1778,405 @@ out:
 }
 
 int process_set_state(struct pros_process *process, uint32_t state) {
-    if (!process_is_live(process) || state > PROS_PROCESS_DEAD) return -1;
+    uint64_t irq_flags = process_irq_save();
+    int rc = -1;
+
+    /*
+     * Serialize state publication with process_object_is_signaled() and the
+     * process lifecycle paths. A retained PROCESS HANDLE may outlive registry
+     * unlink, so its terminal-state observation must not race this mutation.
+     */
+    if (!process_is_live(process) || state > PROS_PROCESS_DEAD)
+        goto out;
     if (process->state == PROS_PROCESS_DEAD &&
-        state != PROS_PROCESS_DEAD) return -1;
+        state != PROS_PROCESS_DEAD)
+        goto out;
     /* A quarantined process must remain scheduler-blocked until the security
      * quarantine is explicitly cleared. */
     if (process->quarantined && state != PROS_PROCESS_BLOCKED)
-        return -1;
+        goto out;
     process->state = state;
-    return 0;
+    rc = 0;
+
+out:
+    process_irq_restore(irq_flags);
+    if (rc == 0 && (state == PROS_PROCESS_ZOMBIE ||
+                    state == PROS_PROCESS_DEAD))
+        (void)process_waitable_notify(process);
+    return rc;
 }
 
 uint32_t process_state(const struct pros_process *process) {
     return process_is_live(process) ? process->state : PROS_PROCESS_DEAD;
+}
+
+/*
+ * Nonblocking process-object wait state. Callers must already hold a retained
+ * object reference; registry membership is deliberately not required because
+ * a process HANDLE remains valid after process_wait() unlinks the descriptor.
+ * Returns 1 for committed exit, 0 while active, and -1 for invalid/revoked.
+ */
+int process_object_is_signaled(const struct pros_process *process)
+{
+    uint64_t irq_flags = process_irq_save();
+    int result = -1;
+
+    if (process && process->object.type == PROS_OBJECT_PROCESS &&
+        process->object.subtype == PROS_OBJECT_SUBTYPE_GENERIC &&
+        process->object.reserved == 0u &&
+        process->object.refcount != 0u &&
+        (process->object.flags & ~PROS_OBJECT_FLAGS_ALL) == 0u &&
+        (process->object.flags & PROS_OBJECT_FLAG_REVOKED) == 0u &&
+        process->state <= PROS_PROCESS_DEAD) {
+        result = (process->state == PROS_PROCESS_ZOMBIE ||
+                  process->state == PROS_PROCESS_DEAD) ? 1 : 0;
+    }
+
+    process_irq_restore(irq_flags);
+    return result;
+}
+
+
+#define PROS_PROCESS_WAIT_SERVICE_MAX 32u
+
+struct process_wait_notice {
+    struct pros_wait_deferred_reservation reservation;
+    struct pros_thread *thread;
+    uint64_t generation;
+    uint8_t commit;
+};
+
+static const struct pros_wait_owner_ops process_coordinated_wait_ops_table;
+
+static int process_waiter_find_locked(
+    const struct pros_process *process,
+    const struct pros_wait_registration_link *link, uint32_t *index_out)
+{
+    uint32_t found = 0u, matches = 0u;
+    if (!process || !link)
+        return -1;
+    for (uint32_t i = 0u; i < process->waitable_waiter_count; ++i) {
+        if (process->waitable_waiters[i] == link) {
+            found = i;
+            ++matches;
+        }
+    }
+    if (matches != 1u)
+        return -1;
+    if (index_out)
+        *index_out = found;
+    return 0;
+}
+
+static int process_waitable_valid_locked(const struct pros_process *process)
+{
+    if (!process || process->object.type != PROS_OBJECT_PROCESS ||
+        process->object.subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
+        process->object.reserved != 0u || process->object.refcount == 0u ||
+        (process->object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
+        process->waitable_waiter_count > PROS_PROCESS_WAITERS_MAX ||
+        process->waitable_waiter_refs < process->waitable_waiter_count)
+        return 0;
+    for (uint32_t i = 0u; i < process->waitable_waiter_count; ++i) {
+        struct pros_wait_registration_link *link =
+            process->waitable_waiters[i];
+        struct pros_thread *thread =
+            (link && link->registration) ? link->registration->thread : 0;
+        if (!link || !thread || link->ops !=
+                &process_coordinated_wait_ops_table ||
+            !pros_wait_registration_link_valid(link, thread,
+                link->generation, PROS_THREAD_WAIT_PROCESS,
+                (void *)process) ||
+            thread->wait_generation != link->generation ||
+            (thread->state != PROS_THREAD_RUNNING &&
+             thread->state != PROS_THREAD_BLOCKED) ||
+            thread->wait_kind != PROS_THREAD_WAIT_NONE ||
+            thread->wait_channel || thread->wait_ops)
+            return 0;
+        for (uint32_t j = i + 1u; j < process->waitable_waiter_count; ++j)
+            if (process->waitable_waiters[j] == link)
+                return 0;
+    }
+    for (uint32_t i = process->waitable_waiter_count;
+         i < PROS_PROCESS_WAITERS_MAX; ++i)
+        if (process->waitable_waiters[i])
+            return 0;
+    return 1;
+}
+
+static int process_waitable_publish_locked(
+    struct pros_wait_registration_link *link)
+{
+    struct pros_process *process =
+        link ? (struct pros_process *)link->owner : 0;
+    if (!process || !process_waitable_valid_locked(process) ||
+        process->waitable_waiter_count >= PROS_PROCESS_WAITERS_MAX)
+        return -1;
+    for (uint32_t i = 0u; i < process->waitable_waiter_count; ++i)
+        if (process->waitable_waiters[i] == link)
+            return -1;
+    process->waitable_waiters[process->waitable_waiter_count++] = link;
+    return 0;
+}
+
+static int process_waitable_validate_locked(
+    const struct pros_wait_registration_link *link)
+{
+    struct pros_process *process =
+        link ? (struct pros_process *)link->owner : 0;
+    struct pros_thread *thread =
+        (link && link->registration) ? link->registration->thread : 0;
+    return process && thread &&
+        link->ops == &process_coordinated_wait_ops_table &&
+        process_waitable_valid_locked(process) &&
+        pros_wait_registration_link_valid(link, thread, link->generation,
+            PROS_THREAD_WAIT_PROCESS, process) &&
+        process_waiter_find_locked(process, link, 0) == 0 ? 0 : -1;
+}
+
+static int process_waitable_claim_locked(
+    struct pros_wait_registration_link *link, uint32_t outcome)
+{
+    if (process_waitable_validate_locked(link) != 0)
+        return -1;
+    return pros_wait_registration_claim_link(link, outcome);
+}
+
+static int process_waitable_recheck_locked(
+    struct pros_wait_registration_link *link)
+{
+    struct pros_process *process =
+        link ? (struct pros_process *)link->owner : 0;
+    if (!process || process_waitable_validate_locked(link) != 0)
+        return -1;
+    uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+    if (process->object.flags & PROS_OBJECT_FLAG_REVOKED)
+        outcome = PROS_WAIT_OUTCOME_REVOKED;
+    else if (process->state == PROS_PROCESS_ZOMBIE ||
+             process->state == PROS_PROCESS_DEAD)
+        outcome = PROS_WAIT_OUTCOME_SIGNALED;
+    else if (process->state <= PROS_PROCESS_BLOCKED)
+        return 0;
+    else
+        return -1;
+    int rc = process_waitable_claim_locked(link, outcome);
+    if (rc == 1)
+        return 1;
+    if (rc == 2)
+        return 0; /* Persistent process state contributes one WaitAll bit. */
+    if (rc == 0) {
+        uint32_t state = PROS_WAIT_COORDINATOR_EMPTY;
+        if (pros_wait_coordinator_read(&link->registration->coordinator,
+                link->generation, &state, 0, 0) == 0 &&
+            state >= PROS_WAIT_COORDINATOR_COMPLETED)
+            return 1;
+    }
+    return rc < 0 ? -1 : 0;
+}
+
+static int process_waitable_detach_locked(
+    struct pros_wait_registration_link *link)
+{
+    struct pros_process *process =
+        link ? (struct pros_process *)link->owner : 0;
+    uint32_t index = 0u;
+    if (!process || process_waitable_validate_locked(link) != 0 ||
+        process_waiter_find_locked(process, link, &index) != 0)
+        return -1;
+    for (uint32_t i = index + 1u; i < process->waitable_waiter_count; ++i)
+        process->waitable_waiters[i - 1u] = process->waitable_waiters[i];
+    --process->waitable_waiter_count;
+    process->waitable_waiters[process->waitable_waiter_count] = 0;
+    return 0;
+}
+
+static int process_waitable_lock_owner(void *owner, uint64_t *token)
+{
+    if (!owner || !token)
+        return -1;
+    *token = process_irq_save();
+    return 0;
+}
+
+static void process_waitable_unlock_owner(void *owner, uint64_t token)
+{
+    (void)owner;
+    process_irq_restore(token);
+}
+
+static int process_waitable_retain_owner(void *owner)
+{
+    struct pros_process *process = (struct pros_process *)owner;
+    if (!process || process->waitable_waiter_refs == UINT32_MAX ||
+        object_retain(&process->object) != 0)
+        return -1;
+    ++process->waitable_waiter_refs;
+    return 0;
+}
+
+static int process_waitable_release_owner(void *owner)
+{
+    struct pros_process *process = (struct pros_process *)owner;
+    if (!process || process->waitable_waiter_refs == 0u ||
+        object_release(&process->object) != 0)
+        return -1;
+    --process->waitable_waiter_refs;
+    return 0;
+}
+
+static int process_waitable_preflight_cancel(
+    struct pros_wait_registration_link *link)
+{
+    return process_waitable_validate_locked(link);
+}
+
+static int process_waitable_cancel_locked(
+    struct pros_wait_registration_link *link)
+{
+    return process_waitable_detach_locked(link);
+}
+
+static int process_waitable_notify_locked(
+    struct pros_process *process, struct process_wait_notice *notices,
+    uint32_t *notice_count)
+{
+    if (!process || !notices || !notice_count ||
+        !process_waitable_valid_locked(process))
+        return -1;
+    if (process->state != PROS_PROCESS_ZOMBIE &&
+        process->state != PROS_PROCESS_DEAD &&
+        !(process->object.flags & PROS_OBJECT_FLAG_REVOKED))
+        return 0;
+
+    for (uint32_t i = 0u; i < process->waitable_waiter_count; ++i) {
+        struct pros_wait_registration_link *link =
+            process->waitable_waiters[i];
+        struct pros_thread *thread = link->registration->thread;
+        struct process_wait_notice notice = { { 0, 0u }, 0, 0u, 0u };
+        if (*notice_count >= PROS_PROCESS_WAITERS_MAX)
+            return -1;
+        if (process_waitable_validate_locked(link) != 0)
+            return -1;
+        if (thread_wait_worker_reserve(&notice.reservation) != 0)
+            continue;
+        if (thread_wait_deferred_retain(thread) != 0) {
+            (void)thread_wait_worker_cancel_reservation(
+                &notice.reservation);
+            continue;
+        }
+        uint32_t outcome =
+            (process->object.flags & PROS_OBJECT_FLAG_REVOKED)
+                ? PROS_WAIT_OUTCOME_REVOKED
+                : PROS_WAIT_OUTCOME_SIGNALED;
+        int claim = process_waitable_claim_locked(link, outcome);
+        if (claim == 1) {
+            notice.thread = thread;
+            notice.generation = link->generation;
+            notice.commit = 1u;
+        } else {
+            notice.thread = thread;
+            notice.commit = 0u;
+        }
+        notices[(*notice_count)++] = notice;
+    }
+    return 0;
+}
+
+static int process_waitable_dispatch_notices(
+    struct process_wait_notice *notices, uint32_t count)
+{
+    int result = 0;
+    for (uint32_t i = 0u; i < count; ++i) {
+        struct process_wait_notice *notice = &notices[i];
+        if (notice->commit) {
+            int rc;
+            do {
+                rc = thread_wait_worker_commit_pre_retained(
+                    &notice->reservation, notice->thread,
+                    notice->generation);
+                if (rc == -4)
+                    __asm__ volatile ("pause");
+            } while (rc == -4);
+            if (rc == 0 || rc == 1 || rc == -2)
+                continue;
+            if (thread_wait_worker_cancel_reservation(
+                    &notice->reservation) == 0)
+                thread_wait_deferred_release(notice->thread);
+            result = -1;
+        } else {
+            if (thread_wait_worker_cancel_reservation(
+                    &notice->reservation) != 0)
+                result = -1;
+            if (notice->thread)
+                thread_wait_deferred_release(notice->thread);
+        }
+    }
+    return result;
+}
+
+static int process_waitable_notify(struct pros_process *process)
+{
+    struct process_wait_notice notices[PROS_PROCESS_WAITERS_MAX] = { 0 };
+    uint32_t count = 0u;
+    uint64_t flags = process_irq_save();
+    int rc = process_waitable_notify_locked(process, notices, &count);
+    process_irq_restore(flags);
+    int dispatch_rc = process_waitable_dispatch_notices(notices, count);
+    return rc == 0 && dispatch_rc == 0 ? 0 : -1;
+}
+
+static int process_waitable_retry(struct pros_wait_registration_link *link)
+{
+    struct pros_process *process =
+        link ? (struct pros_process *)link->owner : 0;
+    return process ? process_waitable_notify(process) : -1;
+}
+
+static const struct pros_wait_owner_ops process_coordinated_wait_ops_table = {
+    .kind = PROS_THREAD_WAIT_PROCESS,
+    .retain_owner = process_waitable_retain_owner,
+    .release_owner = process_waitable_release_owner,
+    .publish_locked = process_waitable_publish_locked,
+    .validate_locked = process_waitable_validate_locked,
+    .claim_locked = process_waitable_claim_locked,
+    .recheck_locked = process_waitable_recheck_locked,
+    .retry = process_waitable_retry,
+    .preflight_cancel = process_waitable_preflight_cancel,
+    .detach_locked = process_waitable_detach_locked,
+    .cancel_locked = process_waitable_cancel_locked,
+    .lock_owner = process_waitable_lock_owner,
+    .unlock_owner = process_waitable_unlock_owner,
+};
+
+const struct pros_wait_owner_ops *process_coordinated_wait_ops(void)
+{
+    return &process_coordinated_wait_ops_table;
+}
+
+int process_waitable_service(void)
+{
+    struct pros_process *snapshot[PROS_PROCESS_WAIT_SERVICE_MAX];
+    uint32_t count = 0u;
+    uint64_t flags = process_irq_save();
+    int rc = 0;
+    for (struct pros_process *process = process_list; process;
+         process = process->next) {
+        if (count == PROS_PROCESS_WAIT_SERVICE_MAX ||
+            object_retain(&process->object) != 0) {
+            rc = -1;
+            break;
+        }
+        snapshot[count++] = process;
+    }
+    process_irq_restore(flags);
+    for (uint32_t i = 0u; i < count; ++i) {
+        struct pros_process *process = snapshot[i];
+        if (process_waitable_notify(process) != 0)
+            rc = -1;
+        if (object_release(&process->object) != 0)
+            rc = -1;
+    }
+    return rc;
 }
 
 uint64_t process_allowed_capabilities(const struct pros_process *process) {
