@@ -682,4 +682,43 @@ grep -Fq 'boot_apic_handlers[PROS_APIC_VECTOR_LAPIC_TIMER] = timer_dispatch;' "$
     exit 1
 }
 
+
+# Reserved BSP LINT0 may carry firmware NMI only after the independent PM
+# reference has calibrated and activated the fixed LAPIC scheduler clock.
+LINT0_COMPAT="$(sed -n '/^static void apic_enable_pic_extint_compat(/,/^static void native_storage_fail/p' "$KERNEL_C")"
+BSP_NMI_SETUP="$(sed -n '/^static void apic_enable_bsp_lint_nmis(/,/^static void apic_enable_pic_extint_compat/p' "$KERNEL_C")"
+LAPIC_TIMER_TEST="$(sed -n '/^static void apic_test_lapic_timer(/,/^\/\* Dedicated NMI callback/p' "$KERNEL_C")"
+for invariant in \
+    'boot_acpi_pm_timer_valid' \
+    'FADT PM timer selected as independent LAPIC calibration reference' \
+    'apic_fallback_to_legacy_pic_pit'; do
+    grep -Fq "$invariant" <<<"$LINT0_COMPAT" || {
+        echo "reserved-LINT0 compatibility invariant missing: $invariant" >&2
+        exit 1
+    }
+done
+for invariant in \
+    'acpi_pm_timer_read(&pm_start)' \
+    'acpi_pm_timer_delta(pm_start, pm_now)' \
+    'PROS_ACPI_PM_TIMER_HZ' \
+    'boot_apic_lapic_timer_scheduler_active'; do
+    grep -Fq "$invariant" <<<"$LAPIC_TIMER_TEST" || {
+        echo "PM-timer LAPIC calibration invariant missing: $invariant" >&2
+        exit 1
+    }
+done
+grep -Fq '&& !boot_apic_lapic_timer_scheduler_active' <<<"$BSP_NMI_SETUP" || {
+    echo "BSP LINT0 NMI activation is not gated on verified scheduler clock" >&2
+    exit 1
+}
+compat_line="$(grep -nF 'apic_enable_pic_extint_compat();' "$KERNEL_C" | tail -n1 | cut -d: -f1)"
+timer_line="$(grep -nF 'apic_test_lapic_timer();' "$KERNEL_C" | tail -n1 | cut -d: -f1)"
+rtc_line="$(grep -nF 'apic_test_rtc_gsi_delivery();' "$KERNEL_C" | tail -n1 | cut -d: -f1)"
+nmi_line="$(grep -nF 'apic_enable_bsp_lint_nmis();' "$KERNEL_C" | tail -n1 | cut -d: -f1)"
+[[ -n "$compat_line" && -n "$timer_line" && -n "$rtc_line" && -n "$nmi_line" ]] && \
+    (( compat_line < timer_line && timer_line < rtc_line && rtc_line < nmi_line )) || {
+    echo "APIC boot order must establish scheduler clock and RTC route before enabling BSP LINT NMIs" >&2
+    exit 1
+}
+
 echo "ProsenjitOS: APIC ISR, scheduler timer handoff, spurious/EOI, guarded GSI route, and IOAPIC serialization contracts passed"
