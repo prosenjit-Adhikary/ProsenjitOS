@@ -361,9 +361,9 @@ user_test_entry:
     lea rdi, [r14 + 80]
     mov esi, 2
     mov edx, 1
-    xor ecx, ecx
+    mov ecx, 100                ; finite WaitAll deadline must block too
     int 0x80
-    cmp eax, 258
+    cmp eax, 258                ; WAIT_TIMEOUT after WaitAll continuation
     jne .user_halt
 
     ; The rejected duplicate and incomplete WaitAll must not consume EVENT.
