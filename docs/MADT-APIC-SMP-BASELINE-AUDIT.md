@@ -14,7 +14,7 @@ The ACPI/MADT and first xAPIC/BSP integration are not blank or wholly missing. T
 - MADT parsing in `kernel/acpi_madt.c`, including LAPIC address override, legacy/x2APIC CPU records, IOAPIC entries, ISA interrupt-source overrides, checksums, bounds, duplicate checks and unknown-entry skipping.
 - IA32_APIC_BASE decoding, physical-width and topology validation, LAPIC register decoding, GSI range validation, ISA IRQ resolution, and vector ownership in `kernel/apic.c`.
 - Guarded IA32_APIC_BASE MSR access, LAPIC initialization/EOI/ESR handling, IOAPIC discovery, mask-all, masked route programming and readback in `kernel/apic_hw.c`.
-- PIC/PIT fallback remains present in `kernel/pic.c`; APIC bring-up is BSP-only and keeps the legacy timer path.
+- PIT is initialized first through `kernel/timer.c`; on the ExtINT-compatible BSP path, the scheduler clock now hands off to fixed LAPIC vector `0x40` and masks PIC IRQ0. Legacy PIC/PIT remains the rollback path and the reserved-LINT0 compatibility path.
 - The controlled RTC IRQ8/GSI route and exactly-once EOI round-trip are documented in `docs/ACPI-MADT-IMPLEMENTATION.md` and `docs/APIC-IOAPIC-IMPLEMENTATION-DESIGN.md`.
 
 Existing host coverage includes:
@@ -41,9 +41,9 @@ Earlier PR #787 documentation records exact-head ISO and Native BIOS QEMU valida
 
 ## Additional foundational gaps confirmed by source inspection
 
-The LAPIC timer has a **diagnostic parallel-delivery path**, but it has not replaced the scheduler clock:
+The LAPIC timer now has both a **diagnostic calibration path** and a **validated-by-QEMU scheduler-clock handoff** on the ExtINT-compatible BSP path:
 
-- `kernel/timer.c::timer_init()` still programs PIT channel 0 and `pic_init_for_timer()`; `timer_dispatch()`, `timer_ticks()`, and `timer_should_preempt()` remain driven by the legacy IRQ0 entry.
+- `kernel/timer.c::timer_init()` still initializes PIT channel 0 and `pic_init_for_timer()` as the boot-time reference source. After successful handoff, the same `timer_dispatch()`, `timer_ticks()`, and `timer_should_preempt()` path is driven by the fixed LAPIC timer ISR instead.
 - `kernel/kernel.c::apic_test_lapic_timer()` calibrates the LAPIC down-counter against PIT ticks on the ExtINT-compatible path using a temporary diagnostic vector and probe callback. It verifies periodic delivery and exactly-once EOI before attempting scheduler-clock handoff.
 - The fixed local timer vector `0x40` has a dedicated scheduler-aware `isr_apic_timer` entry and a pre-registered `timer_dispatch` callback. The new handoff masks and verifies PIC IRQ0 first, then unmasks the fixed LAPIC timer; both sources therefore cannot increment the monotonic counter concurrently. It preserves the existing tick counter and verifies at least three fixed-vector timer IRQs with exactly-once EOI.
 - If fixed-vector activation or delivery fails, the handoff masks/stops the LAPIC timer, drains any accepted vector, and only then restores and verifies PIC IRQ0. Stop/drain/PIT rollback failures fail-stop rather than running with two clock sources or no known clock.
@@ -51,7 +51,7 @@ The LAPIC timer has a **diagnostic parallel-delivery path**, but it has not repl
 - **LINT0/NMI versus PIT/ExtINT interlock (fallback implemented; reserved-LINT0 migration remains open):** `apic_enable_bsp_lint_nmis()` now checks the BSP's MADT LINT0 NMI reservation before running the self-NMI test or enabling any firmware LINT NMI route. If LINT0 is reserved, NMI activation is deferred. The following PIC compatibility stage masks LAPIC delivery and requires a verified IA32_APIC_BASE global-disable readback before clearing the live LAPIC pointer; all IOAPIC routes remain masked, so the legacy 8259/PIT path is restored. A failure to disable the APIC stops boot rather than continuing without a timer. Firmware's NMI reservation is never overridden. This is a fail-safe compatibility fallback, not the final solution: the preferred completion remains a validated scheduler-clock handoff to the fixed LAPIC timer, after which firmware LINT0 NMI can be enabled without borrowing LINT0 for ExtINT.
 - The assembly invariant script checks source ordering and frame shape; it is not a substitute for QEMU IRQ delivery, timer drift/monotonicity tests, exact-once EOI checks, or interrupt-controller hardware behavior.
 
-These are implementation gaps, not merely CI-selection gaps. Keep the PIT scheduler clock only when its delivery path is actually available; do not claim live LAPIC clock migration or universal PIC/PIT fallback until the interlock and handoff are implemented and validated.
+These are remaining implementation gaps, not merely CI-selection gaps. The default ExtINT-compatible BSP path now has a QEMU-validated LAPIC scheduler-clock handoff. The reserved-LINT0/NMI path still uses the legacy PIC/PIT fallback because a separate calibration reference is not yet implemented; do not claim that branch supports simultaneous firmware LINT0 NMI and LAPIC scheduler timing.
 
 ## Remaining implementation gates
 
@@ -88,3 +88,13 @@ These are implementation gaps, not merely CI-selection gaps. Keep the PIT schedu
 - Added source-contract checks for fixed-vector registration, PIT-before-LAPIC ordering, delivery/EOI accounting, and stop-before-PIT-rollback ordering in `scripts/test_timer_irq_assembly.sh`.
 - The BSP LINT0-NMI-reserved branch remains on legacy PIC/PIT and defers NMI/APIC delivery. It needs an independent, validated calibration reference before a future LAPIC timer handoff can preserve both firmware NMI and scheduler timekeeping.
 - This implementation has not yet passed exact-head Build/Boot, ISO QEMU, Native BIOS QEMU, and Security validation. No physical hardware validation is claimed.
+
+
+## Exact-head scheduler-clock handoff validation (2026-12-14)
+
+- Code head: `06bee079c8eac2e1b6bf43de17c7ac5439d64ae7`.
+- Build/Boot workflow run `49219736910`: SUCCESS. Kernel/artifact build, timer IRQ assembly/source-contract checks, ISO QEMU boot, and Native BIOS QEMU boot all passed.
+- Security Architecture workflow run `49219736936`: SUCCESS.
+- Both ISO and Native BIOS serial logs show the temporary diagnostic timer test passing with exactly-once EOI, followed by `LAPIC fixed-vector scheduler clock active; PIT IRQ0 masked; monotonic tick counter preserved` with three fixed-vector deliveries and exactly-once EOI.
+- Both boot paths subsequently passed the thread lifecycle/run-queue scheduler test and CPL3 user-mode/IPC syscall test.
+- This proves the default ExtINT-compatible QEMU boot path only. The MADT BSP LINT0-NMI-reserved branch remains on PIC/PIT fallback and is not exercised by default QEMU firmware. Physical hardware validation remains outstanding.
