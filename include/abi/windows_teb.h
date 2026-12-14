@@ -63,6 +63,8 @@ _Static_assert(offsetof(struct pros_win64_teb, process_environment_block) == 0x6
                "Windows x64 TEB PEB pointer offset changed");
 _Static_assert(offsetof(struct pros_win64_teb, last_error_value) == 0x68,
                "Windows x64 TEB LastErrorValue offset changed");
+_Static_assert(sizeof(struct pros_win64_teb) <= PROS_WIN_TEB_PAGE_SIZE,
+               "Windows x64 TEB compatibility prefix must fit one mapped page");
 
 int pros_win_teb_initialize(struct pros_win64_teb *teb,
                             uint64_t teb_user_address,
