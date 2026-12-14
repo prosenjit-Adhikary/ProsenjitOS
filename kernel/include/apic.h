@@ -178,6 +178,22 @@ int pros_apic_lapic_lint0_set_extint(volatile uint32_t *registers);
 int pros_apic_lapic_lint_nmi_configure(volatile uint32_t *registers,
                                        uint8_t lint, uint16_t madt_flags,
                                        uint8_t masked);
+/* Pure xAPIC ICR encoders. Physical destination 0xFF (broadcast) and
+ * SIPI vector 0 are rejected; send routines require IF=0 and bounded polling. */
+int pros_apic_encode_icr_init(uint32_t destination_apic_id, uint8_t asserted,
+                              uint32_t *icr_high, uint32_t *icr_low);
+int pros_apic_encode_icr_startup(uint32_t destination_apic_id,
+                                 uint8_t startup_vector,
+                                 uint32_t *icr_high, uint32_t *icr_low);
+/* Send one INIT assert/deassert command or one SIPI. The caller owns the
+ * architectural INIT delay and the required second SIPI timing. */
+int pros_apic_lapic_send_init(volatile uint32_t *registers,
+                              uint32_t destination_apic_id,
+                              uint8_t asserted, uint32_t spin_budget);
+int pros_apic_lapic_send_startup(volatile uint32_t *registers,
+                                 uint32_t destination_apic_id,
+                                 uint8_t startup_vector,
+                                 uint32_t spin_budget);
 /* Bounded BSP self-NMI delivery through xAPIC ICR; IF must be clear. */
 int pros_apic_lapic_send_nmi_self(volatile uint32_t *registers,
                                   uint32_t spin_budget);
