@@ -83,6 +83,15 @@ run_case windows-teb-scheduler kernel/thread.c \
 run_case windows-teb-pmm kernel/memory.c \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
 
+run_case windows-teb-abi include/abi/windows_teb.h \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case windows-teb-scheduler-abi kernel/include/thread.h \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case windows-teb-pmm-abi kernel/include/memory.h \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
 run_case cpl3-timer-kernel kernel/kernel.c \
   kernel_build true iso_build true iso_boot true timer_tests true native_build true native_boot true
 
