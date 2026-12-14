@@ -2,7 +2,7 @@
 
 **Status:** Source audit only. No SMP lock primitive or multicore execution is claimed.
 **Audited branch:** `feat/smp-ticket-lock-foundation-20261214`
-**Audited code HEAD:** `c29450931f992bfc5b92ff32805c1cfb37b51121`
+**Audited code HEAD:** `b9e43cdc9328951af80569e5363f79ffa409170d`
 **Related PR:** [#790](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/790)
 
 ## Verified current baseline
@@ -12,7 +12,7 @@
 - This IRQ helper is **not** a lock: it provides no cross-CPU exclusion, ownership, fairness, or protection against another CPU mutating shared data.
 - `kernel/ipc.c` and `kernel/pci.c` use atomic test-and-set locks with local IRQ masking. Their protected domains remain separate. The IRQ helper centralizes interrupt-state mechanics, not lock semantics.
 - FatFs provider serialization remains a fail-fast atomic busy gate, not a general scheduler-aware mutex.
-- `kernel/thread.c` now resolves `current_thread` through the executing CPU's validated `pros_cpu_local` record. The global `runq_head`, `runq_tail`, `thread_registry`, and stack-slot bitmap remain shared and have no SMP guard. Enqueue/dequeue, state transitions, wake/block, registry traversal, and stack-slot allocation therefore remain BSP-only.
+- `kernel/thread.c` now resolves `current_thread` through the executing CPU's validated `pros_cpu_local` record. The cooperative scheduler masks local interrupts across run-queue mutation, CR3 selection, and current-thread/current-process publication; the interrupt scheduler uses one validated CPU-local record through its transition (interrupt-gate entry already has IF cleared). The global `runq_head`, `runq_tail`, `thread_registry`, and stack-slot bitmap remain shared and have no cross-CPU SMP guard. Enqueue/dequeue, state transitions, wake/block, registry traversal, and stack-slot allocation therefore remain BSP-only.
 - `struct pros_cpu_local` now carries both `current_thread` and `current_process` ownership slots. `thread_current()`/scheduler transitions and `process_current()`/address-space transitions use the current CPU record resolved through the xAPIC ID register and validated online registry. The slots are CPU-local, but this does not make the shared run queue, registries, PMM, VMM, or thread lifecycle SMP-safe.
 - `kernel/process.c` no longer has a file-static global `current_process`; current address-space ownership is stored in the CPU-local record. `process_set_current()` returns failure when CPU lookup or CR3 switching fails. It disables local maskable interrupts across CR3 plus owner-pointer publication, preventing the local timer from observing a mixed state; process exit, unregister, and manager reset use the same local transition protection. Both scheduler paths check the switch result, including NULL/kernel-thread targets. The process list and PID allocator remain global and unguarded. Process exit/reap still requires a future cross-CPU current-owner/lifetime protocol before AP scheduling.
 - Thread initialization inserts into a global registry and allocates from a global stack-slot bitmap. Reaping removes registry nodes and releases stack mappings/pages. These lifecycle paths must be included in any scheduler/registry synchronization design, not just timer scheduling.
@@ -57,4 +57,4 @@ The inspected single-CPU IPC path does **not** support the earlier hypothetical 
 
 ## Validation boundary
 
-At exact code HEAD `c29450931f992bfc5b92ff32805c1cfb37b51121`, Security Architecture passed (run [49267920730](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49267920730)) and Build/Boot passed (run [49267920676](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49267920676)). The build included kernel compilation, ISO QEMU, reserved LINT0 PM-timer scheduler handoff QEMU, and native BIOS QEMU. Repository CI is not proof of SMP correctness. This document records source-level dependencies; it does not enable AP startup or claim multicore runtime validation.
+At exact code HEAD `b9e43cdc9328951af80569e5363f79ffa409170d`, Security Architecture passed (run [49268699703](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49268699703)) and Build/Boot passed (run [49268699820](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49268699820)). The build included kernel compilation, ISO QEMU, reserved LINT0 PM-timer scheduler handoff QEMU, and native BIOS QEMU. Repository CI is not proof of SMP correctness. This document records source-level dependencies; it does not enable AP startup or claim multicore runtime validation.
