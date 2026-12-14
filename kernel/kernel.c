@@ -1368,6 +1368,15 @@ void idt_init(void) {
     idt_set_gate(PROS_APIC_VECTOR_ERROR, isr254, 0);
     idt_set_gate(PROS_APIC_VECTOR_SPURIOUS, isr255, 0);
     pros_apic_vector_registry_init(&boot_apic_vectors);
+    /* The fixed scheduler timer vector is not dynamically allocated. Register
+     * its callback up front so the dispatcher can account a real monotonic
+     * tick before any future code unmasks the local timer. */
+    if (pros_apic_vector_register_handler(
+            &boot_apic_vectors, PROS_APIC_VECTOR_LAPIC_TIMER,
+            PROS_APIC_VECTOR_OWNER_LAPIC_TIMER) != PROS_APIC_OK) {
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    boot_apic_handlers[PROS_APIC_VECTOR_LAPIC_TIMER] = timer_dispatch;
     /* CPL3 syscall entry uses the scheduler-published per-thread RSP0.
      * Keep IST=0 so each syscall frame lives on its owning thread's kernel
      * stack rather than the shared IST1 stack. */
