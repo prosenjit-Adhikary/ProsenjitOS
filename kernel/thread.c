@@ -5,11 +5,27 @@
 #include "memory.h"
 #include "paging.h"
 #include "kernel_cpu.h"
+#include "cpu_local.h"
 
 static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
-static struct pros_thread *current_thread;
 static struct pros_thread *thread_registry;
+
+/*
+ * The current execution owner is CPU-local. The global run queue, thread
+ * registry and stack-slot allocator remain BSP-only until separately guarded.
+ */
+static struct pros_thread *thread_current_local(void) {
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    return cpu ? (struct pros_thread *)(uintptr_t)cpu->current_thread : 0;
+}
+
+static int thread_set_current_local(struct pros_thread *thread) {
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!cpu) return -1;
+    cpu->current_thread = (uint64_t)(uintptr_t)thread;
+    return 0;
+}
 
 extern char stack_top[];
 
@@ -247,13 +263,14 @@ void thread_bootstrap(struct pros_thread *thread) {
     if (!thread || !thread->entry) for (;;) __asm__ volatile ("cli; hlt");
     ((void (*)(void))(uintptr_t)thread->entry)();
     thread->state = PROS_THREAD_DEAD;
-    current_thread = 0;
+    (void)thread_set_current_local(0);
     (void)thread_activate_bootstrap_stack();
     for (;;) __asm__ volatile ("cli; hlt");
 }
 extern void thread_start_trampoline(void);
 
 int thread_manager_init(void) {
+    if (thread_set_current_local(0) != 0) return -1;
     runq_head = 0;
     runq_tail = 0;
     current_thread = 0;
@@ -343,7 +360,8 @@ int thread_init_kernel(struct pros_thread *thread, uint64_t tid,
 }
 
 int thread_process_is_current(const struct pros_process *process) {
-    return process && current_thread && current_thread->process == process;
+    struct pros_thread *current = thread_current_local();
+    return process && current && current->process == process;
 }
 
 int thread_process_has_live(const struct pros_process *process) {
@@ -391,7 +409,7 @@ int thread_terminate_process(struct pros_process *process) {
 
     for (struct pros_thread *thread = thread_registry; thread; thread = thread->registry_next) {
         if (thread->process != process || thread->state == PROS_THREAD_DEAD) continue;
-        if (thread == current_thread)
+        if (thread == thread_current_local())
             terminated_current = 1;
         if (thread->wait_channel) {
             (void)ipc_channel_cancel_waiter((struct pros_ipc_channel *)thread->wait_channel, thread);
@@ -462,7 +480,7 @@ int thread_reap_process(struct pros_process *process) {
 }
 int thread_reap_kernel(struct pros_thread *thread) {
     if (!thread || thread->owner_kind != PROS_THREAD_OWNER_KERNEL ||
-        thread->process || thread == current_thread ||
+        thread->process || thread == thread_current_local() ||
         thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
         thread_is_queued(thread) || !thread_kernel_stack_valid(thread))
         return -1;
@@ -535,12 +553,13 @@ struct pros_thread *thread_dequeue(void) {
 }
 
 struct pros_thread *thread_current(void) {
-    return current_thread;
+    return thread_current_local();
 }
 
 int thread_schedule(void) {
+    if (!kernel_cpu_current_local()) return -1;
     struct pros_thread *next;
-    struct pros_thread *prev = current_thread;
+    struct pros_thread *prev = thread_current_local();
 
     do {
         next = thread_dequeue();
@@ -585,8 +604,8 @@ int thread_schedule(void) {
         return -1;
     }
 
-    current_thread = next;
-    current_thread->state = PROS_THREAD_RUNNING;
+    (void)thread_set_current_local(next);
+    next->state = PROS_THREAD_RUNNING;
     return 0;
 }
 
@@ -629,7 +648,9 @@ static int thread_interrupt_frame_valid(
 struct pros_interrupt_frame *thread_schedule_interrupt(
     struct pros_interrupt_frame *current_frame,
     enum pros_interrupt_frame_kind frame_kind) {
-    struct pros_thread *prev = current_thread;
+    if (!kernel_cpu_current_local())
+        for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
+    struct pros_thread *prev = thread_current_local();
     if (!current_frame) return current_frame;
 
     /* The selector privilege level must agree with the entry stub's tag. */
@@ -824,11 +845,11 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
 }
 
 int thread_block(void *wait_channel) {
-    if (!current_thread || !wait_channel ||
-        current_thread->state != PROS_THREAD_RUNNING)
+    struct pros_thread *current = thread_current_local();
+    if (!current || !wait_channel || current->state != PROS_THREAD_RUNNING)
         return -1;
-    current_thread->wait_channel = wait_channel;
-    current_thread->state = PROS_THREAD_BLOCKED;
+    current->wait_channel = wait_channel;
+    current->state = PROS_THREAD_BLOCKED;
     return 0;
 }
 
@@ -1040,7 +1061,8 @@ int thread_has_runnable(void) {
 int thread_schedule_preempt(void) {
     struct pros_thread *prev = current_thread;
     if (thread_schedule() != 0) return -1;
-    if (prev && prev != current_thread)
-        thread_context_switch(prev, current_thread);
+    struct pros_thread *next = thread_current_local();
+    if (prev && prev != next)
+        thread_context_switch(prev, next);
     return 0;
 }
