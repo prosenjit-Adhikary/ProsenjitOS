@@ -4360,6 +4360,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     wait_fixture[31] = cpl3_wait_signaled_thread_handle;
     wait_fixture[32] = cpl3_wait_unsignaled_handle;
     wait_fixture[33] = cpl3_wait_signaled_process_handle;
+    /* Blocking mixed-owner WaitAny: current PROCESS plus unsignaled EVENT. */
+    wait_fixture[34] = cpl3_wait_process_handle;
+    wait_fixture[35] = cpl3_wait_unsignaled_handle;
 
     if (address_space_map_user_page_owned(&init_process.address_space,
                                           PROSENJIT_USER_TEST_VA,
