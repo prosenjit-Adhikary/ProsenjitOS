@@ -176,7 +176,7 @@ int thread_init_kernel(struct pros_thread *thread, uint64_t tid, uint64_t entry)
 /* Install a mapped, writable user TEB page as this process thread's GS base.
  * Clear before the thread becomes reapable; process teardown owns page release. */
 int thread_set_user_gs_base(struct pros_thread *thread, uint64_t teb_user_va);
-/* Allocate, initialize and map a Windows x64 TEB page for a NEW process thread.
+/* Allocate, initialize and map the two-page Windows x64 TEB for a NEW thread.
  * The mapping remains owned by the process address space until process reap. */
 int thread_attach_windows_teb(struct pros_thread *thread, uint64_t teb_user_va,
                               uint64_t stack_base, uint64_t stack_limit);
