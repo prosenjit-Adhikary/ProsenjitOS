@@ -270,7 +270,10 @@ static void serial_hex64(uint64_t value) {
     for (int shift = 60; shift >= 0; shift -= 4) serial_putc(hex[(value >> shift) & 0xFu]);
 }
 
-#define BOOT_ACPI_READER_MAX_MAPPINGS 128u
+/* One root header + full root, every bounded root candidate header, and
+ * full MADT/FADT tables. Keep this in static storage: the maximum is larger
+ * than a safe bootstrap kernel-stack allocation. */
+#define BOOT_ACPI_READER_MAX_MAPPINGS (PROS_ACPI_ROOT_MAX_ENTRIES + 4u)
 
 struct boot_acpi_reader_mapping {
     uint64_t physical;
@@ -617,8 +620,10 @@ static void acpi_discover_fadt_pm_timer(
 
 static void acpi_discover_boot_topology(void)
 {
-    struct boot_acpi_reader_context reader = {0};
+    static struct boot_acpi_reader_context reader;
     int rc;
+    /* Repeated discovery must not inherit stale aliases or consume budget. */
+    acpi_release_reader_mappings(&reader);
     if (boot_acpi_rsdp_size == 0u) {
         serial_write("ProsenjitOS: ACPI topology discovery skipped: no boot RSDP\n");
         return;
