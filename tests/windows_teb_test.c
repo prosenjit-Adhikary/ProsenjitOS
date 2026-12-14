@@ -71,6 +71,12 @@ int main(void)
                                   10u, 107u) != 0,
           "reject TEB page overlapping the thread stack");
     CHECK(pros_win_teb_initialize(&teb_a,
+                                  PROS_WIN_TEB_USER_LIMIT -
+                                      PROS_WIN_TEB_PAGE_SIZE,
+                                  stack_a_base, stack_a_limit,
+                                  10u, 108u) == 0,
+          "accept final complete TEB page below canonical user limit");
+    CHECK(pros_win_teb_initialize(&teb_a,
                                   PROS_WIN_TEB_USER_LIMIT,
                                   stack_a_base, stack_a_limit,
                                   10u, 108u) != 0,
