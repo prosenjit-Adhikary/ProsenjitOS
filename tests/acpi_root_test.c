@@ -109,6 +109,23 @@ int main(void)
     CHECK(memcmp(&result, &sentinel, sizeof(result)) == 0);
     init_rsdp2(rsdp, 0x1000u);
 
+    /* Firmware physical pointers are byte addresses; the mapper returns
+     * an offset pointer, so an unaligned root or candidate remains safe. */
+    memory.regions[0].base = 0x1001u;
+    init_rsdp2(rsdp, 0x1001u);
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
+                              &memory, &result) == PROS_ACPI_ROOT_OK);
+    memory.regions[0].base = 0x1000u;
+    init_rsdp2(rsdp, 0x1000u);
+    put64(memory.regions[0].bytes + 36u, 0x2001u);
+    checksum(memory.regions[0].bytes, 44u, 9u);
+    memory.regions[1].base = 0x2001u;
+    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
+                              &memory, &result) == PROS_ACPI_ROOT_OK);
+    put64(memory.regions[0].bytes + 36u, 0x2000u);
+    checksum(memory.regions[0].bytes, 44u, 9u);
+    memory.regions[1].base = 0x2000u;
+
     /* A corrupt root checksum is rejected before its entries are consumed. */
     memory.regions[0].bytes[10] ^= 1u;
     CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,

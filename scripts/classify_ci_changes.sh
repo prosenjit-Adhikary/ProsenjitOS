@@ -37,6 +37,19 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # APIC/MADT integration changes affect firmware interrupt routing on both
+  # boot paths. Always build and boot-test the native BIOS image as well as
+  # the ISO when the hardware interrupt topology/runtime is modified.
+  case "$path" in
+    kernel/apic.c|kernel/apic_hw.c|kernel/include/apic.h|kernel/acpi_madt.c|kernel/include/acpi_madt.h|kernel/idt.asm|kernel/paging.c|kernel/include/paging.h|kernel/pic.c|kernel/include/pic.h)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
   # CPU feature discovery is shared by native BIOS and Multiboot2 kernel boots.
   # The host decoder test is executed by build.sh; runtime source/header changes
   # must exercise both boot paths because the captured CPUID snapshot is shared.

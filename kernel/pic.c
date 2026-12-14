@@ -51,3 +51,32 @@ int pic_init_for_timer(void) {
 void pic_eoi_master(void) {
     pic_out8(0x20, 0x20);
 }
+
+int pic_get_irq_mask(uint8_t irq, uint8_t *masked_out)
+{
+    uint8_t mask;
+    uint16_t port;
+    if (irq >= 16u || !masked_out)
+        return -1;
+    port = irq < 8u ? 0x21u : 0xA1u;
+    mask = pic_in8(port);
+    *masked_out = (uint8_t)((mask >> (irq & 7u)) & 1u);
+    return 0;
+}
+
+int pic_set_irq_mask(uint8_t irq, uint8_t masked)
+{
+    uint16_t port;
+    uint8_t mask;
+    if (irq >= 16u || masked > 1u)
+        return -1;
+
+    port = irq < 8u ? 0x21u : 0xA1u;
+    mask = pic_in8(port);
+    if (masked)
+        mask |= (uint8_t)(1u << (irq & 7u));
+    else
+        mask &= (uint8_t)~(1u << (irq & 7u));
+    pic_out8(port, mask);
+    return 0;
+}

@@ -14,6 +14,7 @@
 #include "process.h"
 #include "thread.h"
 #include "timer.h"
+#include "pic.h"
 #include "intent.h"
 #include "ipc.h"
 #include "usercopy.h"
@@ -41,6 +42,7 @@
 #include "acpi_root.h"
 #include "acpi_madt.h"
 #include "cpu_features.h"
+#include "apic.h"
 #include "../include/abi/syscall.h"
 #include "../include/abi/boot.h"
 
@@ -88,6 +90,33 @@ static size_t boot_acpi_rsdp_size;
 static struct pros_acpi_root_result boot_acpi_topology;
 static struct pros_acpi_madt_info boot_acpi_madt;
 static struct pros_cpu_features boot_cpu_features;
+static struct pros_apic_base_info boot_apic_base;
+static volatile uint32_t *boot_lapic_mmio;
+static struct pros_apic_lapic_info boot_lapic_info;
+static struct pros_apic_ioapic_probe
+    boot_ioapic_probes[PROS_ACPI_MADT_MAX_IOAPICS];
+static uint32_t boot_ioapic_count;
+static uint8_t boot_ioapic_routes_masked;
+static volatile uint64_t apic_spurious_interrupt_count;
+static volatile uint64_t apic_error_interrupt_count;
+static volatile uint64_t apic_unexpected_interrupt_count;
+static volatile uint64_t apic_eoi_dispatch_count;
+static struct pros_apic_vector_registry boot_apic_vectors;
+static pros_apic_irq_handler boot_apic_handlers[256];
+static uint32_t boot_apic_vector_gsi[256];
+static uint8_t boot_apic_vector_gsi_valid[256];
+static uint8_t boot_apic_vector_pic_irq[256];
+static uint8_t boot_apic_vector_pic_valid[256];
+static uint8_t boot_apic_vector_pic_snapshot_valid[256];
+static uint8_t boot_apic_vector_pic_was_masked[256];
+static uint8_t boot_apic_vector_pic_cascade_was_masked[256];
+static uint8_t boot_apic_vector_unmasked[256];
+static volatile uint32_t boot_apic_rtc_periodic_count;
+static volatile uint32_t boot_apic_rtc_handler_entries;
+extern char pros_apic_rdmsr_fault_site[];
+extern char pros_apic_rdmsr_fault_fixup[];
+extern char pros_apic_wrmsr_fault_site[];
+extern char pros_apic_wrmsr_fault_fixup[];
 
 
 
@@ -166,16 +195,170 @@ static void serial_hex64(uint64_t value) {
     for (int shift = 60; shift >= 0; shift -= 4) serial_putc(hex[(value >> shift) & 0xFu]);
 }
 
-static int acpi_identity_reader(void *context, uint64_t physical,
-                                size_t length, const uint8_t **mapped)
+#define BOOT_ACPI_READER_MAX_MAPPINGS 128u
+
+struct boot_acpi_reader_mapping {
+    uint64_t physical;
+    uint64_t length;
+    uint64_t virtual_address;
+};
+
+struct boot_acpi_reader_context {
+    uint32_t mapping_count;
+    struct boot_acpi_reader_mapping mappings[BOOT_ACPI_READER_MAX_MAPPINGS];
+};
+
+static int acpi_phys_reader(void *context, uint64_t physical,
+                            size_t length, const uint8_t **mapped)
 {
-    (void)context;
-    if (!mapped || length == 0u ||
-        physical >= BOOT_ACPI_EARLY_PHYS_LIMIT ||
-        length > BOOT_ACPI_EARLY_PHYS_LIMIT - physical)
+    struct boot_acpi_reader_context *reader =
+        (struct boot_acpi_reader_context *)context;
+
+    if (!reader || !mapped || length == 0u)
         return -1;
-    *mapped = (const uint8_t *)(uintptr_t)physical;
+
+    /*
+     * Never infer accessibility from the bootstrap-map limit. The active
+     * kernel page table may differ from the early map, and firmware tables
+     * can occupy reserved ranges near RAM boundaries. Map every ACPI RAM
+     * interval through the dedicated firmware virtual window instead.
+     */
+
+    for (uint32_t i = 0u; i < reader->mapping_count; ++i) {
+        const struct boot_acpi_reader_mapping *entry =
+            &reader->mappings[i];
+        if (physical >= entry->physical) {
+            uint64_t offset = physical - entry->physical;
+            if (offset <= entry->length &&
+                (uint64_t)length <= entry->length - offset) {
+                *mapped = (const uint8_t *)(uintptr_t)
+                    (entry->virtual_address + offset);
+                return 0;
+            }
+        }
+    }
+
+    if (reader->mapping_count >= BOOT_ACPI_READER_MAX_MAPPINGS) {
+        serial_write("ProsenjitOS: ACPI reader mapping budget exhausted; phys=");
+        serial_hex64(physical);
+        serial_write("; length=");
+        serial_hex64((uint64_t)length);
+        serial_write("\n");
+        return -1;
+    }
+
+    uint64_t virtual_address = 0u;
+    {
+        int map_rc = paging_map_ram_region(physical, (uint64_t)length,
+                                           &virtual_address);
+        if (map_rc != 0) {
+            serial_write("ProsenjitOS: ACPI high-physical RAM map failed; phys=");
+            serial_hex64(physical);
+            serial_write("; length=");
+            serial_hex64((uint64_t)length);
+            serial_write("; rc=");
+            serial_hex64((uint64_t)(int64_t)map_rc);
+            serial_write("\n");
+            return -1;
+        }
+    }
+
+    struct boot_acpi_reader_mapping *entry =
+        &reader->mappings[reader->mapping_count++];
+    entry->physical = physical;
+    entry->length = (uint64_t)length;
+    entry->virtual_address = virtual_address;
+    *mapped = (const uint8_t *)(uintptr_t)virtual_address;
     return 0;
+}
+
+static void acpi_release_reader_mappings(
+    struct boot_acpi_reader_context *reader)
+{
+    if (!reader)
+        return;
+    while (reader->mapping_count != 0u) {
+        struct boot_acpi_reader_mapping *entry =
+            &reader->mappings[--reader->mapping_count];
+        paging_unmap_ram_region(entry->virtual_address, entry->length);
+        entry->physical = 0u;
+        entry->length = 0u;
+        entry->virtual_address = 0u;
+    }
+}
+
+static uint32_t acpi_read_le32(const uint8_t *bytes)
+{
+    return (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) |
+           ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24);
+}
+
+static int acpi_scan_rsdp_region(uint64_t start, uint64_t end)
+{
+    static const uint8_t signature[8] =
+        {'R', 'S', 'D', ' ', 'P', 'T', 'R', ' '};
+
+    if (start >= end || end > BOOT_ACPI_EARLY_PHYS_LIMIT)
+        return 0;
+    start = (start + 15u) & ~15ULL;
+
+    for (uint64_t address = start;
+         address <= end && end - address >= 20u;
+         address += 16u) {
+        const uint8_t *candidate = (const uint8_t *)(uintptr_t)address;
+        size_t length = 20u;
+        uint8_t matches = 1u;
+
+        for (uint32_t i = 0u; i < sizeof(signature); ++i)
+            if (candidate[i] != signature[i]) {
+                matches = 0u;
+                break;
+            }
+        if (!matches || candidate[15] == 1u)
+            continue;
+        if (candidate[15] >= 2u) {
+            if (end - address < 36u)
+                continue;
+            length = acpi_read_le32(candidate + 20u);
+            if (length < 36u || length > sizeof(boot_acpi_rsdp) ||
+                (uint64_t)length > end - address)
+                continue;
+        } else if (candidate[15] != 0u) {
+            continue;
+        }
+
+        for (size_t i = 0u; i < length; ++i)
+            boot_acpi_rsdp[i] = candidate[i];
+        if (pros_boot_v1_validate_rsdp(boot_acpi_rsdp, length) == 0) {
+            boot_acpi_rsdp_size = length;
+            serial_write("ProsenjitOS: BIOS memory scan found ACPI RSDP; physical=");
+            serial_hex64(address);
+            serial_write("; bytes=");
+            serial_hex64(length);
+            serial_write("\n");
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void acpi_scan_bios_rsdp(void)
+{
+    uint16_t ebda_segment;
+    const uintptr_t bda_address = 0x40Eu;
+    __asm__ volatile ("movw (%1), %0"
+                      : "=r"(ebda_segment)
+                      : "r"(bda_address)
+                      : "memory");
+    uint64_t ebda_base = (uint64_t)ebda_segment << 4;
+
+    if (ebda_base >= 0x400u && ebda_base + 1024u <= 0xA0000u &&
+        acpi_scan_rsdp_region(ebda_base, ebda_base + 1024u))
+        return;
+    if (acpi_scan_rsdp_region(0xE0000u, 0x100000u))
+        return;
+
+    serial_write("ProsenjitOS: BIOS EBDA/ROM scan found no valid ACPI RSDP\n");
 }
 
 static void acpi_capture_boot_rsdp(uint32_t boot_magic, uint32_t boot_info,
@@ -212,34 +395,56 @@ static void acpi_capture_boot_rsdp(uint32_t boot_magic, uint32_t boot_info,
         boot_view->header->acpi_rsdp_phys != 0u) {
         uint64_t physical = boot_view->header->acpi_rsdp_phys;
         uint32_t length = boot_view->header->acpi_rsdp_size;
-        if (physical >= BOOT_ACPI_EARLY_PHYS_LIMIT ||
-            length > BOOT_ACPI_EARLY_PHYS_LIMIT - physical ||
-            length > sizeof(boot_acpi_rsdp) ||
+        if (physical < BOOT_ACPI_EARLY_PHYS_LIMIT &&
+            length <= BOOT_ACPI_EARLY_PHYS_LIMIT - physical &&
+            length <= sizeof(boot_acpi_rsdp) &&
             pros_boot_v1_validate_rsdp((const void *)(uintptr_t)physical,
-                                       length) != 0) {
-            serial_write("ProsenjitOS: native ACPI RSDP is outside early map or invalid\n");
+                                       length) == 0) {
+            for (uint32_t i = 0u; i < length; ++i)
+                boot_acpi_rsdp[i] = ((const uint8_t *)(uintptr_t)physical)[i];
+            boot_acpi_rsdp_size = length;
+            serial_write("ProsenjitOS: native Boot Protocol ACPI RSDP copied and validated; bytes=");
+            serial_hex64(length);
+            serial_write("\n");
             return;
         }
-        for (uint32_t i = 0u; i < length; ++i)
-            boot_acpi_rsdp[i] = ((const uint8_t *)(uintptr_t)physical)[i];
-        boot_acpi_rsdp_size = length;
-        serial_write("ProsenjitOS: native Boot Protocol ACPI RSDP copied and validated; bytes=");
-        serial_hex64(length);
-        serial_write("\n");
+        serial_write("ProsenjitOS: native Boot Protocol ACPI RSDP invalid; falling back to BIOS scan\n");
     }
+
+    /* The native BIOS loader may not publish an RSDP in the Boot Protocol.
+     * ACPI specifies the EBDA-first, then BIOS-ROM scan on 16-byte boundaries. */
+    if (boot_magic == PROSENJIT_BOOT_V1_MAGIC)
+        acpi_scan_bios_rsdp();
 }
 
 static void acpi_discover_boot_topology(void)
 {
+    struct boot_acpi_reader_context reader = {0};
     int rc;
     if (boot_acpi_rsdp_size == 0u) {
         serial_write("ProsenjitOS: ACPI topology discovery skipped: no boot RSDP\n");
         return;
     }
+    {
+        uint64_t rsdt_physical =
+            (uint64_t)(uint32_t)boot_acpi_rsdp[16] |
+            ((uint64_t)(uint32_t)boot_acpi_rsdp[17] << 8) |
+            ((uint64_t)(uint32_t)boot_acpi_rsdp[18] << 16) |
+            ((uint64_t)(uint32_t)boot_acpi_rsdp[19] << 24);
+        serial_write("ProsenjitOS: ACPI RSDP revision=");
+        serial_hex64(boot_acpi_rsdp[15]);
+        serial_write("; RSDT physical=");
+        serial_hex64(rsdt_physical);
+        serial_write("; RSDP bytes=");
+        for (uint32_t i = 0u; i < 20u; ++i)
+            serial_hex64(boot_acpi_rsdp[i]);
+        serial_write("; root table will be accessed through validated firmware mapping\n");
+    }
     rc = pros_acpi_find_madt(boot_acpi_rsdp, boot_acpi_rsdp_size,
-                             acpi_identity_reader, 0,
+                             acpi_phys_reader, &reader,
                              &boot_acpi_topology);
     if (rc != PROS_ACPI_ROOT_OK) {
+        acpi_release_reader_mappings(&reader);
         serial_write("ProsenjitOS: ACPI RSDT/XSDT MADT discovery failed rc=");
         serial_hex64((uint64_t)(int64_t)rc);
         serial_write("\n");
@@ -253,20 +458,15 @@ static void acpi_discover_boot_topology(void)
     serial_write(boot_acpi_topology.used_xsdt ? "XSDT" : "RSDT");
     serial_write("\n");
 
-    /*
-     * Root-table discovery only identifies a physical MADT. Decode it through
-     * the same bounded early identity reader before any APIC/MMIO operation.
-     * This deliberately does not enable LAPIC/IOAPIC or unmask interrupts.
-     */
     {
         const uint8_t *madt_bytes = 0;
-        rc = acpi_identity_reader(0, boot_acpi_topology.madt_phys,
-                                 boot_acpi_topology.madt_length,
-                                 &madt_bytes);
+        rc = acpi_phys_reader(&reader, boot_acpi_topology.madt_phys,
+                              boot_acpi_topology.madt_length, &madt_bytes);
         if (rc == 0)
             rc = pros_acpi_madt_parse(madt_bytes,
                                       boot_acpi_topology.madt_length,
                                       &boot_acpi_madt);
+        acpi_release_reader_mappings(&reader);
         if (rc != PROS_ACPI_MADT_OK) {
             serial_write("ProsenjitOS: ACPI MADT parse failed rc=");
             serial_hex64((uint64_t)(int64_t)rc);
@@ -274,6 +474,7 @@ static void acpi_discover_boot_topology(void)
             return;
         }
     }
+
     serial_write("ProsenjitOS: ACPI MADT parsed; CPUs=");
     serial_hex64(boot_acpi_madt.cpu_count);
     serial_write("; IOAPICs=");
@@ -281,6 +482,382 @@ static void acpi_discover_boot_topology(void)
     serial_write("; interrupt overrides=");
     serial_hex64(boot_acpi_madt.iso_count);
     serial_write("\n");
+}
+
+static int apic_madt_contains_bsp_id(uint8_t apic_id)
+{
+    for (uint32_t i = 0u; i < boot_acpi_madt.cpu_count; ++i) {
+        const struct pros_acpi_madt_cpu *cpu = &boot_acpi_madt.cpus[i];
+        if ((cpu->flags & PROS_ACPI_MADT_CPU_ENABLED) != 0u &&
+            cpu->apic_id == apic_id)
+            return 1;
+    }
+    return 0;
+}
+
+static int apic_quiesce_enabled_lapic_before_ioapic(void)
+{
+    uint64_t mapped = 0u;
+    uint32_t id_register;
+    uint32_t version_register;
+    struct pros_apic_lapic_info info;
+    volatile uint32_t *registers;
+    int rc;
+
+    if (!boot_apic_base.globally_enabled)
+        return PROS_APIC_OK;
+    rc = paging_map_mmio_region(boot_apic_base.physical_base, 0x1000u,
+                                &mapped);
+    if (rc != 0)
+        return PROS_APIC_ERANGE;
+
+    registers = (volatile uint32_t *)(uintptr_t)mapped;
+    /* Stop software interrupt delivery before touching any IOAPIC selector. */
+    registers[0x0F0u / sizeof(uint32_t)] &=
+        ~(uint32_t)(1u << 8);
+    __asm__ volatile ("mfence" ::: "memory");
+    if ((registers[0x0F0u / sizeof(uint32_t)] & (1u << 8)) != 0u) {
+        paging_unmap_mmio_region(mapped, 0x1000u);
+        return PROS_APIC_EBUSY;
+    }
+
+    id_register = registers[0x020u / sizeof(uint32_t)];
+    version_register = registers[0x030u / sizeof(uint32_t)];
+    rc = pros_apic_decode_lapic_registers(id_register, version_register,
+                                          &info);
+    if (rc == PROS_APIC_OK &&
+        !apic_madt_contains_bsp_id(info.apic_id))
+        rc = PROS_APIC_EFORMAT;
+    if (rc == PROS_APIC_OK &&
+        (info.max_lvt_entry < 5u || info.max_lvt_entry > 6u))
+        rc = PROS_APIC_EUNSUPPORTED;
+
+    if (rc == PROS_APIC_OK) {
+        pros_apic_lapic_disable_delivery(registers, info.max_lvt_entry);
+        if ((registers[0x0F0u / sizeof(uint32_t)] & (1u << 8)) != 0u ||
+            (registers[0x320u / sizeof(uint32_t)] & (1u << 16)) == 0u ||
+            (registers[0x330u / sizeof(uint32_t)] & (1u << 16)) == 0u ||
+            (registers[0x340u / sizeof(uint32_t)] & (1u << 16)) == 0u ||
+            (registers[0x350u / sizeof(uint32_t)] & (1u << 16)) == 0u ||
+            (registers[0x360u / sizeof(uint32_t)] & (1u << 16)) == 0u ||
+            (registers[0x370u / sizeof(uint32_t)] & (1u << 16)) == 0u ||
+            (info.max_lvt_entry >= 6u &&
+             (registers[0x2F0u / sizeof(uint32_t)] & (1u << 16)) == 0u))
+            rc = PROS_APIC_EBUSY;
+    }
+
+    paging_unmap_mmio_region(mapped, 0x1000u);
+    return rc;
+}
+
+static void apic_probe_boot_lapic(void)
+{
+    uint64_t mapped = 0u;
+    uint32_t id_register;
+    uint32_t version_register;
+    int rc;
+
+    if (boot_lapic_mmio || !boot_apic_base.globally_enabled)
+        return;
+
+    rc = paging_map_mmio_region(boot_apic_base.physical_base, 0x1000u,
+                                &mapped);
+    if (rc != 0) {
+        serial_write("ProsenjitOS: LAPIC uncached MMIO mapping failed rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("; PIC/PIT retained\n");
+        return;
+    }
+
+    {
+        volatile uint32_t *registers = (volatile uint32_t *)(uintptr_t)mapped;
+        /* Also quiesce firmware-enabled SVR before the read-only probe. */
+        registers[0x0F0u / sizeof(uint32_t)] &=
+            ~(uint32_t)(1u << 8);
+        __asm__ volatile ("mfence" ::: "memory");
+        if ((registers[0x0F0u / sizeof(uint32_t)] & (1u << 8)) != 0u) {
+            paging_unmap_mmio_region(mapped, 0x1000u);
+            serial_write("ProsenjitOS: LAPIC software delivery could not be disabled before initialization; PIC/PIT retained\n");
+            return;
+        }
+        id_register = registers[0x20u / sizeof(uint32_t)];
+        version_register = registers[0x30u / sizeof(uint32_t)];
+        __asm__ volatile ("" ::: "memory");
+    }
+
+    rc = pros_apic_decode_lapic_registers(id_register, version_register,
+                                          &boot_lapic_info);
+    if (rc != PROS_APIC_OK ||
+        !apic_madt_contains_bsp_id(boot_lapic_info.apic_id)) {
+        paging_unmap_mmio_region(mapped, 0x1000u);
+        serial_write("ProsenjitOS: LAPIC ID/version or BSP MADT identity validation failed rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("; PIC/PIT retained\n");
+        return;
+    }
+
+    {
+        volatile uint32_t *registers = (volatile uint32_t *)(uintptr_t)mapped;
+        rc = pros_apic_lapic_initialize(registers,
+                                        boot_lapic_info.max_lvt_entry,
+                                        PROS_APIC_VECTOR_SPURIOUS,
+                                        PROS_APIC_VECTOR_ERROR);
+        if (rc != PROS_APIC_OK) {
+            paging_unmap_mmio_region(mapped, 0x1000u);
+            serial_write("ProsenjitOS: LAPIC safe initialization rejected rc=");
+            serial_hex64((uint64_t)(int64_t)rc);
+            serial_write("; PIC/PIT retained\n");
+            return;
+        }
+        boot_lapic_mmio = registers;
+    }
+    serial_write("ProsenjitOS: LAPIC ID/version validated; LVTs masked; SVR enabled; APIC ID=");
+    serial_hex64(boot_lapic_info.apic_id);
+    serial_write("; version=");
+    serial_hex64(boot_lapic_info.version);
+    serial_write("; max LVT=");
+    serial_hex64(boot_lapic_info.max_lvt_entry);
+    serial_write("; initialization readback passed; EOI handlers armed\n");
+}
+
+static void apic_probe_boot_ioapics(void)
+{
+    uint32_t redirection_counts[PROS_ACPI_MADT_MAX_IOAPICS] = {0u};
+    uint32_t mapped_count = 0u;
+    int rc;
+
+    if (boot_ioapic_count != 0u || boot_ioapic_routes_masked)
+        return;
+    if (boot_acpi_madt.ioapic_count == 0u ||
+        boot_acpi_madt.ioapic_count > PROS_ACPI_MADT_MAX_IOAPICS) {
+        serial_write("ProsenjitOS: MADT has no usable IOAPIC entries; PIC/PIT retained\n");
+        return;
+    }
+
+    for (uint32_t i = 0u; i < boot_acpi_madt.ioapic_count; ++i) {
+        rc = pros_apic_probe_ioapic(&boot_acpi_madt.ioapics[i],
+                                    &boot_ioapic_probes[i]);
+        if (rc != PROS_APIC_OK) {
+            for (uint32_t j = 0u; j < mapped_count; ++j)
+                pros_apic_unmap_ioapic(&boot_ioapic_probes[j]);
+            serial_write("ProsenjitOS: IOAPIC read-only probe failed index=");
+            serial_hex64(i);
+            serial_write(" rc=");
+            serial_hex64((uint64_t)(int64_t)rc);
+            serial_write("; all acquired IOAPIC mappings rolled back\n");
+            return;
+        }
+        redirection_counts[i] = boot_ioapic_probes[i].redirection_count;
+        ++mapped_count;
+    }
+
+    rc = pros_apic_validate_ioapic_gsi_ranges(&boot_acpi_madt,
+                                               redirection_counts);
+    if (rc != PROS_APIC_OK) {
+        for (uint32_t i = 0u; i < mapped_count; ++i)
+            pros_apic_unmap_ioapic(&boot_ioapic_probes[i]);
+        serial_write("ProsenjitOS: IOAPIC GSI ownership validation failed rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("; all acquired IOAPIC mappings rolled back\n");
+        return;
+    }
+
+    for (uint32_t i = 0u; i < mapped_count; ++i) {
+        rc = pros_apic_ioapic_mask_all(&boot_ioapic_probes[i]);
+        if (rc != PROS_APIC_OK) {
+            for (uint32_t j = 0u; j < mapped_count; ++j)
+                pros_apic_unmap_ioapic(&boot_ioapic_probes[j]);
+            serial_write("ProsenjitOS: IOAPIC mask-all readback failed rc=");
+            serial_hex64((uint64_t)(int64_t)rc);
+            serial_write("; APIC software enable withheld; PIC/PIT retained\n");
+            return;
+        }
+    }
+
+    boot_ioapic_count = mapped_count;
+    boot_ioapic_routes_masked = 1u;
+    for (uint32_t i = 0u; i < boot_ioapic_count; ++i) {
+        serial_write("ProsenjitOS: IOAPIC probe and mask-all passed; ID=");
+        serial_hex64(boot_acpi_madt.ioapics[i].id);
+        serial_write("; GSI base=");
+        serial_hex64(boot_acpi_madt.ioapics[i].gsi_base);
+        serial_write("; redirections=");
+        serial_hex64(boot_ioapic_probes[i].redirection_count);
+        serial_write("; version=");
+        serial_hex64(boot_ioapic_probes[i].version & 0xFFu);
+        serial_write("\n");
+    }
+    serial_write("ProsenjitOS: all MADT ISO GSIs have exactly one IOAPIC owner; every redirection entry masked and readback verified\n");
+}
+
+static int apic_disable_global_delivery(void)
+{
+    uint64_t value = boot_apic_base.physical_base |
+        (boot_apic_base.is_bsp ? PROS_APIC_BASE_BSP : 0u);
+    uint64_t verified_raw = 0u;
+    int rc = pros_apic_write_base_msr(value);
+
+    if (rc == PROS_APIC_OK)
+        rc = pros_apic_read_base_msr(boot_cpu_features.has_msr,
+                                     boot_cpu_features.has_apic,
+                                     &verified_raw);
+    if (rc != PROS_APIC_OK ||
+        (verified_raw & PROS_APIC_BASE_ENABLE) != 0u ||
+        (verified_raw & PROS_APIC_BASE_X2APIC) != 0u ||
+        (verified_raw & PROS_APIC_BASE_ADDRESS_MASK) !=
+            boot_apic_base.physical_base ||
+        (verified_raw & PROS_APIC_BASE_BSP) !=
+            (boot_apic_base.is_bsp ? PROS_APIC_BASE_BSP : 0u) ||
+        (verified_raw & ~(PROS_APIC_BASE_ADDRESS_MASK |
+                          PROS_APIC_BASE_ENABLE | PROS_APIC_BASE_X2APIC |
+                          PROS_APIC_BASE_BSP)) != 0u) {
+        if (rc == PROS_APIC_OK)
+            rc = PROS_APIC_EBUSY;
+        serial_write("ProsenjitOS: guarded APIC global-disable rollback/readback failed rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("\n");
+        return rc;
+    }
+
+    boot_apic_base.globally_enabled = 0u;
+    return PROS_APIC_OK;
+}
+
+static void apic_quiesce_boot_lapic(void)
+{
+    uint64_t mapped = 0u;
+    if (!boot_apic_base.globally_enabled)
+        return;
+    if (paging_map_mmio_region(boot_apic_base.physical_base, 0x1000u,
+                               &mapped) != 0) {
+        serial_write("ProsenjitOS: could not map LAPIC to quiesce delivery after IOAPIC mask failure; attempting guarded global disable\n");
+        (void)apic_disable_global_delivery();
+        return;
+    }
+    {
+        volatile uint32_t *registers = (volatile uint32_t *)(uintptr_t)mapped;
+        uint8_t max_lvt = (uint8_t)(registers[0x30u / 4u] >> 16);
+        pros_apic_lapic_disable_delivery(registers, max_lvt);
+    }
+    paging_unmap_mmio_region(mapped, 0x1000u);
+    apic_disable_global_delivery();
+    serial_write("ProsenjitOS: LAPIC software/global delivery disabled after IOAPIC mask failure; PIC/PIT retained\n");
+}
+
+static void apic_discover_boot_base(uint8_t physical_bits)
+{
+    uint64_t raw = 0u;
+    uint64_t verified_raw = 0u;
+    struct pros_apic_base_info decoded;
+    int rc = pros_apic_read_base_msr(boot_cpu_features.has_msr,
+                                     boot_cpu_features.has_apic, &raw);
+    if (rc != PROS_APIC_OK) {
+        serial_write("ProsenjitOS: APIC base MSR unavailable; PIC/PIT retained rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("\n");
+        return;
+    }
+
+    rc = pros_apic_decode_base_msr(raw, boot_cpu_features.has_msr,
+                                   boot_cpu_features.has_apic,
+                                   physical_bits, &decoded);
+    if (rc != PROS_APIC_OK) {
+        serial_write("ProsenjitOS: APIC base MSR rejected rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("\n");
+        return;
+    }
+
+    if (decoded.x2apic_enabled) {
+        serial_write("ProsenjitOS: x2APIC mode detected; first milestone supports xAPIC only; PIC/PIT retained\n");
+        return;
+    }
+    if (!decoded.is_bsp) {
+        serial_write("ProsenjitOS: current processor is not identified as the BSP; LAPIC bring-up withheld\n");
+        return;
+    }
+    if (boot_acpi_madt.cpu_count == 0u) {
+        serial_write("ProsenjitOS: no validated MADT; APIC hardware routing remains disabled\n");
+        return;
+    }
+
+    rc = pros_apic_validate_madt_topology(&boot_acpi_madt, physical_bits);
+    if (rc != PROS_APIC_OK) {
+        serial_write("ProsenjitOS: MADT APIC topology rejected rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("\n");
+        return;
+    }
+    if (decoded.physical_base != boot_acpi_madt.local_apic_address) {
+        serial_write("ProsenjitOS: IA32_APIC_BASE and MADT LAPIC address disagree; PIC/PIT retained\n");
+        return;
+    }
+
+    boot_apic_base = decoded;
+
+    /* If firmware left xAPIC globally enabled, first clear SVR software
+     * delivery and mask every supported LVT before touching IOAPIC routes. */
+    if (decoded.globally_enabled) {
+        rc = apic_quiesce_enabled_lapic_before_ioapic();
+        if (rc != PROS_APIC_OK) {
+            serial_write("ProsenjitOS: early LAPIC quiesce failed rc=");
+            serial_hex64((uint64_t)(int64_t)rc);
+            serial_write("; attempting guarded global disable; PIC/PIT retained\n");
+            (void)apic_disable_global_delivery();
+            return;
+        }
+    }
+
+    /* Quiesce every IOAPIC redirection entry before allowing LAPIC delivery.
+     * The PIC/PIT timer remains the only enabled external interrupt source. */
+    apic_probe_boot_ioapics();
+    if (boot_acpi_madt.ioapic_count != 0u && !boot_ioapic_routes_masked) {
+        serial_write("ProsenjitOS: IOAPICs could not be fully masked; LAPIC enable withheld\n");
+        apic_quiesce_boot_lapic();
+        return;
+    }
+
+    if (!decoded.globally_enabled) {
+        rc = pros_apic_write_base_msr(raw | PROS_APIC_BASE_ENABLE);
+        if (rc != PROS_APIC_OK) {
+            serial_write("ProsenjitOS: guarded xAPIC global-enable write failed rc=");
+            serial_hex64((uint64_t)(int64_t)rc);
+            serial_write("; PIC/PIT retained\n");
+            return;
+        }
+        rc = pros_apic_read_base_msr(boot_cpu_features.has_msr,
+                                     boot_cpu_features.has_apic,
+                                     &verified_raw);
+        if (rc != PROS_APIC_OK) {
+            (void)pros_apic_write_base_msr(raw & ~PROS_APIC_BASE_ENABLE);
+            serial_write("ProsenjitOS: APIC base readback failed; global-enable rollback attempted; PIC/PIT retained\n");
+            return;
+        }
+        rc = pros_apic_decode_base_msr(verified_raw,
+                                       boot_cpu_features.has_msr,
+                                       boot_cpu_features.has_apic,
+                                       physical_bits, &decoded);
+        if (rc != PROS_APIC_OK || !decoded.globally_enabled ||
+            decoded.x2apic_enabled ||
+            decoded.physical_base != boot_acpi_madt.local_apic_address ||
+            !decoded.is_bsp) {
+            (void)pros_apic_write_base_msr(raw & ~PROS_APIC_BASE_ENABLE);
+            serial_write("ProsenjitOS: APIC enable readback mismatch; global-enable rollback attempted rc=");
+            serial_hex64((uint64_t)(int64_t)rc);
+            serial_write("\n");
+            return;
+        }
+        boot_apic_base = decoded;
+    }
+
+    serial_write("ProsenjitOS: xAPIC base validated and globally enabled; BSP flag=");
+    serial_hex64((uint64_t)boot_apic_base.is_bsp);
+    serial_write("\n");
+    apic_probe_boot_lapic();
+    if (!boot_lapic_mmio) {
+        apic_disable_global_delivery();
+        serial_write("ProsenjitOS: LAPIC initialization failed; global APIC delivery disabled; IOAPIC entries stay masked\n");
+    }
 }
 
 static void native_storage_fail(const char *stage, int rc)
@@ -307,6 +884,9 @@ static struct idt_gate idt[IDT_ENTRIES];
 extern void idt_load(const struct idt_pointer *ptr);
 extern void isr128(void);
 extern void isr32(void);
+extern void isr254(void);
+extern void isr255(void);
+extern void (*apic_vector_stub_table[])(void);
 extern void enter_user_mode(uint64_t entry, uint64_t stack_top, uint64_t initial_handle);
 extern void cpu_load_tss(void);
 extern int cpu_set_kernel_stack(uint64_t stack_top);
@@ -376,6 +956,16 @@ void idt_init(void) {
      * cannot recursively destroy the first fault report. */
     idt_set_gate(14, handlers[14], 3);
     idt_set_gate(32, isr32, 0);
+    for (uint32_t vector = PROS_APIC_VECTOR_FIRST_EXTERNAL;
+         vector <= PROS_APIC_VECTOR_LAST_EXTERNAL; ++vector) {
+        if (vector == PROS_APIC_VECTOR_SYSCALL)
+            continue;
+        idt_set_gate(vector, apic_vector_stub_table[
+                     vector - PROS_APIC_VECTOR_FIRST_EXTERNAL], 0);
+    }
+    idt_set_gate(PROS_APIC_VECTOR_ERROR, isr254, 0);
+    idt_set_gate(PROS_APIC_VECTOR_SPURIOUS, isr255, 0);
+    pros_apic_vector_registry_init(&boot_apic_vectors);
     /* CPL3 syscall entry uses the scheduler-published per-thread RSP0.
      * Keep IST=0 so each syscall frame lives on its owning thread's kernel
      * stack rather than the shared IST1 stack. */
@@ -390,7 +980,524 @@ uint64_t kernel_recovered_page_fault_count(void) { return health_recovered_page_
 uint64_t kernel_last_exception_vector(void) { return health_last_exception_vector; }
 uint64_t kernel_last_exception_rip(void) { return health_last_exception_rip; }
 
+void apic_interrupt_dispatch(uint64_t *frame)
+{
+    uint8_t vector;
+    if (!frame)
+        return;
+    vector = (uint8_t)frame[0];
+
+    /* The architectural spurious vector is not in service and must not EOI. */
+    if (vector == PROS_APIC_VECTOR_SPURIOUS) {
+        ++apic_spurious_interrupt_count;
+        return;
+    }
+
+    if (vector == PROS_APIC_VECTOR_ERROR) {
+        ++apic_error_interrupt_count;
+        if (boot_lapic_mmio) {
+            (void)pros_apic_lapic_read_clear_esr(boot_lapic_mmio);
+            pros_apic_lapic_eoi(boot_lapic_mmio);
+            ++apic_eoi_dispatch_count;
+        }
+        return;
+    }
+
+    if (vector >= PROS_APIC_VECTOR_FIRST_EXTERNAL &&
+        vector <= PROS_APIC_VECTOR_LAST_EXTERNAL &&
+        vector != PROS_APIC_VECTOR_SYSCALL &&
+        boot_apic_handlers[vector]) {
+        /* Device callbacks run with IF=0 and must never issue their own EOI. */
+        boot_apic_handlers[vector](frame);
+    } else {
+        ++apic_unexpected_interrupt_count;
+    }
+
+    /* Exactly one LAPIC EOI for every non-spurious accepted APIC vector. */
+    if (boot_lapic_mmio) {
+        pros_apic_lapic_eoi(boot_lapic_mmio);
+        ++apic_eoi_dispatch_count;
+    }
+}
+
+static uint64_t apic_local_irq_save(void)
+{
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    return flags;
+}
+
+static void apic_local_irq_restore(uint64_t flags)
+{
+    __asm__ volatile ("pushq %0; popfq" : : "r"(flags) : "memory", "cc");
+}
+
+static int apic_find_gsi(uint32_t gsi, struct pros_apic_ioapic_probe **probe_out,
+                         uint32_t *pin_out)
+{
+    if (!probe_out || !pin_out)
+        return PROS_APIC_EINVAL;
+    for (uint32_t i = 0u; i < boot_ioapic_count; ++i) {
+        uint32_t pin = 0u;
+        int rc = pros_apic_gsi_to_ioapic_pin(&boot_acpi_madt.ioapics[i],
+                                             boot_ioapic_probes[i].redirection_count,
+                                             gsi, &pin);
+        if (rc == PROS_APIC_OK) {
+            *probe_out = &boot_ioapic_probes[i];
+            *pin_out = pin;
+            return PROS_APIC_OK;
+        }
+        if (rc != PROS_APIC_ENOTFOUND)
+            return rc;
+    }
+    return PROS_APIC_ENOTFOUND;
+}
+
+int kernel_apic_vector_allocate(uint8_t owner, uint8_t *vector_out)
+{
+    uint64_t flags = apic_local_irq_save();
+    int rc = pros_apic_vector_allocate(&boot_apic_vectors, owner, vector_out);
+    if (rc == PROS_APIC_OK && vector_out) {
+        boot_apic_handlers[*vector_out] = 0;
+        boot_apic_vector_gsi_valid[*vector_out] = 0u;
+        boot_apic_vector_pic_valid[*vector_out] = 0u;
+        boot_apic_vector_pic_snapshot_valid[*vector_out] = 0u;
+        boot_apic_vector_pic_irq[*vector_out] = 0u;
+        boot_apic_vector_pic_was_masked[*vector_out] = 0u;
+        boot_apic_vector_pic_cascade_was_masked[*vector_out] = 0u;
+        boot_apic_vector_unmasked[*vector_out] = 0u;
+    }
+    apic_local_irq_restore(flags);
+    return rc;
+}
+
+int kernel_apic_vector_register_handler(uint8_t vector, uint8_t owner,
+                                        pros_apic_irq_handler handler)
+{
+    uint64_t flags;
+    int rc;
+    if (!handler)
+        return PROS_APIC_EINVAL;
+    flags = apic_local_irq_save();
+    rc = pros_apic_vector_register_handler(&boot_apic_vectors, vector, owner);
+    if (rc == PROS_APIC_OK)
+        boot_apic_handlers[vector] = handler;
+    apic_local_irq_restore(flags);
+    return rc;
+}
+
+int kernel_apic_route_gsi_masked(uint32_t gsi, uint8_t vector, uint8_t owner,
+                                 uint8_t active_low, uint8_t level_triggered)
+{
+    struct pros_apic_ioapic_probe *probe = 0;
+    uint32_t pin = 0u;
+    uint64_t flags = apic_local_irq_save();
+    int rc;
+
+    struct pros_apic_isa_route timer_route;
+    if (!boot_lapic_mmio || !boot_ioapic_routes_masked ||
+        !boot_apic_handlers[vector] ||
+        boot_apic_vectors.slots[vector].route_active) {
+        apic_local_irq_restore(flags);
+        return PROS_APIC_EBUSY;
+    }
+    /* Never migrate the PIT IRQ0 GSI: the legacy PIC timer remains the
+     * scheduler heartbeat until a separately validated timer migration. */
+    rc = pros_apic_resolve_isa_irq(&boot_acpi_madt, 0u, &timer_route);
+    if (rc != PROS_APIC_OK || gsi == timer_route.gsi) {
+        apic_local_irq_restore(flags);
+        return PROS_APIC_EBUSY;
+    }
+    for (uint32_t existing = 0u; existing < 256u; ++existing) {
+        if (existing != vector && boot_apic_vector_gsi_valid[existing] &&
+            boot_apic_vector_gsi[existing] == gsi) {
+            apic_local_irq_restore(flags);
+            return PROS_APIC_EBUSY;
+        }
+    }
+    rc = pros_apic_vector_can_route(&boot_apic_vectors, vector, owner);
+    if (rc == PROS_APIC_OK)
+        rc = apic_find_gsi(gsi, &probe, &pin);
+    if (rc == PROS_APIC_OK)
+        rc = pros_apic_ioapic_program_masked(probe, pin, vector,
+                                              boot_lapic_info.apic_id,
+                                              active_low, level_triggered);
+    if (rc == PROS_APIC_OK)
+        rc = pros_apic_vector_activate(&boot_apic_vectors, vector, owner);
+    if (rc == PROS_APIC_OK) {
+        boot_apic_vector_gsi[vector] = gsi;
+        boot_apic_vector_gsi_valid[vector] = 1u;
+        boot_apic_vector_unmasked[vector] = 0u;
+        boot_apic_vector_pic_valid[vector] = 0u;
+        boot_apic_vector_pic_snapshot_valid[vector] = 0u;
+        boot_apic_vector_pic_irq[vector] = 0u;
+        boot_apic_vector_pic_was_masked[vector] = 0u;
+        boot_apic_vector_pic_cascade_was_masked[vector] = 0u;
+    }
+    apic_local_irq_restore(flags);
+    return rc;
+}
+
+int kernel_apic_route_isa_irq_masked(uint8_t source_irq, uint8_t vector,
+                                     uint8_t owner)
+{
+    struct pros_apic_isa_route route;
+    uint64_t flags = apic_local_irq_save();
+    int rc;
+
+    /* IRQ0 is the active PIT clock; IRQ2 is the master/slave cascade. */
+    if (source_irq == 0u || source_irq == 2u) {
+        apic_local_irq_restore(flags);
+        return PROS_APIC_EBUSY;
+    }
+    rc = pros_apic_resolve_isa_irq(&boot_acpi_madt, source_irq, &route);
+    if (rc != PROS_APIC_OK) {
+        apic_local_irq_restore(flags);
+        return rc;
+    }
+
+    rc = kernel_apic_route_gsi_masked(route.gsi, vector, owner,
+                                      route.active_low,
+                                      route.level_triggered);
+    if (rc == PROS_APIC_OK) {
+        boot_apic_vector_pic_irq[vector] = source_irq;
+        boot_apic_vector_pic_valid[vector] = 1u;
+        boot_apic_vector_pic_snapshot_valid[vector] = 0u;
+    }
+    apic_local_irq_restore(flags);
+    return rc;
+}
+
+int kernel_apic_unmask_gsi(uint32_t gsi, uint8_t vector, uint8_t owner)
+{
+    struct pros_apic_ioapic_probe *probe = 0;
+    uint32_t pin = 0u;
+    uint64_t flags = apic_local_irq_save();
+    int rc;
+
+    if (!boot_lapic_mmio || !boot_apic_handlers[vector] ||
+        !boot_apic_vector_gsi_valid[vector] ||
+        boot_apic_vector_gsi[vector] != gsi ||
+        boot_apic_vectors.slots[vector].owner != owner ||
+        !boot_apic_vectors.slots[vector].route_active) {
+        apic_local_irq_restore(flags);
+        return PROS_APIC_EBUSY;
+    }
+    if (boot_apic_vector_unmasked[vector]) {
+        apic_local_irq_restore(flags);
+        return PROS_APIC_EBUSY;
+    }
+    rc = apic_find_gsi(gsi, &probe, &pin);
+    if (rc == PROS_APIC_OK && boot_apic_vector_pic_valid[vector]) {
+        uint8_t source_irq = boot_apic_vector_pic_irq[vector];
+        if (pic_get_irq_mask(source_irq,
+                             &boot_apic_vector_pic_was_masked[vector]) != 0 ||
+            (source_irq >= 8u &&
+             pic_get_irq_mask(2u,
+                &boot_apic_vector_pic_cascade_was_masked[vector]) != 0)) {
+            rc = PROS_APIC_EBUSY;
+        } else {
+            boot_apic_vector_pic_snapshot_valid[vector] = 1u;
+            if (!boot_apic_vector_pic_was_masked[vector] &&
+                pic_set_irq_mask(source_irq, 1u) != 0)
+                rc = PROS_APIC_EBUSY;
+        }
+    }
+    if (rc == PROS_APIC_OK)
+        rc = pros_apic_ioapic_set_mask(probe, pin, 0u);
+    if (rc == PROS_APIC_OK) {
+        boot_apic_vector_unmasked[vector] = 1u;
+    } else if (boot_apic_vector_pic_valid[vector] &&
+               boot_apic_vector_pic_snapshot_valid[vector]) {
+        (void)pic_set_irq_mask(boot_apic_vector_pic_irq[vector],
+                               boot_apic_vector_pic_was_masked[vector]);
+        if (boot_apic_vector_pic_irq[vector] >= 8u)
+            (void)pic_set_irq_mask(2u,
+                boot_apic_vector_pic_cascade_was_masked[vector]);
+        boot_apic_vector_pic_snapshot_valid[vector] = 0u;
+    }
+    apic_local_irq_restore(flags);
+    return rc;
+}
+
+int kernel_apic_mask_gsi(uint32_t gsi, uint8_t vector, uint8_t owner)
+{
+    struct pros_apic_ioapic_probe *probe = 0;
+    uint32_t pin = 0u;
+    uint64_t flags = apic_local_irq_save();
+    int rc;
+
+    if (!boot_apic_vector_gsi_valid[vector] ||
+        boot_apic_vector_gsi[vector] != gsi ||
+        boot_apic_vectors.slots[vector].owner != owner ||
+        !boot_apic_vectors.slots[vector].route_active) {
+        apic_local_irq_restore(flags);
+        return PROS_APIC_EBUSY;
+    }
+    rc = apic_find_gsi(gsi, &probe, &pin);
+    if (rc == PROS_APIC_OK)
+        rc = pros_apic_ioapic_set_mask(probe, pin, 1u);
+    if (rc == PROS_APIC_OK && boot_apic_vector_pic_valid[vector] &&
+        boot_apic_vector_pic_snapshot_valid[vector]) {
+        if (pic_set_irq_mask(boot_apic_vector_pic_irq[vector],
+                             boot_apic_vector_pic_was_masked[vector]) != 0 ||
+            (boot_apic_vector_pic_irq[vector] >= 8u &&
+             pic_set_irq_mask(2u,
+                boot_apic_vector_pic_cascade_was_masked[vector]) != 0))
+            rc = PROS_APIC_EBUSY;
+        else
+            boot_apic_vector_pic_snapshot_valid[vector] = 0u;
+    }
+    if (rc == PROS_APIC_OK) {
+        boot_apic_vector_unmasked[vector] = 0u;
+        rc = pros_apic_vector_deactivate(&boot_apic_vectors, vector, owner);
+    }
+    apic_local_irq_restore(flags);
+    return rc;
+}
+
+int kernel_apic_unmask_vector(uint8_t vector, uint8_t owner)
+{
+    uint64_t flags = apic_local_irq_save();
+    uint32_t gsi;
+    if (!boot_apic_vector_gsi_valid[vector] ||
+        boot_apic_vectors.slots[vector].owner != owner) {
+        apic_local_irq_restore(flags);
+        return PROS_APIC_EINVAL;
+    }
+    gsi = boot_apic_vector_gsi[vector];
+    apic_local_irq_restore(flags);
+    return kernel_apic_unmask_gsi(gsi, vector, owner);
+}
+
+int kernel_apic_mask_vector(uint8_t vector, uint8_t owner)
+{
+    uint64_t flags = apic_local_irq_save();
+    uint32_t gsi;
+    if (!boot_apic_vector_gsi_valid[vector] ||
+        boot_apic_vectors.slots[vector].owner != owner) {
+        apic_local_irq_restore(flags);
+        return PROS_APIC_EINVAL;
+    }
+    gsi = boot_apic_vector_gsi[vector];
+    apic_local_irq_restore(flags);
+    return kernel_apic_mask_gsi(gsi, vector, owner);
+}
+
+int kernel_apic_vector_release(uint8_t vector, uint8_t owner)
+{
+    uint64_t flags = apic_local_irq_save();
+    int rc = pros_apic_vector_release(&boot_apic_vectors, vector, owner);
+    if (rc == PROS_APIC_OK) {
+        boot_apic_handlers[vector] = 0;
+        boot_apic_vector_gsi_valid[vector] = 0u;
+        boot_apic_vector_gsi[vector] = 0u;
+        boot_apic_vector_pic_valid[vector] = 0u;
+        boot_apic_vector_pic_snapshot_valid[vector] = 0u;
+        boot_apic_vector_pic_irq[vector] = 0u;
+        boot_apic_vector_pic_was_masked[vector] = 0u;
+        boot_apic_vector_pic_cascade_was_masked[vector] = 0u;
+        boot_apic_vector_unmasked[vector] = 0u;
+    }
+    apic_local_irq_restore(flags);
+    return rc;
+}
+
+/* CMOS RTC helpers preserve the currently selected register and NMI mask. */
+static uint8_t apic_rtc_cmos_read(uint8_t reg)
+{
+    uint8_t previous_index;
+    uint8_t value;
+    __asm__ volatile ("inb $0x70, %0" : "=a"(previous_index));
+    __asm__ volatile ("outb %0, $0x70" : : "a"((uint8_t)((previous_index & 0x80u) | (reg & 0x7Fu))));
+    __asm__ volatile ("inb $0x71, %0" : "=a"(value));
+    __asm__ volatile ("outb %0, $0x70" : : "a"(previous_index));
+    return value;
+}
+
+static void apic_rtc_cmos_write(uint8_t reg, uint8_t value)
+{
+    uint8_t previous_index;
+    __asm__ volatile ("inb $0x70, %0" : "=a"(previous_index));
+    __asm__ volatile ("outb %0, $0x70" : : "a"((uint8_t)((previous_index & 0x80u) | (reg & 0x7Fu))));
+    __asm__ volatile ("outb %0, $0x71" : : "a"(value));
+    __asm__ volatile ("outb %0, $0x70" : : "a"(previous_index));
+}
+
+static void apic_rtc_periodic_test_handler(uint64_t *frame)
+{
+    uint8_t status_c;
+    (void)frame;
+    ++boot_apic_rtc_handler_entries;
+
+    /* Reading Status C acknowledges the RTC source before LAPIC EOI. */
+    status_c = apic_rtc_cmos_read(0x0Cu);
+    if ((status_c & 0x40u) != 0u)
+        ++boot_apic_rtc_periodic_count;
+}
+
+static int apic_vector_pending(uint8_t vector)
+{
+    uint32_t bank = (uint32_t)vector / 32u;
+    uint32_t bit = 1u << ((uint32_t)vector % 32u);
+    uint32_t isr_offset = (0x100u + bank * 0x10u) / sizeof(uint32_t);
+    uint32_t irr_offset = (0x200u + bank * 0x10u) / sizeof(uint32_t);
+
+    if (!boot_lapic_mmio)
+        return 1;
+    __asm__ volatile ("" ::: "memory");
+    return ((boot_lapic_mmio[isr_offset] |
+             boot_lapic_mmio[irr_offset]) & bit) != 0u;
+}
+
+static int apic_wait_vector_quiescent(uint8_t vector)
+{
+    uint64_t deadline = timer_ticks() + 100u; /* One second at 100 Hz. */
+    while (apic_vector_pending(vector) && timer_ticks() < deadline)
+        __asm__ volatile ("sti; hlt; cli" ::: "memory");
+    return !apic_vector_pending(vector);
+}
+
+/*
+ * Exercise a real, non-critical level-triggered legacy GSI without moving
+ * IRQ0/PIT. RTC periodic mode is changed only for this bounded boot test and
+ * the original CMOS A/B state and PIC masks are restored afterwards.
+ */
+static void apic_test_rtc_gsi_delivery(void)
+{
+    const uint8_t owner = 0xA8u;
+    const uint32_t required_interrupts = 2u;
+    uint8_t old_register_a;
+    uint8_t old_register_b;
+    uint8_t vector = 0u;
+    uint8_t allocated = 0u;
+    uint8_t route_active = 0u;
+    uint8_t route_was_prepared = 0u;
+    uint8_t rtc_configured = 0u;
+    uint8_t route_quiescent = 0u;
+    uint64_t eoi_count_before = apic_eoi_dispatch_count;
+    int rc;
+
+    if (!boot_lapic_mmio || !boot_ioapic_routes_masked ||
+        boot_ioapic_count == 0u) {
+        serial_write("ProsenjitOS: APIC RTC GSI delivery test unavailable; PIC/PIT retained\n");
+        return;
+    }
+
+    old_register_a = apic_rtc_cmos_read(0x0Au);
+    old_register_b = apic_rtc_cmos_read(0x0Bu);
+
+    /* Stop periodic/update/alarm delivery while changing the rate. */
+    apic_rtc_cmos_write(0x0Bu, (uint8_t)(old_register_b & ~0x70u));
+    apic_rtc_cmos_write(0x0Au, (uint8_t)((old_register_a & 0xF0u) | 0x0Fu));
+    (void)apic_rtc_cmos_read(0x0Cu);
+    boot_apic_rtc_periodic_count = 0u;
+    boot_apic_rtc_handler_entries = 0u;
+
+    rc = kernel_apic_vector_allocate(owner, &vector);
+    if (rc == PROS_APIC_OK) {
+        allocated = 1u;
+        rc = kernel_apic_vector_register_handler(vector, owner,
+                                                   apic_rtc_periodic_test_handler);
+    }
+    if (rc == PROS_APIC_OK)
+        rc = kernel_apic_route_isa_irq_masked(8u, vector, owner);
+    if (rc == PROS_APIC_OK) {
+        route_active = 1u;
+        route_was_prepared = 1u;
+        rc = kernel_apic_unmask_vector(vector, owner);
+    }
+    if (rc == PROS_APIC_OK) {
+        rtc_configured = 1u;
+        /* Enable only periodic interrupts; preserve unrelated RTC mode bits. */
+        apic_rtc_cmos_write(0x0Bu, (uint8_t)((old_register_b & ~0x30u) | 0x40u));
+        {
+            uint64_t deadline = timer_ticks() + 500u; /* Five seconds at 100 Hz. */
+            while (boot_apic_rtc_periodic_count < required_interrupts &&
+                   timer_ticks() < deadline)
+                __asm__ volatile ("sti; hlt" ::: "memory");
+            __asm__ volatile ("cli" ::: "memory");
+        }
+    }
+
+    /* Disable the generated source before masking and deactivating its route. */
+    apic_rtc_cmos_write(0x0Bu, (uint8_t)(old_register_b & ~0x70u));
+    (void)apic_rtc_cmos_read(0x0Cu);
+
+    if (route_active) {
+        int mask_rc = kernel_apic_mask_vector(vector, owner);
+        if (mask_rc != PROS_APIC_OK) {
+            /* Fail closed: never release ownership while hardware may deliver. */
+            (void)pic_set_irq_mask(8u, 1u);
+            apic_disable_global_delivery();
+            serial_write("ProsenjitOS: APIC RTC GSI route mask failed; LAPIC globally disabled; vector retained rc=");
+            serial_hex64((uint64_t)(int64_t)mask_rc);
+            serial_write("\n");
+            route_active = 0u; /* Ownership deliberately remains allocated. */
+            allocated = 0u;
+            rc = mask_rc;
+        } else {
+            route_active = 0u;
+            route_quiescent = (uint8_t)apic_wait_vector_quiescent(vector);
+            if (!route_quiescent) {
+                /* A pending vector must keep its handler/owner alive. */
+                apic_disable_global_delivery();
+                allocated = 0u;
+                rc = PROS_APIC_EBUSY;
+                serial_write("ProsenjitOS: APIC RTC vector did not drain after masking; LAPIC globally disabled and vector retained\n");
+            }
+        }
+    }
+
+    /* Restore RTC registers only after the APIC route is confirmed masked. */
+    apic_rtc_cmos_write(0x0Bu, old_register_b);
+    apic_rtc_cmos_write(0x0Au, old_register_a);
+    (void)apic_rtc_cmos_read(0x0Cu);
+
+    if (allocated && !route_active &&
+        (!route_was_prepared || route_quiescent)) {
+        int release_rc = kernel_apic_vector_release(vector, owner);
+        if (release_rc != PROS_APIC_OK)
+            rc = release_rc;
+    }
+
+    if (rtc_configured && rc == PROS_APIC_OK &&
+        route_quiescent &&
+        boot_apic_rtc_periodic_count >= required_interrupts &&
+        apic_eoi_dispatch_count - eoi_count_before ==
+            boot_apic_rtc_handler_entries) {
+        serial_write("ProsenjitOS: APIC RTC GSI interrupt delivery and exactly-once EOI round-trip passed; count=");
+        serial_hex64(boot_apic_rtc_periodic_count);
+        serial_write("; handler entries=");
+        serial_hex64(boot_apic_rtc_handler_entries);
+        serial_write("; EOI count=");
+        serial_hex64(apic_eoi_dispatch_count - eoi_count_before);
+        serial_write("; IRQ0/PIT retained; RTC state restored\n");
+    } else {
+        if (rc == PROS_APIC_OK)
+            rc = PROS_APIC_EBUSY;
+        serial_write("ProsenjitOS: ERROR APIC RTC GSI interrupt delivery test failed; rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("; delivered=");
+        serial_hex64(boot_apic_rtc_periodic_count);
+        serial_write("; RTC state restored; PIC/PIT fallback retained\n");
+    }
+}
+
 void exception_dispatch(uint64_t *frame) {
+    /* Recover only the exact privileged RDMSR instruction used for optional
+     * APIC discovery. All unrelated #GP exceptions retain the fatal path. */
+    if (frame && frame[0] == 13u) {
+        if (frame[2] == (uint64_t)(uintptr_t)pros_apic_rdmsr_fault_site) {
+            frame[2] = (uint64_t)(uintptr_t)pros_apic_rdmsr_fault_fixup;
+            return;
+        }
+        if (frame[2] == (uint64_t)(uintptr_t)pros_apic_wrmsr_fault_site) {
+            frame[2] = (uint64_t)(uintptr_t)pros_apic_wrmsr_fault_fixup;
+            return;
+        }
+    }
+
     /* A nested exception means this handler or its reporting path faulted. Stop
      * immediately rather than recursively corrupting the same exception frame. */
     if (exception_dispatch_active) {
@@ -721,6 +1828,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     acpi_discover_boot_topology();
+    apic_discover_boot_base(physical_bits);
+    apic_test_rtc_gsi_delivery();
     if (percpu_init() != 0) {
         serial_write("ProsenjitOS: ERROR per-CPU usercopy fault state initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");

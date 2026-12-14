@@ -282,4 +282,132 @@ isr_common:
     add rsp, 16
     iretq
 
+; Read IA32_APIC_BASE only through this narrowly scoped helper. If RDMSR
+; raises #GP, exception_dispatch recognizes the exact faulting RIP and resumes
+; at the fixup below. RBX is callee-saved by the C ABI and holds the output ptr.
+global pros_apic_rdmsr_safe
+global pros_apic_rdmsr_fault_site
+global pros_apic_rdmsr_fault_fixup
+pros_apic_rdmsr_safe:
+    push rbx
+    mov rbx, rdi
+    mov ecx, 0x1B
+pros_apic_rdmsr_fault_site:
+    rdmsr
+    shl rdx, 32
+    or rax, rdx
+    mov [rbx], rax
+    pop rbx
+    xor eax, eax
+    ret
+
+pros_apic_rdmsr_fault_fixup:
+    pop rbx
+    mov eax, -1
+    ret
+
+
+; LAPIC error and spurious vectors use a dedicated ABI-preserving path.
+global isr254
+global isr255
+global apic_isr_common
+extern apic_interrupt_dispatch
+isr254:
+    push qword 0
+    push qword 254
+    jmp apic_isr_common
+isr255:
+    push qword 0
+    push qword 255
+    jmp apic_isr_common
+
+apic_isr_common:
+    cli
+    cld
+    push r15
+    push r14
+    push r13
+    push r12
+    push r11
+    push r10
+    push r9
+    push r8
+    push rbp
+    push rdi
+    push rsi
+    push rdx
+    push rcx
+    push rbx
+    push rax
+    mov rbx, rsp
+    and rsp, -16
+    lea rdi, [rbx + 120]
+    call apic_interrupt_dispatch
+    mov rsp, rbx
+    pop rax
+    pop rbx
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    pop rbp
+    pop r8
+    pop r9
+    pop r10
+    pop r11
+    pop r12
+    pop r13
+    pop r14
+    pop r15
+    add rsp, 16
+    iretq
+
+; Safely write IA32_APIC_BASE. Only the exact WRMSR instruction is eligible
+; for #GP recovery; the C exception dispatcher preserves all other faults.
+global pros_apic_wrmsr_safe
+global pros_apic_wrmsr_fault_site
+global pros_apic_wrmsr_fault_fixup
+pros_apic_wrmsr_safe:
+    mov ecx, 0x1B
+    mov rax, rdi
+    mov rdx, rdi
+    shr rdx, 32
+pros_apic_wrmsr_fault_site:
+    wrmsr
+    xor eax, eax
+    ret
+
+pros_apic_wrmsr_fault_fixup:
+    mov eax, -1
+    ret
+
+
+; Generic fixed-delivery APIC vectors. The C dispatcher owns handler lookup and
+; performs exactly one LAPIC EOI; 0x80 remains the existing syscall gate.
+%assign apic_vector 0x40
+%rep 0xA0
+%if apic_vector != 0x80
+global isr_apic_%+apic_vector
+isr_apic_%+apic_vector:
+    push qword 0
+    push qword apic_vector
+    jmp apic_isr_common
+%endif
+%assign apic_vector apic_vector + 1
+%endrep
+
+section .rodata
+align 8
+global apic_vector_stub_table
+apic_vector_stub_table:
+%assign apic_vector 0x40
+%rep 0xA0
+%if apic_vector == 0x80
+    dq 0
+%else
+    dq isr_apic_%+apic_vector
+%endif
+%assign apic_vector apic_vector + 1
+%endrep
+
 section .note.GNU-stack noalloc noexec nowrite progbits
