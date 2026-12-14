@@ -1,6 +1,7 @@
 #include "wait_worker.h"
 
 #include "thread.h"
+#include "process.h"
 #include "object.h"
 #include "wait_completion.h"
 #include "timer.h"
@@ -190,6 +191,15 @@ static void wait_worker_entry(void)
     for (;;) {
         uint64_t observed = pros_wait_worker_gate_observe(&wait_worker_gate);
         int made_progress = 0;
+
+        /*
+         * Persistent PROCESS/THREAD terminal states are level-triggered. Retry
+         * notification here if a prior producer could not reserve bounded
+         * deferred-worker capacity. Snapshot helpers pin every descriptor.
+         */
+        if (process_waitable_service() != 0 ||
+            thread_waitable_service() != 0)
+            wait_worker_quarantine();
 
         /*
          * Finite wait deadlines are polled in worker context. The PIT IRQ
