@@ -567,7 +567,7 @@ for invariant in \
     'pros_apic_lapic_timer_stop' \
     'apic_wait_vector_quiescent' \
     'kernel_apic_vector_release' \
-    'apic_disable_global_delivery' \
+    'apic_fallback_to_legacy_pic_pit' \
     'apic_eoi_dispatch_count - eoi_count_before' \
     'diagnostic periodic interrupt/EOI test passed'; do
     grep -Fq "$invariant" <<<"$APIC_TIMER_TEST" || {
