@@ -1154,6 +1154,21 @@ static void apic_enable_bsp_lint_nmis(void)
         return;
     }
     __asm__ volatile ("pushfq; popq %0; cli" : "=r"(saved_flags) : : "memory");
+    {
+        const uint64_t before = kernel_nmi_count();
+        int self_rc = pros_apic_lapic_send_nmi_self(boot_lapic_mmio, 1000000u);
+        uint32_t spin_budget = 1000000u;
+        while (self_rc == PROS_APIC_OK && spin_budget-- != 0u &&
+               kernel_nmi_count() == before)
+            __asm__ volatile ("pause" ::: "memory");
+        if (self_rc != PROS_APIC_OK || kernel_nmi_count() == before) {
+            __asm__ volatile ("pushq %0; popfq" : : "r"(saved_flags) : "memory", "cc");
+            serial_write("ProsenjitOS: BSP self-NMI/IST1 verification failed; firmware LINT inputs remain masked rc=");
+            serial_hex64((uint64_t)(int64_t)(self_rc == PROS_APIC_OK ? PROS_APIC_EBUSY : self_rc));
+            serial_write("\n");
+            return;
+        }
+    }
     for (uint8_t lint = 0u; lint < 2u; ++lint) {
         uint16_t nmi_flags = 0u;
         int found = pros_acpi_madt_find_lint_nmi(
