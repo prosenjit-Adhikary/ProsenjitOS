@@ -6,6 +6,7 @@
 #include "paging.h"
 #include "kernel_cpu.h"
 #include "cpu_local.h"
+#include "irq_state.h"
 
 static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
@@ -556,13 +557,27 @@ struct pros_thread *thread_current(void) {
 }
 
 int thread_schedule(void) {
-    if (!kernel_cpu_current_local()) return -1;
+    /*
+     * This cooperative scheduler is still BSP-only, but local timer
+     * preemption must not observe a half-mutated global queue or a mixed
+     * current-thread/current-process publication.
+     */
+    uint64_t irq_flags = pros_irq_save_disable();
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!cpu) {
+        pros_irq_restore(irq_flags);
+        return -1;
+    }
     struct pros_thread *next;
-    struct pros_thread *prev = thread_current_local();
+    struct pros_thread *prev =
+        (struct pros_thread *)(uintptr_t)cpu->current_thread;
 
     do {
         next = thread_dequeue();
-        if (!next) return -1;
+        if (!next) {
+            pros_irq_restore(irq_flags);
+            return -1;
+        }
         if (!thread_process_runnable(next)) {
             /* A blocked kernel worker remains wakeable; invalid owners die. */
             next->state = thread_ineligible_state(next);
@@ -578,6 +593,7 @@ int thread_schedule(void) {
     if (prev && prev != next && prev->state == PROS_THREAD_RUNNING) {
         if (thread_enqueue(prev) != 0) {
             (void)thread_enqueue(next);
+            pros_irq_restore(irq_flags);
             return -1;
         }
     }
@@ -588,11 +604,12 @@ int thread_schedule(void) {
             thread_remove_queued(prev) == 0)
             prev->state = PROS_THREAD_RUNNING;
         (void)thread_enqueue(next);
+        pros_irq_restore(irq_flags);
         return -1;
     }
 
     if (process_set_current(next->process) != 0 ||
-        process_current() != next->process) {
+        cpu->current_process != (uint64_t)(uintptr_t)next->process) {
         /* The candidate address-space switch failed. Restore the old RSP0
          * before rolling the outgoing thread back to RUNNING. */
         thread_restore_kernel_stack(prev);
@@ -600,11 +617,14 @@ int thread_schedule(void) {
             thread_remove_queued(prev) == 0)
             prev->state = PROS_THREAD_RUNNING;
         (void)thread_enqueue(next);
+        pros_irq_restore(irq_flags);
         return -1;
     }
 
-    (void)thread_set_current_local(next);
+    /* Publish the two per-CPU owners before re-enabling local interrupts. */
+    cpu->current_thread = (uint64_t)(uintptr_t)next;
     next->state = PROS_THREAD_RUNNING;
+    pros_irq_restore(irq_flags);
     return 0;
 }
 
@@ -647,9 +667,11 @@ static int thread_interrupt_frame_valid(
 struct pros_interrupt_frame *thread_schedule_interrupt(
     struct pros_interrupt_frame *current_frame,
     enum pros_interrupt_frame_kind frame_kind) {
-    if (!kernel_cpu_current_local())
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!cpu)
         for (;;) __asm__ volatile ("cli; hlt" ::: "memory");
-    struct pros_thread *prev = thread_current_local();
+    struct pros_thread *prev =
+        (struct pros_thread *)(uintptr_t)cpu->current_thread;
     if (!current_frame) return current_frame;
 
     /* The selector privilege level must agree with the entry stub's tag. */
@@ -671,7 +693,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             prev->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
             prev->state = PROS_THREAD_DEAD;
         }
-        (void)thread_set_current_local(0);
+        cpu->current_thread = 0u;
         (void)thread_activate_bootstrap_stack();
         for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
     }
@@ -686,7 +708,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
             prev, current_frame, frame_kind);
         if (!prev->interrupt_frame) {
             prev->state = PROS_THREAD_DEAD;
-            (void)thread_set_current_local(0);
+            cpu->current_thread = 0u;
             (void)thread_activate_bootstrap_stack();
             for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
         }
@@ -728,7 +750,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
                  * enabling interrupts so an idle IRQ cannot overwrite its
                  * saved syscall frame.
                  */
-                (void)thread_set_current_local(0);
+                cpu->current_thread = 0u;
                 (void)thread_activate_bootstrap_stack();
                 for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
             }
@@ -783,7 +805,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         (void)thread_enqueue(next);
         if (thread_interrupt_should_park_after_switch_failure(prev)) {
             prev->state = thread_ineligible_state(prev);
-            (void)thread_set_current_local(0);
+            cpu->current_thread = 0u;
             (void)thread_activate_bootstrap_stack();
             for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
         }
@@ -792,7 +814,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     }
 
     if (process_set_current(next->process) != 0 ||
-        process_current() != next->process) {
+        cpu->current_process != (uint64_t)(uintptr_t)next->process) {
         /* If the interrupted thread was requeued, undo that transition before
          * returning its frame; otherwise it would be both executing and READY. */
         if (prev && prev->state == PROS_THREAD_READY &&
@@ -805,7 +827,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
          * in an interruptible idle loop; a later IRQ can retry scheduling. */
         if (thread_interrupt_should_park_after_switch_failure(prev)) {
             prev->state = thread_ineligible_state(prev);
-            (void)thread_set_current_local(0);
+            cpu->current_thread = 0u;
             (void)thread_activate_bootstrap_stack();
             for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
         }
@@ -813,7 +835,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         return current_frame;
     }
 
-    (void)thread_set_current_local(next);
+    cpu->current_thread = (uint64_t)(uintptr_t)next;
     next->state = PROS_THREAD_RUNNING;
 
     if (next->interrupt_frame)
