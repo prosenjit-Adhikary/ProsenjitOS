@@ -144,6 +144,8 @@ struct pros_thread {
     /* Resume-time validation for the active guest Windows wait syscall. */
     uint32_t wait_api_object_count;
     uint32_t wait_api_mode;
+    /* User GS base is per-thread; zero until a mapped TEB is installed. */
+    uint64_t user_gs_base;
 };
 
 _Static_assert(__builtin_offsetof(struct pros_thread, context) +
