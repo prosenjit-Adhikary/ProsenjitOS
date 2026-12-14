@@ -3,12 +3,13 @@
 static int peb_pointer_valid(uint64_t value)
 {
     return value == 0u ||
-           (value >= 0x1000u && value < PROS_WIN_PEB_USER_LIMIT);
+           (value >= 0x0000008000000000ULL &&
+            value < PROS_WIN_PEB_USER_LIMIT);
 }
 
 int pros_win_peb_validate_user_address(uint64_t peb_user_address)
 {
-    if (peb_user_address < 0x1000u ||
+    if (peb_user_address < 0x0000008000000000ULL ||
         peb_user_address >= PROS_WIN_PEB_USER_LIMIT ||
         (peb_user_address & (PROS_WIN_PEB_PAGE_SIZE - 1u)) != 0u ||
         peb_user_address > PROS_WIN_PEB_USER_LIMIT - PROS_WIN_PEB_PAGE_SIZE)
