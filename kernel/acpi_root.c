@@ -1,6 +1,8 @@
 #include "acpi_root.h"
 #include "abi/boot.h"
 
+#include <string.h>
+
 #define RSDP_RSDT_OFFSET 16u
 #define RSDP_REVISION_OFFSET 15u
 #define RSDP_XSDT_OFFSET 24u
