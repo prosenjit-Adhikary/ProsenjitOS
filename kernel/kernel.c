@@ -2259,7 +2259,7 @@ static void apic_test_lapic_timer(void)
     uint64_t spin_budget;
     int rc = PROS_APIC_EBUSY;
 
-    if (!boot_lapic_mmio || !boot_apic_lint0_extint_enabled ||
+    if (!boot_lapic_mmio || !boot_lapic_lint0_extint_enabled ||
         reference_hz == 0u ||
         pic_get_irq_mask(0u, &pit_irq_masked) != 0 || pit_irq_masked) {
         serial_write("ProsenjitOS: LAPIC timer calibration unavailable; PIT IRQ0 not usable; PIT remains active\n");
