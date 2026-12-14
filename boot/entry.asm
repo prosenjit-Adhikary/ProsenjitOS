@@ -581,6 +581,20 @@ user_test_entry:
     test rax, rax
     jnz .user_halt
 
+    ; Closing either Windows HANDLE a second time must reject its stale
+    ; generation with EBADF, independently of capability HANDLE close.
+    mov rdi, [r14 + 40]         ; stale THREAD HANDLE
+    mov eax, 22
+    int 0x80
+    mov r8, 0xFFFFFFFFFFFFFFF6  ; PROSENJIT_SYSCALL_EBADF
+    cmp rax, r8
+    jne .user_halt
+    mov rdi, [r14 + 32]         ; stale PROCESS HANDLE
+    mov eax, 22
+    int 0x80
+    cmp rax, r8
+    jne .user_halt
+
     ; Ask the kernel to finish the CPL3 test. The kernel validates the
     ; caller privilege and user mapping before returning to its trampoline.
     mov rax, 2
