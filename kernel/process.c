@@ -21,13 +21,6 @@ static struct pros_process *process_current_local(void) {
     return cpu ? (struct pros_process *)(uintptr_t)cpu->current_process : 0;
 }
 
-static int process_set_current_local(struct pros_process *process) {
-    struct pros_cpu_local *cpu = kernel_cpu_current_local();
-    if (!cpu) return -1;
-    cpu->current_process = (uint64_t)(uintptr_t)process;
-    return 0;
-}
-
 int process_manager_init(void) {
     struct pros_cpu_local *cpu = kernel_cpu_current_local();
     if (!cpu) return -1;
