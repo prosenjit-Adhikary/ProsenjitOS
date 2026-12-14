@@ -607,7 +607,7 @@ for invariant in \
     'pros_acpi_madt_has_lint_nmi' \
     'pros_apic_lapic_lint0_set_extint' \
     'boot_lapic_lint0_extint_enabled' \
-    'LINT0 reserved for BSP NMI'; do
+    'BSP LINT0 reserved for NMI'; do
     grep -Fq "$invariant" <<<"$PIC_EXTINT_COMPAT" || {
         echo "MADT-guarded PIC ExtINT compatibility invariant missing: $invariant" >&2
         exit 1
