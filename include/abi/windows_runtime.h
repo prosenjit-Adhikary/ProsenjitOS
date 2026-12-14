@@ -15,6 +15,11 @@ void pros_win_set_last_error(uint32_t value);
 /* Win32-compatible entry-point spellings for KernelBase/kernel32 exports. */
 uint32_t GetLastError(void);
 void SetLastError(uint32_t value);
+/* Initial fixed-slot TLS API; indices are currently limited to 0..63. */
+void *TlsGetValue(uint32_t index);
+int TlsSetValue(uint32_t index, void *value);
+
+#define PROS_WIN_ERROR_INVALID_PARAMETER 87u
 int pros_win_get_tls_slot(uint32_t index, uint64_t *value_out);
 int pros_win_set_tls_slot(uint32_t index, uint64_t value);
 
