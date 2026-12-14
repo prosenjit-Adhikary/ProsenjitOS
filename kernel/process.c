@@ -557,6 +557,7 @@ int process_init(struct pros_process *process,
         process->lifecycle_reserved[i] = 0u;
     process->user_entry = 0;
     process->user_stack_top = 0;
+    process->windows_peb_user_va = 0u;
     process->parent = 0;
     process->next = 0;
     process->capability_policy = (security_level == PROS_SECURITY_SUPER)
