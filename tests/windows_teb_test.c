@@ -1,0 +1,69 @@
+#include <stdint.h>
+#include <stdio.h>
+#include "abi/windows_teb.h"
+
+static struct pros_win64_teb teb_a;
+static struct pros_win64_teb teb_b;
+
+#define CHECK(condition, message) do { \
+    if (!(condition)) { \
+        fprintf(stderr, "windows_teb_test: %s\\n", message); \
+        return 1; \
+    } \
+} while (0)
+
+int main(void)
+{
+    const uint64_t teb_a_va = 0x0000008000004000ULL;
+    const uint64_t teb_b_va = 0x0000008000005000ULL;
+    const uint64_t stack_a_base = 0x0000008000003000ULL;
+    const uint64_t stack_a_limit = 0x0000008000002000ULL;
+    const uint64_t stack_b_base = 0x0000008000007000ULL;
+    const uint64_t stack_b_limit = 0x0000008000006000ULL;
+    uint32_t error = UINT32_MAX;
+    uint64_t tls = UINT64_MAX;
+
+    CHECK(pros_win_teb_initialize(&teb_a, teb_a_va, stack_a_base,
+                                  stack_a_limit, 10u, 101u) == 0,
+          "initialize first TEB");
+    CHECK(pros_win_teb_initialize(&teb_b, teb_b_va, stack_b_base,
+                                  stack_b_limit, 10u, 102u) == 0,
+          "initialize second TEB");
+    CHECK(teb_a.tib.self == teb_a_va && teb_b.tib.self == teb_b_va,
+          "NT_TIB.Self must identify each thread's TEB");
+    CHECK(teb_a.client_id.thread_id != teb_b.client_id.thread_id,
+          "thread IDs must remain distinct");
+
+    CHECK(pros_win_teb_set_last_error(&teb_a, 0x1234u) == 0,
+          "set first thread LastErrorValue");
+    CHECK(pros_win_teb_set_last_error(&teb_b, 0x5678u) == 0,
+          "set second thread LastErrorValue");
+    CHECK(pros_win_teb_get_last_error(&teb_a, &error) == 0 &&
+          error == 0x1234u, "first LastErrorValue must be isolated");
+    CHECK(pros_win_teb_get_last_error(&teb_b, &error) == 0 &&
+          error == 0x5678u, "second LastErrorValue must be isolated");
+
+    CHECK(pros_win_teb_set_tls_slot(&teb_a, 63u, 0xABCDEFu) == 0,
+          "set final TLS slot");
+    CHECK(pros_win_teb_get_tls_slot(&teb_a, 63u, &tls) == 0 &&
+          tls == 0xABCDEFu, "read final TLS slot");
+    CHECK(pros_win_teb_get_tls_slot(&teb_b, 63u, &tls) == 0 && tls == 0u,
+          "TLS slots must be per-thread");
+    CHECK(pros_win_teb_set_tls_slot(&teb_a, 64u, 1u) != 0,
+          "reject out-of-range TLS slot");
+    CHECK(pros_win_teb_get_tls_slot(&teb_a, 64u, &tls) != 0,
+          "reject out-of-range TLS read");
+    CHECK(pros_win_teb_initialize(&teb_a, teb_a_va + 1u, stack_a_base,
+                                  stack_a_limit, 10u, 103u) != 0,
+          "reject unaligned TEB virtual address");
+    CHECK(pros_win_teb_initialize(&teb_a, teb_a_va, stack_a_limit,
+                                  stack_a_base, 10u, 104u) != 0,
+          "reject inverted stack bounds");
+    CHECK(pros_win_teb_get_last_error(0, &error) != 0,
+          "reject null TEB");
+    CHECK(pros_win_teb_get_last_error(&teb_a, 0) != 0,
+          "reject null output pointer");
+
+    puts("Windows TEB ABI/isolation tests: PASS");
+    return 0;
+}
