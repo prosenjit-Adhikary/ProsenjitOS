@@ -1,9 +1,12 @@
 #include "cpu_arch.h"
 
-#define X86_GDT_KERNEL_CODE 0x00AF9A000000FFFFULL
-#define X86_GDT_KERNEL_DATA 0x00CF92000000FFFFULL
-#define X86_GDT_USER_CODE   0x00AFFA000000FFFFULL
-#define X86_GDT_USER_DATA   0x00CFF2000000FFFFULL
+/* Pre-set the architectural accessed bit. Loading CS/DS/ES/SS otherwise
+ * makes the CPU write these descriptors during the first private-GDT switch,
+ * which would mutate the just-installed GDT behind the software validator. */
+#define X86_GDT_KERNEL_CODE 0x00AF9B000000FFFFULL
+#define X86_GDT_KERNEL_DATA 0x00CF93000000FFFFULL
+#define X86_GDT_USER_CODE   0x00AFFB000000FFFFULL
+#define X86_GDT_USER_DATA   0x00CFF3000000FFFFULL
 
 static int cpu_arch_canonical_address(uint64_t address)
 {
