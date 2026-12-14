@@ -1718,15 +1718,29 @@ out:
 }
 
 int process_set_state(struct pros_process *process, uint32_t state) {
-    if (!process_is_live(process) || state > PROS_PROCESS_DEAD) return -1;
+    uint64_t irq_flags = process_irq_save();
+    int rc = -1;
+
+    /*
+     * Serialize state publication with process_object_is_signaled() and the
+     * process lifecycle paths. A retained PROCESS HANDLE may outlive registry
+     * unlink, so its terminal-state observation must not race this mutation.
+     */
+    if (!process_is_live(process) || state > PROS_PROCESS_DEAD)
+        goto out;
     if (process->state == PROS_PROCESS_DEAD &&
-        state != PROS_PROCESS_DEAD) return -1;
+        state != PROS_PROCESS_DEAD)
+        goto out;
     /* A quarantined process must remain scheduler-blocked until the security
      * quarantine is explicitly cleared. */
     if (process->quarantined && state != PROS_PROCESS_BLOCKED)
-        return -1;
+        goto out;
     process->state = state;
-    return 0;
+    rc = 0;
+
+out:
+    process_irq_restore(irq_flags);
+    return rc;
 }
 
 uint32_t process_state(const struct pros_process *process) {
