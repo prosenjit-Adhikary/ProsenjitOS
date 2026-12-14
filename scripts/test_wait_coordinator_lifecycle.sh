@@ -235,3 +235,10 @@ sed -n '/cpl3_wait_thread_handle = pros_win_handle_install(/,/if (thread_enqueue
 grep -Fq 'Release the self THREAD and PROCESS HANDLE references' "$ROOT/boot/entry.asm"
 grep -Fq 'mov rdi, [r14 + 40]' "$ROOT/boot/entry.asm"
 grep -Fq 'mov rdi, [r14 + 32]' "$ROOT/boot/entry.asm"
+
+# Windows guest HANDLE close is a separate ABI from capability HANDLE close.
+grep -Fq 'PROSENJIT_SYS_WIN_HANDLE_CLOSE = 22' "$ROOT/include/abi/syscall.h"
+grep -Fq 'PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_WIN_HANDLE_CLOSE)' "$ROOT/include/abi/syscall.h"
+grep -Fq 'case PROSENJIT_SYS_WIN_HANDLE_CLOSE:' "$ROOT/kernel/syscall.c"
+grep -Fq 'pros_win_handle_close(process->windows_handles, handle)' "$ROOT/kernel/syscall.c"
+grep -Fq 'mov eax, 22' "$ROOT/boot/entry.asm"
