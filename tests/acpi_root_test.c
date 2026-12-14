@@ -77,7 +77,6 @@ static void init_rsdp2(uint8_t *p, uint64_t xsdt)
 
 int main(void)
 {
-    static const uint8_t madt_signature[4] = {'A', 'P', 'I', 'C'};
     static const uint8_t fadt_signature[4] = {'F', 'A', 'C', 'P'};
     struct memory memory = {0};
     struct pros_acpi_root_result result;
