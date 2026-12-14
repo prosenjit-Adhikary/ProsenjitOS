@@ -12,6 +12,9 @@
 void *pros_win_get_teb(void);
 uint32_t pros_win_get_last_error(void);
 void pros_win_set_last_error(uint32_t value);
+/* Win32-compatible entry-point spellings for KernelBase/kernel32 exports. */
+uint32_t GetLastError(void);
+void SetLastError(uint32_t value);
 int pros_win_get_tls_slot(uint32_t index, uint64_t *value_out);
 int pros_win_set_tls_slot(uint32_t index, uint64_t value);
 
