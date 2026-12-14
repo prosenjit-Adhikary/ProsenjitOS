@@ -2,7 +2,7 @@
 
 **Status:** Source audit only. No SMP lock primitive or multicore execution is claimed.
 **Audited branch:** `feat/smp-ticket-lock-foundation-20261214`
-**Audited code HEAD:** `e1f84d75f3b5775e790be6c900978e7283d0181b`
+**Audited code HEAD:** `767d037e6474dd6b762be2fe4046987480e8703d`
 **Related PR:** [#790](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/790)
 
 ## Verified current baseline
@@ -57,4 +57,4 @@ The inspected single-CPU IPC path does **not** support the earlier hypothetical 
 
 ## Validation boundary
 
-At exact code HEAD `e1f84d75f3b5775e790be6c900978e7283d0181b`, Security Architecture passed (run [49270114926](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49270114926)) and Build/Boot passed (run [49270114918](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49270114918)). The build included kernel compilation, ISO QEMU, reserved LINT0 PM-timer scheduler handoff QEMU, and native BIOS QEMU. The process lifecycle self-test now preserves the boot process registry and restores the original current address-space owner. Repository CI is not proof of SMP correctness. This document records source-level dependencies; it does not enable AP startup or claim multicore runtime validation.
+At exact code HEAD `767d037e6474dd6b762be2fe4046987480e8703d`, Security Architecture passed (run [49270849326](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49270849326)) and Build/Boot passed (run [49270849371](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49270849371)). The build included kernel compilation, ISO QEMU, reserved LINT0 PM-timer scheduler handoff QEMU, and native BIOS QEMU. The process lifecycle self-test preserves the boot process registry/current owner and verifies that an active manager reset switches to the kernel CR3 before ownership is cleared. Repository CI is not proof of SMP correctness. This document records source-level dependencies; it does not enable AP startup or claim multicore runtime validation.
