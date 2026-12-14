@@ -35,8 +35,9 @@ static int test_gs_runtime_accessors(void)
     uint64_t tls_value = 0u;
     if (pros_win_get_teb() != &runtime_teb)
         rc = -1;
-    pros_win_set_last_error(0xA55Au);
-    if (pros_win_get_last_error() != 0xA55Au ||
+    SetLastError(0xA55Au);
+    if (GetLastError() != 0xA55Au ||
+        pros_win_get_last_error() != 0xA55Au ||
         runtime_teb.last_error_value != 0xA55Au)
         rc = -1;
     if (pros_win_set_tls_slot(63u, 0x1122334455667788ULL) != 0 ||
