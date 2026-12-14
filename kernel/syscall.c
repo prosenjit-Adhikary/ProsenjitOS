@@ -903,6 +903,8 @@ ipc_receive_retry: ;
                 syscall_serial_hex64(current->state);
                 syscall_serial_write(" deadline_active=");
                 syscall_serial_hex64(current->wait_deadline_active);
+                syscall_serial_write(" deadline_next=");
+                syscall_serial_hex64(object_wait_deadline_debug_next());
                 syscall_serial_write(" link_count=");
                 syscall_serial_hex64(current->wait_registration.link_count);
                 syscall_serial_write(" worker_pending=");
