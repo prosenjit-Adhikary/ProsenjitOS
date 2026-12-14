@@ -201,6 +201,11 @@ grep -Fq 'lea rdi, [r14 + 272]        ; [current PROCESS, unsignaled EVENT]' "$R
 grep -Fq 'mov ecx, 100                ; finite WaitAny deadline' "$ROOT/boot/entry.asm"
 grep -Fq 'wait_fixture[34] = cpl3_wait_process_handle' "$ROOT/kernel/kernel.c"
 grep -Fq 'wait_fixture[35] = cpl3_wait_unsignaled_handle' "$ROOT/kernel/kernel.c"
+grep -Fq 'wait_fixture[36] = cpl3_wait_process_handle' "$ROOT/kernel/kernel.c"
+grep -Fq 'wait_fixture[37] = cpl3_wait_unsignaled_handle' "$ROOT/kernel/kernel.c"
+grep -Fq 'Mixed PROCESS/EVENT WaitAll must retain and drain both owner links.' "$ROOT/boot/entry.asm"
+grep -Fq 'lea rdi, [r14 + 288]        ; [current PROCESS, unsignaled EVENT]' "$ROOT/boot/entry.asm"
+grep -Fq 'mov ecx, 100                ; finite mixed-owner WaitAll deadline' "$ROOT/boot/entry.asm"
 grep -Fq 'cmp eax, 258' "$ROOT/boot/entry.asm"
 grep -Fq 'cmp eax, 1                    ; WAIT_OBJECT_0 + winner index' "$ROOT/boot/entry.asm"
 
