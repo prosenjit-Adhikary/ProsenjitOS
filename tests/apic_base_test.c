@@ -258,6 +258,29 @@ int main(void)
         CHECK(pros_apic_encode_lapic_timer_lvt(0x40u, 0u, 2u, &lvt) == PROS_APIC_EINVAL);
         CHECK(pros_apic_encode_lapic_timer_lvt(0x40u, 0u, 0u, 0) == PROS_APIC_EINVAL);
 
+        uint32_t icr_high = 0xAAAAAAAAu;
+        uint32_t icr_low = 0xBBBBBBBBu;
+        CHECK(pros_apic_encode_icr_init(0x2Au, 1u,
+              &icr_high, &icr_low) == PROS_APIC_OK);
+        CHECK(icr_high == 0x2A000000u);
+        CHECK(icr_low == ((5u << 8) | (1u << 14) | (1u << 15)));
+        CHECK(pros_apic_encode_icr_init(0x2Au, 0u,
+              &icr_high, &icr_low) == PROS_APIC_OK);
+        CHECK(icr_low == ((5u << 8) | (1u << 15)));
+        CHECK(pros_apic_encode_icr_startup(0x2Au, 0x08u,
+              &icr_high, &icr_low) == PROS_APIC_OK);
+        CHECK(icr_high == 0x2A000000u && icr_low == ((6u << 8) | 0x08u));
+        CHECK(pros_apic_encode_icr_init(0xFFu, 1u,
+              &icr_high, &icr_low) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_encode_icr_init(0x2Au, 2u,
+              &icr_high, &icr_low) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_encode_icr_startup(0x2Au, 0u,
+              &icr_high, &icr_low) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_encode_icr_startup(0xFFu, 0x08u,
+              &icr_high, &icr_low) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_encode_icr_startup(0x2Au, 0x08u,
+              NULL, &icr_low) == PROS_APIC_EINVAL);
+
         uint32_t nmi_lvt = 0xFFFFFFFFu;
         CHECK(pros_apic_encode_lapic_nmi_lvt(0u, 1u, &nmi_lvt) == PROS_APIC_OK);
         CHECK(nmi_lvt == ((4u << 8) | (1u << 16)));
