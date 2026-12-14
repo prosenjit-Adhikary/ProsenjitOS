@@ -242,3 +242,11 @@ grep -Fq 'PROSENJIT_SYSCALL_POLICY(PROSENJIT_SYS_WIN_HANDLE_CLOSE)' "$ROOT/inclu
 grep -Fq 'case PROSENJIT_SYS_WIN_HANDLE_CLOSE:' "$ROOT/kernel/syscall.c"
 grep -Fq 'pros_win_handle_close(process->windows_handles, handle)' "$ROOT/kernel/syscall.c"
 grep -Fq 'mov eax, 22' "$ROOT/boot/entry.asm"
+ 
+# IPC receive buffers must not alias the PROCESS/THREAD HANDLE fixture slots.
+grep -Fq 'lea rsi, [r14 + 160]' "$ROOT/boot/entry.asm"
+grep -Fq 'lea rcx, [r14 + 224]' "$ROOT/boot/entry.asm"
+grep -Fq "cmp byte [r14 + 160], 'I'" "$ROOT/boot/entry.asm"
+grep -Fq "cmp byte [r14 + 161], 'P'" "$ROOT/boot/entry.asm"
+grep -Fq "cmp byte [r14 + 162], 'C'" "$ROOT/boot/entry.asm"
+
