@@ -604,37 +604,43 @@ int process_attach_windows_peb(struct pros_process *process,
         processor_count == 0u)
         return -1;
 
+    /* Fast preflight only; do not hold the lifecycle IRQ guard over PMM work. */
     irq_flags = process_irq_save();
-    if (process->state != PROS_PROCESS_NEW || !process->address_space.root ||
-        process->windows_peb_user_va != 0u) {
-        process_irq_restore(irq_flags);
+    int attachable = process->state == PROS_PROCESS_NEW &&
+                     process->address_space.root != 0 &&
+                     process->windows_peb_user_va == 0u;
+    process_irq_restore(irq_flags);
+    if (!attachable)
         return -1;
-    }
 
     physical = physical_page_alloc_user();
-    if (!physical) {
-        process_irq_restore(irq_flags);
+    if (!physical)
         return -1;
-    }
     peb = (struct pros_win64_peb *)(uintptr_t)physical;
     if (pros_win_peb_initialize(peb, peb_user_va, image_base, ldr,
                                 process_parameters, process_heap,
                                 processor_count) != 0) {
         physical_page_free(physical);
-        process_irq_restore(irq_flags);
         return -1;
     }
 
-    if (address_space_map_user_page_owned(&process->address_space,
+    /*
+     * Revalidate after allocation: abort/teardown or a competing attach may
+     * have won while PMM and initialization ran with interrupts enabled.
+     */
+    irq_flags = process_irq_save();
+    if (process->state != PROS_PROCESS_NEW || !process->address_space.root ||
+        process->windows_peb_user_va != 0u ||
+        address_space_map_user_page_owned(&process->address_space,
                                           peb_user_va, physical,
                                           PROSENJIT_PAGE_WRITABLE |
                                           PROSENJIT_PAGE_NX) != 0) {
-        physical_page_free(physical);
         process_irq_restore(irq_flags);
+        physical_page_free(physical);
         return -1;
     }
 
-    /* The process address space owns this page through final teardown. */
+    /* Publish only after the page is initialized and owned by the address space. */
     process->windows_peb_user_va = peb_user_va;
     process_irq_restore(irq_flags);
     return 0;
