@@ -250,3 +250,17 @@ grep -Fq "cmp byte [r14 + 160], 'I'" "$ROOT/boot/entry.asm"
 grep -Fq "cmp byte [r14 + 161], 'P'" "$ROOT/boot/entry.asm"
 grep -Fq "cmp byte [r14 + 162], 'C'" "$ROOT/boot/entry.asm"
 
+# Retained terminal PROCESS/THREAD HANDLEs survive registry reap and are
+# exercised through the actual CPL3 single/multiple wait syscalls.
+grep -Fq 'cpl3_wait_signaled_process_handle = pros_win_handle_install(' "$ROOT/kernel/kernel.c"
+grep -Fq 'cpl3_wait_signaled_thread_handle = pros_win_handle_install(' "$ROOT/kernel/kernel.c"
+grep -Fq 'process_object_is_signaled(&spawn_probe) != 1' "$ROOT/kernel/kernel.c"
+grep -Fq 'thread_object_is_signaled(&spawn_probe_thread) != 1' "$ROOT/kernel/kernel.c"
+grep -Fq 'wait_fixture[18] = cpl3_wait_signaled_process_handle' "$ROOT/kernel/kernel.c"
+grep -Fq 'wait_fixture[19] = cpl3_wait_signaled_thread_handle' "$ROOT/kernel/kernel.c"
+grep -Fq 'wait_fixture[30] = cpl3_wait_signaled_process_handle' "$ROOT/kernel/kernel.c"
+grep -Fq 'wait_fixture[31] = cpl3_wait_signaled_thread_handle' "$ROOT/kernel/kernel.c"
+grep -Fq 'retained signaled PROCESS HANDLE' "$ROOT/boot/entry.asm"
+grep -Fq 'retained signaled THREAD HANDLE' "$ROOT/boot/entry.asm"
+grep -Fq '[unsignaled EVENT, signaled PROCESS]' "$ROOT/boot/entry.asm"
+grep -Fq '[signaled PROCESS, signaled THREAD]' "$ROOT/boot/entry.asm"
