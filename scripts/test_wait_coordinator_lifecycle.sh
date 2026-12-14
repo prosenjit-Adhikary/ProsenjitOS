@@ -188,3 +188,10 @@ grep -Fq 'mov esi, 100                ; 100 ms finite timeout' "$ROOT/boot/entry
 grep -Fq 'mov ecx, 100                ; finite WaitAll deadline must block too' "$ROOT/boot/entry.asm"
 grep -Fq 'cmp eax, 258' "$ROOT/boot/entry.asm"
 grep -Fq 'cmp eax, 1                    ; WAIT_OBJECT_0 + winner index' "$ROOT/boot/entry.asm"
+
+
+# Process/thread signaled-state queries share IRQ exclusion with public state setters.
+sed -n '/^int process_set_state(/,/^uint32_t process_state(/p' "$ROOT/kernel/process.c" | grep -Fq 'process_irq_save()'
+sed -n '/^int process_set_state(/,/^uint32_t process_state(/p' "$ROOT/kernel/process.c" | grep -Fq 'process_irq_restore(irq_flags)'
+sed -n '/^int thread_set_state(/,/^uint32_t thread_state(/p' "$ROOT/kernel/thread.c" | grep -Fq 'thread_irq_save()'
+sed -n '/^int thread_set_state(/,/^uint32_t thread_state(/p' "$ROOT/kernel/thread.c" | grep -Fq 'thread_irq_restore(irq_flags)'
