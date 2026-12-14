@@ -61,6 +61,28 @@ int main(void)
     CHECK(pros_apic_decode_base_msr(0x100000800ULL, 1u, 1u, 32u, &info) == PROS_APIC_ERANGE);
     CHECK(pros_apic_decode_base_msr(0xFEE00800ULL, 1u, 1u, 36u, 0) == PROS_APIC_EINVAL);
 
+    /* Global APIC disable/enable may change only IA32_APIC_BASE[11]. */
+    {
+        const uint64_t enabled = 0xFEE00900ULL;
+        const uint64_t disabled = 0xFEE00100ULL;
+        CHECK(pros_apic_validate_base_msr_write(enabled, disabled) == PROS_APIC_OK);
+        CHECK(pros_apic_validate_base_msr_write(disabled, enabled) == PROS_APIC_OK);
+        CHECK(pros_apic_validate_base_msr_write(enabled, enabled) == PROS_APIC_OK);
+        CHECK(pros_apic_validate_base_msr_write(enabled,
+              disabled ^ 0x1000ULL) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_validate_base_msr_write(enabled,
+              disabled ^ PROS_APIC_BASE_BSP) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_validate_base_msr_write(
+              enabled | PROS_APIC_BASE_X2APIC, disabled) == PROS_APIC_EUNSUPPORTED);
+        CHECK(pros_apic_validate_base_msr_write(enabled,
+              disabled | PROS_APIC_BASE_X2APIC) == PROS_APIC_EUNSUPPORTED);
+        CHECK(pros_apic_validate_base_msr_write(enabled | (1ULL << 7),
+              disabled) == PROS_APIC_EFORMAT);
+        CHECK(pros_apic_validate_base_msr_write(enabled,
+              disabled | (1ULL << 7)) == PROS_APIC_EFORMAT);
+        CHECK(pros_apic_validate_base_msr_write(0u, disabled) == PROS_APIC_EINVAL);
+    }
+
     memset(&madt, 0, sizeof(madt));
     madt.local_apic_address = 0xFEE00000ULL;
     madt.ioapic_count = 2u;
