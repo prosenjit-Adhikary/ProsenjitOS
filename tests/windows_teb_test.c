@@ -59,6 +59,23 @@ int main(void)
     CHECK(pros_win_teb_initialize(&teb_a, teb_a_va, stack_a_limit,
                                   stack_a_base, 10u, 104u) != 0,
           "reject inverted stack bounds");
+    CHECK(pros_win_teb_initialize(&teb_a, teb_a_va, 0u,
+                                  stack_a_limit, 10u, 105u) != 0,
+          "reject zero stack base without unsigned underflow");
+    CHECK(pros_win_teb_initialize(&teb_a, teb_a_va,
+                                  PROS_WIN_TEB_USER_LIMIT + 16u,
+                                  stack_a_limit, 10u, 106u) != 0,
+          "reject stack base beyond canonical user limit");
+    CHECK(pros_win_teb_initialize(&teb_a, teb_a_va,
+                                  stack_a_base, teb_a_va,
+                                  10u, 107u) != 0,
+          "reject TEB page overlapping the thread stack");
+    CHECK(pros_win_teb_initialize(&teb_a,
+                                  PROS_WIN_TEB_USER_LIMIT -
+                                      PROS_WIN_TEB_PAGE_SIZE,
+                                  stack_a_base, stack_a_limit,
+                                  10u, 108u) != 0,
+          "reject TEB page outside lower canonical user range");
     CHECK(pros_win_teb_get_last_error(0, &error) != 0,
           "reject null TEB");
     CHECK(pros_win_teb_get_last_error(&teb_a, 0) != 0,
