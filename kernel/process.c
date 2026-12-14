@@ -2415,6 +2415,55 @@ static int process_selftest_mount_read(struct pros_block_device *device,
     return PROS_BLOCK_OK;
 }
 
+static int process_windows_peb_selftest(void)
+{
+    struct pros_process process;
+    uint64_t free_before = physical_memory_free_pages();
+    uint64_t physical = 0u;
+    uint64_t flags = 0u;
+    const uint64_t peb_va = 0x000000800000A000ULL;
+    int rc = -1;
+
+    if (process_init(&process, 0x7FFF0001u, PROS_SECURITY_LIMITED) != 0)
+        return -1;
+    if (process_attach_windows_peb(&process, peb_va,
+            0x0000008000000000ULL, 0x0000008000001000ULL,
+            0x0000008000002000ULL, 0x0000008000003000ULL, 4u) != 0)
+        goto cleanup;
+    if (process.windows_peb_user_va != peb_va ||
+        process_attach_windows_peb(&process, peb_va + PROS_WIN_PEB_PAGE_SIZE,
+            0u, 0u, 0u, 0u, 4u) == 0 ||
+        process_attach_windows_peb(&process, peb_va + 1u,
+            0u, 0u, 0u, 0u, 4u) == 0 ||
+        address_space_translate_user(&process.address_space, peb_va,
+                                     &physical, &flags) != 0 ||
+        !physical_page_is_allocated(physical) ||
+        !physical_page_is_user_mappable(physical) ||
+        (flags & (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+                  PROSENJIT_PAGE_NX)) !=
+            (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+             PROSENJIT_PAGE_NX))
+        goto cleanup;
+    {
+        const struct pros_win64_peb *peb =
+            (const struct pros_win64_peb *)(uintptr_t)physical;
+        if (peb->image_base_address != 0x0000008000000000ULL ||
+            peb->ldr != 0x0000008000001000ULL ||
+            peb->process_parameters != 0x0000008000002000ULL ||
+            peb->process_heap != 0x0000008000003000ULL ||
+            peb->number_of_processors != 4u)
+            goto cleanup;
+    }
+    rc = 0;
+
+cleanup:
+    if (process_spawn_abort(&process, 0) != 0)
+        return -2;
+    if (physical_memory_free_pages() != free_before)
+        return -3;
+    return rc;
+}
+
 static int process_selftest_run(void)
 {
     struct pros_process parent;
@@ -2454,6 +2503,8 @@ static int process_selftest_run(void)
 
     if (process_manager_init() != 0)
         return -1;
+    if (process_windows_peb_selftest() != 0)
+        return -40;
     if (process_create(0, &parent, 1001u, PROS_SECURITY_SUPER) != 0)
         return -2;
 
