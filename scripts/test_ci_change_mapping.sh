@@ -68,6 +68,12 @@ run_case desktop-unit user/desktop/desktop_manager.c \
 run_case scheduler-abi kernel/include/ipc.h \
   timer_tests true kernel_build true iso_build true iso_boot true
 
+run_case windows-teb-runtime user/windows/teb.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case windows-teb-host-regression tests/windows_teb_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
 run_case cpl3-timer-kernel kernel/kernel.c \
   kernel_build true iso_build true iso_boot true timer_tests true native_build true native_boot true
 
