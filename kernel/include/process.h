@@ -71,6 +71,8 @@ struct pros_process {
     struct pros_address_space address_space;
     uint64_t user_entry;
     uint64_t user_stack_top;
+    /* Nonzero only after explicit Windows PEB mapping for this process. */
+    uint64_t windows_peb_user_va;
     struct pros_handle_table handles;
     struct pros_win_handle_table *windows_handles;
     struct pros_linux_fd_table *linux_fds;
@@ -98,6 +100,15 @@ uint64_t process_duplicate_guest_handle(
     struct pros_process *caller, uint64_t target_process_handle,
     uint64_t source_handle, uint32_t desired_access,
     uint8_t inheritable, uint8_t close_source);
+
+/* Map and initialize one process-shared Windows PEB; caller reserves its VA. */
+int process_attach_windows_peb(struct pros_process *process,
+                               uint64_t peb_user_va,
+                               uint64_t image_base,
+                               uint64_t ldr,
+                               uint64_t process_parameters,
+                               uint64_t process_heap,
+                               uint32_t processor_count);
 
 int process_create(struct pros_process *parent,
                    struct pros_process *child,
