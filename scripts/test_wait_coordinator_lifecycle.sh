@@ -205,3 +205,19 @@ sed -n '/^int process_set_state(/,/^uint32_t process_state(/p' "$ROOT/kernel/pro
 sed -n '/^int process_set_state(/,/^uint32_t process_state(/p' "$ROOT/kernel/process.c" | grep -Fq 'process_irq_restore(irq_flags)'
 sed -n '/^int thread_set_state(/,/^uint32_t thread_state(/p' "$ROOT/kernel/thread.c" | grep -Fq 'thread_irq_save()'
 sed -n '/^int thread_set_state(/,/^uint32_t thread_state(/p' "$ROOT/kernel/thread.c" | grep -Fq 'thread_irq_restore(irq_flags)'
+
+# Generic PROCESS/THREAD/EVENT owner dispatch must be wired to both guest wait syscalls.
+grep -Fq 'case PROS_OBJECT_PROCESS:' "$ROOT/kernel/object.c"
+grep -Fq 'case PROS_OBJECT_THREAD:' "$ROOT/kernel/object.c"
+grep -Fq 'process_coordinated_wait_ops()' "$ROOT/kernel/object.c"
+grep -Fq 'thread_coordinated_wait_ops()' "$ROOT/kernel/object.c"
+grep -Fq 'object_waitable_wait_many(wait_objects, 1u' "$ROOT/kernel/syscall.c"
+grep -Fq 'PROS_OBJECT_NONE, &object' "$ROOT/kernel/syscall.c"
+grep -Fq 'cpl3_wait_process_handle = pros_win_handle_install(' "$ROOT/kernel/kernel.c"
+grep -Fq 'cpl3_wait_thread_handle = pros_win_handle_install(' "$ROOT/kernel/kernel.c"
+grep -Fq 'wait_fixture[14] = cpl3_wait_process_handle' "$ROOT/kernel/kernel.c"
+grep -Fq 'wait_fixture[16] = cpl3_wait_thread_handle' "$ROOT/kernel/kernel.c"
+grep -Fq 'current PROCESS HANDLE' "$ROOT/boot/entry.asm"
+grep -Fq 'current THREAD HANDLE' "$ROOT/boot/entry.asm"
+grep -Fq '[PROCESS, auto-reset EVENT]' "$ROOT/boot/entry.asm"
+grep -Fq '[THREAD, auto-reset EVENT]' "$ROOT/boot/entry.asm"
