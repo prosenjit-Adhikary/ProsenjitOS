@@ -1903,6 +1903,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     (void)pros_health_watchdog_kick(1u);
 
     struct pros_process init_process;
+    uint64_t cpl3_wait_process_handle = PROS_WIN_HANDLE_INVALID;
+    uint64_t cpl3_wait_thread_handle = PROS_WIN_HANDLE_INVALID;
     if (process_manager_init() != 0 ||
         process_init(&init_process, 1, PROS_SECURITY_LIMITED) != 0 ||
         process_register(&init_process) != 0 ||
@@ -1952,6 +1954,13 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         process_set_state(&init_process, PROS_PROCESS_RUNNING) != 0 ||
         process_state(&init_process) != PROS_PROCESS_RUNNING) {
         serial_write("ProsenjitOS: ERROR initial process lifecycle test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    cpl3_wait_process_handle = pros_win_handle_install(
+        init_process.windows_handles, &init_process.object,
+        PROS_WIN_ACCESS_SYNCHRONIZE, PROSENJIT_CAP_READ, 0u);
+    if (cpl3_wait_process_handle == PROS_WIN_HANDLE_INVALID) {
+        serial_write("ProsenjitOS: ERROR CPL3 PROCESS wait HANDLE grant failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
 
@@ -4254,6 +4263,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     wait_fixture[1] = cpl3_wait_auto_handle;
     wait_fixture[2] = cpl3_wait_manual_handle;
     wait_fixture[3] = cpl3_wait_unsignaled_handle;
+    wait_fixture[4] = cpl3_wait_process_handle;
     wait_fixture[8] = cpl3_wait_unsignaled_handle;
     wait_fixture[9] = cpl3_wait_manual_handle;
     wait_fixture[10] = cpl3_wait_auto_handle;
@@ -4295,8 +4305,20 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     __asm__ volatile ("cli" ::: "memory");
     if (thread_current() != 0 || thread_has_runnable() ||
         thread_init(&cpl3_bootstrap_thread, &init_process, 0xD0C2u,
-                    (uint64_t)(uintptr_t)cpl3_bootstrap_user_thread_entry) != 0 ||
-        thread_enqueue(&cpl3_bootstrap_thread) != 0 ||
+                    (uint64_t)(uintptr_t)cpl3_bootstrap_user_thread_entry) != 0) {
+        serial_write("ProsenjitOS: ERROR bootstrap CPL3 thread initialization failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    cpl3_wait_thread_handle = pros_win_handle_install(
+        init_process.windows_handles, &cpl3_bootstrap_thread.waitable_object,
+        PROS_WIN_ACCESS_SYNCHRONIZE, PROSENJIT_CAP_READ, 0u);
+    if (cpl3_wait_thread_handle == PROS_WIN_HANDLE_INVALID) {
+        serial_write("ProsenjitOS: ERROR CPL3 THREAD wait HANDLE grant failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    wait_fixture[5] = cpl3_wait_thread_handle;
+
+    if (thread_enqueue(&cpl3_bootstrap_thread) != 0 ||
         thread_wait_worker_start() != 0 ||
         thread_schedule() != 0 ||
         thread_current() != &cpl3_bootstrap_thread ||
