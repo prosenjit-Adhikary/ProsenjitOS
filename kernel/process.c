@@ -2428,6 +2428,7 @@ static int process_windows_peb_selftest(void)
     uint64_t free_after = 0u;
     uint64_t physical = 0u;
     uint64_t flags = 0u;
+    uint64_t root_page = 0u, pdpt_page = 0u, pd_page = 0u, pt_page = 0u;
     const uint64_t peb_va = 0x000000800000A000ULL;
     int rc = -41;
 
@@ -2478,6 +2479,22 @@ static int process_windows_peb_selftest(void)
     rc = 0;
 
 cleanup:
+    if (process.windows_peb_user_va == peb_va && process.address_space.root) {
+        uint64_t pml4e = process.address_space.root[(peb_va >> 39) & 0x1FFu];
+        root_page = (uint64_t)(uintptr_t)process.address_space.root;
+        if (pml4e & PROSENJIT_PAGE_PRESENT) {
+            uint64_t *pdpt = (uint64_t *)(uintptr_t)(pml4e & 0x000FFFFFFFFFF000ULL);
+            uint64_t pdpte = pdpt[(peb_va >> 30) & 0x1FFu];
+            pdpt_page = (uint64_t)(uintptr_t)pdpt;
+            if (pdpte & PROSENJIT_PAGE_PRESENT) {
+                uint64_t *pd = (uint64_t *)(uintptr_t)(pdpte & 0x000FFFFFFFFFF000ULL);
+                uint64_t pde = pd[(peb_va >> 21) & 0x1FFu];
+                pd_page = (uint64_t)(uintptr_t)pd;
+                if (pde & PROSENJIT_PAGE_PRESENT)
+                    pt_page = pde & 0x000FFFFFFFFFF000ULL;
+            }
+        }
+    }
     if (process_spawn_abort(&process, 0) != 0)
         return -47;
     free_after = physical_memory_free_pages();
@@ -2487,6 +2504,14 @@ cleanup:
         return -49;
     if (physical_page_is_allocated(physical))
         return -50;
+    if (root_page && physical_page_is_allocated(root_page))
+        return -52;
+    if (pdpt_page && physical_page_is_allocated(pdpt_page))
+        return -53;
+    if (pd_page && physical_page_is_allocated(pd_page))
+        return -54;
+    if (pt_page && physical_page_is_allocated(pt_page))
+        return -55;
     if (free_after > free_before)
         return -51;
     if (free_after < free_before) {
