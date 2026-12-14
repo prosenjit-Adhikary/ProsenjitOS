@@ -196,6 +196,11 @@ grep -Fq 'Finite CPL3 wait must block, expire through the deadline worker' "$ROO
 grep -Fq 'mov rdi, [r14 + 24]' "$ROOT/boot/entry.asm"
 grep -Fq 'mov esi, 100                ; 100 ms finite timeout' "$ROOT/boot/entry.asm"
 grep -Fq 'mov ecx, 100                ; finite WaitAll deadline must block too' "$ROOT/boot/entry.asm"
+grep -Fq 'Mixed PROCESS/EVENT WaitAny must publish both owner links' "$ROOT/boot/entry.asm"
+grep -Fq 'lea rdi, [r14 + 272]        ; [current PROCESS, unsignaled EVENT]' "$ROOT/boot/entry.asm"
+grep -Fq 'mov ecx, 100                ; finite WaitAny deadline' "$ROOT/boot/entry.asm"
+grep -Fq 'wait_fixture[34] = cpl3_wait_process_handle' "$ROOT/kernel/kernel.c"
+grep -Fq 'wait_fixture[35] = cpl3_wait_unsignaled_handle' "$ROOT/kernel/kernel.c"
 grep -Fq 'cmp eax, 258' "$ROOT/boot/entry.asm"
 grep -Fq 'cmp eax, 1                    ; WAIT_OBJECT_0 + winner index' "$ROOT/boot/entry.asm"
 
