@@ -1706,6 +1706,11 @@ int thread_reap_process(struct pros_process *process) {
             thread->waitable_object.refcount == 0u ||
             thread->waitable_waiter_count != 0u ||
             thread->waitable_waiter_refs != 0u ||
+            /* Fixed-pool process/thread records may outlive registry reap
+             * while external THREAD HANDLE references remain. The scheduler
+             * ownership reference is dropped below; the final HANDLE release
+             * then drops the process-object anchor and frees the pool slot.
+             * Caller-owned records still require exactly the scheduler ref. */
             (!process->owned_storage &&
              thread->waitable_object.refcount != 1u) ||
             thread->waitable_object.finalizer != thread_process_anchor_finalizer ||
