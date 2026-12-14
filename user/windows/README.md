@@ -14,7 +14,12 @@ kernel syscall ABI.
   extension. They are not represented as the undocumented Windows TLS-array
   offset, and this structure is not claimed to be a complete Windows TEB.
 - `teb.c` provides initialization and bounds-checked per-thread LastError/TLS
-  accessors. The host regression proves two TEB instances do not share state.
+  accessors. Initialization validates canonical user bounds, full-page fit,
+  stack-bound ordering, and rejects TEB/stack overlap. The host regression
+  covers two-instance state isolation and malformed virtual-range boundaries.
+- A compile-time assertion ensures the compatibility prefix fits in one 4 KiB
+  page; this is a prerequisite for a future single-page TEB mapping, not proof
+  that a page is currently allocated or mapped.
 
 ## GS transition foundation (partial)
 
