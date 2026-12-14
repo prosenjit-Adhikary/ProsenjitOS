@@ -49,6 +49,19 @@ static int test_gs_runtime_accessors(void)
         pros_win_set_tls_slot(64u, 1u) == 0 ||
         pros_win_get_tls_slot(0u, 0) == 0)
         rc = -1;
+    SetLastError(0xBEEFu);
+    if (TlsSetValue(12u, (void *)(uintptr_t)0x12345678u) != 1 ||
+        TlsGetValue(12u) != (void *)(uintptr_t)0x12345678u ||
+        GetLastError() != 0u)
+        rc = -1;
+    if (TlsGetValue(13u) != 0 || GetLastError() != 0u)
+        rc = -1;
+    if (TlsGetValue(64u) != 0 ||
+        GetLastError() != PROS_WIN_ERROR_INVALID_PARAMETER)
+        rc = -1;
+    if (TlsSetValue(64u, (void *)(uintptr_t)1u) != 0 ||
+        GetLastError() != PROS_WIN_ERROR_INVALID_PARAMETER)
+        rc = -1;
 
     if (syscall(SYS_arch_prctl, ARCH_SET_GS,
                 (unsigned long)previous_gs) != 0)
