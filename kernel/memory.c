@@ -2,6 +2,15 @@
 #include "abi/boot.h"
 #include "include/irq_state.h"
 
+/* Host-side PMM fixtures cannot execute privileged CLI/STI instructions. */
+#ifdef PROSENJIT_HOST_TEST
+static inline uint64_t memory_irq_save_disable(void) { return 0u; }
+static inline void memory_irq_restore(uint64_t flags) { (void)flags; }
+#else
+#define memory_irq_save_disable() pros_irq_save_disable()
+#define memory_irq_restore(flags) pros_irq_restore(flags)
+#endif
+
 #define MULTIBOOT2_TAG_END 0u
 #define MULTIBOOT2_TAG_MMAP 6u
 #define MULTIBOOT2_MEMORY_AVAILABLE 1u
