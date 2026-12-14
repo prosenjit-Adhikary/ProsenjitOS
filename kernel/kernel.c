@@ -2431,7 +2431,7 @@ static void apic_test_lapic_timer(void)
 
     if (!boot_lapic_mmio || scheduler_hz == 0u ||
         pic_get_irq_mask(0u, &pit_irq_masked) != 0 || pit_irq_masked) {
-        serial_write("ProsenjitOS: LAPIC timer calibration unavailable; IRQ0 state or scheduler rate invalid\\n");
+        serial_write("ProsenjitOS: LAPIC timer calibration unavailable; IRQ0 state or scheduler rate invalid\n");
         if (use_pm_timer)
             apic_fallback_to_legacy_pic_pit(
                 "LAPIC timer preflight failed on PM-timer path");
@@ -2439,7 +2439,7 @@ static void apic_test_lapic_timer(void)
     }
     if (use_pm_timer &&
         (!boot_acpi_pm_timer_valid || acpi_pm_timer_read(&pm_start) != 0)) {
-        serial_write("ProsenjitOS: FADT PM timer read unavailable; refusing LINT0 NMI/APIC clock handoff\\n");
+        serial_write("ProsenjitOS: FADT PM timer read unavailable; refusing LINT0 NMI/APIC clock handoff\n");
         apic_fallback_to_legacy_pic_pit(
             "FADT PM timer unavailable for reserved-LINT0 calibration");
         return;
@@ -2471,8 +2471,8 @@ static void apic_test_lapic_timer(void)
         goto cleanup;
 
     serial_write(use_pm_timer ?
-        "ProsenjitOS: LAPIC timer one-shot calibration started against FADT PM timer\\n" :
-        "ProsenjitOS: LAPIC timer one-shot calibration started against PIT\\n");
+        "ProsenjitOS: LAPIC timer one-shot calibration started against FADT PM timer\n" :
+        "ProsenjitOS: LAPIC timer one-shot calibration started against PIT\n");
 
     if (use_pm_timer) {
         spin_budget = 500000000ULL;
@@ -2489,7 +2489,7 @@ static void apic_test_lapic_timer(void)
         }
         if (reference_ticks < reference_target_ticks) {
             rc = PROS_APIC_EBUSY;
-            serial_write("ProsenjitOS: FADT PM timer calibration reference timeout\\n");
+            serial_write("ProsenjitOS: FADT PM timer calibration reference timeout\n");
             goto cleanup;
         }
     } else {
@@ -2503,7 +2503,7 @@ static void apic_test_lapic_timer(void)
         reference_ticks = (uint32_t)(timer_ticks() - start_tick);
         if (reference_ticks < reference_target_ticks) {
             rc = PROS_APIC_EBUSY;
-            serial_write("ProsenjitOS: PIT calibration reference-clock timeout\\n");
+            serial_write("ProsenjitOS: PIT calibration reference-clock timeout\n");
             goto cleanup;
         }
     }
@@ -2543,7 +2543,7 @@ static void apic_test_lapic_timer(void)
     if (rc != PROS_APIC_OK)
         goto cleanup;
 
-    serial_write("ProsenjitOS: LAPIC timer periodic diagnostic delivery started\\n");
+    serial_write("ProsenjitOS: LAPIC timer periodic diagnostic delivery started\n");
     if (use_pm_timer) {
         if (acpi_pm_timer_read(&pm_start) != 0) {
             rc = PROS_APIC_EBUSY;
@@ -2597,7 +2597,7 @@ cleanup:
             allocated = 0u;
             if (rc == PROS_APIC_OK)
                 rc = PROS_APIC_EBUSY;
-            serial_write("ProsenjitOS: LAPIC timer diagnostic vector did not drain; global APIC delivery disabled and vector retained\\n");
+            serial_write("ProsenjitOS: LAPIC timer diagnostic vector did not drain; global APIC delivery disabled and vector retained\n");
         }
     }
 
@@ -2621,13 +2621,13 @@ cleanup:
         serial_hex64(periodic_count);
         serial_write("; diagnostic deliveries=");
         serial_hex64(boot_apic_lapic_timer_interrupts);
-        serial_write("; exactly-once EOI\\n");
+        serial_write("; exactly-once EOI\n");
 
         rc = apic_activate_lapic_scheduler_clock(periodic_count);
         if (rc != PROS_APIC_OK) {
             serial_write("ProsenjitOS: LAPIC scheduler clock activation failed; rc=");
             serial_hex64((uint64_t)(int64_t)rc);
-            serial_write("\\n");
+            serial_write("\n");
         }
     } else {
         if (rc == PROS_APIC_OK)
@@ -2640,7 +2640,7 @@ cleanup:
         serial_hex64(elapsed_counts);
         serial_write("; diagnostic deliveries=");
         serial_hex64(boot_apic_lapic_timer_interrupts);
-        serial_write("\\n");
+        serial_write("\n");
     }
 
     if (use_pm_timer && rc != PROS_APIC_OK)
