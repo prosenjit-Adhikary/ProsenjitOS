@@ -573,3 +573,31 @@ second mutation path outside that contract.
 
 Exact-head Build/Boot and Security Architecture checks are required for this
 change; no validation is claimed in this section until those runs complete.
+
+
+## 2026-12-14 — Generic PROCESS/THREAD/EVENT guest wait dispatch
+
+A source cross-check found that `object_waitable_wait_many()` was declared
+but had no implementation, while syscall 20/21 still required
+`PROS_OBJECT_EVENT`. This left the PROCESS/THREAD owner-operation tables
+disconnected from the guest HANDLE wait ABI even though SYNCHRONIZE access
+accepted those object types.
+
+The new generic dispatcher maps the three supported object types to their
+existing typed owner tables, publishes one registration link per object,
+and appends the existing deadline link only for finite waits. It preserves
+single-owner lock ordering by locking one owner at a time. The immediate
+WaitAll path performs all readiness checks before consuming any auto-reset
+EVENT; the blocking WaitAll path continues to use the existing EVENT
+reservation and post-detach handoff protocol.
+
+CPL3 boot fixtures now exercise the current PROCESS and THREAD handles plus
+mixed PROCESS/EVENT and THREAD/EVENT WaitAll timeout rollback. This is an
+implementation and regression addition, not yet a validation claim until
+exact-head CI completes.
+
+The Win32 API wrapper/TEB LastError boundary remains deliberately separate:
+the repository has no Windows user-mode PE runtime or TEB. Kernel wait
+syscalls return the documented WAIT result constants; a future user-mode
+runtime must own thread-local LastError semantics. The implementation remains
+UP-only pending a separate SMP synchronization design.
