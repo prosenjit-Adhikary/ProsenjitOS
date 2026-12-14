@@ -868,14 +868,19 @@ ipc_receive_retry: ;
             }
             if (current->wait_generation != generation_before_wait) {
                 uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+                uint32_t completed_winner = PROS_WAIT_WINNER_NONE;
                 if (pros_wait_completion_read(
-                        &current->wait_completion, &outcome, 0) != 1) {
+                        &current->wait_completion, &outcome,
+                        &completed_winner) != 1) {
                     registers[0] = PROSENJIT_WIN_WAIT_FAILED;
                     return;
                 }
-                registers[0] = outcome == PROS_WAIT_OUTCOME_SIGNALED
-                    ? PROSENJIT_WIN_WAIT_OBJECT_0
-                    : outcome == PROS_WAIT_OUTCOME_TIMED_OUT
+                registers[0] =
+                    outcome == PROS_WAIT_OUTCOME_SIGNALED &&
+                    completed_winner == 0u
+                        ? PROSENJIT_WIN_WAIT_OBJECT_0
+                    : outcome == PROS_WAIT_OUTCOME_TIMED_OUT &&
+                      completed_winner == PROS_WAIT_WINNER_NONE
                         ? PROSENJIT_WIN_WAIT_TIMEOUT
                         : PROSENJIT_WIN_WAIT_FAILED;
                 return;
