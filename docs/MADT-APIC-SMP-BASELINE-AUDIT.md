@@ -110,3 +110,15 @@ These are remaining implementation gaps, not merely CI-selection gaps. The defau
 - Security Architecture workflow `49220757260`: SUCCESS.
 - QEMU logs also reconfirm fixed LAPIC scheduler-clock activation and CPL3 user-mode/IPC milestones on both boot paths.
 - This is discovery groundwork only. FADT PM timer block decoding, I/O-port validation, PM timer monotonic-read self-test, and PM-timer-calibrated LAPIC handoff for the BSP LINT0-NMI-reserved branch remain unimplemented. Do not claim the reserved-LINT0 branch is solved.
+
+
+## FADT PM timer descriptor parser (2026-12-14)
+
+- Added `pros_acpi_fadt_decode_pm_timer()` in `kernel/acpi_fadt.c`. It validates FADT signature, declared bounds, checksum, PM_TMR_LEN, legacy I/O port range, and X_PM_TMR_BLK GAS address space/range.
+- Honors `TMR_VAL_EXT` to distinguish 24-bit and 32-bit PM timer counters and returns the corresponding wrap mask. X_PM_TMR_BLK takes precedence when it is usable; unsupported GAS spaces may fall back to a valid legacy PM_TMR_BLK.
+- Decodes System I/O and System Memory GAS descriptors without performing hardware access. Runtime MMIO mapping and timer reads are deliberately not claimed yet.
+- Added host tests for legacy I/O, 24/32-bit width, extended I/O and memory GAS, precedence/fallback, unsupported spaces, invalid address/length, missing timer, malformed signature, short table, checksum, and null arguments.
+- Exact tested code head: `50d25eb7184a6cc707889f16c423eee7d9289868`.
+- Build/Boot workflow `49221349937`: SUCCESS — FADT and root-table host tests, kernel build, ISO QEMU, and Native BIOS QEMU.
+- Security Architecture workflow `49221349969`: SUCCESS.
+- The descriptor parser is groundwork only. FADT discovery integration in the boot path, bounded PM timer I/O/MMIO reads, monotonic/wrap self-test, and PM-timer-calibrated LAPIC handoff for reserved BSP LINT0 NMI remain outstanding.
