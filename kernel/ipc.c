@@ -1,5 +1,6 @@
 #include "ipc.h"
 #include "thread.h"
+#include "irq_state.h"
 
 /*
  * Prevent the local timer interrupt from scheduling another thread while
@@ -8,9 +9,7 @@
  * already disabled.
  */
 static uint64_t ipc_lock(struct pros_ipc_channel *channel) {
-    uint64_t irq_flags;
-    __asm__ volatile ("pushfq; popq %0; cli"
-                      : "=r"(irq_flags) :: "memory");
+    uint64_t irq_flags = pros_irq_save_disable();
     while (__atomic_test_and_set(&channel->lock, __ATOMIC_ACQUIRE))
         __asm__ volatile ("pause");
     return irq_flags;
@@ -18,8 +17,7 @@ static uint64_t ipc_lock(struct pros_ipc_channel *channel) {
 
 static void ipc_unlock(struct pros_ipc_channel *channel, uint64_t irq_flags) {
     __atomic_clear(&channel->lock, __ATOMIC_RELEASE);
-    if (irq_flags & (1ull << 9))
-        __asm__ volatile ("sti" ::: "memory");
+    pros_irq_restore(irq_flags);
 }
 
 static int ipc_channel_valid(const struct pros_ipc_channel *channel) {
