@@ -45,6 +45,12 @@ mkdir -p "$BUILD/obj"
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" \
     "$ROOT/kernel/boot_protocol.c" "$ROOT/tests/boot_protocol_test.c" \
     -o "$BUILD/boot_protocol_test"
+
+# Validate the Windows x64 TEB compatibility prefix and per-thread isolation.
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" \
+    "$ROOT/user/windows/teb.c" "$ROOT/tests/windows_teb_test.c" \
+    -o "$BUILD/windows_teb_test"
+"$BUILD/windows_teb_test"
 "$BUILD/boot_protocol_test"
 
 # Exercise the real PMM initializer against a parsed v1 handoff. The host
