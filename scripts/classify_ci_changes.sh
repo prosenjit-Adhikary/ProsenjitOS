@@ -63,8 +63,10 @@ while IFS= read -r path || [[ -n "$path" ]]; do
   # boot paths. The QEMU paths exercise the shared CPL3/GS entry and return
   # machinery even before a Windows PE loader exists.
   case "$path" in
-    user/windows/*|tests/windows_teb_test.c|include/abi/windows_teb.h|\
+    user/windows/*|tests/windows_teb_test.c|tests/windows_peb_test.c|\
+    include/abi/windows_teb.h|include/abi/windows_peb.h|\
     include/abi/windows_runtime.h|kernel/thread.c|kernel/memory.c|\
+    kernel/process.c|kernel/include/process.h|\
     kernel/include/thread.h|kernel/include/memory.h)
       kernel_build=true
       iso_build=true
