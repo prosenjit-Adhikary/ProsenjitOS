@@ -657,6 +657,11 @@ ipc_receive_retry: ;
             int deadline_kind;
             int wait_rc;
             uint32_t acquired = 0u;
+            static uint32_t cpl3_wait_many_trace_count;
+            int trace_wait_many = (cpu_frame[1] & 3u) == 3u &&
+                                  cpl3_wait_many_trace_count < 4u;
+            if (trace_wait_many)
+                ++cpl3_wait_many_trace_count;
 
             if (!process || !current || !process->windows_handles ||
                 count_value == 0u ||
@@ -715,6 +720,17 @@ ipc_receive_retry: ;
             }
 
             generation_before_wait = current->wait_generation;
+            if (trace_wait_many) {
+                syscall_serial_write("ProsenjitOS: CPL3 HANDLE_WAIT_MANY entered count=");
+                syscall_serial_hex64(count);
+                syscall_serial_write(" mode=");
+                syscall_serial_hex64(wait_mode);
+                syscall_serial_write(" handles=");
+                syscall_serial_hex64(guest_handles[0]);
+                syscall_serial_write(",");
+                syscall_serial_hex64(guest_handles[1]);
+                syscall_serial_write("\\n");
+            }
             current->wait_api_object_count = count;
             current->wait_api_mode = wait_mode == PROS_WAIT_SET_ALL ? 3u : 2u;
             current->interrupt_frame = 0;
@@ -728,6 +744,17 @@ ipc_receive_retry: ;
                 wait_rc = object_waitable_wait_many(objects, count, wait_mode,
                     1u, deadline, &winner);
 
+            if (trace_wait_many) {
+                syscall_serial_write("ProsenjitOS: CPL3 HANDLE_WAIT_MANY registration rc=");
+                syscall_serial_hex64((uint64_t)(int64_t)wait_rc);
+                syscall_serial_write(" state=");
+                syscall_serial_hex64(current->state);
+                syscall_serial_write(" links=");
+                syscall_serial_hex64(current->wait_registration.link_count);
+                syscall_serial_write(" deadline_active=");
+                syscall_serial_hex64(current->wait_deadline_active);
+                syscall_serial_write("\\n");
+            }
             int release_failed = 0;
             for (uint32_t i = 0u; i < count; ++i)
                 if (object_release(objects[i]) != 0)
@@ -761,6 +788,15 @@ ipc_receive_retry: ;
                         (wait_mode == PROS_WAIT_SET_ANY ? completed_winner : 0u);
                 else
                     registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+                if (trace_wait_many) {
+                    syscall_serial_write("ProsenjitOS: CPL3 HANDLE_WAIT_MANY completion outcome=");
+                    syscall_serial_hex64(outcome);
+                    syscall_serial_write(" winner=");
+                    syscall_serial_hex64(completed_winner);
+                    syscall_serial_write(" result=");
+                    syscall_serial_hex64(registers[0]);
+                    syscall_serial_write("\\n");
+                }
                 return;
             }
             if (wait_mode == PROS_WAIT_SET_ALL || winner < count)
@@ -768,6 +804,13 @@ ipc_receive_retry: ;
                     (wait_mode == PROS_WAIT_SET_ANY ? winner : 0u);
             else
                 registers[0] = PROSENJIT_WIN_WAIT_FAILED;
+            if (trace_wait_many) {
+                syscall_serial_write("ProsenjitOS: CPL3 HANDLE_WAIT_MANY immediate winner=");
+                syscall_serial_hex64(winner);
+                syscall_serial_write(" result=");
+                syscall_serial_hex64(registers[0]);
+                syscall_serial_write("\\n");
+            }
             return;
         }
 
