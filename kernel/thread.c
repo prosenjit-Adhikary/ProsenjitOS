@@ -6,6 +6,7 @@
 #include "memory.h"
 #include "paging.h"
 #include "wait_completion.h"
+#include "wait_worker.h"
 
 static uint64_t thread_irq_save(void) {
     uint64_t flags;
@@ -23,6 +24,8 @@ static struct pros_thread *runq_tail;
 static struct pros_thread *current_thread;
 static struct pros_thread *thread_registry;
 static volatile uint8_t thread_scheduler_preemption_enabled;
+
+static int thread_waitable_notify(struct pros_thread *thread);
 
 static void thread_process_anchor_finalizer(struct pros_object *object,
                                              void *context);
@@ -957,6 +960,7 @@ void thread_bootstrap(struct pros_thread *thread) {
     thread->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
     thread->blocked_syscall = 0u;
     thread->state = PROS_THREAD_DEAD;
+    (void)thread_waitable_notify(thread);
 
     /*
      * Keep local IRQs disabled across DEAD publication and the scheduler
@@ -1007,6 +1011,8 @@ int thread_manager_selftest_reset(void) {
             it->waitable_object.reserved != 0u ||
             it->waitable_object.flags != 0u ||
             it->waitable_object.refcount != 1u ||
+            it->waitable_waiter_count != 0u ||
+            it->waitable_waiter_refs != 0u ||
             it->wait_registration_pins != 0u ||
             it->wait_pin_kind != PROS_THREAD_WAIT_NONE ||
             it->wait_pin_owner != 0 ||
@@ -1142,6 +1148,10 @@ static int thread_initialize(struct pros_thread *thread,
                          thread->kernel_stack_size;
 
     object_init(&thread->waitable_object, PROS_OBJECT_THREAD);
+    thread->waitable_waiter_count = 0u;
+    thread->waitable_waiter_refs = 0u;
+    for (uint32_t i = 0u; i < PROS_THREAD_WAITERS_MAX; ++i)
+        thread->waitable_waiters[i] = 0;
     if (process) {
         uint64_t anchor_flags = thread_irq_save();
         if (process->thread_object_anchors == UINT32_MAX ||
@@ -1655,6 +1665,11 @@ int thread_terminate_process(struct pros_process *process) {
         (void)thread_activate_bootstrap_stack();
     }
     thread_irq_restore(irq_flags);
+    /* Notify external THREAD HANDLE waiters after all target threads are DEAD. */
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next)
+        if (thread->process == process && thread->state == PROS_THREAD_DEAD)
+            (void)thread_waitable_notify(thread);
     return 0;
 }
 
@@ -1691,6 +1706,8 @@ int thread_reap_process(struct pros_process *process) {
             thread->waitable_object.reserved != 0u ||
             (thread->waitable_object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
             thread->waitable_object.refcount == 0u ||
+            thread->waitable_waiter_count != 0u ||
+            thread->waitable_waiter_refs != 0u ||
             (!process->owned_storage &&
              thread->waitable_object.refcount != 1u) ||
             thread->waitable_object.finalizer != thread_process_anchor_finalizer ||
@@ -1798,6 +1815,8 @@ int thread_reap_kernel(struct pros_thread *thread) {
         thread->waitable_object.reserved != 0u ||
         thread->waitable_object.flags != 0u ||
         thread->waitable_object.refcount != 1u ||
+        thread->waitable_waiter_count != 0u ||
+        thread->waitable_waiter_refs != 0u ||
         thread->waitable_object.finalizer != 0 ||
         thread->waitable_object.finalizer_context != 0)
         return -1;
@@ -1836,6 +1855,8 @@ int thread_set_state(struct pros_thread *thread, uint32_t state) {
 
 out:
     thread_irq_restore(irq_flags);
+    if (rc == 0 && state == PROS_THREAD_DEAD)
+        (void)thread_waitable_notify(thread);
     return rc;
 }
 
@@ -1864,6 +1885,339 @@ int thread_object_is_signaled(const struct pros_thread *thread)
 
     thread_irq_restore(irq_flags);
     return result;
+}
+
+
+#define PROS_THREAD_WAIT_SERVICE_MAX 128u
+
+struct thread_wait_notice {
+    struct pros_wait_deferred_reservation reservation;
+    struct pros_thread *thread;
+    uint64_t generation;
+    uint8_t commit;
+};
+
+static const struct pros_wait_owner_ops thread_coordinated_wait_ops_table;
+
+static int thread_waiter_find_locked(
+    const struct pros_thread *owner,
+    const struct pros_wait_registration_link *link, uint32_t *index_out)
+{
+    uint32_t found = 0u, matches = 0u;
+    if (!owner || !link)
+        return -1;
+    for (uint32_t i = 0u; i < owner->waitable_waiter_count; ++i) {
+        if (owner->waitable_waiters[i] == link) {
+            found = i;
+            ++matches;
+        }
+    }
+    if (matches != 1u)
+        return -1;
+    if (index_out)
+        *index_out = found;
+    return 0;
+}
+
+static int thread_waitable_valid_locked(const struct pros_thread *owner)
+{
+    if (!owner || owner->waitable_object.type != PROS_OBJECT_THREAD ||
+        owner->waitable_object.subtype != PROS_OBJECT_SUBTYPE_GENERIC ||
+        owner->waitable_object.reserved != 0u ||
+        owner->waitable_object.refcount == 0u ||
+        (owner->waitable_object.flags & ~PROS_OBJECT_FLAGS_ALL) != 0u ||
+        owner->waitable_waiter_count > PROS_THREAD_WAITERS_MAX ||
+        owner->waitable_waiter_refs < owner->waitable_waiter_count)
+        return 0;
+    for (uint32_t i = 0u; i < owner->waitable_waiter_count; ++i) {
+        struct pros_wait_registration_link *link =
+            owner->waitable_waiters[i];
+        struct pros_thread *waiter =
+            (link && link->registration) ? link->registration->thread : 0;
+        if (!link || !waiter || link->ops !=
+                &thread_coordinated_wait_ops_table ||
+            !pros_wait_registration_link_valid(link, waiter,
+                link->generation, PROS_THREAD_WAIT_THREAD, (void *)owner) ||
+            waiter->wait_generation != link->generation ||
+            (waiter->state != PROS_THREAD_RUNNING &&
+             waiter->state != PROS_THREAD_BLOCKED) ||
+            waiter->wait_kind != PROS_THREAD_WAIT_NONE ||
+            waiter->wait_channel || waiter->wait_ops)
+            return 0;
+        for (uint32_t j = i + 1u; j < owner->waitable_waiter_count; ++j)
+            if (owner->waitable_waiters[j] == link)
+                return 0;
+    }
+    for (uint32_t i = owner->waitable_waiter_count;
+         i < PROS_THREAD_WAITERS_MAX; ++i)
+        if (owner->waitable_waiters[i])
+            return 0;
+    return 1;
+}
+
+static int thread_waitable_publish_locked(
+    struct pros_wait_registration_link *link)
+{
+    struct pros_thread *owner =
+        link ? (struct pros_thread *)link->owner : 0;
+    if (!owner || !thread_waitable_valid_locked(owner) ||
+        owner->waitable_waiter_count >= PROS_THREAD_WAITERS_MAX)
+        return -1;
+    for (uint32_t i = 0u; i < owner->waitable_waiter_count; ++i)
+        if (owner->waitable_waiters[i] == link)
+            return -1;
+    owner->waitable_waiters[owner->waitable_waiter_count++] = link;
+    return 0;
+}
+
+static int thread_waitable_validate_locked(
+    const struct pros_wait_registration_link *link)
+{
+    struct pros_thread *owner =
+        link ? (struct pros_thread *)link->owner : 0;
+    struct pros_thread *waiter =
+        (link && link->registration) ? link->registration->thread : 0;
+    return owner && waiter && link->ops ==
+        &thread_coordinated_wait_ops_table &&
+        thread_waitable_valid_locked(owner) &&
+        pros_wait_registration_link_valid(link, waiter, link->generation,
+            PROS_THREAD_WAIT_THREAD, owner) &&
+        thread_waiter_find_locked(owner, link, 0) == 0 ? 0 : -1;
+}
+
+static int thread_waitable_claim_locked(
+    struct pros_wait_registration_link *link, uint32_t outcome)
+{
+    if (thread_waitable_validate_locked(link) != 0)
+        return -1;
+    return pros_wait_registration_claim_link(link, outcome);
+}
+
+static int thread_waitable_recheck_locked(
+    struct pros_wait_registration_link *link)
+{
+    struct pros_thread *owner =
+        link ? (struct pros_thread *)link->owner : 0;
+    if (!owner || thread_waitable_validate_locked(link) != 0)
+        return -1;
+    uint32_t outcome = PROS_WAIT_OUTCOME_NONE;
+    if (owner->waitable_object.flags & PROS_OBJECT_FLAG_REVOKED)
+        outcome = PROS_WAIT_OUTCOME_REVOKED;
+    else if (owner->state == PROS_THREAD_DEAD)
+        outcome = PROS_WAIT_OUTCOME_SIGNALED;
+    else if (owner->state <= PROS_THREAD_BLOCKED)
+        return 0;
+    else
+        return -1;
+    int rc = thread_waitable_claim_locked(link, outcome);
+    if (rc == 1)
+        return 1;
+    if (rc == 2)
+        return 0; /* DEAD is persistent and contributes a WaitAll bit. */
+    if (rc == 0) {
+        uint32_t state = PROS_WAIT_COORDINATOR_EMPTY;
+        if (pros_wait_coordinator_read(&link->registration->coordinator,
+                link->generation, &state, 0, 0) == 0 &&
+            state >= PROS_WAIT_COORDINATOR_COMPLETED)
+            return 1;
+    }
+    return rc < 0 ? -1 : 0;
+}
+
+static int thread_waitable_detach_locked(
+    struct pros_wait_registration_link *link)
+{
+    struct pros_thread *owner =
+        link ? (struct pros_thread *)link->owner : 0;
+    uint32_t index = 0u;
+    if (!owner || thread_waitable_validate_locked(link) != 0 ||
+        thread_waiter_find_locked(owner, link, &index) != 0)
+        return -1;
+    for (uint32_t i = index + 1u; i < owner->waitable_waiter_count; ++i)
+        owner->waitable_waiters[i - 1u] = owner->waitable_waiters[i];
+    --owner->waitable_waiter_count;
+    owner->waitable_waiters[owner->waitable_waiter_count] = 0;
+    return 0;
+}
+
+static int thread_waitable_lock_owner(void *owner, uint64_t *token)
+{
+    if (!owner || !token)
+        return -1;
+    *token = thread_irq_save();
+    return 0;
+}
+
+static void thread_waitable_unlock_owner(void *owner, uint64_t token)
+{
+    (void)owner;
+    thread_irq_restore(token);
+}
+
+static int thread_waitable_retain_owner(void *opaque)
+{
+    struct pros_thread *owner = (struct pros_thread *)opaque;
+    if (!owner || owner->waitable_waiter_refs == UINT32_MAX ||
+        object_retain(&owner->waitable_object) != 0)
+        return -1;
+    ++owner->waitable_waiter_refs;
+    return 0;
+}
+
+static int thread_waitable_release_owner(void *opaque)
+{
+    struct pros_thread *owner = (struct pros_thread *)opaque;
+    if (!owner || owner->waitable_waiter_refs == 0u ||
+        object_release(&owner->waitable_object) != 0)
+        return -1;
+    --owner->waitable_waiter_refs;
+    return 0;
+}
+
+static int thread_waitable_preflight_cancel(
+    struct pros_wait_registration_link *link)
+{
+    return thread_waitable_validate_locked(link);
+}
+
+static int thread_waitable_cancel_locked(
+    struct pros_wait_registration_link *link)
+{
+    return thread_waitable_detach_locked(link);
+}
+
+static int thread_waitable_notify_locked(
+    struct pros_thread *owner, struct thread_wait_notice *notices,
+    uint32_t *notice_count)
+{
+    if (!owner || !notices || !notice_count ||
+        !thread_waitable_valid_locked(owner))
+        return -1;
+    if (owner->state != PROS_THREAD_DEAD &&
+        !(owner->waitable_object.flags & PROS_OBJECT_FLAG_REVOKED))
+        return 0;
+
+    for (uint32_t i = 0u; i < owner->waitable_waiter_count; ++i) {
+        struct pros_wait_registration_link *link = owner->waitable_waiters[i];
+        struct pros_thread *waiter = link->registration->thread;
+        struct thread_wait_notice notice = { { 0, 0u }, 0, 0u, 0u };
+        if (*notice_count >= PROS_THREAD_WAITERS_MAX)
+            return -1;
+        if (thread_waitable_validate_locked(link) != 0)
+            return -1;
+        if (thread_wait_worker_reserve(&notice.reservation) != 0)
+            continue;
+        if (thread_wait_deferred_retain(waiter) != 0) {
+            (void)thread_wait_worker_cancel_reservation(
+                &notice.reservation);
+            continue;
+        }
+        uint32_t outcome =
+            (owner->waitable_object.flags & PROS_OBJECT_FLAG_REVOKED)
+                ? PROS_WAIT_OUTCOME_REVOKED
+                : PROS_WAIT_OUTCOME_SIGNALED;
+        int claim = thread_waitable_claim_locked(link, outcome);
+        notice.thread = waiter;
+        notice.generation = link->generation;
+        notice.commit = claim == 1u ? 1u : 0u;
+        notices[(*notice_count)++] = notice;
+    }
+    return 0;
+}
+
+static int thread_waitable_dispatch_notices(
+    struct thread_wait_notice *notices, uint32_t count)
+{
+    int result = 0;
+    for (uint32_t i = 0u; i < count; ++i) {
+        struct thread_wait_notice *notice = &notices[i];
+        if (notice->commit) {
+            int rc;
+            do {
+                rc = thread_wait_worker_commit_pre_retained(
+                    &notice->reservation, notice->thread,
+                    notice->generation);
+                if (rc == -4)
+                    __asm__ volatile ("pause");
+            } while (rc == -4);
+            if (rc == 0 || rc == 1 || rc == -2)
+                continue;
+            if (thread_wait_worker_cancel_reservation(
+                    &notice->reservation) == 0)
+                thread_wait_deferred_release(notice->thread);
+            result = -1;
+        } else {
+            if (thread_wait_worker_cancel_reservation(
+                    &notice->reservation) != 0)
+                result = -1;
+            thread_wait_deferred_release(notice->thread);
+        }
+    }
+    return result;
+}
+
+static int thread_waitable_notify(struct pros_thread *owner)
+{
+    struct thread_wait_notice notices[PROS_THREAD_WAITERS_MAX] = { 0 };
+    uint32_t count = 0u;
+    uint64_t flags = thread_irq_save();
+    int rc = thread_waitable_notify_locked(owner, notices, &count);
+    thread_irq_restore(flags);
+    int dispatch_rc = thread_waitable_dispatch_notices(notices, count);
+    return rc == 0 && dispatch_rc == 0 ? 0 : -1;
+}
+
+static int thread_waitable_retry(struct pros_wait_registration_link *link)
+{
+    struct pros_thread *owner =
+        link ? (struct pros_thread *)link->owner : 0;
+    return owner ? thread_waitable_notify(owner) : -1;
+}
+
+static const struct pros_wait_owner_ops thread_coordinated_wait_ops_table = {
+    .kind = PROS_THREAD_WAIT_THREAD,
+    .retain_owner = thread_waitable_retain_owner,
+    .release_owner = thread_waitable_release_owner,
+    .publish_locked = thread_waitable_publish_locked,
+    .validate_locked = thread_waitable_validate_locked,
+    .claim_locked = thread_waitable_claim_locked,
+    .recheck_locked = thread_waitable_recheck_locked,
+    .retry = thread_waitable_retry,
+    .preflight_cancel = thread_waitable_preflight_cancel,
+    .detach_locked = thread_waitable_detach_locked,
+    .cancel_locked = thread_waitable_cancel_locked,
+    .lock_owner = thread_waitable_lock_owner,
+    .unlock_owner = thread_waitable_unlock_owner,
+};
+
+const struct pros_wait_owner_ops *thread_coordinated_wait_ops(void)
+{
+    return &thread_coordinated_wait_ops_table;
+}
+
+int thread_waitable_service(void)
+{
+    struct pros_thread *snapshot[PROS_THREAD_WAIT_SERVICE_MAX];
+    uint32_t count = 0u;
+    uint64_t flags = thread_irq_save();
+    int rc = 0;
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next) {
+        if (count == PROS_THREAD_WAIT_SERVICE_MAX ||
+            object_retain(&thread->waitable_object) != 0) {
+            rc = -1;
+            break;
+        }
+        snapshot[count++] = thread;
+    }
+    thread_irq_restore(flags);
+    for (uint32_t i = 0u; i < count; ++i) {
+        if (thread_waitable_notify(snapshot[i]) != 0)
+            rc = -1;
+        if (object_release(&snapshot[i]->waitable_object) != 0)
+            rc = -1;
+    }
+    return rc;
 }
 
 int thread_enqueue(struct pros_thread *thread) {
@@ -2042,6 +2396,7 @@ static struct pros_thread *thread_dequeue_for_dispatch(
             next->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
             next->blocked_syscall = 0u;
             next->state = PROS_THREAD_DEAD;
+            (void)thread_waitable_notify(next);
             continue;
         }
 
@@ -2278,6 +2633,7 @@ static int thread_invalid_frame_cleanup(struct pros_thread *thread)
     thread->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
     thread->state = PROS_THREAD_DEAD;
     thread_irq_restore(flags);
+    (void)thread_waitable_notify(thread);
     return 0;
 }
 
@@ -2347,6 +2703,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         prev->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
         prev->continuation_kind = PROS_THREAD_CONTINUATION_NONE;
         prev->state = PROS_THREAD_DEAD;
+        (void)thread_waitable_notify(prev);
         current_thread = 0;
         (void)thread_activate_bootstrap_stack();
         for (;;) __asm__ volatile ("sti; hlt" ::: "memory");
