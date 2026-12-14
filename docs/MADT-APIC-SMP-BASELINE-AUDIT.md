@@ -122,3 +122,17 @@ These are remaining implementation gaps, not merely CI-selection gaps. The defau
 - Build/Boot workflow `49221349937`: SUCCESS — FADT and root-table host tests, kernel build, ISO QEMU, and Native BIOS QEMU.
 - Security Architecture workflow `49221349969`: SUCCESS.
 - The descriptor parser is groundwork only. FADT discovery integration in the boot path, bounded PM timer I/O/MMIO reads, monotonic/wrap self-test, and PM-timer-calibrated LAPIC handoff for reserved BSP LINT0 NMI remain outstanding.
+
+
+## Reserved-LINT0 PM-timer scheduler handoff (2026-12-14)
+
+- Boot now discovers FADT/FACP through the generic validated SDT lookup, decodes the PM timer descriptor, maps System Memory GAS only through the MMIO mapping API, and performs a bounded monotonic-read self-test before marking the reference usable.
+- When BSP LINT0 is firmware-reserved for NMI, PIC ExtINT is withheld. If the FADT PM timer passed validation, the LAPIC remains available and its down-counter is calibrated against the independent 3,579,545 Hz PM timer. Otherwise APIC delivery is disabled and legacy PIC/PIT IRQ0 is restored with readback verification.
+- The scheduler handoff masks PIC IRQ0, activates fixed LAPIC vector 0x40, verifies delivery and exactly-once EOI, and only then allows BSP firmware LINT NMI activation. RTC GSI testing runs after the clock handoff; per-vector LAPIC timer EOI accounting prevents scheduler ticks from being mistaken for RTC EOIs.
+- Corrected LAPIC period arithmetic for unequal reference and target frequencies. The old expression happened to work only when both frequencies matched (the PIT diagnostic case); PM timer calibration now uses `elapsed_counts * reference_hz / (reference_ticks * target_hz)`. Host regressions cover the 3.579545 MHz to 100 Hz conversion.
+- Added a test-only compile-time MADT LINT0-NMI injection. The normal kernel is built without this define; a second test kernel injects an all-processors LINT0 NMI record after the production MADT parser and exercises the reserved-LINT0 branch in QEMU with the real FADT PM timer.
+- QEMU test script `scripts/test_lint0_nmi_pm_timer_qemu.sh` requires PM-timer calibration, fixed-vector scheduler activation, BSP LINT NMI activation, RTC GSI exactly-once EOI, and CPL3/IPC markers. It also fails if LINT0 ExtINT is configured in the reserved-NMI test boot.
+- Exact tested code head: `ea47cd48bdc4a1e61ceb96649b85e84279fb800a`.
+- Build/Boot workflow `49225000403`: SUCCESS — host tests, normal ISO QEMU, dedicated reserved-LINT0 PM-timer QEMU, and Native BIOS QEMU.
+- Security Architecture workflow `49225000495`: SUCCESS.
+- The PM-timer runtime branch is now software/QEMU validated. Physical hardware behavior and actual firmware-provided BSP LINT0 NMI tables still require hardware testing. AP INIT/SIPI startup, AP-local architecture setup, and SMP-safe scheduler/allocator/locking remain separate incomplete milestones.
