@@ -416,3 +416,18 @@ This follow-up has not yet been built or boot-tested.
   the result is **not yet tested** until exact-head QEMU runs complete.
 - This does not yet cover an infinite wait, a signal winning a blocking race,
   blocking WaitAny/WaitAll, user-mode Win32 wrappers or `GetLastError`.
+
+
+### CPL3 finite WaitAll continuation fixture — 2026-12-14
+
+- Extended the existing Ring-3 guest fixture so syscall 21 performs a real
+  finite 100 ms WaitAll on the already-signaled auto-reset EVENT plus the
+  unsignaled manual-reset EVENT. The syscall must block and resume through
+  the shared deadline worker with `WAIT_TIMEOUT`.
+- The following single-HANDLE probe still requires the auto-reset EVENT to be
+  signaled, proving a timed-out partial WaitAll did not consume its member.
+- The lifecycle source guard now requires the finite WaitAll timeout argument
+  in the actual CPL3 assembly fixture.
+- Commits: `decdea31322e7cc94707bef027dbc4683374aa09` (guest fixture) and
+  `4401ac50bad5ba34d8bb8892ea17ef6d7eb33391` (source guard).
+- Exact-head Build/Boot and Security Architecture validation is pending.
