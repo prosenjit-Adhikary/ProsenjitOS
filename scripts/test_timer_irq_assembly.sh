@@ -448,7 +448,8 @@ for invariant in \
     'apic_fallback_to_legacy_pic_pit(' \
     'apic_rtc_cmos_write(0x0Bu, old_register_b)' \
     'apic_rtc_cmos_write(0x0Au, old_register_a)' \
-    'apic_eoi_dispatch_count - eoi_count_before' \
+    'apic_lapic_timer_eoi_count - timer_eoi_count_before' \
+    'eoi_count_delta - timer_eoi_delta' \
     'boot_apic_rtc_handler_entries'; do
     grep -Fq "$invariant" <<<"$RTC_TEST" || {
         echo "RTC GSI rollback/EOI invariant missing: $invariant" >&2
@@ -670,7 +671,7 @@ for invariant in \
     'pic_get_irq_mask(0u, &verify_masked)' \
     'pros_apic_lapic_timer_set_mask(boot_lapic_mmio, 0u)' \
     'timer_irq_count() - irq_before' \
-    'apic_eoi_dispatch_count - eoi_before' \
+    'apic_lapic_timer_eoi_count - timer_eoi_before' \
     'pros_apic_lapic_timer_stop(boot_lapic_mmio)' \
     'pic_set_irq_mask(0u, 0u)' \
     'monotonic tick counter preserved'; do
