@@ -190,7 +190,7 @@ static int thread_is_queued(const struct pros_thread *thread) {
 }
 
 /* Unlink a specific queued thread without disturbing other runnable entries. */
-static int thread_remove_queued(struct pros_thread *thread) {
+static int thread_remove_queued_impl(struct pros_thread *thread) {
     if (!thread) return -1;
     struct pros_thread *it = runq_head;
     while (it && it != thread) it = it->next;
@@ -204,6 +204,13 @@ static int thread_remove_queued(struct pros_thread *thread) {
     it->prev = 0;
     return 0;
 }
+static int thread_remove_queued(struct pros_thread *thread) {
+    uint64_t irq_flags = pros_irq_save_disable();
+    int rc = thread_remove_queued_impl(thread);
+    pros_irq_restore(irq_flags);
+    return rc;
+}
+
 
 static int thread_process_runnable(const struct pros_thread *thread) {
     if (!thread) return 0;
@@ -270,7 +277,7 @@ void thread_bootstrap(struct pros_thread *thread) {
 }
 extern void thread_start_trampoline(void);
 
-int thread_manager_init(void) {
+static int thread_manager_init_impl(void) {
     if (thread_set_current_local(0) != 0) return -1;
     runq_head = 0;
     runq_tail = 0;
@@ -278,6 +285,13 @@ int thread_manager_init(void) {
     for (uint32_t i = 0; i < (PROS_THREAD_STACK_SLOT_COUNT + 63u) / 64u; ++i)
         thread_stack_slots[i] = 0u;
     return 0;
+}
+
+int thread_manager_init(void) {
+    uint64_t irq_flags = pros_irq_save_disable();
+    int rc = thread_manager_init_impl();
+    pros_irq_restore(irq_flags);
+    return rc;
 }
 
 static int thread_initialize(struct pros_thread *thread,
@@ -350,13 +364,19 @@ static int thread_initialize(struct pros_thread *thread,
 
 int thread_init(struct pros_thread *thread, struct pros_process *process,
                 uint64_t tid, uint64_t entry) {
-    return thread_initialize(thread, process, PROS_THREAD_OWNER_PROCESS,
-                             tid, entry);
+    uint64_t irq_flags = pros_irq_save_disable();
+    int rc = thread_initialize(thread, process, PROS_THREAD_OWNER_PROCESS,
+                               tid, entry);
+    pros_irq_restore(irq_flags);
+    return rc;
 }
 
 int thread_init_kernel(struct pros_thread *thread, uint64_t tid,
                        uint64_t entry) {
-    return thread_initialize(thread, 0, PROS_THREAD_OWNER_KERNEL, tid, entry);
+    uint64_t irq_flags = pros_irq_save_disable();
+    int rc = thread_initialize(thread, 0, PROS_THREAD_OWNER_KERNEL, tid, entry);
+    pros_irq_restore(irq_flags);
+    return rc;
 }
 
 int thread_process_is_current(const struct pros_process *process) {
@@ -478,7 +498,7 @@ int thread_reap_process(struct pros_process *process) {
     }
     return 0;
 }
-int thread_reap_kernel(struct pros_thread *thread) {
+static int thread_reap_kernel_impl(struct pros_thread *thread) {
     if (!thread || thread->owner_kind != PROS_THREAD_OWNER_KERNEL ||
         thread->process || thread == thread_current_local() ||
         thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
@@ -507,8 +527,15 @@ int thread_reap_kernel(struct pros_thread *thread) {
     thread->blocked_syscall = 0;
     return 0;
 }
+int thread_reap_kernel(struct pros_thread *thread) {
+    uint64_t irq_flags = pros_irq_save_disable();
+    int rc = thread_reap_kernel_impl(thread);
+    pros_irq_restore(irq_flags);
+    return rc;
+}
 
-int thread_set_state(struct pros_thread *thread, uint32_t state) {
+
+static int thread_set_state_impl(struct pros_thread *thread, uint32_t state) {
     if (!thread || state > PROS_THREAD_DEAD) return -1;
     if (thread->state == PROS_THREAD_DEAD && state != PROS_THREAD_DEAD)
         return -1;
@@ -519,12 +546,19 @@ int thread_set_state(struct pros_thread *thread, uint32_t state) {
     thread->state = state;
     return 0;
 }
+int thread_set_state(struct pros_thread *thread, uint32_t state) {
+    uint64_t irq_flags = pros_irq_save_disable();
+    int rc = thread_set_state_impl(thread, state);
+    pros_irq_restore(irq_flags);
+    return rc;
+}
+
 
 uint32_t thread_state(const struct pros_thread *thread) {
     return thread ? thread->state : PROS_THREAD_DEAD;
 }
 
-int thread_enqueue(struct pros_thread *thread) {
+static int thread_enqueue_impl(struct pros_thread *thread) {
     if (!thread || thread->state == PROS_THREAD_DEAD ||
         thread->state == PROS_THREAD_BLOCKED ||
         !thread_process_runnable(thread))
@@ -540,8 +574,15 @@ int thread_enqueue(struct pros_thread *thread) {
     runq_tail = thread;
     return 0;
 }
+int thread_enqueue(struct pros_thread *thread) {
+    uint64_t irq_flags = pros_irq_save_disable();
+    int rc = thread_enqueue_impl(thread);
+    pros_irq_restore(irq_flags);
+    return rc;
+}
 
-struct pros_thread *thread_dequeue(void) {
+
+static struct pros_thread * thread_dequeue_impl(void) {
     struct pros_thread *thread = runq_head;
     if (!thread) return 0;
     runq_head = thread->next;
@@ -551,6 +592,13 @@ struct pros_thread *thread_dequeue(void) {
     thread->prev = 0;
     return thread;
 }
+struct pros_thread * thread_dequeue(void) {
+    uint64_t irq_flags = pros_irq_save_disable();
+    struct pros_thread * rc = thread_dequeue_impl();
+    pros_irq_restore(irq_flags);
+    return rc;
+}
+
 
 struct pros_thread *thread_current(void) {
     return thread_current_local();
@@ -865,7 +913,7 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
     return frame;
 }
 
-int thread_block(void *wait_channel) {
+static int thread_block_impl(void *wait_channel) {
     struct pros_thread *current = thread_current_local();
     if (!current || !wait_channel || current->state != PROS_THREAD_RUNNING)
         return -1;
@@ -873,8 +921,15 @@ int thread_block(void *wait_channel) {
     current->state = PROS_THREAD_BLOCKED;
     return 0;
 }
+int thread_block(void *wait_channel) {
+    uint64_t irq_flags = pros_irq_save_disable();
+    int rc = thread_block_impl(wait_channel);
+    pros_irq_restore(irq_flags);
+    return rc;
+}
 
-int thread_wake(struct pros_thread *thread) {
+
+static int thread_wake_impl(struct pros_thread *thread) {
     if (!thread || thread->state != PROS_THREAD_BLOCKED ||
         !thread_process_runnable(thread))
         return -1;
@@ -915,6 +970,13 @@ int thread_wake(struct pros_thread *thread) {
     thread->wait_channel = 0;
     return 0;
 }
+int thread_wake(struct pros_thread *thread) {
+    uint64_t irq_flags = pros_irq_save_disable();
+    int rc = thread_wake_impl(thread);
+    pros_irq_restore(irq_flags);
+    return rc;
+}
+
 
 static void thread_kernel_selftest_entry(void) { }
 
