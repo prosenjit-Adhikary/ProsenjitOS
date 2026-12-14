@@ -1201,7 +1201,7 @@ extern void isr255(void);
 extern void (*apic_vector_stub_table[])(void);
 extern void enter_user_mode(uint64_t entry, uint64_t stack_top, uint64_t initial_handle);
 extern void cpu_load_tss(void);
-extern int cpu_set_kernel_stack(uint64_t stack_top);
+extern int kernel_cpu_set_kernel_stack(uint64_t stack_top);
 extern uint64_t cpu_get_kernel_stack(void);
 extern char stack_top[];
 extern char ist1_stack_top[];
@@ -1251,11 +1251,11 @@ int kernel_cpu_install_current_arch(void)
     __atomic_store_n(&boot_cpu_arch_live, 1u, __ATOMIC_RELEASE);
     {
         const uint64_t initial_rsp0 = state->tss.rsp0;
-        if (kernel_cpu_get_kernel_stack() == initial_rsp0 &&
-            kernel_cpu_set_kernel_stack(0u) != 0 &&
-            kernel_cpu_get_kernel_stack() == initial_rsp0 &&
-            kernel_cpu_set_kernel_stack(initial_rsp0) == 0 &&
-            kernel_cpu_get_kernel_stack() == initial_rsp0)
+        if (kernel_kernel_cpu_get_kernel_stack() == initial_rsp0 &&
+            kernel_kernel_cpu_set_kernel_stack(0u) != 0 &&
+            kernel_kernel_cpu_get_kernel_stack() == initial_rsp0 &&
+            kernel_kernel_cpu_set_kernel_stack(initial_rsp0) == 0 &&
+            kernel_kernel_cpu_get_kernel_stack() == initial_rsp0)
             rc = 0;
         else {
             __atomic_store_n(&boot_cpu_arch_live, 0u, __ATOMIC_RELEASE);
@@ -1268,7 +1268,7 @@ out:
 }
 
 /* Scheduler-facing RSP0 setter; preserve IF and update the live TSS in place. */
-int kernel_cpu_set_kernel_stack(uint64_t stack_top)
+int kernel_kernel_cpu_set_kernel_stack(uint64_t stack_top)
 {
     uint64_t flags;
     __asm__ volatile ("pushfq; popq %0; cli"
@@ -1294,7 +1294,7 @@ int kernel_cpu_set_kernel_stack(uint64_t stack_top)
 uint64_t kernel_cpu_get_kernel_stack(void)
 {
     if (__atomic_load_n(&boot_cpu_arch_live, __ATOMIC_ACQUIRE) == 0u)
-        return cpu_get_kernel_stack();
+        return kernel_cpu_get_kernel_stack();
 
     struct pros_cpu_local *cpu = 0;
     struct pros_cpu_arch_state *state =
@@ -2463,11 +2463,11 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     {
         uint64_t bootstrap_rsp0 = (uint64_t)(uintptr_t)stack_top;
         if (!bootstrap_rsp0 ||
-            cpu_get_kernel_stack() != bootstrap_rsp0 ||
-            cpu_set_kernel_stack(0) == 0 ||
-            cpu_get_kernel_stack() != bootstrap_rsp0 ||
-            cpu_set_kernel_stack(bootstrap_rsp0 + 1u) == 0 ||
-            cpu_get_kernel_stack() != bootstrap_rsp0) {
+            kernel_cpu_get_kernel_stack() != bootstrap_rsp0 ||
+            kernel_cpu_set_kernel_stack(0) == 0 ||
+            kernel_cpu_get_kernel_stack() != bootstrap_rsp0 ||
+            kernel_cpu_set_kernel_stack(bootstrap_rsp0 + 1u) == 0 ||
+            kernel_cpu_get_kernel_stack() != bootstrap_rsp0) {
             serial_write("ProsenjitOS: ERROR TSS RSP0 setter validation failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
@@ -2820,19 +2820,19 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         thread_schedule() != 0 ||
         thread_current() != &init_thread ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING ||
-        cpu_get_kernel_stack() !=
+        kernel_cpu_get_kernel_stack() !=
             (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
             init_thread.kernel_stack_size ||
         thread_schedule() != 0 ||
         thread_current() != &worker_thread ||
         thread_state(&worker_thread) != PROS_THREAD_RUNNING ||
-        cpu_get_kernel_stack() !=
+        kernel_cpu_get_kernel_stack() !=
             (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
             worker_thread.kernel_stack_size ||
         thread_schedule() != 0 ||
         thread_current() != &init_thread ||
         thread_state(&init_thread) != PROS_THREAD_RUNNING ||
-        cpu_get_kernel_stack() !=
+        kernel_cpu_get_kernel_stack() !=
             (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
             init_thread.kernel_stack_size) {
         serial_write("ProsenjitOS: ERROR thread scheduler foundation test failed\n");
@@ -2954,14 +2954,14 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     {
-        uint64_t saved_rsp0 = cpu_get_kernel_stack();
+        uint64_t saved_rsp0 = kernel_cpu_get_kernel_stack();
         uint64_t dead_stack_top =
             (uint64_t)(uintptr_t)thread_lifecycle.kernel_stack_base +
             thread_lifecycle.kernel_stack_size;
         if (!thread_lifecycle.kernel_stack_base ||
-            cpu_set_kernel_stack(dead_stack_top) != 0 ||
+            kernel_cpu_set_kernel_stack(dead_stack_top) != 0 ||
             thread_reap_process(&thread_lifecycle_process) == 0 ||
-            cpu_set_kernel_stack(saved_rsp0) != 0) {
+            kernel_cpu_set_kernel_stack(saved_rsp0) != 0) {
             serial_write("ProsenjitOS: ERROR active TSS stack was not protected from reap\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
@@ -3190,7 +3190,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         worker_thread.interrupt_frame_kind != PROS_INTERRUPT_FRAME_KERNEL ||
         first_switch->rip != (uint64_t)(uintptr_t)thread_start_trampoline ||
         worker_thread.interrupt_frame == &scheduler_init_frame ||
-        cpu_get_kernel_stack() !=
+        kernel_cpu_get_kernel_stack() !=
             (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
             worker_thread.kernel_stack_size) {
         serial_write("ProsenjitOS: ERROR interrupt-frame first-switch regression failed\n");
@@ -3211,7 +3211,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         scheduler_init_frame.rax != 0x1111111111111111ULL ||
         scheduler_init_frame.rip != 0xAAAAAAAAAAAAAAAAULL ||
         worker_thread.interrupt_frame != &scheduler_worker_frame ||
-        cpu_get_kernel_stack() !=
+        kernel_cpu_get_kernel_stack() !=
             (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
             init_thread.kernel_stack_size) {
         serial_write("ProsenjitOS: ERROR interrupt-frame save/restore regression failed\n");
@@ -3293,7 +3293,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             thread_state(&worker_thread) != PROS_THREAD_RUNNING ||
             process_current() != &init_process ||
             thread_state(&switch_failure_thread) != PROS_THREAD_READY ||
-            cpu_get_kernel_stack() !=
+            kernel_cpu_get_kernel_stack() !=
                 (uint64_t)(uintptr_t)worker_thread.kernel_stack_base +
                 worker_thread.kernel_stack_size) {
             serial_write("ProsenjitOS: ERROR scheduler switch-failure rollback regression failed\n");
@@ -3328,7 +3328,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         serial_write("\n");
         if (stage_rc != 0 || thread_current() != &init_thread ||
             thread_state(&init_thread) != PROS_THREAD_RUNNING ||
-            cpu_get_kernel_stack() !=
+            kernel_cpu_get_kernel_stack() !=
                 (uint64_t)(uintptr_t)init_thread.kernel_stack_base +
                 init_thread.kernel_stack_size) {
             serial_write("ProsenjitOS: ERROR scheduler switch-failure cleanup failed\n");
