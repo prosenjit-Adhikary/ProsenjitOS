@@ -627,6 +627,15 @@ for invariant in \
         exit 1
     }
 done
+fallback_disable="$(grep -nF 'pros_apic_lapic_disable_delivery(' <<<"$PIC_EXTINT_COMPAT" | head -n1 | cut -d: -f1)"
+fallback_global="$(grep -nF 'rc = apic_disable_global_delivery();' <<<"$PIC_EXTINT_COMPAT" | head -n1 | cut -d: -f1)"
+fallback_pointer="$(grep -nF 'boot_lapic_mmio = 0;' <<<"$PIC_EXTINT_COMPAT" | head -n1 | cut -d: -f1)"
+fallback_restore="$(grep -nF 'popfq' <<<"$PIC_EXTINT_COMPAT" | head -n1 | cut -d: -f1)"
+[[ -n "$fallback_disable" && -n "$fallback_global" && -n "$fallback_pointer" && -n "$fallback_restore" ]] && \
+    (( fallback_disable < fallback_global && fallback_global < fallback_pointer && fallback_pointer < fallback_restore )) || {
+    echo "LINT0 fallback must quiesce LAPIC, verify global disable, clear pointer, then restore IF" >&2
+    exit 1
+}
 TIMER_EOI="$(sed -n '/^void kernel_timer_irq_eoi(/,/^static uint64_t apic_local_irq_save/p' "$KERNEL_C")"
 for invariant in \
     'pic_eoi_master();' \
