@@ -1,6 +1,6 @@
 # Windows HANDLE waitability contract
 
-Status: typed production wait-owner queues exist for EVENT, PROCESS, and THREAD; the generic HANDLE wait-set dispatcher supports WaitAny/WaitAll, per-object reference retention, coordinated completion, and finite deadlines through the deferred worker. Current CPL3 end-to-end fixtures exercise EVENT HANDLEs (including blocking finite Wait and WaitAll timeout); PROCESS/THREAD HANDLE terminal-signal CPL3 fixtures, user-mode Win32 wrappers and GetLastError translation, mixed-owner race stress, SMP synchronization, and physical-hardware validation remain open.
+Status: typed production wait-owner queues exist for EVENT, PROCESS, and THREAD; the generic HANDLE wait-set dispatcher supports WaitAny/WaitAll, per-object reference retention, coordinated completion, and finite deadlines through the deferred worker. Current CPL3 end-to-end fixtures exercise EVENT HANDLEs, mixed PROCESS/EVENT WaitAny and WaitAll finite timeouts, and PROCESS/THREAD HANDLE terminal-signal queries; PROCESS/THREAD HANDLE blocking signal CPL3 fixtures, user-mode Win32 wrappers and GetLastError translation, mixed-owner race stress, SMP synchronization, and physical-hardware validation remain open.
 
 This contract defines the next Windows HANDLE milestone on top of the existing
 object lifetime, process-owned HANDLE namespace, attenuating cross-process
