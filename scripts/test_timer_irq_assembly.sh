@@ -591,6 +591,17 @@ for invariant in \
         exit 1
     }
 done
+BSP_NMI_SETUP="$(sed -n '/^static void apic_enable_bsp_lint_nmis(/,/^static void apic_enable_pic_extint_compat/p' "$KERNEL_C")"
+nmi_preflight="$(grep -nF 'pros_acpi_madt_has_lint_nmi(&boot_acpi_madt, bsp_uid, 0u)' <<<"$BSP_NMI_SETUP" | head -n1 | cut -d: -f1)"
+nmi_delivery="$(grep -nF 'pros_apic_lapic_send_nmi_self' <<<"$BSP_NMI_SETUP" | head -n1 | cut -d: -f1)"
+[[ -n "$nmi_preflight" && -n "$nmi_delivery" ]] && (( nmi_preflight < nmi_delivery )) || {
+    echo "BSP LINT0 NMI reservation must be checked before enabling any BSP NMI route" >&2
+    exit 1
+}
+grep -Fq 'BSP LINT0 NMI route deferred' <<<"$BSP_NMI_SETUP" || {
+    echo "BSP LINT0 NMI/PIT interlock deferral is missing" >&2
+    exit 1
+}
 PIC_EXTINT_COMPAT="$(sed -n '/^static void apic_enable_pic_extint_compat(/,/^static void native_storage_fail/p' "$KERNEL_C")"
 for invariant in \
     'pros_acpi_madt_has_lint_nmi' \
