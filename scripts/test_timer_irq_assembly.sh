@@ -602,6 +602,20 @@ for invariant in \
         exit 1
     }
 done
+# If MADT reserves BSP LINT0 for NMI while PIT is still the scheduler clock,
+# do not steal LINT0 for ExtINT. Quiesce the LAPIC, verify global disable,
+# and restore the native PIC/PIT interrupt wire; fail-stop if disable fails.
+for invariant in \
+    'pros_apic_lapic_disable_delivery(' \
+    'rc = apic_disable_global_delivery();' \
+    'if (rc != PROS_APIC_OK)' \
+    'boot_lapic_mmio = 0;' \
+    'legacy PIC/PIT scheduler clock preserved'; do
+    grep -Fq "$invariant" <<<"$PIC_EXTINT_COMPAT" || {
+        echo "LINT0 NMI/PIT fail-safe fallback invariant missing: $invariant" >&2
+        exit 1
+    }
+done
 TIMER_EOI="$(sed -n '/^void kernel_timer_irq_eoi(/,/^static uint64_t apic_local_irq_save/p' "$KERNEL_C")"
 for invariant in \
     'pic_eoi_master();' \
