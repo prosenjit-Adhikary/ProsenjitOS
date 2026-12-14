@@ -394,17 +394,19 @@ uint64_t process_transfer_handle_move(struct pros_process *source,
                                 source_handle, requested_rights);
 }
 
-void process_set_current(struct pros_process *process) {
+int process_set_current(struct pros_process *process) {
     struct pros_process *next = process_is_active(process) ? process : 0;
     struct pros_cpu_local *cpu = kernel_cpu_current_local();
-    if (!cpu || next == process_current_local()) return;
+    if (!cpu) return -1;
+    if (next == process_current_local()) return 0;
     if (next) {
-        if (address_space_switch(&next->address_space) != 0) return;
+        if (address_space_switch(&next->address_space) != 0) return -1;
         cpu->current_process = (uint64_t)(uintptr_t)next;
     } else {
-        if (paging_switch_kernel() != 0) return;
+        if (paging_switch_kernel() != 0) return -1;
         cpu->current_process = 0u;
     }
+    return 0;
 }
 
 struct pros_process *process_current(void) {
