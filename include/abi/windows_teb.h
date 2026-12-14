@@ -14,6 +14,8 @@
 
 #define PROS_WIN_TEB_TLS_SLOT_COUNT 64u
 #define PROS_WIN_TEB_PAGE_SIZE 4096u
+#define PROS_WIN_TEB_PAGE_COUNT 2u
+#define PROS_WIN_TEB_MAPPING_SIZE (PROS_WIN_TEB_PAGE_SIZE * PROS_WIN_TEB_PAGE_COUNT)
 #define PROS_WIN_TEB_USER_LIMIT 0x0000800000000000ULL
 
 struct pros_win64_nt_tib {
@@ -36,8 +38,8 @@ struct pros_win64_client_id {
  * NT_TIB at 0x00, ClientId at 0x40, TLS pointer at 0x58,
  * PEB pointer at 0x60 and LastErrorValue at 0x68.
  *
- * TLS slots below are a ProsenjitOS-owned extension. They are not claimed
- * to occupy the undocumented Windows TEB TLS-array offset.
+ * The reserved gap preserves the documented x64 TlsSlots offset (0x1480).
+ * This remains a bounded compatibility layout, not the complete TEB.
  */
 struct pros_win64_teb {
     struct pros_win64_nt_tib tib;                 /* 0x00 */
@@ -48,7 +50,8 @@ struct pros_win64_teb {
     uint64_t process_environment_block;           /* 0x60 */
     uint32_t last_error_value;                    /* 0x68 */
     uint32_t reserved_after_last_error;           /* 0x6C */
-    uint64_t tls_slots[PROS_WIN_TEB_TLS_SLOT_COUNT];
+    uint8_t reserved_to_tls_slots[0x1480u - 0x70u];
+    uint64_t tls_slots[PROS_WIN_TEB_TLS_SLOT_COUNT]; /* 0x1480 */
 };
 
 _Static_assert(sizeof(struct pros_win64_nt_tib) == 0x38,
@@ -63,8 +66,10 @@ _Static_assert(offsetof(struct pros_win64_teb, process_environment_block) == 0x6
                "Windows x64 TEB PEB pointer offset changed");
 _Static_assert(offsetof(struct pros_win64_teb, last_error_value) == 0x68,
                "Windows x64 TEB LastErrorValue offset changed");
-_Static_assert(sizeof(struct pros_win64_teb) <= PROS_WIN_TEB_PAGE_SIZE,
-               "Windows x64 TEB compatibility prefix must fit one mapped page");
+_Static_assert(offsetof(struct pros_win64_teb, tls_slots) == 0x1480,
+               "Windows x64 TEB.TlsSlots offset changed");
+_Static_assert(sizeof(struct pros_win64_teb) <= PROS_WIN_TEB_MAPPING_SIZE,
+               "Windows x64 TEB compatibility layout must fit its mapped pages");
 
 int pros_win_teb_initialize(struct pros_win64_teb *teb,
                             uint64_t teb_user_address,
