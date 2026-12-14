@@ -2,7 +2,7 @@
 
 **Status:** Source audit only. No SMP lock primitive or multicore execution is claimed.
 **Audited branch:** `feat/smp-ticket-lock-foundation-20261214`
-**Audited HEAD:** `296e0d06edc017096c2a95f65726cce33ddfdfb6`
+**Audited HEAD:** `eee10106c613f6af13a5379a8f17efeb7715cfad`
 **Related PR:** [#790](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/790)
 
 ## Verified current baseline
@@ -12,9 +12,9 @@
 - This IRQ helper is **not** a lock: it provides no cross-CPU exclusion, ownership, fairness, or protection against another CPU mutating shared data.
 - `kernel/ipc.c` and `kernel/pci.c` use atomic test-and-set locks with local IRQ masking. Their protected domains remain separate. The IRQ helper centralizes interrupt-state mechanics, not lock semantics.
 - FatFs provider serialization remains a fail-fast atomic busy gate, not a general scheduler-aware mutex.
-- `kernel/thread.c` still has global `runq_head`, `runq_tail`, `current_thread`, and `thread_registry`. Enqueue/dequeue, state transitions, scheduler selection, wake/block, registry traversal, and the stack-slot bitmap have no shared SMP guard.
-- `struct pros_cpu_local` contains a `current_thread` field, but the scheduler path inspected here continues to read/write the file-static global `current_thread`. The presence of the per-CPU field therefore does not provide per-CPU scheduler ownership.
-- `kernel/process.c` likewise retains a file-static global `current_process` and global process list. Process address-space selection and scheduler thread selection are coupled through this global state; a thread-only per-CPU pointer change would leave this inconsistency unresolved.
+- `kernel/thread.c` now resolves `current_thread` through the executing CPU's validated `pros_cpu_local` record. The global `runq_head`, `runq_tail`, `thread_registry`, and stack-slot bitmap remain shared and have no SMP guard. Enqueue/dequeue, state transitions, wake/block, registry traversal, and stack-slot allocation therefore remain BSP-only.
+- `struct pros_cpu_local` now carries both `current_thread` and `current_process` ownership slots. `thread_current()`/scheduler transitions and `process_current()`/address-space transitions use the current CPU record resolved through the xAPIC ID register and validated online registry. The slots are CPU-local, but this does not make the shared run queue, registries, PMM, VMM, or thread lifecycle SMP-safe.
+- `kernel/process.c` no longer has a file-static global `current_process`; current address-space ownership is stored in the CPU-local record. The process list and PID allocator remain global and unguarded. Process exit/reap still requires a future cross-CPU current-owner/lifetime protocol before AP scheduling.
 - Thread initialization inserts into a global registry and allocates from a global stack-slot bitmap. Reaping removes registry nodes and releases stack mappings/pages. These lifecycle paths must be included in any scheduler/registry synchronization design, not just timer scheduling.
 - `kernel/memory.c` updates page allocation bitmaps, user-page bitmap, free-page count, and failed-allocation count without a shared SMP guard.
 - `kernel/paging.c` mutates the shared kernel page-table hierarchy without a shared SMP guard. Leaf invalidation uses local `invlpg`; no cross-CPU TLB-shootdown/acknowledgement protocol was located in the audited source.
@@ -26,7 +26,7 @@
 
 The scheduler has more shared state than the run-queue links alone:
 
-1. `thread_current()`, process-current selection, and the timer/interrupt scheduler all depend on global current execution ownership.
+1. `thread_current()` and `process_current()` now resolve per-CPU execution/address-space ownership. The timer/interrupt scheduler still manipulates a global run queue and global thread registry, so per-CPU current pointers alone do not enable SMP scheduling.
 2. `thread_schedule_interrupt()` saves the interrupted frame, may retry an IPC wake, selects a successor, enqueues the predecessor, activates the successor's kernel stack, switches address spaces, then publishes the selected thread as current/running. These steps form one state-transition protocol and cannot be made safe by adding a lock only around enqueue/dequeue.
 3. `thread_block()` changes the current thread to BLOCKED and records a wait channel. `ipc_channel_wait()` performs waiter registration around that operation under the channel lock and local interrupt masking.
 4. `ipc_channel_send()` and `ipc_channel_wake_one()` call `thread_wake()` while holding the channel lock. `thread_wake()` changes thread state and inserts into the global run queue. A future scheduler guard must define a consistent channel-lock/scheduler-lock order and must not hold a spinlock across a context switch.
@@ -57,4 +57,4 @@ The inspected single-CPU IPC path does **not** support the earlier hypothetical 
 
 ## Validation boundary
 
-At the audited HEAD `296e0d06edc017096c2a95f65726cce33ddfdfb6`, the Security Architecture workflow (run [49259032589](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49259032589)) and Build/Boot workflow (run [49259032594](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49259032594)) both completed successfully. These repository CI results are not proof of SMP correctness. This document records source-level dependencies; it does not enable AP startup or claim multicore runtime validation.
+At the audited source snapshot `eee10106c613f6af13a5379a8f17efeb7715cfad`, Security Architecture passed (run [49265133204](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49265133204)); Build/Boot was still running (run [49265133243](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49265133243)). These repository CI results are not proof of SMP correctness. This document records source-level dependencies; it does not enable AP startup or claim multicore runtime validation.
