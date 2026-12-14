@@ -15,18 +15,18 @@ int pros_win_teb_initialize(struct pros_win64_teb *teb,
 {
     const uint64_t user_min = 0x0000008000000000ULL;
     const uint64_t user_limit = PROS_WIN_TEB_USER_LIMIT;
-    const uint64_t teb_page_end =
-        teb_user_address <= UINT64_MAX - PROS_WIN_TEB_PAGE_SIZE
-            ? teb_user_address + PROS_WIN_TEB_PAGE_SIZE : UINT64_MAX;
+    const uint64_t teb_mapping_end =
+        teb_user_address <= UINT64_MAX - PROS_WIN_TEB_MAPPING_SIZE
+            ? teb_user_address + PROS_WIN_TEB_MAPPING_SIZE : UINT64_MAX;
 
     if (!teb || !user_address_valid(teb_user_address) ||
         (teb_user_address & (PROS_WIN_TEB_PAGE_SIZE - 1u)) != 0u ||
-        teb_page_end > user_limit ||
+        teb_mapping_end > user_limit ||
         stack_base <= user_min || stack_base > user_limit ||
         stack_limit < user_min || stack_limit >= stack_base ||
         (stack_base & 0xFu) != 0u ||
         /* A thread's TEB page must never alias its stack reservation. */
-        !(teb_page_end <= stack_limit || teb_user_address >= stack_base) ||
+        !(teb_mapping_end <= stack_limit || teb_user_address >= stack_base) ||
         process_id == 0u || thread_id == 0u)
         return -1;
 
