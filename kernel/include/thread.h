@@ -173,8 +173,8 @@ int thread_init(struct pros_thread *thread, struct pros_process *process,
                 uint64_t tid, uint64_t entry);
 /* Create a supervisor-only thread with no process/address-space owner. */
 int thread_init_kernel(struct pros_thread *thread, uint64_t tid, uint64_t entry);
-/* Install a mapped, writable user TEB page as this process thread's GS base.
- * Clear before the thread becomes reapable; process teardown owns page release. */
+/* Install a mapped, writable two-page TEB range as this thread's GS base.
+ * Clear before reap; process teardown owns the mapped-page release. */
 int thread_set_user_gs_base(struct pros_thread *thread, uint64_t teb_user_va);
 /* Allocate, initialize and map the two-page Windows x64 TEB for a NEW thread.
  * The mapping remains owned by the process address space until process reap. */
