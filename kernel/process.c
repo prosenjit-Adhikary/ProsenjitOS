@@ -2517,16 +2517,18 @@ cleanup:
     if (pt_page && physical_page_is_allocated(pt_page))
         return -55;
     /*
-     * One PEB leaf plus the four address-space paging pages (PML4, PDPT,
-     * PD, PT) must be returned. The process_init heap tables are outside
-     * this PMM baseline by design.
+     * The baseline is taken after process_init(), so it already includes
+     * the process PML4 root. Mapping the PEB allocates four PMM pages:
+     * the PEB leaf plus PDPT, PD, and PT. Teardown frees those four pages
+     * and the pre-baseline PML4 root, so the net PMM increase is exactly
+     * one page. The per-page checks above verify all five releases.
      */
-    if (free_after != free_before + 5u) {
-        if (free_after > free_before + 5u) {
-            uint64_t extra_pages = free_after - free_before - 5u;
+    if (free_after != free_before + 1u) {
+        if (free_after > free_before + 1u) {
+            uint64_t extra_pages = free_after - free_before - 1u;
             return extra_pages <= 1000u ? -(1200 + (int)extra_pages) : -2400;
         }
-        uint64_t missing_pages = free_before + 5u - free_after;
+        uint64_t missing_pages = free_before + 1u - free_after;
         return missing_pages <= 1000u ? -(100 + (int)missing_pages) : -1200;
     }
     return rc;
