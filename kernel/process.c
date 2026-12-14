@@ -490,6 +490,46 @@ int process_selftest(void)
      */
     if (!registered_init)
         return -1;
+
+    /*
+     * Exercise manager reset while a process address space is active, but
+     * preserve the live boot registry around this destructive reset API.
+     */
+    struct pros_process *saved_list = process_list;
+    uint64_t saved_next_pid = next_pid;
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!cpu)
+        return -17;
+    uint64_t irq_flags = pros_irq_save_disable();
+    if (process_manager_init() != 0) {
+        process_list = saved_list;
+        next_pid = saved_next_pid;
+        pros_irq_restore(irq_flags);
+        return -18;
+    }
+    uint64_t active_cr3 = 0u;
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(active_cr3));
+    if (cpu->current_process != 0u ||
+        (active_cr3 & ~0xFFFULL) !=
+            ((uint64_t)(uintptr_t)paging_kernel_root() & ~0xFFFULL)) {
+        process_list = saved_list;
+        next_pid = saved_next_pid;
+        if (saved_current)
+            (void)process_set_current(saved_current);
+        pros_irq_restore(irq_flags);
+        return -19;
+    }
+    process_list = saved_list;
+    next_pid = saved_next_pid;
+    if (process_set_current(saved_current) != 0 ||
+        process_current() != saved_current) {
+        pros_irq_restore(irq_flags);
+        return -20;
+    }
+    pros_irq_restore(irq_flags);
+
+    if (process_lookup(registered_init->pid) != registered_init)
+        return -21;
     if (process_create(0, &parent, 1001u, PROS_SECURITY_SUPER) != 0)
         return -2;
     if (parent.state != PROS_PROCESS_READY ||
