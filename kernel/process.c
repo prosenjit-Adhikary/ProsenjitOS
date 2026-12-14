@@ -1628,6 +1628,12 @@ out:
     process_irq_restore(irq_flags);
     return close_rc;
 }
+static volatile uint32_t process_wait_failure_stage;
+
+uint32_t process_wait_last_failure_stage(void) {
+    return __atomic_load_n(&process_wait_failure_stage, __ATOMIC_ACQUIRE);
+}
+
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) {
     /*
      * First pin the zombie's registry identity under UP IRQ exclusion, then
@@ -1635,27 +1641,43 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
      * has no AP execution; an SMP process-lifetime protocol is still required
      * before this unlocked interval can be used with multiple CPUs.
      */
+    __atomic_store_n(&process_wait_failure_stage, 0u, __ATOMIC_RELEASE);
     uint64_t irq_flags = process_irq_save();
     int rc = -1;
     int teardown_claimed = 0;
     struct pros_process *child = 0;
-    if (!process_is_active(parent) || !exit_code || pid == 0)
+    if (!process_is_active(parent) || !exit_code || pid == 0) {
+        __atomic_store_n(&process_wait_failure_stage, 1u, __ATOMIC_RELEASE);
         goto out;
+    }
 
     child = process_lookup(pid);
-    if (!child || child->parent != parent)
+    if (!child || child->parent != parent) {
+        __atomic_store_n(&process_wait_failure_stage, 2u, __ATOMIC_RELEASE);
         goto out;
+    }
     if (child->state != PROS_PROCESS_ZOMBIE) {
+        __atomic_store_n(&process_wait_failure_stage, 3u, __ATOMIC_RELEASE);
         rc = -2;
         goto out;
     }
     if (child->teardown_busy) {
+        __atomic_store_n(&process_wait_failure_stage, 4u, __ATOMIC_RELEASE);
         rc = -4;
         goto out;
     }
-    if (!child->windows_handles || !child->linux_fds ||
-        pros_win_handle_table_can_close_all(child->windows_handles) != 0 ||
-        pros_linux_fd_table_can_close_all(child->linux_fds) != 0) {
+    if (!child->windows_handles || !child->linux_fds) {
+        __atomic_store_n(&process_wait_failure_stage, 5u, __ATOMIC_RELEASE);
+        rc = -3;
+        goto out;
+    }
+    if (pros_win_handle_table_can_close_all(child->windows_handles) != 0) {
+        __atomic_store_n(&process_wait_failure_stage, 6u, __ATOMIC_RELEASE);
+        rc = -3;
+        goto out;
+    }
+    if (pros_linux_fd_table_can_close_all(child->linux_fds) != 0) {
+        __atomic_store_n(&process_wait_failure_stage, 7u, __ATOMIC_RELEASE);
         rc = -3;
         goto out;
     }
@@ -1685,28 +1707,55 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
     if (!process_is_active(parent) || process_lookup(pid) != child ||
         child->parent != parent || child->state != PROS_PROCESS_ZOMBIE ||
         !child->teardown_busy) {
+        __atomic_store_n(&process_wait_failure_stage, 10u, __ATOMIC_RELEASE);
         rc = -1;
         goto out;
     }
-    if (!process_object_reap_refs_valid(child) ||
-        process_has_children(child) ||
-        !thread_process_reapable(child) ||
-        !address_space_can_destroy(&child->address_space) ||
-        handle_table_can_close_all(&child->handles) != 0 ||
-        pros_win_handle_table_can_close_all(child->windows_handles) != 0 ||
-        pros_linux_fd_table_can_close_all(child->linux_fds) != 0 ||
-        pros_win_handle_table_empty(child->windows_handles) != 0 ||
-        pros_linux_fd_table_empty(child->linux_fds) != 0) {
-        rc = -3;
-        goto out;
+    if (!process_object_reap_refs_valid(child)) {
+        __atomic_store_n(&process_wait_failure_stage, 11u, __ATOMIC_RELEASE);
+        rc = -3; goto out;
+    }
+    if (process_has_children(child)) {
+        __atomic_store_n(&process_wait_failure_stage, 12u, __ATOMIC_RELEASE);
+        rc = -3; goto out;
+    }
+    if (!thread_process_reapable(child)) {
+        __atomic_store_n(&process_wait_failure_stage, 13u, __ATOMIC_RELEASE);
+        rc = -3; goto out;
+    }
+    if (!address_space_can_destroy(&child->address_space)) {
+        __atomic_store_n(&process_wait_failure_stage, 14u, __ATOMIC_RELEASE);
+        rc = -3; goto out;
+    }
+    if (handle_table_can_close_all(&child->handles) != 0) {
+        __atomic_store_n(&process_wait_failure_stage, 15u, __ATOMIC_RELEASE);
+        rc = -3; goto out;
+    }
+    if (pros_win_handle_table_can_close_all(child->windows_handles) != 0) {
+        __atomic_store_n(&process_wait_failure_stage, 16u, __ATOMIC_RELEASE);
+        rc = -3; goto out;
+    }
+    if (pros_linux_fd_table_can_close_all(child->linux_fds) != 0) {
+        __atomic_store_n(&process_wait_failure_stage, 17u, __ATOMIC_RELEASE);
+        rc = -3; goto out;
+    }
+    if (pros_win_handle_table_empty(child->windows_handles) != 0) {
+        __atomic_store_n(&process_wait_failure_stage, 18u, __ATOMIC_RELEASE);
+        rc = -3; goto out;
+    }
+    if (pros_linux_fd_table_empty(child->linux_fds) != 0) {
+        __atomic_store_n(&process_wait_failure_stage, 19u, __ATOMIC_RELEASE);
+        rc = -3; goto out;
     }
 
     int32_t child_exit_code = child->exit_code;
     if (thread_reap_process(child) != 0) {
+        __atomic_store_n(&process_wait_failure_stage, 20u, __ATOMIC_RELEASE);
         rc = -4;
         goto out;
     }
     if (process_release_resources(child) != 0) {
+        __atomic_store_n(&process_wait_failure_stage, 21u, __ATOMIC_RELEASE);
         rc = -4;
         goto out;
     }
@@ -1714,6 +1763,7 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
     child->teardown_busy = 0u;
     teardown_claimed = 0;
     if (process_unregister(child) != 0) {
+        __atomic_store_n(&process_wait_failure_stage, 22u, __ATOMIC_RELEASE);
         rc = -5;
         goto out;
     }
