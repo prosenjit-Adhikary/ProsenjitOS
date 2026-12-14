@@ -2529,7 +2529,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             if (install_rc != 0) {
                 serial_write("ProsenjitOS: ERROR BSP private GDT/TSS installation failed rc=");
                 serial_hex64((uint64_t)(int64_t)install_rc);
-                serial_write("; stopping before scheduler startup\\n");
+                serial_write("; stopping before scheduler startup\n");
                 for (;;) __asm__ volatile ("cli; hlt");
             }
         }
