@@ -4270,6 +4270,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     wait_fixture[11] = cpl3_wait_unsignaled_handle;
     wait_fixture[12] = cpl3_wait_auto_handle;
     wait_fixture[13] = cpl3_wait_auto_handle;
+    wait_fixture[14] = cpl3_wait_process_handle;
+    wait_fixture[15] = cpl3_wait_auto_handle;
+    wait_fixture[16] = cpl3_wait_thread_handle;
+    wait_fixture[17] = cpl3_wait_auto_handle;
 
     if (address_space_map_user_page_owned(&init_process.address_space,
                                           PROSENJIT_USER_TEST_VA,
