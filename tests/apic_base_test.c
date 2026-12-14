@@ -193,7 +193,13 @@ int main(void)
               PROS_APIC_VECTOR_OWNER_LAPIC_TIMER) == PROS_APIC_OK);
         CHECK(pros_apic_vector_can_route(
               &registry, PROS_APIC_VECTOR_LAPIC_TIMER,
-              PROS_APIC_VECTOR_OWNER_LAPIC_TIMER) == PROS_APIC_OK);
+              PROS_APIC_VECTOR_OWNER_LAPIC_TIMER) == PROS_APIC_EBUSY);
+        CHECK(pros_apic_vector_activate(
+              &registry, PROS_APIC_VECTOR_LAPIC_TIMER,
+              PROS_APIC_VECTOR_OWNER_LAPIC_TIMER) == PROS_APIC_EBUSY);
+        CHECK(pros_apic_vector_release(
+              &registry, PROS_APIC_VECTOR_LAPIC_TIMER,
+              PROS_APIC_VECTOR_OWNER_LAPIC_TIMER) == PROS_APIC_EBUSY);
         CHECK(registry.slots[PROS_APIC_VECTOR_ERROR].owner ==
               PROS_APIC_VECTOR_OWNER_RESERVED);
         CHECK(registry.slots[PROS_APIC_VECTOR_SPURIOUS].owner ==
