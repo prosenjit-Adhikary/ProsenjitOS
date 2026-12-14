@@ -57,20 +57,28 @@ int process_register(struct pros_process *process) {
 }
 
 int process_unregister(struct pros_process *process) {
-    if (!process) return -1;
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!process || !cpu) return -1;
     struct pros_process **link = &process_list;
     while (*link && *link != process) link = &(*link)->next;
     if (!*link || process->state != PROS_PROCESS_DEAD ||
         process->address_space.root != 0 || process->object.refcount != 1 ||
         thread_process_has_live(process) || thread_process_is_current(process))
         return -1;
+
+    /*
+     * Leave the current CR3 and clear CPU-local ownership before reaping or
+     * unlinking the process. If the CR3 transition fails, registry/lifetime
+     * state remains untouched and the caller can retry safely.
+     */
+    if ((struct pros_process *)(uintptr_t)cpu->current_process == process) {
+        if (paging_switch_kernel() != 0) return -1;
+        cpu->current_process = 0u;
+    }
+
     if (thread_reap_process(process) != 0) return -1;
     *link = process->next;
     process->next = 0;
-    if (process_current_local() == process) {
-        (void)process_set_current_local(0);
-        (void)paging_switch_kernel();
-    }
 
     /*
      * Security telemetry is lifetime-scoped. At final reap, discard
@@ -186,13 +194,14 @@ int process_create(struct pros_process *parent,
 }
 
 int process_exit(struct pros_process *process, int32_t exit_code) {
-    if (!process_is_live(process) ||
+    struct pros_cpu_local *cpu = kernel_cpu_current_local();
+    if (!cpu || !process_is_live(process) ||
         process->state == PROS_PROCESS_DEAD ||
         process->state == PROS_PROCESS_ZOMBIE ||
         process_has_children(process))
         return -1;
 
-    if (process_current_local() == process) {
+    if ((struct pros_process *)(uintptr_t)cpu->current_process == process) {
         /*
          * Return to the kernel address space before terminating the current
          * process. A failed CR3 transition leaves both process and thread
@@ -200,7 +209,7 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
          */
         if (paging_switch_kernel() != 0)
             return -1;
-        (void)process_set_current_local(0);
+        cpu->current_process = 0u;
     }
 
     if (thread_terminate_process(process) != 0)
@@ -391,10 +400,10 @@ void process_set_current(struct pros_process *process) {
     if (!cpu || next == process_current_local()) return;
     if (next) {
         if (address_space_switch(&next->address_space) != 0) return;
-        (void)process_set_current_local(next);
+        cpu->current_process = (uint64_t)(uintptr_t)next;
     } else {
         if (paging_switch_kernel() != 0) return;
-        (void)process_set_current_local(0);
+        cpu->current_process = 0u;
     }
 }
 
