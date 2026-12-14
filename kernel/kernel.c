@@ -179,6 +179,9 @@ static struct pros_event_object cpl3_wait_unsignaled_event;
 static uint64_t cpl3_wait_auto_handle;
 static uint64_t cpl3_wait_manual_handle;
 static uint64_t cpl3_wait_unsignaled_handle;
+/* Retained terminal PROCESS/THREAD objects for immediate CPL3 wait checks. */
+static uint64_t cpl3_wait_signaled_process_handle = PROS_WIN_HANDLE_INVALID;
+static uint64_t cpl3_wait_signaled_thread_handle = PROS_WIN_HANDLE_INVALID;
 
 static void scheduler_test_init_entry(void) {
     for (;;) {
@@ -3966,16 +3969,35 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             spawn_probe_thread.interrupt_frame->rip != spawn_probe.user_entry ||
             spawn_probe_thread.interrupt_frame->cs != 0x1Bu ||
             spawn_probe_thread.interrupt_frame->user_ss != 0x23u ||
-            spawn_probe_thread.interrupt_frame->rflags != 0x202u ||
+            spawn_probe_thread.interrupt_frame->rflags != 0x202u) {
+            serial_write("ProsenjitOS: ERROR native spawn prepare/publish regression failed\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+
+        /*
+         * Retain parent-owned Windows HANDLE references across child exit/reap.
+         * The CPL3 fixture can then wait on terminal objects after registry unlink.
+         */
+        cpl3_wait_signaled_process_handle = pros_win_handle_install(
+            init_process.windows_handles, &spawn_probe.object,
+            PROS_WIN_ACCESS_SYNCHRONIZE, PROSENJIT_CAP_READ, 0u);
+        cpl3_wait_signaled_thread_handle = pros_win_handle_install(
+            init_process.windows_handles, &spawn_probe_thread.waitable_object,
+            PROS_WIN_ACCESS_SYNCHRONIZE, PROSENJIT_CAP_READ, 0u);
+        if (cpl3_wait_signaled_process_handle == PROS_WIN_HANDLE_INVALID ||
+            cpl3_wait_signaled_thread_handle == PROS_WIN_HANDLE_INVALID ||
             process_exit(&spawn_probe, 42) != 0 ||
             process_wait(&init_process, 0xD001u, &spawn_exit_code) != 0 ||
             spawn_exit_code != 42 ||
             process_lookup(0xD001u) != 0 ||
             spawn_probe.address_space.root != 0 ||
-            spawn_probe_thread.kernel_stack_base != 0) {
-            serial_write("ProsenjitOS: ERROR native spawn prepare/publish/reap regression failed\n");
+            spawn_probe_thread.kernel_stack_base != 0 ||
+            process_object_is_signaled(&spawn_probe) != 1 ||
+            thread_object_is_signaled(&spawn_probe_thread) != 1) {
+            serial_write("ProsenjitOS: ERROR native spawn retained terminal HANDLE regression failed\\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
+        serial_write("ProsenjitOS: retained terminal PROCESS/THREAD HANDLE fixtures ready\\n");
 
         static const uint8_t invalid_elf[] = { 0u };
         struct pros_file_admission_record invalid_admission;
@@ -4273,6 +4295,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     wait_fixture[14] = cpl3_wait_process_handle;
     wait_fixture[15] = cpl3_wait_auto_handle;
     wait_fixture[17] = cpl3_wait_auto_handle;
+    wait_fixture[18] = cpl3_wait_signaled_process_handle;
+    wait_fixture[19] = cpl3_wait_signaled_thread_handle;
+    wait_fixture[30] = cpl3_wait_signaled_process_handle;
+    wait_fixture[31] = cpl3_wait_signaled_thread_handle;
+    wait_fixture[32] = cpl3_wait_unsignaled_handle;
+    wait_fixture[33] = cpl3_wait_signaled_process_handle;
 
     if (address_space_map_user_page_owned(&init_process.address_space,
                                           PROSENJIT_USER_TEST_VA,
