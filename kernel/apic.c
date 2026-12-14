@@ -426,6 +426,24 @@ int pros_apic_encode_lapic_timer_lvt(uint8_t vector, uint8_t periodic,
     return PROS_APIC_OK;
 }
 
+int pros_apic_encode_lapic_nmi_lvt(uint16_t madt_flags, uint8_t masked,
+                                   uint32_t *value_out)
+{
+    const uint16_t polarity = madt_flags & 0x3u;
+    const uint16_t trigger = (madt_flags >> 2) & 0x3u;
+    uint32_t value = 4u << 8; /* APIC delivery mode NMI. */
+    if (!value_out || masked > 1u || polarity == 2u || trigger == 2u ||
+        (madt_flags & 0xFFF0u) != 0u)
+        return PROS_APIC_EINVAL;
+    /* ACPI conforming values retain the local-APIC LINT defaults: active
+     * high and edge-triggered. Only explicit active-low/level bits are set. */
+    if (polarity == 3u) value |= 1u << 13;
+    if (trigger == 3u) value |= 1u << 15;
+    if (masked) value |= 1u << 16;
+    *value_out = value;
+    return PROS_APIC_OK;
+}
+
 int pros_apic_calculate_lapic_timer_count(uint32_t elapsed_counts,
                                           uint32_t reference_ticks,
                                           uint32_t reference_hz,

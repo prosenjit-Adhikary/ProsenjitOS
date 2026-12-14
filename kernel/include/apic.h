@@ -157,7 +157,9 @@ int kernel_apic_unmask_vector(uint8_t vector, uint8_t owner);
 int kernel_apic_mask_vector(uint8_t vector, uint8_t owner);
 int kernel_apic_vector_release(uint8_t vector, uint8_t owner);
 
-/* Pure LAPIC timer encoders/calibration arithmetic; safe for host tests. */
+/* Pure LAPIC NMI encoder and timer encoders/calibration; safe for host tests. */
+int pros_apic_encode_lapic_nmi_lvt(uint16_t madt_flags, uint8_t masked,
+                                   uint32_t *value_out);
 int pros_apic_encode_lapic_timer_lvt(uint8_t vector, uint8_t periodic,
                                      uint8_t masked, uint32_t *value_out);
 int pros_apic_calculate_lapic_timer_count(uint32_t elapsed_counts,
@@ -172,6 +174,10 @@ int pros_apic_calculate_lapic_timer_count(uint32_t elapsed_counts,
 /* Enable legacy 8259 ExtINT forwarding on LINT0 only after MADT NMI
  * reservations have been checked by the caller. IF must be clear. */
 int pros_apic_lapic_lint0_set_extint(volatile uint32_t *registers);
+/* BSP-only firmware NMI route; IF must be clear. Configure masked before unmask. */
+int pros_apic_lapic_lint_nmi_configure(volatile uint32_t *registers,
+                                       uint8_t lint, uint16_t madt_flags,
+                                       uint8_t masked);
 int pros_apic_lapic_timer_configure(volatile uint32_t *registers,
                                     uint8_t vector, uint8_t periodic,
                                     uint8_t divide_encoding,

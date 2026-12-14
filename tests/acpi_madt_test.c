@@ -176,6 +176,11 @@ int main(void)
     CHECK(pros_acpi_madt_parse(table, 80u, &info) == PROS_ACPI_MADT_OK);
     CHECK(info.nmi_count == 1u);
     CHECK(pros_acpi_madt_has_lint_nmi(&info, 2u, 0u) == 1);
+    { uint16_t f = 0xFFFFu;
+      CHECK(pros_acpi_madt_find_lint_nmi(&info, 2u, 0u, &f) == 1 && f == 0u);
+      CHECK(pros_acpi_madt_find_lint_nmi(&info, 3u, 0u, &f) == 0 && f == 0u);
+      CHECK(pros_acpi_madt_find_lint_nmi(&info, 2u, 2u, &f) == -1);
+      CHECK(pros_acpi_madt_find_lint_nmi(&info, 2u, 0u, NULL) == -1); }
     CHECK(pros_acpi_madt_has_lint_nmi(&info, 2u, 1u) == 0);
     CHECK(pros_acpi_madt_has_lint_nmi(&info, 3u, 0u) == 0);
 
@@ -184,6 +189,8 @@ int main(void)
     finish_table(80u);
     CHECK(pros_acpi_madt_parse(table, 80u, &info) == PROS_ACPI_MADT_OK);
     CHECK(pros_acpi_madt_has_lint_nmi(&info, 99u, 0u) == 1);
+    { uint16_t f = 0xFFFFu;
+      CHECK(pros_acpi_madt_find_lint_nmi(&info, 99u, 0u, &f) == 1 && f == 0u); }
     table[79] = 2u;
     finish_table(80u);
     CHECK(pros_acpi_madt_parse(table, 80u, &info) == PROS_ACPI_MADT_EFORMAT);

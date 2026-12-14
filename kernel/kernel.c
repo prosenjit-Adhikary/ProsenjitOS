@@ -73,6 +73,7 @@ static struct pros_interrupt_frame scheduler_worker_frame;
 static volatile uint64_t scheduler_test_init_progress;
 static volatile uint64_t scheduler_test_worker_progress;
 static volatile uint64_t health_exception_count;
+static volatile uint64_t health_nmi_count;
 static volatile uint64_t health_page_fault_count;
 static volatile uint64_t health_recovered_page_fault_count;
 static volatile uint64_t health_last_exception_vector;
@@ -1118,6 +1119,72 @@ static void apic_discover_boot_base(uint8_t physical_bits)
     }
 }
 
+
+/*
+ * Enable only BSP firmware-declared LINT NMI routes after IDT/IST1 and the
+ * private BSP GDT/TSS are installed and validated. APs remain offline.
+ */
+static void apic_enable_bsp_lint_nmis(void)
+{
+    uint32_t bsp_uid = 0u;
+    uint8_t bsp_found = 0u;
+    uint64_t saved_flags;
+    struct pros_cpu_local *current = 0;
+    struct pros_cpu_arch_state *state;
+    uint32_t configured = 0u;
+    if (!boot_lapic_mmio)
+        return;
+    state = kernel_cpu_current_arch_state(&current);
+    if (!state || !current || current->is_bsp != 1u ||
+        current->apic_id != boot_lapic_info.apic_id ||
+        current->idt_base == 0u || current->idt_limit != 4095u ||
+        pros_cpu_arch_validate(state, current) != PROS_CPU_ARCH_OK) {
+        serial_write("ProsenjitOS: BSP NMI routes withheld; IDT/IST/TSS readiness not proven\n");
+        return;
+    }
+    for (uint32_t i = 0u; i < boot_acpi_madt.cpu_count; ++i) {
+        if (boot_acpi_madt.cpus[i].apic_id == boot_lapic_info.apic_id) {
+            bsp_uid = boot_acpi_madt.cpus[i].processor_uid;
+            bsp_found = 1u;
+            break;
+        }
+    }
+    if (!bsp_found) {
+        serial_write("ProsenjitOS: BSP NMI routes withheld; firmware UID absent from MADT\n");
+        return;
+    }
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(saved_flags) : : "memory");
+    for (uint8_t lint = 0u; lint < 2u; ++lint) {
+        uint16_t nmi_flags = 0u;
+        int found = pros_acpi_madt_find_lint_nmi(
+            &boot_acpi_madt, bsp_uid, lint, &nmi_flags);
+        int rc;
+        if (found == 0)
+            continue; /* Unspecified LINT inputs stay masked. */
+        if (found < 0) {
+            serial_write("ProsenjitOS: malformed/ambiguous BSP MADT NMI route; LINT remains masked\n");
+            continue;
+        }
+        rc = pros_apic_lapic_lint_nmi_configure(
+            boot_lapic_mmio, lint, nmi_flags, 1u);
+        if (rc == PROS_APIC_OK)
+            rc = pros_apic_lapic_lint_nmi_configure(
+                boot_lapic_mmio, lint, nmi_flags, 0u);
+        if (rc != PROS_APIC_OK) {
+            (void)pros_apic_lapic_lint_nmi_configure(
+                boot_lapic_mmio, lint, nmi_flags, 1u);
+            serial_write("ProsenjitOS: BSP LINT NMI setup failed; input kept masked rc=");
+            serial_hex64((uint64_t)(int64_t)rc);
+            serial_write("\n");
+            continue;
+        }
+        ++configured;
+    }
+    __asm__ volatile ("pushq %0; popfq" : : "r"(saved_flags) : "memory", "cc");
+    serial_write("ProsenjitOS: BSP firmware LINT NMI routes enabled = ");
+    serial_hex64(configured);
+    serial_write("; AP LINT setup deferred until AP startup\n");
+}
 
 /*
  * Keep the remapped 8259/PIT timer reachable after software LAPIC delivery
@@ -2187,6 +2254,17 @@ cleanup:
     }
 }
 
+/* Dedicated NMI callback: no logging, locks, allocation, GS access, or EOI. */
+void nmi_dispatch(void)
+{
+    __atomic_fetch_add(&health_nmi_count, 1u, __ATOMIC_RELAXED);
+}
+
+uint64_t kernel_nmi_count(void)
+{
+    return __atomic_load_n(&health_nmi_count, __ATOMIC_RELAXED);
+}
+
 void exception_dispatch(uint64_t *frame) {
     /* Recover only the exact privileged RDMSR instruction used for optional
      * APIC discovery. All unrelated #GP exceptions retain the fatal path. */
@@ -2544,6 +2622,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
         serial_write("ProsenjitOS: BSP private GDT/TSS installed and TR verified\n");
     }
+    apic_enable_bsp_lint_nmis();
     apic_enable_pic_extint_compat();
     apic_test_rtc_gsi_delivery();
     apic_test_lapic_timer();

@@ -76,5 +76,9 @@ int pros_acpi_madt_parse(const void *table, size_t available_bytes,
  * for an NMI on this processor (or for all processors). */
 int pros_acpi_madt_has_lint_nmi(const struct pros_acpi_madt_info *info,
                                 uint32_t processor_uid, uint8_t lint);
+/* Returns 1 for a unique match, 0 if absent, -1 for invalid/ambiguous state. */
+int pros_acpi_madt_find_lint_nmi(const struct pros_acpi_madt_info *info,
+                                 uint32_t processor_uid, uint8_t lint,
+                                 uint16_t *flags_out);
 
 #endif

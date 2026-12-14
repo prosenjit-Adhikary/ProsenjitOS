@@ -510,6 +510,33 @@ uint32_t pros_apic_lapic_timer_current_count(volatile uint32_t *registers)
 }
 
 
+int pros_apic_lapic_lint_nmi_configure(volatile uint32_t *registers,
+                                       uint8_t lint, uint16_t madt_flags,
+                                       uint8_t masked)
+{
+    const uint32_t offset = lint == 0u ? LAPIC_LVT_LINT0 : LAPIC_LVT_LINT1;
+    const uint32_t verify_mask = LAPIC_LVT_DELIVERY_MODE_MASK | (1u << 11) |
+        LAPIC_LVT_MASK | 0xFFu | (1u << 13) | (1u << 15) | 0xFFFE0000u;
+    uint32_t value, readback;
+    int rc;
+    if (!registers || lint > 1u || masked > 1u || !interrupts_disabled())
+        return PROS_APIC_EINVAL;
+    rc = pros_apic_encode_lapic_nmi_lvt(madt_flags, masked, &value);
+    if (rc != PROS_APIC_OK)
+        return rc;
+    /* NMI is local, has no vector, and does not require an EOI. Reserved
+     * writable bits are zero; read-only status bits 12 and 14 are ignored. */
+    registers[offset / 4u] = value;
+    __asm__ volatile ("mfence" ::: "memory");
+    readback = registers[offset / 4u];
+    if ((readback & verify_mask) != value) {
+        registers[offset / 4u] = LAPIC_LVT_MASK;
+        __asm__ volatile ("mfence" ::: "memory");
+        return PROS_APIC_EBUSY;
+    }
+    return PROS_APIC_OK;
+}
+
 int pros_apic_lapic_lint0_set_extint(volatile uint32_t *registers)
 {
     uint32_t value = LAPIC_LVT_DELIVERY_EXTINT;

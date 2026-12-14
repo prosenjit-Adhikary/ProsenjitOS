@@ -93,6 +93,33 @@ int pros_acpi_madt_has_lint_nmi(const struct pros_acpi_madt_info *info,
     return 0;
 }
 
+int pros_acpi_madt_find_lint_nmi(const struct pros_acpi_madt_info *info,
+                                 uint32_t processor_uid, uint8_t lint,
+                                 uint16_t *flags_out)
+{
+    uint8_t found = 0u;
+    uint16_t flags = 0u;
+    if (!info || !flags_out || lint > 1u ||
+        info->nmi_count > PROS_ACPI_MADT_MAX_NMIS)
+        return -1;
+    for (uint32_t i = 0u; i < info->nmi_count; ++i) {
+        const struct pros_acpi_madt_nmi *nmi = &info->nmis[i];
+        if (nmi->lint > 1u || nmi->all_processors > 1u ||
+            !iso_flags_valid(nmi->flags))
+            return -1;
+        if (nmi->lint != lint ||
+            (!nmi->all_processors && nmi->processor_uid != processor_uid))
+            continue;
+        if (found)
+            return -1;
+        found = 1u;
+        flags = nmi->flags;
+    }
+    if (found)
+        *flags_out = flags;
+    return found ? 1 : 0;
+}
+
 int pros_acpi_madt_parse(const void *table, size_t available_bytes,
                          struct pros_acpi_madt_info *out)
 {

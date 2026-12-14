@@ -236,6 +236,19 @@ int main(void)
         CHECK(pros_apic_encode_lapic_timer_lvt(0x40u, 0u, 2u, &lvt) == PROS_APIC_EINVAL);
         CHECK(pros_apic_encode_lapic_timer_lvt(0x40u, 0u, 0u, 0) == PROS_APIC_EINVAL);
 
+        uint32_t nmi_lvt = 0xFFFFFFFFu;
+        CHECK(pros_apic_encode_lapic_nmi_lvt(0u, 1u, &nmi_lvt) == PROS_APIC_OK);
+        CHECK(nmi_lvt == ((4u << 8) | (1u << 16)));
+        CHECK(pros_apic_encode_lapic_nmi_lvt(0x000Fu, 0u, &nmi_lvt) == PROS_APIC_OK);
+        CHECK(nmi_lvt == ((4u << 8) | (1u << 13) | (1u << 15)));
+        CHECK(pros_apic_encode_lapic_nmi_lvt(0x0005u, 1u, &nmi_lvt) == PROS_APIC_OK);
+        CHECK(nmi_lvt == ((4u << 8) | (1u << 16)));
+        CHECK(pros_apic_encode_lapic_nmi_lvt(0x0002u, 1u, &nmi_lvt) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_encode_lapic_nmi_lvt(0x0008u, 1u, &nmi_lvt) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_encode_lapic_nmi_lvt(0x0010u, 1u, &nmi_lvt) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_encode_lapic_nmi_lvt(0u, 2u, &nmi_lvt) == PROS_APIC_EINVAL);
+        CHECK(pros_apic_encode_lapic_nmi_lvt(0u, 1u, NULL) == PROS_APIC_EINVAL);
+
         /* 1.6M LAPIC decrements over 50ms -> 3.2M counts at 100Hz. */
         CHECK(pros_apic_calculate_lapic_timer_count(1600000u, 5u, 100u,
                                                      100u, &count) == PROS_APIC_OK);
