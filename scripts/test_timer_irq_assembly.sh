@@ -129,6 +129,37 @@ grep -Fq 'iretq' <<<"$switched_block" || {
 
 echo "ProsenjitOS: timer IRQ assembly source invariants passed"
 
+# The dedicated LAPIC timer vector uses the same compact scheduler frame ABI,
+# but delegates exactly one LAPIC EOI to apic_interrupt_dispatch.
+lapic_isr="$(sed -n '/^isr_apic_timer:/,/^isr32:/p' "$ASM")"
+[[ -n "$lapic_isr" ]] || {
+    echo "dedicated LAPIC timer ISR block not found" >&2
+    exit 1
+}
+for invariant in \
+    'push qword 0x40' \
+    'call apic_interrupt_dispatch' \
+    'call timer_should_preempt' \
+    'test qword [rbx + 144], 3' \
+    'lea rdi, [rbx + 16]' \
+    'call thread_schedule_interrupt' \
+    'add rsp, 16' \
+    '.lapic_timer_restore_switched:' \
+    'iretq'; do
+    grep -Fq "$invariant" <<<"$lapic_isr" || {
+        echo "missing LAPIC timer ISR invariant: $invariant" >&2
+        exit 1
+    }
+done
+[[ "$(grep -Fc 'call apic_interrupt_dispatch' <<<"$lapic_isr")" -eq 1 ]]
+[[ "$(grep -Fc 'call thread_schedule_interrupt' <<<"$lapic_isr")" -eq 1 ]]
+[[ "$(grep -Fc 'add rsp, 16' <<<"$lapic_isr")" -eq 1 ]]
+grep -Fq 'dq isr_apic_timer' "$ASM" || {
+    echo "fixed LAPIC timer vector is not wired to its scheduler-aware entry" >&2
+    exit 1
+}
+echo "ProsenjitOS: LAPIC timer scheduler-entry source invariants passed"
+
 
 # Cross-check the C/assembly frame-kind ABI, not just the timer stub.
 HEADER="$ROOT/kernel/include/thread.h"
