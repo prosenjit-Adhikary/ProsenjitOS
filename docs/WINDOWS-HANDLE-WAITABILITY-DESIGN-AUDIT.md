@@ -547,3 +547,29 @@ Remaining gates: production typed EVENT/IPC adapters and coordinated drain, time
 
 - The private continuation token returns `WAIT_OBJECT_0 + winner_index` for WaitAny, while preserving plain `WAIT_OBJECT_0` for WaitAll and single-EVENT waits (which carry no winner index).
 - The zero-policy syscall self-test also denies ABI syscall 21.
+
+
+## Process/thread state publication hardening — 2026-12-14
+
+A focused source audit before adding PROCESS/THREAD wait-owner queues found that
+the public `process_set_state()` and `thread_set_state()` helpers wrote the
+state fields without entering the IRQ-exclusion domain used by their retained
+HANDLE signaled-state queries. The main exit/termination paths already publish
+terminal states with interrupts disabled, but these public helpers left a
+second mutation path outside that contract.
+
+- `process_set_state()` now validates and publishes under
+  `process_irq_save()/process_irq_restore()`, matching
+  `process_object_is_signaled()` and process lifecycle serialization.
+- `thread_set_state()` now validates run-queue membership and publishes under
+  `thread_irq_save()/thread_irq_restore()`, matching
+  `thread_object_is_signaled()` and scheduler/reaper serialization.
+- Added source guards to the wait-coordinator lifecycle script so both setters
+  must retain their matching IRQ critical sections.
+- This is a prerequisite hardening slice only. It does not add PROCESS or
+  THREAD waiter queues, signal-to-worker notifications, blocking HANDLE waits,
+  Win32 wrappers, or SMP synchronization. The process and thread registries
+  remain UP-only.
+
+Exact-head Build/Boot and Security Architecture checks are required for this
+change; no validation is claimed in this section until those runs complete.
