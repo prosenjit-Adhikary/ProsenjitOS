@@ -1229,7 +1229,27 @@ static void apic_enable_pic_extint_compat(void)
         return;
     }
     if (pros_acpi_madt_has_lint_nmi(&boot_acpi_madt, bsp_uid, 0u)) {
-        serial_write("ProsenjitOS: LINT0 reserved for BSP NMI; PIC ExtINT forwarding withheld\n");
+        /*
+         * The scheduler heartbeat is still PIT IRQ0. MADT reserves LINT0
+         * for NMI, so this pin must never be repurposed for PIC ExtINT.
+         * Until a validated LAPIC scheduler-clock handoff exists, disable
+         * BSP APIC delivery and return to the legacy PIC/PIT interrupt wire.
+         * All IOAPIC routes remain masked.
+         */
+        __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+        pros_apic_lapic_disable_delivery(
+            boot_lapic_mmio, boot_lapic_info.max_lvt_entry);
+        rc = apic_disable_global_delivery();
+        if (rc != PROS_APIC_OK) {
+            serial_write("ProsenjitOS: ERROR LINT0 NMI/PIT conflict; APIC global-disable failed; stopping safely rc=");
+            serial_hex64((uint64_t)(int64_t)rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        boot_lapic_mmio = 0;
+        boot_lapic_lint0_extint_enabled = 0u;
+        __asm__ volatile ("pushq %0; popfq" : : "r"(flags) : "memory", "cc");
+        serial_write("ProsenjitOS: LINT0 reserved for BSP NMI; BSP APIC delivery disabled; legacy PIC/PIT scheduler clock preserved until LAPIC clock handoff\n");
         return;
     }
 
