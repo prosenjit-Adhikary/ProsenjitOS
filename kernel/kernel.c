@@ -1145,7 +1145,7 @@ ipc_revoke_done:
         goto wait_all_done;
 
 wait_all_fail:
-        serial_write("ProsenjitOS: ERROR production EVENT WaitAll handoff regression failed\\n");
+        serial_write("ProsenjitOS: ERROR production EVENT WaitAll handoff regression failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
 wait_all_done:
         ;
@@ -1189,7 +1189,7 @@ wait_all_done:
                 &cpl3_bootstrap_thread.wait_registration) ||
             object_release_owner(&reset_first.object) != 0 ||
             object_release_owner(&reset_second.object) != 0) {
-            serial_write("ProsenjitOS: ERROR manual-reset WaitAll reset/rearm regression failed\\n");
+            serial_write("ProsenjitOS: ERROR manual-reset WaitAll reset/rearm regression failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
@@ -1222,7 +1222,7 @@ wait_all_done:
             outcome != PROS_WAIT_OUTCOME_SIGNALED || completion_winner != 1u ||
             object_release_owner(&any_first.object) != 0 ||
             object_release_owner(&any_second.object) != 0) {
-            serial_write("ProsenjitOS: ERROR production EVENT WaitAny winner regression failed\\n");
+            serial_write("ProsenjitOS: ERROR production EVENT WaitAny winner regression failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
@@ -1265,7 +1265,7 @@ wait_all_done:
             timeout_first.signaled != 0u || timeout_second.signaled != 0u ||
             object_release_owner(&timeout_first.object) != 0 ||
             object_release_owner(&timeout_second.object) != 0) {
-            serial_write("ProsenjitOS: ERROR finite EVENT WaitAll deadline regression failed\\n");
+            serial_write("ProsenjitOS: ERROR finite EVENT WaitAll deadline regression failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
     }
@@ -3970,7 +3970,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             spawn_probe_thread.interrupt_frame->cs != 0x1Bu ||
             spawn_probe_thread.interrupt_frame->user_ss != 0x23u ||
             spawn_probe_thread.interrupt_frame->rflags != 0x202u) {
-            serial_write("ProsenjitOS: ERROR native spawn prepare/publish regression failed\\n");
+            serial_write("ProsenjitOS: ERROR native spawn prepare/publish regression failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
 
@@ -3994,10 +3994,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             spawn_probe_thread.kernel_stack_base != 0 ||
             process_object_is_signaled(&spawn_probe) != 1 ||
             thread_object_is_signaled(&spawn_probe_thread) != 1) {
-            serial_write("ProsenjitOS: ERROR native spawn retained terminal HANDLE regression failed\\n");
+            serial_write("ProsenjitOS: ERROR native spawn retained terminal HANDLE regression failed\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
-        serial_write("ProsenjitOS: retained terminal PROCESS/THREAD HANDLE fixtures ready\\n");
+        serial_write("ProsenjitOS: retained terminal PROCESS/THREAD HANDLE fixtures ready\n");
 
         static const uint8_t invalid_elf[] = { 0u };
         struct pros_file_admission_record invalid_admission;
