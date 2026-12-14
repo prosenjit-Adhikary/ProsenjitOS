@@ -2385,12 +2385,6 @@ static int apic_activate_lapic_scheduler_clock(uint32_t periodic_count)
 }
 
 /*
- * Calibrate the LAPIC down-counter against the still-active PIT using a
- * temporary diagnostic vector. Only after calibration and diagnostic EOI
- * checks pass do we hand the scheduler heartbeat to the fixed 0x40 vector.
- * The temporary probe never increments scheduler ticks.
- */
-/*
  * Calibrate the LAPIC timer using the active PIT/ExtINT path when available.
  * If BSP LINT0 is reserved for firmware NMI, use the independently validated
  * FADT PM timer instead; never borrow the reserved LINT0 for ExtINT.
