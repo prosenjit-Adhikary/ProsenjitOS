@@ -198,6 +198,8 @@ enter_user_mode:
     push qword 0x1B
     push rax
     mov rdi, r8
+    ; Initial CPL3 entry must use the same GS convention as interrupt returns.
+    swapgs
     iretq
 
 user_mode_exit_trampoline:
@@ -217,6 +219,15 @@ cpu_security_init:
     mov rax, cr0
     or rax, (1 << 16)
     mov cr0, rax
+
+    ; Establish a known kernel GS sentinel and an empty user GS base.
+    ; Per-thread user GS values are published through IA32_KERNEL_GS_BASE.
+    xor eax, eax
+    xor edx, edx
+    mov ecx, 0xC0000101       ; IA32_GS_BASE
+    wrmsr
+    mov ecx, 0xC0000102       ; IA32_KERNEL_GS_BASE
+    wrmsr
 
     ; Enable EFER.NXE when the CPU advertises NX support.
     mov eax, 0x80000000
