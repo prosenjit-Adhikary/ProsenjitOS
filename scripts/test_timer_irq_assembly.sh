@@ -34,7 +34,7 @@ compare="$(line_of 'cmp rax, rdx')"
     exit 1
 }
 
-syscall_isr="$(sed -n '/^isr128:/,/^isr32:/p' "$ASM")"
+syscall_isr="$(sed -n '/^isr128:/,/^; Dedicated fixed-vector LAPIC timer entry/p' "$ASM")"
 grep -Fq 'test qword [rbx + 128], 3' <<<"$syscall_isr" || {
     echo "syscall entry does not derive frame kind from saved CS" >&2
     exit 1
