@@ -50,6 +50,7 @@ static int process_is_live(const struct pros_process *process);
 static int process_is_active(const struct pros_process *process);
 static int process_release_resources(struct pros_process *process);
 static int process_has_children(const struct pros_process *process);
+static int process_waitable_notify(struct pros_process *process);
 static struct pros_process *process_list;
 static uint64_t next_pid = 1;
 
@@ -1615,6 +1616,8 @@ out:
     if (rc != 1)
         return rc;
 
+    /* The zombie transition is persistent; notify retained PROCESS waiters. */
+    (void)process_waitable_notify(process);
     int close_rc = 0;
     if (pros_win_handle_table_close_all(process->windows_handles) != 0 ||
         pros_linux_fd_table_close_all(process->linux_fds) != 0)
@@ -1747,6 +1750,9 @@ int process_set_state(struct pros_process *process, uint32_t state) {
 
 out:
     process_irq_restore(irq_flags);
+    if (rc == 0 && (state == PROS_PROCESS_ZOMBIE ||
+                    state == PROS_PROCESS_DEAD))
+        (void)process_waitable_notify(process);
     return rc;
 }
 
@@ -2049,11 +2055,9 @@ static int process_waitable_dispatch_notices(
             result = -1;
         } else {
             if (thread_wait_worker_cancel_reservation(
-                    &notice->reservation) != 0 ||
-                (notice->thread &&
-                 (thread_wait_deferred_release(notice->thread), 0) != 0))
+                    &notice->reservation) != 0)
                 result = -1;
-            else if (notice->thread)
+            if (notice->thread)
                 thread_wait_deferred_release(notice->thread);
         }
     }
@@ -2117,10 +2121,7 @@ int process_waitable_service(void)
     process_irq_restore(flags);
     for (uint32_t i = 0u; i < count; ++i) {
         struct pros_process *process = snapshot[i];
-        if ((process->state == PROS_PROCESS_ZOMBIE ||
-             process->state == PROS_PROCESS_DEAD ||
-             (process->object.flags & PROS_OBJECT_FLAG_REVOKED)) &&
-            process_waitable_notify(process) != 0)
+        if (process_waitable_notify(process) != 0)
             rc = -1;
         if (object_release(&process->object) != 0)
             rc = -1;
