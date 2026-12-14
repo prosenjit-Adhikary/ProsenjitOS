@@ -791,8 +791,8 @@ struct pros_interrupt_frame *thread_schedule_interrupt(
         return current_frame;
     }
 
-    process_set_current(next->process);
-    if (process_current() != next->process) {
+    if (process_set_current(next->process) != 0 ||
+        process_current() != next->process) {
         /* If the interrupted thread was requeued, undo that transition before
          * returning its frame; otherwise it would be both executing and READY. */
         if (prev && prev->state == PROS_THREAD_READY &&
