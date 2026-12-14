@@ -2439,9 +2439,8 @@ static void apic_test_lapic_timer(void)
                 "LAPIC timer preflight failed on PM-timer path");
         return;
     }
-    if (use_pm_timer &&
-        (!boot_acpi_pm_timer_valid || acpi_pm_timer_read(&pm_start) != 0)) {
-        serial_write("ProsenjitOS: FADT PM timer read unavailable; refusing LINT0 NMI/APIC clock handoff\n");
+    if (use_pm_timer && !boot_acpi_pm_timer_valid) {
+        serial_write("ProsenjitOS: FADT PM timer unavailable; refusing LINT0 NMI/APIC clock handoff\n");
         apic_fallback_to_legacy_pic_pit(
             "FADT PM timer unavailable for reserved-LINT0 calibration");
         return;
@@ -2458,9 +2457,15 @@ static void apic_test_lapic_timer(void)
 
     boot_apic_lapic_timer_interrupts = 0u;
 
-    /* The temporary probe does not increment scheduler ticks. */
-    if (!use_pm_timer)
+    /* Sample the independent reference immediately before arming the LAPIC. */
+    if (use_pm_timer) {
+        if (acpi_pm_timer_read(&pm_start) != 0) {
+            rc = PROS_APIC_EBUSY;
+            goto cleanup;
+        }
+    } else {
         start_tick = timer_ticks();
+    }
     flags = apic_local_irq_save();
     rc = pros_apic_lapic_timer_configure(
         boot_lapic_mmio, vector, 0u, 3u, calibration_start);
@@ -2646,7 +2651,7 @@ cleanup:
         serial_write("\n");
     }
 
-    if (use_pm_timer && rc != PROS_APIC_OK)
+    if (use_pm_timer && rc != PROS_APIC_OK && boot_lapic_mmio)
         apic_fallback_to_legacy_pic_pit(
             "FADT PM timer calibrated LAPIC scheduler clock failed; legacy timer fallback selected");
 }
