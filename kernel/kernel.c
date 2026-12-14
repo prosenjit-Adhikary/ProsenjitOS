@@ -293,11 +293,10 @@ static int acpi_phys_reader(void *context, uint64_t physical,
         return -1;
 
     /*
-     * Always use a dedicated read-only firmware alias. Do not assume that
-     * every ACPI-reclaim/NVS page below the bootstrap identity-map ceiling
-     * is present in the active page tables: firmware may place tables near
-     * the top of installed RAM, and the parser must not fault on an
-     * unverified identity mapping.
+     * Always use a dedicated read-only, NX firmware alias instead of the
+     * broad writable bootstrap identity map. This gives ACPI-reclaim/NVS
+     * tables one consistent access policy and also supports tables above
+     * the 1-GiB bootstrap identity-map window.
      */
 
     for (uint32_t i = 0u; i < reader->mapping_count; ++i) {
@@ -328,7 +327,7 @@ static int acpi_phys_reader(void *context, uint64_t physical,
         int map_rc = paging_map_ram_region(physical, (uint64_t)length,
                                            &virtual_address);
         if (map_rc != 0) {
-            serial_write("ProsenjitOS: ACPI high-physical RAM map failed; phys=");
+            serial_write("ProsenjitOS: ACPI firmware RAM map failed; phys=");
             serial_hex64(physical);
             serial_write("; length=");
             serial_hex64((uint64_t)length);
