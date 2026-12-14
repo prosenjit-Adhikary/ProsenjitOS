@@ -4,7 +4,7 @@
 #include <string.h>
 
 #define CHECK(x) do { if (!(x)) { \
-    fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); return 1; \
+    fprintf(stderr, "FAIL %s:%d: %s\\n", __FILE__, __LINE__, #x); return 1; \
 } } while (0)
 
 struct region {
@@ -77,21 +77,30 @@ static void init_rsdp2(uint8_t *p, uint64_t xsdt)
 
 int main(void)
 {
+    static const uint8_t madt_signature[4] = {'A', 'P', 'I', 'C'};
+    static const uint8_t fadt_signature[4] = {'F', 'A', 'C', 'P'};
     struct memory memory = {0};
     struct pros_acpi_root_result result;
     struct pros_acpi_root_result sentinel;
+    struct pros_acpi_table_result table;
+    struct pros_acpi_table_result table_sentinel;
     uint8_t rsdp[36];
 
-    memory.count = 2u;
+    memory.count = 3u;
     memory.regions[0].base = 0x1000u;
-    memory.regions[0].size = 44u;
-    init_sdt(memory.regions[0].bytes, "XSDT", 44u);
+    memory.regions[0].size = 52u;
+    init_sdt(memory.regions[0].bytes, "XSDT", 52u);
     put64(memory.regions[0].bytes + 36u, 0x2000u);
-    checksum(memory.regions[0].bytes, 44u, 9u);
+    put64(memory.regions[0].bytes + 44u, 0x3000u);
+    checksum(memory.regions[0].bytes, 52u, 9u);
 
     memory.regions[1].base = 0x2000u;
     memory.regions[1].size = 44u;
     init_sdt(memory.regions[1].bytes, "APIC", 44u);
+
+    memory.regions[2].base = 0x3000u;
+    memory.regions[2].size = 116u;
+    init_sdt(memory.regions[2].bytes, "FACP", 116u);
     init_rsdp2(rsdp, 0x1000u);
 
     memset(&result, 0xA5, sizeof(result));
@@ -99,8 +108,21 @@ int main(void)
                               &memory, &result) == PROS_ACPI_ROOT_OK);
     CHECK(result.root_table_phys == 0x1000u);
     CHECK(result.madt_phys == 0x2000u);
-    CHECK(result.root_table_length == 44u && result.madt_length == 44u);
+    CHECK(result.root_table_length == 52u && result.madt_length == 44u);
     CHECK(result.used_xsdt == 1u);
+
+    memset(&table, 0xA5, sizeof(table));
+    CHECK(pros_acpi_find_table(rsdp, sizeof(rsdp), read_phys, &memory,
+                               fadt_signature, &table) == PROS_ACPI_ROOT_OK);
+    CHECK(table.root_table_phys == 0x1000u);
+    CHECK(table.table_phys == 0x3000u && table.table_length == 116u);
+    CHECK(table.used_xsdt == 1u);
+
+    table_sentinel = table;
+    CHECK(pros_acpi_find_table(rsdp, sizeof(rsdp), read_phys, &memory,
+                               (const uint8_t *)"HPET", &table) ==
+          PROS_ACPI_ROOT_ENOTFOUND);
+    CHECK(memcmp(&table, &table_sentinel, sizeof(table)) == 0);
 
     sentinel = result;
     rsdp[8] ^= 1u;
@@ -118,12 +140,12 @@ int main(void)
     memory.regions[0].base = 0x1000u;
     init_rsdp2(rsdp, 0x1000u);
     put64(memory.regions[0].bytes + 36u, 0x2001u);
-    checksum(memory.regions[0].bytes, 44u, 9u);
+    checksum(memory.regions[0].bytes, 52u, 9u);
     memory.regions[1].base = 0x2001u;
     CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
                               &memory, &result) == PROS_ACPI_ROOT_OK);
     put64(memory.regions[0].bytes + 36u, 0x2000u);
-    checksum(memory.regions[0].bytes, 44u, 9u);
+    checksum(memory.regions[0].bytes, 52u, 9u);
     memory.regions[1].base = 0x2000u;
 
     /* A corrupt root checksum is rejected before its entries are consumed. */
@@ -132,13 +154,31 @@ int main(void)
                               &memory, &result) == PROS_ACPI_ROOT_ECHECKSUM);
     memory.regions[0].bytes[10] ^= 1u;
 
+    /* Candidate table checksum is validated for a requested signature. */
+    memory.regions[2].bytes[10] ^= 1u;
+    CHECK(pros_acpi_find_table(rsdp, sizeof(rsdp), read_phys, &memory,
+                               fadt_signature, &table) ==
+          PROS_ACPI_ROOT_ECHECKSUM);
+    memory.regions[2].bytes[10] ^= 1u;
+
+    /* Duplicate matching signatures are ambiguous and leave output intact. */
+    put64(memory.regions[0].bytes + 44u, 0x3000u);
+    checksum(memory.regions[0].bytes, 52u, 9u);
+    table_sentinel = table;
+    CHECK(pros_acpi_find_table(rsdp, sizeof(rsdp), read_phys, &memory,
+                               fadt_signature, &table) ==
+          PROS_ACPI_ROOT_EFORMAT);
+    CHECK(memcmp(&table, &table_sentinel, sizeof(table)) == 0);
+    put64(memory.regions[0].bytes + 44u, 0x3000u);
+    checksum(memory.regions[0].bytes, 52u, 9u);
+
     /* Root entry pointers outside the platform mapper's approved ranges fail. */
     put64(memory.regions[0].bytes + 36u, 0x9000u);
-    checksum(memory.regions[0].bytes, 44u, 9u);
+    checksum(memory.regions[0].bytes, 52u, 9u);
     CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
                               &memory, &result) == PROS_ACPI_ROOT_ERANGE);
     put64(memory.regions[0].bytes + 36u, 0x2000u);
-    checksum(memory.regions[0].bytes, 44u, 9u);
+    checksum(memory.regions[0].bytes, 52u, 9u);
 
     /* ACPI revision 0 uses the 32-bit RSDT path. */
     memory.regions[0].size = 40u;
@@ -155,10 +195,15 @@ int main(void)
     CHECK(result.used_xsdt == 0u && result.madt_phys == 0x2000u);
 
     /* The callback is the only route to physical memory; null arguments fail. */
-    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), 0,
+    CHECK(pros_acpi_find_madt(rsdp1, sizeof(rsdp1), 0,
                               &memory, &result) == PROS_ACPI_ROOT_EINVAL);
-    CHECK(pros_acpi_find_madt(rsdp, sizeof(rsdp), read_phys,
+    CHECK(pros_acpi_find_madt(rsdp1, sizeof(rsdp1), read_phys,
                               &memory, 0) == PROS_ACPI_ROOT_EINVAL);
+    CHECK(pros_acpi_find_table(rsdp1, sizeof(rsdp1), read_phys, &memory,
+                               fadt_signature, &table) ==
+          PROS_ACPI_ROOT_ENOTFOUND);
+    CHECK(pros_acpi_find_table(rsdp1, sizeof(rsdp1), read_phys, &memory,
+                               0, &table) == PROS_ACPI_ROOT_EINVAL);
 
     puts("ProsenjitOS: ACPI root-table discovery tests passed");
     return 0;
