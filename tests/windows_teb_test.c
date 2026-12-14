@@ -7,7 +7,7 @@ static struct pros_win64_teb teb_b;
 
 #define CHECK(condition, message) do { \
     if (!(condition)) { \
-        fprintf(stderr, "windows_teb_test: %s\\n", message); \
+        fprintf(stderr, "windows_teb_test: %s\n", message); \
         return 1; \
     } \
 } while (0)
