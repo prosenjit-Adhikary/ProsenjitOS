@@ -128,6 +128,7 @@ static struct pros_apic_ioapic_probe
 static uint32_t boot_ioapic_count;
 static uint8_t boot_ioapic_routes_masked;
 static uint8_t boot_lapic_lint0_extint_enabled;
+static uint8_t boot_apic_lapic_timer_scheduler_active;
 static volatile uint64_t boot_pic_extint_lapic_eoi_count;
 static volatile uint64_t apic_spurious_interrupt_count;
 static volatile uint64_t apic_error_interrupt_count;
@@ -1113,6 +1114,38 @@ static int apic_disable_global_delivery(void)
     return PROS_APIC_OK;
 }
 
+static void apic_fallback_to_legacy_pic_pit(const char *reason)
+{
+    uint64_t flags;
+    uint8_t irq0_masked = 1u;
+    int rc = PROS_APIC_OK;
+
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    if (boot_lapic_mmio && boot_apic_base.globally_enabled) {
+        pros_apic_lapic_disable_delivery(
+            boot_lapic_mmio, boot_lapic_info.max_lvt_entry);
+        rc = apic_disable_global_delivery();
+    }
+    if (rc != PROS_APIC_OK) {
+        serial_write("ProsenjitOS: FATAL APIC-to-PIC/PIT fallback could not disable APIC; halting rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (pic_set_irq_mask(0u, 0u) != 0 ||
+        pic_get_irq_mask(0u, &irq0_masked) != 0 || irq0_masked != 0u) {
+        serial_write("ProsenjitOS: FATAL APIC-to-PIC/PIT fallback could not restore PIT IRQ0; halting\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    boot_lapic_mmio = 0;
+    boot_lapic_lint0_extint_enabled = 0u;
+    boot_apic_lapic_timer_scheduler_active = 0u;
+    __asm__ volatile ("pushq %0; popfq" : : "r"(flags) : "memory", "cc");
+    serial_write("ProsenjitOS: ");
+    serial_write(reason ? reason : "APIC scheduler clock unavailable");
+    serial_write("; legacy PIC/PIT restored with IRQ0 unmasked and IOAPIC routes masked\n");
+}
+
 static void apic_quiesce_boot_lapic(void)
 {
     uint64_t mapped = 0u;
@@ -1285,14 +1318,13 @@ static void apic_enable_bsp_lint_nmis(void)
         return;
     }
     /*
-     * LINT0 is the only current 8259 ExtINT path and PIT IRQ0 is still the
-     * scheduler heartbeat. If firmware reserves LINT0 for NMI, neither NMI
-     * activation nor APIC mode can be kept safely until the clock handoff is
-     * implemented. The following PIC compatibility stage will quiesce the
-     * LAPIC and return to legacy PIC/PIT mode.
+     * LINT0 may carry the firmware NMI reservation only after a validated
+     * scheduler clock is already running on the fixed LAPIC timer vector.
+     * Without that handoff, the compatibility stage keeps legacy PIC/PIT.
      */
-    if (pros_acpi_madt_has_lint_nmi(&boot_acpi_madt, bsp_uid, 0u)) {
-        serial_write("ProsenjitOS: BSP LINT0 NMI route deferred; PIT scheduler clock requires legacy PIC/PIT mode\n");
+    if (pros_acpi_madt_has_lint_nmi(&boot_acpi_madt, bsp_uid, 0u) &&
+        !boot_apic_lapic_timer_scheduler_active) {
+        serial_write("ProsenjitOS: BSP LINT0 NMI route deferred; no validated LAPIC scheduler clock is active\\n");
         return;
     }
     __asm__ volatile ("pushfq; popq %0; cli" : "=r"(saved_flags) : : "memory");
@@ -1370,27 +1402,16 @@ static void apic_enable_pic_extint_compat(void)
         return;
     }
     if (pros_acpi_madt_has_lint_nmi(&boot_acpi_madt, bsp_uid, 0u)) {
-        /*
-         * The scheduler heartbeat is still PIT IRQ0. MADT reserves LINT0
-         * for NMI, so this pin must never be repurposed for PIC ExtINT.
-         * Until a validated LAPIC scheduler-clock handoff exists, disable
-         * BSP APIC delivery and return to the legacy PIC/PIT interrupt wire.
-         * All IOAPIC routes remain masked.
-         */
-        __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
-        pros_apic_lapic_disable_delivery(
-            boot_lapic_mmio, boot_lapic_info.max_lvt_entry);
-        rc = apic_disable_global_delivery();
-        if (rc != PROS_APIC_OK) {
-            serial_write("ProsenjitOS: ERROR LINT0 NMI/PIT conflict; APIC global-disable failed; stopping safely rc=");
-            serial_hex64((uint64_t)(int64_t)rc);
-            serial_write("\n");
-            for (;;) __asm__ volatile ("cli; hlt");
-        }
-        boot_lapic_mmio = 0;
+        /* Never borrow a firmware-reserved NMI pin for PIC ExtINT. If a
+         * validated ACPI PM timer exists, retain the LAPIC and calibrate its
+         * scheduler timer independently; otherwise use the legacy fallback. */
         boot_lapic_lint0_extint_enabled = 0u;
-        __asm__ volatile ("pushq %0; popfq" : : "r"(flags) : "memory", "cc");
-        serial_write("ProsenjitOS: LINT0 reserved for BSP NMI; BSP APIC delivery disabled; legacy PIC/PIT scheduler clock preserved until LAPIC clock handoff\n");
+        if (boot_acpi_pm_timer_valid) {
+            serial_write("ProsenjitOS: BSP LINT0 reserved for NMI; ExtINT withheld; FADT PM timer selected as independent LAPIC calibration reference\\n");
+            return;
+        }
+        apic_fallback_to_legacy_pic_pit(
+            "BSP LINT0 reserved for NMI and no validated ACPI PM timer exists");
         return;
     }
 
@@ -1400,7 +1421,10 @@ static void apic_enable_pic_extint_compat(void)
     if (rc != PROS_APIC_OK) {
         serial_write("ProsenjitOS: LINT0 PIC ExtINT configuration failed rc=");
         serial_hex64((uint64_t)(int64_t)rc);
-        serial_write("; PIT forwarding unavailable\n");
+        serial_write("; PIT forwarding unavailable\\n");
+        if (!boot_acpi_pm_timer_valid)
+            apic_fallback_to_legacy_pic_pit(
+                "LINT0 ExtINT setup failed and no validated ACPI PM timer exists");
         return;
     }
 
@@ -2914,10 +2938,10 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
         serial_write("ProsenjitOS: BSP private GDT/TSS installed and TR verified\n");
     }
-    apic_enable_bsp_lint_nmis();
     apic_enable_pic_extint_compat();
-    apic_test_rtc_gsi_delivery();
     apic_test_lapic_timer();
+    apic_enable_bsp_lint_nmis();
+    apic_test_rtc_gsi_delivery();
     if (percpu_init() != 0) {
         serial_write("ProsenjitOS: ERROR per-CPU usercopy fault state initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
