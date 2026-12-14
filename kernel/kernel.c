@@ -2214,8 +2214,9 @@ static void apic_test_rtc_gsi_delivery(void)
         if (mask_rc != PROS_APIC_OK) {
             /* Fail closed: never release ownership while hardware may deliver. */
             (void)pic_set_irq_mask(8u, 1u);
-            apic_disable_global_delivery();
-            serial_write("ProsenjitOS: APIC RTC GSI route mask failed; LAPIC globally disabled; vector retained rc=");
+            apic_fallback_to_legacy_pic_pit(
+                "APIC RTC GSI route mask failed; local APIC delivery disabled");
+            serial_write("ProsenjitOS: APIC RTC GSI vector retained after route-mask failure rc=");
             serial_hex64((uint64_t)(int64_t)mask_rc);
             serial_write("\n");
             route_active = 0u; /* Ownership deliberately remains allocated. */
@@ -2226,10 +2227,11 @@ static void apic_test_rtc_gsi_delivery(void)
             route_quiescent = (uint8_t)apic_wait_vector_quiescent(vector);
             if (!route_quiescent) {
                 /* A pending vector must keep its handler/owner alive. */
-                apic_disable_global_delivery();
+                apic_fallback_to_legacy_pic_pit(
+                    "APIC RTC vector did not drain after masking; local APIC delivery disabled");
                 allocated = 0u;
                 rc = PROS_APIC_EBUSY;
-                serial_write("ProsenjitOS: APIC RTC vector did not drain after masking; LAPIC globally disabled and vector retained\n");
+                serial_write("ProsenjitOS: APIC RTC vector retained after failed drain\n");
             }
         }
     }
@@ -2593,11 +2595,12 @@ cleanup:
         vector_quiescent = (uint8_t)apic_wait_vector_quiescent(vector);
         if (!vector_quiescent) {
             /* A pending local vector must retain its handler/owner. */
-            apic_disable_global_delivery();
+            apic_fallback_to_legacy_pic_pit(
+                "LAPIC timer diagnostic vector did not drain; local APIC delivery disabled");
             allocated = 0u;
             if (rc == PROS_APIC_OK)
                 rc = PROS_APIC_EBUSY;
-            serial_write("ProsenjitOS: LAPIC timer diagnostic vector did not drain; global APIC delivery disabled and vector retained\n");
+            serial_write("ProsenjitOS: LAPIC timer diagnostic vector retained after failed drain\n");
         }
     }
 
@@ -3018,8 +3021,8 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     }
     apic_enable_pic_extint_compat();
     apic_test_lapic_timer();
-    apic_enable_bsp_lint_nmis();
     apic_test_rtc_gsi_delivery();
+    apic_enable_bsp_lint_nmis();
     if (percpu_init() != 0) {
         serial_write("ProsenjitOS: ERROR per-CPU usercopy fault state initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
