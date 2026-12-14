@@ -41,14 +41,16 @@ Earlier PR #787 documentation records exact-head ISO and Native BIOS QEMU valida
 
 ## Additional foundational gaps confirmed by source inspection
 
-The earlier inventory overstated timer/APIC completeness. The current timer path is still PIT/PIC-only:
+The LAPIC timer has a **diagnostic parallel-delivery path**, but it has not replaced the scheduler clock:
 
-- `kernel/timer.c::timer_init()` programs PIT channel 0 and returns `pic_init_for_timer()`; it has no LAPIC timer calibration, initial-count programming, periodic/one-shot mode policy, or APIC timer fallback.
-- `kernel/idt.asm::isr32` acknowledges the timer interrupt through `pic_eoi_master`; it is not an APIC-timer ISR path. The APIC generic ISR path has its own dispatcher/EOI, but no APIC timer source is wired into it.
-- The current timer source and ISR contract therefore cannot be described as an APIC timer integration. Keep PIT/PIC as the known-good clock source until an independently validated LAPIC timer path exists.
-- The assembly invariant script checks source ordering and frame shape; it is not a substitute for QEMU IRQ delivery, timer drift/monotonicity tests, or interrupt-controller hardware behavior.
+- `kernel/timer.c::timer_init()` still programs PIT channel 0 and `pic_init_for_timer()`; `timer_dispatch()`, `timer_ticks()`, and `timer_should_preempt()` remain driven by the legacy IRQ0 entry.
+- `kernel/kernel.c::apic_test_lapic_timer()` calibrates the LAPIC down-counter against PIT ticks, checks periodic LAPIC vector delivery, and verifies exactly-once LAPIC EOI. It stops the LAPIC timer during cleanup. This is a real QEMU diagnostic test, not a live clock migration.
+- The fixed local timer vector `0x40` has a dedicated scheduler-aware `isr_apic_timer` entry and a registered `timer_dispatch` callback, but that fixed vector is not activated as the scheduler clock. The diagnostic test uses a temporary dynamically allocated vector and a probe callback.
+- The scheduler clock remains PIT/PIC. No source handoff currently masks IRQ0, starts the fixed LAPIC timer as the sole tick source, preserves monotonic tick accounting across the handoff, or rolls back to PIT after a failed handoff.
+- **LINT0/NMI versus PIT/ExtINT interlock:** `apic_enable_bsp_lint_nmis()` can enable a firmware-declared BSP LINT0 NMI. `apic_enable_pic_extint_compat()` separately refuses LINT0 ExtINT whenever MADT declares that NMI route. Since the scheduler clock is still PIT IRQ0 and requires the PIC delivery path, this combination can leave the PIT clock without a delivery route. This must be resolved before enabling a LINT0 NMI route or claiming the timer fallback remains operational. Do not override a firmware NMI reservation merely to make PIT delivery work.
+- The assembly invariant script checks source ordering and frame shape; it is not a substitute for QEMU IRQ delivery, timer drift/monotonicity tests, exact-once EOI checks, or interrupt-controller hardware behavior.
 
-These are implementation gaps, not merely CI-selection gaps. They must remain open until implemented and validated; this audit does not claim them complete.
+These are implementation gaps, not merely CI-selection gaps. Keep the PIT scheduler clock only when its delivery path is actually available; do not claim live LAPIC clock migration or universal PIC/PIT fallback until the interlock and handoff are implemented and validated.
 
 ## Remaining implementation gates
 
