@@ -111,9 +111,10 @@ int main(void)
                                   stack_a_limit, 10u, 106u) != 0,
           "reject stack base beyond canonical user limit");
     CHECK(pros_win_teb_initialize(&teb_a, teb_a_va,
-                                  stack_a_base, teb_a_va,
+                                  teb_a_va + 0x3000u,
+                                  teb_a_va + 0x1000u,
                                   10u, 107u) != 0,
-          "reject TEB page overlapping the thread stack");
+          "reject two-page TEB mapping overlapping the thread stack");
     CHECK(pros_win_teb_initialize(&teb_a,
                                   PROS_WIN_TEB_USER_LIMIT -
                                       PROS_WIN_TEB_MAPPING_SIZE,
