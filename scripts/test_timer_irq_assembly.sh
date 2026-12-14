@@ -445,7 +445,7 @@ for invariant in \
     'kernel_apic_mask_vector(vector, owner)' \
     'apic_wait_vector_quiescent(vector)' \
     'route_quiescent' \
-    'apic_disable_global_delivery()' \
+    'apic_fallback_to_legacy_pic_pit(' \
     'apic_rtc_cmos_write(0x0Bu, old_register_b)' \
     'apic_rtc_cmos_write(0x0Au, old_register_a)' \
     'apic_eoi_dispatch_count - eoi_count_before' \
@@ -613,27 +613,38 @@ for invariant in \
         exit 1
     }
 done
-# If MADT reserves BSP LINT0 for NMI while PIT is still the scheduler clock,
-# do not steal LINT0 for ExtINT. Quiesce the LAPIC, verify global disable,
-# and restore the native PIC/PIT interrupt wire; fail-stop if disable fails.
+# LINT0 compatibility must not steal a firmware NMI route. A validated
+# PM timer permits APIC retention; otherwise the shared fail-safe helper
+# quiesces local delivery, verifies global disable, and restores PIC/PIT.
+for invariant in \
+    'boot_acpi_pm_timer_valid' \
+    'apic_fallback_to_legacy_pic_pit(' \
+    'FADT PM timer selected as independent LAPIC calibration reference'; do
+    grep -Fq "$invariant" <<<"$PIC_EXTINT_COMPAT" || {
+        echo "reserved-LINT0 routing policy missing: $invariant" >&2
+        exit 1
+    }
+done
+APIC_FALLBACK="$(sed -n '/^static void apic_fallback_to_legacy_pic_pit(/,/^static void apic_quiesce_boot_lapic/p' "$KERNEL_C")"
 for invariant in \
     'pros_apic_lapic_disable_delivery(' \
     'rc = apic_disable_global_delivery();' \
     'if (rc != PROS_APIC_OK)' \
+    'pic_set_irq_mask(0u, 0u)' \
     'boot_lapic_mmio = 0;' \
-    'legacy PIC/PIT scheduler clock preserved'; do
-    grep -Fq "$invariant" <<<"$PIC_EXTINT_COMPAT" || {
-        echo "LINT0 NMI/PIT fail-safe fallback invariant missing: $invariant" >&2
+    'boot_apic_lapic_timer_scheduler_active = 0u;'; do
+    grep -Fq "$invariant" <<<"$APIC_FALLBACK" || {
+        echo "APIC-to-PIC/PIT fail-safe invariant missing: $invariant" >&2
         exit 1
     }
 done
-fallback_disable="$(grep -nF 'pros_apic_lapic_disable_delivery(' <<<"$PIC_EXTINT_COMPAT" | head -n1 | cut -d: -f1)"
-fallback_global="$(grep -nF 'rc = apic_disable_global_delivery();' <<<"$PIC_EXTINT_COMPAT" | head -n1 | cut -d: -f1)"
-fallback_pointer="$(grep -nF 'boot_lapic_mmio = 0;' <<<"$PIC_EXTINT_COMPAT" | head -n1 | cut -d: -f1)"
-fallback_restore="$(grep -nF 'popfq' <<<"$PIC_EXTINT_COMPAT" | head -n1 | cut -d: -f1)"
+fallback_disable="$(grep -nF 'pros_apic_lapic_disable_delivery(' <<<"$APIC_FALLBACK" | head -n1 | cut -d: -f1)"
+fallback_global="$(grep -nF 'rc = apic_disable_global_delivery();' <<<"$APIC_FALLBACK" | head -n1 | cut -d: -f1)"
+fallback_pointer="$(grep -nF 'boot_lapic_mmio = 0;' <<<"$APIC_FALLBACK" | head -n1 | cut -d: -f1)"
+fallback_restore="$(grep -nF 'popfq' <<<"$APIC_FALLBACK" | head -n1 | cut -d: -f1)"
 [[ -n "$fallback_disable" && -n "$fallback_global" && -n "$fallback_pointer" && -n "$fallback_restore" ]] && \
     (( fallback_disable < fallback_global && fallback_global < fallback_pointer && fallback_pointer < fallback_restore )) || {
-    echo "LINT0 fallback must quiesce LAPIC, verify global disable, clear pointer, then restore IF" >&2
+    echo "legacy fallback must quiesce LAPIC, verify global disable, clear pointer, then restore IF" >&2
     exit 1
 }
 TIMER_EOI="$(sed -n '/^void kernel_timer_irq_eoi(/,/^static uint64_t apic_local_irq_save/p' "$KERNEL_C")"
