@@ -6,7 +6,7 @@ BUILD="$ROOT/build"
 TEST_DIR="$BUILD/lint0-nmi-pm-timer-test"
 OBJECT_LIST="$BUILD/kernel-objects.list"
 
-[[ -f "$BUILD/prosenjit.elf" && -f "$OBJECT_LIST" ]] || {
+[[ -f "$BUILD/prosenjit.elf" && -f "$OBJECT_LIST" && -f "$BUILD/usb-msc-test.img" ]] || {
     echo "normal kernel build and ordered object list are required first" >&2
     exit 1
 }
