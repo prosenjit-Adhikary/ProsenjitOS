@@ -1162,7 +1162,7 @@ static void apic_enable_bsp_lint_nmis(void)
      * LAPIC and return to legacy PIC/PIT mode.
      */
     if (pros_acpi_madt_has_lint_nmi(&boot_acpi_madt, bsp_uid, 0u)) {
-        serial_write("ProsenjitOS: BSP LINT0 NMI route deferred; PIT scheduler clock requires legacy PIC/PIT mode\\n");
+        serial_write("ProsenjitOS: BSP LINT0 NMI route deferred; PIT scheduler clock requires legacy PIC/PIT mode\n");
         return;
     }
     __asm__ volatile ("pushfq; popq %0; cli" : "=r"(saved_flags) : : "memory");
