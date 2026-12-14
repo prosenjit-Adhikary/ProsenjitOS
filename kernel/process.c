@@ -1,6 +1,6 @@
 #include "process.h"
 #include "memory.h"
-#include "../../include/abi/windows_peb.h"
+#include "abi/windows_peb.h"
 #include "ipc.h"
 #include <stddef.h>
 #include "heap.h"
