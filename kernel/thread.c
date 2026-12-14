@@ -1093,10 +1093,11 @@ int thread_kernel_selftest(void) {
      * Kernel workers must execute with the kernel page tables, not retain the
      * outgoing user process context. Restore the original process afterwards.
      */
-    process_set_current(0);
-    if (process_current() != 0) return -6;
-    process_set_current(saved_process);
-    if (process_current() != saved_process) return -6;
+    if (process_set_current(0) != 0 || process_current() != 0)
+        return -6;
+    if (process_set_current(saved_process) != 0 ||
+        process_current() != saved_process)
+        return -6;
 
     probe.state = PROS_THREAD_DEAD;
     if (kernel_cpu_get_kernel_stack() ==
