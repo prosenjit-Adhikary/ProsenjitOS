@@ -1201,7 +1201,7 @@ extern void isr255(void);
 extern void (*apic_vector_stub_table[])(void);
 extern void enter_user_mode(uint64_t entry, uint64_t stack_top, uint64_t initial_handle);
 extern void cpu_load_tss(void);
-extern int kernel_cpu_set_kernel_stack(uint64_t stack_top);
+extern int cpu_set_kernel_stack(uint64_t stack_top);
 extern uint64_t cpu_get_kernel_stack(void);
 extern char stack_top[];
 extern char ist1_stack_top[];
@@ -1251,11 +1251,11 @@ int kernel_cpu_install_current_arch(void)
     __atomic_store_n(&boot_cpu_arch_live, 1u, __ATOMIC_RELEASE);
     {
         const uint64_t initial_rsp0 = state->tss.rsp0;
-        if (kernel_kernel_cpu_get_kernel_stack() == initial_rsp0 &&
-            kernel_kernel_cpu_set_kernel_stack(0u) != 0 &&
-            kernel_kernel_cpu_get_kernel_stack() == initial_rsp0 &&
-            kernel_kernel_cpu_set_kernel_stack(initial_rsp0) == 0 &&
-            kernel_kernel_cpu_get_kernel_stack() == initial_rsp0)
+        if (kernel_cpu_get_kernel_stack() == initial_rsp0 &&
+            kernel_cpu_set_kernel_stack(0u) != 0 &&
+            kernel_cpu_get_kernel_stack() == initial_rsp0 &&
+            kernel_cpu_set_kernel_stack(initial_rsp0) == 0 &&
+            kernel_cpu_get_kernel_stack() == initial_rsp0)
             rc = 0;
         else {
             __atomic_store_n(&boot_cpu_arch_live, 0u, __ATOMIC_RELEASE);
@@ -1268,7 +1268,7 @@ out:
 }
 
 /* Scheduler-facing RSP0 setter; preserve IF and update the live TSS in place. */
-int kernel_kernel_cpu_set_kernel_stack(uint64_t stack_top)
+int kernel_cpu_set_kernel_stack(uint64_t stack_top)
 {
     uint64_t flags;
     __asm__ volatile ("pushfq; popq %0; cli"
@@ -1294,7 +1294,7 @@ int kernel_kernel_cpu_set_kernel_stack(uint64_t stack_top)
 uint64_t kernel_cpu_get_kernel_stack(void)
 {
     if (__atomic_load_n(&boot_cpu_arch_live, __ATOMIC_ACQUIRE) == 0u)
-        return kernel_cpu_get_kernel_stack();
+        return cpu_get_kernel_stack();
 
     struct pros_cpu_local *cpu = 0;
     struct pros_cpu_arch_state *state =
