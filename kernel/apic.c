@@ -474,3 +474,37 @@ int pros_apic_calculate_lapic_timer_count(uint32_t elapsed_counts,
     *count_out = (uint32_t)result;
     return PROS_APIC_OK;
 }
+
+/* Pure ICR encoders live in this hardware-independent module so host
+ * regression tests can exercise INIT/SIPI encoding without linking MMIO,
+ * MSR, or privileged-instruction backends. */
+int pros_apic_encode_icr_init(uint32_t destination_apic_id,
+                              uint8_t asserted,
+                              uint32_t *icr_high, uint32_t *icr_low)
+{
+    uint32_t high, low;
+    if (!icr_high || !icr_low || destination_apic_id >= 0xFFu ||
+        asserted > 1u)
+        return PROS_APIC_EINVAL;
+    high = destination_apic_id << LAPIC_ICR_DESTINATION_SHIFT;
+    low = LAPIC_ICR_DELIVERY_INIT | LAPIC_ICR_TRIGGER_LEVEL |
+          (asserted ? LAPIC_ICR_LEVEL_ASSERT : 0u);
+    *icr_high = high;
+    *icr_low = low;
+    return PROS_APIC_OK;
+}
+
+int pros_apic_encode_icr_startup(uint32_t destination_apic_id,
+                                 uint8_t startup_vector,
+                                 uint32_t *icr_high, uint32_t *icr_low)
+{
+    uint32_t high, low;
+    if (!icr_high || !icr_low || destination_apic_id >= 0xFFu ||
+        startup_vector == 0u)
+        return PROS_APIC_EINVAL;
+    high = destination_apic_id << LAPIC_ICR_DESTINATION_SHIFT;
+    low = LAPIC_ICR_DELIVERY_STARTUP | startup_vector;
+    *icr_high = high;
+    *icr_low = low;
+    return PROS_APIC_OK;
+}
