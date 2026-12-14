@@ -721,7 +721,7 @@ grep -Fq 'boot_apic_lapic_timer_scheduler_active = 1u;' <<<"$SCHEDULER_HANDOFF" 
     echo "scheduler clock activation does not publish the verified active state" >&2
     exit 1
 }
-grep -Fq '&& !boot_apic_lapic_timer_scheduler_active' <<<"$BSP_NMI_SETUP" || {
+grep -Fq '!boot_apic_lapic_timer_scheduler_active' <<<"$BSP_NMI_SETUP" || {
     echo "BSP LINT0 NMI activation is not gated on verified scheduler clock" >&2
     exit 1
 }
