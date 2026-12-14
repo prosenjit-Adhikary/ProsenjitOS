@@ -730,7 +730,7 @@ ipc_receive_retry: ;
 
             int release_failed = 0;
             for (uint32_t i = 0u; i < count; ++i)
-                if (object_release(&events[i]->object) != 0)
+                if (object_release(objects[i]) != 0)
                     release_failed = 1;
             if (wait_rc == 0) {
                 /* Every published object/deadline link retained its own owner. */
