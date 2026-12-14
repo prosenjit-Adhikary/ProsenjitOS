@@ -313,11 +313,6 @@ static void object_wait_deadline_refresh_next_locked(void)
     __atomic_store_n(&object_wait_deadline_next, next, __ATOMIC_RELEASE);
 }
 
-uint64_t object_wait_deadline_debug_next(void)
-{
-    return __atomic_load_n(&object_wait_deadline_next, __ATOMIC_ACQUIRE);
-}
-
 int object_wait_deadline_is_due(void)
 {
     uint64_t next = __atomic_load_n(&object_wait_deadline_next,
