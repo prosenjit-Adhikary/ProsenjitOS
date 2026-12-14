@@ -265,7 +265,6 @@ void pros_apic_vector_registry_init(struct pros_apic_vector_registry *registry)
      * Keep it out of the general allocator even before its handler is live. */
     registry->slots[PROS_APIC_VECTOR_LAPIC_TIMER].owner =
         PROS_APIC_VECTOR_OWNER_LAPIC_TIMER;
-    }
 }
 
 int pros_apic_vector_allocate(struct pros_apic_vector_registry *registry,
