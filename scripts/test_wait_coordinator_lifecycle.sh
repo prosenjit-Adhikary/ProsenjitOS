@@ -227,3 +227,6 @@ grep -Fq '[THREAD, auto-reset EVENT]' "$ROOT/boot/entry.asm"
 # retained deadline-owner reference while blocked.
 grep -Fq 'cpl3_bootstrap_thread.waitable_object.refcount != 2u' "$ROOT/kernel/kernel.c"
 grep -Fq 'cpl3_bootstrap_thread.waitable_object.refcount != 3u)' "$ROOT/kernel/kernel.c"
+
+# The mixed THREAD/EVENT array must be populated after the THREAD HANDLE exists.
+sed -n '/cpl3_wait_thread_handle = pros_win_handle_install(/,/if (thread_enqueue/p' "$ROOT/kernel/kernel.c" | grep -Fq 'wait_fixture[16] = cpl3_wait_thread_handle'
