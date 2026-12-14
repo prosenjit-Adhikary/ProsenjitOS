@@ -383,6 +383,40 @@ user_test_entry:
     cmp eax, 258
     jne .user_halt
 
+    ; Terminal PROCESS/THREAD objects remain waitable after registry reap.
+    mov eax, 20
+    mov rdi, [r14 + 144]        ; retained signaled PROCESS HANDLE
+    xor esi, esi
+    int 0x80
+    test eax, eax
+    jne .user_halt
+    mov eax, 20
+    mov rdi, [r14 + 152]        ; retained signaled THREAD HANDLE
+    xor esi, esi
+    int 0x80
+    test eax, eax
+    jne .user_halt
+
+    ; WaitAny reports the terminal PROCESS after an unsignaled EVENT.
+    mov eax, 21
+    lea rdi, [r14 + 256]        ; [unsignaled EVENT, signaled PROCESS]
+    mov esi, 2
+    xor edx, edx
+    xor ecx, ecx
+    int 0x80
+    cmp eax, 1                  ; WAIT_OBJECT_0 + index 1
+    jne .user_halt
+
+    ; WaitAll succeeds only when both terminal PROCESS and THREAD are signaled.
+    mov eax, 21
+    lea rdi, [r14 + 240]        ; [signaled PROCESS, signaled THREAD]
+    mov esi, 2
+    mov edx, 1
+    xor ecx, ecx
+    int 0x80
+    test eax, eax
+    jne .user_halt
+
     ; Finite CPL3 wait must block, expire through the deadline worker,
     ; detach its EVENT/deadline links, and resume via the syscall continuation.
     mov eax, 20
@@ -594,6 +628,18 @@ user_test_entry:
     int 0x80
     cmp rax, r8
     jne .user_halt
+
+    ; Release retained terminal-object references after their wait checks.
+    mov rdi, [r14 + 152]        ; retained terminal THREAD HANDLE
+    mov eax, 22
+    int 0x80
+    test rax, rax
+    jnz .user_halt
+    mov rdi, [r14 + 144]        ; retained terminal PROCESS HANDLE
+    mov eax, 22
+    int 0x80
+    test rax, rax
+    jnz .user_halt
 
     ; Ask the kernel to finish the CPL3 test. The kernel validates the
     ; caller privilege and user mapping before returning to its trampoline.
