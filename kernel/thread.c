@@ -4326,6 +4326,7 @@ static int thread_windows_teb_selftest(void)
         0x0000008000007000ULL, 0x0000008000008000ULL
     };
     uint64_t teb_physical[2] = {0u, 0u};
+    uint64_t teb_second_physical[2] = {0u, 0u};
     uint64_t flags = 0u;
     int rc = -1;
 
@@ -4373,6 +4374,14 @@ static int thread_windows_teb_selftest(void)
                   PROSENJIT_PAGE_NX)) !=
             (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
              PROSENJIT_PAGE_NX) ||
+        address_space_translate_user(&test_process.address_space,
+            teb_va[0] + PROS_WIN_TEB_PAGE_SIZE,
+            &teb_second_physical[0], &flags) != 0 ||
+        address_space_translate_user(&test_process.address_space,
+            teb_va[1] + PROS_WIN_TEB_PAGE_SIZE,
+            &teb_second_physical[1], &flags) != 0 ||
+        teb_second_physical[0] != teb_physical[0] + PROS_WIN_TEB_PAGE_SIZE ||
+        teb_second_physical[1] != teb_physical[1] + PROS_WIN_TEB_PAGE_SIZE ||
         teb_physical[0] == teb_physical[1])
         goto cleanup_threads;
 
@@ -4407,8 +4416,10 @@ cleanup_address_space:
     if (address_space_destroy(&test_process.address_space) != 0)
         return -5;
     for (uint32_t i = 0u; i < 2u; ++i) {
-        if (teb_physical[i] != 0u &&
-            physical_page_is_allocated(teb_physical[i]))
+        if ((teb_physical[i] != 0u &&
+             physical_page_is_allocated(teb_physical[i])) ||
+            (teb_second_physical[i] != 0u &&
+             physical_page_is_allocated(teb_second_physical[i])))
             rc = -6;
     }
 cleanup_object:
