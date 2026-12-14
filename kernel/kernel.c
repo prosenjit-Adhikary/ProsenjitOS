@@ -4272,7 +4272,6 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     wait_fixture[13] = cpl3_wait_auto_handle;
     wait_fixture[14] = cpl3_wait_process_handle;
     wait_fixture[15] = cpl3_wait_auto_handle;
-    wait_fixture[16] = cpl3_wait_thread_handle;
     wait_fixture[17] = cpl3_wait_auto_handle;
 
     if (address_space_map_user_page_owned(&init_process.address_space,
@@ -4321,6 +4320,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     wait_fixture[5] = cpl3_wait_thread_handle;
+    wait_fixture[16] = cpl3_wait_thread_handle;
 
     if (thread_enqueue(&cpl3_bootstrap_thread) != 0 ||
         thread_wait_worker_start() != 0 ||
