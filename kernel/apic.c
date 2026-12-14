@@ -456,11 +456,13 @@ int pros_apic_calculate_lapic_timer_count(uint32_t elapsed_counts,
 
     if (!count_out || elapsed_counts == 0u || reference_ticks == 0u ||
         reference_hz == 0u || target_hz == 0u ||
-        reference_hz > 1000000u || target_hz > 1000000u)
+        reference_hz > 10000000u || target_hz > 1000000u)
         return PROS_APIC_EINVAL;
 
-    numerator = (uint64_t)elapsed_counts * (uint64_t)target_hz;
-    denominator = (uint64_t)reference_ticks * (uint64_t)reference_hz;
+    /* elapsed_counts / (reference_ticks / reference_hz) gives the
+     * LAPIC decrement rate; divide that by target_hz for one period. */
+    numerator = (uint64_t)elapsed_counts * (uint64_t)reference_hz;
+    denominator = (uint64_t)reference_ticks * (uint64_t)target_hz;
     if (denominator == 0u)
         return PROS_APIC_EINVAL;
 
