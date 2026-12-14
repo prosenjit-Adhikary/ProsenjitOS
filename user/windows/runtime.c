@@ -29,6 +29,16 @@ void pros_win_set_last_error(uint32_t value)
                       : : "r"(offset), "r"(value) : "memory");
 }
 
+uint32_t GetLastError(void)
+{
+    return pros_win_get_last_error();
+}
+
+void SetLastError(uint32_t value)
+{
+    pros_win_set_last_error(value);
+}
+
 int pros_win_get_tls_slot(uint32_t index, uint64_t *value_out)
 {
     if (!value_out || index >= PROS_WIN_TEB_TLS_SLOT_COUNT)
