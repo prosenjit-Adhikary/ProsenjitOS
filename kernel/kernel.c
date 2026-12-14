@@ -4363,6 +4363,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     /* Blocking mixed-owner WaitAny: current PROCESS plus unsignaled EVENT. */
     wait_fixture[34] = cpl3_wait_process_handle;
     wait_fixture[35] = cpl3_wait_unsignaled_handle;
+    /* Blocking mixed-owner WaitAll uses the same live PROCESS and EVENT. */
+    wait_fixture[36] = cpl3_wait_process_handle;
+    wait_fixture[37] = cpl3_wait_unsignaled_handle;
 
     if (address_space_map_user_page_owned(&init_process.address_space,
                                           PROSENJIT_USER_TEST_VA,
