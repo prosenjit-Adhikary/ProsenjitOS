@@ -480,3 +480,15 @@ results must be checked for the final code-and-fixture head before this
 integration is called verified. The scheduler/object/process registries
 remain UP-only; no SMP or physical-hardware claim is made. PR #767 remains
 Draft/Open/Unmerged.
+
+### Blocking mixed-owner WaitAny continuation fixture (2026-12-14)
+
+- Added a CPL3 syscall-ABI case with the current unsignaled PROCESS object and
+  an unsignaled EVENT, using WaitAny and a finite timeout.
+- The guest must block with both owner links published, let the shared deadline
+  worker win, drain both links, and resume with WAIT_TIMEOUT.
+- This complements the existing PROCESS/EVENT and THREAD/EVENT WaitAll timeout
+  cases: it specifically exercises multi-owner WaitAny timeout rather than
+  only the immediate or WaitAll path.
+- The lifecycle script guards the exact user-mode fixture and HANDLE-array
+  layout. Exact-head CI/QEMU results are required before claiming runtime pass.
