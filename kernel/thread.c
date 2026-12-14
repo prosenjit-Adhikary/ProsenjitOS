@@ -1665,11 +1665,9 @@ int thread_terminate_process(struct pros_process *process) {
         (void)thread_activate_bootstrap_stack();
     }
     thread_irq_restore(irq_flags);
-    /* Notify external THREAD HANDLE waiters after all target threads are DEAD. */
-    for (struct pros_thread *thread = thread_registry; thread;
-         thread = thread->registry_next)
-        if (thread->process == process && thread->state == PROS_THREAD_DEAD)
-            (void)thread_waitable_notify(thread);
+    /* Snapshot and notify every terminal THREAD HANDLE without walking a
+     * mutable registry outside its lock. */
+    (void)thread_waitable_service();
     return 0;
 }
 
