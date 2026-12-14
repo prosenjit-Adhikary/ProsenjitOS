@@ -2,48 +2,59 @@
 
 **Status:** Source audit only. No SMP lock primitive or multicore execution is claimed.
 **Audited branch:** `feat/smp-ticket-lock-foundation-20261214`
-**Audited HEAD:** `9baa85ca623c2ef56231d5ce6387dd08eae9b2cc`
+**Audited HEAD:** `296e0d06edc017096c2a95f65726cce33ddfdfb6`
 **Related PR:** [#790](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/790)
 
-## Verified baseline
+## Verified current baseline
 
-- The branch's CPU topology registry validates topology invariants, but topology validation is not a scheduler or memory synchronization mechanism.
-- `kernel/ipc.c` has a channel-local atomic test-and-set lock. It saves RFLAGS, executes local `cli`, spins with `pause`, releases the lock, and restores IF only when IF was set on entry.
-- `kernel/pci.c` has a separate PCI configuration lock with the same local IRQ-save/disable and atomic test-and-set pattern. Multi-register PCI transactions use raw config accessors while holding this lock.
-- These two locks are separate implementations; no common ticket-lock or IRQ-save lock API was found in the audited paths.
-- FatFs provider serialization is a fail-fast atomic busy gate, not a general scheduler-aware mutex.
-- `kernel/thread.c` explicitly describes its stack-slot allocator as single-CPU until scheduler/run-queue locking exists. The run queue, current-thread pointer, thread registry, thread state transitions, and stack-slot bitmap have no shared SMP guard in the inspected implementation.
+- CPU topology and CPU-local registries validate bounded topology invariants. These checks are integrity validation, not scheduler or memory synchronization.
+- `kernel/include/irq_state.h` now centralizes local interrupt-state handling. `pros_irq_save_disable()` captures RFLAGS then executes local `cli`; `pros_irq_restore()` restores only the saved IF state. Memory clobbers constrain compiler motion, and nested disabled sections preserve the outer disabled state.
+- This IRQ helper is **not** a lock: it provides no cross-CPU exclusion, ownership, fairness, or protection against another CPU mutating shared data.
+- `kernel/ipc.c` and `kernel/pci.c` use atomic test-and-set locks with local IRQ masking. Their protected domains remain separate. The IRQ helper centralizes interrupt-state mechanics, not lock semantics.
+- FatFs provider serialization remains a fail-fast atomic busy gate, not a general scheduler-aware mutex.
+- `kernel/thread.c` still has global `runq_head`, `runq_tail`, `current_thread`, and `thread_registry`. Enqueue/dequeue, state transitions, scheduler selection, wake/block, registry traversal, and the stack-slot bitmap have no shared SMP guard.
+- `struct pros_cpu_local` contains a `current_thread` field, but the scheduler path inspected here continues to read/write the file-static global `current_thread`. The presence of the per-CPU field therefore does not provide per-CPU scheduler ownership.
+- `kernel/process.c` likewise retains a file-static global `current_process` and global process list. Process address-space selection and scheduler thread selection are coupled through this global state; a thread-only per-CPU pointer change would leave this inconsistency unresolved.
+- Thread initialization inserts into a global registry and allocates from a global stack-slot bitmap. Reaping removes registry nodes and releases stack mappings/pages. These lifecycle paths must be included in any scheduler/registry synchronization design, not just timer scheduling.
 - `kernel/memory.c` updates page allocation bitmaps, user-page bitmap, free-page count, and failed-allocation count without a shared SMP guard.
-- `kernel/paging.c` mutates the shared kernel page-table hierarchy without a shared SMP guard. Its leaf invalidation uses local `invlpg`; no TLB-shootdown implementation was located in the audited source search.
+- `kernel/paging.c` mutates the shared kernel page-table hierarchy without a shared SMP guard. Leaf invalidation uses local `invlpg`; no cross-CPU TLB-shootdown/acknowledgement protocol was located in the audited source.
 - Interrupt entry stubs execute `cli`, which disables maskable interrupts only on the executing CPU. It does not serialize another CPU.
-- `kernel/paging.c::alloc_table()` calls the physical allocator. Kernel page-table rollback/free paths can call the PMM while mutating page tables, so any future lock design must define a consistent VMM-to-PMM nesting order and avoid reverse acquisition.
+- `kernel/paging.c::alloc_table()` calls the physical allocator. Page-table rollback/free paths can call the PMM while mutating page tables, so any future lock design must define a consistent VMM-to-PMM nesting order and avoid reverse acquisition.
 - Thread stack creation composes PMM allocation and kernel page mapping; stack release composes unmap and PMM free. These operations currently rely on the single-CPU execution model.
 
-## IPC/scheduler interaction — corrected interpretation
+## Scheduler and IPC transition audit
 
-`ipc_channel_wait()` disables local interrupts before taking the channel lock, calls `thread_block()`, publishes the waiter, then releases the lock. `thread_block()` only changes the current thread's state; it does not context-switch. Therefore the previously suggested local-timer-preempts-a-blocked-waiter-while-it-owns-the-channel-lock scenario is not supported by this inspected single-CPU path.
+The scheduler has more shared state than the run-queue links alone:
 
-The separate SMP concern remains real: `ipc_channel_send()` and `ipc_channel_wake_one()` call `thread_wake()` while holding the channel lock. `thread_wake()` mutates thread state and the global run queue, which currently has no scheduler-wide SMP guard. The channel lock protects channel fields, not the scheduler's global structures. This must be redesigned as one coordinated wait/wake protocol before APs can execute scheduler code.
+1. `thread_current()`, process-current selection, and the timer/interrupt scheduler all depend on global current execution ownership.
+2. `thread_schedule_interrupt()` saves the interrupted frame, may retry an IPC wake, selects a successor, enqueues the predecessor, activates the successor's kernel stack, switches address spaces, then publishes the selected thread as current/running. These steps form one state-transition protocol and cannot be made safe by adding a lock only around enqueue/dequeue.
+3. `thread_block()` changes the current thread to BLOCKED and records a wait channel. `ipc_channel_wait()` performs waiter registration around that operation under the channel lock and local interrupt masking.
+4. `ipc_channel_send()` and `ipc_channel_wake_one()` call `thread_wake()` while holding the channel lock. `thread_wake()` changes thread state and inserts into the global run queue. A future scheduler guard must define a consistent channel-lock/scheduler-lock order and must not hold a spinlock across a context switch.
+5. `thread_terminate_process()`, `thread_reap_process()`, `thread_reap_kernel()`, and process unregister/reap paths mutate or traverse the same thread/process registries and must participate in the lifetime protocol.
+6. The kernel-thread bootstrap and interrupt-idle paths clear or replace the global current-thread pointer. They need explicit CPU ownership semantics before any AP can run scheduler code.
+
+The inspected single-CPU IPC path does **not** support the earlier hypothetical scenario in which a local timer preempts a blocked waiter while it owns the channel lock: local interrupts are disabled during the relevant registration sequence, and `thread_block()` itself does not context-switch. The SMP race is instead the cross-CPU interaction between channel-protected wakeup and the unguarded global scheduler structures.
 
 ## Required implementation order
 
-1. Define an architecture IRQ-save/restore contract, including exact preservation of IF and nested caller state. Keep NMI handlers out of ordinary spinlock paths.
-2. Define a scheduler guard and atomic waiter-registration/BLOCKED transition/wakeup/cancellation protocol. No scheduler lock may be held across a context switch.
-3. Establish lock ordering for IPC channel state, scheduler state, thread registry, stack-slot allocator, PMM, VMM, PCI configuration, and provider gates. Audit every call path before converting any lock.
-4. Make PMM bitmap/counter updates SMP-safe, including allocation/free/user-page bookkeeping and rollback.
-5. Make kernel page-table mutation SMP-safe and design cross-CPU TLB invalidation before enabling remote address-space use or reclaiming mappings.
-6. Make thread registry, run queue, current-thread ownership, thread state transitions, and stack-slot allocation SMP-safe.
-7. Only after all prior gates pass may AP scheduler participation be enabled. AP online publication must follow installation of that CPU's private descriptor/stack/local state.
+1. Keep the IRQ-save/restore contract explicit and tested. Do not mistake local interrupt masking for an SMP lock; keep NMI handlers out of ordinary spinlock paths.
+2. Define scheduler ownership first: either a deliberately global scheduler state protected by a proven guard, or per-CPU current-thread/run-queue ownership with explicit migration rules. Include process-current/address-space ownership; do not simply substitute the existing per-CPU field for the global pointer.
+3. Define atomic waiter registration, BLOCKED transition, wakeup, cancellation, and thread lifetime rules. Establish channel-lock/scheduler-lock ordering. No scheduler lock may be held across a context switch.
+4. Include thread registry, process registry/current-process state, thread exit/reap, kernel bootstrap/idle, and stack-slot allocation in the synchronization and ownership model.
+5. Make PMM bitmap/counter updates SMP-safe, including allocation/free/user-page bookkeeping and rollback.
+6. Make kernel page-table mutation SMP-safe and implement cross-CPU TLB invalidation with acknowledgement before remote address-space reuse or physical-page reclamation.
+7. Audit all lock nesting across IPC, scheduler, registries, PMM, VMM, PCI configuration, and provider gates. Define failure/rollback behavior before converting existing locks.
+8. Only after these gates pass may AP scheduler participation be enabled. AP online publication must follow installation of that CPU's private descriptor, stack, interrupt, and local state.
 
 ## Non-goals and safety gates
 
-- Do not introduce a global lock around allocation, page-table operations, or scheduler context switching.
+- Do not introduce one global lock around allocation, page-table operations, or context switching.
 - Do not assume local `cli` is an SMP lock.
 - Do not call blocking operations while holding a spinlock.
 - Do not acquire a scheduler lock from NMI context.
 - Do not free/unmap memory for remote CPUs until TLB invalidation and acknowledgement semantics exist.
-- Do not mark APs online or start AP scheduling while PMM, VMM, and scheduler invariants remain single-CPU.
+- Do not mark APs online or start AP scheduling while PMM, VMM, process ownership, and scheduler invariants remain single-CPU.
 
 ## Validation boundary
 
-The exact audited HEAD has Build/Boot and Security Architecture workflows passing (runs [49253160184](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49253160184) and [49253160144](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49253160144)). These are repository CI results, not proof of SMP correctness. No new code or runtime behavior is introduced by this audit document.
+At the audited HEAD `296e0d06edc017096c2a95f65726cce33ddfdfb6`, the Security Architecture workflow (run [49259032589](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49259032589)) and Build/Boot workflow (run [49259032594](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49259032594)) both completed successfully. These repository CI results are not proof of SMP correctness. This document records source-level dependencies; it does not enable AP startup or claim multicore runtime validation.
