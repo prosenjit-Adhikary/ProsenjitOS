@@ -239,6 +239,12 @@ int object_event_wait_many_until(struct pros_event_object *const *events,
                                  uint32_t count, uint32_t wait_mode,
                                  uint64_t deadline_ticks,
                                  uint32_t *winner_index_out);
+/* Generic EVENT/PROCESS/THREAD wait set used by guest Windows HANDLE waits. */
+int object_waitable_wait_many(struct pros_object *const *objects,
+                              uint32_t count, uint32_t wait_mode,
+                              uint32_t finite_deadline,
+                              uint64_t deadline_ticks,
+                              uint32_t *winner_index_out);
 int object_event_reset(struct pros_event_object *event);
 /* Returns 1 when acquired, 0 when unsignaled, and -1 for invalid/revoked. */
 int object_event_try_acquire(struct pros_event_object *event);
