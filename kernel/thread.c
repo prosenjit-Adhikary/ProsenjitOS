@@ -453,7 +453,7 @@ int thread_terminate_process(struct pros_process *process) {
     return 0;
 }
 
-int thread_reap_process(struct pros_process *process) {
+static int thread_reap_process_impl(struct pros_process *process) {
     if (!thread_process_reapable(process)) return -1;
     uint64_t rsp;
     __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
@@ -498,6 +498,17 @@ int thread_reap_process(struct pros_process *process) {
     }
     return 0;
 }
+int thread_reap_process(struct pros_process *process) {
+    /* Registry traversal and stack-slot release are BSP-global mutations.
+     * Exclude local timer/scheduler reentrancy even for direct callers; the
+     * nested guard remains disabled when process_unregister already holds it.
+     */
+    uint64_t irq_flags = pros_irq_save_disable();
+    int rc = thread_reap_process_impl(process);
+    pros_irq_restore(irq_flags);
+    return rc;
+}
+
 static int thread_reap_kernel_impl(struct pros_thread *thread) {
     if (!thread || thread->owner_kind != PROS_THREAD_OWNER_KERNEL ||
         thread->process || thread == thread_current_local() ||
