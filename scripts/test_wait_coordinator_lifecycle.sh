@@ -230,3 +230,8 @@ grep -Fq 'cpl3_bootstrap_thread.waitable_object.refcount != 3u)' "$ROOT/kernel/k
 
 # The mixed THREAD/EVENT array must be populated after the THREAD HANDLE exists.
 sed -n '/cpl3_wait_thread_handle = pros_win_handle_install(/,/if (thread_enqueue/p' "$ROOT/kernel/kernel.c" | grep -Fq 'wait_fixture[16] = cpl3_wait_thread_handle'
+
+# The self handles must be closed before the CPL3 process/thread reaper runs.
+grep -Fq 'Release the self THREAD and PROCESS HANDLE references' "$ROOT/boot/entry.asm"
+grep -Fq 'mov rdi, [r14 + 40]' "$ROOT/boot/entry.asm"
+grep -Fq 'mov rdi, [r14 + 32]' "$ROOT/boot/entry.asm"
