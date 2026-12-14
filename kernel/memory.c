@@ -426,75 +426,75 @@ static uint64_t physical_memory_failed_allocations_impl(void) {
  * AP startup remains disabled and these are not SMP locks.
  */
 uint64_t physical_page_alloc(void) {
-    uint64_t flags = pros_irq_save_disable();
+    uint64_t flags = memory_irq_save_disable();
     uint64_t result = physical_page_alloc_impl();
-    pros_irq_restore(flags);
+    memory_irq_restore(flags);
     return result;
 }
 
 uint64_t physical_page_alloc_contiguous(uint64_t page_count,
                                         uint64_t alignment_pages) {
-    uint64_t flags = pros_irq_save_disable();
+    uint64_t flags = memory_irq_save_disable();
     uint64_t result = physical_page_alloc_contiguous_impl(page_count,
                                                           alignment_pages);
-    pros_irq_restore(flags);
+    memory_irq_restore(flags);
     return result;
 }
 
 int physical_page_free_contiguous(uint64_t physical_address,
                                   uint64_t page_count) {
-    uint64_t flags = pros_irq_save_disable();
+    uint64_t flags = memory_irq_save_disable();
     int result = physical_page_free_contiguous_impl(physical_address,
                                                     page_count);
-    pros_irq_restore(flags);
+    memory_irq_restore(flags);
     return result;
 }
 
 uint64_t physical_page_alloc_user(void) {
-    uint64_t flags = pros_irq_save_disable();
+    uint64_t flags = memory_irq_save_disable();
     uint64_t result = physical_page_alloc_user_impl();
-    pros_irq_restore(flags);
+    memory_irq_restore(flags);
     return result;
 }
 
 int physical_page_is_allocated(uint64_t physical_address) {
-    uint64_t flags = pros_irq_save_disable();
+    uint64_t flags = memory_irq_save_disable();
     int result = physical_page_is_allocated_impl(physical_address);
-    pros_irq_restore(flags);
+    memory_irq_restore(flags);
     return result;
 }
 
 int physical_page_is_user_mappable(uint64_t physical_address) {
-    uint64_t flags = pros_irq_save_disable();
+    uint64_t flags = memory_irq_save_disable();
     int result = physical_page_is_user_mappable_impl(physical_address);
-    pros_irq_restore(flags);
+    memory_irq_restore(flags);
     return result;
 }
 
 void physical_page_free(uint64_t physical_address) {
-    uint64_t flags = pros_irq_save_disable();
+    uint64_t flags = memory_irq_save_disable();
     physical_page_free_impl(physical_address);
-    pros_irq_restore(flags);
+    memory_irq_restore(flags);
 }
 
 uint64_t physical_memory_total_pages(void) {
-    uint64_t flags = pros_irq_save_disable();
+    uint64_t flags = memory_irq_save_disable();
     uint64_t result = physical_memory_total_pages_impl();
-    pros_irq_restore(flags);
+    memory_irq_restore(flags);
     return result;
 }
 
 uint64_t physical_memory_free_pages(void) {
-    uint64_t flags = pros_irq_save_disable();
+    uint64_t flags = memory_irq_save_disable();
     uint64_t result = physical_memory_free_pages_impl();
-    pros_irq_restore(flags);
+    memory_irq_restore(flags);
     return result;
 }
 
 uint64_t physical_memory_failed_allocations(void) {
-    uint64_t flags = pros_irq_save_disable();
+    uint64_t flags = memory_irq_save_disable();
     uint64_t result = physical_memory_failed_allocations_impl();
-    pros_irq_restore(flags);
+    memory_irq_restore(flags);
     return result;
 }
 
