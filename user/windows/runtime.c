@@ -66,3 +66,23 @@ int pros_win_set_tls_slot(uint32_t index, uint64_t value)
                       : : "r"(offset), "r"(value) : "memory");
     return 0;
 }
+
+void *TlsGetValue(uint32_t index)
+{
+    uint64_t value = 0u;
+    pros_win_set_last_error(0u);
+    if (pros_win_get_tls_slot(index, &value) != 0) {
+        pros_win_set_last_error(PROS_WIN_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    return (void *)(uintptr_t)value;
+}
+
+int TlsSetValue(uint32_t index, void *value)
+{
+    if (pros_win_set_tls_slot(index, (uint64_t)(uintptr_t)value) != 0) {
+        pros_win_set_last_error(PROS_WIN_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    return 1;
+}
