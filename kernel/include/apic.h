@@ -36,6 +36,8 @@ struct pros_apic_vector_registry {
 };
 
 #define PROS_APIC_VECTOR_FIRST_EXTERNAL 0x40u
+#define PROS_APIC_VECTOR_LAPIC_TIMER 0x40u
+#define PROS_APIC_VECTOR_OWNER_LAPIC_TIMER 0xA8u
 #define PROS_APIC_VECTOR_LAST_EXTERNAL  0xDFu
 #define PROS_APIC_VECTOR_SYSCALL        0x80u
 #define PROS_APIC_VECTOR_ERROR          0xFEu
@@ -154,6 +156,55 @@ int kernel_apic_mask_gsi(uint32_t gsi, uint8_t vector, uint8_t owner);
 int kernel_apic_unmask_vector(uint8_t vector, uint8_t owner);
 int kernel_apic_mask_vector(uint8_t vector, uint8_t owner);
 int kernel_apic_vector_release(uint8_t vector, uint8_t owner);
+
+/* Pure LAPIC NMI encoder and timer encoders/calibration; safe for host tests. */
+int pros_apic_encode_lapic_nmi_lvt(uint16_t madt_flags, uint8_t masked,
+                                   uint32_t *value_out);
+int pros_apic_encode_lapic_timer_lvt(uint8_t vector, uint8_t periodic,
+                                     uint8_t masked, uint32_t *value_out);
+int pros_apic_calculate_lapic_timer_count(uint32_t elapsed_counts,
+                                          uint32_t reference_ticks,
+                                          uint32_t reference_hz,
+                                          uint32_t target_hz,
+                                          uint32_t *count_out);
+
+/* Early-BSP-only LAPIC timer programming. Divide encoding follows the
+ * architectural DIVIDE_CONFIG field: 0..7 encode /2,/4,/8,/16,/32,/64,/128,/1.
+ * Configure always leaves the timer masked; explicit unmask is separate. */
+/* Enable legacy 8259 ExtINT forwarding on LINT0 only after MADT NMI
+ * reservations have been checked by the caller. IF must be clear. */
+int pros_apic_lapic_lint0_set_extint(volatile uint32_t *registers);
+/* BSP-only firmware NMI route; IF must be clear. Configure masked before unmask. */
+int pros_apic_lapic_lint_nmi_configure(volatile uint32_t *registers,
+                                       uint8_t lint, uint16_t madt_flags,
+                                       uint8_t masked);
+/* Pure xAPIC ICR encoders. Physical destination 0xFF (broadcast) and
+ * SIPI vector 0 are rejected; send routines require IF=0 and bounded polling. */
+int pros_apic_encode_icr_init(uint32_t destination_apic_id, uint8_t asserted,
+                              uint32_t *icr_high, uint32_t *icr_low);
+int pros_apic_encode_icr_startup(uint32_t destination_apic_id,
+                                 uint8_t startup_vector,
+                                 uint32_t *icr_high, uint32_t *icr_low);
+/* Send one INIT assert/deassert command or one SIPI. The caller owns the
+ * architectural INIT delay and the required second SIPI timing. */
+int pros_apic_lapic_send_init(volatile uint32_t *registers,
+                              uint32_t destination_apic_id,
+                              uint8_t asserted, uint32_t spin_budget);
+int pros_apic_lapic_send_startup(volatile uint32_t *registers,
+                                 uint32_t destination_apic_id,
+                                 uint8_t startup_vector,
+                                 uint32_t spin_budget);
+/* Bounded BSP self-NMI delivery through xAPIC ICR; IF must be clear. */
+int pros_apic_lapic_send_nmi_self(volatile uint32_t *registers,
+                                  uint32_t spin_budget);
+int pros_apic_lapic_timer_configure(volatile uint32_t *registers,
+                                    uint8_t vector, uint8_t periodic,
+                                    uint8_t divide_encoding,
+                                    uint32_t initial_count);
+int pros_apic_lapic_timer_set_mask(volatile uint32_t *registers,
+                                   uint8_t masked);
+int pros_apic_lapic_timer_stop(volatile uint32_t *registers);
+uint32_t pros_apic_lapic_timer_current_count(volatile uint32_t *registers);
 
 /* Pure decoder: does not execute RDMSR/WRMSR or touch hardware. */
 int pros_apic_decode_base_msr(uint64_t value, uint8_t has_msr,

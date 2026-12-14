@@ -1,6 +1,8 @@
 #include "acpi_root.h"
 #include "abi/boot.h"
 
+#include <string.h>
+
 #define RSDP_RSDT_OFFSET 16u
 #define RSDP_REVISION_OFFSET 15u
 #define RSDP_XSDT_OFFSET 24u
@@ -54,21 +56,23 @@ static int map_table(pros_acpi_phys_reader reader, void *context,
     return PROS_ACPI_ROOT_OK;
 }
 
-int pros_acpi_find_madt(const void *rsdp, size_t rsdp_bytes,
-                        pros_acpi_phys_reader reader, void *reader_context,
-                        struct pros_acpi_root_result *out)
+int pros_acpi_find_table(const void *rsdp, size_t rsdp_bytes,
+                         pros_acpi_phys_reader reader, void *reader_context,
+                         const uint8_t signature[4],
+                         struct pros_acpi_table_result *out)
 {
     const uint8_t *rsdp_bytes_ptr = (const uint8_t *)rsdp;
     const uint8_t *root = 0;
-    struct pros_acpi_root_result result = {0};
+    struct pros_acpi_table_result result = {0};
     uint64_t root_phys;
     uint32_t root_length;
     uint32_t entry_width;
     uint32_t entry_count;
     uint8_t use_xsdt = 0u;
+    uint8_t found = 0u;
     int rc;
 
-    if (!rsdp_bytes_ptr || !reader || !out)
+    if (!rsdp_bytes_ptr || !reader || !signature || !out)
         return PROS_ACPI_ROOT_EINVAL;
     if (pros_boot_v1_validate_rsdp(rsdp, rsdp_bytes) != 0)
         return PROS_ACPI_ROOT_EFORMAT;
@@ -128,25 +132,53 @@ int pros_acpi_find_madt(const void *rsdp, size_t rsdp_bytes,
             !candidate_header)
             return PROS_ACPI_ROOT_ERANGE;
 
-        if (candidate_header[0] != 'A' || candidate_header[1] != 'P' ||
-            candidate_header[2] != 'I' || candidate_header[3] != 'C')
+        if (memcmp(candidate_header, signature, 4u) != 0)
             continue;
+        if (found)
+            return PROS_ACPI_ROOT_EFORMAT; /* Ambiguous duplicate signature. */
 
         rc = map_table(reader, reader_context, candidate_phys,
                        &candidate, &candidate_length);
         if (rc != PROS_ACPI_ROOT_OK)
             return rc;
-        if (candidate_length < 44u)
-            return PROS_ACPI_ROOT_EFORMAT;
 
         result.root_table_phys = root_phys;
-        result.madt_phys = candidate_phys;
+        result.table_phys = candidate_phys;
         result.root_table_length = root_length;
-        result.madt_length = candidate_length;
+        result.table_length = candidate_length;
         result.used_xsdt = use_xsdt;
-        *out = result;
-        return PROS_ACPI_ROOT_OK;
+        found = 1u;
     }
 
-    return PROS_ACPI_ROOT_ENOTFOUND;
+    if (!found)
+        return PROS_ACPI_ROOT_ENOTFOUND;
+    *out = result;
+    return PROS_ACPI_ROOT_OK;
+}
+
+int pros_acpi_find_madt(const void *rsdp, size_t rsdp_bytes,
+                        pros_acpi_phys_reader reader, void *reader_context,
+                        struct pros_acpi_root_result *out)
+{
+    static const uint8_t signature[4] = {'A', 'P', 'I', 'C'};
+    struct pros_acpi_table_result table;
+    struct pros_acpi_root_result result;
+    int rc;
+
+    if (!out)
+        return PROS_ACPI_ROOT_EINVAL;
+    rc = pros_acpi_find_table(rsdp, rsdp_bytes, reader, reader_context,
+                              signature, &table);
+    if (rc != PROS_ACPI_ROOT_OK)
+        return rc;
+    if (table.table_length < 44u)
+        return PROS_ACPI_ROOT_EFORMAT;
+
+    result.root_table_phys = table.root_table_phys;
+    result.madt_phys = table.table_phys;
+    result.root_table_length = table.root_table_length;
+    result.madt_length = table.table_length;
+    result.used_xsdt = table.used_xsdt;
+    *out = result;
+    return PROS_ACPI_ROOT_OK;
 }

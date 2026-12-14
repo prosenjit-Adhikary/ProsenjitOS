@@ -62,6 +62,7 @@ int pros_apic_validate_madt_topology(const struct pros_acpi_madt_info *madt,
 
     if (madt->ioapic_count > PROS_ACPI_MADT_MAX_IOAPICS ||
         madt->iso_count > PROS_ACPI_MADT_MAX_ISO ||
+        madt->nmi_count > PROS_ACPI_MADT_MAX_NMIS ||
         madt->cpu_count > PROS_ACPI_MADT_MAX_CPUS)
         return PROS_APIC_EFORMAT;
 
@@ -260,6 +261,10 @@ void pros_apic_vector_registry_init(struct pros_apic_vector_registry *registry)
         slot->handler_registered = 0u;
         slot->route_active = 0u;
     }
+    /* The dedicated LAPIC timer entry has a scheduler-aware assembly ABI.
+     * Keep it out of the general allocator even before its handler is live. */
+    registry->slots[PROS_APIC_VECTOR_LAPIC_TIMER].owner =
+        PROS_APIC_VECTOR_OWNER_LAPIC_TIMER;
 }
 
 int pros_apic_vector_allocate(struct pros_apic_vector_registry *registry,
@@ -304,6 +309,9 @@ int pros_apic_vector_can_route(const struct pros_apic_vector_registry *registry,
     const struct pros_apic_vector_slot *slot = &registry->slots[vector];
     if (slot->owner != owner)
         return PROS_APIC_EINVAL;
+    /* The LAPIC timer is a local-LVT vector, never an IOAPIC/GSI route. */
+    if (vector == PROS_APIC_VECTOR_LAPIC_TIMER)
+        return PROS_APIC_EBUSY;
     return slot->handler_registered ? PROS_APIC_OK : PROS_APIC_EBUSY;
 }
 
@@ -334,6 +342,9 @@ int pros_apic_vector_release(struct pros_apic_vector_registry *registry,
 {
     if (!registry || !apic_vector_is_external(vector) || owner == 0u)
         return PROS_APIC_EINVAL;
+    /* A fixed local timer vector cannot be returned to the GSI allocator. */
+    if (vector == PROS_APIC_VECTOR_LAPIC_TIMER)
+        return PROS_APIC_EBUSY;
     struct pros_apic_vector_slot *slot = &registry->slots[vector];
     if (slot->owner != owner)
         return PROS_APIC_EINVAL;
@@ -390,5 +401,109 @@ int pros_apic_validate_base_msr_write(uint64_t current, uint64_t value)
     /* The only permitted IA32_APIC_BASE transition is global enable/disable. */
     if (((current ^ value) & ~PROS_APIC_BASE_ENABLE) != 0u)
         return PROS_APIC_EINVAL;
+    return PROS_APIC_OK;
+}
+
+
+/* Pure LAPIC timer helpers shared by hardware setup and host regression tests. */
+int pros_apic_encode_lapic_timer_lvt(uint8_t vector, uint8_t periodic,
+                                     uint8_t masked, uint32_t *value_out)
+{
+    uint32_t value;
+
+    if (!value_out || periodic > 1u || masked > 1u ||
+        vector < PROS_APIC_VECTOR_FIRST_EXTERNAL ||
+        vector > PROS_APIC_VECTOR_LAST_EXTERNAL ||
+        vector == PROS_APIC_VECTOR_SYSCALL)
+        return PROS_APIC_EINVAL;
+
+    value = (uint32_t)vector;
+    if (periodic)
+        value |= 1u << 17;
+    if (masked)
+        value |= 1u << 16;
+    *value_out = value;
+    return PROS_APIC_OK;
+}
+
+int pros_apic_encode_lapic_nmi_lvt(uint16_t madt_flags, uint8_t masked,
+                                   uint32_t *value_out)
+{
+    const uint16_t polarity = madt_flags & 0x3u;
+    const uint16_t trigger = (madt_flags >> 2) & 0x3u;
+    uint32_t value = 4u << 8; /* APIC delivery mode NMI. */
+    if (!value_out || masked > 1u || polarity == 2u || trigger == 2u ||
+        (madt_flags & 0xFFF0u) != 0u)
+        return PROS_APIC_EINVAL;
+    /* ACPI conforming values retain the local-APIC LINT defaults: active
+     * high and edge-triggered. Only explicit active-low/level bits are set. */
+    if (polarity == 3u) value |= 1u << 13;
+    if (trigger == 3u) value |= 1u << 15;
+    if (masked) value |= 1u << 16;
+    *value_out = value;
+    return PROS_APIC_OK;
+}
+
+int pros_apic_calculate_lapic_timer_count(uint32_t elapsed_counts,
+                                          uint32_t reference_ticks,
+                                          uint32_t reference_hz,
+                                          uint32_t target_hz,
+                                          uint32_t *count_out)
+{
+    uint64_t numerator;
+    uint64_t denominator;
+    uint64_t result;
+
+    if (!count_out || elapsed_counts == 0u || reference_ticks == 0u ||
+        reference_hz == 0u || target_hz == 0u ||
+        reference_hz > 10000000u || target_hz > 1000000u)
+        return PROS_APIC_EINVAL;
+
+    /* elapsed_counts / (reference_ticks / reference_hz) gives the
+     * LAPIC decrement rate; divide that by target_hz for one period. */
+    numerator = (uint64_t)elapsed_counts * (uint64_t)reference_hz;
+    denominator = (uint64_t)reference_ticks * (uint64_t)target_hz;
+    if (denominator == 0u)
+        return PROS_APIC_EINVAL;
+
+    /* Round to nearest so calibration does not systematically run slow. */
+    result = (numerator + denominator / 2u) / denominator;
+    if (result == 0u || result > UINT32_MAX)
+        return PROS_APIC_ERANGE;
+
+    *count_out = (uint32_t)result;
+    return PROS_APIC_OK;
+}
+
+/* Pure ICR encoders live in this hardware-independent module so host
+ * regression tests can exercise INIT/SIPI encoding without linking MMIO,
+ * MSR, or privileged-instruction backends. */
+int pros_apic_encode_icr_init(uint32_t destination_apic_id,
+                              uint8_t asserted,
+                              uint32_t *icr_high, uint32_t *icr_low)
+{
+    uint32_t high, low;
+    if (!icr_high || !icr_low || destination_apic_id >= 0xFFu ||
+        asserted > 1u)
+        return PROS_APIC_EINVAL;
+    high = destination_apic_id << 24;
+    low = (5u << 8) | (1u << 15) | (asserted ? (1u << 14) : 0u);
+    *icr_high = high;
+    *icr_low = low;
+    return PROS_APIC_OK;
+}
+
+int pros_apic_encode_icr_startup(uint32_t destination_apic_id,
+                                 uint8_t startup_vector,
+                                 uint32_t *icr_high, uint32_t *icr_low)
+{
+    uint32_t high, low;
+    if (!icr_high || !icr_low || destination_apic_id >= 0xFFu ||
+        startup_vector == 0u)
+        return PROS_APIC_EINVAL;
+    high = destination_apic_id << 24;
+    low = (6u << 8) | startup_vector;
+    *icr_high = high;
+    *icr_low = low;
     return PROS_APIC_OK;
 }
