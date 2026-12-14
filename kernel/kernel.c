@@ -1154,6 +1154,17 @@ static void apic_enable_bsp_lint_nmis(void)
         serial_write("ProsenjitOS: BSP NMI routes withheld; firmware UID absent from MADT\n");
         return;
     }
+    /*
+     * LINT0 is the only current 8259 ExtINT path and PIT IRQ0 is still the
+     * scheduler heartbeat. If firmware reserves LINT0 for NMI, neither NMI
+     * activation nor APIC mode can be kept safely until the clock handoff is
+     * implemented. The following PIC compatibility stage will quiesce the
+     * LAPIC and return to legacy PIC/PIT mode.
+     */
+    if (pros_acpi_madt_has_lint_nmi(&boot_acpi_madt, bsp_uid, 0u)) {
+        serial_write("ProsenjitOS: BSP LINT0 NMI route deferred; PIT scheduler clock requires legacy PIC/PIT mode\\n");
+        return;
+    }
     __asm__ volatile ("pushfq; popq %0; cli" : "=r"(saved_flags) : : "memory");
     {
         const uint64_t before = kernel_nmi_count();
