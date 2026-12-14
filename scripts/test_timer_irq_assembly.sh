@@ -700,13 +700,16 @@ done
 for invariant in \
     'acpi_pm_timer_read(&pm_start)' \
     'acpi_pm_timer_delta(pm_start, pm_now)' \
-    'PROS_ACPI_PM_TIMER_HZ' \
-    'boot_apic_lapic_timer_scheduler_active'; do
+    'PROS_ACPI_PM_TIMER_HZ'; do
     grep -Fq "$invariant" <<<"$LAPIC_TIMER_TEST" || {
         echo "PM-timer LAPIC calibration invariant missing: $invariant" >&2
         exit 1
     }
 done
+grep -Fq 'boot_apic_lapic_timer_scheduler_active = 1u;' <<<"$SCHEDULER_HANDOFF" || {
+    echo "scheduler clock activation does not publish the verified active state" >&2
+    exit 1
+}
 grep -Fq '&& !boot_apic_lapic_timer_scheduler_active' <<<"$BSP_NMI_SETUP" || {
     echo "BSP LINT0 NMI activation is not gated on verified scheduler clock" >&2
     exit 1
