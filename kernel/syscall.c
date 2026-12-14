@@ -883,10 +883,26 @@ ipc_receive_retry: ;
                       completed_winner == PROS_WAIT_WINNER_NONE
                         ? PROSENJIT_WIN_WAIT_TIMEOUT
                         : PROSENJIT_WIN_WAIT_FAILED;
+                if (trace_wait) {
+                    syscall_serial_write("ProsenjitOS: CPL3 HANDLE_WAIT completion outcome=");
+                    syscall_serial_hex64(outcome);
+                    syscall_serial_write(" winner=");
+                    syscall_serial_hex64(completed_winner);
+                    syscall_serial_write(" result=");
+                    syscall_serial_hex64(registers[0]);
+                    syscall_serial_write("\\n");
+                }
                 return;
             }
             registers[0] = winner == 0u
                 ? PROSENJIT_WIN_WAIT_OBJECT_0 : PROSENJIT_WIN_WAIT_FAILED;
+            if (trace_wait) {
+                syscall_serial_write("ProsenjitOS: CPL3 HANDLE_WAIT immediate winner=");
+                syscall_serial_hex64(winner);
+                syscall_serial_write(" result=");
+                syscall_serial_hex64(registers[0]);
+                syscall_serial_write("\\n");
+            }
             return;
         }
 
