@@ -62,6 +62,7 @@ int pros_cpu_local_init(struct pros_cpu_local_registry *registry,
         cpu->reserved2 = 0u;
         cpu->reserved3 = 0u;
         cpu->current_thread = 0u;
+        cpu->current_process = 0u;
         cpu->arch_state = 0u;
     }
 
