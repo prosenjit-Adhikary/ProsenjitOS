@@ -29,6 +29,12 @@ kernel syscall ABI.
   `IA32_KERNEL_GS_BASE` only after the address-space activation transaction
   succeeds. Rollback and bootstrap-stack activation restore the matching
   value.
+- `thread_set_user_gs_base()` accepts only a page-aligned, fully mapped,
+  writable 4 KiB user page in that thread's own process address space. Updating
+  the current thread also updates `IA32_KERNEL_GS_BASE` immediately.
+- Process and kernel-thread reapers reject a nonzero user GS base. The future
+  TEB teardown path must unmap/release the page, clear the base, and only then
+  allow descriptor reaping.
 - Boot initializes `IA32_GS_BASE` and `IA32_KERNEL_GS_BASE` to a known zero
   sentinel. Initial CPL3 entry, INT 0x80, timer IRQ, and common exception
   entry/IRET paths now use CPL-aware `swapgs` transitions.
