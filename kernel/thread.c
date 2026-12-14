@@ -591,8 +591,8 @@ int thread_schedule(void) {
         return -1;
     }
 
-    process_set_current(next->process);
-    if (process_current() != next->process) {
+    if (process_set_current(next->process) != 0 ||
+        process_current() != next->process) {
         /* The candidate address-space switch failed. Restore the old RSP0
          * before rolling the outgoing thread back to RUNNING. */
         thread_restore_kernel_stack(prev);
