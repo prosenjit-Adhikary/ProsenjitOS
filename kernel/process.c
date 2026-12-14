@@ -480,9 +480,15 @@ int process_selftest(void)
 {
     struct pros_process parent;
     struct pros_process child;
+    struct pros_process *saved_current = process_current();
+    struct pros_process *registered_init = process_lookup(1u);
     int32_t exit_code = 0;
 
-    if (process_manager_init() != 0)
+    /*
+     * This is an in-place lifecycle self-test, not a manager reset. Preserve
+     * the boot process registry and current address-space owner.
+     */
+    if (!registered_init)
         return -1;
     if (process_create(0, &parent, 1001u, PROS_SECURITY_SUPER) != 0)
         return -2;
@@ -560,5 +566,10 @@ int process_selftest(void)
     parent.state = PROS_PROCESS_DEAD;
     if (process_unregister(&parent) != 0)
         return -14;
+    if (process_lookup(registered_init->pid) != registered_init)
+        return -15;
+    if (process_set_current(saved_current) != 0 ||
+        process_current() != saved_current)
+        return -16;
     return 0;
 }
