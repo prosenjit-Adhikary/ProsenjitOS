@@ -217,12 +217,12 @@ static int acpi_phys_reader(void *context, uint64_t physical,
     if (!reader || !mapped || length == 0u)
         return -1;
 
-    /* Reuse the bootstrap identity map when the complete range is covered. */
-    if (physical < BOOT_ACPI_EARLY_PHYS_LIMIT &&
-        length <= BOOT_ACPI_EARLY_PHYS_LIMIT - physical) {
-        *mapped = (const uint8_t *)(uintptr_t)physical;
-        return 0;
-    }
+    /*
+     * Never infer accessibility from the bootstrap-map limit. The active
+     * kernel page table may differ from the early map, and firmware tables
+     * can occupy reserved ranges near RAM boundaries. Map every ACPI RAM
+     * interval through the dedicated firmware virtual window instead.
+     */
 
     for (uint32_t i = 0u; i < reader->mapping_count; ++i) {
         const struct boot_acpi_reader_mapping *entry =
@@ -438,15 +438,7 @@ static void acpi_discover_boot_topology(void)
         serial_write("; RSDP bytes=");
         for (uint32_t i = 0u; i < 20u; ++i)
             serial_hex64(boot_acpi_rsdp[i]);
-        serial_write("; root signature bytes=");
-        if (rsdt_physical != 0u &&
-            rsdt_physical + 4u <= BOOT_ACPI_EARLY_PHYS_LIMIT) {
-            const volatile uint8_t *signature =
-                (const volatile uint8_t *)(uintptr_t)rsdt_physical;
-            for (uint32_t i = 0u; i < 4u; ++i)
-                serial_hex64(signature[i]);
-        }
-        serial_write("\n");
+        serial_write("; root table will be accessed through validated firmware mapping\n");
     }
     rc = pros_acpi_find_madt(boot_acpi_rsdp, boot_acpi_rsdp_size,
                              acpi_phys_reader, &reader,
