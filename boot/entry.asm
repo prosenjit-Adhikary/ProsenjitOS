@@ -570,12 +570,12 @@ user_test_entry:
     ; Release the self THREAD and PROCESS HANDLE references before the
     ; bootstrap thread/process exit path attempts final reaping.
     mov rdi, [r14 + 40]         ; current THREAD HANDLE
-    mov eax, 3                  ; PROSENJIT_SYS_HANDLE_CLOSE
+    mov eax, 22                 ; PROSENJIT_SYS_WIN_HANDLE_CLOSE
     int 0x80
     test rax, rax
     jnz .user_halt
     mov rdi, [r14 + 32]         ; current PROCESS HANDLE
-    mov eax, 3                  ; PROSENJIT_SYS_HANDLE_CLOSE
+    mov eax, 22                 ; PROSENJIT_SYS_WIN_HANDLE_CLOSE
     int 0x80
     test rax, rax
     jnz .user_halt
