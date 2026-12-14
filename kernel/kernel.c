@@ -684,6 +684,29 @@ static void acpi_discover_boot_topology(void)
         }
     }
 
+#if defined(PROS_APIC_QEMU_TEST_FORCE_LINT0_NMI)
+    /*
+     * Test-only boot image hook: inject a valid all-processors LINT0 NMI
+     * route after the production MADT parser has completed. This exercises
+     * the otherwise firmware-dependent PM-timer scheduler handoff in QEMU.
+     */
+    if (boot_acpi_madt.cpu_count == 0u ||
+        boot_acpi_madt.nmi_count >= PROS_ACPI_MADT_MAX_NMIS) {
+        serial_write("ProsenjitOS: QEMU LINT0-NMI test injection cannot fit a MADT route; halting\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (!pros_acpi_madt_has_lint_nmi(
+            &boot_acpi_madt, boot_acpi_madt.cpus[0].processor_uid, 0u)) {
+        struct pros_acpi_madt_nmi *test_nmi =
+            &boot_acpi_madt.nmis[boot_acpi_madt.nmi_count++];
+        test_nmi->processor_uid = UINT32_MAX;
+        test_nmi->flags = 0u;
+        test_nmi->lint = 0u;
+        test_nmi->all_processors = 1u;
+    }
+    serial_write("ProsenjitOS: QEMU test injected BSP LINT0 NMI reservation\\n");
+#endif
+
     serial_write("ProsenjitOS: ACPI MADT parsed; CPUs=");
     serial_hex64(boot_acpi_madt.cpu_count);
     serial_write("; IOAPICs=");
