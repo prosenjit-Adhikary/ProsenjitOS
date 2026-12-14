@@ -442,6 +442,22 @@ uint64_t physical_page_alloc_contiguous(uint64_t page_count,
     return result;
 }
 
+uint64_t physical_page_alloc_user_contiguous(uint64_t page_count,
+                                             uint64_t alignment_pages) {
+    uint64_t irq = pros_spin_lock_irqsave(&pmm_lock);
+    uint64_t physical = physical_page_alloc_contiguous_bounded(
+        page_count, alignment_pages, allocation_limit);
+    if (physical) {
+        uint64_t first_page = physical / PROSENJIT_PAGE_SIZE;
+        for (uint64_t i = 0u; i < page_count; ++i) {
+            uint64_t page = first_page + i;
+            user_bitmap[page >> 6] |= 1ULL << (page & 63ULL);
+        }
+    }
+    pros_spin_unlock_irqrestore(&pmm_lock, irq);
+    return physical;
+}
+
 uint64_t physical_page_alloc_contiguous_below(uint64_t page_count,
                                               uint64_t alignment_pages,
                                               uint64_t exclusive_limit) {
