@@ -2260,7 +2260,7 @@ void nmi_dispatch(void)
     __atomic_fetch_add(&health_nmi_count, 1u, __ATOMIC_RELAXED);
 }
 
-uint64_t kernel_nmi_count(void)
+static uint64_t kernel_nmi_count(void)
 {
     return __atomic_load_n(&health_nmi_count, __ATOMIC_RELAXED);
 }

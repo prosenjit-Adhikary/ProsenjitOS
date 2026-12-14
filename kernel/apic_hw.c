@@ -23,6 +23,11 @@ extern int pros_apic_wrmsr_safe(uint64_t value);
 #define LAPIC_LVT_PERF 0x340u
 #define LAPIC_LVT_LINT0 0x350u
 #define LAPIC_LVT_LINT1 0x360u
+#define LAPIC_ICR_LOW 0x300u
+#define LAPIC_ICR_HIGH 0x310u
+#define LAPIC_ICR_DELIVERY_STATUS (1u << 12)
+#define LAPIC_ICR_DELIVERY_NMI (4u << 8)
+#define LAPIC_ICR_SHORTHAND_SELF (1u << 18)
 #define LAPIC_LVT_ERROR 0x370u
 #define LAPIC_SVR 0x0F0u
 #define LAPIC_LVT_MASK (1u << 16)
@@ -509,6 +514,33 @@ uint32_t pros_apic_lapic_timer_current_count(volatile uint32_t *registers)
     return registers[LAPIC_TIMER_CURRENT_COUNT / 4u];
 }
 
+
+int pros_apic_lapic_send_nmi_self(volatile uint32_t *registers,
+                                  uint32_t spin_budget)
+{
+    const uint32_t command = LAPIC_ICR_DELIVERY_NMI |
+                             LAPIC_ICR_SHORTHAND_SELF;
+    uint32_t readback;
+    if (!registers || spin_budget == 0u || !interrupts_disabled())
+        return PROS_APIC_EINVAL;
+    if ((registers[LAPIC_ICR_LOW / 4u] & LAPIC_ICR_DELIVERY_STATUS) != 0u)
+        return PROS_APIC_EBUSY;
+    /* Self shorthand ignores the destination field; keep ICR high clear. */
+    registers[LAPIC_ICR_HIGH / 4u] = 0u;
+    __asm__ volatile ("mfence" ::: "memory");
+    registers[LAPIC_ICR_LOW / 4u] = command;
+    __asm__ volatile ("mfence" ::: "memory");
+    readback = registers[LAPIC_ICR_LOW / 4u];
+    if ((readback & ((7u << 8) | (3u << 18))) != command)
+        return PROS_APIC_EBUSY;
+    while (spin_budget-- != 0u) {
+        if ((registers[LAPIC_ICR_LOW / 4u] &
+             LAPIC_ICR_DELIVERY_STATUS) == 0u)
+            return PROS_APIC_OK;
+        __asm__ volatile ("pause" ::: "memory");
+    }
+    return PROS_APIC_EBUSY;
+}
 
 int pros_apic_lapic_lint_nmi_configure(volatile uint32_t *registers,
                                        uint8_t lint, uint16_t madt_flags,

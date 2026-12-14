@@ -178,6 +178,9 @@ int pros_apic_lapic_lint0_set_extint(volatile uint32_t *registers);
 int pros_apic_lapic_lint_nmi_configure(volatile uint32_t *registers,
                                        uint8_t lint, uint16_t madt_flags,
                                        uint8_t masked);
+/* Bounded BSP self-NMI delivery through xAPIC ICR; IF must be clear. */
+int pros_apic_lapic_send_nmi_self(volatile uint32_t *registers,
+                                  uint32_t spin_budget);
 int pros_apic_lapic_timer_configure(volatile uint32_t *registers,
                                     uint8_t vector, uint8_t periodic,
                                     uint8_t divide_encoding,
