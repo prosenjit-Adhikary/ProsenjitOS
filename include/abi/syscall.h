@@ -37,9 +37,9 @@ enum pros_syscall_number {
     PROSENJIT_SYS_PROCESS_SPAWN = 17,
     PROSENJIT_SYS_PROCESS_SPAWN_CLEANUP_RETRY = 18,
     PROSENJIT_SYS_PROCESS_TERMINATE = 19,
-    /* Windows guest HANDLE synchronization wait (single EVENT). */
+    /* Windows guest HANDLE wait on EVENT, PROCESS, or THREAD objects. */
     PROSENJIT_SYS_HANDLE_WAIT = 20,
-    /* Windows WaitForMultipleObjects over a bounded guest HANDLE array. */
+    /* Windows WaitForMultipleObjects over a bounded waitable HANDLE array. */
     PROSENJIT_SYS_HANDLE_WAIT_MANY = 21,
     /* Close a handle from the separate Windows guest HANDLE namespace. */
     PROSENJIT_SYS_WIN_HANDLE_CLOSE = 22,
