@@ -1823,11 +1823,10 @@ int object_waitable_wait_many(struct pros_object *const *objects,
             thread, kinds[published], owners[published], ops[published],
             &pending_release);
         ops[published]->unlock_owner(owners[published], owner_token);
-        if (pending_release.state == PROS_WAIT_OWNER_RELEASE_PENDING) {
-            if (thread_wait_owner_release_dispatch(&pending_release) != 0)
-                return -1;
-        }
-        if (publish_rc != 0)
+        int release_rc = 0;
+        if (pending_release.state == PROS_WAIT_OWNER_RELEASE_PENDING)
+            release_rc = thread_wait_owner_release_dispatch(&pending_release);
+        if (publish_rc != 0 || release_rc != 0)
             break;
     }
 
@@ -1841,10 +1840,11 @@ int object_waitable_wait_many(struct pros_object *const *objects,
                 thread, PROS_THREAD_WAIT_DEADLINE, thread,
                 &deadline_wait_owner_ops, &pending_release);
             deadline_wait_owner_ops.unlock_owner(thread, deadline_token);
-            if (pending_release.state == PROS_WAIT_OWNER_RELEASE_PENDING &&
-                thread_wait_owner_release_dispatch(&pending_release) != 0)
-                return -1;
-            if (publish_rc != 0)
+            int release_rc = 0;
+            if (pending_release.state == PROS_WAIT_OWNER_RELEASE_PENDING)
+                release_rc =
+                    thread_wait_owner_release_dispatch(&pending_release);
+            if (publish_rc != 0 || release_rc != 0)
                 publish_failed = 1;
         }
     }
