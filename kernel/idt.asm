@@ -5,12 +5,14 @@ global idt_load
 global isr_common
 global isr128
 global isr32
+global isr_apic_timer
 extern exception_dispatch
 extern syscall_dispatch
 extern timer_dispatch
 extern timer_should_preempt
 extern thread_schedule_interrupt
 extern kernel_timer_irq_eoi
+extern apic_interrupt_dispatch
 extern user_mode_exit_trampoline
 extern paging_switch_kernel
 extern stack_top
@@ -105,6 +107,95 @@ isr128:
     call paging_switch_kernel
     mov rsp, stack_top
     jmp user_mode_exit_trampoline
+
+; Dedicated fixed-vector LAPIC timer entry. Its frame matches the
+; scheduler's pros_interrupt_frame ABI (GPRs, RIP, CS, RFLAGS), with the
+; synthetic vector/error pair preceding the GPR frame just like isr32.
+; apic_interrupt_dispatch invokes the registered timer callback and sends
+; the single LAPIC EOI before this path considers a context switch.
+isr_apic_timer:
+    cli
+    cld
+    push r15
+    push r14
+    push r13
+    push r12
+    push r11
+    push r10
+    push r9
+    push r8
+    push rbp
+    push rdi
+    push rsi
+    push rdx
+    push rcx
+    push rbx
+    push rax
+    push qword 0
+    push qword 0x40
+    mov rbx, rsp
+    and rsp, -16
+    lea rdi, [rbx]
+    call apic_interrupt_dispatch
+    mov rsp, rbx
+    and rsp, -16
+    call timer_should_preempt
+    mov rsp, rbx
+    mov r12d, eax
+    test r12d, r12d
+    jz .lapic_timer_no_switch
+    ; CPL3 scheduling remains gated until user-frame preemption is validated.
+    test qword [rbx + 144], 3
+    jnz .lapic_timer_no_switch
+    lea rdi, [rbx + 16]
+    mov esi, 1
+    and rsp, -16
+    call thread_schedule_interrupt
+    mov rsp, rbx
+    test rax, rax
+    jz .lapic_timer_no_switch
+    lea rdx, [rbx + 16]
+    cmp rax, rdx
+    je .lapic_timer_no_switch
+    mov rsp, rax
+    jmp .lapic_timer_restore_switched
+
+.lapic_timer_no_switch:
+    add rsp, 16
+    pop rax
+    pop rbx
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    pop rbp
+    pop r8
+    pop r9
+    pop r10
+    pop r11
+    pop r12
+    pop r13
+    pop r14
+    pop r15
+    iretq
+
+.lapic_timer_restore_switched:
+    pop rax
+    pop rbx
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    pop rbp
+    pop r8
+    pop r9
+    pop r10
+    pop r11
+    pop r12
+    pop r13
+    pop r14
+    pop r15
+    iretq
 
 isr32:
     cli
@@ -446,6 +537,8 @@ apic_vector_stub_table:
 %rep 0xA0
 %if apic_vector == 0x80
     dq 0
+%elif apic_vector == 0x40
+    dq isr_apic_timer
 %else
     dq isr_apic_%+apic_vector
 %endif
