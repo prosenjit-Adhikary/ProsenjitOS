@@ -15,22 +15,6 @@ enum {
     WAIT_WORKER_FAILED = 2u,
 };
 
-static void wait_worker_debug_marker(char marker)
-{
-    const uint16_t status_port = 0x3FDu;
-    const uint16_t data_port = 0x3F8u;
-    const char prefix[3] = { '[', marker, ']' };
-    for (uint32_t i = 0u; i < 3u; ++i) {
-        uint8_t status;
-        do {
-            __asm__ volatile ("inb %1, %0"
-                : "=a"(status) : "Nd"(status_port));
-        } while ((status & 0x20u) == 0u);
-        __asm__ volatile ("outb %0, %1"
-            : : "a"((uint8_t)prefix[i]), "Nd"(data_port));
-    }
-}
-
 static struct pros_wait_deferred_queue wait_worker_queue;
 static struct pros_wait_worker_gate wait_worker_gate;
 static struct pros_thread wait_worker_thread;
@@ -224,11 +208,9 @@ static void wait_worker_entry(void)
          */
         int deadline_rc = object_wait_deadline_service();
         if (deadline_rc < 0) {
-            wait_worker_debug_marker('F');
             wait_worker_quarantine();
         }
         if (deadline_rc > 0) {
-            wait_worker_debug_marker('S');
             made_progress = 1;
         }
 
@@ -316,13 +298,9 @@ static void wait_worker_entry(void)
  */
 void thread_wait_worker_deadline_tick(void)
 {
-    static volatile uint32_t deadline_tick_trace_count;
     if (__atomic_load_n(&wait_worker_lifecycle, __ATOMIC_ACQUIRE) !=
             WAIT_WORKER_STARTED || !object_wait_deadline_is_due())
         return;
-    if (__atomic_fetch_add(&deadline_tick_trace_count, 1u,
-                           __ATOMIC_ACQ_REL) < 4u)
-        wait_worker_debug_marker('D');
     int signal_rc = pros_wait_worker_gate_signal(&wait_worker_gate);
     if (signal_rc == 1)
         timer_request_preemption();
