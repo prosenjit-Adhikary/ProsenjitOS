@@ -50,6 +50,9 @@ set +e
 timeout -k 2s 40s qemu-system-x86_64 \
     -machine q35,accel=tcg -m 512M -smp 1 \
     -boot order=d -cdrom "$TEST_DIR/lint0-nmi-pm-timer.iso" \
+    -device qemu-xhci,id=usb \
+    -drive if=none,id=usb_msc_test,file="$BUILD/usb-msc-test.img",format=raw \
+    -device usb-storage,bus=usb.0,drive=usb_msc_test \
     -display none -monitor none -serial "file:$TEST_DIR/serial.log" \
     -no-reboot -no-shutdown -d guest_errors \
     -D "$TEST_DIR/qemu-debug.log"
