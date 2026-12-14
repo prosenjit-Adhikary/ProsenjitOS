@@ -47,14 +47,21 @@ int process_manager_init(void) {
     return 0;
 }
 
-struct pros_process *process_lookup(uint64_t pid) {
+static struct pros_process * process_lookup_impl(uint64_t pid) {
     for (struct pros_process *p = process_list; p; p = p->next)
         if (p->pid == pid && p->state != PROS_PROCESS_DEAD)
             return p;
     return 0;
 }
+struct pros_process * process_lookup(uint64_t pid) {
+    uint64_t irq_flags = pros_irq_save_disable();
+    struct pros_process * rc = process_lookup_impl(pid);
+    pros_irq_restore(irq_flags);
+    return rc;
+}
 
-int process_register(struct pros_process *process) {
+
+static int process_register_impl(struct pros_process *process) {
     if (!process_is_live(process) || process->pid == 0 ||
         process_lookup(process->pid) != 0) return -1;
     process->next = process_list;
@@ -67,6 +74,13 @@ int process_register(struct pros_process *process) {
     }
     return 0;
 }
+int process_register(struct pros_process *process) {
+    uint64_t irq_flags = pros_irq_save_disable();
+    int rc = process_register_impl(process);
+    pros_irq_restore(irq_flags);
+    return rc;
+}
+
 
 int process_unregister(struct pros_process *process) {
     /*
@@ -205,10 +219,18 @@ int process_create(struct pros_process *parent,
     if (process_lookup(pid) != 0) return -1;
     if (process_init(child, pid, security_level) != 0) return -1;
 
+    uint64_t irq_flags = pros_irq_save_disable();
+    if (parent && !process_is_active(parent)) {
+        pros_irq_restore(irq_flags);
+        (void)process_release_resources(child);
+        return -1;
+    }
     child->parent_pid = parent ? parent->pid : 0;
     child->parent = parent;
     child->state = PROS_PROCESS_READY;
-    if (process_register(child) != 0) {
+    int register_rc = process_register(child);
+    pros_irq_restore(irq_flags);
+    if (register_rc != 0) {
         (void)process_release_resources(child);
         return -1;
     }
@@ -266,7 +288,7 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
     pros_irq_restore(irq_flags);
     return 0;
 }
-int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) {
+static int process_wait_impl(struct pros_process *parent, uint64_t pid, int32_t *exit_code) {
     if (!process_is_active(parent) || !exit_code || pid == 0) return -1;
     struct pros_process *child = process_lookup(pid);
     if (!child || child->parent != parent) return -1;
@@ -283,8 +305,15 @@ int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) 
     *exit_code = child_exit_code;
     return 0;
 }
+int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) {
+    uint64_t irq_flags = pros_irq_save_disable();
+    int rc = process_wait_impl(parent, pid, exit_code);
+    pros_irq_restore(irq_flags);
+    return rc;
+}
 
-int process_set_state(struct pros_process *process, uint32_t state) {
+
+static int process_set_state_impl(struct pros_process *process, uint32_t state) {
     if (!process_is_live(process) || state > PROS_PROCESS_DEAD) return -1;
     if (process->state == PROS_PROCESS_DEAD &&
         state != PROS_PROCESS_DEAD) return -1;
@@ -295,6 +324,13 @@ int process_set_state(struct pros_process *process, uint32_t state) {
     process->state = state;
     return 0;
 }
+int process_set_state(struct pros_process *process, uint32_t state) {
+    uint64_t irq_flags = pros_irq_save_disable();
+    int rc = process_set_state_impl(process, state);
+    pros_irq_restore(irq_flags);
+    return rc;
+}
+
 
 uint32_t process_state(const struct pros_process *process) {
     return process_is_live(process) ? process->state : PROS_PROCESS_DEAD;
