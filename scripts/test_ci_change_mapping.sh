@@ -86,6 +86,18 @@ run_case windows-teb-pmm kernel/memory.c \
 run_case windows-teb-abi include/abi/windows_teb.h \
   kernel_build true iso_build true iso_boot true native_build true native_boot true
 
+run_case windows-peb-host-regression tests/windows_peb_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case windows-peb-abi include/abi/windows_peb.h \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case windows-peb-process kernel/process.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case windows-peb-process-abi kernel/include/process.h \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
 run_case windows-teb-scheduler-abi kernel/include/thread.h \
   kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true
 
