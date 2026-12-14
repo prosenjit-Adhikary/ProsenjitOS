@@ -227,7 +227,6 @@ int object_wait_deadline_attach(struct pros_thread *thread,
                                 uint64_t deadline_ticks);
 int object_wait_deadline_service(void);
 /* Lock-free hint for the timer scheduler gate; no queue traversal or locking. */
-uint64_t object_wait_deadline_debug_next(void);
 int object_wait_deadline_is_due(void);
 /* Locked integrity probe used before retiring the boot-only wait worker. */
 int object_wait_deadline_queue_empty(void);
