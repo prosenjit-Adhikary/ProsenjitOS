@@ -40,6 +40,7 @@
 #include "security_hardening.h"
 #include "acpi_boot.h"
 #include "acpi_root.h"
+#include "acpi_fadt.h"
 #include "acpi_madt.h"
 #include "cpu_features.h"
 #include "cpu_topology.h"
@@ -103,6 +104,9 @@ static uint8_t boot_acpi_rsdp[PROS_ACPI_MB2_MAX_RSDP_SIZE]
     __attribute__((aligned(16)));
 static size_t boot_acpi_rsdp_size;
 static struct pros_acpi_root_result boot_acpi_topology;
+static struct pros_acpi_pm_timer boot_acpi_pm_timer;
+static uint8_t boot_acpi_pm_timer_valid;
+static volatile uint32_t *boot_acpi_pm_timer_mmio;
 static struct pros_acpi_madt_info boot_acpi_madt;
 static struct pros_cpu_features boot_cpu_features;
 static struct pros_cpu_topology boot_cpu_topology;
@@ -486,6 +490,129 @@ static void acpi_capture_boot_rsdp(uint32_t boot_magic, uint32_t boot_info,
         acpi_scan_bios_rsdp();
 }
 
+static int acpi_pm_timer_read(uint32_t *value_out)
+{
+    uint32_t value;
+
+    if (!value_out || !boot_acpi_pm_timer_valid)
+        return -1;
+    if (boot_acpi_pm_timer.address_space == PROS_ACPI_GAS_SYSTEM_IO) {
+        uint16_t port;
+        if (boot_acpi_pm_timer.address > 0xFFFCu)
+            return -1;
+        port = (uint16_t)boot_acpi_pm_timer.address;
+        __asm__ volatile ("inl %w1, %0" : "=a"(value) : "Nd"(port));
+    } else if (boot_acpi_pm_timer.address_space ==
+                   PROS_ACPI_GAS_SYSTEM_MEMORY &&
+               boot_acpi_pm_timer_mmio) {
+        value = *boot_acpi_pm_timer_mmio;
+    } else {
+        return -1;
+    }
+
+    *value_out = value & boot_acpi_pm_timer.counter_mask;
+    return 0;
+}
+
+static uint32_t acpi_pm_timer_delta(uint32_t start, uint32_t end)
+{
+    return (end - start) & boot_acpi_pm_timer.counter_mask;
+}
+
+static int acpi_pm_timer_selftest(void)
+{
+    uint32_t start;
+    uint32_t current;
+    uint64_t spin_budget = 1000000ULL;
+
+    if (acpi_pm_timer_read(&start) != 0)
+        return -1;
+    while (spin_budget-- != 0u) {
+        if (acpi_pm_timer_read(&current) != 0)
+            return -1;
+        {
+            uint32_t delta = acpi_pm_timer_delta(start, current);
+            if (delta != 0u &&
+                delta < (boot_acpi_pm_timer.counter_mask >> 1))
+                return 0;
+        }
+        __asm__ volatile ("pause" ::: "memory");
+    }
+    return -1;
+}
+
+static void acpi_discover_fadt_pm_timer(
+    struct boot_acpi_reader_context *reader)
+{
+    static const uint8_t signature[4] = {'F', 'A', 'C', 'P'};
+    struct pros_acpi_table_result fadt;
+    struct pros_acpi_pm_timer decoded;
+    const uint8_t *fadt_bytes = 0;
+    int rc;
+
+    if (!reader)
+        return;
+    rc = pros_acpi_find_table(boot_acpi_rsdp, boot_acpi_rsdp_size,
+                              acpi_phys_reader, reader, signature, &fadt);
+    if (rc != PROS_ACPI_ROOT_OK) {
+        serial_write("ProsenjitOS: ACPI FADT/FACP lookup unavailable rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("; independent PM timer reference unavailable\\n");
+        return;
+    }
+    rc = acpi_phys_reader(reader, fadt.table_phys, fadt.table_length,
+                          &fadt_bytes);
+    if (rc != 0) {
+        serial_write("ProsenjitOS: ACPI FADT mapping failed; PM timer unavailable\\n");
+        return;
+    }
+    rc = pros_acpi_fadt_decode_pm_timer(fadt_bytes, fadt.table_length,
+                                        &decoded);
+    if (rc != PROS_ACPI_FADT_OK) {
+        serial_write("ProsenjitOS: ACPI FADT PM timer descriptor rejected rc=");
+        serial_hex64((uint64_t)(int64_t)rc);
+        serial_write("\\n");
+        return;
+    }
+
+    boot_acpi_pm_timer = decoded;
+    if (decoded.address_space == PROS_ACPI_GAS_SYSTEM_MEMORY) {
+        uint64_t virtual_address = 0u;
+        if (paging_map_mmio_region(decoded.address, sizeof(uint32_t),
+                                   &virtual_address) != 0) {
+            serial_write("ProsenjitOS: ACPI PM timer MMIO mapping failed; PM timer unavailable\\n");
+            return;
+        }
+        boot_acpi_pm_timer_mmio =
+            (volatile uint32_t *)(uintptr_t)virtual_address;
+    }
+
+    boot_acpi_pm_timer_valid = 1u;
+    if (acpi_pm_timer_selftest() != 0) {
+        boot_acpi_pm_timer_valid = 0u;
+        if (boot_acpi_pm_timer_mmio) {
+            paging_unmap_mmio_region(
+                (uint64_t)(uintptr_t)boot_acpi_pm_timer_mmio,
+                sizeof(uint32_t));
+            boot_acpi_pm_timer_mmio = 0;
+        }
+        serial_write("ProsenjitOS: ACPI PM timer monotonic-read self-test failed; reference rejected\\n");
+        return;
+    }
+
+    serial_write("ProsenjitOS: ACPI FADT PM timer validated; address space=");
+    serial_hex64(decoded.address_space);
+    serial_write("; address=");
+    serial_hex64(decoded.address);
+    serial_write("; width=");
+    serial_hex64(decoded.width_bits);
+    serial_write("; mask=");
+    serial_hex64(decoded.counter_mask);
+    serial_write("; frequency=");
+    serial_hex64(PROS_ACPI_PM_TIMER_HZ);
+    serial_write("\\n");
+}
+
 static void acpi_discover_boot_topology(void)
 {
     struct boot_acpi_reader_context reader = {0};
@@ -534,6 +661,9 @@ static void acpi_discover_boot_topology(void)
     serial_write("; root=");
     serial_write(boot_acpi_topology.used_xsdt ? "XSDT" : "RSDT");
     serial_write("\n");
+
+    /* FADT is optional; its absence must not invalidate a usable MADT. */
+    acpi_discover_fadt_pm_timer(&reader);
 
     {
         const uint8_t *madt_bytes = 0;
