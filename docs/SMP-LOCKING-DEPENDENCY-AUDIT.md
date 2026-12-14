@@ -2,7 +2,7 @@
 
 **Status:** Source audit only. No SMP lock primitive or multicore execution is claimed.
 **Audited branch:** `feat/smp-ticket-lock-foundation-20261214`
-**Audited HEAD:** `eee10106c613f6af13a5379a8f17efeb7715cfad`
+**Audited HEAD before this follow-up:** `fde1c07e43a495f1719d1928b239f36e1fdbe39c`
 **Related PR:** [#790](https://github.com/prosenjit-Adhikary/ProsenjitOS/pull/790)
 
 ## Verified current baseline
@@ -31,14 +31,14 @@ The scheduler has more shared state than the run-queue links alone:
 3. `thread_block()` changes the current thread to BLOCKED and records a wait channel. `ipc_channel_wait()` performs waiter registration around that operation under the channel lock and local interrupt masking.
 4. `ipc_channel_send()` and `ipc_channel_wake_one()` call `thread_wake()` while holding the channel lock. `thread_wake()` changes thread state and inserts into the global run queue. A future scheduler guard must define a consistent channel-lock/scheduler-lock order and must not hold a spinlock across a context switch.
 5. `thread_terminate_process()`, `thread_reap_process()`, `thread_reap_kernel()`, and process unregister/reap paths mutate or traverse the same thread/process registries and must participate in the lifetime protocol.
-6. The kernel-thread bootstrap and interrupt-idle paths clear or replace the global current-thread pointer. They need explicit CPU ownership semantics before any AP can run scheduler code.
+6. The kernel-thread bootstrap and interrupt-idle paths now clear the executing CPU's current-thread slot. The global run queue and thread registry remain shared, so AP scheduling is still prohibited.
 
 The inspected single-CPU IPC path does **not** support the earlier hypothetical scenario in which a local timer preempts a blocked waiter while it owns the channel lock: local interrupts are disabled during the relevant registration sequence, and `thread_block()` itself does not context-switch. The SMP race is instead the cross-CPU interaction between channel-protected wakeup and the unguarded global scheduler structures.
 
 ## Required implementation order
 
 1. Keep the IRQ-save/restore contract explicit and tested. Do not mistake local interrupt masking for an SMP lock; keep NMI handlers out of ordinary spinlock paths.
-2. Define scheduler ownership first: either a deliberately global scheduler state protected by a proven guard, or per-CPU current-thread/run-queue ownership with explicit migration rules. Include process-current/address-space ownership; do not simply substitute the existing per-CPU field for the global pointer.
+2. Per-CPU current-thread/current-process ownership is now in place as an initial boundary. It is not a scheduler design by itself: define run-queue ownership, migration rules, process lifetime/current-owner checks, and transition atomicity before AP scheduling.
 3. Define atomic waiter registration, BLOCKED transition, wakeup, cancellation, and thread lifetime rules. Establish channel-lock/scheduler-lock ordering. No scheduler lock may be held across a context switch.
 4. Include thread registry, process registry/current-process state, thread exit/reap, kernel bootstrap/idle, and stack-slot allocation in the synchronization and ownership model.
 5. Make PMM bitmap/counter updates SMP-safe, including allocation/free/user-page bookkeeping and rollback.
@@ -57,4 +57,4 @@ The inspected single-CPU IPC path does **not** support the earlier hypothetical 
 
 ## Validation boundary
 
-At the audited source snapshot `eee10106c613f6af13a5379a8f17efeb7715cfad`, Security Architecture passed (run [49265133204](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49265133204)); Build/Boot was still running (run [49265133243](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49265133243)). These repository CI results are not proof of SMP correctness. This document records source-level dependencies; it does not enable AP startup or claim multicore runtime validation.
+At `fde1c07e43a495f1719d1928b239f36e1fdbe39c`, Security Architecture passed (run [49265670539](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49265670539)) and Build/Boot passed (run [49265670574](https://github.com/prosenjit-Adhikary/ProsenjitOS/actions/runs/49265670574)). These repository CI results are not proof of SMP correctness. This document records source-level dependencies; it does not enable AP startup or claim multicore runtime validation.
