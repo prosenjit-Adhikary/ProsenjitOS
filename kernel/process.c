@@ -2431,10 +2431,10 @@ static int process_windows_peb_selftest(void)
     const uint64_t peb_va = 0x000000800000A000ULL;
     int rc = -41;
 
+    /* Include address-space bootstrap pages: teardown must release the root too. */
+    free_before = physical_memory_free_pages();
     if (process_init(&process, 0x7FFF0001u, PROS_SECURITY_LIMITED) != 0)
         return -41;
-    /* Exclude the process's own address-space bootstrap pages from the delta. */
-    free_before = physical_memory_free_pages();
     if (process_attach_windows_peb(&process, peb_va,
             0x0000008000000000ULL, 0x0000008000001000ULL,
             0x0000008000002000ULL, 0x0000008000003000ULL, 4u) != 0) {
