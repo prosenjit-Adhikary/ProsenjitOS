@@ -132,6 +132,24 @@ int main(void)
                                 &invalid_ldr) == 0)
         return fail("PEB loader accepted an unpaired UTF-16 low surrogate");
 
+    uint16_t supplementary_path[(sizeof(image_path) / sizeof(image_path[0])) + 1u];
+    memcpy(supplementary_path, image_path, 2u * sizeof(uint16_t));
+    supplementary_path[2] = 0xD83Du;
+    supplementary_path[3] = 0xDE00u;
+    memcpy(&supplementary_path[4], &image_path[3],
+           sizeof(image_path) - 3u * sizeof(uint16_t));
+    invalid_ldr = ldr_input;
+    invalid_ldr.full_image_path = supplementary_path;
+    invalid_ldr.full_image_path_bytes = sizeof(supplementary_path);
+    if (pros_win_ldr_data_build(ldr_mapping, PROS_WIN_PEB_LDR_USER_VA,
+                                &invalid_ldr) != 0)
+        return fail("PEB loader rejected a valid UTF-16 surrogate pair");
+    invalid_ldr = ldr_input;
+    invalid_ldr.full_image_path_bytes--;
+    if (pros_win_ldr_data_build(ldr_mapping, PROS_WIN_PEB_LDR_USER_VA,
+                                &invalid_ldr) == 0)
+        return fail("PEB loader accepted an odd UTF-16 byte length");
+
     puts("Windows x64 PEB ABI and initialization tests passed.");
     return 0;
 }
