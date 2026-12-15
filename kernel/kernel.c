@@ -552,7 +552,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             serial_write("\n");
         }
     }
-    serial_write("ProsenjitOS: IDT loaded; exceptions armed; hardware IRQs masked\n");
+    serial_write("ProsenjitOS: IDT loaded; exception and configured device IRQ routes armed\n");
     serial_write("ProsenjitOS: boot handoff address = "); serial_hex64(boot_info); serial_write("\n");
     serial_write("ProsenjitOS: x86-64 long mode active\n");
     int memory_init_status;
