@@ -179,12 +179,25 @@ int pros_win_pe_parse(const uint8_t *file, uint64_t file_size,
             section->virtual_address > image_size - extent)
             return PROS_WIN_PE_EBOUNDS;
         virtual_end = (uint64_t)section->virtual_address + extent;
+        if ((section->characteristics & 0x80000000u) != 0u &&
+            (section->characteristics & PE_SCN_MEM_EXECUTE) != 0u)
+            return PROS_WIN_PE_ECONFLICT;
+
         if (section->raw_size != 0u) {
             if (section->raw_offset < headers_size ||
                 section->raw_offset % file_alignment != 0u ||
                 section->raw_size % file_alignment != 0u ||
                 !pe_range(section->raw_offset, section->raw_size, file_size))
                 return PROS_WIN_PE_EBOUNDS;
+            for (uint16_t j = 0u; j < i; ++j) {
+                const struct pros_win_pe_section *previous = &parsed.sections[j];
+                if (previous->raw_size != 0u &&
+                    section->raw_offset <
+                        (uint64_t)previous->raw_offset + previous->raw_size &&
+                    previous->raw_offset <
+                        (uint64_t)section->raw_offset + section->raw_size)
+                    return PROS_WIN_PE_ECONFLICT;
+            }
         } else if (section->raw_offset != 0u) {
             return PROS_WIN_PE_EFORMAT;
         }
