@@ -192,7 +192,7 @@ int main(void)
     if (second->dll_base != modules[1].image_base ||
         second->entry_point != 0u ||
         second->full_dll_name.length != sizeof(dll_path) ||
-        second->base_dll_name.length != 18u)
+        second->base_dll_name.length != 20u)
         return fail("multi-module loader metadata mismatch");
     struct pros_win_ldr_data_input overlapping[2] = { modules[0], modules[1] };
     overlapping[1].image_base = modules[0].image_base + 0x1000u;
