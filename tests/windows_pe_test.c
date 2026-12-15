@@ -95,8 +95,7 @@ int main(void)
         put64(file + 0x480u, 0x0000000140004321ULL);
         if (pros_win_pe_parse(file, sizeof(file), &image) != PROS_WIN_PE_OK)
             return fail("PE with bounded relocation directory rejected");
-        if (pros_win_pe_build_image(file, sizeof(file), &image, mapped,
-                                    sizeof(mapped),
+        if (pros_win_pe_build_image(file, sizeof(file), mapped, sizeof(mapped),
                                     0x0000000140100000ULL) != PROS_WIN_PE_OK)
             return fail("PE image staging/relocation failed");
         if (mapped[0] != 'M' || mapped[1] != 'Z' ||
@@ -104,8 +103,7 @@ int main(void)
             mapped[0x1200u] != 0u || mapped[0x12FFu] != 0u)
             return fail("PE headers, relocation, or zero-fill incorrect");
         memset(mapped, 0xA5, sizeof(mapped));
-        if (pros_win_pe_build_image(file, sizeof(file), &image, mapped,
-                                    sizeof(mapped), 0u) != PROS_WIN_PE_EINVAL ||
+        if (pros_win_pe_build_image(file, sizeof(file), mapped, sizeof(mapped), 0u) != PROS_WIN_PE_EINVAL ||
             mapped[0] != 0xA5u)
             return fail("invalid load base modified staging destination");
     }
