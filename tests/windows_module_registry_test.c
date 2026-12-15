@@ -310,11 +310,14 @@ int main(void)
 
     /* Ordinal text must be decimal and fit in uint32_t. */
     memset(image+0x10B0u,0,32u);
+    /* Ordinal zero exists only when the target export Base is zero. */
+    put32(target_image+0x1000u+16u,0u);
     memcpy(image+0x10B0u,"other.dll.#0",13u);
     if (pros_win_module_registry_resolve(&registry,"sample.dll",
             "TestExport",0u,&address) != PROS_WIN_MODULE_OK ||
         address != 0x0000008200001200ULL)
         return fail("zero forwarded ordinal did not resolve");
+    put32(target_image+0x1000u+16u,10u);
 
 
     memset(image+0x10B0u,0,32u);
