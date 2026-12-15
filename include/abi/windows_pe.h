@@ -1,0 +1,50 @@
+#ifndef PROSENJIT_ABI_WINDOWS_PE_H
+#define PROSENJIT_ABI_WINDOWS_PE_H
+
+#include <stdint.h>
+
+#define PROS_WIN_PE_MACHINE_AMD64 0x8664u
+#define PROS_WIN_PE_OPTIONAL_MAGIC_PE32_PLUS 0x020Bu
+#define PROS_WIN_PE_MAX_SECTIONS 32u
+#define PROS_WIN_PE_MAX_FILE_SIZE (64u * 1024u * 1024u)
+#define PROS_WIN_PE_MAX_IMAGE_SIZE (64u * 1024u * 1024u)
+
+enum pros_win_pe_status {
+    PROS_WIN_PE_OK = 0,
+    PROS_WIN_PE_EINVAL = -1,
+    PROS_WIN_PE_EFORMAT = -2,
+    PROS_WIN_PE_EBOUNDS = -3,
+    PROS_WIN_PE_ENOTSUP = -4,
+    PROS_WIN_PE_ECONFLICT = -5
+};
+
+struct pros_win_pe_section {
+    uint8_t name[8];
+    uint32_t virtual_address;
+    uint32_t virtual_size;
+    uint32_t raw_offset;
+    uint32_t raw_size;
+    uint32_t characteristics;
+};
+
+struct pros_win_pe_image {
+    uint64_t preferred_image_base;
+    uint32_t entry_rva;
+    uint32_t image_size;
+    uint32_t headers_size;
+    uint32_t section_alignment;
+    uint32_t file_alignment;
+    uint32_t import_rva;
+    uint32_t import_size;
+    uint32_t relocation_rva;
+    uint32_t relocation_size;
+    uint16_t section_count;
+    uint16_t subsystem;
+    struct pros_win_pe_section sections[PROS_WIN_PE_MAX_SECTIONS];
+};
+
+/* Bounds-checked PE32+ AMD64 file parser. It does not map or execute images. */
+int pros_win_pe_parse(const uint8_t *file, uint64_t file_size,
+                      struct pros_win_pe_image *out);
+
+#endif
