@@ -60,7 +60,11 @@ struct pros_win_ldr_data_input {
     uint16_t full_image_path_bytes;
 };
 
-/* Build a normalized one-module loader database in a single user page. */
+/* Build a normalized loader database in a single user page. */
+/* Build a normalized loader database for one or more staged modules. */
+int pros_win_ldr_data_build_many(void *mapping, uint64_t user_base,
+                                 const struct pros_win_ldr_data_input *inputs,
+                                 uint32_t module_count);
 int pros_win_ldr_data_build(void *mapping, uint64_t user_base,
                             const struct pros_win_ldr_data_input *input);
 
