@@ -21,6 +21,7 @@
  * the completed handoff. No output view is published on failure.
  */
 int pros_grub_boot_v1_build(const void *multiboot_info,
+                            size_t available_bytes,
                             uint64_t multiboot_info_phys,
                             uint64_t kernel_start,
                             uint64_t kernel_end,

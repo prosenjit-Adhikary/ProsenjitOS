@@ -160,6 +160,7 @@ static int append_map_entry(struct pros_boot_v1_mmap_entry *entries,
         *count >= PROSENJIT_BOOT_V1_MAX_MMAP_ENTRIES ||
         !add_u64(base, length, &end))
         return -1;
+    (void)end;
     entries[*count].base = base;
     entries[*count].length = length;
     entries[*count].type = type;
@@ -169,6 +170,7 @@ static int append_map_entry(struct pros_boot_v1_mmap_entry *entries,
 }
 
 int pros_grub_boot_v1_build(const void *multiboot_info,
+                            size_t available_bytes,
                             uint64_t multiboot_info_phys,
                             uint64_t kernel_start,
                             uint64_t kernel_end,
@@ -210,6 +212,7 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
     info_size = read_le32(info);
     if (read_le32(info + 4u) != 0u ||
         info_size < 16u || info_size > MB2_BOOT_INFO_MAX_SIZE ||
+        info_size > available_bytes ||
         (info_size & 7u) != 0u ||
         multiboot_info_phys > MB2_EARLY_PHYS_LIMIT - info_size)
         return -2;
@@ -276,6 +279,16 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
     }
     if (!end_seen || !mmap_entries || mmap_tag_size == 0u)
         return -6;
+
+    uint64_t info_end;
+    if (!add_u64(multiboot_info_phys, info_size, &info_end) ||
+        (multiboot_info_phys < kernel_end && kernel_start < info_end))
+        return -7;
+    for (uint32_t i = 0u; i < module_count; ++i) {
+        uint64_t module_end = modules[i].start + modules[i].length;
+        if (multiboot_info_phys < module_end && modules[i].start < info_end)
+            return -7;
+    }
 
     if (range_append(reserved, &reserved_count,
                      PROSENJIT_BOOT_V1_MAX_MODULES + 2u,

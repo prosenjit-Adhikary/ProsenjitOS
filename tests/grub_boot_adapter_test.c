@@ -90,8 +90,7 @@ static uint32_t make_info(uint32_t module_count, const char *first_command,
 
 static int build(uint32_t info_size, struct pros_boot_v1_view *view)
 {
-    (void)info_size;
-    return pros_grub_boot_v1_build(info, 0x900000u,
+    return pros_grub_boot_v1_build(info, info_size, 0x900000u,
                                    0x100000u, 0x200000u,
                                    0x180000u, storage, sizeof(storage),
                                    1ULL << 30, view);
@@ -168,7 +167,7 @@ int main(void)
     put32(info, INFO_CAPACITY + 8u);
     CHECK(build(INFO_CAPACITY, &view) != 0);
 
-    CHECK(pros_grub_boot_v1_build(info, 0x900000u,
+    CHECK(pros_grub_boot_v1_build(info, sizeof(info), 0x900000u,
                                   0x100000u, 0x200000u,
                                   0x180000u, storage, sizeof(storage) - 8u,
                                   1ULL << 30, &view) != 0);
