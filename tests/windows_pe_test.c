@@ -120,6 +120,64 @@ int main(void)
         return fail("unsupported import directory was not marked");
     make_pe(file, sizeof(file));
 
+    /* Export directory lookup validates all table ranges, ordinals and
+     * forwarder strings before returning an RVA to a future module resolver. */
+    {
+        uint8_t mapped[0x2000];
+        struct pros_win_pe_export_result export_result;
+        const uint32_t opt = 0x80u + 24u;
+        memset(mapped, 0, sizeof(mapped));
+        put32(file + opt + 112u, 0x1000u);
+        put32(file + opt + 116u, 0x100u);
+        if (pros_win_pe_parse(file, sizeof(file), &image) != PROS_WIN_PE_OK ||
+            image.export_rva != 0x1000u || image.export_size != 0x100u ||
+            image.unsupported_directory_mask != 0u)
+            return fail("bounded export directory was not accepted");
+        put32(mapped + 0x1000u + 12u, 0x1050u);
+        put32(mapped + 0x1000u + 16u, 1u);
+        put32(mapped + 0x1000u + 20u, 2u);
+        put32(mapped + 0x1000u + 24u, 1u);
+        put32(mapped + 0x1000u + 28u, 0x1080u);
+        put32(mapped + 0x1000u + 32u, 0x1090u);
+        put32(mapped + 0x1000u + 36u, 0x10A0u);
+        memcpy(mapped + 0x1050u, "sample.dll", 11u);
+        memcpy(mapped + 0x1060u, "TestExport", 11u);
+        put32(mapped + 0x1080u, 0x1200u);
+        put32(mapped + 0x1084u, 0x10B0u);
+        put32(mapped + 0x1090u, 0x1060u);
+        put16(mapped + 0x10A0u, 0u);
+        memcpy(mapped + 0x10B0u, "KERNELBASE.Sleep", 17u);
+        if (pros_win_pe_export_lookup_name(mapped, sizeof(mapped), &image,
+                "TestExport", &export_result) != PROS_WIN_PE_OK ||
+            export_result.function_rva != 0x1200u ||
+            export_result.ordinal != 1u || export_result.is_forwarder)
+            return fail("PE export lookup by name returned wrong target");
+        if (pros_win_pe_export_lookup_name(mapped, sizeof(mapped), &image,
+                "testexport", &export_result) != PROS_WIN_PE_ENOTFOUND)
+            return fail("PE export name lookup was not case-sensitive");
+        if (pros_win_pe_export_lookup_ordinal(mapped, sizeof(mapped), &image,
+                2u, &export_result) != PROS_WIN_PE_OK ||
+            export_result.function_rva != 0x10B0u ||
+            export_result.ordinal != 2u || !export_result.is_forwarder ||
+            export_result.forwarder_rva != 0x10B0u)
+            return fail("PE forwarder export was not identified");
+        if (pros_win_pe_export_lookup_ordinal(mapped, sizeof(mapped), &image,
+                0u, &export_result) != PROS_WIN_PE_ENOTFOUND)
+            return fail("PE export lookup accepted ordinal below Base");
+        put16(mapped + 0x10A0u, 2u);
+        if (pros_win_pe_export_lookup_name(mapped, sizeof(mapped), &image,
+                "TestExport", &export_result) != PROS_WIN_PE_EBOUNDS)
+            return fail("PE export accepted an out-of-range ordinal index");
+        put16(mapped + 0x10A0u, 0u);
+        memset(mapped + 0x10B0u, 'X', 0x50u);
+        if (pros_win_pe_export_lookup_ordinal(mapped, sizeof(mapped), &image,
+                2u, &export_result) != PROS_WIN_PE_EBOUNDS)
+            return fail("PE export accepted an unterminated forwarder string");
+        make_pe(file, sizeof(file));
+        if (pros_win_pe_parse(file, sizeof(file), &image) != PROS_WIN_PE_OK)
+            return fail("PE fixture restore after export tests failed");
+    }
+
     if (pros_win_pe_parse(file, 0x80u, &image) == PROS_WIN_PE_OK)
         return fail("truncated DOS/PE header accepted");
 
