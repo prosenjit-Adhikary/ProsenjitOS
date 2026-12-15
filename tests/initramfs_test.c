@@ -73,8 +73,6 @@ int main(void)
           PROS_INITRAMFS_EINVAL);
 
     /* Duplicate names are rejected when that path is resolved. */
-    size = make_archive();
-    size -= 4u; /* remove the trailer record's aligned tail before rebuilding */
     size = 0u;
     size = append_entry(size, "same", 0100644u,
                         (const uint8_t *)"a", 1u, 1u);

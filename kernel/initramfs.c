@@ -171,11 +171,20 @@ static int archive_walk(const uint8_t *archive, size_t archive_size,
 {
     size_t cursor = 0u;
     uint32_t count = 0u;
+    uint32_t target_length = 0u;
     uint8_t found_once = 0u;
 
     if (!archive || !count_out)
         return PROS_INITRAMFS_EINVAL;
     *count_out = 0u;
+    if (target) {
+        while (target[target_length] != '\0' &&
+               target_length <= PROS_INITRAMFS_PATH_MAX)
+            ++target_length;
+        if (target_length > PROS_INITRAMFS_PATH_MAX ||
+            !path_valid(target, target_length))
+            return PROS_INITRAMFS_EINVAL;
+    }
 
     while (cursor < archive_size) {
         struct newc_record record;
@@ -194,13 +203,6 @@ static int archive_walk(const uint8_t *archive, size_t archive_size,
         ++count;
 
         if (target) {
-            uint32_t target_length = 0u;
-            while (target[target_length] != '\0' &&
-                   target_length <= PROS_INITRAMFS_PATH_MAX)
-                ++target_length;
-            if (target_length > PROS_INITRAMFS_PATH_MAX ||
-                !path_valid(target, target_length))
-                return PROS_INITRAMFS_EINVAL;
             if (target_length == record.name_size - 1u) {
                 uint32_t i;
                 for (i = 0u; i < target_length; ++i)
