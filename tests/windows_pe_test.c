@@ -78,14 +78,24 @@ static int test_import_resolver(void *context, const char *module_name,
     ++*calls;
     if (symbol_name && strcmp(symbol_name, "GetTickCount") == 0 &&
         hint == 0u) {
-        *address_out = 0x0000000180001000ULL;
+        *address_out = 0x0000008000001000ULL;
         return 0;
     }
     if (!symbol_name && ordinal == 7u) {
-        *address_out = 0x0000000180002000ULL;
+        *address_out = 0x0000008000002000ULL;
         return 0;
     }
     return -1;
+}
+
+static int test_import_kernel_address_resolver(
+    void *context, const char *module_name, const char *symbol_name,
+    uint16_t hint, uint16_t ordinal, uint64_t *address_out)
+{
+    (void)context; (void)module_name; (void)symbol_name;
+    (void)hint; (void)ordinal;
+    *address_out = 0xFFFF800000001000ULL;
+    return 0;
 }
 
 int main(void)
@@ -169,6 +179,11 @@ int main(void)
                 get64(mapped + 0x1320u) != 0x0000000180001000ULL ||
                 get64(mapped + 0x1328u) != 0x0000000180002000ULL)
                 return fail("PE import resolver did not bind name and ordinal IAT entries");
+            if (pros_win_pe_import_bind(mapped, sizeof(mapped), &image,
+                    test_import_kernel_address_resolver, 0) !=
+                    PROS_WIN_PE_ENOTFOUND ||
+                get64(mapped + 0x1320u) != 0x0000008000001000ULL)
+                return fail("PE import resolver accepted a kernel-space VA");
         }
         put64(mapped + 0x1308u, 0x8000000000010007ULL);
         if (pros_win_pe_import_validate(mapped, sizeof(mapped), &image) !=
