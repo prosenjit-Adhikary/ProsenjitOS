@@ -182,6 +182,7 @@ PY
 
 if [[ "$BUILD_ISO" == "1" ]]; then
     mkdir -p "$BUILD/isodir/boot/grub"
+    python3 "$ROOT/scripts/create_boot_test_initramfs.py" "$BUILD/isodir/boot/initramfs.cpio"
     grub-script-check "$ROOT/boot/grub.cfg"
     grub-file --is-x86-multiboot2 "$BUILD/prosenjit.elf"
 cp "$BUILD/prosenjit.elf" "$BUILD/isodir/boot/prosenjit.elf"
@@ -213,6 +214,7 @@ if ! grep -Eiq 'BIOS' "$BUILD/iso-verify/el-torito-report.txt"; then
 fi
 if ! xorriso -osirrox on -indev "$ISO" \
     -extract /boot/prosenjit.elf "$BUILD/iso-verify/prosenjit.elf" \
+    -extract /boot/initramfs.cpio "$BUILD/iso-verify/initramfs.cpio" \
     -extract /boot/grub/grub.cfg "$BUILD/iso-verify/grub.cfg" \
     >"$BUILD/iso-verify/extract.log" 2>&1; then
     cat "$BUILD/iso-verify/extract.log" >&2
@@ -221,6 +223,10 @@ if ! xorriso -osirrox on -indev "$ISO" \
 fi
 cmp -s "$BUILD/prosenjit.elf" "$BUILD/iso-verify/prosenjit.elf" || {
     echo "Kernel embedded in ISO differs from the linked kernel ELF" >&2
+    exit 1
+}
+cmp -s "$BUILD/isodir/boot/initramfs.cpio" "$BUILD/iso-verify/initramfs.cpio" || {
+    echo "Initramfs handoff fixture embedded in ISO differs from generated archive" >&2
     exit 1
 }
 cmp -s "$ROOT/boot/grub.cfg" "$BUILD/iso-verify/grub.cfg" || {

@@ -550,6 +550,20 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             for (;;) __asm__ volatile ("cli; hlt");
         }
         serial_write("ProsenjitOS: ProsenjitOS Boot Protocol v1 validated\n");
+        if (!native_storage_boot) {
+            uint32_t initramfs_count = 0u;
+            for (uint32_t i = 0u; i < boot_v1_view.header->modules_count; ++i) {
+                if (boot_v1_view.modules[i].type ==
+                        PROSENJIT_BOOT_MODULE_INITRAMFS &&
+                    boot_v1_view.modules[i].flags == 0u)
+                    ++initramfs_count;
+            }
+            if (initramfs_count != 1u) {
+                serial_write("ProsenjitOS: ERROR GRUB handoff requires exactly one required initramfs module\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+            serial_write("ProsenjitOS: GRUB initramfs module metadata accepted\n");
+        }
     } else if (boot_magic == PROSENJIT_NATIVE_BOOT_MAGIC) {
         serial_write("ProsenjitOS: native bootloader handoff accepted\n");
     } else {
