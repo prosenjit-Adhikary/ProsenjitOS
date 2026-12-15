@@ -216,6 +216,29 @@ int main(void)
         if (pros_win_pe_import_validate(mapped, sizeof(mapped), &image) !=
             PROS_WIN_PE_OK)
             return fail("empty import thunk list rejected");
+        {
+            struct pros_win_pe_import_modules modules;
+            if (pros_win_pe_import_collect_modules(mapped, sizeof(mapped),
+                    &image, &modules) != PROS_WIN_PE_OK ||
+                modules.count != 1u ||
+                strcmp(modules.names[0], "KERNEL32.dll") != 0)
+                return fail("PE import dependency collection failed");
+            /* Two descriptors naming the same DLL with different ASCII case
+             * produce one dependency, not duplicate module ownership. */
+            memcpy(mapped + 0x1220u, "kernel32.DLL", 13u);
+            put32(mapped + import_rva + 20u + 12u, 0x1220u);
+            put32(mapped + import_rva + 20u + 16u, 0x1320u);
+            if (pros_win_pe_import_collect_modules(mapped, sizeof(mapped),
+                    &image, &modules) != PROS_WIN_PE_OK ||
+                modules.count != 1u)
+                return fail("duplicate PE DLL dependency was not collapsed");
+            memcpy(mapped + 0x1220u, "../kernel32.dll", 16u);
+            if (pros_win_pe_import_collect_modules(mapped, sizeof(mapped),
+                    &image, &modules) != PROS_WIN_PE_EFORMAT ||
+                modules.count != 0u)
+                return fail("PE DLL dependency path traversal accepted");
+        }
+        memset(mapped + import_rva + 20u, 0, 20u);
         put32(mapped + import_rva + 20u + 12u, 0x1200u);
         put32(mapped + import_rva + 20u + 16u, 0x1320u);
         if (pros_win_pe_import_validate(mapped, sizeof(mapped), &image) !=
