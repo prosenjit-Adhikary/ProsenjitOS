@@ -153,8 +153,7 @@ int pros_windows_pe_load_image(struct pros_process *process,
 
     /* This first mapping implementation deliberately requires page-granular
      * headers/sections so no page can combine header and section privileges. */
-    if ((pe.headers_size & (WIN_PAGE_SIZE - 1u)) != 0u ||
-        (pe.image_size & (WIN_PAGE_SIZE - 1u)) != 0u)
+    if ((pe.image_size & (WIN_PAGE_SIZE - 1u)) != 0u)
         return PROS_WIN_LOADER_EUNSUPPORTED;
     for (uint16_t i = 0u; i < pe.section_count; ++i)
         if ((pe.sections[i].virtual_address & (WIN_PAGE_SIZE - 1u)) != 0u)
