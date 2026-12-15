@@ -569,6 +569,13 @@ int pros_win_pe_import_validate(const uint8_t *mapped_image,
 }
 
 
+static int pe_import_user_address_valid(uint64_t address)
+{
+    /* Match the user VA window reserved by the Windows process mapper. */
+    return address >= 0x0000008000000000ULL &&
+           address < 0x0000800000000000ULL;
+}
+
 static void pe_put_u64(uint8_t *p, uint64_t value)
 {
     p[0] = (uint8_t)value;
@@ -637,7 +644,8 @@ int pros_win_pe_import_bind(uint8_t *mapped_image, uint32_t image_size,
                     (const char *)(mapped_image + import_name_rva + 2u);
             }
             if (resolver(context, module_name, symbol_name, hint, ordinal,
-                         &resolved) != 0 || resolved == 0u)
+                         &resolved) != 0 ||
+                !pe_import_user_address_valid(resolved))
                 return PROS_WIN_PE_ENOTFOUND;
             pe_put_u64(mapped_image + iat_slot, resolved);
         }
