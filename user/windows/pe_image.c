@@ -569,6 +569,97 @@ int pros_win_pe_import_validate(const uint8_t *mapped_image,
 }
 
 
+static uint8_t pe_import_ascii_lower(uint8_t value)
+{
+    return value >= 'A' && value <= 'Z'
+               ? (uint8_t)(value + ('a' - 'A')) : value;
+}
+
+int pros_win_pe_import_collect_modules(
+    const uint8_t *mapped_image, uint32_t image_size,
+    const struct pros_win_pe_image *metadata,
+    struct pros_win_pe_import_modules *modules)
+{
+    uint32_t descriptor_offset = 0u;
+    int rc;
+
+    if (!mapped_image || !metadata || !modules)
+        return PROS_WIN_PE_EINVAL;
+    modules->count = 0u;
+    rc = pros_win_pe_import_validate(mapped_image, image_size, metadata);
+    if (rc != PROS_WIN_PE_OK)
+        return rc;
+    if (metadata->import_rva == 0u)
+        return PROS_WIN_PE_OK;
+
+    while (descriptor_offset <=
+           metadata->import_size - PE_IMPORT_DESCRIPTOR_SIZE) {
+        const uint8_t *descriptor =
+            mapped_image + metadata->import_rva + descriptor_offset;
+        uint32_t name_rva = pe_u32(descriptor + 12u);
+        uint32_t length = 0u;
+        uint32_t i;
+        int duplicate = 0;
+        char *destination;
+
+        if (pe_u32(descriptor) == 0u &&
+            pe_u32(descriptor + 4u) == 0u &&
+            pe_u32(descriptor + 8u) == 0u &&
+            name_rva == 0u && pe_u32(descriptor + 16u) == 0u)
+            return PROS_WIN_PE_OK;
+
+        while (length < PROS_WIN_PE_IMPORT_MODULE_NAME_MAX &&
+               mapped_image[name_rva + length] != 0u) {
+            uint8_t ch = mapped_image[name_rva + length];
+            if (!((ch >= 'A' && ch <= 'Z') ||
+                  (ch >= 'a' && ch <= 'z') ||
+                  (ch >= '0' && ch <= '9') ||
+                  ch == '.' || ch == '_' || ch == '-'))
+                return PROS_WIN_PE_EFORMAT;
+            if (ch == '.' && length != 0u &&
+                mapped_image[name_rva + length - 1u] == '.')
+                return PROS_WIN_PE_EFORMAT;
+            ++length;
+        }
+        if (length == 0u ||
+            length >= PROS_WIN_PE_IMPORT_MODULE_NAME_MAX)
+            return PROS_WIN_PE_EBOUNDS;
+        if (length < 5u ||
+            pe_import_ascii_lower(mapped_image[name_rva + length - 4u]) != '.' ||
+            pe_import_ascii_lower(mapped_image[name_rva + length - 3u]) != 'd' ||
+            pe_import_ascii_lower(mapped_image[name_rva + length - 2u]) != 'l' ||
+            pe_import_ascii_lower(mapped_image[name_rva + length - 1u]) != 'l')
+            return PROS_WIN_PE_EFORMAT;
+
+        for (i = 0u; i < modules->count; ++i) {
+            uint32_t n = 0u;
+            while (n < length &&
+                   pe_import_ascii_lower((uint8_t)modules->names[i][n]) ==
+                   pe_import_ascii_lower(mapped_image[name_rva + n]))
+                ++n;
+            if (n == length && modules->names[i][n] == '\\0') {
+                duplicate = 1;
+                break;
+            }
+        }
+        if (!duplicate) {
+            if (modules->count >= PROS_WIN_PE_IMPORT_MODULE_MAX) {
+                modules->count = 0u;
+                return PROS_WIN_PE_ENOTSUP;
+            }
+            destination = modules->names[modules->count];
+            for (i = 0u; i < length; ++i)
+                destination[i] = (char)mapped_image[name_rva + i];
+            destination[length] = '\\0';
+            ++modules->count;
+        }
+        descriptor_offset += PE_IMPORT_DESCRIPTOR_SIZE;
+    }
+    modules->count = 0u;
+    return PROS_WIN_PE_EFORMAT;
+}
+
+
 static int pe_import_user_address_valid(uint64_t address)
 {
     /* Match the user VA window reserved by the Windows process mapper. */
