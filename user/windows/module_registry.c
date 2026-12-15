@@ -279,9 +279,9 @@ static int module_forwarder_parse(
                 module_fold(module->mapped_image[forwarder_rva + length + 1u]) == 'd' &&
                 module_fold(module->mapped_image[forwarder_rva + length + 2u]) == 'l' &&
                 module_fold(module->mapped_image[forwarder_rva + length + 3u]) == 'l' &&
-                module->mapped_image[forwarder_rva + length + 4u] == '.') {
+                module->mapped_image[forwarder_rva + length + 4u] == '.' &&
+                dll_separator == UINT32_MAX) {
                 dll_separator = length;
-                break;
             }
         }
         ++length;
