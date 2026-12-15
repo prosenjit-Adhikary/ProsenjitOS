@@ -94,6 +94,16 @@ int pros_win_pe_apply_relocations(uint8_t *image,
                 return PROS_WIN_PE_ENOTSUP;
             if (target > image_size || 8u > image_size - target)
                 return PROS_WIN_PE_EBOUNDS;
+            /* A relocation must not rewrite the directory being traversed. */
+            if (target < (uint64_t)relocation_rva + relocation_size &&
+                (uint64_t)relocation_rva < target + 8u)
+                return PROS_WIN_PE_ECONFLICT;
+            if (delta != 0) {
+                uint64_t ignored;
+                if (reloc_add_delta(reloc_u64(image + target), delta,
+                                    &ignored) != 0)
+                    return PROS_WIN_PE_EBOUNDS;
+            }
         }
         cursor += block_size;
     }
