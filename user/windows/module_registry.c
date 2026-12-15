@@ -352,7 +352,7 @@ static int module_registry_resolve_recursive(
     const char *symbol_name, uint32_t ordinal,
     const struct pros_win_module *visited_modules[WIN_MODULE_FORWARDER_DEPTH_MAX],
     const char *visited_symbols[WIN_MODULE_FORWARDER_DEPTH_MAX],
-    const uint32_t visited_ordinals[WIN_MODULE_FORWARDER_DEPTH_MAX],
+    uint32_t visited_ordinals[WIN_MODULE_FORWARDER_DEPTH_MAX],
     uint32_t depth, uint64_t *address_out)
 {
     const struct pros_win_module *module = 0;
