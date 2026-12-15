@@ -50,7 +50,6 @@ int pros_win_pe_parse(const uint8_t *file, uint64_t file_size,
 /* Build a zero-filled in-memory PE image from validated file metadata, then
  * apply base relocations for load_base. Discard destination on any error. */
 int pros_win_pe_build_image(const uint8_t *file, uint64_t file_size,
-                            const struct pros_win_pe_image *parsed,
                             uint8_t *mapped_image, uint64_t mapped_capacity,
                             uint64_t load_base);
 
