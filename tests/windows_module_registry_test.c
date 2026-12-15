@@ -12,7 +12,9 @@ static int fail(const char *s) { fprintf(stderr,"windows_module_registry_test: %
 int main(void)
 {
     uint8_t image[0x2000] = {0};
+    uint8_t target_image[0x2000] = {0};
     struct pros_win_pe_image metadata = {0};
+    struct pros_win_pe_image target_metadata = {0};
     struct pros_win_module_registry registry;
     const struct pros_win_module *module = 0;
     uint64_t address = 0u;
@@ -37,6 +39,20 @@ int main(void)
     put32(image+0x1080u,0x1200u);
     put32(image+0x1090u,0x1060u);
     put16(image+0x10A0u,0u);
+
+    target_metadata = metadata;
+    put32(target_image+0x1000u+12u,0x1050u);
+    put32(target_image+0x1000u+16u,10u);
+    put32(target_image+0x1000u+20u,1u);
+    put32(target_image+0x1000u+24u,1u);
+    put32(target_image+0x1000u+28u,0x1080u);
+    put32(target_image+0x1000u+32u,0x1090u);
+    put32(target_image+0x1000u+36u,0x10A0u);
+    memcpy(target_image+0x1050u,"other.dll",10u);
+    memcpy(target_image+0x1060u,"Forwarded",10u);
+    put32(target_image+0x1080u,0x1200u);
+    put32(target_image+0x1090u,0x1060u);
+    put16(target_image+0x10A0u,0u);
 
     pros_win_module_registry_init(&registry);
     metadata.section_count = PROS_WIN_PE_MAX_SECTIONS + 1u;
@@ -97,12 +113,50 @@ int main(void)
             "TestExport",0u,0u,&address) != 0)
         return fail("PE import resolver adapter failed");
 
-    /* A forwarder is data inside the export directory, never callable code. */
+    if (pros_win_module_registry_add(&registry, "other.dll",
+            0x0000008200000000ULL, target_image, sizeof(target_image),
+            &target_metadata) != PROS_WIN_MODULE_OK)
+        return fail("forwarder target module registration rejected");
+
+    /* Forwarders resolve by name and by ordinal, but never escape bounds. */
     put32(image+0x1080u,0x10B0u);
     memcpy(image+0x10B0u,"other.dll.Forwarded",20u);
     if (pros_win_module_registry_resolve(&registry,"sample.dll",
-            "TestExport",0u,&address) != PROS_WIN_MODULE_EUNSUPPORTED)
-        return fail("forwarded export was exposed as a function address");
+            "TestExport",0u,&address) != PROS_WIN_MODULE_OK ||
+        address != 0x0000008200001200ULL)
+        return fail("named forwarded export did not resolve");
+
+    memset(image+0x10B0u,0,32u);
+    memcpy(image+0x10B0u,"other.#10",10u);
+    if (pros_win_module_registry_resolve(&registry,"sample.dll",
+            "TestExport",0u,&address) != PROS_WIN_MODULE_OK ||
+        address != 0x0000008200001200ULL)
+        return fail("ordinal forwarded export did not resolve");
+
+    memset(image+0x10B0u,0,32u);
+    memcpy(image+0x10B0u,"missing.dll.Forwarded",22u);
+    if (pros_win_module_registry_resolve(&registry,"sample.dll",
+            "TestExport",0u,&address) != PROS_WIN_MODULE_ENOTFOUND ||
+        address != 0u)
+        return fail("missing forwarder target was not rejected");
+
+    memset(image+0x10B0u,0,32u);
+    memcpy(image+0x10B0u,"malformed-forwarder",20u);
+    if (pros_win_module_registry_resolve(&registry,"sample.dll",
+            "TestExport",0u,&address) != PROS_WIN_MODULE_EUNSUPPORTED ||
+        address != 0u)
+        return fail("malformed forwarder was not rejected");
+
+    /* A two-module forwarding cycle must terminate deterministically. */
+    memset(image+0x10B0u,0,32u);
+    memcpy(image+0x10B0u,"other.dll.Forwarded",20u);
+    put32(target_image+0x1080u,0x10B0u);
+    memcpy(target_image+0x10B0u,"sample.dll.TestExport",22u);
+    if (pros_win_module_registry_resolve(&registry,"sample.dll",
+            "TestExport",0u,&address) != PROS_WIN_MODULE_EUNSUPPORTED ||
+        address != 0u)
+        return fail("forwarder cycle was not rejected");
+    put32(target_image+0x1080u,0x1200u);
 
     /* Data exports must not be returned as executable entry points. */
     put32(image+0x1080u,0x1200u);
@@ -113,6 +167,8 @@ int main(void)
     registry.modules[0].metadata.sections[0].characteristics = 0x60000020u;
 
     if (pros_win_module_registry_remove(&registry,"SAMPLE.DLL") !=
+            PROS_WIN_MODULE_OK || registry.count != 1u ||
+        pros_win_module_registry_remove(&registry,"other.dll") !=
             PROS_WIN_MODULE_OK || registry.count != 0u)
         return fail("module removal failed");
     if (pros_win_module_registry_lookup(&registry,"sample.dll",&module) !=
