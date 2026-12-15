@@ -38,6 +38,8 @@ struct pros_win_pe_image {
     uint32_t import_size;
     uint32_t relocation_rva;
     uint32_t relocation_size;
+    /* Nonzero PE directories not implemented by the current loader. */
+    uint32_t unsupported_directory_mask;
     uint16_t section_count;
     uint16_t subsystem;
     struct pros_win_pe_section sections[PROS_WIN_PE_MAX_SECTIONS];
