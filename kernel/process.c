@@ -1776,7 +1776,7 @@ static int process_windows_command_line_build(
                         ++run;
                     }
                     if (next_result > 0 && next_cp == (uint32_t)'"') {
-                        if (run > (capacity - used - 1u) / 2u ||
+                        if (used >= capacity || run > (capacity - used - 1u) / 2u ||
                             process_windows_append_repeated(
                                 output, capacity, &used, (uint16_t)'\\',
                                 run * 2u + 1u) != 0)
@@ -1784,7 +1784,7 @@ static int process_windows_command_line_build(
                         output[used++] = (uint16_t)'"';
                         offset = look + 1u;
                     } else if (next_result == 0) {
-                        if (run > (capacity - used - 1u) / 2u ||
+                        if (used >= capacity || run > (capacity - used - 1u) / 2u ||
                             process_windows_append_repeated(
                                 output, capacity, &used, (uint16_t)'\\',
                                 run * 2u) != 0)
