@@ -315,7 +315,6 @@ static int pe_export_view_init(const uint8_t *image, uint32_t image_size,
     module_name_rva = pe_u32(directory + 12u);
     if (view->function_count == 0u ||
         view->function_count > image_size / sizeof(uint32_t) ||
-        view->name_count > view->function_count ||
         view->name_count > image_size / sizeof(uint32_t) ||
         view->functions_rva == 0u ||
         (uint64_t)view->ordinal_base + view->function_count - 1u > UINT32_MAX ||
