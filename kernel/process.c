@@ -1750,7 +1750,7 @@ static int process_windows_command_line_build(
                     ++run;
                 if (i + run < path_units &&
                     fallback_image_path[i + run] == (uint16_t)'"') {
-                    if (used >= capacity || run > (capacity - used - 1u) / 2u)
+                    if (capacity - used < 2u || run > (capacity - used - 2u) / 2u)
                         return PROS_VFS_EOVERFLOW;
                     if (process_windows_append_repeated(
                             output, capacity, &used, (uint16_t)'\\',
@@ -1822,7 +1822,7 @@ static int process_windows_command_line_build(
                         ++run;
                     }
                     if (next_result > 0 && next_cp == (uint32_t)'"') {
-                        if (used >= capacity || run > (capacity - used - 1u) / 2u ||
+                        if (capacity - used < 2u || run > (capacity - used - 2u) / 2u ||
                             process_windows_append_repeated(
                                 output, capacity, &used, (uint16_t)'\\',
                                 run * 2u + 1u) != 0)
