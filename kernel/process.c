@@ -2086,6 +2086,20 @@ int process_spawn_path_contract_selftest(void)
     uint32_t free_slots = 0u;
     uint16_t converted_path[1000];
     uint16_t converted_bytes = 0u;
+    uint16_t command_line[PROCESS_WINDOWS_COMMAND_LINE_MAX_UNITS];
+    uint16_t command_line_bytes = 0u;
+    uint16_t environment[PROCESS_WINDOWS_ENVIRONMENT_MAX_BYTES / sizeof(uint16_t)];
+    uint32_t environment_bytes = 0u;
+    static const char *const test_argv[] = {
+        "demo.exe", "two words", "a\\"b", "tail\\"
+    };
+    static const char expected_command_line[] =
+        "\\"demo.exe\\" \\"two words\\" \\"a\\\\"b\\" \\"tail\\\\\\"";
+    static const char *const test_envp[] = {
+        "PATH=/bin", "LANG=en_US.UTF-8"
+    };
+    static const char *const invalid_envp[] = { "NO_EQUALS" };
+    static const char malformed_argument[] = "\xC0\xAF";
     static const char valid_utf8_path[] = "/bin/\xC3\xA9.exe";
     static const char malformed_utf8_path[] = "/bin/\xC0\xAF.exe";
 
@@ -2099,6 +2113,41 @@ int process_spawn_path_contract_selftest(void)
         process_windows_path_to_utf16(malformed_utf8_path, converted_path,
                                       &converted_bytes) == PROS_VFS_OK)
         return -6;
+
+    if (process_windows_command_line_build(
+            test_argv, 4u, converted_path, converted_bytes,
+            command_line, &command_line_bytes) != PROS_VFS_OK)
+        return -7;
+    uint32_t expected_units = 0u;
+    while (expected_command_line[expected_units] != '\\0')
+        ++expected_units;
+    if (command_line_bytes != expected_units * sizeof(uint16_t))
+        return -8;
+    for (uint32_t i = 0u; i < expected_units; ++i)
+        if (command_line[i] != (uint16_t)(uint8_t)expected_command_line[i])
+            return -9;
+    if (process_windows_command_line_build(
+            &((const char *const[]){ malformed_argument }), 1u,
+            converted_path, converted_bytes, command_line,
+            &command_line_bytes) == PROS_VFS_OK)
+        return -10;
+
+    if (process_windows_environment_build(test_envp, 2u, environment,
+                                          &environment_bytes) != PROS_VFS_OK ||
+        environment_bytes < 4u || (environment_bytes & 1u) != 0u ||
+        environment[0] != (uint16_t)'P' ||
+        environment[9] != 0u || environment[10] != (uint16_t)'L' ||
+        environment[environment_bytes / 2u - 1u] != 0u ||
+        environment[environment_bytes / 2u - 2u] != 0u)
+        return -11;
+    if (process_windows_environment_build(invalid_envp, 1u, environment,
+                                          &environment_bytes) == PROS_VFS_OK)
+        return -12;
+    if (process_windows_environment_build(0, 0u, environment,
+                                          &environment_bytes) != PROS_VFS_OK ||
+        environment_bytes != 4u || environment[0] != 0u ||
+        environment[1] != 0u)
+        return -13;
 
     if (process_spawn_path_owned(0, "/", 0, 0u, 0, 0u,
                                  &pid, &token) != PROS_VFS_EINVAL ||
