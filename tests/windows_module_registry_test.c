@@ -39,6 +39,12 @@ int main(void)
     put16(image+0x10A0u,0u);
 
     pros_win_module_registry_init(&registry);
+    metadata.section_count = PROS_WIN_PE_MAX_SECTIONS + 1u;
+    if (pros_win_module_registry_add(&registry,"invalid.dll",
+            0x0000008100000000ULL,image,sizeof(image),&metadata) !=
+            PROS_WIN_MODULE_EINVAL || registry.count != 0u)
+        return fail("out-of-range PE section count accepted");
+    metadata.section_count = 1u;
     if (pros_win_module_registry_add(&registry,"sample.dll",
             0x0000008100000000ULL,image,sizeof(image),&metadata) != PROS_WIN_MODULE_OK)
         return fail("valid module registration rejected");
