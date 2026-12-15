@@ -18,6 +18,10 @@ int main(void)
     uint64_t address = 0u;
 
     metadata.image_size = sizeof(image);
+    metadata.section_count = 1u;
+    metadata.sections[0].virtual_address = 0x1000u;
+    metadata.sections[0].virtual_size = 0x1000u;
+    metadata.sections[0].characteristics = 0x60000020u;
     metadata.export_rva = 0x1000u;
     metadata.export_size = 0x100u;
     /* IMAGE_EXPORT_DIRECTORY */
