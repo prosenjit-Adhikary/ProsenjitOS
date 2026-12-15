@@ -572,6 +572,7 @@ int process_init(struct pros_process *process,
     process->user_entry = 0;
     process->user_stack_top = 0;
     process->windows_peb_user_va = 0u;
+    process->windows_ldr_user_va = 0u;
     process->windows_process_parameters_user_va = 0u;
     process->parent = 0;
     process->next = 0;
@@ -1256,6 +1257,7 @@ int process_spawn_abort(struct pros_process *child,
     child->user_entry = 0u;
     child->user_stack_top = 0u;
     child->windows_peb_user_va = 0u;
+    child->windows_ldr_user_va = 0u;
     child->windows_process_parameters_user_va = 0u;
     child->state = PROS_PROCESS_DEAD;
     if (object_release_owner(&child->object) != 0) {
