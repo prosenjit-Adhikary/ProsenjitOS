@@ -2568,6 +2568,36 @@ int process_spawn_path_contract_selftest(void)
         module_test_process.windows_modules != 0 ||
         module_test_process.windows_module_count != 0u)
         return -8;
+
+    /* A second module may not claim the same physical allocation: each
+     * accepted shadow is independently freed during process teardown. */
+    struct pros_win_process_module module_test_entries[1] = {0};
+    module_test_process.address_space.root = (uint64_t *)(uintptr_t)1u;
+    module_test_process.windows_modules = module_test_entries;
+    module_test_process.windows_module_count = 1u;
+    module_test_entries[0].name[0] = 'k';
+    module_test_entries[0].name[1] = 'e';
+    module_test_entries[0].name[2] = 'r';
+    module_test_entries[0].name[3] = 'n';
+    module_test_entries[0].name[4] = 'e';
+    module_test_entries[0].name[5] = 'l';
+    module_test_entries[0].name[6] = 'b';
+    module_test_entries[0].name[7] = 'a';
+    module_test_entries[0].name[8] = 's';
+    module_test_entries[0].name[9] = 'e';
+    module_test_entries[0].name[10] = '.';
+    module_test_entries[0].name[11] = 'd';
+    module_test_entries[0].name[12] = 'l';
+    module_test_entries[0].name[13] = 'l';
+    module_test_entries[0].image_base = 0x0000008000000000ULL;
+    module_test_entries[0].backing_physical = 0x1000u;
+    module_test_entries[0].backing_pages = 1u;
+    if (process_windows_module_attach(
+            &module_test_process, "kernel32.dll", 0x0000008000002000ULL,
+            PROSENJIT_PAGE_SIZE, 0x1000u, 1u,
+            &module_test_metadata) != -3 ||
+        module_test_process.windows_module_count != 1u)
+        return -9;
     return 0;
 }
 
