@@ -1548,6 +1548,8 @@ static int process_windows_path_to_utf16(const char *path,
             (need == 4u && cp < 0x10000u) ||
             cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu))
             return PROS_VFS_EINVAL;
+        if (cp == (uint32_t)'/')
+            cp = (uint32_t)'\\';
         if (cp <= 0xFFFFu) {
             if (used >= 1000u) return PROS_VFS_EOVERFLOW;
             output[used++] = (uint16_t)cp;
