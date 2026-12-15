@@ -283,7 +283,7 @@ static int module_forwarder_parse(
     symbol_offset = separator + 1u;
     /* Accept both "other.Function" and "other.dll.Function". */
     if (length - symbol_offset > 4u &&
-        module->mapped_image[forwarder_rva + symbol_offset] == 'd' &&
+        module_fold(module->mapped_image[forwarder_rva + symbol_offset]) == 'd' &&
         module_fold(module->mapped_image[forwarder_rva + symbol_offset + 1u]) == 'l' &&
         module_fold(module->mapped_image[forwarder_rva + symbol_offset + 2u]) == 'l' &&
         module->mapped_image[forwarder_rva + symbol_offset + 3u] == '.') {
