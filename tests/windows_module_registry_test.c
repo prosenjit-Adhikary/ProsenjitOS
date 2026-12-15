@@ -247,7 +247,7 @@ int main(void)
     registry.modules[0].metadata.export_size = 0xC0u;
     memset(image+0x10B0u, 'A', 0x10u);
     if (pros_win_module_registry_resolve(&registry,"sample.dll",
-            "TestExport",0u,&address) != PROS_WIN_MODULE_EUNSUPPORTED ||
+            "TestExport",0u,&address) != PROS_WIN_MODULE_EBOUNDS ||
         address != 0u)
         return fail("unterminated forwarder at export boundary was accepted");
     registry.modules[0].metadata.export_size = saved_export_size;
