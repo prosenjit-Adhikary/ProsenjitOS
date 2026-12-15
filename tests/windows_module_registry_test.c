@@ -173,7 +173,8 @@ int main(void)
     /* Forwarders resolve by name and by ordinal, but never escape bounds. */
     put32(image+0x1080u,0x10B0u);
     memset(image+0x10B0u,0,64u);
-    memcpy(image+0x10B0u,"api-ms-win-core-synch-l1-2-0.dll.Forwarded",\n           sizeof("api-ms-win-core-synch-l1-2-0.dll.Forwarded"));
+    memcpy(image+0x10B0u,"api-ms-win-core-synch-l1-2-0.dll.Forwarded",
+           sizeof("api-ms-win-core-synch-l1-2-0.dll.Forwarded"));
     if (pros_win_module_registry_resolve(&registry,"sample.dll",
             "TestExport",0u,&address) != PROS_WIN_MODULE_OK ||
         address != 0x0000008200001200ULL)
