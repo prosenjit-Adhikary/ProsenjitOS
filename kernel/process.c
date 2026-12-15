@@ -1402,7 +1402,7 @@ int process_spawn_windows_owned(
 }
 
 /* Owned PE spawn variant carrying the actual VFS path into process parameters. */
-static static int process_spawn_windows_owned_path(
+static int process_spawn_windows_owned_path(
     struct pros_process *parent, uint32_t security_level,
     const uint8_t *image, uint64_t image_size,
     const struct pros_file_admission_record *admission,
