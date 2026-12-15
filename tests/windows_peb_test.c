@@ -109,6 +109,29 @@ int main(void)
                                 &invalid_ldr) == 0)
         return fail("PEB loader accepted an empty image path");
 
+    uint16_t malformed_path[sizeof(image_path) / sizeof(image_path[0])];
+    memcpy(malformed_path, image_path, sizeof(image_path));
+    malformed_path[2] = 0u;
+    invalid_ldr = ldr_input;
+    invalid_ldr.full_image_path = malformed_path;
+    if (pros_win_ldr_data_build(ldr_mapping, PROS_WIN_PEB_LDR_USER_VA,
+                                &invalid_ldr) == 0)
+        return fail("PEB loader accepted an embedded UTF-16 NUL");
+    memcpy(malformed_path, image_path, sizeof(image_path));
+    malformed_path[2] = 0xD800u;
+    invalid_ldr = ldr_input;
+    invalid_ldr.full_image_path = malformed_path;
+    if (pros_win_ldr_data_build(ldr_mapping, PROS_WIN_PEB_LDR_USER_VA,
+                                &invalid_ldr) == 0)
+        return fail("PEB loader accepted an unpaired UTF-16 high surrogate");
+    memcpy(malformed_path, image_path, sizeof(image_path));
+    malformed_path[2] = 0xDC00u;
+    invalid_ldr = ldr_input;
+    invalid_ldr.full_image_path = malformed_path;
+    if (pros_win_ldr_data_build(ldr_mapping, PROS_WIN_PEB_LDR_USER_VA,
+                                &invalid_ldr) == 0)
+        return fail("PEB loader accepted an unpaired UTF-16 low surrogate");
+
     puts("Windows x64 PEB ABI and initialization tests passed.");
     return 0;
 }
