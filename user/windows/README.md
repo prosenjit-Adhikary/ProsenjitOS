@@ -112,8 +112,25 @@ hyphen are accepted, and names must end in `.dll`. Directory separators,
 drive prefixes, path traversal, non-ASCII bytes, malformed names and capacity
 overflow fail closed.
 
-This is a dependency-discovery primitive only. It does not search the VFS,
-authorize or snapshot DLL files, load dependencies, resolve API-set contracts,
-or make the kernel PE loader accept import-bearing images. The execution path
+The kernel process path now also defines a deliberately narrow first-stage
+DLL search policy: a validated basename is joined only to
+`/Windows/System32/`. It rejects path separators, drive/path prefixes,
+consecutive dots, malformed suffixes, non-ASCII names and output truncation.
+It does not consult the application directory, current directory, PATH or
+ambient host paths. This path-construction helper is self-tested, but it is
+not yet connected to VFS open/admission or dependency loading.
+
+The process now has bounded ownership slots for up to 31 DLL shadow images
+(the remaining slot in the 32-entry module registry is reserved for the main
+EXE). Attach validates the user image range, page alignment, image size,
+metadata bounds, strict DLL basename and duplicate name/base constraints.
+Backing allocations are released after address-space teardown; failed frees
+retain ownership fields for retry. This is ownership infrastructure only:
+there is not yet a complete staged DLL snapshot, mapping, registry/import
+binding, or multi-module publication transaction.
+
+This is a dependency-discovery primitive only. It does not yet authorize or
+snapshot DLL files, load dependencies, resolve API-set contracts, or make the
+kernel PE loader accept import-bearing images. The execution path
 continues to reject unsupported import directories until the full staged
 multi-module transaction is implemented and tested.
