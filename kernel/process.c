@@ -648,7 +648,7 @@ int process_attach_windows_parameters(
         !process->address_space.root ||
         process->windows_process_parameters_user_va != 0u ||
         process->windows_peb_user_va != 0u ||
-        address_space_map_user_page_owned(
+        address_space_map_user_page_owned_fresh(
             &process->address_space, parameters_user_va, physical,
             PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
         process_irq_restore(irq_flags);
@@ -658,7 +658,7 @@ int process_attach_windows_parameters(
         return -1;
     }
 
-    if (address_space_map_user_page_owned(
+    if (address_space_map_user_page_owned_fresh(
             &process->address_space,
             parameters_user_va + PROSENJIT_PAGE_SIZE,
             physical + PROSENJIT_PAGE_SIZE,
@@ -719,7 +719,7 @@ static int process_attach_windows_ldr(
         process->windows_process_parameters_user_va == 0u ||
         process->windows_ldr_user_va != 0u ||
         process->windows_peb_user_va != 0u ||
-        address_space_map_user_page_owned(
+        address_space_map_user_page_owned_fresh(
             &process->address_space, ldr_user_va, physical,
             PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
         process_irq_restore(irq_flags);
@@ -782,7 +782,7 @@ int process_attach_windows_peb(struct pros_process *process,
           ldr == process->windows_ldr_user_va) ||
         process_parameters !=
             process->windows_process_parameters_user_va ||
-        address_space_map_user_page_owned(&process->address_space,
+        address_space_map_user_page_owned_fresh(&process->address_space,
                                           peb_user_va, physical,
                                           PROSENJIT_PAGE_WRITABLE |
                                           PROSENJIT_PAGE_NX) != 0) {
