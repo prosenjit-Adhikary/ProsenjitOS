@@ -220,6 +220,41 @@ int main(void)
         address != 0u)
         return fail("malformed forwarder was not rejected");
 
+    /* Reject empty module/symbol components and malformed ordinal syntax. */
+    memset(image+0x10B0u,0,32u);
+    memcpy(image+0x10B0u,".Forwarded",sizeof(".Forwarded"));
+    if (pros_win_module_registry_resolve(&registry,"sample.dll",
+            "TestExport",0u,&address) != PROS_WIN_MODULE_EUNSUPPORTED ||
+        address != 0u)
+        return fail("empty forwarder module was accepted");
+    memset(image+0x10B0u,0,32u);
+    memcpy(image+0x10B0u,"other.dll.",sizeof("other.dll."));
+    if (pros_win_module_registry_resolve(&registry,"sample.dll",
+            "TestExport",0u,&address) != PROS_WIN_MODULE_EUNSUPPORTED ||
+        address != 0u)
+        return fail("empty forwarded symbol was accepted");
+    memset(image+0x10B0u,0,32u);
+    memcpy(image+0x10B0u,"other.dll.#",sizeof("other.dll.#"));
+    if (pros_win_module_registry_resolve(&registry,"sample.dll",
+            "TestExport",0u,&address) != PROS_WIN_MODULE_EUNSUPPORTED ||
+        address != 0u)
+        return fail("empty forwarded ordinal was accepted");
+    memset(image+0x10B0u,0,32u);
+    memcpy(image+0x10B0u,"other.dll.#12x",sizeof("other.dll.#12x"));
+    if (pros_win_module_registry_resolve(&registry,"sample.dll",
+            "TestExport",0u,&address) != PROS_WIN_MODULE_EUNSUPPORTED ||
+        address != 0u)
+        return fail("non-decimal forwarded ordinal was accepted");
+
+    /* A present target module with a missing export must fail closed. */
+    memset(image+0x10B0u,0,32u);
+    memcpy(image+0x10B0u,"other.dll.MissingExport",
+           sizeof("other.dll.MissingExport"));
+    if (pros_win_module_registry_resolve(&registry,"sample.dll",
+            "TestExport",0u,&address) != PROS_WIN_MODULE_ENOTFOUND ||
+        address != 0u)
+        return fail("missing forwarded symbol did not fail closed");
+
     /* A module token without .dll receives the documented suffix. */
     memset(image+0x10B0u,0,32u);
     memcpy(image+0x10B0u,"other.Forwarded",16u);
