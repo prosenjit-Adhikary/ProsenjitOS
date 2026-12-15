@@ -752,7 +752,8 @@ int process_attach_windows_peb(struct pros_process *process,
     int attachable = process->state == PROS_PROCESS_NEW &&
                      process->address_space.root != 0 &&
                      process->windows_peb_user_va == 0u &&
-                     (ldr == 0u || ldr == process->windows_ldr_user_va) &&
+                     ((ldr == 0u && process->windows_ldr_user_va == 0u) ||
+                      ldr == process->windows_ldr_user_va) &&
                      process_parameters ==
                          process->windows_process_parameters_user_va;
     process_irq_restore(irq_flags);
@@ -777,7 +778,8 @@ int process_attach_windows_peb(struct pros_process *process,
     irq_flags = process_irq_save();
     if (process->state != PROS_PROCESS_NEW || !process->address_space.root ||
         process->windows_peb_user_va != 0u ||
-        (ldr != 0u && ldr != process->windows_ldr_user_va) ||
+        !((ldr == 0u && process->windows_ldr_user_va == 0u) ||
+          ldr == process->windows_ldr_user_va) ||
         process_parameters !=
             process->windows_process_parameters_user_va ||
         address_space_map_user_page_owned(&process->address_space,
