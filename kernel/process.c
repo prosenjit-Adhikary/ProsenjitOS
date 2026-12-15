@@ -2235,6 +2235,15 @@ int process_spawn_path_contract_selftest(void)
     for (uint32_t i = 0u; i < expected_units; ++i)
         if (command_line[i] != (uint16_t)(uint8_t)expected_command_line[i])
             return -9;
+    if (process_windows_path_to_utf16("/bin/my app.exe", converted_path,
+                                      &converted_bytes) != PROS_VFS_OK ||
+        process_windows_command_line_build(
+            0, 0u, converted_path, converted_bytes,
+            command_line, &command_line_bytes) != PROS_VFS_OK ||
+        command_line_bytes != converted_bytes + 2u * sizeof(uint16_t) ||
+        command_line[0] != (uint16_t)'"' ||
+        command_line[command_line_bytes / 2u - 1u] != (uint16_t)'"')
+        return -14;
     if (process_windows_command_line_build(
             (const char *const[]){ malformed_argument }, 1u,
             converted_path, converted_bytes, command_line,
