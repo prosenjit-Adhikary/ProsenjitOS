@@ -135,10 +135,19 @@ int pros_input_selftest(void)
         pros_input_ps2_scancode(0xE1u, 104u) != PROS_INPUT_OK ||
         pros_input_ps2_scancode(0x9Du, 104u) != PROS_INPUT_OK ||
         pros_input_ps2_scancode(0xC5u, 104u) != PROS_INPUT_OK ||
-        pros_input_ps2_scancode(0x30u, 105u) != PROS_INPUT_OK ||
+        /* PrintScreen make/break fake-shift bytes must not leak as keys. */
+        pros_input_ps2_scancode(0xE0u, 105u) != PROS_INPUT_OK ||
+        pros_input_ps2_scancode(0x2Au, 105u) != PROS_INPUT_OK ||
+        pros_input_ps2_scancode(0xE0u, 105u) != PROS_INPUT_OK ||
+        pros_input_ps2_scancode(0x37u, 105u) != PROS_INPUT_OK ||
+        pros_input_ps2_scancode(0xE0u, 106u) != PROS_INPUT_OK ||
+        pros_input_ps2_scancode(0xB7u, 106u) != PROS_INPUT_OK ||
+        pros_input_ps2_scancode(0xE0u, 106u) != PROS_INPUT_OK ||
+        pros_input_ps2_scancode(0xAAu, 106u) != PROS_INPUT_OK ||
+        pros_input_ps2_scancode(0x30u, 107u) != PROS_INPUT_OK ||
         pros_input_read_events(events, PROS_INPUT_QUEUE_CAPACITY,
                                &count) != PROS_INPUT_OK ||
-        count != 5u)
+        count != 7u)
         return PROS_INPUT_EIO;
 
     if (events[0].type != PROS_INPUT_KEY || events[0].value0 != 0x1E ||
@@ -150,8 +159,12 @@ int pros_input_selftest(void)
         events[2].flags != PROS_INPUT_FLAG_PRESS ||
         events[3].value0 != 0x148 ||
         events[3].flags != PROS_INPUT_FLAG_RELEASE ||
-        events[4].value0 != 0x30 ||
-        events[4].flags != PROS_INPUT_FLAG_PRESS)
+        events[4].value0 != 0x137 ||
+        events[4].flags != PROS_INPUT_FLAG_PRESS ||
+        events[5].value0 != 0x137 ||
+        events[5].flags != PROS_INPUT_FLAG_RELEASE ||
+        events[6].value0 != 0x30 ||
+        events[6].flags != PROS_INPUT_FLAG_PRESS)
         return PROS_INPUT_EIO;
 
     pros_input_init();
