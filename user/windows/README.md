@@ -51,7 +51,17 @@ kernel syscall ABI. No Windows application execution claim is made yet.
   transfer control to an entry point.
 - `tests/windows_pe_test.c` exercises valid input plus truncated headers,
   invalid offsets, wrong machine/format, image-size and entry-point errors,
-  out-of-image directories, and overlapping virtual sections.
+  out-of-image directories, writable+executable sections, overlapping raw
+  ranges, and overlapping virtual pages.
+- `pe_reloc.c` applies only AMD64 `IMAGE_REL_BASED_DIR64` entries. It
+  validates every relocation block and target, rejects unsupported types,
+  prevents relocation targets from overwriting the relocation directory, and
+  preflights arithmetic for the entire set before mutating any image bytes.
+  Missing relocation data is rejected for a nonzero load delta.
+- `tests/windows_pe_reloc_test.c` covers positive/negative deltas, malformed
+  blocks, unsupported types, out-of-range targets, arithmetic overflow, and
+  all-or-nothing failure behavior. Both parser and relocation tests run in
+  the host build pipeline.
 
 ## Remaining runtime integration
 
