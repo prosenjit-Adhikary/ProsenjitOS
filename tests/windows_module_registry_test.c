@@ -71,6 +71,22 @@ int main(void)
     if (pros_win_module_registry_import_resolver(&registry,"sample.dll",
             "TestExport",0u,0u,&address) != 0)
         return fail("PE import resolver adapter failed");
+
+    /* A forwarder is data inside the export directory, never callable code. */
+    put32(image+0x1080u,0x10B0u);
+    memcpy(image+0x10B0u,"other.dll.Forwarded",20u);
+    if (pros_win_module_registry_resolve(&registry,"sample.dll",
+            "TestExport",0u,&address) != PROS_WIN_MODULE_EUNSUPPORTED)
+        return fail("forwarded export was exposed as a function address");
+
+    /* Data exports must not be returned as executable entry points. */
+    put32(image+0x1080u,0x1200u);
+    registry.modules[0].metadata.sections[0].characteristics = 0x40000040u;
+    if (pros_win_module_registry_resolve(&registry,"sample.dll",
+            "TestExport",0u,&address) != PROS_WIN_MODULE_EUNSUPPORTED)
+        return fail("non-executable export was exposed as a function address");
+    registry.modules[0].metadata.sections[0].characteristics = 0x60000020u;
+
     if (pros_win_module_registry_remove(&registry,"SAMPLE.DLL") !=
             PROS_WIN_MODULE_OK || registry.count != 0u)
         return fail("module removal failed");
