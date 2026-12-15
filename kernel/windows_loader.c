@@ -162,7 +162,10 @@ int pros_windows_pe_load_image(struct pros_process *process,
 
     rc = pros_win_pe_build_image(file, file_size, staging, aligned_size,
                                  load_base);
-    if (rc != PROS_WIN_PE_OK) {
+    if (rc != PROS_WIN_PE_OK ||
+        (pe.export_rva != 0u &&
+         pros_win_pe_export_validate(staging, pe.image_size, &pe) !=
+             PROS_WIN_PE_OK)) {
         (void)physical_page_free_contiguous(staging_physical,
                                              aligned_size / WIN_PAGE_SIZE);
         return PROS_WIN_LOADER_EFORMAT;
