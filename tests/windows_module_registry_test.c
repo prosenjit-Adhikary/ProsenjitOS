@@ -52,6 +52,31 @@ int main(void)
         pros_win_module_registry_lookup(&registry,"SAMPLE.DLL",&module) !=
             PROS_WIN_MODULE_OK || !module)
         return fail("case-insensitive module lookup failed");
+
+    /* Public operations must reject caller-corrupted registry accounting. */
+    registry.count = 0u;
+    module = (const struct pros_win_module *)(uintptr_t)1u;
+    if (pros_win_module_registry_lookup(&registry, "sample.dll", &module) !=
+            PROS_WIN_MODULE_EINVAL || module != 0 ||
+        pros_win_module_registry_remove(&registry, "sample.dll") !=
+            PROS_WIN_MODULE_EINVAL ||
+        pros_win_module_registry_add(&registry, "other.dll",
+            0x0000008200000000ULL, image, sizeof(image), &metadata) !=
+            PROS_WIN_MODULE_EINVAL)
+        return fail("registry count corruption was not rejected");
+    registry.count = 1u;
+
+    registry.modules[0].active = 2u;
+    if (pros_win_module_registry_lookup(&registry, "sample.dll", &module) !=
+            PROS_WIN_MODULE_EINVAL)
+        return fail("invalid active flag was not rejected");
+    registry.modules[0].active = 1u;
+
+    registry.reserved = 1u;
+    if (pros_win_module_registry_lookup(&registry, "sample.dll", &module) !=
+            PROS_WIN_MODULE_EINVAL)
+        return fail("nonzero registry reserved field was not rejected");
+    registry.reserved = 0u;
     if (pros_win_module_registry_resolve(&registry,"Sample.DLL",
             "TestExport",0u,&address) != PROS_WIN_MODULE_OK ||
         address != 0x0000008100001200ULL)
