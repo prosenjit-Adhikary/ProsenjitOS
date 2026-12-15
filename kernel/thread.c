@@ -1943,6 +1943,7 @@ int thread_reap_process(struct pros_process *process) {
     return 0;
 }
 int thread_reap_kernel(struct pros_thread *thread) {
+    __asm__ volatile ("outb %0, $0xE9" : : "a"('1'));
     if (!thread || thread->owner_kind != PROS_THREAD_OWNER_KERNEL ||
         thread->process || thread == current_thread ||
         thread->state != PROS_THREAD_DEAD || thread->user_gs_base != 0u ||
@@ -1979,8 +1980,17 @@ int thread_reap_kernel(struct pros_thread *thread) {
         thread->waitable_object.finalizer != 0 ||
         thread->waitable_object.finalizer_context != 0)
         return -1;
-    if (thread_kernel_stack_release(thread) != 0) return -1;
-    if (object_release_owner(&thread->waitable_object) != 0) return -1;
+    __asm__ volatile ("outb %0, $0xE9" : : "a"('2'));
+    if (thread_kernel_stack_release(thread) != 0) {
+        __asm__ volatile ("outb %0, $0xE9" : : "a"('E'));
+        return -1;
+    }
+    __asm__ volatile ("outb %0, $0xE9" : : "a"('3'));
+    if (object_release_owner(&thread->waitable_object) != 0) {
+        __asm__ volatile ("outb %0, $0xE9" : : "a"('F'));
+        return -1;
+    }
+    __asm__ volatile ("outb %0, $0xE9" : : "a"('4'));
     *link = thread->registry_next;
     thread->registry_next = 0;
     thread->interrupt_frame = 0;
