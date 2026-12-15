@@ -102,3 +102,68 @@
 - [x] Assigned page fault (#PF) its own TSS IST3 stack, separate from the double-fault and syscall stacks, to avoid relying on a possibly damaged current stack for first-fault reporting.
 - [x] Added a re-entry guard to `exception_dispatch()`: if reporting triggers another exception that reaches the dispatcher, the kernel halts instead of recursively logging and corrupting the same context. The guard is cleared only on the existing recoverable-return paths.
 - [ ] CI must verify that these changes assemble, link, and produce a stable first-exception report. This is diagnostic hardening, not a confirmed root-cause fix. QEMU and native BIOS boot remain unverified/failed; desktop runtime is still incomplete.
+
+### 2026-12-09 — Phase 2 native-launch and desktop dependency re-audit
+
+- [x] Rechecked the Phase 2 source branch `phase2/windows-waitability-contract-20261205` rather than relying on the older default-branch audit.
+- [x] Confirmed the kernel now has an internal native launch transaction: `process_spawn()`, kernel-owned process/thread slots, `process_spawn_owned()`, and VFS-backed `process_spawn_path_owned()`. The path launcher performs execute-permission checks, retains a stable file snapshot, validates ELF, binds admission to the exact image bytes, and keeps close/release cleanup retryable.
+- [x] Confirmed `thread_build_initial_user_frame()` constructs the CPL3 IRET frame and the scheduler has a first-run IRET dispatch path. This is materially ahead of the old audit, which incorrectly described the initial user frame and internal spawn transaction as absent.
+- [ ] The public syscall ABI still has no general `PROCESS_SPAWN/EXEC` or `PROCESS_WAIT` entry. Current public IDs run through `FD_OPEN = 15`; `PROCESS_EXIT` exists, but process wait/reap remains a kernel API. Therefore userspace PID 1 cannot yet launch and supervise a service graph through a stable public ABI.
+- [ ] Production executable trust remains a hard blocker: the digest-bound trust table is kernel-internal and volatile, and the current FatFs/ProsenjitFS providers report UNKNOWN local trust metadata. The test-only trusted fixture does not authorize ordinary installed executables. Do not treat the internal path launcher as a production-ready package execution service.
+- [x] Rechecked PR #770: its three catalog profiles remain PLANNED; Xfce is the first POSIX desktop candidate. Catalog presence is not session launch, rendering, or input support.
+- [x] Cross-checked adjacent work to avoid duplication: PR #137 is a heavily diverged older DML runtime adapter; PR #671's service-manager callbacks have no production service callers; PR #130 does not provide userspace PID 1 or a GUI server; PRs #169/#175 already own shared desktop ABI work. None is safe to cherry-pick wholesale.
+- [ ] Desktop runtime blockers remain: public process spawn/wait ABI and lifecycle semantics, production executable trust provisioning, userspace init/service supervision, concrete display/input service delivery, window system, and a real Xfce session.
+- [x] Exact Phase 2 code head `387b113ec753b248cc76fe1c20bb7415d43e2db8`: Security Architecture run #13423 and Build/Boot run #13936 both completed SUCCESS. These are kernel/CI gates only; they do not establish a userspace service manager or desktop session.
+- [ ] Next implementation gate: design a versioned spawn/wait ABI with safe user-copy, child ownership, cleanup-token handling, trust provisioning, and nonblocking/blocking semantics before adding a userspace init/service manager. Do not add a shell/session launcher ahead of those prerequisites.
+
+
+
+
+### 2026-12-09 — Parallel Desktop Manager workstream and display/input source audit
+
+The Desktop Management Layer (DML) can progress in parallel with kernel wait
+and scheduler work only at the userspace registry/catalog, manifest validation,
+dependency-preflight, and host-test layers. These operations do not require a
+live process launcher and must remain outside `kernel/`.
+
+**Fresh source findings on the DM branch:**
+
+- `user/desktop/desktop_manager.c` provides a bounded, pointer-free manifest
+  registry, ID/path validation, feature checks, dependency existence checks,
+  cycle detection, preflight, and selection. It explicitly documents a single
+  control-plane owner; it is not synchronized for concurrent callers.
+- `user/desktop/desktop_catalog.c` currently exposes three immutable planned
+  profiles: KDE Plasma, Xfce, and a Windows-compatible shell research target.
+  All three have `PROS_DML_PROFILE_PLANNED`; the catalog is not an install or
+  launch authorization.
+- `include/abi/display.h` and `include/abi/input.h` define version constants
+  and data structures only. They do not define a syscall, capability grant,
+  shared-memory/event-queue ownership, or a working userspace delivery path.
+- `kernel/display.c` provides a kernel-side display backend bind/info/present
+  path and a synthetic self-test backend. No userspace display service or
+  syscall bridge is present in the inspected tree.
+- `kernel/include/driver_class.h` has a generic input-driver read callback
+  contract, but `drivers/README.md` confirms concrete keyboard/HID drivers
+  remain future work. No verified userspace input event service was found.
+- `user/README.md` still marks userspace init/service management, display/input
+  services, Xorg/Wayland, and an Xfce session as absent/unverified.
+
+**Parallel execution boundary:**
+
+1. Continue DML catalog and manifest/dependency validation with warnings-as-
+   errors host tests; preserve the single-owner rule until synchronization is
+   explicitly designed.
+2. In parallel, kernel work may establish scheduler/run-queue safety and
+   stable process lifecycle primitives.
+3. Do not attempt to launch the DML or desktop sessions until a public,
+   versioned process spawn/wait contract, production executable trust,
+   userspace init/service supervision, and safe IPC ownership are available.
+4. Display and input services need their own versioned device/session
+   capability model and bounded event-delivery contract; the existing ABI
+   structs and kernel self-test do not satisfy this gate.
+5. Keep Xfce as the first POSIX integration candidate; KDE Plasma and the
+   Windows-compatible shell remain separate planned profiles. No desktop
+   environment is currently runtime-supported by this audit.
+
+This split allows independent DML host-side progress without pretending the
+kernel-to-userspace integration prerequisites are already complete.
