@@ -57,9 +57,9 @@ int main(void)
 
     {
         uint8_t mapping[PROS_WIN_PROCESS_PARAMETERS_MAPPING_SIZE];
-        const uint16_t cwd[] = {'C', ':', '\\\\'};
-        const uint16_t image[] = {'C', ':', '\\\\', 'a', '.', 'e', 'x', 'e'};
-        const uint16_t command[] = {'"', 'C', ':', '\\\\', 'a', '.', 'e', 'x', 'e', '"'};
+        const uint16_t cwd[] = {'C', ':', '\\'};
+        const uint16_t image[] = {'C', ':', '\\', 'a', '.', 'e', 'x', 'e'};
+        const uint16_t command[] = {'"', 'C', ':', '\\', 'a', '.', 'e', 'x', 'e', '"'};
         const uint16_t environment[] = {'A', '=', '1', 0, 0};
         struct pros_win_process_parameters_input input = {
             .current_directory = cwd,
