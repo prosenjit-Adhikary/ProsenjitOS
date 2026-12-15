@@ -47,27 +47,27 @@ static void make_pe(uint8_t *file, size_t size)
     put32(file + opt + 32u, 0x1000u);
     put32(file + opt + 36u, 0x200u);
     put32(file + opt + 56u, 0x2000u);
-    put32(file + opt + 60u, 0x200u);
+    put32(file + opt + 60u, 0x400u);
     put16(file + opt + 68u, 3u);
     put32(file + opt + 108u, 16u);
     memcpy(file + sec, ".text", 5u);
     put32(file + sec + 8u, 0x100u);
     put32(file + sec + 12u, 0x1000u);
     put32(file + sec + 16u, 0x200u);
-    put32(file + sec + 20u, 0x200u);
+    put32(file + sec + 20u, 0x400u);
     put32(file + sec + 36u, 0x60000020u);
 }
 
 int main(void)
 {
-    uint8_t file[0x400];
+    uint8_t file[0x800];
     struct pros_win_pe_image image;
     make_pe(file, sizeof(file));
     if (pros_win_pe_parse(file, sizeof(file), &image) != PROS_WIN_PE_OK)
         return fail("valid AMD64 PE32+ image rejected");
     if (image.preferred_image_base != 0x0000000140000000ULL ||
         image.entry_rva != 0x1000u || image.image_size != 0x2000u ||
-        image.section_count != 1u || image.sections[0].raw_offset != 0x200u ||
+        image.section_count != 1u || image.sections[0].raw_offset != 0x400u ||
         image.subsystem != 3u)
         return fail("parsed PE metadata mismatch");
 
@@ -87,6 +87,12 @@ int main(void)
     put16(file + 0x80u + 24u, 0x010Bu);
     if (pros_win_pe_parse(file, sizeof(file), &image) != PROS_WIN_PE_ENOTSUP)
         return fail("PE32 image accepted by x64 parser");
+    make_pe(file, sizeof(file));
+
+    put32(file + 0x80u + 24u + 240u + 36u, 0xE0000020u);
+    if (pros_win_pe_parse(file, sizeof(file), &image) !=
+        PROS_WIN_PE_ECONFLICT)
+        return fail("writable executable section accepted");
     make_pe(file, sizeof(file));
 
     put32(file + 0x80u + 24u + 56u, 0x1800u);
@@ -109,10 +115,16 @@ int main(void)
     const uint32_t second = 0x80u + 24u + 240u + 40u;
     memcpy(file + second, ".data", 5u);
     put32(file + second + 8u, 0x100u);
-    put32(file + second + 12u, 0x1000u);
+    put32(file + second + 12u, 0x2000u);
     put32(file + second + 16u, 0x200u);
-    put32(file + second + 20u, 0x200u);
+    put32(file + second + 20u, 0x400u);
     put32(file + second + 36u, 0xC0000040u);
+    put32(file + 0x80u + 24u + 56u, 0x3000u);
+    if (pros_win_pe_parse(file, sizeof(file), &image) !=
+        PROS_WIN_PE_ECONFLICT)
+        return fail("overlapping section raw ranges accepted");
+    put32(file + second + 12u, 0x1000u);
+    put32(file + 0x80u + 24u + 56u, 0x2000u);
     if (pros_win_pe_parse(file, sizeof(file), &image) !=
         PROS_WIN_PE_ECONFLICT)
         return fail("overlapping section virtual pages accepted");
