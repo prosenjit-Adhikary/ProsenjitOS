@@ -49,6 +49,10 @@ int pros_win_module_registry_lookup(
 int pros_win_module_registry_resolve(
     const struct pros_win_module_registry *registry, const char *module_name,
     const char *symbol_name, uint32_t ordinal, uint64_t *address_out);
+/* Ordinal lookup has an explicit selector so public ordinal zero is valid. */
+int pros_win_module_registry_resolve_ordinal(
+    const struct pros_win_module_registry *registry, const char *module_name,
+    uint32_t ordinal, uint64_t *address_out);
 int pros_win_module_registry_import_resolver(
     void *context, const char *module_name, const char *symbol_name,
     uint16_t hint, uint16_t ordinal, uint64_t *address_out);
