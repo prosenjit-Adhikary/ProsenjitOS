@@ -1735,12 +1735,58 @@ static int process_windows_command_line_build(
         argc > PROCESS_WINDOWS_ARGUMENT_MAX_COUNT)
         return PROS_VFS_EINVAL;
     if (argc == 0u) {
+        uint32_t path_units;
         if (!fallback_image_path || fallback_image_path_bytes == 0u ||
             (fallback_image_path_bytes & 1u) != 0u ||
-            fallback_image_path_bytes / 2u > capacity)
+            fallback_image_path_bytes / 2u > capacity - 2u)
             return PROS_VFS_EINVAL;
-        for (uint32_t i = 0u; i < fallback_image_path_bytes / 2u; ++i)
-            output[used++] = fallback_image_path[i];
+        path_units = fallback_image_path_bytes / 2u;
+        output[used++] = (uint16_t)'"';
+        for (uint32_t i = 0u; i < path_units;) {
+            if (fallback_image_path[i] == (uint16_t)'\\') {
+                uint32_t run = 0u;
+                while (i + run < path_units &&
+                       fallback_image_path[i + run] == (uint16_t)'\\')
+                    ++run;
+                if (i + run < path_units &&
+                    fallback_image_path[i + run] == (uint16_t)'"') {
+                    if (used >= capacity || run > (capacity - used - 1u) / 2u)
+                        return PROS_VFS_EOVERFLOW;
+                    if (process_windows_append_repeated(
+                            output, capacity, &used, (uint16_t)'\\',
+                            run * 2u + 1u) != 0)
+                        return PROS_VFS_EOVERFLOW;
+                    output[used++] = (uint16_t)'"';
+                    i += run + 1u;
+                } else if (i + run == path_units) {
+                    if (used >= capacity || run > (capacity - used - 1u) / 2u)
+                        return PROS_VFS_EOVERFLOW;
+                    if (process_windows_append_repeated(
+                            output, capacity, &used, (uint16_t)'\\',
+                            run * 2u) != 0)
+                        return PROS_VFS_EOVERFLOW;
+                    i += run;
+                } else {
+                    if (process_windows_append_repeated(
+                            output, capacity, &used, (uint16_t)'\\',
+                            run) != 0)
+                        return PROS_VFS_EOVERFLOW;
+                    i += run;
+                }
+            } else {
+                if (fallback_image_path[i] == (uint16_t)'"' &&
+                    process_windows_append_repeated(
+                        output, capacity, &used, (uint16_t)'\\', 1u) != 0)
+                    return PROS_VFS_EOVERFLOW;
+                if (process_windows_append_repeated(
+                        output, capacity, &used, fallback_image_path[i], 1u) != 0)
+                    return PROS_VFS_EOVERFLOW;
+                ++i;
+            }
+        }
+        if (process_windows_append_repeated(
+                output, capacity, &used, (uint16_t)'"', 1u) != 0)
+            return PROS_VFS_EOVERFLOW;
     } else {
         for (uint32_t arg = 0u; arg < argc; ++arg) {
             uint32_t offset = 0u;
