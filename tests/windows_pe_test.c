@@ -158,7 +158,8 @@ int main(void)
         if (pros_win_pe_import_validate(mapped, sizeof(mapped), &image) !=
             PROS_WIN_PE_OK)
             return fail("empty import thunk list rejected");
-        memset(mapped + import_rva + 20u, 0xA5, 20u);
+        put32(mapped + import_rva + 20u + 12u, 0x1200u);
+        put32(mapped + import_rva + 20u + 16u, 0x1320u);
         if (pros_win_pe_import_validate(mapped, sizeof(mapped), &image) !=
             PROS_WIN_PE_EFORMAT)
             return fail("unterminated import descriptor array accepted");
