@@ -165,12 +165,32 @@ int main(void)
             "TestExport",0u,0u,&address) != 0)
         return fail("PE import resolver adapter failed");
 
+    if (pros_win_module_registry_add(&registry, "api-ms-win-core-synch-l1-2-0.dll",
+            0x0000008200000000ULL, target_image, sizeof(target_image),
+            &target_metadata) != PROS_WIN_MODULE_OK)
+        return fail("dotted API-set contract registration rejected");
+
+    /* Forwarders resolve by name and by ordinal, but never escape bounds. */
+    put32(image+0x1080u,0x10B0u);
+    memset(image+0x10B0u,0,64u);
+    memcpy(image+0x10B0u,"api-ms-win-core-synch-l1-2-0.dll.Forwarded",43u);
+    if (pros_win_module_registry_resolve(&registry,"sample.dll",
+            "TestExport",0u,&address) != PROS_WIN_MODULE_OK ||
+        address != 0x0000008200001200ULL)
+        return fail("dotted API-set forwarder module was split incorrectly");
+    if (pros_win_module_registry_remove(&registry,
+            "api-ms-win-core-synch-l1-2-0.dll") != PROS_WIN_MODULE_OK)
+        return fail("API-set contract module removal failed");
+    if (pros_win_module_registry_resolve(&registry,"sample.dll",
+            "TestExport",0u,&address) != PROS_WIN_MODULE_ENOTFOUND ||
+        address != 0u)
+        return fail("unregistered API-set contract did not fail closed");
+
+    /* Restore the ordinary forwarder target for remaining cases. */
     if (pros_win_module_registry_add(&registry, "other.dll",
             0x0000008200000000ULL, target_image, sizeof(target_image),
             &target_metadata) != PROS_WIN_MODULE_OK)
-        return fail("forwarder target module registration rejected");
-
-    /* Forwarders resolve by name and by ordinal, but never escape bounds. */
+        return fail("ordinary forwarder target module registration rejected");
     put32(image+0x1080u,0x10B0u);
     memcpy(image+0x10B0u,"other.DLL.Forwarded",20u);
     if (pros_win_module_registry_resolve(&registry,"sample.dll",
