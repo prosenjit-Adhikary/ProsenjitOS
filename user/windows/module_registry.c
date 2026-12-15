@@ -1,0 +1,186 @@
+#include <string.h>
+#include "abi/windows_module_registry.h"
+
+#define WIN_MODULE_USER_MIN 0x0000008000000000ULL
+#define WIN_MODULE_USER_MAX 0x0000800000000000ULL
+#define WIN_MODULE_IMAGE_MAX (64u * 1024u * 1024u)
+
+static int module_name_valid(const char *name, uint32_t *length_out)
+{
+    uint32_t length = 0u;
+    if (!name || !length_out)
+        return 0;
+    while (length < PROS_WIN_MODULE_NAME_MAX && name[length] != '\0') {
+        unsigned char c = (unsigned char)name[length];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'))
+            return 0;
+        ++length;
+    }
+    if (length == 0u || length >= PROS_WIN_MODULE_NAME_MAX)
+        return 0;
+    *length_out = length;
+    return 1;
+}
+
+static unsigned char module_fold(unsigned char c)
+{
+    return c >= 'A' && c <= 'Z' ? (unsigned char)(c + ('a' - 'A')) : c;
+}
+
+static int module_name_equal(const char *a, const char *b)
+{
+    uint32_t i = 0u;
+    while (a[i] && b[i]) {
+        if (module_fold((unsigned char)a[i]) !=
+            module_fold((unsigned char)b[i]))
+            return 0;
+        ++i;
+    }
+    return a[i] == b[i];
+}
+
+void pros_win_module_registry_init(struct pros_win_module_registry *registry)
+{
+    if (registry)
+        memset(registry, 0, sizeof(*registry));
+}
+
+int pros_win_module_registry_lookup(
+    const struct pros_win_module_registry *registry, const char *module_name,
+    const struct pros_win_module **module_out)
+{
+    uint32_t length;
+    if (!registry || !module_out ||
+        !module_name_valid(module_name, &length) ||
+        registry->count > PROS_WIN_MODULE_REGISTRY_MAX)
+        return PROS_WIN_MODULE_EINVAL;
+    (void)length;
+    *module_out = 0;
+    for (uint32_t i = 0u; i < PROS_WIN_MODULE_REGISTRY_MAX; ++i) {
+        const struct pros_win_module *module = &registry->modules[i];
+        if (module->active && module_name_equal(module->name, module_name)) {
+            *module_out = module;
+            return PROS_WIN_MODULE_OK;
+        }
+    }
+    return PROS_WIN_MODULE_ENOTFOUND;
+}
+
+int pros_win_module_registry_add(
+    struct pros_win_module_registry *registry, const char *module_name,
+    uint64_t image_base, const uint8_t *mapped_image, uint32_t image_size,
+    const struct pros_win_pe_image *metadata)
+{
+    uint32_t name_length;
+    uint32_t free_slot = PROS_WIN_MODULE_REGISTRY_MAX;
+    uint64_t image_end;
+    const struct pros_win_module *existing = 0;
+    if (!registry || !mapped_image || !metadata ||
+        !module_name_valid(module_name, &name_length) ||
+        registry->count > PROS_WIN_MODULE_REGISTRY_MAX ||
+        image_size == 0u || image_size > WIN_MODULE_IMAGE_MAX ||
+        metadata->image_size != image_size ||
+        image_base < WIN_MODULE_USER_MIN ||
+        image_base >= WIN_MODULE_USER_MAX ||
+        (image_base & 0xFFFu) != 0u ||
+        image_size > WIN_MODULE_USER_MAX - image_base)
+        return PROS_WIN_MODULE_EINVAL;
+    image_end = image_base + image_size;
+    if (pros_win_module_registry_lookup(registry, module_name, &existing) ==
+        PROS_WIN_MODULE_OK)
+        return PROS_WIN_MODULE_ECONFLICT;
+    for (uint32_t i = 0u; i < PROS_WIN_MODULE_REGISTRY_MAX; ++i) {
+        const struct pros_win_module *module = &registry->modules[i];
+        if (!module->active) {
+            if (free_slot == PROS_WIN_MODULE_REGISTRY_MAX)
+                free_slot = i;
+            continue;
+        }
+        uint64_t other_end = module->image_base + module->image_size;
+        if (image_base < other_end && module->image_base < image_end)
+            return PROS_WIN_MODULE_ECONFLICT;
+    }
+    if (free_slot == PROS_WIN_MODULE_REGISTRY_MAX)
+        return PROS_WIN_MODULE_EFULL;
+    if (metadata->export_rva != 0u &&
+        pros_win_pe_export_validate(mapped_image, image_size, metadata) !=
+            PROS_WIN_PE_OK)
+        return PROS_WIN_MODULE_EBOUNDS;
+
+    struct pros_win_module *slot = &registry->modules[free_slot];
+    memset(slot, 0, sizeof(*slot));
+    memcpy(slot->name, module_name, name_length);
+    slot->image_base = image_base;
+    slot->image_size = image_size;
+    slot->mapped_image = mapped_image;
+    slot->metadata = *metadata;
+    slot->active = 1u;
+    ++registry->count;
+    return PROS_WIN_MODULE_OK;
+}
+
+int pros_win_module_registry_remove(
+    struct pros_win_module_registry *registry, const char *module_name)
+{
+    uint32_t length;
+    if (!registry || !module_name_valid(module_name, &length) ||
+        registry->count > PROS_WIN_MODULE_REGISTRY_MAX)
+        return PROS_WIN_MODULE_EINVAL;
+    (void)length;
+    for (uint32_t i = 0u; i < PROS_WIN_MODULE_REGISTRY_MAX; ++i) {
+        struct pros_win_module *module = &registry->modules[i];
+        if (!module->active || !module_name_equal(module->name, module_name))
+            continue;
+        memset(module, 0, sizeof(*module));
+        --registry->count;
+        return PROS_WIN_MODULE_OK;
+    }
+    return PROS_WIN_MODULE_ENOTFOUND;
+}
+
+int pros_win_module_registry_resolve(
+    const struct pros_win_module_registry *registry, const char *module_name,
+    const char *symbol_name, uint32_t ordinal, uint64_t *address_out)
+{
+    const struct pros_win_module *module = 0;
+    struct pros_win_pe_export_result result;
+    int rc;
+    if (!address_out || (!!symbol_name == (ordinal != 0u)))
+        return PROS_WIN_MODULE_EINVAL;
+    *address_out = 0u;
+    rc = pros_win_module_registry_lookup(registry, module_name, &module);
+    if (rc != PROS_WIN_MODULE_OK)
+        return rc;
+    if (module->metadata.export_rva == 0u)
+        return PROS_WIN_MODULE_ENOTFOUND;
+    if (symbol_name)
+        rc = pros_win_pe_export_lookup_name(module->mapped_image,
+                module->image_size, &module->metadata, symbol_name, &result);
+    else
+        rc = pros_win_pe_export_lookup_ordinal(module->mapped_image,
+                module->image_size, &module->metadata, ordinal, &result);
+    if (rc == PROS_WIN_PE_ENOTFOUND)
+        return PROS_WIN_MODULE_ENOTFOUND;
+    if (rc != PROS_WIN_PE_OK)
+        return PROS_WIN_MODULE_EBOUNDS;
+    if (result.is_forwarder)
+        return PROS_WIN_MODULE_EUNSUPPORTED;
+    if (result.function_rva >= module->image_size ||
+        module->image_base > WIN_MODULE_USER_MAX - result.function_rva)
+        return PROS_WIN_MODULE_EBOUNDS;
+    *address_out = module->image_base + result.function_rva;
+    return PROS_WIN_MODULE_OK;
+}
+
+int pros_win_module_registry_import_resolver(
+    void *context, const char *module_name, const char *symbol_name,
+    uint16_t hint, uint16_t ordinal, uint64_t *address_out)
+{
+    (void)hint;
+    if (!context || !address_out || (!!symbol_name == (ordinal != 0u)))
+        return -1;
+    return pros_win_module_registry_resolve(
+        (const struct pros_win_module_registry *)context, module_name,
+        symbol_name, ordinal, address_out) == PROS_WIN_MODULE_OK ? 0 : -1;
+}
