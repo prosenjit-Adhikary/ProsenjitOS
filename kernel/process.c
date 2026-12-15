@@ -2516,9 +2516,9 @@ static int process_windows_peb_selftest(void)
     uint64_t parameters_flags = 0u;
     const uint64_t parameters_va = 0x0000008000002000ULL;
     const uint64_t peb_va = 0x000000800000A000ULL;
-    static const uint16_t cwd[] = {'C', ':', '\\\\'};
-    static const uint16_t image[] = {'C', ':', '\\\\', 't', 'e', 's', 't', '.', 'e', 'x', 'e'};
-    static const uint16_t command[] = {'"', 'C', ':', '\\\\', 't', 'e', 's', 't', '.', 'e', 'x', 'e', '"'};
+    static const uint16_t cwd[] = {'C', ':', '\\'};
+    static const uint16_t image[] = {'C', ':', '\\', 't', 'e', 's', 't', '.', 'e', 'x', 'e'};
+    static const uint16_t command[] = {'"', 'C', ':', '\\', 't', 'e', 's', 't', '.', 'e', 'x', 'e', '"'};
     static const uint16_t environment[] = {'A', '=', '1', 0, 0};
     const struct pros_win_process_parameters_input parameters_input = {
         .current_directory = cwd,
@@ -2593,8 +2593,16 @@ static int process_windows_peb_selftest(void)
                                      &parameters_flags) != 0 ||
         address_space_translate_user(&process.address_space,
             parameters_va + PROSENJIT_PAGE_SIZE,
-            &parameters_physical1, &parameters_flags) != 0 ||
+            &parameters_physical1, &flags) != 0 ||
         parameters_physical1 != parameters_physical0 + PROSENJIT_PAGE_SIZE ||
+        (parameters_flags & (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+                             PROSENJIT_PAGE_NX)) !=
+            (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+             PROSENJIT_PAGE_NX) ||
+        (flags & (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+                  PROSENJIT_PAGE_NX)) !=
+            (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+             PROSENJIT_PAGE_NX) ||
         !physical_page_is_user_mappable(parameters_physical0) ||
         !physical_page_is_user_mappable(parameters_physical1)) {
         rc = -56;
