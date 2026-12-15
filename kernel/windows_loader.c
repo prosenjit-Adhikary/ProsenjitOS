@@ -123,7 +123,9 @@ int pros_windows_pe_load_image(struct pros_process *process,
 
     if (!process || !file || !result ||
         process->state != PROS_PROCESS_NEW ||
-        !process->address_space.root)
+        !process->address_space.root ||
+        process->windows_image_backing_physical != 0u ||
+        process->windows_image_backing_pages != 0u)
         return PROS_WIN_LOADER_EINVAL;
     result->image_base = 0u;
     result->entry = 0u;
@@ -198,8 +200,12 @@ int pros_windows_pe_load_image(struct pros_process *process,
         ++mapped;
     }
 
-    (void)physical_page_free_contiguous(staging_physical,
-                                         aligned_size / WIN_PAGE_SIZE);
+    /* Transfer the staged image to process ownership. It remains a stable
+     * kernel-side PE shadow for later export and forwarder resolution. */
+    process->windows_image_backing_physical = staging_physical;
+    process->windows_image_backing_pages = aligned_size / WIN_PAGE_SIZE;
+    process->windows_image_metadata = pe;
+    staging_physical = 0u;
     result->image_base = load_base;
     result->entry = load_base + pe.entry_rva;
     result->image_size = pe.image_size;
@@ -210,7 +216,8 @@ int pros_windows_pe_load_image(struct pros_process *process,
 rollback:
     if (win_unmap_partial(process, &pe, load_base, rollback_limit) != 0)
         rc = PROS_WIN_LOADER_EMAP;
-    (void)physical_page_free_contiguous(staging_physical,
-                                         aligned_size / WIN_PAGE_SIZE);
+    if (staging_physical != 0u)
+        (void)physical_page_free_contiguous(staging_physical,
+                                             aligned_size / WIN_PAGE_SIZE);
     return rc;
 }
