@@ -57,6 +57,9 @@ struct pros_win_pe_export_result {
 
 /* Resolve an export by exact, case-sensitive ASCII name or public ordinal.
  * Forwarders are reported as data; they are not followed by this parser. */
+int pros_win_pe_export_validate(
+    const uint8_t *mapped_image, uint32_t image_size,
+    const struct pros_win_pe_image *metadata);
 int pros_win_pe_export_lookup_name(
     const uint8_t *mapped_image, uint32_t image_size,
     const struct pros_win_pe_image *metadata, const char *name,
