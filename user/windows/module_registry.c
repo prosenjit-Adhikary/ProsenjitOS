@@ -249,6 +249,7 @@ static int module_forwarder_parse(
     uint64_t export_end;
     uint32_t length = 0u;
     uint32_t separator = UINT32_MAX;
+    uint32_t dll_separator = UINT32_MAX;
     uint32_t module_length;
     uint32_t symbol_offset;
     uint32_t symbol_length;
@@ -271,25 +272,36 @@ static int module_forwarder_parse(
         unsigned char c = module->mapped_image[forwarder_rva + length];
         if (c < 0x21u || c > 0x7Eu)
             return PROS_WIN_MODULE_EUNSUPPORTED;
-        if (c == '.' && separator == UINT32_MAX)
+        if (c == '.') {
             separator = length;
+            if (length + 4u < WIN_MODULE_FORWARDER_MAX &&
+                (uint64_t)forwarder_rva + length + 4u < export_end &&
+                module_fold(module->mapped_image[forwarder_rva + length + 1u]) == 'd' &&
+                module_fold(module->mapped_image[forwarder_rva + length + 2u]) == 'l' &&
+                module_fold(module->mapped_image[forwarder_rva + length + 3u]) == 'l' &&
+                module->mapped_image[forwarder_rva + length + 4u] == '.') {
+                dll_separator = length;
+                break;
+            }
+        }
         ++length;
     }
     if (length == 0u || length >= WIN_MODULE_FORWARDER_MAX ||
-        (uint64_t)forwarder_rva + length >= export_end ||
-        separator == UINT32_MAX || separator == 0u)
+        (uint64_t)forwarder_rva + length >= export_end)
         return PROS_WIN_MODULE_EUNSUPPORTED;
 
-    module_length = separator;
-    symbol_offset = separator + 1u;
-    /* Accept both "other.Function" and "other.dll.Function". */
-    if (length - symbol_offset > 4u &&
-        module_fold(module->mapped_image[forwarder_rva + symbol_offset]) == 'd' &&
-        module_fold(module->mapped_image[forwarder_rva + symbol_offset + 1u]) == 'l' &&
-        module_fold(module->mapped_image[forwarder_rva + symbol_offset + 2u]) == 'l' &&
-        module->mapped_image[forwarder_rva + symbol_offset + 3u] == '.') {
-        module_length += 4u;
-        symbol_offset += 4u;
+    /*
+     * Prefer the explicit ".dll." boundary. Without an extension, split at
+     * the final dot so dotted API-set contract names remain intact.
+     */
+    if (dll_separator != UINT32_MAX) {
+        module_length = dll_separator + 4u;
+        symbol_offset = dll_separator + 5u;
+    } else {
+        if (separator == UINT32_MAX || separator == 0u)
+            return PROS_WIN_MODULE_EUNSUPPORTED;
+        module_length = separator;
+        symbol_offset = separator + 1u;
     }
     if (module_length >= PROS_WIN_MODULE_NAME_MAX ||
         symbol_offset >= length)
