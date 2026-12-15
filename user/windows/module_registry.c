@@ -461,7 +461,10 @@ int pros_win_module_registry_import_resolver(
     uint16_t hint, uint16_t ordinal, uint64_t *address_out)
 {
     (void)hint;
-    if (!context || !address_out || (!!symbol_name == (ordinal != 0u)))
+    if (!address_out)
+        return -1;
+    *address_out = 0u;
+    if (!context || (!!symbol_name == (ordinal != 0u)))
         return -1;
     return pros_win_module_registry_resolve(
         (const struct pros_win_module_registry *)context, module_name,
