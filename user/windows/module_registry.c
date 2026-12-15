@@ -104,6 +104,11 @@ static int registry_consistent(
             module->image_size > WIN_MODULE_IMAGE_MAX ||
             module->metadata.image_size != module->image_size ||
             module->metadata.section_count > PROS_WIN_PE_MAX_SECTIONS ||
+            ((module->metadata.export_rva == 0u) !=
+             (module->metadata.export_size == 0u)) ||
+            module->metadata.export_rva > module->image_size ||
+            module->metadata.export_size >
+                module->image_size - module->metadata.export_rva ||
             module->image_base < WIN_MODULE_USER_MIN ||
             module->image_base >= WIN_MODULE_USER_MAX ||
             (module->image_base & 0xFFFu) != 0u ||
@@ -177,6 +182,9 @@ int pros_win_module_registry_add(
         image_size == 0u || image_size > WIN_MODULE_IMAGE_MAX ||
         metadata->image_size != image_size ||
         metadata->section_count > PROS_WIN_PE_MAX_SECTIONS ||
+        ((metadata->export_rva == 0u) != (metadata->export_size == 0u)) ||
+        metadata->export_rva > image_size ||
+        metadata->export_size > image_size - metadata->export_rva ||
         image_base < WIN_MODULE_USER_MIN ||
         image_base >= WIN_MODULE_USER_MAX ||
         (image_base & 0xFFFu) != 0u ||
