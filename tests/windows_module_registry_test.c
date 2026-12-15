@@ -220,6 +220,38 @@ int main(void)
         address != 0u)
         return fail("malformed forwarder was not rejected");
 
+    /* A module token without .dll receives the documented suffix. */
+    memset(image+0x10B0u,0,32u);
+    memcpy(image+0x10B0u,"other.Forwarded",16u);
+    if (pros_win_module_registry_resolve(&registry,"sample.dll",
+            "TestExport",0u,&address) != PROS_WIN_MODULE_OK ||
+        address != 0x0000008200001200ULL)
+        return fail("extensionless forwarder module was not normalized");
+
+    /* Ordinal text must be decimal, nonzero, and fit in uint32_t. */
+    memset(image+0x10B0u,0,32u);
+    memcpy(image+0x10B0u,"other.dll.#4294967296",22u);
+    if (pros_win_module_registry_resolve(&registry,"sample.dll",
+            "TestExport",0u,&address) != PROS_WIN_MODULE_EUNSUPPORTED ||
+        address != 0u)
+        return fail("overflowing forwarded ordinal was accepted");
+    memset(image+0x10B0u,0,32u);
+    memcpy(image+0x10B0u,"other.dll.#0",13u);
+    if (pros_win_module_registry_resolve(&registry,"sample.dll",
+            "TestExport",0u,&address) != PROS_WIN_MODULE_EUNSUPPORTED ||
+        address != 0u)
+        return fail("zero forwarded ordinal was accepted");
+
+    /* Forwarder strings must terminate inside the declared export directory. */
+    uint32_t saved_export_size = registry.modules[0].metadata.export_size;
+    registry.modules[0].metadata.export_size = 0xC0u;
+    memset(image+0x10B0u, 'A', 0x10u);
+    if (pros_win_module_registry_resolve(&registry,"sample.dll",
+            "TestExport",0u,&address) != PROS_WIN_MODULE_EUNSUPPORTED ||
+        address != 0u)
+        return fail("unterminated forwarder at export boundary was accepted");
+    registry.modules[0].metadata.export_size = saved_export_size;
+
     /* A two-module forwarding cycle must terminate deterministically. */
     memset(image+0x10B0u,0,32u);
     memcpy(image+0x10B0u,"other.dll.Forwarded",20u);
