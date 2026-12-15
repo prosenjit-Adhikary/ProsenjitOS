@@ -216,7 +216,7 @@ static int archive_walk(const uint8_t *archive, size_t archive_size,
                         found->name = record.name;
                         found->data = record.data;
                         found->size = record.file_size;
-                        found->mode = record.mode & 07777u;
+                        found->mode = record.mode & 0777u;
                         found->type = ((record.mode & 0170000u) ==
                                        NEWC_DIRECTORY)
                             ? PROS_INITRAMFS_DIRECTORY : PROS_INITRAMFS_FILE;
