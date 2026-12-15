@@ -4423,8 +4423,7 @@ static int thread_windows_teb_selftest(void)
              parameters_physical)->environment == 0u ||
         process_attach_windows_peb(&test_process, peb_va,
                                    0x0000008000010000ULL,
-                                   0x0000008000020000ULL,
-                                   parameters_va,
+                                   0u, parameters_va,
                                    0x0000008000040000ULL, 4u) != 0 ||
         address_space_translate_user(&test_process.address_space,
                                      peb_va, &peb_physical, &flags) != 0 ||
