@@ -2551,6 +2551,9 @@ static int process_windows_peb_selftest(void)
                                           &parameters_input) == 0 ||
         process_attach_windows_peb(&process, peb_va,
             0x0000008000000000ULL, 0x0000008000001000ULL,
+            parameters_va + 0x2000u, 0x0000008000005000ULL, 4u) == 0 ||
+        process_attach_windows_peb(&process, peb_va,
+            0x0000008000000000ULL, 0x0000008000001000ULL,
             parameters_va, 0x0000008000005000ULL, 4u) != 0) {
         rc = -42;
         goto cleanup;
