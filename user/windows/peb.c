@@ -61,6 +61,8 @@ int pros_win_ldr_data_build_many(
             in->image_base >= PROS_WIN_PEB_USER_LIMIT ||
             in->image_size == 0u || in->image_size > UINT32_MAX ||
             in->image_size > PROS_WIN_PEB_USER_LIMIT - in->image_base ||
+            (in->image_base < user_base + page_size &&
+             user_base < in->image_base + in->image_size) ||
             (in->entry_point != 0u &&
              (in->entry_point < in->image_base ||
               in->entry_point >= in->image_base + in->image_size)) ||
@@ -203,6 +205,8 @@ int pros_win_ldr_data_build_many(
 int pros_win_ldr_data_build(void *mapping, uint64_t user_base,
                             const struct pros_win_ldr_data_input *input)
 {
+    if (!input || input->entry_point == 0u)
+        return -1;
     return pros_win_ldr_data_build_many(mapping, user_base, input, 1u);
 }
 
