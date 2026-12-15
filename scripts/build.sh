@@ -64,6 +64,11 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" \
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" \
     "$ROOT/user/windows/pe_image.c" "$ROOT/user/windows/pe_reloc.c" \
     "$ROOT/tests/windows_pe_test.c" -o "$BUILD/windows_pe_test"
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" \
+    "$ROOT/user/windows/pe_image.c" "$ROOT/user/windows/module_registry.c" \
+    "$ROOT/tests/windows_module_registry_test.c" \
+    -o "$BUILD/windows_module_registry_test"
+"$BUILD/windows_module_registry_test"
 "$BUILD/windows_pe_test"
 gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" \
     "$ROOT/user/windows/pe_reloc.c" "$ROOT/tests/windows_pe_reloc_test.c" \
