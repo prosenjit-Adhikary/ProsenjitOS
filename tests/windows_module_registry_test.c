@@ -164,6 +164,14 @@ int main(void)
     if (pros_win_module_registry_import_resolver(&registry,"sample.dll",
             "TestExport",0u,0u,&address) != 0)
         return fail("PE import resolver adapter failed");
+    address = 0xDEADBEEFCAFEBABEULL;
+    if (pros_win_module_registry_import_resolver(0,"sample.dll",
+            "TestExport",0u,0u,&address) == 0 || address != 0u)
+        return fail("failed PE import resolver left a stale output address");
+    address = 0xDEADBEEFCAFEBABEULL;
+    if (pros_win_module_registry_import_resolver(&registry,"sample.dll",
+            "TestExport",0u,10u,&address) == 0 || address != 0u)
+        return fail("invalid PE import selector left a stale output address");
 
     if (pros_win_module_registry_add(&registry, "api-ms-win-core-synch-l1-2-0.dll",
             0x0000008200000000ULL, target_image, sizeof(target_image),
