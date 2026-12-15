@@ -124,6 +124,7 @@ int main(void)
         PROS_WIN_PE_ECONFLICT)
         return fail("overlapping section raw ranges accepted");
     put32(file + second + 12u, 0x1000u);
+    put32(file + second + 20u, 0x600u);
     put32(file + 0x80u + 24u + 56u, 0x2000u);
     if (pros_win_pe_parse(file, sizeof(file), &image) !=
         PROS_WIN_PE_ECONFLICT)
