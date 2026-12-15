@@ -1483,6 +1483,8 @@ static int process_spawn_windows_owned_path(
         next_pid == 0u || next_pid == UINT64_MAX ||
         process_next_owned_tid == 0u || process_next_owned_tid == UINT64_MAX) {
         process_irq_restore(irq_flags);
+        kfree(windows_command_line);
+        kfree(windows_environment);
         return PROS_VFS_EBUSY;
     }
     pid = next_pid++;
