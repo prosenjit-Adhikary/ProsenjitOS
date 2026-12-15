@@ -4,6 +4,8 @@
 #define WIN_MODULE_USER_MIN 0x0000008000000000ULL
 #define WIN_MODULE_USER_MAX 0x0000800000000000ULL
 #define WIN_MODULE_IMAGE_MAX (64u * 1024u * 1024u)
+#define WIN_MODULE_FORWARDER_MAX 256u
+#define WIN_MODULE_FORWARDER_DEPTH_MAX 8u
 
 static int module_name_valid(const char *name, uint32_t *length_out)
 {
@@ -231,9 +233,6 @@ int pros_win_module_registry_remove(
     }
     return PROS_WIN_MODULE_ENOTFOUND;
 }
-
-#define WIN_MODULE_FORWARDER_MAX 256u
-#define WIN_MODULE_FORWARDER_DEPTH_MAX 8u
 
 struct module_forwarder_target {
     char module[PROS_WIN_MODULE_NAME_MAX];
