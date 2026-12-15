@@ -40,7 +40,7 @@ static int wait_worker_gate_accepts_work(void)
 /* Temporary native-BIOS boot trace for the one-time fixture-worker restart. */
 static void wait_worker_restart_trace(char marker)
 {
-    __asm__ volatile ("outb %0, $0xE9" : : "a"((uint8_t)marker));
+    __asm__ volatile ("outb %b0, $0xE9" : : "a"((uint8_t)marker));
 }
 
 static uint64_t wait_worker_irq_save(void)
