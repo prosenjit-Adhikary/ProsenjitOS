@@ -339,9 +339,6 @@ static int module_forwarder_parse(
                 return PROS_WIN_MODULE_EUNSUPPORTED;
             value = value * 10u + (uint32_t)(c - '0');
         }
-        /* The public resolver uses ordinal zero as its name/ordinal tag. */
-        if (value == 0u)
-            return PROS_WIN_MODULE_EUNSUPPORTED;
         target->ordinal = value;
         target->by_ordinal = 1u;
         target->symbol[0] = '\0';
@@ -439,21 +436,45 @@ static int module_registry_resolve_recursive(
     return PROS_WIN_MODULE_OK;
 }
 
-int pros_win_module_registry_resolve(
+static int module_registry_resolve_selected(
     const struct pros_win_module_registry *registry, const char *module_name,
-    const char *symbol_name, uint32_t ordinal, uint64_t *address_out)
+    const char *symbol_name, uint32_t ordinal, int by_ordinal,
+    uint64_t *address_out)
 {
     const struct pros_win_module *visited_modules[WIN_MODULE_FORWARDER_DEPTH_MAX] = {0};
     const char *visited_symbols[WIN_MODULE_FORWARDER_DEPTH_MAX] = {0};
     uint32_t visited_ordinals[WIN_MODULE_FORWARDER_DEPTH_MAX] = {0};
 
-    if (!address_out || (!!symbol_name == (ordinal != 0u)) ||
-        (symbol_name && !module_symbol_name_valid(symbol_name)))
+    if (!address_out || (!by_ordinal &&
+        (!symbol_name || !module_symbol_name_valid(symbol_name))))
         return PROS_WIN_MODULE_EINVAL;
     *address_out = 0u;
     return module_registry_resolve_recursive(registry, module_name,
-        symbol_name, ordinal, visited_modules, visited_symbols,
-        visited_ordinals, 0u, address_out);
+        by_ordinal ? 0 : symbol_name, by_ordinal ? ordinal : 0u,
+        visited_modules, visited_symbols, visited_ordinals, 0u, address_out);
+}
+
+int pros_win_module_registry_resolve(
+    const struct pros_win_module_registry *registry, const char *module_name,
+    const char *symbol_name, uint32_t ordinal, uint64_t *address_out)
+{
+    if (!symbol_name || ordinal != 0u) {
+        if (symbol_name || ordinal != 0u)
+            return PROS_WIN_MODULE_EINVAL;
+        if (address_out)
+            *address_out = 0u;
+        return PROS_WIN_MODULE_EINVAL;
+    }
+    return module_registry_resolve_selected(registry, module_name,
+        symbol_name, 0u, 0, address_out);
+}
+
+int pros_win_module_registry_resolve_ordinal(
+    const struct pros_win_module_registry *registry, const char *module_name,
+    uint32_t ordinal, uint64_t *address_out)
+{
+    return module_registry_resolve_selected(registry, module_name, 0,
+        ordinal, 1, address_out);
 }
 
 int pros_win_module_registry_import_resolver(
@@ -464,9 +485,13 @@ int pros_win_module_registry_import_resolver(
     if (!address_out)
         return -1;
     *address_out = 0u;
-    if (!context || (!!symbol_name == (ordinal != 0u)))
+    if (!context)
         return -1;
-    return pros_win_module_registry_resolve(
+    if (symbol_name)
+        return pros_win_module_registry_resolve(
+            (const struct pros_win_module_registry *)context, module_name,
+            symbol_name, 0u, address_out) == PROS_WIN_MODULE_OK ? 0 : -1;
+    return pros_win_module_registry_resolve_ordinal(
         (const struct pros_win_module_registry *)context, module_name,
-        symbol_name, ordinal, address_out) == PROS_WIN_MODULE_OK ? 0 : -1;
+        ordinal, address_out) == PROS_WIN_MODULE_OK ? 0 : -1;
 }
