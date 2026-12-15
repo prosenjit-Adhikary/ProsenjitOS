@@ -3,6 +3,14 @@
 #include <string.h>
 #include "abi/windows_pe.h"
 
+static uint64_t get64(const uint8_t *p)
+{
+    uint64_t value = 0u;
+    for (uint32_t i = 0u; i < 8u; ++i)
+        value |= (uint64_t)p[i] << (i * 8u);
+    return value;
+}
+
 static int fail(const char *message)
 {
     fprintf(stderr, "windows_pe_test: %s\n", message);
@@ -70,6 +78,40 @@ int main(void)
         image.section_count != 1u || image.sections[0].raw_offset != 0x400u ||
         image.subsystem != 3u)
         return fail("parsed PE metadata mismatch");
+
+    /* Stage headers/sections into a zero-filled image and apply DIR64 while
+     * rebasing away from the preferred base. */
+    {
+        uint8_t mapped[0x2000];
+        const uint32_t opt = 0x80u + 24u;
+        const uint32_t sec = opt + 240u;
+        put32(file + sec + 8u, 0x300u); /* BSS extends beyond raw bytes. */
+        put32(file + opt + 112u + 5u * 8u, 0x1100u);
+        put32(file + opt + 112u + 5u * 8u + 4u, 12u);
+        put32(file + 0x500u, 0x1000u);
+        put32(file + 0x504u, 12u);
+        put16(file + 0x508u, (uint16_t)((10u << 12) | 0x080u));
+        put16(file + 0x50Au, 0u);
+        put64(file + 0x480u, 0x0000000140004321ULL);
+        if (pros_win_pe_parse(file, sizeof(file), &image) != PROS_WIN_PE_OK)
+            return fail("PE with bounded relocation directory rejected");
+        if (pros_win_pe_build_image(file, sizeof(file), &image, mapped,
+                                    sizeof(mapped),
+                                    0x0000000140100000ULL) != PROS_WIN_PE_OK)
+            return fail("PE image staging/relocation failed");
+        if (mapped[0] != 'M' || mapped[1] != 'Z' ||
+            get64(mapped + 0x1080u) != 0x0000000140104321ULL ||
+            mapped[0x1200u] != 0u || mapped[0x12FFu] != 0u)
+            return fail("PE headers, relocation, or zero-fill incorrect");
+        memset(mapped, 0xA5, sizeof(mapped));
+        if (pros_win_pe_build_image(file, sizeof(file), &image, mapped,
+                                    sizeof(mapped), 0u) != PROS_WIN_PE_EINVAL ||
+            mapped[0] != 0xA5u)
+            return fail("invalid load base modified staging destination");
+    }
+    make_pe(file, sizeof(file));
+    if (pros_win_pe_parse(file, sizeof(file), &image) != PROS_WIN_PE_OK)
+        return fail("base fixture restore failed");
 
     if (pros_win_pe_parse(file, 0x80u, &image) == PROS_WIN_PE_OK)
         return fail("truncated DOS/PE header accepted");
