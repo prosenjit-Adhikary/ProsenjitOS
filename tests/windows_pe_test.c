@@ -223,6 +223,9 @@ int main(void)
                 modules.count != 1u ||
                 strcmp(modules.names[0], "KERNEL32.dll") != 0)
                 return fail("PE import dependency collection failed");
+            /* Expand the directory to hold two descriptors plus the
+             * required all-zero terminator descriptor. */
+            image.import_size = 60u;
             /* Two descriptors naming the same DLL with different ASCII case
              * produce one dependency, not duplicate module ownership. */
             memcpy(mapped + 0x1220u, "kernel32.DLL", 13u);
