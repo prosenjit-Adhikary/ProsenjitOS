@@ -37,6 +37,12 @@ static int wait_worker_gate_accepts_work(void)
            state == PROS_WAIT_WORKER_GATE_PARKED;
 }
 
+/* Temporary native-BIOS boot trace for the one-time fixture-worker restart. */
+static void wait_worker_restart_trace(char marker)
+{
+    __asm__ volatile ("outb %0, $0xE9" : : "a"(marker));
+}
+
 static uint64_t wait_worker_irq_save(void)
 {
     uint64_t flags;
@@ -343,7 +349,9 @@ int thread_wait_worker_is_ready(void)
  */
 int thread_wait_worker_restart_after_boot_fixture(void)
 {
+    wait_worker_restart_trace('a');
     uint64_t flags = wait_worker_irq_save();
+    wait_worker_restart_trace('b');
     if (__atomic_load_n(&wait_worker_lifecycle, __ATOMIC_ACQUIRE) !=
             WAIT_WORKER_STARTED ||
         thread_current() == &wait_worker_thread ||
@@ -365,24 +373,32 @@ int thread_wait_worker_restart_after_boot_fixture(void)
         wait_worker_thread.waitable_object.refcount != 1u ||
         !thread_is_queued(&wait_worker_thread) ||
         __atomic_load_n(&wait_worker_pending_valid, __ATOMIC_ACQUIRE) != 0u) {
+        wait_worker_restart_trace('X');
         wait_worker_irq_restore(flags);
         return -1;
     }
+    wait_worker_restart_trace('c');
 
     int queue_empty = wait_worker_queue_empty();
+    wait_worker_restart_trace('d');
     int deadlines_empty = object_wait_deadline_queue_empty();
+    wait_worker_restart_trace('e');
     if (queue_empty != 1 || deadlines_empty != 1) {
+        wait_worker_restart_trace('Y');
         wait_worker_irq_restore(flags);
         return -1;
     }
+    wait_worker_restart_trace('f');
 
     /* Close the producer gate before unlinking the sole boot fixture worker. */
     __atomic_store_n(&wait_worker_lifecycle, WAIT_WORKER_FAILED,
                      __ATOMIC_RELEASE);
     if (thread_remove_queued(&wait_worker_thread) != 0) {
+        wait_worker_restart_trace('Z');
         wait_worker_irq_restore(flags);
         return -1;
     }
+    wait_worker_restart_trace('g');
 
     wait_worker_thread.state = PROS_THREAD_DEAD;
     wait_worker_thread.interrupt_frame = 0;
@@ -391,17 +407,22 @@ int thread_wait_worker_restart_after_boot_fixture(void)
     wait_worker_thread.blocked_syscall = 0u;
     if (thread_reap_kernel(&wait_worker_thread) != 0) {
         /* Keep the service fail-closed; never publish a partially reaped worker. */
+        wait_worker_restart_trace('W');
         wait_worker_irq_restore(flags);
         return -1;
     }
+    wait_worker_restart_trace('h');
 
     wait_worker_pending_token = (struct pros_wait_deferred_token){0, 0u, 0};
     __atomic_store_n(&wait_worker_stopped, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&wait_worker_lifecycle, WAIT_WORKER_UNINITIALIZED,
                      __ATOMIC_RELEASE);
     wait_worker_irq_restore(flags);
+    wait_worker_restart_trace('i');
 
-    return thread_wait_worker_start();
+    int start_rc = thread_wait_worker_start();
+    wait_worker_restart_trace('j');
+    return start_rc;
 }
 
 int thread_wait_worker_start(void)
