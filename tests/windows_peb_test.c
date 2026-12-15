@@ -43,6 +43,72 @@ int main(void)
                                 0u, 0u, 0u, 0u, 0u) == 0)
         return fail("invalid PEB initialization arguments accepted");
 
+    uint8_t ldr_mapping[PROS_WIN_PEB_PAGE_SIZE];
+    static const uint16_t image_path[] = {
+        '\\', '?', '?', '\\', 'P', 'r', 'o', 's', 'e',
+        'n', 'j', 'i', 't', 'O', 'S', '\\',
+        'b', 'i', 'n', '\\', 'a', 'p', 'p', '.', 'e', 'x', 'e'
+    };
+    const struct pros_win_ldr_data_input ldr_input = {
+        .image_base = 0x0000008100000000ULL,
+        .entry_point = 0x0000008100001000ULL,
+        .image_size = 0x4000u,
+        .full_image_path = image_path,
+        .full_image_path_bytes = sizeof(image_path)
+    };
+    if (pros_win_ldr_data_build(ldr_mapping, PROS_WIN_PEB_LDR_USER_VA,
+                                &ldr_input) != 0)
+        return fail("single-module PEB loader database initialization failed");
+    const struct pros_win64_peb_ldr_data *ldr =
+        (const struct pros_win64_peb_ldr_data *)ldr_mapping;
+    const struct pros_win64_ldr_data_table_entry *entry =
+        (const struct pros_win64_ldr_data_table_entry *)(ldr_mapping + 0x80u);
+    uint64_t load_head = PROS_WIN_PEB_LDR_USER_VA + 0x10u;
+    uint64_t memory_head = PROS_WIN_PEB_LDR_USER_VA + 0x20u;
+    uint64_t init_head = PROS_WIN_PEB_LDR_USER_VA + 0x30u;
+    uint64_t entry_va = PROS_WIN_PEB_LDR_USER_VA + 0x80u;
+    if (ldr->length != PROS_WIN_PEB_LDR_DATA_SIZE || !ldr->initialized ||
+        ldr->in_load_order_module_list.flink != entry_va ||
+        ldr->in_load_order_module_list.blink != entry_va ||
+        ldr->in_memory_order_module_list.flink != entry_va + 0x10u ||
+        ldr->in_memory_order_module_list.blink != entry_va + 0x10u ||
+        ldr->in_initialization_order_module_list.flink != entry_va + 0x20u ||
+        ldr->in_initialization_order_module_list.blink != entry_va + 0x20u ||
+        entry->in_load_order_links.flink != load_head ||
+        entry->in_load_order_links.blink != load_head ||
+        entry->in_memory_order_links.flink != memory_head ||
+        entry->in_memory_order_links.blink != memory_head ||
+        entry->in_initialization_order_links.flink != init_head ||
+        entry->in_initialization_order_links.blink != init_head ||
+        entry->dll_base != ldr_input.image_base ||
+        entry->entry_point != ldr_input.entry_point ||
+        entry->size_of_image != ldr_input.image_size ||
+        entry->full_dll_name.buffer != PROS_WIN_PEB_LDR_USER_VA + 0x200u ||
+        entry->base_dll_name.length != 14u ||
+        entry->load_count != 1u)
+        return fail("PEB loader list links or executable metadata mismatch");
+    const uint16_t *full_name = (const uint16_t *)(ldr_mapping + 0x200u);
+    const uint16_t *base_name = (const uint16_t *)(ldr_mapping +
+        (entry->base_dll_name.buffer - PROS_WIN_PEB_LDR_USER_VA));
+    if (memcmp(full_name, image_path, sizeof(image_path)) != 0 ||
+        full_name[sizeof(image_path) / sizeof(image_path[0])] != 0u ||
+        base_name[0] != (uint16_t)'a' || base_name[1] != (uint16_t)'p' ||
+        base_name[2] != (uint16_t)'p' || base_name[3] != (uint16_t)'.' ||
+        base_name[4] != (uint16_t)'e' || base_name[5] != (uint16_t)'x' ||
+        base_name[6] != (uint16_t)'e' || base_name[7] != 0u)
+        return fail("PEB loader module names were not packed correctly");
+    struct pros_win_ldr_data_input invalid_ldr = ldr_input;
+    invalid_ldr.entry_point = invalid_ldr.image_base + invalid_ldr.image_size;
+    if (pros_win_ldr_data_build(ldr_mapping, PROS_WIN_PEB_LDR_USER_VA,
+                                &invalid_ldr) == 0)
+        return fail("PEB loader accepted an entry point outside the image");
+    invalid_ldr = ldr_input;
+    invalid_ldr.full_image_path = 0;
+    invalid_ldr.full_image_path_bytes = 0u;
+    if (pros_win_ldr_data_build(ldr_mapping, PROS_WIN_PEB_LDR_USER_VA,
+                                &invalid_ldr) == 0)
+        return fail("PEB loader accepted an empty image path");
+
     puts("Windows x64 PEB ABI and initialization tests passed.");
     return 0;
 }
