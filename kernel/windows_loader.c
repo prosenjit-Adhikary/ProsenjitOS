@@ -180,7 +180,7 @@ int pros_windows_pe_load_image(struct pros_process *process,
         for (uint64_t n = 0u; n < WIN_PAGE_SIZE; ++n)
             ((uint8_t *)(uintptr_t)physical)[n] = staging[rva + n];
 
-        if (address_space_map_user_page_owned(&process->address_space,
+        if (address_space_map_user_page_owned_fresh(&process->address_space,
                                               load_base + rva, physical,
                                               flags) != 0) {
             physical_page_free(physical);
