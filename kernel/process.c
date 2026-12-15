@@ -1577,6 +1577,241 @@ struct pros_thread *process_owned_thread_lookup(uint64_t pid)
     return found;
 }
 
+/*
+ * Bounded UTF-8 decoding shared by the Windows argv/environment builders.
+ * A missing terminator within the per-string budget is rejected.
+ */
+static int process_windows_utf8_next(const char *source, uint32_t *offset,
+                                     uint32_t limit, uint32_t *codepoint)
+{
+    uint32_t i, need, cp;
+    uint8_t first;
+    if (!source || !offset || !codepoint)
+        return -1;
+    i = *offset;
+    if (i >= limit)
+        return -2;
+    first = (uint8_t)source[i];
+    if (first == 0u)
+        return 0;
+    if (first < 0x80u) { cp = first; need = 1u; }
+    else if (first >= 0xC2u && first <= 0xDFu) {
+        cp = first & 0x1Fu; need = 2u;
+    } else if (first >= 0xE0u && first <= 0xEFu) {
+        cp = first & 0x0Fu; need = 3u;
+    } else if (first >= 0xF0u && first <= 0xF4u) {
+        cp = first & 0x07u; need = 4u;
+    } else return -1;
+    if (need > limit - i)
+        return -1;
+    for (uint32_t n = 1u; n < need; ++n) {
+        uint8_t next = (uint8_t)source[i + n];
+        if (next == 0u || (next & 0xC0u) != 0x80u)
+            return -1;
+        cp = (cp << 6) | (next & 0x3Fu);
+    }
+    if ((need == 2u && cp < 0x80u) ||
+        (need == 3u && cp < 0x800u) ||
+        (need == 4u && cp < 0x10000u) ||
+        cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu))
+        return -1;
+    *offset = i + need;
+    *codepoint = cp;
+    return 1;
+}
+
+static int process_windows_append_codepoint(uint16_t *output,
+                                             uint32_t capacity,
+                                             uint32_t *used,
+                                             uint32_t codepoint)
+{
+    if (codepoint <= 0xFFFFu) {
+        if (*used >= capacity)
+            return -1;
+        output[(*used)++] = (uint16_t)codepoint;
+    } else {
+        if (capacity - *used < 2u)
+            return -1;
+        codepoint -= 0x10000u;
+        output[(*used)++] = (uint16_t)(0xD800u | (codepoint >> 10));
+        output[(*used)++] = (uint16_t)(0xDC00u | (codepoint & 0x3FFu));
+    }
+    return 0;
+}
+
+static int process_windows_append_repeated(uint16_t *output,
+                                            uint32_t capacity,
+                                            uint32_t *used,
+                                            uint16_t value,
+                                            uint32_t count)
+{
+    if (count > capacity - *used)
+        return -1;
+    while (count--)
+        output[(*used)++] = value;
+    return 0;
+}
+
+/*
+ * Quote every argument using the Windows CRT command-line escaping rules:
+ * backslashes immediately before a quote are doubled plus one, and trailing
+ * backslashes are doubled before the closing quote. This preserves argv when
+ * consumed by the conventional Windows command-line parser.
+ */
+static int process_windows_command_line_build(
+    const char *const *argv, uint32_t argc,
+    const uint16_t *fallback_image_path, uint16_t fallback_image_path_bytes,
+    uint16_t *output, uint16_t *bytes_out)
+{
+    uint32_t used = 0u;
+    const uint32_t capacity = PROCESS_WINDOWS_COMMAND_LINE_MAX_UNITS;
+    if (!output || !bytes_out ||
+        (argc != 0u && !argv) ||
+        argc > PROCESS_WINDOWS_ARGUMENT_MAX_COUNT)
+        return PROS_VFS_EINVAL;
+    if (argc == 0u) {
+        if (!fallback_image_path || fallback_image_path_bytes == 0u ||
+            (fallback_image_path_bytes & 1u) != 0u ||
+            fallback_image_path_bytes / 2u > capacity)
+            return PROS_VFS_EINVAL;
+        for (uint32_t i = 0u; i < fallback_image_path_bytes / 2u; ++i)
+            output[used++] = fallback_image_path[i];
+    } else {
+        for (uint32_t arg = 0u; arg < argc; ++arg) {
+            uint32_t offset = 0u;
+            if (!argv[arg])
+                return PROS_VFS_EINVAL;
+            if (arg != 0u &&
+                process_windows_append_repeated(output, capacity, &used,
+                                                (uint16_t)' ', 1u) != 0)
+                return PROS_VFS_EOVERFLOW;
+            if (process_windows_append_repeated(output, capacity, &used,
+                                                (uint16_t)'"', 1u) != 0)
+                return PROS_VFS_EOVERFLOW;
+            for (;;) {
+                uint32_t cp;
+                int decoded = process_windows_utf8_next(
+                    argv[arg], &offset, PROCESS_WINDOWS_ARGUMENT_MAX_BYTES,
+                    &cp);
+                if (decoded == 0)
+                    break;
+                if (decoded < 0)
+                    return decoded == -2 ? PROS_VFS_EOVERFLOW : PROS_VFS_EINVAL;
+                if (cp == (uint32_t)'\\') {
+                    uint32_t run = 1u, look = offset, next_cp = 0u;
+                    int next_result;
+                    for (;;) {
+                        uint32_t probe = look;
+                        next_result = process_windows_utf8_next(
+                            argv[arg], &probe, PROCESS_WINDOWS_ARGUMENT_MAX_BYTES,
+                            &next_cp);
+                        if (next_result <= 0 || next_cp != (uint32_t)'\\')
+                            break;
+                        look = probe;
+                        ++run;
+                    }
+                    if (next_result > 0 && next_cp == (uint32_t)'"') {
+                        if (run > (capacity - used - 1u) / 2u ||
+                            process_windows_append_repeated(
+                                output, capacity, &used, (uint16_t)'\\',
+                                run * 2u + 1u) != 0)
+                            return PROS_VFS_EOVERFLOW;
+                        output[used++] = (uint16_t)'"';
+                        offset = look + 1u;
+                    } else if (next_result == 0) {
+                        if (run > (capacity - used - 1u) / 2u ||
+                            process_windows_append_repeated(
+                                output, capacity, &used, (uint16_t)'\\',
+                                run * 2u) != 0)
+                            return PROS_VFS_EOVERFLOW;
+                        offset = look;
+                        break;
+                    } else {
+                        if (process_windows_append_repeated(
+                                output, capacity, &used, (uint16_t)'\\',
+                                run) != 0)
+                            return PROS_VFS_EOVERFLOW;
+                        offset = look;
+                    }
+                    continue;
+                }
+                if (cp == (uint32_t)'"') {
+                    if (process_windows_append_repeated(
+                            output, capacity, &used, (uint16_t)'\\', 1u) != 0 ||
+                        process_windows_append_repeated(
+                            output, capacity, &used, (uint16_t)'"', 1u) != 0)
+                        return PROS_VFS_EOVERFLOW;
+                } else if (process_windows_append_codepoint(
+                               output, capacity, &used, cp) != 0) {
+                    return PROS_VFS_EOVERFLOW;
+                }
+            }
+            if (process_windows_append_repeated(output, capacity, &used,
+                                                (uint16_t)'"', 1u) != 0)
+                return PROS_VFS_EOVERFLOW;
+        }
+    }
+    if (used == 0u || used > UINT16_MAX / sizeof(uint16_t))
+        return PROS_VFS_EOVERFLOW;
+    *bytes_out = (uint16_t)(used * sizeof(uint16_t));
+    return PROS_VFS_OK;
+}
+
+static int process_windows_environment_build(
+    const char *const *envp, uint32_t envc,
+    uint16_t *output, uint32_t *bytes_out)
+{
+    uint32_t used = 0u;
+    const uint32_t capacity = PROCESS_WINDOWS_ENVIRONMENT_MAX_BYTES /
+                              sizeof(uint16_t);
+    if (!output || !bytes_out || (envc != 0u && !envp) ||
+        envc > PROCESS_WINDOWS_ARGUMENT_MAX_COUNT)
+        return PROS_VFS_EINVAL;
+    if (envc == 0u) {
+        output[0] = 0u;
+        output[1] = 0u;
+        *bytes_out = 2u * sizeof(uint16_t);
+        return PROS_VFS_OK;
+    }
+    for (uint32_t entry = 0u; entry < envc; ++entry) {
+        uint32_t offset = 0u;
+        int has_equals = 0;
+        if (!envp[entry])
+            return PROS_VFS_EINVAL;
+        for (uint32_t n = 0u; n < PROCESS_WINDOWS_ARGUMENT_MAX_BYTES; ++n) {
+            uint8_t ch = (uint8_t)envp[entry][n];
+            if (ch == 0u)
+                break;
+            if (ch == (uint8_t)'=')
+                has_equals = 1;
+            if (n + 1u == PROCESS_WINDOWS_ARGUMENT_MAX_BYTES)
+                return PROS_VFS_EOVERFLOW;
+        }
+        if (!has_equals)
+            return PROS_VFS_EINVAL;
+        for (;;) {
+            uint32_t cp;
+            int decoded = process_windows_utf8_next(
+                envp[entry], &offset, PROCESS_WINDOWS_ARGUMENT_MAX_BYTES, &cp);
+            if (decoded == 0)
+                break;
+            if (decoded < 0)
+                return decoded == -2 ? PROS_VFS_EOVERFLOW : PROS_VFS_EINVAL;
+            if (process_windows_append_codepoint(output, capacity, &used,
+                                                  cp) != 0)
+                return PROS_VFS_EOVERFLOW;
+        }
+        if (used >= capacity)
+            return PROS_VFS_EOVERFLOW;
+        output[used++] = 0u;
+    }
+    if (used >= capacity)
+        return PROS_VFS_EOVERFLOW;
+    output[used++] = 0u;
+    *bytes_out = used * sizeof(uint16_t);
+    return PROS_VFS_OK;
+}
+
 /* Strict UTF-8 to UTF-16 conversion for the guest image path. */
 static int process_windows_path_to_utf16(const char *path,
                                          uint16_t *output,
