@@ -614,11 +614,10 @@ int pros_win_pe_import_collect_modules(
             if (!((ch >= 'A' && ch <= 'Z') ||
                   (ch >= 'a' && ch <= 'z') ||
                   (ch >= '0' && ch <= '9') ||
-                  ch == '.' || ch == '_' || ch == '-'))
-                {
-                    modules->count = 0u;
-                    return PROS_WIN_PE_EFORMAT;
-                }
+                  ch == '.' || ch == '_' || ch == '-')) {
+                modules->count = 0u;
+                return PROS_WIN_PE_EFORMAT;
+            }
             if (ch == '.' && length != 0u &&
                 mapped_image[name_rva + length - 1u] == '.') {
                 modules->count = 0u;
