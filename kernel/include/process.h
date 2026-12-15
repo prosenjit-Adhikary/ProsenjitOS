@@ -38,7 +38,7 @@ enum pros_process_spawn_test_failpoint {
     PROS_PROCESS_SPAWN_FAIL_AFTER_ENQUEUE = 7,
 };
 
-#define PROS_WIN_PROCESS_MODULE_MAX 32u
+#define PROS_WIN_PROCESS_MODULE_MAX 31u /* registry reserves one slot for the EXE */
 #define PROS_WIN_PROCESS_MODULE_NAME_MAX 64u
 
 /* Stable kernel shadow for one admitted Windows DLL image. */
