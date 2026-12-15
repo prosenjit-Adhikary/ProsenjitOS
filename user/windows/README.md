@@ -67,13 +67,33 @@ kernel syscall ABI. No Windows application execution claim is made yet.
   all-or-nothing failure behavior. Both parser and relocation tests run in
   the host build pipeline.
 
-## Remaining runtime integration
+## Export registry and remaining runtime integration
 
-The PE parser and staging builder are not yet connected to process creation.
-Outstanding work includes connecting a trusted module/API resolver to the
-kernel process creation transaction, DLL mapping and loader data/module lists,
-forwarder resolution, TLS callbacks and static TLS, unwind metadata, process
-heap setup, full initial Windows process/thread register state, and ntdll/
-KernelBase/kernel32 API coverage.
-The bounded PEB/TEB prefixes must be expanded only as required by verified
-ABI contracts. The native ELF spawn path must remain unchanged.
+- `include/abi/windows_module_registry.h` and
+  `module_registry.c` provide a bounded caller-owned registry for already
+  mapped module images. Host tests cover case-insensitive module lookup,
+  named/ordinal exports, executable-section enforcement, duplicate/overlap
+  rejection, bounded forwarder chains, cycle rejection, extension
+  normalization, dotted `.dll` API-set contract names, and fail-closed
+  lookup when an API-set target is not explicitly registered.
+- The registry does not own image mappings. Every registered image must stay
+  mapped and immutable until the registration is removed. This implementation
+  is currently exercised as a host-side component; it is not yet wired into
+  kernel process creation or process teardown.
+- The VFS path launcher currently admits and snapshots the executable image.
+  It does not yet resolve, admit, snapshot, or map dependent DLL files.
+  Kernel PE startup still rejects import directories before user entry.
+
+Outstanding integration work is to define process-owned module mapping and
+backing-image lifetimes, load dependencies from a bounded trusted VFS search
+policy, apply relocations, bind imports only while the child is unpublished,
+build multi-module LDR data, and roll back every mapping and registry entry on
+any failure. Process teardown must release every module image and mapping
+exactly once. API-set contracts require an explicit trusted mapping; no
+implicit host Windows API-set database is assumed.
+
+TLS callbacks and static TLS, unwind metadata, process heap setup, complete
+initial Windows process/thread register state, and ntdll/KernelBase/kernel32
+API coverage also remain outstanding. Expand the bounded PEB/TEB prefixes
+only as required by verified ABI contracts. The native ELF spawn path must
+remain unchanged.
