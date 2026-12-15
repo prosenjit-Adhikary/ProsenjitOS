@@ -988,7 +988,6 @@ static int process_spawn_internal(struct pros_process *parent,
          * chooses its own disjoint image window.
          */
         static const uint64_t peb_va = 0x0000008000002000ULL;
-        static const uint64_t teb_va = 0x0000008000004000ULL;
         static const uint64_t parameters_va = 0x0000008000006000ULL;
         static const uint64_t stack_limit = 0x0000008000009000ULL;
         static const uint64_t stack_top = 0x000000800000A000ULL;
@@ -1057,7 +1056,7 @@ static int process_spawn_internal(struct pros_process *parent,
         goto rollback_process;
     }
     if (windows_image &&
-        thread_attach_windows_teb(thread, teb_va,
+        thread_attach_windows_teb(thread, 0x0000008000004000ULL,
                                   loaded_stack_top,
                                   loaded_stack_top - PROSENJIT_PAGE_SIZE) != 0) {
         failure_code = -2104;
