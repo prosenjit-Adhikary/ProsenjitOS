@@ -138,7 +138,7 @@ int main(void)
     if (pros_win_module_registry_lookup(&registry, "sample.dll", &module) !=
             PROS_WIN_MODULE_EINVAL)
         return fail("dirty inactive registry slot was not rejected");
-    registry.modules[1].name[0] = '\\0';
+    registry.modules[1].name[0] = '\0';
 
     registry.reserved = 1u;
     if (pros_win_module_registry_lookup(&registry, "sample.dll", &module) !=
