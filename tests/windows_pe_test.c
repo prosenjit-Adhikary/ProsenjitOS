@@ -176,8 +176,8 @@ int main(void)
             if (pros_win_pe_import_bind(mapped, sizeof(mapped), &image,
                     test_import_resolver, &resolver_calls) != PROS_WIN_PE_OK ||
                 resolver_calls != 2u ||
-                get64(mapped + 0x1320u) != 0x0000000180001000ULL ||
-                get64(mapped + 0x1328u) != 0x0000000180002000ULL)
+                get64(mapped + 0x1320u) != 0x0000008000001000ULL ||
+                get64(mapped + 0x1328u) != 0x0000008000002000ULL)
                 return fail("PE import resolver did not bind name and ordinal IAT entries");
             if (pros_win_pe_import_bind(mapped, sizeof(mapped), &image,
                     test_import_kernel_address_resolver, 0) !=
