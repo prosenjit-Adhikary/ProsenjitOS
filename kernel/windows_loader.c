@@ -151,8 +151,8 @@ int pros_windows_pe_load_image(struct pros_process *process,
         return rc == PROS_WIN_PE_ENOTSUP ? PROS_WIN_LOADER_EUNSUPPORTED
                                          : PROS_WIN_LOADER_EFORMAT;
 
-    /* This first mapping implementation deliberately requires page-granular
-     * headers/sections so no page can combine header and section privileges. */
+    /* The PE image size and section starts are page-granular. Headers may be
+     * smaller than a page; their containing page remains read-only and NX. */
     if ((pe.image_size & (WIN_PAGE_SIZE - 1u)) != 0u)
         return PROS_WIN_LOADER_EUNSUPPORTED;
     for (uint16_t i = 0u; i < pe.section_count; ++i)
