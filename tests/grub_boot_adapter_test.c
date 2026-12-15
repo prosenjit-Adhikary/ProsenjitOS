@@ -171,7 +171,7 @@ int main(void)
                                   0x100000u, 0x200000u,
                                   0x180000u, storage, sizeof(storage) - 8u,
                                   1ULL << 30, &view) != 0);
-    CHECK(pros_grub_boot_v1_build(info, 0x900000u,
+    CHECK(pros_grub_boot_v1_build(info, sizeof(info), 0x900000u,
                                   0x100000u, 0x200000u,
                                   0x180000u, storage, sizeof(storage),
                                   (1ULL << 30) - 1u, &view) != 0);

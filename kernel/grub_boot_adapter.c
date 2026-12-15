@@ -195,7 +195,7 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
     uint8_t end_seen = 0u;
     struct pros_boot_v1_view parsed;
 
-    if (!info || !storage || !out ||
+    if (!info || available_bytes < 8u || !storage || !out ||
         ((uintptr_t)storage & 7u) != 0u || (storage_phys & 7u) != 0u ||
         !multiboot_info_phys || multiboot_info_phys >= MB2_EARLY_PHYS_LIMIT ||
         kernel_start >= kernel_end || kernel_end > physical_limit ||

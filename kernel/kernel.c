@@ -15,6 +15,7 @@
 #include "thread.h"
 #include "timer.h"
 #include "input.h"
+#include "grub_boot_adapter.h"
 #include "intent.h"
 #include "ipc.h"
 #include "usercopy.h"
@@ -82,6 +83,10 @@ static struct pros_vfs_mount xhci_storage_mounts[PROS_STORAGE_MAX_VOLUMES];
 
 #define BOOT_ELF_IMAGE_CAP 65536u
 static uint8_t boot_user_elf[BOOT_ELF_IMAGE_CAP] __attribute__((aligned(16)));
+static uint8_t grub_boot_v1_storage[PROS_GRUB_BOOT_V1_STORAGE_SIZE]
+    __attribute__((aligned(8)));
+extern char __kernel_start[];
+extern char __kernel_end[];
 
 struct boot_elf_header {
     uint8_t ident[16];
@@ -464,6 +469,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                  uint32_t leaf1_edx) {
     uint8_t physical_bits = 0u;
     uint64_t physical_limit = 0u;
+    uint8_t native_storage_boot =
+        (boot_magic == PROSENJIT_NATIVE_BOOT_MAGIC ||
+         boot_magic == PROSENJIT_BOOT_V1_MAGIC) ? 1u : 0u;
 
     serial_init();
     if (pros_boot_v1_decode_maxphyaddr(max_extended_leaf, leaf8_eax,
@@ -485,8 +493,28 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     serial_write("ProsenjitOS: boot magic = "); serial_hex64(boot_magic); serial_write("\n");
     vga_clear();
     struct pros_boot_v1_view boot_v1_view;
-    if (boot_magic != MULTIBOOT2_BOOT_MAGIC &&
-        boot_magic != PROSENJIT_NATIVE_BOOT_MAGIC &&
+    if (boot_magic == MULTIBOOT2_BOOT_MAGIC) {
+        uintptr_t adapter_storage = (uintptr_t)grub_boot_v1_storage;
+        if (boot_info == 0u || adapter_storage > UINT32_MAX ||
+            pros_grub_boot_v1_build(
+                (const void *)(uintptr_t)boot_info,
+                PROSENJIT_BOOT_V1_MAX_SIZE,
+                (uint64_t)boot_info,
+                (uint64_t)(uintptr_t)__kernel_start,
+                (uint64_t)(uintptr_t)__kernel_end,
+                (uint64_t)adapter_storage,
+                grub_boot_v1_storage, sizeof(grub_boot_v1_storage),
+                physical_limit, &boot_v1_view) != 0) {
+            serial_write("ProsenjitOS: ERROR GRUB Multiboot2 to Boot Protocol v1 translation failed\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        boot_info = (uint32_t)adapter_storage;
+        boot_magic = PROSENJIT_BOOT_V1_MAGIC;
+        serial_write("ProsenjitOS: GRUB Multiboot2 translated to Boot Protocol v1; modules = ");
+        serial_hex64(boot_v1_view.header->modules_count);
+        serial_write("\n");
+    }
+    if (boot_magic != PROSENJIT_NATIVE_BOOT_MAGIC &&
         boot_magic != PROSENJIT_BOOT_V1_MAGIC) {
         vga_write("ProsenjitOS: invalid boot handoff", 0x4F);
         serial_write("ProsenjitOS: ERROR invalid boot handoff\n");
@@ -1536,8 +1564,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
     }
     serial_write("ProsenjitOS: ProsenjitFS format/mount/allocation/journal/recovery self-test passed\n");
-    if (boot_magic == PROSENJIT_NATIVE_BOOT_MAGIC ||
-        boot_magic == PROSENJIT_BOOT_V1_MAGIC) {
+    if (native_storage_boot) {
         struct pros_ata_pio native_ata;
         struct pros_partition partitions[4];
         struct pros_partition_device native_partition_view;
