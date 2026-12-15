@@ -1076,7 +1076,17 @@ ipc_revoke_done:
     serial_write("ProsenjitOS: coordinated EVENT revoke queue-saturation retry passed\\n");
     serial_write("ProsenjitOS: coordinated EVENT signal queue-saturation retry passed\\n");
 
-    __asm__ volatile ("outb %b0, $0xE9" : : "a"((uint8_t)'A'));
+    /*
+     * Drain any completion left by the queue-saturation cases before starting
+     * an independent multi-owner WaitAll transaction.
+     */
+    if (thread_schedule_preempt() != 0 ||
+        thread_current() != &cpl3_bootstrap_thread ||
+        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING) {
+        serial_write("ProsenjitOS: ERROR wait-worker drain before production WaitAll failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+
     /*
      * Exercise production multi-owner WaitAll through real EVENT queues and
      * the deferred completion worker. A partial auto-reset signal must remain
