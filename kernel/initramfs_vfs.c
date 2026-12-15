@@ -7,7 +7,7 @@
 #define CPIO_VFS_STATE_MAGIC 0x43505646u
 
 struct cpio_vfs_state {
-    struct pros_initramfs *filesystem;
+    const struct pros_initramfs *filesystem;
     struct pros_block_device device;
     uint32_t magic;
     uint8_t mounted;
@@ -15,7 +15,7 @@ struct cpio_vfs_state {
 
 struct cpio_vnode {
     struct pros_vfs_vnode vnode;
-    struct pros_initramfs *filesystem;
+    const struct pros_initramfs *filesystem;
     const uint8_t *data;
     uint64_t size;
     uint16_t mode;
@@ -70,7 +70,7 @@ static int cpio_path_component_valid(const char *name, uint32_t *length_out)
 
 static struct cpio_vnode *cpio_vnode_create(
     struct pros_vfs_mount *mount, struct pros_vfs_vnode *parent,
-    struct pros_initramfs *filesystem, const char *path,
+    const struct pros_initramfs *filesystem, const char *path,
     uint32_t path_length, const struct pros_initramfs_entry *entry)
 {
     uint64_t allocation_size;
@@ -246,6 +246,8 @@ static int cpio_file_read64(struct pros_vfs_file *file, uint64_t offset,
         return 0;
     uint64_t remaining = node->size - offset;
     amount = remaining < count ? (uint32_t)remaining : count;
+    if (amount > 0x7FFFFFFFu)
+        amount = 0x7FFFFFFFu;
     for (uint32_t i = 0u; i < amount; ++i)
         ((uint8_t *)buffer)[i] = node->data[offset + i];
     return (int)amount;
@@ -357,7 +359,7 @@ int pros_initramfs_vfs_mount(const struct pros_initramfs *filesystem,
         !filesystem->archive || !mount || cpio_state.mounted)
         return PROS_VFS_EINVAL;
 
-    cpio_state.filesystem = (struct pros_initramfs *)filesystem;
+    cpio_state.filesystem = filesystem;
     cpio_state.magic = CPIO_VFS_STATE_MAGIC;
     rc = block_device_init(&cpio_state.device, 1u,
                            filesystem->archive_size,
