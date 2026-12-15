@@ -54,6 +54,8 @@ int pros_win_ldr_data_build_many(
 
     name_cursor = (entries_offset + module_count *
         sizeof(struct pros_win64_ldr_data_table_entry) + 1u) & ~1u;
+    if (name_cursor < 0x200u)
+        name_cursor = 0x200u;
     for (uint32_t i = 0u; i < module_count; ++i) {
         const struct pros_win_ldr_data_input *in = &inputs[i];
         uint32_t units, base_start = 0u, base_bytes;
