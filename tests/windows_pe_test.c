@@ -258,11 +258,18 @@ int main(void)
             }
             /* A zero thunk terminates each descriptor's import list. */
             put64(mapped + 0x1800u, 0u);
+            /* First, leave descriptor 31 as the required all-zero terminator. */
+            memset(mapped + import_rva + 31u * 20u, 0, 20u);
             image.import_size = 32u * 20u;
             if (pros_win_pe_import_collect_modules(mapped, sizeof(mapped),
                     &image, &modules) != PROS_WIN_PE_OK ||
                 modules.count != 31u)
                 return fail("31-DLL process module capacity was not accepted");
+            /* Restore descriptor 31 and append a second terminator. */
+            put32(mapped + import_rva + 31u * 20u, 0x1800u);
+            put32(mapped + import_rva + 31u * 20u + 12u,
+                  0x1400u + 31u * 16u);
+            put32(mapped + import_rva + 31u * 20u + 16u, 0x1820u);
             image.import_size = 33u * 20u;
             if (pros_win_pe_import_collect_modules(mapped, sizeof(mapped),
                     &image, &modules) != PROS_WIN_PE_ENOTSUP ||
