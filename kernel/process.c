@@ -1784,6 +1784,21 @@ int process_spawn_path_contract_selftest(void)
     uint64_t pid = UINT64_MAX;
     uint64_t token = UINT64_MAX;
     uint32_t free_slots = 0u;
+    uint16_t converted_path[1000];
+    uint16_t converted_bytes = 0u;
+    static const char valid_utf8_path[] = "/bin/\\xC3\\xA9.exe";
+    static const char malformed_utf8_path[] = "/bin/\\xC0\\xAF.exe";
+
+    if (process_windows_path_to_utf16("/bin/app.exe", converted_path,
+                                      &converted_bytes) != PROS_VFS_OK ||
+        converted_bytes == 0u || (converted_bytes & 1u) != 0u ||
+        converted_path[15] != (uint16_t)'\\\\' ||
+        process_windows_path_to_utf16(valid_utf8_path, converted_path,
+                                      &converted_bytes) != PROS_VFS_OK ||
+        converted_path[20] != 0x00E9u ||
+        process_windows_path_to_utf16(malformed_utf8_path, converted_path,
+                                      &converted_bytes) == PROS_VFS_OK)
+        return -6;
 
     if (process_spawn_path_owned(0, "/", 0, 0u, 0, 0u,
                                  &pid, &token) != PROS_VFS_EINVAL ||
