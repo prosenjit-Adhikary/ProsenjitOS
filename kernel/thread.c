@@ -1467,18 +1467,35 @@ int thread_build_initial_user_frame(struct pros_thread *thread,
         user_stack_top < sizeof(uint64_t) ||
         address_space_validate_user_entry(&process->address_space, entry) != 0 ||
         address_space_validate_user_stack(&process->address_space,
-                                          user_stack_top) != 0 ||
-        address_space_validate_user_range(&process->address_space,
-                                          user_stack_top - sizeof(uint64_t),
-                                          sizeof(uint64_t), 1) != 0)
+                                          user_stack_top) != 0)
+        goto out;
+
+    /*
+     * Windows x64 entry points are entered with a return-address slot and
+     * 32-byte caller shadow space. With a 16-byte-aligned stack allocation
+     * top, RSP = top - 40 gives the ABI-required 8-mod-16 entry alignment.
+     * The zeroed stack page supplies a fail-closed null return address and
+     * zeroed shadow space; normal CRT startup exits through its process API.
+     * Native ELF keeps its existing stack and argument register unchanged.
+     */
+    const int windows_abi = thread->teb_user_va != 0u;
+    const uint64_t entry_stack_reserve = windows_abi ? 40u : sizeof(uint64_t);
+    if (user_stack_top < entry_stack_reserve ||
+        address_space_validate_user_range(
+            &process->address_space,
+            user_stack_top - entry_stack_reserve,
+            entry_stack_reserve, 1) != 0)
         goto out;
 
     struct pros_interrupt_frame frame = {0};
-    frame.rdi = initial_arg0;
+    if (windows_abi)
+        frame.rcx = initial_arg0;
+    else
+        frame.rdi = initial_arg0;
     frame.rip = entry;
     frame.cs = 0x1Bu;
     frame.rflags = 0x202u;
-    frame.user_rsp = user_stack_top;
+    frame.user_rsp = user_stack_top - (windows_abi ? 40u : 0u);
     frame.user_ss = 0x23u;
 
     thread->user_interrupt_frame_storage = frame;
