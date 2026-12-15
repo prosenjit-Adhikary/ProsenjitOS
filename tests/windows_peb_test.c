@@ -67,8 +67,9 @@ int main(void)
     uint64_t memory_head = PROS_WIN_PEB_LDR_USER_VA + 0x20u;
     uint64_t init_head = PROS_WIN_PEB_LDR_USER_VA + 0x30u;
     uint64_t entry_va = PROS_WIN_PEB_LDR_USER_VA + 0x80u;
-    if (ldr->length != PROS_WIN_PEB_LDR_DATA_SIZE || !ldr->initialized ||
-        ldr->in_load_order_module_list.flink != entry_va ||
+    if (ldr->length != PROS_WIN_PEB_LDR_DATA_SIZE || !ldr->initialized)
+        return fail("PEB loader header metadata mismatch");
+    if (ldr->in_load_order_module_list.flink != entry_va ||
         ldr->in_load_order_module_list.blink != entry_va ||
         ldr->in_memory_order_module_list.flink != entry_va + 0x10u ||
         ldr->in_memory_order_module_list.blink != entry_va + 0x10u ||
@@ -79,14 +80,15 @@ int main(void)
         entry->in_memory_order_links.flink != memory_head ||
         entry->in_memory_order_links.blink != memory_head ||
         entry->in_initialization_order_links.flink != init_head ||
-        entry->in_initialization_order_links.blink != init_head ||
-        entry->dll_base != ldr_input.image_base ||
+        entry->in_initialization_order_links.blink != init_head)
+        return fail("PEB loader circular list links mismatch");
+    if (entry->dll_base != ldr_input.image_base ||
         entry->entry_point != ldr_input.entry_point ||
         entry->size_of_image != ldr_input.image_size ||
         entry->full_dll_name.buffer != PROS_WIN_PEB_LDR_USER_VA + 0x200u ||
         entry->base_dll_name.length != 14u ||
         entry->load_count != 1u)
-        return fail("PEB loader list links or executable metadata mismatch");
+        return fail("PEB loader executable metadata mismatch");
     const uint16_t *full_name = (const uint16_t *)(ldr_mapping + 0x200u);
     const uint16_t *base_name = (const uint16_t *)(ldr_mapping +
         (entry->base_dll_name.buffer - PROS_WIN_PEB_LDR_USER_VA));
