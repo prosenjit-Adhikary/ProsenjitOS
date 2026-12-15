@@ -2069,6 +2069,44 @@ static int process_windows_environment_build(
     return PROS_VFS_OK;
 }
 
+/*
+ * Initial DLL search policy: only the trusted system directory is searched.
+ * The caller supplies a basename, never a path. No current directory,
+ * application directory, PATH, or relative traversal is consulted.
+ */
+static int process_windows_dll_system_path(
+    const char *dll_name, char *path, uint32_t capacity)
+{
+    static const char prefix[] = "/Windows/System32/";
+    uint32_t length = 0u;
+    if (!dll_name || !path || capacity < sizeof(prefix) + 5u)
+        return PROS_VFS_EINVAL;
+    while (length < PROS_WIN_PROCESS_MODULE_NAME_MAX &&
+           dll_name[length] != '\0') {
+        uint8_t ch = (uint8_t)dll_name[length];
+        if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+              (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' || ch == '-'))
+            return PROS_VFS_EINVAL;
+        if (ch == '.' && length != 0u && dll_name[length - 1u] == '.')
+            return PROS_VFS_EINVAL;
+        ++length;
+    }
+    if (length < 5u || length >= PROS_WIN_PROCESS_MODULE_NAME_MAX ||
+        dll_name[length - 4u] != '.' ||
+        (dll_name[length - 3u] != 'd' && dll_name[length - 3u] != 'D') ||
+        (dll_name[length - 2u] != 'l' && dll_name[length - 2u] != 'L') ||
+        (dll_name[length - 1u] != 'l' && dll_name[length - 1u] != 'L') ||
+        sizeof(prefix) - 1u + length + 1u > capacity)
+        return PROS_VFS_EINVAL;
+    uint32_t out = 0u;
+    for (uint32_t i = 0u; i < sizeof(prefix) - 1u; ++i)
+        path[out++] = prefix[i];
+    for (uint32_t i = 0u; i < length; ++i)
+        path[out++] = dll_name[i];
+    path[out] = '\0';
+    return PROS_VFS_OK;
+}
+
 /* Strict UTF-8 to UTF-16 conversion for the guest image path. */
 static int process_windows_path_to_utf16(const char *path,
                                          uint16_t *output,
@@ -2357,6 +2395,25 @@ int process_spawn_path_contract_selftest(void)
     static const char malformed_argument[] = "\xC0\xAF";
     static const char valid_utf8_path[] = "/bin/\xC3\xA9.exe";
     static const char malformed_utf8_path[] = "/bin/\xC0\xAF.exe";
+
+    char dll_system_path[96];
+    if (process_windows_dll_system_path(
+            "kernel32.dll", dll_system_path, sizeof(dll_system_path)) !=
+            PROS_VFS_OK ||
+        dll_system_path[0] != '/' ||
+        dll_system_path[18] != 'k' ||
+        process_windows_dll_system_path(
+            "../evil.dll", dll_system_path, sizeof(dll_system_path)) ==
+            PROS_VFS_OK ||
+        process_windows_dll_system_path(
+            "kernel32.exe", dll_system_path, sizeof(dll_system_path)) ==
+            PROS_VFS_OK ||
+        process_windows_dll_system_path(
+            "kernel..dll", dll_system_path, sizeof(dll_system_path)) ==
+            PROS_VFS_OK ||
+        process_windows_dll_system_path(
+            "kernel32.dll", dll_system_path, 8u) == PROS_VFS_OK)
+        return -15;
 
     if (process_windows_path_to_utf16("/bin/app.exe", converted_path,
                                       &converted_bytes) != PROS_VFS_OK ||
