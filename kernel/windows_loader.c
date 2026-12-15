@@ -135,6 +135,11 @@ int pros_windows_pe_load_image(struct pros_process *process,
         return rc == PROS_WIN_PE_ENOTSUP ? PROS_WIN_LOADER_EUNSUPPORTED
                                          : PROS_WIN_LOADER_EFORMAT;
 
+    /* Imports, TLS callbacks, unwind tables and other unimplemented runtime
+     * directories must not reach the first user instruction. */
+    if (pe.unsupported_directory_mask != 0u)
+        return PROS_WIN_LOADER_EUNSUPPORTED;
+
     /* The PE image size and section starts are page-granular. Headers may be
      * smaller than a page; their containing page remains read-only and NX. */
     if ((pe.image_size & (WIN_PAGE_SIZE - 1u)) != 0u)
