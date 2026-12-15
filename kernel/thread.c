@@ -4329,7 +4329,9 @@ static int thread_windows_teb_selftest(void)
     };
     uint64_t teb_physical[2] = {0u, 0u};
     uint64_t teb_second_physical[2] = {0u, 0u};
+    uint64_t peb_physical = 0u;
     uint64_t flags = 0u;
+    const uint64_t peb_va = 0x0000008000002000ULL;
     int rc = -1;
 
     if (test_process.object.refcount != 0u ||
@@ -4342,6 +4344,19 @@ static int thread_windows_teb_selftest(void)
     test_process.state = PROS_PROCESS_NEW;
     if (address_space_create(&test_process.address_space) != 0)
         goto cleanup_object;
+
+    if (process_attach_windows_peb(&test_process, peb_va,
+                                   0x0000008000010000ULL,
+                                   0x0000008000020000ULL,
+                                   0x0000008000030000ULL,
+                                   0x0000008000040000ULL, 4u) != 0 ||
+        address_space_translate_user(&test_process.address_space,
+                                     peb_va, &peb_physical, &flags) != 0 ||
+        (flags & (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+                  PROSENJIT_PAGE_NX)) !=
+            (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+             PROSENJIT_PAGE_NX))
+        goto cleanup_address_space;
 
     if (thread_init(&test_threads[0], &test_process, UINT64_MAX - 18u,
                     0x1000u) != 0)
@@ -4400,6 +4415,8 @@ static int thread_windows_teb_selftest(void)
         second->client_id.thread_id != test_threads[1].tid ||
         first->last_error_value != 0x1357u ||
         second->last_error_value != 0x2468u ||
+        first->process_environment_block != peb_va ||
+        second->process_environment_block != peb_va ||
         first->tls_slots[63] != 0x1122334455667788ULL ||
         second->tls_slots[63] != 0u)
         goto cleanup_threads;
@@ -4424,6 +4441,8 @@ cleanup_address_space:
              physical_page_is_allocated(teb_second_physical[i])))
             rc = -6;
     }
+    if (peb_physical != 0u && physical_page_is_allocated(peb_physical))
+        rc = -6;
 cleanup_object:
     if (object_release_owner(&test_process.object) != 0)
         return -7;
