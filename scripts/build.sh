@@ -65,6 +65,10 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" \
     "$ROOT/user/windows/pe_image.c" "$ROOT/tests/windows_pe_test.c" \
     -o "$BUILD/windows_pe_test"
 "$BUILD/windows_pe_test"
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" \
+    "$ROOT/user/windows/pe_reloc.c" "$ROOT/tests/windows_pe_reloc_test.c" \
+    -o "$BUILD/windows_pe_reloc_test"
+"$BUILD/windows_pe_reloc_test"
 "$BUILD/boot_protocol_test"
 
 # Exercise the real PMM initializer against a parsed v1 handoff. The host
