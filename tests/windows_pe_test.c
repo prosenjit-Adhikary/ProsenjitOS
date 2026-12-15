@@ -111,6 +111,15 @@ int main(void)
     if (pros_win_pe_parse(file, sizeof(file), &image) != PROS_WIN_PE_OK)
         return fail("base fixture restore failed");
 
+    /* The parser records imports as unsupported runtime metadata; the
+     * kernel loader must reject them until import/DLL resolution exists. */
+    put32(file + 0x80u + 24u + 112u + 8u, 0x1000u);
+    put32(file + 0x80u + 24u + 112u + 12u, 20u);
+    if (pros_win_pe_parse(file, sizeof(file), &image) != PROS_WIN_PE_OK ||
+        image.unsupported_directory_mask != (1u << 1))
+        return fail("unsupported import directory was not marked");
+    make_pe(file, sizeof(file));
+
     if (pros_win_pe_parse(file, 0x80u, &image) == PROS_WIN_PE_OK)
         return fail("truncated DOS/PE header accepted");
 
