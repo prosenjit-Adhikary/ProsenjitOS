@@ -465,6 +465,109 @@ int pros_win_pe_export_lookup_ordinal(
                                       &view, (uint32_t)index, result);
 }
 
+
+#define PE_IMPORT_DESCRIPTOR_SIZE 20u
+#define PE_IMPORT_MAX_DESCRIPTORS 128u
+#define PE_IMPORT_MAX_THUNKS 4096u
+#define PE_IMPORT_MAX_STRING 4096u
+#define PE_ORDINAL_FLAG64 0x8000000000000000ULL
+
+static int pe_import_string_validate(const uint8_t *image,
+                                     uint32_t image_size, uint32_t rva,
+                                     uint32_t maximum)
+{
+    if (!image || rva >= image_size || maximum == 0u ||
+        maximum > image_size - rva)
+        return PROS_WIN_PE_EBOUNDS;
+    for (uint32_t i = 0u; i < maximum && i < PE_IMPORT_MAX_STRING; ++i)
+        if (image[rva + i] == 0u)
+            return i == 0u ? PROS_WIN_PE_EFORMAT : PROS_WIN_PE_OK;
+    return PROS_WIN_PE_EBOUNDS;
+}
+
+int pros_win_pe_import_validate(const uint8_t *mapped_image,
+                                uint32_t image_size,
+                                const struct pros_win_pe_image *metadata)
+{
+    uint32_t descriptor_offset = 0u;
+    uint32_t descriptor_count = 0u;
+    int terminated = 0;
+
+    if (!mapped_image || !metadata || image_size == 0u ||
+        metadata->image_size != image_size)
+        return PROS_WIN_PE_EINVAL;
+    if (metadata->import_rva == 0u && metadata->import_size == 0u)
+        return PROS_WIN_PE_OK;
+    if (!pe_directory_valid(metadata->import_rva, metadata->import_size,
+                            image_size) ||
+        metadata->import_size < PE_IMPORT_DESCRIPTOR_SIZE)
+        return PROS_WIN_PE_EBOUNDS;
+
+    while (descriptor_offset <=
+           metadata->import_size - PE_IMPORT_DESCRIPTOR_SIZE) {
+        const uint8_t *descriptor =
+            mapped_image + metadata->import_rva + descriptor_offset;
+        uint32_t original_thunk = pe_u32(descriptor);
+        uint32_t name_rva = pe_u32(descriptor + 12u);
+        uint32_t first_thunk = pe_u32(descriptor + 16u);
+        uint32_t lookup_rva;
+        uint32_t thunk_count = 0u;
+        int thunk_terminated = 0;
+
+        if (original_thunk == 0u && pe_u32(descriptor + 4u) == 0u &&
+            pe_u32(descriptor + 8u) == 0u && name_rva == 0u &&
+            first_thunk == 0u) {
+            terminated = 1;
+            break;
+        }
+        if (++descriptor_count > PE_IMPORT_MAX_DESCRIPTORS ||
+            name_rva == 0u || first_thunk == 0u)
+            return PROS_WIN_PE_EFORMAT;
+        if (pe_import_string_validate(mapped_image, image_size, name_rva,
+                image_size - name_rva) != PROS_WIN_PE_OK)
+            return PROS_WIN_PE_EBOUNDS;
+
+        lookup_rva = original_thunk != 0u ? original_thunk : first_thunk;
+        if (lookup_rva >= image_size || first_thunk >= image_size)
+            return PROS_WIN_PE_EBOUNDS;
+
+        for (uint32_t index = 0u; index < PE_IMPORT_MAX_THUNKS; ++index) {
+            uint64_t thunk_offset = (uint64_t)index * sizeof(uint64_t);
+            uint64_t lookup_slot = (uint64_t)lookup_rva + thunk_offset;
+            uint64_t iat_slot = (uint64_t)first_thunk + thunk_offset;
+            uint64_t thunk;
+            if (!pe_range(lookup_slot, sizeof(uint64_t), image_size) ||
+                !pe_range(iat_slot, sizeof(uint64_t), image_size))
+                return PROS_WIN_PE_EBOUNDS;
+            thunk = pe_u64(mapped_image + lookup_slot);
+            ++thunk_count;
+            if (thunk == 0u) {
+                thunk_terminated = 1;
+                break;
+            }
+            if ((thunk & PE_ORDINAL_FLAG64) != 0u) {
+                if ((thunk & 0x7FFFFFFFFFFF0000ULL) != 0u)
+                    return PROS_WIN_PE_EFORMAT;
+            } else {
+                uint32_t import_name_rva;
+                if (thunk > UINT32_MAX || thunk < sizeof(uint16_t))
+                    return PROS_WIN_PE_EBOUNDS;
+                import_name_rva = (uint32_t)thunk;
+                if (!pe_range(import_name_rva, sizeof(uint16_t), image_size) ||
+                    pe_import_string_validate(mapped_image, image_size,
+                        import_name_rva + sizeof(uint16_t),
+                        image_size - import_name_rva - sizeof(uint16_t)) !=
+                            PROS_WIN_PE_OK)
+                    return PROS_WIN_PE_EBOUNDS;
+            }
+        }
+        if (!thunk_terminated || thunk_count == 0u)
+            return PROS_WIN_PE_EBOUNDS;
+        descriptor_offset += PE_IMPORT_DESCRIPTOR_SIZE;
+    }
+    return terminated ? PROS_WIN_PE_OK : PROS_WIN_PE_EFORMAT;
+}
+
 static int pe_compute_delta(uint64_t preferred, uint64_t actual,
                             int64_t *delta_out)
 {
