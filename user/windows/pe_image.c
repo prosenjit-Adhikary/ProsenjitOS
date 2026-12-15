@@ -568,6 +568,84 @@ int pros_win_pe_import_validate(const uint8_t *mapped_image,
     return terminated ? PROS_WIN_PE_OK : PROS_WIN_PE_EFORMAT;
 }
 
+
+static void pe_put_u64(uint8_t *p, uint64_t value)
+{
+    p[0] = (uint8_t)value;
+    p[1] = (uint8_t)(value >> 8);
+    p[2] = (uint8_t)(value >> 16);
+    p[3] = (uint8_t)(value >> 24);
+    p[4] = (uint8_t)(value >> 32);
+    p[5] = (uint8_t)(value >> 40);
+    p[6] = (uint8_t)(value >> 48);
+    p[7] = (uint8_t)(value >> 56);
+}
+
+int pros_win_pe_import_bind(uint8_t *mapped_image, uint32_t image_size,
+                            const struct pros_win_pe_image *metadata,
+                            pros_win_pe_import_resolver_fn resolver,
+                            void *context)
+{
+    uint32_t descriptor_offset = 0u;
+    int rc;
+
+    if (!mapped_image || !metadata)
+        return PROS_WIN_PE_EINVAL;
+    rc = pros_win_pe_import_validate(mapped_image, image_size, metadata);
+    if (rc != PROS_WIN_PE_OK)
+        return rc;
+    if (metadata->import_rva == 0u)
+        return PROS_WIN_PE_OK;
+    if (!resolver)
+        return PROS_WIN_PE_EINVAL;
+
+    while (descriptor_offset <=
+           metadata->import_size - PE_IMPORT_DESCRIPTOR_SIZE) {
+        const uint8_t *descriptor =
+            mapped_image + metadata->import_rva + descriptor_offset;
+        uint32_t original_thunk = pe_u32(descriptor);
+        uint32_t name_rva = pe_u32(descriptor + 12u);
+        uint32_t first_thunk = pe_u32(descriptor + 16u);
+        uint32_t lookup_rva;
+
+        if (original_thunk == 0u && pe_u32(descriptor + 4u) == 0u &&
+            pe_u32(descriptor + 8u) == 0u && name_rva == 0u &&
+            first_thunk == 0u)
+            return PROS_WIN_PE_OK;
+
+        lookup_rva = original_thunk != 0u ? original_thunk : first_thunk;
+        const char *module_name = (const char *)(mapped_image + name_rva);
+        for (uint32_t index = 0u; index < PE_IMPORT_MAX_THUNKS; ++index) {
+            uint64_t lookup_slot = (uint64_t)lookup_rva +
+                                   (uint64_t)index * sizeof(uint64_t);
+            uint64_t iat_slot = (uint64_t)first_thunk +
+                                (uint64_t)index * sizeof(uint64_t);
+            uint64_t thunk = pe_u64(mapped_image + lookup_slot);
+            uint64_t resolved = 0u;
+            const char *symbol_name = 0;
+            uint16_t hint = 0u;
+            uint16_t ordinal = 0u;
+
+            if (thunk == 0u)
+                break;
+            if ((thunk & PE_ORDINAL_FLAG64) != 0u) {
+                ordinal = (uint16_t)(thunk & 0xFFFFu);
+            } else {
+                uint32_t import_name_rva = (uint32_t)thunk;
+                hint = pe_u16(mapped_image + import_name_rva);
+                symbol_name =
+                    (const char *)(mapped_image + import_name_rva + 2u);
+            }
+            if (resolver(context, module_name, symbol_name, hint, ordinal,
+                         &resolved) != 0 || resolved == 0u)
+                return PROS_WIN_PE_ENOTFOUND;
+            pe_put_u64(mapped_image + iat_slot, resolved);
+        }
+        descriptor_offset += PE_IMPORT_DESCRIPTOR_SIZE;
+    }
+    return PROS_WIN_PE_EFORMAT;
+}
+
 static int pe_compute_delta(uint64_t preferred, uint64_t actual,
                             int64_t *delta_out)
 {
