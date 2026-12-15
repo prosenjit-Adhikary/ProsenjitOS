@@ -3024,3 +3024,11 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
   `b140437ec5dae9ac2689cab82e7c63d4dd9c1251`; the corrected head requires a
   fresh exact-head Build/Boot run. Security Architecture passed on the failed
   head but does not validate the C build.
+
+- The next exact-head run reached the PE host test and exposed a second
+  fixture-state issue: after expanding the import directory to three
+  descriptors for the deduplication case, the malformed missing-terminator
+  test still used the expanded size. Restored the original 40-byte extent
+  before that negative test in
+  `3027b3ad171d590b27aa581c09eed734b1dbce49`. Security Architecture passed
+  on the preceding test-failing head; the corrected head needs its own CI.
