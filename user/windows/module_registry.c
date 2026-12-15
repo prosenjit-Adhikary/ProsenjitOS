@@ -458,15 +458,22 @@ int pros_win_module_registry_resolve(
     const struct pros_win_module_registry *registry, const char *module_name,
     const char *symbol_name, uint32_t ordinal, uint64_t *address_out)
 {
-    if (!symbol_name || ordinal != 0u) {
-        if (symbol_name || ordinal != 0u)
+    if (symbol_name) {
+        if (ordinal != 0u) {
+            if (address_out)
+                *address_out = 0u;
             return PROS_WIN_MODULE_EINVAL;
+        }
+        return module_registry_resolve_selected(registry, module_name,
+            symbol_name, 0u, 0, address_out);
+    }
+    if (ordinal == 0u) {
         if (address_out)
             *address_out = 0u;
         return PROS_WIN_MODULE_EINVAL;
     }
-    return module_registry_resolve_selected(registry, module_name,
-        symbol_name, 0u, 0, address_out);
+    return pros_win_module_registry_resolve_ordinal(
+        registry, module_name, ordinal, address_out);
 }
 
 int pros_win_module_registry_resolve_ordinal(
