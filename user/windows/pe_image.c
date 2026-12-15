@@ -279,6 +279,9 @@ int pros_win_pe_build_image(const uint8_t *file, uint64_t file_size,
         parsed->headers_size > file_size ||
         parsed->section_count == 0u ||
         parsed->section_count > PROS_WIN_PE_MAX_SECTIONS ||
+        !pe_power_of_two(parsed->section_alignment) ||
+        load_base % parsed->section_alignment != 0u ||
+        load_base > UINT64_MAX - parsed->image_size ||
         pe_compute_delta(parsed->preferred_image_base, load_base,
                          &delta) != 0)
         return PROS_WIN_PE_EINVAL;
@@ -288,16 +291,39 @@ int pros_win_pe_build_image(const uint8_t *file, uint64_t file_size,
         const struct pros_win_pe_section *section = &parsed->sections[i];
         uint64_t extent = section->virtual_size > section->raw_size
                               ? section->virtual_size : section->raw_size;
+        uint64_t section_end;
         if (extent == 0u || section->virtual_address < parsed->headers_size ||
             section->virtual_address > parsed->image_size ||
             extent > parsed->image_size - section->virtual_address)
             return PROS_WIN_PE_EBOUNDS;
+        section_end = (uint64_t)section->virtual_address + extent;
+        if ((section->characteristics & 0x80000000u) != 0u &&
+            (section->characteristics & PE_SCN_MEM_EXECUTE) != 0u)
+            return PROS_WIN_PE_ECONFLICT;
         if (section->raw_size != 0u &&
-            (section->raw_offset > file_size ||
+            (section->raw_offset < parsed->headers_size ||
+             section->raw_offset > file_size ||
              section->raw_size > file_size - section->raw_offset))
             return PROS_WIN_PE_EBOUNDS;
         if (section->raw_size == 0u && section->raw_offset != 0u)
             return PROS_WIN_PE_EFORMAT;
+        for (uint16_t j = 0u; j < i; ++j) {
+            const struct pros_win_pe_section *previous = &parsed->sections[j];
+            uint64_t previous_extent =
+                previous->virtual_size > previous->raw_size
+                    ? previous->virtual_size : previous->raw_size;
+            uint64_t previous_end =
+                (uint64_t)previous->virtual_address + previous_extent;
+            if (section->virtual_address < previous_end &&
+                previous->virtual_address < section_end)
+                return PROS_WIN_PE_ECONFLICT;
+            if (section->raw_size != 0u && previous->raw_size != 0u &&
+                section->raw_offset <
+                    (uint64_t)previous->raw_offset + previous->raw_size &&
+                previous->raw_offset <
+                    (uint64_t)section->raw_offset + section->raw_size)
+                return PROS_WIN_PE_ECONFLICT;
+        }
     }
     if (!pe_directory_valid(parsed->relocation_rva,
                             parsed->relocation_size, parsed->image_size))
