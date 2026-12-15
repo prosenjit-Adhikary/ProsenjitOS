@@ -191,10 +191,10 @@ enter_user_mode:
     mov rdx, rsi
     push qword 0x23
     push rdx
+    ; The CPL3 IRQ path now saves USER frames and switches only to the
+    ; bounded wait worker / native spawn reaper allow-list. Keep IF enabled
+    ; so finite Windows and native waits can reach their deadline worker.
     pushfq
-    ; User-mode timer preemption is not yet scheduler-safe. Keep IF clear
-    ; until user interrupt-frame/address-space switching is implemented.
-    and qword [rsp], ~0x200
     push qword 0x1B
     push rax
     mov rdi, r8
