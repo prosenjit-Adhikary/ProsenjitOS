@@ -1076,6 +1076,7 @@ ipc_revoke_done:
     serial_write("ProsenjitOS: coordinated EVENT revoke queue-saturation retry passed\\n");
     serial_write("ProsenjitOS: coordinated EVENT signal queue-saturation retry passed\\n");
 
+    __asm__ volatile ("outb %b0, $0xE9" : : "a"((uint8_t)'A'));
     /*
      * Exercise production multi-owner WaitAll through real EVENT queues and
      * the deferred completion worker. A partial auto-reset signal must remain
