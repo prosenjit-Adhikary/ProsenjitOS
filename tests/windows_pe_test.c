@@ -105,7 +105,14 @@ int main(void)
         return fail("import directory outside SizeOfImage accepted");
     make_pe(file, sizeof(file));
 
-    put32(file + 0x80u + 24u + 240u + 12u, 0x1000u);
+    put16(file + 0x80u + 6u, 2u);
+    const uint32_t second = 0x80u + 24u + 240u + 40u;
+    memcpy(file + second, ".data", 5u);
+    put32(file + second + 8u, 0x100u);
+    put32(file + second + 12u, 0x1000u);
+    put32(file + second + 16u, 0x200u);
+    put32(file + second + 20u, 0x200u);
+    put32(file + second + 36u, 0xC0000040u);
     if (pros_win_pe_parse(file, sizeof(file), &image) !=
         PROS_WIN_PE_ECONFLICT)
         return fail("overlapping section virtual pages accepted");
