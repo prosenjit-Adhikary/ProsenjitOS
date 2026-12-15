@@ -150,6 +150,59 @@ int main(void)
                                 &invalid_ldr) == 0)
         return fail("PEB loader accepted an odd UTF-16 byte length");
 
+    static const uint16_t dll_path[] = {
+        '\\', '?', '?', '\\', 'P', 'r', 'o', 's', 'e',
+        'n', 'j', 'i', 't', 'O', 'S', '\\',
+        'b', 'i', 'n', '\\', 'h', 'e', 'l', 'p', 'e', 'r', '.', 'd', 'l', 'l'
+    };
+    const struct pros_win_ldr_data_input modules[2] = {
+        ldr_input,
+        {
+            .image_base = 0x0000008200000000ULL,
+            .entry_point = 0u,
+            .image_size = 0x3000u,
+            .full_image_path = dll_path,
+            .full_image_path_bytes = sizeof(dll_path)
+        }
+    };
+    if (pros_win_ldr_data_build_many(ldr_mapping, PROS_WIN_PEB_LDR_USER_VA,
+                                    modules, 2u) != 0)
+        return fail("multi-module PEB loader database initialization failed");
+    ldr = (const struct pros_win64_peb_ldr_data *)ldr_mapping;
+    const struct pros_win64_ldr_data_table_entry *second =
+        (const struct pros_win64_ldr_data_table_entry *)(ldr_mapping + 0x80u +
+            sizeof(struct pros_win64_ldr_data_table_entry));
+    entry = (const struct pros_win64_ldr_data_table_entry *)(ldr_mapping + 0x80u);
+    for (uint32_t list = 0u; list < 3u; ++list) {
+        const struct pros_win_list_entry *head =
+            (const struct pros_win_list_entry *)(ldr_mapping + 0x10u + list * 0x10u);
+        const struct pros_win_list_entry *first_link =
+            (const struct pros_win_list_entry *)((const uint8_t *)entry + list * 0x10u);
+        const struct pros_win_list_entry *second_link =
+            (const struct pros_win_list_entry *)((const uint8_t *)second + list * 0x10u);
+        uint64_t first_va = PROS_WIN_PEB_LDR_USER_VA + 0x80u + list * 0x10u;
+        uint64_t second_va = PROS_WIN_PEB_LDR_USER_VA + 0x80u +
+            sizeof(struct pros_win64_ldr_data_table_entry) + list * 0x10u;
+        uint64_t head_va = PROS_WIN_PEB_LDR_USER_VA + 0x10u + list * 0x10u;
+        if (head->flink != first_va || head->blink != second_va ||
+            first_link->flink != second_va || first_link->blink != head_va ||
+            second_link->flink != head_va || second_link->blink != first_va)
+            return fail("multi-module loader list is not circular or correctly linked");
+    }
+    if (second->dll_base != modules[1].image_base ||
+        second->entry_point != 0u ||
+        second->full_dll_name.length != sizeof(dll_path) ||
+        second->base_dll_name.length != 18u)
+        return fail("multi-module loader metadata mismatch");
+    struct pros_win_ldr_data_input overlapping[2] = { modules[0], modules[1] };
+    overlapping[1].image_base = modules[0].image_base + 0x1000u;
+    if (pros_win_ldr_data_build_many(ldr_mapping, PROS_WIN_PEB_LDR_USER_VA,
+                                    overlapping, 2u) == 0)
+        return fail("multi-module loader accepted overlapping image ranges");
+    if (pros_win_ldr_data_build_many(ldr_mapping, PROS_WIN_PEB_LDR_USER_VA,
+                                    modules, 0u) == 0)
+        return fail("multi-module loader accepted an empty module set");
+
     puts("Windows x64 PEB ABI and initialization tests passed.");
     return 0;
 }
