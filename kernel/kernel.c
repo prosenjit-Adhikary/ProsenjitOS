@@ -14,6 +14,7 @@
 #include "process.h"
 #include "thread.h"
 #include "timer.h"
+#include "input.h"
 #include "intent.h"
 #include "ipc.h"
 #include "usercopy.h"
@@ -178,6 +179,7 @@ static struct idt_gate idt[IDT_ENTRIES];
 extern void idt_load(const struct idt_pointer *ptr);
 extern void isr128(void);
 extern void isr32(void);
+extern void isr33(void);
 extern void enter_user_mode(uint64_t entry, uint64_t stack_top, uint64_t initial_handle);
 extern void cpu_load_tss(void);
 extern int cpu_set_kernel_stack(uint64_t stack_top);
@@ -247,6 +249,7 @@ void idt_init(void) {
      * cannot recursively destroy the first fault report. */
     idt_set_gate(14, handlers[14], 3);
     idt_set_gate(32, isr32, 0);
+    idt_set_gate(33, isr33, 0);
     /* CPL3 syscall entry uses the scheduler-published per-thread RSP0.
      * Keep IST=0 so each syscall frame lives on its owning thread's kernel
      * stack rather than the shared IST1 stack. */
@@ -534,6 +537,21 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: PIT timer initialized at 100 Hz\n");
+    if (pros_input_selftest() != PROS_INPUT_OK) {
+        serial_write("ProsenjitOS: ERROR native input queue/decoder self-test failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    pros_input_init();
+    {
+        int keyboard_rc = pros_ps2_keyboard_init();
+        if (keyboard_rc == PROS_INPUT_OK) {
+            serial_write("ProsenjitOS: PS/2 keyboard input IRQ1 online\n");
+        } else {
+            serial_write("ProsenjitOS: PS/2 keyboard unavailable rc=");
+            serial_hex64((uint64_t)(int64_t)keyboard_rc);
+            serial_write("\n");
+        }
+    }
     serial_write("ProsenjitOS: IDT loaded; exceptions armed; hardware IRQs masked\n");
     serial_write("ProsenjitOS: boot handoff address = "); serial_hex64(boot_info); serial_write("\n");
     serial_write("ProsenjitOS: x86-64 long mode active\n");
