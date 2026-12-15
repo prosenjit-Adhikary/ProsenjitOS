@@ -142,6 +142,9 @@ int pros_win_process_parameters_build(
         cursor += n;
     }
 
+    /* Both RTL length fields describe the complete normalized block,
+     * including the packed strings and environment that follow the prefix. */
+    parameters->length = cursor;
     parameters->maximum_length = cursor;
     return pros_win_process_parameters_validate(parameters);
 }
