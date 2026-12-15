@@ -60,6 +60,11 @@ gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" \
     "$ROOT/tests/windows_process_parameters_test.c" \
     -o "$BUILD/windows_process_parameters_test"
 "$BUILD/windows_process_parameters_test"
+# Parse hostile Windows PE32+ images without mapping or executing them.
+gcc -std=c11 -Wall -Wextra -Werror -I"$ROOT/include" \
+    "$ROOT/user/windows/pe_image.c" "$ROOT/tests/windows_pe_test.c" \
+    -o "$BUILD/windows_pe_test"
+"$BUILD/windows_pe_test"
 "$BUILD/boot_protocol_test"
 
 # Exercise the real PMM initializer against a parsed v1 handoff. The host
