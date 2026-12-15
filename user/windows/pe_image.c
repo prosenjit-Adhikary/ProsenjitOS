@@ -5,6 +5,7 @@
 #define PE_COFF_HEADER_SIZE 20u
 #define PE_OPTIONAL_FIXED_SIZE 112u
 #define PE_SECTION_HEADER_SIZE 40u
+#define PE_DIRECTORY_EXPORT 0u
 #define PE_DIRECTORY_IMPORT 1u
 #define PE_DIRECTORY_BASERELOC 5u
 #define PE_SCN_MEM_EXECUTE 0x20000000u
@@ -138,6 +139,15 @@ int pros_win_pe_parse(const uint8_t *file, uint64_t file_size,
     parsed.subsystem = pe_u16(optional + 68u);
     parsed.section_count = section_count;
 
+    if (directory_count > PE_DIRECTORY_EXPORT) {
+        const uint8_t *directory = optional + PE_OPTIONAL_FIXED_SIZE +
+                                   PE_DIRECTORY_EXPORT * 8u;
+        parsed.export_rva = pe_u32(directory);
+        parsed.export_size = pe_u32(directory + 4u);
+        if (!pe_directory_valid(parsed.export_rva, parsed.export_size,
+                                image_size))
+            return PROS_WIN_PE_EBOUNDS;
+    }
     if (directory_count > PE_DIRECTORY_IMPORT) {
         const uint8_t *directory = optional + PE_OPTIONAL_FIXED_SIZE +
                                    PE_DIRECTORY_IMPORT * 8u;
@@ -164,7 +174,7 @@ int pros_win_pe_parse(const uint8_t *file, uint64_t file_size,
      * Directory 4 is a file-offset certificate table; it is still unsupported.
      */
     for (uint32_t i = 0u; i < directory_count; ++i) {
-        if (i == PE_DIRECTORY_BASERELOC)
+        if (i == PE_DIRECTORY_EXPORT || i == PE_DIRECTORY_BASERELOC)
             continue;
         const uint8_t *directory = optional + PE_OPTIONAL_FIXED_SIZE + i * 8u;
         if (pe_u32(directory) != 0u || pe_u32(directory + 4u) != 0u)
@@ -252,6 +262,185 @@ int pros_win_pe_parse(const uint8_t *file, uint64_t file_size,
 
     *out = parsed;
     return PROS_WIN_PE_OK;
+}
+
+#define PE_EXPORT_DIRECTORY_SIZE 40u
+#define PE_EXPORT_MAX_STRING 4096u
+
+struct pe_export_view {
+    uint32_t ordinal_base;
+    uint32_t function_count;
+    uint32_t name_count;
+    uint32_t functions_rva;
+    uint32_t names_rva;
+    uint32_t ordinals_rva;
+};
+
+static int pe_export_string_length(const uint8_t *image, uint32_t image_size,
+                                   uint32_t rva, uint32_t limit,
+                                   uint32_t *length_out)
+{
+    uint32_t length = 0u;
+    if (!image || !length_out || rva >= image_size ||
+        limit > image_size - rva)
+        return -1;
+    while (length < limit && image[rva + length] != 0u)
+        ++length;
+    if (length == limit || length > PE_EXPORT_MAX_STRING)
+        return -1;
+    *length_out = length;
+    return 0;
+}
+
+static int pe_export_view_init(const uint8_t *image, uint32_t image_size,
+                               const struct pros_win_pe_image *metadata,
+                               struct pe_export_view *view)
+{
+    const uint8_t *directory;
+    uint32_t module_name_rva, module_name_length;
+    uint64_t function_bytes, name_bytes, ordinal_bytes;
+    if (!image || !metadata || !view || image_size == 0u ||
+        metadata->image_size != image_size ||
+        metadata->export_rva == 0u || metadata->export_size < PE_EXPORT_DIRECTORY_SIZE ||
+        !pe_range(metadata->export_rva, metadata->export_size, image_size))
+        return PROS_WIN_PE_EINVAL;
+    directory = image + metadata->export_rva;
+    view->ordinal_base = pe_u32(directory + 16u);
+    view->function_count = pe_u32(directory + 20u);
+    view->name_count = pe_u32(directory + 24u);
+    view->functions_rva = pe_u32(directory + 28u);
+    view->names_rva = pe_u32(directory + 32u);
+    view->ordinals_rva = pe_u32(directory + 36u);
+    module_name_rva = pe_u32(directory + 12u);
+    if (view->function_count == 0u ||
+        view->function_count > image_size / sizeof(uint32_t) ||
+        view->name_count > view->function_count ||
+        view->name_count > image_size / sizeof(uint32_t) ||
+        view->functions_rva == 0u ||
+        (view->name_count != 0u &&
+         (view->names_rva == 0u || view->ordinals_rva == 0u)))
+        return PROS_WIN_PE_EFORMAT;
+    function_bytes = (uint64_t)view->function_count * sizeof(uint32_t);
+    name_bytes = (uint64_t)view->name_count * sizeof(uint32_t);
+    ordinal_bytes = (uint64_t)view->name_count * sizeof(uint16_t);
+    if (!pe_range(view->functions_rva, function_bytes, image_size) ||
+        !pe_range(view->names_rva, name_bytes, image_size) ||
+        !pe_range(view->ordinals_rva, ordinal_bytes, image_size))
+        return PROS_WIN_PE_EBOUNDS;
+    if (pe_export_string_length(image, image_size, module_name_rva,
+                                image_size - module_name_rva,
+                                &module_name_length) != 0)
+        return PROS_WIN_PE_EBOUNDS;
+    for (uint32_t i = 0u; i < view->function_count; ++i) {
+        uint32_t function_rva = pe_u32(image + view->functions_rva +
+                                       (uint64_t)i * sizeof(uint32_t));
+        if (function_rva != 0u && function_rva >= image_size)
+            return PROS_WIN_PE_EBOUNDS;
+    }
+    for (uint32_t i = 0u; i < view->name_count; ++i) {
+        uint32_t name_rva = pe_u32(image + view->names_rva +
+                                   (uint64_t)i * sizeof(uint32_t));
+        uint16_t ordinal_index = pe_u16(image + view->ordinals_rva +
+                                        (uint64_t)i * sizeof(uint16_t));
+        uint32_t name_length;
+        if (ordinal_index >= view->function_count ||
+            pe_export_string_length(image, image_size, name_rva,
+                                    image_size - name_rva,
+                                    &name_length) != 0)
+            return PROS_WIN_PE_EBOUNDS;
+    }
+    return PROS_WIN_PE_OK;
+}
+
+static int pe_export_result_for_index(
+    const uint8_t *image, uint32_t image_size,
+    const struct pros_win_pe_image *metadata,
+    const struct pe_export_view *view, uint32_t index,
+    struct pros_win_pe_export_result *result)
+{
+    uint32_t function_rva;
+    uint64_t ordinal;
+    uint64_t export_end = (uint64_t)metadata->export_rva +
+                          metadata->export_size;
+    if (index >= view->function_count)
+        return PROS_WIN_PE_ENOTFOUND;
+    function_rva = pe_u32(image + view->functions_rva +
+                          (uint64_t)index * sizeof(uint32_t));
+    if (function_rva == 0u)
+        return PROS_WIN_PE_ENOTFOUND;
+    ordinal = (uint64_t)view->ordinal_base + index;
+    if (ordinal > UINT32_MAX)
+        return PROS_WIN_PE_EBOUNDS;
+    result->function_rva = function_rva;
+    result->ordinal = (uint32_t)ordinal;
+    result->is_forwarder =
+        function_rva >= metadata->export_rva && function_rva < export_end;
+    result->forwarder_rva = 0u;
+    if (result->is_forwarder) {
+        uint32_t forwarder_length;
+        if (pe_export_string_length(image, image_size, function_rva,
+                (uint32_t)(export_end - function_rva),
+                &forwarder_length) != 0)
+            return PROS_WIN_PE_EBOUNDS;
+        result->forwarder_rva = function_rva;
+    }
+    return PROS_WIN_PE_OK;
+}
+
+int pros_win_pe_export_lookup_name(
+    const uint8_t *mapped_image, uint32_t image_size,
+    const struct pros_win_pe_image *metadata, const char *name,
+    struct pros_win_pe_export_result *result)
+{
+    struct pe_export_view view;
+    uint32_t requested_length = 0u;
+    if (!mapped_image || !metadata || !name || !result)
+        return PROS_WIN_PE_EINVAL;
+    while (requested_length < PE_EXPORT_MAX_STRING &&
+           name[requested_length] != '\0')
+        ++requested_length;
+    if (requested_length == 0u || requested_length == PE_EXPORT_MAX_STRING)
+        return PROS_WIN_PE_EINVAL;
+    int rc = pe_export_view_init(mapped_image, image_size, metadata, &view);
+    if (rc != PROS_WIN_PE_OK)
+        return rc;
+    for (uint32_t i = 0u; i < view.name_count; ++i) {
+        uint32_t name_rva = pe_u32(mapped_image + view.names_rva +
+                                   (uint64_t)i * sizeof(uint32_t));
+        uint32_t length = 0u;
+        if (pe_export_string_length(mapped_image, image_size, name_rva,
+                                    image_size - name_rva, &length) != 0)
+            return PROS_WIN_PE_EBOUNDS;
+        if (length != requested_length ||
+            memcmp(mapped_image + name_rva, name, length) != 0)
+            continue;
+        uint16_t ordinal_index = pe_u16(mapped_image + view.ordinals_rva +
+                                        (uint64_t)i * sizeof(uint16_t));
+        return pe_export_result_for_index(mapped_image, image_size, metadata,
+                                          &view, ordinal_index, result);
+    }
+    return PROS_WIN_PE_ENOTFOUND;
+}
+
+int pros_win_pe_export_lookup_ordinal(
+    const uint8_t *mapped_image, uint32_t image_size,
+    const struct pros_win_pe_image *metadata, uint32_t ordinal,
+    struct pros_win_pe_export_result *result)
+{
+    struct pe_export_view view;
+    uint64_t index;
+    if (!mapped_image || !metadata || !result)
+        return PROS_WIN_PE_EINVAL;
+    int rc = pe_export_view_init(mapped_image, image_size, metadata, &view);
+    if (rc != PROS_WIN_PE_OK)
+        return rc;
+    if (ordinal < view.ordinal_base)
+        return PROS_WIN_PE_ENOTFOUND;
+    index = (uint64_t)ordinal - view.ordinal_base;
+    if (index >= view.function_count)
+        return PROS_WIN_PE_ENOTFOUND;
+    return pe_export_result_for_index(mapped_image, image_size, metadata,
+                                      &view, (uint32_t)index, result);
 }
 
 static int pe_compute_delta(uint64_t preferred, uint64_t actual,
