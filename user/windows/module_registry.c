@@ -81,6 +81,7 @@ int pros_win_module_registry_add(
         registry->count > PROS_WIN_MODULE_REGISTRY_MAX ||
         image_size == 0u || image_size > WIN_MODULE_IMAGE_MAX ||
         metadata->image_size != image_size ||
+        metadata->section_count > PROS_WIN_PE_MAX_SECTIONS ||
         image_base < WIN_MODULE_USER_MIN ||
         image_base >= WIN_MODULE_USER_MAX ||
         (image_base & 0xFFFu) != 0u ||
