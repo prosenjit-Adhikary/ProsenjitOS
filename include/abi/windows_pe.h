@@ -76,6 +76,18 @@ int pros_win_pe_import_validate(const uint8_t *mapped_image,
                                 uint32_t image_size,
                                 const struct pros_win_pe_image *metadata);
 
+/* Resolve imports through a caller-owned module/API resolver and patch the
+ * staged image's IAT. symbol_name is NULL for ordinal imports. On failure,
+ * the caller must discard the staged image because earlier IAT slots may
+ * already have been written. The resolver must return a nonzero user VA. */
+typedef int (*pros_win_pe_import_resolver_fn)(
+    void *context, const char *module_name, const char *symbol_name,
+    uint16_t hint, uint16_t ordinal, uint64_t *address_out);
+int pros_win_pe_import_bind(uint8_t *mapped_image, uint32_t image_size,
+                            const struct pros_win_pe_image *metadata,
+                            pros_win_pe_import_resolver_fn resolver,
+                            void *context);
+
 /* Bounds-checked PE32+ AMD64 file parser. It does not map or execute images. */
 int pros_win_pe_parse(const uint8_t *file, uint64_t file_size,
                       struct pros_win_pe_image *out);
