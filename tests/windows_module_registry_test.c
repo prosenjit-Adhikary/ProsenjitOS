@@ -9,6 +9,35 @@ static void put32(uint8_t *p, uint32_t v) {
 }
 static int fail(const char *s) { fprintf(stderr,"windows_module_registry_test: %s\n",s); return 1; }
 
+static void build_forwarder_test_image(
+    uint8_t image[0x2000], struct pros_win_pe_image *metadata,
+    const char *module_name, const char *forwarder)
+{
+    memset(image, 0, 0x2000u);
+    memset(metadata, 0, sizeof(*metadata));
+    metadata->image_size = 0x2000u;
+    metadata->section_count = 1u;
+    metadata->sections[0].virtual_address = 0x1000u;
+    metadata->sections[0].virtual_size = 0x1000u;
+    metadata->sections[0].characteristics = 0x60000020u;
+    metadata->export_rva = 0x1000u;
+    metadata->export_size = 0x200u;
+    put32(image + 0x1000u + 12u, 0x1050u);
+    put32(image + 0x1000u + 16u, 10u);
+    put32(image + 0x1000u + 20u, 1u);
+    put32(image + 0x1000u + 24u, 1u);
+    put32(image + 0x1000u + 28u, 0x1080u);
+    put32(image + 0x1000u + 32u, 0x1090u);
+    put32(image + 0x1000u + 36u, 0x10A0u);
+    memcpy(image + 0x1050u, module_name, strlen(module_name) + 1u);
+    memcpy(image + 0x1060u, "TestExport", 11u);
+    put32(image + 0x1080u, forwarder ? 0x10B0u : 0x1200u);
+    put32(image + 0x1090u, 0x1060u);
+    put16(image + 0x10A0u, 0u);
+    if (forwarder)
+        memcpy(image + 0x10B0u, forwarder, strlen(forwarder) + 1u);
+}
+
 int main(void)
 {
     uint8_t image[0x2000] = {0};
@@ -18,6 +47,11 @@ int main(void)
     struct pros_win_module_registry registry;
     const struct pros_win_module *module = 0;
     uint64_t address = 0u;
+    uint8_t chain_images[9][0x2000];
+    struct pros_win_pe_image chain_metadata[9];
+    char chain_names[9][PROS_WIN_MODULE_NAME_MAX];
+    char chain_forwarders[8][PROS_WIN_MODULE_NAME_MAX + 16u];
+    struct pros_win_module_registry chain_registry;
 
     metadata.image_size = sizeof(image);
     metadata.section_count = 1u;
@@ -157,6 +191,33 @@ int main(void)
         address != 0u)
         return fail("forwarder cycle was not rejected");
     put32(target_image+0x1080u,0x1200u);
+
+    /*
+     * The resolver must stop at its documented forwarding depth even when
+     * every individual PE export and target module is otherwise valid.
+     */
+    pros_win_module_registry_init(&chain_registry);
+    for (uint32_t i = 0u; i < 9u; ++i) {
+        snprintf(chain_names[i], sizeof(chain_names[i]), "chain%02u.dll", i);
+        if (i < 8u) {
+            snprintf(chain_forwarders[i], sizeof(chain_forwarders[i]),
+                     "chain%02u.dll.TestExport", i + 1u);
+            build_forwarder_test_image(chain_images[i], &chain_metadata[i],
+                                       chain_names[i], chain_forwarders[i]);
+        } else {
+            build_forwarder_test_image(chain_images[i], &chain_metadata[i],
+                                       chain_names[i], 0);
+        }
+        if (pros_win_module_registry_add(&chain_registry, chain_names[i],
+                0x0000008300000000ULL + (uint64_t)i * 0x3000u,
+                chain_images[i], sizeof(chain_images[i]),
+                &chain_metadata[i]) != PROS_WIN_MODULE_OK)
+            return fail("bounded forwarder-chain module registration failed");
+    }
+    if (pros_win_module_registry_resolve(&chain_registry, "chain00.dll",
+            "TestExport", 0u, &address) != PROS_WIN_MODULE_EUNSUPPORTED ||
+        address != 0u)
+        return fail("forwarder depth limit was not enforced");
 
     /* Data exports must not be returned as executable entry points. */
     put32(image+0x1080u,0x1200u);
