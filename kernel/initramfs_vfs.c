@@ -262,7 +262,7 @@ static int cpio_provider_probe(struct pros_block_device *device)
         device ? (struct cpio_vfs_state *)device->private_data : 0;
     return state == &cpio_state &&
            state->magic == CPIO_VFS_STATE_MAGIC && state->filesystem
-        ? PROS_VFS_PROVIDER_OK : PROS_VFS_PROVIDER_NO_MATCH;
+        ? PROS_VFS_OK : PROS_VFS_PROVIDER_NO_MATCH;
 }
 
 static int cpio_provider_mount(struct pros_vfs_provider *provider,
@@ -292,7 +292,7 @@ static int cpio_provider_mount(struct pros_vfs_provider *provider,
     }
     (void)vfs_vnode_put(&root->vnode); /* The mount owns the root reference. */
     state->mounted = 1u;
-    return PROS_VFS_PROVIDER_OK;
+    return PROS_VFS_OK;
 }
 
 static int cpio_provider_sync(struct pros_vfs_provider *provider,
@@ -300,7 +300,7 @@ static int cpio_provider_sync(struct pros_vfs_provider *provider,
 {
     return provider == &cpio_provider && mount &&
            mount->private_data == &cpio_state
-        ? PROS_VFS_PROVIDER_OK : PROS_VFS_PROVIDER_EINVAL;
+        ? PROS_VFS_OK : PROS_VFS_EINVAL;
 }
 
 static int cpio_provider_unmount(struct pros_vfs_provider *provider,
@@ -308,12 +308,12 @@ static int cpio_provider_unmount(struct pros_vfs_provider *provider,
 {
     if (provider != &cpio_provider || !mount ||
         mount->private_data != &cpio_state)
-        return PROS_VFS_PROVIDER_EINVAL;
+        return PROS_VFS_EINVAL;
     cpio_state.mounted = 0u;
     cpio_state.filesystem = 0;
     cpio_state.magic = 0u;
     cpio_state.device.private_data = 0;
-    return PROS_VFS_PROVIDER_OK;
+    return PROS_VFS_OK;
 }
 
 static const struct pros_vfs_vnode_ops cpio_directory_vnode_ops = {
@@ -371,7 +371,7 @@ int pros_initramfs_vfs_mount(const struct pros_initramfs *filesystem,
     registered = pros_vfs_provider_find(cpio_provider.name);
     if (!registered) {
         rc = pros_vfs_provider_register(&cpio_provider);
-        if (rc != PROS_VFS_PROVIDER_OK) {
+        if (rc != PROS_VFS_OK) {
             cpio_state.filesystem = 0;
             cpio_state.magic = 0u;
             return PROS_VFS_EIO;
@@ -384,7 +384,7 @@ int pros_initramfs_vfs_mount(const struct pros_initramfs *filesystem,
 
     rc = pros_vfs_provider_mount_device(&cpio_provider, mount,
                                         &cpio_state.device, 0, 0, 1u);
-    if (rc != PROS_VFS_PROVIDER_OK) {
+    if (rc != PROS_VFS_OK) {
         if (mount->provider == &cpio_provider)
             (void)pros_vfs_provider_unmount_device(mount);
         else {

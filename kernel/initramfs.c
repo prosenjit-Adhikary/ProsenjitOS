@@ -4,6 +4,7 @@
 #define NEWC_MAGIC "070701"
 #define NEWC_REGULAR 0100000u
 #define NEWC_DIRECTORY 0040000u
+#define NEWC_COMPONENT_MAX 255u
 
 struct newc_record {
     const char *name;
@@ -68,6 +69,7 @@ static int path_valid(const char *name, uint32_t length)
         if (c == '/') {
             uint32_t component_length = i - component_start;
             if (component_length == 0u ||
+                component_length > NEWC_COMPONENT_MAX ||
                 (component_length == 1u && name[component_start] == '.') ||
                 (component_length == 2u && name[component_start] == '.' &&
                  name[component_start + 1u] == '.'))
@@ -77,7 +79,7 @@ static int path_valid(const char *name, uint32_t length)
     }
 
     uint32_t last_length = length - component_start;
-    if (last_length == 0u ||
+    if (last_length == 0u || last_length > NEWC_COMPONENT_MAX ||
         (last_length == 1u && name[component_start] == '.') ||
         (last_length == 2u && name[component_start] == '.' &&
          name[component_start + 1u] == '.'))

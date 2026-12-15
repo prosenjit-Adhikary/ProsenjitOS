@@ -62,9 +62,12 @@ int main(void)
     {
         size_t cursor = 0u;
         uint32_t iterated = 0u;
-        while (pros_initramfs_next(&fs, &cursor, &entry) == PROS_INITRAMFS_OK)
+        int next_rc;
+        while ((next_rc = pros_initramfs_next(&fs, &cursor, &entry)) ==
+               PROS_INITRAMFS_OK)
             ++iterated;
         CHECK(iterated == fs.entry_count);
+        CHECK(next_rc == PROS_INITRAMFS_ENOENT);
     }
     CHECK(pros_initramfs_lookup(&fs, "etc", &entry) == PROS_INITRAMFS_OK);
     CHECK(entry.type == PROS_INITRAMFS_DIRECTORY && entry.size == 0u);
