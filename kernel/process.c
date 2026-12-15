@@ -10,6 +10,7 @@
 #include "security_monitor.h"
 #include "security_exec.h"
 #include "elf_loader.h"
+#include "windows_loader.h"
 #include "vfs.h"
 #include "linux_vfs_fd.h"
 #include "wait_worker.h"
@@ -856,14 +857,15 @@ static int process_pointer_registered(const struct pros_process *process) {
  * The final publication is protected by the current UP interrupt exclusion.
  * This is not an SMP lock; the API must be upgraded before SMP is enabled.
  */
-int process_spawn(struct pros_process *parent,
-                  struct pros_process *child,
-                  struct pros_thread *thread,
-                  uint64_t pid, uint64_t tid, uint32_t security_level,
-                  const uint8_t *image, uint64_t image_size,
-                  const struct pros_file_admission_record *admission,
-                  const char *const *argv, uint32_t argc,
-                  const char *const *envp, uint32_t envc) {
+static int process_spawn_internal(struct pros_process *parent,
+                         struct pros_process *child,
+                         struct pros_thread *thread,
+                         uint64_t pid, uint64_t tid, uint32_t security_level,
+                         const uint8_t *image, uint64_t image_size,
+                         const struct pros_file_admission_record *admission,
+                         const char *const *argv, uint32_t argc,
+                         const char *const *envp, uint32_t envc,
+                         int windows_image) {
     if (!child || !thread || !image || image_size == 0u ||
         image_size > 0x02000000ULL || !admission ||
         pid == 0u || tid == 0u)
@@ -963,24 +965,102 @@ int process_spawn(struct pros_process *parent,
         goto rollback_process;
     }
 
-    struct pros_elf_load_result loaded;
-    int loader_rc = pros_elf_load_with_args(child, image, image_size,
-                                             argv, argc, envp, envc,
-                                             &loaded);
-    if (loader_rc != PROS_ELF_OK) {
-        failure_code = -1000 + loader_rc;
-        goto rollback_process;
+    uint64_t loaded_entry = 0u;
+    uint64_t loaded_stack_top = 0u;
+    uint64_t loaded_image_base = 0u;
+    if (!windows_image) {
+        struct pros_elf_load_result loaded;
+        int loader_rc = pros_elf_load_with_args(child, image, image_size,
+                                                 argv, argc, envp, envc,
+                                                 &loaded);
+        if (loader_rc != PROS_ELF_OK) {
+            failure_code = -1000 + loader_rc;
+            goto rollback_process;
+        }
+        loaded_entry = loaded.entry;
+        loaded_stack_top = loaded.stack_top;
+    } else {
+        /*
+         * Windows PE32+ startup is a distinct loader path. The native ELF
+         * loader and its stack/ABI remain byte-for-byte on the other branch.
+         * These fixed low user VAs are reserved for the bounded initial
+         * PEB/TEB/process-parameters/stack bootstrap; the PE image allocator
+         * chooses its own disjoint image window.
+         */
+        static const uint64_t peb_va = 0x0000008000002000ULL;
+        static const uint64_t teb_va = 0x0000008000004000ULL;
+        static const uint64_t parameters_va = 0x0000008000006000ULL;
+        static const uint64_t stack_limit = 0x0000008000009000ULL;
+        static const uint64_t stack_top = 0x000000800000A000ULL;
+        static const uint16_t current_directory[] = {'C', ':', '\\'};
+        static const uint16_t image_path[] = {
+            '\\', '?', '?', '\\', 'C', ':', '\\',
+            'p', 'r', 'o', 'g', 'r', 'a', 'm', '.', 'e', 'x', 'e'
+        };
+        static const uint16_t empty_environment[] = {0u, 0u};
+        const struct pros_win_process_parameters_input parameters = {
+            .current_directory = current_directory,
+            .current_directory_bytes = sizeof(current_directory),
+            .image_path = image_path,
+            .image_path_bytes = sizeof(image_path),
+            .command_line = image_path,
+            .command_line_bytes = sizeof(image_path),
+            .environment = empty_environment,
+            .environment_bytes = sizeof(empty_environment)
+        };
+        struct pros_win_load_result loaded;
+        int loader_rc = pros_windows_pe_load_image(child, image, image_size,
+                                                    &loaded);
+        if (loader_rc != PROS_WIN_LOADER_OK) {
+            failure_code = -1100 + loader_rc;
+            goto rollback_process;
+        }
+        loaded_entry = loaded.entry;
+        loaded_image_base = loaded.image_base;
+
+        uint64_t stack_page = physical_page_alloc_user();
+        if (!stack_page) {
+            failure_code = -2101;
+            goto rollback_process;
+        }
+        for (uint64_t off = 0u; off < PROSENJIT_PAGE_SIZE; ++off)
+            ((uint8_t *)(uintptr_t)stack_page)[off] = 0u;
+        if (address_space_map_user_page_owned_fresh(
+                &child->address_space, stack_limit, stack_page,
+                PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
+            physical_page_free(stack_page);
+            failure_code = -2102;
+            goto rollback_process;
+        }
+        loaded_stack_top = stack_top;
+        child->user_entry = loaded_entry;
+        child->user_stack_top = loaded_stack_top;
+
+        if (process_attach_windows_parameters(child, parameters_va,
+                                               &parameters) != 0 ||
+            process_attach_windows_peb(child, peb_va, loaded_image_base,
+                                       0u, parameters_va, 0u, 1u) != 0) {
+            failure_code = -2103;
+            goto rollback_process;
+        }
     }
     if (process_spawn_test_should_fail(PROS_PROCESS_SPAWN_FAIL_AFTER_ELF_LOAD)) {
         failure_code = -5003;
         goto rollback_process;
     }
 
-    child->user_entry = loaded.entry;
-    child->user_stack_top = loaded.stack_top;
+    child->user_entry = loaded_entry;
+    child->user_stack_top = loaded_stack_top;
 
-    if (thread_init(thread, child, tid, loaded.entry) != 0) {
+    if (thread_init(thread, child, tid, loaded_entry) != 0) {
         failure_code = -2001;
+        goto rollback_process;
+    }
+    if (windows_image &&
+        thread_attach_windows_teb(thread, 0x0000008000004000ULL,
+                                  loaded_stack_top,
+                                  loaded_stack_top - PROSENJIT_PAGE_SIZE) != 0) {
+        failure_code = -2104;
         goto rollback_process;
     }
     if (process_spawn_test_should_fail(
@@ -1038,6 +1118,34 @@ rollback_process:
         return abort_rc == 0 ? failure_code : -4000 + abort_rc;
     }
 }
+
+int process_spawn(struct pros_process *parent,
+                  struct pros_process *child,
+                  struct pros_thread *thread,
+                  uint64_t pid, uint64_t tid, uint32_t security_level,
+                  const uint8_t *image, uint64_t image_size,
+                  const struct pros_file_admission_record *admission,
+                  const char *const *argv, uint32_t argc,
+                  const char *const *envp, uint32_t envc)
+{
+    return process_spawn_internal(parent, child, thread, pid, tid,
+                                  security_level, image, image_size,
+                                  admission, argv, argc, envp, envc, 0);
+}
+
+int process_spawn_windows(struct pros_process *parent,
+                          struct pros_process *child,
+                          struct pros_thread *thread,
+                          uint64_t pid, uint64_t tid,
+                          uint32_t security_level,
+                          const uint8_t *image, uint64_t image_size,
+                          const struct pros_file_admission_record *admission)
+{
+    return process_spawn_internal(parent, child, thread, pid, tid,
+                                  security_level, image, image_size,
+                                  admission, 0, 0u, 0, 0u, 1);
+}
+
 
 int process_spawn_abort(struct pros_process *child,
                         struct pros_thread *thread) {
