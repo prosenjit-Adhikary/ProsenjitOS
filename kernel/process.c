@@ -865,7 +865,9 @@ static int process_spawn_internal(struct pros_process *parent,
                          const struct pros_file_admission_record *admission,
                          const char *const *argv, uint32_t argc,
                          const char *const *envp, uint32_t envc,
-                         int windows_image) {
+                         int windows_image,
+                         const uint16_t *windows_image_path,
+                         uint16_t windows_image_path_bytes) {
     if (!child || !thread || !image || image_size == 0u ||
         image_size > 0x02000000ULL || !admission ||
         pid == 0u || tid == 0u)
@@ -992,18 +994,24 @@ static int process_spawn_internal(struct pros_process *parent,
         static const uint64_t stack_limit = 0x0000008000009000ULL;
         static const uint64_t stack_top = 0x000000800000A000ULL;
         static const uint16_t current_directory[] = {'C', ':', '\\'};
-        static const uint16_t image_path[] = {
+        static const uint16_t default_image_path[] = {
             '\\', '?', '?', '\\', 'C', ':', '\\',
             'p', 'r', 'o', 'g', 'r', 'a', 'm', '.', 'e', 'x', 'e'
         };
         static const uint16_t empty_environment[] = {0u, 0u};
+        const uint16_t *effective_image_path = windows_image_path
+                                                   ? windows_image_path
+                                                   : default_image_path;
+        uint16_t effective_image_path_bytes = windows_image_path
+                                                   ? windows_image_path_bytes
+                                                   : (uint16_t)sizeof(default_image_path);
         const struct pros_win_process_parameters_input parameters = {
             .current_directory = current_directory,
             .current_directory_bytes = sizeof(current_directory),
-            .image_path = image_path,
-            .image_path_bytes = sizeof(image_path),
-            .command_line = image_path,
-            .command_line_bytes = sizeof(image_path),
+            .image_path = effective_image_path,
+            .image_path_bytes = effective_image_path_bytes,
+            .command_line = effective_image_path,
+            .command_line_bytes = effective_image_path_bytes,
             .environment = empty_environment,
             .environment_bytes = sizeof(empty_environment)
         };
@@ -1129,7 +1137,7 @@ int process_spawn(struct pros_process *parent,
 {
     return process_spawn_internal(parent, child, thread, pid, tid,
                                   security_level, image, image_size,
-                                  admission, argv, argc, envp, envc, 0);
+                                  admission, argv, argc, envp, envc, 0, 0, 0u);
 }
 
 int process_spawn_windows(struct pros_process *parent,
@@ -1142,7 +1150,7 @@ int process_spawn_windows(struct pros_process *parent,
 {
     return process_spawn_internal(parent, child, thread, pid, tid,
                                   security_level, image, image_size,
-                                  admission, 0, 0u, 0, 0u, 1);
+                                  admission, 0, 0u, 0, 0u, 1, 0, 0u);
 }
 
 
@@ -1393,6 +1401,56 @@ int process_spawn_windows_owned(
     return PROS_VFS_OK;
 }
 
+/* Owned PE spawn variant carrying the actual VFS path into process parameters. */
+static int process_spawn_windows_owned_path(
+    struct pros_process *parent, uint32_t security_level,
+    const uint8_t *image, uint64_t image_size,
+    const struct pros_file_admission_record *admission,
+    const uint16_t *windows_path, uint16_t windows_path_bytes,
+    uint64_t *pid_out)
+{
+    uint64_t irq_flags;
+    uint32_t slot = PROS_PROCESS_OWNED_SLOT_COUNT;
+    uint64_t pid, tid;
+    struct pros_process *child;
+    struct pros_thread *thread;
+    int rc;
+    if (pid_out) *pid_out = 0u;
+    if (!pid_out || !image || image_size == 0u || !admission ||
+        !windows_path || windows_path_bytes == 0u ||
+        (windows_path_bytes & 1u) != 0u)
+        return PROS_VFS_EINVAL;
+    irq_flags = process_irq_save();
+    for (uint32_t i = 0u; i < PROS_PROCESS_OWNED_SLOT_COUNT; ++i)
+        if (!process_owned_slot_used[i]) { slot = i; break; }
+    if (slot == PROS_PROCESS_OWNED_SLOT_COUNT ||
+        next_pid == 0u || next_pid == UINT64_MAX ||
+        process_next_owned_tid == 0u || process_next_owned_tid == UINT64_MAX) {
+        process_irq_restore(irq_flags);
+        return PROS_VFS_EBUSY;
+    }
+    pid = next_pid++;
+    tid = process_next_owned_tid++;
+    child = &process_owned_slots[slot];
+    thread = &process_owned_threads[slot];
+    process_owned_slot_used[slot] = 1u;
+    *pid_out = pid;
+    process_irq_restore(irq_flags);
+    rc = process_spawn_internal(parent, child, thread, pid, tid,
+                                security_level, image, image_size, admission,
+                                0, 0u, 0, 0u, 1,
+                                windows_path, windows_path_bytes);
+    if (rc != 0) {
+        irq_flags = process_irq_save();
+        if (child->object.type != PROS_OBJECT_PROCESS ||
+            child->object.refcount == 0u)
+            process_owned_slot_release(child);
+        process_irq_restore(irq_flags);
+        return rc;
+    }
+    return PROS_VFS_OK;
+}
+
 int process_spawn_owned_retry_abort(uint64_t pid)
 {
     if (pid == 0u)
@@ -1457,8 +1515,57 @@ struct pros_thread *process_owned_thread_lookup(uint64_t pid)
     return found;
 }
 
+/* Strict UTF-8 to UTF-16 conversion for the guest image path. */
+static int process_windows_path_to_utf16(const char *path,
+                                         uint16_t *output,
+                                         uint16_t *bytes_out)
+{
+    static const uint16_t prefix[] = {
+        '\\', '?', '?', '\\', 'P', 'r', 'o', 's', 'e',
+        'n', 'j', 'i', 't', 'O', 'S'
+    };
+    uint32_t used = 0u;
+    if (!path || !output || !bytes_out || path[0] != '/')
+        return PROS_VFS_EINVAL;
+    for (uint32_t i = 0u; i < sizeof(prefix) / sizeof(prefix[0]); ++i)
+        output[used++] = prefix[i];
+    for (uint32_t i = 0u; path[i] != '\0';) {
+        uint32_t cp, need;
+        uint8_t b0 = (uint8_t)path[i];
+        if (b0 < 0x80u) { cp = b0; need = 1u; }
+        else if (b0 >= 0xC2u && b0 <= 0xDFu) { cp = b0 & 0x1Fu; need = 2u; }
+        else if (b0 >= 0xE0u && b0 <= 0xEFu) { cp = b0 & 0x0Fu; need = 3u; }
+        else if (b0 >= 0xF0u && b0 <= 0xF4u) { cp = b0 & 0x07u; need = 4u; }
+        else return PROS_VFS_EINVAL;
+        for (uint32_t n = 1u; n < need; ++n) {
+            uint8_t bx = (uint8_t)path[i + n];
+            if (bx == 0u || (bx & 0xC0u) != 0x80u)
+                return PROS_VFS_EINVAL;
+            cp = (cp << 6) | (bx & 0x3Fu);
+        }
+        if ((need == 2u && cp < 0x80u) ||
+            (need == 3u && cp < 0x800u) ||
+            (need == 4u && cp < 0x10000u) ||
+            cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu))
+            return PROS_VFS_EINVAL;
+        if (cp <= 0xFFFFu) {
+            if (used >= 1000u) return PROS_VFS_EOVERFLOW;
+            output[used++] = (uint16_t)cp;
+        } else {
+            if (used > 998u) return PROS_VFS_EOVERFLOW;
+            cp -= 0x10000u;
+            output[used++] = (uint16_t)(0xD800u | (cp >> 10));
+            output[used++] = (uint16_t)(0xDC00u | (cp & 0x3FFu));
+        }
+        i += need;
+    }
+    if (used > 1000u) return PROS_VFS_EOVERFLOW;
+    *bytes_out = (uint16_t)(used * sizeof(uint16_t));
+    return PROS_VFS_OK;
+}
+
 /*
- * Resolve, authorize, snapshot and stage an ELF from the current parent's
+ * Resolve, authorize, snapshot and stage an ELF or PE from the current parent's
  * retained root mount. Publication happens only after exact-byte admission
  * and successful provider close. Close/mount-release failures retain a
  * kernel-owned cleanup slot and token for retry.
@@ -1554,11 +1661,17 @@ int process_spawn_path_owned(struct pros_process *parent, const char *path,
         return process_exec_stage_fail(slot_index, PROS_VFS_EIO,
                                        cleanup_token_out);
 
-    /* ELF validity is established by the kernel, never provider metadata. */
+    /* Detect format from staged bytes, never from the filename suffix. */
+    struct pros_win_pe_image pe_image;
+    int is_windows_image = 0;
     rc = pros_elf_validate(slot->image, image_size);
-    if (rc != PROS_ELF_OK)
-        return process_exec_stage_fail(slot_index, PROS_VFS_ECORRUPT,
-                                       cleanup_token_out);
+    if (rc != PROS_ELF_OK) {
+        rc = pros_win_pe_parse(slot->image, image_size, &pe_image);
+        if (rc != PROS_WIN_PE_OK)
+            return process_exec_stage_fail(slot_index, PROS_VFS_ECORRUPT,
+                                           cleanup_token_out);
+        is_windows_image = 1;
+    }
 
     rc = vfs_file_get_security_metadata(&slot->file, &security_metadata);
     if (rc != PROS_VFS_OK)
@@ -1594,9 +1707,20 @@ int process_spawn_path_owned(struct pros_process *parent, const char *path,
     }
     process_irq_restore(irq_flags);
 
-    rc = process_spawn_owned(parent, PROS_SECURITY_LIMITED, slot->image,
-                             image_size, &admission, argv, argc,
-                             envp, envc, pid_out);
+    if (is_windows_image) {
+        uint16_t windows_path[1000];
+        uint16_t windows_path_bytes = 0u;
+        rc = process_windows_path_to_utf16(path, windows_path,
+                                           &windows_path_bytes);
+        if (rc == PROS_VFS_OK)
+            rc = process_spawn_windows_owned_path(
+                parent, PROS_SECURITY_LIMITED, slot->image, image_size,
+                &admission, windows_path, windows_path_bytes, pid_out);
+    } else {
+        rc = process_spawn_owned(parent, PROS_SECURITY_LIMITED, slot->image,
+                                 image_size, &admission, argv, argc,
+                                 envp, envc, pid_out);
+    }
     release_rc = process_exec_stage_release(slot_index);
     if (release_rc != PROS_VFS_OK) {
         irq_flags = process_irq_save();
