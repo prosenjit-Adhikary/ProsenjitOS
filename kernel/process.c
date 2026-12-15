@@ -1332,6 +1332,66 @@ int process_spawn_owned(struct pros_process *parent, uint32_t security_level,
     return PROS_VFS_OK;
 }
 
+/*
+ * Reserve a stable kernel-owned process/thread pair for a Windows PE image.
+ * Admission, PE mapping, PEB/parameters/TEB setup, first-frame construction,
+ * queue admission and publication use the same rollback transaction as the
+ * caller-owned Windows entry point.
+ */
+int process_spawn_windows_owned(
+    struct pros_process *parent, uint32_t security_level,
+    const uint8_t *image, uint64_t image_size,
+    const struct pros_file_admission_record *admission,
+    uint64_t *pid_out)
+{
+    uint64_t irq_flags;
+    uint32_t slot = PROS_PROCESS_OWNED_SLOT_COUNT;
+    uint64_t pid, tid;
+    struct pros_process *child;
+    struct pros_thread *thread;
+    int rc;
+
+    if (pid_out)
+        *pid_out = 0u;
+    if (!pid_out || !image || image_size == 0u || !admission)
+        return PROS_VFS_EINVAL;
+
+    irq_flags = process_irq_save();
+    for (uint32_t i = 0u; i < PROS_PROCESS_OWNED_SLOT_COUNT; ++i) {
+        if (!process_owned_slot_used[i]) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == PROS_PROCESS_OWNED_SLOT_COUNT ||
+        next_pid == 0u || next_pid == UINT64_MAX ||
+        process_next_owned_tid == 0u ||
+        process_next_owned_tid == UINT64_MAX) {
+        process_irq_restore(irq_flags);
+        return PROS_VFS_EBUSY;
+    }
+
+    pid = next_pid++;
+    tid = process_next_owned_tid++;
+    child = &process_owned_slots[slot];
+    thread = &process_owned_threads[slot];
+    process_owned_slot_used[slot] = 1u;
+    *pid_out = pid;
+    process_irq_restore(irq_flags);
+
+    rc = process_spawn_windows(parent, child, thread, pid, tid,
+                               security_level, image, image_size, admission);
+    if (rc != 0) {
+        irq_flags = process_irq_save();
+        if (child->object.type != PROS_OBJECT_PROCESS ||
+            child->object.refcount == 0u)
+            process_owned_slot_release(child);
+        process_irq_restore(irq_flags);
+        return rc;
+    }
+    return PROS_VFS_OK;
+}
+
 int process_spawn_owned_retry_abort(uint64_t pid)
 {
     if (pid == 0u)
