@@ -24,6 +24,14 @@ int address_space_map_user_page_owned(struct pros_address_space *space,
                                       uint64_t virtual_address,
                                       uint64_t physical_address,
                                       uint64_t flags);
+/*
+ * Fast ownership transfer for a freshly allocated, never-mapped user page.
+ * The caller must pass a unique page returned directly by the PMM.
+ */
+int address_space_map_user_page_owned_fresh(struct pros_address_space *space,
+                                            uint64_t virtual_address,
+                                            uint64_t physical_address,
+                                            uint64_t flags);
 int address_space_unmap_user_page(struct pros_address_space *space,
                                   uint64_t virtual_address,
                                   uint64_t *physical_address_out);
