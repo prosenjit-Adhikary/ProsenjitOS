@@ -11,6 +11,58 @@
 #define PROS_WIN_PEB_PAGE_SIZE 4096u
 #define PROS_WIN_PEB_USER_LIMIT 0x0000800000000000ULL
 
+struct pros_win_list_entry {
+    uint64_t flink;
+    uint64_t blink;
+};
+
+/* Bounded x64 PEB_LDR_DATA prefix through ShutdownThreadId. */
+struct pros_win64_peb_ldr_data {
+    uint32_t length;                         /* 0x00 */
+    uint8_t initialized;                     /* 0x04 */
+    uint8_t reserved_05[3];
+    uint64_t ss_handle;                      /* 0x08 */
+    struct pros_win_list_entry in_load_order_module_list; /* 0x10 */
+    struct pros_win_list_entry in_memory_order_module_list; /* 0x20 */
+    struct pros_win_list_entry in_initialization_order_module_list; /* 0x30 */
+    uint64_t entry_in_progress;              /* 0x40 */
+    uint8_t shutdown_in_progress;            /* 0x48 */
+    uint8_t reserved_49[7];
+    uint64_t shutdown_thread_id;             /* 0x50 */
+};
+
+/* Bounded x64 LDR_DATA_TABLE_ENTRY prefix for a single executable image. */
+struct pros_win64_ldr_data_table_entry {
+    struct pros_win_list_entry in_load_order_links; /* 0x00 */
+    struct pros_win_list_entry in_memory_order_links; /* 0x10 */
+    struct pros_win_list_entry in_initialization_order_links; /* 0x20 */
+    uint64_t dll_base;                       /* 0x30 */
+    uint64_t entry_point;                    /* 0x38 */
+    uint32_t size_of_image;                  /* 0x40 */
+    uint32_t reserved_44;
+    struct pros_win_unicode_string full_dll_name; /* 0x48 */
+    struct pros_win_unicode_string base_dll_name; /* 0x58 */
+    uint32_t flags;                          /* 0x68 */
+    uint16_t load_count;                     /* 0x6C */
+    uint16_t tls_index;                      /* 0x6E */
+};
+
+#define PROS_WIN_PEB_LDR_DATA_SIZE 0x58u
+#define PROS_WIN_LDR_DATA_TABLE_ENTRY_PREFIX_SIZE 0x70u
+#define PROS_WIN_PEB_LDR_USER_VA 0x0000008000003000ULL
+
+struct pros_win_ldr_data_input {
+    uint64_t image_base;
+    uint64_t entry_point;
+    uint64_t image_size;
+    const uint16_t *full_image_path;
+    uint16_t full_image_path_bytes;
+};
+
+/* Build a normalized one-module loader database in a single user page. */
+int pros_win_ldr_data_build(void *mapping, uint64_t user_base,
+                            const struct pros_win_ldr_data_input *input);
+
 struct pros_win64_peb {
     uint8_t inherited_address_space;              /* 0x00 */
     uint8_t read_image_file_exec_options;         /* 0x01 */
@@ -46,6 +98,29 @@ struct pros_win64_peb {
     uint32_t nt_global_flag;                      /* 0xBC */
     int64_t critical_section_timeout;             /* 0xC0 */
 };
+
+_Static_assert(sizeof(struct pros_win_list_entry) == 0x10,
+               "Windows x64 LIST_ENTRY size changed");
+_Static_assert(offsetof(struct pros_win64_peb_ldr_data,
+                        in_load_order_module_list) == 0x10,
+               "Windows x64 PEB_LDR_DATA.InLoadOrderModuleList offset changed");
+_Static_assert(offsetof(struct pros_win64_peb_ldr_data,
+                        in_memory_order_module_list) == 0x20,
+               "Windows x64 PEB_LDR_DATA.InMemoryOrderModuleList offset changed");
+_Static_assert(offsetof(struct pros_win64_peb_ldr_data,
+                        in_initialization_order_module_list) == 0x30,
+               "Windows x64 PEB_LDR_DATA.InInitializationOrderModuleList offset changed");
+_Static_assert(sizeof(struct pros_win64_peb_ldr_data) == PROS_WIN_PEB_LDR_DATA_SIZE,
+               "Windows x64 PEB_LDR_DATA prefix size changed");
+_Static_assert(offsetof(struct pros_win64_ldr_data_table_entry, dll_base) == 0x30,
+               "Windows x64 LDR_DATA_TABLE_ENTRY.DllBase offset changed");
+_Static_assert(offsetof(struct pros_win64_ldr_data_table_entry, full_dll_name) == 0x48,
+               "Windows x64 LDR_DATA_TABLE_ENTRY.FullDllName offset changed");
+_Static_assert(offsetof(struct pros_win64_ldr_data_table_entry, base_dll_name) == 0x58,
+               "Windows x64 LDR_DATA_TABLE_ENTRY.BaseDllName offset changed");
+_Static_assert(sizeof(struct pros_win64_ldr_data_table_entry) ==
+                   PROS_WIN_LDR_DATA_TABLE_ENTRY_PREFIX_SIZE,
+               "Windows x64 LDR_DATA_TABLE_ENTRY prefix size changed");
 
 _Static_assert(offsetof(struct pros_win64_peb, image_base_address) == 0x10,
                "Windows x64 PEB.ImageBaseAddress offset changed");
