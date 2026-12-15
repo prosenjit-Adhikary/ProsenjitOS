@@ -145,7 +145,7 @@ int main(void)
             return fail("malformed ordinal import thunk accepted");
         put64(mapped + 0x1308u, 0x8000000000000007ULL);
         put64(mapped + 0x1308u, 0x1400u);
-        memset(mapped + 0x1402u, 'X', 0x20u);
+        memset(mapped + 0x1402u, 'X', sizeof(mapped) - 0x1402u);
         if (pros_win_pe_import_validate(mapped, sizeof(mapped), &image) !=
             PROS_WIN_PE_EBOUNDS)
             return fail("unterminated import-by-name string accepted");
