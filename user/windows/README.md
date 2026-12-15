@@ -70,8 +70,10 @@ kernel syscall ABI. No Windows application execution claim is made yet.
 ## Remaining runtime integration
 
 The PE parser and staging builder are not yet connected to process creation.
-Outstanding work includes transactional virtual-page mapping and rollback,
-import/DLL resolution, loader data and module lists, process heap setup,
-initial Windows process/thread register state, and ntdll/KernelBase APIs.
+Outstanding work includes connecting a trusted module/API resolver to the
+kernel process creation transaction, DLL mapping and loader data/module lists,
+forwarder resolution, TLS callbacks and static TLS, unwind metadata, process
+heap setup, full initial Windows process/thread register state, and ntdll/
+KernelBase/kernel32 API coverage.
 The bounded PEB/TEB prefixes must be expanded only as required by verified
 ABI contracts. The native ELF spawn path must remain unchanged.
