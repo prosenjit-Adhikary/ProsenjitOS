@@ -152,6 +152,12 @@ int process_spawn_owned(struct pros_process *parent, uint32_t security_level,
                         const char *const *argv, uint32_t argc,
                         const char *const *envp, uint32_t envc,
                         uint64_t *pid_out);
+/* Kernel-owned Windows PE32+ spawn using the same bounded descriptor pool. */
+int process_spawn_windows_owned(
+    struct pros_process *parent, uint32_t security_level,
+    const uint8_t *image, uint64_t image_size,
+    const struct pros_file_admission_record *admission,
+    uint64_t *pid_out);
 int process_spawn_owned_retry_abort(uint64_t pid);
 uint32_t process_owned_slots_in_use(void);
 /* Read-only lookup of a published kernel-owned process/thread pair. */
