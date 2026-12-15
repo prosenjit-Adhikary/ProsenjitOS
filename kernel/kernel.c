@@ -1104,7 +1104,6 @@ ipc_revoke_done:
             wait_all_first.waiter_count != 1u ||
             wait_all_second.waiter_count != 1u)
             goto wait_all_fail;
-        __asm__ volatile ("outb %b0, $0xE9" : : "a"((uint8_t)'B'));
 
         if (object_event_set(&wait_all_first) != 0 ||
             thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
@@ -1117,7 +1116,6 @@ ipc_revoke_done:
                 &coordinator_state, 0, 0) != 0 ||
             coordinator_state != PROS_WAIT_COORDINATOR_PENDING)
             goto wait_all_fail;
-        __asm__ volatile ("outb %b0, $0xE9" : : "a"((uint8_t)'C'));
 
         if (object_event_set(&wait_all_second) != 0 ||
             thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_BLOCKED ||
@@ -1145,7 +1143,6 @@ ipc_revoke_done:
             object_release_owner(&wait_all_first.object) != 0 ||
             object_release_owner(&wait_all_second.object) != 0)
             goto wait_all_fail;
-        __asm__ volatile ("outb %b0, $0xE9" : : "a"((uint8_t)'D'));
         goto wait_all_done;
 
 wait_all_fail:
@@ -1154,7 +1151,6 @@ wait_all_fail:
 wait_all_done:
         ;
     }
-    __asm__ volatile ("outb %b0, $0xE9" : : "a"((uint8_t)'E'));
 
     /*
      * Manual-reset WaitAll readiness is level-triggered: ResetEvent must
