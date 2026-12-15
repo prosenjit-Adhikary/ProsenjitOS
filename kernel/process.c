@@ -1058,6 +1058,7 @@ static int process_spawn_internal(struct pros_process *parent,
          * chooses its own disjoint image window.
          */
         static const uint64_t peb_va = 0x0000008000002000ULL;
+        static const uint64_t ldr_va = PROS_WIN_PEB_LDR_USER_VA;
         static const uint64_t parameters_va = 0x0000008000006000ULL;
         static const uint64_t stack_limit = 0x0000008000009000ULL;
         static const uint64_t stack_top = 0x000000800000A000ULL;
@@ -1123,10 +1124,18 @@ static int process_spawn_internal(struct pros_process *parent,
         child->user_entry = loaded_entry;
         child->user_stack_top = loaded_stack_top;
 
+        const struct pros_win_ldr_data_input ldr_input = {
+            .image_base = loaded.image_base,
+            .entry_point = loaded.entry,
+            .image_size = loaded.image_size,
+            .full_image_path = effective_image_path,
+            .full_image_path_bytes = effective_image_path_bytes
+        };
         if (process_attach_windows_parameters(child, parameters_va,
                                                &parameters) != 0 ||
+            process_attach_windows_ldr(child, ldr_va, &ldr_input) != 0 ||
             process_attach_windows_peb(child, peb_va, loaded_image_base,
-                                       0u, parameters_va, 0u, 1u) != 0) {
+                                       ldr_va, parameters_va, 0u, 1u) != 0) {
             failure_code = -2103;
             goto rollback_process;
         }
