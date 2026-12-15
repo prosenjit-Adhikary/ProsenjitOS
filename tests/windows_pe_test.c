@@ -136,16 +136,19 @@ int main(void)
         put32(mapped + 0x1000u + 12u, 0x1050u);
         put32(mapped + 0x1000u + 16u, 1u);
         put32(mapped + 0x1000u + 20u, 2u);
-        put32(mapped + 0x1000u + 24u, 1u);
+        put32(mapped + 0x1000u + 24u, 2u);
         put32(mapped + 0x1000u + 28u, 0x1080u);
         put32(mapped + 0x1000u + 32u, 0x1090u);
         put32(mapped + 0x1000u + 36u, 0x10A0u);
         memcpy(mapped + 0x1050u, "sample.dll", 11u);
         memcpy(mapped + 0x1060u, "TestExport", 11u);
+        memcpy(mapped + 0x1070u, "TestAlias", 10u);
         put32(mapped + 0x1080u, 0x1200u);
         put32(mapped + 0x1084u, 0x10B0u);
         put32(mapped + 0x1090u, 0x1060u);
+        put32(mapped + 0x1094u, 0x1070u);
         put16(mapped + 0x10A0u, 0u);
+        put16(mapped + 0x10A2u, 0u);
         memcpy(mapped + 0x10B0u, "KERNELBASE.Sleep", 17u);
         if (pros_win_pe_export_validate(mapped, sizeof(mapped), &image) !=
             PROS_WIN_PE_OK)
@@ -158,6 +161,11 @@ int main(void)
         if (pros_win_pe_export_lookup_name(mapped, sizeof(mapped), &image,
                 "testexport", &export_result) != PROS_WIN_PE_ENOTFOUND)
             return fail("PE export name lookup was not case-sensitive");
+        if (pros_win_pe_export_lookup_name(mapped, sizeof(mapped), &image,
+                "TestAlias", &export_result) != PROS_WIN_PE_OK ||
+            export_result.function_rva != 0x1200u ||
+            export_result.ordinal != 1u)
+            return fail("multiple PE export names did not alias one ordinal");
         if (pros_win_pe_export_lookup_ordinal(mapped, sizeof(mapped), &image,
                 2u, &export_result) != PROS_WIN_PE_OK ||
             export_result.function_rva != 0x10B0u ||
