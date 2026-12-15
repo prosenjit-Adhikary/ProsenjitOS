@@ -240,6 +240,34 @@ int main(void)
                     &image, &modules) != PROS_WIN_PE_EFORMAT ||
                 modules.count != 0u)
                 return fail("PE DLL dependency path traversal accepted");
+
+            /* The process registry reserves one entry for the EXE, leaving
+             * exactly 31 DLL slots. Exercise both the accepted boundary and
+             * the first rejected dependency without relying on host files. */
+            memset(mapped, 0, sizeof(mapped));
+            for (uint32_t i = 0u; i < 32u; ++i) {
+                uint8_t *descriptor = mapped + import_rva + i * 20u;
+                uint32_t name_rva = 0x1400u + i * 16u;
+                put32(descriptor, 0x1800u);
+                put32(descriptor + 12u, name_rva);
+                put32(descriptor + 16u, 0x1820u);
+                mapped[name_rva] = 'm';
+                mapped[name_rva + 1u] = (uint8_t)('0' + (i / 10u));
+                mapped[name_rva + 2u] = (uint8_t)('0' + (i % 10u));
+                memcpy(mapped + name_rva + 3u, ".dll", 5u);
+            }
+            /* A zero thunk terminates each descriptor's import list. */
+            put64(mapped + 0x1800u, 0u);
+            image.import_size = 32u * 20u;
+            if (pros_win_pe_import_collect_modules(mapped, sizeof(mapped),
+                    &image, &modules) != PROS_WIN_PE_OK ||
+                modules.count != 31u)
+                return fail("31-DLL process module capacity was not accepted");
+            image.import_size = 33u * 20u;
+            if (pros_win_pe_import_collect_modules(mapped, sizeof(mapped),
+                    &image, &modules) != PROS_WIN_PE_ENOTSUP ||
+                modules.count != 0u)
+                return fail("32nd DLL exceeded process module capacity");
         }
         /* Restore the original two-descriptor extent for the malformed
          * missing-terminator regression immediately below. */
