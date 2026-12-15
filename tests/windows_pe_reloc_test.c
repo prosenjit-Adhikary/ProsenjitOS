@@ -82,8 +82,10 @@ int main(void)
         return fail("out-of-image relocation page accepted");
 
     fixture(image);
-    put16(image + 0x2008u, (uint16_t)((10u << 12) | 0xFFCu));
-    if (pros_win_pe_apply_relocations(image, sizeof(image), 0x2000u,
+    memcpy(image + 0x1800u, image + 0x2000u, 12u);
+    put32(image + 0x1800u, 0x1000u);
+    put16(image + 0x1808u, (uint16_t)((10u << 12) | 0xFFCu));
+    if (pros_win_pe_apply_relocations(image, 0x2000u, 0x1800u,
                                       12u, 0x1000LL) != PROS_WIN_PE_EBOUNDS)
         return fail("relocation target crossing image end accepted");
 
