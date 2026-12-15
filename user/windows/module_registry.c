@@ -51,7 +51,7 @@ static int module_symbol_name_equal(const char *a, const char *b)
     for (uint32_t i = 0u; i < WIN_MODULE_FORWARDER_MAX; ++i) {
         if (a[i] != b[i])
             return 0;
-        if (a[i] == '\\0')
+        if (a[i] == '\0')
             return 1;
     }
     return 0;
