@@ -79,6 +79,9 @@ int main(void)
         if (pros_win_process_parameters_validate(built) != 0 ||
             built->current_directory.dos_path.buffer !=
                 0x0000008000004000ULL + PROS_WIN_PROCESS_PARAMETERS_PREFIX_SIZE ||
+            built->length != built->maximum_length ||
+            built->length <= PROS_WIN_PROCESS_PARAMETERS_PREFIX_SIZE ||
+            built->length > PROS_WIN_PROCESS_PARAMETERS_MAPPING_SIZE ||
             built->image_path_name.length != sizeof(image) ||
             built->command_line.length != sizeof(command) ||
             built->environment == 0u)
