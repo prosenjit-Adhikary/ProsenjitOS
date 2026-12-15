@@ -14,6 +14,22 @@ static int ldr_user_range_valid(uint64_t address, uint64_t size)
            size <= PROS_WIN_PEB_USER_LIMIT - address;
 }
 
+static int ldr_host_ranges_overlap(const void *left, size_t left_size,
+                                     const void *right, size_t right_size)
+{
+    uintptr_t left_start = (uintptr_t)left;
+    uintptr_t right_start = (uintptr_t)right;
+    uintptr_t left_end, right_end;
+    if (!left || !right || left_size == 0u || right_size == 0u)
+        return 0;
+    if (left_start > UINTPTR_MAX - left_size ||
+        right_start > UINTPTR_MAX - right_size)
+        return 1;
+    left_end = left_start + left_size;
+    right_end = right_start + right_size;
+    return left_start < right_end && right_start < left_end;
+}
+
 static int ldr_utf16_path_valid(const uint16_t *path, uint16_t bytes)
 {
     uint32_t units = bytes / sizeof(uint16_t);
@@ -49,7 +65,9 @@ int pros_win_ldr_data_build_many(
     if (!mapping || !inputs || module_count == 0u ||
         module_count > max_modules ||
         pros_win_peb_validate_user_address(user_base) != 0 ||
-        !ldr_user_range_valid(user_base, page_size))
+        !ldr_user_range_valid(user_base, page_size) ||
+        ldr_host_ranges_overlap(mapping, page_size, inputs,
+            (size_t)module_count * sizeof(*inputs)))
         return -1;
 
     name_cursor = (entries_offset + module_count *
@@ -68,6 +86,8 @@ int pros_win_ldr_data_build_many(
             (in->entry_point != 0u &&
              (in->entry_point < in->image_base ||
               in->entry_point >= in->image_base + in->image_size)) ||
+            ldr_host_ranges_overlap(mapping, page_size,
+                in->full_image_path, in->full_image_path_bytes) ||
             !ldr_utf16_path_valid(in->full_image_path,
                                   in->full_image_path_bytes) ||
             in->full_image_path_bytes >
