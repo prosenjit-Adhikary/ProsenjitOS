@@ -47,4 +47,12 @@ struct pros_win_pe_image {
 int pros_win_pe_parse(const uint8_t *file, uint64_t file_size,
                       struct pros_win_pe_image *out);
 
+/* Apply only validated AMD64 IMAGE_REL_BASED_DIR64 relocations in-place.
+ * A zero relocation directory is accepted only when delta is zero. */
+int pros_win_pe_apply_relocations(uint8_t *mapped_image,
+                                  uint32_t image_size,
+                                  uint32_t relocation_rva,
+                                  uint32_t relocation_size,
+                                  int64_t delta);
+
 #endif
