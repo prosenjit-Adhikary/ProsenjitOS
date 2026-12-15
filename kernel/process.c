@@ -1057,7 +1057,7 @@ static int process_spawn_internal(struct pros_process *parent,
         goto rollback_process;
     }
     if (windows_image &&
-        thread_attach_windows_teb(thread, 0x0000008000004000ULL,
+        thread_attach_windows_teb(thread, teb_va,
                                   loaded_stack_top,
                                   loaded_stack_top - PROSENJIT_PAGE_SIZE) != 0) {
         failure_code = -2104;
@@ -1068,8 +1068,8 @@ static int process_spawn_internal(struct pros_process *parent,
         failure_code = -5004;
         goto rollback_process;
     }
-    if (thread_build_initial_user_frame(thread, loaded.entry,
-                                        loaded.stack_top, 0u) != 0) {
+    if (thread_build_initial_user_frame(thread, loaded_entry,
+                                        loaded_stack_top, 0u) != 0) {
         failure_code = -2002;
         goto rollback_process;
     }
