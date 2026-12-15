@@ -3032,3 +3032,31 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
   before that negative test in
   `3027b3ad171d590b27aa581c09eed734b1dbce49`. Security Architecture passed
   on the preceding test-failing head; the corrected head needs its own CI.
+
+
+## 2026-12-15 — DLL search policy and ownership hardening
+
+- Added a fail-closed DLL basename resolver for the first supported search
+  location only: `/Windows/System32/<basename>`. It does not consult the
+  application directory, current directory, PATH, or arbitrary filesystem
+  locations. Invalid names, path traversal, consecutive dots, non-DLL
+  suffixes, non-ASCII characters and truncation are rejected.
+- Added process-spawn contract self-tests for valid system DLL path formation
+  and invalid/traversal names.
+- Hardened per-process DLL shadow attachment: a maximum of 31 dependency
+  records leaves one registry slot for the EXE; image range, alignment,
+  maximum size, metadata bounds, name suffix, duplicates and base conflicts
+  are validated before ownership transfer.
+- Process teardown releases each DLL shadow after address-space destruction.
+  A failed contiguous free preserves that module's ownership fields so a
+  later teardown retry can continue without double-freeing earlier entries.
+- These changes are groundwork only. The VFS dependency snapshot/admission,
+  dependency graph recursion, API-set mapping, relocation, import binding,
+  multi-module LDR construction and atomic publication are still not complete.
+- Latest Build/Boot run `49558359242` on head
+  `a3ac0b885f9fa97d5c82abc5b8bba8c877bd531d`: ISO QEMU passed, but native
+  BIOS QEMU failed its persistent-storage milestone. The log shows native
+  persistence file creation returned VFS `-5`; the expected
+  ATA PIO -> MBR -> ProsenjitFS persistent-mount milestone was not emitted.
+  This is being tracked separately and must not be represented as a passing
+  native BIOS test. Security Architecture passed on that head.
