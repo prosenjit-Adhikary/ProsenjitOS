@@ -169,6 +169,25 @@ int pros_win_module_registry_resolve(
     if (result.function_rva >= module->image_size ||
         module->image_base > WIN_MODULE_USER_MAX - result.function_rva)
         return PROS_WIN_MODULE_EBOUNDS;
+    /* An export target must land in an executable, non-writable section.
+     * Do not turn data exports or writable pages into callable addresses. */
+    int executable_target = 0;
+    for (uint16_t i = 0u; i < module->metadata.section_count; ++i) {
+        const struct pros_win_pe_section *section =
+            &module->metadata.sections[i];
+        uint64_t extent = section->virtual_size > section->raw_size
+                              ? section->virtual_size : section->raw_size;
+        uint64_t end = (uint64_t)section->virtual_address + extent;
+        if (result.function_rva >= section->virtual_address &&
+            result.function_rva < end &&
+            (section->characteristics & 0x20000000u) != 0u &&
+            (section->characteristics & 0x80000000u) == 0u) {
+            executable_target = 1;
+            break;
+        }
+    }
+    if (!executable_target)
+        return PROS_WIN_MODULE_EUNSUPPORTED;
     *address_out = module->image_base + result.function_rva;
     return PROS_WIN_MODULE_OK;
 }
