@@ -471,8 +471,18 @@ int process_windows_module_attach(
     struct pros_win_process_module *modules;
 
     if (!process || !dll_name || !metadata || image_base == 0u ||
-        image_size == 0u || backing_physical == 0u || backing_pages == 0u ||
+        image_size == 0u || image_size > (64u * 1024u * 1024u) ||
+        backing_physical == 0u || backing_pages == 0u ||
         image_size != metadata->image_size ||
+        metadata->section_count > PROS_WIN_PE_MAX_SECTIONS ||
+        ((metadata->export_rva == 0u) != (metadata->export_size == 0u)) ||
+        metadata->export_rva > image_size ||
+        metadata->export_size > image_size - metadata->export_rva ||
+        image_base < 0x0000008000000000ULL ||
+        image_base >= 0x0000800000000000ULL ||
+        (image_base & (PROSENJIT_PAGE_SIZE - 1u)) != 0u ||
+        image_size > 0x0000800000000000ULL - image_base ||
+        (image_size & (PROSENJIT_PAGE_SIZE - 1u)) != 0u ||
         backing_pages > UINT64_MAX / PROSENJIT_PAGE_SIZE)
         return -1;
     backing_bytes = backing_pages * PROSENJIT_PAGE_SIZE;
