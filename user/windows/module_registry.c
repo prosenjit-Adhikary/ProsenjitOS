@@ -205,19 +205,150 @@ int pros_win_module_registry_remove(
     return PROS_WIN_MODULE_ENOTFOUND;
 }
 
-int pros_win_module_registry_resolve(
+#define WIN_MODULE_FORWARDER_MAX 256u
+#define WIN_MODULE_FORWARDER_DEPTH_MAX 8u
+
+struct module_forwarder_target {
+    char module[PROS_WIN_MODULE_NAME_MAX];
+    char symbol[WIN_MODULE_FORWARDER_MAX];
+    uint32_t ordinal;
+    uint8_t by_ordinal;
+};
+
+static int module_forwarder_parse(
+    const struct pros_win_module *module, uint32_t forwarder_rva,
+    struct module_forwarder_target *target)
+{
+    uint64_t export_end;
+    uint32_t length = 0u;
+    uint32_t separator = UINT32_MAX;
+    uint32_t module_length;
+    uint32_t symbol_offset;
+    uint32_t symbol_length;
+    uint32_t normalized_length;
+
+    if (!module || !target || module->metadata.export_size == 0u ||
+        module->metadata.export_rva > module->image_size ||
+        module->metadata.export_size >
+            module->image_size - module->metadata.export_rva)
+        return PROS_WIN_MODULE_EBOUNDS;
+    export_end = (uint64_t)module->metadata.export_rva +
+                 module->metadata.export_size;
+    if (forwarder_rva < module->metadata.export_rva ||
+        forwarder_rva >= export_end)
+        return PROS_WIN_MODULE_EBOUNDS;
+
+    while (length < WIN_MODULE_FORWARDER_MAX &&
+           (uint64_t)forwarder_rva + length < export_end &&
+           module->mapped_image[forwarder_rva + length] != 0u) {
+        unsigned char c = module->mapped_image[forwarder_rva + length];
+        if (c < 0x21u || c > 0x7Eu)
+            return PROS_WIN_MODULE_EUNSUPPORTED;
+        if (c == '.' && separator == UINT32_MAX)
+            separator = length;
+        ++length;
+    }
+    if (length == 0u || length >= WIN_MODULE_FORWARDER_MAX ||
+        (uint64_t)forwarder_rva + length >= export_end ||
+        separator == UINT32_MAX || separator == 0u)
+        return PROS_WIN_MODULE_EUNSUPPORTED;
+
+    module_length = separator;
+    symbol_offset = separator + 1u;
+    /* Accept both "other.Function" and "other.dll.Function". */
+    if (length - symbol_offset > 4u &&
+        module->mapped_image[forwarder_rva + symbol_offset] == 'd' &&
+        module_fold(module->mapped_image[forwarder_rva + symbol_offset + 1u]) == 'l' &&
+        module_fold(module->mapped_image[forwarder_rva + symbol_offset + 2u]) == 'l' &&
+        module->mapped_image[forwarder_rva + symbol_offset + 3u] == '.') {
+        module_length += 4u;
+        symbol_offset += 4u;
+    }
+    if (module_length >= PROS_WIN_MODULE_NAME_MAX ||
+        symbol_offset >= length)
+        return PROS_WIN_MODULE_EUNSUPPORTED;
+
+    memcpy(target->module, module->mapped_image + forwarder_rva,
+           module_length);
+    target->module[module_length] = '\0';
+    if (!module_name_valid(target->module, &normalized_length))
+        return PROS_WIN_MODULE_EUNSUPPORTED;
+
+    if (normalized_length < 4u ||
+        module_fold((unsigned char)target->module[normalized_length - 4u]) != '.' ||
+        module_fold((unsigned char)target->module[normalized_length - 3u]) != 'd' ||
+        module_fold((unsigned char)target->module[normalized_length - 2u]) != 'l' ||
+        module_fold((unsigned char)target->module[normalized_length - 1u]) != 'l') {
+        if (normalized_length + 4u >= PROS_WIN_MODULE_NAME_MAX)
+            return PROS_WIN_MODULE_EUNSUPPORTED;
+        memcpy(target->module + normalized_length, ".dll", 5u);
+    }
+
+    symbol_length = length - symbol_offset;
+    if (symbol_length == 0u || symbol_length >= sizeof(target->symbol))
+        return PROS_WIN_MODULE_EUNSUPPORTED;
+    target->ordinal = 0u;
+    target->by_ordinal = 0u;
+    if (module->mapped_image[forwarder_rva + symbol_offset] == '#') {
+        uint32_t value = 0u;
+        if (symbol_length == 1u)
+            return PROS_WIN_MODULE_EUNSUPPORTED;
+        for (uint32_t i = 1u; i < symbol_length; ++i) {
+            unsigned char c =
+                module->mapped_image[forwarder_rva + symbol_offset + i];
+            if (c < '0' || c > '9' || value > (UINT32_MAX - (c - '0')) / 10u)
+                return PROS_WIN_MODULE_EUNSUPPORTED;
+            value = value * 10u + (uint32_t)(c - '0');
+        }
+        /* The public resolver uses ordinal zero as its name/ordinal tag. */
+        if (value == 0u)
+            return PROS_WIN_MODULE_EUNSUPPORTED;
+        target->ordinal = value;
+        target->by_ordinal = 1u;
+        target->symbol[0] = '\0';
+        return PROS_WIN_MODULE_OK;
+    }
+
+    for (uint32_t i = 0u; i < symbol_length; ++i) {
+        unsigned char c =
+            module->mapped_image[forwarder_rva + symbol_offset + i];
+        if (c < 0x21u || c > 0x7Eu)
+            return PROS_WIN_MODULE_EUNSUPPORTED;
+        target->symbol[i] = (char)c;
+    }
+    target->symbol[symbol_length] = '\0';
+    return PROS_WIN_MODULE_OK;
+}
+
+static int module_registry_resolve_recursive(
     const struct pros_win_module_registry *registry, const char *module_name,
-    const char *symbol_name, uint32_t ordinal, uint64_t *address_out)
+    const char *symbol_name, uint32_t ordinal,
+    const struct pros_win_module *visited_modules[WIN_MODULE_FORWARDER_DEPTH_MAX],
+    const char *visited_symbols[WIN_MODULE_FORWARDER_DEPTH_MAX],
+    const uint32_t visited_ordinals[WIN_MODULE_FORWARDER_DEPTH_MAX],
+    uint32_t depth, uint64_t *address_out)
 {
     const struct pros_win_module *module = 0;
     struct pros_win_pe_export_result result;
     int rc;
-    if (!address_out || (!!symbol_name == (ordinal != 0u)))
-        return PROS_WIN_MODULE_EINVAL;
-    *address_out = 0u;
+
+    if (depth >= WIN_MODULE_FORWARDER_DEPTH_MAX)
+        return PROS_WIN_MODULE_EUNSUPPORTED;
     rc = pros_win_module_registry_lookup(registry, module_name, &module);
     if (rc != PROS_WIN_MODULE_OK)
         return rc;
+    for (uint32_t i = 0u; i < depth; ++i) {
+        int same_symbol = symbol_name
+            ? (visited_symbols[i] &&
+               strcmp(visited_symbols[i], symbol_name) == 0)
+            : (!visited_symbols[i] && visited_ordinals[i] == ordinal);
+        if (visited_modules[i] == module && same_symbol)
+            return PROS_WIN_MODULE_EUNSUPPORTED;
+    }
+    visited_modules[depth] = module;
+    visited_symbols[depth] = symbol_name;
+    visited_ordinals[depth] = ordinal;
+
     if (module->metadata.export_rva == 0u)
         return PROS_WIN_MODULE_ENOTFOUND;
     if (symbol_name)
@@ -230,13 +361,24 @@ int pros_win_module_registry_resolve(
         return PROS_WIN_MODULE_ENOTFOUND;
     if (rc != PROS_WIN_PE_OK)
         return PROS_WIN_MODULE_EBOUNDS;
-    if (result.is_forwarder)
-        return PROS_WIN_MODULE_EUNSUPPORTED;
+
+    if (result.is_forwarder) {
+        struct module_forwarder_target target = {0};
+        rc = module_forwarder_parse(module, result.forwarder_rva, &target);
+        if (rc != PROS_WIN_MODULE_OK)
+            return rc;
+        return module_registry_resolve_recursive(registry, target.module,
+            target.by_ordinal ? 0 : target.symbol,
+            target.by_ordinal ? target.ordinal : 0u,
+            visited_modules, visited_symbols, visited_ordinals,
+            depth + 1u, address_out);
+    }
+
     if (result.function_rva >= module->image_size ||
         module->image_base > WIN_MODULE_USER_MAX - result.function_rva)
         return PROS_WIN_MODULE_EBOUNDS;
-    /* An export target must land in an executable, non-writable section.
-     * Do not turn data exports or writable pages into callable addresses. */
+
+    /* Only executable, non-writable sections may supply callable addresses. */
     int executable_target = 0;
     for (uint16_t i = 0u; i < module->metadata.section_count; ++i) {
         const struct pros_win_pe_section *section =
@@ -256,6 +398,22 @@ int pros_win_module_registry_resolve(
         return PROS_WIN_MODULE_EUNSUPPORTED;
     *address_out = module->image_base + result.function_rva;
     return PROS_WIN_MODULE_OK;
+}
+
+int pros_win_module_registry_resolve(
+    const struct pros_win_module_registry *registry, const char *module_name,
+    const char *symbol_name, uint32_t ordinal, uint64_t *address_out)
+{
+    const struct pros_win_module *visited_modules[WIN_MODULE_FORWARDER_DEPTH_MAX] = {0};
+    const char *visited_symbols[WIN_MODULE_FORWARDER_DEPTH_MAX] = {0};
+    uint32_t visited_ordinals[WIN_MODULE_FORWARDER_DEPTH_MAX] = {0};
+
+    if (!address_out || (!!symbol_name == (ordinal != 0u)))
+        return PROS_WIN_MODULE_EINVAL;
+    *address_out = 0u;
+    return module_registry_resolve_recursive(registry, module_name,
+        symbol_name, ordinal, visited_modules, visited_symbols,
+        visited_ordinals, 0u, address_out);
 }
 
 int pros_win_module_registry_import_resolver(
