@@ -99,3 +99,21 @@ initial Windows process/thread register state, and ntdll/KernelBase/kernel32
 API coverage also remain outstanding. Expand the bounded PEB/TEB prefixes
 only as required by verified ABI contracts. The native ELF spawn path must
 remain unchanged.
+
+
+## Import dependency inventory
+
+The PE import parser now exposes
+`pros_win_pe_import_collect_modules()`. It first runs the complete bounded
+import-descriptor/thunk validator, then returns a bounded list of unique DLL
+basenames (case-insensitive deduplication, maximum 32 entries, maximum 63
+characters per name). Only ASCII letters, digits, period, underscore and
+hyphen are accepted, and names must end in `.dll`. Directory separators,
+drive prefixes, path traversal, non-ASCII bytes, malformed names and capacity
+overflow fail closed.
+
+This is a dependency-discovery primitive only. It does not search the VFS,
+authorize or snapshot DLL files, load dependencies, resolve API-set contracts,
+or make the kernel PE loader accept import-bearing images. The execution path
+continues to reject unsupported import directories until the full staged
+multi-module transaction is implemented and tested.
