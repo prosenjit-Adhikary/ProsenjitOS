@@ -138,7 +138,7 @@ keyboard_line() {
         echo "missing ISR33 invariant: $pattern" >&2
         exit 1
     }
-    printf '%s\\n' "$line"
+    printf '%s\n' "$line"
 }
 keyboard_cli="$(keyboard_line 'cli')"
 keyboard_save="$(keyboard_line 'mov rbx, rsp')"
