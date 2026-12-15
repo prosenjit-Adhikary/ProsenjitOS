@@ -47,6 +47,13 @@ struct pros_win_pe_image {
 int pros_win_pe_parse(const uint8_t *file, uint64_t file_size,
                       struct pros_win_pe_image *out);
 
+/* Build a zero-filled in-memory PE image from validated file metadata, then
+ * apply base relocations for load_base. Discard destination on any error. */
+int pros_win_pe_build_image(const uint8_t *file, uint64_t file_size,
+                            const struct pros_win_pe_image *parsed,
+                            uint8_t *mapped_image, uint64_t mapped_capacity,
+                            uint64_t load_base);
+
 /* Apply only validated AMD64 IMAGE_REL_BASED_DIR64 relocations in-place.
  * A zero relocation directory is accepted only when delta is zero. */
 int pros_win_pe_apply_relocations(uint8_t *mapped_image,
