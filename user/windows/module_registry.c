@@ -487,10 +487,13 @@ int pros_win_module_registry_import_resolver(
     *address_out = 0u;
     if (!context)
         return -1;
-    if (symbol_name)
+    if (symbol_name) {
+        if (ordinal != 0u)
+            return -1;
         return pros_win_module_registry_resolve(
             (const struct pros_win_module_registry *)context, module_name,
             symbol_name, 0u, address_out) == PROS_WIN_MODULE_OK ? 0 : -1;
+    }
     return pros_win_module_registry_resolve_ordinal(
         (const struct pros_win_module_registry *)context, module_name,
         ordinal, address_out) == PROS_WIN_MODULE_OK ? 0 : -1;
