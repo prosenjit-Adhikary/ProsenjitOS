@@ -1301,6 +1301,7 @@ static void cpl3_bootstrap_user_thread_entry(void) {
 
     /* The fixture used a cooperative worker continuation. Recreate the
      * service worker before entering CPL3 so finite waits use IRQ dispatch. */
+    serial_write("ProsenjitOS: entering production wait worker restart stage\\n");
     if (thread_wait_worker_restart_after_boot_fixture() != 0) {
         serial_write("ProsenjitOS: ERROR production wait worker lifecycle reset failed\\n");
         for (;;) __asm__ volatile ("cli; hlt");
