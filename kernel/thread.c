@@ -4331,6 +4331,8 @@ static int thread_windows_teb_selftest(void)
     uint64_t teb_second_physical[2] = {0u, 0u};
     uint64_t peb_physical = 0u;
     uint64_t parameters_physical = 0u;
+    uint64_t rollback_guard_physical = 0u;
+    uint64_t rollback_unmapped_physical = 0u;
     uint64_t flags = 0u;
     const uint64_t peb_va = 0x0000008000002000ULL;
     const uint64_t parameters_va = 0x0000008000030000ULL;
@@ -4365,6 +4367,42 @@ static int thread_windows_teb_selftest(void)
     test_process.state = PROS_PROCESS_NEW;
     if (address_space_create(&test_process.address_space) != 0)
         goto cleanup_object;
+
+    /*
+     * Force the second-page map to collide. The attach transaction must
+     * remove its first page, leave the caller's guard mapping untouched,
+     * and avoid publishing a process-parameters VA on failure.
+     */
+    rollback_guard_physical = physical_page_alloc_user();
+    if (!rollback_guard_physical ||
+        address_space_map_user_page_owned(
+            &test_process.address_space,
+            parameters_va + PROSENJIT_PAGE_SIZE,
+            rollback_guard_physical,
+            PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
+        if (rollback_guard_physical)
+            physical_page_free(rollback_guard_physical);
+        rollback_guard_physical = 0u;
+        goto cleanup_address_space;
+    }
+    if (process_attach_windows_parameters(&test_process, parameters_va,
+                                           &parameters_input) == 0 ||
+        test_process.windows_process_parameters_user_va != 0u ||
+        address_space_translate_user(&test_process.address_space,
+                                     parameters_va, &parameters_physical,
+                                     &flags) == 0 ||
+        address_space_translate_user(&test_process.address_space,
+            parameters_va + PROSENJIT_PAGE_SIZE,
+            &rollback_unmapped_physical, &flags) != 0 ||
+        rollback_unmapped_physical != rollback_guard_physical ||
+        address_space_unmap_user_page(&test_process.address_space,
+            parameters_va + PROSENJIT_PAGE_SIZE,
+            &rollback_unmapped_physical) != 0 ||
+        rollback_unmapped_physical != rollback_guard_physical)
+        goto cleanup_address_space;
+    physical_page_free(rollback_guard_physical);
+    rollback_guard_physical = 0u;
+    rollback_unmapped_physical = 0u;
 
     if (process_attach_windows_parameters(&test_process, parameters_va,
                                            &parameters_input) != 0 ||
