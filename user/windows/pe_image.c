@@ -238,3 +238,84 @@ int pros_win_pe_parse(const uint8_t *file, uint64_t file_size,
     *out = parsed;
     return PROS_WIN_PE_OK;
 }
+
+static int pe_compute_delta(uint64_t preferred, uint64_t actual,
+                            int64_t *delta_out)
+{
+    if (!delta_out)
+        return -1;
+    if (actual >= preferred) {
+        uint64_t amount = actual - preferred;
+        if (amount > 0x7FFFFFFFFFFFFFFFULL)
+            return -1;
+        *delta_out = (int64_t)amount;
+        return 0;
+    }
+    {
+        uint64_t amount = preferred - actual;
+        if (amount > 0x8000000000000000ULL)
+            return -1;
+        if (amount == 0x8000000000000000ULL)
+            *delta_out = INT64_MIN;
+        else
+            *delta_out = -(int64_t)amount;
+    }
+    return 0;
+}
+
+int pros_win_pe_build_image(const uint8_t *file, uint64_t file_size,
+                            const struct pros_win_pe_image *parsed,
+                            uint8_t *mapped_image, uint64_t mapped_capacity,
+                            uint64_t load_base)
+{
+    int64_t delta;
+
+    if (!file || !parsed || !mapped_image || load_base == 0u ||
+        parsed->image_size == 0u ||
+        parsed->image_size > PROS_WIN_PE_MAX_IMAGE_SIZE ||
+        mapped_capacity < parsed->image_size ||
+        parsed->headers_size == 0u ||
+        parsed->headers_size > parsed->image_size ||
+        parsed->headers_size > file_size ||
+        parsed->section_count == 0u ||
+        parsed->section_count > PROS_WIN_PE_MAX_SECTIONS ||
+        pe_compute_delta(parsed->preferred_image_base, load_base,
+                         &delta) != 0)
+        return PROS_WIN_PE_EINVAL;
+
+    /* Recheck caller-supplied metadata before touching the destination. */
+    for (uint16_t i = 0u; i < parsed->section_count; ++i) {
+        const struct pros_win_pe_section *section = &parsed->sections[i];
+        uint64_t extent = section->virtual_size > section->raw_size
+                              ? section->virtual_size : section->raw_size;
+        if (extent == 0u || section->virtual_address < parsed->headers_size ||
+            section->virtual_address > parsed->image_size ||
+            extent > parsed->image_size - section->virtual_address)
+            return PROS_WIN_PE_EBOUNDS;
+        if (section->raw_size != 0u &&
+            (section->raw_offset > file_size ||
+             section->raw_size > file_size - section->raw_offset))
+            return PROS_WIN_PE_EBOUNDS;
+        if (section->raw_size == 0u && section->raw_offset != 0u)
+            return PROS_WIN_PE_EFORMAT;
+    }
+    if (!pe_directory_valid(parsed->relocation_rva,
+                            parsed->relocation_size, parsed->image_size))
+        return PROS_WIN_PE_EBOUNDS;
+
+    for (uint64_t i = 0u; i < parsed->image_size; ++i)
+        mapped_image[i] = 0u;
+    for (uint64_t i = 0u; i < parsed->headers_size; ++i)
+        mapped_image[i] = file[i];
+
+    for (uint16_t i = 0u; i < parsed->section_count; ++i) {
+        const struct pros_win_pe_section *section = &parsed->sections[i];
+        for (uint32_t n = 0u; n < section->raw_size; ++n)
+            mapped_image[section->virtual_address + n] =
+                file[section->raw_offset + n];
+    }
+
+    return pros_win_pe_apply_relocations(mapped_image, parsed->image_size,
+                                          parsed->relocation_rva,
+                                          parsed->relocation_size, delta);
+}
