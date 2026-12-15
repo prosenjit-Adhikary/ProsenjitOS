@@ -205,6 +205,16 @@ int main(void)
                                     modules, 0u) == 0)
         return fail("multi-module loader accepted an empty module set");
 
+    if (pros_win_ldr_data_build_many(ldr_mapping,
+            PROS_WIN_PEB_LDR_USER_VA,
+            (const struct pros_win_ldr_data_input *)ldr_mapping, 1u) == 0)
+        return fail("multi-module loader accepted input metadata aliased with its output page");
+    struct pros_win_ldr_data_input aliased_path = ldr_input;
+    aliased_path.full_image_path = (const uint16_t *)ldr_mapping;
+    if (pros_win_ldr_data_build_many(ldr_mapping, PROS_WIN_PEB_LDR_USER_VA,
+                                    &aliased_path, 1u) == 0)
+        return fail("multi-module loader accepted a path aliased with its output page");
+
     struct pros_win_ldr_data_input no_entry = ldr_input;
     no_entry.entry_point = 0u;
     if (pros_win_ldr_data_build(ldr_mapping, PROS_WIN_PEB_LDR_USER_VA,
