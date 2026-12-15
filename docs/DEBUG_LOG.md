@@ -3015,3 +3015,12 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Follow-up hardening commit `ff8fe7aa8f01dc28c29b80e3081a318570c79e9e`
   ensures any malformed dependency name clears the returned dependency count;
   partial discovery results are never exposed as a successful-looking plan.
+
+- Exact-head Build/Boot run `49552330523` on
+  `dbbeb7a9c3af88cd7997d3f7ca1b16096378f405` caught two incorrectly escaped
+  NUL character constants in the new collector (`'\\\\0'` instead of
+  `'\\0'`) under `-Werror=multichar`. The failure occurred in the host PE
+  test compile, before kernel build or QEMU. Fixed both literals in
+  `b140437ec5dae9ac2689cab82e7c63d4dd9c1251`; the corrected head requires a
+  fresh exact-head Build/Boot run. Security Architecture passed on the failed
+  head but does not validate the C build.
