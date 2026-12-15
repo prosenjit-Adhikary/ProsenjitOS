@@ -122,6 +122,24 @@ int main(void)
         return fail("invalid active flag was not rejected");
     registry.modules[0].active = 1u;
 
+    registry.modules[0].reserved[0] = 1u;
+    if (pros_win_module_registry_lookup(&registry, "sample.dll", &module) !=
+            PROS_WIN_MODULE_EINVAL)
+        return fail("nonzero active-slot reserved byte was not rejected");
+    registry.modules[0].reserved[0] = 0u;
+
+    registry.modules[0].metadata.image_size--;
+    if (pros_win_module_registry_lookup(&registry, "sample.dll", &module) !=
+            PROS_WIN_MODULE_EINVAL)
+        return fail("mismatched registered PE image size was not rejected");
+    registry.modules[0].metadata.image_size++;
+
+    registry.modules[1].name[0] = 'x';
+    if (pros_win_module_registry_lookup(&registry, "sample.dll", &module) !=
+            PROS_WIN_MODULE_EINVAL)
+        return fail("dirty inactive registry slot was not rejected");
+    registry.modules[1].name[0] = '\\0';
+
     registry.reserved = 1u;
     if (pros_win_module_registry_lookup(&registry, "sample.dll", &module) !=
             PROS_WIN_MODULE_EINVAL)
