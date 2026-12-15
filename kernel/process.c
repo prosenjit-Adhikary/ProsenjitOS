@@ -17,6 +17,19 @@
 
 static uint64_t process_irq_depth;
 
+#define PROCESS_WINDOWS_ARGUMENT_MAX_COUNT 128u
+#define PROCESS_WINDOWS_ARGUMENT_MAX_BYTES 1024u
+#define PROCESS_WINDOWS_COMMAND_LINE_MAX_UNITS 1000u
+#define PROCESS_WINDOWS_ENVIRONMENT_MAX_BYTES 4096u
+
+static int process_windows_command_line_build(
+    const char *const *argv, uint32_t argc,
+    const uint16_t *fallback_image_path, uint16_t fallback_image_path_bytes,
+    uint16_t *output, uint16_t *bytes_out);
+static int process_windows_environment_build(
+    const char *const *envp, uint32_t envc,
+    uint16_t *output, uint32_t *bytes_out);
+
 static uint64_t process_irq_save(void) {
     uint64_t flags;
     __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
@@ -867,7 +880,11 @@ static int process_spawn_internal(struct pros_process *parent,
                          const char *const *envp, uint32_t envc,
                          int windows_image,
                          const uint16_t *windows_image_path,
-                         uint16_t windows_image_path_bytes) {
+                         uint16_t windows_image_path_bytes,
+                         const uint16_t *windows_command_line,
+                         uint16_t windows_command_line_bytes,
+                         const uint16_t *windows_environment,
+                         uint32_t windows_environment_bytes) {
     if (!child || !thread || !image || image_size == 0u ||
         image_size > 0x02000000ULL || !admission ||
         pid == 0u || tid == 0u)
@@ -1005,15 +1022,27 @@ static int process_spawn_internal(struct pros_process *parent,
         uint16_t effective_image_path_bytes = windows_image_path
                                                    ? windows_image_path_bytes
                                                    : (uint16_t)sizeof(default_image_path);
+        const uint16_t *effective_command_line = windows_command_line
+                                                     ? windows_command_line
+                                                     : effective_image_path;
+        uint16_t effective_command_line_bytes = windows_command_line
+                                                     ? windows_command_line_bytes
+                                                     : effective_image_path_bytes;
+        const uint16_t *effective_environment = windows_environment
+                                                    ? windows_environment
+                                                    : empty_environment;
+        uint32_t effective_environment_bytes = windows_environment
+                                                    ? windows_environment_bytes
+                                                    : (uint32_t)sizeof(empty_environment);
         const struct pros_win_process_parameters_input parameters = {
             .current_directory = current_directory,
             .current_directory_bytes = sizeof(current_directory),
             .image_path = effective_image_path,
             .image_path_bytes = effective_image_path_bytes,
-            .command_line = effective_image_path,
-            .command_line_bytes = effective_image_path_bytes,
-            .environment = empty_environment,
-            .environment_bytes = sizeof(empty_environment)
+            .command_line = effective_command_line,
+            .command_line_bytes = effective_command_line_bytes,
+            .environment = effective_environment,
+            .environment_bytes = effective_environment_bytes
         };
         struct pros_win_load_result loaded;
         int loader_rc = pros_windows_pe_load_image(child, image, image_size,
@@ -1137,7 +1166,7 @@ int process_spawn(struct pros_process *parent,
 {
     return process_spawn_internal(parent, child, thread, pid, tid,
                                   security_level, image, image_size,
-                                  admission, argv, argc, envp, envc, 0, 0, 0u);
+                                  admission, argv, argc, envp, envc, 0, 0, 0u, 0, 0u, 0, 0u);
 }
 
 int process_spawn_windows(struct pros_process *parent,
@@ -1150,7 +1179,7 @@ int process_spawn_windows(struct pros_process *parent,
 {
     return process_spawn_internal(parent, child, thread, pid, tid,
                                   security_level, image, image_size,
-                                  admission, 0, 0u, 0, 0u, 1, 0, 0u);
+                                  admission, 0, 0u, 0, 0u, 1, 0, 0u, 0, 0u, 0, 0u);
 }
 
 
@@ -1407,6 +1436,8 @@ static int process_spawn_windows_owned_path(
     const uint8_t *image, uint64_t image_size,
     const struct pros_file_admission_record *admission,
     const uint16_t *windows_path, uint16_t windows_path_bytes,
+    const char *const *argv, uint32_t argc,
+    const char *const *envp, uint32_t envc,
     uint64_t *pid_out)
 {
     uint64_t irq_flags;
@@ -1415,11 +1446,36 @@ static int process_spawn_windows_owned_path(
     struct pros_process *child;
     struct pros_thread *thread;
     int rc;
+    uint16_t *windows_command_line = 0;
+    uint16_t *windows_environment = 0;
+    uint16_t windows_command_line_bytes = 0u;
+    uint32_t windows_environment_bytes = 0u;
     if (pid_out) *pid_out = 0u;
     if (!pid_out || !image || image_size == 0u || !admission ||
         !windows_path || windows_path_bytes == 0u ||
-        (windows_path_bytes & 1u) != 0u)
+        (windows_path_bytes & 1u) != 0u ||
+        (argc != 0u && !argv) || (envc != 0u && !envp))
         return PROS_VFS_EINVAL;
+    windows_command_line = (uint16_t *)kmalloc(
+        PROCESS_WINDOWS_COMMAND_LINE_MAX_UNITS * sizeof(uint16_t));
+    windows_environment = (uint16_t *)kmalloc(
+        PROCESS_WINDOWS_ENVIRONMENT_MAX_BYTES);
+    if (!windows_command_line || !windows_environment) {
+        if (windows_command_line) kfree(windows_command_line);
+        if (windows_environment) kfree(windows_environment);
+        return PROS_VFS_ENOSPC;
+    }
+    rc = process_windows_command_line_build(
+        argv, argc, windows_path, windows_path_bytes,
+        windows_command_line, &windows_command_line_bytes);
+    if (rc == PROS_VFS_OK)
+        rc = process_windows_environment_build(
+            envp, envc, windows_environment, &windows_environment_bytes);
+    if (rc != PROS_VFS_OK) {
+        kfree(windows_command_line);
+        kfree(windows_environment);
+        return rc;
+    }
     irq_flags = process_irq_save();
     for (uint32_t i = 0u; i < PROS_PROCESS_OWNED_SLOT_COUNT; ++i)
         if (!process_owned_slot_used[i]) { slot = i; break; }
@@ -1439,15 +1495,21 @@ static int process_spawn_windows_owned_path(
     rc = process_spawn_internal(parent, child, thread, pid, tid,
                                 security_level, image, image_size, admission,
                                 0, 0u, 0, 0u, 1,
-                                windows_path, windows_path_bytes);
+                                windows_path, windows_path_bytes,
+                                windows_command_line, windows_command_line_bytes,
+                                windows_environment, windows_environment_bytes);
     if (rc != 0) {
         irq_flags = process_irq_save();
         if (child->object.type != PROS_OBJECT_PROCESS ||
             child->object.refcount == 0u)
             process_owned_slot_release(child);
         process_irq_restore(irq_flags);
+        kfree(windows_command_line);
+        kfree(windows_environment);
         return rc;
     }
+    kfree(windows_command_line);
+    kfree(windows_environment);
     return PROS_VFS_OK;
 }
 
@@ -1717,7 +1779,8 @@ int process_spawn_path_owned(struct pros_process *parent, const char *path,
         if (rc == PROS_VFS_OK)
             rc = process_spawn_windows_owned_path(
                 parent, PROS_SECURITY_LIMITED, slot->image, image_size,
-                &admission, windows_path, windows_path_bytes, pid_out);
+                &admission, windows_path, windows_path_bytes,
+                argv, argc, envp, envc, pid_out);
     } else {
         rc = process_spawn_owned(parent, PROS_SECURITY_LIMITED, slot->image,
                                  image_size, &admission, argv, argc,
