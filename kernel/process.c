@@ -2961,6 +2961,97 @@ static int process_selftest_run(void)
             test_mount.lifetime_refs != 1u)
             return -23;
     }
+    /*
+     * Exercise the complete PE startup transaction through PEB, process
+     * parameters, per-thread TEB and the first user IRET frame. Inject failure
+     * immediately before queue admission so rollback must reclaim every
+     * image/stack/runtime mapping and detach the unpublished thread.
+     */
+    {
+        static struct pros_process windows_spawn_child;
+        static struct pros_thread windows_spawn_thread;
+        static uint8_t pe_image[0x800];
+        struct pros_file_admission_record pe_admission = {0};
+        const uint32_t pe_off = 0x80u;
+        const uint32_t opt_off = pe_off + 24u;
+        const uint32_t sec_off = opt_off + 240u;
+
+#define PE_TEST_PUT16(off, value) do { \
+    pe_image[(off)] = (uint8_t)(value); \
+    pe_image[(off) + 1u] = (uint8_t)((value) >> 8); \
+} while (0)
+#define PE_TEST_PUT32(off, value) do { \
+    uint32_t pe_v = (uint32_t)(value); \
+    for (uint32_t pe_i = 0u; pe_i < 4u; ++pe_i) \
+        pe_image[(off) + pe_i] = (uint8_t)(pe_v >> (pe_i * 8u)); \
+} while (0)
+#define PE_TEST_PUT64(off, value) do { \
+    uint64_t pe_v = (uint64_t)(value); \
+    for (uint32_t pe_i = 0u; pe_i < 8u; ++pe_i) \
+        pe_image[(off) + pe_i] = (uint8_t)(pe_v >> (pe_i * 8u)); \
+} while (0)
+        for (uint32_t i = 0u; i < sizeof(pe_image); ++i)
+            pe_image[i] = 0u;
+        pe_image[0] = 'M';
+        pe_image[1] = 'Z';
+        PE_TEST_PUT32(0x3Cu, pe_off);
+        pe_image[pe_off] = 'P';
+        pe_image[pe_off + 1u] = 'E';
+        PE_TEST_PUT16(pe_off + 4u, PROS_WIN_PE_MACHINE_AMD64);
+        PE_TEST_PUT16(pe_off + 6u, 1u);
+        PE_TEST_PUT16(pe_off + 20u, 240u);
+        PE_TEST_PUT16(opt_off, PROS_WIN_PE_OPTIONAL_MAGIC_PE32_PLUS);
+        PE_TEST_PUT32(opt_off + 16u, 0x1000u);
+        PE_TEST_PUT64(opt_off + 24u, 0x0000000140000000ULL);
+        PE_TEST_PUT32(opt_off + 32u, 0x1000u);
+        PE_TEST_PUT32(opt_off + 36u, 0x200u);
+        PE_TEST_PUT32(opt_off + 56u, 0x2000u);
+        PE_TEST_PUT32(opt_off + 60u, 0x400u);
+        PE_TEST_PUT16(opt_off + 68u, 3u);
+        PE_TEST_PUT32(opt_off + 108u, 16u);
+        PE_TEST_PUT32(opt_off + 112u + 5u * 8u, 0x1100u);
+        PE_TEST_PUT32(opt_off + 112u + 5u * 8u + 4u, 12u);
+        pe_image[sec_off] = '.';
+        pe_image[sec_off + 1u] = 't';
+        pe_image[sec_off + 2u] = 'e';
+        pe_image[sec_off + 3u] = 'x';
+        pe_image[sec_off + 4u] = 't';
+        PE_TEST_PUT32(sec_off + 8u, 0x200u);
+        PE_TEST_PUT32(sec_off + 12u, 0x1000u);
+        PE_TEST_PUT32(sec_off + 16u, 0x200u);
+        PE_TEST_PUT32(sec_off + 20u, 0x400u);
+        PE_TEST_PUT32(sec_off + 36u, 0x60000020u);
+        pe_image[0x400u] = 0xC3u;
+        PE_TEST_PUT64(0x480u, 0x0000000140004321ULL);
+        PE_TEST_PUT32(0x500u, 0x1000u);
+        PE_TEST_PUT32(0x504u, 12u);
+        PE_TEST_PUT16(0x508u, (uint16_t)((10u << 12) | 0x080u));
+        PE_TEST_PUT16(0x50Au, 0u);
+#undef PE_TEST_PUT16
+#undef PE_TEST_PUT32
+#undef PE_TEST_PUT64
+
+        pe_admission.security.state = PROS_FILE_TRUSTED;
+        pe_admission.security.action = PROS_FILE_ALLOW;
+        pe_admission.security.evidence = PROS_FILE_EVIDENCE_FORMAT_VALID |
+                                         PROS_FILE_EVIDENCE_LOCAL_TRUST;
+        pros_sha256(pe_image, sizeof(pe_image), pe_admission.sha256);
+        process_spawn_test_fail_once(PROS_PROCESS_SPAWN_FAIL_AFTER_USER_FRAME);
+        int windows_spawn_rc = process_spawn_windows(
+            &parent, &windows_spawn_child, &windows_spawn_thread,
+            1004u, 1004u, PROS_SECURITY_LIMITED,
+            pe_image, sizeof(pe_image), &pe_admission);
+        if (windows_spawn_rc != -5005 ||
+            process_lookup(1004u) != 0 ||
+            windows_spawn_child.object.refcount != 0u ||
+            windows_spawn_child.address_space.root != 0 ||
+            windows_spawn_child.windows_peb_user_va != 0u ||
+            windows_spawn_child.windows_process_parameters_user_va != 0u ||
+            windows_spawn_thread.state != PROS_THREAD_DEAD ||
+            windows_spawn_thread.user_gs_base != 0u ||
+            test_mount.lifetime_refs != 1u)
+            return -25;
+    }
     if (parent.state != PROS_PROCESS_READY ||
         process_lookup(1001u) != &parent)
         return -3;
