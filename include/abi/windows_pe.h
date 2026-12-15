@@ -69,7 +69,7 @@ int pros_win_pe_export_lookup_ordinal(
     const struct pros_win_pe_image *metadata, uint32_t ordinal,
     struct pros_win_pe_export_result *result);
 
-#define PROS_WIN_PE_IMPORT_MODULE_MAX 32u
+#define PROS_WIN_PE_IMPORT_MODULE_MAX 31u /* one registry slot is reserved for the EXE */
 #define PROS_WIN_PE_IMPORT_MODULE_NAME_MAX 64u
 
 struct pros_win_pe_import_modules {
