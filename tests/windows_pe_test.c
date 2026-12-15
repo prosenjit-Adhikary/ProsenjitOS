@@ -118,6 +118,51 @@ int main(void)
     if (pros_win_pe_parse(file, sizeof(file), &image) != PROS_WIN_PE_OK ||
         image.unsupported_directory_mask != (1u << 1))
         return fail("unsupported import directory was not marked");
+    {
+        uint8_t mapped[0x2000];
+        const uint32_t opt = 0x80u + 24u;
+        const uint32_t import_rva = 0x1100u;
+        memset(mapped, 0, sizeof(mapped));
+        put32(file + opt + 112u + 8u, import_rva);
+        put32(file + opt + 112u + 12u, 40u);
+        if (pros_win_pe_parse(file, sizeof(file), &image) != PROS_WIN_PE_OK)
+            return fail("PE import metadata parse failed");
+        put32(mapped + import_rva, 0x1300u);       /* OriginalFirstThunk */
+        put32(mapped + import_rva + 12u, 0x1200u); /* DLL name */
+        put32(mapped + import_rva + 16u, 0x1320u); /* FirstThunk */
+        memcpy(mapped + 0x1200u, "KERNEL32.dll", 13u);
+        put64(mapped + 0x1300u, 0x1400u);
+        put64(mapped + 0x1308u, 0x8000000000000007ULL); /* ordinal import */
+        put64(mapped + 0x1310u, 0u);
+        put16(mapped + 0x1400u, 0u); /* Hint */
+        memcpy(mapped + 0x1402u, "GetTickCount", 13u);
+        if (pros_win_pe_import_validate(mapped, sizeof(mapped), &image) !=
+            PROS_WIN_PE_OK)
+            return fail("valid bounded PE import descriptors/thunks rejected");
+        put64(mapped + 0x1308u, 0x8000000000010007ULL);
+        if (pros_win_pe_import_validate(mapped, sizeof(mapped), &image) !=
+            PROS_WIN_PE_EFORMAT)
+            return fail("malformed ordinal import thunk accepted");
+        put64(mapped + 0x1308u, 0x8000000000000007ULL);
+        put64(mapped + 0x1308u, 0x1400u);
+        memset(mapped + 0x1402u, 'X', 0x20u);
+        if (pros_win_pe_import_validate(mapped, sizeof(mapped), &image) !=
+            PROS_WIN_PE_EBOUNDS)
+            return fail("unterminated import-by-name string accepted");
+        memset(mapped, 0, sizeof(mapped));
+        put32(mapped + import_rva, 0x1300u);
+        put32(mapped + import_rva + 12u, 0x1200u);
+        put32(mapped + import_rva + 16u, 0x1320u);
+        memcpy(mapped + 0x1200u, "KERNEL32.dll", 13u);
+        put64(mapped + 0x1300u, 0u);
+        if (pros_win_pe_import_validate(mapped, sizeof(mapped), &image) !=
+            PROS_WIN_PE_OK)
+            return fail("empty import thunk list rejected");
+        memset(mapped + import_rva + 20u, 0xA5, 20u);
+        if (pros_win_pe_import_validate(mapped, sizeof(mapped), &image) !=
+            PROS_WIN_PE_EFORMAT)
+            return fail("unterminated import descriptor array accepted");
+    }
     make_pe(file, sizeof(file));
 
     /* Export directory lookup validates all table ranges, ordinals and
