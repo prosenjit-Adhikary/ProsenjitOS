@@ -1,107 +1,120 @@
-# Windows Compatibility Architecture Decision
+# Windows Compatibility Architecture
 
-Status: Accepted as the implementation direction for ProsenjitOS Phase 2
+Status: Accepted architecture for ProsenjitOS Phase 2
 Scope: x86-64 PE/Win32 user-mode application compatibility
 
-## Decision
+## Core decision
 
-Build a **first-party, native-first Windows compatibility runtime** for
-ProsenjitOS. Wine is not a runtime dependency, implementation foundation,
-or required architectural reference.
+ProsenjitOS uses a **native-first, DLL-compatible Windows Runtime**.
 
-ProsenjitOS remains its own operating system with its own kernel, scheduler,
-memory manager, VFS, IPC, security model, and native syscall ABI. Windows
-applications run as PE processes. First-party compatibility DLLs implement
-Windows API contracts and translate required operations into ProsenjitOS
-native services.
+The system has two cooperating paths: native ProsenjitOS implementations
+for APIs that can be handled directly, and a DLL compatibility runtime for
+Windows applications that require Windows DLL interfaces. DLL functions may
+forward to native implementations where semantics match. Keep both paths;
+native services remain the foundation.
 
-This is API/ABI compatibility, not Linux syscall emulation and not a Windows
-kernel replacement.
+Wine is not a required dependency or implementation foundation. This does
+not change the architecture described here.
 
-## Sources of truth and engineering references
+## System structure
 
-1. Use Microsoft's published Win32/NT API documentation, Windows SDK/WDK
-   headers and definitions, PE/COFF specifications, and documented ABI
-   contracts as the primary behavioral specifications.
-2. Build our own conformance tests, edge-case tests, and application test
-   suite. Tests—not assumptions about another compatibility project's
-   behavior—determine whether an API is compatible.
-3. ReactOS may be consulted selectively as a secondary research reference
-   for NT behavior and implementation details. Treat its licensing carefully:
-   do not copy GPL-licensed code into ProsenjitOS without an explicit
-   licensing decision.
-4. Wine is explicitly excluded as a runtime dependency and implementation
-   foundation. No Wine code or Unix host backend is required by this design.
-5. Xbox-focused projects such as WinDurango/XValkyrie are not the foundation:
-   their target API surface and translation direction do not match general
-   Windows desktop application compatibility on ProsenjitOS. They may be
-   consulted only for isolated, relevant ideas after review.
-6. Keep graphics translation (for example Direct3D-to-Vulkan) as a separate
-   subsystem, not part of generic Win32-to-native syscall translation.
+    Windows Applications (.exe)
+      Existing Windows software
+              |
+              v
+    Windows Compatibility Runtime
+      PE loader
+      Win32 / NT API translation
+      DLL compatibility and dependency resolution
+              |
+        +-----+--------------------+
+        |                          |
+        v                          v
+    Native API path           DLL Runtime
+    Direct native services    Load required compatible DLLs
+        |                          |
+        +------------+-------------+
+                     |
+                     v
+    ProsenjitOS Native Kernel & Services
+      Memory | Process | Filesystem | Network
+      Graphics | Security | IPC | Synchronization
 
-## Call path
+## Three API implementation modes
 
-Typical Win32 call:
+1. **Native implementation**
+   Implement an API directly in the ProsenjitOS compatibility/native
+   service layer when its behavior can be provided correctly without loading
+   a separate Windows compatibility DLL. Do not load a DLL solely to wrap
+   an already complete native implementation.
 
-    Windows application
-      -> imported first-party Win32 DLL (for example kernel32/kernelbase)
-      -> Windows API implementation / validation / object conversion
-      -> first-party ntdll-compatible Native API layer where required
-      -> ProsenjitOS native syscall ABI
-      -> native kernel subsystem (process, memory, VFS, IPC, etc.)
+2. **Compatibility DLL**
+   When an application imports a DLL or requires its module identity,
+   exports, initialization, or Windows-specific behavior, load the matching
+   ProsenjitOS-compatible DLL. Resolve only required dependencies and keep
+   per-process module ownership and lifetime safe.
 
-An API that can be served entirely in user mode stays in the compatibility
-runtime. Calls needing privileged or shared kernel state cross the native
-syscall boundary. Do not add a syscall for every Win32 function.
+3. **API forwarding**
+   A compatibility DLL export may forward to another compatibility module
+   or to a native ProsenjitOS implementation when the Windows contract,
+   error/status mapping, handle semantics, lifetime, and edge cases are
+   preserved. Otherwise retain a compatibility wrapper.
 
-## Native fast path and DLL policy
+## DLL and dependency policy
 
-- DLL compatibility remains part of the design.
-- Implement and ship only the compatibility DLLs required by supported
-  applications; expand coverage by measured demand.
-- A compatibility DLL may implement an API itself, forward to another
-  first-party compatibility module, or call a native ProsenjitOS service.
-- When semantics match exactly, use a direct native fast path; retain a
-  compatibility wrapper where Windows error codes, handles, flags, object
-  lifetime, synchronization, or edge-case behavior differ.
-- Avoid repeated user/kernel crossings and unnecessary service round trips.
-- Never expose raw native kernel object pointers as Windows HANDLE values.
-  Use a validated per-process handle/object translation layer.
-- Unsupported APIs and API-set contracts must fail closed; never silently
-  bind to an unrelated export.
+- Do not remove DLL support.
+- Do not copy or load every Windows DLL indiscriminately.
+- Load only the required, approved DLL dependency set for each application.
+- Keep module names, exports, forwarders, API-set contracts, and loader
+  semantics coherent for applications.
+- Avoid duplicate implementations of the same API where a single
+  well-defined implementation and forwarding path is sufficient.
+- Do not expose raw kernel pointers as Windows HANDLE values; use validated
+  per-process handle/object translation.
+- Reject unsupported imports and unresolved API-set contracts safely;
+  never bind them to unrelated exports.
+- Preserve security admission, bounded dependency discovery, stable image
+  backing, and transactional rollback during process creation.
 
-## Implementation order
+## Native kernel boundary
 
-1. Stabilize PE image, relocation, import, module ownership, and rollback
-   primitives already under development.
-2. Define a versioned Windows-to-native ABI contract and per-process HANDLE,
-   status/error, object, and synchronization mapping.
-3. Complete bounded DLL dependency snapshot, security admission, mapping,
-   import binding, and atomic process publication.
-4. Implement a small vertical slice: ntdll startup/runtime essentials,
-   kernelbase/kernel32 file APIs, memory APIs, thread/process basics, and
-   synchronization. Back them with native kernel services.
-5. Add user32/GDI, registry, sockets, COM, multimedia, and graphics in
-   independently testable groups.
-6. Add API conformance tests and real-application tests. Measure syscall
-   count, context switches, CPU time, and memory overhead before optimizing.
+ProsenjitOS keeps its own kernel, scheduler, memory manager, VFS, IPC,
+security model, and native syscall ABI. Windows compatibility code translates
+Windows API contracts into native services where appropriate. Do not replace
+the ProsenjitOS kernel ABI wholesale with the Windows NT syscall ABI.
+User-mode APIs that need no kernel privilege should remain in user mode.
 
-## Non-goals and safeguards
+## Implementation sequence
 
-- Do not make the ProsenjitOS kernel adopt the Windows NT syscall ABI wholesale.
-- Do not depend on Wine or import Wine code as a prerequisite for compatibility.
-- Do not claim broad Windows compatibility until end-to-end application tests
-  pass.
-- Do not merge or weaken the existing Draft PR as part of this architecture
-  decision.
-- Preserve third-party notices and comply with every source/license used.
-- Preserve the native application ABI and native process path.
+1. Stabilize PE image parsing, relocation, import inventory, module
+   ownership, and rollback.
+2. Complete bounded DLL dependency snapshot and security admission before
+   entering IRQ-disabled process setup.
+3. Register EXE and DLL exports, resolve imports/forwarders, build loader
+   metadata, and publish the process atomically only after all stages pass.
+4. Define and implement per-process HANDLE/object translation, Windows
+   status/error mapping, and synchronization semantics.
+5. Build a first vertical slice of native APIs and compatible DLL exports
+   for process/thread, memory, file, and synchronization behavior.
+6. Expand API coverage in independently tested groups: user32/GDI,
+   registry, sockets, COM, multimedia, and graphics.
+7. Run conformance tests and real Windows application tests; measure
+   performance instead of assuming native forwarding is always faster.
 
-## Rationale
+## Compatibility and quality requirements
 
-A first-party implementation gives ProsenjitOS direct control over its
-compatibility contracts, kernel integration, security boundaries, and
-performance decisions without inheriting another project's runtime or host
-backend. The trade-off is substantial implementation and testing effort:
-Windows API behavior must be implemented and validated systematically.
-Lower runtime overhead is a design target to measure, not an assumed result.
+- A Windows application should observe the Windows-facing module and API
+  behavior it expects, even when the implementation is native underneath.
+- Native and DLL paths must share consistent object, error, and lifetime
+  semantics.
+- Test both native direct calls and DLL-mediated calls, including forwarding.
+- Keep the native ProsenjitOS application ABI and process path unchanged.
+- Preserve third-party license notices for any code or definitions reused.
+- Do not claim broad compatibility until end-to-end application tests pass.
+
+## Non-goals
+
+- No wholesale Windows NT kernel/syscall replacement.
+- No blanket import of all Windows DLLs.
+- No duplicate native and DLL implementations without a clear dispatch rule.
+- No requirement to use Wine as a dependency or implementation base.
