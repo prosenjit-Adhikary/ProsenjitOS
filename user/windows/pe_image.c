@@ -264,22 +264,23 @@ static int pe_compute_delta(uint64_t preferred, uint64_t actual,
 }
 
 int pros_win_pe_build_image(const uint8_t *file, uint64_t file_size,
-                            const struct pros_win_pe_image *parsed,
                             uint8_t *mapped_image, uint64_t mapped_capacity,
                             uint64_t load_base)
 {
+    struct pros_win_pe_image validated;
+    const struct pros_win_pe_image *parsed = &validated;
     int64_t delta;
+    int parse_rc;
 
-    if (!file || !parsed || !mapped_image || load_base == 0u ||
-        parsed->image_size == 0u ||
-        parsed->image_size > PROS_WIN_PE_MAX_IMAGE_SIZE ||
-        mapped_capacity < parsed->image_size ||
-        parsed->headers_size == 0u ||
-        parsed->headers_size > parsed->image_size ||
-        parsed->headers_size > file_size ||
-        parsed->section_count == 0u ||
-        parsed->section_count > PROS_WIN_PE_MAX_SECTIONS ||
-        !pe_power_of_two(parsed->section_alignment) ||
+    if (!file || !mapped_image || load_base == 0u)
+        return PROS_WIN_PE_EINVAL;
+
+    /* Never trust caller-constructed metadata: derive every copy range and
+     * relocation directory from the exact file bytes being staged. */
+    parse_rc = pros_win_pe_parse(file, file_size, &validated);
+    if (parse_rc != PROS_WIN_PE_OK)
+        return parse_rc;
+    if (mapped_capacity < parsed->image_size ||
         load_base % parsed->section_alignment != 0u ||
         load_base > UINT64_MAX - parsed->image_size ||
         pe_compute_delta(parsed->preferred_image_base, load_base,
