@@ -38,6 +38,19 @@ enum pros_process_spawn_test_failpoint {
     PROS_PROCESS_SPAWN_FAIL_AFTER_ENQUEUE = 7,
 };
 
+#define PROS_WIN_PROCESS_MODULE_MAX 32u
+#define PROS_WIN_PROCESS_MODULE_NAME_MAX 64u
+
+/* Stable kernel shadow for one admitted Windows DLL image. */
+struct pros_win_process_module {
+    char name[PROS_WIN_PROCESS_MODULE_NAME_MAX];
+    uint64_t image_base;
+    uint64_t image_size;
+    uint64_t backing_physical;
+    uint64_t backing_pages;
+    struct pros_win_pe_image metadata;
+};
+
 struct pros_process {
     struct pros_object object;
     uint64_t pid;
@@ -83,6 +96,9 @@ struct pros_process {
     uint64_t windows_image_backing_physical;
     uint64_t windows_image_backing_pages;
     struct pros_win_pe_image windows_image_metadata;
+    /* Dynamically allocated bounded DLL shadow set; released after address-space teardown. */
+    struct pros_win_process_module *windows_modules;
+    uint32_t windows_module_count;
     struct pros_handle_table handles;
     struct pros_win_handle_table *windows_handles;
     struct pros_linux_fd_table *linux_fds;
@@ -148,6 +164,12 @@ int process_spawn_windows(struct pros_process *parent,
                           const uint8_t *image, uint64_t image_size,
                           const struct pros_file_admission_record *admission);
 int process_spawn_abort(struct pros_process *child, struct pros_thread *thread);
+/* Transfer ownership of an admitted DLL's stable contiguous PE shadow to a NEW process. */
+int process_windows_module_attach(
+    struct pros_process *process, const char *dll_name,
+    uint64_t image_base, uint64_t image_size,
+    uint64_t backing_physical, uint64_t backing_pages,
+    const struct pros_win_pe_image *metadata);
 
 /*
  * Kernel-owned bounded process/thread descriptors for future user ABI entry.
