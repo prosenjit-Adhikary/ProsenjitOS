@@ -66,6 +66,28 @@ static void make_pe(uint8_t *file, size_t size)
     put32(file + sec + 36u, 0x60000020u);
 }
 
+
+static int test_import_resolver(void *context, const char *module_name,
+                                const char *symbol_name, uint16_t hint,
+                                uint16_t ordinal, uint64_t *address_out)
+{
+    uint32_t *calls = (uint32_t *)context;
+    if (!module_name || !address_out ||
+        strcmp(module_name, "KERNEL32.dll") != 0)
+        return -1;
+    ++*calls;
+    if (symbol_name && strcmp(symbol_name, "GetTickCount") == 0 &&
+        hint == 0u) {
+        *address_out = 0x0000000180001000ULL;
+        return 0;
+    }
+    if (!symbol_name && ordinal == 7u) {
+        *address_out = 0x0000000180002000ULL;
+        return 0;
+    }
+    return -1;
+}
+
 int main(void)
 {
     uint8_t file[0x800];
@@ -139,6 +161,15 @@ int main(void)
         if (pros_win_pe_import_validate(mapped, sizeof(mapped), &image) !=
             PROS_WIN_PE_OK)
             return fail("valid bounded PE import descriptors/thunks rejected");
+        {
+            uint32_t resolver_calls = 0u;
+            if (pros_win_pe_import_bind(mapped, sizeof(mapped), &image,
+                    test_import_resolver, &resolver_calls) != PROS_WIN_PE_OK ||
+                resolver_calls != 2u ||
+                get64(mapped + 0x1320u) != 0x0000000180001000ULL ||
+                get64(mapped + 0x1328u) != 0x0000000180002000ULL)
+                return fail("PE import resolver did not bind name and ordinal IAT entries");
+        }
         put64(mapped + 0x1308u, 0x8000000000010007ULL);
         if (pros_win_pe_import_validate(mapped, sizeof(mapped), &image) !=
             PROS_WIN_PE_EFORMAT)
