@@ -16,6 +16,7 @@
 #include "timer.h"
 #include "input.h"
 #include "grub_boot_adapter.h"
+#include "initramfs.h"
 #include "intent.h"
 #include "ipc.h"
 #include "usercopy.h"
@@ -85,6 +86,7 @@ static struct pros_vfs_mount xhci_storage_mounts[PROS_STORAGE_MAX_VOLUMES];
 static uint8_t boot_user_elf[BOOT_ELF_IMAGE_CAP] __attribute__((aligned(16)));
 static uint8_t grub_boot_v1_storage[PROS_GRUB_BOOT_V1_STORAGE_SIZE]
     __attribute__((aligned(8)));
+static struct pros_initramfs boot_initramfs;
 extern char __kernel_start[];
 extern char __kernel_end[];
 
@@ -551,18 +553,64 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         }
         serial_write("ProsenjitOS: ProsenjitOS Boot Protocol v1 validated\n");
         if (!native_storage_boot) {
+            const struct pros_boot_v1_module_entry *initramfs_module = 0;
             uint32_t initramfs_count = 0u;
             for (uint32_t i = 0u; i < boot_v1_view.header->modules_count; ++i) {
-                if (boot_v1_view.modules[i].type ==
-                        PROSENJIT_BOOT_MODULE_INITRAMFS &&
-                    boot_v1_view.modules[i].flags == 0u)
+                const struct pros_boot_v1_module_entry *module =
+                    &boot_v1_view.modules[i];
+                if (module->type == PROSENJIT_BOOT_MODULE_INITRAMFS &&
+                    module->flags == 0u) {
                     ++initramfs_count;
+                    initramfs_module = module;
+                }
             }
-            if (initramfs_count != 1u) {
+            if (initramfs_count != 1u || !initramfs_module) {
                 serial_write("ProsenjitOS: ERROR GRUB handoff requires exactly one required initramfs module\n");
                 for (;;) __asm__ volatile ("cli; hlt");
             }
             serial_write("ProsenjitOS: GRUB initramfs module metadata accepted\n");
+
+            /*
+             * The bootstrap address space currently identity-maps only the
+             * first GiB. Do not dereference a module outside that proven
+             * window; a future high-memory mapper can lift this restriction.
+             */
+            if (!initramfs_module->start ||
+                initramfs_module->start >= early_limit ||
+                initramfs_module->length > early_limit - initramfs_module->start ||
+                pros_initramfs_open(
+                    (const void *)(uintptr_t)initramfs_module->start,
+                    (size_t)initramfs_module->length,
+                    &boot_initramfs) != PROS_INITRAMFS_OK) {
+                serial_write("ProsenjitOS: ERROR GRUB initramfs newc archive validation failed\n");
+                for (;;) __asm__ volatile ("cli; hlt");
+            }
+
+            {
+                static const char marker_text[] =
+                    "ProsenjitOS GRUB initramfs module handoff test.\n";
+                struct pros_initramfs_entry marker;
+                uint8_t marker_valid = 1u;
+                if (pros_initramfs_lookup(
+                        &boot_initramfs,
+                        "etc/prosenjitos-boot-handoff.txt",
+                        &marker) != PROS_INITRAMFS_OK ||
+                    marker.type != PROS_INITRAMFS_FILE ||
+                    marker.size != sizeof(marker_text) - 1u) {
+                    marker_valid = 0u;
+                } else {
+                    for (uint32_t i = 0u; i < sizeof(marker_text) - 1u; ++i)
+                        if (marker.data[i] != (uint8_t)marker_text[i])
+                            marker_valid = 0u;
+                }
+                if (!marker_valid) {
+                    serial_write("ProsenjitOS: ERROR GRUB initramfs marker lookup failed\n");
+                    for (;;) __asm__ volatile ("cli; hlt");
+                }
+            }
+            serial_write("ProsenjitOS: GRUB initramfs CPIO newc archive validated; entries = ");
+            serial_hex64(boot_initramfs.entry_count);
+            serial_write("\n");
         }
     } else if (boot_magic == PROSENJIT_NATIVE_BOOT_MAGIC) {
         serial_write("ProsenjitOS: native bootloader handoff accepted\n");

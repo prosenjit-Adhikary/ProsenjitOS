@@ -356,6 +356,7 @@ jobs:
           require_log "ProsenjitOS: x86-64 long mode active"
           require_log "ProsenjitOS: GRUB Multiboot2 translated to Boot Protocol v1; modules = 0x0000000000000001"
           require_log "ProsenjitOS: GRUB initramfs module metadata accepted"
+          require_log "ProsenjitOS: GRUB initramfs CPIO newc archive validated; entries = 0x0000000000000002"
           require_log "ProsenjitOS: TSS RSP0 setter validation passed"
           require_log "ProsenjitOS: TSS RSP0 follows cooperative scheduler switches passed"
           require_log "ProsenjitOS: TSS RSP0 follows interrupt-frame scheduler switches passed"
