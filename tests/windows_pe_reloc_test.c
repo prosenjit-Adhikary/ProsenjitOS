@@ -94,6 +94,15 @@ int main(void)
         return fail("positive relocation arithmetic overflow accepted");
 
     fixture(image);
+    put32(image + 0x2004u, 14u);
+    put16(image + 0x200Cu, (uint16_t)((10u << 12) | 0x128u));
+    put64(image + 0x1128u, UINT64_MAX - 4u);
+    if (pros_win_pe_apply_relocations(image, sizeof(image), 0x2000u,
+                                      14u, 8LL) != PROS_WIN_PE_EBOUNDS ||
+        get64(image + 0x1120u) != 0x0000000140001234ULL)
+        return fail("relocation overflow partially modified the image");
+
+    fixture(image);
     if (pros_win_pe_apply_relocations(image, sizeof(image), 0x2000u,
                                       12u, 0) != PROS_WIN_PE_OK)
         return fail("zero relocation delta failed");
