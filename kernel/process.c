@@ -1218,6 +1218,8 @@ int process_spawn_abort(struct pros_process *child,
     child->next = 0;
     child->user_entry = 0u;
     child->user_stack_top = 0u;
+    child->windows_peb_user_va = 0u;
+    child->windows_process_parameters_user_va = 0u;
     child->state = PROS_PROCESS_DEAD;
     if (object_release_owner(&child->object) != 0) {
         /* Rollback is unpublished; any unexpected extra ref fails closed. */
