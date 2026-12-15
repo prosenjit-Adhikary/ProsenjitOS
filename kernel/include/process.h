@@ -74,6 +74,8 @@ struct pros_process {
     uint64_t user_stack_top;
     /* Nonzero only after explicit Windows PEB mapping for this process. */
     uint64_t windows_peb_user_va;
+    /* Process-owned PEB_LDR_DATA page, when the Windows loader is attached. */
+    uint64_t windows_ldr_user_va;
     /* Process-owned normalized Windows RTL_USER_PROCESS_PARAMETERS mapping. */
     uint64_t windows_process_parameters_user_va;
     struct pros_handle_table handles;
