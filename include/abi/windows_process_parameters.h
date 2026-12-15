@@ -46,6 +46,26 @@ struct pros_win64_process_parameters {
 
 #define PROS_WIN_PROCESS_PARAMETERS_NORMALIZED 0x00000001u
 #define PROS_WIN_PROCESS_PARAMETERS_PREFIX_SIZE 0x88u
+#define PROS_WIN_PROCESS_PARAMETERS_MAPPING_SIZE 8192u
+#define PROS_WIN_PROCESS_PARAMETERS_MAX_ENVIRONMENT 4096u
+
+struct pros_win_process_parameters_input {
+    const uint16_t *current_directory;
+    uint16_t current_directory_bytes;
+    const uint16_t *dll_path;
+    uint16_t dll_path_bytes;
+    const uint16_t *image_path;
+    uint16_t image_path_bytes;
+    const uint16_t *command_line;
+    uint16_t command_line_bytes;
+    const uint16_t *environment;
+    uint32_t environment_bytes;
+};
+
+/* Build a self-contained, normalized user mapping. All sizes are UTF-16 bytes. */
+int pros_win_process_parameters_build(
+    void *mapping, uint64_t user_base,
+    const struct pros_win_process_parameters_input *input);
 
 _Static_assert(sizeof(struct pros_win_unicode_string) == 0x10,
                "Windows x64 UNICODE_STRING size changed");
