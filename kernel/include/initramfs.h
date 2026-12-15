@@ -59,6 +59,5 @@ int pros_initramfs_find(const struct pros_initramfs_view *view,
                         const char *absolute_path,
                         const struct pros_initramfs_entry **out);
 
-int pros_initramfs_selftest(void);
 
 #endif
