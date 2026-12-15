@@ -241,6 +241,9 @@ int main(void)
                 modules.count != 0u)
                 return fail("PE DLL dependency path traversal accepted");
         }
+        /* Restore the original two-descriptor extent for the malformed
+         * missing-terminator regression immediately below. */
+        image.import_size = 40u;
         memset(mapped + import_rva + 20u, 0, 20u);
         put32(mapped + import_rva + 20u + 12u, 0x1200u);
         put32(mapped + import_rva + 20u + 16u, 0x1320u);
