@@ -40,6 +40,66 @@ static int module_name_equal(const char *a, const char *b)
     return a[i] == b[i];
 }
 
+/*
+ * Treat the caller-owned registry as untrusted mutable state at every public
+ * entry point. A stale count or damaged slot must never cause underflow,
+ * duplicate lookup, or an overlap check against wrapped image bounds.
+ */
+static int registry_consistent(
+    const struct pros_win_module_registry *registry)
+{
+    static const struct pros_win_module zero_module = {0};
+    uint32_t active_count = 0u;
+
+    if (!registry || registry->reserved != 0u ||
+        registry->count > PROS_WIN_MODULE_REGISTRY_MAX)
+        return 0;
+
+    for (uint32_t i = 0u; i < PROS_WIN_MODULE_REGISTRY_MAX; ++i) {
+        const struct pros_win_module *module = &registry->modules[i];
+        uint32_t name_length = 0u;
+        uint64_t end;
+
+        if (module->active == 0u) {
+            if (memcmp(module, &zero_module, sizeof(zero_module)) != 0)
+                return 0;
+            continue;
+        }
+        if (module->active != 1u ||
+            !module_name_valid(module->name, &name_length) ||
+            module->reserved[0] != 0u || module->reserved[1] != 0u ||
+            module->reserved[2] != 0u || module->reserved[3] != 0u ||
+            module->reserved[4] != 0u || module->reserved[5] != 0u ||
+            module->reserved[6] != 0u ||
+            !module->mapped_image || module->image_size == 0u ||
+            module->image_size > WIN_MODULE_IMAGE_MAX ||
+            module->metadata.image_size != module->image_size ||
+            module->metadata.section_count > PROS_WIN_PE_MAX_SECTIONS ||
+            module->image_base < WIN_MODULE_USER_MIN ||
+            module->image_base >= WIN_MODULE_USER_MAX ||
+            (module->image_base & 0xFFFu) != 0u ||
+            module->image_size > WIN_MODULE_USER_MAX - module->image_base)
+            return 0;
+
+        end = module->image_base + module->image_size;
+        ++active_count;
+        for (uint32_t j = i + 1u; j < PROS_WIN_MODULE_REGISTRY_MAX; ++j) {
+            const struct pros_win_module *other = &registry->modules[j];
+            uint64_t other_end;
+            if (!other->active)
+                continue;
+            if (other->active != 1u ||
+                module_name_equal(module->name, other->name))
+                return 0;
+            other_end = other->image_base + other->image_size;
+            if (module->image_base < other_end &&
+                other->image_base < end)
+                return 0;
+        }
+    }
+    return active_count == registry->count;
+}
+
 void pros_win_module_registry_init(struct pros_win_module_registry *registry)
 {
     if (registry)
@@ -53,7 +113,7 @@ int pros_win_module_registry_lookup(
     uint32_t length;
     if (!registry || !module_out ||
         !module_name_valid(module_name, &length) ||
-        registry->count > PROS_WIN_MODULE_REGISTRY_MAX)
+        !registry_consistent(registry))
         return PROS_WIN_MODULE_EINVAL;
     (void)length;
     *module_out = 0;
@@ -78,7 +138,7 @@ int pros_win_module_registry_add(
     const struct pros_win_module *existing = 0;
     if (!registry || !mapped_image || !metadata ||
         !module_name_valid(module_name, &name_length) ||
-        registry->count > PROS_WIN_MODULE_REGISTRY_MAX ||
+        !registry_consistent(registry) ||
         image_size == 0u || image_size > WIN_MODULE_IMAGE_MAX ||
         metadata->image_size != image_size ||
         metadata->section_count > PROS_WIN_PE_MAX_SECTIONS ||
@@ -126,7 +186,7 @@ int pros_win_module_registry_remove(
 {
     uint32_t length;
     if (!registry || !module_name_valid(module_name, &length) ||
-        registry->count > PROS_WIN_MODULE_REGISTRY_MAX)
+        !registry_consistent(registry))
         return PROS_WIN_MODULE_EINVAL;
     (void)length;
     for (uint32_t i = 0u; i < PROS_WIN_MODULE_REGISTRY_MAX; ++i) {
