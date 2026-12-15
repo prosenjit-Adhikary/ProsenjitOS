@@ -1,3 +1,4 @@
+#include <string.h>
 #include "abi/windows_pe.h"
 
 #define PE_DOS_HEADER_SIZE 0x40u
