@@ -4375,6 +4375,14 @@ static int thread_windows_teb_selftest(void)
                   PROSENJIT_PAGE_NX)) !=
             (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
              PROSENJIT_PAGE_NX) ||
+        pros_win_process_parameters_validate(
+            (const struct pros_win64_process_parameters *)(uintptr_t)
+                parameters_physical) != 0 ||
+        ((const struct pros_win64_process_parameters *)(uintptr_t)
+             parameters_physical)->image_path_name.buffer !=
+                parameters_va + PROS_WIN_PROCESS_PARAMETERS_PREFIX_SIZE ||
+        ((const struct pros_win64_process_parameters *)(uintptr_t)
+             parameters_physical)->environment == 0u ||
         process_attach_windows_peb(&test_process, peb_va,
                                    0x0000008000010000ULL,
                                    0x0000008000020000ULL,
