@@ -483,11 +483,31 @@ int process_windows_module_attach(
         (image_base & (PROSENJIT_PAGE_SIZE - 1u)) != 0u ||
         image_size > 0x0000800000000000ULL - image_base ||
         (image_size & (PROSENJIT_PAGE_SIZE - 1u)) != 0u ||
-        backing_pages > UINT64_MAX / PROSENJIT_PAGE_SIZE)
+        (backing_physical & (PROSENJIT_PAGE_SIZE - 1u)) != 0u ||
+        backing_pages > UINT64_MAX / PROSENJIT_PAGE_SIZE ||
+        (process->windows_modules == 0) !=
+            (process->windows_module_count == 0u))
         return -1;
     backing_bytes = backing_pages * PROSENJIT_PAGE_SIZE;
-    if (image_size > backing_bytes)
+    if (image_size > backing_bytes ||
+        backing_physical > UINT64_MAX - backing_bytes)
         return -1;
+    /* Never accept aliased physical ownership: teardown frees every shadow. */
+    if (process->windows_image_backing_physical != 0u ||
+        process->windows_image_backing_pages != 0u) {
+        uint64_t main_bytes;
+        if (process->windows_image_backing_physical == 0u ||
+            process->windows_image_backing_pages == 0u ||
+            process->windows_image_backing_pages >
+                UINT64_MAX / PROSENJIT_PAGE_SIZE)
+            return -1;
+        main_bytes = process->windows_image_backing_pages *
+                     PROSENJIT_PAGE_SIZE;
+        if (process->windows_image_backing_physical > UINT64_MAX - main_bytes ||
+            (backing_physical < process->windows_image_backing_physical + main_bytes &&
+             process->windows_image_backing_physical < backing_physical + backing_bytes))
+            return -1;
+    }
 
     while (name_length < PROS_WIN_PROCESS_MODULE_NAME_MAX &&
            dll_name[name_length] != '\0') {
@@ -523,6 +543,20 @@ int process_windows_module_attach(
             if (existing[j] == '\0' && dll_name[j] == '\0')
                 return -3;
             if (process->windows_modules[i].image_base == image_base)
+                return -3;
+            if (process->windows_modules[i].backing_physical == 0u ||
+                process->windows_modules[i].backing_pages == 0u ||
+                process->windows_modules[i].backing_pages >
+                    UINT64_MAX / PROSENJIT_PAGE_SIZE)
+                return -3;
+            uint64_t existing_bytes =
+                process->windows_modules[i].backing_pages * PROSENJIT_PAGE_SIZE;
+            if (process->windows_modules[i].backing_physical >
+                    UINT64_MAX - existing_bytes ||
+                (backing_physical <
+                     process->windows_modules[i].backing_physical + existing_bytes &&
+                 process->windows_modules[i].backing_physical <
+                     backing_physical + backing_bytes))
                 return -3;
         }
     }
