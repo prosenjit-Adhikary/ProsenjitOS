@@ -164,6 +164,25 @@ int main(void)
     if (pros_win_module_registry_import_resolver(&registry,"sample.dll",
             "TestExport",0u,0u,&address) != 0)
         return fail("PE import resolver adapter failed");
+
+    /* Public export ordinal zero is valid when IMAGE_EXPORT_DIRECTORY.Base=0. */
+    put32(target_image+0x1000u+16u,0u);
+    if (pros_win_module_registry_add(&registry,"ordinal-zero.dll",
+            0x0000008300000000ULL,target_image,sizeof(target_image),
+            &target_metadata) != PROS_WIN_MODULE_OK)
+        return fail("zero-based ordinal module registration failed");
+    if (pros_win_module_registry_resolve_ordinal(&registry,"ordinal-zero.dll",
+            0u,&address) != PROS_WIN_MODULE_OK ||
+        address != 0x0000008300001200ULL)
+        return fail("public export ordinal zero did not resolve");
+    if (pros_win_module_registry_import_resolver(&registry,"ordinal-zero.dll",
+            0,0u,0u,&address) != 0 ||
+        address != 0x0000008300001200ULL)
+        return fail("PE ordinal-zero import was not resolved");
+    if (pros_win_module_registry_remove(&registry,"ordinal-zero.dll") !=
+            PROS_WIN_MODULE_OK)
+        return fail("zero-based ordinal module removal failed");
+    put32(target_image+0x1000u+16u,10u);
     address = 0xDEADBEEFCAFEBABEULL;
     if (pros_win_module_registry_import_resolver(0,"sample.dll",
             "TestExport",0u,0u,&address) == 0 || address != 0u)
@@ -271,20 +290,21 @@ int main(void)
         address != 0x0000008200001200ULL)
         return fail("extensionless forwarder module was not normalized");
 
-    /* Ordinal text must be decimal, nonzero, and fit in uint32_t. */
+    /* Ordinal text must be decimal and fit in uint32_t. */
+    memset(image+0x10B0u,0,32u);
+    memcpy(image+0x10B0u,"other.dll.#0",13u);
+    if (pros_win_module_registry_resolve(&registry,"sample.dll",
+            "TestExport",0u,&address) != PROS_WIN_MODULE_OK ||
+        address != 0x0000008200001200ULL)
+        return fail("zero forwarded ordinal did not resolve");
+
+
     memset(image+0x10B0u,0,32u);
     memcpy(image+0x10B0u,"other.dll.#4294967296",22u);
     if (pros_win_module_registry_resolve(&registry,"sample.dll",
             "TestExport",0u,&address) != PROS_WIN_MODULE_EUNSUPPORTED ||
         address != 0u)
         return fail("overflowing forwarded ordinal was accepted");
-    memset(image+0x10B0u,0,32u);
-    memcpy(image+0x10B0u,"other.dll.#0",13u);
-    if (pros_win_module_registry_resolve(&registry,"sample.dll",
-            "TestExport",0u,&address) != PROS_WIN_MODULE_EUNSUPPORTED ||
-        address != 0u)
-        return fail("zero forwarded ordinal was accepted");
-
     /* Forwarder strings must terminate inside the declared export directory. */
     uint32_t saved_export_size = registry.modules[0].metadata.export_size;
     registry.modules[0].metadata.export_size = 0xC0u;
