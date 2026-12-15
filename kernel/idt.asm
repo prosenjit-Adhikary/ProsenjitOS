@@ -224,46 +224,6 @@ isr32:
     iretq
 
 
-; PS/2 keyboard IRQ1 (PIC vector 0x21). Preserve the complete interrupted
-; register state and align the temporary C-call stack independently.
-isr33:
-    cli
-    push r15
-    push r14
-    push r13
-    push r12
-    push r11
-    push r10
-    push r9
-    push r8
-    push rbp
-    push rdi
-    push rsi
-    push rdx
-    push rcx
-    push rbx
-    push rax
-    mov rbx, rsp
-    and rsp, -16
-    call pros_ps2_keyboard_irq
-    mov rsp, rbx
-    pop rax
-    pop rbx
-    pop rcx
-    pop rdx
-    pop rsi
-    pop rdi
-    pop rbp
-    pop r8
-    pop r9
-    pop r10
-    pop r11
-    pop r12
-    pop r13
-    pop r14
-    pop r15
-    iretq
-
 %macro ISR_NO_ERROR 1
 global isr%1
 isr%1:
@@ -311,6 +271,47 @@ ISR_NO_ERROR 28
 ISR_NO_ERROR 29
 ISR_NO_ERROR 30
 ISR_NO_ERROR 31
+
+; PS/2 keyboard IRQ1 (PIC vector 0x21). Preserve the complete interrupted
+; register state and align the temporary C-call stack independently.
+isr33:
+    cli
+    push r15
+    push r14
+    push r13
+    push r12
+    push r11
+    push r10
+    push r9
+    push r8
+    push rbp
+    push rdi
+    push rsi
+    push rdx
+    push rcx
+    push rbx
+    push rax
+    mov rbx, rsp
+    and rsp, -16
+    call pros_ps2_keyboard_irq
+    mov rsp, rbx
+    pop rax
+    pop rbx
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    pop rbp
+    pop r8
+    pop r9
+    pop r10
+    pop r11
+    pop r12
+    pop r13
+    pop r14
+    pop r15
+    iretq
+
 
 idt_load:
     lidt [rdi]
