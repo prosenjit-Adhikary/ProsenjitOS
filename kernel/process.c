@@ -382,6 +382,8 @@ int process_unregister(struct pros_process *process) {
         process->address_space.owned_pages != 0 ||
         process->windows_image_backing_physical != 0u ||
         process->windows_image_backing_pages != 0u ||
+        process->windows_modules != 0 ||
+        process->windows_module_count != 0u ||
         !process_handle_table_empty(process) ||
         (process->windows_handles &&
          pros_win_handle_table_empty(process->windows_handles) != 0) ||
@@ -453,6 +455,94 @@ static int process_is_active(const struct pros_process *process) {
            process->state != PROS_PROCESS_DEAD;
 }
 
+/*
+ * Attach one stable DLL image shadow to an unpublished process. The caller
+ * transfers the contiguous backing allocation only on success. Names are
+ * strict ASCII DLL basenames; no path resolution occurs in this ownership API.
+ */
+int process_windows_module_attach(
+    struct pros_process *process, const char *dll_name,
+    uint64_t image_base, uint64_t image_size,
+    uint64_t backing_physical, uint64_t backing_pages,
+    const struct pros_win_pe_image *metadata)
+{
+    uint32_t name_length = 0u;
+    uint64_t backing_bytes;
+    struct pros_win_process_module *modules;
+
+    if (!process || !dll_name || !metadata || image_base == 0u ||
+        image_size == 0u || backing_physical == 0u || backing_pages == 0u ||
+        image_size != metadata->image_size ||
+        backing_pages > UINT64_MAX / PROSENJIT_PAGE_SIZE)
+        return -1;
+    backing_bytes = backing_pages * PROSENJIT_PAGE_SIZE;
+    if (image_size > backing_bytes)
+        return -1;
+
+    while (name_length < PROS_WIN_PROCESS_MODULE_NAME_MAX &&
+           dll_name[name_length] != '\0') {
+        uint8_t ch = (uint8_t)dll_name[name_length];
+        if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+              (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' || ch == '-'))
+            return -1;
+        ++name_length;
+    }
+    if (name_length < 5u ||
+        name_length >= PROS_WIN_PROCESS_MODULE_NAME_MAX ||
+        dll_name[name_length - 4u] != '.' ||
+        (dll_name[name_length - 3u] != 'd' && dll_name[name_length - 3u] != 'D') ||
+        (dll_name[name_length - 2u] != 'l' && dll_name[name_length - 2u] != 'L') ||
+        (dll_name[name_length - 1u] != 'l' && dll_name[name_length - 1u] != 'L'))
+        return -1;
+
+    if (process->state != PROS_PROCESS_NEW || !process->address_space.root ||
+        process->windows_module_count >= PROS_WIN_PROCESS_MODULE_MAX)
+        return -2;
+
+    if (process->windows_modules) {
+        for (uint32_t i = 0u; i < process->windows_module_count; ++i) {
+            const char *existing = process->windows_modules[i].name;
+            uint32_t j = 0u;
+            while (existing[j] != '\0' && dll_name[j] != '\0') {
+                uint8_t a = (uint8_t)existing[j], b = (uint8_t)dll_name[j];
+                if (a >= 'A' && a <= 'Z') a = (uint8_t)(a + ('a' - 'A'));
+                if (b >= 'A' && b <= 'Z') b = (uint8_t)(b + ('a' - 'A'));
+                if (a != b) break;
+                ++j;
+            }
+            if (existing[j] == '\0' && dll_name[j] == '\0')
+                return -3;
+            if (process->windows_modules[i].image_base == image_base)
+                return -3;
+        }
+    }
+
+    modules = process->windows_modules;
+    if (!modules) {
+        modules = (struct pros_win_process_module *)kmalloc(
+            sizeof(*modules) * PROS_WIN_PROCESS_MODULE_MAX);
+        if (!modules)
+            return -4;
+        for (uint32_t i = 0u; i < PROS_WIN_PROCESS_MODULE_MAX; ++i)
+            for (uint32_t n = 0u; n < sizeof(*modules); ++n)
+                ((uint8_t *)&modules[i])[n] = 0u;
+    }
+
+    struct pros_win_process_module *entry =
+        &modules[process->windows_module_count];
+    for (uint32_t i = 0u; i < name_length; ++i)
+        entry->name[i] = dll_name[i];
+    entry->name[name_length] = '\0';
+    entry->image_base = image_base;
+    entry->image_size = image_size;
+    entry->backing_physical = backing_physical;
+    entry->backing_pages = backing_pages;
+    entry->metadata = *metadata;
+    process->windows_modules = modules;
+    ++process->windows_module_count;
+    return 0;
+}
+
 static int process_has_children(const struct pros_process *process) {
     if (!process) return 0;
     /*
@@ -513,6 +603,29 @@ static int process_release_resources(struct pros_process *process) {
         process->windows_image_backing_pages = 0u;
         for (uint32_t i = 0u; i < sizeof(process->windows_image_metadata); ++i)
             ((uint8_t *)&process->windows_image_metadata)[i] = 0u;
+    }
+    /*
+     * DLL shadows outlive user mappings. Release each allocation only after
+     * address_space_destroy(); zero successful entries so a later retry never
+     * double-frees them if a subsequent module allocation fails to release.
+     */
+    if (process->windows_modules) {
+        for (uint32_t i = 0u; i < process->windows_module_count; ++i) {
+            struct pros_win_process_module *module = &process->windows_modules[i];
+            if (module->backing_physical == 0u && module->backing_pages == 0u)
+                continue;
+            if (module->backing_physical == 0u || module->backing_pages == 0u ||
+                physical_page_free_contiguous(module->backing_physical,
+                                              module->backing_pages) != 0)
+                return -4;
+            module->backing_physical = 0u;
+            module->backing_pages = 0u;
+        }
+        kfree(process->windows_modules);
+        process->windows_modules = 0;
+        process->windows_module_count = 0u;
+    } else if (process->windows_module_count != 0u) {
+        return -4;
     }
     if (process->windows_handles) {
         kfree(process->windows_handles);
@@ -593,6 +706,8 @@ int process_init(struct pros_process *process,
     process->windows_process_parameters_user_va = 0u;
     process->windows_image_backing_physical = 0u;
     process->windows_image_backing_pages = 0u;
+    process->windows_modules = 0;
+    process->windows_module_count = 0u;
     for (uint32_t i = 0u; i < sizeof(process->windows_image_metadata); ++i)
         ((uint8_t *)&process->windows_image_metadata)[i] = 0u;
     process->parent = 0;
