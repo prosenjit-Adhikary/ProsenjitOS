@@ -17,8 +17,8 @@
 /*
  * Caller-owned, per-process registry. Image bytes must remain mapped and
  * immutable for the registration lifetime. The registry owns no mappings.
- * Forwarded exports are deliberately rejected until recursive resolution
- * and cycle/depth accounting are implemented.
+ * Forwarded exports are resolved through a bounded, cycle-checked chain; API
+ * set contracts require an explicitly registered target module.
  */
 struct pros_win_module {
     char name[PROS_WIN_MODULE_NAME_MAX];
