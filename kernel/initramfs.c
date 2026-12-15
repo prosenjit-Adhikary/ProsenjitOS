@@ -178,8 +178,8 @@ static int archive_walk(const uint8_t *archive, size_t archive_size,
         return PROS_INITRAMFS_EINVAL;
     *count_out = 0u;
     if (target) {
-        while (target[target_length] != '\0' &&
-               target_length <= PROS_INITRAMFS_PATH_MAX)
+        while (target_length <= PROS_INITRAMFS_PATH_MAX &&
+               target[target_length] != '\0')
             ++target_length;
         if (target_length > PROS_INITRAMFS_PATH_MAX ||
             !path_valid(target, target_length))
@@ -259,14 +259,23 @@ int pros_initramfs_lookup(const struct pros_initramfs *filesystem,
                           struct pros_initramfs_entry *out)
 {
     uint32_t count = 0u;
+    struct pros_initramfs_entry result = {0};
+    int rc;
     if (!filesystem || filesystem->magic != PROS_INITRAMFS_MAGIC ||
-        !filesystem->archive || !out || !path)
+        !filesystem->archive || filesystem->archive_size > PROS_INITRAMFS_MAX_SIZE ||
+        !out || !path)
         return PROS_INITRAMFS_EINVAL;
     out->name = 0;
     out->data = 0;
     out->size = 0u;
     out->mode = 0u;
     out->type = 0;
-    return archive_walk(filesystem->archive, filesystem->archive_size,
-                        path, out, &count);
+    rc = archive_walk(filesystem->archive, filesystem->archive_size,
+                      path, &result, &count);
+    if (rc == PROS_INITRAMFS_OK) {
+        if (count != filesystem->entry_count)
+            return PROS_INITRAMFS_EFORMAT;
+        *out = result;
+    }
+    return rc;
 }
