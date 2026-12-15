@@ -615,21 +615,30 @@ int pros_win_pe_import_collect_modules(
                   (ch >= 'a' && ch <= 'z') ||
                   (ch >= '0' && ch <= '9') ||
                   ch == '.' || ch == '_' || ch == '-'))
-                return PROS_WIN_PE_EFORMAT;
+                {
+                    modules->count = 0u;
+                    return PROS_WIN_PE_EFORMAT;
+                }
             if (ch == '.' && length != 0u &&
-                mapped_image[name_rva + length - 1u] == '.')
+                mapped_image[name_rva + length - 1u] == '.') {
+                modules->count = 0u;
                 return PROS_WIN_PE_EFORMAT;
+            }
             ++length;
         }
         if (length == 0u ||
-            length >= PROS_WIN_PE_IMPORT_MODULE_NAME_MAX)
+            length >= PROS_WIN_PE_IMPORT_MODULE_NAME_MAX) {
+            modules->count = 0u;
             return PROS_WIN_PE_EBOUNDS;
+        }
         if (length < 5u ||
             pe_import_ascii_lower(mapped_image[name_rva + length - 4u]) != '.' ||
             pe_import_ascii_lower(mapped_image[name_rva + length - 3u]) != 'd' ||
             pe_import_ascii_lower(mapped_image[name_rva + length - 2u]) != 'l' ||
-            pe_import_ascii_lower(mapped_image[name_rva + length - 1u]) != 'l')
+            pe_import_ascii_lower(mapped_image[name_rva + length - 1u]) != 'l') {
+            modules->count = 0u;
             return PROS_WIN_PE_EFORMAT;
+        }
 
         for (i = 0u; i < modules->count; ++i) {
             uint32_t n = 0u;
