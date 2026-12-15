@@ -55,10 +55,10 @@ static int registry_consistent(
         registry->count > PROS_WIN_MODULE_REGISTRY_MAX)
         return 0;
 
+    /* Validate every slot before any pairwise string or range operation. */
     for (uint32_t i = 0u; i < PROS_WIN_MODULE_REGISTRY_MAX; ++i) {
         const struct pros_win_module *module = &registry->modules[i];
         uint32_t name_length = 0u;
-        uint64_t end;
 
         if (module->active == 0u) {
             if (memcmp(module, &zero_module, sizeof(zero_module)) != 0)
@@ -80,24 +80,29 @@ static int registry_consistent(
             (module->image_base & 0xFFFu) != 0u ||
             module->image_size > WIN_MODULE_USER_MAX - module->image_base)
             return 0;
-
-        end = module->image_base + module->image_size;
         ++active_count;
+    }
+    if (active_count != registry->count)
+        return 0;
+
+    /* All names are now bounded/terminated and all image ends cannot wrap. */
+    for (uint32_t i = 0u; i < PROS_WIN_MODULE_REGISTRY_MAX; ++i) {
+        const struct pros_win_module *module = &registry->modules[i];
+        if (!module->active)
+            continue;
+        uint64_t end = module->image_base + module->image_size;
         for (uint32_t j = i + 1u; j < PROS_WIN_MODULE_REGISTRY_MAX; ++j) {
             const struct pros_win_module *other = &registry->modules[j];
-            uint64_t other_end;
             if (!other->active)
                 continue;
-            if (other->active != 1u ||
-                module_name_equal(module->name, other->name))
-                return 0;
-            other_end = other->image_base + other->image_size;
-            if (module->image_base < other_end &&
-                other->image_base < end)
+            uint64_t other_end = other->image_base + other->image_size;
+            if (module_name_equal(module->name, other->name) ||
+                (module->image_base < other_end &&
+                 other->image_base < end))
                 return 0;
         }
     }
-    return active_count == registry->count;
+    return 1;
 }
 
 void pros_win_module_registry_init(struct pros_win_module_registry *registry)
