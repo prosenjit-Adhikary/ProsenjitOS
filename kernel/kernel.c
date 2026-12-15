@@ -495,6 +495,15 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     struct pros_boot_v1_view boot_v1_view;
     if (boot_magic == MULTIBOOT2_BOOT_MAGIC) {
         uintptr_t adapter_storage = (uintptr_t)grub_boot_v1_storage;
+        serial_write("ProsenjitOS: GRUB info phys = ");
+        serial_hex64((uint64_t)boot_info);
+        serial_write(" kernel start = ");
+        serial_hex64((uint64_t)(uintptr_t)__kernel_start);
+        serial_write(" kernel end = ");
+        serial_hex64((uint64_t)(uintptr_t)__kernel_end);
+        serial_write(" handoff storage = ");
+        serial_hex64((uint64_t)adapter_storage);
+        serial_write("\n");
         int grub_adapter_rc = -100;
         if (boot_info != 0u && adapter_storage <= UINT32_MAX) {
             grub_adapter_rc = pros_grub_boot_v1_build(
