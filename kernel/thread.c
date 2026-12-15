@@ -4330,8 +4330,29 @@ static int thread_windows_teb_selftest(void)
     uint64_t teb_physical[2] = {0u, 0u};
     uint64_t teb_second_physical[2] = {0u, 0u};
     uint64_t peb_physical = 0u;
+    uint64_t parameters_physical = 0u;
     uint64_t flags = 0u;
     const uint64_t peb_va = 0x0000008000002000ULL;
+    const uint64_t parameters_va = 0x0000008000030000ULL;
+    static const uint16_t image_path[] = {
+        '\\', 't', 'e', 's', 't', '.', 'e', 'x', 'e'
+    };
+    static const uint16_t command_line[] = {
+        '\\', 't', 'e', 's', 't', '.', 'e', 'x', 'e', ' ', '-', 't'
+    };
+    static const uint16_t environment[] = { 'A', '=', '1', 0u, 0u };
+    const struct pros_win_process_parameters_input parameters_input = {
+        .current_directory = 0,
+        .current_directory_bytes = 0u,
+        .dll_path = 0,
+        .dll_path_bytes = 0u,
+        .image_path = image_path,
+        .image_path_bytes = sizeof(image_path),
+        .command_line = command_line,
+        .command_line_bytes = sizeof(command_line),
+        .environment = environment,
+        .environment_bytes = sizeof(environment)
+    };
     int rc = -1;
 
     if (test_process.object.refcount != 0u ||
@@ -4345,10 +4366,19 @@ static int thread_windows_teb_selftest(void)
     if (address_space_create(&test_process.address_space) != 0)
         goto cleanup_object;
 
-    if (process_attach_windows_peb(&test_process, peb_va,
+    if (process_attach_windows_parameters(&test_process, parameters_va,
+                                           &parameters_input) != 0 ||
+        address_space_translate_user(&test_process.address_space,
+                                     parameters_va, &parameters_physical,
+                                     &flags) != 0 ||
+        (flags & (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+                  PROSENJIT_PAGE_NX)) !=
+            (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+             PROSENJIT_PAGE_NX) ||
+        process_attach_windows_peb(&test_process, peb_va,
                                    0x0000008000010000ULL,
                                    0x0000008000020000ULL,
-                                   0x0000008000030000ULL,
+                                   parameters_va,
                                    0x0000008000040000ULL, 4u) != 0 ||
         address_space_translate_user(&test_process.address_space,
                                      peb_va, &peb_physical, &flags) != 0 ||
