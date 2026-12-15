@@ -147,6 +147,9 @@ int main(void)
         put32(mapped + 0x1090u, 0x1060u);
         put16(mapped + 0x10A0u, 0u);
         memcpy(mapped + 0x10B0u, "KERNELBASE.Sleep", 17u);
+        if (pros_win_pe_export_validate(mapped, sizeof(mapped), &image) !=
+            PROS_WIN_PE_OK)
+            return fail("valid PE export directory failed structural validation");
         if (pros_win_pe_export_lookup_name(mapped, sizeof(mapped), &image,
                 "TestExport", &export_result) != PROS_WIN_PE_OK ||
             export_result.function_rva != 0x1200u ||
@@ -165,7 +168,9 @@ int main(void)
                 0u, &export_result) != PROS_WIN_PE_ENOTFOUND)
             return fail("PE export lookup accepted ordinal below Base");
         put16(mapped + 0x10A0u, 2u);
-        if (pros_win_pe_export_lookup_name(mapped, sizeof(mapped), &image,
+        if (pros_win_pe_export_validate(mapped, sizeof(mapped), &image) !=
+                PROS_WIN_PE_EBOUNDS ||
+            pros_win_pe_export_lookup_name(mapped, sizeof(mapped), &image,
                 "TestExport", &export_result) != PROS_WIN_PE_EBOUNDS)
             return fail("PE export accepted an out-of-range ordinal index");
         put16(mapped + 0x10A0u, 0u);
