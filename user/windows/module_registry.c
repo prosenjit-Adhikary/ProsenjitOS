@@ -28,6 +28,33 @@ static unsigned char module_fold(unsigned char c)
     return c >= 'A' && c <= 'Z' ? (unsigned char)(c + ('a' - 'A')) : c;
 }
 
+static int module_symbol_name_valid(const char *name)
+{
+    if (!name)
+        return 0;
+    for (uint32_t i = 0u; i < WIN_MODULE_FORWARDER_MAX; ++i) {
+        unsigned char c = (unsigned char)name[i];
+        if (c == 0u)
+            return i != 0u;
+        if (c < 0x21u || c > 0x7Eu)
+            return 0;
+    }
+    return 0;
+}
+
+static int module_symbol_name_equal(const char *a, const char *b)
+{
+    if (!a || !b)
+        return a == b;
+    for (uint32_t i = 0u; i < WIN_MODULE_FORWARDER_MAX; ++i) {
+        if (a[i] != b[i])
+            return 0;
+        if (a[i] == '\\0')
+            return 1;
+    }
+    return 0;
+}
+
 static int module_name_equal(const char *a, const char *b)
 {
     uint32_t i = 0u;
@@ -340,7 +367,7 @@ static int module_registry_resolve_recursive(
     for (uint32_t i = 0u; i < depth; ++i) {
         int same_symbol = symbol_name
             ? (visited_symbols[i] &&
-               strcmp(visited_symbols[i], symbol_name) == 0)
+               module_symbol_name_equal(visited_symbols[i], symbol_name))
             : (!visited_symbols[i] && visited_ordinals[i] == ordinal);
         if (visited_modules[i] == module && same_symbol)
             return PROS_WIN_MODULE_EUNSUPPORTED;
@@ -408,7 +435,8 @@ int pros_win_module_registry_resolve(
     const char *visited_symbols[WIN_MODULE_FORWARDER_DEPTH_MAX] = {0};
     uint32_t visited_ordinals[WIN_MODULE_FORWARDER_DEPTH_MAX] = {0};
 
-    if (!address_out || (!!symbol_name == (ordinal != 0u)))
+    if (!address_out || (!!symbol_name == (ordinal != 0u)) ||
+        (symbol_name && !module_symbol_name_valid(symbol_name)))
         return PROS_WIN_MODULE_EINVAL;
     *address_out = 0u;
     return module_registry_resolve_recursive(registry, module_name,
