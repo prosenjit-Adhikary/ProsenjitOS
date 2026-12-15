@@ -46,10 +46,14 @@ kernel syscall ABI. No Windows application execution claim is made yet.
   AMD64 PE32+ file parser. It validates DOS/PE headers, optional-header and
   directory bounds, alignment, image/header sizes, section raw/virtual ranges,
   page-level section overlap, and an entry point inside an executable section.
-- The parser reports image metadata and section descriptors only. It does not
-  allocate/map image pages, apply relocations, resolve imports, load DLLs, or
-  transfer control to an entry point.
-- `tests/windows_pe_test.c` exercises valid input plus truncated headers,
+- `pros_win_pe_build_image()` stages validated headers and section raw
+  bytes into a zero-filled in-memory image, preserves BSS zero-fill, checks
+  supplied metadata again before writing, and applies the validated DIR64
+  relocation set for the selected load base. The caller must discard the
+  staging buffer on any error; this is not yet a kernel virtual-memory mapper.
+- `tests/windows_pe_test.c` exercises valid input plus section staging,
+  header copying, BSS zero-fill, relocation rebasing, and invalid-base
+  no-write behavior, as well as truncated headers,
   invalid offsets, wrong machine/format, image-size and entry-point errors,
   out-of-image directories, writable+executable sections, overlapping raw
   ranges, and overlapping virtual pages.
@@ -65,8 +69,8 @@ kernel syscall ABI. No Windows application execution claim is made yet.
 
 ## Remaining runtime integration
 
-The PE parser is not yet connected to process creation. Outstanding work
-includes transactional image mapping and rollback, relocation processing,
+The PE parser and staging builder are not yet connected to process creation.
+Outstanding work includes transactional virtual-page mapping and rollback,
 import/DLL resolution, loader data and module lists, process heap setup,
 initial Windows process/thread register state, and ntdll/KernelBase APIs.
 The bounded PEB/TEB prefixes must be expanded only as required by verified
