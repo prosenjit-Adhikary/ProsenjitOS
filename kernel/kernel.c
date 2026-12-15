@@ -551,6 +551,25 @@ static void kernel_event_worker_handoff_fail(
         __asm__ volatile ("cli; hlt");
 }
 
+static int kernel_wait_for_next_scheduler_tick(void)
+{
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) :: "memory");
+    if ((flags & 0x200u) == 0u) {
+        __asm__ volatile ("pushq %0; popfq" :: "r"(flags) : "memory", "cc");
+        return -1;
+    }
+
+    uint64_t start_tick = timer_ticks();
+    timer_request_preemption();
+    __asm__ volatile ("pushq %0; popfq" :: "r"(flags) : "memory", "cc");
+
+    /* The requested PIT interrupt may context-switch to the deferred worker. */
+    while (timer_ticks() == start_tick)
+        __asm__ volatile ("sti; hlt" ::: "memory");
+    return 0;
+}
+
 static void kernel_event_worker_handoff_selftest(void)
 {
     static struct pros_event_object signal_event;
@@ -1077,10 +1096,15 @@ ipc_revoke_done:
     serial_write("ProsenjitOS: coordinated EVENT signal queue-saturation retry passed\\n");
 
     /*
-     * Publish all queue/coordinator state from the preceding saturation
-     * regressions before the independent multi-owner WaitAll transaction.
+     * Give the deferred worker one real scheduler tick to drain any completion
+     * left by the preceding queue-saturation regressions.
      */
-    __asm__ volatile ("mfence" ::: "memory");
+    if (kernel_wait_for_next_scheduler_tick() != 0 ||
+        thread_current() != &cpl3_bootstrap_thread ||
+        thread_state(&cpl3_bootstrap_thread) != PROS_THREAD_RUNNING) {
+        serial_write("ProsenjitOS: ERROR wait-worker quiescence before production WaitAll failed\\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
 
     /*
      * Exercise production multi-owner WaitAll through real EVENT queues and
