@@ -2091,10 +2091,10 @@ int process_spawn_path_contract_selftest(void)
     uint16_t environment[PROCESS_WINDOWS_ENVIRONMENT_MAX_BYTES / sizeof(uint16_t)];
     uint32_t environment_bytes = 0u;
     static const char *const test_argv[] = {
-        "demo.exe", "two words", "a\\"b", "tail\\"
+        "demo.exe", "two words", "a\"b", "tail\\"
     };
     static const char expected_command_line[] =
-        "\\"demo.exe\\" \\"two words\\" \\"a\\\\"b\\" \\"tail\\\\\\"";
+        "\"demo.exe\" \"two words\" \"a\\\"b\" \"tail\\\\\"";
     static const char *const test_envp[] = {
         "PATH=/bin", "LANG=en_US.UTF-8"
     };
@@ -2119,7 +2119,7 @@ int process_spawn_path_contract_selftest(void)
             command_line, &command_line_bytes) != PROS_VFS_OK)
         return -7;
     uint32_t expected_units = 0u;
-    while (expected_command_line[expected_units] != '\\0')
+    while (expected_command_line[expected_units] != '\0')
         ++expected_units;
     if (command_line_bytes != expected_units * sizeof(uint16_t))
         return -8;
