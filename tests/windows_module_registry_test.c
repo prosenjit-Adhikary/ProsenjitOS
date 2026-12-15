@@ -1,0 +1,71 @@
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "abi/windows_module_registry.h"
+
+static void put16(uint8_t *p, uint16_t v) { p[0]=(uint8_t)v; p[1]=(uint8_t)(v>>8); }
+static void put32(uint8_t *p, uint32_t v) {
+    p[0]=(uint8_t)v; p[1]=(uint8_t)(v>>8); p[2]=(uint8_t)(v>>16); p[3]=(uint8_t)(v>>24);
+}
+static int fail(const char *s) { fprintf(stderr,"windows_module_registry_test: %s\n",s); return 1; }
+
+int main(void)
+{
+    uint8_t image[0x2000] = {0};
+    struct pros_win_pe_image metadata = {0};
+    struct pros_win_module_registry registry;
+    const struct pros_win_module *module = 0;
+    uint64_t address = 0u;
+
+    metadata.image_size = sizeof(image);
+    metadata.export_rva = 0x1000u;
+    metadata.export_size = 0x100u;
+    /* IMAGE_EXPORT_DIRECTORY */
+    put32(image+0x1000u+12u,0x1050u);
+    put32(image+0x1000u+16u,10u);
+    put32(image+0x1000u+20u,1u);
+    put32(image+0x1000u+24u,1u);
+    put32(image+0x1000u+28u,0x1080u);
+    put32(image+0x1000u+32u,0x1090u);
+    put32(image+0x1000u+36u,0x10A0u);
+    memcpy(image+0x1050u,"sample.dll",11u);
+    memcpy(image+0x1060u,"TestExport",11u);
+    put32(image+0x1080u,0x1200u);
+    put32(image+0x1090u,0x1060u);
+    put16(image+0x10A0u,0u);
+
+    pros_win_module_registry_init(&registry);
+    if (pros_win_module_registry_add(&registry,"sample.dll",
+            0x0000008100000000ULL,image,sizeof(image),&metadata) != PROS_WIN_MODULE_OK)
+        return fail("valid module registration rejected");
+    if (registry.count != 1u ||
+        pros_win_module_registry_lookup(&registry,"SAMPLE.DLL",&module) !=
+            PROS_WIN_MODULE_OK || !module)
+        return fail("case-insensitive module lookup failed");
+    if (pros_win_module_registry_resolve(&registry,"Sample.DLL",
+            "TestExport",0u,&address) != PROS_WIN_MODULE_OK ||
+        address != 0x0000008100001200ULL)
+        return fail("named export did not resolve to bounded user VA");
+    if (pros_win_module_registry_resolve(&registry,"sample.dll",0,10u,
+            &address) != PROS_WIN_MODULE_OK ||
+        address != 0x0000008100001200ULL)
+        return fail("ordinal export did not resolve");
+    if (pros_win_module_registry_add(&registry,"SAMPLE.dll",
+            0x0000008200000000ULL,image,sizeof(image),&metadata) !=
+            PROS_WIN_MODULE_ECONFLICT)
+        return fail("case-folded duplicate module accepted");
+    if (pros_win_module_registry_add(&registry,"other.dll",
+            0x0000008100001000ULL,image,sizeof(image),&metadata) !=
+            PROS_WIN_MODULE_ECONFLICT)
+        return fail("overlapping module image accepted");
+    if (pros_win_module_registry_import_resolver(&registry,"sample.dll",
+            "TestExport",0u,0u,&address) != 0)
+        return fail("PE import resolver adapter failed");
+    if (pros_win_module_registry_remove(&registry,"SAMPLE.DLL") !=
+            PROS_WIN_MODULE_OK || registry.count != 0u)
+        return fail("module removal failed");
+    if (pros_win_module_registry_lookup(&registry,"sample.dll",&module) !=
+            PROS_WIN_MODULE_ENOTFOUND)
+        return fail("removed module remained visible");
+    return 0;
+}
