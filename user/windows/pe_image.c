@@ -646,7 +646,7 @@ int pros_win_pe_import_collect_modules(
                    pe_import_ascii_lower((uint8_t)modules->names[i][n]) ==
                    pe_import_ascii_lower(mapped_image[name_rva + n]))
                 ++n;
-            if (n == length && modules->names[i][n] == '\\0') {
+            if (n == length && modules->names[i][n] == '\0') {
                 duplicate = 1;
                 break;
             }
@@ -659,7 +659,7 @@ int pros_win_pe_import_collect_modules(
             destination = modules->names[modules->count];
             for (i = 0u; i < length; ++i)
                 destination[i] = (char)mapped_image[name_rva + i];
-            destination[length] = '\\0';
+            destination[length] = '\0';
             ++modules->count;
         }
         descriptor_offset += PE_IMPORT_DESCRIPTOR_SIZE;
