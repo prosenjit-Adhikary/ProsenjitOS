@@ -318,8 +318,10 @@ static int pe_export_view_init(const uint8_t *image, uint32_t image_size,
         view->name_count > view->function_count ||
         view->name_count > image_size / sizeof(uint32_t) ||
         view->functions_rva == 0u ||
+        (uint64_t)view->ordinal_base + view->function_count - 1u > UINT32_MAX ||
         (view->name_count != 0u &&
-         (view->names_rva == 0u || view->ordinals_rva == 0u)))
+         (view->names_rva == 0u || view->ordinals_rva == 0u)) ||
+        module_name_rva == 0u)
         return PROS_WIN_PE_EFORMAT;
     function_bytes = (uint64_t)view->function_count * sizeof(uint32_t);
     name_bytes = (uint64_t)view->name_count * sizeof(uint32_t);
@@ -332,11 +334,21 @@ static int pe_export_view_init(const uint8_t *image, uint32_t image_size,
                                 image_size - module_name_rva,
                                 &module_name_length) != 0)
         return PROS_WIN_PE_EBOUNDS;
+    uint64_t export_end = (uint64_t)metadata->export_rva +
+                          metadata->export_size;
     for (uint32_t i = 0u; i < view->function_count; ++i) {
         uint32_t function_rva = pe_u32(image + view->functions_rva +
                                        (uint64_t)i * sizeof(uint32_t));
         if (function_rva != 0u && function_rva >= image_size)
             return PROS_WIN_PE_EBOUNDS;
+        if (function_rva >= metadata->export_rva &&
+            function_rva < export_end) {
+            uint32_t forwarder_length;
+            if (pe_export_string_length(image, image_size, function_rva,
+                    (uint32_t)(export_end - function_rva),
+                    &forwarder_length) != 0)
+                return PROS_WIN_PE_EBOUNDS;
+        }
     }
     for (uint32_t i = 0u; i < view->name_count; ++i) {
         uint32_t name_rva = pe_u32(image + view->names_rva +
@@ -344,7 +356,7 @@ static int pe_export_view_init(const uint8_t *image, uint32_t image_size,
         uint16_t ordinal_index = pe_u16(image + view->ordinals_rva +
                                         (uint64_t)i * sizeof(uint16_t));
         uint32_t name_length;
-        if (ordinal_index >= view->function_count ||
+        if (ordinal_index >= view->function_count || name_rva == 0u ||
             pe_export_string_length(image, image_size, name_rva,
                                     image_size - name_rva,
                                     &name_length) != 0)
@@ -386,6 +398,16 @@ static int pe_export_result_for_index(
         result->forwarder_rva = function_rva;
     }
     return PROS_WIN_PE_OK;
+}
+
+int pros_win_pe_export_validate(
+    const uint8_t *mapped_image, uint32_t image_size,
+    const struct pros_win_pe_image *metadata)
+{
+    struct pe_export_view view;
+    if (!mapped_image || !metadata)
+        return PROS_WIN_PE_EINVAL;
+    return pe_export_view_init(mapped_image, image_size, metadata, &view);
 }
 
 int pros_win_pe_export_lookup_name(
