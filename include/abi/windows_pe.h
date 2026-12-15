@@ -69,6 +69,23 @@ int pros_win_pe_export_lookup_ordinal(
     const struct pros_win_pe_image *metadata, uint32_t ordinal,
     struct pros_win_pe_export_result *result);
 
+#define PROS_WIN_PE_IMPORT_MODULE_MAX 32u
+#define PROS_WIN_PE_IMPORT_MODULE_NAME_MAX 64u
+
+struct pros_win_pe_import_modules {
+    uint32_t count;
+    char names[PROS_WIN_PE_IMPORT_MODULE_MAX]
+               [PROS_WIN_PE_IMPORT_MODULE_NAME_MAX];
+};
+
+/* Collect a bounded, case-insensitive-unique list of safe DLL basenames.
+ * Only ASCII [A-Za-z0-9._-] names ending in .dll are admitted; paths,
+ * drive prefixes, separators, empty names and overlong names fail closed. */
+int pros_win_pe_import_collect_modules(
+    const uint8_t *mapped_image, uint32_t image_size,
+    const struct pros_win_pe_image *metadata,
+    struct pros_win_pe_import_modules *modules);
+
 /* Validate the bounded PE import descriptor and thunk graph in a mapped
  * image. This performs structural validation only; it does not load DLLs,
  * resolve symbols, or modify the IAT. */
