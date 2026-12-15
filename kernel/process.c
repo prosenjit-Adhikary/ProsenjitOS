@@ -3235,7 +3235,9 @@ static int process_windows_peb_selftest(void)
     uint64_t root_page = 0u, pdpt_page = 0u, pd_page = 0u, pt_page = 0u;
     uint64_t parameters_physical0 = 0u, parameters_physical1 = 0u;
     uint64_t parameters_flags = 0u;
+    uint64_t ldr_physical = 0u, ldr_flags = 0u;
     const uint64_t parameters_va = 0x0000008000002000ULL;
+    const uint64_t ldr_va = PROS_WIN_PEB_LDR_USER_VA;
     const uint64_t peb_va = 0x000000800000A000ULL;
     static const uint16_t cwd[] = {'C', ':', '\\'};
     static const uint16_t image[] = {'C', ':', '\\', 't', 'e', 's', 't', '.', 'e', 'x', 'e'};
@@ -3250,6 +3252,13 @@ static int process_windows_peb_selftest(void)
         .command_line_bytes = sizeof(command),
         .environment = environment,
         .environment_bytes = sizeof(environment)
+    };
+    const struct pros_win_ldr_data_input ldr_input = {
+        .image_base = 0x0000008000000000ULL,
+        .entry_point = 0x0000008000001000ULL,
+        .image_size = 0x2000u,
+        .full_image_path = image,
+        .full_image_path_bytes = sizeof(image)
     };
     int rc = -41;
 
@@ -3269,11 +3278,13 @@ static int process_windows_peb_selftest(void)
     if (process.windows_process_parameters_user_va != parameters_va ||
         process_attach_windows_parameters(&process, parameters_va + 0x2000u,
                                           &parameters_input) == 0 ||
+        process_attach_windows_ldr(&process, ldr_va, &ldr_input) != 0 ||
+        process.windows_ldr_user_va != ldr_va ||
         process_attach_windows_peb(&process, peb_va,
-            0x0000008000000000ULL, 0x0000008000001000ULL,
-            parameters_va + 0x2000u, 0x0000008000005000ULL, 4u) == 0 ||
+            0x0000008000000000ULL, ldr_va + PROS_WIN_PEB_PAGE_SIZE,
+            parameters_va, 0x0000008000005000ULL, 4u) == 0 ||
         process_attach_windows_peb(&process, peb_va,
-            0x0000008000000000ULL, 0x0000008000001000ULL,
+            0x0000008000000000ULL, ldr_va,
             parameters_va, 0x0000008000005000ULL, 4u) != 0) {
         rc = -42;
         goto cleanup;
@@ -3304,11 +3315,38 @@ static int process_windows_peb_selftest(void)
         const struct pros_win64_peb *peb =
             (const struct pros_win64_peb *)(uintptr_t)physical;
         if (peb->image_base_address != 0x0000008000000000ULL ||
-            peb->ldr != 0x0000008000001000ULL ||
+            peb->ldr != ldr_va ||
             peb->process_parameters != parameters_va ||
             peb->process_heap != 0x0000008000005000ULL ||
             peb->number_of_processors != 4u) {
             rc = -46;
+            goto cleanup;
+        }
+    }
+    if (address_space_translate_user(&process.address_space, ldr_va,
+                                     &ldr_physical, &ldr_flags) != 0 ||
+        !physical_page_is_user_mappable(ldr_physical) ||
+        (ldr_flags & (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+                      PROSENJIT_PAGE_NX)) !=
+            (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+             PROSENJIT_PAGE_NX)) {
+        rc = -60;
+        goto cleanup;
+    }
+    {
+        const struct pros_win64_peb_ldr_data *ldr =
+            (const struct pros_win64_peb_ldr_data *)(uintptr_t)ldr_physical;
+        const struct pros_win64_ldr_data_table_entry *entry =
+            (const struct pros_win64_ldr_data_table_entry *)
+                ((const uint8_t *)(uintptr_t)ldr_physical + 0x80u);
+        if (ldr->length != PROS_WIN_PEB_LDR_DATA_SIZE ||
+            !ldr->initialized ||
+            ldr->in_load_order_module_list.flink != ldr_va + 0x80u ||
+            entry->dll_base != ldr_input.image_base ||
+            entry->entry_point != ldr_input.entry_point ||
+            entry->size_of_image != ldr_input.image_size ||
+            entry->base_dll_name.length != 16u) {
+            rc = -61;
             goto cleanup;
         }
     }
@@ -3373,6 +3411,8 @@ cleanup:
         return -49;
     if (physical_page_is_allocated(physical))
         return -50;
+    if (ldr_physical && physical_page_is_allocated(ldr_physical))
+        return -62;
     if (parameters_physical0 &&
         physical_page_is_allocated(parameters_physical0))
         return -58;
@@ -3389,10 +3429,10 @@ cleanup:
         return -55;
     /*
      * The baseline is taken after process_init(), so it already includes
-     * the process PML4 root. Mapping the PEB allocates four PMM pages:
-     * the two process-parameters leaves, PEB leaf, and PDPT/PD/PT.
-     * Teardown also frees the pre-baseline PML4 root, so the net PMM
-     * increase is exactly one page. Per-leaf checks verify data-page release.
+     * the process PML4 root. Mapping parameters, loader data and PEB allocates
+     * four data leaves plus PDPT/PD/PT. Teardown also frees the pre-baseline
+     * PML4 root, so the net PMM increase is exactly one page. Per-leaf checks
+     * verify data-page release.
      */
     if (free_after != free_before + 1u) {
         if (free_after > free_before + 1u) {
