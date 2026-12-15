@@ -5,6 +5,7 @@
 #include "object.h"
 #include "address_space.h"
 #include "../../include/abi/windows_process_parameters.h"
+#include "../../include/abi/windows_pe.h"
 
 #define PROS_PROCESS_WAITERS_MAX 32u
 
@@ -78,6 +79,10 @@ struct pros_process {
     uint64_t windows_ldr_user_va;
     /* Process-owned normalized Windows RTL_USER_PROCESS_PARAMETERS mapping. */
     uint64_t windows_process_parameters_user_va;
+    /* Retained contiguous PE image backing; released after address-space teardown. */
+    uint64_t windows_image_backing_physical;
+    uint64_t windows_image_backing_pages;
+    struct pros_win_pe_image windows_image_metadata;
     struct pros_handle_table handles;
     struct pros_win_handle_table *windows_handles;
     struct pros_linux_fd_table *linux_fds;
