@@ -1,0 +1,115 @@
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "abi/windows_pe.h"
+
+static int fail(const char *message)
+{
+    fprintf(stderr, "windows_pe_test: %s\n", message);
+    return 1;
+}
+
+static void put16(uint8_t *p, uint16_t value)
+{
+    p[0] = (uint8_t)value;
+    p[1] = (uint8_t)(value >> 8);
+}
+
+static void put32(uint8_t *p, uint32_t value)
+{
+    p[0] = (uint8_t)value;
+    p[1] = (uint8_t)(value >> 8);
+    p[2] = (uint8_t)(value >> 16);
+    p[3] = (uint8_t)(value >> 24);
+}
+
+static void put64(uint8_t *p, uint64_t value)
+{
+    put32(p, (uint32_t)value);
+    put32(p + 4u, (uint32_t)(value >> 32));
+}
+
+static void make_pe(uint8_t *file, size_t size)
+{
+    const uint32_t pe = 0x80u;
+    const uint32_t opt = pe + 24u;
+    const uint32_t sec = opt + 240u;
+    memset(file, 0, size);
+    file[0] = 'M'; file[1] = 'Z';
+    put32(file + 0x3Cu, pe);
+    file[pe] = 'P'; file[pe + 1u] = 'E';
+    put16(file + pe + 4u, PROS_WIN_PE_MACHINE_AMD64);
+    put16(file + pe + 6u, 1u);
+    put16(file + pe + 20u, 240u);
+    put16(file + opt, PROS_WIN_PE_OPTIONAL_MAGIC_PE32_PLUS);
+    put32(file + opt + 16u, 0x1000u);
+    put64(file + opt + 24u, 0x0000000140000000ULL);
+    put32(file + opt + 32u, 0x1000u);
+    put32(file + opt + 36u, 0x200u);
+    put32(file + opt + 56u, 0x2000u);
+    put32(file + opt + 60u, 0x200u);
+    put16(file + opt + 68u, 3u);
+    put32(file + opt + 108u, 16u);
+    memcpy(file + sec, ".text", 5u);
+    put32(file + sec + 8u, 0x100u);
+    put32(file + sec + 12u, 0x1000u);
+    put32(file + sec + 16u, 0x200u);
+    put32(file + sec + 20u, 0x200u);
+    put32(file + sec + 36u, 0x60000020u);
+}
+
+int main(void)
+{
+    uint8_t file[0x400];
+    struct pros_win_pe_image image;
+    make_pe(file, sizeof(file));
+    if (pros_win_pe_parse(file, sizeof(file), &image) != PROS_WIN_PE_OK)
+        return fail("valid AMD64 PE32+ image rejected");
+    if (image.preferred_image_base != 0x0000000140000000ULL ||
+        image.entry_rva != 0x1000u || image.image_size != 0x2000u ||
+        image.section_count != 1u || image.sections[0].raw_offset != 0x200u ||
+        image.subsystem != 3u)
+        return fail("parsed PE metadata mismatch");
+
+    if (pros_win_pe_parse(file, 0x80u, &image) == PROS_WIN_PE_OK)
+        return fail("truncated DOS/PE header accepted");
+
+    put32(file + 0x3Cu, 0xFFFFFFF0u);
+    if (pros_win_pe_parse(file, sizeof(file), &image) == PROS_WIN_PE_OK)
+        return fail("overflowing e_lfanew accepted");
+    make_pe(file, sizeof(file));
+
+    put16(file + 0x80u + 4u, 0x014Cu);
+    if (pros_win_pe_parse(file, sizeof(file), &image) != PROS_WIN_PE_ENOTSUP)
+        return fail("non-AMD64 machine accepted");
+    make_pe(file, sizeof(file));
+
+    put16(file + 0x80u + 24u, 0x010Bu);
+    if (pros_win_pe_parse(file, sizeof(file), &image) != PROS_WIN_PE_ENOTSUP)
+        return fail("PE32 image accepted by x64 parser");
+    make_pe(file, sizeof(file));
+
+    put32(file + 0x80u + 24u + 56u, 0x1800u);
+    if (pros_win_pe_parse(file, sizeof(file), &image) == PROS_WIN_PE_OK)
+        return fail("misaligned SizeOfImage accepted");
+    make_pe(file, sizeof(file));
+
+    put32(file + 0x80u + 24u + 16u, 0x1800u);
+    if (pros_win_pe_parse(file, sizeof(file), &image) == PROS_WIN_PE_OK)
+        return fail("entry point outside executable section accepted");
+    make_pe(file, sizeof(file));
+
+    put32(file + 0x80u + 24u + 112u + 8u, 0x1FF0u);
+    put32(file + 0x80u + 24u + 112u + 12u, 0x40u);
+    if (pros_win_pe_parse(file, sizeof(file), &image) == PROS_WIN_PE_OK)
+        return fail("import directory outside SizeOfImage accepted");
+    make_pe(file, sizeof(file));
+
+    put32(file + 0x80u + 24u + 240u + 12u, 0x1000u);
+    if (pros_win_pe_parse(file, sizeof(file), &image) !=
+        PROS_WIN_PE_ECONFLICT)
+        return fail("overlapping section virtual pages accepted");
+
+    puts("Windows x64 PE32+ parser tests passed.");
+    return 0;
+}
