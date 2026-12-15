@@ -558,6 +558,7 @@ int process_init(struct pros_process *process,
     process->user_entry = 0;
     process->user_stack_top = 0;
     process->windows_peb_user_va = 0u;
+    process->windows_process_parameters_user_va = 0u;
     process->parent = 0;
     process->next = 0;
     process->capability_policy = (security_level == PROS_SECURITY_SUPER)
@@ -588,6 +589,83 @@ int process_init(struct pros_process *process,
     return 0;
 }
 
+int process_attach_windows_parameters(
+    struct pros_process *process, uint64_t parameters_user_va,
+    const struct pros_win_process_parameters_input *input)
+{
+    uint64_t irq_flags;
+    uint64_t physical;
+    uint64_t unmapped_physical = 0u;
+
+    if (!process || !input ||
+        (parameters_user_va & (PROSENJIT_PAGE_SIZE - 1u)) != 0u ||
+        parameters_user_va < PROS_WIN_PROCESS_PARAMETERS_USER_MIN ||
+        parameters_user_va >= PROS_WIN_PROCESS_PARAMETERS_USER_LIMIT ||
+        PROS_WIN_PROCESS_PARAMETERS_MAPPING_SIZE >
+            PROS_WIN_PROCESS_PARAMETERS_USER_LIMIT - parameters_user_va)
+        return -1;
+
+    irq_flags = process_irq_save();
+    int attachable = process->state == PROS_PROCESS_NEW &&
+                     process->address_space.root != 0 &&
+                     process->windows_process_parameters_user_va == 0u &&
+                     process->windows_peb_user_va == 0u;
+    process_irq_restore(irq_flags);
+    if (!attachable)
+        return -1;
+
+    physical = physical_page_alloc_user_contiguous(
+        PROS_WIN_PROCESS_PARAMETERS_MAPPING_SIZE / PROSENJIT_PAGE_SIZE, 1u);
+    if (!physical)
+        return -1;
+
+    if (pros_win_process_parameters_build(
+            (void *)(uintptr_t)physical, parameters_user_va, input) != 0) {
+        (void)physical_page_free_contiguous(
+            physical, PROS_WIN_PROCESS_PARAMETERS_MAPPING_SIZE /
+                          PROSENJIT_PAGE_SIZE);
+        return -1;
+    }
+
+    irq_flags = process_irq_save();
+    if (process->state != PROS_PROCESS_NEW ||
+        !process->address_space.root ||
+        process->windows_process_parameters_user_va != 0u ||
+        process->windows_peb_user_va != 0u ||
+        address_space_map_user_page_owned(
+            &process->address_space, parameters_user_va, physical,
+            PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
+        process_irq_restore(irq_flags);
+        (void)physical_page_free_contiguous(
+            physical, PROS_WIN_PROCESS_PARAMETERS_MAPPING_SIZE /
+                          PROSENJIT_PAGE_SIZE);
+        return -1;
+    }
+
+    if (address_space_map_user_page_owned(
+            &process->address_space,
+            parameters_user_va + PROSENJIT_PAGE_SIZE,
+            physical + PROSENJIT_PAGE_SIZE,
+            PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
+        if (address_space_unmap_user_page(&process->address_space,
+                parameters_user_va, &unmapped_physical) != 0 ||
+            unmapped_physical != physical) {
+            /* Keep the first page address-space-owned for safe teardown. */
+            process_irq_restore(irq_flags);
+            return -2;
+        }
+        process_irq_restore(irq_flags);
+        (void)physical_page_free_contiguous(
+            physical, PROS_WIN_PROCESS_PARAMETERS_MAPPING_SIZE /
+                          PROSENJIT_PAGE_SIZE);
+        return -1;
+    }
+
+    process->windows_process_parameters_user_va = parameters_user_va;
+    process_irq_restore(irq_flags);
+    return 0;
+}
+
 int process_attach_windows_peb(struct pros_process *process,
                                uint64_t peb_user_va,
                                uint64_t image_base,
@@ -608,7 +686,10 @@ int process_attach_windows_peb(struct pros_process *process,
     irq_flags = process_irq_save();
     int attachable = process->state == PROS_PROCESS_NEW &&
                      process->address_space.root != 0 &&
-                     process->windows_peb_user_va == 0u;
+                     process->windows_peb_user_va == 0u &&
+                     (process->windows_process_parameters_user_va == 0u ||
+                      process_parameters ==
+                          process->windows_process_parameters_user_va);
     process_irq_restore(irq_flags);
     if (!attachable)
         return -1;
@@ -631,6 +712,8 @@ int process_attach_windows_peb(struct pros_process *process,
     irq_flags = process_irq_save();
     if (process->state != PROS_PROCESS_NEW || !process->address_space.root ||
         process->windows_peb_user_va != 0u ||
+        (process->windows_process_parameters_user_va != 0u &&
+         process_parameters != process->windows_process_parameters_user_va) ||
         address_space_map_user_page_owned(&process->address_space,
                                           peb_user_va, physical,
                                           PROSENJIT_PAGE_WRITABLE |
