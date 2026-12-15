@@ -1,52 +1,63 @@
-# Windows x64 user-mode runtime
+# Windows x64 user-mode compatibility runtime
 
-This directory starts the native ProsenjitOS Windows user-mode compatibility
-runtime. It is separate from kernel PE metadata inspection and from the native
-kernel syscall ABI.
+This directory contains the native ProsenjitOS Windows compatibility
+foundation. It is separate from kernel PE driver inspection and the native
+kernel syscall ABI. No Windows application execution claim is made yet.
 
-## TEB foundation (initial ABI slice)
+## Thread environment block
 
-- `include/abi/windows_teb.h` defines a deliberately bounded x64 TEB prefix:
-  `NT_TIB`, `ClientId`, TLS/PEB pointers and `LastErrorValue`.
-- The prefix preserves the required x64 offsets, including
-  `NT_TIB.Self == 0x30` and `LastErrorValue == 0x68`.
-- The 64 TLS slots in this first slice are explicitly a ProsenjitOS-owned
-  extension. They are not represented as the undocumented Windows TLS-array
-  offset, and this structure is not claimed to be a complete Windows TEB.
-- `teb.c` provides initialization and bounds-checked per-thread LastError/TLS
-  accessors. Initialization validates canonical user bounds, full-page fit,
-  stack-bound ordering, and rejects TEB/stack overlap. The host regression
-  covers two-instance state isolation and malformed virtual-range boundaries.
-- A compile-time assertion ensures the compatibility prefix fits in one 4 KiB
-  page; this is a prerequisite for a future single-page TEB mapping, not proof
-  that a page is currently allocated or mapped.
+- `include/abi/windows_teb.h` defines a bounded x64 compatibility prefix with
+  ABI assertions for NT_TIB, ClientId, TLS/PEB pointers, LastErrorValue, and
+  TlsSlots at offset `0x1480`.
+- The 64 inline TLS slots are an explicitly bounded first implementation;
+  `TlsAlloc`/`TlsFree`, expansion slots, and DLL static TLS are not present.
+- `thread_attach_windows_teb()` maps two contiguous user-mappable pages as
+  writable + NX, initializes the per-thread TEB, and installs its user GS base.
+  TEB mappings are owned by the process address space and reclaimed once at
+  address-space teardown. Native ELF thread creation is unchanged.
+- The scheduler publishes each selected thread's user GS value through
+  `IA32_KERNEL_GS_BASE`. CPL-aware `swapgs` handling exists for initial user
+  entry, INT 0x80, timer IRQ, and common exception entry/return.
+- Host and boot regressions cover ABI offsets, per-thread LastError/TLS
+  isolation, stack overlap/bounds, independent TEB mappings, PEB linkage,
+  and mapping teardown.
+- The kernel does not yet consume per-CPU data through GS. NMI/MCE paranoid
+  entry hardening is required before introducing such consumers.
 
-## GS transition foundation (partial)
+## Process environment block and startup parameters
 
-- Each thread now carries an explicit `user_gs_base` field, initialized to
-  zero. The field is appended after the assembly-sensitive context prefix.
-- The scheduler publishes the selected thread's value to
-  `IA32_KERNEL_GS_BASE` only after the address-space activation transaction
-  succeeds. Rollback and bootstrap-stack activation restore the matching
-  value.
-- `thread_set_user_gs_base()` accepts only a page-aligned, fully mapped,
-  writable 4 KiB user page in that thread's own process address space. Updating
-  the current thread also updates `IA32_KERNEL_GS_BASE` immediately.
-- Process and kernel-thread reapers reject a nonzero user GS base. The future
-  TEB teardown path must unmap/release the page, clear the base, and only then
-  allow descriptor reaping.
-- Boot initializes `IA32_GS_BASE` and `IA32_KERNEL_GS_BASE` to a known zero
-  sentinel. Initial CPL3 entry, INT 0x80, timer IRQ, and common exception
-  entry/IRET paths now use CPL-aware `swapgs` transitions.
+- `include/abi/windows_peb.h` defines a bounded x64 PEB prefix with asserted
+  offsets. `process_attach_windows_peb()` initializes and maps one writable
+  + NX process-owned page, publishing it only after successful mapping.
+- `include/abi/windows_process_parameters.h` defines the leading x64
+  `RTL_USER_PROCESS_PARAMETERS` and `UNICODE_STRING` ABI fields.
+- `process_attach_windows_parameters()` builds a normalized two-page
+  process-owned block containing packed UTF-16 current-directory, DLL-path,
+  image-path, command-line, and double-NUL-terminated environment data.
+  Both `Length` and `MaximumLength` describe the populated block.
+- PEB attachment requires its ProcessParameters pointer to equal the exact
+  process-owned mapping. Partial mapping failure has rollback regression
+  coverage. This is a bounded startup block, not a complete Windows locale,
+  heap, handle, or environment implementation.
 
-This is only the transition plumbing: user GS remains zero until a TEB is
-allocated and mapped into the owning process. The kernel does not yet consume
-per-CPU data through GS. Before adding any such consumer, NMI/MCE and other
-paranoid-entry windows around `swapgs` must be hardened and tested. TEB page
-mapping/lifetime, Win32 `GetLastError`/`SetLastError`, and PE/DLL/API runtime
-integration remain outstanding. No Windows application execution claim is
-made until those pieces are integrated and tested.
+## PE32+ image parser foundation
 
-## Regression
+- `include/abi/windows_pe.h` and `pe_image.c` implement a bounds-checked
+  AMD64 PE32+ file parser. It validates DOS/PE headers, optional-header and
+  directory bounds, alignment, image/header sizes, section raw/virtual ranges,
+  page-level section overlap, and an entry point inside an executable section.
+- The parser reports image metadata and section descriptors only. It does not
+  allocate/map image pages, apply relocations, resolve imports, load DLLs, or
+  transfer control to an entry point.
+- `tests/windows_pe_test.c` exercises valid input plus truncated headers,
+  invalid offsets, wrong machine/format, image-size and entry-point errors,
+  out-of-image directories, and overlapping virtual sections.
 
-Run `tests/windows_teb_test.c` with `user/windows/teb.c` as a host C11 test.
+## Remaining runtime integration
+
+The PE parser is not yet connected to process creation. Outstanding work
+includes transactional image mapping and rollback, relocation processing,
+import/DLL resolution, loader data and module lists, process heap setup,
+initial Windows process/thread register state, and ntdll/KernelBase APIs.
+The bounded PEB/TEB prefixes must be expanded only as required by verified
+ABI contracts. The native ELF spawn path must remain unchanged.
