@@ -39,8 +39,9 @@ int pros_win_process_parameters_validate(
         parameters->maximum_length > PROS_WIN_PROCESS_PARAMETERS_MAX_STRING ||
         (parameters->flags & ~PROS_WIN_PROCESS_PARAMETERS_NORMALIZED) != 0u ||
         parameters->reserved_1c != 0u ||
-        !user_range_valid(parameters->environment,
-                          parameters->environment ? 2u : 0u) ||
+        (parameters->environment != 0u &&
+         ((parameters->environment & 1u) != 0u ||
+          !user_range_valid(parameters->environment, 2u))) ||
         pros_win_unicode_string_validate(
             &parameters->current_directory.dos_path) != 0 ||
         pros_win_unicode_string_validate(&parameters->dll_path) != 0 ||
