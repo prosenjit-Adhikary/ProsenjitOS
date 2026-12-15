@@ -44,6 +44,7 @@ int main(void)
     uint8_t target_image[0x2000] = {0};
     struct pros_win_pe_image metadata = {0};
     struct pros_win_pe_image target_metadata = {0};
+    struct pros_win_pe_image malformed_metadata = {0};
     struct pros_win_module_registry registry;
     const struct pros_win_module *module = 0;
     uint64_t address = 0u;
@@ -95,6 +96,18 @@ int main(void)
             PROS_WIN_MODULE_EINVAL || registry.count != 0u)
         return fail("out-of-range PE section count accepted");
     metadata.section_count = 1u;
+    malformed_metadata = metadata;
+    malformed_metadata.export_rva = 0u;
+    if (pros_win_module_registry_add(&registry,"bad-export-directory.dll",
+            0x0000008200000000ULL,image,sizeof(image),
+            &malformed_metadata) != PROS_WIN_MODULE_EINVAL)
+        return fail("mismatched export RVA/size metadata accepted");
+    malformed_metadata = metadata;
+    malformed_metadata.export_size = 0u;
+    if (pros_win_module_registry_add(&registry,"bad-export-size.dll",
+            0x0000008200000000ULL,image,sizeof(image),
+            &malformed_metadata) != PROS_WIN_MODULE_EINVAL)
+        return fail("zero-sized export directory metadata accepted");
     if (pros_win_module_registry_add(&registry,"sample.dll",
             0x0000008100000000ULL,image,sizeof(image),&metadata) != PROS_WIN_MODULE_OK)
         return fail("valid module registration rejected");
@@ -133,6 +146,11 @@ int main(void)
             PROS_WIN_MODULE_EINVAL)
         return fail("mismatched registered PE image size was not rejected");
     registry.modules[0].metadata.image_size++;
+    registry.modules[0].metadata.export_size = 0u;
+    if (pros_win_module_registry_lookup(&registry, "sample.dll", &module) !=
+            PROS_WIN_MODULE_EINVAL)
+        return fail("corrupted export directory metadata was not rejected");
+    registry.modules[0].metadata.export_size = metadata.export_size;
 
     registry.modules[1].name[0] = 'x';
     if (pros_win_module_registry_lookup(&registry, "sample.dll", &module) !=
