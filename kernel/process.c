@@ -2447,7 +2447,37 @@ int process_spawn_path_contract_selftest(void)
             process_exec_stage_slots[i].token == 0u)
             ++free_slots;
     }
-    return free_slots == PROS_PROCESS_EXEC_STAGE_SLOT_COUNT ? 0 : -5;
+    if (free_slots != PROS_PROCESS_EXEC_STAGE_SLOT_COUNT)
+        return -5;
+
+    /* DLL ownership admission must reject paths and non-user image ranges
+     * before allocating metadata or accepting any backing ownership. */
+    struct pros_process module_test_process = {0};
+    struct pros_win_pe_image module_test_metadata = {0};
+    module_test_process.state = PROS_PROCESS_NEW;
+    module_test_metadata.image_size = (uint32_t)PROSENJIT_PAGE_SIZE;
+    if (process_windows_module_attach(
+            &module_test_process, "../evil.dll", 0x0000008000000000ULL,
+            PROSENJIT_PAGE_SIZE, 0x1000u, 1u,
+            &module_test_metadata) == 0 ||
+        module_test_process.windows_modules != 0 ||
+        module_test_process.windows_module_count != 0u)
+        return -6;
+    if (process_windows_module_attach(
+            &module_test_process, "kernel32.dll", 0x1000u,
+            PROSENJIT_PAGE_SIZE, 0x1000u, 1u,
+            &module_test_metadata) == 0 ||
+        module_test_process.windows_modules != 0 ||
+        module_test_process.windows_module_count != 0u)
+        return -7;
+    if (process_windows_module_attach(
+            &module_test_process, "kernel32.dll", 0x0000008000000000ULL,
+            PROSENJIT_PAGE_SIZE, 0x1000u, 1u,
+            &module_test_metadata) != -2 ||
+        module_test_process.windows_modules != 0 ||
+        module_test_process.windows_module_count != 0u)
+        return -8;
+    return 0;
 }
 
 int process_owned_spawn_selftest(
