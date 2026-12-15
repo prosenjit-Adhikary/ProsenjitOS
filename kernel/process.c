@@ -3037,6 +3037,9 @@ static int process_selftest_run(void)
     int windows_peb_rc = process_windows_peb_selftest();
     if (windows_peb_rc != 0)
         return windows_peb_rc;
+    int windows_path_rc = process_spawn_path_contract_selftest();
+    if (windows_path_rc != 0)
+        return -2500 + windows_path_rc;
     if (process_create(0, &parent, 1001u, PROS_SECURITY_SUPER) != 0)
         return -2;
 
