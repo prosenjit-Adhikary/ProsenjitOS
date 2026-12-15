@@ -15,7 +15,8 @@ enum pros_win_pe_status {
     PROS_WIN_PE_EFORMAT = -2,
     PROS_WIN_PE_EBOUNDS = -3,
     PROS_WIN_PE_ENOTSUP = -4,
-    PROS_WIN_PE_ECONFLICT = -5
+    PROS_WIN_PE_ECONFLICT = -5,
+    PROS_WIN_PE_ENOTFOUND = -6
 };
 
 struct pros_win_pe_section {
@@ -34,6 +35,8 @@ struct pros_win_pe_image {
     uint32_t headers_size;
     uint32_t section_alignment;
     uint32_t file_alignment;
+    uint32_t export_rva;
+    uint32_t export_size;
     uint32_t import_rva;
     uint32_t import_size;
     uint32_t relocation_rva;
@@ -44,6 +47,24 @@ struct pros_win_pe_image {
     uint16_t subsystem;
     struct pros_win_pe_section sections[PROS_WIN_PE_MAX_SECTIONS];
 };
+
+struct pros_win_pe_export_result {
+    uint32_t function_rva;
+    uint32_t ordinal;
+    uint32_t forwarder_rva;
+    uint8_t is_forwarder;
+};
+
+/* Resolve an export by exact, case-sensitive ASCII name or public ordinal.
+ * Forwarders are reported as data; they are not followed by this parser. */
+int pros_win_pe_export_lookup_name(
+    const uint8_t *mapped_image, uint32_t image_size,
+    const struct pros_win_pe_image *metadata, const char *name,
+    struct pros_win_pe_export_result *result);
+int pros_win_pe_export_lookup_ordinal(
+    const uint8_t *mapped_image, uint32_t image_size,
+    const struct pros_win_pe_image *metadata, uint32_t ordinal,
+    struct pros_win_pe_export_result *result);
 
 /* Bounds-checked PE32+ AMD64 file parser. It does not map or execute images. */
 int pros_win_pe_parse(const uint8_t *file, uint64_t file_size,
