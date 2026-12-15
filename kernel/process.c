@@ -2127,7 +2127,7 @@ int process_spawn_path_contract_selftest(void)
         if (command_line[i] != (uint16_t)(uint8_t)expected_command_line[i])
             return -9;
     if (process_windows_command_line_build(
-            &((const char *const[]){ malformed_argument }), 1u,
+            (const char *const[]){ malformed_argument }, 1u,
             converted_path, converted_bytes, command_line,
             &command_line_bytes) == PROS_VFS_OK)
         return -10;
