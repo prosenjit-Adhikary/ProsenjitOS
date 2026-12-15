@@ -89,6 +89,9 @@ static uint8_t grub_boot_v1_storage[PROS_GRUB_BOOT_V1_STORAGE_SIZE]
     __attribute__((aligned(8)));
 static struct pros_initramfs boot_initramfs;
 static struct pros_vfs_mount boot_root_mount;
+static uint64_t boot_initramfs_physical_start;
+#define PROS_INITRAMFS_VA_BASE  0xFFFFA00000000000ULL
+#define PROS_INITRAMFS_VA_SIZE  (512ULL * 1024ULL * 1024ULL)
 extern char __kernel_start[];
 extern char __kernel_end[];
 
@@ -158,6 +161,53 @@ static void serial_write(const char *text) {
         serial_putc(text[i]);
     }
 }
+static int map_boot_initramfs_readonly(void)
+{
+    const uint64_t page_size = PROSENJIT_PAGE_SIZE;
+    uint64_t offset, aligned_start, span, rounded, pages, mapped = 0u;
+
+    if (boot_initramfs.magic != PROS_INITRAMFS_MAGIC)
+        return 0;
+    if (!boot_initramfs_physical_start || !boot_initramfs.archive ||
+        boot_initramfs.archive_size == 0u ||
+        boot_initramfs.archive_size > PROS_INITRAMFS_MAX_SIZE)
+        return -1;
+
+    offset = boot_initramfs_physical_start & (page_size - 1u);
+    aligned_start = boot_initramfs_physical_start & ~(page_size - 1u);
+    if ((uint64_t)boot_initramfs.archive_size > UINT64_MAX - offset)
+        return -1;
+    span = offset + (uint64_t)boot_initramfs.archive_size;
+    if (span > UINT64_MAX - (page_size - 1u))
+        return -1;
+    rounded = (span + page_size - 1u) & ~(page_size - 1u);
+    if (rounded == 0u || rounded > PROS_INITRAMFS_VA_SIZE)
+        return -1;
+    pages = rounded / page_size;
+
+    while (mapped < pages) {
+        uint64_t virtual_address =
+            PROS_INITRAMFS_VA_BASE + mapped * page_size;
+        uint64_t physical_address = aligned_start + mapped * page_size;
+        if (paging_translate(virtual_address) != 0u ||
+            paging_map_page(virtual_address, physical_address,
+                            PROSENJIT_PAGE_NX) != 0) {
+            while (mapped != 0u) {
+                --mapped;
+                paging_unmap_page(PROS_INITRAMFS_VA_BASE +
+                                  mapped * page_size);
+            }
+            return -1;
+        }
+        ++mapped;
+    }
+
+    /* Reserved boot-module pages are exposed read-only, never to the PMM. */
+    boot_initramfs.archive =
+        (const uint8_t *)(uintptr_t)(PROS_INITRAMFS_VA_BASE + offset);
+    return 0;
+}
+
 static void serial_hex64(uint64_t value) {
     static const char hex[] = "0123456789ABCDEF";
     serial_write("0x");
@@ -587,6 +637,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 serial_write("ProsenjitOS: ERROR GRUB initramfs newc archive validation failed\n");
                 for (;;) __asm__ volatile ("cli; hlt");
             }
+            boot_initramfs_physical_start = initramfs_module->start;
 
             {
                 static const char marker_text[] =
@@ -701,6 +752,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         vga_write("ProsenjitOS: paging initialization failed", 0x4F);
         for (;;) __asm__ volatile ("cli; hlt");
     }
+    if (map_boot_initramfs_readonly() != 0) {
+        serial_write("ProsenjitOS: ERROR reserved GRUB initramfs read-only mapping failed\n");
+        for (;;) __asm__ volatile ("cli; hlt");
+    }
+    if (boot_initramfs.magic == PROS_INITRAMFS_MAGIC)
+        serial_write("ProsenjitOS: GRUB initramfs reserved pages mapped read-only\n");
     if (percpu_init() != 0) {
         serial_write("ProsenjitOS: ERROR per-CPU usercopy fault state initialization failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
