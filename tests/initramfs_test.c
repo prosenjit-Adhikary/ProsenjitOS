@@ -59,6 +59,13 @@ int main(void)
 
     CHECK(pros_initramfs_open(archive, size, &fs) == PROS_INITRAMFS_OK);
     CHECK(fs.entry_count == 2u);
+    {
+        size_t cursor = 0u;
+        uint32_t iterated = 0u;
+        while (pros_initramfs_next(&fs, &cursor, &entry) == PROS_INITRAMFS_OK)
+            ++iterated;
+        CHECK(iterated == fs.entry_count);
+    }
     CHECK(pros_initramfs_lookup(&fs, "etc", &entry) == PROS_INITRAMFS_OK);
     CHECK(entry.type == PROS_INITRAMFS_DIRECTORY && entry.size == 0u);
     CHECK(pros_initramfs_lookup(

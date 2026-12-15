@@ -58,11 +58,12 @@ def main() -> int:
     if len(sys.argv) != 2:
         raise SystemExit("usage: create_boot_test_initramfs.py OUTPUT")
     archive = bytearray()
+    append_newc_entry(archive, 1, "etc", 0o040755, b"")
     append_newc_entry(
-        archive, 1, "etc/prosenjitos-boot-handoff.txt", 0o100644,
+        archive, 2, "etc/prosenjitos-boot-handoff.txt", 0o100644,
         b"ProsenjitOS GRUB initramfs module handoff test.\n",
     )
-    append_newc_entry(archive, 2, "TRAILER!!!", 0, b"")
+    append_newc_entry(archive, 3, "TRAILER!!!", 0, b"")
     validate_newc(bytes(archive))
     output = Path(sys.argv[1])
     output.parent.mkdir(parents=True, exist_ok=True)

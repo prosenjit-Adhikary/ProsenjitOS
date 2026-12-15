@@ -43,5 +43,8 @@ int pros_initramfs_open(const void *archive, size_t archive_size,
 int pros_initramfs_lookup(const struct pros_initramfs *filesystem,
                           const char *path,
                           struct pros_initramfs_entry *out);
+int pros_initramfs_next(const struct pros_initramfs *filesystem,
+                        size_t *cursor,
+                        struct pros_initramfs_entry *out);
 
 #endif

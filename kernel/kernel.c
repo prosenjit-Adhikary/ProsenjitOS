@@ -17,6 +17,7 @@
 #include "input.h"
 #include "grub_boot_adapter.h"
 #include "initramfs.h"
+#include "initramfs_vfs.h"
 #include "intent.h"
 #include "ipc.h"
 #include "usercopy.h"
@@ -87,6 +88,7 @@ static uint8_t boot_user_elf[BOOT_ELF_IMAGE_CAP] __attribute__((aligned(16)));
 static uint8_t grub_boot_v1_storage[PROS_GRUB_BOOT_V1_STORAGE_SIZE]
     __attribute__((aligned(8)));
 static struct pros_initramfs boot_initramfs;
+static struct pros_vfs_mount boot_root_mount;
 extern char __kernel_start[];
 extern char __kernel_end[];
 
@@ -1569,6 +1571,17 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         for (;;) __asm__ volatile ("cli; hlt");
     }
     serial_write("ProsenjitOS: VFS provider registry boundary self-test passed\n");
+    if (boot_initramfs.magic == PROS_INITRAMFS_MAGIC) {
+        int initramfs_vfs_rc =
+            pros_initramfs_vfs_selftest(&boot_initramfs, &boot_root_mount);
+        if (initramfs_vfs_rc != PROS_VFS_OK) {
+            serial_write("ProsenjitOS: ERROR initramfs read-only VFS root self-test failed rc=");
+            serial_hex64((uint64_t)(int64_t)initramfs_vfs_rc);
+            serial_write("\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+        serial_write("ProsenjitOS: initramfs read-only VFS root mount and file/directory I/O passed\n");
+    }
     {
         int fatfs_test_rc = pros_fatfs_provider_selftest();
         if (fatfs_test_rc != PROS_VFS_OK) {

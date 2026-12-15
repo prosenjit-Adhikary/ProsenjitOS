@@ -279,3 +279,39 @@ int pros_initramfs_lookup(const struct pros_initramfs *filesystem,
     }
     return rc;
 }
+
+int pros_initramfs_next(const struct pros_initramfs *filesystem,
+                        size_t *cursor,
+                        struct pros_initramfs_entry *out)
+{
+    struct newc_record record;
+    int rc;
+    if (!filesystem || filesystem->magic != PROS_INITRAMFS_MAGIC ||
+        !filesystem->archive ||
+        filesystem->archive_size > PROS_INITRAMFS_MAX_SIZE ||
+        !cursor || !out || *cursor > filesystem->archive_size)
+        return PROS_INITRAMFS_EINVAL;
+    out->name = 0;
+    out->data = 0;
+    out->size = 0u;
+    out->mode = 0u;
+    out->type = 0;
+    if (*cursor == filesystem->archive_size)
+        return PROS_INITRAMFS_ENOENT;
+
+    rc = record_parse(filesystem->archive, filesystem->archive_size,
+                      *cursor, &record);
+    if (rc != PROS_INITRAMFS_OK)
+        return rc;
+    *cursor = record.next_offset;
+    if (record.trailer)
+        return PROS_INITRAMFS_ENOENT;
+
+    out->name = record.name;
+    out->data = record.data;
+    out->size = record.file_size;
+    out->mode = record.mode & 0777u;
+    out->type = ((record.mode & 0170000u) == NEWC_DIRECTORY)
+        ? PROS_INITRAMFS_DIRECTORY : PROS_INITRAMFS_FILE;
+    return PROS_INITRAMFS_OK;
+}
