@@ -22,25 +22,15 @@ static int win_align_image_size(uint64_t size, uint64_t *aligned)
 
 static int win_page_needed(const struct pros_win_pe_image *pe, uint64_t rva)
 {
-    if (rva < pe->headers_size)
-        return 1;
-    for (uint16_t i = 0u; i < pe->section_count; ++i) {
-        const struct pros_win_pe_section *s = &pe->sections[i];
-        uint64_t extent = s->virtual_size > s->raw_size
-                              ? s->virtual_size : s->raw_size;
-        uint64_t end = (uint64_t)s->virtual_address + extent;
-        if (rva < end && s->virtual_address < rva + WIN_PAGE_SIZE)
-            return 1;
-    }
-    return 0;
+    /* Own the complete image span, including zero-filled inter-section gaps,
+     * so another loader stage cannot claim an address inside this image. */
+    return pe && rva < pe->image_size;
 }
 
 static int win_page_flags(const struct pros_win_pe_image *pe, uint64_t rva,
                           uint64_t *flags_out)
 {
     uint64_t flags = PROSENJIT_PAGE_NX;
-    int found = rva < pe->headers_size;
-
     for (uint16_t i = 0u; i < pe->section_count; ++i) {
         const struct pros_win_pe_section *s = &pe->sections[i];
         uint64_t extent = s->virtual_size > s->raw_size
@@ -48,16 +38,11 @@ static int win_page_flags(const struct pros_win_pe_image *pe, uint64_t rva,
         uint64_t end = (uint64_t)s->virtual_address + extent;
         if (rva >= end || s->virtual_address >= rva + WIN_PAGE_SIZE)
             continue;
-        if (found && rva >= pe->headers_size)
-            return -1;
-        found = 1;
         if (s->characteristics & WIN_SCN_MEM_WRITE)
             flags = PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX;
         else if (s->characteristics & WIN_SCN_MEM_EXECUTE)
             flags = 0u;
     }
-    if (!found)
-        return -1;
     *flags_out = flags;
     return 0;
 }
