@@ -650,7 +650,9 @@ int process_attach_windows_parameters(
         if (address_space_unmap_user_page(&process->address_space,
                 parameters_user_va, &unmapped_physical) != 0 ||
             unmapped_physical != physical) {
-            /* Keep the first page address-space-owned for safe teardown. */
+            /* Keep the first page address-space-owned; reclaim the
+             * second page, which the failed map never transferred. */
+            physical_page_free(physical + PROSENJIT_PAGE_SIZE);
             process_irq_restore(irq_flags);
             return -2;
         }
