@@ -81,8 +81,7 @@ static struct cpio_vnode *cpio_vnode_create(
 
     if (!mount || !filesystem || !path ||
         path_length > PROS_INITRAMFS_PATH_MAX ||
-        path_length > UINT16_MAX ||
-        path_length > UINT64_MAX - sizeof(*node) - 1u)
+        path_length > UINT16_MAX)
         return 0;
     allocation_size = sizeof(*node) + (uint64_t)path_length + 1u;
     node = (struct cpio_vnode *)kmalloc(allocation_size);
