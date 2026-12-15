@@ -63,29 +63,13 @@ static int win_page_flags(const struct pros_win_pe_image *pe, uint64_t rva,
     return 0;
 }
 
-static int win_range_free(const struct pros_process *process,
-                          uint64_t base, uint64_t image_size,
-                          uint64_t *mapped_pages)
-{
-    uint64_t count = 0u;
-    for (uint64_t rva = 0u; rva < image_size; rva += WIN_PAGE_SIZE) {
-        if (!win_page_needed((const struct pros_win_pe_image *)0, rva))
-            break;
-    }
-    (void)process;
-    (void)base;
-    (void)image_size;
-    if (mapped_pages)
-        *mapped_pages = count;
-    return 0;
-}
-
 static int win_candidate_free(struct pros_process *process,
                               const struct pros_win_pe_image *pe,
                               uint64_t base, uint64_t aligned_size)
 {
     if (base < WIN_USER_MIN || base >= WIN_USER_MAX ||
         (base & (WIN_PAGE_SIZE - 1u)) != 0u ||
+        (base % pe->section_alignment) != 0u ||
         base > WIN_USER_MAX - aligned_size)
         return 0;
     for (uint64_t rva = 0u; rva < aligned_size; rva += WIN_PAGE_SIZE) {
@@ -149,6 +133,7 @@ int pros_windows_pe_load_image(struct pros_process *process,
 {
     struct pros_win_pe_image pe;
     uint64_t aligned_size = 0u, load_base = 0u, mapped = 0u;
+    uint64_t rollback_limit = 0u;
     uint8_t *staging;
     int rc;
 
@@ -194,6 +179,7 @@ int pros_windows_pe_load_image(struct pros_process *process,
 
     for (uint64_t rva = 0u; rva < aligned_size; rva += WIN_PAGE_SIZE) {
         uint64_t physical, flags;
+        rollback_limit = rva;
         if (!win_page_needed(&pe, rva))
             continue;
         if (win_page_flags(&pe, rva, &flags) != 0) {
@@ -227,7 +213,8 @@ int pros_windows_pe_load_image(struct pros_process *process,
     return PROS_WIN_LOADER_OK;
 
 rollback:
-    (void)win_unmap_partial(process, &pe, load_base, aligned_size);
+    if (win_unmap_partial(process, &pe, load_base, rollback_limit) != 0)
+        rc = PROS_WIN_LOADER_EMAP;
     kfree(staging);
     return rc;
 }
