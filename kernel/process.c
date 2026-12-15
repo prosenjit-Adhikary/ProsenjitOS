@@ -3236,7 +3236,7 @@ static int process_windows_peb_selftest(void)
     uint64_t parameters_physical0 = 0u, parameters_physical1 = 0u;
     uint64_t parameters_flags = 0u;
     uint64_t ldr_physical = 0u, ldr_flags = 0u;
-    const uint64_t parameters_va = 0x0000008000002000ULL;
+    const uint64_t parameters_va = 0x0000008000006000ULL;
     const uint64_t ldr_va = PROS_WIN_PEB_LDR_USER_VA;
     const uint64_t peb_va = 0x000000800000A000ULL;
     static const uint16_t cwd[] = {'C', ':', '\\'};
