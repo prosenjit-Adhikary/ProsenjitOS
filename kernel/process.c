@@ -2512,7 +2512,24 @@ static int process_windows_peb_selftest(void)
     uint64_t physical = 0u;
     uint64_t flags = 0u;
     uint64_t root_page = 0u, pdpt_page = 0u, pd_page = 0u, pt_page = 0u;
+    uint64_t parameters_physical0 = 0u, parameters_physical1 = 0u;
+    uint64_t parameters_flags = 0u;
+    const uint64_t parameters_va = 0x0000008000002000ULL;
     const uint64_t peb_va = 0x000000800000A000ULL;
+    static const uint16_t cwd[] = {'C', ':', '\\\\'};
+    static const uint16_t image[] = {'C', ':', '\\\\', 't', 'e', 's', 't', '.', 'e', 'x', 'e'};
+    static const uint16_t command[] = {'"', 'C', ':', '\\\\', 't', 'e', 's', 't', '.', 'e', 'x', 'e', '"'};
+    static const uint16_t environment[] = {'A', '=', '1', 0, 0};
+    const struct pros_win_process_parameters_input parameters_input = {
+        .current_directory = cwd,
+        .current_directory_bytes = sizeof(cwd),
+        .image_path = image,
+        .image_path_bytes = sizeof(image),
+        .command_line = command,
+        .command_line_bytes = sizeof(command),
+        .environment = environment,
+        .environment_bytes = sizeof(environment)
+    };
     int rc = -41;
 
     /*
@@ -2523,9 +2540,17 @@ static int process_windows_peb_selftest(void)
     if (process_init(&process, 0x7FFF0001u, PROS_SECURITY_LIMITED) != 0)
         return -41;
     free_before = physical_memory_free_pages();
-    if (process_attach_windows_peb(&process, peb_va,
+    if (process_attach_windows_parameters(&process, parameters_va,
+                                          &parameters_input) != 0) {
+        rc = -42;
+        goto cleanup;
+    }
+    if (process.windows_process_parameters_user_va != parameters_va ||
+        process_attach_windows_parameters(&process, parameters_va + 0x2000u,
+                                          &parameters_input) == 0 ||
+        process_attach_windows_peb(&process, peb_va,
             0x0000008000000000ULL, 0x0000008000001000ULL,
-            0x0000008000002000ULL, 0x0000008000003000ULL, 4u) != 0) {
+            parameters_va, 0x0000008000005000ULL, 4u) != 0) {
         rc = -42;
         goto cleanup;
     }
@@ -2556,10 +2581,35 @@ static int process_windows_peb_selftest(void)
             (const struct pros_win64_peb *)(uintptr_t)physical;
         if (peb->image_base_address != 0x0000008000000000ULL ||
             peb->ldr != 0x0000008000001000ULL ||
-            peb->process_parameters != 0x0000008000002000ULL ||
-            peb->process_heap != 0x0000008000003000ULL ||
+            peb->process_parameters != parameters_va ||
+            peb->process_heap != 0x0000008000005000ULL ||
             peb->number_of_processors != 4u) {
             rc = -46;
+            goto cleanup;
+        }
+    }
+    if (address_space_translate_user(&process.address_space, parameters_va,
+                                     &parameters_physical0,
+                                     &parameters_flags) != 0 ||
+        address_space_translate_user(&process.address_space,
+            parameters_va + PROSENJIT_PAGE_SIZE,
+            &parameters_physical1, &parameters_flags) != 0 ||
+        parameters_physical1 != parameters_physical0 + PROSENJIT_PAGE_SIZE ||
+        !physical_page_is_user_mappable(parameters_physical0) ||
+        !physical_page_is_user_mappable(parameters_physical1)) {
+        rc = -56;
+        goto cleanup;
+    }
+    {
+        const struct pros_win64_process_parameters *parameters =
+            (const struct pros_win64_process_parameters *)(uintptr_t)
+                parameters_physical0;
+        if (pros_win_process_parameters_validate(parameters) != 0 ||
+            parameters->image_path_name.buffer < parameters_va ||
+            parameters->command_line.buffer < parameters_va ||
+            parameters->environment < parameters_va ||
+            parameters->current_directory.dos_path.length != sizeof(cwd)) {
+            rc = -57;
             goto cleanup;
         }
     }
@@ -2591,6 +2641,12 @@ cleanup:
         return -49;
     if (physical_page_is_allocated(physical))
         return -50;
+    if (parameters_physical0 &&
+        physical_page_is_allocated(parameters_physical0))
+        return -58;
+    if (parameters_physical1 &&
+        physical_page_is_allocated(parameters_physical1))
+        return -59;
     if (root_page && physical_page_is_allocated(root_page))
         return -52;
     if (pdpt_page && physical_page_is_allocated(pdpt_page))
@@ -2602,9 +2658,9 @@ cleanup:
     /*
      * The baseline is taken after process_init(), so it already includes
      * the process PML4 root. Mapping the PEB allocates four PMM pages:
-     * the PEB leaf plus PDPT, PD, and PT. Teardown frees those four pages
-     * and the pre-baseline PML4 root, so the net PMM increase is exactly
-     * one page. The per-page checks above verify all five releases.
+     * the two process-parameters leaves, PEB leaf, and PDPT/PD/PT.
+     * Teardown also frees the pre-baseline PML4 root, so the net PMM
+     * increase is exactly one page. Per-leaf checks verify data-page release.
      */
     if (free_after != free_before + 1u) {
         if (free_after > free_before + 1u) {
