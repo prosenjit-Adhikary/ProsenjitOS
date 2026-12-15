@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "windows_process_parameters.h"
 
 /*
  * Bounded Windows x64 PEB compatibility prefix.
