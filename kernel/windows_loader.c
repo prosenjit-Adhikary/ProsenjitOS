@@ -1,6 +1,5 @@
 #include "windows_loader.h"
 #include "memory.h"
-#include "heap.h"
 #include "paging.h"
 #include "address_space.h"
 
@@ -133,7 +132,7 @@ int pros_windows_pe_load_image(struct pros_process *process,
 {
     struct pros_win_pe_image pe;
     uint64_t aligned_size = 0u, load_base = 0u, mapped = 0u;
-    uint64_t rollback_limit = 0u;
+    uint64_t rollback_limit = 0u, staging_physical = 0u;
     uint8_t *staging;
     int rc;
 
@@ -163,16 +162,19 @@ int pros_windows_pe_load_image(struct pros_process *process,
         win_choose_base(process, &pe, aligned_size, &load_base) != 0)
         return PROS_WIN_LOADER_ECONFLICT;
 
-    staging = (uint8_t *)kmalloc(aligned_size);
-    if (!staging)
+    staging_physical = physical_page_alloc_contiguous(
+        aligned_size / WIN_PAGE_SIZE, 1u);
+    if (!staging_physical)
         return PROS_WIN_LOADER_ENOMEM;
+    staging = (uint8_t *)(uintptr_t)staging_physical;
     for (uint64_t i = 0u; i < aligned_size; ++i)
         staging[i] = 0u;
 
     rc = pros_win_pe_build_image(file, file_size, staging, aligned_size,
                                  load_base);
     if (rc != PROS_WIN_PE_OK) {
-        kfree(staging);
+        (void)physical_page_free_contiguous(staging_physical,
+                                             aligned_size / WIN_PAGE_SIZE);
         return PROS_WIN_LOADER_EFORMAT;
     }
 
@@ -203,7 +205,8 @@ int pros_windows_pe_load_image(struct pros_process *process,
         ++mapped;
     }
 
-    kfree(staging);
+    (void)physical_page_free_contiguous(staging_physical,
+                                         aligned_size / WIN_PAGE_SIZE);
     result->image_base = load_base;
     result->entry = load_base + pe.entry_rva;
     result->image_size = pe.image_size;
@@ -214,6 +217,7 @@ int pros_windows_pe_load_image(struct pros_process *process,
 rollback:
     if (win_unmap_partial(process, &pe, load_base, rollback_limit) != 0)
         rc = PROS_WIN_LOADER_EMAP;
-    kfree(staging);
+    (void)physical_page_free_contiguous(staging_physical,
+                                         aligned_size / WIN_PAGE_SIZE);
     return rc;
 }
