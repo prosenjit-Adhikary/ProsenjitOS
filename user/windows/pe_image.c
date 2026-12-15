@@ -117,7 +117,8 @@ int pros_win_pe_parse(const uint8_t *file, uint64_t file_size,
         image_size % section_alignment != 0u ||
         headers_size == 0u || headers_size > file_size ||
         headers_size > image_size || headers_size % file_alignment != 0u ||
-        directory_count > available_directories)
+        directory_count > available_directories ||
+        directory_count > 16u)
         return PROS_WIN_PE_EFORMAT;
 
     table_size = (uint64_t)section_count * PE_SECTION_HEADER_SIZE;
@@ -154,6 +155,20 @@ int pros_win_pe_parse(const uint8_t *file, uint64_t file_size,
         if (!pe_directory_valid(parsed.relocation_rva,
                                 parsed.relocation_size, image_size))
             return PROS_WIN_PE_EBOUNDS;
+    }
+
+    /*
+     * Only base relocations are implemented by the current execution path.
+     * Record every other present directory so the kernel loader can reject
+     * imports, TLS callbacks, unwind metadata, delay imports, CLR images, etc.
+     * Directory 4 is a file-offset certificate table; it is still unsupported.
+     */
+    for (uint32_t i = 0u; i < directory_count; ++i) {
+        if (i == PE_DIRECTORY_BASERELOC)
+            continue;
+        const uint8_t *directory = optional + PE_OPTIONAL_FIXED_SIZE + i * 8u;
+        if (pe_u32(directory) != 0u || pe_u32(directory + 4u) != 0u)
+            parsed.unsupported_directory_mask |= (1u << i);
     }
 
     for (uint16_t i = 0u; i < section_count; ++i) {
