@@ -85,6 +85,10 @@ static int test_import_resolver(void *context, const char *module_name,
         *address_out = 0x0000008000002000ULL;
         return 0;
     }
+    if (!symbol_name && ordinal == 0u) {
+        *address_out = 0x0000008000003000ULL;
+        return 0;
+    }
     return -1;
 }
 
@@ -184,6 +188,14 @@ int main(void)
                     PROS_WIN_PE_ENOTFOUND ||
                 get64(mapped + 0x1320u) != 0x0000008000001000ULL)
                 return fail("PE import resolver accepted a kernel-space VA");
+            /* IMAGE_ORDINAL_FLAG64 with a zero low word is a valid ordinal. */
+            put64(mapped + 0x1308u, 0x8000000000000000ULL);
+            if (pros_win_pe_import_bind(mapped, sizeof(mapped), &image,
+                    test_import_resolver, &resolver_calls) != PROS_WIN_PE_OK ||
+                resolver_calls != 4u ||
+                get64(mapped + 0x1328u) != 0x0000008000003000ULL)
+                return fail("PE import binder rejected ordinal zero");
+            put64(mapped + 0x1308u, 0x8000000000000007ULL);
         }
         put64(mapped + 0x1308u, 0x8000000000010007ULL);
         if (pros_win_pe_import_validate(mapped, sizeof(mapped), &image) !=
