@@ -14,6 +14,25 @@ static int ldr_user_range_valid(uint64_t address, uint64_t size)
            size <= PROS_WIN_PEB_USER_LIMIT - address;
 }
 
+static int ldr_utf16_path_valid(const uint16_t *path, uint16_t bytes)
+{
+    uint32_t units = bytes / sizeof(uint16_t);
+    if (!path || bytes == 0u || (bytes & 1u) != 0u)
+        return 0;
+    for (uint32_t i = 0u; i < units; ++i) {
+        uint16_t ch = path[i];
+        if (ch == 0u)
+            return 0;
+        if (ch >= 0xD800u && ch <= 0xDBFFu) {
+            if (++i >= units || path[i] < 0xDC00u || path[i] > 0xDFFFu)
+                return 0;
+        } else if (ch >= 0xDC00u && ch <= 0xDFFFu) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 int pros_win_ldr_data_build(void *mapping, uint64_t user_base,
                             const struct pros_win_ldr_data_input *input)
 {
@@ -34,8 +53,8 @@ int pros_win_ldr_data_build(void *mapping, uint64_t user_base,
         input->image_size > PROS_WIN_PEB_USER_LIMIT - input->image_base ||
         input->entry_point < input->image_base ||
         input->entry_point >= input->image_base + input->image_size ||
-        !input->full_image_path || input->full_image_path_bytes == 0u ||
-        (input->full_image_path_bytes & 1u) != 0u ||
+        !ldr_utf16_path_valid(input->full_image_path,
+                               input->full_image_path_bytes) ||
         input->full_image_path_bytes > PROS_WIN_PROCESS_PARAMETERS_MAX_STRING - 2u)
         return -1;
 
