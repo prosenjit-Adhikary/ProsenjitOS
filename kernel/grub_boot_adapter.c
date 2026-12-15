@@ -281,8 +281,9 @@ int pros_grub_boot_v1_build(const void *multiboot_info,
         return -6;
 
     uint64_t info_end;
+    uint64_t storage_end = storage_phys + storage_capacity;
     if (!add_u64(multiboot_info_phys, info_size, &info_end) ||
-        (multiboot_info_phys < kernel_end && kernel_start < info_end))
+        (multiboot_info_phys < storage_end && storage_phys < info_end))
         return -7;
     for (uint32_t i = 0u; i < module_count; ++i) {
         uint64_t module_end = modules[i].start + modules[i].length;

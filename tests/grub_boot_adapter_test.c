@@ -147,6 +147,18 @@ int main(void)
                      "initramfs", 0x500000u, 0x501000u);
     CHECK(build(size, &view) != 0);
 
+    /* GRUB may place its temporary info block inside the kernel's reserved
+       load range. It remains reserved, but must not alias our output buffer. */
+    size = make_info(0u, "", 0u, 0u, "", 0u, 0u);
+    CHECK(pros_grub_boot_v1_build(info, size, 0x150000u,
+                                  0x100000u, 0x200000u,
+                                  0x180000u, storage, sizeof(storage),
+                                  1ULL << 30, &view) == 0);
+    CHECK(pros_grub_boot_v1_build(info, size, 0x180000u,
+                                  0x100000u, 0x200000u,
+                                  0x180000u, storage, sizeof(storage),
+                                  1ULL << 30, &view) != 0);
+
     /* A module may not alias the kernel image or the handoff storage. */
     size = make_info(1u, "initramfs", 0x180000u, 0x181000u, "", 0u, 0u);
     CHECK(build(size, &view) != 0);
