@@ -69,6 +69,13 @@ int pros_win_pe_export_lookup_ordinal(
     const struct pros_win_pe_image *metadata, uint32_t ordinal,
     struct pros_win_pe_export_result *result);
 
+/* Validate the bounded PE import descriptor and thunk graph in a mapped
+ * image. This performs structural validation only; it does not load DLLs,
+ * resolve symbols, or modify the IAT. */
+int pros_win_pe_import_validate(const uint8_t *mapped_image,
+                                uint32_t image_size,
+                                const struct pros_win_pe_image *metadata);
+
 /* Bounds-checked PE32+ AMD64 file parser. It does not map or execute images. */
 int pros_win_pe_parse(const uint8_t *file, uint64_t file_size,
                       struct pros_win_pe_image *out);
