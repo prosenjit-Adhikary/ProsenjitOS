@@ -145,12 +145,13 @@ int pros_win_module_registry_lookup(
     const struct pros_win_module **module_out)
 {
     uint32_t length;
-    if (!registry || !module_out ||
-        !module_name_valid(module_name, &length) ||
+    if (!module_out)
+        return PROS_WIN_MODULE_EINVAL;
+    *module_out = 0;
+    if (!registry || !module_name_valid(module_name, &length) ||
         !registry_consistent(registry))
         return PROS_WIN_MODULE_EINVAL;
     (void)length;
-    *module_out = 0;
     for (uint32_t i = 0u; i < PROS_WIN_MODULE_REGISTRY_MAX; ++i) {
         const struct pros_win_module *module = &registry->modules[i];
         if (module->active && module_name_equal(module->name, module_name)) {
