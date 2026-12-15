@@ -495,8 +495,9 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
     struct pros_boot_v1_view boot_v1_view;
     if (boot_magic == MULTIBOOT2_BOOT_MAGIC) {
         uintptr_t adapter_storage = (uintptr_t)grub_boot_v1_storage;
-        if (boot_info == 0u || adapter_storage > UINT32_MAX ||
-            pros_grub_boot_v1_build(
+        int grub_adapter_rc = -100;
+        if (boot_info != 0u && adapter_storage <= UINT32_MAX) {
+            grub_adapter_rc = pros_grub_boot_v1_build(
                 (const void *)(uintptr_t)boot_info,
                 PROSENJIT_BOOT_V1_MAX_SIZE,
                 (uint64_t)boot_info,
@@ -504,8 +505,12 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
                 (uint64_t)(uintptr_t)__kernel_end,
                 (uint64_t)adapter_storage,
                 grub_boot_v1_storage, sizeof(grub_boot_v1_storage),
-                physical_limit, &boot_v1_view) != 0) {
-            serial_write("ProsenjitOS: ERROR GRUB Multiboot2 to Boot Protocol v1 translation failed\n");
+                physical_limit, &boot_v1_view);
+        }
+        if (grub_adapter_rc != 0) {
+            serial_write("ProsenjitOS: ERROR GRUB Multiboot2 to Boot Protocol v1 translation rc=");
+            serial_hex64((uint64_t)(int64_t)grub_adapter_rc);
+            serial_write("\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
         boot_info = (uint32_t)adapter_storage;
