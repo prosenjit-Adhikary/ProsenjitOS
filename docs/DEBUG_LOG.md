@@ -3011,3 +3011,7 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
   imports across all modules, atomic multi-module mapping/publication, and
   multi-module LDR integration. The kernel loader continues to reject import
   directories until these stages are complete.
+
+- Follow-up hardening commit `ff8fe7aa8f01dc28c29b80e3081a318570c79e9e`
+  ensures any malformed dependency name clears the returned dependency count;
+  partial discovery results are never exposed as a successful-looking plan.
