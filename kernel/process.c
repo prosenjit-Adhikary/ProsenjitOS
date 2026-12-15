@@ -380,6 +380,8 @@ int process_unregister(struct pros_process *process) {
               (void *)(uintptr_t)((uint32_t)owned_slot + 1u))) ||
         process->address_space.root != 0 ||
         process->address_space.owned_pages != 0 ||
+        process->windows_image_backing_physical != 0u ||
+        process->windows_image_backing_pages != 0u ||
         !process_handle_table_empty(process) ||
         (process->windows_handles &&
          pros_win_handle_table_empty(process->windows_handles) != 0) ||
@@ -497,6 +499,21 @@ static int process_release_resources(struct pros_process *process) {
     int rc = address_space_destroy(&process->address_space);
     if (rc != 0)
         return rc;
+    /* Keep the PE shadow alive until user mappings are gone. If release
+     * fails, retain ownership fields so a later teardown retry is safe. */
+    if (process->windows_image_backing_physical != 0u ||
+        process->windows_image_backing_pages != 0u) {
+        if (process->windows_image_backing_physical == 0u ||
+            process->windows_image_backing_pages == 0u ||
+            physical_page_free_contiguous(
+                process->windows_image_backing_physical,
+                process->windows_image_backing_pages) != 0)
+            return -3;
+        process->windows_image_backing_physical = 0u;
+        process->windows_image_backing_pages = 0u;
+        for (uint32_t i = 0u; i < sizeof(process->windows_image_metadata); ++i)
+            ((uint8_t *)&process->windows_image_metadata)[i] = 0u;
+    }
     if (process->windows_handles) {
         kfree(process->windows_handles);
         process->windows_handles = 0;
@@ -574,6 +591,10 @@ int process_init(struct pros_process *process,
     process->windows_peb_user_va = 0u;
     process->windows_ldr_user_va = 0u;
     process->windows_process_parameters_user_va = 0u;
+    process->windows_image_backing_physical = 0u;
+    process->windows_image_backing_pages = 0u;
+    for (uint32_t i = 0u; i < sizeof(process->windows_image_metadata); ++i)
+        ((uint8_t *)&process->windows_image_metadata)[i] = 0u;
     process->parent = 0;
     process->next = 0;
     process->capability_policy = (security_level == PROS_SECURITY_SUPER)
