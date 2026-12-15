@@ -203,6 +203,17 @@ int main(void)
                                     modules, 0u) == 0)
         return fail("multi-module loader accepted an empty module set");
 
+    struct pros_win_ldr_data_input no_entry = ldr_input;
+    no_entry.entry_point = 0u;
+    if (pros_win_ldr_data_build(ldr_mapping, PROS_WIN_PEB_LDR_USER_VA,
+                                &no_entry) == 0)
+        return fail("single executable loader accepted a zero entry point");
+    struct pros_win_ldr_data_input ldr_overlap = modules[1];
+    ldr_overlap.image_base = PROS_WIN_PEB_LDR_USER_VA;
+    if (pros_win_ldr_data_build_many(ldr_mapping, PROS_WIN_PEB_LDR_USER_VA,
+                                    &ldr_overlap, 1u) == 0)
+        return fail("multi-module loader accepted image overlap with its LDR page");
+
     puts("Windows x64 PEB ABI and initialization tests passed.");
     return 0;
 }
