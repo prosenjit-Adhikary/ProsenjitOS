@@ -16,6 +16,9 @@ int physical_memory_init_from_boot_v1(const struct pros_boot_v1_view *view,
 int physical_memory_enable_high_allocations(void);
 uint64_t physical_page_alloc(void);
 uint64_t physical_page_alloc_user(void);
+/* Allocate contiguous pages and mark every page user-mappable atomically. */
+uint64_t physical_page_alloc_user_contiguous(uint64_t page_count,
+                                             uint64_t alignment_pages);
 /* One-shot deterministic PMM allocation failure hook for kernel self-tests. */
 void physical_memory_test_fail_allocation_after(uint32_t successful_allocations);
 /* Allocate/free physically contiguous pages aligned to an N-page boundary. */

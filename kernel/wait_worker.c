@@ -401,7 +401,8 @@ int thread_wait_worker_restart_after_boot_fixture(void)
                      __ATOMIC_RELEASE);
     wait_worker_irq_restore(flags);
 
-    return thread_wait_worker_start();
+    int start_rc = thread_wait_worker_start();
+    return start_rc;
 }
 
 int thread_wait_worker_start(void)

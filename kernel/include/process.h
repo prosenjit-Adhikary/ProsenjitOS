@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include "object.h"
 #include "address_space.h"
+#include "../../include/abi/windows_process_parameters.h"
+#include "../../include/abi/windows_pe.h"
 
 #define PROS_PROCESS_WAITERS_MAX 32u
 
@@ -34,6 +36,19 @@ enum pros_process_spawn_test_failpoint {
     PROS_PROCESS_SPAWN_FAIL_AFTER_USER_FRAME = 5,
     PROS_PROCESS_SPAWN_FAIL_BEFORE_ENQUEUE = 6,
     PROS_PROCESS_SPAWN_FAIL_AFTER_ENQUEUE = 7,
+};
+
+#define PROS_WIN_PROCESS_MODULE_MAX 31u /* registry reserves one slot for the EXE */
+#define PROS_WIN_PROCESS_MODULE_NAME_MAX 64u
+
+/* Stable kernel shadow for one admitted Windows DLL image. */
+struct pros_win_process_module {
+    char name[PROS_WIN_PROCESS_MODULE_NAME_MAX];
+    uint64_t image_base;
+    uint64_t image_size;
+    uint64_t backing_physical;
+    uint64_t backing_pages;
+    struct pros_win_pe_image metadata;
 };
 
 struct pros_process {
@@ -71,6 +86,19 @@ struct pros_process {
     struct pros_address_space address_space;
     uint64_t user_entry;
     uint64_t user_stack_top;
+    /* Nonzero only after explicit Windows PEB mapping for this process. */
+    uint64_t windows_peb_user_va;
+    /* Process-owned PEB_LDR_DATA page, when the Windows loader is attached. */
+    uint64_t windows_ldr_user_va;
+    /* Process-owned normalized Windows RTL_USER_PROCESS_PARAMETERS mapping. */
+    uint64_t windows_process_parameters_user_va;
+    /* Retained contiguous PE image backing; released after address-space teardown. */
+    uint64_t windows_image_backing_physical;
+    uint64_t windows_image_backing_pages;
+    struct pros_win_pe_image windows_image_metadata;
+    /* Dynamically allocated bounded DLL shadow set; released after address-space teardown. */
+    struct pros_win_process_module *windows_modules;
+    uint32_t windows_module_count;
     struct pros_handle_table handles;
     struct pros_win_handle_table *windows_handles;
     struct pros_linux_fd_table *linux_fds;
@@ -99,6 +127,21 @@ uint64_t process_duplicate_guest_handle(
     uint64_t source_handle, uint32_t desired_access,
     uint8_t inheritable, uint8_t close_source);
 
+/* Build and map a bounded normalized Windows process-parameters block.
+ * Input buffers are kernel-owned UTF-16; mapping is reclaimed with the process. */
+int process_attach_windows_parameters(
+    struct pros_process *process, uint64_t parameters_user_va,
+    const struct pros_win_process_parameters_input *input);
+
+/* Map and initialize one process-shared Windows PEB; caller reserves its VA. */
+int process_attach_windows_peb(struct pros_process *process,
+                               uint64_t peb_user_va,
+                               uint64_t image_base,
+                               uint64_t ldr,
+                               uint64_t process_parameters,
+                               uint64_t process_heap,
+                               uint32_t processor_count);
+
 int process_create(struct pros_process *parent,
                    struct pros_process *child,
                    uint64_t pid,
@@ -111,7 +154,22 @@ int process_spawn(struct pros_process *parent,
                   const struct pros_file_admission_record *admission,
                   const char *const *argv, uint32_t argc,
                   const char *const *envp, uint32_t envc);
+/* Windows AMD64 PE32+ spawn; startup builds process parameters, PEB,
+ * per-thread TEB and an isolated initial user stack before publication. */
+int process_spawn_windows(struct pros_process *parent,
+                          struct pros_process *child,
+                          struct pros_thread *thread,
+                          uint64_t pid, uint64_t tid,
+                          uint32_t security_level,
+                          const uint8_t *image, uint64_t image_size,
+                          const struct pros_file_admission_record *admission);
 int process_spawn_abort(struct pros_process *child, struct pros_thread *thread);
+/* Transfer ownership of an admitted DLL's stable contiguous PE shadow to a NEW process. */
+int process_windows_module_attach(
+    struct pros_process *process, const char *dll_name,
+    uint64_t image_base, uint64_t image_size,
+    uint64_t backing_physical, uint64_t backing_pages,
+    const struct pros_win_pe_image *metadata);
 
 /*
  * Kernel-owned bounded process/thread descriptors for future user ABI entry.
@@ -123,6 +181,12 @@ int process_spawn_owned(struct pros_process *parent, uint32_t security_level,
                         const char *const *argv, uint32_t argc,
                         const char *const *envp, uint32_t envc,
                         uint64_t *pid_out);
+/* Kernel-owned Windows PE32+ spawn using the same bounded descriptor pool. */
+int process_spawn_windows_owned(
+    struct pros_process *parent, uint32_t security_level,
+    const uint8_t *image, uint64_t image_size,
+    const struct pros_file_admission_record *admission,
+    uint64_t *pid_out);
 int process_spawn_owned_retry_abort(uint64_t pid);
 uint32_t process_owned_slots_in_use(void);
 /* Read-only lookup of a published kernel-owned process/thread pair. */

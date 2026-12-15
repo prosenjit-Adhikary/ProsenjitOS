@@ -1,4 +1,6 @@
 #include "process.h"
+#include "memory.h"
+#include "abi/windows_peb.h"
 #include "ipc.h"
 #include <stddef.h>
 #include "heap.h"
@@ -8,11 +10,25 @@
 #include "security_monitor.h"
 #include "security_exec.h"
 #include "elf_loader.h"
+#include "windows_loader.h"
 #include "vfs.h"
 #include "linux_vfs_fd.h"
 #include "wait_worker.h"
 
 static uint64_t process_irq_depth;
+
+#define PROCESS_WINDOWS_ARGUMENT_MAX_COUNT 128u
+#define PROCESS_WINDOWS_ARGUMENT_MAX_BYTES 1024u
+#define PROCESS_WINDOWS_COMMAND_LINE_MAX_UNITS 1000u
+#define PROCESS_WINDOWS_ENVIRONMENT_MAX_BYTES 4096u
+
+static int process_windows_command_line_build(
+    const char *const *argv, uint32_t argc,
+    const uint16_t *fallback_image_path, uint16_t fallback_image_path_bytes,
+    uint16_t *output, uint16_t *bytes_out);
+static int process_windows_environment_build(
+    const char *const *envp, uint32_t envc,
+    uint16_t *output, uint32_t *bytes_out);
 
 static uint64_t process_irq_save(void) {
     uint64_t flags;
@@ -364,6 +380,10 @@ int process_unregister(struct pros_process *process) {
               (void *)(uintptr_t)((uint32_t)owned_slot + 1u))) ||
         process->address_space.root != 0 ||
         process->address_space.owned_pages != 0 ||
+        process->windows_image_backing_physical != 0u ||
+        process->windows_image_backing_pages != 0u ||
+        process->windows_modules != 0 ||
+        process->windows_module_count != 0u ||
         !process_handle_table_empty(process) ||
         (process->windows_handles &&
          pros_win_handle_table_empty(process->windows_handles) != 0) ||
@@ -435,6 +455,138 @@ static int process_is_active(const struct pros_process *process) {
            process->state != PROS_PROCESS_DEAD;
 }
 
+/*
+ * Attach one stable DLL image shadow to an unpublished process. The caller
+ * transfers the contiguous backing allocation only on success. Names are
+ * strict ASCII DLL basenames; no path resolution occurs in this ownership API.
+ */
+int process_windows_module_attach(
+    struct pros_process *process, const char *dll_name,
+    uint64_t image_base, uint64_t image_size,
+    uint64_t backing_physical, uint64_t backing_pages,
+    const struct pros_win_pe_image *metadata)
+{
+    uint32_t name_length = 0u;
+    uint64_t backing_bytes;
+    struct pros_win_process_module *modules;
+
+    if (!process || !dll_name || !metadata || image_base == 0u ||
+        image_size == 0u || image_size > (64u * 1024u * 1024u) ||
+        backing_physical == 0u || backing_pages == 0u ||
+        image_size != metadata->image_size ||
+        metadata->section_count > PROS_WIN_PE_MAX_SECTIONS ||
+        ((metadata->export_rva == 0u) != (metadata->export_size == 0u)) ||
+        metadata->export_rva > image_size ||
+        metadata->export_size > image_size - metadata->export_rva ||
+        image_base < 0x0000008000000000ULL ||
+        image_base >= 0x0000800000000000ULL ||
+        (image_base & (PROSENJIT_PAGE_SIZE - 1u)) != 0u ||
+        image_size > 0x0000800000000000ULL - image_base ||
+        (image_size & (PROSENJIT_PAGE_SIZE - 1u)) != 0u ||
+        (backing_physical & (PROSENJIT_PAGE_SIZE - 1u)) != 0u ||
+        backing_pages > UINT64_MAX / PROSENJIT_PAGE_SIZE ||
+        (process->windows_modules == 0) !=
+            (process->windows_module_count == 0u))
+        return -1;
+    backing_bytes = backing_pages * PROSENJIT_PAGE_SIZE;
+    if (image_size > backing_bytes ||
+        backing_physical > UINT64_MAX - backing_bytes)
+        return -1;
+    /* Never accept aliased physical ownership: teardown frees every shadow. */
+    if (process->windows_image_backing_physical != 0u ||
+        process->windows_image_backing_pages != 0u) {
+        uint64_t main_bytes;
+        if (process->windows_image_backing_physical == 0u ||
+            process->windows_image_backing_pages == 0u ||
+            process->windows_image_backing_pages >
+                UINT64_MAX / PROSENJIT_PAGE_SIZE)
+            return -1;
+        main_bytes = process->windows_image_backing_pages *
+                     PROSENJIT_PAGE_SIZE;
+        if (process->windows_image_backing_physical > UINT64_MAX - main_bytes ||
+            (backing_physical < process->windows_image_backing_physical + main_bytes &&
+             process->windows_image_backing_physical < backing_physical + backing_bytes))
+            return -1;
+    }
+
+    while (name_length < PROS_WIN_PROCESS_MODULE_NAME_MAX &&
+           dll_name[name_length] != '\0') {
+        uint8_t ch = (uint8_t)dll_name[name_length];
+        if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+              (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' || ch == '-'))
+            return -1;
+        ++name_length;
+    }
+    if (name_length < 5u ||
+        name_length >= PROS_WIN_PROCESS_MODULE_NAME_MAX ||
+        dll_name[name_length - 4u] != '.' ||
+        (dll_name[name_length - 3u] != 'd' && dll_name[name_length - 3u] != 'D') ||
+        (dll_name[name_length - 2u] != 'l' && dll_name[name_length - 2u] != 'L') ||
+        (dll_name[name_length - 1u] != 'l' && dll_name[name_length - 1u] != 'L'))
+        return -1;
+
+    if (process->state != PROS_PROCESS_NEW || !process->address_space.root ||
+        process->windows_module_count >= PROS_WIN_PROCESS_MODULE_MAX)
+        return -2;
+
+    if (process->windows_modules) {
+        for (uint32_t i = 0u; i < process->windows_module_count; ++i) {
+            const char *existing = process->windows_modules[i].name;
+            uint32_t j = 0u;
+            while (existing[j] != '\0' && dll_name[j] != '\0') {
+                uint8_t a = (uint8_t)existing[j], b = (uint8_t)dll_name[j];
+                if (a >= 'A' && a <= 'Z') a = (uint8_t)(a + ('a' - 'A'));
+                if (b >= 'A' && b <= 'Z') b = (uint8_t)(b + ('a' - 'A'));
+                if (a != b) break;
+                ++j;
+            }
+            if (existing[j] == '\0' && dll_name[j] == '\0')
+                return -3;
+            if (process->windows_modules[i].image_base == image_base)
+                return -3;
+            if (process->windows_modules[i].backing_physical == 0u ||
+                process->windows_modules[i].backing_pages == 0u ||
+                process->windows_modules[i].backing_pages >
+                    UINT64_MAX / PROSENJIT_PAGE_SIZE)
+                return -3;
+            uint64_t existing_bytes =
+                process->windows_modules[i].backing_pages * PROSENJIT_PAGE_SIZE;
+            if (process->windows_modules[i].backing_physical >
+                    UINT64_MAX - existing_bytes ||
+                (backing_physical <
+                     process->windows_modules[i].backing_physical + existing_bytes &&
+                 process->windows_modules[i].backing_physical <
+                     backing_physical + backing_bytes))
+                return -3;
+        }
+    }
+
+    modules = process->windows_modules;
+    if (!modules) {
+        modules = (struct pros_win_process_module *)kmalloc(
+            sizeof(*modules) * PROS_WIN_PROCESS_MODULE_MAX);
+        if (!modules)
+            return -4;
+        for (uint32_t i = 0u; i < PROS_WIN_PROCESS_MODULE_MAX; ++i)
+            for (uint32_t n = 0u; n < sizeof(*modules); ++n)
+                ((uint8_t *)&modules[i])[n] = 0u;
+    }
+
+    struct pros_win_process_module *entry =
+        &modules[process->windows_module_count];
+    for (uint32_t i = 0u; i < name_length; ++i)
+        entry->name[i] = dll_name[i];
+    entry->name[name_length] = '\0';
+    entry->image_base = image_base;
+    entry->image_size = image_size;
+    entry->backing_physical = backing_physical;
+    entry->backing_pages = backing_pages;
+    entry->metadata = *metadata;
+    process->windows_modules = modules;
+    ++process->windows_module_count;
+    return 0;
+}
+
 static int process_has_children(const struct pros_process *process) {
     if (!process) return 0;
     /*
@@ -481,6 +633,44 @@ static int process_release_resources(struct pros_process *process) {
     int rc = address_space_destroy(&process->address_space);
     if (rc != 0)
         return rc;
+    /* Keep the PE shadow alive until user mappings are gone. If release
+     * fails, retain ownership fields so a later teardown retry is safe. */
+    if (process->windows_image_backing_physical != 0u ||
+        process->windows_image_backing_pages != 0u) {
+        if (process->windows_image_backing_physical == 0u ||
+            process->windows_image_backing_pages == 0u ||
+            physical_page_free_contiguous(
+                process->windows_image_backing_physical,
+                process->windows_image_backing_pages) != 0)
+            return -3;
+        process->windows_image_backing_physical = 0u;
+        process->windows_image_backing_pages = 0u;
+        for (uint32_t i = 0u; i < sizeof(process->windows_image_metadata); ++i)
+            ((uint8_t *)&process->windows_image_metadata)[i] = 0u;
+    }
+    /*
+     * DLL shadows outlive user mappings. Release each allocation only after
+     * address_space_destroy(); zero successful entries so a later retry never
+     * double-frees them if a subsequent module allocation fails to release.
+     */
+    if (process->windows_modules) {
+        for (uint32_t i = 0u; i < process->windows_module_count; ++i) {
+            struct pros_win_process_module *module = &process->windows_modules[i];
+            if (module->backing_physical == 0u && module->backing_pages == 0u)
+                continue;
+            if (module->backing_physical == 0u || module->backing_pages == 0u ||
+                physical_page_free_contiguous(module->backing_physical,
+                                              module->backing_pages) != 0)
+                return -4;
+            module->backing_physical = 0u;
+            module->backing_pages = 0u;
+        }
+        kfree(process->windows_modules);
+        process->windows_modules = 0;
+        process->windows_module_count = 0u;
+    } else if (process->windows_module_count != 0u) {
+        return -4;
+    }
     if (process->windows_handles) {
         kfree(process->windows_handles);
         process->windows_handles = 0;
@@ -555,6 +745,15 @@ int process_init(struct pros_process *process,
         process->lifecycle_reserved[i] = 0u;
     process->user_entry = 0;
     process->user_stack_top = 0;
+    process->windows_peb_user_va = 0u;
+    process->windows_ldr_user_va = 0u;
+    process->windows_process_parameters_user_va = 0u;
+    process->windows_image_backing_physical = 0u;
+    process->windows_image_backing_pages = 0u;
+    process->windows_modules = 0;
+    process->windows_module_count = 0u;
+    for (uint32_t i = 0u; i < sizeof(process->windows_image_metadata); ++i)
+        ((uint8_t *)&process->windows_image_metadata)[i] = 0u;
     process->parent = 0;
     process->next = 0;
     process->capability_policy = (security_level == PROS_SECURITY_SUPER)
@@ -582,6 +781,199 @@ int process_init(struct pros_process *process,
     }
     pros_win_handle_table_init(process->windows_handles);
     pros_linux_fd_table_init(process->linux_fds);
+    return 0;
+}
+
+int process_attach_windows_parameters(
+    struct pros_process *process, uint64_t parameters_user_va,
+    const struct pros_win_process_parameters_input *input)
+{
+    uint64_t irq_flags;
+    uint64_t physical;
+    uint64_t unmapped_physical = 0u;
+
+    if (!process || !input ||
+        (parameters_user_va & (PROSENJIT_PAGE_SIZE - 1u)) != 0u ||
+        parameters_user_va < PROS_WIN_PROCESS_PARAMETERS_USER_MIN ||
+        parameters_user_va >= PROS_WIN_PROCESS_PARAMETERS_USER_LIMIT ||
+        PROS_WIN_PROCESS_PARAMETERS_MAPPING_SIZE >
+            PROS_WIN_PROCESS_PARAMETERS_USER_LIMIT - parameters_user_va)
+        return -1;
+
+    irq_flags = process_irq_save();
+    int attachable = process->state == PROS_PROCESS_NEW &&
+                     process->address_space.root != 0 &&
+                     process->windows_process_parameters_user_va == 0u &&
+                     process->windows_ldr_user_va == 0u &&
+                     process->windows_peb_user_va == 0u;
+    process_irq_restore(irq_flags);
+    if (!attachable)
+        return -1;
+
+    physical = physical_page_alloc_user_contiguous(
+        PROS_WIN_PROCESS_PARAMETERS_MAPPING_SIZE / PROSENJIT_PAGE_SIZE, 1u);
+    if (!physical)
+        return -1;
+
+    if (pros_win_process_parameters_build(
+            (void *)(uintptr_t)physical, parameters_user_va, input) != 0) {
+        (void)physical_page_free_contiguous(
+            physical, PROS_WIN_PROCESS_PARAMETERS_MAPPING_SIZE /
+                          PROSENJIT_PAGE_SIZE);
+        return -1;
+    }
+
+    irq_flags = process_irq_save();
+    if (process->state != PROS_PROCESS_NEW ||
+        !process->address_space.root ||
+        process->windows_process_parameters_user_va != 0u ||
+        process->windows_peb_user_va != 0u ||
+        address_space_map_user_page_owned_fresh(
+            &process->address_space, parameters_user_va, physical,
+            PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
+        process_irq_restore(irq_flags);
+        (void)physical_page_free_contiguous(
+            physical, PROS_WIN_PROCESS_PARAMETERS_MAPPING_SIZE /
+                          PROSENJIT_PAGE_SIZE);
+        return -1;
+    }
+
+    if (address_space_map_user_page_owned_fresh(
+            &process->address_space,
+            parameters_user_va + PROSENJIT_PAGE_SIZE,
+            physical + PROSENJIT_PAGE_SIZE,
+            PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
+        if (address_space_unmap_user_page(&process->address_space,
+                parameters_user_va, &unmapped_physical) != 0 ||
+            unmapped_physical != physical) {
+            /* Keep the first page address-space-owned; reclaim the
+             * second page, which the failed map never transferred. */
+            physical_page_free(physical + PROSENJIT_PAGE_SIZE);
+            process_irq_restore(irq_flags);
+            return -2;
+        }
+        process_irq_restore(irq_flags);
+        (void)physical_page_free_contiguous(
+            physical, PROS_WIN_PROCESS_PARAMETERS_MAPPING_SIZE /
+                          PROSENJIT_PAGE_SIZE);
+        return -1;
+    }
+
+    process->windows_process_parameters_user_va = parameters_user_va;
+    process_irq_restore(irq_flags);
+    return 0;
+}
+
+static int process_attach_windows_ldr(
+    struct pros_process *process, uint64_t ldr_user_va,
+    const struct pros_win_ldr_data_input *input)
+{
+    uint64_t irq_flags;
+    uint64_t physical;
+    if (!process || !input ||
+        pros_win_peb_validate_user_address(ldr_user_va) != 0)
+        return -1;
+
+    irq_flags = process_irq_save();
+    int attachable = process->state == PROS_PROCESS_NEW &&
+                     process->address_space.root != 0 &&
+                     process->windows_process_parameters_user_va != 0u &&
+                     process->windows_ldr_user_va == 0u &&
+                     process->windows_peb_user_va == 0u;
+    process_irq_restore(irq_flags);
+    if (!attachable)
+        return -1;
+
+    physical = physical_page_alloc_user();
+    if (!physical)
+        return -1;
+    if (pros_win_ldr_data_build((void *)(uintptr_t)physical,
+                                ldr_user_va, input) != 0) {
+        physical_page_free(physical);
+        return -1;
+    }
+
+    irq_flags = process_irq_save();
+    if (process->state != PROS_PROCESS_NEW ||
+        !process->address_space.root ||
+        process->windows_process_parameters_user_va == 0u ||
+        process->windows_ldr_user_va != 0u ||
+        process->windows_peb_user_va != 0u ||
+        address_space_map_user_page_owned_fresh(
+            &process->address_space, ldr_user_va, physical,
+            PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
+        process_irq_restore(irq_flags);
+        physical_page_free(physical);
+        return -1;
+    }
+    process->windows_ldr_user_va = ldr_user_va;
+    process_irq_restore(irq_flags);
+    return 0;
+}
+
+int process_attach_windows_peb(struct pros_process *process,
+                               uint64_t peb_user_va,
+                               uint64_t image_base,
+                               uint64_t ldr,
+                               uint64_t process_parameters,
+                               uint64_t process_heap,
+                               uint32_t processor_count)
+{
+    uint64_t irq_flags;
+    uint64_t physical;
+    struct pros_win64_peb *peb;
+
+    if (!process || pros_win_peb_validate_user_address(peb_user_va) != 0 ||
+        processor_count == 0u)
+        return -1;
+
+    /* Fast preflight only; do not hold the lifecycle IRQ guard over PMM work. */
+    irq_flags = process_irq_save();
+    int attachable = process->state == PROS_PROCESS_NEW &&
+                     process->address_space.root != 0 &&
+                     process->windows_peb_user_va == 0u &&
+                     ((ldr == 0u && process->windows_ldr_user_va == 0u) ||
+                      ldr == process->windows_ldr_user_va) &&
+                     process_parameters ==
+                         process->windows_process_parameters_user_va;
+    process_irq_restore(irq_flags);
+    if (!attachable)
+        return -1;
+
+    physical = physical_page_alloc_user();
+    if (!physical)
+        return -1;
+    peb = (struct pros_win64_peb *)(uintptr_t)physical;
+    if (pros_win_peb_initialize(peb, peb_user_va, image_base, ldr,
+                                process_parameters, process_heap,
+                                processor_count) != 0) {
+        physical_page_free(physical);
+        return -1;
+    }
+
+    /*
+     * Revalidate after allocation: abort/teardown or a competing attach may
+     * have won while PMM and initialization ran with interrupts enabled.
+     */
+    irq_flags = process_irq_save();
+    if (process->state != PROS_PROCESS_NEW || !process->address_space.root ||
+        process->windows_peb_user_va != 0u ||
+        !((ldr == 0u && process->windows_ldr_user_va == 0u) ||
+          ldr == process->windows_ldr_user_va) ||
+        process_parameters !=
+            process->windows_process_parameters_user_va ||
+        address_space_map_user_page_owned_fresh(&process->address_space,
+                                          peb_user_va, physical,
+                                          PROSENJIT_PAGE_WRITABLE |
+                                          PROSENJIT_PAGE_NX) != 0) {
+        process_irq_restore(irq_flags);
+        physical_page_free(physical);
+        return -1;
+    }
+
+    /* Publish only after the page is initialized and owned by the address space. */
+    process->windows_peb_user_va = peb_user_va;
+    process_irq_restore(irq_flags);
     return 0;
 }
 
@@ -711,14 +1103,21 @@ static int process_pointer_registered(const struct pros_process *process) {
  * The final publication is protected by the current UP interrupt exclusion.
  * This is not an SMP lock; the API must be upgraded before SMP is enabled.
  */
-int process_spawn(struct pros_process *parent,
-                  struct pros_process *child,
-                  struct pros_thread *thread,
-                  uint64_t pid, uint64_t tid, uint32_t security_level,
-                  const uint8_t *image, uint64_t image_size,
-                  const struct pros_file_admission_record *admission,
-                  const char *const *argv, uint32_t argc,
-                  const char *const *envp, uint32_t envc) {
+static int process_spawn_internal(struct pros_process *parent,
+                         struct pros_process *child,
+                         struct pros_thread *thread,
+                         uint64_t pid, uint64_t tid, uint32_t security_level,
+                         const uint8_t *image, uint64_t image_size,
+                         const struct pros_file_admission_record *admission,
+                         const char *const *argv, uint32_t argc,
+                         const char *const *envp, uint32_t envc,
+                         int windows_image,
+                         const uint16_t *windows_image_path,
+                         uint16_t windows_image_path_bytes,
+                         const uint16_t *windows_command_line,
+                         uint16_t windows_command_line_bytes,
+                         const uint16_t *windows_environment,
+                         uint32_t windows_environment_bytes) {
     if (!child || !thread || !image || image_size == 0u ||
         image_size > 0x02000000ULL || !admission ||
         pid == 0u || tid == 0u)
@@ -818,24 +1217,128 @@ int process_spawn(struct pros_process *parent,
         goto rollback_process;
     }
 
-    struct pros_elf_load_result loaded;
-    int loader_rc = pros_elf_load_with_args(child, image, image_size,
-                                             argv, argc, envp, envc,
-                                             &loaded);
-    if (loader_rc != PROS_ELF_OK) {
-        failure_code = -1000 + loader_rc;
-        goto rollback_process;
+    uint64_t loaded_entry = 0u;
+    uint64_t loaded_stack_top = 0u;
+    uint64_t loaded_image_base = 0u;
+    if (!windows_image) {
+        struct pros_elf_load_result loaded;
+        int loader_rc = pros_elf_load_with_args(child, image, image_size,
+                                                 argv, argc, envp, envc,
+                                                 &loaded);
+        if (loader_rc != PROS_ELF_OK) {
+            failure_code = -1000 + loader_rc;
+            goto rollback_process;
+        }
+        loaded_entry = loaded.entry;
+        loaded_stack_top = loaded.stack_top;
+    } else {
+        /*
+         * Windows PE32+ startup is a distinct loader path. The native ELF
+         * loader and its stack/ABI remain byte-for-byte on the other branch.
+         * These fixed low user VAs are reserved for the bounded initial
+         * PEB/TEB/process-parameters/stack bootstrap; the PE image allocator
+         * chooses its own disjoint image window.
+         */
+        static const uint64_t peb_va = 0x0000008000002000ULL;
+        static const uint64_t ldr_va = PROS_WIN_PEB_LDR_USER_VA;
+        static const uint64_t parameters_va = 0x0000008000006000ULL;
+        static const uint64_t stack_limit = 0x0000008000009000ULL;
+        static const uint64_t stack_top = 0x000000800000A000ULL;
+        static const uint16_t current_directory[] = {'C', ':', '\\'};
+        static const uint16_t default_image_path[] = {
+            '\\', '?', '?', '\\', 'C', ':', '\\',
+            'p', 'r', 'o', 'g', 'r', 'a', 'm', '.', 'e', 'x', 'e'
+        };
+        static const uint16_t empty_environment[] = {0u, 0u};
+        const uint16_t *effective_image_path = windows_image_path
+                                                   ? windows_image_path
+                                                   : default_image_path;
+        uint16_t effective_image_path_bytes = windows_image_path
+                                                   ? windows_image_path_bytes
+                                                   : (uint16_t)sizeof(default_image_path);
+        const uint16_t *effective_command_line = windows_command_line
+                                                     ? windows_command_line
+                                                     : effective_image_path;
+        uint16_t effective_command_line_bytes = windows_command_line
+                                                     ? windows_command_line_bytes
+                                                     : effective_image_path_bytes;
+        const uint16_t *effective_environment = windows_environment
+                                                    ? windows_environment
+                                                    : empty_environment;
+        uint32_t effective_environment_bytes = windows_environment
+                                                    ? windows_environment_bytes
+                                                    : (uint32_t)sizeof(empty_environment);
+        const struct pros_win_process_parameters_input parameters = {
+            .current_directory = current_directory,
+            .current_directory_bytes = sizeof(current_directory),
+            .image_path = effective_image_path,
+            .image_path_bytes = effective_image_path_bytes,
+            .command_line = effective_command_line,
+            .command_line_bytes = effective_command_line_bytes,
+            .environment = effective_environment,
+            .environment_bytes = effective_environment_bytes
+        };
+        struct pros_win_load_result loaded;
+        int loader_rc = pros_windows_pe_load_image(child, image, image_size,
+                                                    &loaded);
+        if (loader_rc != PROS_WIN_LOADER_OK) {
+            failure_code = -1100 + loader_rc;
+            goto rollback_process;
+        }
+        loaded_entry = loaded.entry;
+        loaded_image_base = loaded.image_base;
+
+        uint64_t stack_page = physical_page_alloc_user();
+        if (!stack_page) {
+            failure_code = -2101;
+            goto rollback_process;
+        }
+        for (uint64_t off = 0u; off < PROSENJIT_PAGE_SIZE; ++off)
+            ((uint8_t *)(uintptr_t)stack_page)[off] = 0u;
+        if (address_space_map_user_page_owned_fresh(
+                &child->address_space, stack_limit, stack_page,
+                PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX) != 0) {
+            physical_page_free(stack_page);
+            failure_code = -2102;
+            goto rollback_process;
+        }
+        loaded_stack_top = stack_top;
+        child->user_entry = loaded_entry;
+        child->user_stack_top = loaded_stack_top;
+
+        const struct pros_win_ldr_data_input ldr_input = {
+            .image_base = loaded.image_base,
+            .entry_point = loaded.entry,
+            .image_size = loaded.image_size,
+            .full_image_path = effective_image_path,
+            .full_image_path_bytes = effective_image_path_bytes
+        };
+        if (process_attach_windows_parameters(child, parameters_va,
+                                               &parameters) != 0 ||
+            process_attach_windows_ldr(child, ldr_va, &ldr_input) != 0 ||
+            process_attach_windows_peb(child, peb_va, loaded_image_base,
+                                       ldr_va, parameters_va, 0u, 1u) != 0) {
+            failure_code = -2103;
+            goto rollback_process;
+        }
     }
     if (process_spawn_test_should_fail(PROS_PROCESS_SPAWN_FAIL_AFTER_ELF_LOAD)) {
         failure_code = -5003;
         goto rollback_process;
     }
 
-    child->user_entry = loaded.entry;
-    child->user_stack_top = loaded.stack_top;
+    child->user_entry = loaded_entry;
+    child->user_stack_top = loaded_stack_top;
 
-    if (thread_init(thread, child, tid, loaded.entry) != 0) {
+    if (thread_init(thread, child, tid, loaded_entry) != 0) {
         failure_code = -2001;
+        goto rollback_process;
+    }
+    if (windows_image &&
+        thread_attach_windows_teb(thread, 0x0000008000004000ULL,
+                                  loaded_stack_top,
+                                  loaded_stack_top - PROSENJIT_PAGE_SIZE) != 0) {
+        failure_code = -2104;
         goto rollback_process;
     }
     if (process_spawn_test_should_fail(
@@ -843,8 +1346,8 @@ int process_spawn(struct pros_process *parent,
         failure_code = -5004;
         goto rollback_process;
     }
-    if (thread_build_initial_user_frame(thread, loaded.entry,
-                                        loaded.stack_top, 0u) != 0) {
+    if (thread_build_initial_user_frame(thread, loaded_entry,
+                                        loaded_stack_top, 0u) != 0) {
         failure_code = -2002;
         goto rollback_process;
     }
@@ -893,6 +1396,34 @@ rollback_process:
         return abort_rc == 0 ? failure_code : -4000 + abort_rc;
     }
 }
+
+int process_spawn(struct pros_process *parent,
+                  struct pros_process *child,
+                  struct pros_thread *thread,
+                  uint64_t pid, uint64_t tid, uint32_t security_level,
+                  const uint8_t *image, uint64_t image_size,
+                  const struct pros_file_admission_record *admission,
+                  const char *const *argv, uint32_t argc,
+                  const char *const *envp, uint32_t envc)
+{
+    return process_spawn_internal(parent, child, thread, pid, tid,
+                                  security_level, image, image_size,
+                                  admission, argv, argc, envp, envc, 0, 0, 0u, 0, 0u, 0, 0u);
+}
+
+int process_spawn_windows(struct pros_process *parent,
+                          struct pros_process *child,
+                          struct pros_thread *thread,
+                          uint64_t pid, uint64_t tid,
+                          uint32_t security_level,
+                          const uint8_t *image, uint64_t image_size,
+                          const struct pros_file_admission_record *admission)
+{
+    return process_spawn_internal(parent, child, thread, pid, tid,
+                                  security_level, image, image_size,
+                                  admission, 0, 0u, 0, 0u, 1, 0, 0u, 0, 0u, 0, 0u);
+}
+
 
 int process_spawn_abort(struct pros_process *child,
                         struct pros_thread *thread) {
@@ -966,6 +1497,9 @@ int process_spawn_abort(struct pros_process *child,
     child->next = 0;
     child->user_entry = 0u;
     child->user_stack_top = 0u;
+    child->windows_peb_user_va = 0u;
+    child->windows_ldr_user_va = 0u;
+    child->windows_process_parameters_user_va = 0u;
     child->state = PROS_PROCESS_DEAD;
     if (object_release_owner(&child->object) != 0) {
         /* Rollback is unpublished; any unexpected extra ref fails closed. */
@@ -1079,6 +1613,151 @@ int process_spawn_owned(struct pros_process *parent, uint32_t security_level,
     return PROS_VFS_OK;
 }
 
+/*
+ * Reserve a stable kernel-owned process/thread pair for a Windows PE image.
+ * Admission, PE mapping, PEB/parameters/TEB setup, first-frame construction,
+ * queue admission and publication use the same rollback transaction as the
+ * caller-owned Windows entry point.
+ */
+int process_spawn_windows_owned(
+    struct pros_process *parent, uint32_t security_level,
+    const uint8_t *image, uint64_t image_size,
+    const struct pros_file_admission_record *admission,
+    uint64_t *pid_out)
+{
+    uint64_t irq_flags;
+    uint32_t slot = PROS_PROCESS_OWNED_SLOT_COUNT;
+    uint64_t pid, tid;
+    struct pros_process *child;
+    struct pros_thread *thread;
+    int rc;
+
+    if (pid_out)
+        *pid_out = 0u;
+    if (!pid_out || !image || image_size == 0u || !admission)
+        return PROS_VFS_EINVAL;
+
+    irq_flags = process_irq_save();
+    for (uint32_t i = 0u; i < PROS_PROCESS_OWNED_SLOT_COUNT; ++i) {
+        if (!process_owned_slot_used[i]) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == PROS_PROCESS_OWNED_SLOT_COUNT ||
+        next_pid == 0u || next_pid == UINT64_MAX ||
+        process_next_owned_tid == 0u ||
+        process_next_owned_tid == UINT64_MAX) {
+        process_irq_restore(irq_flags);
+        return PROS_VFS_EBUSY;
+    }
+
+    pid = next_pid++;
+    tid = process_next_owned_tid++;
+    child = &process_owned_slots[slot];
+    thread = &process_owned_threads[slot];
+    process_owned_slot_used[slot] = 1u;
+    *pid_out = pid;
+    process_irq_restore(irq_flags);
+
+    rc = process_spawn_windows(parent, child, thread, pid, tid,
+                               security_level, image, image_size, admission);
+    if (rc != 0) {
+        irq_flags = process_irq_save();
+        if (child->object.type != PROS_OBJECT_PROCESS ||
+            child->object.refcount == 0u)
+            process_owned_slot_release(child);
+        process_irq_restore(irq_flags);
+        return rc;
+    }
+    return PROS_VFS_OK;
+}
+
+/* Owned PE spawn variant carrying the actual VFS path into process parameters. */
+static int process_spawn_windows_owned_path(
+    struct pros_process *parent, uint32_t security_level,
+    const uint8_t *image, uint64_t image_size,
+    const struct pros_file_admission_record *admission,
+    const uint16_t *windows_path, uint16_t windows_path_bytes,
+    const char *const *argv, uint32_t argc,
+    const char *const *envp, uint32_t envc,
+    uint64_t *pid_out)
+{
+    uint64_t irq_flags;
+    uint32_t slot = PROS_PROCESS_OWNED_SLOT_COUNT;
+    uint64_t pid, tid;
+    struct pros_process *child;
+    struct pros_thread *thread;
+    int rc;
+    uint16_t *windows_command_line = 0;
+    uint16_t *windows_environment = 0;
+    uint16_t windows_command_line_bytes = 0u;
+    uint32_t windows_environment_bytes = 0u;
+    if (pid_out) *pid_out = 0u;
+    if (!pid_out || !image || image_size == 0u || !admission ||
+        !windows_path || windows_path_bytes == 0u ||
+        (windows_path_bytes & 1u) != 0u ||
+        (argc != 0u && !argv) || (envc != 0u && !envp))
+        return PROS_VFS_EINVAL;
+    windows_command_line = (uint16_t *)kmalloc(
+        PROCESS_WINDOWS_COMMAND_LINE_MAX_UNITS * sizeof(uint16_t));
+    windows_environment = (uint16_t *)kmalloc(
+        PROCESS_WINDOWS_ENVIRONMENT_MAX_BYTES);
+    if (!windows_command_line || !windows_environment) {
+        if (windows_command_line) kfree(windows_command_line);
+        if (windows_environment) kfree(windows_environment);
+        return PROS_VFS_ENOSPC;
+    }
+    rc = process_windows_command_line_build(
+        argv, argc, windows_path, windows_path_bytes,
+        windows_command_line, &windows_command_line_bytes);
+    if (rc == PROS_VFS_OK)
+        rc = process_windows_environment_build(
+            envp, envc, windows_environment, &windows_environment_bytes);
+    if (rc != PROS_VFS_OK) {
+        kfree(windows_command_line);
+        kfree(windows_environment);
+        return rc;
+    }
+    irq_flags = process_irq_save();
+    for (uint32_t i = 0u; i < PROS_PROCESS_OWNED_SLOT_COUNT; ++i)
+        if (!process_owned_slot_used[i]) { slot = i; break; }
+    if (slot == PROS_PROCESS_OWNED_SLOT_COUNT ||
+        next_pid == 0u || next_pid == UINT64_MAX ||
+        process_next_owned_tid == 0u || process_next_owned_tid == UINT64_MAX) {
+        process_irq_restore(irq_flags);
+        kfree(windows_command_line);
+        kfree(windows_environment);
+        return PROS_VFS_EBUSY;
+    }
+    pid = next_pid++;
+    tid = process_next_owned_tid++;
+    child = &process_owned_slots[slot];
+    thread = &process_owned_threads[slot];
+    process_owned_slot_used[slot] = 1u;
+    *pid_out = pid;
+    process_irq_restore(irq_flags);
+    rc = process_spawn_internal(parent, child, thread, pid, tid,
+                                security_level, image, image_size, admission,
+                                0, 0u, 0, 0u, 1,
+                                windows_path, windows_path_bytes,
+                                windows_command_line, windows_command_line_bytes,
+                                windows_environment, windows_environment_bytes);
+    if (rc != 0) {
+        irq_flags = process_irq_save();
+        if (child->object.type != PROS_OBJECT_PROCESS ||
+            child->object.refcount == 0u)
+            process_owned_slot_release(child);
+        process_irq_restore(irq_flags);
+        kfree(windows_command_line);
+        kfree(windows_environment);
+        return rc;
+    }
+    kfree(windows_command_line);
+    kfree(windows_environment);
+    return PROS_VFS_OK;
+}
+
 int process_spawn_owned_retry_abort(uint64_t pid)
 {
     if (pid == 0u)
@@ -1144,7 +1823,377 @@ struct pros_thread *process_owned_thread_lookup(uint64_t pid)
 }
 
 /*
- * Resolve, authorize, snapshot and stage an ELF from the current parent's
+ * Bounded UTF-8 decoding shared by the Windows argv/environment builders.
+ * A missing terminator within the per-string budget is rejected.
+ */
+static int process_windows_utf8_next(const char *source, uint32_t *offset,
+                                     uint32_t limit, uint32_t *codepoint)
+{
+    uint32_t i, need, cp;
+    uint8_t first;
+    if (!source || !offset || !codepoint)
+        return -1;
+    i = *offset;
+    if (i >= limit)
+        return -2;
+    first = (uint8_t)source[i];
+    if (first == 0u)
+        return 0;
+    if (first < 0x80u) { cp = first; need = 1u; }
+    else if (first >= 0xC2u && first <= 0xDFu) {
+        cp = first & 0x1Fu; need = 2u;
+    } else if (first >= 0xE0u && first <= 0xEFu) {
+        cp = first & 0x0Fu; need = 3u;
+    } else if (first >= 0xF0u && first <= 0xF4u) {
+        cp = first & 0x07u; need = 4u;
+    } else return -1;
+    if (need > limit - i)
+        return -1;
+    for (uint32_t n = 1u; n < need; ++n) {
+        uint8_t next = (uint8_t)source[i + n];
+        if (next == 0u || (next & 0xC0u) != 0x80u)
+            return -1;
+        cp = (cp << 6) | (next & 0x3Fu);
+    }
+    if ((need == 2u && cp < 0x80u) ||
+        (need == 3u && cp < 0x800u) ||
+        (need == 4u && cp < 0x10000u) ||
+        cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu))
+        return -1;
+    *offset = i + need;
+    *codepoint = cp;
+    return 1;
+}
+
+static int process_windows_append_codepoint(uint16_t *output,
+                                             uint32_t capacity,
+                                             uint32_t *used,
+                                             uint32_t codepoint)
+{
+    if (codepoint <= 0xFFFFu) {
+        if (*used >= capacity)
+            return -1;
+        output[(*used)++] = (uint16_t)codepoint;
+    } else {
+        if (capacity - *used < 2u)
+            return -1;
+        codepoint -= 0x10000u;
+        output[(*used)++] = (uint16_t)(0xD800u | (codepoint >> 10));
+        output[(*used)++] = (uint16_t)(0xDC00u | (codepoint & 0x3FFu));
+    }
+    return 0;
+}
+
+static int process_windows_append_repeated(uint16_t *output,
+                                            uint32_t capacity,
+                                            uint32_t *used,
+                                            uint16_t value,
+                                            uint32_t count)
+{
+    if (count > capacity - *used)
+        return -1;
+    while (count--)
+        output[(*used)++] = value;
+    return 0;
+}
+
+/*
+ * Quote every argument using the Windows CRT command-line escaping rules:
+ * backslashes immediately before a quote are doubled plus one, and trailing
+ * backslashes are doubled before the closing quote. This preserves argv when
+ * consumed by the conventional Windows command-line parser.
+ */
+static int process_windows_command_line_build(
+    const char *const *argv, uint32_t argc,
+    const uint16_t *fallback_image_path, uint16_t fallback_image_path_bytes,
+    uint16_t *output, uint16_t *bytes_out)
+{
+    uint32_t used = 0u;
+    const uint32_t capacity = PROCESS_WINDOWS_COMMAND_LINE_MAX_UNITS;
+    if (!output || !bytes_out ||
+        (argc != 0u && !argv) ||
+        argc > PROCESS_WINDOWS_ARGUMENT_MAX_COUNT)
+        return PROS_VFS_EINVAL;
+    if (argc == 0u) {
+        uint32_t path_units;
+        if (!fallback_image_path || fallback_image_path_bytes == 0u ||
+            (fallback_image_path_bytes & 1u) != 0u ||
+            fallback_image_path_bytes / 2u > capacity - 2u)
+            return PROS_VFS_EINVAL;
+        path_units = fallback_image_path_bytes / 2u;
+        output[used++] = (uint16_t)'"';
+        for (uint32_t i = 0u; i < path_units;) {
+            if (fallback_image_path[i] == (uint16_t)'\\') {
+                uint32_t run = 0u;
+                while (i + run < path_units &&
+                       fallback_image_path[i + run] == (uint16_t)'\\')
+                    ++run;
+                if (i + run < path_units &&
+                    fallback_image_path[i + run] == (uint16_t)'"') {
+                    if (capacity - used < 2u || run > (capacity - used - 2u) / 2u)
+                        return PROS_VFS_EOVERFLOW;
+                    if (process_windows_append_repeated(
+                            output, capacity, &used, (uint16_t)'\\',
+                            run * 2u + 1u) != 0)
+                        return PROS_VFS_EOVERFLOW;
+                    output[used++] = (uint16_t)'"';
+                    i += run + 1u;
+                } else if (i + run == path_units) {
+                    if (used >= capacity || run > (capacity - used - 1u) / 2u)
+                        return PROS_VFS_EOVERFLOW;
+                    if (process_windows_append_repeated(
+                            output, capacity, &used, (uint16_t)'\\',
+                            run * 2u) != 0)
+                        return PROS_VFS_EOVERFLOW;
+                    i += run;
+                } else {
+                    if (process_windows_append_repeated(
+                            output, capacity, &used, (uint16_t)'\\',
+                            run) != 0)
+                        return PROS_VFS_EOVERFLOW;
+                    i += run;
+                }
+            } else {
+                if (fallback_image_path[i] == (uint16_t)'"' &&
+                    process_windows_append_repeated(
+                        output, capacity, &used, (uint16_t)'\\', 1u) != 0)
+                    return PROS_VFS_EOVERFLOW;
+                if (process_windows_append_repeated(
+                        output, capacity, &used, fallback_image_path[i], 1u) != 0)
+                    return PROS_VFS_EOVERFLOW;
+                ++i;
+            }
+        }
+        if (process_windows_append_repeated(
+                output, capacity, &used, (uint16_t)'"', 1u) != 0)
+            return PROS_VFS_EOVERFLOW;
+    } else {
+        for (uint32_t arg = 0u; arg < argc; ++arg) {
+            uint32_t offset = 0u;
+            if (!argv[arg])
+                return PROS_VFS_EINVAL;
+            if (arg != 0u &&
+                process_windows_append_repeated(output, capacity, &used,
+                                                (uint16_t)' ', 1u) != 0)
+                return PROS_VFS_EOVERFLOW;
+            if (process_windows_append_repeated(output, capacity, &used,
+                                                (uint16_t)'"', 1u) != 0)
+                return PROS_VFS_EOVERFLOW;
+            for (;;) {
+                uint32_t cp;
+                int decoded = process_windows_utf8_next(
+                    argv[arg], &offset, PROCESS_WINDOWS_ARGUMENT_MAX_BYTES,
+                    &cp);
+                if (decoded == 0)
+                    break;
+                if (decoded < 0)
+                    return decoded == -2 ? PROS_VFS_EOVERFLOW : PROS_VFS_EINVAL;
+                if (cp == (uint32_t)'\\') {
+                    uint32_t run = 1u, look = offset, next_cp = 0u;
+                    int next_result;
+                    for (;;) {
+                        uint32_t probe = look;
+                        next_result = process_windows_utf8_next(
+                            argv[arg], &probe, PROCESS_WINDOWS_ARGUMENT_MAX_BYTES,
+                            &next_cp);
+                        if (next_result <= 0 || next_cp != (uint32_t)'\\')
+                            break;
+                        look = probe;
+                        ++run;
+                    }
+                    if (next_result > 0 && next_cp == (uint32_t)'"') {
+                        if (capacity - used < 2u || run > (capacity - used - 2u) / 2u ||
+                            process_windows_append_repeated(
+                                output, capacity, &used, (uint16_t)'\\',
+                                run * 2u + 1u) != 0)
+                            return PROS_VFS_EOVERFLOW;
+                        output[used++] = (uint16_t)'"';
+                        offset = look + 1u;
+                    } else if (next_result == 0) {
+                        if (used >= capacity || run > (capacity - used - 1u) / 2u ||
+                            process_windows_append_repeated(
+                                output, capacity, &used, (uint16_t)'\\',
+                                run * 2u) != 0)
+                            return PROS_VFS_EOVERFLOW;
+                        offset = look;
+                        break;
+                    } else {
+                        if (process_windows_append_repeated(
+                                output, capacity, &used, (uint16_t)'\\',
+                                run) != 0)
+                            return PROS_VFS_EOVERFLOW;
+                        offset = look;
+                    }
+                    continue;
+                }
+                if (cp == (uint32_t)'"') {
+                    if (process_windows_append_repeated(
+                            output, capacity, &used, (uint16_t)'\\', 1u) != 0 ||
+                        process_windows_append_repeated(
+                            output, capacity, &used, (uint16_t)'"', 1u) != 0)
+                        return PROS_VFS_EOVERFLOW;
+                } else if (process_windows_append_codepoint(
+                               output, capacity, &used, cp) != 0) {
+                    return PROS_VFS_EOVERFLOW;
+                }
+            }
+            if (process_windows_append_repeated(output, capacity, &used,
+                                                (uint16_t)'"', 1u) != 0)
+                return PROS_VFS_EOVERFLOW;
+        }
+    }
+    if (used == 0u || used > UINT16_MAX / sizeof(uint16_t))
+        return PROS_VFS_EOVERFLOW;
+    *bytes_out = (uint16_t)(used * sizeof(uint16_t));
+    return PROS_VFS_OK;
+}
+
+static int process_windows_environment_build(
+    const char *const *envp, uint32_t envc,
+    uint16_t *output, uint32_t *bytes_out)
+{
+    uint32_t used = 0u;
+    const uint32_t capacity = PROCESS_WINDOWS_ENVIRONMENT_MAX_BYTES /
+                              sizeof(uint16_t);
+    if (!output || !bytes_out || (envc != 0u && !envp) ||
+        envc > PROCESS_WINDOWS_ARGUMENT_MAX_COUNT)
+        return PROS_VFS_EINVAL;
+    if (envc == 0u) {
+        output[0] = 0u;
+        output[1] = 0u;
+        *bytes_out = 2u * sizeof(uint16_t);
+        return PROS_VFS_OK;
+    }
+    for (uint32_t entry = 0u; entry < envc; ++entry) {
+        uint32_t offset = 0u;
+        int has_equals = 0;
+        if (!envp[entry])
+            return PROS_VFS_EINVAL;
+        for (uint32_t n = 0u; n < PROCESS_WINDOWS_ARGUMENT_MAX_BYTES; ++n) {
+            uint8_t ch = (uint8_t)envp[entry][n];
+            if (ch == 0u)
+                break;
+            if (ch == (uint8_t)'=')
+                has_equals = 1;
+            if (n + 1u == PROCESS_WINDOWS_ARGUMENT_MAX_BYTES)
+                return PROS_VFS_EOVERFLOW;
+        }
+        if (!has_equals)
+            return PROS_VFS_EINVAL;
+        for (;;) {
+            uint32_t cp;
+            int decoded = process_windows_utf8_next(
+                envp[entry], &offset, PROCESS_WINDOWS_ARGUMENT_MAX_BYTES, &cp);
+            if (decoded == 0)
+                break;
+            if (decoded < 0)
+                return decoded == -2 ? PROS_VFS_EOVERFLOW : PROS_VFS_EINVAL;
+            if (process_windows_append_codepoint(output, capacity, &used,
+                                                  cp) != 0)
+                return PROS_VFS_EOVERFLOW;
+        }
+        if (used >= capacity)
+            return PROS_VFS_EOVERFLOW;
+        output[used++] = 0u;
+    }
+    if (used >= capacity)
+        return PROS_VFS_EOVERFLOW;
+    output[used++] = 0u;
+    *bytes_out = used * sizeof(uint16_t);
+    return PROS_VFS_OK;
+}
+
+/*
+ * Initial DLL search policy: only the trusted system directory is searched.
+ * The caller supplies a basename, never a path. No current directory,
+ * application directory, PATH, or relative traversal is consulted.
+ */
+static int process_windows_dll_system_path(
+    const char *dll_name, char *path, uint32_t capacity)
+{
+    static const char prefix[] = "/Windows/System32/";
+    uint32_t length = 0u;
+    if (!dll_name || !path || capacity < sizeof(prefix) + 5u)
+        return PROS_VFS_EINVAL;
+    while (length < PROS_WIN_PROCESS_MODULE_NAME_MAX &&
+           dll_name[length] != '\0') {
+        uint8_t ch = (uint8_t)dll_name[length];
+        if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+              (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' || ch == '-'))
+            return PROS_VFS_EINVAL;
+        if (ch == '.' && length != 0u && dll_name[length - 1u] == '.')
+            return PROS_VFS_EINVAL;
+        ++length;
+    }
+    if (length < 5u || length >= PROS_WIN_PROCESS_MODULE_NAME_MAX ||
+        dll_name[length - 4u] != '.' ||
+        (dll_name[length - 3u] != 'd' && dll_name[length - 3u] != 'D') ||
+        (dll_name[length - 2u] != 'l' && dll_name[length - 2u] != 'L') ||
+        (dll_name[length - 1u] != 'l' && dll_name[length - 1u] != 'L') ||
+        sizeof(prefix) - 1u + length + 1u > capacity)
+        return PROS_VFS_EINVAL;
+    uint32_t out = 0u;
+    for (uint32_t i = 0u; i < sizeof(prefix) - 1u; ++i)
+        path[out++] = prefix[i];
+    for (uint32_t i = 0u; i < length; ++i)
+        path[out++] = dll_name[i];
+    path[out] = '\0';
+    return PROS_VFS_OK;
+}
+
+/* Strict UTF-8 to UTF-16 conversion for the guest image path. */
+static int process_windows_path_to_utf16(const char *path,
+                                         uint16_t *output,
+                                         uint16_t *bytes_out)
+{
+    static const uint16_t prefix[] = {
+        '\\', '?', '?', '\\', 'P', 'r', 'o', 's', 'e',
+        'n', 'j', 'i', 't', 'O', 'S'
+    };
+    uint32_t used = 0u;
+    if (!path || !output || !bytes_out || path[0] != '/')
+        return PROS_VFS_EINVAL;
+    for (uint32_t i = 0u; i < sizeof(prefix) / sizeof(prefix[0]); ++i)
+        output[used++] = prefix[i];
+    for (uint32_t i = 0u; path[i] != '\0';) {
+        uint32_t cp, need;
+        uint8_t b0 = (uint8_t)path[i];
+        if (b0 < 0x80u) { cp = b0; need = 1u; }
+        else if (b0 >= 0xC2u && b0 <= 0xDFu) { cp = b0 & 0x1Fu; need = 2u; }
+        else if (b0 >= 0xE0u && b0 <= 0xEFu) { cp = b0 & 0x0Fu; need = 3u; }
+        else if (b0 >= 0xF0u && b0 <= 0xF4u) { cp = b0 & 0x07u; need = 4u; }
+        else return PROS_VFS_EINVAL;
+        for (uint32_t n = 1u; n < need; ++n) {
+            uint8_t bx = (uint8_t)path[i + n];
+            if (bx == 0u || (bx & 0xC0u) != 0x80u)
+                return PROS_VFS_EINVAL;
+            cp = (cp << 6) | (bx & 0x3Fu);
+        }
+        if ((need == 2u && cp < 0x80u) ||
+            (need == 3u && cp < 0x800u) ||
+            (need == 4u && cp < 0x10000u) ||
+            cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu))
+            return PROS_VFS_EINVAL;
+        if (cp == (uint32_t)'/')
+            cp = (uint32_t)'\\';
+        if (cp <= 0xFFFFu) {
+            if (used >= 1000u) return PROS_VFS_EOVERFLOW;
+            output[used++] = (uint16_t)cp;
+        } else {
+            if (used > 998u) return PROS_VFS_EOVERFLOW;
+            cp -= 0x10000u;
+            output[used++] = (uint16_t)(0xD800u | (cp >> 10));
+            output[used++] = (uint16_t)(0xDC00u | (cp & 0x3FFu));
+        }
+        i += need;
+    }
+    if (used > 1000u) return PROS_VFS_EOVERFLOW;
+    *bytes_out = (uint16_t)(used * sizeof(uint16_t));
+    return PROS_VFS_OK;
+}
+
+/*
+ * Resolve, authorize, snapshot and stage an ELF or PE from the current parent's
  * retained root mount. Publication happens only after exact-byte admission
  * and successful provider close. Close/mount-release failures retain a
  * kernel-owned cleanup slot and token for retry.
@@ -1240,11 +2289,17 @@ int process_spawn_path_owned(struct pros_process *parent, const char *path,
         return process_exec_stage_fail(slot_index, PROS_VFS_EIO,
                                        cleanup_token_out);
 
-    /* ELF validity is established by the kernel, never provider metadata. */
+    /* Detect format from staged bytes, never from the filename suffix. */
+    struct pros_win_pe_image pe_image;
+    int is_windows_image = 0;
     rc = pros_elf_validate(slot->image, image_size);
-    if (rc != PROS_ELF_OK)
-        return process_exec_stage_fail(slot_index, PROS_VFS_ECORRUPT,
-                                       cleanup_token_out);
+    if (rc != PROS_ELF_OK) {
+        rc = pros_win_pe_parse(slot->image, image_size, &pe_image);
+        if (rc != PROS_WIN_PE_OK)
+            return process_exec_stage_fail(slot_index, PROS_VFS_ECORRUPT,
+                                           cleanup_token_out);
+        is_windows_image = 1;
+    }
 
     rc = vfs_file_get_security_metadata(&slot->file, &security_metadata);
     if (rc != PROS_VFS_OK)
@@ -1280,9 +2335,21 @@ int process_spawn_path_owned(struct pros_process *parent, const char *path,
     }
     process_irq_restore(irq_flags);
 
-    rc = process_spawn_owned(parent, PROS_SECURITY_LIMITED, slot->image,
-                             image_size, &admission, argv, argc,
-                             envp, envc, pid_out);
+    if (is_windows_image) {
+        uint16_t windows_path[1000];
+        uint16_t windows_path_bytes = 0u;
+        rc = process_windows_path_to_utf16(path, windows_path,
+                                           &windows_path_bytes);
+        if (rc == PROS_VFS_OK)
+            rc = process_spawn_windows_owned_path(
+                parent, PROS_SECURITY_LIMITED, slot->image, image_size,
+                &admission, windows_path, windows_path_bytes,
+                argv, argc, envp, envc, pid_out);
+    } else {
+        rc = process_spawn_owned(parent, PROS_SECURITY_LIMITED, slot->image,
+                                 image_size, &admission, argv, argc,
+                                 envp, envc, pid_out);
+    }
     release_rc = process_exec_stage_release(slot_index);
     if (release_rc != PROS_VFS_OK) {
         irq_flags = process_irq_save();
@@ -1344,6 +2411,98 @@ int process_spawn_path_contract_selftest(void)
     uint64_t pid = UINT64_MAX;
     uint64_t token = UINT64_MAX;
     uint32_t free_slots = 0u;
+    uint16_t converted_path[1000];
+    uint16_t converted_bytes = 0u;
+    uint16_t command_line[PROCESS_WINDOWS_COMMAND_LINE_MAX_UNITS];
+    uint16_t command_line_bytes = 0u;
+    uint16_t environment[PROCESS_WINDOWS_ENVIRONMENT_MAX_BYTES / sizeof(uint16_t)];
+    uint32_t environment_bytes = 0u;
+    static const char *const test_argv[] = {
+        "demo.exe", "two words", "a\"b", "tail\\"
+    };
+    static const char expected_command_line[] =
+        "\"demo.exe\" \"two words\" \"a\\\"b\" \"tail\\\\\"";
+    static const char *const test_envp[] = {
+        "PATH=/bin", "LANG=en_US.UTF-8"
+    };
+    static const char *const invalid_envp[] = { "NO_EQUALS" };
+    static const char malformed_argument[] = "\xC0\xAF";
+    static const char valid_utf8_path[] = "/bin/\xC3\xA9.exe";
+    static const char malformed_utf8_path[] = "/bin/\xC0\xAF.exe";
+
+    char dll_system_path[96];
+    if (process_windows_dll_system_path(
+            "kernel32.dll", dll_system_path, sizeof(dll_system_path)) !=
+            PROS_VFS_OK ||
+        dll_system_path[0] != '/' ||
+        dll_system_path[18] != 'k' ||
+        process_windows_dll_system_path(
+            "../evil.dll", dll_system_path, sizeof(dll_system_path)) ==
+            PROS_VFS_OK ||
+        process_windows_dll_system_path(
+            "kernel32.exe", dll_system_path, sizeof(dll_system_path)) ==
+            PROS_VFS_OK ||
+        process_windows_dll_system_path(
+            "kernel..dll", dll_system_path, sizeof(dll_system_path)) ==
+            PROS_VFS_OK ||
+        process_windows_dll_system_path(
+            "kernel32.dll", dll_system_path, 8u) == PROS_VFS_OK)
+        return -15;
+
+    if (process_windows_path_to_utf16("/bin/app.exe", converted_path,
+                                      &converted_bytes) != PROS_VFS_OK ||
+        converted_bytes == 0u || (converted_bytes & 1u) != 0u ||
+        converted_path[15] != (uint16_t)'\\' ||
+        process_windows_path_to_utf16(valid_utf8_path, converted_path,
+                                      &converted_bytes) != PROS_VFS_OK ||
+        converted_path[20] != 0x00E9u ||
+        process_windows_path_to_utf16(malformed_utf8_path, converted_path,
+                                      &converted_bytes) == PROS_VFS_OK)
+        return -6;
+
+    if (process_windows_command_line_build(
+            test_argv, 4u, converted_path, converted_bytes,
+            command_line, &command_line_bytes) != PROS_VFS_OK)
+        return -7;
+    uint32_t expected_units = 0u;
+    while (expected_command_line[expected_units] != '\0')
+        ++expected_units;
+    if (command_line_bytes != expected_units * sizeof(uint16_t))
+        return -8;
+    for (uint32_t i = 0u; i < expected_units; ++i)
+        if (command_line[i] != (uint16_t)(uint8_t)expected_command_line[i])
+            return -9;
+    if (process_windows_path_to_utf16("/bin/my app.exe", converted_path,
+                                      &converted_bytes) != PROS_VFS_OK ||
+        process_windows_command_line_build(
+            0, 0u, converted_path, converted_bytes,
+            command_line, &command_line_bytes) != PROS_VFS_OK ||
+        command_line_bytes != converted_bytes + 2u * sizeof(uint16_t) ||
+        command_line[0] != (uint16_t)'"' ||
+        command_line[command_line_bytes / 2u - 1u] != (uint16_t)'"')
+        return -14;
+    if (process_windows_command_line_build(
+            (const char *const[]){ malformed_argument }, 1u,
+            converted_path, converted_bytes, command_line,
+            &command_line_bytes) == PROS_VFS_OK)
+        return -10;
+
+    if (process_windows_environment_build(test_envp, 2u, environment,
+                                          &environment_bytes) != PROS_VFS_OK ||
+        environment_bytes < 4u || (environment_bytes & 1u) != 0u ||
+        environment[0] != (uint16_t)'P' ||
+        environment[9] != 0u || environment[10] != (uint16_t)'L' ||
+        environment[environment_bytes / 2u - 1u] != 0u ||
+        environment[environment_bytes / 2u - 2u] != 0u)
+        return -11;
+    if (process_windows_environment_build(invalid_envp, 1u, environment,
+                                          &environment_bytes) == PROS_VFS_OK)
+        return -12;
+    if (process_windows_environment_build(0, 0u, environment,
+                                          &environment_bytes) != PROS_VFS_OK ||
+        environment_bytes != 4u || environment[0] != 0u ||
+        environment[1] != 0u)
+        return -13;
 
     if (process_spawn_path_owned(0, "/", 0, 0u, 0, 0u,
                                  &pid, &token) != PROS_VFS_EINVAL ||
@@ -1379,7 +2538,67 @@ int process_spawn_path_contract_selftest(void)
             process_exec_stage_slots[i].token == 0u)
             ++free_slots;
     }
-    return free_slots == PROS_PROCESS_EXEC_STAGE_SLOT_COUNT ? 0 : -5;
+    if (free_slots != PROS_PROCESS_EXEC_STAGE_SLOT_COUNT)
+        return -5;
+
+    /* DLL ownership admission must reject paths and non-user image ranges
+     * before allocating metadata or accepting any backing ownership. */
+    struct pros_process module_test_process = {0};
+    struct pros_win_pe_image module_test_metadata = {0};
+    module_test_process.state = PROS_PROCESS_NEW;
+    module_test_metadata.image_size = (uint32_t)PROSENJIT_PAGE_SIZE;
+    if (process_windows_module_attach(
+            &module_test_process, "../evil.dll", 0x0000008000000000ULL,
+            PROSENJIT_PAGE_SIZE, 0x1000u, 1u,
+            &module_test_metadata) == 0 ||
+        module_test_process.windows_modules != 0 ||
+        module_test_process.windows_module_count != 0u)
+        return -6;
+    if (process_windows_module_attach(
+            &module_test_process, "kernel32.dll", 0x1000u,
+            PROSENJIT_PAGE_SIZE, 0x1000u, 1u,
+            &module_test_metadata) == 0 ||
+        module_test_process.windows_modules != 0 ||
+        module_test_process.windows_module_count != 0u)
+        return -7;
+    if (process_windows_module_attach(
+            &module_test_process, "kernel32.dll", 0x0000008000000000ULL,
+            PROSENJIT_PAGE_SIZE, 0x1000u, 1u,
+            &module_test_metadata) != -2 ||
+        module_test_process.windows_modules != 0 ||
+        module_test_process.windows_module_count != 0u)
+        return -8;
+
+    /* A second module may not claim the same physical allocation: each
+     * accepted shadow is independently freed during process teardown. */
+    struct pros_win_process_module module_test_entries[1] = {0};
+    module_test_process.address_space.root = (uint64_t *)(uintptr_t)1u;
+    module_test_process.windows_modules = module_test_entries;
+    module_test_process.windows_module_count = 1u;
+    module_test_entries[0].name[0] = 'k';
+    module_test_entries[0].name[1] = 'e';
+    module_test_entries[0].name[2] = 'r';
+    module_test_entries[0].name[3] = 'n';
+    module_test_entries[0].name[4] = 'e';
+    module_test_entries[0].name[5] = 'l';
+    module_test_entries[0].name[6] = 'b';
+    module_test_entries[0].name[7] = 'a';
+    module_test_entries[0].name[8] = 's';
+    module_test_entries[0].name[9] = 'e';
+    module_test_entries[0].name[10] = '.';
+    module_test_entries[0].name[11] = 'd';
+    module_test_entries[0].name[12] = 'l';
+    module_test_entries[0].name[13] = 'l';
+    module_test_entries[0].image_base = 0x0000008000000000ULL;
+    module_test_entries[0].backing_physical = 0x1000u;
+    module_test_entries[0].backing_pages = 1u;
+    if (process_windows_module_attach(
+            &module_test_process, "kernel32.dll", 0x0000008000002000ULL,
+            PROSENJIT_PAGE_SIZE, 0x1000u, 1u,
+            &module_test_metadata) != -3 ||
+        module_test_process.windows_module_count != 1u)
+        return -9;
+    return 0;
 }
 
 int process_owned_spawn_selftest(
@@ -2360,6 +3579,226 @@ static int process_selftest_mount_read(struct pros_block_device *device,
     return PROS_BLOCK_OK;
 }
 
+static int process_windows_peb_selftest(void)
+{
+    struct pros_process process;
+    uint64_t free_before = 0u;
+    uint64_t free_after = 0u;
+    uint64_t physical = 0u;
+    uint64_t flags = 0u;
+    uint64_t root_page = 0u, pdpt_page = 0u, pd_page = 0u, pt_page = 0u;
+    uint64_t parameters_physical0 = 0u, parameters_physical1 = 0u;
+    uint64_t parameters_flags = 0u;
+    uint64_t ldr_physical = 0u, ldr_flags = 0u;
+    const uint64_t parameters_va = 0x0000008000006000ULL;
+    const uint64_t ldr_va = PROS_WIN_PEB_LDR_USER_VA;
+    const uint64_t peb_va = 0x000000800000A000ULL;
+    static const uint16_t cwd[] = {'C', ':', '\\'};
+    static const uint16_t image[] = {'C', ':', '\\', 't', 'e', 's', 't', '.', 'e', 'x', 'e'};
+    static const uint16_t command[] = {'"', 'C', ':', '\\', 't', 'e', 's', 't', '.', 'e', 'x', 'e', '"'};
+    static const uint16_t environment[] = {'A', '=', '1', 0, 0};
+    const struct pros_win_process_parameters_input parameters_input = {
+        .current_directory = cwd,
+        .current_directory_bytes = sizeof(cwd),
+        .image_path = image,
+        .image_path_bytes = sizeof(image),
+        .command_line = command,
+        .command_line_bytes = sizeof(command),
+        .environment = environment,
+        .environment_bytes = sizeof(environment)
+    };
+    const struct pros_win_ldr_data_input ldr_input = {
+        .image_base = 0x0000008000000000ULL,
+        .entry_point = 0x0000008000001000ULL,
+        .image_size = 0x2000u,
+        .full_image_path = image,
+        .full_image_path_bytes = sizeof(image)
+    };
+    int rc = -41;
+
+    /*
+     * process_init() also allocates the guest handle/fd tables from kmalloc.
+     * The kernel heap may retain those backing pages after kfree, so take the
+     * PMM baseline after process_init and account only address-space pages.
+     */
+    if (process_init(&process, 0x7FFF0001u, PROS_SECURITY_LIMITED) != 0)
+        return -41;
+    free_before = physical_memory_free_pages();
+    if (process_attach_windows_parameters(&process, parameters_va,
+                                          &parameters_input) != 0) {
+        rc = -42;
+        goto cleanup;
+    }
+    if (process.windows_process_parameters_user_va != parameters_va ||
+        process_attach_windows_parameters(&process, parameters_va + 0x2000u,
+                                          &parameters_input) == 0 ||
+        process_attach_windows_ldr(&process, ldr_va, &ldr_input) != 0 ||
+        process.windows_ldr_user_va != ldr_va ||
+        process_attach_windows_peb(&process, peb_va,
+            0x0000008000000000ULL, ldr_va + PROS_WIN_PEB_PAGE_SIZE,
+            parameters_va, 0x0000008000005000ULL, 4u) == 0 ||
+        process_attach_windows_peb(&process, peb_va,
+            0x0000008000000000ULL, ldr_va,
+            parameters_va, 0x0000008000005000ULL, 4u) != 0) {
+        rc = -42;
+        goto cleanup;
+    }
+    if (process.windows_peb_user_va != peb_va ||
+        process_attach_windows_peb(&process, peb_va + PROS_WIN_PEB_PAGE_SIZE,
+            0u, 0u, 0u, 0u, 4u) == 0 ||
+        process_attach_windows_peb(&process, peb_va + 1u,
+            0u, 0u, 0u, 0u, 4u) == 0) {
+        rc = -43;
+        goto cleanup;
+    }
+    if (address_space_translate_user(&process.address_space, peb_va,
+                                     &physical, &flags) != 0) {
+        rc = -44;
+        goto cleanup;
+    }
+    if (!physical_page_is_allocated(physical) ||
+        !physical_page_is_user_mappable(physical) ||
+        (flags & (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+                  PROSENJIT_PAGE_NX)) !=
+            (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+             PROSENJIT_PAGE_NX)) {
+        rc = -45;
+        goto cleanup;
+    }
+    {
+        const struct pros_win64_peb *peb =
+            (const struct pros_win64_peb *)(uintptr_t)physical;
+        if (peb->image_base_address != 0x0000008000000000ULL ||
+            peb->ldr != ldr_va ||
+            peb->process_parameters != parameters_va ||
+            peb->process_heap != 0x0000008000005000ULL ||
+            peb->number_of_processors != 4u) {
+            rc = -46;
+            goto cleanup;
+        }
+    }
+    if (address_space_translate_user(&process.address_space, ldr_va,
+                                     &ldr_physical, &ldr_flags) != 0 ||
+        !physical_page_is_user_mappable(ldr_physical) ||
+        (ldr_flags & (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+                      PROSENJIT_PAGE_NX)) !=
+            (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+             PROSENJIT_PAGE_NX)) {
+        rc = -60;
+        goto cleanup;
+    }
+    {
+        const struct pros_win64_peb_ldr_data *ldr =
+            (const struct pros_win64_peb_ldr_data *)(uintptr_t)ldr_physical;
+        const struct pros_win64_ldr_data_table_entry *entry =
+            (const struct pros_win64_ldr_data_table_entry *)
+                ((const uint8_t *)(uintptr_t)ldr_physical + 0x80u);
+        if (ldr->length != PROS_WIN_PEB_LDR_DATA_SIZE ||
+            !ldr->initialized ||
+            ldr->in_load_order_module_list.flink != ldr_va + 0x80u ||
+            entry->dll_base != ldr_input.image_base ||
+            entry->entry_point != ldr_input.entry_point ||
+            entry->size_of_image != ldr_input.image_size ||
+            entry->base_dll_name.length != 16u) {
+            rc = -61;
+            goto cleanup;
+        }
+    }
+    if (address_space_translate_user(&process.address_space, parameters_va,
+                                     &parameters_physical0,
+                                     &parameters_flags) != 0 ||
+        address_space_translate_user(&process.address_space,
+            parameters_va + PROSENJIT_PAGE_SIZE,
+            &parameters_physical1, &flags) != 0 ||
+        parameters_physical1 != parameters_physical0 + PROSENJIT_PAGE_SIZE ||
+        (parameters_flags & (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+                             PROSENJIT_PAGE_NX)) !=
+            (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+             PROSENJIT_PAGE_NX) ||
+        (flags & (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+                  PROSENJIT_PAGE_NX)) !=
+            (PROSENJIT_PAGE_USER | PROSENJIT_PAGE_WRITABLE |
+             PROSENJIT_PAGE_NX) ||
+        !physical_page_is_user_mappable(parameters_physical0) ||
+        !physical_page_is_user_mappable(parameters_physical1)) {
+        rc = -56;
+        goto cleanup;
+    }
+    {
+        const struct pros_win64_process_parameters *parameters =
+            (const struct pros_win64_process_parameters *)(uintptr_t)
+                parameters_physical0;
+        if (pros_win_process_parameters_validate(parameters) != 0 ||
+            parameters->image_path_name.buffer < parameters_va ||
+            parameters->command_line.buffer < parameters_va ||
+            parameters->environment < parameters_va ||
+            parameters->current_directory.dos_path.length != sizeof(cwd)) {
+            rc = -57;
+            goto cleanup;
+        }
+    }
+    rc = 0;
+
+cleanup:
+    if (process.windows_peb_user_va == peb_va && process.address_space.root) {
+        uint64_t pml4e = process.address_space.root[(peb_va >> 39) & 0x1FFu];
+        root_page = (uint64_t)(uintptr_t)process.address_space.root;
+        if (pml4e & PROSENJIT_PAGE_PRESENT) {
+            uint64_t *pdpt = (uint64_t *)(uintptr_t)(pml4e & 0x000FFFFFFFFFF000ULL);
+            uint64_t pdpte = pdpt[(peb_va >> 30) & 0x1FFu];
+            pdpt_page = (uint64_t)(uintptr_t)pdpt;
+            if (pdpte & PROSENJIT_PAGE_PRESENT) {
+                uint64_t *pd = (uint64_t *)(uintptr_t)(pdpte & 0x000FFFFFFFFFF000ULL);
+                uint64_t pde = pd[(peb_va >> 21) & 0x1FFu];
+                pd_page = (uint64_t)(uintptr_t)pd;
+                if (pde & PROSENJIT_PAGE_PRESENT)
+                    pt_page = pde & 0x000FFFFFFFFFF000ULL;
+            }
+        }
+    }
+    if (process_spawn_abort(&process, 0) != 0)
+        return -47;
+    free_after = physical_memory_free_pages();
+    if (process.address_space.root)
+        return -48;
+    if (process.address_space.owned_pages)
+        return -49;
+    if (physical_page_is_allocated(physical))
+        return -50;
+    if (ldr_physical && physical_page_is_allocated(ldr_physical))
+        return -62;
+    if (parameters_physical0 &&
+        physical_page_is_allocated(parameters_physical0))
+        return -58;
+    if (parameters_physical1 &&
+        physical_page_is_allocated(parameters_physical1))
+        return -59;
+    if (root_page && physical_page_is_allocated(root_page))
+        return -52;
+    if (pdpt_page && physical_page_is_allocated(pdpt_page))
+        return -53;
+    if (pd_page && physical_page_is_allocated(pd_page))
+        return -54;
+    if (pt_page && physical_page_is_allocated(pt_page))
+        return -55;
+    /*
+     * The baseline is taken after process_init(), so it already includes
+     * the process PML4 root. Mapping parameters, loader data and PEB allocates
+     * four data leaves plus PDPT/PD/PT. Teardown also frees the pre-baseline
+     * PML4 root, so the net PMM increase is exactly one page. Per-leaf checks
+     * verify data-page release.
+     */
+    if (free_after != free_before + 1u) {
+        if (free_after > free_before + 1u) {
+            uint64_t extra_pages = free_after - free_before - 1u;
+            return extra_pages <= 1000u ? -(1200 + (int)extra_pages) : -2400;
+        }
+        uint64_t missing_pages = free_before + 1u - free_after;
+        return missing_pages <= 1000u ? -(100 + (int)missing_pages) : -1200;
+    }
+    return rc;
+}
+
 static int process_selftest_run(void)
 {
     struct pros_process parent;
@@ -2399,6 +3838,12 @@ static int process_selftest_run(void)
 
     if (process_manager_init() != 0)
         return -1;
+    int windows_peb_rc = process_windows_peb_selftest();
+    if (windows_peb_rc != 0)
+        return windows_peb_rc;
+    int windows_path_rc = process_spawn_path_contract_selftest();
+    if (windows_path_rc != 0)
+        return -2500 + windows_path_rc;
     if (process_create(0, &parent, 1001u, PROS_SECURITY_SUPER) != 0)
         return -2;
 
@@ -2465,6 +3910,97 @@ static int process_selftest_run(void)
             spawn_child.address_space.root != 0 ||
             test_mount.lifetime_refs != 1u)
             return -23;
+    }
+    /*
+     * Exercise the complete PE startup transaction through PEB, process
+     * parameters, per-thread TEB and the first user IRET frame. Inject failure
+     * immediately before queue admission so rollback must reclaim every
+     * image/stack/runtime mapping and detach the unpublished thread.
+     */
+    {
+        static struct pros_process windows_spawn_child;
+        static struct pros_thread windows_spawn_thread;
+        static uint8_t pe_image[0x800];
+        struct pros_file_admission_record pe_admission = {0};
+        const uint32_t pe_off = 0x80u;
+        const uint32_t opt_off = pe_off + 24u;
+        const uint32_t sec_off = opt_off + 240u;
+
+#define PE_TEST_PUT16(off, value) do { \
+    pe_image[(off)] = (uint8_t)(value); \
+    pe_image[(off) + 1u] = (uint8_t)((value) >> 8); \
+} while (0)
+#define PE_TEST_PUT32(off, value) do { \
+    uint32_t pe_v = (uint32_t)(value); \
+    for (uint32_t pe_i = 0u; pe_i < 4u; ++pe_i) \
+        pe_image[(off) + pe_i] = (uint8_t)(pe_v >> (pe_i * 8u)); \
+} while (0)
+#define PE_TEST_PUT64(off, value) do { \
+    uint64_t pe_v = (uint64_t)(value); \
+    for (uint32_t pe_i = 0u; pe_i < 8u; ++pe_i) \
+        pe_image[(off) + pe_i] = (uint8_t)(pe_v >> (pe_i * 8u)); \
+} while (0)
+        for (uint32_t i = 0u; i < sizeof(pe_image); ++i)
+            pe_image[i] = 0u;
+        pe_image[0] = 'M';
+        pe_image[1] = 'Z';
+        PE_TEST_PUT32(0x3Cu, pe_off);
+        pe_image[pe_off] = 'P';
+        pe_image[pe_off + 1u] = 'E';
+        PE_TEST_PUT16(pe_off + 4u, PROS_WIN_PE_MACHINE_AMD64);
+        PE_TEST_PUT16(pe_off + 6u, 1u);
+        PE_TEST_PUT16(pe_off + 20u, 240u);
+        PE_TEST_PUT16(opt_off, PROS_WIN_PE_OPTIONAL_MAGIC_PE32_PLUS);
+        PE_TEST_PUT32(opt_off + 16u, 0x1000u);
+        PE_TEST_PUT64(opt_off + 24u, 0x0000000140000000ULL);
+        PE_TEST_PUT32(opt_off + 32u, 0x1000u);
+        PE_TEST_PUT32(opt_off + 36u, 0x200u);
+        PE_TEST_PUT32(opt_off + 56u, 0x2000u);
+        PE_TEST_PUT32(opt_off + 60u, 0x400u);
+        PE_TEST_PUT16(opt_off + 68u, 3u);
+        PE_TEST_PUT32(opt_off + 108u, 16u);
+        PE_TEST_PUT32(opt_off + 112u + 5u * 8u, 0x1100u);
+        PE_TEST_PUT32(opt_off + 112u + 5u * 8u + 4u, 12u);
+        pe_image[sec_off] = '.';
+        pe_image[sec_off + 1u] = 't';
+        pe_image[sec_off + 2u] = 'e';
+        pe_image[sec_off + 3u] = 'x';
+        pe_image[sec_off + 4u] = 't';
+        PE_TEST_PUT32(sec_off + 8u, 0x200u);
+        PE_TEST_PUT32(sec_off + 12u, 0x1000u);
+        PE_TEST_PUT32(sec_off + 16u, 0x200u);
+        PE_TEST_PUT32(sec_off + 20u, 0x400u);
+        PE_TEST_PUT32(sec_off + 36u, 0x60000020u);
+        pe_image[0x400u] = 0xC3u;
+        PE_TEST_PUT64(0x480u, 0x0000000140004321ULL);
+        PE_TEST_PUT32(0x500u, 0x1000u);
+        PE_TEST_PUT32(0x504u, 12u);
+        PE_TEST_PUT16(0x508u, (uint16_t)((10u << 12) | 0x080u));
+        PE_TEST_PUT16(0x50Au, 0u);
+#undef PE_TEST_PUT16
+#undef PE_TEST_PUT32
+#undef PE_TEST_PUT64
+
+        pe_admission.security.state = PROS_FILE_TRUSTED;
+        pe_admission.security.action = PROS_FILE_ALLOW;
+        pe_admission.security.evidence = PROS_FILE_EVIDENCE_FORMAT_VALID |
+                                         PROS_FILE_EVIDENCE_LOCAL_TRUST;
+        pros_sha256(pe_image, sizeof(pe_image), pe_admission.sha256);
+        process_spawn_test_fail_once(PROS_PROCESS_SPAWN_FAIL_AFTER_USER_FRAME);
+        int windows_spawn_rc = process_spawn_windows(
+            &parent, &windows_spawn_child, &windows_spawn_thread,
+            1004u, 1004u, PROS_SECURITY_LIMITED,
+            pe_image, sizeof(pe_image), &pe_admission);
+        if (windows_spawn_rc != -5005 ||
+            process_lookup(1004u) != 0 ||
+            windows_spawn_child.object.refcount != 0u ||
+            windows_spawn_child.address_space.root != 0 ||
+            windows_spawn_child.windows_peb_user_va != 0u ||
+            windows_spawn_child.windows_process_parameters_user_va != 0u ||
+            windows_spawn_thread.state != PROS_THREAD_DEAD ||
+            windows_spawn_thread.user_gs_base != 0u ||
+            test_mount.lifetime_refs != 1u)
+            return -25;
     }
     if (parent.state != PROS_PROCESS_READY ||
         process_lookup(1001u) != &parent)

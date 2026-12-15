@@ -68,6 +68,42 @@ run_case desktop-unit user/desktop/desktop_manager.c \
 run_case scheduler-abi kernel/include/ipc.h \
   timer_tests true kernel_build true iso_build true iso_boot true
 
+run_case windows-teb-runtime user/windows/teb.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case windows-teb-host-regression tests/windows_teb_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case windows-teb-runtime-abi include/abi/windows_runtime.h \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case windows-teb-scheduler kernel/thread.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true
+
+run_case windows-teb-pmm kernel/memory.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case windows-teb-abi include/abi/windows_teb.h \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case windows-peb-host-regression tests/windows_peb_test.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case windows-peb-abi include/abi/windows_peb.h \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case windows-peb-process kernel/process.c \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case windows-peb-process-abi kernel/include/process.h \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
+run_case windows-teb-scheduler-abi kernel/include/thread.h \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true timer_tests true
+
+run_case windows-teb-pmm-abi kernel/include/memory.h \
+  kernel_build true iso_build true iso_boot true native_build true native_boot true
+
 run_case cpl3-timer-kernel kernel/kernel.c \
   kernel_build true iso_build true iso_boot true timer_tests true native_build true native_boot true
 

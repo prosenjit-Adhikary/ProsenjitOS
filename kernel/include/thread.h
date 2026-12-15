@@ -144,6 +144,10 @@ struct pros_thread {
     /* Resume-time validation for the active guest Windows wait syscall. */
     uint32_t wait_api_object_count;
     uint32_t wait_api_mode;
+    /* User GS base is per-thread; zero until a mapped TEB is installed. */
+    uint64_t user_gs_base;
+    /* Process-owned mapped TEB; reclaimed with the address space. */
+    uint64_t teb_user_va;
 };
 
 _Static_assert(__builtin_offsetof(struct pros_thread, context) +
@@ -169,6 +173,13 @@ int thread_init(struct pros_thread *thread, struct pros_process *process,
                 uint64_t tid, uint64_t entry);
 /* Create a supervisor-only thread with no process/address-space owner. */
 int thread_init_kernel(struct pros_thread *thread, uint64_t tid, uint64_t entry);
+/* Install a mapped, writable two-page TEB range as this thread's GS base.
+ * Clear before reap; process teardown owns the mapped-page release. */
+int thread_set_user_gs_base(struct pros_thread *thread, uint64_t teb_user_va);
+/* Allocate, initialize and map the two-page Windows x64 TEB for a NEW thread.
+ * The mapping remains owned by the process address space until process reap. */
+int thread_attach_windows_teb(struct pros_thread *thread, uint64_t teb_user_va,
+                              uint64_t stack_base, uint64_t stack_limit);
 int thread_build_initial_user_frame(struct pros_thread *thread,
                                     uint64_t entry,
                                     uint64_t user_stack_top,

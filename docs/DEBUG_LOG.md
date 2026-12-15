@@ -2986,3 +2986,77 @@ Verification: build run [`7471`](https://github.com/prosenjit-Adhikary/Prosenjit
 - Remaining separate gates: infinite wait, blocking signal-vs-timeout race,
   blocking WaitAny/WaitAll, user-mode Win32 wrapper/LastError integration,
   and SMP validation.
+
+
+## 2026-12-15 — Bounded PE DLL dependency inventory
+
+- Added `pros_win_pe_import_collect_modules()` to the existing PE image
+  component. It reuses the full import descriptor/thunk validator, emits a
+  maximum of 32 unique DLL basenames, performs ASCII case-insensitive
+  deduplication, and rejects non-ASCII/path characters, drive/path prefixes,
+  traversal sequences, overlong names and non-`.dll` names.
+- Added host regression coverage for a valid dependency, case-insensitive
+  duplicate collapse, and path-traversal rejection.
+- Updated the Windows runtime component README to state the helper's contract
+  and, importantly, that this does not yet load DLLs or authorize VFS access.
+- Commits:
+  - `de4e7a2de06d19568b18dbbaea85cf30fdb310f8` — public bounded inventory ABI.
+  - `cc77a6e3bfaeadf9633c2cfb9c3d55b47acde755` — collector implementation.
+  - `ed8ea7b548627536af765de5cd50118620eeef02` — focused PE import tests.
+  - `7230494a0fdc3b3763c82aee1bc9637cc96dcfae` — component documentation.
+- Build/host tests and QEMU have not yet run on this change. Exact-head CI is
+  required before treating this slice as verified.
+- Remaining: bounded VFS dependency snapshot/admission, dependency graph
+  discovery, API-set policy, per-module backing ownership, relocations and
+  imports across all modules, atomic multi-module mapping/publication, and
+  multi-module LDR integration. The kernel loader continues to reject import
+  directories until these stages are complete.
+
+- Follow-up hardening commit `ff8fe7aa8f01dc28c29b80e3081a318570c79e9e`
+  ensures any malformed dependency name clears the returned dependency count;
+  partial discovery results are never exposed as a successful-looking plan.
+
+- Exact-head Build/Boot run `49552330523` on
+  `dbbeb7a9c3af88cd7997d3f7ca1b16096378f405` caught two incorrectly escaped
+  NUL character constants in the new collector (`'\\\\0'` instead of
+  `'\\0'`) under `-Werror=multichar`. The failure occurred in the host PE
+  test compile, before kernel build or QEMU. Fixed both literals in
+  `b140437ec5dae9ac2689cab82e7c63d4dd9c1251`; the corrected head requires a
+  fresh exact-head Build/Boot run. Security Architecture passed on the failed
+  head but does not validate the C build.
+
+- The next exact-head run reached the PE host test and exposed a second
+  fixture-state issue: after expanding the import directory to three
+  descriptors for the deduplication case, the malformed missing-terminator
+  test still used the expanded size. Restored the original 40-byte extent
+  before that negative test in
+  `3027b3ad171d590b27aa581c09eed734b1dbce49`. Security Architecture passed
+  on the preceding test-failing head; the corrected head needs its own CI.
+
+
+## 2026-12-15 — DLL search policy and ownership hardening
+
+- Added a fail-closed DLL basename resolver for the first supported search
+  location only: `/Windows/System32/<basename>`. It does not consult the
+  application directory, current directory, PATH, or arbitrary filesystem
+  locations. Invalid names, path traversal, consecutive dots, non-DLL
+  suffixes, non-ASCII characters and truncation are rejected.
+- Added process-spawn contract self-tests for valid system DLL path formation
+  and invalid/traversal names.
+- Hardened per-process DLL shadow attachment: a maximum of 31 dependency
+  records leaves one registry slot for the EXE; image range, alignment,
+  maximum size, metadata bounds, name suffix, duplicates and base conflicts
+  are validated before ownership transfer.
+- Process teardown releases each DLL shadow after address-space destruction.
+  A failed contiguous free preserves that module's ownership fields so a
+  later teardown retry can continue without double-freeing earlier entries.
+- These changes are groundwork only. The VFS dependency snapshot/admission,
+  dependency graph recursion, API-set mapping, relocation, import binding,
+  multi-module LDR construction and atomic publication are still not complete.
+- Latest Build/Boot run `49558359242` on head
+  `a3ac0b885f9fa97d5c82abc5b8bba8c877bd531d`: ISO QEMU passed, but native
+  BIOS QEMU failed its persistent-storage milestone. The log shows native
+  persistence file creation returned VFS `-5`; the expected
+  ATA PIO -> MBR -> ProsenjitFS persistent-mount milestone was not emitted.
+  This is being tracked separately and must not be represented as a passing
+  native BIOS test. Security Architecture passed on that head.

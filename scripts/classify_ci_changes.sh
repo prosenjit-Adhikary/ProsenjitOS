@@ -58,6 +58,24 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       ;;
   esac
 
+  # Windows TEB/runtime sources and their host regression must always run
+  # the freestanding build (which compiles/runs windows_teb_test) plus both
+  # boot paths. The QEMU paths exercise the shared CPL3/GS entry and return
+  # machinery even before a Windows PE loader exists.
+  case "$path" in
+    user/windows/*|tests/windows_teb_test.c|tests/windows_peb_test.c|\
+    include/abi/windows_teb.h|include/abi/windows_peb.h|\
+    include/abi/windows_runtime.h|kernel/thread.c|kernel/memory.c|\
+    kernel/process.c|kernel/include/process.h|\
+    kernel/include/thread.h|kernel/include/memory.h)
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      native_build=true
+      native_boot=true
+      ;;
+  esac
+
   # GRUB configuration is an ISO boot contract; common entry/header code is
   # shared by GRUB and native BIOS and must be tested through both paths.
   case "$path" in

@@ -209,10 +209,10 @@ int address_space_map_user_page(struct pros_address_space *space,
     return 0;
 }
 
-int address_space_map_user_page_owned(struct pros_address_space *space,
-                                      uint64_t virtual_address,
-                                      uint64_t physical_address,
-                                      uint64_t flags) {
+static int address_space_map_user_page_owned_internal(
+    struct pros_address_space *space, uint64_t virtual_address,
+    uint64_t physical_address, uint64_t flags, int check_alias)
+{
     if (!space || !space->root || !user_va_valid(virtual_address) ||
         (physical_address & 0xFFFULL) ||
         (physical_address & ~PAGE_MASK) != 0 ||
@@ -222,12 +222,15 @@ int address_space_map_user_page_owned(struct pros_address_space *space,
         (flags & ~(PROSENJIT_PAGE_WRITABLE | PROSENJIT_PAGE_NX)) != 0 ||
         ((flags & PROSENJIT_PAGE_WRITABLE) && !(flags & PROSENJIT_PAGE_NX)))
         return -1;
-    if (physical_already_mapped(space, physical_address))
+    if (check_alias && physical_already_mapped(space, physical_address))
         return -1;
-    struct pros_owned_page *owned = (struct pros_owned_page *)kmalloc(sizeof(*owned));
+
+    struct pros_owned_page *owned =
+        (struct pros_owned_page *)kmalloc(sizeof(*owned));
     if (!owned)
         return -1;
-    if (address_space_map_user_page(space, virtual_address, physical_address, flags) != 0) {
+    if (address_space_map_user_page(space, virtual_address, physical_address,
+                                    flags) != 0) {
         kfree(owned);
         return -1;
     }
@@ -236,6 +239,28 @@ int address_space_map_user_page_owned(struct pros_address_space *space,
     owned->next = space->owned_pages;
     space->owned_pages = owned;
     return 0;
+}
+
+int address_space_map_user_page_owned(struct pros_address_space *space,
+                                      uint64_t virtual_address,
+                                      uint64_t physical_address,
+                                      uint64_t flags)
+{
+    return address_space_map_user_page_owned_internal(
+        space, virtual_address, physical_address, flags, 1);
+}
+
+int address_space_map_user_page_owned_fresh(struct pros_address_space *space,
+                                            uint64_t virtual_address,
+                                            uint64_t physical_address,
+                                            uint64_t flags)
+{
+    /*
+     * This avoids a full page-table alias scan for bulk loaders. It is safe
+     * only for a page freshly allocated by the PMM and not exposed elsewhere.
+     */
+    return address_space_map_user_page_owned_internal(
+        space, virtual_address, physical_address, flags, 0);
 }
 
 static void destroy_table(uint64_t *table, uint32_t level) {
