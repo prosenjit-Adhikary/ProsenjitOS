@@ -72,10 +72,12 @@ kernel syscall ABI. No Windows application execution claim is made yet.
 - `include/abi/windows_module_registry.h` and
   `module_registry.c` provide a bounded caller-owned registry for already
   mapped module images. Host tests cover case-insensitive module lookup,
-  named/ordinal exports, executable-section enforcement, duplicate/overlap
-  rejection, bounded forwarder chains, cycle rejection, extension
-  normalization, dotted `.dll` API-set contract names, and fail-closed
-  lookup when an API-set target is not explicitly registered.
+  named/ordinal exports (including public ordinal zero), executable-section
+  enforcement, duplicate/overlap rejection, bounded forwarder chains, cycle
+  rejection, extension normalization, dotted `.dll` API-set contract names,
+  and fail-closed lookup when an API-set target is not explicitly registered.
+  The import adapter distinguishes name imports from ordinal imports explicitly
+  so ordinal zero is not confused with a missing selector.
 - The registry does not own image mappings. Every registered image must stay
   mapped and immutable until the registration is removed. This implementation
   is currently exercised as a host-side component; it is not yet wired into
