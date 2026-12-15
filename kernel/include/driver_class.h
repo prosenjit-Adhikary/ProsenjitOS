@@ -10,15 +10,17 @@
  * advertise unsupported devices as operational.
  */
 
-#define PROS_INPUT_MAX_EVENTS 32u
-struct pros_input_event {
+/* Low-level driver sample; distinct from the versioned userspace input ABI. */
+#define PROS_DRIVER_INPUT_MAX_EVENTS 32u
+struct pros_driver_input_event {
     uint16_t type;
     uint16_t code;
     int32_t value;
 };
 
 struct pros_input_ops {
-    int (*read)(struct pros_driver_device *, struct pros_input_event *, uint32_t);
+    int (*read)(struct pros_driver_device *,
+                struct pros_driver_input_event *, uint32_t);
 };
 
 struct pros_display_mode {
