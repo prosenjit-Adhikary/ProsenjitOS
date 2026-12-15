@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "object.h"
 #include "address_space.h"
+#include "../../include/abi/windows_process_parameters.h"
 
 #define PROS_PROCESS_WAITERS_MAX 32u
 
@@ -73,6 +74,8 @@ struct pros_process {
     uint64_t user_stack_top;
     /* Nonzero only after explicit Windows PEB mapping for this process. */
     uint64_t windows_peb_user_va;
+    /* Process-owned normalized Windows RTL_USER_PROCESS_PARAMETERS mapping. */
+    uint64_t windows_process_parameters_user_va;
     struct pros_handle_table handles;
     struct pros_win_handle_table *windows_handles;
     struct pros_linux_fd_table *linux_fds;
@@ -100,6 +103,12 @@ uint64_t process_duplicate_guest_handle(
     struct pros_process *caller, uint64_t target_process_handle,
     uint64_t source_handle, uint32_t desired_access,
     uint8_t inheritable, uint8_t close_source);
+
+/* Build and map a bounded normalized Windows process-parameters block.
+ * Input buffers are kernel-owned UTF-16; mapping is reclaimed with the process. */
+int process_attach_windows_parameters(
+    struct pros_process *process, uint64_t parameters_user_va,
+    const struct pros_win_process_parameters_input *input);
 
 /* Map and initialize one process-shared Windows PEB; caller reserves its VA. */
 int process_attach_windows_peb(struct pros_process *process,
