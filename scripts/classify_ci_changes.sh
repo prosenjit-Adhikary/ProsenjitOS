@@ -94,6 +94,12 @@ while IFS= read -r path || [[ -n "$path" ]]; do
       # whenever its assertions change, without requiring a QEMU boot.
       kernel_build=true
       ;;
+    scripts/test_boot_initramfs_qemu_variants.py)
+      # Each trust-chain fixture is rebuilt into a separate ISO and booted.
+      kernel_build=true
+      iso_build=true
+      iso_boot=true
+      ;;
     scripts/build.sh|Makefile)
       kernel_build=true
       iso_build=true
