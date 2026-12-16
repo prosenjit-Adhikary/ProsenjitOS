@@ -89,11 +89,20 @@ static int thread_kernel_stack_valid(const struct pros_thread *thread) {
         return 0;
 
     for (uint32_t i = 0; i < PROS_THREAD_STACK_PAGE_COUNT; ++i) {
+        uint64_t page = thread->kernel_stack_pages[i];
         uint64_t va = expected_base + (uint64_t)i * PROSENJIT_PAGE_SIZE;
-        if (!thread->kernel_stack_pages[i] ||
-            paging_translate(va) != thread->kernel_stack_pages[i] ||
-            !physical_page_is_allocated(thread->kernel_stack_pages[i]))
+        if (!page || paging_translate(va) != page ||
+            !physical_page_is_allocated(page))
             return 0;
+
+        /*
+         * Each virtual stack page must own a distinct physical frame.
+         * Otherwise the release loop could free one frame more than once,
+         * and a later allocator user could receive a still-mapped alias.
+         */
+        for (uint32_t j = 0; j < i; ++j)
+            if (thread->kernel_stack_pages[j] == page)
+                return 0;
     }
     return 1;
 }
