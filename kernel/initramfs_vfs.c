@@ -60,9 +60,12 @@ static int cpio_init_trust_quarantine_selftest(struct pros_vfs_mount *mount)
         goto cleanup;
 
     /*
-     * The fixture's image digest is correct, but its key is not trusted.
-     * Even deliberately forged positive caller metadata must not prevent
-     * quarantine, and the ELF entry/stack must remain unpublished.
+     * The default QEMU fixture binds the correct image digest to an unknown
+     * key. The host fixture suite separately validates missing, malformed,
+     * and digest-mismatched manifests; this runtime assertion exercises the
+     * actual admission/quarantine path for the archive mounted in this boot.
+     * Forged positive caller metadata must never prevent quarantine, and the
+     * ELF entry/stack must remain unpublished.
      */
     if (pros_init_load(mount, &process, &spoofed_metadata, &result) !=
             PROS_INIT_ESECURITY ||
