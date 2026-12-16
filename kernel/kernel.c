@@ -1248,7 +1248,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             ipc_exit_thread.blocked_object != &ipc_exit_channel.object ||
             __atomic_load_n(&ipc_exit_channel.object.refcount, __ATOMIC_ACQUIRE) != 2u ||
             ipc_exit_channel.waiter_count != 0u) {
-            serial_write("ProsenjitOS: ERROR IPC waiter preflight was destructive\\n");
+            serial_write("ProsenjitOS: ERROR IPC waiter preflight was destructive\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
 
