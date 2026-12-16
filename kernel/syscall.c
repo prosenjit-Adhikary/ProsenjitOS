@@ -632,6 +632,27 @@ int syscall_selftest(struct pros_process *process) {
     volatile uint64_t frame[7] = { 0, 0, 0, 0, 0, 0, 0 };
     uint64_t saved_policy = process ? process->syscall_policy : 0;
 
+    /*
+     * Exercise the FILE ABI's fail-closed argument boundaries without
+     * requiring a mounted process root or consuming any VFS state. The
+     * initial process is not yet a userspace-running process at this point,
+     * so these checks intentionally cover malformed/null inputs only.
+     */
+    if (syscall_file_open(0, 0) != PROSENJIT_SYSCALL_EBADF)
+        return -5;
+    if (syscall_file_open(process, 0) != PROSENJIT_SYSCALL_EBADF)
+        return -6;
+    if (syscall_file_read(0, PROSENJIT_HANDLE_INVALID, 0, 0) !=
+            PROSENJIT_SYSCALL_EBADF)
+        return -7;
+    if (syscall_file_read(process, PROSENJIT_HANDLE_INVALID, 0,
+                          PROS_SYSCALL_FILE_READ_MAX + 1u) !=
+            PROSENJIT_SYSCALL_EBADF)
+        return -8;
+    if (syscall_file_read(process, PROSENJIT_HANDLE_INVALID, 0, 0) !=
+            PROSENJIT_SYSCALL_EBADF)
+        return -9;
+
     syscall_dispatch(regs, frame);
     if (regs[0] != PROSENJIT_SYSCALL_ENOSYS)
         return -1;
