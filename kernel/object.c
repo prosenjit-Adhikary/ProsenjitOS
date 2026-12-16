@@ -379,5 +379,35 @@ int object_lifetime_selftest(void)
         first.type != PROS_OBJECT_NONE || second.type != PROS_OBJECT_NONE ||
         object_selftest_destroy_count != 5u)
         return -20;
+
+    /* Two slots may legitimately own the same object; detect an impossible
+     * aggregate refcount before detaching either slot. */
+    struct pros_object shared;
+    struct pros_handle_table shared_table;
+    object_init(&shared, PROS_OBJECT_FILE);
+    handle_table_init(&shared_table);
+    if (object_set_destructor(&shared, object_selftest_destroy) != 0)
+        return -21;
+    uint64_t shared_a = handle_alloc(&shared_table, &shared,
+                                     PROSENJIT_CAP_READ);
+    uint64_t shared_b = handle_alloc(&shared_table, &shared,
+                                     PROSENJIT_CAP_READ);
+    if (shared_a == PROSENJIT_HANDLE_INVALID ||
+        shared_b == PROSENJIT_HANDLE_INVALID ||
+        object_release(&shared) != 0 ||
+        __atomic_load_n(&shared.refcount, __ATOMIC_ACQUIRE) != 2u)
+        return -22;
+    __atomic_store_n(&shared.refcount, 1u, __ATOMIC_RELEASE);
+    if (handle_table_close_all(&shared_table) == 0 ||
+        shared_table.entries[handle_slot(shared_a)].object != &shared ||
+        shared_table.entries[handle_slot(shared_b)].object != &shared ||
+        shared.type != PROS_OBJECT_FILE ||
+        object_selftest_destroy_count != 5u)
+        return -23;
+    __atomic_store_n(&shared.refcount, 2u, __ATOMIC_RELEASE);
+    if (handle_table_close_all(&shared_table) != 0 ||
+        shared.type != PROS_OBJECT_NONE ||
+        object_selftest_destroy_count != 6u)
+        return -24;
     return 0;
 }
