@@ -285,6 +285,7 @@ static int thread_initialize(struct pros_thread *thread,
     for (size_t i = 0; i < sizeof(thread->user_interrupt_frame_storage) / sizeof(uint64_t); ++i)
         ((uint64_t *)&thread->user_interrupt_frame_storage)[i] = 0;
     thread->wait_channel = 0;
+    thread->blocked_object = 0;
     thread->blocked_syscall = 0;
     thread->context.r15 = 0;
     thread->context.r14 = 0;
@@ -381,6 +382,7 @@ int thread_terminate_process(struct pros_process *process) {
             (void)ipc_channel_cancel_waiter((struct pros_ipc_channel *)thread->wait_channel, thread);
             thread->wait_channel = 0;
         }
+        if (thread->blocked_object) { (void)object_release(thread->blocked_object); thread->blocked_object = 0; }
         thread->blocked_syscall = 0;
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
@@ -440,6 +442,7 @@ int thread_reap_process(struct pros_process *process) {
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
         thread->wait_channel = 0;
+        if (thread->blocked_object) { (void)object_release(thread->blocked_object); thread->blocked_object = 0; }
         thread->blocked_syscall = 0;
     }
     return 0;
@@ -470,6 +473,7 @@ int thread_reap_kernel(struct pros_thread *thread) {
     thread->interrupt_frame = 0;
     thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
     thread->wait_channel = 0;
+    if (thread->blocked_object) { (void)object_release(thread->blocked_object); thread->blocked_object = 0; }
     thread->blocked_syscall = 0;
     return 0;
 }

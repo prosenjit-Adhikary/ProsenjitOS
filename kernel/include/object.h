@@ -34,6 +34,7 @@ struct pros_handle_entry {
 };
 
 struct pros_handle_table {
+    volatile uint32_t lock;
     struct pros_handle_entry entries[PROSENJIT_HANDLE_MAX];
 };
 
@@ -49,6 +50,12 @@ void handle_table_init(struct pros_handle_table *table);
 uint64_t handle_alloc(struct pros_handle_table *table,
                       struct pros_object *object,
                       uint64_t rights);
+/* Acquire pins the object until the caller releases it with object_release(). */
+int handle_acquire(struct pros_handle_table *table,
+                   uint64_t handle, uint64_t required_rights,
+                   uint16_t expected_type, struct pros_object **object_out,
+                   uint64_t *rights_out);
+int handle_table_validate(struct pros_handle_table *table, uint64_t allowed_rights);
 int handle_check(const struct pros_handle_table *table,
                  uint64_t handle,
                  uint64_t required_rights,
