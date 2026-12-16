@@ -1238,9 +1238,22 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         ipc_exit_thread.blocked_object = &ipc_exit_channel.object;
         ipc_exit_thread.wait_channel = &ipc_exit_channel;
         ipc_exit_thread.blocked_syscall = PROSENJIT_SYS_IPC_RECEIVE;
+
+        /* Missing channel registration must reject exit before any mutation. */
+        uint32_t ipc_exit_original_state = ipc_exit_process.state;
+        if (process_exit(&ipc_exit_process, 21) == 0 ||
+            ipc_exit_process.state != ipc_exit_original_state ||
+            ipc_exit_thread.state != PROS_THREAD_BLOCKED ||
+            ipc_exit_thread.wait_channel != &ipc_exit_channel ||
+            ipc_exit_thread.blocked_object != &ipc_exit_channel.object ||
+            __atomic_load_n(&ipc_exit_channel.object.refcount, __ATOMIC_ACQUIRE) != 2u ||
+            ipc_exit_channel.waiter_count != 0u) {
+            serial_write("ProsenjitOS: ERROR IPC waiter preflight was destructive\\n");
+            for (;;) __asm__ volatile ("cli; hlt");
+        }
+
         ipc_exit_channel.waiters[0] = &ipc_exit_thread;
         ipc_exit_channel.waiter_count = 1u;
-
         if (process_exit(&ipc_exit_process, 22) != 0 ||
             thread_state(&ipc_exit_thread) != PROS_THREAD_DEAD ||
             ipc_exit_channel.waiter_count != 0u ||
