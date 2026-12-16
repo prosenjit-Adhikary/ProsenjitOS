@@ -430,15 +430,19 @@ int thread_reap_process(struct pros_process *process) {
         if (thread->state != PROS_THREAD_DEAD || thread->wait_channel ||
             thread_is_queued(thread))
             return -1;
-        if (thread->kernel_stack_base) {
-            if (stack_base > UINT64_MAX - thread->kernel_stack_size)
-                return -1;
-            uint64_t stack_top = stack_base + thread->kernel_stack_size;
-            if (active_tss_stack == stack_top ||
-                (rsp >= stack_base && rsp < stack_top) ||
-                !thread_kernel_stack_valid(thread))
-                return -1;
-        }
+        /*
+         * Every registered process thread owns a guarded kernel stack.
+         * A missing base is corruption, not an optional-stack case: accepting
+         * it here would detach the thread while leaking its slot/pages.
+         */
+        if (!thread->kernel_stack_base ||
+            stack_base > UINT64_MAX - thread->kernel_stack_size ||
+            !thread_kernel_stack_valid(thread))
+            return -1;
+        uint64_t stack_top = stack_base + thread->kernel_stack_size;
+        if (active_tss_stack == stack_top ||
+            (rsp >= stack_base && rsp < stack_top))
+            return -1;
     }
 
     /*
