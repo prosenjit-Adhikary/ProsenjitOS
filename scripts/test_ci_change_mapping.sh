@@ -53,6 +53,12 @@ run_case native-image-formatter tools/mkprosenjitfs.c \
 run_case usb-fixture-builder scripts/create_usb_dual_fs_image.py \
   kernel_build true iso_build true iso_boot true native_build false native_boot false
 
+run_case initramfs-fixture-generator scripts/create_boot_test_initramfs.py \
+  kernel_build true iso_build true iso_boot true native_build false native_boot false
+
+run_case initramfs-fixture-regression scripts/test_boot_initramfs_fixtures.py \
+  kernel_build true iso_build false iso_boot false native_build false native_boot false
+
 run_case build-orchestration scripts/build.sh \
   kernel_build true iso_build true native_build true iso_boot false native_boot false
 
