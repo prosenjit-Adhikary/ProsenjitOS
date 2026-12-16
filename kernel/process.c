@@ -290,19 +290,33 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
         process_has_children(process))
         return -1;
 
+    /*
+     * Validate all ownership edges before the CR3 transition. This ensures
+     * known termination failures cannot leave the process running in the
+     * kernel address space with its process state still published as current.
+     */
+    if (thread_process_termination_preflight(process) != 0)
+        return -1;
+
     if (current_process == process) {
-        /*
-         * Return to the kernel address space before terminating the current
-         * process. A failed CR3 transition leaves both process and thread
-         * state untouched, so the exit remains retryable.
-         */
         if (paging_switch_kernel() != 0)
             return -1;
-        current_process = 0;
     }
 
-    if (thread_terminate_process(process) != 0)
+    if (thread_terminate_process(process) != 0) {
+        /*
+         * The termination routine repeats its preflight. If an unexpected
+         * change is observed after switching CR3, restore the process address
+         * space before returning a retryable failure.
+         */
+        if (current_process == process &&
+            address_space_switch(&process->address_space) != 0)
+            return -2;
         return -1;
+    }
+
+    if (current_process == process)
+        current_process = 0;
 
     /* Publish the exit result only after the irreversible thread transition
      * has succeeded, keeping failed exits observationally non-destructive. */

@@ -376,14 +376,13 @@ int thread_process_reapable(const struct pros_process *process) {
     return 1;
 }
 
-int thread_terminate_process(struct pros_process *process) {
+/*
+ * Check every blocked-object ownership edge before process termination starts.
+ * Callers may use this before changing address-space state; the termination
+ * routine repeats the check immediately before its mutation phase.
+ */
+int thread_process_termination_preflight(const struct pros_process *process) {
     if (!process) return -1;
-
-    /*
-     * Validate every blocked-object ownership edge before changing the run
-     * queue or any thread state. Otherwise a corrupt zero refcount discovered
-     * during the mutation loop would be silently discarded by object_release.
-     */
     for (struct pros_thread *thread = thread_registry; thread;
          thread = thread->registry_next) {
         if (thread->process != process || !thread->blocked_object)
@@ -392,6 +391,12 @@ int thread_terminate_process(struct pros_process *process) {
                             __ATOMIC_ACQUIRE) == 0u)
             return -1;
     }
+    return 0;
+}
+
+int thread_terminate_process(struct pros_process *process) {
+    if (thread_process_termination_preflight(process) != 0)
+        return -1;
 
     int terminated_current = 0;
 
