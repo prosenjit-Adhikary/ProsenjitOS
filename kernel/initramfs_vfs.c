@@ -2,6 +2,7 @@
 
 #include "block.h"
 #include "heap.h"
+#include "process.h"
 #include "vfs_provider.h"
 
 #define CPIO_VFS_STATE_MAGIC 0x43505646u

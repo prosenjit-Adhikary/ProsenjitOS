@@ -452,11 +452,13 @@ int process_root_lifetime_selftest(struct pros_vfs_mount *mount)
 
     if (process_release_resources(&process) != 0)
         return -5;
-    process.state = PROS_PROCESS_DEAD;
-    if (process_root_mount(&process) != 0)
+    if (process.root_vnode != 0)
         return -6;
-    if (object_release(&process.object) != 0)
+    if (process_root_mount(&process) != 0)
         return -7;
+    process.state = PROS_PROCESS_DEAD;
+    if (object_release(&process.object) != 0)
+        return -8;
     return 0;
 }
 
