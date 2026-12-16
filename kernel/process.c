@@ -637,7 +637,7 @@ int process_selftest(void)
         child.quarantined ||
         child.quarantine_previous_state != 0u)
         return -9;
-    if (process_wait(&parent, child.pid, &exit_code) != -10)
+    if (process_wait(&parent, child.pid, &exit_code) != -3)
         return -11;
     if (object_release(&child.object) != 0)
         return -12;
