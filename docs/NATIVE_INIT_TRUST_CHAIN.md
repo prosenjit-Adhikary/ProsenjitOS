@@ -193,8 +193,11 @@ Keep generic metadata admission separate from cryptographic admission.
 - The boot initramfs fixture now carries a minimal ELF64 `/init` and a
   structurally valid `/init.manifest` whose digest matches but whose key ID is
   intentionally absent from the production trust store. The VFS self-test
-  reads both files through the mounted read-only provider, verifies the digest,
-  and asserts the verifier returns UNKNOWN before any execution is attempted.
+  reads both files through the mounted read-only provider, validates the ELF
+  and digest, and asserts the verifier returns UNKNOWN before any execution is
+  attempted. A second end-to-end VFS self-test calls `pros_init_load()` with
+  deliberately forged positive caller metadata and proves that the unknown-key
+  image is quarantined while its user entry and stack remain unpublished.
 - `pros_init_load()` now requires the exact 160-byte `/init.manifest`, parses
   it, checks the complete image digest, and verifies the signer against the
   kernel-owned trust store. Missing/malformed manifests and all verification

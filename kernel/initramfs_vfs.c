@@ -1,6 +1,8 @@
 #include "initramfs_vfs.h"
 #include "init.h"
 #include "init_manifest.h"
+#include "intent.h"
+#include "security_quarantine.h"
 
 #include "block.h"
 #include "heap.h"
@@ -33,6 +35,63 @@ static const struct pros_vfs_vnode_ops cpio_directory_vnode_ops;
 static const struct pros_vfs_vnode_ops cpio_file_vnode_ops;
 static const struct pros_vfs_file_ops cpio_file_ops;
 static struct pros_vfs_provider cpio_provider;
+
+static int cpio_init_trust_quarantine_selftest(struct pros_vfs_mount *mount)
+{
+    struct pros_process process;
+    struct pros_file_security_metadata spoofed_metadata = {
+        .format_valid = 1u,
+        .signature_valid = 1u,
+        .signature_present = 1u,
+        .local_trusted = 1u,
+        .local_denied = 0u,
+        .reputation = PROS_FILE_REPUTATION_CLEAN,
+        .provenance_known = 1u
+    };
+    struct pros_elf_load_result result = {0};
+    uint32_t quarantine_before = pros_security_quarantine_count();
+    int initialized = 0;
+
+    if (!mount || process_init(&process, 0x1A17u,
+                               PROS_SECURITY_LIMITED) != 0)
+        return -1;
+    initialized = 1;
+    if (process_set_state(&process, PROS_PROCESS_READY) != 0)
+        goto cleanup;
+
+    /*
+     * The fixture's image digest is correct, but its key is not trusted.
+     * Even deliberately forged positive caller metadata must not prevent
+     * quarantine, and the ELF entry/stack must remain unpublished.
+     */
+    if (pros_init_load(mount, &process, &spoofed_metadata, &result) !=
+            PROS_INIT_ESECURITY ||
+        !security_is_quarantined(&process) ||
+        process.user_entry != 0u ||
+        process.user_stack_top != 0u ||
+        pros_security_quarantine_count() != quarantine_before + 1u)
+        goto cleanup;
+
+    if (pros_security_quarantine_release_owner(process.pid) != 1 ||
+        security_clear_quarantine(&process) != 0)
+        goto cleanup;
+    if (address_space_destroy(&process.address_space) != 0)
+        goto cleanup;
+    if (object_release(&process.object) != 0)
+        return -1;
+    return 0;
+
+cleanup:
+    if (initialized) {
+        (void)pros_security_quarantine_release_owner(process.pid);
+        if (security_is_quarantined(&process))
+            (void)security_clear_quarantine(&process);
+        if (process.address_space.root != 0)
+            (void)address_space_destroy(&process.address_space);
+        (void)object_release(&process.object);
+    }
+    return -1;
+}
 
 
 static int cpio_block_read(struct pros_block_device *device, uint64_t lba,
@@ -526,6 +585,9 @@ int pros_initramfs_vfs_selftest(const struct pros_initramfs *filesystem,
         }
         kfree(init_image);
     }
+
+    if (cpio_init_trust_quarantine_selftest(mount) != 0)
+        return PROS_VFS_EIO;
 
     rc = vfs_kernel_dir_open(mount, "/etc", &directory);
     if (rc != PROS_VFS_OK)
