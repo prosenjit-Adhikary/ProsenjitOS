@@ -4,6 +4,7 @@
 #include "heap.h"
 #include "memory.h"
 #include "paging.h"
+#include "../include/abi/syscall.h"
 
 static struct pros_thread *runq_head;
 static struct pros_thread *runq_tail;
