@@ -841,6 +841,22 @@ int process_selftest(void)
         __atomic_load_n(&child.object.refcount, __ATOMIC_ACQUIRE) != 1u)
         return -35;
 
+    /* A root vnode without provider operations must fail before thread reap. */
+    static struct pros_vfs_vnode invalid_root_vnode;
+    invalid_root_vnode.initialized = 1u;
+    invalid_root_vnode.refcount = 1u;
+    invalid_root_vnode.ops = 0;
+    child.root_vnode = &invalid_root_vnode;
+    int invalid_root_wait_rc = process_wait(&parent, child.pid, &exit_code);
+    if (invalid_root_wait_rc != -3 || child.reaping ||
+        child.root_vnode != &invalid_root_vnode ||
+        blocked_ref_test_thread.process != &child ||
+        !blocked_ref_test_thread.kernel_stack_base)
+        return -40;
+    child.root_vnode = 0;
+    invalid_root_vnode.initialized = 0u;
+    invalid_root_vnode.refcount = 0u;
+
     if (process_wait(&parent, child.pid, &exit_code) != 0 ||
         exit_code != 42 ||
         process_lookup(child.pid) != 0)
