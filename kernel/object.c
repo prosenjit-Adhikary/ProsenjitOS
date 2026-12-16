@@ -143,8 +143,13 @@ int handle_table_close_all(struct pros_handle_table *table) {
     for (uint32_t i = 1u; i < PROSENJIT_HANDLE_MAX; ++i) {
         struct pros_handle_entry *entry = &table->entries[i];
         if (!entry->object) continue;
+        uint32_t table_owned_refs = 0u;
+        for (uint32_t j = 1u; j < PROSENJIT_HANDLE_MAX; ++j)
+            if (table->entries[j].object == entry->object)
+                ++table_owned_refs;
         if (entry->generation == 0u ||
-            __atomic_load_n(&entry->object->refcount, __ATOMIC_ACQUIRE) == 0u ||
+            __atomic_load_n(&entry->object->refcount, __ATOMIC_ACQUIRE) <
+                table_owned_refs ||
             entry->object->type == PROS_OBJECT_NONE ||
             (entry->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u) {
             handle_table_unlock(table, flags);
