@@ -174,8 +174,11 @@ Keep generic metadata admission separate from cryptographic admission.
   domain-separated signature-message builder now exist and are built/tested.
   They validate structure and bind image bytes, but do not verify signatures
   or authorize a signer.
-- There is no immutable production trust store, verified-key lookup, typed
-  execution authorization token, durable revocation store, or durable
-  anti-rollback counter.
+- A kernel-owned trust-store lookup API now exists with purpose, enabled, and
+  revoked-state handling. Its production table contains zero keys and a
+  sentinel only; unknown IDs fail closed. No production trust anchor is
+  provisioned, and manifest verification is not yet connected to this lookup.
+- There is no typed execution authorization token, durable revocation store,
+  or durable anti-rollback counter.
 - Therefore `/init` must remain non-executable. This is intentional fail-closed
   behavior, not a missing check to bypass.
