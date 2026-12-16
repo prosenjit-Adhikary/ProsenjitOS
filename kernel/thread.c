@@ -98,8 +98,13 @@ static int thread_kernel_stack_valid(const struct pros_thread *thread) {
     return 1;
 }
 
-static int thread_kernel_stack_release(struct pros_thread *thread) {
-    if (!thread_kernel_stack_valid(thread)) return -1;
+/*
+ * Commit half of stack release. Call only after every stack in the owning
+ * reap transaction has passed thread_kernel_stack_valid(). The paging and
+ * physical-free primitives are void interfaces; validation is kept out of
+ * this phase so a late check cannot interrupt a multi-thread reap.
+ */
+static void thread_kernel_stack_release_validated(struct pros_thread *thread) {
     uint32_t slot = thread->kernel_stack_slot;
     uint64_t stack_base = (uint64_t)(uintptr_t)thread->kernel_stack_base;
 
@@ -113,6 +118,11 @@ static int thread_kernel_stack_release(struct pros_thread *thread) {
     thread->kernel_stack_base = 0;
     thread->kernel_stack_size = 0;
     thread->kernel_stack_slot = PROS_THREAD_STACK_SLOT_COUNT;
+}
+
+static int thread_kernel_stack_release(struct pros_thread *thread) {
+    if (!thread_kernel_stack_valid(thread)) return -1;
+    thread_kernel_stack_release_validated(thread);
     return 0;
 }
 
@@ -431,6 +441,13 @@ int thread_reap_process(struct pros_process *process) {
         }
     }
 
+    /*
+     * Detach all matching records into a private chain first. No resource
+     * release or fallible validation is allowed while the live registry is
+     * being edited.
+     */
+    struct pros_thread *detached = 0;
+    struct pros_thread **detached_tail = &detached;
     struct pros_thread **link = &thread_registry;
     while (*link) {
         struct pros_thread *thread = *link;
@@ -439,16 +456,31 @@ int thread_reap_process(struct pros_process *process) {
             continue;
         }
         *link = thread->registry_next;
-        if (thread->kernel_stack_base &&
-            thread_kernel_stack_release(thread) != 0)
-            return -1;
         thread->registry_next = 0;
+        *detached_tail = thread;
+        detached_tail = &thread->registry_next;
         thread->process = 0;
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
         thread->wait_channel = 0;
-        if (thread->blocked_object) { (void)object_release(thread->blocked_object); thread->blocked_object = 0; }
         thread->blocked_syscall = 0;
+    }
+
+    /*
+     * Every stack was validated in the preflight above. This commit phase has
+     * no failure return: release stacks and blocked-object references only
+     * after the entire process thread set is absent from the live registry.
+     */
+    while (detached) {
+        struct pros_thread *thread = detached;
+        detached = thread->registry_next;
+        thread->registry_next = 0;
+        if (thread->kernel_stack_base)
+            thread_kernel_stack_release_validated(thread);
+        if (thread->blocked_object) {
+            (void)object_release(thread->blocked_object);
+            thread->blocked_object = 0;
+        }
     }
     return 0;
 }
