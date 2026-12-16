@@ -22,6 +22,25 @@ static void ipc_unlock(struct pros_ipc_channel *channel, uint64_t irq_flags) {
         __asm__ volatile ("sti" ::: "memory");
 }
 
+/* Caller holds the channel lock. Reject holes, aliases, and stale tail entries. */
+static int ipc_waiters_valid_locked(const struct pros_ipc_channel *channel) {
+    if (!channel || channel->waiter_count > PROSENJIT_IPC_CAPACITY)
+        return 0;
+    for (uint32_t i = 0; i < channel->waiter_count; ++i) {
+        if (!channel->waiters[i])
+            return 0;
+        for (uint32_t j = i + 1u; j < channel->waiter_count; ++j) {
+            if (channel->waiters[i] == channel->waiters[j])
+                return 0;
+        }
+    }
+    for (uint32_t i = channel->waiter_count; i < PROSENJIT_IPC_CAPACITY; ++i) {
+        if (channel->waiters[i])
+            return 0;
+    }
+    return 1;
+}
+
 static int ipc_channel_valid(const struct pros_ipc_channel *channel) {
     return channel &&
            channel->object.type == PROS_OBJECT_IPC &&
@@ -54,6 +73,10 @@ int ipc_channel_send(struct pros_ipc_channel *channel,
     if (length != 0 && !data) return PROSENJIT_IPC_EINVAL;
 
     uint64_t irq_flags = ipc_lock(channel);
+    if (!ipc_waiters_valid_locked(channel)) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
     if (channel->count == PROSENJIT_IPC_CAPACITY) {
         ipc_unlock(channel, irq_flags);
         return PROSENJIT_IPC_EFULL;
@@ -130,6 +153,10 @@ int ipc_channel_wait(struct pros_ipc_channel *channel, struct pros_thread *threa
     if (!ipc_channel_valid(channel) || !thread || thread_current() != thread)
         return PROSENJIT_IPC_EINVAL;
     uint64_t irq_flags = ipc_lock(channel);
+    if (!ipc_waiters_valid_locked(channel)) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
     /*
      * A queued message takes precedence over waiter capacity: callers must
      * retry receive instead of blocking after a sender has already won.
@@ -161,6 +188,10 @@ int ipc_channel_cancel_waiter(struct pros_ipc_channel *channel,
                                 struct pros_thread *thread) {
     if (!ipc_channel_valid(channel) || !thread) return PROSENJIT_IPC_EINVAL;
     uint64_t irq_flags = ipc_lock(channel);
+    if (!ipc_waiters_valid_locked(channel)) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
     for (uint32_t i = 0; i < channel->waiter_count; ++i) {
         if (channel->waiters[i] != thread) continue;
         for (uint32_t j = i + 1; j < channel->waiter_count; ++j)
@@ -179,6 +210,10 @@ int ipc_channel_has_waiter(struct pros_ipc_channel *channel,
     if (!ipc_channel_valid(channel) || !thread)
         return PROSENJIT_IPC_EINVAL;
     uint64_t irq_flags = ipc_lock(channel);
+    if (!ipc_waiters_valid_locked(channel)) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
     uint32_t matches = 0u;
     for (uint32_t i = 0; i < channel->waiter_count; ++i) {
         if (channel->waiters[i] == thread)
@@ -194,6 +229,10 @@ int ipc_channel_has_waiter(struct pros_ipc_channel *channel,
 int ipc_channel_wake_one(struct pros_ipc_channel *channel) {
     if (!ipc_channel_valid(channel)) return PROSENJIT_IPC_EINVAL;
     uint64_t irq_flags = ipc_lock(channel);
+    if (!ipc_waiters_valid_locked(channel)) {
+        ipc_unlock(channel, irq_flags);
+        return PROSENJIT_IPC_EINVAL;
+    }
     /*
      * A waiter is resumed only when a message is available. This also lets
      * the scheduler retry a wakeup that arrived before its fresh interrupt
