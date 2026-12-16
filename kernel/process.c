@@ -495,6 +495,35 @@ int process_root_lifetime_selftest(struct pros_vfs_mount *mount)
         return -3;
     }
 
+    /*
+     * The root may be pinned by a process before it is scheduled, but the
+     * process-scoped VFS entry points must not let another execution context
+     * exercise that process's filesystem authority. During this boot-time
+     * selftest the probe process is deliberately not current.
+     */
+    if (process_current() == &process) {
+        (void)process_release_resources(&process);
+        process.state = PROS_PROCESS_DEAD;
+        (void)object_release(&process.object);
+        return -4;
+    }
+    struct pros_vfs_vnode *lookup_result =
+        (struct pros_vfs_vnode *)(uintptr_t)1u;
+    struct pros_vfs_file unopened_file;
+    struct pros_vfs_dir unopened_directory;
+    if (process_vfs_path_lookup(&process, "/", &lookup_result) !=
+            PROS_VFS_EPERM || lookup_result != 0 ||
+        process_vfs_file_open(&process, "/etc/prosenjitos-boot-handoff.txt",
+                              PROS_VFS_O_READ, &unopened_file) !=
+            PROS_VFS_EPERM ||
+        process_vfs_dir_open(&process, "/etc", &unopened_directory) !=
+            PROS_VFS_EPERM) {
+        (void)process_release_resources(&process);
+        process.state = PROS_PROCESS_DEAD;
+        (void)object_release(&process.object);
+        return -5;
+    }
+
     /* Provider-aware deactivation must see the owned root vnode and refuse. */
     if (vfs_mount_deactivate_provider(mount, mount->provider) !=
         PROS_VFS_EBUSY) {
