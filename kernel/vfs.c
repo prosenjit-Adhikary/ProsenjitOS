@@ -1165,7 +1165,7 @@ int vfs_vnode_put(struct pros_vfs_vnode *vnode)
 {
     uint32_t count;
 
-    if (!vnode || !vnode->initialized)
+    if (!vnode || !vnode->initialized || !vnode->ops)
         return PROS_VFS_EINVAL;
 
     count = __atomic_load_n(&vnode->refcount, __ATOMIC_ACQUIRE);
