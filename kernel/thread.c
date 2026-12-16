@@ -413,14 +413,50 @@ int thread_process_termination_preflight(const struct pros_process *process) {
 }
 
 int thread_terminate_process(struct pros_process *process) {
-    if (thread_process_termination_preflight(process) != 0)
+    /*
+     * Termination spans multiple IPC channels and scheduler structures. Keep
+     * the single CPU from scheduling another thread between preflight and
+     * waiter removal; IPC helpers preserve this caller's disabled-IRQ state.
+     */
+    uint64_t irq_flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(irq_flags) :: "memory");
+    if (thread_process_termination_preflight(process) != 0) {
+        if (irq_flags & (1ull << 9))
+            __asm__ volatile ("sti" ::: "memory");
         return -1;
+    }
 
-    int terminated_current = 0;
+    int terminated_current = thread_process_is_current(process);
+    /*
+     * Publish the bootstrap RSP0 before changing scheduler/thread ownership.
+     * Failure leaves the process and all its threads untouched and retryable.
+     */
+    if (terminated_current && thread_activate_bootstrap_stack() != 0) {
+        if (irq_flags & (1ull << 9))
+            __asm__ volatile ("sti" ::: "memory");
+        return -1;
+    }
 
-    /* Remove process-owned threads from the run queue before clearing their
-     * next/prev links. These fields are the run-queue links, so clearing them
-     * first can truncate traversal of unrelated runnable threads. */
+    /*
+     * Preflight validated every waiter. With local interrupts disabled and
+     * the scheduler single-CPU, each cancellation must succeed before queue
+     * links or thread ownership are mutated.
+     */
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next) {
+        if (thread->process != process || thread->state == PROS_THREAD_DEAD ||
+            !thread->wait_channel)
+            continue;
+        if (ipc_channel_cancel_waiter(
+                (struct pros_ipc_channel *)thread->wait_channel, thread) !=
+            PROSENJIT_IPC_OK) {
+            if (irq_flags & (1ull << 9))
+                __asm__ volatile ("sti" ::: "memory");
+            return -1;
+        }
+    }
+
+    /* Remove process-owned threads before clearing their run-queue links. */
     struct pros_thread *prev = 0;
     struct pros_thread *it = runq_head;
     while (it) {
@@ -436,15 +472,16 @@ int thread_terminate_process(struct pros_process *process) {
         it = next;
     }
 
-    for (struct pros_thread *thread = thread_registry; thread; thread = thread->registry_next) {
-        if (thread->process != process || thread->state == PROS_THREAD_DEAD) continue;
-        if (thread == current_thread)
-            terminated_current = 1;
-        if (thread->wait_channel) {
-            (void)ipc_channel_cancel_waiter((struct pros_ipc_channel *)thread->wait_channel, thread);
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next) {
+        if (thread->process != process || thread->state == PROS_THREAD_DEAD)
+            continue;
+        if (thread->wait_channel)
             thread->wait_channel = 0;
+        if (thread->blocked_object) {
+            (void)object_release(thread->blocked_object);
+            thread->blocked_object = 0;
         }
-        if (thread->blocked_object) { (void)object_release(thread->blocked_object); thread->blocked_object = 0; }
         thread->blocked_syscall = 0;
         thread->interrupt_frame = 0;
         thread->interrupt_frame_kind = PROS_INTERRUPT_FRAME_NONE;
@@ -453,13 +490,11 @@ int thread_terminate_process(struct pros_process *process) {
         thread->state = PROS_THREAD_DEAD;
     }
 
-    /* No dead process thread may remain visible as the current thread. */
-    if (terminated_current) {
+    if (terminated_current)
         current_thread = 0;
-        /* The dead thread may be reaped after this transition. */
-        (void)thread_activate_bootstrap_stack();
-    }
 
+    if (irq_flags & (1ull << 9))
+        __asm__ volatile ("sti" ::: "memory");
     return 0;
 }
 
