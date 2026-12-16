@@ -388,6 +388,10 @@ int thread_process_termination_preflight(const struct pros_process *process) {
          thread = thread->registry_next) {
         if (thread->process != process)
             continue;
+        /* A dead thread must have relinquished every blocking ownership edge. */
+        if (thread->state == PROS_THREAD_DEAD &&
+            (thread->wait_channel || thread->blocked_object))
+            return -1;
         if (thread->blocked_object &&
             __atomic_load_n(&thread->blocked_object->refcount,
                             __ATOMIC_ACQUIRE) == 0u)
@@ -450,6 +454,8 @@ int thread_terminate_process(struct pros_process *process) {
         if (ipc_channel_cancel_waiter(
                 (struct pros_ipc_channel *)thread->wait_channel, thread) !=
             PROSENJIT_IPC_OK) {
+            if (terminated_current)
+                thread_restore_kernel_stack(current_thread);
             if (irq_flags & (1ull << 9))
                 __asm__ volatile ("sti" ::: "memory");
             return -1;
