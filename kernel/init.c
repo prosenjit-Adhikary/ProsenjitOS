@@ -3,25 +3,83 @@
 #include "security_exec.h"
 #include "init_manifest.h"
 
+static int init_read_exact_file(struct pros_vfs_mount *mount,
+                                const char *path,
+                                uint8_t *buffer,
+                                uint64_t expected_length)
+{
+    struct pros_vfs_file file = {0};
+    uint64_t total = 0u;
+
+    if (!mount || !path || !buffer || expected_length == 0u)
+        return PROS_INIT_EINVAL;
+    if (vfs_kernel_file_open(mount, path, PROS_VFS_O_READ, &file) !=
+        PROS_VFS_OK)
+        return PROS_INIT_ENOENT;
+    if (!file.vnode || file.vnode->type != PROS_VFS_NODE_FILE ||
+        file.vnode->size != expected_length) {
+        (void)vfs_file_close(&file);
+        return PROS_INIT_EFORMAT;
+    }
+
+    while (total < expected_length) {
+        uint32_t want = (uint32_t)((expected_length - total) > 65536u
+                                   ? 65536u : expected_length - total);
+        uint32_t got = 0u;
+        int rc = vfs_file_read(&file, buffer + total, want, &got);
+        if (rc != PROS_VFS_OK || got == 0u || got > want) {
+            (void)vfs_file_close(&file);
+            return PROS_INIT_EIO;
+        }
+        total += got;
+    }
+
+    if (vfs_file_close(&file) != PROS_VFS_OK)
+        return PROS_INIT_EIO;
+    return PROS_INIT_OK;
+}
+
+static int init_quarantine_untrusted(struct pros_vfs_mount *mount,
+                                     struct pros_process *process,
+                                     const uint8_t *image,
+                                     uint64_t image_length)
+{
+    struct pros_file_security_metadata metadata = {0};
+    struct pros_file_admission_record admission;
+    uint64_t quarantine_id = 0u;
+
+    metadata.format_valid = 1u;
+    metadata.reputation = PROS_FILE_REPUTATION_UNAVAILABLE;
+    if (vfs_file_admit(mount, image, image_length, &metadata, &admission) !=
+        PROS_VFS_OK)
+        return PROS_INIT_ESECURITY;
+
+    (void)pros_security_exec_admit(process, &admission, 0u, &quarantine_id);
+    return PROS_INIT_ESECURITY;
+}
+
 int pros_init_load(struct pros_vfs_mount *mount,
                    struct pros_process *process,
                    const struct pros_file_security_metadata *metadata,
                    struct pros_elf_load_result *result)
 {
     struct pros_vfs_file file;
-    struct pros_file_admission_record admission;
-    struct pros_file_security_metadata init_metadata = {0};
+    struct pros_file_admission_record admission = {0};
+    struct pros_init_manifest manifest;
     struct pros_init_authorization init_authorization = {0};
+    uint8_t manifest_bytes[PROS_INIT_MANIFEST_BYTES];
     uint8_t *image = 0;
     uint64_t length;
-    uint32_t total = 0;
+    uint32_t total = 0u;
+    int manifest_rc;
 
     if (!mount || !process || !metadata || !result)
         return PROS_INIT_EINVAL;
     if (!mount->active)
         return PROS_INIT_EIO;
 
-    if (vfs_kernel_file_open(mount, "/init", PROS_VFS_O_READ, &file) != PROS_VFS_OK)
+    if (vfs_kernel_file_open(mount, "/init", PROS_VFS_O_READ, &file) !=
+        PROS_VFS_OK)
         return PROS_INIT_ENOENT;
 
     if (!file.vnode || file.vnode->type != PROS_VFS_NODE_FILE) {
@@ -30,7 +88,7 @@ int pros_init_load(struct pros_vfs_mount *mount,
     }
 
     length = file.vnode->size;
-    if (length == 0 || length > PROS_INIT_IMAGE_MAX ||
+    if (length == 0u || length > PROS_INIT_IMAGE_MAX ||
         length > UINT32_MAX) {
         (void)vfs_file_close(&file);
         return length > PROS_INIT_IMAGE_MAX ? PROS_INIT_EOVERFLOW
@@ -45,10 +103,10 @@ int pros_init_load(struct pros_vfs_mount *mount,
 
     while ((uint64_t)total < length) {
         uint32_t want = (uint32_t)((length - total) > 65536u
-                                   ? 65536u : (length - total));
-        uint32_t got = 0;
+                                   ? 65536u : length - total);
+        uint32_t got = 0u;
         int rc = vfs_file_read(&file, image + total, want, &got);
-        if (rc != PROS_VFS_OK || got == 0 || got > want) {
+        if (rc != PROS_VFS_OK || got == 0u || got > want) {
             kfree(image);
             (void)vfs_file_close(&file);
             return PROS_INIT_EIO;
@@ -61,50 +119,61 @@ int pros_init_load(struct pros_vfs_mount *mount,
         return PROS_INIT_EIO;
     }
 
-    /* Validate the executable format before asking policy to admit it. */
+    /* ELF parsing is bounded and does not itself authorize execution. */
     if (pros_elf_validate(image, length) != PROS_ELF_OK) {
         kfree(image);
         return PROS_INIT_EFORMAT;
     }
 
     /*
-     * The caller-supplied metadata is deliberately not an execution trust
-     * authority. In particular, local_trusted, reputation, provenance, and
-     * signature booleans must not turn an initramfs file into trusted code.
-     * The manifest verifier and one-time authorization API exist, but this
-     * boot handoff does not yet provide a signed /init manifest. Therefore
-     * /init has no cryptographic evidence and must remain quarantined.
+     * /init.manifest is mandatory. Missing, malformed, digest-mismatched,
+     * unknown-key, revoked-key, or bad-signature evidence cannot be replaced
+     * by caller metadata; every such case follows the quarantine path.
      */
-    (void)metadata;
-    init_metadata.format_valid = 1u;
-    init_metadata.signature_valid = 0u;
-    init_metadata.signature_present = 0u;
-    init_metadata.local_trusted = 0u;
-    init_metadata.local_denied = 0u;
-    init_metadata.reputation = PROS_FILE_REPUTATION_UNAVAILABLE;
-    init_metadata.provenance_known = 0u;
-
-    if (vfs_file_admit(mount, image, length, &init_metadata, &admission) !=
-        PROS_VFS_OK) {
+    manifest_rc = init_read_exact_file(mount, "/init.manifest",
+                                       manifest_bytes,
+                                       sizeof(manifest_bytes));
+    if (manifest_rc == PROS_INIT_OK)
+        manifest_rc = pros_init_manifest_parse(
+            manifest_bytes, sizeof(manifest_bytes), &manifest);
+    if (manifest_rc == PROS_INIT_MANIFEST_OK)
+        manifest_rc = pros_init_manifest_verify(&manifest, image, length);
+    if (manifest_rc != PROS_INIT_MANIFEST_OK) {
+        int rc = init_quarantine_untrusted(mount, process, image, length);
         kfree(image);
-        return PROS_INIT_ESECURITY;
+        return rc;
     }
 
     /*
-     * Filesystem-backed execution must cross the same execution-security
-     * boundary as every other executable. Do not turn a filesystem read
-     * into a direct ELF load: admission/quarantine/block is authoritative.
-     * Timestamp 0 is used here because the init loader has no clock
-     * dependency; the quarantine record remains deterministic.
+     * Only this kernel path constructs an ALLOW record, and only after the
+     * immutable trust-store verifier accepts the exact image and manifest.
+     * Generic caller metadata is intentionally ignored.
      */
+    (void)metadata;
+    pros_sha256(image, length, admission.sha256);
+    admission.security.state = PROS_FILE_VERIFIED;
+    admission.security.action = PROS_FILE_ALLOW;
+    admission.security.evidence = PROS_FILE_EVIDENCE_FORMAT_VALID |
+                                  PROS_FILE_EVIDENCE_SIGNATURE_VALID;
     {
-        uint64_t quarantine_id = 0;
+        uint64_t quarantine_id = 0u;
         int exec_rc = pros_security_exec_admit(
             process, &admission, 0u, &quarantine_id);
         if (exec_rc != PROS_SECURITY_EXEC_ALLOW) {
             kfree(image);
             return PROS_INIT_ESECURITY;
         }
+    }
+
+    /*
+     * Authorization re-verifies the manifest and pins the exact target
+     * process/image identity. The ELF loader consumes this one-shot token.
+     */
+    if (pros_init_manifest_authorize(&manifest, process, image, length,
+                                     &init_authorization) !=
+        PROS_INIT_MANIFEST_OK) {
+        kfree(image);
+        return PROS_INIT_ESECURITY;
     }
 
     {

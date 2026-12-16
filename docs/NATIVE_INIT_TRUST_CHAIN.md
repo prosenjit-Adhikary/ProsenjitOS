@@ -190,10 +190,20 @@ Keep generic metadata admission separate from cryptographic admission.
   loader wrapper consumes the handle before loading and rejects absent,
   replayed, mismatched, or modified-image handles. `pros_init_load()` now uses
   this wrapper rather than the generic loader.
-- The current initramfs fixture has no signed manifest and the production key
-  store is empty, so `pros_init_load()` still quarantines `/init`; no token is
-  issued and no init image executes. Generic ELF loading remains for non-init
-  kernel-controlled paths. Durable revocation store,
-  or durable anti-rollback counter.
+- The boot initramfs fixture now carries a minimal ELF64 `/init` and a
+  structurally valid `/init.manifest` whose digest matches but whose key ID is
+  intentionally absent from the production trust store. The VFS self-test
+  reads both files through the mounted read-only provider, verifies the digest,
+  and asserts the verifier returns UNKNOWN before any execution is attempted.
+- `pros_init_load()` now requires the exact 160-byte `/init.manifest`, parses
+  it, checks the complete image digest, and verifies the signer against the
+  kernel-owned trust store. Missing/malformed manifests and all verification
+  failures take the existing quarantine path. Only a trust-store-verified
+  manifest can construct the internal VERIFIED/ALLOW admission record and
+  issue the one-shot process/image-bound authorization token.
+- The production key store remains empty, so the fixture's unknown-key image
+  is quarantined and no init image executes. Generic ELF loading remains for
+  non-init kernel-controlled paths. Durable revocation storage and a durable
+  anti-rollback counter remain unavailable.
 - Therefore `/init` must remain non-executable. This is intentional fail-closed
   behavior, not a missing check to bypass.
