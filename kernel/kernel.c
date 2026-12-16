@@ -1265,7 +1265,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
             ipc_exit_channel.waiter_count != 2u ||
             ipc_exit_channel.waiters[0] != &ipc_exit_thread ||
             ipc_exit_channel.waiters[1] != &ipc_exit_thread) {
-            serial_write("ProsenjitOS: ERROR duplicate IPC waiter preflight was destructive\\n");
+            serial_write("ProsenjitOS: ERROR duplicate IPC waiter preflight was destructive\n");
             for (;;) __asm__ volatile ("cli; hlt");
         }
 
