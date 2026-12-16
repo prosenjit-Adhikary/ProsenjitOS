@@ -299,7 +299,7 @@ resume_lookup="$(grep -nF 'struct pros_object *resume_pin = current ? current->b
 resume_acquire="$(grep -nF 'handle_acquire(&process->handles,handle,PROSENJIT_CAP_READ,PROS_OBJECT_IPC,&object,0)' <<<"$ipc_receive_block" | tail -n1 | cut -d: -f1)"
 resume_compare="$(grep -nF 'if (resume_pin != object)' <<<"$ipc_receive_block" | cut -d: -f1)"
 resume_release="$(grep -nF 'object_release(resume_pin)' <<<"$ipc_receive_block" | tail -n1 | cut -d: -f1)"
-[[ -n "$resume_lookup" && -n "$resume_acquire" && -n "$resume_compare" && -n "$resume_release" ]] && \\
+[[ -n "$resume_lookup" && -n "$resume_acquire" && -n "$resume_compare" && -n "$resume_release" ]] && \
    (( resume_lookup < resume_acquire && resume_acquire < resume_compare && resume_compare < resume_release )) || {
     echo "IPC resume must retain and identity-check its original channel through handle reacquisition" >&2
     exit 1
