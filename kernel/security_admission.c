@@ -77,7 +77,9 @@ int pros_file_admission_evaluate_signed(
      * has no immutable production trust-root/keyring to authenticate it.
      * Therefore even a valid signature from this key must remain UNKNOWN
      * and quarantined. Caller metadata must not promote the file through
-     * local_trusted, reputation, provenance, or signature flags.
+     * local_trusted, provenance, or signature flags. Restrictive local
+     * denial and reputation evidence are retained; positive reputation alone
+     * cannot authorize execution in the absence of an anchored signer.
      *
      * A future trust-root implementation must first match the signer against
      * an immutable kernel-owned trust authority, then use a separate verified
@@ -89,8 +91,6 @@ int pros_file_admission_evaluate_signed(
     input.metadata.signature_valid = 0u;
     input.metadata.signature_present = 0u;
     input.metadata.local_trusted = 0u;
-    input.metadata.local_denied = 0u;
-    input.metadata.reputation = PROS_FILE_REPUTATION_UNAVAILABLE;
     input.metadata.provenance_known = 0u;
 
     if (signature_result != PROS_SIGNATURE_RESULT_VALID) {
