@@ -265,7 +265,7 @@ static int init_auth_issue(struct pros_init_authorization *a,
 int pros_init_authorization_consume(struct pros_init_authorization *a,
                                     const uint8_t *image, uint64_t length)
 {
-    struct init_auth_record copy;
+    struct init_auth_record copy = {0};
     if (!a) return 0;
     uint64_t id = a->id; a->id = 0u;
     if (!id) return 0;

@@ -38,7 +38,7 @@ enum pros_init_manifest_result {
     PROS_INIT_MANIFEST_EIMAGE_MISMATCH = -17
 };
 
-/* Kernel-private single-use handle; authority lives in the kernel registry. */
+/* Kernel-private single-use handle; zero-initialize before first authorization. */
 struct pros_init_authorization { uint64_t id; };
 
 struct pros_init_manifest {
