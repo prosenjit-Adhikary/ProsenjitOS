@@ -379,6 +379,20 @@ int thread_process_reapable(const struct pros_process *process) {
 int thread_terminate_process(struct pros_process *process) {
     if (!process) return -1;
 
+    /*
+     * Validate every blocked-object ownership edge before changing the run
+     * queue or any thread state. Otherwise a corrupt zero refcount discovered
+     * during the mutation loop would be silently discarded by object_release.
+     */
+    for (struct pros_thread *thread = thread_registry; thread;
+         thread = thread->registry_next) {
+        if (thread->process != process || !thread->blocked_object)
+            continue;
+        if (__atomic_load_n(&thread->blocked_object->refcount,
+                            __ATOMIC_ACQUIRE) == 0u)
+            return -1;
+    }
+
     int terminated_current = 0;
 
     /* Remove process-owned threads from the run queue before clearing their
