@@ -1154,6 +1154,30 @@ int thread_kernel_selftest(void) {
         probe.registry_next || probe.kernel_stack_base ||
         probe.kernel_stack_size)
         return -8;
+
+    /*
+     * Exercise the current-process teardown path with a synthetic owned
+     * thread. Publish its stack as RSP0, terminate it, and verify that the
+     * bootstrap stack is restored before the thread stack can be reaped.
+     */
+    static struct pros_thread process_probe;
+    if (thread_init_kernel(&process_probe, UINT64_MAX - 2u,
+                           (uint64_t)(uintptr_t)thread_kernel_selftest_entry) != 0)
+        return -9;
+    process_probe.owner_kind = PROS_THREAD_OWNER_PROCESS;
+    process_probe.process = saved_process;
+    process_probe.state = PROS_THREAD_RUNNING;
+    if (thread_activate_kernel_stack(&process_probe) != 0)
+        return -9;
+    current_thread = &process_probe;
+    if (thread_terminate_process(saved_process) != 0 ||
+        current_thread != 0 || process_probe.state != PROS_THREAD_DEAD ||
+        cpu_get_kernel_stack() != (uint64_t)(uintptr_t)stack_top)
+        return -9;
+    if (thread_reap_process(saved_process) != 0 ||
+        process_probe.registry_next || process_probe.kernel_stack_base ||
+        process_probe.kernel_stack_size)
+        return -10;
     return 0;
 }
 
