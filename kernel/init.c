@@ -54,8 +54,20 @@ static int init_quarantine_untrusted(struct pros_vfs_mount *mount,
         PROS_VFS_OK)
         return PROS_INIT_ESECURITY;
 
-    (void)pros_security_exec_admit(process, &admission, 0u, &quarantine_id);
-    return PROS_INIT_ESECURITY;
+    int admission_rc = pros_security_exec_admit(
+        process, &admission, 0u, &quarantine_id);
+
+    /*
+     * A rejected image must never be reported as safely contained when the
+     * quarantine table is exhausted or the process cannot be transitioned.
+     * BLOCK is also a valid fail-closed outcome; only QUARANTINE promises
+     * that the process has actually entered the quarantine state.
+     */
+    if (admission_rc == PROS_SECURITY_EXEC_QUARANTINE)
+        return PROS_INIT_ESECURITY;
+    if (admission_rc == PROS_SECURITY_EXEC_BLOCK)
+        return PROS_INIT_ESECURITY;
+    return PROS_INIT_EIO;
 }
 
 int pros_init_load(struct pros_vfs_mount *mount,
