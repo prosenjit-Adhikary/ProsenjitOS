@@ -272,11 +272,11 @@ static int cpio_directory_readdir(struct pros_vfs_vnode *vnode,
          * read beyond its NUL terminator (and potentially beyond the module).
          */
         uint32_t entry_name_length = 0u;
-        while (entry_name_length < PROS_INITRAMFS_PATH_MAX &&
-               entry.name[entry_name_length] != '\\0')
+        while (entry_name_length <= PROS_INITRAMFS_PATH_MAX &&
+               entry.name[entry_name_length] != '\0')
             ++entry_name_length;
         if (entry_name_length == 0u ||
-            entry_name_length >= PROS_INITRAMFS_PATH_MAX)
+            entry_name_length > PROS_INITRAMFS_PATH_MAX)
             return PROS_VFS_ECORRUPT;
 
         const char *child_name = entry.name;
