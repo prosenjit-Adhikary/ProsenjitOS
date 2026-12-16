@@ -786,8 +786,10 @@ int process_selftest(void)
     /*
      * A corrupt blocked-object reference must reject termination before the
      * process changes address spaces or any registered thread is mutated.
-     * Restore the synthetic corruption immediately so normal teardown can
-     * release the test-owned reference through thread_reap_process().
+     * This synthetic dead-thread fixture intentionally has no IPC waiter
+     * registration; after proving the zero-refcount rejection, detach the
+     * synthetic pointer so later lifecycle tests start from valid metadata.
+     * The dedicated IPC teardown regression exercises retained-pin cleanup.
      */
     struct pros_thread blocked_ref_test_thread = {0};
     struct pros_object blocked_ref_test_object;
@@ -806,6 +808,7 @@ int process_selftest(void)
         blocked_ref_test_thread.blocked_object != &blocked_ref_test_object ||
         !thread_process_reapable(&child))
         return -39;
+    blocked_ref_test_thread.blocked_object = 0;
 
     /* Security quarantine metadata must be cleared when a process exits. */
     child.quarantined = 1u;
