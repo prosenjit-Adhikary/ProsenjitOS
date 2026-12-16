@@ -1429,7 +1429,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         thread_state(&init_thread) != PROS_THREAD_BLOCKED ||
         ipc_wait_test.waiter_count != 1 ||
         ipc_channel_has_waiter(&ipc_wait_test, &init_thread) != PROSENJIT_IPC_OK) {
-        serial_write("ProsenjitOS: ERROR IPC waiter ownership setup failed\\n");
+        serial_write("ProsenjitOS: ERROR IPC waiter ownership setup failed\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     /* Corrupt the waiter queue with a duplicate: mutating APIs must fail closed. */
@@ -1442,7 +1442,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         ipc_wait_test.waiter_count != 2u ||
         ipc_wait_test.waiters[0] != &init_thread ||
         ipc_wait_test.waiters[1] != &init_thread) {
-        serial_write("ProsenjitOS: ERROR duplicate IPC waiter queue was mutated\\n");
+        serial_write("ProsenjitOS: ERROR duplicate IPC waiter queue was mutated\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     /* A stale nonzero tail slot is also corruption, not an extra waiter. */
@@ -1456,7 +1456,7 @@ void kernel_main(uint32_t boot_magic, uint32_t boot_info,
         ipc_wait_test.waiter_count != 1u ||
         ipc_wait_test.waiters[0] != &init_thread ||
         ipc_wait_test.waiters[PROSENJIT_IPC_CAPACITY - 1u] != &init_thread) {
-        serial_write("ProsenjitOS: ERROR stale IPC waiter tail was accepted\\n");
+        serial_write("ProsenjitOS: ERROR stale IPC waiter tail was accepted\n");
         for (;;) __asm__ volatile ("cli; hlt");
     }
     ipc_wait_test.waiters[PROSENJIT_IPC_CAPACITY - 1u] = 0;
