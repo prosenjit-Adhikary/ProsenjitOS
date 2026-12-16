@@ -129,15 +129,45 @@ int handle_check(const struct pros_handle_table *table,uint64_t handle,uint64_t 
 }
 
 int handle_table_close_all(struct pros_handle_table *table) {
+    struct pros_object *detached[PROSENJIT_HANDLE_MAX];
+    uint32_t count = 0u;
     if (!table) return -1;
-    int rc=0;
-    for (uint32_t i=1;i<PROSENJIT_HANDLE_MAX;++i) {
-        uint64_t flags=handle_table_lock(table);
-        uint64_t handle=table->entries[i].object?make_handle(i,table->entries[i].generation):PROSENJIT_HANDLE_INVALID;
-        handle_table_unlock(table,flags);
-        if (handle!=PROSENJIT_HANDLE_INVALID && handle_close(table,handle)!=0) rc=-1;
+
+    /*
+     * Validate and detach under one table lock. This prevents a concurrent
+     * close/reuse from turning close-all into a partially applied sequence.
+     * Every occupied entry owns a reference, so the detached references
+     * remain valid until released below.
+     */
+    uint64_t flags = handle_table_lock(table);
+    for (uint32_t i = 1u; i < PROSENJIT_HANDLE_MAX; ++i) {
+        struct pros_handle_entry *entry = &table->entries[i];
+        if (!entry->object) continue;
+        if (entry->generation == 0u ||
+            __atomic_load_n(&entry->object->refcount, __ATOMIC_ACQUIRE) == 0u ||
+            entry->object->type == PROS_OBJECT_NONE ||
+            (entry->rights & ~PROSENJIT_CAP_RIGHTS_ALL) != 0u) {
+            handle_table_unlock(table, flags);
+            return -1;
+        }
     }
-    return rc;
+
+    for (uint32_t i = 1u; i < PROSENJIT_HANDLE_MAX; ++i) {
+        struct pros_handle_entry *entry = &table->entries[i];
+        if (!entry->object) continue;
+        detached[count++] = entry->object;
+        entry->object = 0;
+        entry->rights = 0u;
+        if (entry->generation != UINT16_MAX)
+            ++entry->generation;
+    }
+    handle_table_unlock(table, flags);
+
+    for (uint32_t i = 0u; i < count; ++i) {
+        if (object_release(detached[i]) != 0)
+            return -1; /* Indicates corrupt reference accounting. */
+    }
+    return 0;
 }
 
 int handle_close(struct pros_handle_table *table,uint64_t handle) {

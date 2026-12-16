@@ -90,14 +90,47 @@ int process_register(struct pros_process *process) {
     return 0;
 }
 
+static int process_unregister_claimed(struct pros_process *process) {
+    if (!process) return -1;
+
+    process_lifetime_lock_acquire();
+    struct pros_process **link = &process_list;
+    while (*link && *link != process) link = &(*link)->next;
+    if (!*link || process->state != PROS_PROCESS_DEAD || !process->reaping ||
+        process->address_space.root != 0 ||
+        __atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) != 1u ||
+        thread_process_has_live(process) || thread_process_is_current(process)) {
+        process_lifetime_lock_release();
+        return -1;
+    }
+    process_lifetime_lock_release();
+
+    if (thread_reap_process(process) != 0)
+        return -1;
+
+    process_lifetime_lock_acquire();
+    link = &process_list;
+    while (*link && *link != process) link = &(*link)->next;
+    if (!*link || process->state != PROS_PROCESS_DEAD || !process->reaping ||
+        __atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) != 1u) {
+        process_lifetime_lock_release();
+        return -1;
+    }
+    *link = process->next;
+    process->next = 0;
+    if (current_process == process) {
+        current_process = 0;
+        (void)paging_switch_kernel();
+    }
+    process_lifetime_lock_release();
+
+    (void)pros_security_monitor_clear(process->pid);
+    return object_release(&process->object);
+}
+
 int process_unregister(struct pros_process *process) {
     if (!process) return -1;
 
-    /*
-     * Claim final reap while holding the same gate used by the init
-     * authorization pin path. Once reaping is set, no new authorization
-     * reference can be acquired, closing the refcount-check/retain race.
-     */
     process_lifetime_lock_acquire();
     struct pros_process **link = &process_list;
     while (*link && *link != process) link = &(*link)->next;
@@ -111,39 +144,13 @@ int process_unregister(struct pros_process *process) {
     process->reaping = 1u;
     process_lifetime_lock_release();
 
-    if (thread_reap_process(process) != 0) {
+    if (process_unregister_claimed(process) != 0) {
         process_lifetime_lock_acquire();
-        process->reaping = 0u;
+        if (process->state == PROS_PROCESS_DEAD)
+            process->reaping = 0u;
         process_lifetime_lock_release();
         return -1;
     }
-
-    process_lifetime_lock_acquire();
-    link = &process_list;
-    while (*link && *link != process) link = &(*link)->next;
-    if (!*link || process->state != PROS_PROCESS_DEAD || !process->reaping ||
-        __atomic_load_n(&process->object.refcount, __ATOMIC_ACQUIRE) != 1u) {
-        process->reaping = 0u;
-        process_lifetime_lock_release();
-        return -1;
-    }
-    *link = process->next;
-    process->next = 0;
-    if (current_process == process) {
-        current_process = 0;
-        (void)paging_switch_kernel();
-    }
-    process_lifetime_lock_release();
-
-    /*
-     * Security telemetry is lifetime-scoped. At final reap, discard
-     * the PID's monitor state before the process object disappears,
-     * so no historical score/action can leak into a later lifetime.
-     */
-    (void)pros_security_monitor_clear(process->pid);
-
-    if (object_release(&process->object) != 0)
-        return -1;
     return 0;
 }
 
@@ -182,7 +189,14 @@ static int process_has_children(const struct pros_process *process) {
 }
 
 static int process_release_resources(struct pros_process *process) {
-    if (!process) return -1;
+    if (!process ||
+        handle_table_validate(&process->handles, PROSENJIT_CAP_RIGHTS_ALL) != 0 ||
+        address_space_can_destroy(&process->address_space) != 0 ||
+        (process->root_vnode &&
+         (!process->root_vnode->initialized ||
+          __atomic_load_n(&process->root_vnode->refcount, __ATOMIC_ACQUIRE) == 0u)))
+        return -1;
+
     if (handle_table_close_all(&process->handles) != 0) return -1;
     if (address_space_destroy(&process->address_space) != 0) return -1;
     if (process->root_vnode) {
@@ -299,19 +313,68 @@ int process_exit(struct pros_process *process, int32_t exit_code) {
     return 0;
 }
 int process_wait(struct pros_process *parent, uint64_t pid, int32_t *exit_code) {
-    if (!process_is_active(parent) || !exit_code || pid == 0) return -1;
-    struct pros_process *child = process_lookup(pid);
-    if (!child || child->parent != parent) return -1;
-    if (child->state != PROS_PROCESS_ZOMBIE) return -2;
-    if (__atomic_load_n(&child->object.refcount, __ATOMIC_ACQUIRE) != 1u || !thread_process_reapable(child)) return -3;
-    int32_t child_exit_code = child->exit_code;
-    if (process_release_resources(child) != 0) return -4;
-    child->state = PROS_PROCESS_DEAD;
-    if (process_unregister(child) != 0) {
-        /* Keep a fully reaped process visible if final unlinking fails. */
-        child->state = PROS_PROCESS_ZOMBIE;
-        return -5;
+    if (!process_is_active(parent) || !exit_code || pid == 0u)
+        return -1;
+
+    /*
+     * Find and claim the zombie under the same gate used by process lookup
+     * pins and final unregister. A raw process_lookup() result is not a
+     * lifetime reference and must never escape this critical section.
+     */
+    struct pros_process *child = 0;
+    process_lifetime_lock_acquire();
+    for (struct pros_process *it = process_list; it; it = it->next) {
+        if (it->pid != pid || it->parent != parent)
+            continue;
+        child = it;
+        break;
     }
+    if (!child || child->state != PROS_PROCESS_ZOMBIE || child->reaping ||
+        __atomic_load_n(&child->object.refcount, __ATOMIC_ACQUIRE) != 1u) {
+        process_lifetime_lock_release();
+        return child ? -3 : -1;
+    }
+    child->reaping = 1u;
+    int32_t child_exit_code = child->exit_code;
+    process_lifetime_lock_release();
+
+    /*
+     * Complete all fallible ownership checks before releasing the first
+     * process resource. The reaping claim blocks new process-owned activity.
+     */
+    if (!thread_process_reapable(child) ||
+        handle_table_validate(&child->handles, PROSENJIT_CAP_RIGHTS_ALL) != 0 ||
+        address_space_can_destroy(&child->address_space) != 0 ||
+        (child->root_vnode &&
+         (!child->root_vnode->initialized ||
+          __atomic_load_n(&child->root_vnode->refcount, __ATOMIC_ACQUIRE) == 0u))) {
+        process_lifetime_lock_acquire();
+        child->reaping = 0u;
+        process_lifetime_lock_release();
+        return -3;
+    }
+
+    /*
+     * thread_reap_process() performs the full stack-slot, mapping, physical
+     * page, TSS RSP0, and current-RSP preflight before unlinking any thread.
+     * Reap threads before handles/address space so a rejected stack check
+     * leaves all process resources intact.
+     */
+    if (thread_reap_process(child) != 0) {
+        process_lifetime_lock_acquire();
+        child->reaping = 0u;
+        process_lifetime_lock_release();
+        return -3;
+    }
+    if (process_release_resources(child) != 0)
+        return -4; /* Unexpected post-preflight corruption: retain claim for diagnosis. */
+
+    process_lifetime_lock_acquire();
+    child->state = PROS_PROCESS_DEAD;
+    process_lifetime_lock_release();
+    if (process_unregister_claimed(child) != 0)
+        return -5;
+
     *exit_code = child_exit_code;
     return 0;
 }
